@@ -13,12 +13,13 @@ import (
 // inflightCall 是一次已通过租约校验的调用；启动上游（started）与进入回收
 // 用 opsMu 互斥：启动前被回收标记的调用不再启动上游，返回 LEASE_EXPIRED。
 type inflightCall struct {
-	leaseID  string
-	resource string
-	tool     string
-	started  bool
-	canceled bool
-	done     chan struct{}
+	dispatchID string
+	leaseID    string
+	resource   string
+	tool       string
+	started    bool
+	canceled   bool
+	done       chan struct{}
 }
 
 // SessionCleaner 由有会话概念的适配器实现（WebBridge 的 close_session；
@@ -48,10 +49,11 @@ func (n *Node) beginInflight(env *callEnv) error {
 		return proto.NewError(proto.LEASE_EXPIRED, "lease countdown elapsed")
 	}
 	n.inflight[env.DispatchID] = &inflightCall{
-		leaseID:  env.LeaseID,
-		resource: env.Resource,
-		tool:     env.Tool,
-		done:     make(chan struct{}),
+		dispatchID: env.DispatchID,
+		leaseID:    env.LeaseID,
+		resource:   env.Resource,
+		tool:       env.Tool,
+		done:       make(chan struct{}),
 	}
 	return nil
 }
@@ -276,6 +278,7 @@ func (n *Node) runReclaim(msg proto.WSMessage, reply func(proto.WSMessage) error
 	status := proto.ReclaimOK
 	errMsg := ""
 	cleaned := make(map[string]bool)
+	abortedDispatchID := ""
 	if !n.drainInflight(pending) {
 		if aborted, ok := n.abortPending(leaseID, pending); !ok {
 			status = proto.ReclaimQuarantine
@@ -285,6 +288,9 @@ func (n *Node) runReclaim(msg proto.WSMessage, reply func(proto.WSMessage) error
 			// 但对已关闭会话重复调用只会留噪声证据）。
 			for _, ic := range aborted {
 				cleaned[ic.resource] = true
+				if abortedDispatchID == "" {
+					abortedDispatchID = ic.dispatchID
+				}
 			}
 		}
 	}
@@ -325,13 +331,14 @@ func (n *Node) runReclaim(msg proto.WSMessage, reply func(proto.WSMessage) error
 	n.opsMu.Unlock()
 
 	res := proto.WSMessage{
-		Type:      proto.WSReclaimResult,
-		Op:        msg.Reason,
-		LeaseID:   leaseID,
-		Device:    n.cfg.Device,
-		Resources: msg.Resources,
-		Status:    status,
-		Error:     errMsg,
+		Type:       proto.WSReclaimResult,
+		Op:         msg.Reason,
+		LeaseID:    leaseID,
+		Device:     n.cfg.Device,
+		Resources:  msg.Resources,
+		DispatchID: abortedDispatchID,
+		Status:     status,
+		Error:      errMsg,
 	}
 	proto.Log("-", leaseID, n.cfg.Device, "reclaim done status="+status+" "+errMsg)
 	if err := reply(res); err != nil {

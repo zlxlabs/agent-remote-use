@@ -2,6 +2,7 @@ package node
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -24,6 +25,7 @@ type fakeUpstream struct {
 	hold             chan struct{}
 	holdOnce         sync.Once
 	releaseOnCleanup bool     // CleanupSession 是否让挂起调用返回（模拟 close_session 生效）
+	abortOnCleanup   bool     // close_session 放行时，挂起调用是否以中止错误结束
 	cleanups         []string // "leaseID/resource"
 	enter            chan struct{}
 }
@@ -33,12 +35,16 @@ func (f *fakeUpstream) Invoke(tool string, params []byte) ([]byte, error) {
 	f.tools = append(f.tools, tool)
 	f.params = append(f.params, string(params))
 	hold := f.hold
+	abort := f.abortOnCleanup
 	f.mu.Unlock()
 	if f.enter != nil {
 		f.enter <- struct{}{}
 	}
 	if hold != nil {
 		<-hold
+	}
+	if abort {
+		return nil, errors.New("aborted by close_session")
 	}
 	return []byte(`{"tool":"` + tool + `"}`), nil
 }
@@ -298,6 +304,7 @@ func TestReclaimAbortBranchClosesSession(t *testing.T) {
 	h.up.hold = make(chan struct{})
 	h.up.enter = make(chan struct{}, 1)
 	h.up.releaseOnCleanup = true // close_session 使 evaluate 返回
+	h.up.abortOnCleanup = true   // evaluate 返回中止错误而非假装正常完成
 	h.up.mu.Unlock()
 	done := make(chan proto.WSMessage, 1)
 	go func() { done <- h.call("c1", "L1", "evaluate") }()
@@ -315,8 +322,19 @@ func TestReclaimAbortBranchClosesSession(t *testing.T) {
 	if len(cleanups) != 1 || cleanups[0] != "L1/echo" {
 		t.Fatalf("close_session calls=%v want [L1/echo]", cleanups)
 	}
-	if r := <-done; r.Status != proto.CallSucceeded {
-		t.Fatalf("aborted call should return after close_session, got %s", r.Status)
+	callResult := <-done
+	if callResult.Status != proto.CallFailed || callResult.Error != proto.INTERNAL {
+		t.Fatalf("aborted call terminal result=%s error=%q, want FAILED / %s", callResult.Status, callResult.Error, proto.INTERNAL)
+	}
+	if res.DispatchID != "d_c1" {
+		t.Fatalf("reclaim evidence dispatch_id=%q, want d_c1", res.DispatchID)
+	}
+	payload, err := json.Marshal(res)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(payload), `"dispatch_id":"d_c1"`) {
+		t.Fatalf("serialized reclaim evidence lacks aborted dispatch_id: %s", payload)
 	}
 }
 
