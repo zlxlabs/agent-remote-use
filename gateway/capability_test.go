@@ -166,3 +166,34 @@ func TestAuditParamsMasksExecSecrets(t *testing.T) {
 		t.Fatal("non-exec params must be stored verbatim")
 	}
 }
+
+// WebBridge 的 evaluate 声明为 raw 能力，声明在 browser:* 模板上：穿过真实
+// 入口 POST /v1/calls，无 raw 能力的令牌调用 browser:<profile> 实例资源时
+// 必须按模板命中动作声明并返回 CAPABILITY_DENIED（不能被默认 ui 绕过）。
+// 改坏 capabilityOf 的模板命中会红。
+func TestWebBridgeEvaluateRequiresRawCapability(t *testing.T) {
+	h := startGateway(t)
+	// 两个令牌同 user：一个只有 ui 场景（无 raw），一个声明 raw；白名单都
+	// 覆盖 browser:default 实例资源。
+	noRaw := h.createAgentWithCaps(t, "", "mac1:browser:default")
+	withRaw := h.createAgentWithCaps(t, "raw", "mac2:browser:default")
+	lNoRaw := h.insertLeaseForToken(t, noRaw, "mac1", "browser:default")
+	lRaw := h.insertLeaseForToken(t, withRaw, "mac2", "browser:default")
+
+	callReq := func(leaseID, callID string) map[string]any {
+		return map[string]any{
+			"call_id":  callID,
+			"lease_id": leaseID,
+			"resource": "browser:default",
+			"tool":     "evaluate",
+			"params":   map[string]any{"expression": "1+1"},
+		}
+	}
+	raw := h.do(t, noRaw, "POST", "/v1/calls", callReq(lNoRaw.ID, "c_wb_raw"), http.StatusBadRequest)
+	if !strings.Contains(string(raw), proto.CAPABILITY_DENIED) {
+		t.Fatalf("evaluate without raw capability: want CAPABILITY_DENIED, got %s", raw)
+	}
+	// 有 raw 能力的令牌过能力闸（卡在节点不在线的 DEVICE_UNAVAILABLE），
+	// 证明拒绝来自能力缺失而不是动作或资源不合法。
+	h.do(t, withRaw, "POST", "/v1/calls", callReq(lRaw.ID, "c_wb_ok"), http.StatusServiceUnavailable)
+}

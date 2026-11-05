@@ -14,3 +14,10 @@
   7. 修复三个跨接缝真 bug（均有 e2e 实证）：CLI exec body 把 argv 平铺顶层而网关契约要求嵌在 params；wait=false 的 RUNNING 调用行被 updateCallByDispatch 视为已定永不落结果；file put --executable 判 "true" 而 RunCLI bool 写 "1" 从未生效（附 node/file.go 保留执行位）。
   8. 在途 scope 申请共 11 段（seq1–10 已批；seq11 因墙钟未等到）：seq1 node 收口、seq2 gateway cancel/超时、seq3 保留期、seq4 令牌能力列、seq5 CLI/proto、seq6 audit 密钥、seq7 ops_admin、seq8 测试文件层、seq9 store_file、seq10 ops_file、seq11=gateway/evidence.go+node/file.go 的 glob 写法缺口（fnmatch 不命中 `evidence_*.go`/`file_*.go`）。
 - 下一步唯一动作：等 seq11 批准（scope-wait dlg-20261105-185457-bbd907 --seq 11）后重跑 card_scope_check 至绿，然后 push 分支 card/aru-D2-exec 并交报告；报告在 $DELEGATE_REPORT_PATH。
+
+## 2026-11-06 修复轮：合入主干并接上 WebBridge 能力校验
+
+- 当前阶段：fix-round（merge + 能力校验接缝）
+- 本段结论：`git merge origin/main`（fc54533，含 PR #11 WebBridge 与 #12 设备选择器）解两处冲突：node.go 保留 D2 的 `--allow-exec`/cancel/大结果语义并改经 #11 的 `attachRegisteredAdapters`+`declarationsOf` 生命周期挂载（exec 注册进 attacher 表，签名改 `(*Node) error`）；protocol.go 同时保留 `WSCallCancel`（D2）与 `WSResourceLost`（#11）。迁移 0120 与 0300 并存，号段未改。`capabilityOf` 补上 `declarationResourceMatches`：`evaluate` 在 browser:* 模板下按动作命中，无 raw 能力令牌穿过真实入口调用返回 CAPABILITY_DENIED（新测试 + 最小注入红验：模板命中改回精确匹配即转红 status=503 want=400）。`make lint test` 退出码 0；无单文件超 800 行（最大 node.go 540 行）。
+- 关键决策与已否决方案：exec 适配器接生命周期用 attacher 注册表而非保留 New 内直挂——否则 attachRegisteredAdapters 与 attachExec 双入口会在以后新增适配器时行为分叉；browser:* 模板命中复用 #11 的 declarationResourceMatches（gateway.go 已有），不另写一套前缀匹配。
+- 下一步唯一动作：commit 本段与 capability 测试，跑报告收尾（不开 PR，主脑开）。
