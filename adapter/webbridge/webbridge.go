@@ -513,8 +513,9 @@ func (a *Adapter) CleanupSession(leaseID, resource string) error {
 }
 
 // ClearSession is called only after an administrator explicitly clears a quarantined resource.
-// A lost upstream session cannot be closed, so a healthy restarted daemon is sufficient to
-// acknowledge removal of the stale local session record during this manual recovery.
+// A session lost with the daemon is not cleared by health alone: the close_session is
+// re-issued to the current daemon and its result is reported as-is — only a confirmed
+// close removes the stale session record (重新探活成功不算回收完成).
 func (a *Adapter) ClearSession(leaseID, resource string) error {
 	profile, ok := ProfileFromResource(resource)
 	if !ok || profile != a.cfg.Profile.Name {
@@ -530,11 +531,63 @@ func (a *Adapter) ClearSession(leaseID, resource string) error {
 	if err := a.Health(); err != nil {
 		return err
 	}
+	// 丢失会话不走 Invoke（它对 lost 会话直接拒绝），直接向守护进程重发
+	// close_session：守护进程拒绝时如实上报失败（资源仍隔离）。
+	if _, err := a.postCommand("close_session", map[string]json.RawMessage{}, session); err != nil {
+		return err
+	}
 	a.mu.Lock()
 	delete(a.lost, session)
 	delete(a.sessions, session)
 	a.mu.Unlock()
 	return nil
+}
+
+// postCommand 向守护进程发一次 /command 请求，session 由调用方给定
+// （Invoke 的正常调用与 ClearSession 的丢失会话重发共用）。
+func (a *Adapter) postCommand(tool string, values map[string]json.RawMessage, session string) ([]byte, error) {
+	command, err := json.Marshal(tool)
+	if err != nil {
+		return nil, err
+	}
+	sessionJSON, err := json.Marshal(session)
+	if err != nil {
+		return nil, err
+	}
+	values[commandField] = command
+	values[sessionField] = sessionJSON
+	body, err := json.Marshal(values)
+	if err != nil {
+		return nil, err
+	}
+	addr, err := a.address()
+	if err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequest(http.MethodPost, addr+"/command", bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := a.client.Do(req)
+	if err != nil {
+		a.mu.Lock()
+		a.lastError = proto.NewError(proto.TOOL_UNAVAILABLE, "WebBridge command failed")
+		a.mu.Unlock()
+		return nil, proto.NewError(proto.TOOL_UNAVAILABLE, "WebBridge command failed")
+	}
+	defer resp.Body.Close()
+	result, err := io.ReadAll(io.LimitReader(resp.Body, proto.MaxWSMessage+1))
+	if err != nil {
+		return nil, proto.NewError(proto.INTERNAL, "read WebBridge response: "+err.Error())
+	}
+	if len(result) > proto.MaxWSMessage {
+		return nil, proto.NewError(proto.INTERNAL, "WebBridge response exceeds limit")
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, proto.NewError(proto.INTERNAL, fmt.Sprintf("WebBridge HTTP status %d", resp.StatusCode))
+	}
+	return result, nil
 }
 
 func (a *Adapter) Health() error {
@@ -593,46 +646,9 @@ func (a *Adapter) Invoke(tool string, params []byte) ([]byte, error) {
 	}
 	a.mu.Unlock()
 
-	command, err := json.Marshal(tool)
+	result, err := a.postCommand(tool, values, session)
 	if err != nil {
 		return nil, err
-	}
-	sessionJSON, err := json.Marshal(session)
-	if err != nil {
-		return nil, err
-	}
-	values[commandField] = command
-	values[sessionField] = sessionJSON
-	body, err := json.Marshal(values)
-	if err != nil {
-		return nil, err
-	}
-	addr, err := a.address()
-	if err != nil {
-		return nil, err
-	}
-	req, err := http.NewRequest(http.MethodPost, addr+"/command", bytes.NewReader(body))
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := a.client.Do(req)
-	if err != nil {
-		a.mu.Lock()
-		a.lastError = proto.NewError(proto.TOOL_UNAVAILABLE, "WebBridge command failed")
-		a.mu.Unlock()
-		return nil, proto.NewError(proto.TOOL_UNAVAILABLE, "WebBridge command failed")
-	}
-	defer resp.Body.Close()
-	result, err := io.ReadAll(io.LimitReader(resp.Body, proto.MaxWSMessage+1))
-	if err != nil {
-		return nil, proto.NewError(proto.INTERNAL, "read WebBridge response: "+err.Error())
-	}
-	if len(result) > proto.MaxWSMessage {
-		return nil, proto.NewError(proto.INTERNAL, "WebBridge response exceeds limit")
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, proto.NewError(proto.INTERNAL, fmt.Sprintf("WebBridge HTTP status %d", resp.StatusCode))
 	}
 	a.mu.Lock()
 	if tool == "close_session" {

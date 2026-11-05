@@ -212,6 +212,11 @@ func TestWebBridgeFakeDaemonProcess(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		if os.Getenv("ARU_TEST_WEBBRIDGE_REJECT_CLOSE") == "1" && strings.Contains(string(body), `"command":"close_session"`) {
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte(`{"error":"close_session rejected by test daemon"}`))
+			return
+		}
 		if err := os.WriteFile(capture, body, 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -407,4 +412,91 @@ func TestMonitorSurvivesFailedRestartAndRetries(t *testing.T) {
 
 func quoteShell(path string) string {
 	return "'" + strings.ReplaceAll(path, "'", `'\''`) + "'"
+}
+
+// correctness-clear-session-drops-lease-without-cleanup：守护进程丢失后的
+// 旧 session，admin clear 必须向当前守护进程执行 close_session 并如实上报
+// 结果；不能仅凭新守护进程健康就删本地记录放回。假守护进程以
+// ARU_TEST_WEBBRIDGE_REJECT_CLOSE=1 拒绝 close_session，clear 必须失败
+// （资源仍隔离），而不是返回 nil。改坏 ClearSession 的健康即放回逻辑会红。
+func TestClearSessionReportsUpstreamResultAfterDaemonLoss(t *testing.T) {
+	t.Setenv("ARU_TEST_WEBBRIDGE_HELPER", "1")
+	t.Setenv("ARU_TEST_WEBBRIDGE_CAPTURE", filepath.Join(t.TempDir(), "request.json"))
+	t.Setenv("ARU_TEST_WEBBRIDGE_REJECT_CLOSE", "1")
+	adapter, err := New(Config{
+		DataDir:       t.TempDir(),
+		Profile:       Profile{Name: "work", Port: 0, Command: os.Args[0], Args: []string{"-test.run=^TestWebBridgeFakeDaemonProcess$"}},
+		CheckInterval: 10 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := adapter.Close(); err != nil {
+			t.Errorf("stop fake WebBridge: %v", err)
+		}
+	})
+	if err := adapter.Start(); err != nil {
+		t.Fatal(err)
+	}
+	adapter.LeaseGranted("L-reject")
+	adapter.mu.Lock()
+	process := adapter.cmd.Process
+	adapter.mu.Unlock()
+	if err := process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	waitAdapterAvailable(t, adapter)
+
+	err = adapter.ClearSession("L-reject", "browser:work")
+	if err == nil {
+		t.Fatal("clear must report the upstream close_session result, got nil (session returned while the daemon cannot clean it)")
+	}
+	adapter.mu.Lock()
+	_, stillLost := adapter.lost["L-reject:work"]
+	adapter.mu.Unlock()
+	if !stillLost {
+		t.Fatal("session must stay marked lost when the daemon cannot confirm cleanup")
+	}
+}
+
+// close_session 被守护进程确认时（默认假守护进程），clear 成功并清掉记录
+// （既有行为保持，与失败路径对照）。
+func TestClearSessionSucceedsWhenDaemonConfirmsClose(t *testing.T) {
+	t.Setenv("ARU_TEST_WEBBRIDGE_HELPER", "1")
+	t.Setenv("ARU_TEST_WEBBRIDGE_CAPTURE", filepath.Join(t.TempDir(), "request.json"))
+	adapter, err := New(Config{
+		DataDir:       t.TempDir(),
+		Profile:       Profile{Name: "work", Port: 0, Command: os.Args[0], Args: []string{"-test.run=^TestWebBridgeFakeDaemonProcess$"}},
+		CheckInterval: 10 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := adapter.Close(); err != nil {
+			t.Errorf("stop fake WebBridge: %v", err)
+		}
+	})
+	if err := adapter.Start(); err != nil {
+		t.Fatal(err)
+	}
+	adapter.LeaseGranted("L-ok")
+	adapter.mu.Lock()
+	process := adapter.cmd.Process
+	adapter.mu.Unlock()
+	if err := process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	waitAdapterAvailable(t, adapter)
+	if err := adapter.ClearSession("L-ok", "browser:work"); err != nil {
+		t.Fatalf("clear with confirmed close_session: %v", err)
+	}
+	adapter.mu.Lock()
+	_, lost := adapter.lost["L-ok:work"]
+	_, held := adapter.sessions["L-ok:work"]
+	adapter.mu.Unlock()
+	if lost || held {
+		t.Fatalf("cleared session records must be removed, lost=%v held=%v", lost, held)
+	}
 }
