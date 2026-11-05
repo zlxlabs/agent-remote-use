@@ -32,6 +32,9 @@ type Config struct {
 	Adapters        map[string]Invoker
 	Probe           *Probe
 	StatusTicks     <-chan struct{}
+	// AllowExec 是设备配置允许的 exec 能力（node run --allow-exec）。
+	// 未允许时不注册 exec 适配器，authorize 报 CAPABILITY_DENIED。
+	AllowExec bool
 	// Decls 是适配器声明（动作、能力、可中止标记），供回收中止分支判定。
 	Decls []proto.AdapterDecl
 	// DrainTimeout 回收等待在途调用的上限（生产 30 秒）；AbortGrace 是
@@ -116,6 +119,7 @@ func New(cfg Config) (*Node, error) {
 	if cfg.EnableEcho {
 		n.inv["echo"] = adapterFactories["echo"](cfg.DataDir)
 	}
+	// D2 的 exec 与 #11 的 desktop 都经 attacher 注册表挂载（适配器生命周期）。
 	if err := attachRegisteredAdapters(n); err != nil {
 		return nil, err
 	}
@@ -256,6 +260,8 @@ func (n *Node) serve(ctx context.Context, conn *websocket.Conn, write func(proto
 					n.cacheResult(res)
 				}
 			}(msg)
+		case proto.WSCallCancel:
+			go n.handleCallCancel(msg)
 		case proto.WSReclaim:
 			go n.runReclaim(msg, write)
 		case proto.WSReclaimClear:
@@ -362,13 +368,21 @@ func (n *Node) handleCall(msg proto.WSMessage) proto.WSMessage {
 				code = perr.Code
 			}
 			proto.Log(env.CallID, env.LeaseID, env.Device, "large result upload failed: "+code)
-			return proto.WSMessage{
+			// 大结果存储失败不丢结果：不超过 WS 单条上限时随 PARTIAL 内联
+			// 返回给调用方并写明原因（结果未落网关文件存储）；超过上限时
+			// 只报结果未保留。不重试。
+			msg := proto.WSMessage{
 				Type:       "call_result",
 				CallID:     env.CallID,
 				DispatchID: env.DispatchID,
 				Status:     proto.PARTIAL,
-				Error:      "PARTIAL: result (" + code + ")",
+				Error:      "PARTIAL: result not retained (" + code + ")",
 			}
+			if len(result) <= proto.MaxWSMessage {
+				msg.Result = result
+				msg.Error = "PARTIAL: result not retained (" + code + "); inline attached"
+			}
+			return msg
 		}
 		result = ref
 	}
@@ -387,6 +401,9 @@ func callFailed(env *callEnv, err error) proto.WSMessage {
 	if errors.As(err, &pe) {
 		// 结构化错误原文（CODE: message）原样回给调用方，不进日志
 		text = pe.Error()
+	} else if err != nil {
+		// 非结构化错误不丢原因（PR #9 收口）：原文跟在 INTERNAL 之后。
+		text = proto.INTERNAL + ": " + err.Error()
 	}
 	return proto.WSMessage{
 		Type:       "call_result",

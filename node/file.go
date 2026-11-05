@@ -107,6 +107,9 @@ func (n *Node) fetchInputFile(env *callEnv, fileID string) (string, error) {
 		return "", proto.NewError(proto.INVALID_FILE_NAME, "gateway sent invalid file name")
 	}
 	expect := resp.Header.Get("X-ARU-SHA256")
+	// --executable 上传的文件保留执行位（设计文件通道：需要执行位时加
+	// --executable），exec 适配器直接以该路径作 argv[0] 启动。
+	executable := resp.Header.Get("X-ARU-Executable") == "1"
 	dir := filepath.Join(n.leaseDir(env.LeaseID), "files", fileID)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", proto.NewError(proto.INTERNAL, "lease dir: "+err.Error())
@@ -125,6 +128,11 @@ func (n *Node) fetchInputFile(env *callEnv, fileID string) (string, error) {
 		}
 		if hex.EncodeToString(cachedHash.Sum(nil)) == expect {
 			n.cacheFile(env.LeaseID, fileID, path)
+			if executable {
+				if err := os.Chmod(path, 0o755); err != nil {
+					return "", proto.NewError(proto.INTERNAL, "chmod executable: "+err.Error())
+				}
+			}
 			return path, nil
 		}
 	} else if !os.IsNotExist(err) {
@@ -168,6 +176,12 @@ func (n *Node) fetchInputFile(env *callEnv, fileID string) (string, error) {
 	if err := f.Close(); err != nil {
 		ferr = err
 		return "", proto.NewError(proto.INTERNAL, "close file: "+err.Error())
+	}
+	if executable {
+		if err := os.Chmod(path, 0o755); err != nil {
+			ferr = err
+			return "", proto.NewError(proto.INTERNAL, "chmod executable: "+err.Error())
+		}
 	}
 	got := hex.EncodeToString(h.Sum(nil))
 	if got != expect {

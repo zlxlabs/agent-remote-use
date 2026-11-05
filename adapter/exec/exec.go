@@ -1,0 +1,291 @@
+// Package exec 实现在设备上执行命令的适配器（设计适配器表 exec 行）：
+// 节点直接启动进程，参数数组不走 shell，工作目录为租约目录，stdout/stderr
+// 各保留前 1 MiB、超出部分写溢出文件回传，清理是终止进程树。
+// 执行代码只有节点用；网关只依赖 adapter/exec/decl 的声明数据。
+package exec
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	execdecl "github.com/zlxlabs/agent-remote-use/adapter/exec/decl"
+	"github.com/zlxlabs/agent-remote-use/proto"
+)
+
+type Adapter struct {
+	DataDir string
+
+	mu      sync.Mutex
+	running map[string]*runningProc
+}
+
+type runningProc struct {
+	leaseID string
+	cancel  context.CancelFunc
+	done    chan struct{}
+}
+
+func New(dataDir string) *Adapter {
+	return &Adapter{DataDir: dataDir, running: make(map[string]*runningProc)}
+}
+
+func (a *Adapter) Decl() proto.AdapterDecl { return execdecl.Declaration }
+
+// CancelCall 终止一个在途 exec 调用的进程树（call cancel 推送）。返回是否
+// 找到并已请求终止；已结束的调用返回 false（幂等，无副作用）。
+func (a *Adapter) CancelCall(dispatchID string) bool {
+	a.mu.Lock()
+	p, ok := a.running[dispatchID]
+	a.mu.Unlock()
+	if !ok {
+		return false
+	}
+	p.cancel()
+	return true
+}
+
+// CleanupSession 实现 SessionCleaner：终止该租约名下仍在运行的全部进程树。
+// 进程已自行结束（或节点重启后内存无记录）时为 no-op——节点重启后的残留
+// 由回收序列的 terminateLeaseProcs 按 lease.json 终止（Linux）。
+func (a *Adapter) CleanupSession(leaseID, resource string) error {
+	a.mu.Lock()
+	var targets []*runningProc
+	for _, p := range a.running {
+		if p.leaseID == leaseID {
+			targets = append(targets, p)
+		}
+	}
+	a.mu.Unlock()
+	for _, p := range targets {
+		p.cancel()
+	}
+	return nil
+}
+
+func (a *Adapter) Invoke(tool string, params []byte) ([]byte, error) {
+	if tool != execdecl.Declaration.Actions[0].Name {
+		return nil, proto.NewError(proto.BAD_REQUEST, "unknown exec tool")
+	}
+	var p execdecl.Params
+	if len(params) > 0 && string(params) != "null" {
+		if err := json.Unmarshal(params, &p); err != nil {
+			return nil, proto.NewError(proto.BAD_REQUEST, "exec params must be a JSON object: "+err.Error())
+		}
+	}
+	if len(p.Argv) == 0 || p.Argv[0] == "" {
+		return nil, proto.NewError(proto.BAD_REQUEST, "exec requires a non-empty argv")
+	}
+	if p.LeaseDir == "" || p.LeaseID == "" || p.DispatchID == "" {
+		return nil, proto.NewError(proto.BAD_REQUEST, "exec requires node-injected lease context")
+	}
+	timeout := time.Duration(p.TimeoutSeconds) * time.Second
+	if p.TimeoutSeconds <= 0 {
+		timeout = proto.ExecCallTimeout
+	}
+	if timeout > proto.MaxCallTimeout {
+		return nil, proto.NewError(proto.BAD_REQUEST, "exec timeout exceeds the 30 minute limit")
+	}
+	// 秘密占位符换真值；占位了但没给真值时 authorize 已拒绝，这里是
+	// 执行器自洽的最后防线（不经 authorize 的直接调用也不至于把占位符
+	// 字面传进进程 argv）。
+	for i, arg := range p.Argv {
+		name, ok := strings.CutPrefix(arg, execdecl.SecretRefPrefix)
+		if !ok {
+			continue
+		}
+		v, ok := p.Secrets[name]
+		if !ok {
+			return nil, proto.NewError(proto.BAD_REQUEST, "missing --secret-arg value for "+name)
+		}
+		p.Argv[i] = v
+	}
+	return a.run(&p, timeout)
+}
+
+func (a *Adapter) run(p *execdecl.Params, timeout time.Duration) ([]byte, error) {
+	if err := os.MkdirAll(p.LeaseDir, 0o700); err != nil {
+		return nil, proto.NewError(proto.INTERNAL, "lease dir: "+err.Error())
+	}
+	cmd := exec.Command(p.Argv[0], p.Argv[1:]...)
+	cmd.Dir = p.LeaseDir
+	starter, err := newProcStarter()
+	if err != nil {
+		return nil, err
+	}
+	if err := starter.beforeStart(cmd); err != nil {
+		return nil, err
+	}
+
+	outDir := filepath.Join(p.LeaseDir, "out")
+	stdoutPath := filepath.Join(outDir, "stdout_overflow")
+	stderrPath := filepath.Join(outDir, "stderr_overflow")
+	stdoutW := newCappedWriter(stdoutPath, execdecl.StreamCap)
+	stderrW := newCappedWriter(stderrPath, execdecl.StreamCap)
+	cmd.Stdout = stdoutW
+	cmd.Stderr = stderrW
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var cancelMu sync.Mutex
+	terminate := func() {
+		cancelMu.Lock()
+		defer cancelMu.Unlock()
+		_ = starter.terminate()
+		cancel()
+	}
+	rp := &runningProc{leaseID: p.LeaseID, cancel: terminate, done: make(chan struct{})}
+
+	if err := cmd.Start(); err != nil {
+		return nil, proto.NewError(proto.INTERNAL, "start process: "+err.Error())
+	}
+	if err := starter.afterStart(cmd); err != nil {
+		terminate()
+		return nil, err
+	}
+	a.writeLeaseProc(p.LeaseID, starter)
+	// 登记必须在 Start/afterStart 之后：CancelCall 只在登记后才会触发
+	// terminate，此时 procStarter 的 PID 已就绪，无跨 goroutine 竞态。
+	a.mu.Lock()
+	a.running[p.DispatchID] = rp
+	a.mu.Unlock()
+
+	waitCh := make(chan error, 1)
+	go func() { waitCh <- cmd.Wait() }()
+
+	timedOut := false
+	canceled := false
+	waitDone := false
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case <-waitCh:
+		waitDone = true
+	case <-timer.C:
+		timedOut = true
+	case <-ctx.Done():
+		canceled = true
+	}
+	if !waitDone {
+		terminate()
+		select {
+		case <-waitCh:
+		case <-time.After(10 * time.Second):
+			proto.Log(p.DispatchID, p.LeaseID, "-", "exec process tree did not exit after kill")
+		}
+	}
+	starter.release()
+	_ = stdoutW.close()
+	_ = stderrW.close()
+	defer func() {
+		a.mu.Lock()
+		delete(a.running, p.DispatchID)
+		a.mu.Unlock()
+		close(rp.done)
+	}()
+
+	res := execdecl.Result{ExitCode: cmd.ProcessState.ExitCode()}
+	if sig := starter.signalOf(cmd.ProcessState); sig != "" {
+		res.Signal = sig
+	}
+	res.Stdout = stdoutW.buffered()
+	res.Stderr = stderrW.buffered()
+	res.StdoutBytes = stdoutW.total
+	res.StderrBytes = stderrW.total
+	if stdoutW.overflowed() {
+		res.StdoutOverflow = stdoutPath
+	}
+	if stderrW.overflowed() {
+		res.StderrOverflow = stderrPath
+	}
+	res.Timeout = timedOut
+	res.Canceled = canceled
+	b, err := json.Marshal(res)
+	if err != nil {
+		return nil, err
+	}
+	return b, nil
+}
+
+// writeLeaseProc 落盘进程归属（Linux 写 PID+启动时间，其他平台内容为空时跳过），
+// 供节点重启后回收凭 lease.json 终止残留进程。同一租约并发多个 exec 调用时
+// 覆盖为最新进程；其余进程由节点在途时的内存清理兜底。
+func (a *Adapter) writeLeaseProc(leaseID string, starter *procStarter) {
+	if a.DataDir == "" {
+		return
+	}
+	content := starter.leaseProcJSON()
+	if content == "" {
+		return
+	}
+	dir := filepath.Join(a.DataDir, "leases", leaseID)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return
+	}
+	_ = os.WriteFile(filepath.Join(dir, "lease.json"), []byte(content), 0o600)
+}
+
+// cappedWriter 保留前 cap 字节在内存，超出部分从溢出点开始写文件
+// （文件内容只是超出部分，与内联前缀拼接得到完整输出）。
+type cappedWriter struct {
+	cap   int64
+	buf   bytes.Buffer
+	file  *os.File
+	path  string
+	total int64
+	err   error
+	// didOverflow 在首次溢出时置位；close 后 file 置 nil，溢出事实仍保留。
+	didOverflow bool
+}
+
+func newCappedWriter(path string, cap int64) *cappedWriter {
+	return &cappedWriter{path: path, cap: cap}
+}
+
+func (w *cappedWriter) Write(p []byte) (int, error) {
+	w.total += int64(len(p))
+	if w.err != nil {
+		return 0, w.err
+	}
+	if w.file != nil {
+		_, w.err = w.file.Write(p)
+		return len(p), w.err
+	}
+	if int64(w.buf.Len())+int64(len(p)) <= w.cap {
+		w.buf.Write(p)
+		return len(p), nil
+	}
+	take := w.cap - int64(w.buf.Len())
+	w.buf.Write(p[:take])
+	if err := os.MkdirAll(filepath.Dir(w.path), 0o700); err != nil {
+		w.err = err
+		return len(p), w.err
+	}
+	f, err := os.OpenFile(w.path, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
+	if err != nil {
+		w.err = err
+		return len(p), w.err
+	}
+	w.file = f
+	w.didOverflow = true
+	_, w.err = f.Write(p[take:])
+	return len(p), w.err
+}
+
+func (w *cappedWriter) buffered() string { return w.buf.String() }
+func (w *cappedWriter) overflowed() bool { return w.didOverflow }
+
+func (w *cappedWriter) close() error {
+	if w.file == nil {
+		return nil
+	}
+	err := w.file.Close()
+	w.file = nil
+	return err
+}

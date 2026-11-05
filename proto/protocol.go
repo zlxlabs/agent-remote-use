@@ -86,7 +86,11 @@ const (
 	WSReclaimClear  = "reclaim_clear"
 	WSReclaimResult = "reclaim_result"
 	WSCallResult    = "call_result"
-	WSResourceLost  = "resource_lost"
+	// WSCallCancel 由网关推给节点：终止该 dispatch_id 的调用进程树
+	// （aru call cancel / MCP call_cancel）。不影响租约。（D2）
+	WSCallCancel = "call_cancel"
+	// WSResourceLost 由节点上报资源丢失（#11 WebBridge 会话丢失）。
+	WSResourceLost = "resource_lost"
 
 	ReclaimExpired       = "expired"
 	ReclaimRelease       = "release"

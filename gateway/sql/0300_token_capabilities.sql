@@ -1,0 +1,1 @@
+ALTER TABLE tokens ADD COLUMN capabilities TEXT NOT NULL DEFAULT '';

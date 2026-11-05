@@ -323,8 +323,9 @@ func TestReclaimAbortBranchClosesSession(t *testing.T) {
 		t.Fatalf("close_session calls=%v want [L1/echo]", cleanups)
 	}
 	callResult := <-done
-	if callResult.Status != proto.CallFailed || callResult.Error != proto.INTERNAL {
-		t.Fatalf("aborted call terminal result=%s error=%q, want FAILED / %s", callResult.Status, callResult.Error, proto.INTERNAL)
+	// callFailed 对非结构化错误保留原因（PR #9 收口）：INTERNAL 前缀 + 原文。
+	if callResult.Status != proto.CallFailed || !strings.HasPrefix(callResult.Error, proto.INTERNAL) || !strings.Contains(callResult.Error, "aborted by close_session") {
+		t.Fatalf("aborted call terminal result=%s error=%q, want FAILED / INTERNAL: <reason>", callResult.Status, callResult.Error)
 	}
 	if res.DispatchID != "d_c1" {
 		t.Fatalf("reclaim evidence dispatch_id=%q, want d_c1", res.DispatchID)
