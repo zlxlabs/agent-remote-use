@@ -25,12 +25,12 @@ agent-remote-use 是 tailnet 内的薄网关，让多个 Agent 安全共用多�
 - `node`：节点与调用流水线（authorize / prepare / invoke / finish 各一文件）。
 - `client`：HTTP 客户端与操作表；CLI 从表生成命令。
 - `lease`：纯逻辑，不依赖网络和 SQLite，时钟可注入。
-- `adapter/echo`：回显适配器；声明在 `adapter/echo/decl`，执行代码只给节点用。加适配器只需新增 `adapter/<名>/`、`gateway/decl_<名>.go`、`node/adapter_<名>.go`（init 注册），不要改 `gateway.go` / `node.go` 的适配器列表。
+- `adapter/echo`：回显适配器；声明在 `adapter/echo/decl`，执行代码只给节点用。加适配器只需新增 `adapter/<名>/`（含 `decl` 声明子包）、`gateway/decl_<名>.go`、`node/adapter_<名>.go`（`init` 注册）——节点侧经 `node/adapter_registry.go` 的 `registerAdapterAttacher` 在 `New` 时挂载（适配器生命周期 Start/Close、租约观察者），会话类资源另经 `node/session_binder.go` 的 `registerSessionBinder` 绑定租约会话（如 WebBridge 的 session 字段）；不要改 `gateway.go` / `node.go` 的适配器列表。
 - `docs/designs/`：设计文档。
 - `docs/ref/`：调研材料，只作参考，不是契约。
 - `.github/workflows/`：gate-hub 生成的门禁调用方，不手改，变更走 gate-hub。
 
-`adapter/desktop`、`adapter/webbridge`、`adapter/exec` 尚未建立。
+`adapter/desktop`（agent-desktop 适配器）、`adapter/webbridge`（浏览器 profile）、`adapter/exec`（进程执行）均已建立。
 
 - `lease` 是纯逻辑状态机，不依赖网络，时钟可注入。
 - 适配器的声明数据（动作、能力、文件字段、审计规则）是纯数据，网关和节点都用；调用和清理代码只有节点用。

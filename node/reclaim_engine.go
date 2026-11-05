@@ -90,17 +90,24 @@ func (n *Node) finishInflight(dispatchID string) {
 	}
 }
 
-// drainInflight 等待在途调用结束，最多 drainTimeout（生产 30 秒，测试可注入）。
-// 计时器在全部调用间共享。
+// drainInflight 等待在途调用结束，整体截止 drainTimeout（生产 30 秒，测试
+// 可注入）：截止时间在入口算一次，每个调用按剩余时间等待。共享单个 timer
+// 的旧实现里，timer 触发后 channel 里残留的火会让同一时刻完成的调用被
+// 随机误判超时，后面的调用也因此失去剩余时间预算。
 func (n *Node) drainInflight(pending []*inflightCall) bool {
 	if len(pending) == 0 {
 		return true
 	}
-	timer := time.NewTimer(n.drainTimeout())
-	defer timer.Stop()
+	deadline := time.Now().Add(n.drainTimeout())
 	for _, ic := range pending {
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			return false
+		}
+		timer := time.NewTimer(remaining)
 		select {
 		case <-ic.done:
+			timer.Stop()
 		case <-timer.C:
 			return false
 		}
@@ -318,6 +325,7 @@ func (n *Node) runReclaim(msg proto.WSMessage, reply func(proto.WSMessage) error
 	errMsg := ""
 	cleaned := make(map[string]bool)
 	abortedDispatchID := ""
+	var abortedDispatchIDs []string
 	if !n.drainInflight(pending) {
 		if aborted, ok := n.abortPending(leaseID, pending); !ok {
 			status = proto.ReclaimQuarantine
@@ -330,6 +338,7 @@ func (n *Node) runReclaim(msg proto.WSMessage, reply func(proto.WSMessage) error
 				if abortedDispatchID == "" {
 					abortedDispatchID = ic.dispatchID
 				}
+				abortedDispatchIDs = append(abortedDispatchIDs, ic.dispatchID)
 			}
 		}
 	}
@@ -384,6 +393,11 @@ func (n *Node) runReclaim(msg proto.WSMessage, reply func(proto.WSMessage) error
 		DispatchID: abortedDispatchID,
 		Status:     status,
 		Error:      errMsg,
+	}
+	// 中止分支的调用真实以 FAILED 结束（close_session 使上游返回错误），
+	// 走专用字段上报，不占用 Status（那是回收结果）。
+	if len(abortedDispatchIDs) > 0 {
+		res.AbortedResult = &proto.AbortedResult{DispatchIDs: abortedDispatchIDs, Status: proto.CallFailed}
 	}
 	proto.Log("-", leaseID, n.cfg.Device, "reclaim done status="+status+" "+errMsg)
 	if err := reply(res); err != nil {

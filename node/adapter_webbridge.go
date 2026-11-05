@@ -37,10 +37,10 @@ func attachWebBridge(n *Node) error {
 }
 
 func (n *Node) reportWebBridgeLost(resource, leaseID string) {
-	n.adapterEvents <- proto.WSMessage{
+	n.reportResourceLost(proto.WSMessage{
 		Type:     proto.WSResourceLost,
 		Device:   n.cfg.Device,
 		Resource: resource,
 		LeaseID:  leaseID,
-	}
+	})
 }

@@ -69,31 +69,48 @@ func init() {
 			{Name: "out", Flag: "out", Required: true, Schema: "string"},
 		},
 		Run: func(env *Env, args map[string]string) error {
+			// --out 是目录时明确报错，不进下载流程。
+			if fi, err := os.Stat(args["out"]); err == nil && fi.IsDir() {
+				return proto.NewError(proto.BAD_REQUEST, "out path "+args["out"]+" is a directory")
+			}
 			c := &Client{Gateway: env.Gateway, Token: env.Token}
 			resp, err := c.Stream(http.MethodGet, "/v1/files/"+url.PathEscape(args["id"]), nil, -1)
 			if err != nil {
 				return err
 			}
 			defer resp.Body.Close()
-			out, err := os.Create(args["out"])
+			// 原子落盘：先写同目录临时文件（同目录保证 rename 同文件系统），
+			// 校验通过再 rename；任何失败只删临时文件，绝不删 --out 原有文件。
+			tmp, err := os.CreateTemp(filepath.Dir(args["out"]), filepath.Base(args["out"])+".aru-tmp-*")
 			if err != nil {
 				return err
 			}
+			tmpName := tmp.Name()
+			cleanup := true
+			defer func() {
+				if cleanup {
+					_ = os.Remove(tmpName)
+				}
+			}()
 			h := sha256.New()
-			_, copyErr := io.Copy(io.MultiWriter(out, h), resp.Body)
-			closeErr := out.Close()
+			_, copyErr := io.Copy(io.MultiWriter(tmp, h), resp.Body)
+			closeErr := tmp.Close()
 			if copyErr != nil {
-				_ = os.Remove(args["out"])
 				return copyErr
 			}
 			if closeErr != nil {
-				_ = os.Remove(args["out"])
 				return closeErr
 			}
 			if got := hex.EncodeToString(h.Sum(nil)); got != resp.Header.Get("X-ARU-SHA256") {
-				_ = os.Remove(args["out"])
 				return proto.NewError(proto.FILE_HASH_MISMATCH, "downloaded file hash mismatch")
 			}
+			if err := os.Chmod(tmpName, 0o600); err != nil {
+				return err
+			}
+			if err := os.Rename(tmpName, args["out"]); err != nil {
+				return err
+			}
+			cleanup = false
 			fi, err := os.Stat(args["out"])
 			if err != nil {
 				return err

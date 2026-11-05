@@ -183,7 +183,8 @@ func (g *Gateway) dispatchCall(ctx context.Context, id *identity, waitResult boo
 
 // abandonCall 放弃等待：先非阻塞再读一次通道（结果可能已到达，deliver 与
 // 放弃存在竞态），拿到则按真实结果落库；否则标 RESULT_UNKNOWN——它不是
-// 终态，节点重连上报后由 applyCallResult 恢复成真实结果。
+// 终态，节点重连上报后由 applyCallResult 恢复成真实结果。行已被 cancel
+// 落成 FAILED(CANCELED) 时条件落库不覆盖，响应返回已取消。
 func (g *Gateway) abandonCall(sess *wsSession, dispatchID, tokenID, callID string, ch chan proto.WSMessage) (*callResponse, error) {
 	sess.unwatch(dispatchID)
 	select {
@@ -191,8 +192,12 @@ func (g *Gateway) abandonCall(sess *wsSession, dispatchID, tokenID, callID strin
 		return g.finishCall(tokenID, callID, result)
 	default:
 	}
-	if err := g.updateCall(tokenID, callID, proto.CallUnknown, "", proto.CallUnknown); err != nil {
+	updated, err := g.updateCallUnlessCanceled(tokenID, callID, proto.CallUnknown, "", proto.CallUnknown)
+	if err != nil {
 		return nil, err
+	}
+	if !updated {
+		return &callResponse{CallID: callID, Status: proto.CallFailed, Error: "CANCELED"}, nil
 	}
 	return &callResponse{CallID: callID, Status: proto.CallUnknown, Error: proto.CallUnknown}, nil
 }
@@ -215,10 +220,20 @@ func (g *Gateway) finishCall(tokenID, callID string, result proto.WSMessage) (*c
 	if status == proto.PARTIAL && len(result.Result) > proto.ResultFileThreshold {
 		storedResult = ""
 	}
-	if err := g.updateCall(tokenID, callID, status, storedResult, errText); err != nil {
+	updated, err := g.updateCallUnlessCanceled(tokenID, callID, status, storedResult, errText)
+	if err != nil {
 		return nil, err
 	}
-	expanded, err := g.expandResultFile(result.Result)
+	if !updated {
+		// 行已被 cancel 落成 FAILED(CANCELED)：迟到结果不覆盖，响应如实
+		// 返回已取消（cancel 竞态：节点回的结果先于唤醒到达）。
+		return &callResponse{CallID: callID, Status: proto.CallFailed, Error: "CANCELED"}, nil
+	}
+	user, err := g.tokenUser(tokenID)
+	if err != nil {
+		return nil, err
+	}
+	expanded, err := g.expandResultFile(result.Result, user)
 	if err != nil {
 		return nil, err
 	}
@@ -228,7 +243,11 @@ func (g *Gateway) finishCall(tokenID, callID string, result proto.WSMessage) (*c
 func (g *Gateway) callRowResponse(c *callRow) (*callResponse, error) {
 	resp := &callResponse{CallID: c.CallID, Status: c.Status}
 	if c.Result.Valid {
-		expanded, err := g.expandResultFile(json.RawMessage(c.Result.String))
+		user, err := g.tokenUser(c.TokenID)
+		if err != nil {
+			return nil, err
+		}
+		expanded, err := g.expandResultFile(json.RawMessage(c.Result.String), user)
 		if err != nil {
 			return nil, err
 		}

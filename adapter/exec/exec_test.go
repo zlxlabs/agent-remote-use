@@ -2,8 +2,11 @@ package exec
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -13,8 +16,8 @@ import (
 )
 
 func testParams(dir string, argv ...string) []byte {
-	b, _ := json.Marshal(execdecl.Params{
-		Argv: argv, LeaseDir: dir, LeaseID: "L1", DispatchID: "d_1",
+	b, _ := json.Marshal(execdecl.Internal{
+		Params: execdecl.Params{Argv: argv}, LeaseDir: dir, LeaseID: "L1", DispatchID: "d_1",
 	})
 	return b
 }
@@ -99,10 +102,9 @@ func TestInvokeStdoutOverflowGoesToFile(t *testing.T) {
 func TestInvokeTimeoutKillsProcessTree(t *testing.T) {
 	dir := t.TempDir()
 	a := New(dir)
-	b, _ := json.Marshal(execdecl.Params{
-		Argv: []string{"sh", "-c", "sleep 30 & sleep 30"}, // 子进程 + 孙进程
-		// 睡眠包装：直接用 timeout_seconds 2
-		LeaseDir: dir, LeaseID: "L1", DispatchID: "d_t1", TimeoutSeconds: 2,
+	b, _ := json.Marshal(execdecl.Internal{
+		Params:   execdecl.Params{Argv: []string{"sh", "-c", "sleep 30 & sleep 30"}, TimeoutSeconds: 2}, // 子进程 + 孙进程
+		LeaseDir: dir, LeaseID: "L1", DispatchID: "d_t1",
 	})
 	start := time.Now()
 	out, err := a.Invoke("exec", b)
@@ -125,8 +127,8 @@ func TestInvokeTimeoutKillsProcessTree(t *testing.T) {
 func TestCancelCallTerminates(t *testing.T) {
 	dir := t.TempDir()
 	a := New(dir)
-	params, _ := json.Marshal(execdecl.Params{
-		Argv: []string{"sh", "-c", "sleep 30"}, LeaseDir: dir, LeaseID: "L1", DispatchID: "d_c1",
+	params, _ := json.Marshal(execdecl.Internal{
+		Params: execdecl.Params{Argv: []string{"sh", "-c", "sleep 30"}}, LeaseDir: dir, LeaseID: "L1", DispatchID: "d_c1",
 	})
 	done := make(chan []byte, 1)
 	errCh := make(chan error, 1)
@@ -172,11 +174,11 @@ func TestCancelCallTerminates(t *testing.T) {
 func TestCleanupSessionKillsLeaseProcs(t *testing.T) {
 	dir := t.TempDir()
 	a := New(dir)
-	params1, _ := json.Marshal(execdecl.Params{
-		Argv: []string{"sh", "-c", "sleep 30"}, LeaseDir: dir, LeaseID: "L1", DispatchID: "d_k1",
+	params1, _ := json.Marshal(execdecl.Internal{
+		Params: execdecl.Params{Argv: []string{"sh", "-c", "sleep 30"}}, LeaseDir: dir, LeaseID: "L1", DispatchID: "d_k1",
 	})
-	params2, _ := json.Marshal(execdecl.Params{
-		Argv: []string{"sh", "-c", "sleep 30"}, LeaseDir: dir, LeaseID: "L2", DispatchID: "d_k2",
+	params2, _ := json.Marshal(execdecl.Internal{
+		Params: execdecl.Params{Argv: []string{"sh", "-c", "sleep 30"}}, LeaseDir: dir, LeaseID: "L2", DispatchID: "d_k2",
 	})
 	errs := make(chan error, 2)
 	go func() { _, err := a.Invoke("exec", params1); errs <- err }()
@@ -220,9 +222,11 @@ func TestCleanupSessionKillsLeaseProcs(t *testing.T) {
 func TestInvokeReplacesSecretRef(t *testing.T) {
 	dir := t.TempDir()
 	a := New(dir)
-	b, _ := json.Marshal(execdecl.Params{
-		Argv:     []string{"sh", "-c", `printf '%s' "$1"`, "sh", "aru-secret:pw"},
-		Secrets:  map[string]string{"pw": "s3cret-value"},
+	b, _ := json.Marshal(execdecl.Internal{
+		Params: execdecl.Params{
+			Argv:    []string{"sh", "-c", `printf '%s' "$1"`, "sh", "aru-secret:pw"},
+			Secrets: map[string]string{"pw": "s3cret-value"},
+		},
 		LeaseDir: dir, LeaseID: "L1", DispatchID: "d_s1",
 	})
 	out, err := a.Invoke("exec", b)
@@ -283,5 +287,161 @@ func TestLeaseProcFileWrittenOnLinux(t *testing.T) {
 	}
 	if lp.PID <= 0 {
 		t.Fatalf("lease.json pid=%d", lp.PID)
+	}
+}
+
+// security-reclaim-quarantine-oversize-stdio：进程树终止后 stdio 复制必须
+// 结束，回收等待窗口内调用必须返回；残留孙进程（脱离进程组、持有管道
+// 写端）不得让 cmd.Wait 卡住。改坏 run 的管道生命周期会红。
+func TestReclaimTerminateReturnsDespiteResidualGrandchild(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("setsid harness is unix-only")
+	}
+	dir := t.TempDir()
+	a := New(dir)
+	type outcome struct {
+		out []byte
+		err error
+	}
+	done := make(chan outcome, 1)
+	go func() {
+		defer func() {
+			if r := recover(); r != nil {
+				done <- outcome{err: fmt.Errorf("invoke panicked: %v", r)}
+			}
+		}()
+		out, err := a.Invoke("exec", testParams(dir, "sh", "-c", "setsid sleep 100 & wait"))
+		done <- outcome{out: out, err: err}
+	}()
+	// 等进程登记（Invoke 启动进程后注册 running）。
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		a.mu.Lock()
+		registered := len(a.running)
+		a.mu.Unlock()
+		if registered == 1 {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	a.mu.Lock()
+	registered := len(a.running)
+	a.mu.Unlock()
+	if registered != 1 {
+		t.Fatal("exec process never registered")
+	}
+
+	// 回收：终止进程树（孙进程 setsid 脱离组存活、持有 stdout 写端）。
+	start := time.Now()
+	if err := a.CleanupSession("L1", "exec"); err != nil {
+		t.Fatal(err)
+	}
+	var res outcome
+	select {
+	case res = <-done:
+	case <-time.After(15 * time.Second):
+		t.Fatal("invoke did not return within the reclaim wait window")
+	}
+	// SIGKILL 后进程即死，调用只差管道收尾：必须在秒级窗口内返回，
+	// 不能卡住回收（旧实现等 stdio EOF 到 10 秒兜底）。
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		t.Fatalf("invoke returned too late after reclaim: %v", elapsed)
+	}
+	if res.err != nil {
+		t.Fatalf("reclaim must not panic or error with a residual grandchild: %v", res.err)
+	}
+	var r execdecl.Result
+	if err := json.Unmarshal(res.out, &r); err != nil {
+		t.Fatal(err, string(res.out))
+	}
+	// 现场还原：显式终止残留孙进程（setsid 脱离了进程组，回收杀不到它）。
+	if err := exec.Command("pkill", "-f", "sleep 100").Run(); err != nil {
+		t.Logf("pkill residual grandchild: %v", err)
+	}
+	pollDeadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(pollDeadline) {
+		if err := exec.Command("pgrep", "-f", "sleep 100").Run(); err != nil {
+			return
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	t.Fatal("residual grandchild outlived the test window")
+}
+
+// security-reclaim-quarantine-oversize-stdio 回归（P1）：cmd.Wait 返回后
+// 必须等复制 goroutine 读到 EOF（宽限期 stdioGrace）再收管道——立即关读端
+// 会把还在管道里的 stdout 静默丢掉（结果错但不报错）。
+// 短命令循环 ≥200 次，每次断言 stdout 逐字节完整。
+// 改坏 run 的 stdio 等待（Wait 返回后立即关读端）会红。
+func TestInvokeStdoutCompleteAcrossRepeatedInvocations(t *testing.T) {
+	dir := t.TempDir()
+	a := New(dir)
+	for i := 0; i < 200; i++ {
+		want := fmt.Sprintf("hello-%04d", i)
+		out, err := a.Invoke("exec", testParams(dir, "printf", want))
+		if err != nil {
+			t.Fatalf("iteration %d: %v", i, err)
+		}
+		var res execdecl.Result
+		if err := json.Unmarshal(out, &res); err != nil {
+			t.Fatalf("iteration %d: %v (%s)", i, err, out)
+		}
+		if res.Stdout != want {
+			t.Fatalf("iteration %d stdout truncated: got %q want %q", i, res.Stdout, want)
+		}
+	}
+}
+
+// 超 StreamCap 的输出总量守恒：stdout 前 StreamCap 字节 + 溢出文件长度
+// 等于子进程写出的总字节数。改坏 run 的 stdio 等待会红（截断后总量缺失）。
+func TestInvokeOversizeStdoutTotalsMatch(t *testing.T) {
+	dir := t.TempDir()
+	a := New(dir)
+	const total = 1049088 // StreamCap + 512
+	out, err := a.Invoke("exec", testParams(dir, "sh", "-c", "head -c 1049088 /dev/zero | tr '\\0' A"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var res execdecl.Result
+	if err := json.Unmarshal(out, &res); err != nil {
+		t.Fatal(err, string(out))
+	}
+	if res.StdoutBytes != total {
+		t.Fatalf("stdout_bytes=%d want %d (copy raced the pipe close)", res.StdoutBytes, total)
+	}
+	if int64(len(res.Stdout)) != execdecl.StreamCap {
+		t.Fatalf("inline stdout len=%d want %d", len(res.Stdout), execdecl.StreamCap)
+	}
+	overflow, err := os.ReadFile(res.StdoutOverflow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if int64(len(overflow)) != total-execdecl.StreamCap {
+		t.Fatalf("overflow len=%d want %d (total must equal what the child wrote)", len(overflow), total-execdecl.StreamCap)
+	}
+}
+
+// 正常退出但有后台孙进程持 stdout：子进程先退出，孙进程在之后写出尾部
+// 内容并持写端到退出。调用必须在宽限期加余量内返回，且孙进程写的内容
+// 已捕获。改坏 run 的 stdio 等待（立即关读端）会红（尾部内容必丢）。
+func TestInvokeCapturesOutputAfterChildExitFromHoldingGrandchild(t *testing.T) {
+	dir := t.TempDir()
+	a := New(dir)
+	start := time.Now()
+	out, err := a.Invoke("exec", testParams(dir, "sh", "-c",
+		`echo early; setsid sh -c 'sleep 0.7; echo late-from-grandchild' & exit 0`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	elapsed := time.Since(start)
+	var res execdecl.Result
+	if err := json.Unmarshal(out, &res); err != nil {
+		t.Fatal(err, string(out))
+	}
+	if !strings.Contains(res.Stdout, "early") || !strings.Contains(res.Stdout, "late-from-grandchild") {
+		t.Fatalf("grandchild output must be captured even though it is written after the child exits, got %q", res.Stdout)
+	}
+	if elapsed > stdioGrace+2*time.Second {
+		t.Fatalf("invoke must return within the grace window plus margin, took %v", elapsed)
 	}
 }

@@ -2,8 +2,7 @@ package gateway
 
 import (
 	"encoding/json"
-	"os"
-	"path/filepath"
+	"io"
 
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
@@ -90,19 +89,39 @@ func (g *Gateway) checkFileRefs(id *identity, resource, tool string, params json
 }
 
 // expandResultFile 把超限结果的 {"result_file":"<id>"} 引用展开成文件内容。
-func (g *Gateway) expandResultFile(r json.RawMessage) (json.RawMessage, error) {
+// 只展开归属同一 User 的文件（call/token/User 一致即可），跨 User 引用原样
+// 保留文件 ID 不展开——上游输出可能构造引用读取他人文件；超过 WS 单条上限
+// 的文件同样不整读，返回引用。
+func (g *Gateway) expandResultFile(r json.RawMessage, user string) (json.RawMessage, error) {
 	var ref struct {
 		ResultFile string `json:"result_file"`
 	}
 	if err := json.Unmarshal(r, &ref); err != nil || ref.ResultFile == "" {
 		return r, nil
 	}
-	if _, err := g.getFile(ref.ResultFile); err != nil {
-		return nil, err
-	}
-	data, err := os.ReadFile(filepath.Join(g.filesDir(), ref.ResultFile))
+	f, err := g.getFile(ref.ResultFile)
 	if err != nil {
 		return nil, err
+	}
+	if f.UserID != user {
+		proto.Log("-", "-", "-", "result_file "+ref.ResultFile+" belongs to another user, not expanded")
+		return r, nil
+	}
+	if f.Size > proto.MaxWSMessage {
+		return r, nil
+	}
+	file, err := g.openFileContent(f.ID)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	data, err := io.ReadAll(io.LimitReader(file, proto.MaxWSMessage+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > proto.MaxWSMessage {
+		// 行上 size 与实际内容不一致时以实际为准：超限不展开。
+		return r, nil
 	}
 	return json.RawMessage(data), nil
 }

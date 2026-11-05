@@ -2,6 +2,7 @@ package node
 
 import (
 	"encoding/json"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -104,14 +105,17 @@ func TestExecAuthorizeSubstitutesFileRefBeforeUpstream(t *testing.T) {
 		t.Fatal("upstream never invoked")
 	}
 	var p struct {
-		Argv     []string `json:"argv"`
-		LeaseDir string   `json:"_lease_dir"`
-		LeaseID  string   `json:"_lease_id"`
+		Params struct {
+			Argv []string `json:"argv"`
+		} `json:"params"`
+		LeaseDir string `json:"lease_dir"`
+		LeaseID  string `json:"lease_id"`
 	}
 	if err := json.Unmarshal(rec.params, &p); err != nil {
 		t.Fatal(err, string(rec.params))
 	}
-	if len(p.Argv) != 2 || !strings.HasPrefix(p.Argv[1], p.LeaseDir) || !strings.Contains(p.Argv[1], "app.bin") {
+	argv := p.Params.Argv
+	if len(argv) != 2 || !strings.HasPrefix(argv[1], p.LeaseDir) || !strings.Contains(argv[1], "app.bin") {
 		t.Fatalf("argv file ref not substituted to lease-dir path: %+v", p)
 	}
 	if p.LeaseID != "L1" {
@@ -159,4 +163,51 @@ func (c *cancelSpy) CancelCall(dispatchID string) bool {
 		close(c.Cancelled)
 	}
 	return true
+}
+
+// correctness-exec-lease-dir-overwrite：调用方在 params 里传 lease_dir 不得
+// 覆盖工作目录——始终用租约目录（execdecl.Params 不从调用方 JSON 读内部
+// 字段）。跨边界断言：进程实际 cwd（pwd 输出）是租约目录。
+// 改坏 prepareExec 的租约目录覆盖会红。
+func TestExecCallerCannotOverwriteLeaseDir(t *testing.T) {
+	n := newExecNodeForTest(t, true, "http://127.0.0.1:1", nil)
+	grantExecLease(n, "L1", true)
+	resp := n.handleCall(proto.WSMessage{
+		CallID: "c_ld", DispatchID: "d_ld", LeaseID: "L1", Resource: "exec", Tool: "exec",
+		Params: json.RawMessage(`{"argv":["sh","-c","pwd"],"lease_dir":"/tmp/aru-evil-dir","_lease_dir":"/tmp/aru-evil-dir"}`),
+	})
+	if resp.Status == proto.CallFailed {
+		t.Fatalf("call failed: %s", resp.Error)
+	}
+	var res struct {
+		Stdout string `json:"stdout"`
+	}
+	if err := json.Unmarshal(resp.Result, &res); err != nil {
+		t.Fatal(err, string(resp.Result))
+	}
+	want := filepath.Join(n.cfg.DataDir, "leases", "L1")
+	if got := strings.TrimSpace(res.Stdout); got != want {
+		t.Fatalf("exec cwd must stay the lease dir, got %q want %q", got, want)
+	}
+}
+
+// security-exec-secrets-validate-before-fetch：先校验全部 secret 引用再拉
+// 文件——注定被拒的调用不触发下载。argv 里文件引用在前、缺失 secret 在后，
+// 拒绝时假网关的下载计数必须为 0。改坏 prepareExec 的校验顺序会红。
+func TestExecSecretsValidatedBeforeFetch(t *testing.T) {
+	fg := newFakeGateway(t)
+	fg.setFile([]byte("DATA"), "app.bin")
+	rec := &recordingExec{adapter: exec.New(t.TempDir())}
+	n := newExecNodeForTest(t, true, fg.srv.URL, rec)
+	grantExecLease(n, "L1", true)
+	resp := n.handleCall(proto.WSMessage{
+		CallID: "c_sec", DispatchID: "d_sec", LeaseID: "L1", Resource: "exec", Tool: "exec",
+		Params: json.RawMessage(`{"argv":["app","aru-file:f_x","aru-secret:token"]}`),
+	})
+	if resp.Status != proto.CallFailed || !strings.HasPrefix(resp.Error, proto.BAD_REQUEST) {
+		t.Fatalf("missing secret value must reject the call, got %s (%s)", resp.Status, resp.Error)
+	}
+	if got := fg.fetchCount(); got != 0 {
+		t.Fatalf("rejected call must not fetch input files, fetches=%d", got)
+	}
 }
