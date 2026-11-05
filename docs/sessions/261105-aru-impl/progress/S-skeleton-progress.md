@@ -13,3 +13,10 @@
 - 本段结论：六处接缝已落地（decl 分层、node 流水线、路由注册表、迁移编号段、client 操作表、纯 lease）。`make lint` 与 `make test` 退出码 0。端到端走真实 `aru` 二进制申请、回显调用、归还。
 - 关键决策与已否决方案：sqlite 钉在 `modernc.org/sqlite v1.59.0`（v1.60+ 要 go 1.26，镜像是 1.25）。lease 纯函数吃活跃列表，不双写内存机。节点重连是卡面要求，不是调用重发。否决给 listen/data-dir 设默认值。
 - 下一步唯一动作：小步提交并做 CALL_ID_CONFLICT 红验、e2e/重连 -race 连跑 5 次。
+
+## 2026-11-05 红验与连跑
+
+- 当前阶段：implementing
+- 本段结论：CALL_ID_CONFLICT 红验转红为 `POST /v1/calls status=200 want=409`（断言对比，非编译错误）。声明分层检查在网关 import `adapter/echo` 时打印该包并退出 1。e2e 与重连 -race count=5 全 PASS。
+- 关键决策与已否决方案：红验只改 `existing.ParamsHash != ph` 那一行谓词为 `false && ...`，还原同一行，不用 checkout 整文件。
+- 下一步唯一动作：提交 AGENTS/README，跑 scope check，写报告并 push。
