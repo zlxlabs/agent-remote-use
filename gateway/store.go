@@ -17,8 +17,8 @@ type deviceRow struct {
 	Status          string
 	Platform        string
 	// Tags 以逗号分隔存储；标签值不含逗号与空白（写入时校验）。
-	Tags     string
-	LastSeen sql.NullInt64
+	Tags      string
+	LastSeen  sql.NullInt64
 	CreatedAt int64
 }
 
@@ -110,7 +110,7 @@ func (g *Gateway) markOffline(name string) error {
 }
 
 func (g *Gateway) listDevices() ([]deviceRow, error) {
-	rows, err := g.db.Query(`SELECT `+deviceColumns+` FROM devices ORDER BY name`)
+	rows, err := g.db.Query(`SELECT ` + deviceColumns + ` FROM devices ORDER BY name`)
 	if err != nil {
 		return nil, err
 	}

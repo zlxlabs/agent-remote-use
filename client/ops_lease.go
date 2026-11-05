@@ -40,7 +40,9 @@ func init() {
 		Name: "lease.acquire",
 		Use:  "lease acquire",
 		Params: []Param{
-			{Name: "device", Flag: "device", Required: true, Schema: "string"},
+			{Name: "device", Flag: "device", Schema: "string"},
+			{Name: "platform", Flag: "platform", Schema: "string"},
+			{Name: "tag", Flag: "tag", Schema: "string"},
 			{Name: "desktop", Flag: "desktop", Schema: "bool"},
 			{Name: "browser", Flag: "browser", Schema: "string"},
 			{Name: "resource", Flag: "resource", Schema: "string"},
@@ -48,6 +50,13 @@ func init() {
 			{Name: "wait", Flag: "wait", Schema: "string"},
 		},
 		Run: func(env *Env, args map[string]string) error {
+			// 设备选择器：设备名、平台或标签三选一。
+			if args["device"] == "" && args["platform"] == "" && args["tag"] == "" {
+				return proto.NewError(proto.BAD_REQUEST, "one of --device, --platform, --tag required")
+			}
+			if args["device"] != "" && (args["platform"] != "" || args["tag"] != "") {
+				return proto.NewError(proto.BAD_REQUEST, "--device cannot be combined with --platform or --tag")
+			}
 			resources := []string{}
 			if args["desktop"] != "" {
 				resources = append(resources, lease.ResourceDesktop)
@@ -67,7 +76,16 @@ func init() {
 			if err != nil {
 				return err
 			}
-			body := map[string]any{"device": args["device"], "resources": resources}
+			body := map[string]any{"resources": resources}
+			if args["device"] != "" {
+				body["device"] = args["device"]
+			}
+			if args["platform"] != "" {
+				body["platform"] = args["platform"]
+			}
+			if tags := splitList(args["tag"]); len(tags) > 0 {
+				body["tags"] = tags
+			}
 			if ttl > 0 {
 				body["ttl_seconds"] = int64(ttl / time.Second)
 			}
