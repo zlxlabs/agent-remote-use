@@ -41,3 +41,9 @@
 - 本段结论：修正文件回收测试的异步时序后，最终 `make lint test` 再次退出码为 0；`cmd/aru` 全链路文件 E2E、各包 race tests、三平台构建与 vet 均通过。
 - 关键决策与已否决方案：重用既有 `waitResourceClean` 作为测试同步点，不引入生产重试或更改回收时序。
 - 下一步唯一动作：写入完整报告并核实远端分支和最终工作区状态。
+
+## E2E 回收完成后再申请资源
+- 当前阶段：收尾
+- 本段结论：`TestE2EMultiResourceAndPartialRelease` 全量归还后改用 `waitAvailableAgain`，复用 B 的 token 等 `browser:work` 真正可授予，并确认得到新 lease id。缓存清除后 `make test` 连跑三次均退出码 0：#1 `cmd/aru` 23.810s、gateway 14.323s；#2 22.247s、13.213s；#3 22.952s、13.514s。
+- 关键决策与已否决方案：仅改测试，不 sleep、不改生产回收时序。136/229/254 是已排队 waiter；tail 107/199 与 file 218 释放后没有再申请；e2e 122 与 MCP 207-209 已使用 `--wait`；gateway 测试的相关重申请已用 `wait_seconds`、队列等待或 `waitResourceClean`。
+- 下一步唯一动作：提交测试与进度记录，推送分支并写最终报告。
