@@ -8,15 +8,20 @@ func init() {
 			{Name: "kind", Flag: "kind", Required: true, Schema: "string"},
 			{Name: "user", Flag: "user", Schema: "string"},
 			{Name: "resources", Flag: "resources", Schema: "string"},
+			{Name: "capabilities", Flag: "capabilities", Schema: "string"},
 		},
 		Run: func(env *Env, args map[string]string) error {
 			var out map[string]any
 			c := &Client{Gateway: env.Gateway, Token: env.Token}
-			if err := c.Do("POST", "/v1/admin/tokens", map[string]string{
+			body := map[string]string{
 				"kind":      args["kind"],
 				"user":      args["user"],
 				"resources": args["resources"],
-			}, &out); err != nil {
+			}
+			if args["capabilities"] != "" {
+				body["capabilities"] = args["capabilities"]
+			}
+			if err := c.Do("POST", "/v1/admin/tokens", body, &out); err != nil {
 				return err
 			}
 			return printJSON(env, out)

@@ -132,9 +132,10 @@ func handleDeviceClear(g *Gateway, _ *identity, w http.ResponseWriter, r *http.R
 
 func handleTokenCreate(g *Gateway, _ *identity, w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Kind      string `json:"kind"`
-		User      string `json:"user"`
-		Resources string `json:"resources"`
+		Kind         string `json:"kind"`
+		User         string `json:"user"`
+		Resources    string `json:"resources"`
+		Capabilities string `json:"capabilities"`
 	}
 	if err := readJSON(r, &req); err != nil {
 		writeErr(w, err)
@@ -144,11 +145,17 @@ func handleTokenCreate(g *Gateway, _ *identity, w http.ResponseWriter, r *http.R
 		writeErr(w, proto.NewError(proto.BAD_REQUEST, "kind must be agent or admin"))
 		return
 	}
+	caps, err := parseCapabilities(req.Capabilities)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
 	plain, rec, err := newToken(req.Kind, req.User, "")
 	if err != nil {
 		writeErr(w, err)
 		return
 	}
+	rec.capabilities = caps
 	if req.Kind == proto.KindAgent {
 		rec.resources, err = parseResourceGrants(req.Resources)
 		if err != nil {
@@ -161,10 +168,11 @@ func handleTokenCreate(g *Gateway, _ *identity, w http.ResponseWriter, r *http.R
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"id":    rec.id,
-		"kind":  rec.kind,
-		"token": plain,
-		"user":  rec.user,
+		"id":           rec.id,
+		"kind":         rec.kind,
+		"token":        plain,
+		"user":         rec.user,
+		"capabilities": capabilitiesString(rec.capabilities),
 	})
 }
 
