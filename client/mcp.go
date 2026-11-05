@@ -81,6 +81,8 @@ func mcpToolName(op Op) string {
 	switch op.Name {
 	case "call":
 		return "device_call"
+	case "call result":
+		return "call_result"
 	case "status":
 		return "device_status"
 	default:
