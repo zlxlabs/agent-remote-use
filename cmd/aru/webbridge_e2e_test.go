@@ -1,0 +1,283 @@
+package main
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+)
+
+func TestWebBridgeDaemonLossQuarantinesUntilAdminClear(t *testing.T) {
+	dir := t.TempDir()
+	admin := strings.TrimSpace(string(runCLI(t, aruBin, "gateway", "init", "--data-dir", dir)))
+	gw := exec.Command(aruBin, "gateway", "run", "--listen", "127.0.0.1:0", "--data-dir", dir)
+	addr := startAndWait(t, gw, "listening on ")
+	gwURL := "http://" + addr
+
+	agentRaw := runCLI(t, aruBin, "admin", "token", "create", "--kind", "agent", "--user", "webbridge-e2e",
+		"--resources", "mac1:browser:work,mac1:browser:personal", "--gateway", gwURL, "--token", admin)
+	var agent struct {
+		Token string `json:"token"`
+	}
+	if err := json.Unmarshal(agentRaw, &agent); err != nil {
+		t.Fatal(err, string(agentRaw))
+	}
+	deviceRaw := runCLI(t, aruBin, "admin", "device", "add", "--name", "mac1", "--gateway", gwURL, "--token", admin)
+	var device struct {
+		Token string `json:"token"`
+	}
+	if err := json.Unmarshal(deviceRaw, &device); err != nil {
+		t.Fatal(err, string(deviceRaw))
+	}
+
+	fake := filepath.Join(t.TempDir(), "fake-webbridge")
+	if out, err := exec.Command("go", "build", "-o", fake, "../../testdata/fake_webbridge").CombinedOutput(); err != nil {
+		t.Fatalf("build fake WebBridge: %v\n%s", err, out)
+	}
+	nodeDir := t.TempDir()
+	captures := map[string]string{
+		"work":     filepath.Join(t.TempDir(), "work.jsonl"),
+		"personal": filepath.Join(t.TempDir(), "personal.jsonl"),
+	}
+	profiles := []struct {
+		Name    string   `json:"name"`
+		Port    int      `json:"port"`
+		Command string   `json:"command"`
+		Args    []string `json:"args"`
+	}{
+		{Name: "work", Command: fake, Args: []string{"--capture", captures["work"]}},
+		{Name: "personal", Command: fake, Args: []string{"--capture", captures["personal"]}},
+	}
+	config, err := json.Marshal(struct {
+		Profiles any `json:"profiles"`
+	}{Profiles: profiles})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(nodeDir, "webbridge.json"), config, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	node := exec.Command(aruBin, "node", "run", "--gateway", gwURL, "--token", device.Token,
+		"--device", "mac1", "--data-dir", nodeDir)
+	node.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	node.Stdout, node.Stderr = os.Stdout, os.Stderr
+	if err := node.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if node.Process != nil {
+			_ = syscall.Kill(-node.Process.Pid, syscall.SIGKILL)
+			_, _ = node.Process.Wait()
+		}
+	})
+	waitCLIStatus(t, gwURL, admin, "mac1", "online")
+
+	leaseIDs := make(map[string]string)
+	for _, profile := range []string{"work", "personal"} {
+		leaseRaw := runCLI(t, aruBin, "lease", "acquire", "--device", "mac1", "--browser", profile,
+			"--gateway", gwURL, "--token", agent.Token)
+		var lease struct {
+			LeaseID string `json:"lease_id"`
+		}
+		if err := json.Unmarshal(leaseRaw, &lease); err != nil {
+			t.Fatal(err, string(leaseRaw))
+		}
+		leaseIDs[profile] = lease.LeaseID
+		content := []byte(profile + "-upload-content")
+		src := filepath.Join(t.TempDir(), "upload.bin")
+		if err := os.WriteFile(src, content, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		putRaw := runCLI(t, aruBin, "file", "put", src, "--lease", lease.LeaseID,
+			"--resource", "browser:"+profile, "--gateway", gwURL, "--token", agent.Token)
+		var put struct {
+			FileID string `json:"file_id"`
+		}
+		if err := json.Unmarshal(putRaw, &put); err != nil {
+			t.Fatal(err, string(putRaw))
+		}
+		callRaw := runCLI(t, aruBin, "call", "--lease", lease.LeaseID,
+			"--resource", "browser:"+profile, "--tool", "upload",
+			"--params", `{"files":"aru-file:`+put.FileID+`"}`, "--call-id", "c_webbridge_"+profile,
+			"--gateway", gwURL, "--token", agent.Token)
+		var call struct {
+			Status string `json:"status"`
+			Error  string `json:"error"`
+		}
+		if err := json.Unmarshal(callRaw, &call); err != nil {
+			t.Fatal(err, string(callRaw))
+		}
+		if call.Status != "SUCCEEDED" {
+			t.Fatalf("profile=%s call status=%s error=%s body=%s", profile, call.Status, call.Error, callRaw)
+		}
+		var received struct {
+			Command string `json:"command"`
+			Session string `json:"session"`
+			Files   string `json:"files"`
+		}
+		body, err := os.ReadFile(captures[profile])
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal([]byte(strings.TrimSpace(string(body))), &received); err != nil {
+			t.Fatalf("profile=%s actual POST /command body %s: %v", profile, body, err)
+		}
+		if received.Command != "upload" || received.Session != lease.LeaseID+":"+profile {
+			t.Fatalf("profile=%s producer payload command=%q session=%q", profile, received.Command, received.Session)
+		}
+		wantPath := filepath.Join(nodeDir, "leases", lease.LeaseID, "files", put.FileID, "upload.bin")
+		if received.Files != wantPath || !filepath.IsAbs(received.Files) {
+			t.Fatalf("profile=%s producer upload path=%q want %q", profile, received.Files, wantPath)
+		}
+		got, err := os.ReadFile(received.Files)
+		if err != nil {
+			t.Fatal(err)
+		}
+		gotSHA, wantSHA := sha256.Sum256(got), sha256.Sum256(content)
+		if gotSHA != wantSHA {
+			t.Fatalf("profile=%s received file SHA-256=%s want=%s", profile, hex.EncodeToString(gotSHA[:]), hex.EncodeToString(wantSHA[:]))
+		}
+	}
+	page, err := os.ReadFile(filepath.Join("..", "..", "testdata", "webbridge-upload.html"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(page), "crypto.subtle.digest('SHA-256'") || !strings.Contains(string(page), "file.size") {
+		t.Fatal("project upload page must display file size and SHA-256")
+	}
+
+	workMeta := captures["work"] + ".env"
+	oldPID := readFakeDaemonPID(t, workMeta)
+	process, err := os.FindProcess(oldPID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	waitWebBridgeResourceState(t, gwURL, admin, "mac1", "browser:work", "quarantined")
+	lostLease := runExpectFail(t, aruBin, "call", "--lease", leaseIDs["work"], "--resource", "browser:work",
+		"--tool", "screenshot", "--params", `{}`, "--call-id", "c_webbridge_lost",
+		"--gateway", gwURL, "--token", agent.Token)
+	if !strings.Contains(string(lostLease), "LEASE_EXPIRED") {
+		t.Fatalf("lost lease call must return LEASE_EXPIRED, got %s", lostLease)
+	}
+	waitWebBridgeReady(t, workMeta, oldPID)
+	waitWebBridgeResourceState(t, gwURL, admin, "mac1", "browser:work", "quarantined")
+	waitWebBridgeResourceState(t, gwURL, admin, "mac1", "browser:personal", "")
+
+	clearRaw := runCLI(t, aruBin, "admin", "device", "clear", "--name", "mac1", "--gateway", gwURL, "--token", admin)
+	if !strings.Contains(string(clearRaw), "browser:work") {
+		t.Fatalf("admin clear did not target quarantined profile: %s", clearRaw)
+	}
+	waitWebBridgeResourceState(t, gwURL, admin, "mac1", "browser:work", "")
+	newLease := waitAvailableAgain(t, gwURL, agent.Token, "mac1", "browser:work")
+	runCLI(t, aruBin, "lease", "release", "--lease", newLease, "--gateway", gwURL, "--token", agent.Token)
+	runCLI(t, aruBin, "lease", "release", "--lease", leaseIDs["personal"], "--gateway", gwURL, "--token", agent.Token)
+}
+
+func waitWebBridgeResourceState(t *testing.T, gwURL, admin, device, resource, want string) {
+	t.Helper()
+	deadline := time.NewTimer(25 * time.Second)
+	defer deadline.Stop()
+	tick := time.NewTicker(100 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		out, err := exec.Command(aruBin, "status", "--gateway", gwURL, "--token", admin).CombinedOutput()
+		if err == nil {
+			var status struct {
+				Devices []struct {
+					Name      string `json:"name"`
+					Resources []struct {
+						Resource string `json:"resource"`
+						State    string `json:"state"`
+					} `json:"resources"`
+				} `json:"devices"`
+			}
+			if json.Unmarshal(out, &status) == nil {
+				for _, d := range status.Devices {
+					if d.Name != device {
+						continue
+					}
+					got := ""
+					for _, r := range d.Resources {
+						if r.Resource == resource {
+							got = r.State
+						}
+					}
+					if got == want {
+						return
+					}
+				}
+			}
+		}
+		select {
+		case <-deadline.C:
+			t.Fatalf("resource %s state never became %q", resource, want)
+		case <-tick.C:
+		}
+	}
+}
+
+func readFakeDaemonPID(t *testing.T, metadataPath string) int {
+	t.Helper()
+	body, err := os.ReadFile(metadataPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var metadata struct {
+		PID string `json:"pid"`
+	}
+	if err := json.Unmarshal(body, &metadata); err != nil {
+		t.Fatal(err)
+	}
+	pid, err := strconv.Atoi(metadata.PID)
+	if err != nil || pid <= 0 {
+		t.Fatalf("fake daemon pid=%q err=%v", metadata.PID, err)
+	}
+	return pid
+}
+
+func waitWebBridgeReady(t *testing.T, metadataPath string, oldPID int) {
+	t.Helper()
+	deadline := time.NewTimer(20 * time.Second)
+	defer deadline.Stop()
+	tick := time.NewTicker(50 * time.Millisecond)
+	defer tick.Stop()
+	client := &http.Client{Timeout: time.Second}
+	for {
+		body, err := os.ReadFile(metadataPath)
+		if err == nil {
+			var metadata struct {
+				PID  string `json:"pid"`
+				Port string `json:"port"`
+			}
+			if json.Unmarshal(body, &metadata) == nil {
+				pid, _ := strconv.Atoi(metadata.PID)
+				if pid > 0 && pid != oldPID {
+					resp, err := client.Get("http://127.0.0.1:" + metadata.Port + "/health")
+					if err == nil {
+						_ = resp.Body.Close()
+						if resp.StatusCode == http.StatusOK {
+							return
+						}
+					}
+				}
+			}
+		}
+		select {
+		case <-deadline.C:
+			t.Fatal("WebBridge daemon did not restart and become healthy")
+		case <-tick.C:
+		}
+	}
+}

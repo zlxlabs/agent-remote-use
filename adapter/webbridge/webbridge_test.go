@@ -1,0 +1,346 @@
+package webbridge
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/zlxlabs/agent-remote-use/proto"
+)
+
+func TestBindSessionUsesLeaseAndProfile(t *testing.T) {
+	got, err := BindSession([]byte(`{"url":"https://example.org"}`), "lease-1", "work")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var params map[string]json.RawMessage
+	if err := json.Unmarshal(got, &params); err != nil {
+		t.Fatal(err)
+	}
+	var session string
+	if err := json.Unmarshal(params["session"], &session); err != nil {
+		t.Fatal(err)
+	}
+	if session != "lease-1:work" {
+		t.Fatalf("session=%q want lease-1:work", session)
+	}
+	if _, err := BindSession([]byte(`{"session":"forged"}`), "lease-1", "work"); !proto.Is(err, proto.BAD_REQUEST) {
+		t.Fatalf("caller-provided session error=%v want BAD_REQUEST", err)
+	}
+	if _, err := BindSession([]byte(`[]`), "lease-1", "work"); !proto.Is(err, proto.BAD_REQUEST) {
+		t.Fatalf("non-object params error=%v want BAD_REQUEST", err)
+	}
+}
+
+func TestWebBridgeFileFieldDeclarations(t *testing.T) {
+	adapter, err := New(Config{DataDir: t.TempDir(), Profile: Profile{Name: "work", Command: "fake"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	decl := adapter.Decl()
+	fields := make(map[string]proto.FileFieldDecl, len(decl.Actions))
+	for _, action := range decl.Actions {
+		fields[action.Name] = action.FileFields
+	}
+	if got := fields["upload"].Input; len(got) != 1 || got[0] != "files" {
+		t.Fatalf("upload input file fields=%v want [files]", got)
+	}
+	for _, action := range []string{"screenshot", "save_as_pdf"} {
+		if got := fields[action].Output; len(got) != 1 || got[0] != "path" {
+			t.Errorf("%s output file fields=%v want [path]", action, got)
+		}
+	}
+	for _, name := range []string{"evaluate", "wait"} {
+		action, ok := declaredAction(name)
+		if !ok || !action.Abortable {
+			t.Errorf("%s must be declared abortable, action=%+v found=%v", name, action, ok)
+		}
+	}
+	for _, action := range []string{"attach_tab", "list_browser_tabs", "cdp"} {
+		if _, ok := declaredAction(action); ok {
+			t.Errorf("action %q must not be declared", action)
+		}
+	}
+}
+
+func TestInvokeNavigateReturnsInvalidURL(t *testing.T) {
+	adapter, err := New(Config{DataDir: t.TempDir(), Profile: Profile{Name: "work", Command: "not-started"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = adapter.Invoke("navigate", []byte(`{"session":"L1:work","url":"http://127.0.0.1/"}`))
+	if !proto.Is(err, proto.INVALID_URL) {
+		t.Fatalf("navigate loopback error=%v want INVALID_URL", err)
+	}
+}
+
+func TestProfileFromResource(t *testing.T) {
+	for _, c := range []struct {
+		resource string
+		profile  string
+		ok       bool
+	}{
+		{resource: "browser:work", profile: "work", ok: true},
+		{resource: "browser:", ok: false},
+		{resource: "browser:bad/name", ok: false},
+		{resource: "desktop", ok: false},
+	} {
+		got, ok := ProfileFromResource(c.resource)
+		if got != c.profile || ok != c.ok {
+			t.Errorf("ProfileFromResource(%q)=(%q,%v) want (%q,%v)", c.resource, got, ok, c.profile, c.ok)
+		}
+	}
+}
+
+func TestNavigateRejectsUnsafeURLs(t *testing.T) {
+	lookup := func(_ context.Context, _, host string) ([]net.IP, error) {
+		switch host {
+		case "loopback.example":
+			return []net.IP{net.ParseIP("127.0.0.1")}, nil
+		case "linklocal.example":
+			return []net.IP{net.ParseIP("169.254.10.2")}, nil
+		case "public.example":
+			return []net.IP{net.ParseIP("203.0.113.8")}, nil
+		default:
+			return nil, os.ErrNotExist
+		}
+	}
+	for _, raw := range []string{
+		"file:///etc/passwd",
+		"http://127.0.0.1/",
+		"https://[::1]/",
+		"http://169.254.1.1/",
+		"http://localhost/",
+		"http://loopback.example/",
+		"https://linklocal.example/",
+		"http://user@public.example/",
+		"not a URL",
+	} {
+		if err := validateURL(context.Background(), raw, lookup); !proto.Is(err, proto.INVALID_URL) {
+			t.Errorf("validateURL(%q) error=%v want INVALID_URL", raw, err)
+		}
+	}
+	if err := validateURL(context.Background(), "https://public.example/path", lookup); err != nil {
+		t.Fatalf("public URL rejected: %v", err)
+	}
+	if err := validateURL(context.Background(), "https://unknown.example/", lookup); !proto.Is(err, proto.INVALID_URL) {
+		t.Fatalf("unresolved host error=%v want INVALID_URL", err)
+	}
+}
+
+func TestAdapterPostsActualCommandPayloadToProfileDaemon(t *testing.T) {
+	capture := filepath.Join(t.TempDir(), "request.json")
+	t.Setenv("ARU_TEST_WEBBRIDGE_HELPER", "1")
+	t.Setenv("ARU_TEST_WEBBRIDGE_CAPTURE", capture)
+	adapter, err := New(Config{
+		DataDir: t.TempDir(),
+		Profile: Profile{Name: "work", Port: 0, Command: os.Args[0], Args: []string{"-test.run=^TestWebBridgeFakeDaemonProcess$"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := adapter.Close(); err != nil {
+			t.Errorf("stop fake WebBridge: %v", err)
+		}
+	})
+	if err := adapter.Start(); err != nil {
+		t.Fatal(err)
+	}
+
+	params, err := BindSession([]byte(`{"files":"/lease/L1/file.bin"}`), "L1", "work")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := adapter.Invoke("upload", params); err != nil {
+		t.Fatal(err)
+	}
+	body, err := os.ReadFile(capture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var received map[string]json.RawMessage
+	if err := json.Unmarshal(body, &received); err != nil {
+		t.Fatalf("actual POST /command body=%s: %v", body, err)
+	}
+	var command, session, files string
+	for key, dst := range map[string]*string{"command": &command, "session": &session, "files": &files} {
+		if err := json.Unmarshal(received[key], dst); err != nil {
+			t.Fatalf("body field %s: %v", key, err)
+		}
+	}
+	if command != "upload" || session != "L1:work" || files != "/lease/L1/file.bin" {
+		t.Fatalf("actual upstream body command=%q session=%q files=%q", command, session, files)
+	}
+	if _, err := adapter.Invoke("attach_tab", params); !proto.Is(err, proto.BAD_REQUEST) {
+		t.Fatalf("undeclared attach_tab error=%v want BAD_REQUEST", err)
+	}
+	if _, err := adapter.Invoke("list_browser_tabs", params); !proto.Is(err, proto.BAD_REQUEST) {
+		t.Fatalf("undeclared list_browser_tabs error=%v want BAD_REQUEST", err)
+	}
+	if _, err := adapter.Invoke("cdp", params); !proto.Is(err, proto.BAD_REQUEST) {
+		t.Fatalf("undeclared cdp error=%v want BAD_REQUEST", err)
+	}
+}
+
+func TestWebBridgeFakeDaemonProcess(t *testing.T) {
+	if os.Getenv("ARU_TEST_WEBBRIDGE_HELPER") != "1" {
+		return
+	}
+	port := os.Getenv("ARU_WEBBRIDGE_PORT")
+	if port == "" {
+		t.Fatal("ARU_WEBBRIDGE_PORT missing")
+	}
+	capture := os.Getenv("ARU_TEST_WEBBRIDGE_CAPTURE")
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /health", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"extension":"ready"}`))
+	})
+	mux.HandleFunc("POST /command", func(w http.ResponseWriter, r *http.Request) {
+		defer r.Body.Close()
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(capture, body, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	})
+	if err := http.ListenAndServe("127.0.0.1:"+port, mux); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestDaemonLossReportsLeaseAndRequiresAdminClear(t *testing.T) {
+	capture := filepath.Join(t.TempDir(), "request.json")
+	t.Setenv("ARU_TEST_WEBBRIDGE_HELPER", "1")
+	t.Setenv("ARU_TEST_WEBBRIDGE_CAPTURE", capture)
+	lost := make(chan struct {
+		resource string
+		leaseID  string
+	}, 1)
+	adapter, err := New(Config{
+		DataDir:       t.TempDir(),
+		Profile:       Profile{Name: "work", Port: 0, Command: os.Args[0], Args: []string{"-test.run=^TestWebBridgeFakeDaemonProcess$"}},
+		CheckInterval: 10 * time.Millisecond,
+		OnLost: func(resource, leaseID string) {
+			lost <- struct {
+				resource string
+				leaseID  string
+			}{resource, leaseID}
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := adapter.Close(); err != nil {
+			t.Errorf("stop fake WebBridge: %v", err)
+		}
+	})
+	if err := adapter.Start(); err != nil {
+		t.Fatal(err)
+	}
+	adapter.LeaseGranted("L-lost")
+	adapter.mu.Lock()
+	process := adapter.cmd.Process
+	adapter.mu.Unlock()
+	if err := process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case event := <-lost:
+		if event.resource != "browser:work" || event.leaseID != "L-lost" {
+			t.Fatalf("loss event=(%q,%q) want (browser:work,L-lost)", event.resource, event.leaseID)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("daemon loss was not reported")
+	}
+	waitAdapterAvailable(t, adapter)
+	params, err := BindSession([]byte(`{}`), "L-lost", "work")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := adapter.Invoke("screenshot", params); !proto.Is(err, proto.LEASE_EXPIRED) {
+		t.Fatalf("lost session invoke error=%v want LEASE_EXPIRED", err)
+	}
+	if err := adapter.CleanupSession("L-lost", "browser:work"); !proto.Is(err, proto.TOOL_UNAVAILABLE) {
+		t.Fatalf("lost session cleanup error=%v want TOOL_UNAVAILABLE", err)
+	}
+	if err := adapter.ClearSession("L-lost", "browser:work"); err != nil {
+		t.Fatalf("admin clear after healthy restart: %v", err)
+	}
+}
+
+func waitAdapterAvailable(t *testing.T, adapter *Adapter) {
+	t.Helper()
+	deadline := time.NewTimer(5 * time.Second)
+	defer deadline.Stop()
+	tick := time.NewTicker(10 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		if err := adapter.Health(); err == nil {
+			return
+		}
+		select {
+		case <-deadline.C:
+			t.Fatal("WebBridge daemon did not become available again")
+		case <-tick.C:
+		}
+	}
+}
+
+func TestLoadProfilesValidatesUniqueNames(t *testing.T) {
+	dir := t.TempDir()
+	configPath := filepath.Join(dir, ConfigFile)
+	if err := os.WriteFile(configPath, []byte(`{"profiles":[{"name":"work","port":0,"command":"fake"}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	profiles, err := LoadProfiles(dir)
+	if err != nil || len(profiles) != 1 || profiles[0].Name != "work" {
+		t.Fatalf("profiles=%+v err=%v", profiles, err)
+	}
+	if err := os.WriteFile(configPath, []byte(`{"profiles":[{"name":"work","port":0,"command":"fake"},{"name":"work","port":10086,"command":"fake"}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadProfiles(dir); !proto.Is(err, proto.BAD_REQUEST) {
+		t.Fatalf("duplicate profile error=%v want BAD_REQUEST", err)
+	}
+	if _, err := LoadProfiles(filepath.Join(dir, "missing")); err != nil {
+		t.Fatalf("missing optional config error=%v", err)
+	}
+}
+
+func TestIndependentHomesAndPorts(t *testing.T) {
+	root := t.TempDir()
+	var homes []string
+	for _, name := range []string{"work", "personal"} {
+		adapter, err := New(Config{DataDir: root, Profile: Profile{Name: name, Port: 0, Command: "/unused"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		homes = append(homes, adapter.homePath())
+	}
+	if homes[0] == homes[1] {
+		t.Fatalf("profile HOME directories collide: %q", homes)
+	}
+}
+
+func TestManagerChecksHealthAtFiveSecondCadence(t *testing.T) {
+	adapter, err := New(Config{DataDir: t.TempDir(), Profile: Profile{Name: "work", Command: "fake"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if adapter.cfg.CheckInterval != 5*time.Second {
+		t.Fatalf("health check interval=%v want 5s", adapter.cfg.CheckInterval)
+	}
+}

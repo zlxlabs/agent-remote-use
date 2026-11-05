@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"database/sql"
+	"strings"
 	"time"
 
 	"github.com/zlxlabs/agent-remote-use/lease"
@@ -14,9 +15,14 @@ type deviceRow struct {
 	ProtocolVersion string
 	BootID          string
 	Status          string
-	LastSeen        sql.NullInt64
-	CreatedAt       int64
+	Platform        string
+	// Tags 以逗号分隔存储；标签值不含逗号与空白（写入时校验）。
+	Tags      string
+	LastSeen  sql.NullInt64
+	CreatedAt int64
 }
+
+const deviceColumns = `name, node_token_id, protocol_version, boot_id, status, platform, tags, last_seen, created_at`
 
 func (g *Gateway) insertDevice(name, tokenID string) error {
 	_, err := g.db.Exec(
@@ -26,16 +32,68 @@ func (g *Gateway) insertDevice(name, tokenID string) error {
 	return err
 }
 
+// setDeviceMeta 写入平台与标签（admin device add）；标签逗号分隔存储。
+func (g *Gateway) setDeviceMeta(name, platform string, tags []string) error {
+	_, err := g.db.Exec(`UPDATE devices SET platform = ?, tags = ? WHERE name = ?`,
+		platform, strings.Join(tags, ","), name)
+	return err
+}
+
 func (g *Gateway) getDevice(name string) (*deviceRow, error) {
-	row := g.db.QueryRow(`SELECT name, node_token_id, protocol_version, boot_id, status, last_seen, created_at FROM devices WHERE name = ?`, name)
+	row := g.db.QueryRow(`SELECT `+deviceColumns+` FROM devices WHERE name = ?`, name)
 	var d deviceRow
-	if err := row.Scan(&d.Name, &d.NodeTokenID, &d.ProtocolVersion, &d.BootID, &d.Status, &d.LastSeen, &d.CreatedAt); err != nil {
+	if err := row.Scan(&d.Name, &d.NodeTokenID, &d.ProtocolVersion, &d.BootID, &d.Status, &d.Platform, &d.Tags, &d.LastSeen, &d.CreatedAt); err != nil {
 		if err == sql.ErrNoRows {
 			return nil, proto.NewError(proto.NO_MATCH, "device not found")
 		}
 		return nil, err
 	}
 	return &d, nil
+}
+
+// selectorCandidates 解析申请选择器：设备名精确匹配单台（查不到沿用
+// getDevice 的 NO_MATCH）；否则按平台相等与标签全包含（AND）过滤，
+// 返回名字排序的候选。无匹配返回空切片，由调用方转 NO_MATCH。
+func (g *Gateway) selectorCandidates(name, platform string, tags []string) ([]deviceRow, error) {
+	if name != "" {
+		dev, err := g.getDevice(name)
+		if err != nil {
+			return nil, err
+		}
+		return []deviceRow{*dev}, nil
+	}
+	devs, err := g.listDevices()
+	if err != nil {
+		return nil, err
+	}
+	var out []deviceRow
+	for _, d := range devs {
+		if platform != "" && d.Platform != platform {
+			continue
+		}
+		if !hasAllTags(d.Tags, tags) {
+			continue
+		}
+		out = append(out, d)
+	}
+	return out, nil
+}
+
+// hasAllTags 报告设备标签（逗号分隔）是否包含全部给定标签。
+func hasAllTags(deviceTags string, want []string) bool {
+	for _, w := range want {
+		matched := false
+		for _, part := range strings.Split(deviceTags, ",") {
+			if part == w {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return false
+		}
+	}
+	return true
 }
 
 func (g *Gateway) setDeviceStatus(name, status, version, bootID string) error {
@@ -52,7 +110,7 @@ func (g *Gateway) markOffline(name string) error {
 }
 
 func (g *Gateway) listDevices() ([]deviceRow, error) {
-	rows, err := g.db.Query(`SELECT name, node_token_id, protocol_version, boot_id, status, last_seen, created_at FROM devices ORDER BY name`)
+	rows, err := g.db.Query(`SELECT ` + deviceColumns + ` FROM devices ORDER BY name`)
 	if err != nil {
 		return nil, err
 	}
@@ -60,7 +118,7 @@ func (g *Gateway) listDevices() ([]deviceRow, error) {
 	var out []deviceRow
 	for rows.Next() {
 		var d deviceRow
-		if err := rows.Scan(&d.Name, &d.NodeTokenID, &d.ProtocolVersion, &d.BootID, &d.Status, &d.LastSeen, &d.CreatedAt); err != nil {
+		if err := rows.Scan(&d.Name, &d.NodeTokenID, &d.ProtocolVersion, &d.BootID, &d.Status, &d.Platform, &d.Tags, &d.LastSeen, &d.CreatedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, d)
