@@ -77,20 +77,10 @@ func Open(dataDir string, clock lease.Clock) (*Gateway, error) {
 		return nil, err
 	}
 	dbPath := filepath.Join(dataDir, "aru.db")
-	db, err := sql.Open("sqlite", dbPath)
+	// PRAGMA 经 DSN 参数下发：database/sql 连接池的每条新连接都会应用；
+	// 单独 Exec 只作用于首条连接，并发写（心跳/清扫）会立即 SQLITE_BUSY。
+	db, err := sql.Open("sqlite", "file:"+dbPath+"?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(ON)")
 	if err != nil {
-		return nil, err
-	}
-	if _, err := db.Exec(`PRAGMA journal_mode=WAL`); err != nil {
-		_ = db.Close()
-		return nil, err
-	}
-	if _, err := db.Exec(`PRAGMA busy_timeout=5000`); err != nil {
-		_ = db.Close()
-		return nil, err
-	}
-	if _, err := db.Exec(`PRAGMA foreign_keys=ON`); err != nil {
-		_ = db.Close()
 		return nil, err
 	}
 	if err := migrate(db); err != nil {

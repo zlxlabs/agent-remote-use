@@ -120,7 +120,21 @@ func TestE2EAcquireCallRelease(t *testing.T) {
 	}
 
 	_ = runCLI(t, aruBin, "lease", "release", "--lease", leaseOut.LeaseID, "--gateway", gwURL, "--token", agentOut.Token)
-	again := runCLI(t, aruBin, "lease", "acquire", "--device", "mac1", "--resource", "echo", "--gateway", gwURL, "--token", agentOut.Token)
+	// 归还走回收序列，回收完成后资源才重新可授；轮询等待恢复。
+	var again []byte
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		out, err := exec.Command(aruBin, "lease", "acquire", "--device", "mac1", "--resource", "echo",
+			"--gateway", gwURL, "--token", agentOut.Token).CombinedOutput()
+		if err == nil {
+			again = out
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("resource never became available again: %v\n%s", err, out)
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
 	var againOut struct {
 		LeaseID string `json:"lease_id"`
 	}
