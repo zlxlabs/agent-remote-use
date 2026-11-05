@@ -167,9 +167,13 @@ func TestCallIDIsolatedAcrossTokens(t *testing.T) {
 		t.Fatal("connect")
 	}
 	h.g.mu.Lock()
-	watched := make(chan string, 4)
-	h.g.conns["mac1"].watched = watched
+	sess := h.g.conns["mac1"]
 	h.g.mu.Unlock()
+	watched := make(chan string, 4)
+	// wsSession 字段必须持锁写：watch() 在 s.mu 内读 watched。
+	sess.mu.Lock()
+	sess.watched = watched
+	sess.mu.Unlock()
 	var o1, o2 struct {
 		ID string `json:"lease_id"`
 	}

@@ -50,6 +50,11 @@ func handleLeaseRevoke(g *Gateway, _ *identity, w http.ResponseWriter, r *http.R
 	}
 	if l.ReclaimPendingAt == nil {
 		out := lease.MarkReclaimPending(now, l, proto.ReclaimRevoke)
+		if err := g.saveReleased(out); err != nil {
+			g.mu.Unlock()
+			writeErr(w, err)
+			return
+		}
 		if err := g.updateReclaim(out); err != nil {
 			g.mu.Unlock()
 			writeErr(w, err)
@@ -107,11 +112,9 @@ func handleDeviceClear(g *Gateway, _ *identity, w http.ResponseWriter, r *http.R
 			writeErr(w, err)
 			return
 		}
-		if len(targets) == 0 {
-			cleared = append(cleared, map[string]any{"device": name, "resources": []string{}})
-			continue
-		}
 		if !online {
+			// 离线设备无法重跑清理与健康检查，跳过并列出（设计），
+			// 无论其是否有隔离中的资源。
 			skipped = append(skipped, map[string]any{"device": name, "reason": "offline"})
 			continue
 		}
@@ -119,7 +122,9 @@ func handleDeviceClear(g *Gateway, _ *identity, w http.ResponseWriter, r *http.R
 		for i, t := range targets {
 			res[i] = t.resource
 		}
-		g.dispatchClear(name, targets)
+		if len(targets) > 0 {
+			g.dispatchClear(name, targets)
+		}
 		cleared = append(cleared, map[string]any{"device": name, "resources": res})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"cleared": cleared, "skipped": skipped})

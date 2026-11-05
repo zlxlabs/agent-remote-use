@@ -120,8 +120,31 @@ func (g *Gateway) reconcileOnHello(device, bootID string) []proto.WSMessage {
 //   - draining：健康检查因设备级原因失败，保持 draining，设备恢复后重验。
 //   - quarantined：任一步失败，资源进隔离，不放回可用。
 func (g *Gateway) applyReclaimResult(msg proto.WSMessage) {
-	if msg.LeaseID == "" || msg.Status == "" {
-		proto.Log("-", msg.LeaseID, msg.Device, "reclaim_result missing fields")
+	if msg.Status == "" {
+		proto.Log("-", msg.LeaseID, msg.Device, "reclaim_result missing status")
+		return
+	}
+	if msg.Op == "clear" {
+		// clear（解除隔离/draining 重验）只作用于资源状态，无租约语义。
+		for _, r := range msg.Resources {
+			switch msg.Status {
+			case proto.ReclaimOK:
+				if err := g.clearResourceState(msg.Device, r); err != nil {
+					proto.Log("-", "", msg.Device, "clear restore: "+err.Error())
+				}
+			case proto.ReclaimQuarantine:
+				if err := g.setResourceState(msg.Device, r, lease.StateQuarantined); err != nil {
+					proto.Log("-", "", msg.Device, "clear quarantine: "+err.Error())
+				}
+			case proto.ReclaimDraining:
+				// 保持 draining，等设备恢复再次重验。
+			}
+		}
+		proto.Log("-", msg.LeaseID, msg.Device, "clear done status="+msg.Status+" "+msg.Error)
+		return
+	}
+	if msg.LeaseID == "" {
+		proto.Log("-", "", msg.Device, "reclaim_result missing lease_id")
 		return
 	}
 	l, err := g.getLease(msg.LeaseID)
@@ -132,6 +155,15 @@ func (g *Gateway) applyReclaimResult(msg proto.WSMessage) {
 	// 回收已有终态，清掉待回收标记，避免下次重连重复下发。
 	if err := g.clearReclaimPending(msg.LeaseID); err != nil {
 		proto.Log("-", msg.LeaseID, msg.Device, "reclaim clear pending: "+err.Error())
+	}
+	// 全量回收到终态后把租约行与资源行标为已结束（过期标记与强制回收只置
+	// pending 不置 released，不清则互斥占用永不解除）；资源级回收由归还时
+	// 的 saveResourceReleased 负责，这里不动。
+	if len(msg.Resources) == 0 && l.ReleasedAt == nil {
+		out := lease.Release(g.clock.Now().UTC(), l)
+		if err := g.saveReleased(out); err != nil {
+			proto.Log("-", msg.LeaseID, msg.Device, "reclaim stamp released: "+err.Error())
+		}
 	}
 	resources := msg.Resources
 	if len(resources) == 0 {
