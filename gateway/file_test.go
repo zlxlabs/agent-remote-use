@@ -56,8 +56,8 @@ func startGatewayClock(t *testing.T, clock lease.Clock) *harness {
 	return h
 }
 
-// startNode 起一个真实节点（echo 适配器）并等到设备 online。
-func startNode(t *testing.T, h *harness, device, nodeTok string) *echo.Adapter {
+// startFileNode 起一个真实节点（echo 适配器、带临时 DataDir，文件调用必需）并等到设备 online。
+func startFileNode(t *testing.T, h *harness, device, nodeTok string) *echo.Adapter {
 	t.Helper()
 	ad := &echo.Adapter{}
 	connected := make(chan struct{}, 4)
@@ -124,7 +124,7 @@ func fileFixture(t *testing.T) *fileHarness {
 	h := &fileHarness{harness: startGateway(t)}
 	h.agent = h.createAgent(t, "mac1:echo")
 	h.node = h.addDevice(t, "mac1")
-	startNode(t, h.harness, "mac1", h.node)
+	startFileNode(t, h.harness, "mac1", h.node)
 	leaseRaw := h.do(t, h.agent, "POST", "/v1/leases", map[string]string{"device": "mac1", "resource": "echo"}, http.StatusOK)
 	var lo struct {
 		LeaseID string `json:"lease_id"`
@@ -262,7 +262,7 @@ func TestFilePutRequiresHeldLease(t *testing.T) {
 	other := h.createAgent(t, "mac1:echo")
 	putFileExpect(t, h.harness, other, h.lease, "x.txt", "x", http.StatusUnauthorized)
 	h.do(t, h.agent, "POST", "/v1/leases/release", map[string]string{"lease_id": h.lease}, http.StatusOK)
-	_, rr := h.doRaw(t, h.agent, "POST", "/v1/files?"+leaseQuery(h.lease, "x.txt").Encode(), []byte("x"), http.StatusBadRequest)
+	_, rr := h.doRaw(t, h.agent, "POST", "/v1/files?"+leaseQuery(h.lease, "x.txt").Encode(), []byte("x"), http.StatusConflict)
 	if !bytes.Contains(rr, []byte(proto.LEASE_EXPIRED)) {
 		t.Fatalf("released lease: want LEASE_EXPIRED, got %s", rr)
 	}
@@ -285,7 +285,7 @@ func TestFileExpired(t *testing.T) {
 	h := startGatewayClock(t, clock)
 	agent := h.createAgent(t, "mac1:echo")
 	nodeTok := h.addDevice(t, "mac1")
-	startNode(t, h, "mac1", nodeTok)
+	startFileNode(t, h, "mac1", nodeTok)
 	leaseRaw := h.do(t, agent, "POST", "/v1/leases", map[string]string{"device": "mac1", "resource": "echo"}, http.StatusOK)
 	var lo struct {
 		LeaseID string `json:"lease_id"`
@@ -371,6 +371,7 @@ func TestNodeArtifactRoundTrip(t *testing.T) {
 	h := fileFixture(t)
 	q := url.Values{}
 	q.Set("lease", h.lease)
+	q.Set("resource", "echo")
 	q.Set("name", "out.png")
 	_, raw := h.doRaw(t, h.node, "POST", "/v1/node/files?"+q.Encode(), []byte("artifact-bytes"), http.StatusOK)
 	var pr proto.FilePutResponse
@@ -390,6 +391,7 @@ func TestNodeArtifactRoundTrip(t *testing.T) {
 	// 非法产物名被拒
 	bad := url.Values{}
 	bad.Set("lease", h.lease)
+	bad.Set("resource", "echo")
 	bad.Set("name", "../escape")
 	_, br := h.doRaw(t, h.node, "POST", "/v1/node/files?"+bad.Encode(), []byte("x"), http.StatusBadRequest)
 	if !bytes.Contains(br, []byte(proto.INVALID_FILE_NAME)) {
@@ -459,6 +461,7 @@ func TestCleanupExpiredFiles(t *testing.T) {
 	h := startGatewayClock(t, clock)
 	agent := h.createAgent(t, "mac1:echo")
 	nodeTok := h.addDevice(t, "mac1")
+	startFileNode(t, h, "mac1", nodeTok)
 	leaseRaw := h.do(t, agent, "POST", "/v1/leases", map[string]string{"device": "mac1", "resource": "echo"}, http.StatusOK)
 	var lo struct {
 		LeaseID string `json:"lease_id"`
@@ -469,6 +472,7 @@ func TestCleanupExpiredFiles(t *testing.T) {
 	young := putFileOK(t, h, agent, lo.LeaseID, "young.txt", []byte("keep"))
 	nq := url.Values{}
 	nq.Set("lease", lo.LeaseID)
+	nq.Set("resource", "echo")
 	nq.Set("name", "art.bin")
 	_, araw := h.doRaw(t, nodeTok, "POST", "/v1/node/files?"+nq.Encode(), []byte("artifact"), http.StatusOK)
 	var apr proto.FilePutResponse
