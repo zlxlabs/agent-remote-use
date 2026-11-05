@@ -1,0 +1,92 @@
+package main
+
+import (
+	"flag"
+	"fmt"
+	"os"
+
+	"github.com/zlxlabs/agent-remote-use/client"
+	"github.com/zlxlabs/agent-remote-use/gateway"
+	"github.com/zlxlabs/agent-remote-use/node"
+)
+
+func main() {
+	os.Exit(run(os.Args[1:]))
+}
+
+func run(args []string) int {
+	if len(args) == 0 {
+		fmt.Fprintln(os.Stderr, "usage: aru <gateway|node|admin|lease|call|status> ...")
+		return 2
+	}
+	switch args[0] {
+	case "gateway":
+		return runGateway(args[1:])
+	case "node":
+		return runNode(args[1:])
+	default:
+		return client.RunCLI(args)
+	}
+}
+
+func runGateway(args []string) int {
+	if len(args) == 0 {
+		fmt.Fprintln(os.Stderr, "usage: aru gateway <init|run>")
+		return 2
+	}
+	switch args[0] {
+	case "init":
+		fs := flag.NewFlagSet("gateway init", flag.ContinueOnError)
+		dataDir := fs.String("data-dir", "", "")
+		if err := fs.Parse(args[1:]); err != nil {
+			return 2
+		}
+		if *dataDir == "" {
+			fmt.Fprintln(os.Stderr, "gateway init requires --data-dir")
+			return 2
+		}
+		tok, err := gateway.Init(*dataDir)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err.Error())
+			return 1
+		}
+		fmt.Println(tok)
+		return 0
+	case "run":
+		fs := flag.NewFlagSet("gateway run", flag.ContinueOnError)
+		listen := fs.String("listen", "", "")
+		dataDir := fs.String("data-dir", "", "")
+		if err := fs.Parse(args[1:]); err != nil {
+			return 2
+		}
+		if err := gateway.Run(*listen, *dataDir); err != nil {
+			fmt.Fprintln(os.Stderr, err.Error())
+			return 1
+		}
+		return 0
+	default:
+		fmt.Fprintln(os.Stderr, "usage: aru gateway <init|run>")
+		return 2
+	}
+}
+
+func runNode(args []string) int {
+	if len(args) == 0 || args[0] != "run" {
+		fmt.Fprintln(os.Stderr, "usage: aru node run")
+		return 2
+	}
+	fs := flag.NewFlagSet("node run", flag.ContinueOnError)
+	gw := fs.String("gateway", "", "")
+	token := fs.String("token", "", "")
+	device := fs.String("device", "", "")
+	dataDir := fs.String("data-dir", "", "")
+	enableEcho := fs.Bool("enable-echo", false, "")
+	if err := fs.Parse(args[1:]); err != nil {
+		return 2
+	}
+	if err := node.Run(*gw, *token, *device, *dataDir, *enableEcho); err != nil {
+		fmt.Fprintln(os.Stderr, err.Error())
+		return 1
+	}
+	return 0
+}

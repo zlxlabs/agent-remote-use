@@ -1,0 +1,211 @@
+package gateway
+
+import (
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"sync"
+
+	"github.com/zlxlabs/agent-remote-use/lease"
+	"github.com/zlxlabs/agent-remote-use/proto"
+
+	_ "modernc.org/sqlite"
+)
+
+type identity struct {
+	tokenID string
+	kind    string
+	user    string
+	device  string
+}
+
+type Gateway struct {
+	db    *sql.DB
+	clock lease.Clock
+	dir   string
+
+	mu    sync.Mutex
+	conns map[string]*wsSession
+
+	decls []proto.AdapterDecl
+}
+
+func hashToken(token string) string {
+	s := sha256.Sum256([]byte(token))
+	return hex.EncodeToString(s[:])
+}
+
+func Open(dataDir string, clock lease.Clock) (*Gateway, error) {
+	if dataDir == "" {
+		return nil, proto.NewError(proto.BAD_REQUEST, "data-dir required")
+	}
+	if clock == nil {
+		clock = lease.SystemClock{}
+	}
+	if err := os.MkdirAll(dataDir, 0o700); err != nil {
+		return nil, err
+	}
+	dbPath := filepath.Join(dataDir, "aru.db")
+	db, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := db.Exec(`PRAGMA journal_mode=WAL`); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	if _, err := db.Exec(`PRAGMA busy_timeout=5000`); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	if _, err := db.Exec(`PRAGMA foreign_keys=ON`); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	if err := migrate(db); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	return &Gateway{
+		db:    db,
+		clock: clock,
+		dir:   dataDir,
+		conns: make(map[string]*wsSession),
+		decls: append([]proto.AdapterDecl(nil), declRegistry...),
+	}, nil
+}
+
+func (g *Gateway) Close() error {
+	if g.db == nil {
+		return nil
+	}
+	return g.db.Close()
+}
+
+func (g *Gateway) Handler() http.Handler {
+	mux := http.NewServeMux()
+	mount(g, mux)
+	mux.HandleFunc("GET /v1/node/ws", g.handleWS)
+	return mux
+}
+
+func Init(dataDir string) (string, error) {
+	g, err := Open(dataDir, lease.SystemClock{})
+	if err != nil {
+		return "", err
+	}
+	defer g.Close()
+	var n int
+	if err := g.db.QueryRow(`SELECT COUNT(1) FROM tokens WHERE kind = ?`, proto.KindAdmin).Scan(&n); err != nil {
+		return "", err
+	}
+	if n > 0 {
+		return "", proto.NewError(proto.BAD_REQUEST, "gateway already initialized")
+	}
+	plain, rec, err := newToken(proto.KindAdmin, "", "")
+	if err != nil {
+		return "", err
+	}
+	if err := g.insertToken(rec); err != nil {
+		return "", err
+	}
+	path := filepath.Join(dataDir, "admin.token")
+	if err := os.WriteFile(path, []byte(plain+"\n"), 0o600); err != nil {
+		return "", err
+	}
+	return plain, nil
+}
+
+func Run(listen, dataDir string) error {
+	if listen == "" || dataDir == "" {
+		return proto.NewError(proto.BAD_REQUEST, "gateway run requires --listen and --data-dir")
+	}
+	g, err := Open(dataDir, lease.SystemClock{})
+	if err != nil {
+		return err
+	}
+	defer g.Close()
+	ln, err := net.Listen("tcp", listen)
+	if err != nil {
+		return err
+	}
+	proto.Log("-", "-", "-", "listening on "+ln.Addr().String())
+	return http.Serve(ln, g.Handler())
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	enc := json.NewEncoder(w)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
+		proto.Log("-", "-", "-", "write json: "+err.Error())
+	}
+}
+
+func writeErr(w http.ResponseWriter, err error) {
+	var pe *proto.Error
+	if errors.As(err, &pe) {
+		status := http.StatusBadRequest
+		switch pe.Code {
+		case proto.UNAUTHORIZED:
+			status = http.StatusUnauthorized
+		case proto.BUSY, proto.CALL_ID_CONFLICT:
+			status = http.StatusConflict
+		case proto.NOT_FOUND, proto.NO_MATCH:
+			status = http.StatusNotFound
+		case proto.DEVICE_UNAVAILABLE:
+			status = http.StatusServiceUnavailable
+		case proto.INTERNAL:
+			status = http.StatusInternalServerError
+		}
+		writeJSON(w, status, pe)
+		return
+	}
+	writeJSON(w, http.StatusInternalServerError, proto.NewError(proto.INTERNAL, err.Error()))
+}
+
+func readJSON(r *http.Request, v any) error {
+	defer r.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(r.Body, proto.MaxWSMessage))
+	if err != nil {
+		return proto.NewError(proto.BAD_REQUEST, err.Error())
+	}
+	if len(body) == 0 {
+		return proto.NewError(proto.BAD_REQUEST, "empty body")
+	}
+	if err := json.Unmarshal(body, v); err != nil {
+		return proto.NewError(proto.BAD_REQUEST, err.Error())
+	}
+	return nil
+}
+
+func (g *Gateway) knownAction(resource, tool string) bool {
+	for _, d := range g.decls {
+		if d.Resource != resource {
+			continue
+		}
+		for _, a := range d.Actions {
+			if a.Name == tool {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (g *Gateway) Disconnect(device string) {
+	g.mu.Lock()
+	s := g.conns[device]
+	g.mu.Unlock()
+	if s != nil {
+		s.close("disconnect")
+	}
+}

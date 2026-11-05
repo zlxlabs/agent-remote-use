@@ -1,0 +1,191 @@
+package gateway
+
+import (
+	"database/sql"
+	"net/http"
+	"sort"
+	"strings"
+
+	"github.com/zlxlabs/agent-remote-use/proto"
+)
+
+type resourceGrant struct {
+	device   string
+	resource string
+}
+
+type tokenRow struct {
+	id        string
+	kind      string
+	hash      string
+	user      string
+	device    string
+	resources []resourceGrant
+}
+
+func parseResourceGrants(value string) ([]resourceGrant, error) {
+	if value == "" {
+		return nil, nil
+	}
+	grants := make([]resourceGrant, 0)
+	seen := make(map[resourceGrant]bool)
+	for _, entry := range strings.Split(value, ",") {
+		parts := strings.SplitN(entry, ":", 2)
+		if len(parts) != 2 || parts[0] == "" || parts[1] == "" ||
+			strings.TrimSpace(entry) != entry || strings.Contains(parts[0], "*") || strings.Contains(parts[1], "*") {
+			return nil, proto.NewError(proto.BAD_REQUEST, "resources must be exact device:resource entries")
+		}
+		grant := resourceGrant{device: parts[0], resource: parts[1]}
+		if !seen[grant] {
+			grants = append(grants, grant)
+			seen[grant] = true
+		}
+	}
+	sort.Slice(grants, func(i, j int) bool {
+		if grants[i].device == grants[j].device {
+			return grants[i].resource < grants[j].resource
+		}
+		return grants[i].device < grants[j].device
+	})
+	return grants, nil
+}
+
+func newToken(kind, user, device string) (plain string, rec tokenRow, err error) {
+	id, err := proto.NewID("tok_")
+	if err != nil {
+		return "", tokenRow{}, err
+	}
+	secret, err := proto.NewID("")
+	if err != nil {
+		return "", tokenRow{}, err
+	}
+	plain = "aru_" + kind + "_" + secret
+	rec = tokenRow{
+		id:     id,
+		kind:   kind,
+		hash:   hashToken(plain),
+		user:   user,
+		device: device,
+	}
+	return plain, rec, nil
+}
+
+func (g *Gateway) insertToken(rec tokenRow) error {
+	tx, err := g.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(
+		`INSERT INTO tokens(id, kind, hash, user_id, device, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
+		rec.id, rec.kind, rec.hash, rec.user, rec.device, g.clock.Now().Unix(),
+	); err != nil {
+		return err
+	}
+	for _, grant := range rec.resources {
+		if _, err := tx.Exec(`INSERT INTO token_resources(token_id, device, resource) VALUES (?, ?, ?)`, rec.id, grant.device, grant.resource); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+func (g *Gateway) lookupToken(plain string) (*identity, error) {
+	if plain == "" {
+		return nil, proto.NewError(proto.UNAUTHORIZED, "missing token")
+	}
+	row := g.db.QueryRow(
+		`SELECT id, kind, user_id, device, revoked_at FROM tokens WHERE hash = ?`,
+		hashToken(plain),
+	)
+	var id identity
+	var revoked sql.NullInt64
+	if err := row.Scan(&id.tokenID, &id.kind, &id.user, &id.device, &revoked); err != nil {
+		if err == sql.ErrNoRows {
+			return nil, proto.NewError(proto.UNAUTHORIZED, "unknown token")
+		}
+		return nil, err
+	}
+	if revoked.Valid {
+		return nil, proto.NewError(proto.UNAUTHORIZED, "revoked token")
+	}
+	return &id, nil
+}
+
+func (g *Gateway) authenticate(r *http.Request, kinds []string) (*identity, error) {
+	h := r.Header.Get("Authorization")
+	const prefix = "Bearer "
+	if !strings.HasPrefix(h, prefix) {
+		return nil, proto.NewError(proto.UNAUTHORIZED, "bearer token required")
+	}
+	id, err := g.lookupToken(strings.TrimPrefix(h, prefix))
+	if err != nil {
+		return nil, err
+	}
+	if len(kinds) == 0 {
+		return id, nil
+	}
+	for _, k := range kinds {
+		if id.kind == k {
+			return id, nil
+		}
+	}
+	return nil, proto.NewError(proto.UNAUTHORIZED, "token kind not allowed")
+}
+
+func (g *Gateway) revokeToken(id string) error {
+	res, err := g.db.Exec(`UPDATE tokens SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL`, g.clock.Now().Unix(), id)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return proto.NewError(proto.NOT_FOUND, "token not found")
+	}
+	return nil
+}
+
+func (g *Gateway) hasResourceGrant(tokenID, device, resource string) (bool, error) {
+	var allowed bool
+	err := g.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM token_resources WHERE token_id = ? AND device = ? AND resource = ?)`, tokenID, device, resource).Scan(&allowed)
+	return allowed, err
+}
+
+func (g *Gateway) listTokens() ([]map[string]any, error) {
+	rows, err := g.db.Query(`SELECT t.id, t.kind, t.user_id, t.device, t.revoked_at, t.created_at, r.device, r.resource
+		FROM tokens t LEFT JOIN token_resources r ON r.token_id = t.id
+		ORDER BY t.created_at, t.id, r.device, r.resource`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []map[string]any
+	byID := make(map[string]map[string]any)
+	for rows.Next() {
+		var id, kind, user, device string
+		var revoked sql.NullInt64
+		var resourceDevice, resource sql.NullString
+		var created int64
+		if err := rows.Scan(&id, &kind, &user, &device, &revoked, &created, &resourceDevice, &resource); err != nil {
+			return nil, err
+		}
+		entry := byID[id]
+		if entry == nil {
+			resources := []string{}
+			entry = map[string]any{
+				"id": id, "kind": kind, "user": user, "device": device,
+				"revoked": revoked.Valid, "created_at": created, "resources": resources,
+			}
+			byID[id] = entry
+			out = append(out, entry)
+		}
+		if resourceDevice.Valid {
+			resources := entry["resources"].([]string)
+			entry["resources"] = append(resources, resourceDevice.String+":"+resource.String)
+		}
+	}
+	return out, rows.Err()
+}
