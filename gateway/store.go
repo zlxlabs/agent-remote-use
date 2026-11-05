@@ -536,15 +536,16 @@ func (g *Gateway) cancelRunningCall(tokenID, callID string) (bool, error) {
 	return n > 0, nil
 }
 
-// updateCallByDispatch 按 dispatch_id 把仍是 RESULT_UNKNOWN 的调用更新为真实结果
-// 或 LOST。返回是否更新；无行或已终态时不覆盖。用于节点断连重连后上报的结果：
-// RESULT_UNKNOWN 不是终态，节点上报后变成真实结果。
+// updateCallByDispatch 按 dispatch_id 把「结果未落库」的调用更新为真实结果
+// 或 LOST：RESULT_UNKNOWN（网关放弃等待）与 RUNNING（wait=false 异步发起，
+// MCP device_exec）都视为未落。返回是否更新；无行或已终态时不覆盖。用于
+// 节点断连重连后上报的结果：RESULT_UNKNOWN 不是终态，节点上报后变成真实结果。
 func (g *Gateway) updateCallByDispatch(dispatchID, status, result, errText string) (bool, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	res, err := g.db.Exec(
-		`UPDATE calls SET status = ?, result = ?, error = ? WHERE dispatch_id = ? AND status = ?`,
-		status, nullIfEmpty(result), nullIfEmpty(errText), dispatchID, proto.CallUnknown,
+		`UPDATE calls SET status = ?, result = ?, error = ? WHERE dispatch_id = ? AND status IN (?, ?)`,
+		status, nullIfEmpty(result), nullIfEmpty(errText), dispatchID, proto.CallUnknown, proto.CallRunning,
 	)
 	if err != nil {
 		return false, err
