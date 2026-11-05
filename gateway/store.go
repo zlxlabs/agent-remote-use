@@ -596,15 +596,28 @@ func (g *Gateway) cancelRunningCall(tokenID, callID string) (bool, error) {
 
 // updateCallByDispatch 按 dispatch_id 把「结果未落库」的调用更新为真实结果
 // 或 LOST：RESULT_UNKNOWN（网关放弃等待）与 RUNNING（wait=false 异步发起，
-// MCP device_exec）都视为未落。返回是否更新；无行或已终态时不覆盖。用于
-// 节点断连重连后上报的结果：RESULT_UNKNOWN 不是终态，节点上报后变成真实结果。
-func (g *Gateway) updateCallByDispatch(dispatchID, status, result, errText string) (bool, error) {
+// MCP device_exec）都视为未落。返回是否更新；无行或其他终态时不覆盖。
+// 用于节点断连重连后上报的结果：RESULT_UNKNOWN 不是终态，节点上报后变成
+// 真实结果。expired=true（节点缓存已过期的上报）只把未落库的行定为 LOST；
+// 新鲜上报还允许把 LOST 改回真实结果——节点重启时网关先批量定 LOST，
+// 节点随后上报的缓存真实结果写不进去会把它永久埋成 LOST（设计：重连上报
+// 后恢复真实结果）。
+func (g *Gateway) updateCallByDispatch(dispatchID, status, result, errText string, expired bool) (bool, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	res, err := g.db.Exec(
-		`UPDATE calls SET status = ?, result = ?, error = ? WHERE dispatch_id = ? AND status IN (?, ?)`,
-		status, nullIfEmpty(result), nullIfEmpty(errText), dispatchID, proto.CallUnknown, proto.CallRunning,
-	)
+	var res sql.Result
+	var err error
+	if expired {
+		res, err = g.db.Exec(
+			`UPDATE calls SET status = ?, result = ?, error = ? WHERE dispatch_id = ? AND status IN (?, ?)`,
+			status, nullIfEmpty(result), nullIfEmpty(errText), dispatchID, proto.CallUnknown, proto.CallRunning,
+		)
+	} else {
+		res, err = g.db.Exec(
+			`UPDATE calls SET status = ?, result = ?, error = ? WHERE dispatch_id = ? AND status IN (?, ?, ?)`,
+			status, nullIfEmpty(result), nullIfEmpty(errText), dispatchID, proto.CallUnknown, proto.CallRunning, proto.LOST,
+		)
+	}
 	if err != nil {
 		return false, err
 	}
