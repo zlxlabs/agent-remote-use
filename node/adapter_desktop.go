@@ -1,13 +1,23 @@
 package node
 
 import (
+	"strings"
+
 	"github.com/zlxlabs/agent-remote-use/adapter/desktop"
-	"github.com/zlxlabs/agent-remote-use/adapter/webbridge"
 )
+
+var sessionBinders = make(map[string]func(resource string, params []byte, leaseID string) ([]byte, error))
+
+func registerSessionBinder(prefix string, bind func(resource string, params []byte, leaseID string) ([]byte, error)) {
+	sessionBinders[prefix] = bind
+}
 
 func init() {
 	registerAdapter("desktop", func(dir string) Invoker {
 		return desktop.New(desktop.Config{DataDir: dir})
+	})
+	registerSessionBinder("desktop", func(_ string, params []byte, leaseID string) ([]byte, error) {
+		return desktop.BindSession(params, leaseID)
 	})
 }
 
@@ -30,13 +40,12 @@ func attachDesktop(n *Node) {
 }
 
 func bindDesktopSession(resource string, params []byte, leaseID string) ([]byte, error) {
-	if profile, ok := webbridge.ProfileFromResource(resource); ok {
-		return webbridge.BindSession(params, leaseID, profile)
+	for prefix, bind := range sessionBinders {
+		if resource == prefix || strings.HasPrefix(resource, prefix) {
+			return bind(resource, params, leaseID)
+		}
 	}
-	if resource != "desktop" {
-		return params, nil
-	}
-	return desktop.BindSession(params, leaseID)
+	return params, nil
 }
 
 func defaultProbe(a *desktop.Adapter) *Probe {

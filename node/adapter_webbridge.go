@@ -5,6 +5,16 @@ import (
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
 
+func init() {
+	registerSessionBinder("browser:", func(resource string, params []byte, leaseID string) ([]byte, error) {
+		profile, ok := webbridge.ProfileFromResource(resource)
+		if !ok {
+			return nil, proto.NewError(proto.BAD_REQUEST, "invalid browser profile resource")
+		}
+		return webbridge.BindSession(params, leaseID, profile)
+	})
+}
+
 func attachWebBridge(n *Node) {
 	profiles, err := webbridge.LoadProfiles(n.cfg.DataDir)
 	if err != nil {
