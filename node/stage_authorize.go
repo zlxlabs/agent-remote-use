@@ -31,11 +31,13 @@ func (authorizeStage) run(env *callEnv) error {
 // 适配器表：exec 必须持有桌面租约）：
 //   - 设备配置不允许 exec 时 CAPABILITY_DENIED（反例 5 的设备侧一半）；
 //   - 租约必须持有 desktop 资源（exec 不是独立物理资源，借用桌面互斥）；
-//   - argv 里的 aru-file: 占位符换成租约目录内绝对路径（含 argv[0]），
-//     其他元素原样传递，不做字面路径拒绝（设计：无法区分路径和普通参数）；
-//   - aru-secret:<name> 校验真值存在，真值替换推迟到适配器执行前
-//     （authorize 阶段只校验，不把真值提前摊开到更多地方）；
-//   - 注入租约目录/租约/调用标识，适配器据此设 cwd、定位溢出文件与归属。
+//   - argv 里的 aru-secret:<name> 先全部校验（真值存在），再拉文件——
+//     注定被拒的调用不触发下载（security-exec-secrets-validate-before-fetch）；
+//   - aru-file: 占位符换成租约目录内绝对路径（含 argv[0]），其他元素原样
+//     传递，不做字面路径拒绝（设计：无法区分路径和普通参数）；
+//   - 租约目录/租约/调用标识由节点注入执行信封（execdecl.Internal）：
+//     调用方 JSON 无法注入内部字段，租约目录始终用租约目录覆盖
+//     （correctness-exec-lease-dir-overwrite）。
 func prepareExec(env *callEnv) error {
 	if !env.n.cfg.AllowExec {
 		return proto.NewError(proto.CAPABILITY_DENIED, "exec capability is not allowed on this device")
@@ -53,6 +55,14 @@ func prepareExec(env *callEnv) error {
 	if len(p.Argv) == 0 || p.Argv[0] == "" {
 		return proto.NewError(proto.BAD_REQUEST, "exec requires a non-empty argv")
 	}
+	// 先校验全部 secret 引用：不合法时直接拒绝，不执行有副作用的下载。
+	for _, arg := range p.Argv {
+		if name, ok := strings.CutPrefix(arg, execdecl.SecretRefPrefix); ok {
+			if _, ok := p.Secrets[name]; !ok {
+				return proto.NewError(proto.BAD_REQUEST, "missing --secret-arg value for "+name)
+			}
+		}
+	}
 	for i, arg := range p.Argv {
 		if fileID, ok := proto.ParseFileRef(arg); ok {
 			path, err := env.n.fetchInputFile(env, fileID)
@@ -60,23 +70,17 @@ func prepareExec(env *callEnv) error {
 				return err
 			}
 			p.Argv[i] = path
-			continue
-		}
-		if name, ok := strings.CutPrefix(arg, execdecl.SecretRefPrefix); ok {
-			if _, ok := p.Secrets[name]; !ok {
-				return proto.NewError(proto.BAD_REQUEST, "missing --secret-arg value for "+name)
-			}
 		}
 	}
-	if p.LeaseDir == "" {
-		if env.n.cfg.DataDir == "" {
-			return proto.NewError(proto.BAD_REQUEST, "node data-dir required for exec calls")
-		}
-		p.LeaseDir = env.n.leaseDir(env.LeaseID)
+	if env.n.cfg.DataDir == "" {
+		return proto.NewError(proto.BAD_REQUEST, "node data-dir required for exec calls")
 	}
-	p.LeaseID = env.LeaseID
-	p.DispatchID = env.DispatchID
-	b, err := json.Marshal(p)
+	b, err := json.Marshal(execdecl.Internal{
+		Params:     p,
+		LeaseDir:   env.n.leaseDir(env.LeaseID),
+		LeaseID:    env.LeaseID,
+		DispatchID: env.DispatchID,
+	})
 	if err != nil {
 		return err
 	}

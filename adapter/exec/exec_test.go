@@ -13,8 +13,8 @@ import (
 )
 
 func testParams(dir string, argv ...string) []byte {
-	b, _ := json.Marshal(execdecl.Params{
-		Argv: argv, LeaseDir: dir, LeaseID: "L1", DispatchID: "d_1",
+	b, _ := json.Marshal(execdecl.Internal{
+		Params: execdecl.Params{Argv: argv}, LeaseDir: dir, LeaseID: "L1", DispatchID: "d_1",
 	})
 	return b
 }
@@ -99,10 +99,9 @@ func TestInvokeStdoutOverflowGoesToFile(t *testing.T) {
 func TestInvokeTimeoutKillsProcessTree(t *testing.T) {
 	dir := t.TempDir()
 	a := New(dir)
-	b, _ := json.Marshal(execdecl.Params{
-		Argv: []string{"sh", "-c", "sleep 30 & sleep 30"}, // 子进程 + 孙进程
-		// 睡眠包装：直接用 timeout_seconds 2
-		LeaseDir: dir, LeaseID: "L1", DispatchID: "d_t1", TimeoutSeconds: 2,
+	b, _ := json.Marshal(execdecl.Internal{
+		Params:   execdecl.Params{Argv: []string{"sh", "-c", "sleep 30 & sleep 30"}, TimeoutSeconds: 2}, // 子进程 + 孙进程
+		LeaseDir: dir, LeaseID: "L1", DispatchID: "d_t1",
 	})
 	start := time.Now()
 	out, err := a.Invoke("exec", b)
@@ -125,8 +124,8 @@ func TestInvokeTimeoutKillsProcessTree(t *testing.T) {
 func TestCancelCallTerminates(t *testing.T) {
 	dir := t.TempDir()
 	a := New(dir)
-	params, _ := json.Marshal(execdecl.Params{
-		Argv: []string{"sh", "-c", "sleep 30"}, LeaseDir: dir, LeaseID: "L1", DispatchID: "d_c1",
+	params, _ := json.Marshal(execdecl.Internal{
+		Params: execdecl.Params{Argv: []string{"sh", "-c", "sleep 30"}}, LeaseDir: dir, LeaseID: "L1", DispatchID: "d_c1",
 	})
 	done := make(chan []byte, 1)
 	errCh := make(chan error, 1)
@@ -172,11 +171,11 @@ func TestCancelCallTerminates(t *testing.T) {
 func TestCleanupSessionKillsLeaseProcs(t *testing.T) {
 	dir := t.TempDir()
 	a := New(dir)
-	params1, _ := json.Marshal(execdecl.Params{
-		Argv: []string{"sh", "-c", "sleep 30"}, LeaseDir: dir, LeaseID: "L1", DispatchID: "d_k1",
+	params1, _ := json.Marshal(execdecl.Internal{
+		Params: execdecl.Params{Argv: []string{"sh", "-c", "sleep 30"}}, LeaseDir: dir, LeaseID: "L1", DispatchID: "d_k1",
 	})
-	params2, _ := json.Marshal(execdecl.Params{
-		Argv: []string{"sh", "-c", "sleep 30"}, LeaseDir: dir, LeaseID: "L2", DispatchID: "d_k2",
+	params2, _ := json.Marshal(execdecl.Internal{
+		Params: execdecl.Params{Argv: []string{"sh", "-c", "sleep 30"}}, LeaseDir: dir, LeaseID: "L2", DispatchID: "d_k2",
 	})
 	errs := make(chan error, 2)
 	go func() { _, err := a.Invoke("exec", params1); errs <- err }()
@@ -220,9 +219,11 @@ func TestCleanupSessionKillsLeaseProcs(t *testing.T) {
 func TestInvokeReplacesSecretRef(t *testing.T) {
 	dir := t.TempDir()
 	a := New(dir)
-	b, _ := json.Marshal(execdecl.Params{
-		Argv:     []string{"sh", "-c", `printf '%s' "$1"`, "sh", "aru-secret:pw"},
-		Secrets:  map[string]string{"pw": "s3cret-value"},
+	b, _ := json.Marshal(execdecl.Internal{
+		Params: execdecl.Params{
+			Argv:    []string{"sh", "-c", `printf '%s' "$1"`, "sh", "aru-secret:pw"},
+			Secrets: map[string]string{"pw": "s3cret-value"},
+		},
 		LeaseDir: dir, LeaseID: "L1", DispatchID: "d_s1",
 	})
 	out, err := a.Invoke("exec", b)

@@ -28,18 +28,25 @@ const StreamCap = 1 << 20
 // Secrets[name]。调用方用 --secret-arg 提供真值；审计只存真值的 HMAC。
 const SecretRefPrefix = "aru-secret:"
 
-// Params 是 exec 动作的参数结构（wire 契约，网关审计与节点执行共用）。
+// Params 是 exec 动作调用方可见的参数结构（wire 契约，网关审计与节点
+// 执行共用）。节点注入的执行上下文（租约目录/租约/调用标识）不在这里——
+// 调用方 JSON 无法注入内部字段（correctness-exec-lease-dir-overwrite）。
 type Params struct {
 	Argv           []string `json:"argv"`
 	TimeoutSeconds int64    `json:"timeout_seconds,omitempty"`
 	// Secrets 提供 argv 中 aru-secret:<name> 占位符的真值。落库时值被网关
 	// 打码成 HMAC；WS 下发与节点执行用真值。
 	Secrets map[string]string `json:"secrets,omitempty"`
-	// 节点注入的执行上下文：租约目录（进程工作目录与溢出文件位置）、
-	// 租约与调用标识（进程归属与 cancel 定位）。缺租约目录时拒绝执行。
-	LeaseDir   string `json:"_lease_dir,omitempty"`
-	LeaseID    string `json:"_lease_id,omitempty"`
-	DispatchID string `json:"_dispatch_id,omitempty"`
+}
+
+// Internal 是节点 authorize 后发给适配器的执行信封：调用方参数加节点注入
+// 的执行上下文。租约目录始终由节点用租约目录填充（进程工作目录与溢出文件
+// 位置），租约与调用标识用于进程归属与 cancel 定位；缺租约目录时拒绝执行。
+type Internal struct {
+	Params     Params `json:"params"`
+	LeaseDir   string `json:"lease_dir"`
+	LeaseID    string `json:"lease_id"`
+	DispatchID string `json:"dispatch_id"`
 }
 
 // Result 是 exec 动作的结果结构。stdout/stderr 是前 StreamCap 字节；
