@@ -13,3 +13,10 @@
 - 本段结论：desktop 适配器按白名单拼 argv，`--session` 由 BindSession 注入；含 `&`、`"`、中文的 value 经假二进制原样落盘。Agent 传 session / trace / batch 被拒。截图默认 `--max-depth 25`，offscreen JSON 原样返回。PERMISSION_MISSING 已在骨架 proto/errors.go，本卡用 Health 失败锁死。
 - 关键决策与已否决方案：不改 Invoke(tool, params) 接缝。否决经 shell/`.cmd` 拼命令。锁屏方法未实测，不放进本段。
 - 下一步唯一动作：提交 adapter 与 proto/device.go。
+
+## 2026-11-05 node doctor 与设备状态
+
+- 当前阶段：implementing
+- 本段结论：节点调用前即时检查假状态源（锁屏 10 秒内 DEVICE_UNAVAILABLE、Session 0 不把空窗口列表当正常）。doctor 打印解析后的实际路径，权限失败报 permission_missing。LaunchAgent 模板经 zsh `exec aru node`，不含 cgo。
+- 关键决策与已否决方案：锁屏探测是未实测 stub。Session 0 用会话 ID 判定，不用窗口列表是否为空。`--session` 仍走 BindSession，不改 pipeline 四文件。
+- 下一步唯一动作：提交 node 设备状态、doctor 与 packaging。
