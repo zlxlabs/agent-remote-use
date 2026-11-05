@@ -192,6 +192,10 @@ func WantsDesktop(resources []string) bool {
 
 // FairnessBlocked 实现防饿死：设备上有更早的桌面请求在排队时，
 // 不含桌面的申请不得立即授予（不插队）。
+// 当前严格 FIFO pump（enqueue/release/hello 全部触发、队首不能授就不越位）
+// 加上桌面互斥矩阵已结构性保证这条规则；本判定是把设计原文
+// （「有桌面请求在排队时，新的浏览器申请不插队」）显式编码在授予入口，
+// 防未来新增授予路径（如 MCP）绕过队列时丢掉这条约束。
 func FairnessBlocked(wants []string, queuedWants [][]string) bool {
 	if WantsDesktop(wants) {
 		return false

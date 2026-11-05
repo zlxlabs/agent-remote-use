@@ -50,9 +50,15 @@ func setOnline(t *testing.T, h *harness, name string) {
 	}
 }
 
-func startNode(t *testing.T, h *harness, name string) {
+func startNode(t *testing.T, h *harness, name string) context.CancelFunc {
 	t.Helper()
 	nodeTok := h.addDevice(t, name)
+	return runNode(t, h, name, nodeTok)
+}
+
+// runNode 用已有节点令牌启动节点进程，返回停止函数。
+func runNode(t *testing.T, h *harness, name, nodeTok string) context.CancelFunc {
+	t.Helper()
 	connected := make(chan struct{}, 4)
 	n, err := node.New(node.Config{
 		GatewayURL: h.url,
@@ -72,6 +78,7 @@ func startNode(t *testing.T, h *harness, name string) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("node did not connect")
 	}
+	return cancel
 }
 
 func waitFor(t *testing.T, desc string, fn func() bool) {
@@ -445,13 +452,14 @@ func TestCallRenewsLease(t *testing.T) {
 
 func TestOfflineRenewDeniedAndReleasePending(t *testing.T) {
 	h := startGateway(t)
-	startNode(t, h, "mac1")
+	stopNode := startNode(t, h, "mac1")
 	waitStatus(t, h, h.admin, "mac1", proto.DeviceOnline)
 	a := h.createAgent(t, "mac1:echo")
 	l := leaseIDFrom(t, acquireBody(t, h, a, map[string]any{"device": "mac1", "resource": "echo"}, http.StatusOK))
 
 	// 反例 6（网关部分）：断连期间续期被拒绝 DEVICE_UNAVAILABLE。
-	h.g.Disconnect("mac1")
+	// 停掉节点进程，避免它的自动重连把设备拉回 online。
+	stopNode()
 	waitStatus(t, h, h.admin, "mac1", proto.DeviceOffline)
 	raw := h.do(t, a, "POST", "/v1/leases/renew", map[string]any{"lease_id": l}, http.StatusServiceUnavailable)
 	if code := errCode(t, raw); code != proto.DEVICE_UNAVAILABLE {
