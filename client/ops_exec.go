@@ -56,6 +56,8 @@ func init() {
 			{Name: "timeout", Flag: "timeout", Schema: "string"},
 			{Name: "secret_arg", Flag: "secret-arg", Schema: "multi"},
 			{Name: "call_id", Flag: "call-id", Schema: "string"},
+			// MCP 侧的 argv 数组（RunCLI 用 -- 后的变长参数填同一键）。
+			{Name: "argv", Flag: "argv", Schema: "array"},
 		},
 		Run: func(env *Env, args map[string]string) error {
 			callID := args["call_id"]

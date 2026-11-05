@@ -103,6 +103,8 @@ func mcpPropSchema(kind string) map[string]any {
 		return map[string]any{"type": "integer"}
 	case "bool":
 		return map[string]any{"type": "boolean"}
+	case "array":
+		return map[string]any{"type": "array", "items": map[string]any{"type": "string"}}
 	case "json":
 		return map[string]any{"type": "object"}
 	default:
@@ -171,6 +173,14 @@ func coerceParam(p Param, raw json.RawMessage) (string, *rpcError) {
 			return "1", nil
 		}
 		return "", nil
+	case "array":
+		// 字符串数组（device_exec 的 argv）：以 \x00 连接存入 args，
+		// 与 CLI ArgsName 的变长编码一致。
+		var items []string
+		if err := json.Unmarshal(raw, &items); err != nil {
+			return "", invalidParams(p.Name + " must be an array of strings")
+		}
+		return strings.Join(items, "\x00"), nil
 	case "json":
 		// schema 声明 object（PR #4 收口：声明类型与实际接受一致），
 		// 其他 JSON 值拒绝。
@@ -354,8 +364,14 @@ func deviceExecMCP(env *Env, op Op, args map[string]string) (mcpToolResult, *rpc
 // renewLoop 每 60 秒查一次调用状态，仍非终态则续租；终态、续期失败或达到
 // 寿命上限即停。设计：调用即续期的长调用延伸，Agent 侧轮询不受影响。
 func renewLoop(env *Env, leaseID, callID string) {
+	renewLoopWith(env, leaseID, callID, renewLoopInterval)
+}
+
+// renewLoopWith 是 renewLoop 的可注入间隔版（时序不靠真实 60 秒等待，
+// 测试用短间隔驱动同样的循环逻辑）。
+func renewLoopWith(env *Env, leaseID, callID string, interval time.Duration) {
 	c := &Client{Gateway: env.Gateway, Token: env.Token}
-	ticker := time.NewTicker(renewLoopInterval)
+	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	deadline := time.Now().Add(renewLoopMax)
 	for {
