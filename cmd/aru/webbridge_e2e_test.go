@@ -1,219 +1,283 @@
 package main
 
 import (
-	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"net/http"
-	"net/http/httptest"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
-	"sync"
+	"syscall"
 	"testing"
 	"time"
-
-	"github.com/coder/websocket"
-	"github.com/zlxlabs/agent-remote-use/proto"
 )
 
-func TestWebBridgeE2EProfileRoutingAndUpload(t *testing.T) {
+func TestWebBridgeDaemonLossQuarantinesUntilAdminClear(t *testing.T) {
+	dir := t.TempDir()
+	admin := strings.TrimSpace(string(runCLI(t, aruBin, "gateway", "init", "--data-dir", dir)))
+	gw := exec.Command(aruBin, "gateway", "run", "--listen", "127.0.0.1:0", "--data-dir", dir)
+	addr := startAndWait(t, gw, "listening on ")
+	gwURL := "http://" + addr
+
+	agentRaw := runCLI(t, aruBin, "admin", "token", "create", "--kind", "agent", "--user", "webbridge-e2e",
+		"--resources", "mac1:browser:work,mac1:browser:personal", "--gateway", gwURL, "--token", admin)
+	var agent struct {
+		Token string `json:"token"`
+	}
+	if err := json.Unmarshal(agentRaw, &agent); err != nil {
+		t.Fatal(err, string(agentRaw))
+	}
+	deviceRaw := runCLI(t, aruBin, "admin", "device", "add", "--name", "mac1", "--gateway", gwURL, "--token", admin)
+	var device struct {
+		Token string `json:"token"`
+	}
+	if err := json.Unmarshal(deviceRaw, &device); err != nil {
+		t.Fatal(err, string(deviceRaw))
+	}
+
 	fake := filepath.Join(t.TempDir(), "fake-webbridge")
 	if out, err := exec.Command("go", "build", "-o", fake, "../../testdata/fake_webbridge").CombinedOutput(); err != nil {
 		t.Fatalf("build fake WebBridge: %v\n%s", err, out)
 	}
-	contents := map[string][]byte{
-		"f_work":     []byte("work-profile-upload-content"),
-		"f_personal": []byte("personal-profile-upload-content"),
-	}
-	var filesMu sync.Mutex
-	gotFilePaths := make(chan string, len(contents))
-	connections := make(chan *websocket.Conn, 1)
-	stopGateway := make(chan struct{})
-	mux := http.NewServeMux()
-	mux.HandleFunc("/v1/node/ws", func(w http.ResponseWriter, r *http.Request) {
-		conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
-		if err != nil {
-			return
-		}
-		_, raw, err := conn.Read(r.Context())
-		if err != nil {
-			return
-		}
-		var hello proto.WSMessage
-		if err := json.Unmarshal(raw, &hello); err != nil || hello.Type != "hello" {
-			return
-		}
-		reply, err := json.Marshal(proto.WSMessage{Type: "hello_ok", ProtocolVersion: proto.ProtocolVersion})
-		if err != nil || conn.Write(r.Context(), websocket.MessageText, reply) != nil {
-			return
-		}
-		connections <- conn
-		<-stopGateway
-		_ = conn.Close(websocket.StatusNormalClosure, "test complete")
-	})
-	mux.HandleFunc("GET /v1/node/files/{id}", func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "Bearer node-token" {
-			http.Error(w, "authorization", http.StatusUnauthorized)
-			return
-		}
-		id := r.PathValue("id")
-		filesMu.Lock()
-		body, ok := contents[id]
-		filesMu.Unlock()
-		if !ok {
-			http.NotFound(w, r)
-			return
-		}
-		gotFilePaths <- r.URL.Path
-		name := url.QueryEscape("upload.bin")
-		sum := sha256.Sum256(body)
-		w.Header().Set("X-ARU-File-Name", name)
-		w.Header().Set("X-ARU-SHA256", hex.EncodeToString(sum[:]))
-		w.Header().Set("Content-Length", strconv.Itoa(len(body)))
-		_, _ = w.Write(body)
-	})
-	server := httptest.NewServer(mux)
-	t.Cleanup(func() {
-		close(stopGateway)
-		server.Close()
-	})
-
 	nodeDir := t.TempDir()
-	workCapture := filepath.Join(t.TempDir(), "work.jsonl")
-	personalCapture := filepath.Join(t.TempDir(), "personal.jsonl")
+	captures := map[string]string{
+		"work":     filepath.Join(t.TempDir(), "work.jsonl"),
+		"personal": filepath.Join(t.TempDir(), "personal.jsonl"),
+	}
+	profiles := []struct {
+		Name    string   `json:"name"`
+		Port    int      `json:"port"`
+		Command string   `json:"command"`
+		Args    []string `json:"args"`
+	}{
+		{Name: "work", Command: fake, Args: []string{"--capture", captures["work"]}},
+		{Name: "personal", Command: fake, Args: []string{"--capture", captures["personal"]}},
+	}
 	config, err := json.Marshal(struct {
-		Profiles []map[string]any `json:"profiles"`
-	}{Profiles: []map[string]any{
-		{"name": "work", "port": 0, "command": fake, "args": []string{"--capture", workCapture}},
-		{"name": "personal", "port": 0, "command": fake, "args": []string{"--capture", personalCapture}},
-	}})
+		Profiles any `json:"profiles"`
+	}{Profiles: profiles})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(nodeDir, "webbridge.json"), config, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	nd := exec.Command(aruBin, "node", "run", "--gateway", server.URL, "--token", "node-token",
-		"--device", "mac1", "--data-dir", nodeDir)
-	startAndWait(t, nd, "connected boot_id=")
-	var conn *websocket.Conn
-	select {
-	case conn = <-connections:
-	case <-time.After(5 * time.Second):
-		t.Fatal("node never connected to the fake gateway")
-	}
 
-	page, err := os.ReadFile(filepath.Join("..", "..", "testdata", "webbridge-upload.html"))
-	if err != nil {
+	node := exec.Command(aruBin, "node", "run", "--gateway", gwURL, "--token", device.Token,
+		"--device", "mac1", "--data-dir", nodeDir)
+	node.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	node.Stdout, node.Stderr = os.Stdout, os.Stderr
+	if err := node.Start(); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(page), "crypto.subtle.digest('SHA-256'") || !strings.Contains(string(page), "file.size") {
-		t.Fatal("project upload page must display the received size and SHA-256")
-	}
-
-	for _, profile := range []struct {
-		name    string
-		leaseID string
-		fileID  string
-		capture string
-		content []byte
-	}{
-		{name: "work", leaseID: "lease-work", fileID: "f_work", capture: workCapture, content: contents["f_work"]},
-		{name: "personal", leaseID: "lease-personal", fileID: "f_personal", capture: personalCapture, content: contents["f_personal"]},
-	} {
-		lease := &proto.LeaseWire{ID: profile.leaseID, Device: "mac1", Resources: []string{"browser:" + profile.name}}
-		writeGatewayMessage(t, conn, proto.WSMessage{Type: "lease_update", Op: "grant", Lease: lease})
-		writeGatewayMessage(t, conn, proto.WSMessage{
-			Type: "call", CallID: "call_" + profile.name, DispatchID: "dispatch_" + profile.name,
-			LeaseID: profile.leaseID, Resource: "browser:" + profile.name,
-			Tool: "upload", Params: json.RawMessage(`{"files":"aru-file:` + profile.fileID + `"}`),
-		})
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		_, raw, err := conn.Read(ctx)
-		cancel()
-		if err != nil {
-			t.Fatalf("profile=%s node call result: %v", profile.name, err)
+	t.Cleanup(func() {
+		if node.Process != nil {
+			_ = syscall.Kill(-node.Process.Pid, syscall.SIGKILL)
+			_, _ = node.Process.Wait()
 		}
-		var result proto.WSMessage
-		if err := json.Unmarshal(raw, &result); err != nil {
+	})
+	waitCLIStatus(t, gwURL, admin, "mac1", "online")
+
+	leaseIDs := make(map[string]string)
+	for _, profile := range []string{"work", "personal"} {
+		leaseRaw := runCLI(t, aruBin, "lease", "acquire", "--device", "mac1", "--browser", profile,
+			"--gateway", gwURL, "--token", agent.Token)
+		var lease struct {
+			LeaseID string `json:"lease_id"`
+		}
+		if err := json.Unmarshal(leaseRaw, &lease); err != nil {
+			t.Fatal(err, string(leaseRaw))
+		}
+		leaseIDs[profile] = lease.LeaseID
+		content := []byte(profile + "-upload-content")
+		src := filepath.Join(t.TempDir(), "upload.bin")
+		if err := os.WriteFile(src, content, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if result.CallID != "call_"+profile.name || result.Status != proto.CallSucceeded {
-			t.Fatalf("profile=%s result=%s", profile.name, raw)
+		putRaw := runCLI(t, aruBin, "file", "put", src, "--lease", lease.LeaseID,
+			"--resource", "browser:"+profile, "--gateway", gwURL, "--token", agent.Token)
+		var put struct {
+			FileID string `json:"file_id"`
 		}
-
+		if err := json.Unmarshal(putRaw, &put); err != nil {
+			t.Fatal(err, string(putRaw))
+		}
+		callRaw := runCLI(t, aruBin, "call", "--lease", lease.LeaseID,
+			"--resource", "browser:"+profile, "--tool", "upload",
+			"--params", `{"files":"aru-file:`+put.FileID+`"}`, "--call-id", "c_webbridge_"+profile,
+			"--gateway", gwURL, "--token", agent.Token)
+		var call struct {
+			Status string `json:"status"`
+			Error  string `json:"error"`
+		}
+		if err := json.Unmarshal(callRaw, &call); err != nil {
+			t.Fatal(err, string(callRaw))
+		}
+		if call.Status != "SUCCEEDED" {
+			t.Fatalf("profile=%s call status=%s error=%s body=%s", profile, call.Status, call.Error, callRaw)
+		}
 		var received struct {
 			Command string `json:"command"`
 			Session string `json:"session"`
 			Files   string `json:"files"`
 		}
-		body, err := os.ReadFile(profile.capture)
+		body, err := os.ReadFile(captures[profile])
 		if err != nil {
-			t.Fatalf("profile=%s actual upstream capture: %v", profile.name, err)
+			t.Fatal(err)
 		}
 		if err := json.Unmarshal([]byte(strings.TrimSpace(string(body))), &received); err != nil {
-			t.Fatalf("profile=%s actual POST /command body %s: %v", profile.name, body, err)
+			t.Fatalf("profile=%s actual POST /command body %s: %v", profile, body, err)
 		}
-		if received.Command != "upload" || received.Session != profile.leaseID+":"+profile.name {
-			t.Fatalf("profile=%s actual POST /command command=%q session=%q", profile.name, received.Command, received.Session)
+		if received.Command != "upload" || received.Session != lease.LeaseID+":"+profile {
+			t.Fatalf("profile=%s producer payload command=%q session=%q", profile, received.Command, received.Session)
 		}
-		wantPath := filepath.Join(nodeDir, "leases", profile.leaseID, "files", profile.fileID, "upload.bin")
+		wantPath := filepath.Join(nodeDir, "leases", lease.LeaseID, "files", put.FileID, "upload.bin")
 		if received.Files != wantPath || !filepath.IsAbs(received.Files) {
-			t.Fatalf("profile=%s actual upload path=%q want absolute lease path %q", profile.name, received.Files, wantPath)
+			t.Fatalf("profile=%s producer upload path=%q want %q", profile, received.Files, wantPath)
 		}
 		got, err := os.ReadFile(received.Files)
 		if err != nil {
 			t.Fatal(err)
 		}
-		gotSHA := sha256.Sum256(got)
-		wantSHA := sha256.Sum256(profile.content)
+		gotSHA, wantSHA := sha256.Sum256(got), sha256.Sum256(content)
 		if gotSHA != wantSHA {
-			t.Fatalf("profile=%s uploaded bytes SHA-256=%x want %x", profile.name, gotSHA, wantSHA)
+			t.Fatalf("profile=%s received file SHA-256=%s want=%s", profile, hex.EncodeToString(gotSHA[:]), hex.EncodeToString(wantSHA[:]))
 		}
 	}
-	var ports []string
-	for _, profile := range []struct{ name, capture string }{{"work", workCapture}, {"personal", personalCapture}} {
-		var env struct {
-			Home    string `json:"home"`
-			Profile string `json:"profile"`
-			Port    string `json:"port"`
-		}
-		metadata, err := os.ReadFile(profile.capture + ".env")
-		if err != nil {
-			t.Fatalf("profile=%s daemon environment: %v", profile.name, err)
-		}
-		if err := json.Unmarshal(metadata, &env); err != nil {
-			t.Fatalf("profile=%s daemon environment %s: %v", profile.name, metadata, err)
-		}
-		wantHome := filepath.Join(nodeDir, "webbridge", profile.name, "home")
-		if env.Profile != profile.name || env.Home != wantHome || env.Port == "" {
-			t.Fatalf("profile=%s daemon env profile=%q HOME=%q port=%q", profile.name, env.Profile, env.Home, env.Port)
-		}
-		ports = append(ports, env.Port)
-	}
-	if ports[0] == ports[1] {
-		t.Fatalf("two profiles shared daemon port %s", ports[0])
-	}
-	if got := <-gotFilePaths; !strings.HasSuffix(got, "/f_work") {
-		t.Fatalf("first input file request path=%q", got)
-	}
-	if got := <-gotFilePaths; !strings.HasSuffix(got, "/f_personal") {
-		t.Fatalf("second input file request path=%q", got)
-	}
-}
-
-func writeGatewayMessage(t *testing.T, conn *websocket.Conn, msg proto.WSMessage) {
-	t.Helper()
-	body, err := json.Marshal(msg)
+	page, err := os.ReadFile(filepath.Join("..", "..", "testdata", "webbridge-upload.html"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := conn.Write(context.Background(), websocket.MessageText, body); err != nil {
+	if !strings.Contains(string(page), "crypto.subtle.digest('SHA-256'") || !strings.Contains(string(page), "file.size") {
+		t.Fatal("project upload page must display file size and SHA-256")
+	}
+
+	workMeta := captures["work"] + ".env"
+	oldPID := readFakeDaemonPID(t, workMeta)
+	process, err := os.FindProcess(oldPID)
+	if err != nil {
 		t.Fatal(err)
+	}
+	if err := process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	waitWebBridgeResourceState(t, gwURL, admin, "mac1", "browser:work", "quarantined")
+	lostLease := runExpectFail(t, aruBin, "call", "--lease", leaseIDs["work"], "--resource", "browser:work",
+		"--tool", "screenshot", "--params", `{}`, "--call-id", "c_webbridge_lost",
+		"--gateway", gwURL, "--token", agent.Token)
+	if !strings.Contains(string(lostLease), "LEASE_EXPIRED") {
+		t.Fatalf("lost lease call must return LEASE_EXPIRED, got %s", lostLease)
+	}
+	waitWebBridgeReady(t, workMeta, oldPID)
+	waitWebBridgeResourceState(t, gwURL, admin, "mac1", "browser:work", "quarantined")
+	waitWebBridgeResourceState(t, gwURL, admin, "mac1", "browser:personal", "")
+
+	clearRaw := runCLI(t, aruBin, "admin", "device", "clear", "--name", "mac1", "--gateway", gwURL, "--token", admin)
+	if !strings.Contains(string(clearRaw), "browser:work") {
+		t.Fatalf("admin clear did not target quarantined profile: %s", clearRaw)
+	}
+	waitWebBridgeResourceState(t, gwURL, admin, "mac1", "browser:work", "")
+	newLease := waitAvailableAgain(t, gwURL, agent.Token, "mac1", "browser:work")
+	runCLI(t, aruBin, "lease", "release", "--lease", newLease, "--gateway", gwURL, "--token", agent.Token)
+	runCLI(t, aruBin, "lease", "release", "--lease", leaseIDs["personal"], "--gateway", gwURL, "--token", agent.Token)
+}
+
+func waitWebBridgeResourceState(t *testing.T, gwURL, admin, device, resource, want string) {
+	t.Helper()
+	deadline := time.NewTimer(25 * time.Second)
+	defer deadline.Stop()
+	tick := time.NewTicker(100 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		out, err := exec.Command(aruBin, "status", "--gateway", gwURL, "--token", admin).CombinedOutput()
+		if err == nil {
+			var status struct {
+				Devices []struct {
+					Name      string `json:"name"`
+					Resources []struct {
+						Resource string `json:"resource"`
+						State    string `json:"state"`
+					} `json:"resources"`
+				} `json:"devices"`
+			}
+			if json.Unmarshal(out, &status) == nil {
+				for _, d := range status.Devices {
+					if d.Name != device {
+						continue
+					}
+					got := ""
+					for _, r := range d.Resources {
+						if r.Resource == resource {
+							got = r.State
+						}
+					}
+					if got == want {
+						return
+					}
+				}
+			}
+		}
+		select {
+		case <-deadline.C:
+			t.Fatalf("resource %s state never became %q", resource, want)
+		case <-tick.C:
+		}
+	}
+}
+
+func readFakeDaemonPID(t *testing.T, metadataPath string) int {
+	t.Helper()
+	body, err := os.ReadFile(metadataPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var metadata struct {
+		PID string `json:"pid"`
+	}
+	if err := json.Unmarshal(body, &metadata); err != nil {
+		t.Fatal(err)
+	}
+	pid, err := strconv.Atoi(metadata.PID)
+	if err != nil || pid <= 0 {
+		t.Fatalf("fake daemon pid=%q err=%v", metadata.PID, err)
+	}
+	return pid
+}
+
+func waitWebBridgeReady(t *testing.T, metadataPath string, oldPID int) {
+	t.Helper()
+	deadline := time.NewTimer(20 * time.Second)
+	defer deadline.Stop()
+	tick := time.NewTicker(50 * time.Millisecond)
+	defer tick.Stop()
+	client := &http.Client{Timeout: time.Second}
+	for {
+		body, err := os.ReadFile(metadataPath)
+		if err == nil {
+			var metadata struct {
+				PID  string `json:"pid"`
+				Port string `json:"port"`
+			}
+			if json.Unmarshal(body, &metadata) == nil {
+				pid, _ := strconv.Atoi(metadata.PID)
+				if pid > 0 && pid != oldPID {
+					resp, err := client.Get("http://127.0.0.1:" + metadata.Port + "/health")
+					if err == nil {
+						_ = resp.Body.Close()
+						if resp.StatusCode == http.StatusOK {
+							return
+						}
+					}
+				}
+			}
+		}
+		select {
+		case <-deadline.C:
+			t.Fatal("WebBridge daemon did not restart and become healthy")
+		case <-tick.C:
+		}
 	}
 }

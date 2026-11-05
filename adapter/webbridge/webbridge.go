@@ -48,6 +48,7 @@ type Config struct {
 	CheckInterval  time.Duration
 	ReadyTimeout   time.Duration
 	ReadyPollEvery time.Duration
+	OnLost         func(resource, leaseID string)
 }
 
 type Adapter struct {
@@ -390,14 +391,20 @@ func (a *Adapter) monitor() {
 		select {
 		case <-a.exited:
 			a.mu.Lock()
-			if len(a.sessions) > 0 {
-				for session := range a.sessions {
-					a.lost[session] = true
-				}
+			lostLeases := make(map[string]bool, len(a.sessions))
+			for session := range a.sessions {
+				a.lost[session] = true
+				leaseID := strings.TrimSuffix(session, ":"+a.cfg.Profile.Name)
+				lostLeases[leaseID] = true
 			}
 			a.started = false
 			a.lastError = proto.NewError(proto.TOOL_UNAVAILABLE, "WebBridge daemon exited")
 			a.mu.Unlock()
+			if a.cfg.OnLost != nil {
+				for leaseID := range lostLeases {
+					a.cfg.OnLost("browser:"+a.cfg.Profile.Name, leaseID)
+				}
+			}
 			if err := a.startProcess(); err != nil {
 				a.mu.Lock()
 				a.lastError = err
@@ -466,9 +473,81 @@ func (a *Adapter) stopProcess() error {
 	return nil
 }
 
+func (a *Adapter) LeaseGranted(leaseID string) {
+	a.mu.Lock()
+	a.sessions[leaseID+":"+a.cfg.Profile.Name] = struct{}{}
+	a.mu.Unlock()
+}
+
+func (a *Adapter) LeaseReleased(leaseID string) {
+	a.mu.Lock()
+	delete(a.sessions, leaseID+":"+a.cfg.Profile.Name)
+	a.mu.Unlock()
+}
+
+func (a *Adapter) CleanupSession(leaseID, resource string) error {
+	profile, ok := ProfileFromResource(resource)
+	if !ok || profile != a.cfg.Profile.Name {
+		return proto.NewError(proto.BAD_REQUEST, "WebBridge cleanup resource does not match profile")
+	}
+	session := leaseID + ":" + profile
+	a.mu.Lock()
+	lost := a.lost[session]
+	a.mu.Unlock()
+	if lost {
+		return proto.NewError(proto.TOOL_UNAVAILABLE, "WebBridge session lost with daemon")
+	}
+	params, err := json.Marshal(map[string]string{sessionField: session})
+	if err != nil {
+		return err
+	}
+	_, err = a.Invoke("close_session", params)
+	return err
+}
+
+// ClearSession is called only after an administrator explicitly clears a quarantined resource.
+// A lost upstream session cannot be closed, so a healthy restarted daemon is sufficient to
+// acknowledge removal of the stale local session record during this manual recovery.
+func (a *Adapter) ClearSession(leaseID, resource string) error {
+	profile, ok := ProfileFromResource(resource)
+	if !ok || profile != a.cfg.Profile.Name {
+		return proto.NewError(proto.BAD_REQUEST, "WebBridge clear resource does not match profile")
+	}
+	session := leaseID + ":" + profile
+	a.mu.Lock()
+	lost := a.lost[session]
+	a.mu.Unlock()
+	if !lost {
+		return a.CleanupSession(leaseID, resource)
+	}
+	if err := a.Health(); err != nil {
+		return err
+	}
+	a.mu.Lock()
+	delete(a.lost, session)
+	delete(a.sessions, session)
+	a.mu.Unlock()
+	return nil
+}
+
+func (a *Adapter) Health() error {
+	if err := a.Start(); err != nil {
+		return err
+	}
+	a.mu.Lock()
+	err := a.lastError
+	a.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	if err := a.probe(); err != nil {
+		return proto.NewError(proto.TOOL_UNAVAILABLE, "WebBridge daemon or extension unavailable")
+	}
+	return nil
+}
+
 func (a *Adapter) Invoke(tool string, params []byte) ([]byte, error) {
-	action, ok := declaredAction(tool)
-	if !ok {
+	if _, ok := declaredAction(tool); !ok {
 		return nil, proto.NewError(proto.BAD_REQUEST, "WebBridge action is not declared")
 	}
 	var values map[string]json.RawMessage
@@ -492,7 +571,6 @@ func (a *Adapter) Invoke(tool string, params []byte) ([]byte, error) {
 			return nil, err
 		}
 	}
-	_ = action
 	if err := a.Start(); err != nil {
 		return nil, err
 	}
