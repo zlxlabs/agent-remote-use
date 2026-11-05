@@ -193,11 +193,64 @@ func (g *Gateway) readLoop(ctx context.Context, sess *wsSession) {
 		if msg.Type == proto.WSReclaimResult {
 			go g.applyReclaimResult(msg)
 		}
+		if msg.Type == proto.WSResourceLost {
+			go g.handleWebBridgeLost(sess.device, msg)
+		}
 		if msg.Type == proto.WSDeviceStatus {
 			if err := g.applyDeviceStatus(sess.device, msg.Status, msg.Reason); err != nil {
 				proto.Log("-", "-", sess.device, "device_status: "+err.Error())
 			}
 		}
+	}
+}
+
+func (g *Gateway) handleWebBridgeLost(device string, msg proto.WSMessage) {
+	if msg.LeaseID == "" || !lease.IsBrowser(msg.Resource) {
+		proto.Log("-", msg.LeaseID, device, "resource_lost invalid browser lease event")
+		return
+	}
+	g.mu.Lock()
+	l, err := g.getLease(msg.LeaseID)
+	if err != nil {
+		g.mu.Unlock()
+		proto.Log("-", msg.LeaseID, device, "resource_lost lease lookup: "+err.Error())
+		return
+	}
+	if l.Device != device || !heldResource(l, msg.Resource) || l.ReleasedAt != nil || l.ReclaimPendingAt != nil {
+		g.mu.Unlock()
+		proto.Log("-", msg.LeaseID, device, "resource_lost stale lease event ignored")
+		return
+	}
+	now := g.clock.Now().UTC()
+	out, last, err := lease.ReleaseResource(now, l, msg.Resource)
+	if err != nil {
+		g.mu.Unlock()
+		proto.Log("-", msg.LeaseID, device, "resource_lost release resource: "+err.Error())
+		return
+	}
+	if last {
+		out = lease.MarkReclaimPending(now, out, proto.ReclaimWebBridgeLost)
+		if err := g.saveReleased(out); err != nil {
+			g.mu.Unlock()
+			proto.Log("-", msg.LeaseID, device, "resource_lost stamp lease: "+err.Error())
+			return
+		}
+		if err := g.updateReclaim(out); err != nil {
+			g.mu.Unlock()
+			proto.Log("-", msg.LeaseID, device, "resource_lost mark reclaim: "+err.Error())
+			return
+		}
+	} else if err := g.saveResourceReleased(out.ID, msg.Resource, now); err != nil {
+		g.mu.Unlock()
+		proto.Log("-", msg.LeaseID, device, "resource_lost release resource row: "+err.Error())
+		return
+	}
+	g.mu.Unlock()
+	proto.Log("-", msg.LeaseID, device, "WebBridge daemon lost; lease resource pending reclaim")
+	if last {
+		g.startReclaim(out, proto.ReclaimWebBridgeLost, nil)
+	} else {
+		g.startReclaim(out, proto.ReclaimWebBridgeLost, []string{msg.Resource})
 	}
 }
 

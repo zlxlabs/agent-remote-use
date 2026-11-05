@@ -63,6 +63,8 @@ type Node struct {
 	// release 可能因锁外写乱序到达）。resetLeases 在新会话清零。
 	lastLeaseSeq int64
 
+	adapterEvents chan proto.WSMessage
+
 	// results 缓存断连期间写不回网关的调用结果，重连后上报。
 	resultsMu sync.Mutex
 	results   map[string]*cachedResult
@@ -90,19 +92,20 @@ func New(cfg Config) (*Node, error) {
 		return nil, err
 	}
 	n := &Node{
-		cfg:          cfg,
-		bootID:       boot,
-		pipe:         defaultPipeline(),
-		version:      cfg.ProtocolVersion,
-		leases:       make(map[string]*leaseEntry),
-		inv:          make(map[string]Invoker),
-		inflight:     make(map[string]*inflightCall),
-		reclaiming:   make(map[string]bool),
-		results:      make(map[string]*cachedResult),
-		httpClient:   &http.Client{},
-		fetchTimeout: proto.FileFetchTimeout,
-		fetchBuf:     32 << 10,
-		fileCache:    make(map[string]map[string]string),
+		cfg:           cfg,
+		bootID:        boot,
+		pipe:          defaultPipeline(),
+		version:       cfg.ProtocolVersion,
+		leases:        make(map[string]*leaseEntry),
+		inv:           make(map[string]Invoker),
+		inflight:      make(map[string]*inflightCall),
+		reclaiming:    make(map[string]bool),
+		results:       make(map[string]*cachedResult),
+		httpClient:    &http.Client{},
+		fetchTimeout:  proto.FileFetchTimeout,
+		fetchBuf:      32 << 10,
+		fileCache:     make(map[string]map[string]string),
+		adapterEvents: make(chan proto.WSMessage, 32),
 	}
 	if n.version == "" {
 		n.version = proto.ProtocolVersion
@@ -113,7 +116,21 @@ func New(cfg Config) (*Node, error) {
 	if cfg.EnableEcho {
 		n.inv["echo"] = adapterFactories["echo"](cfg.DataDir)
 	}
-	attachDesktop(n)
+	if err := attachRegisteredAdapters(n); err != nil {
+		return nil, err
+	}
+	for _, decl := range declarationsOf(n.inv) {
+		found := false
+		for _, existing := range n.cfg.Decls {
+			if existing.Resource == decl.Resource {
+				found = true
+				break
+			}
+		}
+		if !found {
+			n.cfg.Decls = append(n.cfg.Decls, decl)
+		}
+	}
 	return n, nil
 }
 
@@ -124,12 +141,16 @@ func (n *Node) now() time.Time {
 	return time.Now()
 }
 
-func (n *Node) Run(ctx context.Context) error {
+func (n *Node) Run(ctx context.Context) (runErr error) {
 	if n.cfg.DataDir != "" {
 		if err := os.MkdirAll(n.cfg.DataDir, 0o700); err != nil {
 			return err
 		}
 	}
+	if err := n.startAdapters(); err != nil {
+		return err
+	}
+	defer func() { runErr = errors.Join(runErr, n.closeAdapters()) }()
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -208,6 +229,16 @@ func (n *Node) session(ctx context.Context) error {
 }
 
 func (n *Node) serve(ctx context.Context, conn *websocket.Conn, write func(proto.WSMessage) error) error {
+	eventCtx, cancelEvents := context.WithCancel(ctx)
+	eventsDone := make(chan struct{})
+	go func() {
+		defer close(eventsDone)
+		n.writeAdapterEvents(eventCtx, write)
+	}()
+	defer func() {
+		cancelEvents()
+		<-eventsDone
+	}()
 	go n.statusLoop(ctx, write)
 	for {
 		var msg proto.WSMessage
@@ -300,7 +331,7 @@ func (n *Node) handleCall(msg proto.WSMessage) proto.WSMessage {
 	if err := n.checkDeviceReady(); err != nil {
 		return callFailed(env, err)
 	}
-	bound, err := bindDesktopSession(env.Resource, env.Params, env.LeaseID)
+	bound, err := bindSession(env.Resource, env.Params, env.LeaseID)
 	if err != nil {
 		return callFailed(env, err)
 	}
@@ -371,16 +402,19 @@ func (n *Node) applyLease(msg proto.WSMessage) {
 		return
 	}
 	n.mu.Lock()
-	defer n.mu.Unlock()
 	if msg.Lease.Seq > 0 {
 		if msg.Lease.Seq <= n.lastLeaseSeq {
-			proto.Log("-", msg.Lease.ID, n.cfg.Device, fmt.Sprintf("stale lease_update seq=%d last=%d op=%s dropped", msg.Lease.Seq, n.lastLeaseSeq, msg.Op))
+			last := n.lastLeaseSeq
+			n.mu.Unlock()
+			proto.Log("-", msg.Lease.ID, n.cfg.Device, fmt.Sprintf("stale lease_update seq=%d last=%d op=%s dropped", msg.Lease.Seq, last, msg.Op))
 			return
 		}
 		n.lastLeaseSeq = msg.Lease.Seq
 	}
 	if msg.Op == "release" {
 		delete(n.leases, msg.Lease.ID)
+		n.mu.Unlock()
+		n.releaseLeaseObservers(msg.Lease.ID, nil)
 		return
 	}
 	// 单调倒计时锚定：本地收到时间 + 剩余秒数，调用时用本地时钟比对，
@@ -391,6 +425,23 @@ func (n *Node) applyLease(msg proto.WSMessage) {
 		entry.expiry = n.now().Add(time.Duration(msg.Lease.RemainingSeconds) * time.Second)
 	}
 	n.leases[msg.Lease.ID] = entry
+	n.mu.Unlock()
+	n.observeLease(msg.Lease.ID, wireResources(msg.Lease))
+}
+
+func (n *Node) writeAdapterEvents(ctx context.Context, write func(proto.WSMessage) error) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case msg := <-n.adapterEvents:
+			if err := write(msg); err != nil {
+				proto.Log("-", msg.LeaseID, n.cfg.Device, "resource_lost write: "+err.Error())
+				n.adapterEvents <- msg
+				return
+			}
+		}
+	}
 }
 
 func (n *Node) resetLeases() {
