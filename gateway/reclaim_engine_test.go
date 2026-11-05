@@ -314,7 +314,6 @@ func TestHealthDrainingRevalidatedOnRecover(t *testing.T) {
 	waitResourceClean(t, h, "mac1", "echo")
 }
 
-// 节点上报未知设备状态被拒绝，不覆盖既有状态（PR#5 收口）。
 func TestPendingReclaimWithoutReasonQuarantines(t *testing.T) {
 	h := startGateway(t)
 	h.addDevice(t, "mac1")
@@ -359,6 +358,7 @@ func assertResourceQuarantined(t *testing.T, h *harness, device, resource string
 	}
 }
 
+// 节点上报未知设备状态被拒绝，不覆盖既有状态（PR#5 收口）。
 func TestUnknownDeviceStatusRejected(t *testing.T) {
 	h := startGateway(t)
 	h.addDevice(t, "mac1")
