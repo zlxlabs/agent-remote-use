@@ -43,6 +43,9 @@ func (g *Gateway) dispatchCall(ctx context.Context, id *identity, callID, leaseI
 	if params == nil {
 		params = json.RawMessage("null")
 	}
+	if err := g.checkFileRefs(id, resource, tool, params); err != nil {
+		return nil, err
+	}
 	fingerprint := callFingerprint(leaseID, resource, tool, params)
 
 	g.mu.Lock()
@@ -56,7 +59,11 @@ func (g *Gateway) dispatchCall(ctx context.Context, id *identity, callID, leaseI
 		if existing.ParamsHash != fingerprint {
 			return nil, proto.NewError(proto.CALL_ID_CONFLICT, "same call_id with different request")
 		}
-		return callRowResponse(existing), nil
+		resp, err := g.callRowResponse(existing)
+		if err != nil {
+			return nil, err
+		}
+		return resp, nil
 	}
 
 	l, err := g.getLease(leaseID)
@@ -142,29 +149,31 @@ func (g *Gateway) dispatchCall(ctx context.Context, id *identity, callID, leaseI
 	defer timeout.Stop()
 	select {
 	case result := <-ch:
-		return g.finishCall(id.tokenID, callID, result), nil
+		return g.finishCall(id.tokenID, callID, result)
 	case <-timeout.C:
-		return g.abandonCall(sess, dispatchID, id.tokenID, callID, ch), nil
+		return g.abandonCall(sess, dispatchID, id.tokenID, callID, ch)
 	case <-ctx.Done():
-		return g.abandonCall(sess, dispatchID, id.tokenID, callID, ch), nil
+		return g.abandonCall(sess, dispatchID, id.tokenID, callID, ch)
 	}
 }
 
 // abandonCall 放弃等待：先非阻塞再读一次通道（结果可能已到达，deliver 与
 // 放弃存在竞态），拿到则按真实结果落库；否则标 RESULT_UNKNOWN——它不是
 // 终态，节点重连上报后由 applyCallResult 恢复成真实结果。
-func (g *Gateway) abandonCall(sess *wsSession, dispatchID, tokenID, callID string, ch chan proto.WSMessage) *callResponse {
+func (g *Gateway) abandonCall(sess *wsSession, dispatchID, tokenID, callID string, ch chan proto.WSMessage) (*callResponse, error) {
 	sess.unwatch(dispatchID)
 	select {
 	case result := <-ch:
 		return g.finishCall(tokenID, callID, result)
 	default:
 	}
-	_ = g.updateCall(tokenID, callID, proto.CallUnknown, "", proto.CallUnknown)
-	return &callResponse{CallID: callID, Status: proto.CallUnknown, Error: proto.CallUnknown}
+	if err := g.updateCall(tokenID, callID, proto.CallUnknown, "", proto.CallUnknown); err != nil {
+		return nil, err
+	}
+	return &callResponse{CallID: callID, Status: proto.CallUnknown, Error: proto.CallUnknown}, nil
 }
 
-func (g *Gateway) finishCall(tokenID, callID string, result proto.WSMessage) *callResponse {
+func (g *Gateway) finishCall(tokenID, callID string, result proto.WSMessage) (*callResponse, error) {
 	status := result.Status
 	if status == "" {
 		status = proto.CallSucceeded
@@ -175,18 +184,26 @@ func (g *Gateway) finishCall(tokenID, callID string, result proto.WSMessage) *ca
 		resultBytes = string(result.Result)
 	}
 	if err := g.updateCall(tokenID, callID, status, resultBytes, errText); err != nil {
-		proto.Log(callID, "-", "-", "call result store: "+err.Error())
+		return nil, err
 	}
-	return &callResponse{CallID: callID, Status: status, Result: result.Result, Error: errText}
+	expanded, err := g.expandResultFile(result.Result)
+	if err != nil {
+		return nil, err
+	}
+	return &callResponse{CallID: callID, Status: status, Result: expanded, Error: errText}, nil
 }
 
-func callRowResponse(c *callRow) *callResponse {
+func (g *Gateway) callRowResponse(c *callRow) (*callResponse, error) {
 	resp := &callResponse{CallID: c.CallID, Status: c.Status}
 	if c.Result.Valid {
-		resp.Result = json.RawMessage(c.Result.String)
+		expanded, err := g.expandResultFile(json.RawMessage(c.Result.String))
+		if err != nil {
+			return nil, err
+		}
+		resp.Result = expanded
 	}
 	if c.Err.Valid {
 		resp.Error = c.Err.String
 	}
-	return resp
+	return resp, nil
 }

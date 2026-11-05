@@ -11,6 +11,8 @@ import (
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
 
+const streamTimeout = 10 * time.Minute // 文件流式传输与节点拉取同一限时
+
 type Client struct {
 	Gateway string
 	Token   string
@@ -22,6 +24,41 @@ func (c *Client) http() *http.Client {
 		return c.HTTP
 	}
 	return &http.Client{Timeout: 60 * time.Second}
+}
+
+// Stream 发送原始字节流式请求（文件上传/下载不走 JSON）；错误路径解析网关 JSON 错误。
+// 调用方负责关闭成功响应的 Body。
+func (c *Client) Stream(method, path string, body io.Reader, contentLength int64) (*http.Response, error) {
+	if c.Gateway == "" || c.Token == "" {
+		return nil, proto.NewError(proto.BAD_REQUEST, "--gateway and --token required")
+	}
+	req, err := http.NewRequest(method, c.Gateway+path, body)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+c.Token)
+	// *os.File 不会推导 Content-Length（transport 走 chunked 被网关拒绝），显式声明
+	if contentLength >= 0 {
+		req.ContentLength = contentLength
+	}
+	client := &http.Client{Timeout: streamTimeout}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode >= 400 {
+		defer resp.Body.Close()
+		raw, err := io.ReadAll(resp.Body)
+		if err != nil {
+			return nil, err
+		}
+		var pe proto.Error
+		if err := json.Unmarshal(raw, &pe); err == nil && pe.Code != "" {
+			return nil, &pe
+		}
+		return nil, proto.NewError(proto.INTERNAL, fmt.Sprintf("http %d: %s", resp.StatusCode, raw))
+	}
+	return resp, nil
 }
 
 func (c *Client) Do(method, path string, in, out any) error {

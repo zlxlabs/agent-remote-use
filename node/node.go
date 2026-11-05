@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strings"
 	"sync"
 	"time"
 
@@ -65,6 +66,12 @@ type Node struct {
 	// results 缓存断连期间写不回网关的调用结果，重连后上报。
 	resultsMu sync.Mutex
 	results   map[string]*cachedResult
+
+	httpClient   *http.Client
+	fetchTimeout time.Duration
+	fetchBuf     int
+	fileMu       sync.Mutex
+	fileCache    map[string]map[string]string
 }
 
 // leaseEntry 是节点侧的租约记录：线格式 + 本地单调倒计时锚点。
@@ -83,15 +90,19 @@ func New(cfg Config) (*Node, error) {
 		return nil, err
 	}
 	n := &Node{
-		cfg:        cfg,
-		bootID:     boot,
-		pipe:       defaultPipeline(),
-		version:    cfg.ProtocolVersion,
-		leases:     make(map[string]*leaseEntry),
-		inv:        make(map[string]Invoker),
-		inflight:   make(map[string]*inflightCall),
-		reclaiming: make(map[string]bool),
-		results:    make(map[string]*cachedResult),
+		cfg:          cfg,
+		bootID:       boot,
+		pipe:         defaultPipeline(),
+		version:      cfg.ProtocolVersion,
+		leases:       make(map[string]*leaseEntry),
+		inv:          make(map[string]Invoker),
+		inflight:     make(map[string]*inflightCall),
+		reclaiming:   make(map[string]bool),
+		results:      make(map[string]*cachedResult),
+		httpClient:   &http.Client{},
+		fetchTimeout: proto.FileFetchTimeout,
+		fetchBuf:     32 << 10,
+		fileCache:    make(map[string]map[string]string),
 	}
 	if n.version == "" {
 		n.version = proto.ProtocolVersion
@@ -296,14 +307,46 @@ func (n *Node) handleCall(msg proto.WSMessage) proto.WSMessage {
 	env.Params = bound
 	proto.Log(env.CallID, env.LeaseID, env.Device, "invoke "+env.Tool)
 	if err := n.pipe.run(env); err != nil {
+		var pe *partialError
+		if errors.As(err, &pe) {
+			proto.Log(env.CallID, env.LeaseID, env.Device, "partial: "+strings.Join(pe.Missing, ","))
+			return proto.WSMessage{
+				Type:       "call_result",
+				CallID:     env.CallID,
+				DispatchID: env.DispatchID,
+				Status:     proto.PARTIAL,
+				Result:     pe.Result,
+				Error:      "PARTIAL: " + strings.Join(pe.Missing, ","),
+			}
+		}
 		return callFailed(env, err)
+	}
+	result := env.Result
+	if len(result) > proto.ResultFileThreshold {
+		ref, err := n.uploadLargeResult(env, result)
+		if err != nil {
+			code := proto.INTERNAL
+			var perr *proto.Error
+			if errors.As(err, &perr) {
+				code = perr.Code
+			}
+			proto.Log(env.CallID, env.LeaseID, env.Device, "large result upload failed: "+code)
+			return proto.WSMessage{
+				Type:       "call_result",
+				CallID:     env.CallID,
+				DispatchID: env.DispatchID,
+				Status:     proto.PARTIAL,
+				Error:      "PARTIAL: result (" + code + ")",
+			}
+		}
+		result = ref
 	}
 	return proto.WSMessage{
 		Type:       "call_result",
 		CallID:     env.CallID,
 		DispatchID: env.DispatchID,
 		Status:     proto.CallSucceeded,
-		Result:     env.Result,
+		Result:     result,
 	}
 }
 

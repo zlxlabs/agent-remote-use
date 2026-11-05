@@ -27,7 +27,10 @@ type Op struct {
 	Name   string
 	Use    string
 	Params []Param
-	Run    func(*Env, map[string]string) error
+	// Positional 是可选的单个位置参数名（如 `aru file put <路径>`），
+	// 命中后塞进 args 再交给 Run；设计 CLI 允许 flag 写在位置参数之后。
+	Positional string
+	Run        func(*Env, map[string]string) error
 }
 
 var table []Op
@@ -68,6 +71,17 @@ func RunCLI(args []string) int {
 		fmt.Fprintf(os.Stderr, "unknown command: %s\n", strings.Join(args, " "))
 		return 2
 	}
+	// 提取位置参数：标准库 flag 在首个非 flag 参数处停止解析，
+	// 而设计语法允许 flag 写在位置参数之后（aru file put ./app.zip --lease x）
+	positional := ""
+	filtered := make([]string, 0, len(rest))
+	for _, a := range rest {
+		if op.Positional != "" && positional == "" && !strings.HasPrefix(a, "-") {
+			positional = a
+			continue
+		}
+		filtered = append(filtered, a)
+	}
 	fs := flag.NewFlagSet(op.Use, flag.ContinueOnError)
 	gateway := fs.String("gateway", os.Getenv("ARU_GATEWAY"), "")
 	token := fs.String("token", os.Getenv("ARU_TOKEN"), "")
@@ -80,8 +94,14 @@ func RunCLI(args []string) int {
 		}
 		vals[p.Name] = fs.String(p.Flag, "", "")
 	}
-	if err := fs.Parse(rest); err != nil {
+	if err := fs.Parse(filtered); err != nil {
 		return 2
+	}
+	if op.Positional != "" {
+		if positional == "" {
+			fmt.Fprintf(os.Stderr, "usage: aru %s <%s>\n", op.Use, op.Positional)
+			return 2
+		}
 	}
 	got := make(map[string]string)
 	for _, p := range op.Params {
@@ -99,6 +119,9 @@ func RunCLI(args []string) int {
 			fmt.Fprintf(os.Stderr, "missing --%s\n", p.Flag)
 			return 2
 		}
+	}
+	if op.Positional != "" {
+		got[op.Positional] = positional
 	}
 	env := &Env{Gateway: *gateway, Token: *token, Stdout: os.Stdout, Stderr: os.Stderr}
 	if err := op.Run(env, got); err != nil {

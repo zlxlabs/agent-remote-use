@@ -29,7 +29,12 @@ func handleCallResult(g *Gateway, id *identity, w http.ResponseWriter, r *http.R
 		writeErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, callRowResponse(row))
+	resp, err := g.callRowResponse(row)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func handleCall(g *Gateway, id *identity, w http.ResponseWriter, r *http.Request) {

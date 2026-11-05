@@ -230,10 +230,6 @@ func (n *Node) terminateLeaseProcs(leaseID string) error {
 	return killProcessGroup(lp.PID)
 }
 
-func (n *Node) leaseDir(leaseID string) string {
-	return filepath.Join(n.cfg.DataDir, "leases", leaseID)
-}
-
 // cleanupResource 跑适配器清理；无清理能力的适配器视为无步骤。
 func (n *Node) cleanupResource(leaseID, resource string) error {
 	inv, ok := n.invoker(resource)
