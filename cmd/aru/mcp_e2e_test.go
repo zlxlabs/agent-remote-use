@@ -205,7 +205,10 @@ func TestE2EMCPAcquireCallRelease(t *testing.T) {
 	}
 
 	_ = mcp.callTool(t, "lease_release", map[string]any{"lease": leaseOut.LeaseID})
-	againText := mcp.callTool(t, "lease_acquire", map[string]any{"device": "mac1", "resource": "echo"})
+	// 归还走回收序列，draining 视为暂时被占：--wait 排队，回收完成后授予。
+	againText := mcp.callTool(t, "lease_acquire", map[string]any{
+		"device": "mac1", "resource": "echo", "wait": "60s",
+	})
 	var againOut struct {
 		LeaseID string `json:"lease_id"`
 	}

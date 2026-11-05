@@ -317,9 +317,12 @@ func TestE2EMultiResourceAndPartialRelease(t *testing.T) {
 	}
 	runCLIErr(t, "BUSY", "lease", "acquire", "--device", "mac1", "--browser", "work", "--gateway", gwURL, "--token", agentB.Token)
 
-	// 全量归还后浏览器可被 B 获得。
+	// 全量归还后等待回收完成，再由 B 获取浏览器。
 	runCLI(t, aruBin, "lease", "release", "--lease", out.LeaseID, "--gateway", gwURL, "--token", agentA.Token)
-	runCLI(t, aruBin, "lease", "acquire", "--device", "mac1", "--browser", "work", "--gateway", gwURL, "--token", agentB.Token)
+	againLeaseID := waitAvailableAgain(t, gwURL, agentB.Token, "mac1", "browser:work")
+	if againLeaseID == out.LeaseID {
+		t.Fatalf("expected a new lease after reclaim, got old lease %s", againLeaseID)
+	}
 }
 
 func TestE2ELeaseExpiry(t *testing.T) {

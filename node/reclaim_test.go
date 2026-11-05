@@ -1,0 +1,541 @@
+package node
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/zlxlabs/agent-remote-use/proto"
+)
+
+// fakeUpstream 是可阻塞、可计数的假上游，断言实际收到的 tool 与 params；
+// 实现 SessionCleaner 模拟 WebBridge 的 close_session（回收中止分支用它）。
+type fakeUpstream struct {
+	mu               sync.Mutex
+	tools            []string
+	params           []string
+	hold             chan struct{}
+	holdOnce         sync.Once
+	releaseOnCleanup bool     // CleanupSession 是否让挂起调用返回（模拟 close_session 生效）
+	abortOnCleanup   bool     // close_session 放行时，挂起调用是否以中止错误结束
+	cleanups         []string // "leaseID/resource"
+	enter            chan struct{}
+}
+
+func (f *fakeUpstream) Invoke(tool string, params []byte) ([]byte, error) {
+	f.mu.Lock()
+	f.tools = append(f.tools, tool)
+	f.params = append(f.params, string(params))
+	hold := f.hold
+	abort := f.abortOnCleanup
+	f.mu.Unlock()
+	if f.enter != nil {
+		f.enter <- struct{}{}
+	}
+	if hold != nil {
+		<-hold
+	}
+	if abort {
+		return nil, errors.New("aborted by close_session")
+	}
+	return []byte(`{"tool":"` + tool + `"}`), nil
+}
+
+// releaseHold 放行挂起的调用；幂等。
+func (f *fakeUpstream) releaseHold() {
+	f.mu.Lock()
+	hold := f.hold
+	f.mu.Unlock()
+	if hold != nil {
+		f.holdOnce.Do(func() { close(hold) })
+	}
+}
+
+// CleanupSession 模拟 close_session：记录会话引用（租约 ID 加资源）；
+// releaseOnCleanup 为真时让挂起的调用返回（close_session 使 evaluate/wait 返回）。
+func (f *fakeUpstream) CleanupSession(leaseID, resource string) error {
+	f.mu.Lock()
+	f.cleanups = append(f.cleanups, leaseID+"/"+resource)
+	f.mu.Unlock()
+	if f.releaseOnCleanup {
+		f.releaseHold()
+	}
+	return nil
+}
+
+func (f *fakeUpstream) invokedTools() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.tools...)
+}
+
+func (f *fakeUpstream) cleanupCalls() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.cleanups...)
+}
+
+func reclaimDecls() []proto.AdapterDecl {
+	return []proto.AdapterDecl{{
+		Name:     "fake",
+		Resource: "echo",
+		Actions: []proto.ActionDecl{
+			{Name: "evaluate", Capability: "raw", Abortable: true},
+			{Name: "wait", Capability: "ui", Abortable: true},
+			{Name: "hold", Capability: "ui"},
+		},
+	}}
+}
+
+type nodeHarness struct {
+	n       *Node
+	up      *fakeUpstream
+	now     time.Time
+	nowMu   sync.Mutex
+	replies chan proto.WSMessage
+	dir     string
+}
+
+func newNodeHarness(t *testing.T, dir string) *nodeHarness {
+	t.Helper()
+	h := &nodeHarness{
+		up:      &fakeUpstream{},
+		now:     time.Now(),
+		replies: make(chan proto.WSMessage, 8),
+		dir:     dir,
+	}
+	n, err := New(Config{
+		GatewayURL:   "http://127.0.0.1:1",
+		Token:        "t",
+		Device:       "mac1",
+		DataDir:      dir,
+		Adapters:     map[string]Invoker{"echo": h.up},
+		Decls:        reclaimDecls(),
+		DrainTimeout: 200 * time.Millisecond,
+		AbortGrace:   100 * time.Millisecond,
+		Connected:    make(chan struct{}, 1),
+		StatusTicks:  make(chan struct{}),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	n.cfg.Now = h.clockNow
+	h.n = n
+	return h
+}
+
+func (h *nodeHarness) advance(d time.Duration) {
+	h.nowMu.Lock()
+	h.now = h.now.Add(d)
+	h.nowMu.Unlock()
+}
+
+func (h *nodeHarness) clockNow() time.Time {
+	h.nowMu.Lock()
+	defer h.nowMu.Unlock()
+	return h.now
+}
+
+func (h *nodeHarness) grant(id, resource string, remaining int64, seq int64) {
+	h.n.applyLease(proto.WSMessage{Type: proto.WSLeaseUpdate, Op: "grant", Lease: &proto.LeaseWire{
+		ID: id, Device: "mac1", Resources: []string{resource}, RemainingSeconds: remaining, Seq: seq,
+	}})
+}
+
+func (h *nodeHarness) runReclaim(leaseID string, resources []string, reason string) proto.WSMessage {
+	done := make(chan proto.WSMessage, 1)
+	go h.n.runReclaim(proto.WSMessage{
+		Type: proto.WSReclaim, LeaseID: leaseID, Device: "mac1",
+		Resources: resources, Reason: reason,
+	}, func(msg proto.WSMessage) error {
+		done <- msg
+		return nil
+	})
+	select {
+	case msg := <-done:
+		return msg
+	case <-time.After(10 * time.Second):
+		panic("reclaim did not finish")
+	}
+}
+
+func (h *nodeHarness) call(callID, leaseID, tool string) proto.WSMessage {
+	return h.n.handleCall(proto.WSMessage{
+		Type: "call", CallID: callID, DispatchID: "d_" + callID,
+		LeaseID: leaseID, Device: "mac1", Resource: "echo", Tool: tool,
+		Params: json.RawMessage(`{"k":"v"}`),
+	})
+}
+
+// 反例 2（节点部分）：旧租约倒计时到点后的调用被节点拒绝；
+// 续期推送重新锚定倒计时。
+func TestLeaseCountdownRejectsCalls(t *testing.T) {
+	h := newNodeHarness(t, t.TempDir())
+	h.grant("L1", "echo", 10, 1)
+
+	res := h.call("c1", "L1", "echo")
+	if res.Status != proto.CallSucceeded {
+		t.Fatalf("call within countdown want SUCCEEDED got %s (%s)", res.Status, res.Error)
+	}
+	h.advance(11 * time.Second)
+	res = h.call("c2", "L1", "echo")
+	// callFailed 现在带结构化错误原文（CODE: message），断言代码前缀。
+	if res.Status != proto.CallFailed || !strings.HasPrefix(res.Error, proto.LEASE_EXPIRED) {
+		t.Fatalf("call after countdown want LEASE_EXPIRED got %s (%s)", res.Status, res.Error)
+	}
+	// 续期推送重新锚定：调用恢复可用。
+	h.grant("L1", "echo", 10, 2)
+	res = h.call("c3", "L1", "echo")
+	if res.Status != proto.CallSucceeded {
+		t.Fatalf("call after renew want SUCCEEDED got %s (%s)", res.Status, res.Error)
+	}
+}
+
+// 网关锁外写可能乱序：节点丢弃不大于已见序号的租约更新。
+func TestStaleLeaseUpdateDropped(t *testing.T) {
+	h := newNodeHarness(t, t.TempDir())
+	h.grant("L1", "echo2", 0, 2)
+	h.grant("L1", "echo", 0, 1) // 旧序号的 grant 到达晚，必须被丢弃
+
+	entry, ok := h.n.lookupLease("L1")
+	if !ok {
+		t.Fatal("lease L1 missing")
+	}
+	if len(entry.wire.Resources) != 1 || entry.wire.Resources[0] != "echo2" {
+		t.Fatalf("stale grant applied: resources=%v want [echo2]", entry.wire.Resources)
+	}
+
+	// release 同一序号空间：seq=3 的 release 生效，旧 seq=2 不能复活租约。
+	h.n.applyLease(proto.WSMessage{Type: proto.WSLeaseUpdate, Op: "release", Lease: &proto.LeaseWire{ID: "L1", Device: "mac1", Seq: 3}})
+	if _, ok := h.n.lookupLease("L1"); ok {
+		t.Fatal("release seq=3 should delete lease")
+	}
+	h.n.applyLease(proto.WSMessage{Type: proto.WSLeaseUpdate, Op: "grant", Lease: &proto.LeaseWire{ID: "L1", Device: "mac1", Resources: []string{"echo"}, Seq: 2}})
+	if _, ok := h.n.lookupLease("L1"); ok {
+		t.Fatal("stale grant must not resurrect lease")
+	}
+}
+
+// 回收开始后未启动上游的调用不再启动，返回 LEASE_EXPIRED（至多一次）。
+func TestReclaimCancelsUnstartedCalls(t *testing.T) {
+	h := newNodeHarness(t, t.TempDir())
+	h.grant("L1", "echo", 0, 1)
+
+	env := &callEnv{CallID: "c1", DispatchID: "d1", LeaseID: "L1", Device: "mac1", Resource: "echo", Tool: "echo", n: h.n}
+	if err := h.n.beginInflight(env); err != nil {
+		t.Fatal(err)
+	}
+	res := h.runReclaim("L1", nil, proto.ReclaimExpired)
+	if res.Status != proto.ReclaimOK {
+		t.Fatalf("reclaim status=%s err=%s", res.Status, res.Error)
+	}
+	err := h.n.markStarted("d1")
+	if !proto.Is(err, proto.LEASE_EXPIRED) {
+		t.Fatalf("unstarted call after reclaim want LEASE_EXPIRED got %v", err)
+	}
+	if got := h.up.invokedTools(); len(got) != 0 {
+		t.Fatalf("upstream must not be invoked after reclaim, got %v", got)
+	}
+}
+
+// 回收等待在途调用返回后继续（不超时不中止），完成后删租约目录。
+func TestReclaimWaitsInflightThenCompletes(t *testing.T) {
+	dir := t.TempDir()
+	h := newNodeHarness(t, dir)
+	h.grant("L1", "echo", 0, 1)
+
+	leaseDir := filepath.Join(dir, "leases", "L1")
+	if err := os.MkdirAll(leaseDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(leaseDir, "f.txt"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	h.up.mu.Lock()
+	h.up.hold = make(chan struct{})
+	h.up.enter = make(chan struct{}, 1)
+	h.up.mu.Unlock()
+	done := make(chan proto.WSMessage, 1)
+	go func() { done <- h.call("c1", "L1", "echo") }()
+	select {
+	case <-h.up.enter:
+	case <-time.After(10 * time.Second):
+		t.Fatal("upstream not entered")
+	}
+
+	rec := make(chan proto.WSMessage, 1)
+	go h.n.runReclaim(proto.WSMessage{Type: proto.WSReclaim, LeaseID: "L1", Device: "mac1", Reason: proto.ReclaimExpired},
+		func(msg proto.WSMessage) error { rec <- msg; return nil })
+
+	h.up.releaseHold()
+	select {
+	case res := <-rec:
+		if res.Status != proto.ReclaimOK {
+			t.Fatalf("reclaim status=%s err=%s", res.Status, res.Error)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("reclaim did not finish after inflight returned")
+	}
+	if _, err := os.Stat(leaseDir); !os.IsNotExist(err) {
+		t.Fatalf("lease dir must be removed, err=%v", err)
+	}
+	res := <-done
+	if res.Status != proto.CallSucceeded {
+		t.Fatalf("inflight call should complete normally, got %s", res.Status)
+	}
+}
+
+// 反例 22 第一支：等待超时后仍有可中止调用，close_session 后全部返回，
+// 回收继续完成；会话引用是租约 ID 加资源。
+func TestReclaimAbortBranchClosesSession(t *testing.T) {
+	h := newNodeHarness(t, t.TempDir())
+	h.grant("L1", "echo", 0, 1)
+
+	h.up.mu.Lock()
+	h.up.hold = make(chan struct{})
+	h.up.enter = make(chan struct{}, 1)
+	h.up.releaseOnCleanup = true // close_session 使 evaluate 返回
+	h.up.abortOnCleanup = true   // evaluate 返回中止错误而非假装正常完成
+	h.up.mu.Unlock()
+	done := make(chan proto.WSMessage, 1)
+	go func() { done <- h.call("c1", "L1", "evaluate") }()
+	select {
+	case <-h.up.enter:
+	case <-time.After(10 * time.Second):
+		t.Fatal("upstream not entered")
+	}
+
+	res := h.runReclaim("L1", nil, proto.ReclaimExpired)
+	if res.Status != proto.ReclaimOK {
+		t.Fatalf("reclaim after close_session want ok got %s (%s)", res.Status, res.Error)
+	}
+	cleanups := h.up.cleanupCalls()
+	if len(cleanups) != 1 || cleanups[0] != "L1/echo" {
+		t.Fatalf("close_session calls=%v want [L1/echo]", cleanups)
+	}
+	callResult := <-done
+	if callResult.Status != proto.CallFailed || callResult.Error != proto.INTERNAL {
+		t.Fatalf("aborted call terminal result=%s error=%q, want FAILED / %s", callResult.Status, callResult.Error, proto.INTERNAL)
+	}
+	if res.DispatchID != "d_c1" {
+		t.Fatalf("reclaim evidence dispatch_id=%q, want d_c1", res.DispatchID)
+	}
+	payload, err := json.Marshal(res)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(payload), `"dispatch_id":"d_c1"`) {
+		t.Fatalf("serialized reclaim evidence lacks aborted dispatch_id: %s", payload)
+	}
+}
+
+// 反例 22 第二支：close_session 后 5 秒仍不返回 → quarantined。
+func TestReclaimAbortBranchNotReturnedQuarantines(t *testing.T) {
+	h := newNodeHarness(t, t.TempDir())
+	h.grant("L1", "echo", 0, 1)
+
+	h.up.mu.Lock()
+	h.up.hold = make(chan struct{})
+	h.up.enter = make(chan struct{}, 1)
+	h.up.mu.Unlock()
+	done := make(chan proto.WSMessage, 1)
+	go func() { done <- h.call("c1", "L1", "wait") }()
+	select {
+	case <-h.up.enter:
+	case <-time.After(10 * time.Second):
+		t.Fatal("upstream not entered")
+	}
+
+	res := h.runReclaim("L1", nil, proto.ReclaimExpired)
+	if res.Status != proto.ReclaimQuarantine {
+		t.Fatalf("unreturned abortable call want quarantined got %s", res.Status)
+	}
+	// 调用仍挂起：释放后确认调用方收到结果（现场不受回收影响）。
+	h.up.releaseHold()
+	if r := <-done; r.Status != proto.CallSucceeded {
+		t.Fatalf("call result lost: %s", r.Status)
+	}
+}
+
+// 反例 22 第二支：不可中止动作不执行 close_session，直接 quarantined。
+func TestReclaimNonAbortableQuarantines(t *testing.T) {
+	h := newNodeHarness(t, t.TempDir())
+	h.grant("L1", "echo", 0, 1)
+
+	h.up.mu.Lock()
+	h.up.hold = make(chan struct{})
+	h.up.enter = make(chan struct{}, 1)
+	h.up.mu.Unlock()
+	go h.call("c1", "L1", "hold")
+	select {
+	case <-h.up.enter:
+	case <-time.After(10 * time.Second):
+		t.Fatal("upstream not entered")
+	}
+
+	res := h.runReclaim("L1", nil, proto.ReclaimExpired)
+	if res.Status != proto.ReclaimQuarantine {
+		t.Fatalf("non-abortable action want quarantined got %s", res.Status)
+	}
+	if got := h.up.cleanupCalls(); len(got) != 0 {
+		t.Fatalf("close_session must not run for non-abortable actions, got %v", got)
+	}
+	h.up.releaseHold()
+}
+
+// 反例 18：PID 被无关进程复用（启动时间不匹配）时不误杀，进隔离。
+func TestReclaimPIDReuseQuarantines(t *testing.T) {
+	dir := t.TempDir()
+	h := newNodeHarness(t, dir)
+	h.grant("L1", "echo", 0, 1)
+
+	leaseDir := filepath.Join(dir, "leases", "L1")
+	if err := os.MkdirAll(leaseDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	self := os.Getpid()
+	b, _ := json.Marshal(leaseProc{PID: self, StartTime: "0"})
+	if err := os.WriteFile(filepath.Join(leaseDir, "lease.json"), b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	res := h.runReclaim("L1", nil, proto.ReclaimExpired)
+	if res.Status != proto.ReclaimQuarantine {
+		t.Fatalf("pid reuse want quarantined got %s (%s)", res.Status, res.Error)
+	}
+	// 测试进程自身未被误杀（能继续执行到这里即证明）。
+	if runtime.GOOS == "linux" {
+		if _, err := os.Stat(fmt.Sprintf("/proc/%d", self)); err != nil {
+			t.Fatalf("own process must survive: %v", err)
+		}
+	}
+}
+
+// lease.json 声明的进程归属可确认时，回收终止进程组并成功完成。
+func TestReclaimKillsLeasedProcessGroup(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("process start time probing is linux-only")
+	}
+	dir := t.TempDir()
+	h := newNodeHarness(t, dir)
+	h.grant("L1", "echo", 0, 1)
+
+	leaseDir := filepath.Join(dir, "leases", "L1")
+	if err := os.MkdirAll(leaseDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("sleep", "30")
+	cmd.SysProcAttr = setPgidAttr(cmd)
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = cmd.Process.Kill()
+		_, _ = cmd.Process.Wait()
+	})
+	start, _, ok := procStartTime(cmd.Process.Pid)
+	if !ok {
+		t.Fatal("cannot read child start time")
+	}
+	b, _ := json.Marshal(leaseProc{PID: cmd.Process.Pid, StartTime: start})
+	if err := os.WriteFile(filepath.Join(leaseDir, "lease.json"), b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	res := h.runReclaim("L1", nil, proto.ReclaimExpired)
+	if res.Status != proto.ReclaimOK {
+		t.Fatalf("reclaim with killable process want ok got %s (%s)", res.Status, res.Error)
+	}
+	// 子进程已被终止：Wait 返回而非挂起。
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("child exited cleanly, want killed by signal")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("child process survived reclaim")
+	}
+}
+
+// 反例 6（节点部分）：断连只是没有新调用，节点不自行杀进程、不删目录，
+// 现场原样保留到网关下令回收。
+func TestDisconnectKeepsScene(t *testing.T) {
+	dir := t.TempDir()
+	h := newNodeHarness(t, dir)
+	h.grant("L1", "echo", 0, 1)
+
+	h.up.mu.Lock()
+	h.up.hold = make(chan struct{})
+	h.up.enter = make(chan struct{}, 1)
+	h.up.mu.Unlock()
+	done := make(chan proto.WSMessage, 1)
+	go func() { done <- h.call("c1", "L1", "echo") }()
+	select {
+	case <-h.up.enter:
+	case <-time.After(10 * time.Second):
+		t.Fatal("upstream not entered")
+	}
+
+	// 模拟断连：serve 读循环退出，节点不做任何回收动作。
+	// 这里直接检查状态不变：租约仍在表中、进程未被终止。
+	if _, ok := h.n.lookupLease("L1"); !ok {
+		t.Fatal("lease must stay after disconnect")
+	}
+	h.up.releaseHold()
+	if r := <-done; r.Status != proto.CallSucceeded {
+		t.Fatalf("call should finish normally: %s", r.Status)
+	}
+	// 断连后倒计时到点也只拒绝新调用，不触发清理。
+	h.advance(time.Hour)
+	if _, ok := h.n.lookupLease("L1"); !ok {
+		t.Fatal("expired countdown must not delete lease entry without gateway order")
+	}
+}
+
+// 断连期间的结果缓存：重连上报；超过缓存寿命的带 ResultExpired。
+func TestCachedResultsReportedOnReconnect(t *testing.T) {
+	h := newNodeHarness(t, t.TempDir())
+	h.grant("L1", "echo", 0, 1)
+
+	n := h.n
+	res := n.handleCall(proto.WSMessage{
+		Type: "call", CallID: "c1", DispatchID: "d1", LeaseID: "L1",
+		Device: "mac1", Resource: "echo", Tool: "echo",
+	})
+	// 模拟写失败：直接进缓存。
+	n.cacheResult(res)
+
+	var reported []proto.WSMessage
+	write := func(msg proto.WSMessage) error {
+		reported = append(reported, msg)
+		return nil
+	}
+	if err := n.reportCachedResults(write); err != nil {
+		t.Fatal(err)
+	}
+	if len(reported) != 1 || reported[0].DispatchID != "d1" || reported[0].ResultExpired {
+		t.Fatalf("reported=%v want fresh d1", reported)
+	}
+
+	// 缓存寿命之后的结果标记过期。
+	n.cacheResult(res)
+	h.advance(6 * time.Minute)
+	reported = nil
+	if err := n.reportCachedResults(write); err != nil {
+		t.Fatal(err)
+	}
+	if len(reported) != 1 || !reported[0].ResultExpired {
+		t.Fatalf("reported=%v want expired d1", reported)
+	}
+}

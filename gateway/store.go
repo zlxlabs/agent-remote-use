@@ -236,6 +236,22 @@ func (g *Gateway) loadResourceStates() ([]lease.ResourceState, error) {
 	return out, rows.Err()
 }
 
+// setResourceState 落一行资源状态（draining/quarantined）；恢复可用用
+// clearResourceState 删行表达（无行即可授）。
+func (g *Gateway) setResourceState(device, resource, state string) error {
+	_, err := g.db.Exec(
+		`INSERT INTO resource_states(device, resource, state, updated_at) VALUES (?, ?, ?, ?)
+		 ON CONFLICT(device, resource) DO UPDATE SET state = excluded.state, updated_at = excluded.updated_at`,
+		device, resource, state, g.clock.Now().Unix(),
+	)
+	return err
+}
+
+func (g *Gateway) clearResourceState(device, resource string) error {
+	_, err := g.db.Exec(`DELETE FROM resource_states WHERE device = ? AND resource = ?`, device, resource)
+	return err
+}
+
 // insertLease 落库一条新租约与它的全部资源；lease_resources 上的活跃唯一索引
 // 是互斥的第二道防线（第一道是 g.mu 串行化后的 CheckAcquire）。
 func (g *Gateway) insertLease(l *lease.Lease) error {
@@ -306,6 +322,12 @@ func (g *Gateway) updateReclaim(l *lease.Lease) error {
 	}
 	_, err := g.db.Exec(`UPDATE leases SET reclaim_pending_at = ?, reclaim_reason = ? WHERE id = ?`,
 		pending, l.ReclaimReason, l.ID)
+	return err
+}
+
+// clearReclaimPending 清除租约的待回收标记（回收已到终态）。
+func (g *Gateway) clearReclaimPending(leaseID string) error {
+	_, err := g.db.Exec(`UPDATE leases SET reclaim_pending_at = NULL, reclaim_reason = '' WHERE id = ?`, leaseID)
 	return err
 }
 
@@ -383,6 +405,7 @@ func (g *Gateway) writeAlive(now time.Time) error {
 type callRow struct {
 	TokenID    string
 	CallID     string
+	DispatchID string
 	ParamsHash string
 	LeaseID    string
 	Device     string
@@ -396,19 +419,19 @@ type callRow struct {
 
 func (g *Gateway) insertCall(c callRow) error {
 	_, err := g.db.Exec(
-		`INSERT INTO calls(token_id, call_id, params_hash, lease_id, device, resource, tool, params, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		c.TokenID, c.CallID, c.ParamsHash, c.LeaseID, c.Device, c.Resource, c.Tool, c.Params, c.Status, g.clock.Now().Unix(),
+		`INSERT INTO calls(token_id, call_id, dispatch_id, params_hash, lease_id, device, resource, tool, params, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		c.TokenID, c.CallID, c.DispatchID, c.ParamsHash, c.LeaseID, c.Device, c.Resource, c.Tool, c.Params, c.Status, g.clock.Now().Unix(),
 	)
 	return err
 }
 
 func (g *Gateway) getCall(tokenID, callID string) (*callRow, error) {
 	row := g.db.QueryRow(
-		`SELECT token_id, call_id, params_hash, lease_id, device, resource, tool, params, status, result, error FROM calls WHERE token_id = ? AND call_id = ?`,
+		`SELECT token_id, call_id, dispatch_id, params_hash, lease_id, device, resource, tool, params, status, result, error FROM calls WHERE token_id = ? AND call_id = ?`,
 		tokenID, callID,
 	)
 	var c callRow
-	if err := row.Scan(&c.TokenID, &c.CallID, &c.ParamsHash, &c.LeaseID, &c.Device, &c.Resource, &c.Tool, &c.Params, &c.Status, &c.Result, &c.Err); err != nil {
+	if err := row.Scan(&c.TokenID, &c.CallID, &c.DispatchID, &c.ParamsHash, &c.LeaseID, &c.Device, &c.Resource, &c.Tool, &c.Params, &c.Status, &c.Result, &c.Err); err != nil {
 		if err == sql.ErrNoRows {
 			return nil, nil
 		}
@@ -423,6 +446,36 @@ func (g *Gateway) updateCall(tokenID, callID, status, result, errText string) er
 	_, err := g.db.Exec(
 		`UPDATE calls SET status = ?, result = ?, error = ? WHERE token_id = ? AND call_id = ?`,
 		status, nullIfEmpty(result), nullIfEmpty(errText), tokenID, callID,
+	)
+	return err
+}
+
+// updateCallByDispatch 按 dispatch_id 把仍是 RESULT_UNKNOWN 的调用更新为真实结果
+// 或 LOST。返回是否更新；无行或已终态时不覆盖。用于节点断连重连后上报的结果：
+// RESULT_UNKNOWN 不是终态，节点上报后变成真实结果。
+func (g *Gateway) updateCallByDispatch(dispatchID, status, result, errText string) (bool, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	res, err := g.db.Exec(
+		`UPDATE calls SET status = ?, result = ?, error = ? WHERE dispatch_id = ? AND status = ?`,
+		status, nullIfEmpty(result), nullIfEmpty(errText), dispatchID, proto.CallUnknown,
+	)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return n > 0, nil
+}
+
+// markUnknownLost 把一台设备上全部 RESULT_UNKNOWN 的调用定为终态 LOST
+// （节点重启时缓存丢失，结果无法恢复）。
+func (g *Gateway) markUnknownLost(device string) error {
+	_, err := g.db.Exec(
+		`UPDATE calls SET status = ?, error = ? WHERE device = ? AND status = ?`,
+		proto.LOST, proto.LOST, device, proto.CallUnknown,
 	)
 	return err
 }

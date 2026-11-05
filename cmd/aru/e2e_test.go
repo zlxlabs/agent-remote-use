@@ -120,7 +120,9 @@ func TestE2EAcquireCallRelease(t *testing.T) {
 	}
 
 	_ = runCLI(t, aruBin, "lease", "release", "--lease", leaseOut.LeaseID, "--gateway", gwURL, "--token", agentOut.Token)
-	again := runCLI(t, aruBin, "lease", "acquire", "--device", "mac1", "--resource", "echo", "--gateway", gwURL, "--token", agentOut.Token)
+	// 归还走回收序列，draining 视为暂时被占：--wait 排队，回收完成后授予。
+	again := runCLI(t, aruBin, "lease", "acquire", "--device", "mac1", "--resource", "echo",
+		"--wait", "30s", "--gateway", gwURL, "--token", agentOut.Token)
 	var againOut struct {
 		LeaseID string `json:"lease_id"`
 	}

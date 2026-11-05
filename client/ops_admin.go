@@ -64,4 +64,39 @@ func init() {
 			return printJSON(env, out)
 		},
 	})
+	Register(Op{
+		Name: "admin.lease.revoke",
+		Use:  "admin lease revoke",
+		Params: []Param{
+			{Name: "id", Flag: "id", Required: true, Schema: "string"},
+		},
+		Run: func(env *Env, args map[string]string) error {
+			var out map[string]any
+			c := &Client{Gateway: env.Gateway, Token: env.Token}
+			if err := c.Do("POST", "/v1/admin/leases/revoke", map[string]string{"lease_id": args["id"]}, &out); err != nil {
+				return err
+			}
+			return printJSON(env, out)
+		},
+	})
+	Register(Op{
+		Name: "admin.device.clear",
+		Use:  "admin device clear",
+		Params: []Param{
+			{Name: "name", Flag: "name", Schema: "string"},
+			{Name: "all", Flag: "all", Schema: "bool"},
+		},
+		Run: func(env *Env, args map[string]string) error {
+			body := map[string]any{"name": args["name"]}
+			if args["all"] != "" {
+				body["all"] = true
+			}
+			var out map[string]any
+			c := &Client{Gateway: env.Gateway, Token: env.Token}
+			if err := c.Do("POST", "/v1/admin/devices/clear", body, &out); err != nil {
+				return err
+			}
+			return printJSON(env, out)
+		},
+	})
 }

@@ -89,8 +89,9 @@ func (g *Gateway) recoverLeases() {
 	}
 }
 
-// sweepExpiredNow 周期扫描并标记过期租约；被标记的租约推送 release 给节点，
-// 节点据此丢弃本地租约（旧租约过期后的调用被节点拒绝）。
+// sweepExpiredNow 周期扫描并标记过期租约；被标记的租约推送 release 给节点
+// （丢弃本地租约、拒绝后续调用），并下发回收指令（置 draining，节点执行
+// 回收序列，结果经 reclaim_result 应用）。
 func (g *Gateway) sweepExpiredNow() {
 	now := g.clock.Now().UTC()
 	g.mu.Lock()
@@ -113,6 +114,8 @@ func (g *Gateway) sweepExpiredNow() {
 		if p.sess != nil {
 			g.pushLeaseTo(p.sess, p.l, "release")
 		}
+		// 过期回收：节点完成序列后经 reclaim_result 恢复或隔离。
+		g.startReclaim(p.l, proto.ReclaimExpired, nil)
 	}
 	if len(marked) > 0 {
 		for _, l := range marked {
