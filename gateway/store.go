@@ -54,6 +54,8 @@ func (g *Gateway) getDevice(name string) (*deviceRow, error) {
 // selectorCandidates 解析申请选择器：设备名精确匹配单台（查不到沿用
 // getDevice 的 NO_MATCH）；否则按平台相等与标签全包含（AND）过滤，
 // 返回名字排序的候选。无匹配返回空切片，由调用方转 NO_MATCH。
+// 空平台与空/空白标签返回 BAD_REQUEST：空值当作通配会把无标签设备
+// 全部匹配进来（correctness_empty_tag_selector_wildcard）。
 func (g *Gateway) selectorCandidates(name, platform string, tags []string) ([]deviceRow, error) {
 	if name != "" {
 		dev, err := g.getDevice(name)
@@ -61,6 +63,14 @@ func (g *Gateway) selectorCandidates(name, platform string, tags []string) ([]de
 			return nil, err
 		}
 		return []deviceRow{*dev}, nil
+	}
+	if strings.TrimSpace(platform) == "" && platform != "" {
+		return nil, proto.NewError(proto.BAD_REQUEST, "platform selector must not be blank")
+	}
+	for _, tag := range tags {
+		if strings.TrimSpace(tag) == "" {
+			return nil, proto.NewError(proto.BAD_REQUEST, "tag selector must not be empty")
+		}
 	}
 	devs, err := g.listDevices()
 	if err != nil {
