@@ -75,9 +75,11 @@ func (g *Gateway) checkCapability(id *identity, resource, tool string) error {
 }
 
 // capabilityOf 取资源+动作声明的能力；未声明时默认 ui。
+// WebBridge 声明用 browser:* 模板（#11）：按动作声明命中 browser:<profile>
+// 实例资源，否则 evaluate 的 raw 能力校验会被默认 ui 绕过。
 func (g *Gateway) capabilityOf(resource, tool string) string {
 	for _, d := range g.decls {
-		if d.Resource != resource {
+		if !declarationResourceMatches(d.Resource, resource) {
 			continue
 		}
 		for _, a := range d.Actions {

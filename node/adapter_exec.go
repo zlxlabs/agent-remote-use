@@ -9,19 +9,22 @@ const execResource = "exec"
 
 func init() {
 	registerAdapter(execResource, func(dir string) Invoker { return exec.New(dir) })
+	// 接入 #11 的适配器生命周期：New 经 attachRegisteredAdapters 统一挂载。
+	registerAdapterAttacher(execResource, attachExec)
 }
 
 // attachExec 在设备配置允许 exec 时注册适配器（设计能力分级：节点校验设备
 // 配置，node run --allow-exec）。未允许时不注册，authorize 阶段直接
 // CAPABILITY_DENIED，不产生调用行。
-func attachExec(n *Node) {
+func attachExec(n *Node) error {
 	if !n.cfg.AllowExec {
-		return
+		return nil
 	}
 	if _, ok := n.inv[execResource]; ok {
-		return
+		return nil
 	}
 	n.inv[execResource] = adapterFactories[execResource](n.cfg.DataDir)
+	return nil
 }
 
 // callCanceler 由支持调用级终止的适配器实现（exec：终止进程树；第二个
