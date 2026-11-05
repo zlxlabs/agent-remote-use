@@ -337,6 +337,11 @@ func TestReclaimAbortBranchClosesSession(t *testing.T) {
 	if !strings.Contains(string(payload), `"dispatch_id":"d_c1"`) {
 		t.Fatalf("serialized reclaim evidence lacks aborted dispatch_id: %s", payload)
 	}
+	// reclaim-result-fake-status-lost：中止调用的真实终态 FAILED 随专用
+	// 字段上报，aru call result 与回收证据都看到 FAILED。
+	if !strings.Contains(string(payload), `"aborted_result":{"dispatch_ids":["d_c1"],"status":"FAILED"}`) {
+		t.Fatalf("serialized reclaim evidence lacks aborted call status: %s", payload)
+	}
 }
 
 // 反例 22 第二支：close_session 后 5 秒仍不返回 → quarantined。

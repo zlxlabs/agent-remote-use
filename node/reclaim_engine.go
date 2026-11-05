@@ -318,6 +318,7 @@ func (n *Node) runReclaim(msg proto.WSMessage, reply func(proto.WSMessage) error
 	errMsg := ""
 	cleaned := make(map[string]bool)
 	abortedDispatchID := ""
+	var abortedDispatchIDs []string
 	if !n.drainInflight(pending) {
 		if aborted, ok := n.abortPending(leaseID, pending); !ok {
 			status = proto.ReclaimQuarantine
@@ -330,6 +331,7 @@ func (n *Node) runReclaim(msg proto.WSMessage, reply func(proto.WSMessage) error
 				if abortedDispatchID == "" {
 					abortedDispatchID = ic.dispatchID
 				}
+				abortedDispatchIDs = append(abortedDispatchIDs, ic.dispatchID)
 			}
 		}
 	}
@@ -384,6 +386,11 @@ func (n *Node) runReclaim(msg proto.WSMessage, reply func(proto.WSMessage) error
 		DispatchID: abortedDispatchID,
 		Status:     status,
 		Error:      errMsg,
+	}
+	// 中止分支的调用真实以 FAILED 结束（close_session 使上游返回错误），
+	// 走专用字段上报，不占用 Status（那是回收结果）。
+	if len(abortedDispatchIDs) > 0 {
+		res.AbortedResult = &proto.AbortedResult{DispatchIDs: abortedDispatchIDs, Status: proto.CallFailed}
 	}
 	proto.Log("-", leaseID, n.cfg.Device, "reclaim done status="+status+" "+errMsg)
 	if err := reply(res); err != nil {
