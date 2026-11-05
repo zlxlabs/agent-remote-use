@@ -12,14 +12,21 @@ import (
 )
 
 type wsSession struct {
-	mu      sync.Mutex
-	conn    *websocket.Conn
-	device  string
-	results map[string]chan proto.WSMessage
-	watched chan string
+	mu           sync.Mutex
+	conn         *websocket.Conn
+	device       string
+	results      map[string]chan proto.WSMessage
+	watched      chan string
+	writeEntered chan struct{}
+	blockWrite   chan struct{}
 }
 
 func (s *wsSession) write(msg proto.WSMessage) error {
+	if s.blockWrite != nil {
+		s.writeEntered <- struct{}{}
+		<-s.blockWrite
+		return nil
+	}
 	b, err := json.Marshal(msg)
 	if err != nil {
 		return err
@@ -127,12 +134,13 @@ func (g *Gateway) handleWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	g.mu.Lock()
-	if old := g.conns[id.device]; old != nil && old != sess {
-		old.close("replaced")
-	}
+	old := g.conns[id.device]
 	g.conns[id.device] = sess
 	leases, _ := g.loadActiveLeases()
 	g.mu.Unlock()
+	if old != nil && old != sess {
+		old.close("replaced")
+	}
 	if err := sess.write(proto.WSMessage{Type: "hello_ok", ProtocolVersion: proto.ProtocolVersion}); err != nil {
 		proto.Log("-", "-", id.device, "hello_ok: "+err.Error())
 		g.dropConn(id.device, sess)
@@ -177,14 +185,6 @@ func (g *Gateway) dropConn(device string, sess *wsSession) {
 	}
 	g.mu.Unlock()
 	proto.Log("-", "-", device, "node offline")
-}
-
-func (g *Gateway) pushLeaseLocked(l *lease.Lease, op string) {
-	sess := g.conns[l.Device]
-	if sess == nil {
-		return
-	}
-	g.pushLeaseTo(sess, l, op)
 }
 
 func (g *Gateway) pushLeaseTo(sess *wsSession, l *lease.Lease, op string) {

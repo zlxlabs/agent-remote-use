@@ -48,28 +48,35 @@ func handleLeaseAcquire(g *Gateway, id *identity, w http.ResponseWriter, r *http
 		return
 	}
 	g.mu.Lock()
-	defer g.mu.Unlock()
 	active, err := g.loadActiveLeases()
 	if err != nil {
+		g.mu.Unlock()
 		writeErr(w, err)
 		return
 	}
 	lid, err := proto.NewID("l_")
 	if err != nil {
+		g.mu.Unlock()
 		writeErr(w, err)
 		return
 	}
 	ttl := time.Duration(req.TTLSeconds) * time.Second
 	l, err := lease.Acquire(g.clock.Now().UTC(), lid, active, req.Device, req.Resource, id.tokenID, ttl)
 	if err != nil {
+		g.mu.Unlock()
 		writeErr(w, err)
 		return
 	}
 	if err := g.insertLease(l); err != nil {
+		g.mu.Unlock()
 		writeErr(w, err)
 		return
 	}
-	g.pushLeaseLocked(l, "grant")
+	sess := g.conns[l.Device]
+	g.mu.Unlock()
+	if sess != nil {
+		g.pushLeaseTo(sess, l, "grant")
+	}
 	writeJSON(w, http.StatusOK, leaseJSON(l))
 }
 
@@ -82,27 +89,35 @@ func handleLeaseRelease(g *Gateway, id *identity, w http.ResponseWriter, r *http
 		return
 	}
 	g.mu.Lock()
-	defer g.mu.Unlock()
 	l, err := g.getLease(req.LeaseID)
 	if err != nil {
+		g.mu.Unlock()
 		writeErr(w, err)
 		return
 	}
 	if id.kind == proto.KindAgent && l.HolderTokenID != id.tokenID {
+		g.mu.Unlock()
 		writeErr(w, proto.NewError(proto.UNAUTHORIZED, "lease not held by this token"))
 		return
 	}
 	out, err := lease.Release(g.clock.Now().UTC(), l)
 	if err != nil {
+		g.mu.Unlock()
 		writeErr(w, err)
 		return
 	}
+	var sess *wsSession
 	if l.ReleasedAt == nil {
 		if err := g.saveReleased(out); err != nil {
+			g.mu.Unlock()
 			writeErr(w, err)
 			return
 		}
-		g.pushLeaseLocked(out, "release")
+		sess = g.conns[out.Device]
+	}
+	g.mu.Unlock()
+	if sess != nil {
+		g.pushLeaseTo(sess, out, "release")
 	}
 	writeJSON(w, http.StatusOK, leaseJSON(out))
 }
