@@ -86,6 +86,9 @@ const (
 	WSReclaimClear  = "reclaim_clear"
 	WSReclaimResult = "reclaim_result"
 	WSCallResult    = "call_result"
+	// WSCallCancel 由网关推给节点：终止该 dispatch_id 的调用进程树
+	// （aru call cancel / MCP call_cancel）。不影响租约。
+	WSCallCancel = "call_cancel"
 
 	ReclaimExpired = "expired"
 	ReclaimRelease = "release"

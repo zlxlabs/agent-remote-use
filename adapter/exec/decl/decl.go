@@ -1,0 +1,62 @@
+package decl
+
+import "github.com/zlxlabs/agent-remote-use/proto"
+
+// exec 适配器声明：资源是独立的 exec 资源，但调用必须发生在持有桌面租约的
+// 租约上（节点 authorize 阶段校验，设计适配器表「桌面（必须持有桌面租约）」）。
+// 能力分级里 exec 默认关：网关校验令牌 capabilities，节点校验设备配置。
+var Declaration = proto.AdapterDecl{
+	Name:     "exec",
+	Resource: "exec",
+	Actions: []proto.ActionDecl{{
+		Name:       "exec",
+		Capability: "exec",
+		// argv 是输入数组：aru-file: 占位符由节点换成绝对路径（含 argv[0]），
+		// 其他元素原样传递，不做字面路径拒绝（无法区分路径和普通参数，设计）。
+		// 溢出字段是输出：stdout/stderr 超 StreamCap 的部分由节点写到租约目录
+		// 并在结果里给出路径，finish 阶段回传网关换成文件 ID。
+		FileFields: proto.FileFieldDecl{
+			Output: []string{"stdout_overflow", "stderr_overflow"},
+		},
+	}},
+}
+
+// StreamCap 是 stdout/stderr 内联保留的上限；超出部分写溢出文件回传。
+const StreamCap = 1 << 20
+
+// SecretRefPrefix 是 argv 中的秘密占位符前缀：aru-secret:<name>，真值在
+// Secrets[name]。调用方用 --secret-arg 提供真值；审计只存真值的 HMAC。
+const SecretRefPrefix = "aru-secret:"
+
+// Params 是 exec 动作的参数结构（wire 契约，网关审计与节点执行共用）。
+type Params struct {
+	Argv           []string `json:"argv"`
+	TimeoutSeconds int64    `json:"timeout_seconds,omitempty"`
+	// Secrets 提供 argv 中 aru-secret:<name> 占位符的真值。落库时值被网关
+	// 打码成 HMAC；WS 下发与节点执行用真值。
+	Secrets map[string]string `json:"secrets,omitempty"`
+	// 节点注入的执行上下文：租约目录（进程工作目录与溢出文件位置）、
+	// 租约与调用标识（进程归属与 cancel 定位）。缺租约目录时拒绝执行。
+	LeaseDir   string `json:"_lease_dir,omitempty"`
+	LeaseID    string `json:"_lease_id,omitempty"`
+	DispatchID string `json:"_dispatch_id,omitempty"`
+}
+
+// Result 是 exec 动作的结果结构。stdout/stderr 是前 StreamCap 字节；
+// 超出部分写溢出文件，路径进 Overflow 字段（finish 阶段回传换文件 ID）。
+type Result struct {
+	ExitCode int    `json:"exit_code"`
+	Signal   string `json:"signal,omitempty"`
+	Stdout   string `json:"stdout,omitempty"`
+	Stderr   string `json:"stderr,omitempty"`
+	// 总字节数：验证者可核对溢出文件与内联部分是否拼出完整输出。
+	StdoutBytes int64 `json:"stdout_bytes,omitempty"`
+	StderrBytes int64 `json:"stderr_bytes,omitempty"`
+	// 溢出文件绝对路径；未溢出时为空。
+	StdoutOverflow string `json:"stdout_overflow,omitempty"`
+	StderrOverflow string `json:"stderr_overflow,omitempty"`
+	// Timeout=true 表示进程因超时被终止；Canceled=true 表示因 call cancel
+	// 被终止；两者都为 false 时进程自行退出。
+	Timeout  bool `json:"timeout,omitempty"`
+	Canceled bool `json:"canceled,omitempty"`
+}
