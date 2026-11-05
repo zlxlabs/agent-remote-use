@@ -27,3 +27,10 @@
 - 本段结论：节点 WS `device_status` 写入设备 status。真实节点进程拉起假 agent-desktop，argv 含特殊字符且 `--session` 等于租约 ID。call_test 不再假设 decls[0] 是 echo（scope seq=1）。
 - 关键决策与已否决方案：无。decls[0] 是测试脆弱点，按 Resource 查找。
 - 下一步唯一动作：提交 gateway 声明、status 路径、desktop e2e，跑 make lint test。
+
+## 2026-11-05 红验与收尾
+
+- 当前阶段：implementing
+- 本段结论：Session 0 谓词改 `false && sid==0` 后 `TestSession0UnavailableIgnoresEmptyList` 断言 `Error:LEASE_EXPIRED`；BindSession 拒 session 改 `false && ok` 后 `err=<nil>`；Health 改 INTERNAL 后 `err=INTERNAL: list-windows failed`。三处均还原同一行。make lint test 退出码 0。
+- 关键决策与已否决方案：无。未改 AGENTS.md（不在 Scope，命令变化记偏差）。
+- 下一步唯一动作：scope check、写报告、push。
