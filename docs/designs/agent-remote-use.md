@@ -62,7 +62,7 @@ Codex（gpt-6-astra，只读沙箱）冷读要点：
     └──────────┴────┬─────┴──────────┘
                     ▼ Tailscale
         ┌───────────────────────┐
-        │   aru 网关（1 个）      │  常开的 Linux，SQLite
+        │   aru 网关（1 个）      │  常开机器（推荐 Linux），SQLite
         └───────────────────────┘
           ▲      ▲      ▲      ▲    节点主动建立长连接
        ┌──┴─┐ ┌──┴─┐ ┌──┴─┐ ┌──┴─┐
@@ -263,6 +263,34 @@ MCP 用固定的一组工具，不依赖动态工具列表，能力和命令行�
 
 节点升级第一版手动替换文件，再跑 `aru node doctor`。若 macOS 权限因替换而失效，文档写明重新授权步骤。
 
+### 网关部署
+
+网关是纯 Go 程序，SQLite 用纯 Go 驱动，不碰桌面，所以不绑定操作系统。推荐和可选方式如下。
+
+| 部署方式 | 定位 | 说明 |
+| --- | --- | --- |
+| 常开 Linux + 单文件 + systemd | 推荐，第一版文档只写这一种 | 限制最少 |
+| Docker（Linux 宿主） | 可选 | 见下面的 Docker 约束 |
+| macOS 单文件 | 能跑，不写部署手册 | 休眠和系统更新会让网关停机 |
+| Windows 单文件 | 能跑，不写部署手册 | 要做成系统服务，自动更新重启较频繁 |
+
+节点不适用上表。节点必须住在已登录用户的桌面会话里，不能进容器，也不能做成系统服务。
+
+网关和节点可以装在同一台机器上，各跑各的进程。代价是那台机器一旦重启或被 Agent 操作影响，整个系统都会停，所以不作为推荐方式。
+
+网关必须遵守这几条，从第一个增量开始：
+
+- 监听地址和数据目录都由配置显式给出，不设默认值。忘了配置时启动失败，不会默认绑到 `0.0.0.0`。
+- SQLite 和文件存储都放在数据目录下。数据目录必须是本地磁盘，不能用 NFS 这类网络盘，因为 SQLite 的 WAL 依赖本地文件锁。
+- 路径处理用 `path/filepath`，文件落盘不依赖 Unix 专有行为。Windows 上打开中的文件不能被替换或删除，清理和替换逻辑要考虑到这一点。
+
+Docker 约束：
+
+- 只支持 Linux 宿主。Docker Desktop 在 macOS 和 Windows 上跑在虚拟机里，host 网络和文件挂载都不直接，这两个系统上直接跑单文件。
+- 容器仍然只绑 tailnet IP：用 `network_mode: host` 共用宿主的 Tailscale，或用 `network_mode: service:<tailscale sidecar>` 共用 sidecar 的网络命名空间。不把端口映射到宿主的所有网卡。
+- 数据目录挂本地卷，容量按文件存储上限（默认 20 GiB）加 SQLite 计算。
+- 镜像和 compose 示例等主链路跑通后再加，不阻塞第一版。
+
 ### 证据
 
 `aru evidence <lease> --out <dir>` 把记录和产物字节一起打包到本地，所以证据不受文件 TTL 影响。
@@ -438,6 +466,7 @@ OIDC、Web 控制台、实时画面与人工接管、手机、网关高可用、
 ## Distribution Plan
 
 - GitHub Releases 发布 Windows、macOS、Linux 的 x64 与 arm64 单文件，由 GitHub Actions 构建，`CGO_ENABLED=0`，SQLite 用纯 Go 驱动，所以不需要交叉编译工具链。
+- Docker 镜像和 compose 示例在主链路跑通后补充，见「网关部署」。
 - 上游工具由使用者自行安装，`aru node doctor` 检查。
 - Windows 未签名时 SmartScreen 可能拦截，文档说明。
 - macOS：aru 不需要系统权限（E1），不需要签名。`agent-desktop` 升级后仍要人工重新授权。
