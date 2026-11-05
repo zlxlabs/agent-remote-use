@@ -366,6 +366,55 @@ func TestFetchCancelOnRelease(t *testing.T) {
 	}
 }
 
+// TestFetchAbortMidDownload 锁定 chunk 级中止本身：回收开始后拉取立即中止
+//（而非等 prepare 末尾复核兑底），下载不会完成。
+func TestFetchAbortMidDownload(t *testing.T) {
+	fg := newFakeGateway(t)
+	fg.setFile([]byte("0123456789ABCDEF0123456789ABCDEF"), "slow.bin")
+	fg.mu.Lock()
+	fg.fetchStarted = make(chan struct{})
+	fg.holdChunks = make(chan struct{})
+	fg.mu.Unlock()
+	n := newNodeForTest(t, fg.srv.URL, nil)
+	grantLease(n, "L1")
+
+	env := &callEnv{CallID: "c_abort", LeaseID: "L1", Device: "mac1", Resource: "echo", Tool: "echo", n: n}
+	done := make(chan error, 1)
+	go func() {
+		_, err := n.fetchInputFile(env, "f_test")
+		done <- err
+	}()
+
+	select {
+	case <-fg.fetchStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("download never started")
+	}
+	releaseLease(n, "L1") // 下载进行中回收开始
+	fg.mu.Lock()
+	hold := fg.holdChunks
+	fg.holdChunks = nil
+	fg.mu.Unlock()
+	close(hold) // 放行剩余数据
+
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("fetch completed even though lease was released mid-download")
+		}
+		if !proto.Is(err, proto.LEASE_EXPIRED) {
+			t.Fatalf("err=%v want LEASE_EXPIRED", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("fetch did not finish")
+	}
+	// 半截文件已删除
+	matches, _ := filepath.Glob(filepath.Join(n.leaseDir("L1"), "files", "f_test", "*"))
+	if len(matches) != 0 {
+		t.Fatalf("torn file left behind: %v", matches)
+	}
+}
+
 func TestFetchTimeout(t *testing.T) {
 	fg := newFakeGateway(t)
 	fg.setFile([]byte(strings.Repeat("X", 64)), "slow.bin")

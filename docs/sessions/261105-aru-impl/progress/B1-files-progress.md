@@ -20,3 +20,10 @@
 - 本段结论：prepare 拉取/替换/复核、finish 回传/PARTIAL、大结果 >64KiB 走 HTTP 上传全部接通，全仓测试绿。修正两个语义问题：输出字段改为 Agent 显式传空值才填入（不传=不要产物），否则不涉及文件的旧调用被强加 out_path 变 PARTIAL；*os.File 上传需显式 Content-Length（transport 会走 chunked 被网关拒绝）。
 - 关键决策与已否决方案：否决「无条件填输出字段」——会把 echo {"message":...} 这类无文件调用搞成 PARTIAL；输出字段语义定为「传空=请求产物，非空=INVALID_FILE_REF，不传=无产物」。
 - 下一步唯一动作：commit 后写 node/file_test.go（哈希不符、反例 25 回收竞争、只拉一次、超时、PARTIAL）。
+
+## 2026-11-05 红验与测试缺口
+
+- 当前阶段：implementing
+- 本段结论：e2e 全链路（64MB 文件、上传/占位符/产物/反例 23 在线断言）与 `make lint test` 全绿。红验发现 TestFetchCancelOnRelease 没锁 chunk 级中止（禁用后 prepare 末尾复核兜底、测试仍绿），补 TestFetchAbortMidDownload 直接锁定「拉取中止本身」并对它完成红验转红：`fetch completed even though lease was released mid-download`（断言对比型）。
+- 关键决策与已否决方案：反例 25 的测试分两层——pipeline 级锁不变式（上游不启动 + LEASE_EXPIRED），fetch 级锁中止行为；否决只留 pipeline 级。
+- 下一步唯一动作：提交本段、跑 scope check、写 report.md。
