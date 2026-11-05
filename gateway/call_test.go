@@ -39,7 +39,12 @@ func (h *holdInv) Invoke(tool string, params []byte) ([]byte, error) {
 
 func TestCallIDReplayAndConflict(t *testing.T) {
 	h := startGateway(t)
-	h.g.decls[0].Actions = append(h.g.decls[0].Actions, proto.ActionDecl{Name: "other"})
+	for i := range h.g.decls {
+		if h.g.decls[i].Resource == "echo" {
+			h.g.decls[i].Actions = append(h.g.decls[i].Actions, proto.ActionDecl{Name: "other"})
+			break
+		}
+	}
 	h.g.decls = append(h.g.decls, proto.AdapterDecl{Name: "echo2", Resource: "echo2", Actions: []proto.ActionDecl{{Name: "echo"}}})
 	agent := h.createAgent(t, "mac1:echo", "mac1:echo2")
 	nodeTok := h.addDevice(t, "mac1")

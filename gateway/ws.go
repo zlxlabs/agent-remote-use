@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"sync"
+	"time"
 
 	"github.com/coder/websocket"
 	"github.com/zlxlabs/agent-remote-use/lease"
@@ -174,6 +175,11 @@ func (g *Gateway) readLoop(ctx context.Context, sess *wsSession) {
 		if msg.Type == "call_result" {
 			sess.deliver(msg)
 		}
+		if msg.Type == proto.WSDeviceStatus {
+			if err := g.applyDeviceStatus(sess.device, msg.Status, msg.Reason); err != nil {
+				proto.Log("-", "-", sess.device, "device_status: "+err.Error())
+			}
+		}
 	}
 }
 
@@ -188,13 +194,19 @@ func (g *Gateway) dropConn(device string, sess *wsSession) {
 }
 
 func (g *Gateway) pushLeaseTo(sess *wsSession, l *lease.Lease, op string) {
+	remaining := l.ExpiresAt.Sub(g.clock.Now().UTC())
+	if remaining < 0 {
+		remaining = 0
+	}
 	msg := proto.WSMessage{
 		Type: "lease_update",
 		Op:   op,
 		Lease: &proto.LeaseWire{
-			ID:       l.ID,
-			Device:   l.Device,
-			Resource: l.Resource,
+			ID:               l.ID,
+			Device:           l.Device,
+			Resources:        lease.ActiveResources(l),
+			Holder:           l.HolderTokenID,
+			RemainingSeconds: int64(remaining / time.Second),
 		},
 	}
 	if err := sess.write(msg); err != nil {

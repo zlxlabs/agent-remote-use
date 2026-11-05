@@ -7,8 +7,18 @@ import (
 	"encoding/hex"
 	"encoding/json"
 
+	"github.com/zlxlabs/agent-remote-use/lease"
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
+
+func heldResource(l *lease.Lease, resource string) bool {
+	for _, name := range lease.ActiveResources(l) {
+		if name == resource {
+			return true
+		}
+	}
+	return false
+}
 
 type callResponse struct {
 	CallID string          `json:"call_id"`
@@ -64,11 +74,16 @@ func (g *Gateway) dispatchCall(ctx context.Context, id *identity, callID, leaseI
 		g.mu.Unlock()
 		return nil, proto.NewError(proto.UNAUTHORIZED, "lease not held by this token")
 	}
-	if l.ReleasedAt != nil {
+	now := g.clock.Now().UTC()
+	renewed, err := lease.Renew(now, l, 0)
+	if err != nil {
+		if proto.Is(err, proto.LEASE_EXPIRED) {
+			g.markExpiredLocked(now, l)
+		}
 		g.mu.Unlock()
-		return nil, proto.NewError(proto.LEASE_EXPIRED, "lease released")
+		return nil, err
 	}
-	if l.Resource != resource {
+	if !heldResource(renewed, resource) {
 		g.mu.Unlock()
 		return nil, proto.NewError(proto.BAD_REQUEST, "resource does not match lease")
 	}
@@ -78,7 +93,7 @@ func (g *Gateway) dispatchCall(ctx context.Context, id *identity, callID, leaseI
 		CallID:     callID,
 		ParamsHash: fingerprint,
 		LeaseID:    leaseID,
-		Device:     l.Device,
+		Device:     renewed.Device,
 		Resource:   resource,
 		Tool:       tool,
 		Params:     string(params),
@@ -88,14 +103,20 @@ func (g *Gateway) dispatchCall(ctx context.Context, id *identity, callID, leaseI
 		g.mu.Unlock()
 		return nil, err
 	}
-	sess := g.conns[l.Device]
+	// 每次工具调用都算续期：更新到期时间并把新剩余秒数推给节点。
+	if err := g.updateLeaseTimes(renewed); err != nil {
+		g.mu.Unlock()
+		return nil, err
+	}
+	sess := g.conns[renewed.Device]
 	g.mu.Unlock()
 
-	proto.Log(callID, leaseID, l.Device, "call accepted")
+	proto.Log(callID, leaseID, renewed.Device, "call accepted")
 	if sess == nil {
 		_ = g.updateCall(id.tokenID, callID, proto.CallFailed, "", proto.DEVICE_UNAVAILABLE)
 		return nil, proto.NewError(proto.DEVICE_UNAVAILABLE, "node not connected")
 	}
+	g.pushLeaseTo(sess, renewed, "grant")
 
 	dispatchID, err := proto.NewID("d_")
 	if err != nil {
@@ -106,7 +127,7 @@ func (g *Gateway) dispatchCall(ctx context.Context, id *identity, callID, leaseI
 		CallID:     callID,
 		DispatchID: dispatchID,
 		LeaseID:    leaseID,
-		Device:     l.Device,
+		Device:     renewed.Device,
 		Resource:   resource,
 		Tool:       tool,
 		Params:     params,

@@ -40,9 +40,14 @@ type ActionDecl struct {
 }
 
 type LeaseWire struct {
-	ID       string `json:"id"`
-	Device   string `json:"device"`
-	Resource string `json:"resource"`
+	ID     string `json:"id"`
+	Device string `json:"device"`
+	// Resources 是多资源租约的资源列表；Resource 是单资源时期的旧字段，
+	// 节点在 Resources 为空时回退读它（兼容旧推送）。
+	Resources        []string `json:"resources,omitempty"`
+	Resource         string   `json:"resource,omitempty"`
+	Holder           string   `json:"holder,omitempty"`
+	RemainingSeconds int64    `json:"remaining_seconds,omitempty"`
 }
 
 type WSMessage struct {
