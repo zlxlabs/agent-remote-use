@@ -25,9 +25,12 @@ type Config struct {
 	Device          string
 	DataDir         string
 	EnableEcho      bool
+	DesktopBin      string
 	ProtocolVersion string
 	Connected       chan struct{}
 	Adapters        map[string]Invoker
+	Probe           *Probe
+	StatusTicks     <-chan struct{}
 }
 
 type Node struct {
@@ -66,6 +69,7 @@ func New(cfg Config) (*Node, error) {
 	if cfg.EnableEcho {
 		n.inv["echo"] = adapterFactories["echo"](cfg.DataDir)
 	}
+	attachDesktop(n)
 	return n, nil
 }
 
@@ -149,6 +153,7 @@ func (n *Node) serve(ctx context.Context, conn *websocket.Conn) error {
 		defer writeMu.Unlock()
 		return writeWS(conn, msg)
 	}
+	go n.statusLoop(ctx, write)
 	for {
 		var msg proto.WSMessage
 		if err := readWS(ctx, conn, &msg); err != nil {
@@ -178,20 +183,17 @@ func (n *Node) handleCall(msg proto.WSMessage) proto.WSMessage {
 		Params:     msg.Params,
 		n:          n,
 	}
+	if err := n.checkDeviceReady(); err != nil {
+		return callFailed(env, err)
+	}
+	bound, err := bindDesktopSession(env.Resource, env.Params, env.LeaseID)
+	if err != nil {
+		return callFailed(env, err)
+	}
+	env.Params = bound
 	proto.Log(env.CallID, env.LeaseID, env.Device, "invoke "+env.Tool)
 	if err := n.pipe.run(env); err != nil {
-		code := proto.INTERNAL
-		var pe *proto.Error
-		if errors.As(err, &pe) {
-			code = pe.Code
-		}
-		return proto.WSMessage{
-			Type:       "call_result",
-			CallID:     env.CallID,
-			DispatchID: env.DispatchID,
-			Status:     proto.CallFailed,
-			Error:      code,
-		}
+		return callFailed(env, err)
 	}
 	return proto.WSMessage{
 		Type:       "call_result",
@@ -199,6 +201,21 @@ func (n *Node) handleCall(msg proto.WSMessage) proto.WSMessage {
 		DispatchID: env.DispatchID,
 		Status:     proto.CallSucceeded,
 		Result:     env.Result,
+	}
+}
+
+func callFailed(env *callEnv, err error) proto.WSMessage {
+	code := proto.INTERNAL
+	var pe *proto.Error
+	if errors.As(err, &pe) {
+		code = pe.Code
+	}
+	return proto.WSMessage{
+		Type:       "call_result",
+		CallID:     env.CallID,
+		DispatchID: env.DispatchID,
+		Status:     proto.CallFailed,
+		Error:      code,
 	}
 }
 
@@ -276,13 +293,14 @@ func toWS(httpURL, path string) (string, error) {
 	return u.String(), nil
 }
 
-func Run(gatewayURL, token, device, dataDir string, enableEcho bool) error {
+func Run(gatewayURL, token, device, dataDir string, enableEcho bool, desktopBin string) error {
 	n, err := New(Config{
 		GatewayURL: gatewayURL,
 		Token:      token,
 		Device:     device,
 		DataDir:    dataDir,
 		EnableEcho: enableEcho,
+		DesktopBin: desktopBin,
 	})
 	if err != nil {
 		return err
