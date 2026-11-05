@@ -27,3 +27,10 @@
 - 本段结论：网关路由改为各域文件 `init` 里 `registerRoutes`，后续线加 `routes_*.go` 不必改 `routes.go` 的列表。回归测试通过。
 - 关键决策与已否决方案：否决保留 `allRoutes` 里手写 append——那会让并行线挤在同一处。
 - 下一步唯一动作：提交本改动、写报告。
+
+## 2026-11-05 F1 下发 ID
+
+- 当前阶段：implementing
+- 本段结论：等待表改按网关生成的 dispatch_id 索引；用户 call_id 仍进日志。两令牌同 call_id 并发各拿各的结果。
+- 关键决策与已否决方案：否决继续用 call_id 当 WS 关联键。节点同步 invoke，用 watch 暂停点保证两调用都进等待表。
+- 下一步唯一动作：红验 deliver 改回 CallID 后提交 F1。

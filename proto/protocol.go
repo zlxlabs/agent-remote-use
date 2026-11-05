@@ -52,6 +52,7 @@ type WSMessage struct {
 	GatewayVersion  string          `json:"gateway_version,omitempty"`
 	NodeVersion     string          `json:"node_version,omitempty"`
 	CallID          string          `json:"call_id,omitempty"`
+	DispatchID      string          `json:"dispatch_id,omitempty"`
 	LeaseID         string          `json:"lease_id,omitempty"`
 	Resource        string          `json:"resource,omitempty"`
 	Tool            string          `json:"tool,omitempty"`

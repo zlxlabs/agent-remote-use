@@ -170,13 +170,14 @@ func (n *Node) serve(ctx context.Context, conn *websocket.Conn) error {
 
 func (n *Node) handleCall(msg proto.WSMessage) proto.WSMessage {
 	env := &callEnv{
-		CallID:   msg.CallID,
-		LeaseID:  msg.LeaseID,
-		Device:   n.cfg.Device,
-		Resource: msg.Resource,
-		Tool:     msg.Tool,
-		Params:   msg.Params,
-		n:        n,
+		CallID:     msg.CallID,
+		DispatchID: msg.DispatchID,
+		LeaseID:    msg.LeaseID,
+		Device:     n.cfg.Device,
+		Resource:   msg.Resource,
+		Tool:       msg.Tool,
+		Params:     msg.Params,
+		n:          n,
 	}
 	proto.Log(env.CallID, env.LeaseID, env.Device, "invoke "+env.Tool)
 	if err := n.pipe.run(env); err != nil {
@@ -186,17 +187,19 @@ func (n *Node) handleCall(msg proto.WSMessage) proto.WSMessage {
 			code = pe.Code
 		}
 		return proto.WSMessage{
-			Type:   "call_result",
-			CallID: env.CallID,
-			Status: proto.CallFailed,
-			Error:  code,
+			Type:       "call_result",
+			CallID:     env.CallID,
+			DispatchID: env.DispatchID,
+			Status:     proto.CallFailed,
+			Error:      code,
 		}
 	}
 	return proto.WSMessage{
-		Type:   "call_result",
-		CallID: env.CallID,
-		Status: proto.CallSucceeded,
-		Result: env.Result,
+		Type:       "call_result",
+		CallID:     env.CallID,
+		DispatchID: env.DispatchID,
+		Status:     proto.CallSucceeded,
+		Result:     env.Result,
 	}
 }
 

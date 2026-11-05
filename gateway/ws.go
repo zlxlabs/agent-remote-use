@@ -16,6 +16,7 @@ type wsSession struct {
 	conn    *websocket.Conn
 	device  string
 	results map[string]chan proto.WSMessage
+	watched chan string
 }
 
 func (s *wsSession) write(msg proto.WSMessage) error {
@@ -45,6 +46,9 @@ func (s *wsSession) watch(callID string) chan proto.WSMessage {
 	}
 	ch := make(chan proto.WSMessage, 1)
 	s.results[callID] = ch
+	if s.watched != nil {
+		s.watched <- callID
+	}
 	return ch
 }
 
@@ -56,7 +60,7 @@ func (s *wsSession) unwatch(callID string) {
 
 func (s *wsSession) deliver(msg proto.WSMessage) {
 	s.mu.Lock()
-	ch := s.results[msg.CallID]
+	ch := s.results[msg.DispatchID]
 	s.mu.Unlock()
 	if ch == nil {
 		return
