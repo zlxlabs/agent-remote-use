@@ -228,3 +228,126 @@ func TestCallTimeoutEnvInvalidFailsFast(t *testing.T) {
 		t.Fatalf("callTimeout=%v want 5s", g.callTimeout)
 	}
 }
+
+// cancelableInv 阻塞等待取消信号，模拟长 exec 调用；实现 callCanceler 供
+// 节点 call_cancel 分发终止。
+type cancelableInv struct {
+	enter chan struct{}
+	begin chan struct{}
+}
+
+func (c *cancelableInv) Invoke(tool string, params []byte) ([]byte, error) {
+	c.enter <- struct{}{}
+	<-c.begin
+	return []byte(`{"ok":true}`), nil
+}
+
+func (c *cancelableInv) CancelCall(dispatchID string) bool {
+	select {
+	case c.begin <- struct{}{}:
+		return true
+	default:
+		return false
+	}
+}
+
+// aru call cancel：RUNNING 调用被取消（FAILED CANCELED），等待者立即返回，
+// 节点收到 call_cancel 终止上游（这里由 invoker 的取消信号证明）。
+// 改坏 cancelRunningCall 的条件更新或 WSCallCancel 分发会红。
+func TestCallCancelTerminatesRunningCall(t *testing.T) {
+	h := startGateway(t)
+	agent := h.createAgentWithCaps(t, "exec", "mac1:desktop", "mac1:exec")
+	nodeTok := h.addDevice(t, "mac1")
+	inv := &cancelableInv{enter: make(chan struct{}, 1), begin: make(chan struct{}, 1)}
+	connected := make(chan struct{}, 1)
+	n, err := node.New(node.Config{
+		GatewayURL: h.url, Token: nodeTok, Device: "mac1",
+		AllowExec: true, DataDir: t.TempDir(),
+		Adapters:  map[string]node.Invoker{"exec": inv},
+		Connected: connected,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancelNode := context.WithCancel(context.Background())
+	t.Cleanup(cancelNode)
+	go func() { _ = n.Run(ctx) }()
+	select {
+	case <-connected:
+	case <-time.After(10 * time.Second):
+		t.Fatal("node did not connect")
+	}
+
+	var l struct {
+		LeaseID string `json:"lease_id"`
+	}
+	_ = json.Unmarshal(h.do(t, agent, "POST", "/v1/leases", map[string]any{"device": "mac1", "resources": []string{"desktop", "exec"}}, 200), &l)
+
+	type callResp struct {
+		CallID string `json:"call_id"`
+		Status string `json:"status"`
+		Error  string `json:"error"`
+	}
+	callCh := make(chan []byte, 1)
+	go func() {
+		b, _ := json.Marshal(map[string]any{
+			"call_id": "c_cancel", "lease_id": l.LeaseID, "resource": "exec",
+			"tool": "exec", "params": map[string]any{"argv": []string{"true"}},
+		})
+		req, _ := http.NewRequest(http.MethodPost, h.url+"/v1/calls", bytes.NewReader(b))
+		req.Header.Set("Authorization", "Bearer "+agent)
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			callCh <- []byte(err.Error())
+			return
+		}
+		raw, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		callCh <- raw
+	}()
+	select {
+	case <-inv.enter:
+	case <-time.After(10 * time.Second):
+		t.Fatal("upstream not entered")
+	}
+
+	raw := h.do(t, agent, "POST", "/v1/calls/c_cancel/cancel", nil, http.StatusOK)
+	var cancelled callResp
+	if err := json.Unmarshal(raw, &cancelled); err != nil {
+		t.Fatal(err, string(raw))
+	}
+	if cancelled.Status != proto.CallFailed || cancelled.Error != "CANCELED" {
+		t.Fatalf("cancel response=%+v", cancelled)
+	}
+	select {
+	case out := <-callCh:
+		var cr callResp
+		if err := json.Unmarshal(out, &cr); err != nil {
+			t.Fatal(err, string(out))
+		}
+		if cr.Status != proto.CallFailed || cr.Error != "CANCELED" {
+			t.Fatalf("waiting caller got %+v", cr)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("original call did not return after cancel")
+	}
+	// 幂等：再取消一次拿到已落库的终态。
+	raw = h.do(t, agent, "POST", "/v1/calls/c_cancel/cancel", nil, http.StatusOK)
+	if !bytes.Contains(raw, []byte("CANCELED")) {
+		t.Fatalf("second cancel got %s", raw)
+	}
+}
+
+// exec 类调用的服务端等待超时是 10 分钟（proto.ExecCallTimeout），其余动作
+// 仍用全局 callTimeout；ARU_CALL_TIMEOUT 覆盖全局值但不改 exec 默认。
+// 改坏 callTimeoutFor 的能力分支会红。
+func TestExecCallWaitTimeout(t *testing.T) {
+	h := startGateway(t)
+	if got, err := h.g.callTimeoutFor("exec", "exec"); err != nil || got != proto.ExecCallTimeout {
+		t.Fatalf("exec timeout=%v err=%v, want %v", got, err, proto.ExecCallTimeout)
+	}
+	if got, err := h.g.callTimeoutFor("echo", "echo"); err != nil || got != 60*time.Second {
+		t.Fatalf("echo timeout=%v err=%v, want 60s", got, err)
+	}
+}
