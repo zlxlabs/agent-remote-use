@@ -1,0 +1,110 @@
+package gateway
+
+import (
+	"encoding/json"
+	"io"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/zlxlabs/agent-remote-use/proto"
+)
+
+// 产物与结果的保留期锚定租约结束（PR #8 收口）：ExpireAt = 租约结束 + 7 天，
+// 与证据导出窗口一致，而不是写入时 + 7 天。
+// 改坏 routes_file.go 的 ExpireAt 锚点会红。
+func TestArtifactRetentionAnchoredToLeaseEnd(t *testing.T) {
+	h := startGateway(t)
+	nodeTok := h.addDevice(t, "mac1")
+	agent := h.createAgent(t, "mac1:desktop")
+	l := h.insertLeaseForToken(t, agent, "mac1", "desktop")
+	// 把租约到期推到未来更远处，让「租约结束 + 7 天」明显晚于「写入 + 7 天」。
+	l.ExpiresAt = h.g.clock.Now().UTC().Add(30 * 24 * time.Hour)
+	if err := h.g.updateLeaseTimes(l); err != nil {
+		t.Fatal(err)
+	}
+	// 节点令牌需要 resource grant 检查：heldResource 只查租约资源，OK。
+	q := "/v1/node/files?lease=" + l.ID + "&resource=desktop&name=app.bin"
+	raw := h.doNodeUpload(t, nodeTok, q, []byte("artifact-bytes"))
+	var out proto.FilePutResponse
+	if err := json.Unmarshal(raw, &out); err != nil {
+		t.Fatal(err, string(raw))
+	}
+	f, err := h.g.getFile(out.FileID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := l.ExpiresAt.Unix() + int64(proto.ArtifactRetention/time.Second)
+	if f.ExpireAt != want {
+		t.Fatalf("artifact expire_at=%d want lease-end+7d=%d", f.ExpireAt, want)
+	}
+	// 写入时刻 + 7 天 早于 租约结束 + 7 天：确认锚点确实从租约结束起算。
+	if f.ExpireAt <= h.g.clock.Now().Unix()+int64(proto.ArtifactRetention/time.Second) {
+		t.Fatalf("expire_at %d not anchored past lease end", f.ExpireAt)
+	}
+}
+
+// doNodeUpload 以节点令牌上传字节（产物/结果回传的公共辅助）。
+func (h *harness) doNodeUpload(t *testing.T, nodeTok, path string, body []byte) []byte {
+	t.Helper()
+	req, err := http.NewRequest(http.MethodPost, h.url+path, strings.NewReader(string(body)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+nodeTok)
+	req.ContentLength = int64(len(body))
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	raw := readAll(t, resp)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("POST %s status=%d body=%s", path, resp.StatusCode, raw)
+	}
+	return raw
+}
+
+func readAll(t *testing.T, resp *http.Response) []byte {
+	t.Helper()
+	raw, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw
+}
+
+// 大结果回传的保留期同样锚定租约结束（结果 kind=result）。
+func TestResultRetentionAnchoredToLeaseEnd(t *testing.T) {
+	h := startGateway(t)
+	agent := h.createAgent(t, "mac1:echo")
+	nodeTok := h.addDevice(t, "mac1")
+	l := h.insertLeaseForToken(t, agent, "mac1", "echo")
+	// 调用行：节点按 call_id+device 定位。
+	id, err := h.g.lookupToken(agent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	row := callRow{
+		TokenID: id.tokenID, CallID: "c_res", DispatchID: "d_res", ParamsHash: "h",
+		LeaseID: l.ID, Device: "mac1", Resource: "echo", Tool: "echo",
+		Params: "{}", Status: proto.CallRunning,
+	}
+	if err := h.g.insertCall(row); err != nil {
+		t.Fatal(err)
+	}
+	raw := h.doNodeUpload(t, nodeTok, "/v1/node/results?call_id=c_res", []byte(strings.Repeat("R", 70<<10)))
+	var out proto.FilePutResponse
+	if err := json.Unmarshal(raw, &out); err != nil {
+		t.Fatal(err, string(raw))
+	}
+	f, err := h.g.getFile(out.FileID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := l.ExpiresAt.Unix() + int64(proto.ArtifactRetention/time.Second)
+	if f.ExpireAt != want {
+		t.Fatalf("result expire_at=%d want lease-end+7d=%d", f.ExpireAt, want)
+	}
+}
