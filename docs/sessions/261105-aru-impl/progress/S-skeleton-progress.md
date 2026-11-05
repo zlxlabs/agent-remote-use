@@ -1,0 +1,15 @@
+# S-skeleton 进度
+
+## 2026-11-05 开工
+
+- 当前阶段：implementing
+- 本段结论：worktree 干净、基线 `9f31b05`，按设计 Recommended Approach 到安装方式、Success Criteria、Worktree parallelization strategy 整读后开工。先落 go.mod / Makefile / proto / lease。
+- 关键决策与已否决方案：lease 用纯函数（`Acquire`/`Release` 吃当前活跃列表）而不是内存 Machine 双写 SQLite，避免两份状态；时钟以 `time.Time` 参数注入。否决宿主装 go。
+- 下一步唯一动作：写入 go.mod、Makefile、proto、lease 并跑通 `make test`。
+
+## 2026-11-05 骨架可测
+
+- 当前阶段：implementing
+- 本段结论：六处接缝已落地（decl 分层、node 流水线、路由注册表、迁移编号段、client 操作表、纯 lease）。`make lint` 与 `make test` 退出码 0。端到端走真实 `aru` 二进制申请、回显调用、归还。
+- 关键决策与已否决方案：sqlite 钉在 `modernc.org/sqlite v1.59.0`（v1.60+ 要 go 1.26，镜像是 1.25）。lease 纯函数吃活跃列表，不双写内存机。节点重连是卡面要求，不是调用重发。否决给 listen/data-dir 设默认值。
+- 下一步唯一动作：小步提交并做 CALL_ID_CONFLICT 红验、e2e/重连 -race 连跑 5 次。
