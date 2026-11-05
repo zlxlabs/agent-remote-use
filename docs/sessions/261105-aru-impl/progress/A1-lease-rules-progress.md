@@ -27,3 +27,10 @@
 - 本段结论：红验三处：互斥矩阵（TestLeaseMutexMatrixHTTP 断言红 status=200 want=409）、顺延 60 秒下限（TestRecover 红 min remaining=10s want 1m0s）、防饿死（注入生效但 TestLeaseQueueAndFairness 仍 PASS——该测试断言被互斥矩阵结构性覆盖，FairnessBlocked 当前授予触发面下不可区分，保留并在注释与报告写明，供拆卡裁决）。全量 `go test -race ./...` 与 lint 等价检查退出码 0；scope 检查绿（18 文件全匹配）。
 - 关键决策与已否决方案：红验教训——第二次注入后忘还原，恒假注入在工作区存活被 git diff 复查发现（未进提交）；hello 触发的 pump 经推导为不可达已撤（队列条目只能在设备在线且资源被占时入队，所有可授性变化都有 release/enqueue 触发）；设备启动时陈旧 online 归位 offline。
 - 下一步唯一动作：无——写报告交主审。
+
+## 2026-11-05 修复轮：防饿死场景与主干合并
+
+- 当前阶段：done（待复核）
+- 本段结论：按主脑裁决重写防饿死测试为可达场景（X 持 browser:work，Y --wait 排队桌面，Z 申请空闲且不冲突的 browser:personal 不插队），lease 层表驱动 + HTTP 入口 + 真实 CLI e2e 三层覆盖。红验判定恒假后三处全部转红（gateway：status=200 want=409 且 body 是 Z 拿到的 browser:personal；lease：browser must not jump；e2e：expected BUSY got success），实现本身覆盖场景，无需改判定。合并 origin/main（16 提交，M1-mcp + C1-desktop）零冲突，全量 lint+test 绿，MCP 枚举测试确认 lease.renew/lease.extend 落固定工具表。
+- 关键决策与已否决方案：e2e 首版有竞态——Z 的请求可能在 Y 入队前到达（批量跑 0.2s 即败的假红），修法是入队时打 lease queued 日志（队列深度可观测本身是运维需要）+ e2e 输出监视器等日志再发 Z 请求；否决 sleep 等待。旧 e2e/HTTP 测试里「桌面被持时浏览器被拒」的断言注释改回互斥语义，防再次误导。
+- 下一步唯一动作：写报告、推分支。
