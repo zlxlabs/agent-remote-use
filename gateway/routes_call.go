@@ -13,7 +13,66 @@ func callRoutes() []route {
 	return []route{
 		{method: "POST", path: "/v1/calls", kinds: agentOnly, fn: handleCall},
 		{method: "GET", path: "/v1/calls/{id}", kinds: agentOrAdmin, fn: handleCallResult},
+		{method: "POST", path: "/v1/calls/{id}/cancel", kinds: agentOrAdmin, fn: handleCallCancel},
 	}
+}
+
+// handleCallCancel 终止一个在途调用（aru call cancel / MCP call_cancel）。
+// RUNNING → 标 FAILED(CANCELED) 并推送 call_cancel 给节点终止进程树；
+// 其他状态幂等返回现状。客户端取消不影响租约；节点断连时进程照跑，
+// 上报的真实结果不会覆盖已定的 FAILED（updateCallByDispatch 只更新
+// RESULT_UNKNOWN）。
+func handleCallCancel(g *Gateway, id *identity, w http.ResponseWriter, r *http.Request) {
+	callID := r.PathValue("id")
+	if callID == "" {
+		writeErr(w, proto.NewError(proto.BAD_REQUEST, "call id required"))
+		return
+	}
+	row, err := g.findCallForIdentity(callID, id)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	if row.Status == proto.CallRunning {
+		// 条件更新：只有仍在 RUNNING 时才取消，结果已到（终态落库）后
+		// cancel 不覆盖真实结果。
+		hit, err := g.cancelRunningCall(row.TokenID, row.CallID)
+		if err != nil {
+			writeErr(w, err)
+			return
+		}
+		if hit {
+			g.mu.Lock()
+			sess := g.conns[row.Device]
+			g.mu.Unlock()
+			if sess != nil {
+				// 推送节点终止进程树；同时唤醒等待者（伪造终态消息，
+				// 与已落库的 FAILED 一致）。
+				cancelMsg := proto.WSMessage{
+					Type:       proto.WSCallCancel,
+					DispatchID: row.DispatchID,
+					CallID:     row.CallID,
+					Device:     row.Device,
+				}
+				if err := sess.write(cancelMsg); err != nil {
+					proto.Log(row.CallID, row.LeaseID, row.Device, "call_cancel write: "+err.Error())
+				}
+				sess.deliver(proto.WSMessage{
+					DispatchID: row.DispatchID,
+					Status:     proto.CallFailed,
+					Error:      "CANCELED",
+				})
+			}
+			writeJSON(w, http.StatusOK, &callResponse{CallID: row.CallID, Status: proto.CallFailed, Error: "CANCELED"})
+			return
+		}
+	}
+	resp, err := g.callRowResponse(row)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 // handleCallResult 返回调用状态（RUNNING/SUCCEEDED/FAILED/RESULT_UNKNOWN/LOST）。

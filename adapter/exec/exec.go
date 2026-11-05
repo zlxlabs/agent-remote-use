@@ -92,7 +92,9 @@ func (a *Adapter) Invoke(tool string, params []byte) ([]byte, error) {
 	if timeout > proto.MaxCallTimeout {
 		return nil, proto.NewError(proto.BAD_REQUEST, "exec timeout exceeds the 30 minute limit")
 	}
-	// 秘密占位符换真值；占位了但没给真值是配置错误，直接拒绝。
+	// 秘密占位符换真值；占位了但没给真值时 authorize 已拒绝，这里是
+	// 执行器自洽的最后防线（不经 authorize 的直接调用也不至于把占位符
+	// 字面传进进程 argv）。
 	for i, arg := range p.Argv {
 		name, ok := strings.CutPrefix(arg, execdecl.SecretRefPrefix)
 		if !ok {

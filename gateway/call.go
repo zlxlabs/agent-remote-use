@@ -43,10 +43,20 @@ func (g *Gateway) dispatchCall(ctx context.Context, id *identity, callID, leaseI
 	if params == nil {
 		params = json.RawMessage("null")
 	}
+	if err := g.checkCapability(id, resource, tool); err != nil {
+		return nil, err
+	}
 	if err := g.checkFileRefs(id, resource, tool, params); err != nil {
 		return nil, err
 	}
-	fingerprint := callFingerprint(leaseID, resource, tool, params)
+	// 审计打码只影响落库（calls.params 是审计存储）；下发 WS 与指纹
+	// 之外的请求链路用原 params。指纹用打码版：同 secret 同指纹、
+	// 异 secret 异指纹，与审计行自洽。
+	auditParams, err := g.auditParams(resource, tool, params)
+	if err != nil {
+		return nil, err
+	}
+	fingerprint := callFingerprint(leaseID, resource, tool, json.RawMessage(auditParams))
 
 	g.mu.Lock()
 	existing, err := g.getCall(id.tokenID, callID)
@@ -112,7 +122,7 @@ func (g *Gateway) dispatchCall(ctx context.Context, id *identity, callID, leaseI
 		Device:     renewed.Device,
 		Resource:   resource,
 		Tool:       tool,
-		Params:     string(params),
+		Params:     auditParams,
 		Status:     proto.CallRunning,
 	}
 	if err := g.insertCall(row); err != nil {
@@ -145,12 +155,16 @@ func (g *Gateway) dispatchCall(ctx context.Context, id *identity, callID, leaseI
 		_ = g.updateCall(id.tokenID, callID, proto.CallUnknown, "", proto.CallUnknown)
 		return &callResponse{CallID: callID, Status: proto.CallUnknown, Error: proto.CallUnknown}, nil
 	}
-	timeout := time.NewTimer(g.callTimeout)
-	defer timeout.Stop()
+	timeout, err := g.callTimeoutFor(resource, tool)
+	if err != nil {
+		return nil, err
+	}
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
 	select {
 	case result := <-ch:
 		return g.finishCall(id.tokenID, callID, result)
-	case <-timeout.C:
+	case <-timer.C:
 		return g.abandonCall(sess, dispatchID, id.tokenID, callID, ch)
 	case <-ctx.Done():
 		return g.abandonCall(sess, dispatchID, id.tokenID, callID, ch)
@@ -173,6 +187,10 @@ func (g *Gateway) abandonCall(sess *wsSession, dispatchID, tokenID, callID strin
 	return &callResponse{CallID: callID, Status: proto.CallUnknown, Error: proto.CallUnknown}, nil
 }
 
+// finishCall 落库结果并返回响应。PARTIAL 且结果超过落库阈值时不把大结果
+// 写进 SQLite（超过 64 KiB 的结果不落库，PR #8 data_loss 收口）：响应里
+// 原样带给等待中的调用方，calls 行只留 PARTIAL 和原因，aru call result
+// 据此明确告知结果未保留。
 func (g *Gateway) finishCall(tokenID, callID string, result proto.WSMessage) (*callResponse, error) {
 	status := result.Status
 	if status == "" {
@@ -183,7 +201,11 @@ func (g *Gateway) finishCall(tokenID, callID string, result proto.WSMessage) (*c
 	if len(result.Result) > 0 {
 		resultBytes = string(result.Result)
 	}
-	if err := g.updateCall(tokenID, callID, status, resultBytes, errText); err != nil {
+	storedResult := resultBytes
+	if status == proto.PARTIAL && len(result.Result) > proto.ResultFileThreshold {
+		storedResult = ""
+	}
+	if err := g.updateCall(tokenID, callID, status, storedResult, errText); err != nil {
 		return nil, err
 	}
 	expanded, err := g.expandResultFile(result.Result)
