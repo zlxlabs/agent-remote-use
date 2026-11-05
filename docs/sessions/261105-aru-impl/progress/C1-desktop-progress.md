@@ -34,3 +34,10 @@
 - 本段结论：Session 0 谓词改 `false && sid==0` 后 `TestSession0UnavailableIgnoresEmptyList` 断言 `Error:LEASE_EXPIRED`；BindSession 拒 session 改 `false && ok` 后 `err=<nil>`；Health 改 INTERNAL 后 `err=INTERNAL: list-windows failed`。三处均还原同一行。make lint test 退出码 0。
 - 关键决策与已否决方案：无。未改 AGENTS.md（不在 Scope，命令变化记偏差）。
 - 下一步唯一动作：scope check、写报告、push。
+
+## 2026-11-05 PR #5 修复轮
+
+- 当前阶段：implementing
+- 本段结论：Run 恢复五参数签名，DesktopBin 只走 Config。nil Probe 的 status 上报不再 panic。截图路径落到 `leases/<id>/screenshot.png`。启用 desktop 但二进制缺失时报 `tool_unavailable` / `TOOL_UNAVAILABLE`。不处理 lock-probe-stub。
+- 关键决策与已否决方案：DesktopBin 为空且默认路径找不到时仍跳过（echo 节点保持 online），只在配置了 DesktopBin 时上报 tool_unavailable。
+- 下一步唯一动作：make lint test、红验、push。

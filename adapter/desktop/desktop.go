@@ -95,7 +95,11 @@ func (a *Adapter) ResolveBin() (string, error) {
 	if a.Bin != "" {
 		abs, err := filepath.Abs(a.Bin)
 		if err != nil {
-			return a.Bin, nil
+			abs = a.Bin
+		}
+		st, err := os.Stat(abs)
+		if err != nil || st.IsDir() {
+			return abs, proto.NewError(proto.TOOL_UNAVAILABLE, "agent-desktop not found")
 		}
 		return abs, nil
 	}
@@ -262,6 +266,9 @@ func (a *Adapter) Invoke(tool string, params []byte) ([]byte, error) {
 func (a *Adapter) Health() error {
 	bin, err := a.ResolveBin()
 	if err != nil {
+		if proto.Is(err, proto.TOOL_UNAVAILABLE) {
+			return err
+		}
 		return proto.NewError(proto.PERMISSION_MISSING, err.Error())
 	}
 	out, err := a.run(bin, []string{"list-windows"})
