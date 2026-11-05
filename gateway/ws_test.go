@@ -80,6 +80,20 @@ func TestWSMessageTooBig(t *testing.T) {
 func TestNodeReconnectAfterDisconnect(t *testing.T) {
 	h := startGateway(t)
 	nodeTok := h.addDevice(t, "mac1")
+	nodeIdentity, err := h.g.lookupToken(nodeTok)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if nodeIdentity.kind != proto.KindNode {
+		t.Fatalf("node token kind=%s", nodeIdentity.kind)
+	}
+	var resourceGrants int
+	if err := h.g.db.QueryRow(`SELECT COUNT(1) FROM token_resources WHERE token_id = ?`, nodeIdentity.tokenID).Scan(&resourceGrants); err != nil {
+		t.Fatal(err)
+	}
+	if resourceGrants != 0 {
+		t.Fatalf("node token has agent resource grants: %d", resourceGrants)
+	}
 	connected := make(chan struct{}, 8)
 	n, err := node.New(node.Config{
 		GatewayURL: h.url,

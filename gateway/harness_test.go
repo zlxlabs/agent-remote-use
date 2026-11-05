@@ -6,6 +6,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -79,9 +80,11 @@ func (h *harness) do(t *testing.T, token, method, path string, in any, wantStatu
 	return raw
 }
 
-func (h *harness) createAgent(t *testing.T) string {
+func (h *harness) createAgent(t *testing.T, resources ...string) string {
 	t.Helper()
-	raw := h.do(t, h.admin, "POST", "/v1/admin/tokens", map[string]string{"kind": proto.KindAgent, "user": "u1"}, http.StatusOK)
+	raw := h.do(t, h.admin, "POST", "/v1/admin/tokens", map[string]string{
+		"kind": proto.KindAgent, "user": "u1", "resources": strings.Join(resources, ","),
+	}, http.StatusOK)
 	var out struct {
 		Token string `json:"token"`
 	}

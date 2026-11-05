@@ -43,6 +43,15 @@ func handleLeaseAcquire(g *Gateway, id *identity, w http.ResponseWriter, r *http
 		writeErr(w, err)
 		return
 	}
+	allowed, err := g.hasResourceGrant(id.tokenID, req.Device, req.Resource)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	if !allowed {
+		writeErr(w, proto.NewError(proto.UNAUTHORIZED, "resource is not in token whitelist"))
+		return
+	}
 	if _, err := g.getDevice(req.Device); err != nil {
 		writeErr(w, err)
 		return

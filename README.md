@@ -7,7 +7,7 @@
 ```
 aru gateway init --data-dir ./data
 aru gateway run --listen 127.0.0.1:8080 --data-dir ./data
-aru admin token create --kind agent --gateway http://127.0.0.1:8080 --token <admin>
+aru admin token create --kind agent --resources mac1:echo --gateway http://127.0.0.1:8080 --token <admin>
 aru admin device add --name mac1 --gateway http://127.0.0.1:8080 --token <admin>
 aru node run --gateway http://127.0.0.1:8080 --token <node> --device mac1 --enable-echo
 aru lease acquire --device mac1 --resource echo --gateway http://127.0.0.1:8080 --token <agent>

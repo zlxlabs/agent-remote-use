@@ -2,6 +2,9 @@ package gateway
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 
 	"github.com/zlxlabs/agent-remote-use/proto"
@@ -14,11 +17,22 @@ type callResponse struct {
 	Error  string          `json:"error,omitempty"`
 }
 
+func callFingerprint(leaseID, resource, tool string, params []byte) string {
+	h := sha256.New()
+	for _, field := range [][]byte{[]byte(leaseID), []byte(resource), []byte(tool), params} {
+		var length [8]byte
+		binary.BigEndian.PutUint64(length[:], uint64(len(field)))
+		_, _ = h.Write(length[:])
+		_, _ = h.Write(field)
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
 func (g *Gateway) dispatchCall(ctx context.Context, id *identity, callID, leaseID, resource, tool string, params json.RawMessage) (*callResponse, error) {
 	if params == nil {
 		params = json.RawMessage("null")
 	}
-	ph := hashBytes(params)
+	fingerprint := callFingerprint(leaseID, resource, tool, params)
 
 	g.mu.Lock()
 	existing, err := g.getCall(id.tokenID, callID)
@@ -28,8 +42,8 @@ func (g *Gateway) dispatchCall(ctx context.Context, id *identity, callID, leaseI
 	}
 	if existing != nil {
 		g.mu.Unlock()
-		if existing.ParamsHash != ph {
-			return nil, proto.NewError(proto.CALL_ID_CONFLICT, "same call_id with different params")
+		if existing.ParamsHash != fingerprint {
+			return nil, proto.NewError(proto.CALL_ID_CONFLICT, "same call_id with different request")
 		}
 		return callRowResponse(existing), nil
 	}
@@ -55,7 +69,7 @@ func (g *Gateway) dispatchCall(ctx context.Context, id *identity, callID, leaseI
 	row := callRow{
 		TokenID:    id.tokenID,
 		CallID:     callID,
-		ParamsHash: ph,
+		ParamsHash: fingerprint,
 		LeaseID:    leaseID,
 		Device:     l.Device,
 		Resource:   resource,
