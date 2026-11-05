@@ -142,6 +142,9 @@ func TestCheckUsableAndRenew(t *testing.T) {
 	if r.ExpiresAt != base.Add(30*time.Second+5*time.Minute) {
 		t.Fatalf("renewed expires=%v", r.ExpiresAt)
 	}
+	if r.TTL != l.TTL {
+		t.Fatalf("renew must not rewrite lease ttl: got %v want %v", r.TTL, l.TTL)
+	}
 
 	// 硬上限：总寿命从创建时刻起 4 小时。
 	longLived := Acquire(base, "l2", "mac1", "tok1", []string{"echo"}, HardCap)

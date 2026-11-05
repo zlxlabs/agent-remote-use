@@ -112,6 +112,9 @@ func RunCLI(args []string) int {
 			continue
 		}
 		got[p.Name] = *vals[p.Name]
+	}
+	fillEnvDefaults(got)
+	for _, p := range op.Params {
 		if p.Required && got[p.Name] == "" {
 			fmt.Fprintf(os.Stderr, "missing --%s\n", p.Flag)
 			return 2
@@ -126,6 +129,14 @@ func RunCLI(args []string) int {
 		return 1
 	}
 	return 0
+}
+
+// fillEnvDefaults 把操作表里空的 lease 参数填成 ARU_LEASE。
+// 显式值（CLI --lease / MCP arguments.lease）优先；操作表无 lease 参数时不写入。
+func fillEnvDefaults(got map[string]string) {
+	if _, ok := got["lease"]; ok && got["lease"] == "" {
+		got["lease"] = os.Getenv("ARU_LEASE")
+	}
 }
 
 func printJSON(env *Env, v any) error {
