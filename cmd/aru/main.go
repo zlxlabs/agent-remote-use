@@ -91,6 +91,7 @@ func runNode(args []string) int {
 		dataDir := fs.String("data-dir", "", "")
 		enableEcho := fs.Bool("enable-echo", false, "")
 		desktopBin := fs.String("desktop-bin", "", "")
+		allowExec := fs.Bool("allow-exec", false, "")
 		if err := fs.Parse(args[1:]); err != nil {
 			return 2
 		}
@@ -101,6 +102,7 @@ func runNode(args []string) int {
 			DataDir:    *dataDir,
 			EnableEcho: *enableEcho,
 			DesktopBin: *desktopBin,
+			AllowExec:  *allowExec,
 		})
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err.Error())

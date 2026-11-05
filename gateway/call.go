@@ -39,7 +39,10 @@ func callFingerprint(leaseID, resource, tool string, params []byte) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-func (g *Gateway) dispatchCall(ctx context.Context, id *identity, callID, leaseID, resource, tool string, params json.RawMessage) (*callResponse, error) {
+// dispatchCall 下发一次调用：先能力闸与文件预检，后校验租约、写去重行、
+// 推租约、下发节点。waitResult=false 时下发后立即返回 RUNNING
+// （MCP device_exec 长调用：Agent 用 call result 轮询，MCP 进程内部续租）。
+func (g *Gateway) dispatchCall(ctx context.Context, id *identity, waitResult bool, callID, leaseID, resource, tool string, params json.RawMessage) (*callResponse, error) {
 	if params == nil {
 		params = json.RawMessage("null")
 	}
@@ -148,6 +151,13 @@ func (g *Gateway) dispatchCall(ctx context.Context, id *identity, callID, leaseI
 		Resource:   resource,
 		Tool:       tool,
 		Params:     params,
+	}
+	if !waitResult {
+		if err := sess.write(msg); err != nil {
+			_ = g.updateCall(id.tokenID, callID, proto.CallUnknown, "", proto.CallUnknown)
+			return &callResponse{CallID: callID, Status: proto.CallUnknown, Error: proto.CallUnknown}, nil
+		}
+		return &callResponse{CallID: callID, Status: proto.CallRunning}, nil
 	}
 	ch := sess.watch(dispatchID)
 	if err := sess.write(msg); err != nil {

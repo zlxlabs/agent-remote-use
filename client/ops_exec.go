@@ -1,0 +1,102 @@
+package client
+
+import (
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/zlxlabs/agent-remote-use/proto"
+)
+
+// buildExecArgs 组装 exec 调用的 body（CLI 与 MCP 的 device_exec 共用）：
+// argv 以 \x00 连接的字符串传入；--secret-arg name=value 以 \x00 连接；
+// --timeout 进程超时（默认 10 分钟、上限 30 分钟由网关与节点把关）。
+// resource/tool 固定 exec 资源上的 exec 动作。
+func buildExecArgs(args map[string]string) (map[string]any, error) {
+	argvRaw := args["argv"]
+	if argvRaw == "" {
+		return nil, proto.NewError(proto.BAD_REQUEST, "exec requires a command after --")
+	}
+	argv := strings.Split(argvRaw, "\x00")
+	if len(argv) == 0 || argv[0] == "" {
+		return nil, proto.NewError(proto.BAD_REQUEST, "exec requires a command after --")
+	}
+	body := map[string]any{"argv": argv}
+	if args["timeout"] != "" {
+		d, err := parseDurationFlag(args["timeout"])
+		if err != nil {
+			return nil, err
+		}
+		if d > proto.MaxCallTimeout {
+			return nil, proto.NewError(proto.BAD_REQUEST, "timeout exceeds the 30 minute limit")
+		}
+		body["timeout_seconds"] = int64(d / time.Second)
+	}
+	if args["secret_arg"] != "" {
+		secrets := map[string]string{}
+		for _, kv := range strings.Split(args["secret_arg"], "\x00") {
+			name, value, ok := strings.Cut(kv, "=")
+			if !ok || name == "" {
+				return nil, proto.NewError(proto.BAD_REQUEST, "--secret-arg expects name=value")
+			}
+			secrets[name] = value
+		}
+		body["secrets"] = secrets
+	}
+	return body, nil
+}
+
+func init() {
+	Register(Op{
+		Name:     "exec",
+		Use:      "exec",
+		ArgsName: "argv",
+		Params: []Param{
+			{Name: "lease", Flag: "lease", Required: true, Schema: "string"},
+			{Name: "timeout", Flag: "timeout", Schema: "string"},
+			{Name: "secret_arg", Flag: "secret-arg", Schema: "multi"},
+			{Name: "call_id", Flag: "call-id", Schema: "string"},
+		},
+		Run: func(env *Env, args map[string]string) error {
+			callID := args["call_id"]
+			if callID == "" {
+				id, err := proto.NewID("c_")
+				if err != nil {
+					return err
+				}
+				callID = id
+			}
+			body, err := buildExecArgs(args)
+			if err != nil {
+				return err
+			}
+			body["call_id"] = callID
+			body["lease_id"] = args["lease"]
+			body["resource"] = "exec"
+			body["tool"] = "exec"
+			// CLI 默认阻塞等待（设计）：等网关的最终响应；服务端 exec
+			// 等待上限 10 分钟，超时返回 RESULT_UNKNOWN 后 Agent 自行轮询。
+			var out map[string]any
+			c := &Client{Gateway: env.Gateway, Token: env.Token, HTTP: &http.Client{Timeout: callHTTPTimeout}}
+			if err := c.Do("POST", "/v1/calls", body, &out); err != nil {
+				return err
+			}
+			return printJSON(env, out)
+		},
+	})
+	Register(Op{
+		Name: "call cancel",
+		Use:  "call cancel",
+		Params: []Param{
+			{Name: "id", Flag: "id", Required: true, Schema: "string"},
+		},
+		Run: func(env *Env, args map[string]string) error {
+			var out map[string]any
+			c := &Client{Gateway: env.Gateway, Token: env.Token}
+			if err := c.Do("POST", "/v1/calls/"+args["id"]+"/cancel", map[string]any{}, &out); err != nil {
+				return err
+			}
+			return printJSON(env, out)
+		},
+	})
+}

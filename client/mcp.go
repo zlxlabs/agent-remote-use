@@ -7,6 +7,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
@@ -83,6 +84,12 @@ func mcpToolName(op Op) string {
 		return "device_call"
 	case "call result":
 		return "call_result"
+	case "call cancel":
+		return "call_cancel"
+	case "exec":
+		return "device_exec"
+	case "evidence":
+		return "evidence_export"
 	case "status":
 		return "device_status"
 	default:
@@ -94,6 +101,8 @@ func mcpPropSchema(kind string) map[string]any {
 	switch kind {
 	case "int":
 		return map[string]any{"type": "integer"}
+	case "bool":
+		return map[string]any{"type": "boolean"}
 	case "json":
 		return map[string]any{"type": "object"}
 	default:
@@ -153,9 +162,21 @@ func coerceParam(p Param, raw json.RawMessage) (string, *rpcError) {
 			return "", invalidParams(p.Name + " must be integer")
 		}
 		return strconv.FormatInt(n, 10), nil
+	case "bool":
+		var b bool
+		if err := json.Unmarshal(raw, &b); err != nil {
+			return "", invalidParams(p.Name + " must be boolean")
+		}
+		if b {
+			return "1", nil
+		}
+		return "", nil
 	case "json":
-		if !json.Valid(raw) {
-			return "", invalidParams(p.Name + " must be json")
+		// schema 声明 object（PR #4 收口：声明类型与实际接受一致），
+		// 其他 JSON 值拒绝。
+		var obj map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &obj); err != nil {
+			return "", invalidParams(p.Name + " must be an object")
 		}
 		return string(raw), nil
 	default:
@@ -179,10 +200,9 @@ func coerceArgs(op Op, raw json.RawMessage) (map[string]string, *rpcError) {
 	for _, p := range op.Params {
 		known[p.Name] = p
 	}
+	// 省略的可选参数不进 out（PR #4 收口：不预填空串）；显式传入的按
+	// schema 类型 coerce。缺失键在 Run 里读出零值，与空串同义。
 	out := make(map[string]string, len(op.Params))
-	for _, p := range op.Params {
-		out[p.Name] = ""
-	}
 	for k, v := range obj {
 		p, ok := known[k]
 		if !ok {
@@ -195,6 +215,11 @@ func coerceArgs(op Op, raw json.RawMessage) (map[string]string, *rpcError) {
 		out[k] = s
 	}
 	fillEnvDefaults(out)
+	// 省略键语义适配：op 声明了 lease 且未传时也填 ARU_LEASE（RunCLI 路径
+	// 键恒存在；MCP 路径省略时键缺失）。
+	if _, declared := known["lease"]; declared && out["lease"] == "" {
+		out["lease"] = os.Getenv("ARU_LEASE")
+	}
 	for _, p := range op.Params {
 		if p.Required && out[p.Name] == "" {
 			return nil, invalidParams("missing " + p.Name)
@@ -244,6 +269,11 @@ func callTool(env *Env, params json.RawMessage) (mcpToolResult, *rpcError) {
 	if re != nil {
 		return mcpToolResult{}, re
 	}
+	// device_exec 是长调用：立即返回调用 ID，MCP 进程内部每 60 秒续租
+	// （调用即续期的延续），Agent 用 call_result 轮询（设计「长调用」）。
+	if p.Name == "device_exec" {
+		return deviceExecMCP(env, op, args)
+	}
 	var buf bytes.Buffer
 	runEnv := &Env{Gateway: env.Gateway, Token: env.Token, Stdout: &buf, Stderr: env.Stderr}
 	if err := op.Run(runEnv, args); err != nil {
@@ -255,6 +285,97 @@ func callTool(env *Env, params json.RawMessage) (mcpToolResult, *rpcError) {
 	return mcpToolResult{
 		Content: []mcpContent{{Type: "text", Text: strings.TrimRight(buf.String(), "\n")}},
 	}, nil
+}
+
+// renewLoopInterval 是 MCP 长调用期间的续期周期（设计「60 秒续期循环」）。
+const renewLoopInterval = 60 * time.Second
+
+// renewLoopMax 是续期循环的寿命上限（exec 调用上限 30 分钟 + 轮询余量），
+// 兜底退出避免调用永不终态时 goroutine 泄漏。
+const renewLoopMax = 35 * time.Minute
+
+// deviceExecMCP 以 wait=false 发起 exec 调用，立即返回调用 ID；后台循环
+// 每 60 秒续租并在调用到达终态后停止。续期失败即停（不重试，至多一次）。
+func deviceExecMCP(env *Env, op Op, args map[string]string) (mcpToolResult, *rpcError) {
+	body, err := buildExecArgs(args)
+	if err != nil {
+		return mcpToolResult{
+			Content: []mcpContent{{Type: "text", Text: err.Error()}},
+			IsError: true,
+		}, nil
+	}
+	callID := args["call_id"]
+	if callID == "" {
+		id, err := proto.NewID("c_")
+		if err != nil {
+			return mcpToolResult{
+				Content: []mcpContent{{Type: "text", Text: err.Error()}},
+				IsError: true,
+			}, nil
+		}
+		callID = id
+	}
+	body["call_id"] = callID
+	body["lease_id"] = args["lease"]
+	body["resource"] = "exec"
+	body["tool"] = "exec"
+	body["wait"] = false
+	var out struct {
+		CallID string `json:"call_id"`
+		Status string `json:"status"`
+	}
+	c := &Client{Gateway: env.Gateway, Token: env.Token}
+	if err := c.Do("POST", "/v1/calls", body, &out); err != nil {
+		return mcpToolResult{
+			Content: []mcpContent{{Type: "text", Text: err.Error()}},
+			IsError: true,
+		}, nil
+	}
+	go renewLoop(env, args["lease"], out.CallID)
+	b, err := json.Marshal(map[string]any{
+		"call_id": out.CallID,
+		"status":  out.Status,
+		"note":    "long call; poll with call_result; lease renewed every 60s until terminal",
+	})
+	if err != nil {
+		return mcpToolResult{
+			Content: []mcpContent{{Type: "text", Text: err.Error()}},
+			IsError: true,
+		}, nil
+	}
+	return mcpToolResult{
+		Content: []mcpContent{{Type: "text", Text: string(b)}},
+	}, nil
+}
+
+// renewLoop 每 60 秒查一次调用状态，仍非终态则续租；终态、续期失败或达到
+// 寿命上限即停。设计：调用即续期的长调用延伸，Agent 侧轮询不受影响。
+func renewLoop(env *Env, leaseID, callID string) {
+	c := &Client{Gateway: env.Gateway, Token: env.Token}
+	ticker := time.NewTicker(renewLoopInterval)
+	defer ticker.Stop()
+	deadline := time.Now().Add(renewLoopMax)
+	for {
+		select {
+		case <-ticker.C:
+		}
+		if time.Now().After(deadline) {
+			return
+		}
+		var st struct {
+			Status string `json:"status"`
+		}
+		if err := c.Do("GET", "/v1/calls/"+callID, nil, &st); err != nil {
+			return
+		}
+		if st.Status != proto.CallRunning && st.Status != proto.CallUnknown {
+			return
+		}
+		var r map[string]any
+		if err := c.Do("POST", "/v1/leases/renew", map[string]any{"lease_id": leaseID}, &r); err != nil {
+			return
+		}
+	}
 }
 
 func serveOne(enc *json.Encoder, raw json.RawMessage, env *Env, initialized *bool) error {
