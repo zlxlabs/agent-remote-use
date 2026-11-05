@@ -5,33 +5,15 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/zlxlabs/agent-remote-use/lease"
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
 
-// leaseResourceOf 返回文件行记录的资源：单资源租约即该资源；
-// 多资源租约的文件在引用/产物回传时才确定所属调用资源，此处留空，
-// 读取校验降级为设备级白名单。
-func leaseResourceOf(l *lease.Lease) string {
-	names := lease.ActiveResources(l)
-	if len(names) == 1 {
-		return names[0]
-	}
-	return ""
-}
-
-// fileResourceGranted 判断令牌对文件相关资源有白名单：资源明确时查资源级；
-// 多资源租约的文件降级为设备级任一资源。管理员由调用方先判。
+// fileResourceGranted 判断令牌对文件绑定资源是否有精确白名单；管理员由调用方先判。
 func (g *Gateway) fileResourceGranted(tokenID string, f *fileRow) (bool, error) {
-	if f.Resource != "" {
-		return g.hasResourceGrant(tokenID, f.Device, f.Resource)
+	if f.Resource == "" {
+		return false, nil
 	}
-	var allowed bool
-	err := g.db.QueryRow(
-		`SELECT EXISTS(SELECT 1 FROM token_resources WHERE token_id = ? AND device = ?)`,
-		tokenID, f.Device,
-	).Scan(&allowed)
-	return allowed, err
+	return g.hasResourceGrant(tokenID, f.Device, f.Resource)
 }
 
 // fileFields 取资源+动作的文件字段声明（声明数据来自 declRegistry）。

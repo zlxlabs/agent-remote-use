@@ -280,6 +280,116 @@ func TestFileGetAccessControl(t *testing.T) {
 	_, _ = h.doRaw(t, h.agent, "GET", "/v1/files/"+pr.FileID, nil, http.StatusOK)
 }
 
+func TestMultiresourceFileWhitelistNoBypass(t *testing.T) {
+	h := fileFixture(t)
+	put := putFileOK(t, h.harness, h.agent, h.lease, "secret.txt", []byte("resource-secret"))
+	if _, err := h.g.db.Exec(`UPDATE files SET resource = '' WHERE id = ?`, put.FileID); err != nil {
+		t.Fatal(err)
+	}
+	var tokenID string
+	if err := h.g.db.QueryRow(`SELECT id FROM tokens WHERE hash = ?`, hashToken(h.agent)).Scan(&tokenID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.g.db.Exec(`INSERT INTO token_resources(token_id, device, resource) VALUES (?, ?, ?)`, tokenID, "mac1", "desktop"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.g.db.Exec(`DELETE FROM token_resources WHERE token_id = ? AND device = ? AND resource = ?`, tokenID, "mac1", "echo"); err != nil {
+		t.Fatal(err)
+	}
+
+	cases := []struct {
+		name string
+		run  func() []byte
+	}{
+		{
+			name: "read",
+			run: func() []byte {
+				req, err := http.NewRequest(http.MethodGet, h.url+"/v1/files/"+put.FileID, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				req.Header.Set("Authorization", "Bearer "+h.agent)
+				resp, err := http.DefaultClient.Do(req)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer resp.Body.Close()
+				raw, err := io.ReadAll(resp.Body)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return append([]byte(resp.Status+" "), raw...)
+			},
+		},
+		{
+			name: "reference",
+			run: func() []byte {
+				return fileTimedCall(t, h.url, h.agent, h.lease, `{"path":"aru-file:`+put.FileID+`"}`)
+			},
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			raw := c.run()
+			if !bytes.Contains(raw, []byte(proto.UNAUTHORIZED)) || !bytes.Contains(raw, []byte("file resource is not in token whitelist")) {
+				t.Fatalf("want resource-whitelist UNAUTHORIZED, got %s", raw)
+			}
+		})
+	}
+}
+
+func TestFilePutMultiResourceRequiresResource(t *testing.T) {
+	h := fileFixture(t)
+	if _, err := h.g.db.Exec(`INSERT INTO token_resources(token_id, device, resource) SELECT id, ?, ? FROM tokens WHERE hash = ?`, "mac1", "browser:work", hashToken(h.agent)); err != nil {
+		t.Fatal(err)
+	}
+	h.do(t, h.agent, "POST", "/v1/leases/release", map[string]string{"lease_id": h.lease}, http.StatusOK)
+	leaseRaw := h.do(t, h.agent, "POST", "/v1/leases", map[string]any{"device": "mac1", "resources": []string{"echo", "browser:work"}}, http.StatusOK)
+	var lo struct {
+		LeaseID string `json:"lease_id"`
+	}
+	if err := json.Unmarshal(leaseRaw, &lo); err != nil {
+		t.Fatal(err)
+	}
+
+	cases := []struct {
+		name     string
+		resource string
+		status   int
+	}{
+		{name: "missing resource", status: http.StatusBadRequest},
+		{name: "resource outside lease", resource: "desktop", status: http.StatusBadRequest},
+		{name: "resource belongs to lease", resource: "echo", status: http.StatusOK},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			q := url.Values{}
+			q.Set("lease", lo.LeaseID)
+			q.Set("name", "input.txt")
+			if c.resource != "" {
+				q.Set("resource", c.resource)
+			}
+			_, raw := h.doRaw(t, h.agent, "POST", "/v1/files?"+q.Encode(), []byte("data"), c.status)
+			if c.status != http.StatusOK && !bytes.Contains(raw, []byte(proto.BAD_REQUEST)) {
+				t.Fatalf("want %s, got %s", proto.BAD_REQUEST, raw)
+			}
+			if c.status == http.StatusOK {
+				var file proto.FilePutResponse
+				if err := json.Unmarshal(raw, &file); err != nil {
+					t.Fatal(err, string(raw))
+				}
+				stored, err := h.g.getFile(file.FileID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if stored.Resource != c.resource {
+					t.Fatalf("stored resource=%q want=%q", stored.Resource, c.resource)
+				}
+			}
+		})
+	}
+}
+
 func TestFileExpired(t *testing.T) {
 	clock := newStepClock()
 	h := startGatewayClock(t, clock)

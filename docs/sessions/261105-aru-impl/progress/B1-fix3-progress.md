@@ -6,3 +6,10 @@
 - 本段结论：`handleNodeFileGet` 现在要求文件设备等于节点令牌设备、文件资源非空，并且该设备存在未过期且仍持有文件资源的活动租约；真实 HTTP 测试覆盖跨设备拒绝且无内容字节、正确设备活动租约放行、租约归还后拒绝。红验原文：`--- FAIL: TestNodeFileGetRejectsCrossDevice (0.03s)` / `file_test.go:298: GET /v1/node/files/f_d403513e7462bbab5a910708ed73bb29 status=200 want=401 body=device-b-secret-bytes`。
 - 关键决策与已否决方案：不只检查设备字段；节点只能在当前设备资源有有效活动租约时拉取；过期租约也用 `lease.CheckUsable` 排除。
 - 下一步唯一动作：提交本修复与真实 HTTP 测试。
+
+## 2026-11-05 修复二：文件资源白名单与多资源上传
+
+- 当前阶段：repairing
+- 本段结论：删除空资源的设备级白名单降级；单资源文件上传自动绑定资源，多资源上传要求 `resource` 且只能选该租约当前持有的资源；CLI 操作表新增可选 `--resource`，MCP 从同一操作表自动获得参数。HTTP 表驱动测试覆盖缺参、租约外资源、正确资源以及同 User 仅有另一资源白名单时读取/引用拒绝；真实 `aru` E2E 用多资源租约验证缺参 `BAD_REQUEST`、`--resource echo` 上传成功。实现前红验：多资源缺参实际 `status=200 want=400`、传租约外 `desktop` 实际 `status=200 want=400`，且正确资源上传后 `stored resource="" want="echo"`；空资源行读取实际 `status=200 want=401 body=resource-secret`。
+- 关键决策与已否决方案：多资源判定基于租约原始资源集合（部分归还后仍要求显式资源），但指定资源必须仍处于活动持有；历史空资源文件按无授权处理，不保留兼容降级。
+- 下一步唯一动作：提交本修复、表驱动测试与真实 CLI E2E。
