@@ -128,8 +128,10 @@ func (g *Gateway) lookupTokenByID(id string) (*identity, error) {
 	return &out, nil
 }
 
-// findCallForIdentity 按调用 ID 找当前身份可见的调用：同一 User 的令牌
-// 互相可见，但还需对调用所在资源有白名单权限；管理员不受限。
+// findCallForIdentity 按调用 ID 找当前身份可见的调用：去重键是
+// （令牌 + call_id），同 User 的多令牌可能各有一条同名行——先用完整调用
+// 标识定位调用者自己令牌名下的行；跨令牌可见时跳过无白名单的无关候选行，
+// 全部不可见才拒绝，避免被无关行误拒或取错行；管理员不受限。
 func (g *Gateway) findCallForIdentity(callID string, id *identity) (*callRow, error) {
 	rows, err := g.db.Query(
 		`SELECT token_id, call_id, dispatch_id, params_hash, lease_id, device, resource, tool, params, status, result, error, created_at FROM calls WHERE call_id = ?`,
@@ -150,6 +152,13 @@ func (g *Gateway) findCallForIdentity(callID string, id *identity) (*callRow, er
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
+	// 第一优先：调用者自己令牌名下的行（完整调用标识精确命中）。
+	for _, c := range candidates {
+		if c.TokenID == id.tokenID {
+			return c, nil
+		}
+	}
+	denied := false
 	for _, c := range candidates {
 		owner, err := g.lookupTokenByID(c.TokenID)
 		if err != nil {
@@ -164,10 +173,14 @@ func (g *Gateway) findCallForIdentity(callID string, id *identity) (*callRow, er
 				return nil, err
 			}
 			if !allowed {
-				return nil, proto.NewError(proto.UNAUTHORIZED, "token has no grant for the call resource")
+				denied = true
+				continue
 			}
 		}
 		return c, nil
+	}
+	if denied {
+		return nil, proto.NewError(proto.UNAUTHORIZED, "token has no grant for the call resource")
 	}
 	return nil, proto.NewError(proto.NOT_FOUND, "call not found")
 }
