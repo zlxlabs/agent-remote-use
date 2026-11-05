@@ -65,6 +65,8 @@ type Gateway struct {
 	clock lease.Clock
 	dir   string
 
+	storageLimit int64
+
 	mu    sync.Mutex
 	conns map[string]*wsSession
 
@@ -126,13 +128,14 @@ func Open(dataDir string, clock lease.Clock) (*Gateway, error) {
 		return nil, err
 	}
 	g := &Gateway{
-		db:          db,
-		clock:       clock,
-		dir:         dataDir,
-		conns:       make(map[string]*wsSession),
-		decls:       append([]proto.AdapterDecl(nil), declRegistry...),
-		leaseSeqs:   make(map[string]int64),
-		callTimeout: callTimeout,
+		db:           db,
+		clock:        clock,
+		dir:          dataDir,
+		storageLimit: proto.DefaultStorageLimit,
+		conns:        make(map[string]*wsSession),
+		decls:        append([]proto.AdapterDecl(nil), declRegistry...),
+		leaseSeqs:    make(map[string]int64),
+		callTimeout:  callTimeout,
 	}
 	// 停机顺延必须在服务可用前完成；心跳与过期清扫随后启动。
 	g.recoverLeases()
@@ -184,13 +187,16 @@ func Init(dataDir string) (string, error) {
 	return plain, nil
 }
 
-func Run(listen, dataDir string) error {
+func Run(listen, dataDir string, storageLimit int64) error {
 	if listen == "" || dataDir == "" {
 		return proto.NewError(proto.BAD_REQUEST, "gateway run requires --listen and --data-dir")
 	}
 	g, err := Open(dataDir, lease.SystemClock{})
 	if err != nil {
 		return err
+	}
+	if storageLimit > 0 {
+		g.storageLimit = storageLimit
 	}
 	defer g.Close()
 	ln, err := net.Listen("tcp", listen)
@@ -226,6 +232,8 @@ func writeErr(w http.ResponseWriter, err error) {
 			status = http.StatusServiceUnavailable
 		case proto.INTERNAL:
 			status = http.StatusInternalServerError
+		case proto.STORAGE_FULL:
+			status = http.StatusInsufficientStorage
 		}
 		writeJSON(w, status, pe)
 		return
