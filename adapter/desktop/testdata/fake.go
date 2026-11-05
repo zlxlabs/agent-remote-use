@@ -1,0 +1,41 @@
+package main
+
+import (
+	"encoding/binary"
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+func main() {
+	out := os.Getenv("ARU_ARGV_FILE")
+	if out == "" {
+		out = filepath.Join(filepath.Dir(os.Args[0]), "argv.bin")
+	}
+	f, err := os.Create(out)
+	if err != nil {
+		os.Exit(2)
+	}
+	for _, a := range os.Args[1:] {
+		var n [4]byte
+		binary.BigEndian.PutUint32(n[:], uint32(len(a)))
+		_, _ = f.Write(n[:])
+		_, _ = f.Write([]byte(a))
+	}
+	_ = f.Close()
+
+	switch os.Getenv("ARU_FAKE_MODE") {
+	case "perm":
+		_, _ = os.Stdout.WriteString(`{"ok":false,"error":"PERM_DENIED"}`)
+		os.Exit(1)
+	case "offscreen":
+		_, _ = os.Stdout.WriteString(`{"ok":false,"code":"ACTION_FAILED","reason":"offscreen"}`)
+	case "big":
+		blob := strings.Repeat("a", 400*1024)
+		_, _ = os.Stdout.WriteString(`{"ok":true,"blob":"` + blob + `"}`)
+	case "windows":
+		_, _ = os.Stdout.WriteString(`{"ok":true,"windows":[{"id":"1"}]}`)
+	default:
+		_, _ = os.Stdout.WriteString(`{"ok":true}`)
+	}
+}
