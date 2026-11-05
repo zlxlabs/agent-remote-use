@@ -9,8 +9,10 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 
 	"github.com/zlxlabs/agent-remote-use/lease"
@@ -26,10 +28,42 @@ type identity struct {
 	device  string
 }
 
+// sqliteDSN 构造带连接级 pragma 的 DSN。pragma 放在连接串里（而不是 Open 后
+// db.Exec）才能让连接池里每条新连接都生效：否则后开的连接没有 busy_timeout，
+// 与后台清扫并发时直接 SQLITE_BUSY（PR #8 run 42045026503）。
+// _txlock=immediate 让事务以 BEGIN IMMEDIATE 开始，避免读后写升级锁在
+// busy_timeout 之外直接失败。
+// 路径转成绝对路径（保持相对路径相对进程 cwd 的语义）后按 file URI 编码：
+// 空格转 %20，Windows 盘符转正斜杠并补前导斜杠（file:///C:/...，SQLite 按
+// URI 规范解码回原路径）。
+func sqliteDSN(path string) string {
+	if len(path) >= 2 && path[1] == ':' && isASCIILetter(path[0]) {
+		path = "/" + strings.ReplaceAll(path, "\\", "/")
+	} else if abs, err := filepath.Abs(path); err == nil {
+		path = abs
+	}
+	p := filepath.ToSlash(path)
+	if !strings.HasPrefix(p, "/") {
+		p = "/" + p
+	}
+	u := url.URL{
+		Scheme:   "file",
+		Path:     p,
+		RawQuery: "_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(ON)&_txlock=immediate",
+	}
+	return u.String()
+}
+
+func isASCIILetter(b byte) bool {
+	return (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z')
+}
+
 type Gateway struct {
 	db    *sql.DB
 	clock lease.Clock
 	dir   string
+
+	storageLimit int64
 
 	mu    sync.Mutex
 	conns map[string]*wsSession
@@ -58,20 +92,8 @@ func Open(dataDir string, clock lease.Clock) (*Gateway, error) {
 		return nil, err
 	}
 	dbPath := filepath.Join(dataDir, "aru.db")
-	db, err := sql.Open("sqlite", dbPath)
+	db, err := sql.Open("sqlite", sqliteDSN(dbPath))
 	if err != nil {
-		return nil, err
-	}
-	if _, err := db.Exec(`PRAGMA journal_mode=WAL`); err != nil {
-		_ = db.Close()
-		return nil, err
-	}
-	if _, err := db.Exec(`PRAGMA busy_timeout=5000`); err != nil {
-		_ = db.Close()
-		return nil, err
-	}
-	if _, err := db.Exec(`PRAGMA foreign_keys=ON`); err != nil {
-		_ = db.Close()
 		return nil, err
 	}
 	if err := migrate(db); err != nil {
@@ -79,11 +101,12 @@ func Open(dataDir string, clock lease.Clock) (*Gateway, error) {
 		return nil, err
 	}
 	g := &Gateway{
-		db:    db,
-		clock: clock,
-		dir:   dataDir,
-		conns: make(map[string]*wsSession),
-		decls: append([]proto.AdapterDecl(nil), declRegistry...),
+		db:           db,
+		clock:        clock,
+		dir:          dataDir,
+		storageLimit: proto.DefaultStorageLimit,
+		conns:        make(map[string]*wsSession),
+		decls:        append([]proto.AdapterDecl(nil), declRegistry...),
 	}
 	// 停机顺延必须在服务可用前完成；心跳与过期清扫随后启动。
 	g.recoverLeases()
@@ -135,13 +158,16 @@ func Init(dataDir string) (string, error) {
 	return plain, nil
 }
 
-func Run(listen, dataDir string) error {
+func Run(listen, dataDir string, storageLimit int64) error {
 	if listen == "" || dataDir == "" {
 		return proto.NewError(proto.BAD_REQUEST, "gateway run requires --listen and --data-dir")
 	}
 	g, err := Open(dataDir, lease.SystemClock{})
 	if err != nil {
 		return err
+	}
+	if storageLimit > 0 {
+		g.storageLimit = storageLimit
 	}
 	defer g.Close()
 	ln, err := net.Listen("tcp", listen)
@@ -177,6 +203,8 @@ func writeErr(w http.ResponseWriter, err error) {
 			status = http.StatusServiceUnavailable
 		case proto.INTERNAL:
 			status = http.StatusInternalServerError
+		case proto.STORAGE_FULL:
+			status = http.StatusInsufficientStorage
 		}
 		writeJSON(w, status, pe)
 		return

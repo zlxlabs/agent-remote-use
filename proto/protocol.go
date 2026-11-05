@@ -34,6 +34,9 @@ type AdapterDecl struct {
 type ActionDecl struct {
 	Name       string
 	Capability string
+	// FileFields 声明该动作的文件输入/输出字段，定义见 proto/file.go；
+	// 零值表示动作不涉及文件通道。
+	FileFields FileFieldDecl
 }
 
 type LeaseWire struct {

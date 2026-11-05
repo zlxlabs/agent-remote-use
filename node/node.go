@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strings"
 	"sync"
 	"time"
 
@@ -42,6 +43,12 @@ type Node struct {
 	mu     sync.Mutex
 	leases map[string]proto.LeaseWire
 	inv    map[string]Invoker
+
+	httpClient   *http.Client
+	fetchTimeout time.Duration
+	fetchBuf     int
+	fileMu       sync.Mutex
+	fileCache    map[string]map[string]string
 }
 
 func New(cfg Config) (*Node, error) {
@@ -53,12 +60,16 @@ func New(cfg Config) (*Node, error) {
 		return nil, err
 	}
 	n := &Node{
-		cfg:     cfg,
-		bootID:  boot,
-		pipe:    defaultPipeline(),
-		version: cfg.ProtocolVersion,
-		leases:  make(map[string]proto.LeaseWire),
-		inv:     make(map[string]Invoker),
+		cfg:          cfg,
+		bootID:       boot,
+		pipe:         defaultPipeline(),
+		version:      cfg.ProtocolVersion,
+		leases:       make(map[string]proto.LeaseWire),
+		inv:          make(map[string]Invoker),
+		httpClient:   &http.Client{},
+		fetchTimeout: proto.FileFetchTimeout,
+		fetchBuf:     32 << 10,
+		fileCache:    make(map[string]map[string]string),
 	}
 	if n.version == "" {
 		n.version = proto.ProtocolVersion
@@ -193,14 +204,46 @@ func (n *Node) handleCall(msg proto.WSMessage) proto.WSMessage {
 	env.Params = bound
 	proto.Log(env.CallID, env.LeaseID, env.Device, "invoke "+env.Tool)
 	if err := n.pipe.run(env); err != nil {
+		var pe *partialError
+		if errors.As(err, &pe) {
+			proto.Log(env.CallID, env.LeaseID, env.Device, "partial: "+strings.Join(pe.Missing, ","))
+			return proto.WSMessage{
+				Type:       "call_result",
+				CallID:     env.CallID,
+				DispatchID: env.DispatchID,
+				Status:     proto.PARTIAL,
+				Result:     pe.Result,
+				Error:      "PARTIAL: " + strings.Join(pe.Missing, ","),
+			}
+		}
 		return callFailed(env, err)
+	}
+	result := env.Result
+	if len(result) > proto.ResultFileThreshold {
+		ref, err := n.uploadLargeResult(env, result)
+		if err != nil {
+			code := proto.INTERNAL
+			var perr *proto.Error
+			if errors.As(err, &perr) {
+				code = perr.Code
+			}
+			proto.Log(env.CallID, env.LeaseID, env.Device, "large result upload failed: "+code)
+			return proto.WSMessage{
+				Type:       "call_result",
+				CallID:     env.CallID,
+				DispatchID: env.DispatchID,
+				Status:     proto.PARTIAL,
+				Error:      "PARTIAL: result (" + code + ")",
+			}
+		}
+		result = ref
 	}
 	return proto.WSMessage{
 		Type:       "call_result",
 		CallID:     env.CallID,
 		DispatchID: env.DispatchID,
 		Status:     proto.CallSucceeded,
-		Result:     env.Result,
+		Result:     result,
 	}
 }
 
