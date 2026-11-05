@@ -35,6 +35,16 @@ func (prepareStage) run(env *callEnv) error {
 	}
 	replaced := false
 	var outDir string
+	// 先做违规检查再拉取：参数本身不合法时，不执行有副作用的下载
+	for _, field := range fields.Output {
+		raw, ok := m[field]
+		if !ok {
+			continue // 未请求产物输出
+		}
+		if string(raw) != "null" && string(raw) != `""` {
+			return proto.NewError(proto.INVALID_FILE_REF, "output field "+field+" is filled by node")
+		}
+	}
 	for _, field := range fields.Input {
 		raw, ok := m[field]
 		if !ok || string(raw) == "null" {
