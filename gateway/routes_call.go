@@ -57,8 +57,14 @@ func handleCallCancel(g *Gateway, id *identity, w http.ResponseWriter, r *http.R
 			sess := g.conns[row.Device]
 			g.mu.Unlock()
 			if sess != nil {
-				// 推送节点终止进程树；同时唤醒等待者（伪造终态消息，
-				// 与已落库的 FAILED 一致）。
+				// 先唤醒等待方（伪造终态消息，与已落库的 FAILED 一致），再
+				// 通知节点终止进程树：节点回的结果若先到，等待方会拿到真实
+				// 结果并试图覆盖 FAILED(CANCELED)（cancel 竞态，P1）。
+				sess.deliver(proto.WSMessage{
+					DispatchID: row.DispatchID,
+					Status:     proto.CallFailed,
+					Error:      "CANCELED",
+				})
 				cancelMsg := proto.WSMessage{
 					Type:       proto.WSCallCancel,
 					DispatchID: row.DispatchID,
@@ -68,11 +74,6 @@ func handleCallCancel(g *Gateway, id *identity, w http.ResponseWriter, r *http.R
 				if err := sess.write(cancelMsg); err != nil {
 					proto.Log(row.CallID, row.LeaseID, row.Device, "call_cancel write: "+err.Error())
 				}
-				sess.deliver(proto.WSMessage{
-					DispatchID: row.DispatchID,
-					Status:     proto.CallFailed,
-					Error:      "CANCELED",
-				})
 			}
 			writeJSON(w, http.StatusOK, &callResponse{CallID: row.CallID, Status: proto.CallFailed, Error: "CANCELED"})
 			return

@@ -47,3 +47,18 @@
   与 Go poller 的关闭唤醒语义纠缠且多一条复制路径；否决让 grace 可配置——
   卡面明确用具名常量固定 2s，无第二消费者。
 - 下一步唯一动作：单 commit 推送 card/aru-A5-review-tail（只推一次），写报告。
+
+## 2026-11-05 修复轮 2：取消竞态覆盖与读端泄漏
+
+- 当前阶段：修复轮 2
+- 本段结论：handleCallCancel 先 deliver 唤醒等待方再通知节点；finishCall/
+  abandonCall 改用 updateCallUnlessCanceled（SQL 条件 `NOT (status='FAILED'
+  AND error='CANCELED')`，无先读后写），行已取消时响应返回 FAILED/CANCELED；
+  新增确定性测试（直接构造已取消行走两个落库入口，红验：去掉 SQL 条件后
+  finishCall 把行改写回 SUCCEEDED）。exec 读端 fd 泄漏改为 sync.Once 统一
+  双路径关闭。`-race -count=20 -run TestCallCancel`、全量 `-race -count=1`
+  新跑、make lint/test 全绿。
+- 关键决策与已否决方案：否决在 finishCall 里先读行再决定——卡面明确条件
+  写在 SQL 里，避免 TOCTOU；否决给 cancelRunningCall 加序号/版本列——最小
+  修复用现有列即可表达不变式。
+- 下一步唯一动作：单 commit 推送（Push-Budget 1），写报告。

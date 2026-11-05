@@ -644,6 +644,28 @@ func (g *Gateway) updateCallByDispatch(dispatchID, status, result, errText strin
 	return n > 0, nil
 }
 
+// updateCallUnlessCanceled 条件落库：行已是 FAILED 且 error 为 CANCELED
+// 时不覆盖（cancel 接口已答已取消，节点真实结果若在 cancelRunningCall 与
+// 等待方被唤醒之间到达，不得把行改写回成功），返回是否落库。条件写在
+// SQL 里，不做先读后写。唯一消费者是 finishCall/abandonCall 的收尾落库；
+// 其他路径（下发失败置 RESULT_UNKNOWN）保持 updateCall 不变。
+func (g *Gateway) updateCallUnlessCanceled(tokenID, callID, status, result, errText string) (bool, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	res, err := g.db.Exec(
+		`UPDATE calls SET status = ?, result = ?, error = ? WHERE token_id = ? AND call_id = ? AND NOT (status = ? AND error = ?)`,
+		status, nullIfEmpty(result), nullIfEmpty(errText), tokenID, callID, proto.CallFailed, "CANCELED",
+	)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return n > 0, nil
+}
+
 // markUnknownLost 把一台设备上全部 RESULT_UNKNOWN 的调用定为终态 LOST
 // （节点重启时缓存丢失，结果无法恢复）。
 func (g *Gateway) markUnknownLost(device string) error {
