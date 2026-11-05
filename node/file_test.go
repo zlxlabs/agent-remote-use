@@ -367,7 +367,7 @@ func TestFetchCancelOnRelease(t *testing.T) {
 }
 
 // TestFetchAbortMidDownload 锁定 chunk 级中止本身：回收开始后拉取立即中止
-//（而非等 prepare 末尾复核兑底），下载不会完成。
+// （而非等 prepare 末尾复核兑底），下载不会完成。
 func TestFetchAbortMidDownload(t *testing.T) {
 	fg := newFakeGateway(t)
 	fg.setFile([]byte("0123456789ABCDEF0123456789ABCDEF"), "slow.bin")
