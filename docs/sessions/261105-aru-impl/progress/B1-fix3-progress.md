@@ -27,3 +27,10 @@
 - 本段结论：`make lint test` 退出码 0，`aru-go-cache` 属主为 `1000:1000`，全程构建与测试容器以 UID/GID 1000 运行。三个修复分别独立提交；主审分支 `card/aru-B1-fix3` 已推送。卡面 `--range b615..HEAD` scope 检查报告的是 PR 基线相对主干已有的文件；按本卡 executor commit 范围的 `--commit-range b615..HEAD` 复核为绿，8 个文件均在 Scope-Globs 内。
 - 关键决策与已否决方案：未因继承的 PR 基线差异扩大本卡 Scope-Globs；没有创建 PR，也不声称存在 PR 触发的 CI 结果。
 - 下一步唯一动作：提交本收尾记录、核实远端 tip 与干净工作区并写报告。
+
+## 2026-11-05 PR #9 错误码格式适配
+
+- 当前阶段：repairing
+- 本段结论：按派发要求先 `git fetch origin`，再将 `origin/card/aru-B1-files` fast-forward 合入本分支（不 rebase）；主审 `callFailed` 回传 `CODE: message` 后，节点文件测试原有 7 处纯错误码全等断言已改为精确码或 `CODE:` 前缀判定，另将 1 处 PARTIAL 错误断言收紧为完整字符串相等。针对列出的 7 个测试与全量 `make lint test` 均通过，测试和构建使用 UID/GID 1000。
+- 关键决策与已否决方案：只在测试中新增 `errorCodeMatches`，匹配 `got == code` 或 `strings.HasPrefix(got, code+":")`；不使用 `strings.Contains` 匹配错误码，不改生产代码。
+- 下一步唯一动作：提交测试和本段进度，推送本分支并写报告。
