@@ -315,6 +315,50 @@ func TestHealthDrainingRevalidatedOnRecover(t *testing.T) {
 }
 
 // 节点上报未知设备状态被拒绝，不覆盖既有状态（PR#5 收口）。
+func TestPendingReclaimWithoutReasonQuarantines(t *testing.T) {
+	h := startGateway(t)
+	h.addDevice(t, "mac1")
+	if err := h.g.setDeviceStatus("mac1", proto.DeviceOnline, "1", "boot_test"); err != nil {
+		t.Fatal(err)
+	}
+	a := h.createAgent(t, "mac1:echo")
+	leaseID := leaseIDFrom(t, acquireBody(t, h, a, map[string]any{"device": "mac1", "resource": "echo"}, http.StatusOK))
+	if _, err := h.g.db.Exec(`UPDATE leases SET reclaim_pending_at = ?, reclaim_reason = '' WHERE id = ?`, h.g.clock.Now().Unix(), leaseID); err != nil {
+		t.Fatal(err)
+	}
+
+	orders := h.g.reconcileOnHello("mac1", "boot_test")
+	if len(orders) != 0 {
+		t.Fatalf("missing reclaim reason must not dispatch a recovery instruction: %+v", orders)
+	}
+	assertResourceQuarantined(t, h, "mac1", "echo")
+
+	h.g.applyReclaimResult(proto.WSMessage{
+		Type: proto.WSReclaimResult, LeaseID: leaseID, Device: "mac1",
+		Op: proto.ReclaimExpired, Status: proto.ReclaimOK,
+	})
+	assertResourceQuarantined(t, h, "mac1", "echo")
+	var pending any
+	var reason string
+	if err := h.g.db.QueryRow(`SELECT reclaim_pending_at, reclaim_reason FROM leases WHERE id = ?`, leaseID).Scan(&pending, &reason); err != nil {
+		t.Fatal(err)
+	}
+	if pending == nil || reason != "" {
+		t.Fatalf("missing-reason reclaim must remain pending and unchanged: pending=%v reason=%q", pending, reason)
+	}
+}
+
+func assertResourceQuarantined(t *testing.T, h *harness, device, resource string) {
+	t.Helper()
+	var state string
+	if err := h.g.db.QueryRow(`SELECT state FROM resource_states WHERE device = ? AND resource = ?`, device, resource).Scan(&state); err != nil {
+		t.Fatal(err)
+	}
+	if state != "quarantined" {
+		t.Fatalf("resource %s/%s state=%q want quarantined", device, resource, state)
+	}
+}
+
 func TestUnknownDeviceStatusRejected(t *testing.T) {
 	h := startGateway(t)
 	h.addDevice(t, "mac1")
