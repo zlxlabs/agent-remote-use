@@ -2,8 +2,11 @@ package exec
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -285,4 +288,82 @@ func TestLeaseProcFileWrittenOnLinux(t *testing.T) {
 	if lp.PID <= 0 {
 		t.Fatalf("lease.json pid=%d", lp.PID)
 	}
+}
+
+// security-reclaim-quarantine-oversize-stdio：进程树终止后 stdio 复制必须
+// 结束，回收等待窗口内调用必须返回；残留孙进程（脱离进程组、持有管道
+// 写端）不得让 cmd.Wait 卡住。改坏 run 的管道生命周期会红。
+func TestReclaimTerminateReturnsDespiteResidualGrandchild(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("setsid harness is unix-only")
+	}
+	dir := t.TempDir()
+	a := New(dir)
+	type outcome struct {
+		out []byte
+		err error
+	}
+	done := make(chan outcome, 1)
+	go func() {
+		defer func() {
+			if r := recover(); r != nil {
+				done <- outcome{err: fmt.Errorf("invoke panicked: %v", r)}
+			}
+		}()
+		out, err := a.Invoke("exec", testParams(dir, "sh", "-c", "setsid sleep 100 & wait"))
+		done <- outcome{out: out, err: err}
+	}()
+	// 等进程登记（Invoke 启动进程后注册 running）。
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		a.mu.Lock()
+		registered := len(a.running)
+		a.mu.Unlock()
+		if registered == 1 {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	a.mu.Lock()
+	registered := len(a.running)
+	a.mu.Unlock()
+	if registered != 1 {
+		t.Fatal("exec process never registered")
+	}
+
+	// 回收：终止进程树（孙进程 setsid 脱离组存活、持有 stdout 写端）。
+	start := time.Now()
+	if err := a.CleanupSession("L1", "exec"); err != nil {
+		t.Fatal(err)
+	}
+	var res outcome
+	select {
+	case res = <-done:
+	case <-time.After(15 * time.Second):
+		t.Fatal("invoke did not return within the reclaim wait window")
+	}
+	// SIGKILL 后进程即死，调用只差管道收尾：必须在秒级窗口内返回，
+	// 不能卡住回收（旧实现等 stdio EOF 到 10 秒兜底）。
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		t.Fatalf("invoke returned too late after reclaim: %v", elapsed)
+	}
+	if res.err != nil {
+		t.Fatalf("reclaim must not panic or error with a residual grandchild: %v", res.err)
+	}
+	var r execdecl.Result
+	if err := json.Unmarshal(res.out, &r); err != nil {
+		t.Fatal(err, string(res.out))
+	}
+	// 现场还原：显式终止残留孙进程（setsid 脱离了进程组，回收杀不到它）。
+	if err := exec.Command("pkill", "-f", "sleep 100").Run(); err != nil {
+		t.Logf("pkill residual grandchild: %v", err)
+	}
+	pollDeadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(pollDeadline) {
+		if err := exec.Command("pgrep", "-f", "sleep 100").Run(); err != nil {
+			return
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	t.Fatal("residual grandchild outlived the test window")
 }
