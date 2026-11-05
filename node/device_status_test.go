@@ -3,6 +3,7 @@ package node
 import (
 	"context"
 	"encoding/json"
+	"path/filepath"
 	"sync/atomic"
 	"testing"
 
@@ -129,6 +130,28 @@ func TestStatusMessageLocked(t *testing.T) {
 	msg := n.statusMessage()
 	if msg.Type != proto.WSDeviceStatus || msg.Status != proto.DeviceLocked {
 		t.Fatalf("msg=%+v", msg)
+	}
+}
+
+func TestMissingDesktopBinToolUnavailable(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "no-agent-desktop")
+	n, err := New(Config{
+		GatewayURL: "http://127.0.0.1:1", Token: "t", Device: "mac1",
+		DesktopBin: missing,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg := n.statusMessage()
+	if msg.Status != proto.DeviceToolUnavailable {
+		t.Fatalf("status=%s want tool_unavailable msg=%+v", msg.Status, msg)
+	}
+	got := n.handleCall(proto.WSMessage{
+		CallID: "c1", DispatchID: "d1", LeaseID: "L1", Resource: "desktop", Tool: "list-windows",
+		Params: json.RawMessage(`{}`),
+	})
+	if got.Error != proto.TOOL_UNAVAILABLE {
+		t.Fatalf("got=%+v", got)
 	}
 }
 

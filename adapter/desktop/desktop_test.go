@@ -182,6 +182,18 @@ func TestScreenshotRejectsAgentPath(t *testing.T) {
 	}
 }
 
+func TestResolveMissingBinToolUnavailable(t *testing.T) {
+	a := New(Config{Bin: filepath.Join(t.TempDir(), "missing-agent-desktop")})
+	_, err := a.ResolveBin()
+	if !proto.Is(err, proto.TOOL_UNAVAILABLE) {
+		t.Fatalf("err=%v", err)
+	}
+	err = a.Health()
+	if !proto.Is(err, proto.TOOL_UNAVAILABLE) {
+		t.Fatalf("health err=%v", err)
+	}
+}
+
 func TestScreenshotPathInLeaseDir(t *testing.T) {
 	data := t.TempDir()
 	lease := "l_lease"

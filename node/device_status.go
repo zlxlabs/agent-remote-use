@@ -81,6 +81,9 @@ func (p *Probe) Evaluate() StatusSnap {
 	if p.DesktopHealth != nil {
 		if err := p.DesktopHealth(); err != nil {
 			snap.Status = proto.DevicePermissionMissing
+			if proto.Is(err, proto.TOOL_UNAVAILABLE) {
+				snap.Status = proto.DeviceToolUnavailable
+			}
 			if pe, ok := err.(*proto.Error); ok && pe.Message != "" {
 				snap.Reason = pe.Message
 			} else {
@@ -121,6 +124,8 @@ func (n *Node) checkDeviceReady() error {
 	switch r.Status {
 	case "", proto.DeviceOnline:
 		return nil
+	case proto.DeviceToolUnavailable:
+		return proto.NewError(proto.TOOL_UNAVAILABLE, r.Reason)
 	case proto.DevicePermissionMissing:
 		if strings.Contains(r.Reason, "session 0") {
 			return proto.NewError(proto.DEVICE_UNAVAILABLE, r.Reason)
