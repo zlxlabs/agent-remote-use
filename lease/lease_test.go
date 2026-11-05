@@ -94,6 +94,11 @@ func TestFairnessBlocked(t *testing.T) {
 	if FairnessBlocked([]string{"desktop", "browser:work"}, queuedDesktop) {
 		t.Fatal("desktop-carrying request never fairness-blocked")
 	}
+	// 可达场景：X 持 browser:work，Y 因桌面被 X 阻塞而排队，
+	// Z 申请空闲且不冲突的 browser:personal——必须被拦下不插队。
+	if !FairnessBlocked([]string{"browser:personal"}, queuedDesktop) {
+		t.Fatal("free sibling profile must not jump queued desktop")
+	}
 }
 
 func TestAcquireConstruction(t *testing.T) {

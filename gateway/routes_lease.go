@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"fmt"
 	"net/http"
 	"time"
 
@@ -184,6 +185,7 @@ func handleLeaseAcquire(g *Gateway, id *identity, w http.ResponseWriter, r *http
 		ch:       make(chan queueResult, 1),
 	}
 	g.enqueueLocked(entry)
+	proto.Log("-", "-", req.Device, fmt.Sprintf("lease queued wait_seconds=%d queue_len=%d", waitSeconds, len(g.queue)))
 	granted, err := g.pumpLocked(now, req.Device)
 	if err != nil {
 		g.mu.Unlock()

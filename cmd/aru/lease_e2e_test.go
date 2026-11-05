@@ -1,14 +1,61 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/json"
+	"io"
 	"os/exec"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
 )
+
+// startGatewayCounting 启动网关并统计 lease queued 日志条数，
+// 供 e2e 等待排队条目真正入队；返回网关地址与计数器指针。
+func startGatewayCounting(t *testing.T, cmd *exec.Cmd) (string, *int64) {
+	t.Helper()
+	r, w := io.Pipe()
+	cmd.Stdout, cmd.Stderr = w, w
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	var count int64
+	found := make(chan string, 1)
+	go func() {
+		sc := bufio.NewScanner(r)
+		sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+		for sc.Scan() {
+			line := sc.Text()
+			if i := strings.Index(line, "listening on "); i >= 0 {
+				select {
+				case found <- strings.TrimSpace(line[i+len("listening on "):]):
+				default:
+				}
+			}
+			if strings.Contains(line, "lease queued") {
+				atomic.AddInt64(&count, 1)
+			}
+		}
+	}()
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if cmd.Process != nil {
+			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+			_, _ = cmd.Process.Wait()
+		}
+		_ = w.Close()
+	})
+	select {
+	case addr := <-found:
+		return "http://" + addr, &count
+	case <-time.After(15 * time.Second):
+		t.Fatal("timeout waiting for listening")
+		return "", nil
+	}
+}
 
 // runCLIErr 运行期望失败的 CLI 命令，断言输出含指定错误码。
 func runCLIErr(t *testing.T, want string, args ...string) []byte {
@@ -37,7 +84,8 @@ func acquireLeaseID(t *testing.T, gwURL, token string, args ...string) string {
 }
 
 // TestE2ELeaseMutexAndQueue 是卡面 E2E-Assertion：真实 CLI 两个进程竞争同一桌面
-// 资源：第二个立即 BUSY；加 --wait 时排队，防饿死挡住浏览器插队；
+// 资源：第二个立即 BUSY；加 --wait 时排队；第一个归还后获得租约。
+// （防饿死的独立验证见 TestE2EFairnessNoJump：阻塞者是浏览器而非桌面本身。）
 // 第一个归还后按到达顺序获得租约。
 func TestE2ELeaseMutexAndQueue(t *testing.T) {
 	dir := t.TempDir()
@@ -98,6 +146,124 @@ func TestE2ELeaseMutexAndQueue(t *testing.T) {
 		}
 	case <-time.After(20 * time.Second):
 		t.Fatal("queued acquire did not finish after release")
+	}
+}
+
+// TestE2EFairnessNoJump 是防饿死的真实 CLI 可达场景：X 持 browser:work，
+// Y --wait 排队等桌面（被 browser:work 互斥拦下）；Z 申请空闲且不冲突的
+// browser:personal：无 --wait 立即 BUSY，带 --wait 排到 Y 之后；
+// X 归还后 Y 拿桌面，Y 归还后才轮到 Z。
+// TestE2EFairnessNoJump 是防饿死的真实 CLI 可达场景：X 持 browser:work，
+// Y --wait 排队等桌面（被 browser:work 互斥拦下）；Z 申请空闲且不冲突的
+// browser:personal：无 --wait 立即 BUSY，带 --wait 排到 Y 之后；
+// X 归还后 Y 拿桌面，Y 归还后才轮到 Z。
+func TestE2EFairnessNoJump(t *testing.T) {
+	dir := t.TempDir()
+	admin := strings.TrimSpace(string(runCLI(t, aruBin, "gateway", "init", "--data-dir", dir)))
+	gw := exec.Command(aruBin, "gateway", "run", "--listen", "127.0.0.1:0", "--data-dir", dir)
+	gwURL, queuedCount := startGatewayCounting(t, gw)
+
+	xTok := tokenJSON(t, runCLI(t, aruBin, "admin", "token", "create", "--kind", "agent", "--user", "x",
+		"--resources", "mac1:browser:work", "--gateway", gwURL, "--token", admin))
+	yTok := tokenJSON(t, runCLI(t, aruBin, "admin", "token", "create", "--kind", "agent", "--user", "y",
+		"--resources", "mac1:desktop", "--gateway", gwURL, "--token", admin))
+	zTok := tokenJSON(t, runCLI(t, aruBin, "admin", "token", "create", "--kind", "agent", "--user", "z",
+		"--resources", "mac1:browser:personal", "--gateway", gwURL, "--token", admin))
+	devOut := tokenJSON(t, runCLI(t, aruBin, "admin", "device", "add", "--name", "mac1", "--gateway", gwURL, "--token", admin))
+	nodeDir := t.TempDir()
+	nd := exec.Command(aruBin, "node", "run",
+		"--gateway", gwURL, "--token", devOut.Token, "--device", "mac1",
+		"--data-dir", nodeDir, "--enable-echo")
+	startAndWait(t, nd, "connected boot_id=")
+	waitCLIStatus(t, gwURL, admin, "mac1", "online")
+
+	leaseX := acquireLeaseID(t, gwURL, xTok.Token, "--device", "mac1", "--browser", "work")
+
+	// Y --wait 排队等桌面（被 X 的 browser:work 互斥拦下）。
+	yProc := exec.Command(aruBin, "lease", "acquire", "--device", "mac1", "--desktop", "--wait", "30s",
+		"--gateway", gwURL, "--token", yTok.Token)
+	var yBuf bytes.Buffer
+	yProc.Stdout, yProc.Stderr = &yBuf, &yBuf
+	if err := yProc.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if yProc.Process != nil {
+			_ = yProc.Process.Kill()
+			_, _ = yProc.Process.Wait()
+		}
+	})
+	// 等 Y 真正入队（网关打出 lease queued 日志），否则 Z 可能抢先到达。
+	deadline := time.Now().Add(10 * time.Second)
+	for atomic.LoadInt64(queuedCount) == 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("y never enqueued")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	// Z 无 --wait：空闲且不冲突的 profile 必须被防饿死拦下，立即 BUSY。
+	runCLIErr(t, "BUSY", "lease", "acquire", "--device", "mac1", "--browser", "personal", "--gateway", gwURL, "--token", zTok.Token)
+
+	// Z 带 --wait 排到 Y 之后（Y 未被授予前 Z 不会拿到）。
+	zProc := exec.Command(aruBin, "lease", "acquire", "--device", "mac1", "--browser", "personal", "--wait", "30s",
+		"--gateway", gwURL, "--token", zTok.Token)
+	var zBuf bytes.Buffer
+	zProc.Stdout, zProc.Stderr = &zBuf, &zBuf
+	if err := zProc.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if zProc.Process != nil {
+			_ = zProc.Process.Kill()
+			_, _ = zProc.Process.Wait()
+		}
+	})
+	time.Sleep(1500 * time.Millisecond)
+	for _, p := range []*exec.Cmd{yProc, zProc} {
+		if err := p.Process.Signal(syscall.Signal(0)); err != nil {
+			t.Fatalf("queued process exited early: y=%s z=%s", yBuf.String(), zBuf.String())
+		}
+	}
+
+	// X 归还后 Y 拿到桌面；Z 仍在队（桌面互斥）。
+	runCLI(t, aruBin, "lease", "release", "--lease", leaseX, "--gateway", gwURL, "--token", xTok.Token)
+	yDone := make(chan error, 1)
+	go func() { yDone <- yProc.Wait() }()
+	select {
+	case err := <-yDone:
+		if err != nil {
+			t.Fatalf("y acquire failed: %v %s", err, yBuf.String())
+		}
+		if !bytes.Contains(yBuf.Bytes(), []byte(`"desktop"`)) {
+			t.Fatalf("y want desktop, got %s", yBuf.String())
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("y did not get desktop after x released")
+	}
+	if err := zProc.Process.Signal(syscall.Signal(0)); err != nil {
+		t.Fatalf("z granted while desktop still held: %s", zBuf.String())
+	}
+
+	// Y 归还后才轮到 Z。
+	yOut := struct {
+		LeaseID string `json:"lease_id"`
+	}{}
+	if err := json.Unmarshal(yBuf.Bytes(), &yOut); err != nil || yOut.LeaseID == "" {
+		t.Fatal(err, string(yBuf.Bytes()))
+	}
+	runCLI(t, aruBin, "lease", "release", "--lease", yOut.LeaseID, "--gateway", gwURL, "--token", yTok.Token)
+	zDone := make(chan error, 1)
+	go func() { zDone <- zProc.Wait() }()
+	select {
+	case err := <-zDone:
+		if err != nil {
+			t.Fatalf("z acquire failed: %v %s", err, zBuf.String())
+		}
+		if !bytes.Contains(zBuf.Bytes(), []byte(`"browser:personal"`)) {
+			t.Fatalf("z want browser:personal, got %s", zBuf.String())
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("z did not get browser:personal after y released")
 	}
 }
 
