@@ -80,6 +80,8 @@ func handleLeaseRevoke(g *Gateway, _ *identity, w http.ResponseWriter, r *http.R
 
 // handleDeviceClear 解除隔离（aru admin device clear）：重跑失败的回收步骤
 // 与健康检查，全部通过才放回可用；离线设备跳过并列出。
+// 节点结果是异步回报的（reclaim_result），下发后未回前只能报 pending，
+// 不能提前回报 cleared（reclaim_result quarantined 时资源仍隔离）。
 func handleDeviceClear(g *Gateway, _ *identity, w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Name string `json:"name"`
@@ -107,6 +109,7 @@ func handleDeviceClear(g *Gateway, _ *identity, w http.ResponseWriter, r *http.R
 		names = []string{req.Name}
 	}
 	cleared := []map[string]any{}
+	pending := []map[string]any{}
 	skipped := []map[string]any{}
 	for _, name := range names {
 		targets, online, err := g.clearTargetsForDevice(name)
@@ -124,12 +127,20 @@ func handleDeviceClear(g *Gateway, _ *identity, w http.ResponseWriter, r *http.R
 		for i, t := range targets {
 			res[i] = t.resource
 		}
-		if len(targets) > 0 {
-			g.dispatchClear(name, targets)
+		if len(targets) == 0 {
+			// 无隔离/draining 资源：无事可验，直接可清。
+			cleared = append(cleared, map[string]any{"device": name, "resources": res})
+			continue
 		}
-		cleared = append(cleared, map[string]any{"device": name, "resources": res})
+		if !g.dispatchClear(name, targets) {
+			// 设备状态 online 但连接已不在（断线竞态）：跳过并报告原因，
+			// 资源保持隔离。
+			skipped = append(skipped, map[string]any{"device": name, "reason": "node offline"})
+			continue
+		}
+		pending = append(pending, map[string]any{"device": name, "resources": res})
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"cleared": cleared, "skipped": skipped})
+	writeJSON(w, http.StatusOK, map[string]any{"cleared": cleared, "pending": pending, "skipped": skipped})
 }
 
 func handleTokenCreate(g *Gateway, _ *identity, w http.ResponseWriter, r *http.Request) {
