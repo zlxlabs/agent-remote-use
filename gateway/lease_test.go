@@ -477,6 +477,37 @@ func TestCallRenewsLease(t *testing.T) {
 	}
 }
 
+// PR#6 收口：调用即续期只在确认节点在线、调用真正下发时落库；
+// 节点离线返回 DEVICE_UNAVAILABLE 的调用不续期（到期时间不变）。
+func TestOfflineCallDoesNotRenewLease(t *testing.T) {
+	h := startGateway(t)
+	stopNode := startNode(t, h, "mac1")
+	waitStatus(t, h, h.admin, "mac1", proto.DeviceOnline)
+	a := h.createAgent(t, "mac1:echo")
+	l := leaseIDFrom(t, acquireBody(t, h, a, map[string]any{"device": "mac1", "resource": "echo", "ttl_seconds": 120}, http.StatusOK))
+	var before int64
+	if err := h.g.db.QueryRow(`SELECT expires_at FROM leases WHERE id = ?`, l).Scan(&before); err != nil {
+		t.Fatal(err)
+	}
+	// 跨秒等待：expires_at 是秒级 Unix 时间，同秒内前后相等会让断言失效。
+	time.Sleep(1100 * time.Millisecond)
+	stopNode()
+	waitStatus(t, h, h.admin, "mac1", proto.DeviceOffline)
+	raw := h.do(t, a, "POST", "/v1/calls", map[string]any{
+		"call_id": "c_offline", "lease_id": l, "resource": "echo", "tool": "echo", "params": json.RawMessage(`{}`),
+	}, http.StatusServiceUnavailable)
+	if code := errCode(t, raw); code != proto.DEVICE_UNAVAILABLE {
+		t.Fatalf("offline call want DEVICE_UNAVAILABLE got %s (%s)", code, raw)
+	}
+	var after int64
+	if err := h.g.db.QueryRow(`SELECT expires_at FROM leases WHERE id = ?`, l).Scan(&after); err != nil {
+		t.Fatal(err)
+	}
+	if after != before {
+		t.Fatalf("offline call renewed lease: before=%d after=%d", before, after)
+	}
+}
+
 func TestOfflineRenewDeniedAndReleasePending(t *testing.T) {
 	h := startGateway(t)
 	stopNode := startNode(t, h, "mac1")
