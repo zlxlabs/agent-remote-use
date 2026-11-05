@@ -47,7 +47,7 @@ func TestE2EAcquireCallRelease(t *testing.T) {
 	addr := startAndWait(t, gw, "listening on ")
 	gwURL := "http://" + addr
 
-	agentRaw := runCLI(t, aruBin, "admin", "token", "create", "--kind", "agent", "--user", "u1", "--gateway", gwURL, "--token", admin)
+	agentRaw := runCLI(t, aruBin, "admin", "token", "create", "--kind", "agent", "--user", "u1", "--resources", "mac1:echo", "--gateway", gwURL, "--token", admin)
 	var agentOut struct {
 		Token string `json:"token"`
 	}
@@ -68,6 +68,11 @@ func TestE2EAcquireCallRelease(t *testing.T) {
 		"--data-dir", nodeDir, "--enable-echo")
 	startAndWait(t, nd, "connected boot_id=")
 	waitCLIStatus(t, gwURL, admin, "mac1", "online")
+
+	outside, outsideErr := exec.Command(aruBin, "lease", "acquire", "--device", "mac1", "--resource", "desktop", "--gateway", gwURL, "--token", agentOut.Token).CombinedOutput()
+	if outsideErr == nil || !bytes.Contains(outside, []byte("UNAUTHORIZED")) {
+		t.Fatalf("outside-whitelist acquire err=%v output=%s", outsideErr, outside)
+	}
 
 	params := `{"message":"hello-aru"}`
 	leaseRaw := runCLI(t, aruBin, "lease", "acquire", "--device", "mac1", "--resource", "echo", "--gateway", gwURL, "--token", agentOut.Token)

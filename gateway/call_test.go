@@ -39,7 +39,9 @@ func (h *holdInv) Invoke(tool string, params []byte) ([]byte, error) {
 
 func TestCallIDReplayAndConflict(t *testing.T) {
 	h := startGateway(t)
-	agent := h.createAgent(t)
+	h.g.decls[0].Actions = append(h.g.decls[0].Actions, proto.ActionDecl{Name: "other"})
+	h.g.decls = append(h.g.decls, proto.AdapterDecl{Name: "echo2", Resource: "echo2", Actions: []proto.ActionDecl{{Name: "echo"}}})
+	agent := h.createAgent(t, "mac1:echo", "mac1:echo2")
 	nodeTok := h.addDevice(t, "mac1")
 	ad := &echo.Adapter{}
 	connected := make(chan struct{}, 4)
@@ -106,29 +108,44 @@ func TestCallIDReplayAndConflict(t *testing.T) {
 		t.Fatalf("replay invoked adapter again: %d", ad.Invokes.Load())
 	}
 
-	conflict := map[string]any{
-		"call_id":  "c_replay",
-		"lease_id": leaseOut.LeaseID,
-		"resource": "echo",
-		"tool":     "echo",
-		"params":   json.RawMessage(`{"message":"other"}`),
+	variants := []struct {
+		name  string
+		field string
+		value any
+	}{
+		{name: "lease", field: "lease_id", value: "l_different"},
+		{name: "resource", field: "resource", value: "echo2"},
+		{name: "tool", field: "tool", value: "other"},
+		{name: "params", field: "params", value: json.RawMessage(`{"message":"other"}`)},
 	}
-	raw = h.do(t, agent, "POST", "/v1/calls", conflict, http.StatusConflict)
-	var pe proto.Error
-	if err := json.Unmarshal(raw, &pe); err != nil {
-		t.Fatal(err)
-	}
-	if pe.Code != proto.CALL_ID_CONFLICT {
-		t.Fatalf("want CALL_ID_CONFLICT got %s body=%s", pe.Code, raw)
-	}
-	if ad.Invokes.Load() != 1 {
-		t.Fatalf("conflict invoked adapter: %d", ad.Invokes.Load())
+	for _, variant := range variants {
+		t.Run(variant.name, func(t *testing.T) {
+			conflict := map[string]any{
+				"call_id":  "c_replay",
+				"lease_id": leaseOut.LeaseID,
+				"resource": "echo",
+				"tool":     "echo",
+				"params":   params,
+			}
+			conflict[variant.field] = variant.value
+			raw = h.do(t, agent, "POST", "/v1/calls", conflict, http.StatusConflict)
+			var pe proto.Error
+			if err := json.Unmarshal(raw, &pe); err != nil {
+				t.Fatal(err)
+			}
+			if pe.Code != proto.CALL_ID_CONFLICT {
+				t.Fatalf("want CALL_ID_CONFLICT got %s body=%s", pe.Code, raw)
+			}
+			if ad.Invokes.Load() != 1 {
+				t.Fatalf("conflict invoked adapter: %d", ad.Invokes.Load())
+			}
+		})
 	}
 }
 
 func TestCallIDIsolatedAcrossTokens(t *testing.T) {
 	h := startGateway(t)
-	a1, a2 := h.createAgent(t), h.createAgent(t)
+	a1, a2 := h.createAgent(t, "mac1:echo"), h.createAgent(t, "mac1:echo2")
 	nodeTok := h.addDevice(t, "mac1")
 	h.g.decls = append(h.g.decls, proto.AdapterDecl{Name: "echo", Resource: "echo2", Actions: []proto.ActionDecl{{Name: "echo"}}})
 	hold, connected := &holdInv{rel: make(chan struct{})}, make(chan struct{}, 1)

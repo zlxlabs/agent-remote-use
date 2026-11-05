@@ -19,8 +19,9 @@ func adminRoutes() []route {
 
 func handleTokenCreate(g *Gateway, _ *identity, w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Kind string `json:"kind"`
-		User string `json:"user"`
+		Kind      string `json:"kind"`
+		User      string `json:"user"`
+		Resources string `json:"resources"`
 	}
 	if err := readJSON(r, &req); err != nil {
 		writeErr(w, err)
@@ -34,6 +35,13 @@ func handleTokenCreate(g *Gateway, _ *identity, w http.ResponseWriter, r *http.R
 	if err != nil {
 		writeErr(w, err)
 		return
+	}
+	if req.Kind == proto.KindAgent {
+		rec.resources, err = parseResourceGrants(req.Resources)
+		if err != nil {
+			writeErr(w, err)
+			return
+		}
 	}
 	if err := g.insertToken(rec); err != nil {
 		writeErr(w, err)

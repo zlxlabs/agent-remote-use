@@ -2,6 +2,8 @@ package gateway
 
 import (
 	"bytes"
+	"encoding/json"
+	"net/http"
 	"os"
 	"path/filepath"
 	"testing"
@@ -48,9 +50,9 @@ func TestTokenNotStoredPlaintext(t *testing.T) {
 
 func TestAcquireNotBlockedByPeerWrite(t *testing.T) {
 	h := startGateway(t)
-	ag := h.createAgent(t)
 	h.addDevice(t, "a")
 	h.addDevice(t, "b")
+	ag := h.createAgent(t, "a:echo", "b:echo")
 	en, bl := make(chan struct{}, 1), make(chan struct{})
 	h.g.mu.Lock()
 	h.g.conns["a"] = &wsSession{device: "a", writeEntered: en, blockWrite: bl}
@@ -70,4 +72,72 @@ func TestAcquireNotBlockedByPeerWrite(t *testing.T) {
 	}
 	close(bl)
 	<-done
+}
+
+func TestAgentResourceWhitelist(t *testing.T) {
+	h := startGateway(t)
+	h.addDevice(t, "mac1")
+	h.addDevice(t, "mac2")
+	create := func(resources string) string {
+		t.Helper()
+		raw := h.do(t, h.admin, "POST", "/v1/admin/tokens", map[string]string{
+			"kind": proto.KindAgent, "user": "u1", "resources": resources,
+		}, 200)
+		var out struct {
+			Token string `json:"token"`
+		}
+		if err := json.Unmarshal(raw, &out); err != nil {
+			t.Fatal(err)
+		}
+		return out.Token
+	}
+
+	badGrant := h.do(t, h.admin, "POST", "/v1/admin/tokens", map[string]string{
+		"kind": proto.KindAgent, "user": "u1", "resources": "mac1:*",
+	}, http.StatusBadRequest)
+	var badGrantErr proto.Error
+	if err := json.Unmarshal(badGrant, &badGrantErr); err != nil {
+		t.Fatal(err)
+	}
+	if badGrantErr.Code != proto.BAD_REQUEST {
+		t.Fatalf("wildcard grant want BAD_REQUEST, got %s body=%s", badGrantErr.Code, badGrant)
+	}
+
+	allowed := create("mac1:echo")
+	h.do(t, allowed, "POST", "/v1/leases", map[string]string{"device": "mac1", "resource": "echo"}, 200)
+	denied := h.do(t, allowed, "POST", "/v1/leases", map[string]string{"device": "mac2", "resource": "echo"}, http.StatusUnauthorized)
+	var deniedErr proto.Error
+	if err := json.Unmarshal(denied, &deniedErr); err != nil {
+		t.Fatal(err)
+	}
+	if deniedErr.Code != proto.UNAUTHORIZED {
+		t.Fatalf("want UNAUTHORIZED, got %s body=%s", deniedErr.Code, denied)
+	}
+	var leases int
+	if err := h.g.db.QueryRow(`SELECT COUNT(1) FROM leases`).Scan(&leases); err != nil {
+		t.Fatal(err)
+	}
+	if leases != 1 {
+		t.Fatalf("outside-whitelist request created a lease: count=%d", leases)
+	}
+
+	empty := create("")
+	emptyDenied := h.do(t, empty, "POST", "/v1/leases", map[string]string{"device": "mac1", "resource": "echo"}, http.StatusUnauthorized)
+	if err := json.Unmarshal(emptyDenied, &deniedErr); err != nil {
+		t.Fatal(err)
+	}
+	if deniedErr.Code != proto.UNAUTHORIZED {
+		t.Fatalf("empty whitelist want UNAUTHORIZED, got %s body=%s", deniedErr.Code, emptyDenied)
+	}
+	if err := h.g.db.QueryRow(`SELECT COUNT(1) FROM leases`).Scan(&leases); err != nil {
+		t.Fatal(err)
+	}
+	if leases != 1 {
+		t.Fatalf("empty-whitelist request created a lease: count=%d", leases)
+	}
+
+	listed := h.do(t, h.admin, "GET", "/v1/admin/tokens", nil, 200)
+	if !bytes.Contains(listed, []byte(`"resources":["mac1:echo"]`)) || bytes.Contains(listed, []byte(`"hash"`)) || bytes.Contains(listed, []byte(allowed)) {
+		t.Fatalf("token list must show whitelist but not token or hash: %s", listed)
+	}
 }

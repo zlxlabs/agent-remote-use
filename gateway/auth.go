@@ -3,17 +3,51 @@ package gateway
 import (
 	"database/sql"
 	"net/http"
+	"sort"
 	"strings"
 
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
 
+type resourceGrant struct {
+	device   string
+	resource string
+}
+
 type tokenRow struct {
-	id     string
-	kind   string
-	hash   string
-	user   string
-	device string
+	id        string
+	kind      string
+	hash      string
+	user      string
+	device    string
+	resources []resourceGrant
+}
+
+func parseResourceGrants(value string) ([]resourceGrant, error) {
+	if value == "" {
+		return nil, nil
+	}
+	grants := make([]resourceGrant, 0)
+	seen := make(map[resourceGrant]bool)
+	for _, entry := range strings.Split(value, ",") {
+		parts := strings.SplitN(entry, ":", 2)
+		if len(parts) != 2 || parts[0] == "" || parts[1] == "" ||
+			strings.TrimSpace(entry) != entry || strings.Contains(parts[0], "*") || strings.Contains(parts[1], "*") {
+			return nil, proto.NewError(proto.BAD_REQUEST, "resources must be exact device:resource entries")
+		}
+		grant := resourceGrant{device: parts[0], resource: parts[1]}
+		if !seen[grant] {
+			grants = append(grants, grant)
+			seen[grant] = true
+		}
+	}
+	sort.Slice(grants, func(i, j int) bool {
+		if grants[i].device == grants[j].device {
+			return grants[i].resource < grants[j].resource
+		}
+		return grants[i].device < grants[j].device
+	})
+	return grants, nil
 }
 
 func newToken(kind, user, device string) (plain string, rec tokenRow, err error) {
@@ -37,11 +71,23 @@ func newToken(kind, user, device string) (plain string, rec tokenRow, err error)
 }
 
 func (g *Gateway) insertToken(rec tokenRow) error {
-	_, err := g.db.Exec(
+	tx, err := g.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(
 		`INSERT INTO tokens(id, kind, hash, user_id, device, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
 		rec.id, rec.kind, rec.hash, rec.user, rec.device, g.clock.Now().Unix(),
-	)
-	return err
+	); err != nil {
+		return err
+	}
+	for _, grant := range rec.resources {
+		if _, err := tx.Exec(`INSERT INTO token_resources(token_id, device, resource) VALUES (?, ?, ?)`, rec.id, grant.device, grant.resource); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 func (g *Gateway) lookupToken(plain string) (*identity, error) {
@@ -102,28 +148,44 @@ func (g *Gateway) revokeToken(id string) error {
 	return nil
 }
 
+func (g *Gateway) hasResourceGrant(tokenID, device, resource string) (bool, error) {
+	var allowed bool
+	err := g.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM token_resources WHERE token_id = ? AND device = ? AND resource = ?)`, tokenID, device, resource).Scan(&allowed)
+	return allowed, err
+}
+
 func (g *Gateway) listTokens() ([]map[string]any, error) {
-	rows, err := g.db.Query(`SELECT id, kind, user_id, device, revoked_at, created_at FROM tokens ORDER BY created_at`)
+	rows, err := g.db.Query(`SELECT t.id, t.kind, t.user_id, t.device, t.revoked_at, t.created_at, r.device, r.resource
+		FROM tokens t LEFT JOIN token_resources r ON r.token_id = t.id
+		ORDER BY t.created_at, t.id, r.device, r.resource`)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	var out []map[string]any
+	byID := make(map[string]map[string]any)
 	for rows.Next() {
 		var id, kind, user, device string
 		var revoked sql.NullInt64
+		var resourceDevice, resource sql.NullString
 		var created int64
-		if err := rows.Scan(&id, &kind, &user, &device, &revoked, &created); err != nil {
+		if err := rows.Scan(&id, &kind, &user, &device, &revoked, &created, &resourceDevice, &resource); err != nil {
 			return nil, err
 		}
-		out = append(out, map[string]any{
-			"id":         id,
-			"kind":       kind,
-			"user":       user,
-			"device":     device,
-			"revoked":    revoked.Valid,
-			"created_at": created,
-		})
+		entry := byID[id]
+		if entry == nil {
+			resources := []string{}
+			entry = map[string]any{
+				"id": id, "kind": kind, "user": user, "device": device,
+				"revoked": revoked.Valid, "created_at": created, "resources": resources,
+			}
+			byID[id] = entry
+			out = append(out, entry)
+		}
+		if resourceDevice.Valid {
+			resources := entry["resources"].([]string)
+			entry["resources"] = append(resources, resourceDevice.String+":"+resource.String)
+		}
 	}
 	return out, rows.Err()
 }
