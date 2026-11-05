@@ -90,13 +90,13 @@ func hashToken(token string) string {
 }
 
 // callTimeoutFromEnv 读 ARU_CALL_TIMEOUT（秒）作为服务端调用超时；
-// 未设置时用调用语义默认 60 秒；已设置但非法（非整数或非正数）返回错误，
+// 未设置时用调用语义默认 60 秒；已设置但非法或超过服务端上限返回错误，
 // 网关启动失败——不做静默回退。
 func callTimeoutFromEnv() (time.Duration, error) {
 	if v := os.Getenv("ARU_CALL_TIMEOUT"); v != "" {
 		n, err := strconv.Atoi(v)
-		if err != nil || n <= 0 {
-			return 0, proto.NewError(proto.BAD_REQUEST, "ARU_CALL_TIMEOUT must be a positive integer of seconds, got "+v)
+		if err != nil || n <= 0 || time.Duration(n) > proto.MaxCallTimeout/time.Second {
+			return 0, proto.NewError(proto.BAD_REQUEST, "ARU_CALL_TIMEOUT must be a positive integer within the supported limit, got "+v)
 		}
 		return time.Duration(n) * time.Second, nil
 	}
