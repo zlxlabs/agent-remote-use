@@ -35,6 +35,17 @@ func main() {
 		_, _ = os.Stdout.WriteString(`{"ok":true,"blob":"` + blob + `"}`)
 	case "windows":
 		_, _ = os.Stdout.WriteString(`{"ok":true,"windows":[{"id":"1"}]}`)
+	case "empty":
+		_, _ = os.Stdout.WriteString(`{"ok":true,"windows":[]}`)
+	case "garbage":
+		_, _ = os.Stdout.WriteString("this is not json at all")
+	case "nowindows":
+		_, _ = os.Stdout.WriteString(`{"ok":true}`)
+	case "no-id":
+		_, _ = os.Stdout.WriteString(`{"ok":true,"windows":[{"title":"no id here"}]}`)
+	case "fail":
+		_, _ = os.Stderr.WriteString("upstream backend crashed on startup")
+		os.Exit(3)
 	default:
 		_, _ = os.Stdout.WriteString(`{"ok":true}`)
 	}
