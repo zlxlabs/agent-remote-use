@@ -36,8 +36,16 @@ func newProcStarter() (*procStarter, error) {
 	return &procStarter{job: job}, nil
 }
 
+func (p *procStarter) beforeStart(*exec.Cmd) error { return nil }
+
 func (p *procStarter) afterStart(cmd *exec.Cmd) error {
-	return windows.AssignProcessToJobObject(p.job, windows.Handle(cmd.Process.Handle))
+	// os.Process 不暴露句柄：按 PID 打开（节点自己的子进程，权限充足）。
+	h, err := windows.OpenProcess(windows.PROCESS_SET_QUOTA|windows.PROCESS_TERMINATE, false, uint32(cmd.Process.Pid))
+	if err != nil {
+		return fmt.Errorf("open process for job object: %w", err)
+	}
+	defer func() { _ = windows.CloseHandle(h) }()
+	return windows.AssignProcessToJobObject(p.job, h)
 }
 
 func (p *procStarter) terminate() error {
@@ -47,5 +55,9 @@ func (p *procStarter) terminate() error {
 }
 
 func (p *procStarter) release() { _ = windows.CloseHandle(p.job) }
+
+// leaseProcJSON 在 Windows 恒空：Job Object 的 kill-on-close 保证节点死亡时
+// 进程树终止，回收无需 lease.json（terminateLeaseProcs 读不到该文件为 no-op）。
+func (p *procStarter) leaseProcJSON() string { return "" }
 
 func (p *procStarter) signalOf(*os.ProcessState) string { return "" }
