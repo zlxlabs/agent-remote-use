@@ -35,7 +35,7 @@ func runGateway(args []string) int {
 		return 2
 	}
 	switch args[0] {
-	case "init":
+	case "init": {
 		fs := flag.NewFlagSet("gateway init", flag.ContinueOnError)
 		dataDir := fs.String("data-dir", "", "")
 		if err := fs.Parse(args[1:]); err != nil {
@@ -52,18 +52,21 @@ func runGateway(args []string) int {
 		}
 		fmt.Println(tok)
 		return 0
-	case "run":
+	}
+	case "run": {
 		fs := flag.NewFlagSet("gateway run", flag.ContinueOnError)
 		listen := fs.String("listen", "", "")
 		dataDir := fs.String("data-dir", "", "")
+		storageLimit := fs.Int64("storage-limit", 0, "storage limit in bytes, default 20GiB")
 		if err := fs.Parse(args[1:]); err != nil {
 			return 2
 		}
-		if err := gateway.Run(*listen, *dataDir); err != nil {
+		if err := gateway.Run(*listen, *dataDir, *storageLimit); err != nil {
 			fmt.Fprintln(os.Stderr, err.Error())
 			return 1
 		}
 		return 0
+	}
 	default:
 		fmt.Fprintln(os.Stderr, "usage: aru gateway <init|run>")
 		return 2
