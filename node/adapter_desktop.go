@@ -33,8 +33,13 @@ func bindDesktopSession(resource string, params []byte, leaseID string) ([]byte,
 }
 
 func defaultProbe(a *desktop.Adapter) *Probe {
+	// 会话判定源同时喂 Probe 和适配器 Health（空列表判据）。
+	a.SessionInteractive = func() (bool, error) {
+		ss, err := currentSessionState()
+		return ss.Interactive, err
+	}
 	return &Probe{
-		SessionID:     currentSessionID,
+		SessionState:  currentSessionState,
 		Locked:        stubLocked,
 		DesktopHealth: a.Health,
 	}
