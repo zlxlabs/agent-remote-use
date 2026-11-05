@@ -1,0 +1,6 @@
+{
+  "name": "go",
+  "image": "mcr.microsoft.com/devcontainers/go:1-1.25-bookworm",
+  "postCreateCommand": "go mod download",
+  "customizations": { "vscode": { "extensions": ["golang.Go"] } }
+}
