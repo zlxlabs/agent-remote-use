@@ -1,0 +1,50 @@
+package node
+
+import (
+	"testing"
+	"time"
+)
+
+// drain-inflight-canceled-call-not-awaited：drainInflight 的等待是整体截止
+// 时间（入口算一次），每个调用按剩余时间等待。两个各需 150ms 的调用在
+// 200ms 截止下第二个必须判超时；两个共 160ms 的调用都必须等到。
+// 改坏 drainInflight 的截止语义（如每个调用重置满额预算）会红。
+func TestDrainInflightHonorsOverallDeadline(t *testing.T) {
+	h := newNodeHarness(t, t.TempDir())
+
+	newCall := func(id string, started bool) *inflightCall {
+		return &inflightCall{dispatchID: id, leaseID: "L1", resource: "echo", tool: "wait", started: started, done: make(chan struct{})}
+	}
+	closeAfter := func(ic *inflightCall, d time.Duration) {
+		time.AfterFunc(d, func() { close(ic.done) })
+	}
+
+	// 两支都在截止内：第二个调用按剩余时间等到，不能被提前判超时。
+	a := newCall("d_a", true)
+	b := newCall("d_b", false) // 被回收取消、未启动上游的调用同样要等到
+	closeAfter(a, 60*time.Millisecond)
+	closeAfter(b, 100*time.Millisecond)
+	start := time.Now()
+	if !h.n.drainInflight([]*inflightCall{a, b}) {
+		t.Fatal("calls within the overall deadline must all be awaited")
+	}
+	if elapsed := time.Since(start); elapsed >= h.n.drainTimeout() {
+		t.Fatalf("drain returned at %v, want before the deadline", elapsed)
+	}
+
+	// 两支先后各需 150ms：合计超出 200ms 截止，第二个调用判超时（整体截止），
+	// 而不是各自拿满额预算永不超时。
+	c := newCall("d_c", true)
+	d := newCall("d_d", true)
+	time.AfterFunc(150*time.Millisecond, func() {
+		close(c.done)
+		time.AfterFunc(150*time.Millisecond, func() { close(d.done) })
+	})
+	start = time.Now()
+	if h.n.drainInflight([]*inflightCall{c, d}) {
+		t.Fatal("calls exceeding the overall deadline must time out")
+	}
+	if elapsed := time.Since(start); elapsed < h.n.drainTimeout()-20*time.Millisecond {
+		t.Fatalf("drain gave up early at %v, want the full deadline", elapsed)
+	}
+}
