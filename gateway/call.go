@@ -42,6 +42,9 @@ func (g *Gateway) dispatchCall(ctx context.Context, id *identity, callID, leaseI
 	if params == nil {
 		params = json.RawMessage("null")
 	}
+	if err := g.checkFileRefs(id, resource, tool, params); err != nil {
+		return nil, err
+	}
 	fingerprint := callFingerprint(leaseID, resource, tool, params)
 
 	g.mu.Lock()
@@ -55,7 +58,11 @@ func (g *Gateway) dispatchCall(ctx context.Context, id *identity, callID, leaseI
 		if existing.ParamsHash != fingerprint {
 			return nil, proto.NewError(proto.CALL_ID_CONFLICT, "same call_id with different request")
 		}
-		return callRowResponse(existing), nil
+		resp, err := g.callRowResponse(existing)
+		if err != nil {
+			return nil, err
+		}
+		return resp, nil
 	}
 
 	l, err := g.getLease(leaseID)
@@ -145,7 +152,11 @@ func (g *Gateway) dispatchCall(ctx context.Context, id *identity, callID, leaseI
 		if err := g.updateCall(id.tokenID, callID, status, resultBytes, errText); err != nil {
 			return nil, err
 		}
-		return &callResponse{CallID: callID, Status: status, Result: result.Result, Error: errText}, nil
+		expanded, err := g.expandResultFile(result.Result)
+		if err != nil {
+			return nil, err
+		}
+		return &callResponse{CallID: callID, Status: status, Result: expanded, Error: errText}, nil
 	case <-ctx.Done():
 		sess.unwatch(dispatchID)
 		_ = g.updateCall(id.tokenID, callID, proto.CallUnknown, "", proto.CallUnknown)
@@ -153,13 +164,17 @@ func (g *Gateway) dispatchCall(ctx context.Context, id *identity, callID, leaseI
 	}
 }
 
-func callRowResponse(c *callRow) *callResponse {
+func (g *Gateway) callRowResponse(c *callRow) (*callResponse, error) {
 	resp := &callResponse{CallID: c.CallID, Status: c.Status}
 	if c.Result.Valid {
-		resp.Result = json.RawMessage(c.Result.String)
+		expanded, err := g.expandResultFile(json.RawMessage(c.Result.String))
+		if err != nil {
+			return nil, err
+		}
+		resp.Result = expanded
 	}
 	if c.Err.Valid {
 		resp.Error = c.Err.String
 	}
-	return resp
+	return resp, nil
 }
