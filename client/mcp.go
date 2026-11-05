@@ -297,7 +297,7 @@ const renewLoopMax = 35 * time.Minute
 // deviceExecMCP 以 wait=false 发起 exec 调用，立即返回调用 ID；后台循环
 // 每 60 秒续租并在调用到达终态后停止。续期失败即停（不重试，至多一次）。
 func deviceExecMCP(env *Env, op Op, args map[string]string) (mcpToolResult, *rpcError) {
-	body, err := buildExecArgs(args)
+	execParams, err := buildExecArgs(args)
 	if err != nil {
 		return mcpToolResult{
 			Content: []mcpContent{{Type: "text", Text: err.Error()}},
@@ -315,11 +315,14 @@ func deviceExecMCP(env *Env, op Op, args map[string]string) (mcpToolResult, *rpc
 		}
 		callID = id
 	}
-	body["call_id"] = callID
-	body["lease_id"] = args["lease"]
-	body["resource"] = "exec"
-	body["tool"] = "exec"
-	body["wait"] = false
+	body := map[string]any{
+		"call_id":  callID,
+		"lease_id": args["lease"],
+		"resource": "exec",
+		"tool":     "exec",
+		"params":   execParams,
+		"wait":     false,
+	}
 	var out struct {
 		CallID string `json:"call_id"`
 		Status string `json:"status"`

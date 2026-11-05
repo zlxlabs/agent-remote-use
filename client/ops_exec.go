@@ -66,14 +66,17 @@ func init() {
 				}
 				callID = id
 			}
-			body, err := buildExecArgs(args)
+			params, err := buildExecArgs(args)
 			if err != nil {
 				return err
 			}
-			body["call_id"] = callID
-			body["lease_id"] = args["lease"]
-			body["resource"] = "exec"
-			body["tool"] = "exec"
+			body := map[string]any{
+				"call_id":  callID,
+				"lease_id": args["lease"],
+				"resource": "exec",
+				"tool":     "exec",
+				"params":   params,
+			}
 			// CLI 默认阻塞等待（设计）：等网关的最终响应；服务端 exec
 			// 等待上限 10 分钟，超时返回 RESULT_UNKNOWN 后 Agent 自行轮询。
 			var out map[string]any
