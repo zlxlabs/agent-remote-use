@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
@@ -43,4 +44,30 @@ func TestTokenNotStoredPlaintext(t *testing.T) {
 			t.Fatal("plaintext admin token present in wal")
 		}
 	}
+}
+
+func TestAcquireNotBlockedByPeerWrite(t *testing.T) {
+	h := startGateway(t)
+	ag := h.createAgent(t)
+	h.addDevice(t, "a")
+	h.addDevice(t, "b")
+	en, bl := make(chan struct{}, 1), make(chan struct{})
+	h.g.mu.Lock()
+	h.g.conns["a"] = &wsSession{device: "a", writeEntered: en, blockWrite: bl}
+	h.g.mu.Unlock()
+	done := make(chan struct{})
+	go func() {
+		h.do(t, ag, "POST", "/v1/leases", map[string]string{"device": "a", "resource": "echo"}, 200)
+		close(done)
+	}()
+	select {
+	case <-en:
+	case <-time.After(10 * time.Second):
+		t.Fatal("stall")
+	}
+	if raw := h.do(t, ag, "POST", "/v1/leases", map[string]string{"device": "b", "resource": "echo"}, 200); !bytes.Contains(raw, []byte("lease_id")) {
+		t.Fatal(string(raw))
+	}
+	close(bl)
+	<-done
 }
