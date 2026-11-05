@@ -7,6 +7,8 @@ import (
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
 
+func init() { registerRoutes(callRoutes()...) }
+
 func callRoutes() []route {
 	return []route{
 		{method: "POST", path: "/v1/calls", kinds: agentOnly, fn: handleCall},
