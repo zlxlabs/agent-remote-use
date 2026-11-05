@@ -399,7 +399,9 @@ func (g *Gateway) clearReclaimPending(leaseID string) error {
 	return err
 }
 
-// saveReleased 全量归还：租约行与全部资源行同时打上归还时间。
+// saveReleased 全量归还：租约行与全部资源行同时打上归还时间；产物与结果
+// 的保留期重锚到实际租约结束（设计：保留到租约结束后 7 天，与证据导出
+// 窗口一致）——写入时锚的 ExpiresAt 在续期超出后会在窗口内提前过期。
 func (g *Gateway) saveReleased(l *lease.Lease) error {
 	if l.ReleasedAt == nil {
 		return proto.NewError(proto.INTERNAL, "released_at missing")
@@ -413,6 +415,10 @@ func (g *Gateway) saveReleased(l *lease.Lease) error {
 		return err
 	}
 	if _, err := tx.Exec(`UPDATE lease_resources SET released_at = ? WHERE lease_id = ? AND released_at IS NULL`, l.ReleasedAt.Unix(), l.ID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`UPDATE files SET expire_at = ? WHERE lease_id = ? AND kind IN ('output', 'result')`,
+		l.ReleasedAt.Unix()+int64(proto.ArtifactRetention/time.Second), l.ID); err != nil {
 		return err
 	}
 	return tx.Commit()
