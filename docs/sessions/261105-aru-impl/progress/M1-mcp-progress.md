@@ -13,3 +13,10 @@
 - 本段结论：`client/mcp.go` 实现最小 NDJSON JSON-RPC（initialize / tools/list / tools/call）。工具从操作表生成；`call`/`status` 映射为设计名 `device_call`/`device_status`。缺参数、未知参数、未知工具返回 `MCP_INVALID_PARAMS`。`go test -race ./client` 通过。
 - 关键决策与已否决方案：`mcp` 本身是运行模式，从工具列表排除。参数 schema 取自 `Op.Params`（适配器声明尚无字段 schema，device_tools 未进表）。非法参数走 JSON-RPC -32602，工具执行失败走 `isError` 文本，不混成一种错误。
 - 下一步唯一动作：写 `cmd/aru/mcp_e2e_test.go`，真实子进程走通申请、回显调用、归还。
+
+## 2026-11-05 真实子进程 stdio e2e
+
+- 当前阶段：implementing
+- 本段结论：`cmd/aru/mcp_e2e_test.go` 以真实 `aru mcp` 进程经 stdio 完成 initialize、tools/list、lease_acquire、回显 device_call、lease_release。跨边界断言节点 `echo-invocations.jsonl` 含实际上游 params 字节。`go test -race ./cmd/aru` 通过。
+- 关键决策与已否决方案：无。复用同包 e2e 的 `aruBin`/`startAndWait`，不另起 TestMain。
+- 下一步唯一动作：跑 `make lint test`，再做枚举与 MCP_INVALID_PARAMS 红验。
