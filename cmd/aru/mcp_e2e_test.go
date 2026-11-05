@@ -11,6 +11,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 )
 
 type mcpClient struct {
@@ -205,7 +206,32 @@ func TestE2EMCPAcquireCallRelease(t *testing.T) {
 	}
 
 	_ = mcp.callTool(t, "lease_release", map[string]any{"lease": leaseOut.LeaseID})
-	againText := mcp.callTool(t, "lease_acquire", map[string]any{"device": "mac1", "resource": "echo"})
+	// 归还走回收序列，回收完成后资源才重新可授；轮询等待恢复。
+	// 不用 callTool：它遇 isError 直接 Fatal，轮询等不到恢复。
+	var againText string
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		resp := mcp.send(t, "tools/call", map[string]any{
+			"name": "lease_acquire", "arguments": map[string]any{"device": "mac1", "resource": "echo"},
+		})
+		var result struct {
+			Content []struct {
+				Text string `json:"text"`
+			} `json:"content"`
+			IsError bool `json:"isError"`
+		}
+		if err := json.Unmarshal(resp["result"], &result); err != nil {
+			t.Fatal(err, resp["result"])
+		}
+		if !result.IsError {
+			againText = result.Content[0].Text
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("resource never became available again, last=%s", result.Content[0].Text)
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
 	var againOut struct {
 		LeaseID string `json:"lease_id"`
 	}

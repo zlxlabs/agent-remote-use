@@ -17,10 +17,11 @@ func (g *Gateway) nextLeaseSeq(device string) int64 {
 // startReclaim 置资源 draining（清理完成前互斥继续有效）并向节点下发回收指令。
 // 设备离线时只置状态：租约已标待回收，节点重连时由 hello 补发。
 func (g *Gateway) startReclaim(l *lease.Lease, reason string, resources []string) {
-	if len(resources) == 0 {
-		resources = lease.ActiveResources(l)
+	targets := resources
+	if len(targets) == 0 {
+		targets = lease.ActiveResources(l)
 	}
-	for _, r := range resources {
+	for _, r := range targets {
 		if err := g.setResourceState(l.Device, r, lease.StateDraining); err != nil {
 			proto.Log("-", l.ID, l.Device, "reclaim drain state: "+err.Error())
 		}
@@ -32,6 +33,8 @@ func (g *Gateway) startReclaim(l *lease.Lease, reason string, resources []string
 		proto.Log("-", l.ID, l.Device, "reclaim deferred, node offline")
 		return
 	}
+	// Resources 为空表示全部资源；置 draining 用的是 targets，下发指令保留
+	// 原语义（nil=全部），节点回显时网关才能区分全量与资源级回收。
 	msg := proto.WSMessage{
 		Type:      proto.WSReclaim,
 		LeaseID:   l.ID,
