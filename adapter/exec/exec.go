@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -128,8 +129,22 @@ func (a *Adapter) run(p *execdecl.Internal, timeout time.Duration) ([]byte, erro
 	stderrPath := filepath.Join(outDir, "stderr_overflow")
 	stdoutW := newCappedWriter(stdoutPath, execdecl.StreamCap)
 	stderrW := newCappedWriter(stderrPath, execdecl.StreamCap)
-	cmd.Stdout = stdoutW
-	cmd.Stderr = stderrW
+	// 显式管道：子进程拿写端 *os.File（exec 直接传 fd，Wait 不等复制完），
+	// 读端由本方 goroutine 复制进 cappedWriter；终止后关读端让复制立刻
+	// 结束——残留孙进程（脱离进程组、持有写端）不再卡住调用返回
+	// （security-reclaim-quarantine-oversize-stdio）。
+	stdoutR, stdoutChildW, err := os.Pipe()
+	if err != nil {
+		return nil, proto.NewError(proto.INTERNAL, "stdout pipe: "+err.Error())
+	}
+	stderrR, stderrChildW, err := os.Pipe()
+	if err != nil {
+		stdoutR.Close()
+		stdoutChildW.Close()
+		return nil, proto.NewError(proto.INTERNAL, "stderr pipe: "+err.Error())
+	}
+	cmd.Stdout = stdoutChildW
+	cmd.Stderr = stderrChildW
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -143,10 +158,30 @@ func (a *Adapter) run(p *execdecl.Internal, timeout time.Duration) ([]byte, erro
 	rp := &runningProc{leaseID: p.LeaseID, cancel: terminate, done: make(chan struct{})}
 
 	if err := cmd.Start(); err != nil {
+		stdoutR.Close()
+		stdoutChildW.Close()
+		stderrR.Close()
+		stderrChildW.Close()
 		return nil, proto.NewError(proto.INTERNAL, "start process: "+err.Error())
 	}
+	// 父进程侧写端即关：子进程持自己继承的 fd。
+	stdoutChildW.Close()
+	stderrChildW.Close()
+	var copiers sync.WaitGroup
+	copiers.Add(2)
+	go func() {
+		defer copiers.Done()
+		_, _ = io.Copy(stdoutW, stdoutR)
+	}()
+	go func() {
+		defer copiers.Done()
+		_, _ = io.Copy(stderrW, stderrR)
+	}()
 	if err := starter.afterStart(cmd); err != nil {
 		terminate()
+		stdoutR.Close()
+		stderrR.Close()
+		copiers.Wait()
 		return nil, err
 	}
 	a.writeLeaseProc(p.LeaseID, starter)
@@ -181,6 +216,10 @@ func (a *Adapter) run(p *execdecl.Internal, timeout time.Duration) ([]byte, erro
 		}
 	}
 	starter.release()
+	// 关读端让复制 goroutine 立刻结束（残留孙进程持写端时 EOF 永远不来）。
+	stdoutR.Close()
+	stderrR.Close()
+	copiers.Wait()
 	_ = stdoutW.close()
 	_ = stderrW.close()
 	defer func() {
@@ -190,6 +229,10 @@ func (a *Adapter) run(p *execdecl.Internal, timeout time.Duration) ([]byte, erro
 		close(rp.done)
 	}()
 
+	if cmd.ProcessState == nil {
+		// 终止后 10 秒仍未等到进程退出：无法给出可信结果，如实失败。
+		return nil, proto.NewError(proto.INTERNAL, "exec process did not exit after termination")
+	}
 	res := execdecl.Result{ExitCode: cmd.ProcessState.ExitCode()}
 	if sig := starter.signalOf(cmd.ProcessState); sig != "" {
 		res.Signal = sig
