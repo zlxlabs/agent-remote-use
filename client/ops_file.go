@@ -39,7 +39,9 @@ func init() {
 			if args["resource"] != "" {
 				q.Set("resource", args["resource"])
 			}
-			if args["executable"] == "true" {
+			// RunCLI 的 bool flag 非空即为真（"1"）；之前判 == "true"
+			// 使 --executable 从未生效（e2e 实证）。
+			if args["executable"] != "" {
 				q.Set("executable", "true")
 			}
 			c := &Client{Gateway: env.Gateway, Token: env.Token}
