@@ -1,62 +1,378 @@
 package lease
 
 import (
+	"strings"
 	"time"
 
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
 
-const DefaultTTL = 15 * time.Minute
+const (
+	DefaultTTL          = 15 * time.Minute
+	HardCap             = 4 * time.Hour
+	MinRecoverRemaining = 60 * time.Second
+
+	ResourceDesktop = "desktop"
+	browserPrefix   = "browser:"
+
+	ReclaimExpired = "expired"
+	ReclaimOffline = "release_offline"
+)
+
+// 资源状态（设计「状态分两层」资源层）。网关只消费这些值做互斥延续与可授判定；
+// 产生状态迁移的回收流程归后续卡。
+const (
+	StateAvailable   = "available"
+	StateLeased      = "leased"
+	StateDraining    = "draining"
+	StateQuarantined = "quarantined"
+	StateToolUnavail = "tool_unavailable"
+)
+
+type ResourceHeld struct {
+	Name       string
+	ReleasedAt *time.Time
+}
 
 type Lease struct {
 	ID            string
 	Device        string
-	Resource      string
 	HolderTokenID string
 	TTL           time.Duration
 	CreatedAt     time.Time
 	ExpiresAt     time.Time
 	ReleasedAt    *time.Time
+	// ReclaimPendingAt 非空表示租约已结束但设备侧清理未完成，互斥继续生效。
+	ReclaimPendingAt *time.Time
+	ReclaimReason    string
+	Resources        []ResourceHeld
 }
 
-func occupied(active []*Lease, device, resource string) bool {
-	for _, l := range active {
-		if l != nil && l.ReleasedAt == nil && l.Device == device && l.Resource == resource {
+// Holding 是另一个持有者在某台设备上仍然占有的资源集合，供互斥判定使用。
+type Holding struct {
+	LeaseID   string
+	Holder    string
+	Device    string
+	Resources []string
+}
+
+type ResourceState struct {
+	Device   string
+	Resource string
+	State    string
+}
+
+func IsDesktop(r string) bool { return r == ResourceDesktop }
+
+func IsBrowser(r string) bool {
+	return strings.HasPrefix(r, browserPrefix) && len(r) > len(browserPrefix)
+}
+
+// ValidateResource 校验单个资源名：desktop、browser:<profile>、无冒号的适配器资源。
+func ValidateResource(r string) error {
+	if r == "" || strings.TrimSpace(r) != r {
+		return proto.NewError(proto.BAD_REQUEST, "invalid resource name")
+	}
+	if IsBrowser(r) || IsDesktop(r) || !strings.Contains(r, ":") {
+		return nil
+	}
+	return proto.NewError(proto.BAD_REQUEST, "invalid resource name")
+}
+
+// Conflicts 报告 want 与 held 是否不能由不同持有者在同一设备上同时持有。
+// 同名资源唯一持有者；桌面与一切互斥；浏览器 profile 之间、其他资源之间可并行。
+func Conflicts(want, held string) bool {
+	if want == held {
+		return true
+	}
+	if IsDesktop(want) || IsDesktop(held) {
+		return true
+	}
+	return false
+}
+
+// StateBlocksResource 报告某资源状态是否直接拒绝授予该资源。
+func StateBlocksResource(state string) bool {
+	switch state {
+	case StateDraining, StateQuarantined, StateToolUnavail:
+		return true
+	}
+	return false
+}
+
+// StateMutexHeld 报告某资源状态是否像持有者一样参与互斥
+// （draining/quarantined 互斥延续：桌面不干净时不授浏览器，浏览器不干净时不授桌面）。
+func StateMutexHeld(state string) bool {
+	switch state {
+	case StateDraining, StateQuarantined:
+		return true
+	}
+	return false
+}
+
+func normalizeWants(wants []string) ([]string, error) {
+	if len(wants) == 0 {
+		return nil, proto.NewError(proto.BAD_REQUEST, "at least one resource required")
+	}
+	seen := make(map[string]bool, len(wants))
+	out := make([]string, 0, len(wants))
+	for _, w := range wants {
+		if err := ValidateResource(w); err != nil {
+			return nil, err
+		}
+		if seen[w] {
+			return nil, proto.NewError(proto.BAD_REQUEST, "duplicate resource "+w)
+		}
+		seen[w] = true
+		out = append(out, w)
+	}
+	return out, nil
+}
+
+// CheckAcquire 实现互斥矩阵与状态检查，全部通过返回 nil。
+// 全拿或全不拿：任一资源不可授，整个申请失败，错误指明原因。
+//   - 资源处于 draining/quarantined/tool_unavailable → DEVICE_UNAVAILABLE（不可排队）
+//   - 与其他持有者冲突 → BUSY（可排队）
+func CheckAcquire(device string, wants []string, holdings []Holding, states []ResourceState) error {
+	wants, err := normalizeWants(wants)
+	if err != nil {
+		return err
+	}
+	blocked := make(map[string]string, len(states))
+	for _, s := range states {
+		if s.Device != device {
+			continue
+		}
+		if StateBlocksResource(s.State) {
+			blocked[s.Resource] = s.State
+		}
+	}
+	for _, w := range wants {
+		if st, ok := blocked[w]; ok {
+			return proto.NewError(proto.DEVICE_UNAVAILABLE, "resource "+w+" is "+st)
+		}
+	}
+	// 状态互斥延续：draining/quarantined 视同占有。
+	var phantom []string
+	for _, s := range states {
+		if s.Device == device && StateMutexHeld(s.State) {
+			phantom = append(phantom, s.Resource)
+		}
+	}
+	for _, w := range wants {
+		for _, p := range phantom {
+			if Conflicts(w, p) {
+				return proto.NewError(proto.DEVICE_UNAVAILABLE, "resource "+p+" is not clean")
+			}
+		}
+	}
+	for _, h := range holdings {
+		if h.Device != device {
+			continue
+		}
+		for _, hr := range h.Resources {
+			for _, w := range wants {
+				if Conflicts(w, hr) {
+					return proto.NewError(proto.BUSY, "resource "+hr+" held by lease "+h.LeaseID)
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func WantsDesktop(resources []string) bool {
+	for _, r := range resources {
+		if IsDesktop(r) {
 			return true
 		}
 	}
 	return false
 }
 
-func Acquire(now time.Time, id string, active []*Lease, device, resource, holder string, ttl time.Duration) (*Lease, error) {
-	if device == "" || resource == "" {
-		return nil, proto.NewError(proto.BAD_REQUEST, "device and resource required")
+// FairnessBlocked 实现防饿死：设备上有更早的桌面请求在排队时，
+// 不含桌面的申请不得立即授予（不插队）。
+// 当前严格 FIFO pump（enqueue/release/hello 全部触发、队首不能授就不越位）
+// 加上桌面互斥矩阵已结构性保证这条规则；本判定是把设计原文
+// （「有桌面请求在排队时，新的浏览器申请不插队」）显式编码在授予入口，
+// 防未来新增授予路径（如 MCP）绕过队列时丢掉这条约束。
+func FairnessBlocked(wants []string, queuedWants [][]string) bool {
+	if WantsDesktop(wants) {
+		return false
 	}
-	if occupied(active, device, resource) {
-		return nil, proto.NewError(proto.BUSY, "resource occupied")
+	for _, q := range queuedWants {
+		if WantsDesktop(q) {
+			return true
+		}
 	}
+	return false
+}
+
+func ClampTTL(ttl time.Duration) time.Duration {
 	if ttl <= 0 {
-		ttl = DefaultTTL
+		return DefaultTTL
+	}
+	if ttl > HardCap {
+		return HardCap
+	}
+	return ttl
+}
+
+func Acquire(now time.Time, id, device, holder string, wants []string, ttl time.Duration) *Lease {
+	ttl = ClampTTL(ttl)
+	resources := make([]ResourceHeld, 0, len(wants))
+	for _, w := range wants {
+		resources = append(resources, ResourceHeld{Name: w})
 	}
 	return &Lease{
 		ID:            id,
 		Device:        device,
-		Resource:      resource,
 		HolderTokenID: holder,
 		TTL:           ttl,
 		CreatedAt:     now,
 		ExpiresAt:     now.Add(ttl),
-	}, nil
+		Resources:     resources,
+	}
 }
 
-func Release(now time.Time, l *Lease) (*Lease, error) {
-	if l == nil {
-		return nil, proto.NewError(proto.NOT_FOUND, "lease not found")
+func ActiveResources(l *Lease) []string {
+	var out []string
+	for _, r := range l.Resources {
+		if r.ReleasedAt == nil {
+			out = append(out, r.Name)
+		}
 	}
+	return out
+}
+
+// Expired 报告租约是否已过到期时间。
+func Expired(now time.Time, l *Lease) bool {
+	return l.ReleasedAt == nil && now.After(l.ExpiresAt)
+}
+
+// CheckUsable 是续期与调用的共用门槛：已归还、待回收、已过期的租约一律 LEASE_EXPIRED。
+func CheckUsable(now time.Time, l *Lease) error {
+	if l == nil {
+		return proto.NewError(proto.NOT_FOUND, "lease not found")
+	}
+	if l.ReleasedAt != nil {
+		return proto.NewError(proto.LEASE_EXPIRED, "lease released")
+	}
+	if l.ReclaimPendingAt != nil {
+		return proto.NewError(proto.LEASE_EXPIRED, "lease pending reclaim")
+	}
+	if Expired(now, l) {
+		return proto.NewError(proto.LEASE_EXPIRED, "lease expired")
+	}
+	return nil
+}
+
+// Renew 把到期时间刷新为 now+ttl，受创建时刻起 4 小时硬上限约束；
+// ttl 非正时沿用租约自身 TTL，同时更新租约的 TTL。
+func Renew(now time.Time, l *Lease, ttl time.Duration) (*Lease, error) {
+	if err := CheckUsable(now, l); err != nil {
+		return nil, err
+	}
+	if ttl <= 0 {
+		ttl = l.TTL
+	}
+	out := *l
+	out.TTL = ttl
+	out.ExpiresAt = now.Add(ttl)
+	if cap := out.CreatedAt.Add(HardCap); out.ExpiresAt.After(cap) {
+		out.ExpiresAt = cap
+	}
+	return &out, nil
+}
+
+// ReleaseResource 部分归还；最后一个资源归还时租约整体结束。
+func ReleaseResource(now time.Time, l *Lease, resource string) (*Lease, bool, error) {
+	if l == nil {
+		return nil, false, proto.NewError(proto.NOT_FOUND, "lease not found")
+	}
+	if l.ReleasedAt != nil {
+		return nil, false, proto.NewError(proto.LEASE_EXPIRED, "lease released")
+	}
+	out := *l
+	out.Resources = make([]ResourceHeld, len(l.Resources))
+	copy(out.Resources, l.Resources)
+	found := false
+	for i := range out.Resources {
+		if out.Resources[i].Name == resource && out.Resources[i].ReleasedAt == nil {
+			t := now
+			out.Resources[i].ReleasedAt = &t
+			found = true
+			break
+		}
+	}
+	if !found {
+		return nil, false, proto.NewError(proto.NOT_FOUND, "resource not held by lease")
+	}
+	if len(ActiveResources(&out)) == 0 {
+		t := now
+		out.ReleasedAt = &t
+		return &out, true, nil
+	}
+	return &out, false, nil
+}
+
+// Release 全量归还，幂等。
+func Release(now time.Time, l *Lease) *Lease {
 	out := *l
 	if out.ReleasedAt == nil {
 		t := now
 		out.ReleasedAt = &t
 	}
-	return &out, nil
+	return &out
+}
+
+// MarkExpired 把已过期租约标记为待回收；已标记或未过期时原样返回。
+func MarkExpired(now time.Time, l *Lease) (*Lease, bool) {
+	if !Expired(now, l) || l.ReclaimPendingAt != nil {
+		return l, false
+	}
+	out := *l
+	t := now
+	out.ReclaimPendingAt = &t
+	out.ReclaimReason = ReclaimExpired
+	return &out, true
+}
+
+// MarkReclaimPending 用于离线归还/强制回收：立即成功并标记待回收。
+func MarkReclaimPending(now time.Time, l *Lease, reason string) *Lease {
+	out := *l
+	t := now
+	if out.ReleasedAt == nil {
+		out.ReleasedAt = &t
+	}
+	if out.ReclaimPendingAt == nil {
+		out.ReclaimPendingAt = &t
+		out.ReclaimReason = reason
+	}
+	return &out
+}
+
+// Recover 实现网关停机顺延：停机不计入 TTL。
+// 原剩余时长 = 到期时间 - 最后存活时间；新到期时间 = 当前时间 + 原剩余时长，
+// 不少于 60 秒，不超过创建时刻起 4 小时硬上限。待回收租约不参与恢复。
+func Recover(now, lastAlive time.Time, l *Lease) (*Lease, bool) {
+	if l.ReleasedAt != nil || l.ReclaimPendingAt != nil {
+		return l, false
+	}
+	remaining := l.ExpiresAt.Sub(lastAlive)
+	if remaining <= 0 {
+		return l, false
+	}
+	out := *l
+	out.ExpiresAt = now.Add(remaining)
+	if min := now.Add(MinRecoverRemaining); out.ExpiresAt.Before(min) {
+		out.ExpiresAt = min
+	}
+	if cap := out.CreatedAt.Add(HardCap); out.ExpiresAt.After(cap) {
+		out.ExpiresAt = cap
+	}
+	if !out.ExpiresAt.After(now) {
+		return l, false
+	}
+	return &out, true
 }
