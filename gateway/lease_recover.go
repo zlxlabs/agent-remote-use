@@ -59,6 +59,11 @@ func (g *Gateway) recoverLeases() {
 	} else if err := g.writeAlive(now); err != nil {
 		proto.Log("-", "-", "-", "recover heartbeat write failed: "+err.Error())
 	}
+	// 启动时没有任何节点连着；清理停机前遗留的陈旧 online 状态，
+	// 节点重连后由 hello 恢复 online。
+	if _, err := g.db.Exec(`UPDATE devices SET status = ? WHERE status = ?`, proto.DeviceOffline, proto.DeviceOnline); err != nil {
+		proto.Log("-", "-", "-", "recover mark offline: "+err.Error())
+	}
 	leases, err := g.loadRecoverableLeases()
 	if err != nil {
 		proto.Log("-", "-", "-", "recover load leases: "+err.Error())
