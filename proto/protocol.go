@@ -86,11 +86,13 @@ const (
 	WSReclaimClear  = "reclaim_clear"
 	WSReclaimResult = "reclaim_result"
 	WSCallResult    = "call_result"
+	WSResourceLost  = "resource_lost"
 
-	ReclaimExpired = "expired"
-	ReclaimRelease = "release"
-	ReclaimRevoke  = "revoke"
-	ReclaimRestart = "restart"
+	ReclaimExpired       = "expired"
+	ReclaimRelease       = "release"
+	ReclaimRevoke        = "revoke"
+	ReclaimRestart       = "restart"
+	ReclaimWebBridgeLost = "webbridge_lost"
 
 	ReclaimOK         = "ok"
 	ReclaimQuarantine = "quarantined"

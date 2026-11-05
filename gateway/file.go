@@ -19,7 +19,7 @@ func (g *Gateway) fileResourceGranted(tokenID string, f *fileRow) (bool, error) 
 // fileFields 取资源+动作的文件字段声明（声明数据来自 declRegistry）。
 func (g *Gateway) fileFields(resource, tool string) (proto.FileFieldDecl, bool) {
 	for _, d := range g.decls {
-		if d.Resource != resource {
+		if !declarationResourceMatches(d.Resource, resource) {
 			continue
 		}
 		for _, a := range d.Actions {
