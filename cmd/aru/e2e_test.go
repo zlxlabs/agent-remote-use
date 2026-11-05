@@ -29,7 +29,7 @@ func testMain(m *testing.M) int {
 	defer os.RemoveAll(dir)
 	aruBin = filepath.Join(dir, "aru")
 	cmd := exec.Command("go", "build", "-o", aruBin, "github.com/zlxlabs/agent-remote-use/cmd/aru")
-	cmd.Env = append(os.Environ(), "CGO_ENABLED=0")
+	cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOFLAGS=-buildvcs=false")
 	if out, err := cmd.CombinedOutput(); err != nil {
 		panic(string(out) + err.Error())
 	}

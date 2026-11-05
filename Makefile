@@ -9,6 +9,7 @@ DOCKER := docker run --rm --user $(UID):$(GID) \
 	-e GOMODCACHE=/cache/go-mod \
 	-e GOPATH=/cache/go-path \
 	-e GOTMPDIR=/tmp \
+	-e GOFLAGS=-buildvcs=false \
 	-v "$(CURDIR)":/src \
 	-v $(VOL):/cache \
 	-w /src \
