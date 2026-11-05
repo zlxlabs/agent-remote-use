@@ -1,0 +1,22 @@
+package decl
+
+import "github.com/zlxlabs/agent-remote-use/proto"
+
+// Declaration uses a resource template; the gateway matches browser:<profile>
+// against this shared action contract.
+var Declaration = proto.AdapterDecl{
+	Name:     "webbridge",
+	Resource: "browser:*",
+	Actions: []proto.ActionDecl{
+		{Name: "navigate", Capability: "ui"},
+		{Name: "click", Capability: "ui"},
+		{Name: "type", Capability: "ui"},
+		{Name: "press", Capability: "ui"},
+		{Name: "screenshot", Capability: "ui", FileFields: proto.FileFieldDecl{Output: []string{"path"}}},
+		{Name: "save_as_pdf", Capability: "ui", FileFields: proto.FileFieldDecl{Output: []string{"path"}}},
+		{Name: "upload", Capability: "ui", FileFields: proto.FileFieldDecl{Input: []string{"files"}}},
+		{Name: "evaluate", Capability: "raw"},
+		{Name: "wait", Capability: "ui"},
+		{Name: "close_session", Capability: "ui"},
+	},
+}
