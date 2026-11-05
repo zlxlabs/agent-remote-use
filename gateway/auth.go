@@ -21,6 +21,8 @@ type tokenRow struct {
 	user      string
 	device    string
 	resources []resourceGrant
+	// capabilities 是令牌显式声明的非默认能力（raw/exec）；ui 隐含存在。
+	capabilities []string
 }
 
 func parseResourceGrants(value string) ([]resourceGrant, error) {
@@ -77,8 +79,8 @@ func (g *Gateway) insertToken(rec tokenRow) error {
 	}
 	defer tx.Rollback()
 	if _, err := tx.Exec(
-		`INSERT INTO tokens(id, kind, hash, user_id, device, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
-		rec.id, rec.kind, rec.hash, rec.user, rec.device, g.clock.Now().Unix(),
+		`INSERT INTO tokens(id, kind, hash, user_id, device, capabilities, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		rec.id, rec.kind, rec.hash, rec.user, rec.device, capabilitiesString(rec.capabilities), g.clock.Now().Unix(),
 	); err != nil {
 		return err
 	}
@@ -95,12 +97,12 @@ func (g *Gateway) lookupToken(plain string) (*identity, error) {
 		return nil, proto.NewError(proto.UNAUTHORIZED, "missing token")
 	}
 	row := g.db.QueryRow(
-		`SELECT id, kind, user_id, device, revoked_at FROM tokens WHERE hash = ?`,
+		`SELECT id, kind, user_id, device, capabilities, revoked_at FROM tokens WHERE hash = ?`,
 		hashToken(plain),
 	)
 	var id identity
 	var revoked sql.NullInt64
-	if err := row.Scan(&id.tokenID, &id.kind, &id.user, &id.device, &revoked); err != nil {
+	if err := row.Scan(&id.tokenID, &id.kind, &id.user, &id.device, &id.capabilities, &revoked); err != nil {
 		if err == sql.ErrNoRows {
 			return nil, proto.NewError(proto.UNAUTHORIZED, "unknown token")
 		}
@@ -130,7 +132,7 @@ func (g *Gateway) lookupTokenByID(id string) (*identity, error) {
 // 互相可见，但还需对调用所在资源有白名单权限；管理员不受限。
 func (g *Gateway) findCallForIdentity(callID string, id *identity) (*callRow, error) {
 	rows, err := g.db.Query(
-		`SELECT token_id, call_id, dispatch_id, params_hash, lease_id, device, resource, tool, params, status, result, error FROM calls WHERE call_id = ?`,
+		`SELECT token_id, call_id, dispatch_id, params_hash, lease_id, device, resource, tool, params, status, result, error, created_at FROM calls WHERE call_id = ?`,
 		callID,
 	)
 	if err != nil {
@@ -140,7 +142,7 @@ func (g *Gateway) findCallForIdentity(callID string, id *identity) (*callRow, er
 	var candidates []*callRow
 	for rows.Next() {
 		var c callRow
-		if err := rows.Scan(&c.TokenID, &c.CallID, &c.DispatchID, &c.ParamsHash, &c.LeaseID, &c.Device, &c.Resource, &c.Tool, &c.Params, &c.Status, &c.Result, &c.Err); err != nil {
+		if err := rows.Scan(&c.TokenID, &c.CallID, &c.DispatchID, &c.ParamsHash, &c.LeaseID, &c.Device, &c.Resource, &c.Tool, &c.Params, &c.Status, &c.Result, &c.Err, &c.CreatedAt); err != nil {
 			return nil, err
 		}
 		candidates = append(candidates, &c)
@@ -213,7 +215,7 @@ func (g *Gateway) hasResourceGrant(tokenID, device, resource string) (bool, erro
 }
 
 func (g *Gateway) listTokens() ([]map[string]any, error) {
-	rows, err := g.db.Query(`SELECT t.id, t.kind, t.user_id, t.device, t.revoked_at, t.created_at, r.device, r.resource
+	rows, err := g.db.Query(`SELECT t.id, t.kind, t.user_id, t.device, t.capabilities, t.revoked_at, t.created_at, r.device, r.resource
 		FROM tokens t LEFT JOIN token_resources r ON r.token_id = t.id
 		ORDER BY t.created_at, t.id, r.device, r.resource`)
 	if err != nil {
@@ -224,10 +226,11 @@ func (g *Gateway) listTokens() ([]map[string]any, error) {
 	byID := make(map[string]map[string]any)
 	for rows.Next() {
 		var id, kind, user, device string
+		var capabilities string
 		var revoked sql.NullInt64
 		var resourceDevice, resource sql.NullString
 		var created int64
-		if err := rows.Scan(&id, &kind, &user, &device, &revoked, &created, &resourceDevice, &resource); err != nil {
+		if err := rows.Scan(&id, &kind, &user, &device, &capabilities, &revoked, &created, &resourceDevice, &resource); err != nil {
 			return nil, err
 		}
 		entry := byID[id]
@@ -235,7 +238,8 @@ func (g *Gateway) listTokens() ([]map[string]any, error) {
 			resources := []string{}
 			entry = map[string]any{
 				"id": id, "kind": kind, "user": user, "device": device,
-				"revoked": revoked.Valid, "created_at": created, "resources": resources,
+				"capabilities": capabilities,
+				"revoked":      revoked.Valid, "created_at": created, "resources": resources,
 			}
 			byID[id] = entry
 			out = append(out, entry)

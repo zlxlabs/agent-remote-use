@@ -1,6 +1,7 @@
 package node
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -41,7 +42,8 @@ type fakeGateway struct {
 	artifacts      []artifactReq
 	artifactStatus int // 非 0 时产物上传返回该状态码
 	results        [][]byte
-	resultStatus   int // 非 0 时结果上传返回该状态码
+	resultStatus   int  // 非 0 时结果上传返回该状态码
+	executable     bool // true 时 serveFile 发 X-ARU-Executable: 1
 	srv            *httptest.Server
 }
 
@@ -77,6 +79,9 @@ func (s *fakeGateway) serveFile(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("X-ARU-File-Name", url.QueryEscape(name))
 	w.Header().Set("X-ARU-SHA256", sha)
+	if s.executable {
+		w.Header().Set("X-ARU-Executable", "1")
+	}
 	w.Header().Set("Content-Length", fmt.Sprint(len(content)))
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.WriteHeader(http.StatusOK)
@@ -533,13 +538,19 @@ func TestPartialOnLargeResultStorageFull(t *testing.T) {
 	ad := &echo.Adapter{}
 	n := newNodeForTest(t, fg.srv.URL, ad)
 	grantLease(n, "L1")
-	blob := `{"blob":"` + strings.Repeat("B", 100<<10) + `"}`
+	payload := strings.Repeat("B", 100<<10)
+	blob := `{"blob":"` + payload + `"}`
 	resp := n.handleCall(callMsg("c_11", "L1", blob))
-	if resp.Status != proto.PARTIAL || resp.Result != nil {
-		t.Fatalf("status=%s result=%s", resp.Status, resp.Result)
+	// 大结果存储失败不丢结果：≤16MiB 时随 PARTIAL 内联返回并写明结果未保留。
+	if resp.Status != proto.PARTIAL {
+		t.Fatalf("status=%s result=%s", resp.Status, resp.Error)
 	}
-	if resp.Error != "PARTIAL: result ("+proto.STORAGE_FULL+")" {
+	if resp.Error != "PARTIAL: result not retained ("+proto.STORAGE_FULL+"); inline attached" {
 		t.Fatalf("error=%s", resp.Error)
+	}
+	// 内联的是工具结果（echo 包装后的 tool+params），断言 payload 在场。
+	if !bytes.Contains(resp.Result, []byte(payload)) || !bytes.Contains(resp.Result, []byte(`"tool":"echo"`)) {
+		t.Fatalf("inline result missing payload: len=%d", len(resp.Result))
 	}
 }
 
@@ -587,5 +598,29 @@ func TestSmallResultStaysOnWS(t *testing.T) {
 	}
 	if !strings.Contains(string(resp.Result), "small") {
 		t.Fatalf("result=%s", resp.Result)
+	}
+}
+
+// 上传时声明 --executable 的输入文件拉到节点后保留执行位（exec 以该路径
+// 作 argv[0] 启动）；改坏 fetchInputFile 的 chmod 会红。
+func TestFetchInputFileKeepsExecutableBit(t *testing.T) {
+	fg := newFakeGateway(t)
+	fg.mu.Lock()
+	fg.executable = true
+	fg.mu.Unlock()
+	fg.setFile([]byte("#!/bin/sh\necho hi"), "run.sh")
+	ad := &echo.Adapter{}
+	n := newNodeForTest(t, fg.srv.URL, ad)
+	grantLease(n, "L1")
+	path, err := n.fetchInputFile(&callEnv{LeaseID: "L1", n: n}, "f_x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fi, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi.Mode()&0o100 == 0 {
+		t.Fatalf("executable bit lost: mode=%v", fi.Mode())
 	}
 }

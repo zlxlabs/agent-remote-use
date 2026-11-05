@@ -28,6 +28,9 @@ type identity struct {
 	kind    string
 	user    string
 	device  string
+	// capabilities 是令牌声明的非默认能力（raw/exec，逗号分隔）；
+	// ui 隐含存在。能力闸见 capability.go。
+	capabilities string
 }
 
 // sqliteDSN 构造带连接级 pragma 的 DSN。pragma 放在连接串里（而不是 Open 后
@@ -66,6 +69,9 @@ type Gateway struct {
 	dir   string
 
 	storageLimit int64
+	// auditKey 是审计 HMAC 的网关密钥（--secret-arg 只记 HMAC），
+	// Open 时从 gateway_state 加载或生成。
+	auditKey []byte
 
 	mu    sync.Mutex
 	conns map[string]*wsSession
@@ -136,6 +142,11 @@ func Open(dataDir string, clock lease.Clock) (*Gateway, error) {
 		decls:        append([]proto.AdapterDecl(nil), declRegistry...),
 		leaseSeqs:    make(map[string]int64),
 		callTimeout:  callTimeout,
+	}
+	// 审计密钥必须在服务可用前就绪（第一个调用就可能打码 secret）。
+	if err := g.ensureAuditKey(); err != nil {
+		_ = db.Close()
+		return nil, err
 	}
 	// 停机顺延必须在服务可用前完成；心跳与过期清扫随后启动。
 	g.recoverLeases()

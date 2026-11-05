@@ -11,6 +11,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 )
 
 type mcpClient struct {
@@ -217,5 +218,72 @@ func TestE2EMCPAcquireCallRelease(t *testing.T) {
 	}
 	if againOut.LeaseID == "" || againOut.LeaseID == leaseOut.LeaseID {
 		t.Fatalf("expected new lease, got %s", againOut.LeaseID)
+	}
+}
+
+// MCP 的 device_exec 长调用：真实 MCP 进程经网关和节点启动真实子进程，
+// 立即返回调用 ID，call_result 轮询到终态。改坏 deviceExecMCP 的 wait=false
+// 组装或 MCP 工具映射会红。
+func TestE2EMCPDeviceExecLongCall(t *testing.T) {
+	dir := t.TempDir()
+	admin := strings.TrimSpace(string(runCLI(t, aruBin, "gateway", "init", "--data-dir", dir)))
+	gw := exec.Command(aruBin, "gateway", "run", "--listen", "127.0.0.1:0", "--data-dir", dir)
+	addr := startAndWait(t, gw, "listening on ")
+	gwURL := "http://" + addr
+
+	agentRaw := runCLI(t, aruBin, "admin", "token", "create", "--kind", "agent", "--user", "u1",
+		"--resources", "mac1:desktop,mac1:exec", "--capabilities", "exec", "--gateway", gwURL, "--token", admin)
+	var agentOut struct {
+		Token string `json:"token"`
+	}
+	if err := json.Unmarshal(agentRaw, &agentOut); err != nil {
+		t.Fatal(err, string(agentRaw))
+	}
+	devRaw := runCLI(t, aruBin, "admin", "device", "add", "--name", "mac1", "--gateway", gwURL, "--token", admin)
+	var devOut struct {
+		Token string `json:"token"`
+	}
+	if err := json.Unmarshal(devRaw, &devOut); err != nil {
+		t.Fatal(err, string(devRaw))
+	}
+	nd := exec.Command(aruBin, "node", "run",
+		"--gateway", gwURL, "--token", devOut.Token, "--device", "mac1",
+		"--data-dir", t.TempDir(), "--allow-exec")
+	startAndWait(t, nd, "connected boot_id=")
+	waitCLIStatus(t, gwURL, admin, "mac1", "online")
+
+	mcp := startMCP(t, gwURL, agentOut.Token)
+	mcp.send(t, "initialize", map[string]any{
+		"protocolVersion": "2024-11-05",
+		"capabilities":    map[string]any{},
+		"clientInfo":      map[string]any{"name": "aru-e2e", "version": "0"},
+	})
+	mcp.notify(t, "notifications/initialized")
+
+	execOut := mcp.callTool(t, "device_exec", map[string]any{
+		"lease": acquireExecLease(t, gwURL, agentOut.Token),
+		"argv":  []string{"sh", "-c", "echo MCP-LONG-CALL"},
+	})
+	var started struct {
+		CallID string `json:"call_id"`
+		Status string `json:"status"`
+	}
+	if err := json.Unmarshal([]byte(execOut), &started); err != nil {
+		t.Fatal(err, execOut)
+	}
+	if started.CallID == "" || started.Status != "RUNNING" {
+		t.Fatalf("device_exec must return RUNNING with a call id, got %s", execOut)
+	}
+	// call_result 轮询到终态。
+	deadline := time.Now().Add(15 * time.Second)
+	for {
+		res := mcp.callTool(t, "call_result", map[string]any{"id": started.CallID})
+		if strings.Contains(res, "SUCCEEDED") && strings.Contains(res, "MCP-LONG-CALL") {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("call_result never terminal: %s", res)
+		}
+		time.Sleep(100 * time.Millisecond)
 	}
 }

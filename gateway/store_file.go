@@ -82,12 +82,12 @@ func (g *Gateway) tokenUser(tokenID string) (string, error) {
 // 不知道调用者的 token_id，用节点设备收窄。
 func (g *Gateway) getCallByDevice(callID, device string) (*callRow, error) {
 	row := g.db.QueryRow(
-		`SELECT token_id, call_id, params_hash, lease_id, device, resource, tool, params, status, result, error
+		`SELECT token_id, call_id, params_hash, lease_id, device, resource, tool, params, status, result, error, created_at
 		 FROM calls WHERE call_id = ? AND device = ? ORDER BY created_at DESC LIMIT 1`,
 		callID, device,
 	)
 	var c callRow
-	if err := row.Scan(&c.TokenID, &c.CallID, &c.ParamsHash, &c.LeaseID, &c.Device, &c.Resource, &c.Tool, &c.Params, &c.Status, &c.Result, &c.Err); err != nil {
+	if err := row.Scan(&c.TokenID, &c.CallID, &c.ParamsHash, &c.LeaseID, &c.Device, &c.Resource, &c.Tool, &c.Params, &c.Status, &c.Result, &c.Err, &c.CreatedAt); err != nil {
 		if err == sql.ErrNoRows {
 			return nil, proto.NewError(proto.NOT_FOUND, "call not found")
 		}

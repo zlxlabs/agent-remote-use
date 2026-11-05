@@ -1,0 +1,199 @@
+package gateway
+
+import (
+	"encoding/json"
+	"net/http"
+	"strings"
+	"testing"
+
+	"github.com/zlxlabs/agent-remote-use/adapter/exec/decl"
+	"github.com/zlxlabs/agent-remote-use/lease"
+	"github.com/zlxlabs/agent-remote-use/proto"
+)
+
+func (h *harness) createAgentWithCaps(t *testing.T, caps string, resources ...string) string {
+	t.Helper()
+	raw := h.do(t, h.admin, "POST", "/v1/admin/tokens", map[string]string{
+		"kind": proto.KindAgent, "user": "u1", "resources": strings.Join(resources, ","), "capabilities": caps,
+	}, http.StatusOK)
+	var out struct {
+		Token string `json:"token"`
+	}
+	if err := json.Unmarshal(raw, &out); err != nil {
+		t.Fatal(err)
+	}
+	return out.Token
+}
+
+// insertLeaseForToken 以指定令牌为 holder 直接落库一条活跃租约（不经 HTTP：
+// 设备离线时不授予租约，能力闸测试只需要租约行存在）。
+func (h *harness) insertLeaseForToken(t *testing.T, plainToken string, device string, resources ...string) *lease.Lease {
+	t.Helper()
+	id, err := h.g.lookupToken(plainToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := lease.Acquire(h.g.clock.Now().UTC(), "l_"+id.tokenID, device, id.tokenID, resources, 0)
+	if err := h.g.insertLease(l); err != nil {
+		t.Fatal(err)
+	}
+	return l
+}
+
+// 反例 5（接口约束）：没有 exec 能力的令牌调用执行命令被拒绝。
+// 有 exec 能力的令牌过能力闸（走到节点不在线的 DEVICE_UNAVAILABLE）。
+func TestExecCallWithoutCapabilityDenied(t *testing.T) {
+	h := startGateway(t)
+	plainAgent := h.createAgentWithCaps(t, "", "mac1:desktop", "mac1:exec")
+	// 有能力令牌用独立设备，避开 lease_resources 活跃唯一索引的互斥。
+	plainExec := h.createAgentWithCaps(t, "exec", "mac2:exec")
+	l := h.insertLeaseForToken(t, plainAgent, "mac1", "desktop", "exec")
+	l2 := h.insertLeaseForToken(t, plainExec, "mac2", "exec")
+
+	callReq := map[string]any{
+		"call_id":  "c_e5",
+		"lease_id": l.ID,
+		"resource": "exec",
+		"tool":     decl.Declaration.Actions[0].Name,
+		"params":   map[string]any{"argv": []string{"true"}},
+	}
+	raw := h.do(t, plainAgent, "POST", "/v1/calls", callReq, http.StatusBadRequest)
+	if !strings.Contains(string(raw), proto.CAPABILITY_DENIED) {
+		t.Fatalf("want CAPABILITY_DENIED, got %s", raw)
+	}
+
+	// 有能力令牌：能力闸通过，卡在节点不在线（顺序证明闸在真实执行前放行）。
+	callReq = map[string]any{
+		"call_id":  "c_e5b",
+		"lease_id": l2.ID,
+		"resource": "exec",
+		"tool":     decl.Declaration.Actions[0].Name,
+		"params":   map[string]any{"argv": []string{"true"}},
+	}
+	raw = h.do(t, plainExec, "POST", "/v1/calls", callReq, http.StatusServiceUnavailable)
+	if !strings.Contains(string(raw), proto.DEVICE_UNAVAILABLE) {
+		t.Fatalf("want DEVICE_UNAVAILABLE past the capability gate, got %s", raw)
+	}
+}
+
+// 改坏 gateway/capability.go 的能力闸（如恒放行或放错动作）会红。
+func TestCheckCapabilityDeniesUndeclared(t *testing.T) {
+	h := startGateway(t)
+	g := h.g
+	id := &identity{tokenID: "tok_x", kind: proto.KindAgent, user: "u1", capabilities: ""}
+	if err := g.checkCapability(id, "exec", decl.Declaration.Actions[0].Name); err == nil || !proto.Is(err, proto.CAPABILITY_DENIED) {
+		t.Fatalf("want CAPABILITY_DENIED, got %v", err)
+	}
+	id.capabilities = "exec"
+	if err := g.checkCapability(id, "exec", decl.Declaration.Actions[0].Name); err != nil {
+		t.Fatalf("exec-capability token should pass: %v", err)
+	}
+	// ui 能力隐含放行：无声明的令牌可以调 echo 动作。
+	if err := g.checkCapability(id, "echo", "echo"); err != nil {
+		t.Fatalf("ui capability should be implicit: %v", err)
+	}
+	id.capabilities = ""
+	if err := g.checkCapability(id, "echo", "echo"); err != nil {
+		t.Fatalf("ui capability should be implicit for plain token: %v", err)
+	}
+}
+
+func TestParseCapabilities(t *testing.T) {
+	if caps, err := parseCapabilities(""); err != nil || len(caps) != 0 {
+		t.Fatalf("empty: %v %v", caps, err)
+	}
+	caps, err := parseCapabilities("exec,raw,exec")
+	if err != nil || strings.Join(caps, ",") != "exec,raw" {
+		t.Fatalf("dedupe: %v %v", caps, err)
+	}
+	if _, err := parseCapabilities("ui"); err == nil {
+		t.Fatal("ui must not be declarable")
+	}
+	if _, err := parseCapabilities("exec;drop"); err == nil {
+		t.Fatal("unknown capability must be rejected")
+	}
+	if _, err := parseCapabilities(" exec"); err == nil {
+		t.Fatal("whitespace must be rejected")
+	}
+}
+
+// 审计打码：exec 调用的 secrets 真值只存 HMAC，argv 明文保留；同值同 HMAC、
+// 异值异 HMAC；非 exec 动作原样存储。
+func TestAuditParamsMasksExecSecrets(t *testing.T) {
+	h := startGateway(t)
+	g := h.g
+	params := json.RawMessage(`{"argv":["curl","-u","user:aru-secret:pw"],"secrets":{"pw":"hunter2"}}`)
+	out, err := g.auditParams("exec", "exec", params)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out, "hunter2") {
+		t.Fatalf("secret value leaked into audit params: %s", out)
+	}
+	if !strings.Contains(out, `"argv":["curl","-u","user:aru-secret:pw"]`) {
+		t.Fatalf("argv not kept in plaintext: %s", out)
+	}
+	var m struct {
+		Secrets map[string]string `json:"secrets"`
+	}
+	if err := json.Unmarshal([]byte(out), &m); err != nil {
+		t.Fatal(err, out)
+	}
+	if !strings.HasPrefix(m.Secrets["pw"], "hmac:") {
+		t.Fatalf("secret not replaced by hmac: %s", out)
+	}
+	again, _ := g.auditParams("exec", "exec", params)
+	var m2 struct {
+		Secrets map[string]string `json:"secrets"`
+	}
+	_ = json.Unmarshal([]byte(again), &m2)
+	if m2.Secrets["pw"] != m.Secrets["pw"] {
+		t.Fatal("same secret must map to same hmac")
+	}
+	other, _ := g.auditParams("exec", "exec", json.RawMessage(`{"argv":["x"],"secrets":{"pw":"different"}}`))
+	var m3 struct {
+		Secrets map[string]string `json:"secrets"`
+	}
+	_ = json.Unmarshal([]byte(other), &m3)
+	if m3.Secrets["pw"] == m.Secrets["pw"] {
+		t.Fatal("different secrets must map to different hmacs")
+	}
+	echo, err := g.auditParams("echo", "echo", json.RawMessage(`{"message":"hunter2"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(echo, "hunter2") {
+		t.Fatal("non-exec params must be stored verbatim")
+	}
+}
+
+// WebBridge 的 evaluate 声明为 raw 能力，声明在 browser:* 模板上：穿过真实
+// 入口 POST /v1/calls，无 raw 能力的令牌调用 browser:<profile> 实例资源时
+// 必须按模板命中动作声明并返回 CAPABILITY_DENIED（不能被默认 ui 绕过）。
+// 改坏 capabilityOf 的模板命中会红。
+func TestWebBridgeEvaluateRequiresRawCapability(t *testing.T) {
+	h := startGateway(t)
+	// 两个令牌同 user：一个只有 ui 场景（无 raw），一个声明 raw；白名单都
+	// 覆盖 browser:default 实例资源。
+	noRaw := h.createAgentWithCaps(t, "", "mac1:browser:default")
+	withRaw := h.createAgentWithCaps(t, "raw", "mac2:browser:default")
+	lNoRaw := h.insertLeaseForToken(t, noRaw, "mac1", "browser:default")
+	lRaw := h.insertLeaseForToken(t, withRaw, "mac2", "browser:default")
+
+	callReq := func(leaseID, callID string) map[string]any {
+		return map[string]any{
+			"call_id":  callID,
+			"lease_id": leaseID,
+			"resource": "browser:default",
+			"tool":     "evaluate",
+			"params":   map[string]any{"expression": "1+1"},
+		}
+	}
+	raw := h.do(t, noRaw, "POST", "/v1/calls", callReq(lNoRaw.ID, "c_wb_raw"), http.StatusBadRequest)
+	if !strings.Contains(string(raw), proto.CAPABILITY_DENIED) {
+		t.Fatalf("evaluate without raw capability: want CAPABILITY_DENIED, got %s", raw)
+	}
+	// 有 raw 能力的令牌过能力闸（卡在节点不在线的 DEVICE_UNAVAILABLE），
+	// 证明拒绝来自能力缺失而不是动作或资源不合法。
+	h.do(t, withRaw, "POST", "/v1/calls", callReq(lRaw.ID, "c_wb_ok"), http.StatusServiceUnavailable)
+}

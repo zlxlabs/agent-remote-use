@@ -473,6 +473,8 @@ type callRow struct {
 	Status     string
 	Result     sql.NullString
 	Err        sql.NullString
+	// CreatedAt 是接收时刻的 Unix 秒（evidence 操作列表的时间戳）。
+	CreatedAt int64
 }
 
 func (g *Gateway) insertCall(c callRow) error {
@@ -485,11 +487,11 @@ func (g *Gateway) insertCall(c callRow) error {
 
 func (g *Gateway) getCall(tokenID, callID string) (*callRow, error) {
 	row := g.db.QueryRow(
-		`SELECT token_id, call_id, dispatch_id, params_hash, lease_id, device, resource, tool, params, status, result, error FROM calls WHERE token_id = ? AND call_id = ?`,
+		`SELECT token_id, call_id, dispatch_id, params_hash, lease_id, device, resource, tool, params, status, result, error, created_at FROM calls WHERE token_id = ? AND call_id = ?`,
 		tokenID, callID,
 	)
 	var c callRow
-	if err := row.Scan(&c.TokenID, &c.CallID, &c.DispatchID, &c.ParamsHash, &c.LeaseID, &c.Device, &c.Resource, &c.Tool, &c.Params, &c.Status, &c.Result, &c.Err); err != nil {
+	if err := row.Scan(&c.TokenID, &c.CallID, &c.DispatchID, &c.ParamsHash, &c.LeaseID, &c.Device, &c.Resource, &c.Tool, &c.Params, &c.Status, &c.Result, &c.Err, &c.CreatedAt); err != nil {
 		if err == sql.ErrNoRows {
 			return nil, nil
 		}
@@ -508,15 +510,100 @@ func (g *Gateway) updateCall(tokenID, callID, status, result, errText string) er
 	return err
 }
 
-// updateCallByDispatch 按 dispatch_id 把仍是 RESULT_UNKNOWN 的调用更新为真实结果
-// 或 LOST。返回是否更新；无行或已终态时不覆盖。用于节点断连重连后上报的结果：
-// RESULT_UNKNOWN 不是终态，节点上报后变成真实结果。
+// listCallsByLease 返回租约名下的全部调用行（evidence 导出的操作列表）。
+func (g *Gateway) listCallsByLease(leaseID string) ([]*callRow, error) {
+	rows, err := g.db.Query(
+		`SELECT token_id, call_id, dispatch_id, params_hash, lease_id, device, resource, tool, params, status, result, error, created_at
+		 FROM calls WHERE lease_id = ? ORDER BY created_at, call_id`, leaseID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*callRow
+	for rows.Next() {
+		var c callRow
+		if err := rows.Scan(&c.TokenID, &c.CallID, &c.DispatchID, &c.ParamsHash, &c.LeaseID, &c.Device, &c.Resource, &c.Tool, &c.Params, &c.Status, &c.Result, &c.Err, &c.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, &c)
+	}
+	return out, rows.Err()
+}
+
+// listFilesByLease 返回绑定到租约的文件元数据（evidence 导出的文件清单：
+// 上传 SHA-256、产物、结果文件）。字节由 evidence 流式附在 tar 里。
+func (g *Gateway) listFilesByLease(leaseID string) ([]*fileRow, error) {
+	rows, err := g.db.Query(
+		`SELECT id, user_id, name, sha256, size, executable, device, resource, lease_id, kind, created_at, expire_at
+		 FROM files WHERE lease_id = ? ORDER BY created_at, id`, leaseID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*fileRow
+	for rows.Next() {
+		var f fileRow
+		var exec int
+		if err := rows.Scan(&f.ID, &f.UserID, &f.Name, &f.SHA256, &f.Size, &exec, &f.Device, &f.Resource, &f.LeaseID, &f.Kind, &f.CreatedAt, &f.ExpireAt); err != nil {
+			return nil, err
+		}
+		f.Executable = exec != 0
+		out = append(out, &f)
+	}
+	return out, rows.Err()
+}
+
+// previousLeaseOfResource 查同设备同资源上早于指定租约的最新一条租约，
+// 供 evidence 标注「上一租约是否正常结束」（released_at 非空即正常）。
+func (g *Gateway) previousLeaseOfResource(leaseID, device, resource string, createdBefore int64) (*lease.Lease, error) {
+	leases, err := g.queryLeases(
+		`WHERE device = ? AND id != ? AND created_at <= ? ORDER BY created_at DESC, id DESC LIMIT 1`,
+		device, leaseID, createdBefore,
+	)
+	if err != nil {
+		return nil, err
+	}
+	for _, l := range leases {
+		for _, rh := range l.Resources {
+			if rh.Name == resource {
+				return l, nil
+			}
+		}
+	}
+	return nil, nil
+}
+
+// cancelRunningCall 条件取消：只在调用仍 RUNNING 时标 FAILED(CANCELED)，
+// 结果已落库（终态）后不覆盖。返回是否命中。唯一消费者是 call cancel 端点。
+func (g *Gateway) cancelRunningCall(tokenID, callID string) (bool, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	res, err := g.db.Exec(
+		`UPDATE calls SET status = ?, result = NULL, error = ? WHERE token_id = ? AND call_id = ? AND status = ?`,
+		proto.CallFailed, "CANCELED", tokenID, callID, proto.CallRunning,
+	)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return n > 0, nil
+}
+
+// updateCallByDispatch 按 dispatch_id 把「结果未落库」的调用更新为真实结果
+// 或 LOST：RESULT_UNKNOWN（网关放弃等待）与 RUNNING（wait=false 异步发起，
+// MCP device_exec）都视为未落。返回是否更新；无行或已终态时不覆盖。用于
+// 节点断连重连后上报的结果：RESULT_UNKNOWN 不是终态，节点上报后变成真实结果。
 func (g *Gateway) updateCallByDispatch(dispatchID, status, result, errText string) (bool, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	res, err := g.db.Exec(
-		`UPDATE calls SET status = ?, result = ?, error = ? WHERE dispatch_id = ? AND status = ?`,
-		status, nullIfEmpty(result), nullIfEmpty(errText), dispatchID, proto.CallUnknown,
+		`UPDATE calls SET status = ?, result = ?, error = ? WHERE dispatch_id = ? AND status IN (?, ?)`,
+		status, nullIfEmpty(result), nullIfEmpty(errText), dispatchID, proto.CallUnknown, proto.CallRunning,
 	)
 	if err != nil {
 		return false, err
