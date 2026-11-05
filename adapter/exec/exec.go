@@ -148,6 +148,16 @@ func (a *Adapter) run(p *execdecl.Internal, timeout time.Duration) ([]byte, erro
 		stdoutChildW.Close()
 		return nil, proto.NewError(proto.INTERNAL, "stderr pipe: "+err.Error())
 	}
+	// 读端只关一次：正常路径在复制结束后关（否则每次调用漏两个 fd），
+	// 强收路径在宽限期到点先关（EOF 永远不来）；两条路径汇合后二次调用
+	// 是空操作，不存在重复关或重复关错误被吞。
+	var closeReadEndsOnce sync.Once
+	closeReadEnds := func() {
+		closeReadEndsOnce.Do(func() {
+			_ = stdoutR.Close()
+			_ = stderrR.Close()
+		})
+	}
 	cmd.Stdout = stdoutChildW
 	cmd.Stderr = stderrChildW
 
@@ -163,10 +173,9 @@ func (a *Adapter) run(p *execdecl.Internal, timeout time.Duration) ([]byte, erro
 	rp := &runningProc{leaseID: p.LeaseID, cancel: terminate, done: make(chan struct{})}
 
 	if err := cmd.Start(); err != nil {
-		stdoutR.Close()
 		stdoutChildW.Close()
-		stderrR.Close()
 		stderrChildW.Close()
+		closeReadEnds()
 		return nil, proto.NewError(proto.INTERNAL, "start process: "+err.Error())
 	}
 	// 父进程侧写端即关：子进程持自己继承的 fd。
@@ -184,8 +193,7 @@ func (a *Adapter) run(p *execdecl.Internal, timeout time.Duration) ([]byte, erro
 	}()
 	if err := starter.afterStart(cmd); err != nil {
 		terminate()
-		stdoutR.Close()
-		stderrR.Close()
+		closeReadEnds()
 		copiers.Wait()
 		return nil, err
 	}
@@ -237,10 +245,11 @@ func (a *Adapter) run(p *execdecl.Internal, timeout time.Duration) ([]byte, erro
 		graceTimer.Stop()
 	case <-graceTimer.C:
 		proto.Log(p.DispatchID, p.LeaseID, "-", "exec stdio copy did not finish within grace; closing read ends")
-		stdoutR.Close()
-		stderrR.Close()
+		closeReadEnds()
 		<-stdioDone
 	}
+	// 正常路径也必须关读端：复制 goroutine 因 EOF 退出后 fd 不会自行关闭。
+	closeReadEnds()
 	_ = stdoutW.close()
 	_ = stderrW.close()
 	defer func() {
