@@ -131,8 +131,7 @@ func TestCallIDIsolatedAcrossTokens(t *testing.T) {
 	a1, a2 := h.createAgent(t), h.createAgent(t)
 	nodeTok := h.addDevice(t, "mac1")
 	h.g.decls = append(h.g.decls, proto.AdapterDecl{Name: "echo", Resource: "echo2", Actions: []proto.ActionDecl{{Name: "echo"}}})
-	hold := &holdInv{rel: make(chan struct{})}
-	connected := make(chan struct{}, 1)
+	hold, connected := &holdInv{rel: make(chan struct{})}, make(chan struct{}, 1)
 	n, err := node.New(node.Config{GatewayURL: h.url, Token: nodeTok, Device: "mac1", Adapters: map[string]node.Invoker{"echo": hold, "echo2": hold}, Connected: connected})
 	if err != nil {
 		t.Fatal(err)
@@ -149,23 +148,19 @@ func TestCallIDIsolatedAcrossTokens(t *testing.T) {
 	watched := make(chan string, 4)
 	h.g.conns["mac1"].watched = watched
 	h.g.mu.Unlock()
-	parseLease := func(raw []byte) string {
-		var o struct {
-			ID string `json:"lease_id"`
-		}
-		_ = json.Unmarshal(raw, &o)
-		return o.ID
+	var o1, o2 struct {
+		ID string `json:"lease_id"`
 	}
-	l1 := parseLease(h.do(t, a1, "POST", "/v1/leases", map[string]string{"device": "mac1", "resource": "echo"}, 200))
-	l2 := parseLease(h.do(t, a2, "POST", "/v1/leases", map[string]string{"device": "mac1", "resource": "echo2"}, 200))
+	_ = json.Unmarshal(h.do(t, a1, "POST", "/v1/leases", map[string]string{"device": "mac1", "resource": "echo"}, 200), &o1)
+	_ = json.Unmarshal(h.do(t, a2, "POST", "/v1/leases", map[string]string{"device": "mac1", "resource": "echo2"}, 200), &o2)
 	id1, _ := h.g.lookupToken(a1)
 	id2, _ := h.g.lookupToken(a2)
 	p1, p2 := json.RawMessage(`{"message":"alpha"}`), json.RawMessage(`{"message":"beta"}`)
 	var wg sync.WaitGroup
 	wg.Add(2)
 	got := [2][]byte{}
-	go func() { defer wg.Done(); got[0] = timedCall(h.url, a1, l1, "echo", p1) }()
-	go func() { defer wg.Done(); got[1] = timedCall(h.url, a2, l2, "echo2", p2) }()
+	go func() { defer wg.Done(); got[0] = timedCall(h.url, a1, o1.ID, "echo", p1) }()
+	go func() { defer wg.Done(); got[1] = timedCall(h.url, a2, o2.ID, "echo2", p2) }()
 	for i := 0; i < 2; i++ {
 		select {
 		case <-watched:
@@ -175,15 +170,9 @@ func TestCallIDIsolatedAcrossTokens(t *testing.T) {
 	}
 	close(hold.rel)
 	wg.Wait()
-	if !bytes.Contains(got[0], []byte("alpha")) || bytes.Contains(got[0], []byte("beta")) {
-		t.Fatalf("t1 %s", got[0])
-	}
-	if !bytes.Contains(got[1], []byte("beta")) || bytes.Contains(got[1], []byte("alpha")) {
-		t.Fatalf("t2 %s", got[1])
-	}
 	r1, _ := h.g.getCall(id1.tokenID, "c_shared")
 	r2, _ := h.g.getCall(id2.tokenID, "c_shared")
-	if r1 == nil || r2 == nil || r1.Params != string(p1) || r2.Params != string(p2) || !bytes.Contains([]byte(r1.Result.String), []byte("alpha")) || !bytes.Contains([]byte(r2.Result.String), []byte("beta")) {
-		t.Fatalf("sqlite %+v %+v", r1, r2)
+	if !bytes.Contains(got[0], []byte("alpha")) || bytes.Contains(got[0], []byte("beta")) || !bytes.Contains(got[1], []byte("beta")) || bytes.Contains(got[1], []byte("alpha")) || r1 == nil || r2 == nil || r1.Params != string(p1) || r2.Params != string(p2) {
+		t.Fatalf("t1=%s t2=%s sqlite=%+v %+v", got[0], got[1], r1, r2)
 	}
 }

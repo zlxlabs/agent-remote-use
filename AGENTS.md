@@ -25,7 +25,7 @@ agent-remote-use 是 tailnet 内的薄网关，让多个 Agent 安全共用多�
 - `node`：节点与调用流水线（authorize / prepare / invoke / finish 各一文件）。
 - `client`：HTTP 客户端与操作表；CLI 从表生成命令。
 - `lease`：纯逻辑，不依赖网络和 SQLite，时钟可注入。
-- `adapter/echo`：回显适配器；声明在 `adapter/echo/decl`，执行代码只给节点用。
+- `adapter/echo`：回显适配器；声明在 `adapter/echo/decl`，执行代码只给节点用。加适配器只需新增 `adapter/<名>/`、`gateway/decl_<名>.go`、`node/adapter_<名>.go`（init 注册），不要改 `gateway.go` / `node.go` 的适配器列表。
 - `docs/designs/`：设计文档。
 - `docs/ref/`：调研材料，只作参考，不是契约。
 - `.github/workflows/`：gate-hub 生成的门禁调用方，不手改，变更走 gate-hub。

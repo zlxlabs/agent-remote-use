@@ -18,7 +18,7 @@ const (
 	CallRunning   = "RUNNING"
 	CallSucceeded = "SUCCEEDED"
 	CallFailed    = "FAILED"
-	CallUnknown   = "RESULT_UNKNOWN"
+	CallUnknown   = RESULT_UNKNOWN
 
 	KindAdmin = "admin"
 	KindAgent = "agent"
