@@ -103,6 +103,9 @@ func handleCall(g *Gateway, id *identity, w http.ResponseWriter, r *http.Request
 		Resource string          `json:"resource"`
 		Tool     string          `json:"tool"`
 		Params   json.RawMessage `json:"params"`
+		// Wait=false 时下发后立即返回 RUNNING（MCP device_exec 长调用），
+		// Agent 用 call result 轮询；默认 true 阻塞等结果。
+		Wait *bool `json:"wait"`
 	}
 	if err := readJSON(r, &req); err != nil {
 		writeErr(w, err)
@@ -116,7 +119,7 @@ func handleCall(g *Gateway, id *identity, w http.ResponseWriter, r *http.Request
 		writeErr(w, proto.NewError(proto.BAD_REQUEST, "unknown tool"))
 		return
 	}
-	resp, err := g.dispatchCall(r.Context(), id, req.CallID, req.LeaseID, req.Resource, req.Tool, req.Params)
+	resp, err := g.dispatchCall(r.Context(), id, req.Wait == nil || *req.Wait, req.CallID, req.LeaseID, req.Resource, req.Tool, req.Params)
 	if err != nil {
 		writeErr(w, err)
 		return

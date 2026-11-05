@@ -30,7 +30,21 @@ type Op struct {
 	// Positional 是可选的单个位置参数名（如 `aru file put <路径>`），
 	// 命中后塞进 args 再交给 Run；设计 CLI 允许 flag 写在位置参数之后。
 	Positional string
-	Run        func(*Env, map[string]string) error
+	// ArgsName 非空时，flag 解析后的剩余参数（含 -- 终止符之后的全部）
+	// 以 \x00 连接塞进 args[ArgsName]，供变长参数的操作（aru exec 的 argv）。
+	ArgsName string
+	Run      func(*Env, map[string]string) error
+}
+
+// multiValue 累计可重复 flag 的每次出现（--secret-arg name=value），
+// 以 \x00 连接。唯一消费者是 exec 的 --secret-arg（真值可含任意字符）。
+type multiValue struct{ parts []string }
+
+func (m *multiValue) String() string { return strings.Join(m.parts, "\x00") }
+
+func (m *multiValue) Set(v string) error {
+	m.parts = append(m.parts, v)
+	return nil
 }
 
 var table []Op
@@ -87,12 +101,17 @@ func RunCLI(args []string) int {
 	token := fs.String("token", os.Getenv("ARU_TOKEN"), "")
 	vals := make(map[string]*string)
 	bools := make(map[string]*bool)
+	multis := make(map[string]*multiValue)
 	for _, p := range op.Params {
-		if p.Schema == "bool" {
+		switch p.Schema {
+		case "bool":
 			bools[p.Name] = fs.Bool(p.Flag, false, "")
-			continue
+		case "multi":
+			multis[p.Name] = &multiValue{}
+			fs.Var(multis[p.Name], p.Flag, "")
+		default:
+			vals[p.Name] = fs.String(p.Flag, "", "")
 		}
-		vals[p.Name] = fs.String(p.Flag, "", "")
 	}
 	if err := fs.Parse(filtered); err != nil {
 		return 2
@@ -105,13 +124,21 @@ func RunCLI(args []string) int {
 	}
 	got := make(map[string]string)
 	for _, p := range op.Params {
-		if p.Schema == "bool" {
+		switch p.Schema {
+		case "bool":
 			if *bools[p.Name] {
 				got[p.Name] = "1"
 			}
-			continue
+		case "multi":
+			if s := multis[p.Name].String(); s != "" {
+				got[p.Name] = s
+			}
+		default:
+			got[p.Name] = *vals[p.Name]
 		}
-		got[p.Name] = *vals[p.Name]
+	}
+	if op.ArgsName != "" {
+		got[op.ArgsName] = strings.Join(fs.Args(), "\x00")
 	}
 	fillEnvDefaults(got)
 	for _, p := range op.Params {
