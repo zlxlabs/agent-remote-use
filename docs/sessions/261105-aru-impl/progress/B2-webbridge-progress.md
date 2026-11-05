@@ -13,3 +13,10 @@
 - 本段结论：桌面与 WebBridge 的租约 session 绑定改为按资源前缀注册；`node/adapter_desktop.go` 不再出现 WebBridge 专属分支，profile binder 在 WebBridge 适配器 init 注册。
 - 关键决策与已否决方案：用同一注册表服务 desktop 与 browser 两个消费者，避免继续在共用节点分发函数里堆适配器条件分支。
 - 下一步唯一动作：重跑 `make lint test`、scope check 并提交该修正。
+
+## 2026-11-05 独立部分提交并等待跨卡集成
+
+- 当前阶段：blocked（已提交可独立验证部分）
+- 本段结论：session binder 注册表修正已提交；`make lint test` 退出码 0、scope check 通过、远端分支已确认包含提交，测试后没有 fake WebBridge 守护进程残留。Gateway profile 通配和进程丢失后的租约隔离仍未完成。
+- 关键决策与已否决方案：scope seq=2 被拒，原因是 `gateway/gateway.go`、`node/node.go`、`proto/protocol.go` 由 A2 占用且租约丢失回收依赖 A2；遵循 delegate 指示，不跨卡改写。
+- 下一步唯一动作：等待 #10 合并后由主脑 resume 并重新授权跨网关故障回收集成。
