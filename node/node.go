@@ -293,14 +293,13 @@ func toWS(httpURL, path string) (string, error) {
 	return u.String(), nil
 }
 
-func Run(gatewayURL, token, device, dataDir string, enableEcho bool, desktopBin string) error {
+func Run(gatewayURL, token, device, dataDir string, enableEcho bool) error {
 	n, err := New(Config{
 		GatewayURL: gatewayURL,
 		Token:      token,
 		Device:     device,
 		DataDir:    dataDir,
 		EnableEcho: enableEcho,
-		DesktopBin: desktopBin,
 	})
 	if err != nil {
 		return err

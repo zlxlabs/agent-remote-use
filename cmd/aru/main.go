@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -88,7 +89,19 @@ func runNode(args []string) int {
 		if err := fs.Parse(args[1:]); err != nil {
 			return 2
 		}
-		if err := node.Run(*gw, *token, *device, *dataDir, *enableEcho, *desktopBin); err != nil {
+		n, err := node.New(node.Config{
+			GatewayURL: *gw,
+			Token:      *token,
+			Device:     *device,
+			DataDir:    *dataDir,
+			EnableEcho: *enableEcho,
+			DesktopBin: *desktopBin,
+		})
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err.Error())
+			return 1
+		}
+		if err := n.Run(context.Background()); err != nil {
 			fmt.Fprintln(os.Stderr, err.Error())
 			return 1
 		}
