@@ -12,8 +12,10 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/zlxlabs/agent-remote-use/lease"
 	"github.com/zlxlabs/agent-remote-use/proto"
@@ -74,11 +76,31 @@ type Gateway struct {
 	queue     []*queueEntry
 	heartStop chan struct{}
 	sweepStop chan struct{}
+
+	// leaseSeqs 是每设备会话内单调递增的租约更新序号（hello 时清零，
+	// 节点新会话 resetLeases 同步清零）；callTimeout 是服务端调用超时
+	// （调用语义默认 60 秒，ARU_CALL_TIMEOUT 秒可覆盖，供部署与 e2e 调整）。
+	leaseSeqs   map[string]int64
+	callTimeout time.Duration
 }
 
 func hashToken(token string) string {
 	s := sha256.Sum256([]byte(token))
 	return hex.EncodeToString(s[:])
+}
+
+// callTimeoutFromEnv 读 ARU_CALL_TIMEOUT（秒）作为服务端调用超时；
+// 未设置时用调用语义默认 60 秒；已设置但非法或超过服务端上限返回错误，
+// 网关启动失败——不做静默回退。
+func callTimeoutFromEnv() (time.Duration, error) {
+	if v := os.Getenv("ARU_CALL_TIMEOUT"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n <= 0 || time.Duration(n) > proto.MaxCallTimeout/time.Second {
+			return 0, proto.NewError(proto.BAD_REQUEST, "ARU_CALL_TIMEOUT must be a positive integer within the supported limit, got "+v)
+		}
+		return time.Duration(n) * time.Second, nil
+	}
+	return 60 * time.Second, nil
 }
 
 func Open(dataDir string, clock lease.Clock) (*Gateway, error) {
@@ -100,6 +122,11 @@ func Open(dataDir string, clock lease.Clock) (*Gateway, error) {
 		_ = db.Close()
 		return nil, err
 	}
+	callTimeout, err := callTimeoutFromEnv()
+	if err != nil {
+		_ = db.Close()
+		return nil, err
+	}
 	g := &Gateway{
 		db:           db,
 		clock:        clock,
@@ -107,6 +134,8 @@ func Open(dataDir string, clock lease.Clock) (*Gateway, error) {
 		storageLimit: proto.DefaultStorageLimit,
 		conns:        make(map[string]*wsSession),
 		decls:        append([]proto.AdapterDecl(nil), declRegistry...),
+		leaseSeqs:    make(map[string]int64),
+		callTimeout:  callTimeout,
 	}
 	// 停机顺延必须在服务可用前完成；心跳与过期清扫随后启动。
 	g.recoverLeases()

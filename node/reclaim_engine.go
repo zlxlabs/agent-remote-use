@@ -1,0 +1,401 @@
+package node
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"time"
+
+	"github.com/zlxlabs/agent-remote-use/proto"
+)
+
+// inflightCall 是一次已通过租约校验的调用；启动上游（started）与进入回收
+// 用 opsMu 互斥：启动前被回收标记的调用不再启动上游，返回 LEASE_EXPIRED。
+type inflightCall struct {
+	dispatchID string
+	leaseID    string
+	resource   string
+	tool       string
+	started    bool
+	canceled   bool
+	done       chan struct{}
+}
+
+// SessionCleaner 由有会话概念的适配器实现（WebBridge 的 close_session；
+// 第二个消费者）。回收与 clear 时节点对资源调用一次清理。
+type SessionCleaner interface {
+	CleanupSession(leaseID, resource string) error
+}
+
+func cleanerFor(inv Invoker) SessionCleaner {
+	c, _ := inv.(SessionCleaner)
+	return c
+}
+
+// beginInflight 在锁内复核租约并登记在途调用；与回收互斥。
+// 复核内容与 authorizeStage 相同：租约存在、设备匹配、持有资源、倒计时未到点。
+func (n *Node) beginInflight(env *callEnv) error {
+	n.opsMu.Lock()
+	defer n.opsMu.Unlock()
+	if n.reclaiming[env.LeaseID] {
+		return proto.NewError(proto.LEASE_EXPIRED, "lease is being reclaimed")
+	}
+	l, ok := n.lookupLease(env.LeaseID)
+	if !ok || l.wire.Device != env.Device || !wireHolds(&l.wire, env.Resource) {
+		return proto.NewError(proto.LEASE_EXPIRED, "lease not valid on node")
+	}
+	if !l.expiry.IsZero() && !n.now().Before(l.expiry) {
+		return proto.NewError(proto.LEASE_EXPIRED, "lease countdown elapsed")
+	}
+	n.inflight[env.DispatchID] = &inflightCall{
+		dispatchID: env.DispatchID,
+		leaseID:    env.LeaseID,
+		resource:   env.Resource,
+		tool:       env.Tool,
+		done:       make(chan struct{}),
+	}
+	return nil
+}
+
+// markStarted 在锁内核对未被回收取消后标记上游即将启动。
+// 被取消的调用不再启动上游，返回 LEASE_EXPIRED。
+func (n *Node) markStarted(dispatchID string) error {
+	n.opsMu.Lock()
+	defer n.opsMu.Unlock()
+	ic, ok := n.inflight[dispatchID]
+	if !ok {
+		return proto.NewError(proto.INTERNAL, "inflight call missing")
+	}
+	if ic.canceled {
+		return proto.NewError(proto.LEASE_EXPIRED, "reclaim canceled call before upstream start")
+	}
+	ic.started = true
+	return nil
+}
+
+func (n *Node) finishInflight(dispatchID string) {
+	n.opsMu.Lock()
+	ic, ok := n.inflight[dispatchID]
+	if ok {
+		delete(n.inflight, dispatchID)
+	}
+	n.opsMu.Unlock()
+	if ok {
+		close(ic.done)
+	}
+}
+
+// drainInflight 等待在途调用结束，最多 drainTimeout（生产 30 秒，测试可注入）。
+// 计时器在全部调用间共享。
+func (n *Node) drainInflight(pending []*inflightCall) bool {
+	if len(pending) == 0 {
+		return true
+	}
+	timer := time.NewTimer(n.drainTimeout())
+	defer timer.Stop()
+	for _, ic := range pending {
+		select {
+		case <-ic.done:
+		case <-timer.C:
+			return false
+		}
+	}
+	return true
+}
+
+func (n *Node) drainTimeout() time.Duration {
+	if n.cfg.DrainTimeout > 0 {
+		return n.cfg.DrainTimeout
+	}
+	return 30 * time.Second
+}
+
+func (n *Node) abortGrace() time.Duration {
+	if n.cfg.AbortGrace > 0 {
+		return n.cfg.AbortGrace
+	}
+	return 5 * time.Second
+}
+
+// runningInflight 返回 pending 中已启动且未返回的调用。
+func runningInflight(pending []*inflightCall) []*inflightCall {
+	var out []*inflightCall
+	for _, ic := range pending {
+		select {
+		case <-ic.done:
+			continue
+		default:
+		}
+		if ic.started {
+			out = append(out, ic)
+		}
+	}
+	return out
+}
+
+// abortable 报告动作是否被适配器声明为可中止。
+func (n *Node) abortable(resource, tool string) bool {
+	for _, d := range n.cfg.Decls {
+		if d.Resource != resource {
+			continue
+		}
+		for _, a := range d.Actions {
+			if a.Name == tool {
+				return a.Abortable
+			}
+		}
+	}
+	return false
+}
+
+// abortPending 实现回收的中止分支：等待超时后仍有 HTTP 上游未结束时，
+// 若全部是适配器声明可中止的动作，先执行 close_session（适配器清理）再等
+// abortGrace（生产 5 秒）；全部返回则继续回收，否则无法确认已停止，进隔离。
+func (n *Node) abortPending(leaseID string, pending []*inflightCall) (aborted []*inflightCall, ok bool) {
+	running := runningInflight(pending)
+	if len(running) == 0 {
+		return nil, true
+	}
+	for _, ic := range running {
+		if !n.abortable(ic.resource, ic.tool) {
+			return nil, false
+		}
+	}
+	byResource := make(map[string]bool)
+	for _, ic := range running {
+		byResource[ic.resource] = true
+	}
+	for r := range byResource {
+		inv, has := n.invoker(r)
+		if !has {
+			return nil, false
+		}
+		cleaner := cleanerFor(inv)
+		if cleaner == nil {
+			return nil, false
+		}
+		if err := cleaner.CleanupSession(leaseID, r); err != nil {
+			return nil, false
+		}
+	}
+	timer := time.NewTimer(n.abortGrace())
+	defer timer.Stop()
+	for _, ic := range running {
+		select {
+		case <-ic.done:
+		case <-timer.C:
+			return nil, false
+		}
+	}
+	return running, true
+}
+
+// leaseProc 是 lease.json 落盘的进程归属信息：PID 与进程启动时间都匹配才终止。
+type leaseProc struct {
+	PID       int    `json:"pid"`
+	StartTime string `json:"start_time"`
+}
+
+// terminateLeaseProcs 终止租约目录内 lease.json 声明的进程组。
+// PID 与进程启动时间都匹配才终止；PID 已不存在视为已自行退出；
+// 无法确认归属（平台不支持、信息损坏、启动时间不匹配）不杀，返回错误进隔离。
+func (n *Node) terminateLeaseProcs(leaseID string) error {
+	if n.cfg.DataDir == "" {
+		return nil
+	}
+	path := filepath.Join(n.cfg.DataDir, "leases", leaseID, "lease.json")
+	b, err := os.ReadFile(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	var lp leaseProc
+	if err := json.Unmarshal(b, &lp); err != nil {
+		return fmt.Errorf("lease.json unreadable: %w", err)
+	}
+	if lp.PID <= 0 {
+		return nil
+	}
+	start, running, ok := procStartTime(lp.PID)
+	if !ok {
+		return proto.NewError(proto.INTERNAL, fmt.Sprintf("cannot confirm ownership of pid %d", lp.PID))
+	}
+	if !running {
+		return nil
+	}
+	if start != lp.StartTime {
+		return proto.NewError(proto.INTERNAL, fmt.Sprintf("pid %d reused (start time mismatch)", lp.PID))
+	}
+	return killProcessGroup(lp.PID)
+}
+
+// cleanupResource 跑适配器清理；无清理能力的适配器视为无步骤。
+func (n *Node) cleanupResource(leaseID, resource string) error {
+	inv, ok := n.invoker(resource)
+	if !ok {
+		return nil
+	}
+	cleaner := cleanerFor(inv)
+	if cleaner == nil {
+		return nil
+	}
+	return cleaner.CleanupSession(leaseID, resource)
+}
+
+// runReclaim 执行回收序列：拒绝新调用（锁内移除租约）、等在途最多
+// drainTimeout、超时走中止分支、终止进程树、适配器清理、删租约目录、
+// 健康检查，然后把结果回报网关。健康检查因设备级原因失败停在 draining。
+func (n *Node) runReclaim(msg proto.WSMessage, reply func(proto.WSMessage) error) {
+	leaseID := msg.LeaseID
+	partial := len(msg.Resources) > 0
+
+	n.opsMu.Lock()
+	n.reclaiming[leaseID] = true
+	n.mu.Lock()
+	entry, hadLease := n.leases[leaseID]
+	if hadLease {
+		delete(n.leases, leaseID)
+	}
+	n.mu.Unlock()
+	var pending []*inflightCall
+	for _, ic := range n.inflight {
+		if ic.leaseID != leaseID {
+			continue
+		}
+		if partial && !containsStr(msg.Resources, ic.resource) {
+			continue
+		}
+		if !ic.started {
+			ic.canceled = true
+		}
+		pending = append(pending, ic)
+	}
+	n.opsMu.Unlock()
+
+	status := proto.ReclaimOK
+	errMsg := ""
+	cleaned := make(map[string]bool)
+	abortedDispatchID := ""
+	if !n.drainInflight(pending) {
+		if aborted, ok := n.abortPending(leaseID, pending); !ok {
+			status = proto.ReclaimQuarantine
+			errMsg = "inflight calls did not return during reclaim"
+		} else {
+			// 中止分支已经跑过清理的资源不再重复跑（close_session 幂等，
+			// 但对已关闭会话重复调用只会留噪声证据）。
+			for _, ic := range aborted {
+				cleaned[ic.resource] = true
+				if abortedDispatchID == "" {
+					abortedDispatchID = ic.dispatchID
+				}
+			}
+		}
+	}
+	if status == proto.ReclaimOK && !partial {
+		if err := n.terminateLeaseProcs(leaseID); err != nil {
+			status = proto.ReclaimQuarantine
+			errMsg = err.Error()
+		}
+	}
+	if status == proto.ReclaimOK {
+		resources := msg.Resources
+		if !partial && entry != nil {
+			resources = entry.wire.Resources
+		}
+		for _, r := range resources {
+			if cleaned[r] {
+				continue
+			}
+			if err := n.cleanupResource(leaseID, r); err != nil {
+				status = proto.ReclaimQuarantine
+				errMsg = "adapter cleanup: " + err.Error()
+				break
+			}
+		}
+	}
+	if status == proto.ReclaimOK && !partial && n.cfg.DataDir != "" {
+		if err := os.RemoveAll(n.leaseDir(leaseID)); err != nil {
+			status = proto.ReclaimQuarantine
+			errMsg = "remove lease dir: " + err.Error()
+		}
+	}
+	if status == proto.ReclaimOK {
+		status, errMsg = n.healthCheck()
+	}
+
+	n.opsMu.Lock()
+	delete(n.reclaiming, leaseID)
+	n.opsMu.Unlock()
+
+	res := proto.WSMessage{
+		Type:       proto.WSReclaimResult,
+		Op:         msg.Reason,
+		LeaseID:    leaseID,
+		Device:     n.cfg.Device,
+		Resources:  msg.Resources,
+		DispatchID: abortedDispatchID,
+		Status:     status,
+		Error:      errMsg,
+	}
+	proto.Log("-", leaseID, n.cfg.Device, "reclaim done status="+status+" "+errMsg)
+	if err := reply(res); err != nil {
+		proto.Log("-", leaseID, n.cfg.Device, "reclaim_result write: "+err.Error())
+	}
+}
+
+// healthCheck 把设备探活映射为回收结果：设备级原因（锁屏、权限缺失、禁用）
+// 停在 draining，设备恢复后由网关触发重验；资源级失败（工具不可用）进隔离。
+func (n *Node) healthCheck() (string, string) {
+	r := n.evaluate()
+	switch r.Status {
+	case proto.DeviceOnline, "":
+		return proto.ReclaimOK, ""
+	case proto.DeviceToolUnavailable:
+		return proto.ReclaimQuarantine, "health check: " + r.Reason
+	default:
+		return proto.ReclaimDraining, "health check: " + r.Reason
+	}
+}
+
+// runClear 重新执行失败的回收步骤（适配器清理）与健康检查，逐资源回报。
+func (n *Node) runClear(msg proto.WSMessage, reply func(proto.WSMessage) error) {
+	status := proto.ReclaimOK
+	errMsg := ""
+	for _, r := range msg.Resources {
+		if msg.LeaseID != "" {
+			if err := n.cleanupResource(msg.LeaseID, r); err != nil {
+				status = proto.ReclaimQuarantine
+				errMsg = "adapter cleanup: " + err.Error()
+				break
+			}
+		}
+	}
+	if status == proto.ReclaimOK {
+		status, errMsg = n.healthCheck()
+	}
+	res := proto.WSMessage{
+		Type:      proto.WSReclaimResult,
+		Op:        "clear",
+		LeaseID:   msg.LeaseID,
+		Device:    n.cfg.Device,
+		Resources: msg.Resources,
+		Status:    status,
+		Error:     errMsg,
+	}
+	proto.Log("-", msg.LeaseID, n.cfg.Device, "clear done status="+status+" "+errMsg)
+	if err := reply(res); err != nil {
+		proto.Log("-", msg.LeaseID, n.cfg.Device, "reclaim_result write: "+err.Error())
+	}
+}
+
+func containsStr(list []string, s string) bool {
+	for _, v := range list {
+		if v == s {
+			return true
+		}
+	}
+	return false
+}

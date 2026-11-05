@@ -1,0 +1,454 @@
+package gateway
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/zlxlabs/agent-remote-use/adapter/echo"
+	"github.com/zlxlabs/agent-remote-use/node"
+	"github.com/zlxlabs/agent-remote-use/proto"
+)
+
+type slowInv struct {
+	enter chan struct{}
+	rel   chan struct{}
+	mu    sync.Mutex
+	calls int
+}
+
+func (s *slowInv) Invoke(string, []byte) ([]byte, error) {
+	s.mu.Lock()
+	s.calls++
+	s.mu.Unlock()
+	s.enter <- struct{}{}
+	<-s.rel
+	return []byte(`{"n":1}`), nil
+}
+
+func (s *slowInv) count() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.calls
+}
+
+// runNodeCustom 用自定义适配器/探针启动节点实例。
+func runNodeCustom(t *testing.T, h *harness, name, nodeTok string, adapters map[string]node.Invoker, probe *node.Probe) context.CancelFunc {
+	t.Helper()
+	connected := make(chan struct{}, 4)
+	n, err := node.New(node.Config{
+		GatewayURL: h.url,
+		Token:      nodeTok,
+		Device:     name,
+		Adapters:   adapters,
+		Probe:      probe,
+		Connected:  connected,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() { _ = n.Run(ctx) }()
+	t.Cleanup(cancel)
+	select {
+	case <-connected:
+	case <-time.After(10 * time.Second):
+		t.Fatal("node did not connect")
+	}
+	return cancel
+}
+
+// 反例 8 + 17（断线分支）：断线时在途调用返回 RESULT_UNKNOWN，不被重发
+// （假上游调用次数为 1）；RESULT_UNKNOWN 不是终态，节点上报后变成真实结果。
+func TestCallTimeoutUnknownNotResent(t *testing.T) {
+	h := startGateway(t)
+	h.g.callTimeout = 300 * time.Millisecond
+	nodeTok := h.addDevice(t, "mac1")
+	slow := &slowInv{enter: make(chan struct{}, 1), rel: make(chan struct{})}
+	runNodeCustom(t, h, "mac1", nodeTok, map[string]node.Invoker{"echo": slow}, nil)
+	a := h.createAgent(t, "mac1:echo")
+	l := leaseIDFrom(t, acquireBody(t, h, a, map[string]any{"device": "mac1", "resource": "echo", "ttl_seconds": 120}, http.StatusOK))
+
+	body := map[string]any{
+		"call_id": "c_disc", "lease_id": l, "resource": "echo", "tool": "echo",
+		"params": json.RawMessage(`{"m":"x"}`),
+	}
+	raw := h.do(t, a, "POST", "/v1/calls", body, http.StatusOK)
+	var resp struct {
+		Status string `json:"status"`
+		Error  string `json:"error"`
+	}
+	if err := json.Unmarshal(raw, &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.Status != proto.CallUnknown {
+		t.Fatalf("want RESULT_UNKNOWN got %s (%s)", resp.Status, raw)
+	}
+	if slow.count() != 1 {
+		t.Fatalf("upstream invoked %d times, want 1", slow.count())
+	}
+
+	// 同一调用 ID 重复提交：走去重记录，不重发（调用次数仍为 1）。
+	raw = h.do(t, a, "POST", "/v1/calls", body, http.StatusOK)
+	if err := json.Unmarshal(raw, &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.Status != proto.CallUnknown || slow.count() != 1 {
+		t.Fatalf("resend changed outcome: status=%s calls=%d", resp.Status, slow.count())
+	}
+
+	// RESULT_UNKNOWN 不是终态：上游返回后结果落库，call result 变真实结果。
+	close(slow.rel)
+	waitFor(t, "call row recovers to SUCCEEDED", func() bool {
+		var status string
+		if err := h.g.db.QueryRow(`SELECT status FROM calls WHERE token_id = (SELECT id FROM tokens WHERE kind='agent' LIMIT 1) AND call_id = 'c_disc'`).Scan(&status); err != nil {
+			return false
+		}
+		return status == proto.CallSucceeded
+	})
+	raw = h.do(t, a, "GET", "/v1/calls/c_disc", nil, http.StatusOK)
+	var got struct {
+		Status string          `json:"status"`
+		Result json.RawMessage `json:"result"`
+	}
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != proto.CallSucceeded || len(got.Result) == 0 {
+		t.Fatalf("call result want SUCCEEDED with result, got %s", raw)
+	}
+}
+
+// 节点重启（启动 ID 变更）：活跃租约判丢失走非正常回收；
+// RESULT_UNKNOWN 因节点缓存丢失定为终态 LOST；资源恢复可用。
+func TestBootChangeMarksLostAndRecovers(t *testing.T) {
+	h := startGateway(t)
+	h.g.callTimeout = 300 * time.Millisecond
+	nodeTok := h.addDevice(t, "mac1")
+	slow := &slowInv{enter: make(chan struct{}, 1), rel: make(chan struct{})}
+	stopNode := runNodeCustom(t, h, "mac1", nodeTok, map[string]node.Invoker{"echo": slow}, nil)
+	a := h.createAgent(t, "mac1:echo")
+	l := leaseIDFrom(t, acquireBody(t, h, a, map[string]any{"device": "mac1", "resource": "echo", "ttl_seconds": 300}, http.StatusOK))
+
+	// 在途调用期间节点消失：RESULT_UNKNOWN，租约仍进行中。
+	done := make(chan []byte, 1)
+	go func() {
+		done <- postCall(t, h.url, a, map[string]any{
+			"call_id": "c_lost", "lease_id": l, "resource": "echo", "tool": "echo",
+			"params": json.RawMessage(`{}`),
+		})
+	}()
+	<-slow.enter
+	stopNode()
+	select {
+	case raw := <-done:
+		var resp struct {
+			Status string `json:"status"`
+		}
+		if err := json.Unmarshal(raw, &resp); err != nil {
+			t.Fatal(err)
+		}
+		if resp.Status != proto.CallUnknown {
+			t.Fatalf("after node death want RESULT_UNKNOWN got %s", raw)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("call did not return RESULT_UNKNOWN")
+	}
+
+	// 节点重启：新启动 ID。网关判丢失、补发回收；缓存随进程丢失，LOST。
+	runNodeCustom(t, h, "mac1", nodeTok, map[string]node.Invoker{"echo": &echo.Adapter{}}, nil)
+	waitFor(t, "lease reclaimed after boot change", func() bool {
+		var pending any
+		var reason string
+		if err := h.g.db.QueryRow(`SELECT reclaim_pending_at, reclaim_reason FROM leases WHERE id = ?`, l).Scan(&pending, &reason); err != nil {
+			return false
+		}
+		// 回收完成后 pending 清空；回收前 reason=restart。
+		return pending == nil || reason == proto.ReclaimRestart
+	})
+	waitResourceClean(t, h, "mac1", "echo")
+	var status string
+	if err := h.g.db.QueryRow(`SELECT status FROM calls WHERE call_id = 'c_lost'`).Scan(&status); err != nil {
+		t.Fatal(err)
+	}
+	if status != proto.LOST {
+		t.Fatalf("call after node restart want LOST got %s", status)
+	}
+}
+
+// 强制回收（admin lease revoke）走同一回收序列：echo 资源恢复可用，
+// 桌面资源即使各步成功也进隔离（设计）。
+func TestRevokeForcesReclaim(t *testing.T) {
+	h := startGateway(t)
+	startNode(t, h, "mac1")
+	admin := h.admin
+	a := h.createAgent(t, "mac1:echo", "mac1:desktop", "mac1:browser:work")
+
+	le := leaseIDFrom(t, acquireBody(t, h, a, map[string]any{"device": "mac1", "resource": "echo", "ttl_seconds": 300}, http.StatusOK))
+	raw := h.do(t, admin, "POST", "/v1/admin/leases/revoke", map[string]string{"lease_id": le}, http.StatusOK)
+	if !bytes.Contains(raw, []byte(`"reclaim_pending":true`)) {
+		t.Fatalf("revoke should mark pending reclaim, got %s", raw)
+	}
+	// 回收完成后 pending 清空、资源恢复可用、重新可授。
+	waitFor(t, "revoke reclaim completes", func() bool {
+		var pending any
+		_ = h.g.db.QueryRow(`SELECT reclaim_pending_at FROM leases WHERE id = ?`, le).Scan(&pending)
+		return pending == nil
+	})
+	l2 := leaseIDFrom(t, acquireBody(t, h, a, map[string]any{"device": "mac1", "resource": "echo", "ttl_seconds": 300, "wait_seconds": 30}, http.StatusOK))
+	h.do(t, a, "POST", "/v1/leases/release", map[string]string{"lease_id": l2}, http.StatusOK)
+
+	// 桌面资源：强制回收成功也隔离（l2 归还的 echo 可能仍在 draining，
+	// 桌面与其互斥，--wait 排队等解除）。
+	ld := leaseIDFrom(t, acquireBody(t, h, a, map[string]any{"device": "mac1", "resource": "desktop", "ttl_seconds": 300, "wait_seconds": 30}, http.StatusOK))
+	h.do(t, admin, "POST", "/v1/admin/leases/revoke", map[string]string{"lease_id": ld}, http.StatusOK)
+	waitFor(t, "desktop quarantined after revoke", func() bool {
+		states, err := h.g.loadResourceStates()
+		if err != nil {
+			return false
+		}
+		for _, s := range states {
+			if s.Device == "mac1" && s.Resource == "desktop" && s.State == "quarantined" {
+				return true
+			}
+		}
+		return false
+	})
+	// 桌面隔离延续互斥：浏览器申请立即 DEVICE_UNAVAILABLE（反例 26）。
+	raw = h.do(t, a, "POST", "/v1/leases", map[string]any{"device": "mac1", "resource": "browser:work"}, http.StatusServiceUnavailable)
+	if code := errCode(t, raw); code != proto.DEVICE_UNAVAILABLE {
+		t.Fatalf("desktop quarantined -> browser want DEVICE_UNAVAILABLE got %s (%s)", code, raw)
+	}
+}
+
+// aru admin device clear：重跑清理与健康检查后放回可用；离线设备跳过并列出。
+func TestDeviceClearRestoresQuarantined(t *testing.T) {
+	h := startGateway(t)
+	startNode(t, h, "mac1")
+	h.addDevice(t, "mac2")
+	admin := h.admin
+	if _, err := h.g.db.Exec(`INSERT INTO resource_states(device, resource, state, updated_at) VALUES ('mac1', 'desktop', 'quarantined', 0)`); err != nil {
+		t.Fatal(err)
+	}
+	raw := h.do(t, admin, "POST", "/v1/admin/devices/clear", map[string]any{"name": "mac1"}, http.StatusOK)
+	var out struct {
+		Cleared []struct {
+			Device    string   `json:"device"`
+			Resources []string `json:"resources"`
+		} `json:"cleared"`
+		Skipped []map[string]any `json:"skipped"`
+	}
+	if err := json.Unmarshal(raw, &out); err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Cleared) != 1 || len(out.Cleared[0].Resources) != 1 || out.Cleared[0].Resources[0] != "desktop" {
+		t.Fatalf("clear cleared=%+v skipped=%+v", out.Cleared, out.Skipped)
+	}
+	waitResourceClean(t, h, "mac1", "desktop")
+
+	// 离线设备跳过并列出。
+	raw = h.do(t, admin, "POST", "/v1/admin/devices/clear", map[string]any{"name": "mac2"}, http.StatusOK)
+	if err := json.Unmarshal(raw, &out); err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Skipped) != 1 || out.Skipped[0]["device"] != "mac2" {
+		t.Fatalf("offline device want skipped, got %+v", out.Skipped)
+	}
+}
+
+// 健康检查因设备级原因失败停在 draining；设备恢复后自动重跑并放回。
+func TestHealthDrainingRevalidatedOnRecover(t *testing.T) {
+	h := startGateway(t)
+	nodeTok := h.addDevice(t, "mac1")
+	var locked atomic.Bool
+	probe := &node.Probe{Locked: func() (bool, error) { return locked.Load(), nil }}
+	ticks := make(chan struct{})
+	connected := make(chan struct{}, 4)
+	n, err := node.New(node.Config{
+		GatewayURL:  h.url,
+		Token:       nodeTok,
+		Device:      "mac1",
+		Adapters:    map[string]node.Invoker{"echo": &echo.Adapter{}},
+		Probe:       probe,
+		Connected:   connected,
+		StatusTicks: ticks,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	go func() { _ = n.Run(ctx) }()
+	select {
+	case <-connected:
+	case <-time.After(10 * time.Second):
+		t.Fatal("node did not connect")
+	}
+	a := h.createAgent(t, "mac1:echo")
+	l := leaseIDFrom(t, acquireBody(t, h, a, map[string]any{"device": "mac1", "resource": "echo", "ttl_seconds": 300}, http.StatusOK))
+
+	// 锁屏后归还：回收序列健康检查失败，资源停 draining。
+	locked.Store(true)
+	h.do(t, a, "POST", "/v1/leases/release", map[string]string{"lease_id": l}, http.StatusOK)
+	waitFor(t, "resource draining on locked health check", func() bool {
+		states, err := h.g.loadResourceStates()
+		if err != nil {
+			return false
+		}
+		for _, s := range states {
+			if s.Device == "mac1" && s.Resource == "echo" && s.State == "draining" {
+				return true
+			}
+		}
+		return false
+	})
+
+	// 设备恢复（解锁）上报 online：自动重跑，通过后放回可用。
+	locked.Store(false)
+	ticks <- struct{}{}
+	waitResourceClean(t, h, "mac1", "echo")
+}
+
+func TestPendingReclaimWithoutReasonQuarantines(t *testing.T) {
+	h := startGateway(t)
+	h.addDevice(t, "mac1")
+	if err := h.g.setDeviceStatus("mac1", proto.DeviceOnline, "1", "boot_test"); err != nil {
+		t.Fatal(err)
+	}
+	a := h.createAgent(t, "mac1:echo")
+	leaseID := leaseIDFrom(t, acquireBody(t, h, a, map[string]any{"device": "mac1", "resource": "echo"}, http.StatusOK))
+	if _, err := h.g.db.Exec(`UPDATE leases SET reclaim_pending_at = ?, reclaim_reason = '' WHERE id = ?`, h.g.clock.Now().Unix(), leaseID); err != nil {
+		t.Fatal(err)
+	}
+
+	orders := h.g.reconcileOnHello("mac1", "boot_test")
+	if len(orders) != 0 {
+		t.Fatalf("missing reclaim reason must not dispatch a recovery instruction: %+v", orders)
+	}
+	assertResourceQuarantined(t, h, "mac1", "echo")
+
+	h.g.applyReclaimResult(proto.WSMessage{
+		Type: proto.WSReclaimResult, LeaseID: leaseID, Device: "mac1",
+		Op: proto.ReclaimExpired, Status: proto.ReclaimOK,
+	})
+	assertResourceQuarantined(t, h, "mac1", "echo")
+	var pending any
+	var reason string
+	if err := h.g.db.QueryRow(`SELECT reclaim_pending_at, reclaim_reason FROM leases WHERE id = ?`, leaseID).Scan(&pending, &reason); err != nil {
+		t.Fatal(err)
+	}
+	if pending == nil || reason != "" {
+		t.Fatalf("missing-reason reclaim must remain pending and unchanged: pending=%v reason=%q", pending, reason)
+	}
+}
+
+func assertResourceQuarantined(t *testing.T, h *harness, device, resource string) {
+	t.Helper()
+	var state string
+	if err := h.g.db.QueryRow(`SELECT state FROM resource_states WHERE device = ? AND resource = ?`, device, resource).Scan(&state); err != nil {
+		t.Fatal(err)
+	}
+	if state != "quarantined" {
+		t.Fatalf("resource %s/%s state=%q want quarantined", device, resource, state)
+	}
+}
+
+// 节点上报未知设备状态被拒绝，不覆盖既有状态（PR#5 收口）。
+func TestUnknownDeviceStatusRejected(t *testing.T) {
+	h := startGateway(t)
+	h.addDevice(t, "mac1")
+	if err := h.g.setDeviceStatus("mac1", proto.DeviceOnline, "1", "boot_x"); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.g.applyDeviceStatus("mac1", "zombie", ""); err == nil {
+		t.Fatal("unknown status must be rejected")
+	}
+	var status string
+	if err := h.g.db.QueryRow(`SELECT status FROM devices WHERE name='mac1'`).Scan(&status); err != nil {
+		t.Fatal(err)
+	}
+	if status != proto.DeviceOnline {
+		t.Fatalf("rejected status must not be stored, got %s", status)
+	}
+}
+
+// aru status 展示资源层状态。
+func TestStatusShowsResourceStates(t *testing.T) {
+	h := startGateway(t)
+	h.addDevice(t, "mac1")
+	if _, err := h.g.db.Exec(`INSERT INTO resource_states(device, resource, state, updated_at) VALUES ('mac1', 'desktop', 'quarantined', 0)`); err != nil {
+		t.Fatal(err)
+	}
+	raw := h.do(t, h.admin, "GET", "/v1/status", nil, http.StatusOK)
+	var out struct {
+		Devices []struct {
+			Name      string `json:"name"`
+			Resources []struct {
+				Resource string `json:"resource"`
+				State    string `json:"state"`
+			} `json:"resources"`
+		} `json:"devices"`
+	}
+	if err := json.Unmarshal(raw, &out); err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, d := range out.Devices {
+		if d.Name != "mac1" {
+			continue
+		}
+		for _, r := range d.Resources {
+			if r.Resource == "desktop" && r.State == "quarantined" {
+				found = true
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("status must show resource states, got %s", raw)
+	}
+}
+
+func postCall(t *testing.T, url, token string, body map[string]any) []byte {
+	t.Helper()
+	reqBody, err := json.Marshal(body)
+	if err != nil {
+		return []byte(err.Error())
+	}
+	req, err := http.NewRequest("POST", url+"/v1/calls", bytes.NewReader(reqBody))
+	if err != nil {
+		return []byte(err.Error())
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return []byte(err.Error())
+	}
+	defer resp.Body.Close()
+	buf := &bytes.Buffer{}
+	_, _ = buf.ReadFrom(resp.Body)
+	return buf.Bytes()
+}
+
+// waitResourceClean 断言资源脱离 draining/quarantined（回收/clear 序列完成）。
+// 无状态行即 available；boot 对账与 device clear 场景用它验证恢复事实。
+func waitResourceClean(t *testing.T, h *harness, device, resource string) {
+	t.Helper()
+	waitFor(t, "resource "+resource+" clean on "+device, func() bool {
+		states, err := h.g.loadResourceStates()
+		if err != nil {
+			return false
+		}
+		for _, s := range states {
+			if s.Device == device && s.Resource == resource {
+				return false
+			}
+		}
+		return true
+	})
+}

@@ -175,7 +175,7 @@ func newNodeForTest(t *testing.T, gwURL string, ad *echo.Adapter) *Node {
 
 func grantLease(n *Node, leaseID string) {
 	n.mu.Lock()
-	n.leases[leaseID] = proto.LeaseWire{ID: leaseID, Device: "mac1", Resource: "echo"}
+	n.leases[leaseID] = &leaseEntry{wire: proto.LeaseWire{ID: leaseID, Device: "mac1", Resource: "echo"}}
 	n.mu.Unlock()
 }
 

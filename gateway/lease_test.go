@@ -3,7 +3,6 @@ package gateway
 import (
 	"bytes"
 	"context"
-	"database/sql"
 	"encoding/json"
 	"net/http"
 	"sync"
@@ -174,8 +173,7 @@ func TestAcquireDeviceSelector(t *testing.T) {
 
 func TestLeaseMutexMatrixHTTP(t *testing.T) {
 	h := startGateway(t)
-	h.addDevice(t, "mac1")
-	setOnline(t, h, "mac1")
+	startNode(t, h, "mac1")
 	a := h.createAgent(t, "mac1:desktop", "mac1:browser:work", "mac1:browser:personal", "mac1:echo")
 	b := h.createAgent(t, "mac1:desktop", "mac1:browser:work", "mac1:browser:personal", "mac1:echo")
 
@@ -194,21 +192,21 @@ func TestLeaseMutexMatrixHTTP(t *testing.T) {
 		t.Fatalf("any browser vs desktop want BUSY got %s (%s)", code, raw)
 	}
 
-	// 部分归还桌面后，同一租约的浏览器仍被持有；此时其他 profile 可并行。
+	// 部分归还桌面后浏览器仍被持有；桌面走回收序列，清理完成前互斥延续。
 	raw = h.do(t, a, "POST", "/v1/leases/release", map[string]string{"lease_id": l1, "resource": "desktop"}, http.StatusOK)
 	if got := resourcesFrom(t, raw); len(got) != 1 || got[0] != "browser:work" {
 		t.Fatalf("after partial desktop release resources=%v (%s)", got, raw)
 	}
-	l3 := leaseIDFrom(t, acquireBody(t, h, b, map[string]any{"device": "mac1", "resources": []string{"browser:personal"}}, http.StatusOK))
+	l3 := leaseIDFrom(t, acquireBody(t, h, b, map[string]any{"device": "mac1", "resources": []string{"browser:personal"}, "wait_seconds": 30}, http.StatusOK))
 	// 同一令牌的两份租约互为其他持有者：b 持 browser:personal 时拿不到桌面。
 	raw = h.do(t, b, "POST", "/v1/leases", map[string]any{"device": "mac1", "resources": []string{"desktop"}}, http.StatusConflict)
 	if code := errCode(t, raw); code != proto.BUSY {
 		t.Fatalf("own second lease desktop want BUSY got %s (%s)", code, raw)
 	}
 	h.do(t, b, "POST", "/v1/leases/release", map[string]string{"lease_id": l3}, http.StatusOK)
-	// a 全量归还后 b 才能拿桌面（l1 还持有 browser:work 时桌面被它挡住）。
+	// a 全量归还后 b 才能拿桌面（l1 还持有 browser:work）；归还触发 draining，--wait 排队。
 	h.do(t, a, "POST", "/v1/leases/release", map[string]string{"lease_id": l1}, http.StatusOK)
-	l4 := leaseIDFrom(t, acquireBody(t, h, b, map[string]any{"device": "mac1", "resources": []string{"desktop"}}, http.StatusOK))
+	l4 := leaseIDFrom(t, acquireBody(t, h, b, map[string]any{"device": "mac1", "resources": []string{"desktop"}, "wait_seconds": 30}, http.StatusOK))
 
 	// 全拿或全不拿：b 自己的 l4 持有 desktop，申请 [echo, desktop] 全部失败且不留行。
 	raw = h.do(t, b, "POST", "/v1/leases", map[string]any{"device": "mac1", "resources": []string{"echo", "desktop"}}, http.StatusConflict)
@@ -223,45 +221,6 @@ func TestLeaseMutexMatrixHTTP(t *testing.T) {
 		t.Fatalf("failed all-or-nothing request left %d dangling resource rows", rows)
 	}
 	_ = l4
-}
-
-func TestQuarantinedMutexContinuation(t *testing.T) {
-	h := startGateway(t)
-	h.addDevice(t, "mac1")
-	setOnline(t, h, "mac1")
-	a := h.createAgent(t, "mac1:desktop", "mac1:browser:work", "mac1:browser:personal")
-	// 桌面隔离（反例 26）：浏览器申请立即 DEVICE_UNAVAILABLE，不排队。
-	if _, err := h.g.db.Exec(`INSERT INTO resource_states(device, resource, state, updated_at) VALUES ('mac1', 'desktop', 'quarantined', 0)`); err != nil {
-		t.Fatal(err)
-	}
-	raw := h.do(t, a, "POST", "/v1/leases", map[string]any{"device": "mac1", "resources": []string{"browser:work"}}, http.StatusServiceUnavailable)
-	if code := errCode(t, raw); code != proto.DEVICE_UNAVAILABLE {
-		t.Fatalf("desktop quarantined -> browser want DEVICE_UNAVAILABLE got %s (%s)", code, raw)
-	}
-	// 桌面本身也不可授。
-	raw = h.do(t, a, "POST", "/v1/leases", map[string]any{"device": "mac1", "resources": []string{"desktop"}}, http.StatusServiceUnavailable)
-	if code := errCode(t, raw); code != proto.DEVICE_UNAVAILABLE {
-		t.Fatalf("quarantined resource want DEVICE_UNAVAILABLE got %s (%s)", code, raw)
-	}
-	// 桌面隔离时不授任何浏览器（设计：桌面不干净，旧进程可能还在操作整个会话）。
-	raw = h.do(t, a, "POST", "/v1/leases", map[string]any{"device": "mac1", "resources": []string{"browser:personal"}}, http.StatusServiceUnavailable)
-	if code := errCode(t, raw); code != proto.DEVICE_UNAVAILABLE {
-		t.Fatalf("desktop quarantined -> sibling browser also blocked want DEVICE_UNAVAILABLE got %s (%s)", code, raw)
-	}
-
-	// 浏览器隔离时桌面申请被拒，兄弟 profile 不受影响（在另一台设备上验证，
-	// mac1 的桌面仍处于第一段的隔离状态）。
-	h.addDevice(t, "mac2")
-	setOnline(t, h, "mac2")
-	c := h.createAgent(t, "mac2:desktop", "mac2:browser:work", "mac2:browser:personal")
-	if _, err := h.g.db.Exec(`INSERT INTO resource_states(device, resource, state, updated_at) VALUES ('mac2', 'browser:work', 'draining', 0)`); err != nil {
-		t.Fatal(err)
-	}
-	raw = h.do(t, c, "POST", "/v1/leases", map[string]any{"device": "mac2", "resources": []string{"desktop"}}, http.StatusServiceUnavailable)
-	if code := errCode(t, raw); code != proto.DEVICE_UNAVAILABLE {
-		t.Fatalf("browser draining -> desktop want DEVICE_UNAVAILABLE got %s (%s)", code, raw)
-	}
-	acquireBody(t, h, c, map[string]any{"device": "mac2", "resources": []string{"browser:personal"}}, http.StatusOK)
 }
 
 func TestLeaseQueueAndFairness(t *testing.T) {
@@ -478,55 +437,19 @@ func TestCallRenewsLease(t *testing.T) {
 	}
 }
 
-func TestOfflineRenewDeniedAndReleasePending(t *testing.T) {
-	h := startGateway(t)
-	stopNode := startNode(t, h, "mac1")
-	waitStatus(t, h, h.admin, "mac1", proto.DeviceOnline)
-	a := h.createAgent(t, "mac1:echo")
-	l := leaseIDFrom(t, acquireBody(t, h, a, map[string]any{"device": "mac1", "resource": "echo"}, http.StatusOK))
-
-	// 反例 6（网关部分）：断连期间续期被拒绝 DEVICE_UNAVAILABLE。
-	// 停掉节点进程，避免它的自动重连把设备拉回 online。
-	stopNode()
-	waitStatus(t, h, h.admin, "mac1", proto.DeviceOffline)
-	raw := h.do(t, a, "POST", "/v1/leases/renew", map[string]any{"lease_id": l}, http.StatusServiceUnavailable)
-	if code := errCode(t, raw); code != proto.DEVICE_UNAVAILABLE {
-		t.Fatalf("offline renew want DEVICE_UNAVAILABLE got %s (%s)", code, raw)
-	}
-	// 租约继续计时（到期时间未被续期改变）。
-	var expires int64
-	if err := h.g.db.QueryRow(`SELECT expires_at FROM leases WHERE id = ?`, l).Scan(&expires); err != nil {
-		t.Fatal(err)
-	}
-
-	// 离线归还：立即成功并标记待回收，互斥延续。
-	raw = h.do(t, a, "POST", "/v1/leases/release", map[string]string{"lease_id": l}, http.StatusOK)
-	if !bytes.Contains(raw, []byte(`"reclaim_pending":true`)) || !bytes.Contains(raw, []byte(lease.ReclaimOffline)) {
-		t.Fatalf("offline release want pending reclaim, got %s", raw)
-	}
-	b := h.createAgent(t, "mac1:echo")
-	// 设备重新在线后（节点未连回也无妨，租约互斥看网关侧占用）验证互斥延续。
-	setOnline(t, h, "mac1")
-	raw = h.do(t, b, "POST", "/v1/leases", map[string]any{"device": "mac1", "resource": "echo"}, http.StatusConflict)
-	if code := errCode(t, raw); code != proto.BUSY {
-		t.Fatalf("pending-reclaim resource must stay occupied want BUSY got %s (%s)", code, raw)
-	}
-}
-
 func TestPartialRelease(t *testing.T) {
 	h := startGateway(t)
-	h.addDevice(t, "mac1")
-	setOnline(t, h, "mac1")
+	startNode(t, h, "mac1")
 	a := h.createAgent(t, "mac1:echo", "mac1:browser:work")
 	b := h.createAgent(t, "mac1:echo", "mac1:browser:work")
 	l := leaseIDFrom(t, acquireBody(t, h, a, map[string]any{"device": "mac1", "resources": []string{"echo", "browser:work"}}, http.StatusOK))
 
-	// 部分归还 echo 后，同一租约仍持有 browser:work；echo 可被他人获得。
+	// 部分归还 echo 后 browser:work 仍被持有；echo 走回收序列，--wait 等完成。
 	raw := h.do(t, a, "POST", "/v1/leases/release", map[string]string{"lease_id": l, "resource": "echo"}, http.StatusOK)
 	if got := resourcesFrom(t, raw); len(got) != 1 || got[0] != "browser:work" {
 		t.Fatalf("after partial release resources=%v (%s)", got, raw)
 	}
-	acquireBody(t, h, b, map[string]any{"device": "mac1", "resources": []string{"echo"}}, http.StatusOK)
+	acquireBody(t, h, b, map[string]any{"device": "mac1", "resources": []string{"echo"}, "wait_seconds": 30}, http.StatusOK)
 	raw = h.do(t, b, "POST", "/v1/leases", map[string]any{"device": "mac1", "resources": []string{"browser:work"}}, http.StatusConflict)
 	if code := errCode(t, raw); code != proto.BUSY {
 		t.Fatalf("held browser:work must stay occupied want BUSY got %s (%s)", code, raw)
@@ -545,8 +468,10 @@ func TestPartialRelease(t *testing.T) {
 	if unstamped != 0 {
 		t.Fatalf("full release left %d unstamped resource rows", unstamped)
 	}
-	// 释放后 browser:work 可被 b 获得（b 持有的 echo 与浏览器可并行）。
-	acquireBody(t, h, b, map[string]any{"device": "mac1", "resources": []string{"browser:work"}}, http.StatusOK)
+	// 回收完成后 browser:work 可被他人获得；b 仍持有 echo（防死锁不排队），
+	// 用无持有的 c 带 --wait 排队等 draining 解除。
+	c := h.createAgent(t, "mac1:browser:work")
+	acquireBody(t, h, c, map[string]any{"device": "mac1", "resources": []string{"browser:work"}, "wait_seconds": 30}, http.StatusOK)
 }
 
 func TestGatewayRestartExtension(t *testing.T) {
@@ -641,29 +566,6 @@ func TestGatewayRestartExtension(t *testing.T) {
 	if r2 > time.Hour+5*time.Second || r2 < time.Hour-6*time.Second {
 		t.Fatalf("second recovery remaining=%v, want ~1h", r2)
 	}
-}
-
-func TestSweeperMarksExpired(t *testing.T) {
-	old := heartbeatInterval
-	heartbeatInterval = 20 * time.Millisecond
-	t.Cleanup(func() { heartbeatInterval = old })
-	h := startGateway(t)
-	h.addDevice(t, "mac1")
-	setOnline(t, h, "mac1")
-	a := h.createAgent(t, "mac1:echo")
-	l := leaseIDFrom(t, acquireBody(t, h, a, map[string]any{"device": "mac1", "resource": "echo", "ttl_seconds": 1}, http.StatusOK))
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		var pending sql.NullInt64
-		if err := h.g.db.QueryRow(`SELECT reclaim_pending_at FROM leases WHERE id = ?`, l).Scan(&pending); err != nil {
-			t.Fatal(err)
-		}
-		if pending.Valid {
-			return
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
-	t.Fatal("sweeper never marked the expired lease")
 }
 
 // TestFairnessQueueNoJump 是防饿死的可达场景：X 持有 browser:work，
