@@ -1,0 +1,128 @@
+package gateway
+
+import (
+	"bytes"
+	"encoding/json"
+	"io"
+	"net"
+	"net/http"
+	"testing"
+	"time"
+
+	"github.com/zlxlabs/agent-remote-use/lease"
+	"github.com/zlxlabs/agent-remote-use/proto"
+)
+
+type harness struct {
+	g     *Gateway
+	url   string
+	admin string
+	srv   *http.Server
+	dir   string
+}
+
+func startGateway(t *testing.T) *harness {
+	t.Helper()
+	dir := t.TempDir()
+	admin, err := Init(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g, err := Open(dir, lease.SystemClock{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := &http.Server{Handler: g.Handler()}
+	go func() { _ = srv.Serve(ln) }()
+	h := &harness{g: g, url: "http://" + ln.Addr().String(), admin: admin, srv: srv, dir: dir}
+	t.Cleanup(func() {
+		_ = srv.Close()
+		_ = g.Close()
+	})
+	return h
+}
+
+func (h *harness) do(t *testing.T, token, method, path string, in any, wantStatus int) []byte {
+	t.Helper()
+	var body io.Reader
+	if in != nil {
+		b, err := json.Marshal(in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body = bytes.NewReader(b)
+	}
+	req, err := http.NewRequest(method, h.url+path, body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	if in != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != wantStatus {
+		t.Fatalf("%s %s status=%d want=%d body=%s", method, path, resp.StatusCode, wantStatus, raw)
+	}
+	return raw
+}
+
+func (h *harness) createAgent(t *testing.T) string {
+	t.Helper()
+	raw := h.do(t, h.admin, "POST", "/v1/admin/tokens", map[string]string{"kind": proto.KindAgent, "user": "u1"}, http.StatusOK)
+	var out struct {
+		Token string `json:"token"`
+	}
+	if err := json.Unmarshal(raw, &out); err != nil {
+		t.Fatal(err)
+	}
+	return out.Token
+}
+
+func (h *harness) addDevice(t *testing.T, name string) string {
+	t.Helper()
+	raw := h.do(t, h.admin, "POST", "/v1/admin/devices", map[string]string{"name": name}, http.StatusOK)
+	var out struct {
+		Token string `json:"token"`
+	}
+	if err := json.Unmarshal(raw, &out); err != nil {
+		t.Fatal(err)
+	}
+	return out.Token
+}
+
+func waitStatus(t *testing.T, h *harness, token, name, status string) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		raw := h.do(t, token, "GET", "/v1/status", nil, http.StatusOK)
+		var out struct {
+			Devices []struct {
+				Name   string `json:"name"`
+				Status string `json:"status"`
+			} `json:"devices"`
+		}
+		if err := json.Unmarshal(raw, &out); err != nil {
+			t.Fatal(err)
+		}
+		for _, d := range out.Devices {
+			if d.Name == name && d.Status == status {
+				return
+			}
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("device %s never reached %s", name, status)
+}
