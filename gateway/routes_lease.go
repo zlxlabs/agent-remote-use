@@ -463,7 +463,7 @@ func handleLeaseRelease(g *Gateway, id *identity, w http.ResponseWriter, r *http
 		return
 	}
 	pushOp := ""
-	var pumpGrants []*lease.Lease
+	var reclaimResources []string
 	var out *lease.Lease
 	if req.Resource != "" {
 		out, _, err = lease.ReleaseResource(now, l, req.Resource)
@@ -478,6 +478,8 @@ func handleLeaseRelease(g *Gateway, id *identity, w http.ResponseWriter, r *http
 			return
 		}
 		pushOp = "grant"
+		// 部分归还：被归还资源走资源级回收（部分归还不删租约目录）。
+		reclaimResources = []string{req.Resource}
 	} else if dev.Status == proto.DeviceOnline {
 		out = lease.Release(now, l)
 		if err := g.saveReleased(out); err != nil {
@@ -485,9 +487,17 @@ func handleLeaseRelease(g *Gateway, id *identity, w http.ResponseWriter, r *http
 			writeErr(w, err)
 			return
 		}
+		// 归也走同一回收序列：标记待回收，节点完成序列后恢复资源。
+		out = lease.MarkReclaimPending(now, out, proto.ReclaimRelease)
+		if err := g.updateReclaim(out); err != nil {
+			g.mu.Unlock()
+			writeErr(w, err)
+			return
+		}
 		pushOp = "release"
 	} else {
-		// 离线归还：立即成功并标记待回收，互斥延续到清理完成。
+		// 离线归还：立即成功并标记待回收，互斥延续到清理完成；
+		// 节点重连时由 hello 补发回收。
 		out = lease.MarkReclaimPending(now, l, lease.ReclaimOffline)
 		if err := g.updateReclaim(out); err != nil {
 			g.mu.Unlock()
@@ -496,29 +506,24 @@ func handleLeaseRelease(g *Gateway, id *identity, w http.ResponseWriter, r *http
 		}
 		pushOp = "release"
 	}
-	// 资源在网关侧真正放出（在线全量/部分归还）时驱动队列。
-	if (pushOp == "release" && dev.Status == proto.DeviceOnline) || pushOp == "grant" {
-		pumpGrants, err = g.pumpLocked(g.clock.Now().UTC(), l.Device)
-		if err != nil {
-			g.mu.Unlock()
-			writeErr(w, err)
-			return
-		}
-	}
+	// 归还不再立即驱动队列：资源置 draining，清理完成前互斥继续有效；
+	// 回收结果应用（applyReclaimResult）后资源恢复可用时才 pump。
 	type leasePush struct {
 		sess *wsSession
 		l    *lease.Lease
 		op   string
 	}
 	pushes := []leasePush{{sess: g.conns[l.Device], l: out, op: pushOp}}
-	for _, gl := range pumpGrants {
-		pushes = append(pushes, leasePush{sess: g.conns[gl.Device], l: gl, op: "grant"})
-	}
 	g.mu.Unlock()
 	for _, p := range pushes {
 		if p.sess != nil {
 			g.pushLeaseTo(p.sess, p.l, p.op)
 		}
+	}
+	if len(reclaimResources) > 0 {
+		g.startReclaim(out, proto.ReclaimRelease, reclaimResources)
+	} else if pushOp == "release" && dev.Status == proto.DeviceOnline {
+		g.startReclaim(out, proto.ReclaimRelease, nil)
 	}
 	writeJSON(w, http.StatusOK, leaseJSON(out))
 }

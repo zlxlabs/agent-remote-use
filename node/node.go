@@ -32,6 +32,16 @@ type Config struct {
 	Adapters        map[string]Invoker
 	Probe           *Probe
 	StatusTicks     <-chan struct{}
+	// Decls 是适配器声明（动作、能力、可中止标记），供回收中止分支判定。
+	Decls []proto.AdapterDecl
+	// DrainTimeout 回收等待在途调用的上限（生产 30 秒）；AbortGrace 是
+	// close_session 后的追加等待（生产 5 秒）；ResultCacheTTL 是断连结果
+	// 缓存寿命（生产 5 分钟）。零值取生产默认，测试可注入。
+	DrainTimeout   time.Duration
+	AbortGrace     time.Duration
+	ResultCacheTTL time.Duration
+	// Now 返回当前时间；倒计时锚定用它，测试注入可控时钟。
+	Now func() time.Time
 }
 
 type Node struct {
@@ -41,14 +51,34 @@ type Node struct {
 	version string
 
 	mu     sync.Mutex
-	leases map[string]proto.LeaseWire
+	leases map[string]*leaseEntry
 	inv    map[string]Invoker
+
+	// opsMu 实现设计要求：节点启动上游与进入回收用同一把锁互斥。
+	opsMu      sync.Mutex
+	inflight   map[string]*inflightCall
+	reclaiming map[string]bool
+
+	// lastLeaseSeq 是本会话已见的最大租约更新序号；旧序号丢弃（grant 与
+	// release 可能因锁外写乱序到达）。resetLeases 在新会话清零。
+	lastLeaseSeq int64
+
+	// results 缓存断连期间写不回网关的调用结果，重连后上报。
+	resultsMu sync.Mutex
+	results   map[string]*cachedResult
 
 	httpClient   *http.Client
 	fetchTimeout time.Duration
 	fetchBuf     int
 	fileMu       sync.Mutex
 	fileCache    map[string]map[string]string
+}
+
+// leaseEntry 是节点侧的租约记录：线格式 + 本地单调倒计时锚点。
+// 收到推送时以本地时间锚定剩余秒数，调用校验用本地单调时钟，避开时钟偏差。
+type leaseEntry struct {
+	wire   proto.LeaseWire
+	expiry time.Time
 }
 
 func New(cfg Config) (*Node, error) {
@@ -64,8 +94,11 @@ func New(cfg Config) (*Node, error) {
 		bootID:       boot,
 		pipe:         defaultPipeline(),
 		version:      cfg.ProtocolVersion,
-		leases:       make(map[string]proto.LeaseWire),
+		leases:       make(map[string]*leaseEntry),
 		inv:          make(map[string]Invoker),
+		inflight:     make(map[string]*inflightCall),
+		reclaiming:   make(map[string]bool),
+		results:      make(map[string]*cachedResult),
 		httpClient:   &http.Client{},
 		fetchTimeout: proto.FileFetchTimeout,
 		fetchBuf:     32 << 10,
@@ -82,6 +115,13 @@ func New(cfg Config) (*Node, error) {
 	}
 	attachDesktop(n)
 	return n, nil
+}
+
+func (n *Node) now() time.Time {
+	if n.cfg.Now != nil {
+		return n.cfg.Now()
+	}
+	return time.Now()
 }
 
 func (n *Node) Run(ctx context.Context) error {
@@ -108,6 +148,7 @@ func (n *Node) Run(ctx context.Context) error {
 }
 
 func (n *Node) session(ctx context.Context) error {
+	var writeMu sync.Mutex
 	wsURL, err := toWS(n.cfg.GatewayURL, "/v1/node/ws")
 	if err != nil {
 		return err
@@ -142,6 +183,15 @@ func (n *Node) session(ctx context.Context) error {
 	switch reply.Type {
 	case "hello_ok":
 		n.resetLeases()
+		write := func(msg proto.WSMessage) error {
+			writeMu.Lock()
+			defer writeMu.Unlock()
+			return writeWS(conn, msg)
+		}
+		if err := n.reportCachedResults(write); err != nil {
+			proto.Log("-", "-", n.cfg.Device, "cached results report: "+err.Error())
+			return err
+		}
 		if n.cfg.Connected != nil {
 			select {
 			case n.cfg.Connected <- struct{}{}:
@@ -149,7 +199,7 @@ func (n *Node) session(ctx context.Context) error {
 			}
 		}
 		proto.Log("-", "-", n.cfg.Device, "connected boot_id="+n.bootID)
-		return n.serve(ctx, conn)
+		return n.serve(ctx, conn, write)
 	case "hello_reject":
 		return proto.NewError(proto.VERSION_MISMATCH, reply.Reason)
 	default:
@@ -157,13 +207,7 @@ func (n *Node) session(ctx context.Context) error {
 	}
 }
 
-func (n *Node) serve(ctx context.Context, conn *websocket.Conn) error {
-	var writeMu sync.Mutex
-	write := func(msg proto.WSMessage) error {
-		writeMu.Lock()
-		defer writeMu.Unlock()
-		return writeWS(conn, msg)
-	}
+func (n *Node) serve(ctx context.Context, conn *websocket.Conn, write func(proto.WSMessage) error) error {
 	go n.statusLoop(ctx, write)
 	for {
 		var msg proto.WSMessage
@@ -171,16 +215,75 @@ func (n *Node) serve(ctx context.Context, conn *websocket.Conn) error {
 			return err
 		}
 		switch msg.Type {
-		case "lease_update":
+		case proto.WSLeaseUpdate:
 			n.applyLease(msg)
 		case "call":
 			go func(msg proto.WSMessage) {
-				if err := write(n.handleCall(msg)); err != nil {
+				res := n.handleCall(msg)
+				if err := write(res); err != nil {
 					proto.Log(msg.CallID, msg.LeaseID, n.cfg.Device, "call_result write: "+err.Error())
+					n.cacheResult(res)
 				}
 			}(msg)
+		case proto.WSReclaim:
+			go n.runReclaim(msg, write)
+		case proto.WSReclaimClear:
+			go n.runClear(msg, write)
 		}
 	}
+}
+
+// cachedResultTTL 是断连结果缓存的寿命（生产 5 分钟，设计：节点缓存只用于断连期间）。
+func (n *Node) cachedResultTTL() time.Duration {
+	if n.cfg.ResultCacheTTL > 0 {
+		return n.cfg.ResultCacheTTL
+	}
+	return 5 * time.Minute
+}
+
+// cachedResult 是断连期间暂存的调用结果，带缓存时刻供过期判定。
+type cachedResult struct {
+	msg proto.WSMessage
+	at  time.Time
+}
+
+func (n *Node) cacheResult(msg proto.WSMessage) {
+	n.resultsMu.Lock()
+	n.results[msg.DispatchID] = &cachedResult{msg: msg, at: n.now()}
+	n.resultsMu.Unlock()
+}
+
+// reportCachedResults 在 hello_ok 后上报断连期间缓存的结果；已过缓存寿命的
+// 带上 ResultExpired，让网关把 RESULT_UNKNOWN 定为终态 LOST。
+func (n *Node) reportCachedResults(write func(proto.WSMessage) error) error {
+	n.resultsMu.Lock()
+	type entry struct {
+		key string
+		msg proto.WSMessage
+	}
+	pending := make([]entry, 0, len(n.results))
+	now := n.now()
+	for k, c := range n.results {
+		msg := c.msg
+		if now.Sub(c.at) > n.cachedResultTTL() {
+			msg.ResultExpired = true
+		}
+		pending = append(pending, entry{key: k, msg: msg})
+		delete(n.results, k)
+	}
+	n.resultsMu.Unlock()
+	for _, e := range pending {
+		if err := write(e.msg); err != nil {
+			// 写失败：未送达的条目放回缓存，等下次重连再报。
+			n.resultsMu.Lock()
+			if _, exists := n.results[e.key]; !exists {
+				n.results[e.key] = &cachedResult{msg: e.msg, at: now}
+			}
+			n.resultsMu.Unlock()
+			return err
+		}
+	}
+	return nil
 }
 
 func (n *Node) handleCall(msg proto.WSMessage) proto.WSMessage {
@@ -269,20 +372,37 @@ func (n *Node) applyLease(msg proto.WSMessage) {
 	}
 	n.mu.Lock()
 	defer n.mu.Unlock()
+	if msg.Lease.Seq > 0 {
+		if msg.Lease.Seq <= n.lastLeaseSeq {
+			proto.Log("-", msg.Lease.ID, n.cfg.Device, fmt.Sprintf("stale lease_update seq=%d last=%d op=%s dropped", msg.Lease.Seq, n.lastLeaseSeq, msg.Op))
+			return
+		}
+		n.lastLeaseSeq = msg.Lease.Seq
+	}
 	if msg.Op == "release" {
 		delete(n.leases, msg.Lease.ID)
 		return
 	}
-	n.leases[msg.Lease.ID] = *msg.Lease
+	// 单调倒计时锚定：本地收到时间 + 剩余秒数，调用时用本地时钟比对，
+	// 避开时钟偏差。剩余秒数为 0（旧推送无此字段）时不做倒计时，
+	// 只响应网关的 release 指令。
+	entry := &leaseEntry{wire: *msg.Lease}
+	if msg.Lease.RemainingSeconds > 0 {
+		entry.expiry = n.now().Add(time.Duration(msg.Lease.RemainingSeconds) * time.Second)
+	}
+	n.leases[msg.Lease.ID] = entry
 }
 
 func (n *Node) resetLeases() {
+	n.opsMu.Lock()
+	n.lastLeaseSeq = 0
+	n.opsMu.Unlock()
 	n.mu.Lock()
-	n.leases = make(map[string]proto.LeaseWire)
+	n.leases = make(map[string]*leaseEntry)
 	n.mu.Unlock()
 }
 
-func (n *Node) lookupLease(id string) (proto.LeaseWire, bool) {
+func (n *Node) lookupLease(id string) (*leaseEntry, bool) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	l, ok := n.leases[id]

@@ -91,20 +91,11 @@ func Conflicts(want, held string) bool {
 	return false
 }
 
-// StateBlocksResource 报告某资源状态是否直接拒绝授予该资源。
+// StateBlocksResource 报告某资源状态是否不可排队地拒绝授予（需要管理员介入
+// 或等待工具恢复）；draining 是回收中的过渡态，走 BUSY 可排队，不在此列。
 func StateBlocksResource(state string) bool {
 	switch state {
-	case StateDraining, StateQuarantined, StateToolUnavail:
-		return true
-	}
-	return false
-}
-
-// StateMutexHeld 报告某资源状态是否像持有者一样参与互斥
-// （draining/quarantined 互斥延续：桌面不干净时不授浏览器，浏览器不干净时不授桌面）。
-func StateMutexHeld(state string) bool {
-	switch state {
-	case StateDraining, StateQuarantined:
+	case StateQuarantined, StateToolUnavail:
 		return true
 	}
 	return false
@@ -131,38 +122,50 @@ func normalizeWants(wants []string) ([]string, error) {
 
 // CheckAcquire 实现互斥矩阵与状态检查，全部通过返回 nil。
 // 全拿或全不拿：任一资源不可授，整个申请失败，错误指明原因。
-//   - 资源处于 draining/quarantined/tool_unavailable → DEVICE_UNAVAILABLE（不可排队）
+//   - 资源处于 quarantined/tool_unavailable → DEVICE_UNAVAILABLE（不可排队）
+//   - 资源自身或与之互斥的资源处于 draining（回收中，含健康检查设备级失败的
+//     draining）→ BUSY（可排队，回收完成后按到达顺序授予）
+//   - 与之互斥的资源处于 quarantined → DEVICE_UNAVAILABLE（互斥延续）
 //   - 与其他持有者冲突 → BUSY（可排队）
 func CheckAcquire(device string, wants []string, holdings []Holding, states []ResourceState) error {
 	wants, err := normalizeWants(wants)
 	if err != nil {
 		return err
 	}
-	blocked := make(map[string]string, len(states))
+	statesByResource := make(map[string]string, len(states))
 	for _, s := range states {
-		if s.Device != device {
-			continue
-		}
-		if StateBlocksResource(s.State) {
-			blocked[s.Resource] = s.State
+		if s.Device == device {
+			statesByResource[s.Resource] = s.State
 		}
 	}
 	for _, w := range wants {
-		if st, ok := blocked[w]; ok {
-			return proto.NewError(proto.DEVICE_UNAVAILABLE, "resource "+w+" is "+st)
+		if StateBlocksResource(statesByResource[w]) {
+			return proto.NewError(proto.DEVICE_UNAVAILABLE, "resource "+w+" is "+statesByResource[w])
 		}
 	}
-	// 状态互斥延续：draining/quarantined 视同占有。
-	var phantom []string
-	for _, s := range states {
-		if s.Device == device && StateMutexHeld(s.State) {
-			phantom = append(phantom, s.Resource)
+	// 状态互斥延续：draining 视同暂被占（BUSY 可排队），quarantined 视同
+	// 不可恢复占用（DEVICE_UNAVAILABLE）。Conflicts 对同名资源也为真，
+	// 资源自身 draining 走同一 BUSY 分支。
+	var busyPhantom, deadPhantom []string
+	for r, st := range statesByResource {
+		switch st {
+		case StateDraining:
+			busyPhantom = append(busyPhantom, r)
+		case StateQuarantined:
+			deadPhantom = append(deadPhantom, r)
 		}
 	}
 	for _, w := range wants {
-		for _, p := range phantom {
+		for _, p := range deadPhantom {
 			if Conflicts(w, p) {
-				return proto.NewError(proto.DEVICE_UNAVAILABLE, "resource "+p+" is not clean")
+				return proto.NewError(proto.DEVICE_UNAVAILABLE, "resource "+p+" is quarantined")
+			}
+		}
+	}
+	for _, w := range wants {
+		for _, p := range busyPhantom {
+			if Conflicts(w, p) {
+				return proto.NewError(proto.BUSY, "resource "+p+" is draining")
 			}
 		}
 	}
