@@ -277,7 +277,7 @@ func (g *Gateway) applyCallResult(msg proto.WSMessage) {
 	if len(msg.Result) > 0 {
 		result = string(msg.Result)
 	}
-	updated, err := g.updateCallByDispatch(msg.DispatchID, status, result, msg.Error)
+	updated, err := g.updateCallByDispatch(msg.DispatchID, status, result, msg.Error, msg.ResultExpired)
 	if err != nil {
 		proto.Log(msg.CallID, "-", "-", "call result report: "+err.Error())
 		return
