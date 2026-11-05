@@ -1,0 +1,119 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"os/exec"
+	"strings"
+	"syscall"
+	"testing"
+)
+
+// startNodeCLI 启动带回显适配器的节点进程（令牌由 admin device add 产生）。
+func startNodeCLI(t *testing.T, aruBin, gwURL, token, device string) *exec.Cmd {
+	t.Helper()
+	nodeDir := t.TempDir()
+	nd := exec.Command(aruBin, "node", "run",
+		"--gateway", gwURL, "--token", token, "--device", device,
+		"--data-dir", nodeDir, "--enable-echo")
+	startAndWait(t, nd, "connected boot_id=")
+	return nd
+}
+
+// selectorE2ELease 发起 lease acquire 并解析 lease_id 与 device。
+func selectorE2ELease(t *testing.T, gwURL, token string, args ...string) (string, string) {
+	t.Helper()
+	raw := runCLI(t, aruBin, append([]string{"lease", "acquire", "--gateway", gwURL, "--token", token}, args...)...)
+	var out struct {
+		LeaseID string `json:"lease_id"`
+		Device  string `json:"device"`
+	}
+	if err := json.Unmarshal(raw, &out); err != nil || out.LeaseID == "" {
+		t.Fatal(err, string(raw))
+	}
+	return out.LeaseID, out.Device
+}
+
+// TestE2ESelectorPlatformTag 是卡面 E2E-Assertion：真实 CLI 用 --platform
+// 申请，调用，归还。覆盖三态（NO_MATCH / BUSY / DEVICE_UNAVAILABLE）、
+// 忙时自动选下一台设备、--tag 匹配、--device 与 --platform 互斥。
+// 跨发布边界：回显适配器是节点的假上游，断言它实际收到的 params 原样
+// 出现在调用结果里，不只断言内部结构体。
+func TestE2ESelectorPlatformTag(t *testing.T) {
+	dir := t.TempDir()
+	admin := strings.TrimSpace(string(runCLI(t, aruBin, "gateway", "init", "--data-dir", dir)))
+	gw := exec.Command(aruBin, "gateway", "run", "--listen", "127.0.0.1:0", "--data-dir", dir)
+	addr := startAndWait(t, gw, "listening on ")
+	gwURL := "http://" + addr
+
+	agent := tokenJSON(t, runCLI(t, aruBin, "admin", "token", "create", "--kind", "agent", "--user", "a",
+		"--resources", "win1:echo,win1:desktop,win2:echo,win2:desktop", "--gateway", gwURL, "--token", admin))
+	agentB := tokenJSON(t, runCLI(t, aruBin, "admin", "token", "create", "--kind", "agent", "--user", "b",
+		"--resources", "win1:echo,win1:desktop,win2:echo,win2:desktop", "--gateway", gwURL, "--token", admin))
+	dev1 := tokenJSON(t, runCLI(t, aruBin, "admin", "device", "add", "--name", "win1",
+		"--platform", "windows", "--tag", "vm", "--gateway", gwURL, "--token", admin))
+	dev2 := tokenJSON(t, runCLI(t, aruBin, "admin", "device", "add", "--name", "win2",
+		"--platform", "windows", "--gateway", gwURL, "--token", admin))
+	if dev1.Token == "" || dev2.Token == "" {
+		t.Fatal("empty node token")
+	}
+	nd1 := startNodeCLI(t, aruBin, gwURL, dev1.Token, "win1")
+	startNodeCLI(t, aruBin, gwURL, dev2.Token, "win2")
+	waitCLIStatus(t, gwURL, admin, "win1", "online")
+	waitCLIStatus(t, gwURL, admin, "win2", "online")
+
+	// --device 与 --platform 互斥。
+	runCLIErr(t, "BAD_REQUEST", "lease", "acquire", "--device", "win1", "--platform", "windows",
+		"--resource", "echo", "--gateway", gwURL, "--token", agent.Token)
+
+	// 三态之 NO_MATCH：平台或标签无匹配。
+	runCLIErr(t, "NO_MATCH", "lease", "acquire", "--platform", "linux",
+		"--resource", "echo", "--gateway", gwURL, "--token", agent.Token)
+	runCLIErr(t, "NO_MATCH", "lease", "acquire", "--tag", "gpu",
+		"--resource", "echo", "--gateway", gwURL, "--token", agent.Token)
+
+	// --platform windows 申请：按名字序选中 win1。
+	leaseA, device := selectorE2ELease(t, gwURL, agent.Token, "--platform", "windows", "--resource", "echo")
+	if device != "win1" {
+		t.Fatalf("platform=windows device=%s want win1", device)
+	}
+
+	// 调用：断言假上游（回显适配器）实际收到的 params 原样返回。
+	raw := runCLI(t, aruBin, "call", "--lease", leaseA, "--resource", "echo", "--tool", "echo",
+		"--params", `{"message":"selector-e2e"}`, "--gateway", gwURL, "--token", agent.Token)
+	if !bytes.Contains(raw, []byte("SUCCEEDED")) || !bytes.Contains(raw, []byte("selector-e2e")) {
+		t.Fatalf("call=%s", raw)
+	}
+
+	// 归还（卡面 E2E-Assertion 的第三步）。
+	runCLI(t, aruBin, "lease", "release", "--lease", leaseA, "--gateway", gwURL, "--token", agent.Token)
+
+	// 忙时自动选下一台：归还后回收序列让资源短暂 draining（互斥延续），
+	// 用 waitAvailableAgain 让 B 在回收完成后持住 win1:desktop；
+	// A --platform windows --desktop 得 win2。
+	leaseB := waitAvailableAgain(t, gwURL, agentB.Token, "win1", "desktop")
+	leaseC, device := selectorE2ELease(t, gwURL, agent.Token, "--platform", "windows", "--desktop")
+	if device != "win2" {
+		t.Fatalf("win1 busy, device=%s want win2", device)
+	}
+	// 两台 desktop 全忙：三态之 BUSY。
+	runCLIErr(t, "BUSY", "lease", "acquire", "--platform", "windows", "--desktop",
+		"--gateway", gwURL, "--token", agent.Token)
+	runCLI(t, aruBin, "lease", "release", "--lease", leaseC, "--gateway", gwURL, "--token", agent.Token)
+	runCLI(t, aruBin, "lease", "release", "--lease", leaseB, "--gateway", gwURL, "--token", agentB.Token)
+
+	// --tag vm 只匹配 win1（desktop 回收由上一步 release 触发，echo 空闲）。
+	leaseD, device := selectorE2ELease(t, gwURL, agent.Token, "--tag", "vm", "--resource", "echo")
+	if device != "win1" {
+		t.Fatalf("tag=vm device=%s want win1", device)
+	}
+	runCLI(t, aruBin, "lease", "release", "--lease", leaseD, "--gateway", gwURL, "--token", agent.Token)
+
+	// 三态之 DEVICE_UNAVAILABLE：唯一带 vm 标签的 win1 下线，不进队列立即报。
+	if err := syscall.Kill(-nd1.Process.Pid, syscall.SIGKILL); err != nil {
+		t.Fatal(err)
+	}
+	waitCLIStatus(t, gwURL, admin, "win1", "offline")
+	runCLIErr(t, "DEVICE_UNAVAILABLE", "lease", "acquire", "--tag", "vm",
+		"--resource", "echo", "--gateway", gwURL, "--token", agent.Token)
+}

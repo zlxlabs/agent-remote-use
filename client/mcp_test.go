@@ -198,7 +198,23 @@ func TestServeMCPInvalidParams(t *testing.T) {
 	if len(resps) != 4 {
 		t.Fatalf("responses=%d", len(resps))
 	}
-	for i, resp := range resps[1:] {
+	// resp2：lease_acquire 空参数 —— device/platform/tag 三选一后，
+	// 校验移入操作 Run，错误以 isError tool result 返回（非 JSON-RPC error）。
+	var resp2 struct {
+		Result struct {
+			Content []struct {
+				Text string `json:"text"`
+			} `json:"content"`
+			IsError bool `json:"isError"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(mustMarshal(t, resps[1]), &resp2); err != nil {
+		t.Fatal(err)
+	}
+	if !resp2.Result.IsError || len(resp2.Result.Content) == 0 || !strings.Contains(resp2.Result.Content[0].Text, proto.BAD_REQUEST) {
+		t.Fatalf("resp 2: want isError tool result with BAD_REQUEST, got %s", mustMarshal(t, resps[1]))
+	}
+	for i, resp := range resps[2:] {
 		var parsed struct {
 			Error *struct {
 				Code    int         `json:"code"`
