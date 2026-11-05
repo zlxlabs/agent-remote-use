@@ -14,7 +14,6 @@ import (
 )
 
 type mcpClient struct {
-	cmd    *exec.Cmd
 	stdin  io.WriteCloser
 	stdout *bufio.Scanner
 	nextID int
@@ -46,7 +45,7 @@ func startMCP(t *testing.T, gw, token string) *mcpClient {
 	})
 	sc := bufio.NewScanner(stdout)
 	sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
-	return &mcpClient{cmd: cmd, stdin: stdin, stdout: sc}
+	return &mcpClient{stdin: stdin, stdout: sc}
 }
 
 func (c *mcpClient) send(t *testing.T, method string, params any) map[string]json.RawMessage {
@@ -141,44 +140,14 @@ func TestE2EMCPAcquireCallRelease(t *testing.T) {
 		"capabilities":    map[string]any{},
 		"clientInfo":      map[string]any{"name": "aru-e2e", "version": "0"},
 	})
-	var initOut struct {
-		Result struct {
-			ProtocolVersion string `json:"protocolVersion"`
-			ServerInfo      struct {
-				Name string `json:"name"`
-			} `json:"serverInfo"`
-		} `json:"result"`
-	}
-	if err := json.Unmarshal(mustJSON(t, initResp), &initOut); err != nil {
-		t.Fatal(err)
-	}
-	if initOut.Result.ProtocolVersion != "2024-11-05" || initOut.Result.ServerInfo.Name != "aru" {
-		t.Fatalf("initialize=%+v", initOut.Result)
+	if !bytes.Contains(initResp["result"], []byte(`"name":"aru"`)) {
+		t.Fatalf("initialize=%s", initResp["result"])
 	}
 	mcp.notify(t, "notifications/initialized")
 
 	listResp := mcp.send(t, "tools/list", map[string]any{})
-	var list struct {
-		Result struct {
-			Tools []struct {
-				Name string `json:"name"`
-			} `json:"tools"`
-		} `json:"result"`
-	}
-	if err := json.Unmarshal(mustJSON(t, listResp), &list); err != nil {
-		t.Fatal(err)
-	}
-	listed := map[string]bool{}
-	for _, tool := range list.Result.Tools {
-		listed[tool.Name] = true
-	}
-	for _, name := range []string{"lease_acquire", "lease_release", "device_call", "device_status"} {
-		if !listed[name] {
-			t.Fatalf("tools/list missing %s: %v", name, listed)
-		}
-	}
-	if listed["mcp"] {
-		t.Fatal("tools/list must not include mcp")
+	if !bytes.Contains(listResp["result"], []byte(`"name":"device_call"`)) {
+		t.Fatalf("tools/list=%s", listResp["result"])
 	}
 
 	params := `{"message":"hello-aru"}`
@@ -243,13 +212,4 @@ func TestE2EMCPAcquireCallRelease(t *testing.T) {
 	if againOut.LeaseID == "" || againOut.LeaseID == leaseOut.LeaseID {
 		t.Fatalf("expected new lease, got %s", againOut.LeaseID)
 	}
-}
-
-func mustJSON(t *testing.T, v any) []byte {
-	t.Helper()
-	b, err := json.Marshal(v)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return b
 }

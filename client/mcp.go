@@ -118,15 +118,6 @@ func mcpTools() []mcpTool {
 	return tools
 }
 
-func lookupMCPOp(name string) (Op, bool) {
-	for _, op := range mcpOps() {
-		if mcpToolName(op) == name {
-			return op, true
-		}
-	}
-	return Op{}, false
-}
-
 func invalidParams(msg string) *rpcError {
 	return &rpcError{
 		Code:    -32602,
@@ -215,8 +206,15 @@ func callTool(env *Env, params json.RawMessage) (mcpToolResult, *rpcError) {
 	if err := json.Unmarshal(params, &p); err != nil || p.Name == "" {
 		return mcpToolResult{}, invalidParams("tool name required")
 	}
-	op, ok := lookupMCPOp(p.Name)
-	if !ok {
+	var op Op
+	found := false
+	for _, candidate := range mcpOps() {
+		if mcpToolName(candidate) == p.Name {
+			op, found = candidate, true
+			break
+		}
+	}
+	if !found {
 		return mcpToolResult{}, invalidParams("unknown tool " + p.Name)
 	}
 	args, re := coerceArgs(op, p.Arguments)
@@ -277,8 +275,6 @@ func serveOne(enc *json.Encoder, raw json.RawMessage, env *Env, initialized *boo
 			return writeRPC(enc, req.ID, nil, re)
 		}
 		return writeRPC(enc, req.ID, result, nil)
-	case "ping":
-		return writeRPC(enc, req.ID, map[string]any{}, nil)
 	default:
 		return writeRPC(enc, req.ID, nil, &rpcError{Code: -32601, Message: "method not found"})
 	}

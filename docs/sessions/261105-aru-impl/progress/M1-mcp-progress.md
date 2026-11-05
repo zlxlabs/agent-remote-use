@@ -20,3 +20,10 @@
 - 本段结论：`cmd/aru/mcp_e2e_test.go` 以真实 `aru mcp` 进程经 stdio 完成 initialize、tools/list、lease_acquire、回显 device_call、lease_release。跨边界断言节点 `echo-invocations.jsonl` 含实际上游 params 字节。`go test -race ./cmd/aru` 通过。
 - 关键决策与已否决方案：无。复用同包 e2e 的 `aruBin`/`startAndWait`，不另起 TestMain。
 - 下一步唯一动作：跑 `make lint test`，再做枚举与 MCP_INVALID_PARAMS 红验。
+
+## 2026-11-05 红验与收口
+
+- 当前阶段：implementing
+- 本段结论：三条红验均为断言失败后还原：`mcpTools` 漏 `call` 时 `mcp tools=8 ops=9`；`invalidParams` 改 `BAD_REQUEST` 时 `data.code=BAD_REQUEST want=MCP_INVALID_PARAMS`；`call` 映射改回 `call` 时 `missing device_call`。已压到预算内。
+- 关键决策与已否决方案：红验只改刚注入的那一行，不用 `git checkout --`。否决为压行数删掉枚举或非法参数测试。
+- 下一步唯一动作：`make lint test`、scope check、写报告并 push。

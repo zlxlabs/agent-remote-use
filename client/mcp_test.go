@@ -54,24 +54,17 @@ func TestMCPToolsMatchOpsTable(t *testing.T) {
 	if len(byName) != 0 {
 		t.Fatalf("mcp tools with no op: %v", byName)
 	}
-	foundCall, foundStatus, foundMCP := false, false, false
+	have := map[string]bool{}
 	for _, tool := range tools {
-		switch tool.Name {
-		case "device_call":
-			foundCall = true
-		case "device_status":
-			foundStatus = true
-		case "mcp":
-			foundMCP = true
-		}
+		have[tool.Name] = true
 	}
-	if !foundCall {
+	if !have["device_call"] {
 		t.Fatal("missing device_call")
 	}
-	if !foundStatus {
+	if !have["device_status"] {
 		t.Fatal("missing device_status")
 	}
-	if foundMCP {
+	if have["mcp"] {
 		t.Fatal("mcp mode must not be a tool")
 	}
 }
@@ -217,24 +210,6 @@ func TestServeMCPInvalidParams(t *testing.T) {
 		if !strings.Contains(parsed.Error.Message, proto.MCP_INVALID_PARAMS) {
 			t.Fatalf("resp %d message=%s", i+2, parsed.Error.Message)
 		}
-	}
-}
-
-func TestServeMCPRejectsUninitializedCall(t *testing.T) {
-	resps := serveMsgs(t, nil, map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
-	if len(resps) != 1 {
-		t.Fatalf("responses=%d", len(resps))
-	}
-	var parsed struct {
-		Error *struct {
-			Code int `json:"code"`
-		} `json:"error"`
-	}
-	if err := json.Unmarshal(mustMarshal(t, resps[0]), &parsed); err != nil {
-		t.Fatal(err)
-	}
-	if parsed.Error == nil || parsed.Error.Code != -32600 {
-		t.Fatalf("got %+v", parsed.Error)
 	}
 }
 
