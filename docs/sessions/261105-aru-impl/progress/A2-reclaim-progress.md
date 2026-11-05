@@ -20,3 +20,10 @@
 - 本段结论：全量 `go test -race ./...` 与 `make lint test` 退出码 0。四个红验全部以断言失败转红：seq 检查去掉（resources=[echo] want [echo2]）、terminateLeaseProcs 跳过归属判定（want quarantined got ok / child survived）、boot 比对失效（want LOST got RESULT_UNKNOWN）、离线调用续期落库（before=1793891860 after=1793891861）。E2E 三场景真实进程通过。
 - 关键决策与已否决方案：红验还原一律 cp 备份不用 git stash；红验 4 首次注入写成行为等价（恒真）被丢弃，换「续期落库提前到 sess 检查前」的最小注入后转红。发现并修复两个骨架期缺陷：PRAGMA 只作用于连接池首条连接（sweep 撞心跳即 SQLITE_BUSY）；工作树残留的 cleaned 修复首次漏 add（红验 cp 备份保住了它），已补提交 5d7eb9a。
 - 下一步唯一动作：card_scope_check、写报告、push。
+
+## 2026-11-05 修复轮（dlg-20261105-152416-d71ba5）
+
+- 当前阶段：fix-round
+- 本段结论：merge origin/main（bc3fa38，A3/C2 合入）后适配 callFailed 错误原文格式；修复 draining 返回码（BUSY 可排队，quarantined 仍 DEVICE_UNAVAILABLE，混合时 quarantined 优先）；ARU_CALL_TIMEOUT 非法值启动失败；e2e 轮询改回 --wait、删 waitResourceClean 绕行。`make lint test` 退出码 0。
+- 关键决策与已否决方案：归还后的排队授予由 applyReclaimResult 的 pump 驱动，draining→BUSY 让队列天然接上；否决在 acquire 路径加等待。防死锁规则（持有者不排队）与 --wait 共存：TestPartialRelease 的 browser:work 申请换用无持有 token c 验证排队。StateMutexHeld 无消费者已删。红验：表驱动三项 want BUSY got DEVICE_UNAVAILABLE 转红；ARU_CALL_TIMEOUT 注入静默回退转红（want BAD_REQUEST got <nil>）。
+- 下一步唯一动作：PR #8 合并后把 sql.Open DSN 解成 sqliteDSN 写法（本轮 origin/main 无 sqliteDSN，保持现状）。
