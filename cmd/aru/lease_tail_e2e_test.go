@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func runCLIEnv(t *testing.T, extra []string, args ...string) []byte {
@@ -105,4 +106,95 @@ func TestE2EARULeaseDefault(t *testing.T) {
 
 	_ = runCLIEnv(t, []string{"ARU_LEASE=" + leaseID}, "lease", "release",
 		"--gateway", gwURL, "--token", agent.Token)
+}
+
+// TestE2EExtendTTLDoesNotRewriteBaseline：短 TTL 的 extend 之后调用续期仍按租约自身 TTL。
+func TestE2EExtendTTLDoesNotRewriteBaseline(t *testing.T) {
+	dir := t.TempDir()
+	admin := strings.TrimSpace(string(runCLI(t, aruBin, "gateway", "init", "--data-dir", dir)))
+	gw := exec.Command(aruBin, "gateway", "run", "--listen", "127.0.0.1:0", "--data-dir", dir)
+	addr := startAndWait(t, gw, "listening on ")
+	gwURL := "http://" + addr
+
+	agent := tokenJSON(t, runCLI(t, aruBin, "admin", "token", "create", "--kind", "agent", "--user", "u1",
+		"--resources", "mac1:echo", "--gateway", gwURL, "--token", admin))
+	dev := tokenJSON(t, runCLI(t, aruBin, "admin", "device", "add", "--name", "mac1", "--gateway", gwURL, "--token", admin))
+
+	nodeDir := t.TempDir()
+	nd := exec.Command(aruBin, "node", "run",
+		"--gateway", gwURL, "--token", dev.Token, "--device", "mac1",
+		"--data-dir", nodeDir, "--enable-echo")
+	startAndWait(t, nd, "connected boot_id=")
+	waitCLIStatus(t, gwURL, admin, "mac1", "online")
+
+	leaseID := acquireLeaseID(t, gwURL, agent.Token, "--device", "mac1", "--resource", "echo", "--ttl", "2m")
+
+	extRaw := runCLI(t, aruBin, "lease", "extend", "--lease", leaseID, "--ttl", "30s",
+		"--gateway", gwURL, "--token", agent.Token)
+	var ext struct {
+		TTL       int64 `json:"ttl_seconds"`
+		ExpiresAt int64 `json:"expires_at"`
+	}
+	if err := json.Unmarshal(extRaw, &ext); err != nil {
+		t.Fatal(err, string(extRaw))
+	}
+	if ext.TTL != 120 {
+		t.Fatalf("extend rewrote ttl=%d", ext.TTL)
+	}
+	remaining := ext.ExpiresAt - time.Now().Unix()
+	if remaining > 35 || remaining < 1 {
+		t.Fatalf("extend remaining=%d want ~30s", remaining)
+	}
+
+	params := `{"message":"after-short-extend"}`
+	callRaw := runCLI(t, aruBin, "call",
+		"--lease", leaseID, "--resource", "echo", "--tool", "echo",
+		"--params", params, "--call-id", "c_extend_ttl_1",
+		"--gateway", gwURL, "--token", agent.Token)
+	var callOut struct {
+		Status string          `json:"status"`
+		Result json.RawMessage `json:"result"`
+	}
+	if err := json.Unmarshal(callRaw, &callOut); err != nil {
+		t.Fatal(err, string(callRaw))
+	}
+	if callOut.Status != "SUCCEEDED" {
+		t.Fatalf("status=%s body=%s", callOut.Status, callRaw)
+	}
+	var echoed struct {
+		Tool   string          `json:"tool"`
+		Params json.RawMessage `json:"params"`
+	}
+	if err := json.Unmarshal(callOut.Result, &echoed); err != nil {
+		t.Fatal(err, string(callOut.Result))
+	}
+	if echoed.Tool != "echo" || !bytes.Equal(echoed.Params, []byte(params)) {
+		t.Fatalf("upstream body tool=%s params=%s", echoed.Tool, echoed.Params)
+	}
+
+	getRaw := runCLI(t, aruBin, "lease", "get", "--lease", leaseID, "--gateway", gwURL, "--token", agent.Token)
+	var after struct {
+		TTL       int64 `json:"ttl_seconds"`
+		ExpiresAt int64 `json:"expires_at"`
+	}
+	if err := json.Unmarshal(getRaw, &after); err != nil {
+		t.Fatal(err, string(getRaw))
+	}
+	if after.TTL != 120 {
+		t.Fatalf("ttl after call=%d", after.TTL)
+	}
+	remaining = after.ExpiresAt - time.Now().Unix()
+	if remaining < 100 {
+		t.Fatalf("call renew remaining=%d want ~120s (lease ttl)", remaining)
+	}
+
+	logb, err := os.ReadFile(filepath.Join(nodeDir, "echo-invocations.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(logb, []byte(`"tool":"echo"`)) || !bytes.Contains(logb, []byte(params)) {
+		t.Fatalf("invocation log=%s", logb)
+	}
+
+	_ = runCLI(t, aruBin, "lease", "release", "--lease", leaseID, "--gateway", gwURL, "--token", agent.Token)
 }
