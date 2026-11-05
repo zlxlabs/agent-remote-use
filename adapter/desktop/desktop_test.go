@@ -1,0 +1,242 @@
+package desktop
+
+import (
+	"bytes"
+	"encoding/binary"
+	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/zlxlabs/agent-remote-use/proto"
+)
+
+func TestBinaryName(t *testing.T) {
+	if BinaryName("windows") != "agent-desktop-win32-x64.exe" {
+		t.Fatalf("windows name=%s", BinaryName("windows"))
+	}
+	if BinaryName("darwin") != "agent-desktop" {
+		t.Fatalf("darwin name=%s", BinaryName("darwin"))
+	}
+	if strings.Contains(BinaryName("windows"), ".cmd") || strings.Contains(BinaryName("darwin"), ".cmd") {
+		t.Fatal("must not use .cmd")
+	}
+}
+
+func TestRejectSessionFromAgent(t *testing.T) {
+	_, err := BindSession([]byte(`{"session":"stolen","value":"x"}`), "l_1")
+	if !proto.Is(err, proto.BAD_REQUEST) {
+		t.Fatalf("err=%v", err)
+	}
+	_, err = BindSession([]byte(`{"--session":"stolen"}`), "l_1")
+	if !proto.Is(err, proto.BAD_REQUEST) {
+		t.Fatalf("err=%v", err)
+	}
+	_, err = BuildArgv("set-value", []byte(`{"session":"stolen","value":"x"}`), "l_1", "")
+	if !proto.Is(err, proto.BAD_REQUEST) {
+		t.Fatalf("err=%v", err)
+	}
+}
+
+func TestRejectForbiddenAndUnknown(t *testing.T) {
+	cases := []string{
+		`{"trace":"1"}`,
+		`{"debug":true}`,
+		`{"screenshot":"/tmp/x"}`,
+		`{"path":"/tmp/x"}`,
+		`{"not-a-flag":"1"}`,
+	}
+	for _, c := range cases {
+		_, err := BuildArgv("set-value", []byte(c), "l_1", t.TempDir())
+		if !proto.Is(err, proto.BAD_REQUEST) {
+			t.Fatalf("params=%s err=%v", c, err)
+		}
+	}
+	_, err := BuildArgv("batch", []byte(`{}`), "l_1", "")
+	if !proto.Is(err, proto.BAD_REQUEST) {
+		t.Fatalf("batch err=%v", err)
+	}
+}
+
+func TestSnapshotDefaultMaxDepth(t *testing.T) {
+	argv, err := BuildArgv("snapshot", []byte(`{"window-id":"w1"}`), "l_1", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !containsPair(argv, "--max-depth", "25") {
+		t.Fatalf("argv=%v", argv)
+	}
+	argv, err = BuildArgv("snapshot", []byte(`{"window-id":"w1","max-depth":40}`), "l_1", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !containsPair(argv, "--max-depth", "40") {
+		t.Fatalf("argv=%v", argv)
+	}
+}
+
+func TestSpecialCharArgvBytes(t *testing.T) {
+	val := "a&b\"c中文"
+	params, err := json.Marshal(map[string]string{"value": val, "window-id": "1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bound, err := BindSession(params, "l_lease")
+	if err != nil {
+		t.Fatal(err)
+	}
+	session, rest, err := TakeSession(bound)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if session != "l_lease" {
+		t.Fatalf("session=%s", session)
+	}
+	argv, err := BuildArgv("set-value", rest, session, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := pair(argv, "--value")
+	if got != val {
+		t.Fatalf("value bytes want %q got %q", val, got)
+	}
+	if pair(argv, "--session") != "l_lease" {
+		t.Fatalf("session argv=%v", argv)
+	}
+}
+
+func TestInvokeFakeArgvAndOffscreen(t *testing.T) {
+	bin := buildFake(t)
+	a := New(Config{Bin: bin, DataDir: t.TempDir()})
+	val := "a&b\"c中文"
+	params, err := json.Marshal(map[string]string{"value": val})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bound, err := BindSession(params, "l_lease")
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := a.Invoke("set-value", bound)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(out, []byte(`"ok":true`)) {
+		t.Fatalf("out=%s", out)
+	}
+	got := readArgv(t, filepath.Join(filepath.Dir(bin), "argv.bin"))
+	if !containsStr(got, val) {
+		t.Fatalf("argv=%q", got)
+	}
+	if !containsPair(got, "--session", "l_lease") {
+		t.Fatalf("session missing %q", got)
+	}
+
+	t.Setenv("ARU_FAKE_MODE", "offscreen")
+	clickBound, err := BindSession([]byte(`{"ref":"e1"}`), "l_lease")
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err = a.Invoke("click", clickBound)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(out, []byte("offscreen")) {
+		t.Fatalf("offscreen not passed through: %s", out)
+	}
+}
+
+func TestHealthPermissionMissing(t *testing.T) {
+	bin := buildFake(t)
+	t.Setenv("ARU_FAKE_MODE", "perm")
+	a := New(Config{Bin: bin})
+	err := a.Health()
+	if !proto.Is(err, proto.PERMISSION_MISSING) {
+		t.Fatalf("err=%v", err)
+	}
+}
+
+func TestResultHolds350KB(t *testing.T) {
+	bin := buildFake(t)
+	t.Setenv("ARU_FAKE_MODE", "big")
+	a := New(Config{Bin: bin})
+	bound, err := BindSession([]byte(`{}`), "l_1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := a.Invoke("list-windows", bound)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(out) < 350*1024 {
+		t.Fatalf("len=%d", len(out))
+	}
+}
+
+func TestScreenshotRejectsAgentPath(t *testing.T) {
+	_, err := BuildArgv("screenshot", []byte(`{"window-id":"1","path":"/tmp/x.png"}`), "l_1", t.TempDir())
+	if !proto.Is(err, proto.BAD_REQUEST) {
+		t.Fatalf("err=%v", err)
+	}
+}
+
+func buildFake(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "agent-desktop")
+	src := filepath.Join("testdata", "fake.go")
+	cmd := exec.Command("go", "build", "-o", bin, src)
+	cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOFLAGS=-buildvcs=false")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("build fake: %s %v", out, err)
+	}
+	return bin
+}
+
+func readArgv(t *testing.T, path string) []string {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	for len(b) >= 4 {
+		n := binary.BigEndian.Uint32(b[:4])
+		b = b[4:]
+		if uint32(len(b)) < n {
+			t.Fatalf("truncated argv")
+		}
+		out = append(out, string(b[:n]))
+		b = b[n:]
+	}
+	return out
+}
+
+func containsPair(argv []string, k, v string) bool {
+	for i := 0; i+1 < len(argv); i++ {
+		if argv[i] == k && argv[i+1] == v {
+			return true
+		}
+	}
+	return false
+}
+
+func containsStr(argv []string, v string) bool {
+	for _, a := range argv {
+		if a == v {
+			return true
+		}
+	}
+	return false
+}
+
+func pair(argv []string, k string) string {
+	for i := 0; i+1 < len(argv); i++ {
+		if argv[i] == k {
+			return argv[i+1]
+		}
+	}
+	return ""
+}

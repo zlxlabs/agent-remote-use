@@ -1,0 +1,15 @@
+# C1-desktop 进度
+
+## 2026-11-05 开工
+
+- 当前阶段：implementing
+- 本段结论：worktree 干净、基线 `cbbae34`。已整读设计适配器/节点启动/Success Criteria/E1/E-T1/E-T2 与骨架接缝。先写 desktop 声明、argv 白名单和假上游测试，再接节点状态与 doctor。
+- 关键决策与已否决方案：`--session` 经 `BindSession` 写入 params 再走既有 `Invoke(tool, params)`，不改 pipeline 四阶段接缝。锁屏探测留未实测 stub。否决经 `.cmd` 启动。
+- 下一步唯一动作：写入 `adapter/desktop` 与 argv 字节断言测试。
+
+## 2026-11-05 adapter argv 白名单
+
+- 当前阶段：implementing
+- 本段结论：desktop 适配器按白名单拼 argv，`--session` 由 BindSession 注入；含 `&`、`"`、中文的 value 经假二进制原样落盘。Agent 传 session / trace / batch 被拒。截图默认 `--max-depth 25`，offscreen JSON 原样返回。PERMISSION_MISSING 已在骨架 proto/errors.go，本卡用 Health 失败锁死。
+- 关键决策与已否决方案：不改 Invoke(tool, params) 接缝。否决经 shell/`.cmd` 拼命令。锁屏方法未实测，不放进本段。
+- 下一步唯一动作：提交 adapter 与 proto/device.go。

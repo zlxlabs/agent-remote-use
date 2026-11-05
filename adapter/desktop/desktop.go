@@ -1,0 +1,336 @@
+package desktop
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"time"
+
+	"github.com/zlxlabs/agent-remote-use/proto"
+)
+
+const sessionKey = "_aru_session"
+
+type toolSpec struct {
+	flags       []string
+	boolFlags   map[string]bool
+	positionals []string
+	defaults    map[string]string
+	outputPos   bool
+}
+
+var tools = map[string]toolSpec{
+	"list-windows":  {flags: []string{"app"}},
+	"list-displays": {},
+	"list-apps":     {},
+	"snapshot": {
+		flags:     []string{"window-id", "app", "max-depth", "i"},
+		boolFlags: map[string]bool{"i": true},
+		defaults:  map[string]string{"max-depth": "25"},
+	},
+	"screenshot": {flags: []string{"window-id", "app"}, outputPos: true},
+	"set-value":  {flags: []string{"window-id", "app", "ref", "value", "headed"}, boolFlags: map[string]bool{"headed": true}},
+	"get":        {flags: []string{"window-id", "app", "ref"}},
+	"press":      {flags: []string{"window-id", "app", "headed"}, boolFlags: map[string]bool{"headed": true}, positionals: []string{"keys"}},
+	"type":       {flags: []string{"window-id", "app", "headed", "text"}, boolFlags: map[string]bool{"headed": true}},
+	"clear":      {flags: []string{"window-id", "app", "ref"}},
+	"click":      {flags: []string{"window-id", "app", "ref", "headed"}, boolFlags: map[string]bool{"headed": true}},
+}
+
+func forbiddenParam(k string) bool {
+	switch k {
+	case "trace", "--trace", "debug", "--debug", "screenshot", "--screenshot",
+		"session", "--session", "batch", "--batch", sessionKey, "path", "--path":
+		return true
+	default:
+		return false
+	}
+}
+
+func (s toolSpec) allows(k string) bool {
+	for _, f := range s.flags {
+		if f == k {
+			return true
+		}
+	}
+	for _, f := range s.positionals {
+		if f == k {
+			return true
+		}
+	}
+	return false
+}
+
+type Config struct {
+	Bin     string
+	DataDir string
+}
+
+type Adapter struct {
+	Bin     string
+	DataDir string
+	lookBin func() (string, error)
+	execer  func(bin string, argv []string) ([]byte, error)
+}
+
+func New(cfg Config) *Adapter {
+	return &Adapter{Bin: cfg.Bin, DataDir: cfg.DataDir}
+}
+
+func BinaryName(goos string) string {
+	if goos == "windows" {
+		return "agent-desktop-win32-x64.exe"
+	}
+	return "agent-desktop"
+}
+
+func (a *Adapter) ResolveBin() (string, error) {
+	if a.lookBin != nil {
+		return a.lookBin()
+	}
+	if a.Bin != "" {
+		abs, err := filepath.Abs(a.Bin)
+		if err != nil {
+			return a.Bin, nil
+		}
+		return abs, nil
+	}
+	name := BinaryName(runtime.GOOS)
+	var cands []string
+	if a.DataDir != "" {
+		cands = append(cands, filepath.Join(a.DataDir, "bin", name))
+	}
+	if exe, err := os.Executable(); err == nil {
+		cands = append(cands, filepath.Join(filepath.Dir(exe), "bin", name))
+	}
+	cands = append(cands, filepath.Join("bin", name))
+	for _, c := range cands {
+		st, err := os.Stat(c)
+		if err != nil || st.IsDir() {
+			continue
+		}
+		abs, err := filepath.Abs(c)
+		if err != nil {
+			return c, nil
+		}
+		return abs, nil
+	}
+	return "", proto.NewError(proto.PERMISSION_MISSING, "agent-desktop binary not found")
+}
+
+func BindSession(params []byte, leaseID string) ([]byte, error) {
+	if leaseID == "" {
+		return nil, proto.NewError(proto.BAD_REQUEST, "lease id required for desktop session")
+	}
+	raw, err := parseObject(params)
+	if err != nil {
+		return nil, err
+	}
+	for _, k := range []string{"session", "--session", sessionKey} {
+		if _, ok := raw[k]; ok {
+			return nil, proto.NewError(proto.BAD_REQUEST, "session is filled by node")
+		}
+	}
+	b, err := json.Marshal(leaseID)
+	if err != nil {
+		return nil, err
+	}
+	raw[sessionKey] = b
+	return json.Marshal(raw)
+}
+
+func TakeSession(params []byte) (session string, rest []byte, err error) {
+	raw, err := parseObject(params)
+	if err != nil {
+		return "", nil, err
+	}
+	if v, ok := raw[sessionKey]; ok {
+		if err := json.Unmarshal(v, &session); err != nil {
+			return "", nil, proto.NewError(proto.BAD_REQUEST, "invalid session")
+		}
+		delete(raw, sessionKey)
+	}
+	rest, err = json.Marshal(raw)
+	return session, rest, err
+}
+
+func BuildArgv(tool string, params []byte, session, dataDir string) ([]string, error) {
+	if tool == "batch" {
+		return nil, proto.NewError(proto.BAD_REQUEST, "batch is not declared")
+	}
+	spec, ok := tools[tool]
+	if !ok {
+		return nil, proto.NewError(proto.BAD_REQUEST, "unknown desktop tool")
+	}
+	if session == "" {
+		return nil, proto.NewError(proto.BAD_REQUEST, "session required")
+	}
+	raw, err := parseObject(params)
+	if err != nil {
+		return nil, err
+	}
+	for k := range raw {
+		if forbiddenParam(k) {
+			return nil, proto.NewError(proto.BAD_REQUEST, "parameter not allowed: "+k)
+		}
+		if !spec.allows(k) {
+			return nil, proto.NewError(proto.BAD_REQUEST, "parameter not allowed: "+k)
+		}
+	}
+	argv := []string{tool}
+	for _, f := range spec.flags {
+		v, ok := raw[f]
+		if !ok {
+			if def, ok := spec.defaults[f]; ok {
+				argv = append(argv, "--"+f, def)
+			}
+			continue
+		}
+		if spec.boolFlags[f] {
+			var b bool
+			if err := json.Unmarshal(v, &b); err != nil {
+				return nil, proto.NewError(proto.BAD_REQUEST, "invalid flag "+f)
+			}
+			if b {
+				if len(f) == 1 {
+					argv = append(argv, "-"+f)
+				} else {
+					argv = append(argv, "--"+f)
+				}
+			}
+			continue
+		}
+		s, err := jsonToArg(v)
+		if err != nil {
+			return nil, err
+		}
+		argv = append(argv, "--"+f, s)
+	}
+	for _, p := range spec.positionals {
+		v, ok := raw[p]
+		if !ok {
+			continue
+		}
+		s, err := jsonToArg(v)
+		if err != nil {
+			return nil, err
+		}
+		argv = append(argv, s)
+	}
+	argv = append(argv, "--session", session)
+	if spec.outputPos {
+		dir := dataDir
+		if dir == "" {
+			dir = os.TempDir()
+		}
+		argv = append(argv, filepath.Join(dir, "screenshots", session+".png"))
+	}
+	return argv, nil
+}
+
+func (a *Adapter) Invoke(tool string, params []byte) ([]byte, error) {
+	session, rest, err := TakeSession(params)
+	if err != nil {
+		return nil, err
+	}
+	argv, err := BuildArgv(tool, rest, session, a.DataDir)
+	if err != nil {
+		return nil, err
+	}
+	bin, err := a.ResolveBin()
+	if err != nil {
+		return nil, err
+	}
+	return a.run(bin, argv)
+}
+
+func (a *Adapter) Health() error {
+	bin, err := a.ResolveBin()
+	if err != nil {
+		return proto.NewError(proto.PERMISSION_MISSING, err.Error())
+	}
+	out, err := a.run(bin, []string{"list-windows"})
+	if err != nil || bytes.Contains(out, []byte("PERM_DENIED")) {
+		return proto.NewError(proto.PERMISSION_MISSING, "list-windows failed")
+	}
+	wid := firstWindowID(out)
+	if wid == "" {
+		return nil
+	}
+	out, err = a.run(bin, []string{"screenshot", "--window-id", wid})
+	if err != nil || bytes.Contains(out, []byte("PERM_DENIED")) {
+		return proto.NewError(proto.PERMISSION_MISSING, "screenshot failed")
+	}
+	return nil
+}
+
+func (a *Adapter) run(bin string, argv []string) ([]byte, error) {
+	if a.execer != nil {
+		return a.execer(bin, argv)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, bin, argv...)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	err := cmd.Run()
+	out := stdout.Bytes()
+	if err != nil {
+		return out, proto.NewError(proto.INTERNAL, "agent-desktop exit: "+err.Error())
+	}
+	return out, nil
+}
+
+func parseObject(params []byte) (map[string]json.RawMessage, error) {
+	raw := map[string]json.RawMessage{}
+	params = bytes.TrimSpace(params)
+	if len(params) == 0 || bytes.Equal(params, []byte("null")) {
+		return raw, nil
+	}
+	if err := json.Unmarshal(params, &raw); err != nil {
+		return nil, proto.NewError(proto.BAD_REQUEST, "desktop params must be object")
+	}
+	return raw, nil
+}
+
+func jsonToArg(v json.RawMessage) (string, error) {
+	v = bytes.TrimSpace(v)
+	if len(v) == 0 {
+		return "", proto.NewError(proto.BAD_REQUEST, "empty param")
+	}
+	if v[0] == '"' {
+		var s string
+		if err := json.Unmarshal(v, &s); err != nil {
+			return "", proto.NewError(proto.BAD_REQUEST, err.Error())
+		}
+		return s, nil
+	}
+	if v[0] == 't' || v[0] == 'f' || v[0] == '[' || v[0] == '{' {
+		return "", proto.NewError(proto.BAD_REQUEST, "unsupported param type")
+	}
+	return string(v), nil
+}
+
+func firstWindowID(out []byte) string {
+	var parsed struct {
+		Windows []struct {
+			ID json.RawMessage `json:"id"`
+		} `json:"windows"`
+	}
+	if json.Unmarshal(out, &parsed) != nil {
+		return ""
+	}
+	if len(parsed.Windows) == 0 {
+		return ""
+	}
+	s, err := jsonToArg(parsed.Windows[0].ID)
+	if err != nil {
+		return ""
+	}
+	return s
+}
