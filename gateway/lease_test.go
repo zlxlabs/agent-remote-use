@@ -524,12 +524,6 @@ func TestOfflineRenewDeniedAndReleasePending(t *testing.T) {
 	if code := errCode(t, raw); code != proto.DEVICE_UNAVAILABLE {
 		t.Fatalf("offline renew want DEVICE_UNAVAILABLE got %s (%s)", code, raw)
 	}
-	// 租约继续计时（到期时间未被续期改变）。
-	var expires int64
-	if err := h.g.db.QueryRow(`SELECT expires_at FROM leases WHERE id = ?`, l).Scan(&expires); err != nil {
-		t.Fatal(err)
-	}
-
 	// 离线归还：立即成功并标记待回收，互斥延续。
 	raw = h.do(t, a, "POST", "/v1/leases/release", map[string]string{"lease_id": l}, http.StatusOK)
 	if !bytes.Contains(raw, []byte(`"reclaim_pending":true`)) || !bytes.Contains(raw, []byte(lease.ReclaimOffline)) {
