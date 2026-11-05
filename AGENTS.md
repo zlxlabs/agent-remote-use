@@ -19,13 +19,18 @@ agent-remote-use 是 tailnet 内的薄网关，让多个 Agent 安全共用多�
 
 ## Project Structure & Module Organization
 
-仓库目前只有文档，还没有代码。
-
+- `cmd/aru`：同一二进制的入口（gateway / node / client 三种运行模式）。
+- `proto`：协议、错误码、适配器声明类型。
+- `gateway`：HTTP 与 WebSocket 网关；`gateway/sql/` 有序迁移（骨架 0001-0099）。
+- `node`：节点与调用流水线（authorize / prepare / invoke / finish 各一文件）。
+- `client`：HTTP 客户端与操作表；CLI 从表生成命令。
+- `lease`：纯逻辑，不依赖网络和 SQLite，时钟可注入。
+- `adapter/echo`：回显适配器；声明在 `adapter/echo/decl`，执行代码只给节点用。加适配器只需新增 `adapter/<名>/`、`gateway/decl_<名>.go`、`node/adapter_<名>.go`（init 注册），不要改 `gateway.go` / `node.go` 的适配器列表。
 - `docs/designs/`：设计文档。
 - `docs/ref/`：调研材料，只作参考，不是契约。
 - `.github/workflows/`：gate-hub 生成的门禁调用方，不手改，变更走 gate-hub。
 
-代码结构已定为 8 个包：`gateway`、`node`、`client`、`lease`、`adapter/desktop`、`adapter/webbridge`、`adapter/exec`、`proto`。
+`adapter/desktop`、`adapter/webbridge`、`adapter/exec` 尚未建立。
 
 - `lease` 是纯逻辑状态机，不依赖网络，时钟可注入。
 - 适配器的声明数据（动作、能力、文件字段、审计规则）是纯数据，网关和节点都用；调用和清理代码只有节点用。
@@ -34,7 +39,10 @@ agent-remote-use 是 tailnet 内的薄网关，让多个 Agent 安全共用多�
 
 ## Build, Test, and Development Commands
 
-暂无。第一个 Go 增量建立 `go.mod` 和 `Makefile` 时，在这里写入实际命令；门禁按 `make lint`、`make test` 发现检查项。
+本机和 CI 都没有可用的 `go` 在 PATH 上，工具链走 Docker 镜像 `golang:1.25`。
+
+- `make lint`：`gofmt` 无差异、`go vet ./...`、`CGO_ENABLED=0` 下交叉编译 `windows/amd64`、`darwin/arm64`、`linux/amd64`，并检查 `go list -deps ./gateway` 不得依赖 `adapter/` 下非 `/decl` 包。
+- `make test`：`go test -race ./...`（仅测试开 cgo；构建产物始终 `CGO_ENABLED=0`）。
 
 ## Coding Style & Naming Conventions
 
