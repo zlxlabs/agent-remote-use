@@ -56,14 +56,17 @@ func hashToken(token string) string {
 }
 
 // callTimeoutFromEnv 读 ARU_CALL_TIMEOUT（秒）作为服务端调用超时；
-// 未设置或非法时用调用语义默认 60 秒。
-func callTimeoutFromEnv() time.Duration {
+// 未设置时用调用语义默认 60 秒；已设置但非法（非整数或非正数）返回错误，
+// 网关启动失败——不做静默回退。
+func callTimeoutFromEnv() (time.Duration, error) {
 	if v := os.Getenv("ARU_CALL_TIMEOUT"); v != "" {
-		if n, err := strconv.Atoi(v); err == nil && n > 0 {
-			return time.Duration(n) * time.Second
+		n, err := strconv.Atoi(v)
+		if err != nil || n <= 0 {
+			return 0, proto.NewError(proto.BAD_REQUEST, "ARU_CALL_TIMEOUT must be a positive integer of seconds, got "+v)
 		}
+		return time.Duration(n) * time.Second, nil
 	}
-	return 60 * time.Second
+	return 60 * time.Second, nil
 }
 
 func Open(dataDir string, clock lease.Clock) (*Gateway, error) {
@@ -87,6 +90,11 @@ func Open(dataDir string, clock lease.Clock) (*Gateway, error) {
 		_ = db.Close()
 		return nil, err
 	}
+	callTimeout, err := callTimeoutFromEnv()
+	if err != nil {
+		_ = db.Close()
+		return nil, err
+	}
 	g := &Gateway{
 		db:          db,
 		clock:       clock,
@@ -94,7 +102,7 @@ func Open(dataDir string, clock lease.Clock) (*Gateway, error) {
 		conns:       make(map[string]*wsSession),
 		decls:       append([]proto.AdapterDecl(nil), declRegistry...),
 		leaseSeqs:   make(map[string]int64),
-		callTimeout: callTimeoutFromEnv(),
+		callTimeout: callTimeout,
 	}
 	// 停机顺延必须在服务可用前完成；心跳与过期清扫随后启动。
 	g.recoverLeases()
