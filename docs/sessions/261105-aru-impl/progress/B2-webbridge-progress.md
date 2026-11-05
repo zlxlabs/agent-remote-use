@@ -27,3 +27,10 @@
 - 本段结论：Gateway 的 `browser:*` 动作/文件字段匹配、节点资源 binder/attacher 注册、守护进程丢失 WS 事件和 A2 reclaim/clear 路径已接通；真实 aru + Gateway + 假 HTTP 守护进程 E2E 验证状态 quarantine、lease 失效、探活恢复不清隔离及 admin clear 后可用。`make lint test` 退出码 0。
 - 关键决策与已否决方案：使用 A2 的资源级 reclaim 保持同一租约内兄弟 profile 可用；daemon loss 即使之后进程恢复仍强制返回 quarantined，只有 ClearSession/admin clear 才能清除丢失 session 记录。
 - 下一步唯一动作：提交本轮代码与进度，并按卡面做 daemon-loss 上报红验。
+
+## 2026-11-05 A2 reclaim E2E 与上报红验
+
+- 当前阶段：implementing（代码和回归验证完成，待推送/报告）
+- 本段结论：真实 Gateway + aru Node + 两个假守护进程 E2E 通过：杀掉 work 进程后其资源 quarantine、旧租约失效、守护进程健康恢复仍隔离，admin clear 后资源可重新申请；personal profile 未受影响。`make lint test` 退出码 0，scope check 通过。
+- 关键决策与已否决方案：红验先提交真实修复，再在 `reportWebBridgeLost` 入口临时插入 `return`；断言确实失败：`webbridge_e2e_test.go:167: resource browser:work state never became "quarantined"`；只撤销这一行，恢复后全量验收再绿。
+- 下一步唯一动作：推送本分支并将提交、scope 与红绿验证证据写入 dispatch 报告。
