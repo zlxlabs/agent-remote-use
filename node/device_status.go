@@ -3,16 +3,20 @@ package node
 import (
 	"context"
 	"net"
-	"runtime"
-	"strings"
 	"time"
 
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
 
+// sessionState 是节点对「自己跑在什么会话里」的判定结果；
+// 非交互或无法确认都由平台实现在 Interactive=false/error 里表达。
+type sessionState struct {
+	ID          uint32
+	Interactive bool
+}
+
 type Probe struct {
-	GOOS          string
-	SessionID     func() (uint32, error)
+	SessionState  func() (sessionState, error)
 	Locked        func() (bool, error)
 	DesktopHealth func() error
 	ListenAddrs   func() ([]string, error)
@@ -22,13 +26,9 @@ type StatusSnap struct {
 	Status    string
 	Reason    string
 	SessionID uint32
-}
-
-func (p *Probe) goos() string {
-	if p != nil && p.GOOS != "" {
-		return p.GOOS
-	}
-	return runtime.GOOS
+	// SessionUnavailable：会话非交互或无法确认时置位，
+	// checkDeviceReady 据此回 DEVICE_UNAVAILABLE 而非 PERMISSION_MISSING。
+	SessionUnavailable bool
 }
 
 func (p *Probe) Evaluate() StatusSnap {
@@ -36,19 +36,22 @@ func (p *Probe) Evaluate() StatusSnap {
 	if p == nil {
 		return snap
 	}
-	sidFn := p.SessionID
-	if sidFn == nil {
-		sidFn = currentSessionID
+	ssFn := p.SessionState
+	if ssFn == nil {
+		ssFn = currentSessionState
 	}
-	if sid, err := sidFn(); err != nil {
+	// 会话判定：非交互（Session 0、SSH、断开）或无法确认都判不可用。
+	if ss, err := ssFn(); err != nil {
 		snap.Status = proto.DevicePermissionMissing
-		snap.Reason = "session id: " + err.Error()
+		snap.Reason = "session state: " + err.Error()
+		snap.SessionUnavailable = true
 		return snap
 	} else {
-		snap.SessionID = sid
-		if p.goos() == "windows" && sid == 0 {
+		snap.SessionID = ss.ID
+		if !ss.Interactive {
 			snap.Status = proto.DevicePermissionMissing
-			snap.Reason = "windows session 0"
+			snap.Reason = "session not interactive"
+			snap.SessionUnavailable = true
 			return snap
 		}
 	}
@@ -127,7 +130,7 @@ func (n *Node) checkDeviceReady() error {
 	case proto.DeviceToolUnavailable:
 		return proto.NewError(proto.TOOL_UNAVAILABLE, r.Reason)
 	case proto.DevicePermissionMissing:
-		if strings.Contains(r.Reason, "session 0") {
+		if r.SessionUnavailable {
 			return proto.NewError(proto.DEVICE_UNAVAILABLE, r.Reason)
 		}
 		return proto.NewError(proto.PERMISSION_MISSING, r.Reason)

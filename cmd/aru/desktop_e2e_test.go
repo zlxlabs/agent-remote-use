@@ -40,10 +40,14 @@ func TestDesktopE2EArgvSession(t *testing.T) {
 	fakeBin := filepath.Join(fakeDir, "agent-desktop")
 	argvFile := filepath.Join(fakeDir, "argv.bin")
 	script := "#!/bin/sh\n" +
+		"if [ \"$1\" = \"snapshot\" ]; then\n" +
+		"  echo '{\"ok\":false,\"code\":\"UPSTREAM_DEAD\",\"reason\":\"backend crashed on startup\"}' >&2\n" +
+		"  exit 3\n" +
+		"fi\n" +
 		"if [ \"$1\" = \"set-value\" ]; then\n" +
 		"  printf '%s\\0' \"$@\" > \"" + argvFile + "\"\n" +
 		"fi\n" +
-		"echo '{\"ok\":true}'\n"
+		"echo '{\"ok\":true,\"windows\":[{\"id\":\"1\"}]}'\n"
 	if err := os.WriteFile(fakeBin, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -79,7 +83,7 @@ func TestDesktopE2EArgvSession(t *testing.T) {
 	if err := json.Unmarshal(sessionCall, &sessionOut); err != nil {
 		t.Fatal(err, string(sessionCall))
 	}
-	if sessionOut.Status == "SUCCEEDED" || sessionOut.Error != "BAD_REQUEST" {
+	if sessionOut.Status == "SUCCEEDED" || !strings.HasPrefix(sessionOut.Error, "BAD_REQUEST") {
 		t.Fatalf("agent session should be rejected: %s", sessionCall)
 	}
 
@@ -97,6 +101,28 @@ func TestDesktopE2EArgvSession(t *testing.T) {
 	}
 	if callOut.Status != "SUCCEEDED" {
 		t.Fatalf("status=%s body=%s", callOut.Status, callRaw)
+	}
+
+	// 上游非零退出：结构化错误原文（含 stderr 内容）经 aru call 原样返回调用方。
+	// Health 只探 list-windows/screenshot，快照失败不影响节点可用性。
+	failRaw := runCLI(t, aruBin, "call",
+		"--lease", leaseOut.LeaseID, "--resource", "desktop", "--tool", "snapshot",
+		"--params", `{"window-id":"1"}`, "--call-id", "c_desktop_fail",
+		"--gateway", gwURL, "--token", agentOut.Token)
+	var failOut struct {
+		Status string `json:"status"`
+		Error  string `json:"error"`
+	}
+	if err := json.Unmarshal(failRaw, &failOut); err != nil {
+		t.Fatal(err, string(failRaw))
+	}
+	if failOut.Status != "FAILED" {
+		t.Fatalf("upstream failure should be FAILED: %s", string(failRaw))
+	}
+	if !strings.HasPrefix(failOut.Error, "INTERNAL") ||
+		!strings.Contains(failOut.Error, "exit status 3") ||
+		!strings.Contains(failOut.Error, "backend crashed on startup") {
+		t.Fatalf("upstream output lost: %s", string(failRaw))
 	}
 
 	raw, err := os.ReadFile(argvFile)
