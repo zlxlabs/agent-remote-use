@@ -1,6 +1,9 @@
 package node
 
-import "github.com/zlxlabs/agent-remote-use/adapter/desktop"
+import (
+	"github.com/zlxlabs/agent-remote-use/adapter/desktop"
+	"github.com/zlxlabs/agent-remote-use/adapter/webbridge"
+)
 
 func init() {
 	registerAdapter("desktop", func(dir string) Invoker {
@@ -9,6 +12,7 @@ func init() {
 }
 
 func attachDesktop(n *Node) {
+	attachWebBridge(n)
 	if _, ok := n.inv["desktop"]; ok {
 		return
 	}
@@ -26,6 +30,9 @@ func attachDesktop(n *Node) {
 }
 
 func bindDesktopSession(resource string, params []byte, leaseID string) ([]byte, error) {
+	if profile, ok := webbridge.ProfileFromResource(resource); ok {
+		return webbridge.BindSession(params, leaseID, profile)
+	}
 	if resource != "desktop" {
 		return params, nil
 	}
