@@ -10,15 +10,13 @@ func (authorizeStage) run(env *callEnv) error {
 	if env.LeaseID == "" || env.Resource == "" {
 		return proto.NewError(proto.LEASE_EXPIRED, "missing lease")
 	}
-	l, ok := env.n.lookupLease(env.LeaseID)
-	if !ok || l.Device != env.Device || !wireHolds(l, env.Resource) {
-		return proto.NewError(proto.LEASE_EXPIRED, "lease not valid on node")
-	}
-	return nil
+	// 复核与在途登记在同一把锁内：回收在锁内移除租约后，新调用进不来；
+	// 已登记的调用若在启动上游前被回收标记，invoke 阶段拒绝启动。
+	return env.n.beginInflight(env)
 }
 
 // wireHolds 兼容单资源时期的旧推送（Resources 为空时回退读 Resource）。
-func wireHolds(l proto.LeaseWire, resource string) bool {
+func wireHolds(l *proto.LeaseWire, resource string) bool {
 	if len(l.Resources) == 0 {
 		return l.Resource == resource
 	}

@@ -31,6 +31,19 @@ func TestRunRequiresListenAndDataDir(t *testing.T) {
 	}
 }
 
+func TestOpenRejectsCallTimeoutAboveMaximum(t *testing.T) {
+	tooLong := int(proto.MaxCallTimeout/time.Second) + 1
+	for _, value := range []string{fmt.Sprint(tooLong), "not-an-integer"} {
+		t.Run(value, func(t *testing.T) {
+			t.Setenv("ARU_CALL_TIMEOUT", value)
+			_, err := Open(t.TempDir(), nil)
+			if !proto.Is(err, proto.BAD_REQUEST) {
+				t.Fatalf("ARU_CALL_TIMEOUT=%s: want BAD_REQUEST startup failure, got %v", value, err)
+			}
+		})
+	}
+}
+
 func TestTokenNotStoredPlaintext(t *testing.T) {
 	dir := t.TempDir()
 	admin, err := Init(dir)

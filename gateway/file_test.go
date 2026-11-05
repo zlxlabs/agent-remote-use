@@ -344,6 +344,7 @@ func TestFilePutMultiResourceRequiresResource(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.do(t, h.agent, "POST", "/v1/leases/release", map[string]string{"lease_id": h.lease}, http.StatusOK)
+	waitResourceClean(t, h.harness, "mac1", "echo")
 	leaseRaw := h.do(t, h.agent, "POST", "/v1/leases", map[string]any{"device": "mac1", "resources": []string{"echo", "browser:work"}}, http.StatusOK)
 	var lo struct {
 		LeaseID string `json:"lease_id"`
@@ -463,6 +464,7 @@ func TestCheckFileRefsViaCall(t *testing.T) {
 	}
 	// 释放后同 User 的 u2 拿到新租约，引用 u1 的文件仍被拒（文件归属 User）
 	h.do(t, h.agent, "POST", "/v1/leases/release", map[string]string{"lease_id": h.lease}, http.StatusOK)
+	waitResourceClean(t, h.harness, "mac1", "echo")
 	u2 := h.user2Token(t)
 	lease2Raw := h.do(t, u2, "POST", "/v1/leases", map[string]string{"device": "mac1", "resource": "echo"}, http.StatusOK)
 	var l2 struct {

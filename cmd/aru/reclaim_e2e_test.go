@@ -1,0 +1,271 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+)
+
+// startGatewayProc 启动真实网关进程，extraEnv 传给进程（如 ARU_CALL_TIMEOUT）。
+func startGatewayProc(t *testing.T, dir string, extraEnv ...string) string {
+	t.Helper()
+	gw := exec.Command(aruBin, "gateway", "run", "--listen", "127.0.0.1:0", "--data-dir", dir)
+	gw.Env = append(os.Environ(), extraEnv...)
+	addr := startAndWait(t, gw, "listening on ")
+	return "http://" + addr
+}
+
+// startNodeProc 启动真实节点进程，返回停止函数与进程（供 SIGSTOP/SIGKILL）。
+func startNodeProc(t *testing.T, gwURL, nodeTok, device, dataDir string) (func(), *exec.Cmd) {
+	t.Helper()
+	nd := exec.Command(aruBin, "node", "run",
+		"--gateway", gwURL, "--token", nodeTok, "--device", device,
+		"--data-dir", dataDir, "--enable-echo")
+	startAndWait(t, nd, "connected boot_id=")
+	return func() {
+		if nd.Process != nil {
+			_ = syscall.Kill(-nd.Process.Pid, syscall.SIGKILL)
+			_, _ = nd.Process.Wait()
+		}
+	}, nd
+}
+
+// setupE2E 建一套真实网关（可指定服务端调用超时秒数，0 用默认）+ 令牌环境。
+func setupE2E(t *testing.T, callTimeoutSecs int) (gwURL, admin, agent, nodeTok string) {
+	t.Helper()
+	dir := t.TempDir()
+	admin = strings.TrimSpace(string(runCLI(t, aruBin, "gateway", "init", "--data-dir", dir)))
+	env := []string(nil)
+	if callTimeoutSecs > 0 {
+		env = append(env, "ARU_CALL_TIMEOUT="+strconv.Itoa(callTimeoutSecs))
+	}
+	gwURL = startGatewayProc(t, dir, env...)
+	agentRaw := runCLI(t, aruBin, "admin", "token", "create", "--kind", "agent", "--user", "u1",
+		"--resources", "mac1:echo", "--gateway", gwURL, "--token", admin)
+	var agentOut struct {
+		Token string `json:"token"`
+	}
+	if err := json.Unmarshal(agentRaw, &agentOut); err != nil {
+		t.Fatal(err, string(agentRaw))
+	}
+	devRaw := runCLI(t, aruBin, "admin", "device", "add", "--name", "mac1", "--gateway", gwURL, "--token", admin)
+	var devOut struct {
+		Token string `json:"token"`
+	}
+	if err := json.Unmarshal(devRaw, &devOut); err != nil {
+		t.Fatal(err, string(devRaw))
+	}
+	return gwURL, admin, agentOut.Token, devOut.Token
+}
+
+// waitStatusResources 轮询 aru status 直到设备上没有任何资源状态行
+// （available 表达为无状态行，即回收完成、资源放回可用）。
+func waitStatusResources(t *testing.T, gwURL, admin, device string) {
+	t.Helper()
+	deadline := time.Now().Add(30 * time.Second)
+	for time.Now().Before(deadline) {
+		out, err := exec.Command(aruBin, "status", "--gateway", gwURL, "--token", admin).CombinedOutput()
+		clean := false
+		if err == nil {
+			var parsed struct {
+				Devices []struct {
+					Name      string `json:"name"`
+					Resources []struct {
+						Resource string `json:"resource"`
+						State    string `json:"state"`
+					} `json:"resources"`
+				} `json:"devices"`
+			}
+			if json.Unmarshal(out, &parsed) == nil {
+				for _, d := range parsed.Devices {
+					if d.Name == device && len(d.Resources) == 0 {
+						clean = true
+					}
+				}
+			}
+		}
+		if clean {
+			return
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	t.Fatalf("device %s resources never returned to available", device)
+}
+
+// waitAvailableAgain 轮询重新申请直到成功（BUSY=旧占用未释放，
+// DEVICE_UNAVAILABLE=draining/quarantined 未清）：资源真正放回可用才通过。
+func waitAvailableAgain(t *testing.T, gwURL, agent, device, resource string) string {
+	t.Helper()
+	deadline := time.Now().Add(30 * time.Second)
+	for time.Now().Before(deadline) {
+		out, err := exec.Command(aruBin, "lease", "acquire", "--device", device, "--resource", resource,
+			"--gateway", gwURL, "--token", agent).CombinedOutput()
+		if err == nil {
+			var out2 struct {
+				LeaseID string `json:"lease_id"`
+			}
+			if json.Unmarshal(out, &out2) == nil && out2.LeaseID != "" {
+				return out2.LeaseID
+			}
+		}
+		time.Sleep(300 * time.Millisecond)
+	}
+	t.Fatalf("resource %s on %s never became acquirable again", resource, device)
+	return ""
+}
+
+// 反例 11（简版）：租约过期后网关下令，真实节点进程完成回收序列，
+// 资源经 aru status 显示恢复可用，可再次申请。
+func TestE2ELeaseExpiryReclaim(t *testing.T) {
+	gwURL, admin, agent, nodeTok := setupE2E(t, 0)
+	nodeDir := t.TempDir()
+	stopNode, _ := startNodeProc(t, gwURL, nodeTok, "mac1", nodeDir)
+	defer stopNode()
+	waitCLIStatus(t, gwURL, admin, "mac1", "online")
+
+	leaseRaw := runCLI(t, aruBin, "lease", "acquire", "--device", "mac1", "--resource", "echo",
+		"--ttl", "1s", "--gateway", gwURL, "--token", agent)
+	var leaseOut struct {
+		LeaseID string `json:"lease_id"`
+	}
+	if err := json.Unmarshal(leaseRaw, &leaseOut); err != nil {
+		t.Fatal(err, string(leaseRaw))
+	}
+
+	// 过期：sweep 标记待回收并下发，节点完成回收序列后资源放回。
+	newID := waitAvailableAgain(t, gwURL, agent, "mac1", "echo")
+	if newID == leaseOut.LeaseID {
+		t.Fatalf("expected fresh lease, got %s", newID)
+	}
+	// aru status 显示无异常状态行（资源层 available）。
+	waitStatusResources(t, gwURL, admin, "mac1")
+}
+
+// 反例 8（E2E）：断线时在途调用返回 RESULT_UNKNOWN，不被重发
+// （假上游调用次数停在断线前的 1 次）；节点重启后 RESULT_UNKNOWN 定为
+// 终态 LOST，租约判丢失走回收，资源恢复。
+func TestE2EDisconnectResultUnknown(t *testing.T) {
+	gwURL, admin, agent, nodeTok := setupE2E(t, 2)
+	nodeDir := t.TempDir()
+	stopNode, nd := startNodeProc(t, gwURL, nodeTok, "mac1", nodeDir)
+	defer stopNode()
+	waitCLIStatus(t, gwURL, admin, "mac1", "online")
+
+	leaseRaw := runCLI(t, aruBin, "lease", "acquire", "--device", "mac1", "--resource", "echo",
+		"--ttl", "30m", "--gateway", gwURL, "--token", agent)
+	var leaseOut struct {
+		LeaseID string `json:"lease_id"`
+	}
+	if err := json.Unmarshal(leaseRaw, &leaseOut); err != nil {
+		t.Fatal(err, string(leaseRaw))
+	}
+
+	// 第一次调用成功：假上游执行 1 次。
+	callRaw := runCLI(t, aruBin, "call",
+		"--lease", leaseOut.LeaseID, "--resource", "echo", "--tool", "echo",
+		"--params", `{"n":1}`, "--call-id", "c_ok",
+		"--gateway", gwURL, "--token", agent)
+	if !bytes.Contains(callRaw, []byte("SUCCEEDED")) {
+		t.Fatalf("first call want SUCCEEDED got %s", callRaw)
+	}
+	invLog := filepath.Join(nodeDir, "echo-invocations.jsonl")
+	countInvocations := func() int {
+		t.Helper()
+		b, err := os.ReadFile(invLog)
+		if err != nil {
+			if os.IsNotExist(err) {
+				return 0
+			}
+			t.Fatal(err)
+		}
+		n := 0
+		sc := bufio.NewScanner(bytes.NewReader(b))
+		for sc.Scan() {
+			if strings.TrimSpace(sc.Text()) != "" {
+				n++
+			}
+		}
+		return n
+	}
+	if got := countInvocations(); got != 1 {
+		t.Fatalf("upstream invocations=%d want=1", got)
+	}
+
+	// 暂停节点后发起调用：消息已下发但节点不执行；强杀节点触发断线，
+	// 网关服务端超时返回 RESULT_UNKNOWN。
+	if err := syscall.Kill(-nd.Process.Pid, syscall.SIGSTOP); err != nil {
+		t.Fatal(err)
+	}
+	callRaw = runCLI(t, aruBin, "call",
+		"--lease", leaseOut.LeaseID, "--resource", "echo", "--tool", "echo",
+		"--params", `{"n":2}`, "--call-id", "c_lost",
+		"--gateway", gwURL, "--token", agent)
+	if !bytes.Contains(callRaw, []byte("RESULT_UNKNOWN")) {
+		t.Fatalf("call during disconnect want RESULT_UNKNOWN got %s", callRaw)
+	}
+	// 不被重发：断线中的调用没有执行，上游计数保持 1。
+	if got := countInvocations(); got != 1 {
+		t.Fatalf("upstream invoked during disconnect: %d want=1", got)
+	}
+	// RESULT_UNKNOWN 不是终态：此时查询返回 RESULT_UNKNOWN。
+	resRaw := runCLI(t, aruBin, "call", "result", "--id", "c_lost", "--gateway", gwURL, "--token", agent)
+	if !bytes.Contains(resRaw, []byte("RESULT_UNKNOWN")) {
+		t.Fatalf("call result want RESULT_UNKNOWN got %s", resRaw)
+	}
+
+	// 节点重启：启动 ID 变更，网关判租约丢失、RESULT_UNKNOWN 定终态 LOST。
+	if err := syscall.Kill(-nd.Process.Pid, syscall.SIGKILL); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = nd.Process.Wait()
+	_, _ = startNodeProc(t, gwURL, nodeTok, "mac1", nodeDir)
+	waitCLIStatus(t, gwURL, admin, "mac1", "online")
+	resRaw = runCLI(t, aruBin, "call", "result", "--id", "c_lost", "--gateway", gwURL, "--token", agent)
+	if !bytes.Contains(resRaw, []byte("LOST")) {
+		t.Fatalf("call result after node restart want LOST got %s", resRaw)
+	}
+	// 丢失租约走回收：资源恢复可用；上游调用次数不再增长。
+	waitAvailableAgain(t, gwURL, agent, "mac1", "echo")
+	waitStatusResources(t, gwURL, admin, "mac1")
+	if got := countInvocations(); got != 1 {
+		t.Fatalf("upstream invocations after reclaim=%d want=1", got)
+	}
+}
+
+// 强制回收 CLI：aru admin lease revoke 走同一回收序列，资源恢复可用；
+// admin device clear 对在线无隔离设备返回 cleared 空列表。
+func TestE2EAdminRevokeAndClear(t *testing.T) {
+	gwURL, admin, agent, nodeTok := setupE2E(t, 0)
+	nodeDir := t.TempDir()
+	stopNode, _ := startNodeProc(t, gwURL, nodeTok, "mac1", nodeDir)
+	defer stopNode()
+	waitCLIStatus(t, gwURL, admin, "mac1", "online")
+
+	leaseRaw := runCLI(t, aruBin, "lease", "acquire", "--device", "mac1", "--resource", "echo",
+		"--ttl", "30m", "--gateway", gwURL, "--token", agent)
+	var leaseOut struct {
+		LeaseID string `json:"lease_id"`
+	}
+	if err := json.Unmarshal(leaseRaw, &leaseOut); err != nil {
+		t.Fatal(err, string(leaseRaw))
+	}
+	runCLI(t, aruBin, "admin", "lease", "revoke", "--id", leaseOut.LeaseID, "--gateway", gwURL, "--token", admin)
+
+	// revoke 后资源恢复（echo 资源在回收成功后放回），可重新申请。
+	waitAvailableAgain(t, gwURL, agent, "mac1", "echo")
+	waitStatusResources(t, gwURL, admin, "mac1")
+
+	// device clear 冒烟：在线设备无隔离资源，返回 cleared 空资源列表。
+	clearRaw := runCLI(t, aruBin, "admin", "device", "clear", "--name", "mac1", "--gateway", gwURL, "--token", admin)
+	if !bytes.Contains(clearRaw, []byte(`"cleared"`)) {
+		t.Fatalf("device clear output missing cleared, got %s", clearRaw)
+	}
+}
