@@ -54,11 +54,20 @@ func init() {
 		Use:  "admin device add",
 		Params: []Param{
 			{Name: "name", Flag: "name", Required: true, Schema: "string"},
+			{Name: "platform", Flag: "platform", Schema: "string"},
+			{Name: "tag", Flag: "tag", Schema: "string"},
 		},
 		Run: func(env *Env, args map[string]string) error {
+			body := map[string]any{"name": args["name"]}
+			if args["platform"] != "" {
+				body["platform"] = args["platform"]
+			}
+			if tags := splitList(args["tag"]); len(tags) > 0 {
+				body["tags"] = tags
+			}
 			var out map[string]any
 			c := &Client{Gateway: env.Gateway, Token: env.Token}
-			if err := c.Do("POST", "/v1/admin/devices", map[string]string{"name": args["name"]}, &out); err != nil {
+			if err := c.Do("POST", "/v1/admin/devices", body, &out); err != nil {
 				return err
 			}
 			return printJSON(env, out)
