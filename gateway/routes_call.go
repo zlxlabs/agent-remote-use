@@ -2,12 +2,23 @@ package gateway
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
 
 func init() { registerRoutes(callRoutes()...) }
+
+// callLookupErr 保持鉴权行为不变，错误信息补上 call_id：同一批请求里
+// 无法从「无白名单/查无此调用」区分是哪次调用被拒。
+func callLookupErr(callID string, err error) error {
+	var pe *proto.Error
+	if errors.As(err, &pe) {
+		return proto.NewError(pe.Code, pe.Message+" (call_id "+callID+")")
+	}
+	return err
+}
 
 func callRoutes() []route {
 	return []route{
@@ -30,7 +41,7 @@ func handleCallCancel(g *Gateway, id *identity, w http.ResponseWriter, r *http.R
 	}
 	row, err := g.findCallForIdentity(callID, id)
 	if err != nil {
-		writeErr(w, err)
+		writeErr(w, callLookupErr(callID, err))
 		return
 	}
 	if row.Status == proto.CallRunning {
@@ -85,7 +96,7 @@ func handleCallResult(g *Gateway, id *identity, w http.ResponseWriter, r *http.R
 	}
 	row, err := g.findCallForIdentity(callID, id)
 	if err != nil {
-		writeErr(w, err)
+		writeErr(w, callLookupErr(callID, err))
 		return
 	}
 	resp, err := g.callRowResponse(row)
