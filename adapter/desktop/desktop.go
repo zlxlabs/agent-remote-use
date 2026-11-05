@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -68,17 +69,21 @@ func (s toolSpec) allows(k string) bool {
 type Config struct {
 	Bin     string
 	DataDir string
+	// SessionInteractive 报告本进程所在桌面会话是否交互（窗口列表为空时 Health
+	// 要结合它判定，不能把 Session 0 的空列表当正常）。nil 表示无法确认。
+	SessionInteractive func() (bool, error)
 }
 
 type Adapter struct {
-	Bin     string
-	DataDir string
-	lookBin func() (string, error)
-	execer  func(bin string, argv []string) ([]byte, error)
+	Bin                string
+	DataDir            string
+	SessionInteractive func() (bool, error)
+	lookBin            func() (string, error)
+	execer             func(bin string, argv []string) ([]byte, error)
 }
 
 func New(cfg Config) *Adapter {
-	return &Adapter{Bin: cfg.Bin, DataDir: cfg.DataDir}
+	return &Adapter{Bin: cfg.Bin, DataDir: cfg.DataDir, SessionInteractive: cfg.SessionInteractive}
 }
 
 func BinaryName(goos string) string {
@@ -272,18 +277,55 @@ func (a *Adapter) Health() error {
 		return proto.NewError(proto.PERMISSION_MISSING, err.Error())
 	}
 	out, err := a.run(bin, []string{"list-windows"})
-	if err != nil || bytes.Contains(out, []byte("PERM_DENIED")) {
-		return proto.NewError(proto.PERMISSION_MISSING, "list-windows failed")
+	if err != nil {
+		return healthProbeError("list-windows", err)
 	}
-	wid := firstWindowID(out)
-	if wid == "" {
-		return nil
+	if bytes.Contains(out, []byte("PERM_DENIED")) {
+		return proto.NewError(proto.PERMISSION_MISSING, "list-windows: "+excerpt(out))
 	}
-	out, err = a.run(bin, []string{"screenshot", "--window-id", wid})
-	if err != nil || bytes.Contains(out, []byte("PERM_DENIED")) {
-		return proto.NewError(proto.PERMISSION_MISSING, "screenshot failed")
+	ids, err := parseWindowIDs(out)
+	if err != nil {
+		return proto.NewError(proto.PERMISSION_MISSING, "list-windows unexpected output: "+err.Error())
+	}
+	if len(ids) == 0 {
+		// Session 0 / SSH 假成功的特征是 ok 且列表为空；只有确认交互会话才允许空列表。
+		return a.emptyDesktopVerdict()
+	}
+	out, err = a.run(bin, []string{"screenshot", "--window-id", ids[0]})
+	if err != nil {
+		return healthProbeError("screenshot", err)
+	}
+	if bytes.Contains(out, []byte("PERM_DENIED")) {
+		return proto.NewError(proto.PERMISSION_MISSING, "screenshot: "+excerpt(out))
 	}
 	return nil
+}
+
+// emptyDesktopVerdict：空窗口列表只有在确认交互会话时才判健康；
+// 非交互或无法确认一律不可用（无法确认判不可用，不判可用）。
+func (a *Adapter) emptyDesktopVerdict() error {
+	reason := "empty window list, session interactivity unconfirmed"
+	if a.SessionInteractive != nil {
+		ok, err := a.SessionInteractive()
+		if err != nil {
+			reason += ": " + err.Error()
+		} else if ok {
+			return nil
+		} else {
+			reason = "empty window list in non-interactive session"
+		}
+	}
+	return proto.NewError(proto.DEVICE_UNAVAILABLE, reason)
+}
+
+// healthProbeError：Health 语义下探活失败=桌面不可用（权限缺失最常见），
+// 但错误原文保留给 doctor 和调用方，不再吞成一句 "failed"。
+func healthProbeError(tool string, err error) error {
+	var pe *proto.Error
+	if errors.As(err, &pe) && pe.Message != "" {
+		return proto.NewError(proto.PERMISSION_MISSING, tool+": "+pe.Message)
+	}
+	return proto.NewError(proto.PERMISSION_MISSING, tool+": "+err.Error())
 }
 
 func (a *Adapter) run(bin string, argv []string) ([]byte, error) {
@@ -299,9 +341,27 @@ func (a *Adapter) run(bin string, argv []string) ([]byte, error) {
 	err := cmd.Run()
 	out := stdout.Bytes()
 	if err != nil {
-		return out, proto.NewError(proto.INTERNAL, "agent-desktop exit: "+err.Error())
+		// 上游非零退出：结构化错误带上 stderr/stdout 原文，只返回调用方，不进日志。
+		msg := "agent-desktop " + err.Error()
+		if len(stderr.Bytes()) > 0 {
+			msg += "\nstderr: " + excerpt(stderr.Bytes())
+		}
+		if len(stdout.Bytes()) > 0 {
+			msg += "\nstdout: " + excerpt(stdout.Bytes())
+		}
+		return out, proto.NewError(proto.INTERNAL, msg)
 	}
 	return out, nil
+}
+
+const errorExcerptMax = 4096
+
+func excerpt(b []byte) string {
+	b = bytes.TrimSpace(b)
+	if len(b) > errorExcerptMax {
+		return string(b[:errorExcerptMax]) + "\n...(truncated)"
+	}
+	return string(b)
 }
 
 func parseObject(params []byte) (map[string]json.RawMessage, error) {
@@ -334,21 +394,37 @@ func jsonToArg(v json.RawMessage) (string, error) {
 	return string(v), nil
 }
 
-func firstWindowID(out []byte) string {
-	var parsed struct {
-		Windows []struct {
+// parseWindowIDs 严格解析 list-windows 输出：顶层对象必须带 "windows" 数组，
+// 每个窗口对象必须带可用的 id。解析不了=输出异常，Health 不得报健康。
+func parseWindowIDs(out []byte) ([]string, error) {
+	var top map[string]json.RawMessage
+	if err := json.Unmarshal(out, &top); err != nil {
+		return nil, errors.New("output is not a JSON object")
+	}
+	raw, ok := top["windows"]
+	if !ok {
+		return nil, errors.New(`no "windows" field`)
+	}
+	var wins []json.RawMessage
+	if err := json.Unmarshal(raw, &wins); err != nil {
+		return nil, errors.New(`"windows" is not an array`)
+	}
+	ids := make([]string, 0, len(wins))
+	for _, w := range wins {
+		var entry struct {
 			ID json.RawMessage `json:"id"`
-		} `json:"windows"`
+		}
+		if json.Unmarshal(w, &entry) != nil {
+			return nil, errors.New("window entry is not an object")
+		}
+		if len(entry.ID) == 0 || bytes.Equal(entry.ID, []byte("null")) {
+			return nil, errors.New("window entry has no id")
+		}
+		s, err := jsonToArg(entry.ID)
+		if err != nil {
+			return nil, err
+		}
+		ids = append(ids, s)
 	}
-	if json.Unmarshal(out, &parsed) != nil {
-		return ""
-	}
-	if len(parsed.Windows) == 0 {
-		return ""
-	}
-	s, err := jsonToArg(parsed.Windows[0].ID)
-	if err != nil {
-		return ""
-	}
-	return s
+	return ids, nil
 }
