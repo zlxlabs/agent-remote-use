@@ -393,6 +393,9 @@ func (a *Adapter) monitor() {
 			a.mu.Lock()
 			lostLeases := make(map[string]bool, len(a.sessions))
 			for session := range a.sessions {
+				if a.lost[session] {
+					continue
+				}
 				a.lost[session] = true
 				leaseID := strings.TrimSuffix(session, ":"+a.cfg.Profile.Name)
 				lostLeases[leaseID] = true
@@ -405,18 +408,22 @@ func (a *Adapter) monitor() {
 					a.cfg.OnLost("browser:"+a.cfg.Profile.Name, leaseID)
 				}
 			}
+			// 重启失败不退出 monitor：下一轮探活继续尝试，失败写日志，
+			// 否则该 profile 永远无法恢复。
 			if err := a.startProcess(); err != nil {
+				proto.Log("-", "-", a.cfg.Profile.Name, "WebBridge restart failed: "+err.Error())
 				a.mu.Lock()
 				a.lastError = err
 				a.mu.Unlock()
-				return
+				continue
 			}
 			if err := a.waitReady(); err != nil {
 				_ = a.stopProcess()
+				proto.Log("-", "-", a.cfg.Profile.Name, "WebBridge restart health check failed: "+err.Error())
 				a.mu.Lock()
 				a.lastError = err
 				a.mu.Unlock()
-				return
+				continue
 			}
 			a.mu.Lock()
 			a.started = true

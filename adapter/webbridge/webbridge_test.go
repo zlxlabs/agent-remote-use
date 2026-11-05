@@ -3,11 +3,14 @@ package webbridge
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -343,4 +346,65 @@ func TestManagerChecksHealthAtFiveSecondCadence(t *testing.T) {
 	if adapter.cfg.CheckInterval != 5*time.Second {
 		t.Fatalf("health check interval=%v want 5s", adapter.cfg.CheckInterval)
 	}
+}
+
+// reliability-monitor-dead-after-restart-failure：守护进程重启失败一次后
+// monitor 不得退出——下一轮探活继续尝试，失败写日志；否则该 profile 永远
+// 无法恢复。脚本用两个旗标控制：ARM 让下一次重启失败（留下 FAIL），移除
+// 两个旗标后必须能自行恢复。改坏 monitor 的失败分支（失败即 return）会红。
+func TestMonitorSurvivesFailedRestartAndRetries(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("sh script harness is unix-only")
+	}
+	dir := t.TempDir()
+	failFlag := filepath.Join(dir, "restart-fail")
+	armFlag := filepath.Join(dir, "restart-arm")
+	script := fmt.Sprintf(`if [ -f %s ]; then exit 1; fi; if [ -f %s ]; then touch %s; exit 1; fi; exec "$0" "$@"`,
+		quoteShell(failFlag), quoteShell(armFlag), quoteShell(failFlag))
+	t.Setenv("ARU_TEST_WEBBRIDGE_HELPER", "1")
+	adapter, err := New(Config{
+		DataDir:       dir,
+		Profile:       Profile{Name: "work", Port: 0, Command: "sh", Args: []string{"-c", script, os.Args[0], "-test.run=^TestWebBridgeFakeDaemonProcess$"}},
+		CheckInterval: 10 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := adapter.Close(); err != nil {
+			t.Errorf("stop fake WebBridge: %v", err)
+		}
+	})
+	if err := adapter.Start(); err != nil {
+		t.Fatal(err)
+	}
+	// 预置 ARM 并杀掉守护进程：monitor 下一轮重启必然失败一次（脚本留下 FAIL）。
+	if err := os.WriteFile(armFlag, []byte("1"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	adapter.mu.Lock()
+	process := adapter.cmd.Process
+	adapter.mu.Unlock()
+	if err := process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	// 等 restart 1 失败落地（FAIL 旗标由失败的那次启动留下）。
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, err := os.Stat(failFlag); err == nil {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if _, err := os.Stat(failFlag); err != nil {
+		t.Fatalf("controlled restart failure did not happen: %v", err)
+	}
+	// 解除旗标：monitor 必须在后续探活轮里自行恢复（Health 返回 nil）。
+	_ = os.Remove(armFlag)
+	_ = os.Remove(failFlag)
+	waitAdapterAvailable(t, adapter)
+}
+
+func quoteShell(path string) string {
+	return "'" + strings.ReplaceAll(path, "'", `'\''`) + "'"
 }
