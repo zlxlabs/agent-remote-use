@@ -27,3 +27,10 @@
 - 本段结论：merge origin/main（bc3fa38，A3/C2 合入）后适配 callFailed 错误原文格式；修复 draining 返回码（BUSY 可排队，quarantined 仍 DEVICE_UNAVAILABLE，混合时 quarantined 优先）；ARU_CALL_TIMEOUT 非法值启动失败；e2e 轮询改回 --wait、删 waitResourceClean 绕行。`make lint test` 退出码 0。
 - 关键决策与已否决方案：归还后的排队授予由 applyReclaimResult 的 pump 驱动，draining→BUSY 让队列天然接上；否决在 acquire 路径加等待。防死锁规则（持有者不排队）与 --wait 共存：TestPartialRelease 的 browser:work 申请换用无持有 token c 验证排队。StateMutexHeld 无消费者已删。红验：表驱动三项 want BUSY got DEVICE_UNAVAILABLE 转红；ARU_CALL_TIMEOUT 注入静默回退转红（want BAD_REQUEST got <nil>）。
 - 下一步唯一动作：PR #8 合并后把 sql.Open DSN 解成 sqliteDSN 写法（本轮 origin/main 无 sqliteDSN，保持现状）。
+
+## 2026-11-05 修复轮二（dlg-20261105-164209-6bb111）
+
+- 当前阶段：fix-round
+- 本段结论：上轮封存失败于 file_size_gate（lease_test.go 802 行 > 800）。本轮把五个回收相关测试逐字移入新文件 gateway/lease_reclaim_test.go（655/159 行，均远低于闸）；从 origin/card/aru-B1-files 逐字带入 sqliteDSN、isASCIILetter 与 sql.Open("sqlite", sqliteDSN(dbPath))（含 _txlock=immediate 与注释），替换 "file:"+dbPath 拼接，与 PR #8 合并无冲突。`make lint test` 退出码 0，scope check 通过（seq=1 批准 gateway/gateway.go）。
+- 关键决策与已否决方案：移动不改内容、不压行（卡面明确）；共享 helper（errCode/startNode/waitFor 等）留 lease_test.go 同包引用；DSN 测试在 PR #8，本卡不加。否决顺带修 DSN 行为差异——逐字一致优先。
+- 下一步唯一动作：PR #8 合并后确认两处 DSN 实现收敛，无遗留。
