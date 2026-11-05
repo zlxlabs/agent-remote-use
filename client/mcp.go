@@ -23,6 +23,22 @@ func init() {
 
 const mcpProtocolVersion = "2024-11-05"
 
+var mcpAgentTools = []string{
+	"lease_acquire",
+	"lease_extend",
+	"lease_renew",
+	"lease_release",
+	"file_put",
+	"file_get",
+	"device_status",
+	"device_tools",
+	"device_call",
+	"device_exec",
+	"call_result",
+	"call_cancel",
+	"evidence_export",
+}
+
 type mcpTool struct {
 	Name        string         `json:"name"`
 	Description string         `json:"description"`
@@ -52,15 +68,13 @@ type rpcError struct {
 	Data    *proto.Error `json:"data,omitempty"`
 }
 
-func mcpOps() []Op {
-	var out []Op
-	for _, op := range Table() {
-		if op.Name == "mcp" {
-			continue
+func isMCPAgentTool(name string) bool {
+	for _, n := range mcpAgentTools {
+		if n == name {
+			return true
 		}
-		out = append(out, op)
 	}
-	return out
+	return false
 }
 
 func mcpToolName(op Op) string {
@@ -106,11 +120,14 @@ func mcpInputSchema(op Op) map[string]any {
 }
 
 func mcpTools() []mcpTool {
-	ops := mcpOps()
-	tools := make([]mcpTool, 0, len(ops))
-	for _, op := range ops {
+	var tools []mcpTool
+	for _, op := range Table() {
+		name := mcpToolName(op)
+		if !isMCPAgentTool(name) {
+			continue
+		}
 		tools = append(tools, mcpTool{
-			Name:        mcpToolName(op),
+			Name:        name,
 			Description: op.Use,
 			InputSchema: mcpInputSchema(op),
 		})
@@ -206,9 +223,12 @@ func callTool(env *Env, params json.RawMessage) (mcpToolResult, *rpcError) {
 	if err := json.Unmarshal(params, &p); err != nil || p.Name == "" {
 		return mcpToolResult{}, invalidParams("tool name required")
 	}
+	if !isMCPAgentTool(p.Name) {
+		return mcpToolResult{}, invalidParams("unknown tool " + p.Name)
+	}
 	var op Op
 	found := false
-	for _, candidate := range mcpOps() {
+	for _, candidate := range Table() {
 		if mcpToolName(candidate) == p.Name {
 			op, found = candidate, true
 			break

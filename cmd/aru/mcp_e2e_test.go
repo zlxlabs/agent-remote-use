@@ -149,6 +149,9 @@ func TestE2EMCPAcquireCallRelease(t *testing.T) {
 	if !bytes.Contains(listResp["result"], []byte(`"name":"device_call"`)) {
 		t.Fatalf("tools/list=%s", listResp["result"])
 	}
+	if bytes.Contains(listResp["result"], []byte(`"name":"admin_`)) {
+		t.Fatalf("tools/list leaked admin: %s", listResp["result"])
+	}
 
 	params := `{"message":"hello-aru"}`
 	leaseText := mcp.callTool(t, "lease_acquire", map[string]any{"device": "mac1", "resource": "echo"})

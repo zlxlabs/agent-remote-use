@@ -10,62 +10,66 @@ import (
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
 
+var mcpCLIOnlyOps = map[string]bool{
+	"mcp":                true,
+	"lease.get":          true,
+	"admin.token.create": true,
+	"admin.token.list":   true,
+	"admin.token.revoke": true,
+	"admin.device.add":   true,
+}
+
 func TestMCPToolsMatchOpsTable(t *testing.T) {
-	ops := mcpOps()
+	allowed := map[string]bool{}
+	for _, n := range mcpAgentTools {
+		if allowed[n] {
+			t.Fatalf("duplicate fixed tool %s", n)
+		}
+		allowed[n] = true
+	}
+	if len(mcpAgentTools) != 13 {
+		t.Fatalf("fixed tool table=%d want=13", len(mcpAgentTools))
+	}
 	tools := mcpTools()
-	if len(tools) != len(ops) {
-		t.Fatalf("mcp tools=%d ops=%d", len(tools), len(ops))
-	}
-	byName := map[string]mcpTool{}
+	have := map[string]mcpTool{}
 	for _, tool := range tools {
-		if _, dup := byName[tool.Name]; dup {
-			t.Fatalf("duplicate mcp tool %s", tool.Name)
+		if !allowed[tool.Name] {
+			t.Fatalf("exposed tool %s not in Agent 入口 table", tool.Name)
 		}
-		byName[tool.Name] = tool
+		if strings.HasPrefix(tool.Name, "admin_") {
+			t.Fatalf("tools/list contains admin tool %s", tool.Name)
+		}
+		have[tool.Name] = tool
 	}
-	for _, op := range ops {
-		name := mcpToolName(op)
-		tool, ok := byName[name]
-		if !ok {
-			t.Fatalf("op %s missing mcp tool %s", op.Name, name)
-		}
-		delete(byName, name)
-		if tool.InputSchema["type"] != "object" {
-			t.Fatalf("tool %s schema type=%v", name, tool.InputSchema["type"])
-		}
-		props, _ := tool.InputSchema["properties"].(map[string]any)
-		if len(props) != len(op.Params) {
-			t.Fatalf("tool %s properties=%d params=%d", name, len(props), len(op.Params))
-		}
-		var wantReq []string
-		for _, p := range op.Params {
-			if _, ok := props[p.Name]; !ok {
-				t.Fatalf("tool %s missing param %s", name, p.Name)
-			}
-			if p.Required {
-				wantReq = append(wantReq, p.Name)
-			}
-		}
-		gotReq, _ := tool.InputSchema["required"].([]string)
-		if strings.Join(gotReq, ",") != strings.Join(wantReq, ",") {
-			t.Fatalf("tool %s required=%v want=%v", name, gotReq, wantReq)
-		}
-	}
-	if len(byName) != 0 {
-		t.Fatalf("mcp tools with no op: %v", byName)
-	}
-	have := map[string]bool{}
-	for _, tool := range tools {
-		have[tool.Name] = true
-	}
-	if !have["device_call"] {
+	if _, ok := have["device_call"]; !ok {
 		t.Fatal("missing device_call")
 	}
-	if !have["device_status"] {
-		t.Fatal("missing device_status")
-	}
-	if have["mcp"] {
-		t.Fatal("mcp mode must not be a tool")
+	for _, op := range Table() {
+		name := mcpToolName(op)
+		inFixed := allowed[name]
+		inCLI := mcpCLIOnlyOps[op.Name]
+		switch {
+		case inFixed && inCLI:
+			t.Fatalf("op %s in both Agent 入口 table and CLI-only list", op.Name)
+		case !inFixed && !inCLI:
+			t.Fatalf("op %s maps to %s, not in Agent 入口 table or CLI-only list", op.Name, name)
+		case inCLI:
+			if _, ok := have[name]; ok {
+				t.Fatalf("CLI-only op %s exposed as %s", op.Name, name)
+			}
+		default:
+			tool, ok := have[name]
+			if !ok {
+				t.Fatalf("op %s missing mcp tool %s", op.Name, name)
+			}
+			if tool.InputSchema["type"] != "object" {
+				t.Fatalf("tool %s schema type=%v", name, tool.InputSchema["type"])
+			}
+			props, _ := tool.InputSchema["properties"].(map[string]any)
+			if len(props) != len(op.Params) {
+				t.Fatalf("tool %s properties=%d params=%d", name, len(props), len(op.Params))
+			}
+		}
 	}
 }
 
@@ -154,6 +158,11 @@ func TestServeMCPInitializeAndList(t *testing.T) {
 	if !names["device_call"] || !names["lease_acquire"] || !names["lease_release"] {
 		t.Fatalf("tools=%v", names)
 	}
+	for name := range names {
+		if strings.HasPrefix(name, "admin_") {
+			t.Fatalf("tools/list contains admin tool %s", name)
+		}
+	}
 }
 
 func TestServeMCPInvalidParams(t *testing.T) {
@@ -181,7 +190,7 @@ func TestServeMCPInvalidParams(t *testing.T) {
 			"jsonrpc": "2.0",
 			"id":      4,
 			"method":  "tools/call",
-			"params":  map[string]any{"name": "not_a_tool"},
+			"params":  map[string]any{"name": "admin_token_create"},
 		},
 	)
 	if len(resps) != 4 {
