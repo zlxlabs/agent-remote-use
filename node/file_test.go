@@ -149,6 +149,10 @@ func sha256Hex(b []byte) string {
 	return hex.EncodeToString(h[:])
 }
 
+func errorCodeMatches(got, code string) bool {
+	return got == code || strings.HasPrefix(got, code+":")
+}
+
 // newNodeForTest 起一个带 echo 适配器、指向假网关的节点。
 func newNodeForTest(t *testing.T, gwURL string, ad *echo.Adapter) *Node {
 	t.Helper()
@@ -284,7 +288,7 @@ func TestLiteralPathRejected(t *testing.T) {
 	n := newNodeForTest(t, fg.srv.URL, ad)
 	grantLease(n, "L1")
 	resp := n.handleCall(callMsg("c_2", "L1", `{"path":"/tmp/app.zip"}`))
-	if resp.Status != proto.CallFailed || resp.Error != proto.INVALID_FILE_REF {
+	if resp.Status != proto.CallFailed || !errorCodeMatches(resp.Error, proto.INVALID_FILE_REF) {
 		t.Fatalf("status=%s error=%s", resp.Status, resp.Error)
 	}
 	if ad.Invokes.Load() != 0 {
@@ -301,7 +305,7 @@ func TestOutputFieldAgentFilledRejected(t *testing.T) {
 	n := newNodeForTest(t, fg.srv.URL, ad)
 	grantLease(n, "L1")
 	resp := n.handleCall(callMsg("c_3", "L1", `{"path":"aru-file:f_test","out_path":"/tmp/evil"}`))
-	if resp.Status != proto.CallFailed || resp.Error != proto.INVALID_FILE_REF {
+	if resp.Status != proto.CallFailed || !errorCodeMatches(resp.Error, proto.INVALID_FILE_REF) {
 		t.Fatalf("status=%s error=%s", resp.Status, resp.Error)
 	}
 	if ad.Invokes.Load() != 0 {
@@ -319,7 +323,7 @@ func TestHashMismatchNoInvoke(t *testing.T) {
 	n := newNodeForTest(t, fg.srv.URL, ad)
 	grantLease(n, "L1")
 	resp := n.handleCall(callMsg("c_4", "L1", `{"path":"aru-file:f_test"}`))
-	if resp.Status != proto.CallFailed || resp.Error != proto.FILE_HASH_MISMATCH {
+	if resp.Status != proto.CallFailed || !errorCodeMatches(resp.Error, proto.FILE_HASH_MISMATCH) {
 		t.Fatalf("status=%s error=%s", resp.Status, resp.Error)
 	}
 	if ad.Invokes.Load() != 0 {
@@ -339,7 +343,7 @@ func TestInvalidFileNameFromGateway(t *testing.T) {
 	n := newNodeForTest(t, fg.srv.URL, ad)
 	grantLease(n, "L1")
 	resp := n.handleCall(callMsg("c_5", "L1", `{"path":"aru-file:f_test"}`))
-	if resp.Status != proto.CallFailed || resp.Error != proto.INVALID_FILE_NAME {
+	if resp.Status != proto.CallFailed || !errorCodeMatches(resp.Error, proto.INVALID_FILE_NAME) {
 		t.Fatalf("status=%s error=%s", resp.Status, resp.Error)
 	}
 	if ad.Invokes.Load() != 0 {
@@ -356,7 +360,7 @@ func TestFetchNotFoundNoInvoke(t *testing.T) {
 	n := newNodeForTest(t, fg.srv.URL, ad)
 	grantLease(n, "L1")
 	resp := n.handleCall(callMsg("c_6", "L1", `{"path":"aru-file:f_test"}`))
-	if resp.Status != proto.CallFailed || resp.Error != proto.NOT_FOUND {
+	if resp.Status != proto.CallFailed || !errorCodeMatches(resp.Error, proto.NOT_FOUND) {
 		t.Fatalf("status=%s error=%s", resp.Status, resp.Error)
 	}
 	if ad.Invokes.Load() != 0 {
@@ -398,7 +402,7 @@ func TestFetchCancelOnRelease(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("call did not finish")
 	}
-	if resp.Status != proto.CallFailed || resp.Error != proto.LEASE_EXPIRED {
+	if resp.Status != proto.CallFailed || !errorCodeMatches(resp.Error, proto.LEASE_EXPIRED) {
 		t.Fatalf("status=%s error=%s", resp.Status, resp.Error)
 	}
 	if ad.Invokes.Load() != 0 {
@@ -466,7 +470,7 @@ func TestFetchTimeout(t *testing.T) {
 	n.fetchTimeout = 100 * time.Millisecond
 	grantLease(n, "L1")
 	resp := n.handleCall(callMsg("c_8", "L1", `{"path":"aru-file:f_test"}`))
-	if resp.Status != proto.CallFailed || resp.Error != proto.INTERNAL {
+	if resp.Status != proto.CallFailed || !errorCodeMatches(resp.Error, proto.INTERNAL) {
 		t.Fatalf("status=%s error=%s", resp.Status, resp.Error)
 	}
 	if ad.Invokes.Load() != 0 {
@@ -534,7 +538,7 @@ func TestPartialOnLargeResultStorageFull(t *testing.T) {
 	if resp.Status != proto.PARTIAL || resp.Result != nil {
 		t.Fatalf("status=%s result=%s", resp.Status, resp.Result)
 	}
-	if !strings.Contains(resp.Error, proto.STORAGE_FULL) {
+	if resp.Error != "PARTIAL: result ("+proto.STORAGE_FULL+")" {
 		t.Fatalf("error=%s", resp.Error)
 	}
 }
