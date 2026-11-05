@@ -42,6 +42,8 @@ func leaseJSON(l *lease.Lease) map[string]any {
 
 type acquireRequest struct {
 	Device      string   `json:"device"`
+	Platform    string   `json:"platform"`
+	Tags        []string `json:"tags"`
 	Resource    string   `json:"resource"`
 	Resources   []string `json:"resources"`
 	TTLSeconds  int64    `json:"ttl_seconds"`
@@ -81,25 +83,19 @@ func handleLeaseAcquire(g *Gateway, id *identity, w http.ResponseWriter, r *http
 		writeErr(w, err)
 		return
 	}
-	if req.Device == "" {
-		writeErr(w, proto.NewError(proto.BAD_REQUEST, "device required"))
+	// 设备选择器：设备名、平台或标签三选一（设计「### 租约」）。
+	if req.Device == "" && req.Platform == "" && len(req.Tags) == 0 {
+		writeErr(w, proto.NewError(proto.BAD_REQUEST, "device, platform or tags required"))
+		return
+	}
+	if req.Device != "" && (req.Platform != "" || len(req.Tags) > 0) {
+		writeErr(w, proto.NewError(proto.BAD_REQUEST, "device cannot be combined with platform or tags"))
 		return
 	}
 	wants := acquireWants(&req)
 	if len(wants) == 0 {
 		writeErr(w, proto.NewError(proto.BAD_REQUEST, "at least one resource required"))
 		return
-	}
-	for _, want := range wants {
-		allowed, err := g.hasResourceGrant(id.tokenID, req.Device, want)
-		if err != nil {
-			writeErr(w, err)
-			return
-		}
-		if !allowed {
-			writeErr(w, proto.NewError(proto.UNAUTHORIZED, "resource is not in token whitelist"))
-			return
-		}
 	}
 	waitSeconds := req.WaitSeconds
 	if waitSeconds > maxWaitSeconds {
@@ -112,16 +108,41 @@ func handleLeaseAcquire(g *Gateway, id *identity, w http.ResponseWriter, r *http
 
 	g.mu.Lock()
 	now := g.clock.Now().UTC()
-	dev, err := g.getDevice(req.Device)
+	candidates, err := g.selectorCandidates(req.Device, req.Platform, req.Tags)
 	if err != nil {
 		g.mu.Unlock()
 		writeErr(w, err)
 		return
 	}
-	if dev.Status != proto.DeviceOnline {
-		// 匹配设备 offline/disabled 时不进队列，立即 DEVICE_UNAVAILABLE。
+	if len(candidates) == 0 {
 		g.mu.Unlock()
-		writeErr(w, proto.NewError(proto.DEVICE_UNAVAILABLE, "device "+req.Device+" is "+dev.Status))
+		writeErr(w, proto.NewError(proto.NO_MATCH, "no device matches selector"))
+		return
+	}
+	// 授权过滤：不在令牌白名单内的候选不参与匹配，避免选择器绕过授权；
+	// 全部被过滤时点名授权不足，不报 NO_MATCH。
+	var authorized []deviceRow
+	for _, dev := range candidates {
+		allowed := true
+		for _, want := range wants {
+			ok, err := g.hasResourceGrant(id.tokenID, dev.Name, want)
+			if err != nil {
+				g.mu.Unlock()
+				writeErr(w, err)
+				return
+			}
+			if !ok {
+				allowed = false
+				break
+			}
+		}
+		if allowed {
+			authorized = append(authorized, dev)
+		}
+	}
+	if len(authorized) == 0 {
+		g.mu.Unlock()
+		writeErr(w, proto.NewError(proto.UNAUTHORIZED, "no matching device in token whitelist"))
 		return
 	}
 	holdings, err := g.loadHoldings()
@@ -136,27 +157,60 @@ func handleLeaseAcquire(g *Gateway, id *identity, w http.ResponseWriter, r *http
 		writeErr(w, err)
 		return
 	}
-	checkErr := lease.CheckAcquire(req.Device, wants, holdings, states)
-	fairBlocked := lease.FairnessBlocked(wants, g.queuedWantsLocked(req.Device))
-	if checkErr == nil && !fairBlocked {
-		lid, err := proto.NewID("l_")
-		if err != nil {
+	// 按名字序找第一台可立即授予的设备；一次申请只限一台，跨设备申请多个租约。
+	var busyDevs []deviceRow
+	var busyReason, unavailable error
+	for _, dev := range authorized {
+		if dev.Status != proto.DeviceOnline {
+			// 匹配设备 offline/disabled 时不进队列，立即 DEVICE_UNAVAILABLE。
+			if unavailable == nil {
+				unavailable = proto.NewError(proto.DEVICE_UNAVAILABLE, "device "+dev.Name+" is "+dev.Status)
+			}
+			continue
+		}
+		checkErr := lease.CheckAcquire(dev.Name, wants, holdings, states)
+		fairBlocked := lease.FairnessBlocked(wants, g.queuedWantsLocked(dev.Name))
+		if checkErr == nil && !fairBlocked {
+			lid, err := proto.NewID("l_")
+			if err != nil {
+				g.mu.Unlock()
+				writeErr(w, err)
+				return
+			}
+			l := lease.Acquire(now, lid, dev.Name, id.tokenID, wants, time.Duration(req.TTLSeconds)*time.Second)
+			if err := g.insertLease(l); err != nil {
+				g.mu.Unlock()
+				writeErr(w, err)
+				return
+			}
+			sess := g.conns[l.Device]
 			g.mu.Unlock()
-			writeErr(w, err)
+			if sess != nil {
+				g.pushLeaseTo(sess, l, "grant")
+			}
+			writeJSON(w, http.StatusOK, leaseJSON(l))
 			return
 		}
-		l := lease.Acquire(now, lid, req.Device, id.tokenID, wants, time.Duration(req.TTLSeconds)*time.Second)
-		if err := g.insertLease(l); err != nil {
-			g.mu.Unlock()
-			writeErr(w, err)
-			return
+		// 记住每类失败的第一台，全部失败时按类报错（BUSY 保留具体原因）。
+		if busyReason == nil {
+			if fairBlocked {
+				busyReason = proto.NewError(proto.BUSY, "desktop request queued ahead")
+			} else if proto.Is(checkErr, proto.BUSY) {
+				busyReason = checkErr
+			}
 		}
-		sess := g.conns[l.Device]
+		if checkErr == nil || proto.Is(checkErr, proto.BUSY) {
+			busyDevs = append(busyDevs, dev)
+			continue
+		}
+		if unavailable == nil {
+			unavailable = checkErr
+		}
+	}
+	if len(busyDevs) == 0 {
+		// 全部匹配设备不可用（offline 或资源 quarantined 等）。
 		g.mu.Unlock()
-		if sess != nil {
-			g.pushLeaseTo(sess, l, "grant")
-		}
-		writeJSON(w, http.StatusOK, leaseJSON(l))
+		writeErr(w, unavailable)
 		return
 	}
 	// 不能立即授予。防死锁：已持有租约的令牌不排队，只能立即成功或失败。
@@ -166,18 +220,15 @@ func handleLeaseAcquire(g *Gateway, id *identity, w http.ResponseWriter, r *http
 		writeErr(w, err)
 		return
 	}
-	queueable := wait > 0 && !hasActive && (checkErr == nil || proto.Is(checkErr, proto.BUSY))
+	queueable := wait > 0 && !hasActive
 	if !queueable {
 		g.mu.Unlock()
-		if checkErr != nil {
-			writeErr(w, checkErr)
-			return
-		}
-		writeErr(w, proto.NewError(proto.BUSY, "desktop request queued ahead"))
+		writeErr(w, busyReason)
 		return
 	}
+	// 排队语义是设备级 FIFO 队列，一次申请只限一台：排到第一台忙的设备。
 	entry := &queueEntry{
-		device:   req.Device,
+		device:   busyDevs[0].Name,
 		tokenID:  id.tokenID,
 		wants:    wants,
 		ttl:      lease.ClampTTL(time.Duration(req.TTLSeconds) * time.Second),

@@ -1,7 +1,9 @@
 package gateway
 
 import (
+	"errors"
 	"net/http"
+	"strings"
 
 	"github.com/zlxlabs/agent-remote-use/lease"
 	"github.com/zlxlabs/agent-remote-use/proto"
@@ -201,7 +203,9 @@ func handleTokenRevoke(g *Gateway, _ *identity, w http.ResponseWriter, r *http.R
 
 func handleDeviceAdd(g *Gateway, _ *identity, w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Name string `json:"name"`
+		Name     string   `json:"name"`
+		Platform string   `json:"platform"`
+		Tags     []string `json:"tags"`
 	}
 	if err := readJSON(r, &req); err != nil {
 		writeErr(w, err)
@@ -209,6 +213,11 @@ func handleDeviceAdd(g *Gateway, _ *identity, w http.ResponseWriter, r *http.Req
 	}
 	if req.Name == "" {
 		writeErr(w, proto.NewError(proto.BAD_REQUEST, "name required"))
+		return
+	}
+	platform, tags, err := normalizeDeviceMeta(req.Platform, req.Tags)
+	if err != nil {
+		writeErr(w, err)
 		return
 	}
 	plain, rec, err := newToken(proto.KindNode, "", req.Name)
@@ -224,8 +233,47 @@ func handleDeviceAdd(g *Gateway, _ *identity, w http.ResponseWriter, r *http.Req
 		writeErr(w, err)
 		return
 	}
+	if err := g.setDeviceMeta(req.Name, platform, tags); err != nil {
+		writeErr(w, err)
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"name":  req.Name,
-		"token": plain,
+		"name":     req.Name,
+		"platform": platform,
+		"tags":     tags,
+		"token":    plain,
 	})
+}
+
+// normalizeDeviceMeta 校验平台与标签：非空值不得含首尾空白、逗号或空白
+// 字符（标签逗号分隔存储，空白值无法稳定匹配）；标签去重。
+func normalizeDeviceMeta(platform string, tags []string) (string, []string, error) {
+	if platform != "" {
+		if err := validMetaValue(platform); err != nil {
+			return "", nil, proto.NewError(proto.BAD_REQUEST, "invalid platform "+platform+": "+err.Error())
+		}
+	}
+	var out []string
+	seen := make(map[string]bool, len(tags))
+	for _, tag := range tags {
+		if err := validMetaValue(tag); err != nil {
+			return "", nil, proto.NewError(proto.BAD_REQUEST, "invalid tag: "+err.Error())
+		}
+		if seen[tag] {
+			continue
+		}
+		seen[tag] = true
+		out = append(out, tag)
+	}
+	return platform, out, nil
+}
+
+func validMetaValue(s string) error {
+	if strings.TrimSpace(s) != s {
+		return errors.New("leading or trailing whitespace")
+	}
+	if strings.ContainsAny(s, ", \t\r\n") {
+		return errors.New("comma or whitespace not allowed")
+	}
+	return nil
 }
