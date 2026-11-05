@@ -11,7 +11,9 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"sync"
+	"time"
 
 	"github.com/zlxlabs/agent-remote-use/lease"
 	"github.com/zlxlabs/agent-remote-use/proto"
@@ -40,11 +42,28 @@ type Gateway struct {
 	queue     []*queueEntry
 	heartStop chan struct{}
 	sweepStop chan struct{}
+
+	// leaseSeqs 是每设备会话内单调递增的租约更新序号（hello 时清零，
+	// 节点新会话 resetLeases 同步清零）；callTimeout 是服务端调用超时
+	// （调用语义默认 60 秒，ARU_CALL_TIMEOUT 秒可覆盖，供部署与 e2e 调整）。
+	leaseSeqs   map[string]int64
+	callTimeout time.Duration
 }
 
 func hashToken(token string) string {
 	s := sha256.Sum256([]byte(token))
 	return hex.EncodeToString(s[:])
+}
+
+// callTimeoutFromEnv 读 ARU_CALL_TIMEOUT（秒）作为服务端调用超时；
+// 未设置或非法时用调用语义默认 60 秒。
+func callTimeoutFromEnv() time.Duration {
+	if v := os.Getenv("ARU_CALL_TIMEOUT"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			return time.Duration(n) * time.Second
+		}
+	}
+	return 60 * time.Second
 }
 
 func Open(dataDir string, clock lease.Clock) (*Gateway, error) {
@@ -79,11 +98,13 @@ func Open(dataDir string, clock lease.Clock) (*Gateway, error) {
 		return nil, err
 	}
 	g := &Gateway{
-		db:    db,
-		clock: clock,
-		dir:   dataDir,
-		conns: make(map[string]*wsSession),
-		decls: append([]proto.AdapterDecl(nil), declRegistry...),
+		db:          db,
+		clock:       clock,
+		dir:         dataDir,
+		conns:       make(map[string]*wsSession),
+		decls:       append([]proto.AdapterDecl(nil), declRegistry...),
+		leaseSeqs:   make(map[string]int64),
+		callTimeout: callTimeoutFromEnv(),
 	}
 	// 停机顺延必须在服务可用前完成；心跳与过期清扫随后启动。
 	g.recoverLeases()

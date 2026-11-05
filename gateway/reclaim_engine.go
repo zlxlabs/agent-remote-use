@@ -1,0 +1,349 @@
+package gateway
+
+import (
+	"github.com/zlxlabs/agent-remote-use/lease"
+	"github.com/zlxlabs/agent-remote-use/proto"
+)
+
+// nextLeaseSeq 分配每设备会话内单调递增的租约更新序号；
+// hello 时清零（节点新会话 resetLeases 同步清零 lastSeq）。
+func (g *Gateway) nextLeaseSeq(device string) int64 {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.leaseSeqs[device]++
+	return g.leaseSeqs[device]
+}
+
+// startReclaim 置资源 draining（清理完成前互斥继续有效）并向节点下发回收指令。
+// 设备离线时只置状态：租约已标待回收，节点重连时由 hello 补发。
+func (g *Gateway) startReclaim(l *lease.Lease, reason string, resources []string) {
+	if len(resources) == 0 {
+		resources = lease.ActiveResources(l)
+	}
+	for _, r := range resources {
+		if err := g.setResourceState(l.Device, r, lease.StateDraining); err != nil {
+			proto.Log("-", l.ID, l.Device, "reclaim drain state: "+err.Error())
+		}
+	}
+	g.mu.Lock()
+	sess := g.conns[l.Device]
+	g.mu.Unlock()
+	if sess == nil {
+		proto.Log("-", l.ID, l.Device, "reclaim deferred, node offline")
+		return
+	}
+	msg := proto.WSMessage{
+		Type:      proto.WSReclaim,
+		LeaseID:   l.ID,
+		Device:    l.Device,
+		Resources: resources,
+		Reason:    reason,
+	}
+	if err := sess.write(msg); err != nil {
+		proto.Log("-", l.ID, l.Device, "reclaim dispatch: "+err.Error())
+	}
+}
+
+// pendingReclaimLeases 返回待回收且未完成的租约，供节点 hello 时补发。
+func (g *Gateway) pendingReclaimLeases() ([]*lease.Lease, error) {
+	return g.queryLeases(`WHERE reclaim_pending_at IS NOT NULL ORDER BY created_at, id`)
+}
+
+// reconcileOnHello 在节点连上后做断连/重启对账：以网关记录为准。
+//   - 启动 ID 与记录不符：设备重启过，活跃租约判丢失，走非正常回收（restart）；
+//     该设备全部 RESULT_UNKNOWN 的调用缓存已随进程丢失，定为终态 LOST。
+//   - 相同启动 ID：只是断线重连，补发待回收租约（离线期间的过期、归还、强制回收）。
+//
+// 返回本连接需要下发的回收指令（已置 draining），由调用方锁外逐条写出。
+func (g *Gateway) reconcileOnHello(device, bootID string) []proto.WSMessage {
+	now := g.clock.Now().UTC()
+	prev, err := g.getDevice(device)
+	if err != nil {
+		proto.Log("-", "-", device, "reconcile get device: "+err.Error())
+		return nil
+	}
+	restart := prev.BootID != "" && prev.BootID != bootID
+	var orders []proto.WSMessage
+	if restart {
+		leases, err := g.queryLeases(`WHERE released_at IS NULL AND reclaim_pending_at IS NULL`)
+		if err != nil {
+			proto.Log("-", "-", device, "reconcile load leases: "+err.Error())
+			return nil
+		}
+		for _, l := range leases {
+			if l.Device != device {
+				continue
+			}
+			m := lease.MarkReclaimPending(now, l, proto.ReclaimRestart)
+			if err := g.updateReclaim(m); err != nil {
+				proto.Log("-", l.ID, device, "reconcile mark restart: "+err.Error())
+				continue
+			}
+			proto.Log("-", l.ID, device, "boot id changed, lease lost, pending reclaim")
+		}
+		if err := g.markUnknownLost(device); err != nil {
+			proto.Log("-", "-", device, "reconcile mark lost: "+err.Error())
+		}
+	}
+	pending, err := g.pendingReclaimLeases()
+	if err != nil {
+		proto.Log("-", "-", device, "reconcile load pending: "+err.Error())
+		return nil
+	}
+	for _, l := range pending {
+		if l.Device != device {
+			continue
+		}
+		reason := l.ReclaimReason
+		if reason == "" {
+			reason = proto.ReclaimExpired
+		}
+		for _, r := range lease.ActiveResources(l) {
+			if err := g.setResourceState(device, r, lease.StateDraining); err != nil {
+				proto.Log("-", l.ID, device, "reclaim drain state: "+err.Error())
+			}
+		}
+		orders = append(orders, proto.WSMessage{
+			Type:      proto.WSReclaim,
+			LeaseID:   l.ID,
+			Device:    device,
+			Resources: nil,
+			Reason:    reason,
+		})
+	}
+	return orders
+}
+
+// applyReclaimResult 应用节点的回收结果：
+//   - ok：过期/归还恢复可用；节点重启与强制回收时桌面资源即使成功也进隔离（设计）；
+//     浏览器与其他资源恢复。恢复可用后驱动队列。
+//   - draining：健康检查因设备级原因失败，保持 draining，设备恢复后重验。
+//   - quarantined：任一步失败，资源进隔离，不放回可用。
+func (g *Gateway) applyReclaimResult(msg proto.WSMessage) {
+	if msg.LeaseID == "" || msg.Status == "" {
+		proto.Log("-", msg.LeaseID, msg.Device, "reclaim_result missing fields")
+		return
+	}
+	l, err := g.getLease(msg.LeaseID)
+	if err != nil {
+		proto.Log("-", msg.LeaseID, msg.Device, "reclaim_result lease: "+err.Error())
+		return
+	}
+	// 回收已有终态，清掉待回收标记，避免下次重连重复下发。
+	if err := g.clearReclaimPending(msg.LeaseID); err != nil {
+		proto.Log("-", msg.LeaseID, msg.Device, "reclaim clear pending: "+err.Error())
+	}
+	resources := msg.Resources
+	if len(resources) == 0 {
+		resources = lease.ActiveResources(l)
+		if len(resources) == 0 {
+			// 全部资源已逐个归还：查该租约的全部资源行。
+			for _, r := range l.Resources {
+				resources = append(resources, r.Name)
+			}
+		}
+	}
+	reason := msg.Op
+	if reason == "" {
+		reason = l.ReclaimReason
+	}
+	switch msg.Status {
+	case proto.ReclaimOK:
+		for _, r := range resources {
+			if reason == proto.ReclaimRestart || reason == proto.ReclaimRevoke {
+				if lease.IsDesktop(r) {
+					if err := g.setResourceState(l.Device, r, lease.StateQuarantined); err != nil {
+						proto.Log("-", l.ID, l.Device, "reclaim quarantine: "+err.Error())
+					}
+					continue
+				}
+			}
+			if err := g.clearResourceState(l.Device, r); err != nil {
+				proto.Log("-", l.ID, l.Device, "reclaim restore: "+err.Error())
+			}
+		}
+		proto.Log("-", l.ID, l.Device, "reclaim ok reason="+reason)
+		g.mu.Lock()
+		granted, err := g.pumpLocked(g.clock.Now().UTC(), l.Device)
+		g.mu.Unlock()
+		if err != nil {
+			proto.Log("-", l.ID, l.Device, "reclaim pump: "+err.Error())
+			return
+		}
+		g.mu.Lock()
+		type push struct {
+			sess *wsSession
+			gl   *lease.Lease
+		}
+		var pushes []push
+		for _, gl := range granted {
+			pushes = append(pushes, push{sess: g.conns[gl.Device], gl: gl})
+		}
+		g.mu.Unlock()
+		for _, p := range pushes {
+			if p.sess != nil {
+				g.pushLeaseTo(p.sess, p.gl, "grant")
+			}
+		}
+	case proto.ReclaimDraining:
+		// 保持 draining：设备恢复（applyDeviceStatus online）时重验。
+		proto.Log("-", l.ID, l.Device, "reclaim draining: "+msg.Error)
+	case proto.ReclaimQuarantine:
+		for _, r := range resources {
+			if err := g.setResourceState(l.Device, r, lease.StateQuarantined); err != nil {
+				proto.Log("-", l.ID, l.Device, "reclaim quarantine: "+err.Error())
+			}
+		}
+		proto.Log("-", l.ID, l.Device, "reclaim quarantined: "+msg.Error)
+	default:
+		proto.Log("-", l.ID, l.Device, "reclaim_result unknown status "+msg.Status)
+	}
+}
+
+// applyCallResult 把节点重连后上报的结果落库：RESULT_UNKNOWN 不是终态，
+// 上报后变成真实结果；缓存已过期的（ResultExpired）定为终态 LOST。
+// 有等待者的正常路径由 dispatchCall 消费，这里只兜底不被 deliver 丢弃。
+func (g *Gateway) applyCallResult(msg proto.WSMessage) {
+	if msg.DispatchID == "" {
+		return
+	}
+	status := msg.Status
+	if status == "" {
+		status = proto.CallSucceeded
+	}
+	if msg.ResultExpired {
+		status = proto.LOST
+	}
+	var result string
+	if len(msg.Result) > 0 {
+		result = string(msg.Result)
+	}
+	updated, err := g.updateCallByDispatch(msg.DispatchID, status, result, msg.Error)
+	if err != nil {
+		proto.Log(msg.CallID, "-", "-", "call result report: "+err.Error())
+		return
+	}
+	if updated {
+		proto.Log(msg.CallID, "-", "-", "call result recovered from node report status="+status)
+	}
+}
+
+// dispatchClear 请求节点重跑清理与健康检查；设备离线时返回 false 由调用方报告跳过。
+func (g *Gateway) dispatchClear(device string, targets []clearTarget) bool {
+	if len(targets) == 0 {
+		return true
+	}
+	g.mu.Lock()
+	sess := g.conns[device]
+	g.mu.Unlock()
+	if sess == nil {
+		return false
+	}
+	resources := make([]string, len(targets))
+	for i, t := range targets {
+		resources[i] = t.resource
+	}
+	leaseID := ""
+	for _, t := range targets {
+		if t.leaseID != "" {
+			leaseID = t.leaseID
+			break
+		}
+	}
+	msg := proto.WSMessage{
+		Type:      proto.WSReclaimClear,
+		Op:        "clear",
+		LeaseID:   leaseID,
+		Device:    device,
+		Resources: resources,
+	}
+	if err := sess.write(msg); err != nil {
+		proto.Log("-", leaseID, device, "clear dispatch: "+err.Error())
+	}
+	return true
+}
+
+type clearTarget struct {
+	resource string
+	leaseID  string
+}
+
+// clearTargetsForDevice 汇总设备上隔离与 draining 中的资源及各自最近持有的租约
+// （清理需要租约 ID 构造会话）；设备离线时返回 false。
+func (g *Gateway) clearTargetsForDevice(device string) ([]clearTarget, bool, error) {
+	dev, err := g.getDevice(device)
+	if err != nil {
+		return nil, false, err
+	}
+	if dev.Status != proto.DeviceOnline {
+		return nil, false, nil
+	}
+	states, err := g.loadResourceStates()
+	if err != nil {
+		return nil, false, err
+	}
+	var targets []clearTarget
+	for _, s := range states {
+		if s.Device != device {
+			continue
+		}
+		if s.State != lease.StateQuarantined && s.State != lease.StateDraining {
+			continue
+		}
+		t := clearTarget{resource: s.Resource}
+		lid, err := g.lastLeaseForResource(device, s.Resource)
+		if err != nil {
+			proto.Log("-", "-", device, "clear last lease: "+err.Error())
+		} else {
+			t.leaseID = lid
+		}
+		targets = append(targets, t)
+	}
+	return targets, true, nil
+}
+
+// lastLeaseForResource 查设备上某资源最近一次被哪个租约持有（清理会话引用）。
+func (g *Gateway) lastLeaseForResource(device, resource string) (string, error) {
+	leases, err := g.queryLeases(`WHERE device = ? ORDER BY created_at DESC, id DESC`, device)
+	if err != nil {
+		return "", err
+	}
+	for _, l := range leases {
+		for _, r := range l.Resources {
+			if r.Name == resource {
+				return l.ID, nil
+			}
+		}
+	}
+	return "", proto.NewError(proto.NOT_FOUND, "no lease held this resource")
+}
+
+// revalidateDraining 在设备恢复 online 时触发：节点重跑清理与健康检查，
+// 通过的资源恢复可用（设计：资源停在 draining，设备恢复后自动重跑）。
+func (g *Gateway) revalidateDraining(device string) {
+	targets, online, err := g.clearTargetsForDevice(device)
+	if err != nil {
+		proto.Log("-", "-", device, "revalidate: "+err.Error())
+		return
+	}
+	if !online {
+		return
+	}
+	var draining []clearTarget
+	for _, t := range targets {
+		states, err := g.loadResourceStates()
+		if err != nil {
+			return
+		}
+		for _, s := range states {
+			if s.Device == device && s.Resource == t.resource && s.State == lease.StateDraining {
+				draining = append(draining, t)
+			}
+		}
+	}
+	if len(draining) == 0 {
+		return
+	}
+	proto.Log("-", "-", device, "device online, revalidating draining resources")
+	g.dispatchClear(device, draining)
+}

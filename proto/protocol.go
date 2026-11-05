@@ -44,7 +44,7 @@ type LeaseWire struct {
 	Device string `json:"device"`
 	// Seq 是每设备会话内单调递增的租约更新序号；节点丢弃不大于已见序号的更新。
 	// 0 表示无序号（旧推送），不做序号检查。
-	Seq              int64    `json:"seq,omitempty"`
+	Seq int64 `json:"seq,omitempty"`
 	// Resources 是多资源租约的资源列表；Resource 是单资源时期的旧字段，
 	// 节点在 Resources 为空时回退读它（兼容旧推送）。
 	Resources        []string `json:"resources,omitempty"`
@@ -78,11 +78,11 @@ type WSMessage struct {
 }
 
 const (
-	WSLeaseUpdate    = "lease_update"
-	WSReclaim        = "reclaim"
-	WSReclaimClear   = "reclaim_clear"
-	WSReclaimResult  = "reclaim_result"
-	WSCallResult     = "call_result"
+	WSLeaseUpdate   = "lease_update"
+	WSReclaim       = "reclaim"
+	WSReclaimClear  = "reclaim_clear"
+	WSReclaimResult = "reclaim_result"
+	WSCallResult    = "call_result"
 
 	ReclaimExpired = "expired"
 	ReclaimRelease = "release"

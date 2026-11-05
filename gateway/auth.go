@@ -112,6 +112,64 @@ func (g *Gateway) lookupToken(plain string) (*identity, error) {
 	return &id, nil
 }
 
+// lookupTokenByID 按 token ID 查令牌（call result 跨令牌校验 User 用）。
+func (g *Gateway) lookupTokenByID(id string) (*identity, error) {
+	row := g.db.QueryRow(`SELECT id, kind, user_id, device, revoked_at FROM tokens WHERE id = ?`, id)
+	var out identity
+	var revoked sql.NullInt64
+	if err := row.Scan(&out.tokenID, &out.kind, &out.user, &out.device, &revoked); err != nil {
+		if err == sql.ErrNoRows {
+			return nil, proto.NewError(proto.NOT_FOUND, "token not found")
+		}
+		return nil, err
+	}
+	return &out, nil
+}
+
+// findCallForIdentity 按调用 ID 找当前身份可见的调用：同一 User 的令牌
+// 互相可见，但还需对调用所在资源有白名单权限；管理员不受限。
+func (g *Gateway) findCallForIdentity(callID string, id *identity) (*callRow, error) {
+	rows, err := g.db.Query(
+		`SELECT token_id, call_id, dispatch_id, params_hash, lease_id, device, resource, tool, params, status, result, error FROM calls WHERE call_id = ?`,
+		callID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var candidates []*callRow
+	for rows.Next() {
+		var c callRow
+		if err := rows.Scan(&c.TokenID, &c.CallID, &c.DispatchID, &c.ParamsHash, &c.LeaseID, &c.Device, &c.Resource, &c.Tool, &c.Params, &c.Status, &c.Result, &c.Err); err != nil {
+			return nil, err
+		}
+		candidates = append(candidates, &c)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	for _, c := range candidates {
+		owner, err := g.lookupTokenByID(c.TokenID)
+		if err != nil {
+			continue
+		}
+		if id.kind != proto.KindAdmin && owner.user != id.user {
+			continue
+		}
+		if id.kind != proto.KindAdmin {
+			allowed, err := g.hasResourceGrant(id.tokenID, c.Device, c.Resource)
+			if err != nil {
+				return nil, err
+			}
+			if !allowed {
+				return nil, proto.NewError(proto.UNAUTHORIZED, "token has no grant for the call resource")
+			}
+		}
+		return c, nil
+	}
+	return nil, proto.NewError(proto.NOT_FOUND, "call not found")
+}
+
 func (g *Gateway) authenticate(r *http.Request, kinds []string) (*identity, error) {
 	h := r.Header.Get("Authorization")
 	const prefix = "Bearer "

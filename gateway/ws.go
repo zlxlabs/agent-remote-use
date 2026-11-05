@@ -66,17 +66,18 @@ func (s *wsSession) unwatch(callID string) {
 	delete(s.results, callID)
 }
 
-func (s *wsSession) deliver(msg proto.WSMessage) {
+func (s *wsSession) deliver(msg proto.WSMessage) bool {
 	s.mu.Lock()
 	ch := s.results[msg.DispatchID]
 	s.mu.Unlock()
 	if ch == nil {
-		return
+		return false
 	}
 	select {
 	case ch <- msg:
 	default:
 	}
+	return true
 }
 
 func (g *Gateway) handleWS(w http.ResponseWriter, r *http.Request) {
@@ -130,6 +131,10 @@ func (g *Gateway) handleWS(w http.ResponseWriter, r *http.Request) {
 		_ = conn.Close(websocket.StatusPolicyViolation, proto.DeviceVersionMismatch)
 		return
 	}
+	// 断连/重启对账以网关记录为准，必须在 setDeviceStatus 覆盖 boot_id 之前：
+	// boot 变更判丢失租约走非正常回收；相同 boot 补发离线期间标记的待回收。
+	// orders 里的租约已置 draining。
+	orders := g.reconcileOnHello(id.device, hello.BootID)
 	if err := g.setDeviceStatus(id.device, proto.DeviceOnline, hello.ProtocolVersion, hello.BootID); err != nil {
 		proto.Log("-", "-", id.device, "status: "+err.Error())
 		return
@@ -137,6 +142,7 @@ func (g *Gateway) handleWS(w http.ResponseWriter, r *http.Request) {
 	g.mu.Lock()
 	old := g.conns[id.device]
 	g.conns[id.device] = sess
+	g.leaseSeqs[id.device] = 0
 	leases, _ := g.loadActiveLeases()
 	g.mu.Unlock()
 	if old != nil && old != sess {
@@ -150,6 +156,11 @@ func (g *Gateway) handleWS(w http.ResponseWriter, r *http.Request) {
 	for _, l := range leases {
 		if l.Device == id.device {
 			g.pushLeaseTo(sess, l, "grant")
+		}
+	}
+	for _, msg := range orders {
+		if err := sess.write(msg); err != nil {
+			proto.Log("-", msg.LeaseID, id.device, "reclaim dispatch: "+err.Error())
 		}
 	}
 	proto.Log("-", "-", id.device, "node online boot_id="+hello.BootID)
@@ -172,8 +183,15 @@ func (g *Gateway) readLoop(ctx context.Context, sess *wsSession) {
 			proto.Log("-", "-", sess.device, "ws json: "+err.Error())
 			continue
 		}
-		if msg.Type == "call_result" {
-			sess.deliver(msg)
+		if msg.Type == proto.WSCallResult {
+			if !sess.deliver(msg) {
+				// 无等待者：dispatchCall 已放弃或等的是另一条连接；
+				// RESULT_UNKNOWN 不是终态，结果落库不被丢弃。
+				go g.applyCallResult(msg)
+			}
+		}
+		if msg.Type == proto.WSReclaimResult {
+			go g.applyReclaimResult(msg)
 		}
 		if msg.Type == proto.WSDeviceStatus {
 			if err := g.applyDeviceStatus(sess.device, msg.Status, msg.Reason); err != nil {
@@ -199,7 +217,7 @@ func (g *Gateway) pushLeaseTo(sess *wsSession, l *lease.Lease, op string) {
 		remaining = 0
 	}
 	msg := proto.WSMessage{
-		Type: "lease_update",
+		Type: proto.WSLeaseUpdate,
 		Op:   op,
 		Lease: &proto.LeaseWire{
 			ID:               l.ID,
@@ -207,6 +225,7 @@ func (g *Gateway) pushLeaseTo(sess *wsSession, l *lease.Lease, op string) {
 			Resources:        lease.ActiveResources(l),
 			Holder:           l.HolderTokenID,
 			RemainingSeconds: int64(remaining / time.Second),
+			Seq:              g.nextLeaseSeq(sess.device),
 		},
 	}
 	if err := sess.write(msg); err != nil {
