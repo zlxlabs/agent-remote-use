@@ -19,11 +19,12 @@ func (g *Gateway) startHeartbeat() {
 	}
 	stop := make(chan struct{})
 	g.heartStop = stop
+	interval := heartbeatInterval
 	if err := g.writeAlive(g.clock.Now().UTC()); err != nil {
 		proto.Log("-", "-", "-", "heartbeat write failed: "+err.Error())
 	}
 	go func() {
-		ticker := time.NewTicker(heartbeatInterval)
+		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
 		for {
 			select {
@@ -122,8 +123,9 @@ func (g *Gateway) startSweeper() {
 	}
 	stop := make(chan struct{})
 	g.sweepStop = stop
+	interval := heartbeatInterval
 	go func() {
-		ticker := time.NewTicker(heartbeatInterval)
+		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
 		for {
 			select {
