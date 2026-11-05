@@ -1,0 +1,15 @@
+# M1-mcp 进度
+
+## 2026-11-05 开工
+
+- 当前阶段：implementing
+- 本段结论：基线 `cbbae341bf960710a18bc36f4057eca58e3a2bbc`，worktree 干净。整读 Agent 入口、Success Criteria、骨架六处接缝后开工。当前操作表只有 lease/call/status/admin，未落地的入口工具不造 stub。
+- 关键决策与已否决方案：MCP 自行实现 stdio JSON-RPC（NDJSON），不引入官方 SDK。`aru mcp` 注册进 client 操作表走现有 `RunCLI`，不改 `cmd/aru/main.go`（卡面 Scope 未授权该文件；写 `cmd/aru/mcp.go` 的 `runMCP` 会因未被调用而编译失败）。工具名 `call`→`device_call`、`status`→`device_status`，其余 `Name` 的 `.` 换成 `_`。表里的 admin 操作一并暴露（非目标：表里有什么就暴露什么）。否决为未落地操作手写固定工具列表。
+- 下一步唯一动作：写入 `client/mcp.go` 与枚举/非法参数测试，跑通 `go test ./client`。
+
+## 2026-11-05 stdio JSON-RPC 与枚举测试
+
+- 当前阶段：implementing
+- 本段结论：`client/mcp.go` 实现最小 NDJSON JSON-RPC（initialize / tools/list / tools/call）。工具从操作表生成；`call`/`status` 映射为设计名 `device_call`/`device_status`。缺参数、未知参数、未知工具返回 `MCP_INVALID_PARAMS`。`go test -race ./client` 通过。
+- 关键决策与已否决方案：`mcp` 本身是运行模式，从工具列表排除。参数 schema 取自 `Op.Params`（适配器声明尚无字段 schema，device_tools 未进表）。非法参数走 JSON-RPC -32602，工具执行失败走 `isError` 文本，不混成一种错误。
+- 下一步唯一动作：写 `cmd/aru/mcp_e2e_test.go`，真实子进程走通申请、回显调用、归还。
