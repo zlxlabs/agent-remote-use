@@ -4,8 +4,12 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
@@ -231,4 +235,122 @@ func mustMarshal(t *testing.T, v any) []byte {
 		t.Fatal(err)
 	}
 	return b
+}
+
+// MCP device_exec 长调用：wait=false 发起后立即返回 call_id；60 秒续期循环
+// （测试用短间隔驱动）在调用 RUNNING 期间持续续租，终态后停止。
+// 改坏 deviceExecMCP 的请求组装或 renewLoopWith 的停/续逻辑会红。
+func TestMCPDeviceExecLongCallRenewsLease(t *testing.T) {
+	var renewCount int32
+	var mu sync.Mutex
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /v1/calls", func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		var req struct {
+			Params struct {
+				Argv []string `json:"argv"`
+			} `json:"params"`
+			Wait  bool   `json:"wait"`
+			Lease string `json:"lease_id"`
+		}
+		if err := json.Unmarshal(b, &req); err != nil {
+			t.Errorf("call body: %v", err)
+		}
+		if req.Wait || req.Lease != "L9" || len(req.Params.Argv) != 3 {
+			t.Errorf("unexpected call body: %s", b)
+		}
+		w.Write([]byte(`{"call_id":"c_long","status":"RUNNING"}`))
+	})
+	mux.HandleFunc("GET /v1/calls/c_long", func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		n := renewCount
+		mu.Unlock()
+		// 第二轮续租后变终态，循环应停止（renewCount 停在 2）。
+		status := "RUNNING"
+		if n >= 2 {
+			status = "SUCCEEDED"
+		}
+		w.Write([]byte(`{"status":"` + status + `"}`))
+	})
+	mux.HandleFunc("POST /v1/leases/renew", func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		if !strings.Contains(string(b), "L9") {
+			t.Errorf("renew body: %s", b)
+		}
+		mu.Lock()
+		renewCount++
+		mu.Unlock()
+		w.Write([]byte(`{}`))
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	env := &Env{Gateway: srv.URL, Token: "t"}
+	result, re := callTool(env, mustJSON(t, map[string]any{
+		"name": "device_exec",
+		"arguments": map[string]any{
+			"lease": "L9",
+			"argv":  []string{"sh", "-c", "echo hi"},
+		},
+	}))
+	if re != nil {
+		t.Fatalf("rpc error: %+v", re)
+	}
+	if !strings.Contains(result.Content[0].Text, `"call_id":"c_long"`) {
+		t.Fatalf("device_exec did not return call id: %s", result.Content[0].Text)
+	}
+	renewLoopWith(env, "L9", "c_long", 20*time.Millisecond)
+	mu.Lock()
+	defer mu.Unlock()
+	if renewCount != 2 {
+		t.Fatalf("renew count=%d want exactly 2 (stops at terminal status)", renewCount)
+	}
+}
+
+func mustJSON(t *testing.T, v any) json.RawMessage {
+	t.Helper()
+	b, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+// 省略可选参数不产生空串键（PR #4 收口）；bool 参数接受 boolean。
+// 改坏 coerceArgs 的省略语义或 coerceParam 的类型闸会红。
+func TestMCPCoerceArgsOmittedParamsNotPrefilled(t *testing.T) {
+	op := Op{Name: "t", Use: "t", Params: []Param{
+		{Name: "lease", Flag: "lease", Required: true, Schema: "string"},
+		{Name: "ttl", Flag: "ttl", Schema: "string"},
+		{Name: "flag", Flag: "flag", Schema: "bool"},
+		{Name: "data", Flag: "data", Schema: "json"},
+	}}
+	t.Setenv("ARU_LEASE", "env-lease")
+	args, re := coerceArgs(op, mustJSON(t, map[string]any{
+		"flag": true,
+		"data": map[string]any{"k": "v"},
+	}))
+	if re != nil {
+		t.Fatalf("rpc error: %+v", re)
+	}
+	if _, ok := args["ttl"]; ok {
+		t.Fatalf("omitted optional param present: %v", args)
+	}
+	if args["lease"] != "env-lease" {
+		t.Fatalf("ARU_LEASE default lost: %v", args)
+	}
+	if args["flag"] != "1" {
+		t.Fatalf("bool true not coerced: %v", args)
+	}
+	if !strings.HasPrefix(args["data"], "{") {
+		t.Fatalf("json param not object: %v", args)
+	}
+	// 声明 object 的参数拒绝数组等其他 JSON 类型（声明与接受一致）。
+	if _, re := coerceParam(Param{Name: "data", Schema: "json"}, json.RawMessage(`[1]`)); re == nil {
+		t.Fatal("json schema accepted an array")
+	}
+	// array schema 拒绝非数组。
+	if _, re := coerceParam(Param{Name: "argv", Schema: "array"}, json.RawMessage(`{"a":1}`)); re == nil {
+		t.Fatal("array schema accepted an object")
+	}
 }
