@@ -33,3 +33,17 @@
   proto.AbortedResult 线格式字段（第二个消费者是网关 applyReclaimResult 与
   回收证据）。
 - 下一步唯一动作：scope check、report 契约检查、写 report.md。
+
+## 2026-11-05 修复轮：exec stdout 截断（第 16 项引入，P1）
+
+- 当前阶段：修复轮
+- 本段结论：第 16 项把「终止后立即关读端」带进了正常退出路径，管道里未读
+  完的 stdout 被静默丢掉（CI run 42118503260 抓到）。修复为：先等复制
+  goroutine 读到 EOF（宽限期常量 stdioGrace=2s），到点才关读端强收并写
+  日志（带 dispatch id / lease id，不改调用状态）。三支新测试对旧代码自然
+  红（iteration 120 stdout=""、孙进程尾部内容丢失），修复后全绿；
+  `-race -count=5` 与全量 `-count=1` 新跑均绿。
+- 关键决策与已否决方案：否决「关读端改为 close 前先 drain 非阻塞读」——
+  与 Go poller 的关闭唤醒语义纠缠且多一条复制路径；否决让 grace 可配置——
+  卡面明确用具名常量固定 2s，无第二消费者。
+- 下一步唯一动作：单 commit 推送 card/aru-A5-review-tail（只推一次），写报告。

@@ -367,3 +367,81 @@ func TestReclaimTerminateReturnsDespiteResidualGrandchild(t *testing.T) {
 	}
 	t.Fatal("residual grandchild outlived the test window")
 }
+
+// security-reclaim-quarantine-oversize-stdio 回归（P1）：cmd.Wait 返回后
+// 必须等复制 goroutine 读到 EOF（宽限期 stdioGrace）再收管道——立即关读端
+// 会把还在管道里的 stdout 静默丢掉（结果错但不报错）。
+// 短命令循环 ≥200 次，每次断言 stdout 逐字节完整。
+// 改坏 run 的 stdio 等待（Wait 返回后立即关读端）会红。
+func TestInvokeStdoutCompleteAcrossRepeatedInvocations(t *testing.T) {
+	dir := t.TempDir()
+	a := New(dir)
+	for i := 0; i < 200; i++ {
+		want := fmt.Sprintf("hello-%04d", i)
+		out, err := a.Invoke("exec", testParams(dir, "printf", want))
+		if err != nil {
+			t.Fatalf("iteration %d: %v", i, err)
+		}
+		var res execdecl.Result
+		if err := json.Unmarshal(out, &res); err != nil {
+			t.Fatalf("iteration %d: %v (%s)", i, err, out)
+		}
+		if res.Stdout != want {
+			t.Fatalf("iteration %d stdout truncated: got %q want %q", i, res.Stdout, want)
+		}
+	}
+}
+
+// 超 StreamCap 的输出总量守恒：stdout 前 StreamCap 字节 + 溢出文件长度
+// 等于子进程写出的总字节数。改坏 run 的 stdio 等待会红（截断后总量缺失）。
+func TestInvokeOversizeStdoutTotalsMatch(t *testing.T) {
+	dir := t.TempDir()
+	a := New(dir)
+	const total = 1049088 // StreamCap + 512
+	out, err := a.Invoke("exec", testParams(dir, "sh", "-c", "head -c 1049088 /dev/zero | tr '\\0' A"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var res execdecl.Result
+	if err := json.Unmarshal(out, &res); err != nil {
+		t.Fatal(err, string(out))
+	}
+	if res.StdoutBytes != total {
+		t.Fatalf("stdout_bytes=%d want %d (copy raced the pipe close)", res.StdoutBytes, total)
+	}
+	if int64(len(res.Stdout)) != execdecl.StreamCap {
+		t.Fatalf("inline stdout len=%d want %d", len(res.Stdout), execdecl.StreamCap)
+	}
+	overflow, err := os.ReadFile(res.StdoutOverflow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if int64(len(overflow)) != total-execdecl.StreamCap {
+		t.Fatalf("overflow len=%d want %d (total must equal what the child wrote)", len(overflow), total-execdecl.StreamCap)
+	}
+}
+
+// 正常退出但有后台孙进程持 stdout：子进程先退出，孙进程在之后写出尾部
+// 内容并持写端到退出。调用必须在宽限期加余量内返回，且孙进程写的内容
+// 已捕获。改坏 run 的 stdio 等待（立即关读端）会红（尾部内容必丢）。
+func TestInvokeCapturesOutputAfterChildExitFromHoldingGrandchild(t *testing.T) {
+	dir := t.TempDir()
+	a := New(dir)
+	start := time.Now()
+	out, err := a.Invoke("exec", testParams(dir, "sh", "-c",
+		`echo early; setsid sh -c 'sleep 0.7; echo late-from-grandchild' & exit 0`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	elapsed := time.Since(start)
+	var res execdecl.Result
+	if err := json.Unmarshal(out, &res); err != nil {
+		t.Fatal(err, string(out))
+	}
+	if !strings.Contains(res.Stdout, "early") || !strings.Contains(res.Stdout, "late-from-grandchild") {
+		t.Fatalf("grandchild output must be captured even though it is written after the child exits, got %q", res.Stdout)
+	}
+	if elapsed > stdioGrace+2*time.Second {
+		t.Fatalf("invoke must return within the grace window plus margin, took %v", elapsed)
+	}
+}
