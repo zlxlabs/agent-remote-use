@@ -218,7 +218,11 @@ func (g *Gateway) finishCall(tokenID, callID string, result proto.WSMessage) (*c
 	if err := g.updateCall(tokenID, callID, status, storedResult, errText); err != nil {
 		return nil, err
 	}
-	expanded, err := g.expandResultFile(result.Result)
+	user, err := g.tokenUser(tokenID)
+	if err != nil {
+		return nil, err
+	}
+	expanded, err := g.expandResultFile(result.Result, user)
 	if err != nil {
 		return nil, err
 	}
@@ -228,7 +232,11 @@ func (g *Gateway) finishCall(tokenID, callID string, result proto.WSMessage) (*c
 func (g *Gateway) callRowResponse(c *callRow) (*callResponse, error) {
 	resp := &callResponse{CallID: c.CallID, Status: c.Status}
 	if c.Result.Valid {
-		expanded, err := g.expandResultFile(json.RawMessage(c.Result.String))
+		user, err := g.tokenUser(c.TokenID)
+		if err != nil {
+			return nil, err
+		}
+		expanded, err := g.expandResultFile(json.RawMessage(c.Result.String), user)
 		if err != nil {
 			return nil, err
 		}
