@@ -27,3 +27,10 @@
 - 本段结论：三条红验均为断言失败后还原：`mcpTools` 漏 `call` 时 `mcp tools=8 ops=9`；`invalidParams` 改 `BAD_REQUEST` 时 `data.code=BAD_REQUEST want=MCP_INVALID_PARAMS`；`call` 映射改回 `call` 时 `missing device_call`。已压到预算内。
 - 关键决策与已否决方案：红验只改刚注入的那一行，不用 `git checkout --`。否决为压行数删掉枚举或非法参数测试。
 - 下一步唯一动作：`make lint test`、scope check、写报告并 push。
+
+## 2026-11-05 修复：Agent 入口固定 13 工具
+
+- 当前阶段：implementing
+- 本段结论：`tools/list` 只暴露设计 13 名中、操作表已有对应项的工具。admin_* 与 `lease.get`/`mcp` 走 CLI 专属名单。调用 `admin_token_create` 返回 `MCP_INVALID_PARAMS`。枚举测试锁死「暴露项⊆固定表」且「每个操作要么进固定表要么进 CLI 专属」。
+- 关键决策与已否决方案：否决继续按操作表全量暴露。CLI 专属名单显式列出当前 admin 操作，新增未登记操作会红。
+- 下一步唯一动作：提交本修复，把 `admin_token_create` 注入固定表做红验后还原，跑 `make lint test` 并 push。
