@@ -6,6 +6,7 @@ import (
 )
 
 func init() {
+	registerAdapterAttacher("webbridge", attachWebBridge)
 	registerSessionBinder("browser:", func(resource string, params []byte, leaseID string) ([]byte, error) {
 		profile, ok := webbridge.ProfileFromResource(resource)
 		if !ok {
@@ -15,22 +16,31 @@ func init() {
 	})
 }
 
-func attachWebBridge(n *Node) {
+func attachWebBridge(n *Node) error {
 	profiles, err := webbridge.LoadProfiles(n.cfg.DataDir)
 	if err != nil {
-		proto.Log("-", "-", n.cfg.Device, "webbridge config: "+err.Error())
-		return
+		return err
 	}
 	for _, profile := range profiles {
-		adapter, err := webbridge.New(webbridge.Config{DataDir: n.cfg.DataDir, Profile: profile})
+		adapter, err := webbridge.New(webbridge.Config{
+			DataDir: n.cfg.DataDir,
+			Profile: profile,
+			OnLost:  n.reportWebBridgeLost,
+		})
 		if err != nil {
-			proto.Log("-", "-", n.cfg.Device, "webbridge profile config: "+err.Error())
-			continue
+			return err
 		}
 		resource := "browser:" + profile.Name
 		n.inv[resource] = adapter
-		if err := adapter.Start(); err != nil {
-			proto.Log("-", "-", n.cfg.Device, "webbridge start unavailable resource="+resource+" error="+err.Error())
-		}
+	}
+	return nil
+}
+
+func (n *Node) reportWebBridgeLost(resource, leaseID string) {
+	n.adapterEvents <- proto.WSMessage{
+		Type:     proto.WSResourceLost,
+		Device:   n.cfg.Device,
+		Resource: resource,
+		LeaseID:  leaseID,
 	}
 }

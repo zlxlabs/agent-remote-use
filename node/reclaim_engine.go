@@ -28,6 +28,10 @@ type SessionCleaner interface {
 	CleanupSession(leaseID, resource string) error
 }
 
+type SessionClearer interface {
+	ClearSession(leaseID, resource string) error
+}
+
 func cleanerFor(inv Invoker) SessionCleaner {
 	c, _ := inv.(SessionCleaner)
 	return c
@@ -245,6 +249,17 @@ func (n *Node) cleanupResource(leaseID, resource string) error {
 	return cleaner.CleanupSession(leaseID, resource)
 }
 
+func (n *Node) clearResource(leaseID, resource string) error {
+	inv, ok := n.invoker(resource)
+	if !ok {
+		return nil
+	}
+	if clearer, ok := inv.(SessionClearer); ok {
+		return clearer.ClearSession(leaseID, resource)
+	}
+	return n.cleanupResource(leaseID, resource)
+}
+
 // runReclaim 执行回收序列：拒绝新调用（锁内移除租约）、等在途最多
 // drainTimeout、超时走中止分支、终止进程树、适配器清理、删租约目录、
 // 健康检查，然后把结果回报网关。健康检查因设备级原因失败停在 draining。
@@ -256,8 +271,27 @@ func (n *Node) runReclaim(msg proto.WSMessage, reply func(proto.WSMessage) error
 	n.reclaiming[leaseID] = true
 	n.mu.Lock()
 	entry, hadLease := n.leases[leaseID]
+	var leaseResources []string
 	if hadLease {
-		delete(n.leases, leaseID)
+		leaseResources = wireResources(&entry.wire)
+		if partial {
+			remaining := make([]string, 0, len(leaseResources))
+			for _, resource := range leaseResources {
+				if !containsStr(msg.Resources, resource) {
+					remaining = append(remaining, resource)
+				}
+			}
+			if len(remaining) == 0 {
+				delete(n.leases, leaseID)
+			} else {
+				retained := *entry
+				retained.wire.Resources = remaining
+				retained.wire.Resource = ""
+				n.leases[leaseID] = &retained
+			}
+		} else {
+			delete(n.leases, leaseID)
+		}
 	}
 	n.mu.Unlock()
 	var pending []*inflightCall
@@ -274,6 +308,11 @@ func (n *Node) runReclaim(msg proto.WSMessage, reply func(proto.WSMessage) error
 		pending = append(pending, ic)
 	}
 	n.opsMu.Unlock()
+	resources := msg.Resources
+	if !partial && hadLease {
+		resources = leaseResources
+	}
+	n.releaseLeaseObservers(leaseID, resources)
 
 	status := proto.ReclaimOK
 	errMsg := ""
@@ -325,6 +364,12 @@ func (n *Node) runReclaim(msg proto.WSMessage, reply func(proto.WSMessage) error
 	if status == proto.ReclaimOK {
 		status, errMsg = n.healthCheck()
 	}
+	if msg.Reason == proto.ReclaimWebBridgeLost {
+		status = proto.ReclaimQuarantine
+		if errMsg == "" {
+			errMsg = "WebBridge daemon loss invalidated the active session"
+		}
+	}
 
 	n.opsMu.Lock()
 	delete(n.reclaiming, leaseID)
@@ -366,7 +411,7 @@ func (n *Node) runClear(msg proto.WSMessage, reply func(proto.WSMessage) error) 
 	errMsg := ""
 	for _, r := range msg.Resources {
 		if msg.LeaseID != "" {
-			if err := n.cleanupResource(msg.LeaseID, r); err != nil {
+			if err := n.clearResource(msg.LeaseID, r); err != nil {
 				status = proto.ReclaimQuarantine
 				errMsg = "adapter cleanup: " + err.Error()
 				break

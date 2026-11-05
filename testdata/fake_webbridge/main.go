@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"sync"
 )
 
@@ -28,6 +29,7 @@ func main() {
 		"home":    os.Getenv("HOME"),
 		"profile": os.Getenv("ARU_WEBBRIDGE_PROFILE"),
 		"port":    port,
+		"pid":     strconv.Itoa(os.Getpid()),
 	})
 	if err != nil {
 		log.Fatal(err)

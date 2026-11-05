@@ -20,3 +20,10 @@
 - 本段结论：session binder 注册表修正已提交；`make lint test` 退出码 0、scope check 通过、远端分支已确认包含提交，测试后没有 fake WebBridge 守护进程残留。Gateway profile 通配和进程丢失后的租约隔离仍未完成。
 - 关键决策与已否决方案：scope seq=2 被拒，原因是 `gateway/gateway.go`、`node/node.go`、`proto/protocol.go` 由 A2 占用且租约丢失回收依赖 A2；遵循 delegate 指示，不跨卡改写。
 - 下一步唯一动作：等待 #10 合并后由主脑 resume 并重新授权跨网关故障回收集成。
+
+## 2026-11-05 合入 A2 后接通 profile 丢失回收
+
+- 当前阶段：implementing（PR #10 主干已合并，修复轮 scope seq=1 已批准）
+- 本段结论：Gateway 的 `browser:*` 动作/文件字段匹配、节点资源 binder/attacher 注册、守护进程丢失 WS 事件和 A2 reclaim/clear 路径已接通；真实 aru + Gateway + 假 HTTP 守护进程 E2E 验证状态 quarantine、lease 失效、探活恢复不清隔离及 admin clear 后可用。`make lint test` 退出码 0。
+- 关键决策与已否决方案：使用 A2 的资源级 reclaim 保持同一租约内兄弟 profile 可用；daemon loss 即使之后进程恢复仍强制返回 quarantined，只有 ClearSession/admin clear 才能清除丢失 session 记录。
+- 下一步唯一动作：提交本轮代码与进度，并按卡面做 daemon-loss 上报红验。

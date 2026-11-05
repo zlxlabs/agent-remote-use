@@ -258,7 +258,7 @@ func readJSON(r *http.Request, v any) error {
 
 func (g *Gateway) knownAction(resource, tool string) bool {
 	for _, d := range g.decls {
-		if d.Resource != resource {
+		if !declarationResourceMatches(d.Resource, resource) {
 			continue
 		}
 		for _, a := range d.Actions {
@@ -268,6 +268,13 @@ func (g *Gateway) knownAction(resource, tool string) bool {
 		}
 	}
 	return false
+}
+
+func declarationResourceMatches(declared, resource string) bool {
+	if declared == resource {
+		return true
+	}
+	return declared == "browser:*" && lease.IsBrowser(resource)
 }
 
 func (g *Gateway) Disconnect(device string) {

@@ -56,6 +56,12 @@ func TestWebBridgeFileFieldDeclarations(t *testing.T) {
 			t.Errorf("%s output file fields=%v want [path]", action, got)
 		}
 	}
+	for _, name := range []string{"evaluate", "wait"} {
+		action, ok := declaredAction(name)
+		if !ok || !action.Abortable {
+			t.Errorf("%s must be declared abortable, action=%+v found=%v", name, action, ok)
+		}
+	}
 	for _, action := range []string{"attach_tab", "list_browser_tabs", "cdp"} {
 		if _, ok := declaredAction(action); ok {
 			t.Errorf("action %q must not be declared", action)
@@ -211,6 +217,85 @@ func TestWebBridgeFakeDaemonProcess(t *testing.T) {
 	})
 	if err := http.ListenAndServe("127.0.0.1:"+port, mux); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestDaemonLossReportsLeaseAndRequiresAdminClear(t *testing.T) {
+	capture := filepath.Join(t.TempDir(), "request.json")
+	t.Setenv("ARU_TEST_WEBBRIDGE_HELPER", "1")
+	t.Setenv("ARU_TEST_WEBBRIDGE_CAPTURE", capture)
+	lost := make(chan struct {
+		resource string
+		leaseID  string
+	}, 1)
+	adapter, err := New(Config{
+		DataDir:       t.TempDir(),
+		Profile:       Profile{Name: "work", Port: 0, Command: os.Args[0], Args: []string{"-test.run=^TestWebBridgeFakeDaemonProcess$"}},
+		CheckInterval: 10 * time.Millisecond,
+		OnLost: func(resource, leaseID string) {
+			lost <- struct {
+				resource string
+				leaseID  string
+			}{resource, leaseID}
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := adapter.Close(); err != nil {
+			t.Errorf("stop fake WebBridge: %v", err)
+		}
+	})
+	if err := adapter.Start(); err != nil {
+		t.Fatal(err)
+	}
+	adapter.LeaseGranted("L-lost")
+	adapter.mu.Lock()
+	process := adapter.cmd.Process
+	adapter.mu.Unlock()
+	if err := process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case event := <-lost:
+		if event.resource != "browser:work" || event.leaseID != "L-lost" {
+			t.Fatalf("loss event=(%q,%q) want (browser:work,L-lost)", event.resource, event.leaseID)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("daemon loss was not reported")
+	}
+	waitAdapterAvailable(t, adapter)
+	params, err := BindSession([]byte(`{}`), "L-lost", "work")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := adapter.Invoke("screenshot", params); !proto.Is(err, proto.LEASE_EXPIRED) {
+		t.Fatalf("lost session invoke error=%v want LEASE_EXPIRED", err)
+	}
+	if err := adapter.CleanupSession("L-lost", "browser:work"); !proto.Is(err, proto.TOOL_UNAVAILABLE) {
+		t.Fatalf("lost session cleanup error=%v want TOOL_UNAVAILABLE", err)
+	}
+	if err := adapter.ClearSession("L-lost", "browser:work"); err != nil {
+		t.Fatalf("admin clear after healthy restart: %v", err)
+	}
+}
+
+func waitAdapterAvailable(t *testing.T, adapter *Adapter) {
+	t.Helper()
+	deadline := time.NewTimer(5 * time.Second)
+	defer deadline.Stop()
+	tick := time.NewTicker(10 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		if err := adapter.Health(); err == nil {
+			return
+		}
+		select {
+		case <-deadline.C:
+			t.Fatal("WebBridge daemon did not become available again")
+		case <-tick.C:
+		}
 	}
 }
 

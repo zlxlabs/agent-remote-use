@@ -15,8 +15,8 @@ var Declaration = proto.AdapterDecl{
 		{Name: "screenshot", Capability: "ui", FileFields: proto.FileFieldDecl{Output: []string{"path"}}},
 		{Name: "save_as_pdf", Capability: "ui", FileFields: proto.FileFieldDecl{Output: []string{"path"}}},
 		{Name: "upload", Capability: "ui", FileFields: proto.FileFieldDecl{Input: []string{"files"}}},
-		{Name: "evaluate", Capability: "raw"},
-		{Name: "wait", Capability: "ui"},
+		{Name: "evaluate", Capability: "raw", Abortable: true},
+		{Name: "wait", Capability: "ui", Abortable: true},
 		{Name: "close_session", Capability: "ui"},
 	},
 }
