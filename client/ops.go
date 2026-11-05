@@ -72,15 +72,25 @@ func RunCLI(args []string) int {
 	gateway := fs.String("gateway", os.Getenv("ARU_GATEWAY"), "")
 	token := fs.String("token", os.Getenv("ARU_TOKEN"), "")
 	vals := make(map[string]*string)
+	bools := make(map[string]*bool)
 	for _, p := range op.Params {
-		def := ""
-		vals[p.Name] = fs.String(p.Flag, def, "")
+		if p.Schema == "bool" {
+			bools[p.Name] = fs.Bool(p.Flag, false, "")
+			continue
+		}
+		vals[p.Name] = fs.String(p.Flag, "", "")
 	}
 	if err := fs.Parse(rest); err != nil {
 		return 2
 	}
 	got := make(map[string]string)
 	for _, p := range op.Params {
+		if p.Schema == "bool" {
+			if *bools[p.Name] {
+				got[p.Name] = "1"
+			}
+			continue
+		}
 		got[p.Name] = *vals[p.Name]
 		if p.Required && got[p.Name] == "" {
 			fmt.Fprintf(os.Stderr, "missing --%s\n", p.Flag)

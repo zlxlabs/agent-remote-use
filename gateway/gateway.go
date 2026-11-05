@@ -35,6 +35,11 @@ type Gateway struct {
 	conns map[string]*wsSession
 
 	decls []proto.AdapterDecl
+
+	// 租约排队（lease_queue.go）与心跳/清扫停止信号（lease_recover.go）。
+	queue     []*queueEntry
+	heartStop chan struct{}
+	sweepStop chan struct{}
 }
 
 func hashToken(token string) string {
@@ -73,16 +78,23 @@ func Open(dataDir string, clock lease.Clock) (*Gateway, error) {
 		_ = db.Close()
 		return nil, err
 	}
-	return &Gateway{
+	g := &Gateway{
 		db:    db,
 		clock: clock,
 		dir:   dataDir,
 		conns: make(map[string]*wsSession),
 		decls: append([]proto.AdapterDecl(nil), declRegistry...),
-	}, nil
+	}
+	// 停机顺延必须在服务可用前完成；心跳与过期清扫随后启动。
+	g.recoverLeases()
+	g.startHeartbeat()
+	g.startSweeper()
+	return g, nil
 }
 
 func (g *Gateway) Close() error {
+	g.stopSweeper()
+	g.stopHeartbeat()
 	if g.db == nil {
 		return nil
 	}
