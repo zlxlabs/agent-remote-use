@@ -33,6 +33,11 @@ type runningProc struct {
 	done    chan struct{}
 }
 
+// stdioGrace 是等待 stdio 复制 goroutine 自然结束（读到 EOF）的宽限期；
+// 到期说明有残留进程持有管道写端、EOF 不会到来，此时才关读端强收
+// （只丢尾部输出，不改调用结果状态）。
+const stdioGrace = 2 * time.Second
+
 func New(dataDir string) *Adapter {
 	return &Adapter{DataDir: dataDir, running: make(map[string]*runningProc)}
 }
@@ -216,10 +221,26 @@ func (a *Adapter) run(p *execdecl.Internal, timeout time.Duration) ([]byte, erro
 		}
 	}
 	starter.release()
-	// 关读端让复制 goroutine 立刻结束（残留孙进程持写端时 EOF 永远不来）。
-	stdoutR.Close()
-	stderrR.Close()
-	copiers.Wait()
+	// 先等复制 goroutine 读到 EOF 自然结束（宽限期 stdioGrace）：Wait 返回
+	// 只代表子进程退出，输出可能还在管道里未读；立即关读端会把尾部输出
+	// 静默丢掉（结果错但不报错）。宽限期到点说明有残留进程持有写端、
+	// EOF 不会到来，此时才关读端强收：写日志、只丢尾部输出，不改调用
+	// 结果状态（残留孙进程场景下调用仍在宽限期内返回）。
+	stdioDone := make(chan struct{})
+	go func() {
+		copiers.Wait()
+		close(stdioDone)
+	}()
+	graceTimer := time.NewTimer(stdioGrace)
+	select {
+	case <-stdioDone:
+		graceTimer.Stop()
+	case <-graceTimer.C:
+		proto.Log(p.DispatchID, p.LeaseID, "-", "exec stdio copy did not finish within grace; closing read ends")
+		stdoutR.Close()
+		stderrR.Close()
+		<-stdioDone
+	}
 	_ = stdoutW.close()
 	_ = stderrW.close()
 	defer func() {
