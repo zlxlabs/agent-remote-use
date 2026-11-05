@@ -6,6 +6,7 @@ Always respond in 中文。
 
 risk-tier: internal
 observability: ci
+verify-remote: gate.yml
 
 - spec 文档目录：`docs/designs/`
 - ADR 目录：`docs/adr/`（首条决策落地时创建）
