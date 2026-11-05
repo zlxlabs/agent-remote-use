@@ -20,6 +20,7 @@ func init() {
 		Positional: "path",
 		Params: []Param{
 			{Name: "lease", Flag: "lease", Required: true, Schema: "string"},
+			{Name: "resource", Flag: "resource", Schema: "string"},
 			{Name: "executable", Flag: "executable", Schema: "bool"},
 		},
 		Run: func(env *Env, args map[string]string) error {
@@ -35,6 +36,9 @@ func init() {
 			q := url.Values{}
 			q.Set("lease", args["lease"])
 			q.Set("name", filepath.Base(args["path"]))
+			if args["resource"] != "" {
+				q.Set("resource", args["resource"])
+			}
 			if args["executable"] == "true" {
 				q.Set("executable", "true")
 			}

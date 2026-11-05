@@ -26,7 +26,7 @@ func TestE2EFileChannel(t *testing.T) {
 	addr := startAndWait(t, gw, "listening on ")
 	gwURL := "http://" + addr
 
-	agentRaw := runCLI(t, aruBin, "admin", "token", "create", "--kind", "agent", "--user", "u1", "--resources", "mac1:echo", "--gateway", gwURL, "--token", admin)
+	agentRaw := runCLI(t, aruBin, "admin", "token", "create", "--kind", "agent", "--user", "u1", "--resources", "mac1:echo,mac1:browser:work", "--gateway", gwURL, "--token", admin)
 	var agentOut struct {
 		Token string `json:"token"`
 	}
@@ -48,12 +48,22 @@ func TestE2EFileChannel(t *testing.T) {
 	startAndWait(t, nd, "connected boot_id=")
 	waitCLIStatus(t, gwURL, admin, "mac1", "online")
 
-	leaseRaw := runCLI(t, aruBin, "lease", "acquire", "--device", "mac1", "--resource", "echo", "--gateway", gwURL, "--token", agentOut.Token)
+	leaseRaw := runCLI(t, aruBin, "lease", "acquire", "--device", "mac1", "--resource", "echo", "--browser", "work", "--gateway", gwURL, "--token", agentOut.Token)
 	var leaseOut struct {
 		LeaseID string `json:"lease_id"`
 	}
 	if err := json.Unmarshal(leaseRaw, &leaseOut); err != nil {
 		t.Fatal(err, string(leaseRaw))
+	}
+
+	missingResourcePath := filepath.Join(t.TempDir(), "no-resource.bin")
+	if err := os.WriteFile(missingResourcePath, []byte("resource required"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	missingResource := runExpectFail(t, aruBin, "file", "put", missingResourcePath,
+		"--lease", leaseOut.LeaseID, "--gateway", gwURL, "--token", agentOut.Token)
+	if !bytes.Contains(missingResource, []byte("BAD_REQUEST")) {
+		t.Fatalf("multi-resource file put without --resource: want BAD_REQUEST, got %s", missingResource)
 	}
 
 	// 64MB 随机内容：上传、下载、产物三条流都走 HTTP，不占 WS；
@@ -68,7 +78,7 @@ func TestE2EFileChannel(t *testing.T) {
 	}
 	sum := sha256.Sum256(content)
 
-	putRaw := runCLI(t, aruBin, "file", "put", src, "--lease", leaseOut.LeaseID, "--gateway", gwURL, "--token", agentOut.Token)
+	putRaw := runCLI(t, aruBin, "file", "put", src, "--lease", leaseOut.LeaseID, "--resource", "echo", "--gateway", gwURL, "--token", agentOut.Token)
 	var put struct {
 		FileID string `json:"file_id"`
 		SHA256 string `json:"sha256"`

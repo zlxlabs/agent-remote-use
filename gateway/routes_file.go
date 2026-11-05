@@ -50,9 +50,29 @@ func handleFilePut(g *Gateway, id *identity, w http.ResponseWriter, r *http.Requ
 		writeErr(w, proto.NewError(proto.UNAUTHORIZED, "lease not held by this token"))
 		return
 	}
-	if l.ReleasedAt != nil {
+	if err := lease.CheckUsable(g.clock.Now().UTC(), l); err != nil {
 		g.mu.Unlock()
-		writeErr(w, proto.NewError(proto.LEASE_EXPIRED, "lease released"))
+		writeErr(w, err)
+		return
+	}
+	resource := q.Get("resource")
+	if resource == "" {
+		if len(l.Resources) > 1 {
+			g.mu.Unlock()
+			writeErr(w, proto.NewError(proto.BAD_REQUEST, "resource required for multi-resource lease"))
+			return
+		}
+		resources := lease.ActiveResources(l)
+		if len(resources) != 1 {
+			g.mu.Unlock()
+			writeErr(w, proto.NewError(proto.BAD_REQUEST, "lease must have exactly one active resource"))
+			return
+		}
+		resource = resources[0]
+	}
+	if !heldResource(l, resource) {
+		g.mu.Unlock()
+		writeErr(w, proto.NewError(proto.BAD_REQUEST, "resource does not belong to lease"))
 		return
 	}
 	used, err := g.storageUsed()
@@ -88,7 +108,7 @@ func handleFilePut(g *Gateway, id *identity, w http.ResponseWriter, r *http.Requ
 		Size:       size,
 		Executable: q.Get("executable") == "true",
 		Device:     l.Device,
-		Resource:   leaseResourceOf(l),
+		Resource:   resource,
 		LeaseID:    l.ID,
 		Kind:       "input",
 		CreatedAt:  now,
