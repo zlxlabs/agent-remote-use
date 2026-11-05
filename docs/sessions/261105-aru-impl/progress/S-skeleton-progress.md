@@ -40,3 +40,10 @@
 - 本段结论：F1 下发 ID、F2 锁外写、F3 GOFLAGS、F4 错误码与适配器 init 注册。
 - 关键决策与已否决方案：CallUnknown=RESULT_UNKNOWN。写失败不回滚。
 - 下一步唯一动作：make lint test，push。
+
+## 2026-11-05 F5 调用不阻塞读循环
+
+- 当前阶段：implementing
+- 本段结论：call 进独立 goroutine；lease_update 仍在读循环按到达顺序应用。写失败只记日志。
+- 关键决策与已否决方案：会话结束不等待在途调用。结果写用连接级 mutex，闭包抓住本段 conn，避免写到新会话。
+- 下一步唯一动作：红验去掉 go 后提交。

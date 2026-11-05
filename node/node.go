@@ -143,6 +143,12 @@ func (n *Node) session(ctx context.Context) error {
 }
 
 func (n *Node) serve(ctx context.Context, conn *websocket.Conn) error {
+	var writeMu sync.Mutex
+	write := func(msg proto.WSMessage) error {
+		writeMu.Lock()
+		defer writeMu.Unlock()
+		return writeWS(conn, msg)
+	}
 	for {
 		var msg proto.WSMessage
 		if err := readWS(ctx, conn, &msg); err != nil {
@@ -152,10 +158,11 @@ func (n *Node) serve(ctx context.Context, conn *websocket.Conn) error {
 		case "lease_update":
 			n.applyLease(msg)
 		case "call":
-			result := n.handleCall(msg)
-			if err := writeWS(conn, result); err != nil {
-				return err
-			}
+			go func(msg proto.WSMessage) {
+				if err := write(n.handleCall(msg)); err != nil {
+					proto.Log(msg.CallID, msg.LeaseID, n.cfg.Device, "call_result write: "+err.Error())
+				}
+			}(msg)
 		}
 	}
 }
