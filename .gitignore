@@ -1,0 +1,30 @@
+# Build output
+/aru
+/aru.exe
+/dist/
+/bin/
+*.test
+*.out
+coverage.*
+
+# Secrets and local config
+.env
+.env.*
+!.env.example
+
+# Local tool state
+.gstack/
+.claude/settings.local.json
+.worktrees/
+graphify-out/
+
+# Runtime data
+*.db
+*.db-wal
+*.db-shm
+
+# OS and editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
