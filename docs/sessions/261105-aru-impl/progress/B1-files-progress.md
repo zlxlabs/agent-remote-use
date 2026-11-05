@@ -34,3 +34,10 @@
 - 本段结论：merge origin/main（多资源租约、agent-desktop、设备状态、aru mcp）完成。四处核查：①files 表自带 device/resource 列不依赖已删除的 leases.resource，checkFileRefs 走 files 行归属 + fileResourceGranted（多资源租约上传的文件降级设备级白名单；产物/结果由节点带 env.Resource 回传且网关 heldResource 校验租约确实持有）；②prepare 复核仍与回收同一把锁（主干 lease_recover 推 lease_update release → 节点 applyLease 在 n.mu 删 map → lookupLease 复核），拉取在调用 goroutine 内计入在途；③mcp 枚举测试绿，file.put/file.get 映射 file_put/file_get 已在主干固定表；④call.go 调用即续期与 expandResultFile 并存。make lint test 退出码 0。
 - 关键决策与已否决方案：产物/结果回传新增 resource query 参数并校验租约持有（比旧单资源模型更精确）；否决 file put 加 --resource 参数——多资源上传留空资源列降级设备级校验，语义折衷已记录待主脑裁决。
 - 下一步唯一动作：scope check、写 report.md。
+
+## 2026-11-05 修复轮：SQLITE_BUSY
+
+- 当前阶段：fixing（PR #8 CI run 42045026503 gate / quality 红修）
+- 本段结论：pragma 移进 sql.Open 连接串（_pragma=busy_timeout(5000)/journal_mode(WAL)/foreign_keys(ON) + _txlock=immediate，路径经 file URI 编码，空格与 Windows 盘符安全），删除 db.Exec pragma。新增 4 测试：DSN 性质、4 连接逐条 pragma 断言、真实 HTTP 并发申请/归还无 500、空格路径端到端。红验改回 db.Exec 后 TestSQLitePragmasOnEveryConnection 3/3 转红（conn 1 busy_timeout=0 want 5000）；gateway 包 -race -count=20 通过、0 次 SQLITE_BUSY。
+- 关键决策与已否决方案：foreign_keys 同属每连接 pragma 一并移入连接串（同根因遗漏）；否决 SetMaxOpenConns(1)（卡面约束：持有结果集再查询会死锁）与重试/串行队列（至多一次调用语义）。
+- 下一步唯一动作：scope check、push、写报告。
