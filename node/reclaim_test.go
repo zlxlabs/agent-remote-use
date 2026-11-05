@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -180,7 +181,8 @@ func TestLeaseCountdownRejectsCalls(t *testing.T) {
 	}
 	h.advance(11 * time.Second)
 	res = h.call("c2", "L1", "echo")
-	if res.Status != proto.CallFailed || res.Error != proto.LEASE_EXPIRED {
+	// callFailed 现在带结构化错误原文（CODE: message），断言代码前缀。
+	if res.Status != proto.CallFailed || !strings.HasPrefix(res.Error, proto.LEASE_EXPIRED) {
 		t.Fatalf("call after countdown want LEASE_EXPIRED got %s (%s)", res.Status, res.Error)
 	}
 	// 续期推送重新锚定：调用恢复可用。
