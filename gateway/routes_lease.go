@@ -111,9 +111,16 @@ func handleLeaseAcquire(g *Gateway, id *identity, w http.ResponseWriter, r *http
 
 	g.mu.Lock()
 	now := g.clock.Now().UTC()
-	if _, err := g.getDevice(req.Device); err != nil {
+	dev, err := g.getDevice(req.Device)
+	if err != nil {
 		g.mu.Unlock()
 		writeErr(w, err)
+		return
+	}
+	if dev.Status != proto.DeviceOnline {
+		// 匹配设备 offline/disabled 时不进队列，立即 DEVICE_UNAVAILABLE。
+		g.mu.Unlock()
+		writeErr(w, proto.NewError(proto.DEVICE_UNAVAILABLE, "device "+req.Device+" is "+dev.Status))
 		return
 	}
 	holdings, err := g.loadHoldings()
@@ -393,6 +400,9 @@ func handleLeaseExtend(g *Gateway, id *identity, w http.ResponseWriter, r *http.
 			g.mu.Unlock()
 			writeErr(w, err)
 			return
+		}
+		for _, a := range adds {
+			out.Resources = append(out.Resources, lease.ResourceHeld{Name: a})
 		}
 	} else if err := g.updateLeaseTimes(out); err != nil {
 		g.mu.Unlock()

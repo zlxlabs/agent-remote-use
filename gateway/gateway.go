@@ -169,7 +169,7 @@ func writeErr(w http.ResponseWriter, err error) {
 		switch pe.Code {
 		case proto.UNAUTHORIZED:
 			status = http.StatusUnauthorized
-		case proto.BUSY, proto.CALL_ID_CONFLICT:
+		case proto.BUSY, proto.CALL_ID_CONFLICT, proto.LEASE_EXPIRED:
 			status = http.StatusConflict
 		case proto.NOT_FOUND, proto.NO_MATCH:
 			status = http.StatusNotFound
