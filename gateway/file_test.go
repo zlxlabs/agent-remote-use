@@ -399,6 +399,33 @@ func TestNodeArtifactRoundTrip(t *testing.T) {
 	}
 }
 
+func TestNodeFileGetRejectsCrossDevice(t *testing.T) {
+	h := fileFixture(t)
+	token := h.createAgent(t, "mac1:echo", "mac2:echo")
+	node2 := h.addDevice(t, "mac2")
+	startFileNode(t, h.harness, "mac2", node2)
+	leaseRaw := h.do(t, token, "POST", "/v1/leases", map[string]any{"device": "mac2", "resource": "echo"}, http.StatusOK)
+	var lo struct {
+		LeaseID string `json:"lease_id"`
+	}
+	if err := json.Unmarshal(leaseRaw, &lo); err != nil {
+		t.Fatal(err)
+	}
+	content := []byte("device-b-secret-bytes")
+	put := putFileOK(t, h.harness, token, lo.LeaseID, "secret.txt", content)
+
+	_, got := h.doRaw(t, h.node, "GET", "/v1/node/files/"+put.FileID, nil, http.StatusUnauthorized)
+	if bytes.Contains(got, content) {
+		t.Fatalf("cross-device node response exposed file bytes: %q", got)
+	}
+	_, active := h.doRaw(t, node2, "GET", "/v1/node/files/"+put.FileID, nil, http.StatusOK)
+	if !bytes.Equal(active, content) {
+		t.Fatalf("active owning node got=%q want=%q", active, content)
+	}
+	h.do(t, token, "POST", "/v1/leases/release", map[string]string{"lease_id": lo.LeaseID}, http.StatusOK)
+	_, _ = h.doRaw(t, node2, "GET", "/v1/node/files/"+put.FileID, nil, http.StatusUnauthorized)
+}
+
 func TestLargeResultRoundTrip(t *testing.T) {
 	h := fileFixture(t)
 	var tid string
