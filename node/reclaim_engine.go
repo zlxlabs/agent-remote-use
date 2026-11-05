@@ -279,10 +279,17 @@ func (n *Node) runReclaim(msg proto.WSMessage, reply func(proto.WSMessage) error
 
 	status := proto.ReclaimOK
 	errMsg := ""
+	cleaned := make(map[string]bool)
 	if !n.drainInflight(pending) {
-		if _, ok := n.abortPending(leaseID, pending); !ok {
+		if aborted, ok := n.abortPending(leaseID, pending); !ok {
 			status = proto.ReclaimQuarantine
 			errMsg = "inflight calls did not return during reclaim"
+		} else {
+			// 中止分支已经跑过清理的资源不再重复跑（close_session 幂等，
+			// 但对已关闭会话重复调用只会留噪声证据）。
+			for _, ic := range aborted {
+				cleaned[ic.resource] = true
+			}
 		}
 	}
 	if status == proto.ReclaimOK && !partial {
@@ -297,6 +304,9 @@ func (n *Node) runReclaim(msg proto.WSMessage, reply func(proto.WSMessage) error
 			resources = entry.wire.Resources
 		}
 		for _, r := range resources {
+			if cleaned[r] {
+				continue
+			}
 			if err := n.cleanupResource(leaseID, r); err != nil {
 				status = proto.ReclaimQuarantine
 				errMsg = "adapter cleanup: " + err.Error()
@@ -386,4 +396,3 @@ func containsStr(list []string, s string) bool {
 	}
 	return false
 }
-

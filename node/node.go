@@ -36,9 +36,9 @@ type Config struct {
 	// DrainTimeout 回收等待在途调用的上限（生产 30 秒）；AbortGrace 是
 	// close_session 后的追加等待（生产 5 秒）；ResultCacheTTL 是断连结果
 	// 缓存寿命（生产 5 分钟）。零值取生产默认，测试可注入。
-	DrainTimeout     time.Duration
-	AbortGrace       time.Duration
-	ResultCacheTTL   time.Duration
+	DrainTimeout   time.Duration
+	AbortGrace     time.Duration
+	ResultCacheTTL time.Duration
 	// Now 返回当前时间；倒计时锚定用它，测试注入可控时钟。
 	Now func() time.Time
 }
