@@ -132,7 +132,7 @@ func (g *Gateway) lookupTokenByID(id string) (*identity, error) {
 // 互相可见，但还需对调用所在资源有白名单权限；管理员不受限。
 func (g *Gateway) findCallForIdentity(callID string, id *identity) (*callRow, error) {
 	rows, err := g.db.Query(
-		`SELECT token_id, call_id, dispatch_id, params_hash, lease_id, device, resource, tool, params, status, result, error FROM calls WHERE call_id = ?`,
+		`SELECT token_id, call_id, dispatch_id, params_hash, lease_id, device, resource, tool, params, status, result, error, created_at FROM calls WHERE call_id = ?`,
 		callID,
 	)
 	if err != nil {
@@ -142,7 +142,7 @@ func (g *Gateway) findCallForIdentity(callID string, id *identity) (*callRow, er
 	var candidates []*callRow
 	for rows.Next() {
 		var c callRow
-		if err := rows.Scan(&c.TokenID, &c.CallID, &c.DispatchID, &c.ParamsHash, &c.LeaseID, &c.Device, &c.Resource, &c.Tool, &c.Params, &c.Status, &c.Result, &c.Err); err != nil {
+		if err := rows.Scan(&c.TokenID, &c.CallID, &c.DispatchID, &c.ParamsHash, &c.LeaseID, &c.Device, &c.Resource, &c.Tool, &c.Params, &c.Status, &c.Result, &c.Err, &c.CreatedAt); err != nil {
 			return nil, err
 		}
 		candidates = append(candidates, &c)
