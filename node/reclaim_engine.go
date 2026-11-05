@@ -90,17 +90,24 @@ func (n *Node) finishInflight(dispatchID string) {
 	}
 }
 
-// drainInflight 等待在途调用结束，最多 drainTimeout（生产 30 秒，测试可注入）。
-// 计时器在全部调用间共享。
+// drainInflight 等待在途调用结束，整体截止 drainTimeout（生产 30 秒，测试
+// 可注入）：截止时间在入口算一次，每个调用按剩余时间等待。共享单个 timer
+// 的旧实现里，timer 触发后 channel 里残留的火会让同一时刻完成的调用被
+// 随机误判超时，后面的调用也因此失去剩余时间预算。
 func (n *Node) drainInflight(pending []*inflightCall) bool {
 	if len(pending) == 0 {
 		return true
 	}
-	timer := time.NewTimer(n.drainTimeout())
-	defer timer.Stop()
+	deadline := time.Now().Add(n.drainTimeout())
 	for _, ic := range pending {
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			return false
+		}
+		timer := time.NewTimer(remaining)
 		select {
 		case <-ic.done:
+			timer.Stop()
 		case <-timer.C:
 			return false
 		}
