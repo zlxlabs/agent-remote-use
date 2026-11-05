@@ -27,13 +27,12 @@ func Doctor(desktopBin string) (*DoctorReport, error) {
 	if desktopBin != "" || path != "" {
 		p.DesktopHealth = a.Health
 	}
-	p.GOOS = runtime.GOOS
 	snap := p.Evaluate()
 	rep := &DoctorReport{
 		DesktopPath:        path,
 		Platform:           runtime.GOOS,
 		SessionID:          snap.SessionID,
-		InteractiveSession: !(runtime.GOOS == "windows" && snap.SessionID == 0),
+		InteractiveSession: !snap.SessionUnavailable,
 		DeviceStatus:       snap.Status,
 		Permission:         "ok",
 		ScreenLock:         "unverified",
