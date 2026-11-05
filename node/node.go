@@ -75,8 +75,6 @@ func New(cfg Config) (*Node, error) {
 	return n, nil
 }
 
-func (n *Node) BootID() string { return n.bootID }
-
 func (n *Node) Run(ctx context.Context) error {
 	if n.cfg.DataDir != "" {
 		if err := os.MkdirAll(n.cfg.DataDir, 0o700); err != nil {
