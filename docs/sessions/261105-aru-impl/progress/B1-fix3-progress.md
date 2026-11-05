@@ -20,3 +20,10 @@
 - 本段结论：节点发现租约目录已有目标文件时，会计算本地 SHA-256 与网关 `X-ARU-SHA256` 比较；相同才缓存复用，不同则重新下载并覆盖，下载完成后的既有校验保持不变。红验原文：`file_test.go:270: upstream artifact bytes=[{"out_path" "TAMPERED-CONTENT-123456789"}] want="AUTHENTIC-CONTENT-12345678"`；修复后同大小损坏缓存测试与下载哈希不符 fail-closed 测试通过。
 - 关键决策与已否决方案：不再用 Content-Length/文件大小作为复用判据；本地缓存读取/哈希错误直接失败，不绕过校验继续调用上游。
 - 下一步唯一动作：提交节点缓存修复及跨边界测试。
+
+## 2026-11-05 完成验证与交付收尾
+
+- 当前阶段：completed
+- 本段结论：`make lint test` 退出码 0，`aru-go-cache` 属主为 `1000:1000`，全程构建与测试容器以 UID/GID 1000 运行。三个修复分别独立提交；主审分支 `card/aru-B1-fix3` 已推送。卡面 `--range b615..HEAD` scope 检查报告的是 PR 基线相对主干已有的文件；按本卡 executor commit 范围的 `--commit-range b615..HEAD` 复核为绿，8 个文件均在 Scope-Globs 内。
+- 关键决策与已否决方案：未因继承的 PR 基线差异扩大本卡 Scope-Globs；没有创建 PR，也不声称存在 PR 触发的 CI 结果。
+- 下一步唯一动作：提交本收尾记录、核实远端 tip 与干净工作区并写报告。
