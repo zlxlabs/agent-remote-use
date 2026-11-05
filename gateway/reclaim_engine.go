@@ -99,7 +99,13 @@ func (g *Gateway) reconcileOnHello(device, bootID string) []proto.WSMessage {
 		}
 		reason := l.ReclaimReason
 		if reason == "" {
-			reason = proto.ReclaimExpired
+			proto.Log("-", l.ID, device, "reclaim pending reason missing; quarantining resources")
+			for _, r := range lease.ActiveResources(l) {
+				if err := g.setResourceState(device, r, lease.StateQuarantined); err != nil {
+					proto.Log("-", l.ID, device, "reclaim quarantine: "+err.Error())
+				}
+			}
+			continue
 		}
 		for _, r := range lease.ActiveResources(l) {
 			if err := g.setResourceState(device, r, lease.StateDraining); err != nil {
@@ -155,6 +161,28 @@ func (g *Gateway) applyReclaimResult(msg proto.WSMessage) {
 		proto.Log("-", msg.LeaseID, msg.Device, "reclaim_result lease: "+err.Error())
 		return
 	}
+	reason := msg.Op
+	if reason == "" {
+		reason = l.ReclaimReason
+	}
+	if reason == "" || l.ReclaimPendingAt != nil && l.ReclaimReason == "" {
+		proto.Log("-", l.ID, l.Device, "reclaim result reason missing; quarantining resources")
+		resources := msg.Resources
+		if len(resources) == 0 {
+			resources = lease.ActiveResources(l)
+			if len(resources) == 0 {
+				for _, r := range l.Resources {
+					resources = append(resources, r.Name)
+				}
+			}
+		}
+		for _, r := range resources {
+			if err := g.setResourceState(l.Device, r, lease.StateQuarantined); err != nil {
+				proto.Log("-", l.ID, l.Device, "reclaim quarantine: "+err.Error())
+			}
+		}
+		return
+	}
 	// 回收已有终态，清掉待回收标记，避免下次重连重复下发。
 	if err := g.clearReclaimPending(msg.LeaseID); err != nil {
 		proto.Log("-", msg.LeaseID, msg.Device, "reclaim clear pending: "+err.Error())
@@ -177,10 +205,6 @@ func (g *Gateway) applyReclaimResult(msg proto.WSMessage) {
 				resources = append(resources, r.Name)
 			}
 		}
-	}
-	reason := msg.Op
-	if reason == "" {
-		reason = l.ReclaimReason
 	}
 	switch msg.Status {
 	case proto.ReclaimOK:
