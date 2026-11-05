@@ -7,43 +7,270 @@ import (
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
 
-func TestAcquireBusyAndRelease(t *testing.T) {
-	now := time.Date(2026, 11, 5, 0, 0, 0, 0, time.UTC)
-	clock := Frozen{T: now}
-	l1, err := Acquire(clock.Now(), "l1", nil, "mac1", "echo", "tok-a", time.Minute)
-	if err != nil {
-		t.Fatal(err)
+var base = time.Date(2026, 11, 5, 12, 0, 0, 0, time.UTC)
+
+func hold(id, device, holder string, resources ...string) Holding {
+	return Holding{LeaseID: id, Device: device, Holder: holder, Resources: resources}
+}
+
+func TestMutexMatrix(t *testing.T) {
+	cases := []struct {
+		name    string
+		wants   []string
+		holdings []Holding
+		states  []ResourceState
+		wantErr string
+	}{
+		{name: "desktop vs desktop", wants: []string{"desktop"}, holdings: []Holding{hold("l1", "mac1", "t1", "desktop")}, wantErr: proto.BUSY},
+		{name: "desktop vs browser", wants: []string{"desktop"}, holdings: []Holding{hold("l1", "mac1", "t1", "browser:work")}, wantErr: proto.BUSY},
+		{name: "browser vs desktop", wants: []string{"browser:work"}, holdings: []Holding{hold("l1", "mac1", "t1", "desktop")}, wantErr: proto.BUSY},
+		{name: "same browser profile", wants: []string{"browser:work"}, holdings: []Holding{hold("l1", "mac1", "t1", "browser:work")}, wantErr: proto.BUSY},
+		{name: "different browser profiles parallel", wants: []string{"browser:work"}, holdings: []Holding{hold("l1", "mac1", "t1", "browser:personal")}},
+		{name: "same adapter resource", wants: []string{"echo"}, holdings: []Holding{hold("l1", "mac1", "t1", "echo")}, wantErr: proto.BUSY},
+		{name: "adapter resource vs browser parallel", wants: []string{"echo"}, holdings: []Holding{hold("l1", "mac1", "t1", "browser:work")}},
+		{name: "other device unaffected", wants: []string{"desktop"}, holdings: []Holding{hold("l1", "mac2", "t1", "desktop")}},
+		{name: "released resource not blocking", wants: []string{"desktop"}, holdings: []Holding{hold("l1", "mac1", "t1")}},
+		{name: "quarantined desktop blocks browser", wants: []string{"browser:work"}, states: []ResourceState{{Device: "mac1", Resource: "desktop", State: StateQuarantined}}, wantErr: proto.DEVICE_UNAVAILABLE},
+		{name: "draining desktop blocks browser", wants: []string{"browser:work"}, states: []ResourceState{{Device: "mac1", Resource: "desktop", State: StateDraining}}, wantErr: proto.DEVICE_UNAVAILABLE},
+		{name: "quarantined browser blocks desktop", wants: []string{"desktop"}, states: []ResourceState{{Device: "mac1", Resource: "browser:work", State: StateQuarantined}}, wantErr: proto.DEVICE_UNAVAILABLE},
+		{name: "draining browser blocks same browser", wants: []string{"browser:work"}, states: []ResourceState{{Device: "mac1", Resource: "browser:work", State: StateDraining}}, wantErr: proto.DEVICE_UNAVAILABLE},
+		{name: "quarantined browser does not block sibling profile", wants: []string{"browser:personal"}, states: []ResourceState{{Device: "mac1", Resource: "browser:work", State: StateQuarantined}}},
+		{name: "tool_unavailable blocks only itself", wants: []string{"desktop"}, states: []ResourceState{{Device: "mac1", Resource: "browser:work", State: StateToolUnavail}}},
+		{name: "tool_unavailable blocks own resource", wants: []string{"browser:work"}, states: []ResourceState{{Device: "mac1", Resource: "browser:work", State: StateToolUnavail}}, wantErr: proto.DEVICE_UNAVAILABLE},
+		{name: "state on other device ignored", wants: []string{"browser:work"}, states: []ResourceState{{Device: "mac2", Resource: "desktop", State: StateQuarantined}}},
+		{name: "state unavailable beats busy", wants: []string{"desktop", "browser:work"}, holdings: []Holding{hold("l1", "mac1", "t1", "desktop")}, states: []ResourceState{{Device: "mac1", Resource: "browser:work", State: StateQuarantined}}, wantErr: proto.DEVICE_UNAVAILABLE},
+		{name: "all-or-nothing busy on second resource", wants: []string{"echo", "desktop"}, holdings: []Holding{hold("l1", "mac1", "t1", "desktop")}, wantErr: proto.BUSY},
+		{name: "multi-resource free grant", wants: []string{"desktop", "browser:work", "echo"}},
+		{name: "multi-resource vs multi-resource", wants: []string{"desktop", "browser:work"}, holdings: []Holding{hold("l1", "mac1", "t1", "desktop", "browser:work")}, wantErr: proto.BUSY},
+		{name: "duplicate wants rejected", wants: []string{"echo", "echo"}, wantErr: proto.BAD_REQUEST},
+		{name: "empty wants rejected", wants: nil, wantErr: proto.BAD_REQUEST},
 	}
-	if l1.ExpiresAt != now.Add(time.Minute) {
-		t.Fatalf("ttl not stored: %v", l1.ExpiresAt)
-	}
-	_, err = Acquire(clock.Now(), "l2", []*Lease{l1}, "mac1", "echo", "tok-b", time.Minute)
-	if !proto.Is(err, proto.BUSY) {
-		t.Fatalf("want BUSY, got %v", err)
-	}
-	released, err := Release(clock.Now(), l1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	again, err := Acquire(clock.Now(), "l3", []*Lease{released}, "mac1", "echo", "tok-b", time.Minute)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if again.ID != "l3" {
-		t.Fatalf("id=%s", again.ID)
-	}
-	againRelease, err := Release(clock.Now(), released)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if againRelease.ReleasedAt == nil {
-		t.Fatal("idempotent release lost timestamp")
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := CheckAcquire("mac1", tc.wants, tc.holdings, tc.states)
+			if tc.wantErr == "" {
+				if err != nil {
+					t.Fatalf("want grant, got %v", err)
+				}
+				return
+			}
+			if !proto.Is(err, tc.wantErr) {
+				t.Fatalf("want %s, got %v", tc.wantErr, err)
+			}
+		})
 	}
 }
 
-func TestAcquireRejectsEmpty(t *testing.T) {
-	_, err := Acquire(time.Time{}, "l1", nil, "", "echo", "t", 0)
-	if !proto.Is(err, proto.BAD_REQUEST) {
-		t.Fatalf("got %v", err)
+func TestValidateResource(t *testing.T) {
+	ok := []string{"desktop", "browser:work", "echo", "webbridge"}
+	bad := []string{"", " browser:work", "browser:", "foo:bar", ":"}
+	for _, r := range ok {
+		if err := ValidateResource(r); err != nil {
+			t.Fatalf("%q want ok, got %v", r, err)
+		}
+	}
+	for _, r := range bad {
+		if err := ValidateResource(r); !proto.Is(err, proto.BAD_REQUEST) {
+			t.Fatalf("%q want BAD_REQUEST, got %v", r, err)
+		}
+	}
+}
+
+func TestFairnessBlocked(t *testing.T) {
+	queuedDesktop := [][]string{{"desktop"}}
+	queuedBrowser := [][]string{{"browser:work"}}
+	if !FairnessBlocked([]string{"browser:work"}, queuedDesktop) {
+		t.Fatal("browser must not jump queued desktop")
+	}
+	if FairnessBlocked([]string{"desktop"}, queuedDesktop) {
+		t.Fatal("desktop request never fairness-blocked")
+	}
+	if FairnessBlocked([]string{"browser:work"}, queuedBrowser) {
+		t.Fatal("browser behind browser needs no fairness block")
+	}
+	if !FairnessBlocked([]string{"browser:work"}, [][]string{{"echo"}, {"desktop"}}) {
+		t.Fatal("desktop queued after other entries still blocks browsers")
+	}
+	if FairnessBlocked([]string{"desktop", "browser:work"}, queuedDesktop) {
+		t.Fatal("desktop-carrying request never fairness-blocked")
+	}
+}
+
+func TestAcquireConstruction(t *testing.T) {
+	l := Acquire(base, "l1", "mac1", "tok1", []string{"desktop", "browser:work"}, 0)
+	if l.TTL != DefaultTTL {
+		t.Fatalf("default ttl=%v", l.TTL)
+	}
+	if l.ExpiresAt != base.Add(DefaultTTL) {
+		t.Fatalf("expires=%v", l.ExpiresAt)
+	}
+	if got := ActiveResources(l); len(got) != 2 || got[0] != "desktop" || got[1] != "browser:work" {
+		t.Fatalf("active=%v", got)
+	}
+	big := Acquire(base, "l2", "mac1", "tok1", []string{"echo"}, 24*time.Hour)
+	if big.TTL != HardCap {
+		t.Fatalf("ttl clamp=%v", big.TTL)
+	}
+}
+
+func TestCheckUsableAndRenew(t *testing.T) {
+	l := Acquire(base, "l1", "mac1", "tok1", []string{"desktop"}, time.Minute)
+	if err := CheckUsable(base.Add(30*time.Second), l); err != nil {
+		t.Fatalf("usable lease rejected: %v", err)
+	}
+	if !proto.Is(CheckUsable(base.Add(2*time.Minute), l), proto.LEASE_EXPIRED) {
+		t.Fatal("expired lease must be LEASE_EXPIRED")
+	}
+	rel := Release(base, l)
+	if !proto.Is(CheckUsable(base, rel), proto.LEASE_EXPIRED) {
+		t.Fatal("released lease must be LEASE_EXPIRED")
+	}
+	pending := MarkReclaimPending(base, l, ReclaimOffline)
+	if !proto.Is(CheckUsable(base, pending), proto.LEASE_EXPIRED) {
+		t.Fatal("pending-reclaim lease must be LEASE_EXPIRED")
+	}
+
+	r, ttl, err := Renew(base.Add(30*time.Second), l, 5*time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ttl != 5*time.Minute {
+		t.Fatalf("renew ttl=%v", ttl)
+	}
+	if r.ExpiresAt != base.Add(30*time.Second+5*time.Minute) {
+		t.Fatalf("renewed expires=%v", r.ExpiresAt)
+	}
+
+	// 硬上限：总寿命从创建时刻起 4 小时。
+	longLived := Acquire(base, "l2", "mac1", "tok1", []string{"echo"}, HardCap)
+	r2, _, err := Renew(base.Add(HardCap-time.Minute), longLived, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r2.ExpiresAt != base.Add(HardCap) {
+		t.Fatalf("hard cap expires=%v want %v", r2.ExpiresAt, base.Add(HardCap))
+	}
+	if _, _, err := Renew(base.Add(2*time.Minute), longLived, 0); err != nil {
+		t.Fatalf("mid-life default renew: %v", err)
+	}
+	if _, _, err := Renew(base.Add(2*time.Minute), longLived, -1); err != nil {
+		t.Fatalf("non-positive ttl falls back to lease ttl: %v", err)
+	}
+}
+
+func TestReleaseResource(t *testing.T) {
+	l := Acquire(base, "l1", "mac1", "tok1", []string{"desktop", "browser:work"}, time.Minute)
+	out, done, err := ReleaseResource(base.Add(time.Second), l, "desktop")
+	if err != nil || done {
+		t.Fatalf("partial release err=%v done=%v", err, done)
+	}
+	if got := ActiveResources(out); len(got) != 1 || got[0] != "browser:work" {
+		t.Fatalf("active after partial=%v", got)
+	}
+	if out.ReleasedAt != nil {
+		t.Fatal("partial release must not end lease")
+	}
+	if _, _, err := ReleaseResource(base, out, "echo"); !proto.Is(err, proto.NOT_FOUND) {
+		t.Fatalf("unknown resource=%v", err)
+	}
+	if _, _, err := ReleaseResource(base, out, "desktop"); !proto.Is(err, proto.NOT_FOUND) {
+		t.Fatalf("double release=%v", err)
+	}
+	full, done, err := ReleaseResource(base.Add(2*time.Second), out, "browser:work")
+	if err != nil || !done {
+		t.Fatalf("final release err=%v done=%v", err, done)
+	}
+	if full.ReleasedAt == nil {
+		t.Fatal("final release must stamp released_at")
+	}
+}
+
+func TestMarkExpired(t *testing.T) {
+	l := Acquire(base, "l1", "mac1", "tok1", []string{"desktop"}, time.Minute)
+	if _, changed := MarkExpired(base.Add(30*time.Second), l); changed {
+		t.Fatal("unexpired lease must not be marked")
+	}
+	m, changed := MarkExpired(base.Add(2*time.Minute), l)
+	if !changed || m.ReclaimPendingAt == nil || m.ReclaimReason != ReclaimExpired {
+		t.Fatalf("changed=%v reason=%q", changed, m.ReclaimReason)
+	}
+	m2, changed := MarkExpired(base.Add(3*time.Minute), m)
+	if changed || m2.ReclaimReason != ReclaimExpired {
+		t.Fatal("mark must be idempotent")
+	}
+}
+
+func TestMarkReclaimPendingKeepsFirstReason(t *testing.T) {
+	l := Acquire(base, "l1", "mac1", "tok1", []string{"desktop"}, time.Minute)
+	off := MarkReclaimPending(base.Add(time.Second), l, ReclaimOffline)
+	if off.ReleasedAt == nil || off.ReclaimPendingAt == nil || off.ReclaimReason != ReclaimOffline {
+		t.Fatalf("offline release=%+v", off)
+	}
+	again := MarkReclaimPending(base.Add(2*time.Second), off, ReclaimExpired)
+	if again.ReclaimReason != ReclaimOffline {
+		t.Fatalf("reason overwritten: %q", again.ReclaimReason)
+	}
+	// 待回收租约保留资源清单：互斥延续到清理完成。
+	got := ActiveResources(again)
+	if len(got) != 1 || got[0] != "desktop" {
+		t.Fatalf("pending lease must keep occupancy, got %v", got)
+	}
+}
+
+func TestRecover(t *testing.T) {
+	created := base
+	l := Acquire(created, "l1", "mac1", "tok1", []string{"desktop"}, time.Hour)
+	// expiry = created+1h; alive at created+40min; restart at created+50min → remaining 20min
+	alive := created.Add(40 * time.Minute)
+	now := created.Add(50 * time.Minute)
+	r, changed := Recover(now, alive, l)
+	if !changed {
+		t.Fatal("lease must be extended")
+	}
+	if r.ExpiresAt != now.Add(20*time.Minute) {
+		t.Fatalf("expires=%v want %v", r.ExpiresAt, now.Add(20*time.Minute))
+	}
+
+	// 不少于 60 秒：剩余只剩 10 秒也要补到 60 秒。
+	short := Acquire(created, "l2", "mac1", "tok1", []string{"echo"}, time.Minute)
+	r2, changed := Recover(created.Add(59*time.Second+50*time.Second), created.Add(50*time.Second), short)
+	if !changed {
+		t.Fatal("short lease must be extended")
+	}
+	if got := r2.ExpiresAt.Sub(r2.CreatedAt.Add(59*time.Second + 50*time.Second)); got != MinRecoverRemaining {
+		t.Fatalf("min remaining=%v want %v", got, MinRecoverRemaining)
+	}
+
+	// 硬上限含顺延。
+	long := Acquire(created, "l3", "mac1", "tok1", []string{"echo"}, HardCap)
+	r3, changed := Recover(created.Add(10*time.Minute), created.Add(5*time.Minute), long)
+	if !changed {
+		t.Fatal("long lease must change")
+	}
+	if r3.ExpiresAt != created.Add(HardCap) {
+		t.Fatalf("capped expires=%v want %v", r3.ExpiresAt, created.Add(HardCap))
+	}
+
+	// 上限吃光剩余时间 → 不复活。
+	lastBreath := Acquire(created, "l4", "mac1", "tok1", []string{"echo"}, HardCap)
+	if _, changed := Recover(created.Add(HardCap+time.Hour), created.Add(HardCap-time.Second), lastBreath); changed {
+		t.Fatal("hard-cap exhausted lease must stay expired")
+	}
+
+	// 已过期（剩余 <= 0）不复活。
+	if _, changed := Recover(created.Add(2*time.Hour), created.Add(2*time.Hour), l); changed {
+		t.Fatal("non-positive remaining must not extend")
+	}
+
+	// 待回收不参与恢复（标记时刻在过期之后、恢复询问之前）。
+	pending, _ := MarkExpired(created.Add(61*time.Minute), l)
+	if _, changed := Recover(created.Add(70*time.Minute), created.Add(40*time.Minute), pending); changed {
+		t.Fatal("pending-reclaim lease must not participate in recovery")
+	}
+
+	// 已归还不参与恢复。
+	rel := Release(created.Add(time.Minute), l)
+	if _, changed := Recover(now, alive, rel); changed {
+		t.Fatal("released lease must not participate in recovery")
 	}
 }
