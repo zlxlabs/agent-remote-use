@@ -1,6 +1,7 @@
 package node
 
 import (
+	"context"
 	"encoding/json"
 	"sync/atomic"
 	"testing"
@@ -129,4 +130,45 @@ func TestStatusMessageLocked(t *testing.T) {
 	if msg.Type != proto.WSDeviceStatus || msg.Status != proto.DeviceLocked {
 		t.Fatalf("msg=%+v", msg)
 	}
+}
+
+func TestNilProbeStatusDoesNotPanic(t *testing.T) {
+	ticks := make(chan struct{}, 1)
+	n, err := New(Config{
+		GatewayURL:  "http://127.0.0.1:1",
+		Token:       "t",
+		Device:      "mac1",
+		StatusTicks: ticks,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n.cfg.Probe != nil {
+		t.Fatal("probe should stay nil when desktop is not enabled")
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			t.Fatalf("nil probe panicked: %v", r)
+		}
+	}()
+	snap := n.evaluate()
+	if snap.Status != proto.DeviceOnline {
+		t.Fatalf("snap=%+v", snap)
+	}
+	msg := n.statusMessage()
+	if msg.Status != proto.DeviceOnline {
+		t.Fatalf("msg=%+v", msg)
+	}
+	if err := n.checkDeviceReady(); err != nil {
+		t.Fatalf("ready: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		n.statusLoop(ctx, func(proto.WSMessage) error { return nil })
+		close(done)
+	}()
+	ticks <- struct{}{}
+	cancel()
+	<-done
 }
