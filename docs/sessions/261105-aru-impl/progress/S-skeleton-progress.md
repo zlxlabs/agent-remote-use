@@ -34,3 +34,9 @@
 - 本段结论：等待表改按网关生成的 dispatch_id 索引；用户 call_id 仍进日志。两令牌同 call_id 并发各拿各的结果。
 - 关键决策与已否决方案：否决继续用 call_id 当 WS 关联键。节点同步 invoke，用 watch 暂停点保证两调用都进等待表。
 - 下一步唯一动作：红验 deliver 改回 CallID 后提交 F1。
+
+## 2026-11-05 修复轮
+- 当前阶段：implementing
+- 本段结论：F1 下发 ID、F2 锁外写、F3 GOFLAGS、F4 错误码与适配器 init 注册。
+- 关键决策与已否决方案：CallUnknown=RESULT_UNKNOWN。写失败不回滚。
+- 下一步唯一动作：make lint test，push。

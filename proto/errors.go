@@ -18,6 +18,16 @@ const (
 	VERSION_MISMATCH   = "VERSION_MISMATCH"
 )
 
+const (
+	PARTIAL            = "PARTIAL"
+	PERMISSION_MISSING = "PERMISSION_MISSING"
+	CAPABILITY_DENIED  = "CAPABILITY_DENIED"
+	RESULT_UNKNOWN     = "RESULT_UNKNOWN"
+	LOST               = "LOST"
+	TOOL_UNAVAILABLE   = "TOOL_UNAVAILABLE"
+	MCP_INVALID_PARAMS = "MCP_INVALID_PARAMS"
+)
+
 type Error struct {
 	Code    string `json:"error"`
 	Message string `json:"message,omitempty"`

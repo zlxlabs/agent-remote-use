@@ -7,8 +7,6 @@ import (
 	"io"
 	"os"
 	"strings"
-
-	"github.com/zlxlabs/agent-remote-use/proto"
 )
 
 type Param struct {
@@ -37,15 +35,6 @@ var table []Op
 func Register(op Op) { table = append(table, op) }
 
 func Table() []Op { return append([]Op(nil), table...) }
-
-func lookup(name string) *Op {
-	for i := range table {
-		if table[i].Name == name {
-			return &table[i]
-		}
-	}
-	return nil
-}
 
 func match(args []string) (*Op, []string) {
 	var best *Op
@@ -101,9 +90,6 @@ func RunCLI(args []string) int {
 	env := &Env{Gateway: *gateway, Token: *token, Stdout: os.Stdout, Stderr: os.Stderr}
 	if err := op.Run(env, got); err != nil {
 		fmt.Fprintln(os.Stderr, err.Error())
-		if proto.Is(err, proto.CALL_ID_CONFLICT) || proto.Is(err, proto.BUSY) {
-			return 1
-		}
 		return 1
 	}
 	return 0

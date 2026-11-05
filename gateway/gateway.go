@@ -13,14 +13,11 @@ import (
 	"path/filepath"
 	"sync"
 
-	echodecl "github.com/zlxlabs/agent-remote-use/adapter/echo/decl"
 	"github.com/zlxlabs/agent-remote-use/lease"
 	"github.com/zlxlabs/agent-remote-use/proto"
 
 	_ "modernc.org/sqlite"
 )
-
-// Package comment is in doc.go.
 
 type identity struct {
 	tokenID string
@@ -86,7 +83,7 @@ func Open(dataDir string, clock lease.Clock) (*Gateway, error) {
 		clock: clock,
 		dir:   dataDir,
 		conns: make(map[string]*wsSession),
-		decls: []proto.AdapterDecl{echodecl.Declaration},
+		decls: append([]proto.AdapterDecl(nil), declRegistry...),
 	}, nil
 }
 

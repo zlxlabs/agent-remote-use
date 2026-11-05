@@ -8,12 +8,10 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"path/filepath"
 	"sync"
 	"time"
 
 	"github.com/coder/websocket"
-	"github.com/zlxlabs/agent-remote-use/adapter/echo"
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
 
@@ -66,11 +64,7 @@ func New(cfg Config) (*Node, error) {
 		n.inv[k] = v
 	}
 	if cfg.EnableEcho {
-		a := &echo.Adapter{}
-		if cfg.DataDir != "" {
-			a.LogPath = filepath.Join(cfg.DataDir, "echo-invocations.jsonl")
-		}
-		n.inv["echo"] = a
+		n.inv["echo"] = adapterFactories["echo"](cfg.DataDir)
 	}
 	return n, nil
 }
