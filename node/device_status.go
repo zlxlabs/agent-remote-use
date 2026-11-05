@@ -107,6 +107,9 @@ func loopbackOnly(addrs []string) bool {
 }
 
 func (n *Node) evaluate() StatusSnap {
+	if n.cfg.Probe == nil {
+		return StatusSnap{Status: proto.DeviceOnline}
+	}
 	return n.cfg.Probe.Evaluate()
 }
 
