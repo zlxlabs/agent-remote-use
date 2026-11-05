@@ -13,3 +13,10 @@
 - 本段结论：上传/下载/节点拉取/产物回传/大结果五条路由、引用预检、限额（预检+同锁复查）、过期清理全部落地，gateway 测试 12 项全绿（含跨 User、过期、存储满 507、反例 10 文件名）。echo 适配器声明 path/out_path 文件字段并实现读入写出。
 - 关键决策与已否决方案：STORAGE_FULL 映射 HTTP 507；否决 413——507 Insufficient Storage 语义精确且不与请求体大小混淆。大结果展开要求合法 JSON（RawMessage 契约），纯文本结果由上游 JSON 化。
 - 下一步唯一动作：commit 后写节点侧拉取/回传（node/file.go + prepare/finish）。
+
+## 2026-11-05 节点侧流水线接通
+
+- 当前阶段：implementing
+- 本段结论：prepare 拉取/替换/复核、finish 回传/PARTIAL、大结果 >64KiB 走 HTTP 上传全部接通，全仓测试绿。修正两个语义问题：输出字段改为 Agent 显式传空值才填入（不传=不要产物），否则不涉及文件的旧调用被强加 out_path 变 PARTIAL；*os.File 上传需显式 Content-Length（transport 会走 chunked 被网关拒绝）。
+- 关键决策与已否决方案：否决「无条件填输出字段」——会把 echo {"message":...} 这类无文件调用搞成 PARTIAL；输出字段语义定为「传空=请求产物，非空=INVALID_FILE_REF，不传=无产物」。
+- 下一步唯一动作：commit 后写 node/file_test.go（哈希不符、反例 25 回收竞争、只拉一次、超时、PARTIAL）。
