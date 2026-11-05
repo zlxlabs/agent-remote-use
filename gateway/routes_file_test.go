@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/zlxlabs/agent-remote-use/lease"
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
 
@@ -106,5 +107,45 @@ func TestResultRetentionAnchoredToLeaseEnd(t *testing.T) {
 	want := l.ExpiresAt.Unix() + int64(proto.ArtifactRetention/time.Second)
 	if f.ExpireAt != want {
 		t.Fatalf("result expire_at=%d want lease-end+7d=%d", f.ExpireAt, want)
+	}
+}
+
+// reliability-evidence-expire-before-lease-end：保留期按实际租约结束时间
+// 加 7 天，不用写入时的 ExpiresAt——租约续期超出写入时锚点后，产物会在
+// 证据导出窗口内提前过期。租约结束（released_at 落库）时重锚。
+// 改坏 store.go saveReleased 的重锚会红。
+func TestArtifactRetentionReanchoredAtLeaseRelease(t *testing.T) {
+	h := startGateway(t)
+	nodeTok := h.addDevice(t, "mac1")
+	agent := h.createAgent(t, "mac1:desktop")
+	l := h.insertLeaseForToken(t, agent, "mac1", "desktop")
+	l.ExpiresAt = h.g.clock.Now().UTC().Add(30 * 24 * time.Hour)
+	if err := h.g.updateLeaseTimes(l); err != nil {
+		t.Fatal(err)
+	}
+	q := "/v1/node/files?lease=" + l.ID + "&resource=desktop&name=app.bin"
+	raw := h.doNodeUpload(t, nodeTok, q, []byte("artifact-bytes"))
+	var out proto.FilePutResponse
+	if err := json.Unmarshal(raw, &out); err != nil {
+		t.Fatal(err, string(raw))
+	}
+
+	// 租约提前结束：保留期必须重锚到实际结束 + 7 天。
+	releaseAt := h.g.clock.Now().UTC()
+	l2, err := h.g.getLease(l.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	released := lease.Release(releaseAt, l2)
+	if err := h.g.saveReleased(released); err != nil {
+		t.Fatal(err)
+	}
+	f, err := h.g.getFile(out.FileID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := releaseAt.Unix() + int64(proto.ArtifactRetention/time.Second)
+	if f.ExpireAt != want {
+		t.Fatalf("artifact expire_at=%d want actual lease end+7d=%d (stale anchor expires inside the evidence window)", f.ExpireAt, want)
 	}
 }
