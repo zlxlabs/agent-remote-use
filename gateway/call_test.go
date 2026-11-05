@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/zlxlabs/agent-remote-use/adapter/echo"
+	"github.com/zlxlabs/agent-remote-use/lease"
 	"github.com/zlxlabs/agent-remote-use/node"
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
@@ -200,5 +201,30 @@ func TestCallIDIsolatedAcrossTokens(t *testing.T) {
 	r2, _ := h.g.getCall(id2.tokenID, "c_shared")
 	if !bytes.Contains(got[0], []byte("alpha")) || bytes.Contains(got[0], []byte("beta")) || !bytes.Contains(got[1], []byte("beta")) || bytes.Contains(got[1], []byte("alpha")) || r1 == nil || r2 == nil || r1.Params != string(p1) || r2.Params != string(p2) {
 		t.Fatalf("t1=%s t2=%s sqlite=%+v %+v", got[0], got[1], r1, r2)
+	}
+}
+
+// ARU_CALL_TIMEOUT 已设置但非法时网关启动失败并报明错误，不静默回退默认值。
+func TestCallTimeoutEnvInvalidFailsFast(t *testing.T) {
+	dir := t.TempDir()
+	if _, err := Init(dir); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ARU_CALL_TIMEOUT", "abc")
+	if _, err := Open(dir, lease.SystemClock{}); !proto.Is(err, proto.BAD_REQUEST) {
+		t.Fatalf("invalid ARU_CALL_TIMEOUT want BAD_REQUEST, got %v", err)
+	}
+	t.Setenv("ARU_CALL_TIMEOUT", "0")
+	if _, err := Open(dir, lease.SystemClock{}); !proto.Is(err, proto.BAD_REQUEST) {
+		t.Fatalf("zero ARU_CALL_TIMEOUT want BAD_REQUEST, got %v", err)
+	}
+	t.Setenv("ARU_CALL_TIMEOUT", "5")
+	g, err := Open(dir, lease.SystemClock{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer g.Close()
+	if g.callTimeout != 5*time.Second {
+		t.Fatalf("callTimeout=%v want 5s", g.callTimeout)
 	}
 }
