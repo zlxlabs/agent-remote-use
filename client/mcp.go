@@ -194,6 +194,7 @@ func coerceArgs(op Op, raw json.RawMessage) (map[string]string, *rpcError) {
 		}
 		out[k] = s
 	}
+	fillEnvDefaults(out)
 	for _, p := range op.Params {
 		if p.Required && out[p.Name] == "" {
 			return nil, invalidParams("missing " + p.Name)

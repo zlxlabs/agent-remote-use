@@ -278,8 +278,8 @@ func (g *Gateway) insertLease(l *lease.Lease) error {
 }
 
 func (g *Gateway) updateLeaseTimes(l *lease.Lease) error {
-	_, err := g.db.Exec(`UPDATE leases SET ttl_seconds = ?, expires_at = ? WHERE id = ?`,
-		int64(l.TTL/time.Second), l.ExpiresAt.Unix(), l.ID)
+	_, err := g.db.Exec(`UPDATE leases SET expires_at = ? WHERE id = ?`,
+		l.ExpiresAt.Unix(), l.ID)
 	return err
 }
 
@@ -300,8 +300,8 @@ func (g *Gateway) extendLease(l *lease.Lease, adds []string) error {
 		return err
 	}
 	defer tx.Rollback()
-	if _, err := tx.Exec(`UPDATE leases SET ttl_seconds = ?, expires_at = ? WHERE id = ?`,
-		int64(l.TTL/time.Second), l.ExpiresAt.Unix(), l.ID); err != nil {
+	if _, err := tx.Exec(`UPDATE leases SET expires_at = ? WHERE id = ?`,
+		l.ExpiresAt.Unix(), l.ID); err != nil {
 		return err
 	}
 	for _, a := range adds {
