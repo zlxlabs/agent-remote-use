@@ -223,13 +223,24 @@ func BuildArgv(tool string, params []byte, session, dataDir string) ([]string, e
 	}
 	argv = append(argv, "--session", session)
 	if spec.outputPos {
-		dir := dataDir
-		if dir == "" {
-			dir = os.TempDir()
+		out, err := leaseScreenshotPath(dataDir, session)
+		if err != nil {
+			return nil, err
 		}
-		argv = append(argv, filepath.Join(dir, "screenshots", session+".png"))
+		argv = append(argv, out)
 	}
 	return argv, nil
+}
+
+func leaseScreenshotPath(dataDir, session string) (string, error) {
+	if dataDir == "" {
+		dataDir = os.TempDir()
+	}
+	dir := filepath.Join(dataDir, "leases", session)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, "screenshot.png"), nil
 }
 
 func (a *Adapter) Invoke(tool string, params []byte) ([]byte, error) {

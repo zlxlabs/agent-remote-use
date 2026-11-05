@@ -182,6 +182,30 @@ func TestScreenshotRejectsAgentPath(t *testing.T) {
 	}
 }
 
+func TestScreenshotPathInLeaseDir(t *testing.T) {
+	data := t.TempDir()
+	lease := "l_lease"
+	bin := buildFake(t)
+	a := New(Config{Bin: bin, DataDir: data})
+	bound, err := BindSession([]byte(`{"window-id":"1"}`), lease)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Invoke("screenshot", bound); err != nil {
+		t.Fatal(err)
+	}
+	got := readArgv(t, filepath.Join(filepath.Dir(bin), "argv.bin"))
+	leasedir := filepath.Join(data, "leases", lease)
+	want := filepath.Join(leasedir, "screenshot.png")
+	if !containsStr(got, want) {
+		t.Fatalf("argv=%q want path %q", got, want)
+	}
+	st, err := os.Stat(leasedir)
+	if err != nil || !st.IsDir() {
+		t.Fatalf("lease dir missing: %v", err)
+	}
+}
+
 func buildFake(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
