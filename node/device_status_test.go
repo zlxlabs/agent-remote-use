@@ -3,7 +3,9 @@ package node
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -31,7 +33,7 @@ func TestLockedCallFailsFast(t *testing.T) {
 		CallID: "c1", DispatchID: "d1", LeaseID: "L1", Resource: "echo", Tool: "echo",
 		Params: json.RawMessage(`{}`),
 	})
-	if got.Status != proto.CallFailed || got.Error != proto.DEVICE_UNAVAILABLE {
+	if got.Status != proto.CallFailed || !strings.HasPrefix(got.Error, proto.DEVICE_UNAVAILABLE) {
 		t.Fatalf("got=%+v", got)
 	}
 	if inv.n.Load() != 0 {
@@ -44,8 +46,7 @@ func TestSession0UnavailableIgnoresEmptyList(t *testing.T) {
 	n, err := New(Config{
 		GatewayURL: "http://127.0.0.1:1", Token: "t", Device: "win1",
 		Probe: &Probe{
-			GOOS:          "windows",
-			SessionID:     func() (uint32, error) { return 0, nil },
+			SessionState:  func() (sessionState, error) { return sessionState{ID: 0, Interactive: false}, nil },
 			DesktopHealth: func() error { return nil },
 		},
 		Adapters: map[string]Invoker{"echo": inv},
@@ -57,20 +58,91 @@ func TestSession0UnavailableIgnoresEmptyList(t *testing.T) {
 		CallID: "c1", DispatchID: "d1", LeaseID: "L1", Resource: "echo", Tool: "echo",
 		Params: json.RawMessage(`{}`),
 	})
-	if got.Error != proto.DEVICE_UNAVAILABLE {
+	if !strings.HasPrefix(got.Error, proto.DEVICE_UNAVAILABLE) {
 		t.Fatalf("got=%+v", got)
 	}
 	if inv.n.Load() != 0 {
 		t.Fatal("empty window list treated as success")
 	}
+}
 
-	n.cfg.Probe = &Probe{
-		GOOS:          "windows",
-		SessionID:     func() (uint32, error) { return 1, nil },
-		DesktopHealth: func() error { return nil },
+func TestNonInteractiveSessionUnavailable(t *testing.T) {
+	cases := []struct {
+		name string
+		ss   sessionState
+	}{
+		{"windows session 0", sessionState{ID: 0, Interactive: false}},
+		// 会话 ID 非零但非交互（如断开的 RDP 会话）同样不可用
+		{"windows disconnected", sessionState{ID: 3, Interactive: false}},
+		// 非 Windows 平台的 SSH/系统域（macOS managername=System）
+		{"darwin ssh", sessionState{ID: 1, Interactive: false}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			inv := &countingInv{}
+			n, err := New(Config{
+				GatewayURL: "http://127.0.0.1:1", Token: "t", Device: "dev1",
+				Probe: &Probe{
+					SessionState:  func() (sessionState, error) { return c.ss, nil },
+					DesktopHealth: func() error { return nil },
+				},
+				Adapters: map[string]Invoker{"echo": inv},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := n.handleCall(proto.WSMessage{
+				CallID: "c1", DispatchID: "d1", LeaseID: "L1", Resource: "echo", Tool: "echo",
+				Params: json.RawMessage(`{}`),
+			})
+			if !strings.HasPrefix(got.Error, proto.DEVICE_UNAVAILABLE) {
+				t.Fatalf("ss=%+v got=%+v", c.ss, got)
+			}
+			if inv.n.Load() != 0 {
+				t.Fatal("upstream invoked while session unavailable")
+			}
+		})
+	}
+
+	// 确认交互会话不因会话判定失败
+	n, err := New(Config{
+		GatewayURL: "http://127.0.0.1:1", Token: "t", Device: "mac1",
+		Probe: &Probe{
+			SessionState:  func() (sessionState, error) { return sessionState{ID: 1, Interactive: true}, nil },
+			DesktopHealth: func() error { return nil },
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
 	if err := n.checkDeviceReady(); err != nil {
-		t.Fatalf("interactive session with empty list should not fail session-0 check: %v", err)
+		t.Fatalf("interactive session should pass session check: %v", err)
+	}
+}
+
+func TestSessionStateErrorUnavailable(t *testing.T) {
+	// 无法确认会话状态判不可用，不判可用
+	inv := &countingInv{}
+	n, err := New(Config{
+		GatewayURL: "http://127.0.0.1:1", Token: "t", Device: "win1",
+		Probe: &Probe{
+			SessionState:  func() (sessionState, error) { return sessionState{}, errors.New("wts query failed") },
+			DesktopHealth: func() error { return nil },
+		},
+		Adapters: map[string]Invoker{"echo": inv},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := n.handleCall(proto.WSMessage{
+		CallID: "c1", DispatchID: "d1", LeaseID: "L1", Resource: "echo", Tool: "echo",
+		Params: json.RawMessage(`{}`),
+	})
+	if !strings.HasPrefix(got.Error, proto.DEVICE_UNAVAILABLE) {
+		t.Fatalf("got=%+v", got)
+	}
+	if !strings.Contains(got.Error, "wts query failed") {
+		t.Fatalf("probe error not carried: %+v", got)
 	}
 }
 
@@ -86,7 +158,7 @@ func TestRejectAgentSession(t *testing.T) {
 		CallID: "c1", DispatchID: "d1", LeaseID: "L1", Resource: "desktop", Tool: "set-value",
 		Params: json.RawMessage(`{"session":"stolen","value":"x"}`),
 	})
-	if got.Error != proto.BAD_REQUEST {
+	if !strings.HasPrefix(got.Error, proto.BAD_REQUEST) {
 		t.Fatalf("got=%+v", got)
 	}
 }
@@ -105,7 +177,7 @@ func TestHealthFailPermissionMissing(t *testing.T) {
 		CallID: "c1", DispatchID: "d1", LeaseID: "L1", Resource: "echo", Tool: "echo",
 		Params: json.RawMessage(`{}`),
 	})
-	if got.Error != proto.PERMISSION_MISSING {
+	if !strings.HasPrefix(got.Error, proto.PERMISSION_MISSING) {
 		t.Fatalf("got=%+v", got)
 	}
 }
@@ -150,7 +222,7 @@ func TestMissingDesktopBinToolUnavailable(t *testing.T) {
 		CallID: "c1", DispatchID: "d1", LeaseID: "L1", Resource: "desktop", Tool: "list-windows",
 		Params: json.RawMessage(`{}`),
 	})
-	if got.Error != proto.TOOL_UNAVAILABLE {
+	if !strings.HasPrefix(got.Error, proto.TOOL_UNAVAILABLE) {
 		t.Fatalf("got=%+v", got)
 	}
 }

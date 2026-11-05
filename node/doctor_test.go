@@ -35,6 +35,10 @@ func TestDoctorReportsResolvedPathAndPermissionMissing(t *testing.T) {
 	if rep.ScreenLockNote == "" || !strings.Contains(rep.ScreenLockNote, "未实测") {
 		t.Fatalf("lock note=%s", rep.ScreenLockNote)
 	}
+	// InteractiveSession 来自会话判定（linux 占位实现视为交互），不再只看 windows sid==0
+	if !rep.InteractiveSession || rep.SessionID != 1 {
+		t.Fatalf("session fields=%+v", rep)
+	}
 }
 
 func TestLaunchAgentScriptExecsAru(t *testing.T) {

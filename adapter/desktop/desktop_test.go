@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -155,6 +156,77 @@ func TestHealthPermissionMissing(t *testing.T) {
 	err := a.Health()
 	if !proto.Is(err, proto.PERMISSION_MISSING) {
 		t.Fatalf("err=%v", err)
+	}
+	// 上游原文必须保留在错误消息里，不能吞成一句 failed
+	if !strings.Contains(err.Error(), "PERM_DENIED") {
+		t.Fatalf("upstream output lost: %v", err)
+	}
+}
+
+func TestHealthEmptyListNeedsInteractiveSession(t *testing.T) {
+	bin := buildFake(t)
+	t.Setenv("ARU_FAKE_MODE", "empty")
+
+	// 判定源缺失 = 无法确认 = 不可用（Session 0 / SSH 假成功的特征）
+	err := New(Config{Bin: bin}).Health()
+	if !proto.Is(err, proto.DEVICE_UNAVAILABLE) {
+		t.Fatalf("nil probe: err=%v", err)
+	}
+	// 明确非交互（SSH / 服务会话 / 断开）= 不可用
+	err = New(Config{Bin: bin, SessionInteractive: func() (bool, error) { return false, nil }}).Health()
+	if !proto.Is(err, proto.DEVICE_UNAVAILABLE) {
+		t.Fatalf("detached: err=%v", err)
+	}
+	// 判定源自身报错 = 无法确认 = 不可用
+	err = New(Config{Bin: bin, SessionInteractive: func() (bool, error) { return true, errors.New("probe broke") }}).Health()
+	if !proto.Is(err, proto.DEVICE_UNAVAILABLE) {
+		t.Fatalf("probe error: err=%v", err)
+	}
+	if !strings.Contains(err.Error(), "probe broke") {
+		t.Fatalf("probe error not carried: %v", err)
+	}
+	// 确认交互会话下的空列表才是正常空桌面（不误报）
+	if err := New(Config{Bin: bin, SessionInteractive: func() (bool, error) { return true, nil }}).Health(); err != nil {
+		t.Fatalf("interactive empty desktop should be ok: %v", err)
+	}
+}
+
+func TestHealthUnexpectedOutputFails(t *testing.T) {
+	bin := buildFake(t)
+	cases := map[string]string{
+		"garbage":   "not a JSON object",
+		"nowindows": `no "windows" field`,
+		"no-id":     "window entry has no id",
+	}
+	for mode, want := range cases {
+		t.Setenv("ARU_FAKE_MODE", mode)
+		// 即便确认交互会话，非预期输出也不得报健康
+		a := New(Config{Bin: bin, SessionInteractive: func() (bool, error) { return true, nil }})
+		err := a.Health()
+		if !proto.Is(err, proto.PERMISSION_MISSING) {
+			t.Fatalf("mode=%s err=%v", mode, err)
+		}
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("mode=%s want %q in %v", mode, want, err)
+		}
+	}
+}
+
+func TestRunErrorKeepsUpstreamOutput(t *testing.T) {
+	bin := buildFake(t)
+	t.Setenv("ARU_FAKE_MODE", "fail")
+	a := New(Config{Bin: bin, DataDir: t.TempDir()})
+	bound, err := BindSession([]byte(`{}`), "l_1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = a.Invoke("list-windows", bound)
+	if !proto.Is(err, proto.INTERNAL) {
+		t.Fatalf("err=%v", err)
+	}
+	msg := err.Error()
+	if !strings.Contains(msg, "upstream backend crashed on startup") || !strings.Contains(msg, "exit status 3") {
+		t.Fatalf("upstream output lost: %v", msg)
 	}
 }
 

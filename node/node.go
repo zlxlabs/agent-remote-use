@@ -248,17 +248,18 @@ func (n *Node) handleCall(msg proto.WSMessage) proto.WSMessage {
 }
 
 func callFailed(env *callEnv, err error) proto.WSMessage {
-	code := proto.INTERNAL
+	text := proto.INTERNAL
 	var pe *proto.Error
 	if errors.As(err, &pe) {
-		code = pe.Code
+		// 结构化错误原文（CODE: message）原样回给调用方，不进日志
+		text = pe.Error()
 	}
 	return proto.WSMessage{
 		Type:       "call_result",
 		CallID:     env.CallID,
 		DispatchID: env.DispatchID,
 		Status:     proto.CallFailed,
-		Error:      code,
+		Error:      text,
 	}
 }
 
