@@ -191,6 +191,18 @@ func TestLeaseCountdownRejectsCalls(t *testing.T) {
 	if res.Status != proto.CallFailed || !strings.HasPrefix(res.Error, proto.LEASE_EXPIRED) {
 		t.Fatalf("call after countdown want LEASE_EXPIRED got %s (%s)", res.Status, res.Error)
 	}
+	// testing.countdown-rejected-call-not-counted：被拒调用不进入执行
+	// （上游次数不变）也不留在在途登记（去重/执行记录无残留），重试时
+	// 不会因残留记录被误判。
+	if got := h.up.invokedTools(); len(got) != 1 {
+		t.Fatalf("rejected call must not reach upstream, invoked=%v", got)
+	}
+	h.n.opsMu.Lock()
+	_, inFlight := h.n.inflight["d_c2"]
+	h.n.opsMu.Unlock()
+	if inFlight {
+		t.Fatal("rejected call must not stay in the inflight registry")
+	}
 	// 续期推送重新锚定：调用恢复可用。
 	h.grant("L1", "echo", 10, 2)
 	res = h.call("c3", "L1", "echo")
