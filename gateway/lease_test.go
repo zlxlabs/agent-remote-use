@@ -174,8 +174,7 @@ func TestAcquireDeviceSelector(t *testing.T) {
 
 func TestLeaseMutexMatrixHTTP(t *testing.T) {
 	h := startGateway(t)
-	h.addDevice(t, "mac1")
-	setOnline(t, h, "mac1")
+	startNode(t, h, "mac1")
 	a := h.createAgent(t, "mac1:desktop", "mac1:browser:work", "mac1:browser:personal", "mac1:echo")
 	b := h.createAgent(t, "mac1:desktop", "mac1:browser:work", "mac1:browser:personal", "mac1:echo")
 
@@ -194,11 +193,13 @@ func TestLeaseMutexMatrixHTTP(t *testing.T) {
 		t.Fatalf("any browser vs desktop want BUSY got %s (%s)", code, raw)
 	}
 
-	// 部分归还桌面后，同一租约的浏览器仍被持有；此时其他 profile 可并行。
+	// 部分归还桌面后，同一租约的浏览器仍被持有；桌面走回收序列，
+	// 清理完成前互斥延续（恢复后其他 profile 可并行）。
 	raw = h.do(t, a, "POST", "/v1/leases/release", map[string]string{"lease_id": l1, "resource": "desktop"}, http.StatusOK)
 	if got := resourcesFrom(t, raw); len(got) != 1 || got[0] != "browser:work" {
 		t.Fatalf("after partial desktop release resources=%v (%s)", got, raw)
 	}
+	waitResourceClean(t, h, "mac1", "desktop")
 	l3 := leaseIDFrom(t, acquireBody(t, h, b, map[string]any{"device": "mac1", "resources": []string{"browser:personal"}}, http.StatusOK))
 	// 同一令牌的两份租约互为其他持有者：b 持 browser:personal 时拿不到桌面。
 	raw = h.do(t, b, "POST", "/v1/leases", map[string]any{"device": "mac1", "resources": []string{"desktop"}}, http.StatusConflict)
@@ -206,8 +207,11 @@ func TestLeaseMutexMatrixHTTP(t *testing.T) {
 		t.Fatalf("own second lease desktop want BUSY got %s (%s)", code, raw)
 	}
 	h.do(t, b, "POST", "/v1/leases/release", map[string]string{"lease_id": l3}, http.StatusOK)
+	waitResourceClean(t, h, "mac1", "browser:personal")
 	// a 全量归还后 b 才能拿桌面（l1 还持有 browser:work 时桌面被它挡住）。
 	h.do(t, a, "POST", "/v1/leases/release", map[string]string{"lease_id": l1}, http.StatusOK)
+	waitResourceClean(t, h, "mac1", "browser:work")
+	waitResourceClean(t, h, "mac1", "desktop")
 	l4 := leaseIDFrom(t, acquireBody(t, h, b, map[string]any{"device": "mac1", "resources": []string{"desktop"}}, http.StatusOK))
 
 	// 全拿或全不拿：b 自己的 l4 持有 desktop，申请 [echo, desktop] 全部失败且不留行。
@@ -510,17 +514,18 @@ func TestOfflineRenewDeniedAndReleasePending(t *testing.T) {
 
 func TestPartialRelease(t *testing.T) {
 	h := startGateway(t)
-	h.addDevice(t, "mac1")
-	setOnline(t, h, "mac1")
+	startNode(t, h, "mac1")
 	a := h.createAgent(t, "mac1:echo", "mac1:browser:work")
 	b := h.createAgent(t, "mac1:echo", "mac1:browser:work")
 	l := leaseIDFrom(t, acquireBody(t, h, a, map[string]any{"device": "mac1", "resources": []string{"echo", "browser:work"}}, http.StatusOK))
 
-	// 部分归还 echo 后，同一租约仍持有 browser:work；echo 可被他人获得。
+	// 部分归还 echo 后，同一租约仍持有 browser:work；echo 走回收序列，
+	// 完成后可被他人获得。
 	raw := h.do(t, a, "POST", "/v1/leases/release", map[string]string{"lease_id": l, "resource": "echo"}, http.StatusOK)
 	if got := resourcesFrom(t, raw); len(got) != 1 || got[0] != "browser:work" {
 		t.Fatalf("after partial release resources=%v (%s)", got, raw)
 	}
+	waitResourceClean(t, h, "mac1", "echo")
 	acquireBody(t, h, b, map[string]any{"device": "mac1", "resources": []string{"echo"}}, http.StatusOK)
 	raw = h.do(t, b, "POST", "/v1/leases", map[string]any{"device": "mac1", "resources": []string{"browser:work"}}, http.StatusConflict)
 	if code := errCode(t, raw); code != proto.BUSY {
@@ -540,8 +545,27 @@ func TestPartialRelease(t *testing.T) {
 	if unstamped != 0 {
 		t.Fatalf("full release left %d unstamped resource rows", unstamped)
 	}
-	// 释放后 browser:work 可被 b 获得（b 持有的 echo 与浏览器可并行）。
+	// 回收完成后 browser:work 可被 b 获得（b 持有的 echo 与浏览器可并行）。
+	waitResourceClean(t, h, "mac1", "browser:work")
 	acquireBody(t, h, b, map[string]any{"device": "mac1", "resources": []string{"browser:work"}}, http.StatusOK)
+}
+
+// waitResourceClean 轮询等待资源脱离 draining/quarantined（回收序列完成、
+// applyReclaimResult 恢复可用）。无状态行即 available。
+func waitResourceClean(t *testing.T, h *harness, device, resource string) {
+	t.Helper()
+	waitFor(t, "resource "+resource+" clean on "+device, func() bool {
+		states, err := h.g.loadResourceStates()
+		if err != nil {
+			return false
+		}
+		for _, s := range states {
+			if s.Device == device && s.Resource == resource {
+				return false
+			}
+		}
+		return true
+	})
 }
 
 func TestGatewayRestartExtension(t *testing.T) {

@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"time"
 
 	"github.com/zlxlabs/agent-remote-use/lease"
 	"github.com/zlxlabs/agent-remote-use/proto"
@@ -68,6 +69,8 @@ func (g *Gateway) dispatchCall(ctx context.Context, id *identity, callID, leaseI
 		return nil, proto.NewError(proto.UNAUTHORIZED, "lease not held by this token")
 	}
 	now := g.clock.Now().UTC()
+	// 先做租约校验（不落库）：过期/待回收的租约返回 LEASE_EXPIRED，
+	// 不受节点是否在线影响。
 	renewed, err := lease.Renew(now, l, 0)
 	if err != nil {
 		if proto.Is(err, proto.LEASE_EXPIRED) {
@@ -80,10 +83,23 @@ func (g *Gateway) dispatchCall(ctx context.Context, id *identity, callID, leaseI
 		g.mu.Unlock()
 		return nil, proto.NewError(proto.BAD_REQUEST, "resource does not match lease")
 	}
+	// 节点在线才继续：节点离线返回 DEVICE_UNAVAILABLE，不写调用行、
+	// 不续期（调用即续期只在确认节点在线、调用真正下发时落库）。
+	sess := g.conns[l.Device]
+	if sess == nil {
+		g.mu.Unlock()
+		return nil, proto.NewError(proto.DEVICE_UNAVAILABLE, "node not connected")
+	}
 
+	dispatchID, err := proto.NewID("d_")
+	if err != nil {
+		g.mu.Unlock()
+		return nil, err
+	}
 	row := callRow{
 		TokenID:    id.tokenID,
 		CallID:     callID,
+		DispatchID: dispatchID,
 		ParamsHash: fingerprint,
 		LeaseID:    leaseID,
 		Device:     renewed.Device,
@@ -101,20 +117,11 @@ func (g *Gateway) dispatchCall(ctx context.Context, id *identity, callID, leaseI
 		g.mu.Unlock()
 		return nil, err
 	}
-	sess := g.conns[renewed.Device]
 	g.mu.Unlock()
 
 	proto.Log(callID, leaseID, renewed.Device, "call accepted")
-	if sess == nil {
-		_ = g.updateCall(id.tokenID, callID, proto.CallFailed, "", proto.DEVICE_UNAVAILABLE)
-		return nil, proto.NewError(proto.DEVICE_UNAVAILABLE, "node not connected")
-	}
 	g.pushLeaseTo(sess, renewed, "grant")
 
-	dispatchID, err := proto.NewID("d_")
-	if err != nil {
-		return nil, err
-	}
 	msg := proto.WSMessage{
 		Type:       "call",
 		CallID:     callID,
@@ -131,26 +138,46 @@ func (g *Gateway) dispatchCall(ctx context.Context, id *identity, callID, leaseI
 		_ = g.updateCall(id.tokenID, callID, proto.CallUnknown, "", proto.CallUnknown)
 		return &callResponse{CallID: callID, Status: proto.CallUnknown, Error: proto.CallUnknown}, nil
 	}
+	timeout := time.NewTimer(g.callTimeout)
+	defer timeout.Stop()
 	select {
 	case result := <-ch:
-		status := result.Status
-		if status == "" {
-			status = proto.CallSucceeded
-		}
-		errText := result.Error
-		var resultBytes string
-		if len(result.Result) > 0 {
-			resultBytes = string(result.Result)
-		}
-		if err := g.updateCall(id.tokenID, callID, status, resultBytes, errText); err != nil {
-			return nil, err
-		}
-		return &callResponse{CallID: callID, Status: status, Result: result.Result, Error: errText}, nil
+		return g.finishCall(id.tokenID, callID, result), nil
+	case <-timeout.C:
+		return g.abandonCall(sess, dispatchID, id.tokenID, callID, ch), nil
 	case <-ctx.Done():
-		sess.unwatch(dispatchID)
-		_ = g.updateCall(id.tokenID, callID, proto.CallUnknown, "", proto.CallUnknown)
-		return &callResponse{CallID: callID, Status: proto.CallUnknown, Error: proto.CallUnknown}, nil
+		return g.abandonCall(sess, dispatchID, id.tokenID, callID, ch), nil
 	}
+}
+
+// abandonCall 放弃等待：先非阻塞再读一次通道（结果可能已到达，deliver 与
+// 放弃存在竞态），拿到则按真实结果落库；否则标 RESULT_UNKNOWN——它不是
+// 终态，节点重连上报后由 applyCallResult 恢复成真实结果。
+func (g *Gateway) abandonCall(sess *wsSession, dispatchID, tokenID, callID string, ch chan proto.WSMessage) *callResponse {
+	sess.unwatch(dispatchID)
+	select {
+	case result := <-ch:
+		return g.finishCall(tokenID, callID, result)
+	default:
+	}
+	_ = g.updateCall(tokenID, callID, proto.CallUnknown, "", proto.CallUnknown)
+	return &callResponse{CallID: callID, Status: proto.CallUnknown, Error: proto.CallUnknown}
+}
+
+func (g *Gateway) finishCall(tokenID, callID string, result proto.WSMessage) *callResponse {
+	status := result.Status
+	if status == "" {
+		status = proto.CallSucceeded
+	}
+	errText := result.Error
+	var resultBytes string
+	if len(result.Result) > 0 {
+		resultBytes = string(result.Result)
+	}
+	if err := g.updateCall(tokenID, callID, status, resultBytes, errText); err != nil {
+		proto.Log(callID, "-", "-", "call result store: "+err.Error())
+	}
+	return &callResponse{CallID: callID, Status: status, Result: result.Result, Error: errText}
 }
 
 func callRowResponse(c *callRow) *callResponse {

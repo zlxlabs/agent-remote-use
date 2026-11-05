@@ -16,6 +16,18 @@ func handleStatus(g *Gateway, _ *identity, w http.ResponseWriter, _ *http.Reques
 		writeErr(w, err)
 		return
 	}
+	states, err := g.loadResourceStates()
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	byDevice := make(map[string][]map[string]any)
+	for _, s := range states {
+		byDevice[s.Device] = append(byDevice[s.Device], map[string]any{
+			"resource": s.Resource,
+			"state":    s.State,
+		})
+	}
 	list := make([]map[string]any, 0, len(devs))
 	for _, d := range devs {
 		item := map[string]any{
@@ -27,6 +39,11 @@ func handleStatus(g *Gateway, _ *identity, w http.ResponseWriter, _ *http.Reques
 		if d.LastSeen.Valid {
 			item["last_seen"] = d.LastSeen.Int64
 		}
+		res := byDevice[d.Name]
+		if res == nil {
+			res = []map[string]any{}
+		}
+		item["resources"] = res
 		list = append(list, item)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"devices": list})
