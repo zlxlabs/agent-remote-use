@@ -13,19 +13,19 @@ func TestValidFileName(t *testing.T) {
 		{"", false},
 		{".", false},
 		{"..", false},
-		{"../evil", false},   // 反例 10：带 ../ 的上传被拒绝
-		{"a/b", false},       // 路径分隔符
-		{`a\b`, false},       // Windows 分隔符
-		{"a:b", false},       // Windows 非法字符
+		{"../evil", false}, // 反例 10：带 ../ 的上传被拒绝
+		{"a/b", false},     // 路径分隔符
+		{`a\b`, false},     // Windows 分隔符
+		{"a:b", false},     // Windows 非法字符
 		{"a*b", false},
 		{"a?b", false},
 		{"a|b", false},
 		{"a<b", false},
 		{"a\"b", false},
-		{"a\x01b", false},    // 控制字符
+		{"a\x01b", false}, // 控制字符
 		{"a\x7fb", false},
-		{"CON", false},       // Windows 保留名
-		{"con.txt", false},   // 保留名带扩展名
+		{"CON", false},     // Windows 保留名
+		{"con.txt", false}, // 保留名带扩展名
 		{"LPT9", false},
 		{"content.txt", true}, // CON 前缀但不是保留名
 	}
