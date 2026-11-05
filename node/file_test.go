@@ -1,6 +1,7 @@
 package node
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -533,13 +534,19 @@ func TestPartialOnLargeResultStorageFull(t *testing.T) {
 	ad := &echo.Adapter{}
 	n := newNodeForTest(t, fg.srv.URL, ad)
 	grantLease(n, "L1")
-	blob := `{"blob":"` + strings.Repeat("B", 100<<10) + `"}`
+	payload := strings.Repeat("B", 100<<10)
+	blob := `{"blob":"` + payload + `"}`
 	resp := n.handleCall(callMsg("c_11", "L1", blob))
-	if resp.Status != proto.PARTIAL || resp.Result != nil {
-		t.Fatalf("status=%s result=%s", resp.Status, resp.Result)
+	// 大结果存储失败不丢结果：≤16MiB 时随 PARTIAL 内联返回并写明结果未保留。
+	if resp.Status != proto.PARTIAL {
+		t.Fatalf("status=%s result=%s", resp.Status, resp.Error)
 	}
-	if resp.Error != "PARTIAL: result ("+proto.STORAGE_FULL+")" {
+	if resp.Error != "PARTIAL: result not retained ("+proto.STORAGE_FULL+"); inline attached" {
 		t.Fatalf("error=%s", resp.Error)
+	}
+	// 内联的是工具结果（echo 包装后的 tool+params），断言 payload 在场。
+	if !bytes.Contains(resp.Result, []byte(payload)) || !bytes.Contains(resp.Result, []byte(`"tool":"echo"`)) {
+		t.Fatalf("inline result missing payload: len=%d", len(resp.Result))
 	}
 }
 

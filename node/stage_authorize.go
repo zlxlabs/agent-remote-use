@@ -1,6 +1,13 @@
 package node
 
-import "github.com/zlxlabs/agent-remote-use/proto"
+import (
+	"encoding/json"
+	"strings"
+
+	execdecl "github.com/zlxlabs/agent-remote-use/adapter/exec/decl"
+	"github.com/zlxlabs/agent-remote-use/lease"
+	"github.com/zlxlabs/agent-remote-use/proto"
+)
 
 type authorizeStage struct{}
 
@@ -10,9 +17,71 @@ func (authorizeStage) run(env *callEnv) error {
 	if env.LeaseID == "" || env.Resource == "" {
 		return proto.NewError(proto.LEASE_EXPIRED, "missing lease")
 	}
+	if env.Resource == execResource {
+		if err := prepareExec(env); err != nil {
+			return err
+		}
+	}
 	// 复核与在途登记在同一把锁内：回收在锁内移除租约后，新调用进不来；
 	// 已登记的调用若在启动上游前被回收标记，invoke 阶段拒绝启动。
 	return env.n.beginInflight(env)
+}
+
+// prepareExec 是 exec 资源的 authorize（设计能力分级：节点校验设备配置；
+// 适配器表：exec 必须持有桌面租约）：
+//   - 设备配置不允许 exec 时 CAPABILITY_DENIED（反例 5 的设备侧一半）；
+//   - 租约必须持有 desktop 资源（exec 不是独立物理资源，借用桌面互斥）；
+//   - argv 里的 aru-file: 占位符换成租约目录内绝对路径（含 argv[0]），
+//     其他元素原样传递，不做字面路径拒绝（设计：无法区分路径和普通参数）；
+//   - aru-secret:<name> 校验真值存在，真值替换推迟到适配器执行前
+//     （authorize 阶段只校验，不把真值提前摊开到更多地方）；
+//   - 注入租约目录/租约/调用标识，适配器据此设 cwd、定位溢出文件与归属。
+func prepareExec(env *callEnv) error {
+	if !env.n.cfg.AllowExec {
+		return proto.NewError(proto.CAPABILITY_DENIED, "exec capability is not allowed on this device")
+	}
+	entry, ok := env.n.lookupLease(env.LeaseID)
+	if !ok || !wireHolds(&entry.wire, lease.ResourceDesktop) {
+		return proto.NewError(proto.UNAUTHORIZED, "exec requires the desktop resource on the same lease")
+	}
+	var p execdecl.Params
+	if len(env.Params) > 0 && string(env.Params) != "null" {
+		if err := json.Unmarshal(env.Params, &p); err != nil {
+			return proto.NewError(proto.BAD_REQUEST, "exec params must be a JSON object")
+		}
+	}
+	if len(p.Argv) == 0 || p.Argv[0] == "" {
+		return proto.NewError(proto.BAD_REQUEST, "exec requires a non-empty argv")
+	}
+	for i, arg := range p.Argv {
+		if fileID, ok := proto.ParseFileRef(arg); ok {
+			path, err := env.n.fetchInputFile(env, fileID)
+			if err != nil {
+				return err
+			}
+			p.Argv[i] = path
+			continue
+		}
+		if name, ok := strings.CutPrefix(arg, execdecl.SecretRefPrefix); ok {
+			if _, ok := p.Secrets[name]; !ok {
+				return proto.NewError(proto.BAD_REQUEST, "missing --secret-arg value for "+name)
+			}
+		}
+	}
+	if p.LeaseDir == "" {
+		if env.n.cfg.DataDir == "" {
+			return proto.NewError(proto.BAD_REQUEST, "node data-dir required for exec calls")
+		}
+		p.LeaseDir = env.n.leaseDir(env.LeaseID)
+	}
+	p.LeaseID = env.LeaseID
+	p.DispatchID = env.DispatchID
+	b, err := json.Marshal(p)
+	if err != nil {
+		return err
+	}
+	env.Params = b
+	return nil
 }
 
 // wireHolds 兼容单资源时期的旧推送（Resources 为空时回退读 Resource）。

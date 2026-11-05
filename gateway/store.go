@@ -450,6 +450,25 @@ func (g *Gateway) updateCall(tokenID, callID, status, result, errText string) er
 	return err
 }
 
+// cancelRunningCall 条件取消：只在调用仍 RUNNING 时标 FAILED(CANCELED)，
+// 结果已落库（终态）后不覆盖。返回是否命中。唯一消费者是 call cancel 端点。
+func (g *Gateway) cancelRunningCall(tokenID, callID string) (bool, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	res, err := g.db.Exec(
+		`UPDATE calls SET status = ?, result = NULL, error = ? WHERE token_id = ? AND call_id = ? AND status = ?`,
+		proto.CallFailed, "CANCELED", tokenID, callID, proto.CallRunning,
+	)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return n > 0, nil
+}
+
 // updateCallByDispatch 按 dispatch_id 把仍是 RESULT_UNKNOWN 的调用更新为真实结果
 // 或 LOST。返回是否更新；无行或已终态时不覆盖。用于节点断连重连后上报的结果：
 // RESULT_UNKNOWN 不是终态，节点上报后变成真实结果。

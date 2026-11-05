@@ -225,7 +225,8 @@ func handleNodeFileGet(g *Gateway, id *identity, w http.ResponseWriter, r *http.
 	_, _ = io.Copy(w, file)
 }
 
-// handleNodeFilePut 回传租约产物：产物归属租约所属 User，保留 7 天。
+// handleNodeFilePut 回传租约产物：产物归属租约所属 User，保留到租约结束后
+// 7 天（与证据导出窗口一致；PR #8 收口：保留期从租约结束起算而非写入时）。
 // 节点必须声明产物所属的调用资源，且租约确实持有它；存储满返回
 // STORAGE_FULL，节点把该调用记为 PARTIAL 而不是失败。
 func handleNodeFilePut(g *Gateway, id *identity, w http.ResponseWriter, r *http.Request) {
@@ -299,7 +300,8 @@ func handleNodeFilePut(g *Gateway, id *identity, w http.ResponseWriter, r *http.
 		LeaseID:   l.ID,
 		Kind:      "output",
 		CreatedAt: now,
-		ExpireAt:  now + int64(proto.ArtifactRetention/time.Second),
+		// 保留期锚定租约结束：租约结束 + 7 天，与证据导出窗口一致。
+		ExpireAt: l.ExpiresAt.Unix() + int64(proto.ArtifactRetention/time.Second),
 	}
 	g.mu.Lock()
 	used, err = g.storageUsed()
@@ -328,7 +330,8 @@ func handleNodeFilePut(g *Gateway, id *identity, w http.ResponseWriter, r *http.
 }
 
 // handleNodeResultPut 回传超过 64 KiB 的调用结果：结果存文件存储，
-// WS call_result 里只带文件 ID 引用。结果归属调用者 User，保留 7 天。
+// WS call_result 里只带文件 ID 引用。结果归属调用者 User，保留到租约
+// 结束后 7 天（与证据导出窗口一致）。
 func handleNodeResultPut(g *Gateway, id *identity, w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	if r.ContentLength < 0 {
@@ -395,7 +398,8 @@ func handleNodeResultPut(g *Gateway, id *identity, w http.ResponseWriter, r *htt
 		LeaseID:   c.LeaseID,
 		Kind:      "result",
 		CreatedAt: now,
-		ExpireAt:  now + int64(proto.ArtifactRetention/time.Second),
+		// 保留期锚定租约结束：租约结束 + 7 天，与证据导出窗口一致。
+		ExpireAt: l.ExpiresAt.Unix() + int64(proto.ArtifactRetention/time.Second),
 	}
 	if err := g.insertFile(rec); err != nil {
 		_ = g.removeFileContent(fileID)
