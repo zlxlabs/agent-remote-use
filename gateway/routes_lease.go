@@ -13,6 +13,8 @@ func init() { registerRoutes(leaseRoutes()...) }
 func leaseRoutes() []route {
 	return []route{
 		{method: "POST", path: "/v1/leases", kinds: agentOnly, fn: handleLeaseAcquire},
+		{method: "POST", path: "/v1/leases/renew", kinds: agentOnly, fn: handleLeaseRenew},
+		{method: "POST", path: "/v1/leases/extend", kinds: agentOnly, fn: handleLeaseExtend},
 		{method: "POST", path: "/v1/leases/release", kinds: agentOnly, fn: handleLeaseRelease},
 		{method: "GET", path: "/v1/leases/{id}", kinds: agentOrAdmin, fn: handleLeaseGet},
 	}
@@ -22,7 +24,7 @@ func leaseJSON(l *lease.Lease) map[string]any {
 	m := map[string]any{
 		"lease_id":    l.ID,
 		"device":      l.Device,
-		"resource":    l.Resource,
+		"resources":   lease.ActiveResources(l),
 		"ttl_seconds": int64(l.TTL / time.Second),
 		"created_at":  l.CreatedAt.Unix(),
 		"expires_at":  l.ExpiresAt.Unix(),
@@ -30,69 +32,212 @@ func leaseJSON(l *lease.Lease) map[string]any {
 	if l.ReleasedAt != nil {
 		m["released_at"] = l.ReleasedAt.Unix()
 	}
+	if l.ReclaimPendingAt != nil {
+		m["reclaim_pending"] = true
+		m["reclaim_reason"] = l.ReclaimReason
+	}
 	return m
 }
 
-func handleLeaseAcquire(g *Gateway, id *identity, w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Device     string `json:"device"`
-		Resource   string `json:"resource"`
-		TTLSeconds int64  `json:"ttl_seconds"`
+type acquireRequest struct {
+	Device      string   `json:"device"`
+	Resource    string   `json:"resource"`
+	Resources   []string `json:"resources"`
+	TTLSeconds  int64    `json:"ttl_seconds"`
+	WaitSeconds int64    `json:"wait_seconds"`
+}
+
+// acquireWants 归一请求资源：resources 列表优先，兼容单资源时期的 resource 字段。
+func acquireWants(req *acquireRequest) []string {
+	if len(req.Resources) > 0 {
+		return req.Resources
 	}
+	if req.Resource != "" {
+		return []string{req.Resource}
+	}
+	return nil
+}
+
+func (g *Gateway) requireHolder(l *lease.Lease, id *identity) error {
+	if id.kind == proto.KindAgent && l.HolderTokenID != id.tokenID {
+		return proto.NewError(proto.UNAUTHORIZED, "lease not held by this token")
+	}
+	return nil
+}
+
+// markExpiredLocked 在到期路径上把租约标记为待回收（幂等）。
+func (g *Gateway) markExpiredLocked(now time.Time, l *lease.Lease) {
+	if m, changed := lease.MarkExpired(now, l); changed {
+		if err := g.updateReclaim(m); err != nil {
+			proto.Log("-", l.ID, l.Device, "mark expired: "+err.Error())
+		}
+	}
+}
+
+func handleLeaseAcquire(g *Gateway, id *identity, w http.ResponseWriter, r *http.Request) {
+	var req acquireRequest
 	if err := readJSON(r, &req); err != nil {
 		writeErr(w, err)
 		return
 	}
-	allowed, err := g.hasResourceGrant(id.tokenID, req.Device, req.Resource)
-	if err != nil {
-		writeErr(w, err)
+	if req.Device == "" {
+		writeErr(w, proto.NewError(proto.BAD_REQUEST, "device required"))
 		return
 	}
-	if !allowed {
-		writeErr(w, proto.NewError(proto.UNAUTHORIZED, "resource is not in token whitelist"))
+	wants := acquireWants(&req)
+	if len(wants) == 0 {
+		writeErr(w, proto.NewError(proto.BAD_REQUEST, "at least one resource required"))
 		return
 	}
-	if _, err := g.getDevice(req.Device); err != nil {
-		writeErr(w, err)
-		return
+	for _, want := range wants {
+		allowed, err := g.hasResourceGrant(id.tokenID, req.Device, want)
+		if err != nil {
+			writeErr(w, err)
+			return
+		}
+		if !allowed {
+			writeErr(w, proto.NewError(proto.UNAUTHORIZED, "resource is not in token whitelist"))
+			return
+		}
 	}
+	waitSeconds := req.WaitSeconds
+	if waitSeconds > maxWaitSeconds {
+		waitSeconds = maxWaitSeconds
+	}
+	if waitSeconds < 0 {
+		waitSeconds = 0
+	}
+	wait := time.Duration(waitSeconds) * time.Second
+
 	g.mu.Lock()
-	active, err := g.loadActiveLeases()
+	now := g.clock.Now().UTC()
+	if _, err := g.getDevice(req.Device); err != nil {
+		g.mu.Unlock()
+		writeErr(w, err)
+		return
+	}
+	holdings, err := g.loadHoldings()
 	if err != nil {
 		g.mu.Unlock()
 		writeErr(w, err)
 		return
 	}
-	lid, err := proto.NewID("l_")
+	states, err := g.loadResourceStates()
 	if err != nil {
 		g.mu.Unlock()
 		writeErr(w, err)
 		return
 	}
-	ttl := time.Duration(req.TTLSeconds) * time.Second
-	l, err := lease.Acquire(g.clock.Now().UTC(), lid, active, req.Device, req.Resource, id.tokenID, ttl)
+	checkErr := lease.CheckAcquire(req.Device, wants, holdings, states)
+	fairBlocked := lease.FairnessBlocked(wants, g.queuedWantsLocked(req.Device))
+	if checkErr == nil && !fairBlocked {
+		lid, err := proto.NewID("l_")
+		if err != nil {
+			g.mu.Unlock()
+			writeErr(w, err)
+			return
+		}
+		l := lease.Acquire(now, lid, req.Device, id.tokenID, wants, time.Duration(req.TTLSeconds)*time.Second)
+		if err := g.insertLease(l); err != nil {
+			g.mu.Unlock()
+			writeErr(w, err)
+			return
+		}
+		sess := g.conns[l.Device]
+		g.mu.Unlock()
+		if sess != nil {
+			g.pushLeaseTo(sess, l, "grant")
+		}
+		writeJSON(w, http.StatusOK, leaseJSON(l))
+		return
+	}
+	// 不能立即授予。防死锁：已持有租约的令牌不排队，只能立即成功或失败。
+	hasActive, err := g.hasActiveLease(id.tokenID)
 	if err != nil {
 		g.mu.Unlock()
 		writeErr(w, err)
 		return
 	}
-	if err := g.insertLease(l); err != nil {
+	queueable := wait > 0 && !hasActive && (checkErr == nil || proto.Is(checkErr, proto.BUSY))
+	if !queueable {
+		g.mu.Unlock()
+		if checkErr != nil {
+			writeErr(w, checkErr)
+			return
+		}
+		writeErr(w, proto.NewError(proto.BUSY, "desktop request queued ahead"))
+		return
+	}
+	entry := &queueEntry{
+		device:   req.Device,
+		tokenID:  id.tokenID,
+		wants:    wants,
+		ttl:      lease.ClampTTL(time.Duration(req.TTLSeconds) * time.Second),
+		deadline: now.Add(wait),
+		ch:       make(chan queueResult, 1),
+	}
+	g.enqueueLocked(entry)
+	granted, err := g.pumpLocked(now, req.Device)
+	if err != nil {
 		g.mu.Unlock()
 		writeErr(w, err)
 		return
 	}
-	sess := g.conns[l.Device]
+	type leasePush struct {
+		sess *wsSession
+		l    *lease.Lease
+	}
+	var pushes []leasePush
+	for _, gl := range granted {
+		pushes = append(pushes, leasePush{sess: g.conns[gl.Device], l: gl})
+	}
 	g.mu.Unlock()
-	if sess != nil {
-		g.pushLeaseTo(sess, l, "grant")
+	for _, p := range pushes {
+		if p.sess != nil {
+			g.pushLeaseTo(p.sess, p.l, "grant")
+		}
 	}
-	writeJSON(w, http.StatusOK, leaseJSON(l))
+	waitForQueue(g, w, r, entry, wait)
 }
 
-func handleLeaseRelease(g *Gateway, id *identity, w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		LeaseID string `json:"lease_id"`
+func waitForQueue(g *Gateway, w http.ResponseWriter, r *http.Request, entry *queueEntry, wait time.Duration) {
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	respond := func(res queueResult) {
+		if res.err != nil {
+			writeErr(w, res.err)
+			return
+		}
+		writeJSON(w, http.StatusOK, leaseJSON(res.l))
 	}
+	select {
+	case res := <-entry.ch:
+		respond(res)
+	case <-r.Context().Done():
+		// 连接断开立即出队，不再应答。
+		g.mu.Lock()
+		g.dequeueLocked(entry)
+		g.mu.Unlock()
+	case <-timer.C:
+		g.mu.Lock()
+		removed := g.dequeueLocked(entry)
+		g.mu.Unlock()
+		if removed {
+			writeErr(w, proto.NewError(proto.BUSY, "queue timeout"))
+			return
+		}
+		// 已在超时与出队之间被授予。
+		respond(<-entry.ch)
+	}
+}
+
+type renewRequest struct {
+	LeaseID    string `json:"lease_id"`
+	TTLSeconds int64  `json:"ttl_seconds"`
+}
+
+func handleLeaseRenew(g *Gateway, id *identity, w http.ResponseWriter, r *http.Request) {
+	var req renewRequest
 	if err := readJSON(r, &req); err != nil {
 		writeErr(w, err)
 		return
@@ -104,29 +249,264 @@ func handleLeaseRelease(g *Gateway, id *identity, w http.ResponseWriter, r *http
 		writeErr(w, err)
 		return
 	}
-	if id.kind == proto.KindAgent && l.HolderTokenID != id.tokenID {
+	if err := g.requireHolder(l, id); err != nil {
 		g.mu.Unlock()
-		writeErr(w, proto.NewError(proto.UNAUTHORIZED, "lease not held by this token"))
+		writeErr(w, err)
 		return
 	}
-	out, err := lease.Release(g.clock.Now().UTC(), l)
+	now := g.clock.Now().UTC()
+	out, err := lease.Renew(now, l, time.Duration(req.TTLSeconds)*time.Second)
+	if err != nil {
+		if proto.Is(err, proto.LEASE_EXPIRED) {
+			g.markExpiredLocked(now, l)
+		}
+		g.mu.Unlock()
+		writeErr(w, err)
+		return
+	}
+	dev, err := g.getDevice(l.Device)
 	if err != nil {
 		g.mu.Unlock()
 		writeErr(w, err)
 		return
 	}
-	var sess *wsSession
-	if l.ReleasedAt == nil {
+	if dev.Status != proto.DeviceOnline {
+		// 设备离线：拒绝续期，租约在网关侧继续计时。
+		g.mu.Unlock()
+		writeErr(w, proto.NewError(proto.DEVICE_UNAVAILABLE, "device "+l.Device+" is "+dev.Status))
+		return
+	}
+	if err := g.updateLeaseTimes(out); err != nil {
+		g.mu.Unlock()
+		writeErr(w, err)
+		return
+	}
+	sess := g.conns[l.Device]
+	g.mu.Unlock()
+	if sess != nil {
+		g.pushLeaseTo(sess, out, "grant")
+	}
+	writeJSON(w, http.StatusOK, leaseJSON(out))
+}
+
+type extendRequest struct {
+	LeaseID      string   `json:"lease_id"`
+	AddResources []string `json:"add_resources"`
+	TTLSeconds   int64    `json:"ttl_seconds"`
+}
+
+func handleLeaseExtend(g *Gateway, id *identity, w http.ResponseWriter, r *http.Request) {
+	var req extendRequest
+	if err := readJSON(r, &req); err != nil {
+		writeErr(w, err)
+		return
+	}
+	g.mu.Lock()
+	l, err := g.getLease(req.LeaseID)
+	if err != nil {
+		g.mu.Unlock()
+		writeErr(w, err)
+		return
+	}
+	if err := g.requireHolder(l, id); err != nil {
+		g.mu.Unlock()
+		writeErr(w, err)
+		return
+	}
+	now := g.clock.Now().UTC()
+	active := make(map[string]bool)
+	for _, name := range lease.ActiveResources(l) {
+		active[name] = true
+	}
+	seen := make(map[string]bool)
+	var adds []string
+	for _, a := range req.AddResources {
+		if err := lease.ValidateResource(a); err != nil {
+			g.mu.Unlock()
+			writeErr(w, err)
+			return
+		}
+		if active[a] {
+			g.mu.Unlock()
+			writeErr(w, proto.NewError(proto.BAD_REQUEST, "resource "+a+" already in lease"))
+			return
+		}
+		if seen[a] {
+			g.mu.Unlock()
+			writeErr(w, proto.NewError(proto.BAD_REQUEST, "duplicate resource "+a))
+			return
+		}
+		seen[a] = true
+		adds = append(adds, a)
+	}
+	if len(adds) == 0 && req.TTLSeconds <= 0 {
+		g.mu.Unlock()
+		writeErr(w, proto.NewError(proto.BAD_REQUEST, "add_resources or ttl_seconds required"))
+		return
+	}
+	out, err := lease.Renew(now, l, time.Duration(req.TTLSeconds)*time.Second)
+	if err != nil {
+		if proto.Is(err, proto.LEASE_EXPIRED) {
+			g.markExpiredLocked(now, l)
+		}
+		g.mu.Unlock()
+		writeErr(w, err)
+		return
+	}
+	dev, err := g.getDevice(l.Device)
+	if err != nil {
+		g.mu.Unlock()
+		writeErr(w, err)
+		return
+	}
+	if dev.Status != proto.DeviceOnline {
+		g.mu.Unlock()
+		writeErr(w, proto.NewError(proto.DEVICE_UNAVAILABLE, "device "+l.Device+" is "+dev.Status))
+		return
+	}
+	if len(adds) > 0 {
+		// 追加资源不排队，只能立即成功或失败；本租约自身不算占用。
+		holdings, err := g.loadHoldings()
+		if err != nil {
+			g.mu.Unlock()
+			writeErr(w, err)
+			return
+		}
+		var others []lease.Holding
+		for _, h := range holdings {
+			if h.LeaseID != l.ID {
+				others = append(others, h)
+			}
+		}
+		states, err := g.loadResourceStates()
+		if err != nil {
+			g.mu.Unlock()
+			writeErr(w, err)
+			return
+		}
+		if err := lease.CheckAcquire(l.Device, adds, others, states); err != nil {
+			g.mu.Unlock()
+			writeErr(w, err)
+			return
+		}
+		if err := g.extendLease(out, adds); err != nil {
+			g.mu.Unlock()
+			writeErr(w, err)
+			return
+		}
+	} else if err := g.updateLeaseTimes(out); err != nil {
+		g.mu.Unlock()
+		writeErr(w, err)
+		return
+	}
+	sess := g.conns[l.Device]
+	g.mu.Unlock()
+	if sess != nil {
+		g.pushLeaseTo(sess, out, "grant")
+	}
+	writeJSON(w, http.StatusOK, leaseJSON(out))
+}
+
+type releaseRequest struct {
+	LeaseID  string `json:"lease_id"`
+	Resource string `json:"resource"`
+}
+
+func handleLeaseRelease(g *Gateway, id *identity, w http.ResponseWriter, r *http.Request) {
+	var req releaseRequest
+	if err := readJSON(r, &req); err != nil {
+		writeErr(w, err)
+		return
+	}
+	g.mu.Lock()
+	l, err := g.getLease(req.LeaseID)
+	if err != nil {
+		g.mu.Unlock()
+		writeErr(w, err)
+		return
+	}
+	if err := g.requireHolder(l, id); err != nil {
+		g.mu.Unlock()
+		writeErr(w, err)
+		return
+	}
+	now := g.clock.Now().UTC()
+	if l.ReleasedAt != nil || l.ReclaimPendingAt != nil {
+		// 幂等：已结束的租约原样返回。
+		g.mu.Unlock()
+		writeJSON(w, http.StatusOK, leaseJSON(l))
+		return
+	}
+	dev, err := g.getDevice(l.Device)
+	if err != nil {
+		g.mu.Unlock()
+		writeErr(w, err)
+		return
+	}
+	if req.Resource != "" && dev.Status != proto.DeviceOnline {
+		// 离线时无法确认资源侧清理点，部分归一并立即放弃会丢现场；
+		// 持有者可以等设备回来再做部分归还，或整租离线归还（标记待回收）。
+		g.mu.Unlock()
+		writeErr(w, proto.NewError(proto.DEVICE_UNAVAILABLE, "partial release requires device online"))
+		return
+	}
+	pushOp := ""
+	var pumpGrants []*lease.Lease
+	var out *lease.Lease
+	if req.Resource != "" {
+		out, _, err = lease.ReleaseResource(now, l, req.Resource)
+		if err != nil {
+			g.mu.Unlock()
+			writeErr(w, err)
+			return
+		}
+		if err := g.saveResourceReleased(l.ID, req.Resource, now); err != nil {
+			g.mu.Unlock()
+			writeErr(w, err)
+			return
+		}
+		pushOp = "grant"
+	} else if dev.Status == proto.DeviceOnline {
+		out = lease.Release(now, l)
 		if err := g.saveReleased(out); err != nil {
 			g.mu.Unlock()
 			writeErr(w, err)
 			return
 		}
-		sess = g.conns[out.Device]
+		pushOp = "release"
+	} else {
+		// 离线归还：立即成功并标记待回收，互斥延续到清理完成。
+		out = lease.MarkReclaimPending(now, l, lease.ReclaimOffline)
+		if err := g.updateReclaim(out); err != nil {
+			g.mu.Unlock()
+			writeErr(w, err)
+			return
+		}
+		pushOp = "release"
+	}
+	// 资源在网关侧真正放出（在线全量/部分归还）时驱动队列。
+	if (pushOp == "release" && dev.Status == proto.DeviceOnline) || pushOp == "grant" {
+		pumpGrants, err = g.pumpLocked(g.clock.Now().UTC(), l.Device)
+		if err != nil {
+			g.mu.Unlock()
+			writeErr(w, err)
+			return
+		}
+	}
+	type leasePush struct {
+		sess *wsSession
+		l    *lease.Lease
+		op   string
+	}
+	pushes := []leasePush{{sess: g.conns[l.Device], l: out, op: pushOp}}
+	for _, gl := range pumpGrants {
+		pushes = append(pushes, leasePush{sess: g.conns[gl.Device], l: gl, op: "grant"})
 	}
 	g.mu.Unlock()
-	if sess != nil {
-		g.pushLeaseTo(sess, out, "release")
+	for _, p := range pushes {
+		if p.sess != nil {
+			g.pushLeaseTo(p.sess, p.l, p.op)
+		}
 	}
 	writeJSON(w, http.StatusOK, leaseJSON(out))
 }
@@ -137,8 +517,8 @@ func handleLeaseGet(g *Gateway, id *identity, w http.ResponseWriter, r *http.Req
 		writeErr(w, err)
 		return
 	}
-	if id.kind == proto.KindAgent && l.HolderTokenID != id.tokenID {
-		writeErr(w, proto.NewError(proto.UNAUTHORIZED, "lease not held by this token"))
+	if err := g.requireHolder(l, id); err != nil {
+		writeErr(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, leaseJSON(l))

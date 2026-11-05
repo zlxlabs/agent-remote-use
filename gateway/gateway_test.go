@@ -52,6 +52,13 @@ func TestAcquireNotBlockedByPeerWrite(t *testing.T) {
 	h := startGateway(t)
 	h.addDevice(t, "a")
 	h.addDevice(t, "b")
+	// 离线设备拒绝租约（DEVICE_UNAVAILABLE），本测试关注的是写阻塞，
+	// 故把两台设备置为在线。
+	for _, name := range []string{"a", "b"} {
+		if err := h.g.setDeviceStatus(name, proto.DeviceOnline, "1", "boot_test"); err != nil {
+			t.Fatal(err)
+		}
+	}
 	ag := h.createAgent(t, "a:echo", "b:echo")
 	en, bl := make(chan struct{}, 1), make(chan struct{})
 	h.g.mu.Lock()
@@ -104,6 +111,10 @@ func TestAgentResourceWhitelist(t *testing.T) {
 	}
 
 	allowed := create("mac1:echo")
+	// 离线设备拒绝租约，本测试只关心白名单，故把 mac1 置为在线。
+	if err := h.g.setDeviceStatus("mac1", proto.DeviceOnline, "1", "boot_test"); err != nil {
+		t.Fatal(err)
+	}
 	h.do(t, allowed, "POST", "/v1/leases", map[string]string{"device": "mac1", "resource": "echo"}, 200)
 	denied := h.do(t, allowed, "POST", "/v1/leases", map[string]string{"device": "mac2", "resource": "echo"}, http.StatusUnauthorized)
 	var deniedErr proto.Error

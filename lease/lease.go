@@ -64,7 +64,9 @@ type ResourceState struct {
 
 func IsDesktop(r string) bool { return r == ResourceDesktop }
 
-func IsBrowser(r string) bool { return strings.HasPrefix(r, browserPrefix) && len(r) > len(browserPrefix) }
+func IsBrowser(r string) bool {
+	return strings.HasPrefix(r, browserPrefix) && len(r) > len(browserPrefix)
+}
 
 // ValidateResource 校验单个资源名：desktop、browser:<profile>、无冒号的适配器资源。
 func ValidateResource(r string) error {
@@ -261,20 +263,22 @@ func CheckUsable(now time.Time, l *Lease) error {
 	return nil
 }
 
-// Renew 把到期时间刷新为 now+ttl，受创建时刻起 4 小时硬上限约束。
-func Renew(now time.Time, l *Lease, ttl time.Duration) (*Lease, time.Duration, error) {
+// Renew 把到期时间刷新为 now+ttl，受创建时刻起 4 小时硬上限约束；
+// ttl 非正时沿用租约自身 TTL，同时更新租约的 TTL。
+func Renew(now time.Time, l *Lease, ttl time.Duration) (*Lease, error) {
 	if err := CheckUsable(now, l); err != nil {
-		return nil, 0, err
+		return nil, err
 	}
 	if ttl <= 0 {
 		ttl = l.TTL
 	}
 	out := *l
+	out.TTL = ttl
 	out.ExpiresAt = now.Add(ttl)
 	if cap := out.CreatedAt.Add(HardCap); out.ExpiresAt.After(cap) {
 		out.ExpiresAt = cap
 	}
-	return &out, ttl, nil
+	return &out, nil
 }
 
 // ReleaseResource 部分归还；最后一个资源归还时租约整体结束。

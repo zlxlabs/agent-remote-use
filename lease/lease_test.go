@@ -15,11 +15,11 @@ func hold(id, device, holder string, resources ...string) Holding {
 
 func TestMutexMatrix(t *testing.T) {
 	cases := []struct {
-		name    string
-		wants   []string
+		name     string
+		wants    []string
 		holdings []Holding
-		states  []ResourceState
-		wantErr string
+		states   []ResourceState
+		wantErr  string
 	}{
 		{name: "desktop vs desktop", wants: []string{"desktop"}, holdings: []Holding{hold("l1", "mac1", "t1", "desktop")}, wantErr: proto.BUSY},
 		{name: "desktop vs browser", wants: []string{"desktop"}, holdings: []Holding{hold("l1", "mac1", "t1", "browser:work")}, wantErr: proto.BUSY},
@@ -130,12 +130,9 @@ func TestCheckUsableAndRenew(t *testing.T) {
 		t.Fatal("pending-reclaim lease must be LEASE_EXPIRED")
 	}
 
-	r, ttl, err := Renew(base.Add(30*time.Second), l, 5*time.Minute)
+	r, err := Renew(base.Add(30*time.Second), l, 5*time.Minute)
 	if err != nil {
 		t.Fatal(err)
-	}
-	if ttl != 5*time.Minute {
-		t.Fatalf("renew ttl=%v", ttl)
 	}
 	if r.ExpiresAt != base.Add(30*time.Second+5*time.Minute) {
 		t.Fatalf("renewed expires=%v", r.ExpiresAt)
@@ -143,17 +140,17 @@ func TestCheckUsableAndRenew(t *testing.T) {
 
 	// 硬上限：总寿命从创建时刻起 4 小时。
 	longLived := Acquire(base, "l2", "mac1", "tok1", []string{"echo"}, HardCap)
-	r2, _, err := Renew(base.Add(HardCap-time.Minute), longLived, time.Hour)
+	r2, err := Renew(base.Add(HardCap-time.Minute), longLived, time.Hour)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if r2.ExpiresAt != base.Add(HardCap) {
 		t.Fatalf("hard cap expires=%v want %v", r2.ExpiresAt, base.Add(HardCap))
 	}
-	if _, _, err := Renew(base.Add(2*time.Minute), longLived, 0); err != nil {
+	if _, err := Renew(base.Add(2*time.Minute), longLived, 0); err != nil {
 		t.Fatalf("mid-life default renew: %v", err)
 	}
-	if _, _, err := Renew(base.Add(2*time.Minute), longLived, -1); err != nil {
+	if _, err := Renew(base.Add(2*time.Minute), longLived, -1); err != nil {
 		t.Fatalf("non-positive ttl falls back to lease ttl: %v", err)
 	}
 }
