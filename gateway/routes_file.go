@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/zlxlabs/agent-remote-use/lease"
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
 
@@ -158,7 +159,7 @@ func handleFileGet(g *Gateway, id *identity, w http.ResponseWriter, r *http.Requ
 }
 
 // handleNodeFileGet 节点拉取输入文件，流式响应；哈希由节点下载后校验。
-func handleNodeFileGet(g *Gateway, _ *identity, w http.ResponseWriter, r *http.Request) {
+func handleNodeFileGet(g *Gateway, id *identity, w http.ResponseWriter, r *http.Request) {
 	f, err := g.getFile(r.PathValue("id"))
 	if err != nil {
 		writeErr(w, err)
@@ -166,6 +167,31 @@ func handleNodeFileGet(g *Gateway, _ *identity, w http.ResponseWriter, r *http.R
 	}
 	if f.ExpireAt <= g.clock.Now().Unix() {
 		writeErr(w, proto.NewError(proto.NOT_FOUND, "file expired"))
+		return
+	}
+	if f.Device != id.device || f.Resource == "" {
+		writeErr(w, proto.NewError(proto.UNAUTHORIZED, "file is not bound to this node resource"))
+		return
+	}
+	g.mu.Lock()
+	leases, err := g.loadActiveLeases()
+	active := false
+	if err == nil {
+		now := g.clock.Now().UTC()
+		for _, l := range leases {
+			if l.Device == id.device && heldResource(l, f.Resource) && lease.CheckUsable(now, l) == nil {
+				active = true
+				break
+			}
+		}
+	}
+	g.mu.Unlock()
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	if !active {
+		writeErr(w, proto.NewError(proto.UNAUTHORIZED, "file resource has no active lease on this node"))
 		return
 	}
 	file, err := g.openFileContent(f.ID)
