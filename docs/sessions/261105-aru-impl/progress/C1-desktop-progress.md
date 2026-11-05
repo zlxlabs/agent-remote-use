@@ -20,3 +20,10 @@
 - 本段结论：节点调用前即时检查假状态源（锁屏 10 秒内 DEVICE_UNAVAILABLE、Session 0 不把空窗口列表当正常）。doctor 打印解析后的实际路径，权限失败报 permission_missing。LaunchAgent 模板经 zsh `exec aru node`，不含 cgo。
 - 关键决策与已否决方案：锁屏探测是未实测 stub。Session 0 用会话 ID 判定，不用窗口列表是否为空。`--session` 仍走 BindSession，不改 pipeline 四文件。
 - 下一步唯一动作：提交 node 设备状态、doctor 与 packaging。
+
+## 2026-11-05 网关 device_status 与 e2e
+
+- 当前阶段：implementing
+- 本段结论：节点 WS `device_status` 写入设备 status。真实节点进程拉起假 agent-desktop，argv 含特殊字符且 `--session` 等于租约 ID。call_test 不再假设 decls[0] 是 echo（scope seq=1）。
+- 关键决策与已否决方案：无。decls[0] 是测试脆弱点，按 Resource 查找。
+- 下一步唯一动作：提交 gateway 声明、status 路径、desktop e2e，跑 make lint test。
