@@ -76,18 +76,23 @@ func (g *Gateway) dispatchCall(ctx context.Context, id *identity, callID, leaseI
 		return nil, proto.NewError(proto.DEVICE_UNAVAILABLE, "node not connected")
 	}
 
-	msg := proto.WSMessage{
-		Type:     "call",
-		CallID:   callID,
-		LeaseID:  leaseID,
-		Device:   l.Device,
-		Resource: resource,
-		Tool:     tool,
-		Params:   params,
+	dispatchID, err := proto.NewID("d_")
+	if err != nil {
+		return nil, err
 	}
-	ch := sess.watch(callID)
+	msg := proto.WSMessage{
+		Type:       "call",
+		CallID:     callID,
+		DispatchID: dispatchID,
+		LeaseID:    leaseID,
+		Device:     l.Device,
+		Resource:   resource,
+		Tool:       tool,
+		Params:     params,
+	}
+	ch := sess.watch(dispatchID)
 	if err := sess.write(msg); err != nil {
-		sess.unwatch(callID)
+		sess.unwatch(dispatchID)
 		_ = g.updateCall(id.tokenID, callID, proto.CallUnknown, "", proto.CallUnknown)
 		return &callResponse{CallID: callID, Status: proto.CallUnknown, Error: proto.CallUnknown}, nil
 	}
@@ -107,7 +112,7 @@ func (g *Gateway) dispatchCall(ctx context.Context, id *identity, callID, leaseI
 		}
 		return &callResponse{CallID: callID, Status: status, Result: result.Result, Error: errText}, nil
 	case <-ctx.Done():
-		sess.unwatch(callID)
+		sess.unwatch(dispatchID)
 		_ = g.updateCall(id.tokenID, callID, proto.CallUnknown, "", proto.CallUnknown)
 		return &callResponse{CallID: callID, Status: proto.CallUnknown, Error: proto.CallUnknown}, nil
 	}

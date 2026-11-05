@@ -3,14 +3,15 @@ package node
 import "github.com/zlxlabs/agent-remote-use/proto"
 
 type callEnv struct {
-	CallID   string
-	LeaseID  string
-	Device   string
-	Resource string
-	Tool     string
-	Params   []byte
-	Result   []byte
-	n        *Node
+	CallID     string
+	DispatchID string
+	LeaseID    string
+	Device     string
+	Resource   string
+	Tool       string
+	Params     []byte
+	Result     []byte
+	n          *Node
 }
 
 type stage interface {

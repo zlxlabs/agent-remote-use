@@ -177,6 +177,8 @@ func (g *Gateway) getCall(tokenID, callID string) (*callRow, error) {
 }
 
 func (g *Gateway) updateCall(tokenID, callID, status, result, errText string) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
 	_, err := g.db.Exec(
 		`UPDATE calls SET status = ?, result = ?, error = ? WHERE token_id = ? AND call_id = ?`,
 		status, nullIfEmpty(result), nullIfEmpty(errText), tokenID, callID,
