@@ -13,3 +13,10 @@
 - 本段结论：迁移 0100（lease_resources 表 + 活跃唯一索引 + resource_states + gateway_state，DROP 旧列）、store 装填、路由五端点（acquire 带排队、renew、extend、release 支持部分归还、get）、队列 FIFO+pump、心跳+停机顺延+过期清扫、call 调用即续期+资源隶属校验、ws 推送多资源 wire、node authorize 资源列表、CLI --desktop/--browser/--wait。scope 申请 seq1-4 全部批准。`go vet ./...`、`go build ./...`、全量 `go test ./...` 退出码 0。
 - 关键决策与已否决方案：待回收租约保留资源占用（互斥延续到清理完成）；离线部分归还返回 DEVICE_UNAVAILABLE（无法确认资源侧清理点，整租离线归还才允许）；队列 pump 严格 FIFO（队首不能授就不看后面，天然实现防饿死）；网关内部错误送达排队等待者而不是吞成继续等。否决在 leases 表留 legacy resource 列（SQLite 3.53 支持 DROP COLUMN，直接删干净）。
 - 下一步唯一动作：网关侧租约规则测试（互斥/排队/防饿死/离线续期/重启顺延/反例 26）。
+
+## 2026-11-05 规则测试与 e2e 全绿
+
+- 当前阶段：implementing
+- 本段结论：网关侧 11 个测试（选择器 NO_MATCH/offline、互斥矩阵 HTTP、反例 26 隔离延续、排队+防饿死、反例 9 不排队、续期/过期/调用即续期、离线续期拒绝+离线归还待回收、部分归还、重启顺延接线、清扫标记）与 cmd/aru 5 个真实 CLI e2e（互斥+排队+防饿死、多资源+部分归还、过期、离线、重启顺延）全部通过；make lint 等价检查（gofmt/vet/三平台交叉编译/decl 分层）退出码 0。全量 `go test -race ./...` 退出码 0。
+- 关键决策与已否决方案：e2e 抓到重启窗口陈旧 online 状态——SIGKILL 不写 offline，重启后网关继承旧状态让「离线续期拒绝」失效；修法是 recoverLeases 启动对账时把 online 归位 offline（设计：断连和重启对账以网关记录为准），节点重连由 hello 恢复。e2e 重启用同一监听地址（生产网关地址固定）。修复 heartbeatInterval 包变量的数据竞争（goroutine 内读改为主线程同步读局部副本）。红验前先提交全部真修复。
+- 下一步唯一动作：对互斥矩阵/顺延公式/防饿死/离线续期四处做红验并贴输出。
