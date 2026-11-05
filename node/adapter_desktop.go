@@ -6,16 +6,20 @@ func init() {
 	registerAdapter("desktop", func(dir string) Invoker {
 		return desktop.New(desktop.Config{DataDir: dir})
 	})
+	registerAdapterAttacher("desktop", attachDesktop)
+	registerSessionBinder("desktop", func(_ string, params []byte, leaseID string) ([]byte, error) {
+		return desktop.BindSession(params, leaseID)
+	})
 }
 
-func attachDesktop(n *Node) {
+func attachDesktop(n *Node) error {
 	if _, ok := n.inv["desktop"]; ok {
-		return
+		return nil
 	}
 	if n.cfg.DesktopBin == "" {
 		probe := desktop.New(desktop.Config{DataDir: n.cfg.DataDir})
 		if _, err := probe.ResolveBin(); err != nil {
-			return
+			return nil
 		}
 	}
 	a := desktop.New(desktop.Config{Bin: n.cfg.DesktopBin, DataDir: n.cfg.DataDir})
@@ -23,13 +27,7 @@ func attachDesktop(n *Node) {
 	if n.cfg.Probe == nil {
 		n.cfg.Probe = defaultProbe(a)
 	}
-}
-
-func bindDesktopSession(resource string, params []byte, leaseID string) ([]byte, error) {
-	if resource != "desktop" {
-		return params, nil
-	}
-	return desktop.BindSession(params, leaseID)
+	return nil
 }
 
 func defaultProbe(a *desktop.Adapter) *Probe {
