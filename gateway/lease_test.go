@@ -98,6 +98,29 @@ func acquireBody(t *testing.T, h *harness, token string, body map[string]any, wa
 	return h.do(t, token, "POST", "/v1/leases", body, wantStatus)
 }
 
+// postAcquire 发起带 --wait 语义的长连接申请，返回响应体；供后台 goroutine 使用。
+func postAcquire(t *testing.T, url, token string, body map[string]any) []byte {
+	t.Helper()
+	reqBody, err := json.Marshal(body)
+	if err != nil {
+		return []byte(err.Error())
+	}
+	req, err := http.NewRequest("POST", url+"/v1/leases", bytes.NewReader(reqBody))
+	if err != nil {
+		return []byte(err.Error())
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return []byte(err.Error())
+	}
+	defer resp.Body.Close()
+	buf := &bytes.Buffer{}
+	_, _ = buf.ReadFrom(resp.Body)
+	return buf.Bytes()
+}
+
 func leaseIDFrom(t *testing.T, raw []byte) string {
 	t.Helper()
 	var out struct {
@@ -280,7 +303,7 @@ func TestLeaseQueueAndFairness(t *testing.T) {
 		return len(h.g.queue) == 1
 	})
 
-	// 防饿死：桌面在队时，新的浏览器申请（资源空闲）不立即授予。
+	// 互斥：桌面在队（被 A 持有）时，浏览器申请被矩阵直接拒绝。
 	raw := h.do(t, c, "POST", "/v1/leases", map[string]any{"device": "mac1", "resources": []string{"browser:work"}}, http.StatusConflict)
 	if code := errCode(t, raw); code != proto.BUSY {
 		t.Fatalf("browser must not jump queued desktop want BUSY got %s (%s)", code, raw)
@@ -636,6 +659,78 @@ func TestSweeperMarksExpired(t *testing.T) {
 		time.Sleep(50 * time.Millisecond)
 	}
 	t.Fatal("sweeper never marked the expired lease")
+}
+
+// TestFairnessQueueNoJump 是防饿死的可达场景：X 持有 browser:work，
+// Y 用 --wait 排队等桌面（被 browser:work 互斥拦下）；此时 Z 申请
+// 空闲且与 browser:work 不冲突的 browser:personal——没有防饿死时 Z
+// 会立即拿到，设计要求 Z 不插队：无 --wait 立即 BUSY，带 --wait 排到 Y
+// 之后。X 归还后 Y 拿到桌面，Y 归还后才轮到 Z。
+func TestFairnessQueueNoJump(t *testing.T) {
+	h := startGateway(t)
+	startNode(t, h, "mac1")
+	waitStatus(t, h, h.admin, "mac1", proto.DeviceOnline)
+	x := h.createAgent(t, "mac1:browser:work")
+	y := h.createAgent(t, "mac1:desktop")
+	z := h.createAgent(t, "mac1:browser:personal")
+
+	acquireBody(t, h, x, map[string]any{"device": "mac1", "resources": []string{"browser:work"}}, http.StatusOK)
+	var xID string
+	if err := h.g.db.QueryRow(`SELECT id FROM leases WHERE holder_token_id = ?`, func() string { id, _ := h.g.lookupToken(x); return id.tokenID }()).Scan(&xID); err != nil {
+		t.Fatal(err)
+	}
+
+	// Y --wait 排队等桌面。
+	yDone := make(chan []byte, 1)
+	go func() {
+		yDone <- postAcquire(t, h.url, y, map[string]any{"device": "mac1", "resources": []string{"desktop"}, "wait_seconds": 20})
+	}()
+	waitFor(t, "y queues for desktop", func() bool {
+		h.g.mu.Lock()
+		defer h.g.mu.Unlock()
+		return len(h.g.queue) == 1
+	})
+
+	// Z 无 --wait 申请空闲的 browser:personal：防饿死拦下，立即 BUSY。
+	raw := h.do(t, z, "POST", "/v1/leases", map[string]any{"device": "mac1", "resources": []string{"browser:personal"}}, http.StatusConflict)
+	if code := errCode(t, raw); code != proto.BUSY {
+		t.Fatalf("z must not jump queued desktop want BUSY got %s (%s)", code, raw)
+	}
+
+	// Z 带 --wait 排到 Y 之后。
+	zDone := make(chan []byte, 1)
+	go func() {
+		zDone <- postAcquire(t, h.url, z, map[string]any{"device": "mac1", "resources": []string{"browser:personal"}, "wait_seconds": 20})
+	}()
+	waitFor(t, "z queues behind y", func() bool {
+		h.g.mu.Lock()
+		defer h.g.mu.Unlock()
+		return len(h.g.queue) == 2
+	})
+
+	// X 归还后 Y 拿到桌面；Z 被桌面互斥继续拦住。
+	h.do(t, x, "POST", "/v1/leases/release", map[string]string{"lease_id": xID}, http.StatusOK)
+	yRaw := <-yDone
+	if !bytes.Contains(yRaw, []byte(`"desktop"`)) {
+		t.Fatalf("y want desktop after x releases, got %s", yRaw)
+	}
+	waitFor(t, "z still queued behind desktop holder", func() bool {
+		h.g.mu.Lock()
+		defer h.g.mu.Unlock()
+		return len(h.g.queue) == 1
+	})
+	// Y 归还桌面后才轮到 Z。
+	var yID struct {
+		LeaseID string `json:"lease_id"`
+	}
+	if err := json.Unmarshal(yRaw, &yID); err != nil {
+		t.Fatal(err)
+	}
+	h.do(t, y, "POST", "/v1/leases/release", map[string]string{"lease_id": yID.LeaseID}, http.StatusOK)
+	zRaw := <-zDone
+	if !bytes.Contains(zRaw, []byte(`"browser:personal"`)) {
+		t.Fatalf("z want browser:personal after y releases, got %s", zRaw)
+	}
 }
 
 func TestNoMatchAndBusyForSelector(t *testing.T) {
