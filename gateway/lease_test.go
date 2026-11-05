@@ -485,10 +485,15 @@ func TestOfflineCallDoesNotRenewLease(t *testing.T) {
 	waitStatus(t, h, h.admin, "mac1", proto.DeviceOnline)
 	a := h.createAgent(t, "mac1:echo")
 	l := leaseIDFrom(t, acquireBody(t, h, a, map[string]any{"device": "mac1", "resource": "echo", "ttl_seconds": 120}, http.StatusOK))
-	var before int64
-	if err := h.g.db.QueryRow(`SELECT expires_at FROM leases WHERE id = ?`, l).Scan(&before); err != nil {
-		t.Fatal(err)
+	expires := func() int64 {
+		t.Helper()
+		var v int64
+		if err := h.g.db.QueryRow(`SELECT expires_at FROM leases WHERE id = ?`, l).Scan(&v); err != nil {
+			t.Fatal(err)
+		}
+		return v
 	}
+	before := expires()
 	// 跨秒等待：expires_at 是秒级 Unix 时间，同秒内前后相等会让断言失效。
 	time.Sleep(1100 * time.Millisecond)
 	stopNode()
@@ -499,11 +504,7 @@ func TestOfflineCallDoesNotRenewLease(t *testing.T) {
 	if code := errCode(t, raw); code != proto.DEVICE_UNAVAILABLE {
 		t.Fatalf("offline call want DEVICE_UNAVAILABLE got %s (%s)", code, raw)
 	}
-	var after int64
-	if err := h.g.db.QueryRow(`SELECT expires_at FROM leases WHERE id = ?`, l).Scan(&after); err != nil {
-		t.Fatal(err)
-	}
-	if after != before {
+	if after := expires(); after != before {
 		t.Fatalf("offline call renewed lease: before=%d after=%d", before, after)
 	}
 }
