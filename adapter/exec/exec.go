@@ -73,20 +73,20 @@ func (a *Adapter) Invoke(tool string, params []byte) ([]byte, error) {
 	if tool != execdecl.Declaration.Actions[0].Name {
 		return nil, proto.NewError(proto.BAD_REQUEST, "unknown exec tool")
 	}
-	var p execdecl.Params
+	var p execdecl.Internal
 	if len(params) > 0 && string(params) != "null" {
 		if err := json.Unmarshal(params, &p); err != nil {
 			return nil, proto.NewError(proto.BAD_REQUEST, "exec params must be a JSON object: "+err.Error())
 		}
 	}
-	if len(p.Argv) == 0 || p.Argv[0] == "" {
+	if len(p.Params.Argv) == 0 || p.Params.Argv[0] == "" {
 		return nil, proto.NewError(proto.BAD_REQUEST, "exec requires a non-empty argv")
 	}
 	if p.LeaseDir == "" || p.LeaseID == "" || p.DispatchID == "" {
 		return nil, proto.NewError(proto.BAD_REQUEST, "exec requires node-injected lease context")
 	}
-	timeout := time.Duration(p.TimeoutSeconds) * time.Second
-	if p.TimeoutSeconds <= 0 {
+	timeout := time.Duration(p.Params.TimeoutSeconds) * time.Second
+	if p.Params.TimeoutSeconds <= 0 {
 		timeout = proto.ExecCallTimeout
 	}
 	if timeout > proto.MaxCallTimeout {
@@ -95,25 +95,25 @@ func (a *Adapter) Invoke(tool string, params []byte) ([]byte, error) {
 	// 秘密占位符换真值；占位了但没给真值时 authorize 已拒绝，这里是
 	// 执行器自洽的最后防线（不经 authorize 的直接调用也不至于把占位符
 	// 字面传进进程 argv）。
-	for i, arg := range p.Argv {
+	for i, arg := range p.Params.Argv {
 		name, ok := strings.CutPrefix(arg, execdecl.SecretRefPrefix)
 		if !ok {
 			continue
 		}
-		v, ok := p.Secrets[name]
+		v, ok := p.Params.Secrets[name]
 		if !ok {
 			return nil, proto.NewError(proto.BAD_REQUEST, "missing --secret-arg value for "+name)
 		}
-		p.Argv[i] = v
+		p.Params.Argv[i] = v
 	}
 	return a.run(&p, timeout)
 }
 
-func (a *Adapter) run(p *execdecl.Params, timeout time.Duration) ([]byte, error) {
+func (a *Adapter) run(p *execdecl.Internal, timeout time.Duration) ([]byte, error) {
 	if err := os.MkdirAll(p.LeaseDir, 0o700); err != nil {
 		return nil, proto.NewError(proto.INTERNAL, "lease dir: "+err.Error())
 	}
-	cmd := exec.Command(p.Argv[0], p.Argv[1:]...)
+	cmd := exec.Command(p.Params.Argv[0], p.Params.Argv[1:]...)
 	cmd.Dir = p.LeaseDir
 	starter, err := newProcStarter()
 	if err != nil {
