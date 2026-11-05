@@ -406,7 +406,7 @@ func TestRenewExpiryAndCallRenewal(t *testing.T) {
 	a := h.createAgent(t, "mac1:echo")
 	l := leaseIDFrom(t, acquireBody(t, h, a, map[string]any{"device": "mac1", "resource": "echo"}, http.StatusOK))
 
-	// 续期延长到期时间。
+	// 续期延长到期时间，但不改写租约自身 TTL。
 	raw := h.do(t, a, "POST", "/v1/leases/renew", map[string]any{"lease_id": l, "ttl_seconds": 3600}, http.StatusOK)
 	var out struct {
 		ExpiresAt int64 `json:"expires_at"`
@@ -415,8 +415,13 @@ func TestRenewExpiryAndCallRenewal(t *testing.T) {
 	if err := json.Unmarshal(raw, &out); err != nil {
 		t.Fatal(err)
 	}
-	if out.TTL != 3600 {
-		t.Fatalf("renew ttl=%d", out.TTL)
+	wantTTL := int64(lease.DefaultTTL / time.Second)
+	if out.TTL != wantTTL {
+		t.Fatalf("renew rewrote ttl=%d want %d", out.TTL, wantTTL)
+	}
+	now := h.g.clock.Now().Unix()
+	if out.ExpiresAt < now+3599 || out.ExpiresAt > now+3601 {
+		t.Fatalf("renew expires_at=%d now=%d", out.ExpiresAt, now)
 	}
 	var dbExpires int64
 	if err := h.g.db.QueryRow(`SELECT expires_at FROM leases WHERE id = ?`, l).Scan(&dbExpires); err != nil {
