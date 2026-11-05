@@ -196,6 +196,7 @@ func (n *Node) uploadArtifact(env *callEnv, path string) (string, error) {
 	}
 	q := url.Values{}
 	q.Set("lease", env.LeaseID)
+	q.Set("resource", env.Resource)
 	q.Set("name", name)
 	ctx, cancel := context.WithTimeout(context.Background(), n.fetchTimeout)
 	defer cancel()
@@ -227,6 +228,7 @@ func (n *Node) uploadArtifact(env *callEnv, path string) (string, error) {
 func (n *Node) uploadLargeResult(env *callEnv, result []byte) (json.RawMessage, error) {
 	q := url.Values{}
 	q.Set("call_id", env.CallID)
+	q.Set("resource", env.Resource)
 	ctx, cancel := context.WithTimeout(context.Background(), n.fetchTimeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, n.gatewayAPI("/v1/node/results?"+q.Encode()), bytes.NewReader(result))

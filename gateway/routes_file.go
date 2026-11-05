@@ -87,7 +87,7 @@ func handleFilePut(g *Gateway, id *identity, w http.ResponseWriter, r *http.Requ
 		Size:       size,
 		Executable: q.Get("executable") == "true",
 		Device:     l.Device,
-		Resource:   l.Resource,
+		Resource:   leaseResourceOf(l),
 		LeaseID:    l.ID,
 		Kind:       "input",
 		CreatedAt:  now,
@@ -136,7 +136,7 @@ func handleFileGet(g *Gateway, id *identity, w http.ResponseWriter, r *http.Requ
 			writeErr(w, proto.NewError(proto.UNAUTHORIZED, "file belongs to another user"))
 			return
 		}
-		allowed, err := g.hasResourceGrant(id.tokenID, f.Device, f.Resource)
+		allowed, err := g.fileResourceGranted(id.tokenID, f)
 		if err != nil {
 			writeErr(w, err)
 			return
@@ -180,7 +180,8 @@ func handleNodeFileGet(g *Gateway, _ *identity, w http.ResponseWriter, r *http.R
 }
 
 // handleNodeFilePut 回传租约产物：产物归属租约所属 User，保留 7 天。
-// 存储满返回 STORAGE_FULL，节点把该调用记为 PARTIAL 而不是失败。
+// 节点必须声明产物所属的调用资源，且租约确实持有它；存储满返回
+// STORAGE_FULL，节点把该调用记为 PARTIAL 而不是失败。
 func handleNodeFilePut(g *Gateway, id *identity, w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	name := q.Get("name")
@@ -202,6 +203,12 @@ func handleNodeFilePut(g *Gateway, id *identity, w http.ResponseWriter, r *http.
 	if l.Device != id.device {
 		g.mu.Unlock()
 		writeErr(w, proto.NewError(proto.UNAUTHORIZED, "lease belongs to another device"))
+		return
+	}
+	resource := q.Get("resource")
+	if !heldResource(l, resource) {
+		g.mu.Unlock()
+		writeErr(w, proto.NewError(proto.UNAUTHORIZED, "lease does not hold this resource"))
 		return
 	}
 	user, err := g.tokenUser(l.HolderTokenID)
@@ -242,7 +249,7 @@ func handleNodeFilePut(g *Gateway, id *identity, w http.ResponseWriter, r *http.
 		SHA256:    sha,
 		Size:      size,
 		Device:    l.Device,
-		Resource:  l.Resource,
+		Resource:  resource,
 		LeaseID:   l.ID,
 		Kind:      "output",
 		CreatedAt: now,
@@ -301,6 +308,11 @@ func handleNodeResultPut(g *Gateway, id *identity, w http.ResponseWriter, r *htt
 		writeErr(w, err)
 		return
 	}
+	if !heldResource(l, c.Resource) {
+		g.mu.Unlock()
+		writeErr(w, proto.NewError(proto.UNAUTHORIZED, "lease no longer holds the call resource"))
+		return
+	}
 	used, err := g.storageUsed()
 	if err != nil {
 		g.mu.Unlock()
@@ -333,7 +345,7 @@ func handleNodeResultPut(g *Gateway, id *identity, w http.ResponseWriter, r *htt
 		SHA256:    sha,
 		Size:      size,
 		Device:    l.Device,
-		Resource:  l.Resource,
+		Resource:  c.Resource,
 		LeaseID:   c.LeaseID,
 		Kind:      "result",
 		CreatedAt: now,

@@ -27,3 +27,10 @@
 - 本段结论：e2e 全链路（64MB 文件、上传/占位符/产物/反例 23 在线断言）与 `make lint test` 全绿。红验发现 TestFetchCancelOnRelease 没锁 chunk 级中止（禁用后 prepare 末尾复核兜底、测试仍绿），补 TestFetchAbortMidDownload 直接锁定「拉取中止本身」并对它完成红验转红：`fetch completed even though lease was released mid-download`（断言对比型）。
 - 关键决策与已否决方案：反例 25 的测试分两层——pipeline 级锁不变式（上游不启动 + LEASE_EXPIRED），fetch 级锁中止行为；否决只留 pipeline 级。
 - 下一步唯一动作：提交本段、跑 scope check、写 report.md。
+
+## 2026-11-05 恢复轮：合并主干多资源模型
+
+- 当前阶段：implementing（恢复轮，只做合并适配与报告）
+- 本段结论：merge origin/main（多资源租约、agent-desktop、设备状态、aru mcp）完成。四处核查：①files 表自带 device/resource 列不依赖已删除的 leases.resource，checkFileRefs 走 files 行归属 + fileResourceGranted（多资源租约上传的文件降级设备级白名单；产物/结果由节点带 env.Resource 回传且网关 heldResource 校验租约确实持有）；②prepare 复核仍与回收同一把锁（主干 lease_recover 推 lease_update release → 节点 applyLease 在 n.mu 删 map → lookupLease 复核），拉取在调用 goroutine 内计入在途；③mcp 枚举测试绿，file.put/file.get 映射 file_put/file_get 已在主干固定表；④call.go 调用即续期与 expandResultFile 并存。make lint test 退出码 0。
+- 关键决策与已否决方案：产物/结果回传新增 resource query 参数并校验租约持有（比旧单资源模型更精确）；否决 file put 加 --resource 参数——多资源上传留空资源列降级设备级校验，语义折衷已记录待主脑裁决。
+- 下一步唯一动作：scope check、写 report.md。
