@@ -30,7 +30,7 @@ type Op struct {
 	// Positional 是可选的单个位置参数名（如 `aru file put <路径>`），
 	// 命中后塞进 args 再交给 Run；设计 CLI 允许 flag 写在位置参数之后。
 	Positional string
-	Run    func(*Env, map[string]string) error
+	Run        func(*Env, map[string]string) error
 }
 
 var table []Op
