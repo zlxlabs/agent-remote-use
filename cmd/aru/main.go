@@ -1,6 +1,8 @@
 package main
 
 import (
+	"context"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"os"
@@ -71,22 +73,62 @@ func runGateway(args []string) int {
 }
 
 func runNode(args []string) int {
-	if len(args) == 0 || args[0] != "run" {
-		fmt.Fprintln(os.Stderr, "usage: aru node run")
+	if len(args) == 0 {
+		fmt.Fprintln(os.Stderr, "usage: aru node <run|doctor>")
 		return 2
 	}
-	fs := flag.NewFlagSet("node run", flag.ContinueOnError)
-	gw := fs.String("gateway", "", "")
-	token := fs.String("token", "", "")
-	device := fs.String("device", "", "")
-	dataDir := fs.String("data-dir", "", "")
-	enableEcho := fs.Bool("enable-echo", false, "")
-	if err := fs.Parse(args[1:]); err != nil {
+	switch args[0] {
+	case "run":
+		fs := flag.NewFlagSet("node run", flag.ContinueOnError)
+		gw := fs.String("gateway", "", "")
+		token := fs.String("token", "", "")
+		device := fs.String("device", "", "")
+		dataDir := fs.String("data-dir", "", "")
+		enableEcho := fs.Bool("enable-echo", false, "")
+		desktopBin := fs.String("desktop-bin", "", "")
+		if err := fs.Parse(args[1:]); err != nil {
+			return 2
+		}
+		n, err := node.New(node.Config{
+			GatewayURL: *gw,
+			Token:      *token,
+			Device:     *device,
+			DataDir:    *dataDir,
+			EnableEcho: *enableEcho,
+			DesktopBin: *desktopBin,
+		})
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err.Error())
+			return 1
+		}
+		if err := n.Run(context.Background()); err != nil {
+			fmt.Fprintln(os.Stderr, err.Error())
+			return 1
+		}
+		return 0
+	case "doctor":
+		fs := flag.NewFlagSet("node doctor", flag.ContinueOnError)
+		bin := fs.String("desktop-bin", "", "")
+		if err := fs.Parse(args[1:]); err != nil {
+			return 2
+		}
+		rep, err := node.Doctor(*bin)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err.Error())
+			return 1
+		}
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetEscapeHTML(false)
+		if err := enc.Encode(rep); err != nil {
+			fmt.Fprintln(os.Stderr, err.Error())
+			return 1
+		}
+		if !rep.OK {
+			return 1
+		}
+		return 0
+	default:
+		fmt.Fprintln(os.Stderr, "usage: aru node <run|doctor>")
 		return 2
 	}
-	if err := node.Run(*gw, *token, *device, *dataDir, *enableEcho); err != nil {
-		fmt.Fprintln(os.Stderr, err.Error())
-		return 1
-	}
-	return 0
 }

@@ -175,6 +175,11 @@ func (g *Gateway) readLoop(ctx context.Context, sess *wsSession) {
 		if msg.Type == "call_result" {
 			sess.deliver(msg)
 		}
+		if msg.Type == proto.WSDeviceStatus {
+			if err := g.applyDeviceStatus(sess.device, msg.Status, msg.Reason); err != nil {
+				proto.Log("-", "-", sess.device, "device_status: "+err.Error())
+			}
+		}
 	}
 }
 
