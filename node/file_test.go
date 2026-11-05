@@ -77,6 +77,7 @@ func (s *fakeGateway) serveFile(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("X-ARU-File-Name", url.QueryEscape(name))
 	w.Header().Set("X-ARU-SHA256", sha)
+	w.Header().Set("Content-Length", fmt.Sprint(len(content)))
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.WriteHeader(http.StatusOK)
 	flusher, _ := w.(http.Flusher)
@@ -235,6 +236,45 @@ func TestPrepareReplacesPlaceholderAndReturnsArtifact(t *testing.T) {
 	}
 	if result.OutPath != "f_art_1" {
 		t.Fatalf("result out_path=%s", result.OutPath)
+	}
+}
+
+func TestCachedFileHashMismatchRedownloads(t *testing.T) {
+	fg := newFakeGateway(t)
+	content := []byte("AUTHENTIC-CONTENT-12345678")
+	fg.setFile(content, "app.bin")
+	ad := &echo.Adapter{}
+	n := newNodeForTest(t, fg.srv.URL, ad)
+	grantLease(n, "L1")
+
+	path := filepath.Join(n.leaseDir("L1"), "files", "f_test", "app.bin")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	corrupted := []byte("TAMPERED-CONTENT-123456789")
+	if len(corrupted) != len(content) {
+		t.Fatalf("test fixture sizes differ: corrupted=%d authentic=%d", len(corrupted), len(content))
+	}
+	if err := os.WriteFile(path, corrupted, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	resp := n.handleCall(callMsg("c_cached_hash", "L1", `{"path":"aru-file:f_test","out_path":""}`))
+	if resp.Status != proto.CallSucceeded {
+		t.Fatalf("status=%s error=%s result=%s", resp.Status, resp.Error, resp.Result)
+	}
+	fg.mu.Lock()
+	artifacts := append([]artifactReq(nil), fg.artifacts...)
+	fg.mu.Unlock()
+	if len(artifacts) != 1 || string(artifacts[0].body) != string(content) {
+		t.Fatalf("upstream artifact bytes=%q want=%q", artifacts, content)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != string(content) {
+		t.Fatalf("cached path bytes=%q want=%q", got, content)
 	}
 }
 

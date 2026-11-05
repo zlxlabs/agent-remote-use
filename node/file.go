@@ -112,10 +112,23 @@ func (n *Node) fetchInputFile(env *callEnv, fileID string) (string, error) {
 		return "", proto.NewError(proto.INTERNAL, "lease dir: "+err.Error())
 	}
 	path := filepath.Join(dir, name)
-	// 同租约同文件已存在（节点重启后缓存为空）：按大小核对后复用，不覆盖已打开的文件
-	if fi, err := os.Stat(path); err == nil && resp.ContentLength >= 0 && fi.Size() == resp.ContentLength {
-		n.cacheFile(env.LeaseID, fileID, path)
-		return path, nil
+	// 同租约同文件已存在（节点重启后缓存为空）：内容哈希相同才复用。
+	if cached, err := os.Open(path); err == nil {
+		cachedHash := sha256.New()
+		_, hashErr := io.Copy(cachedHash, cached)
+		closeErr := cached.Close()
+		if hashErr != nil {
+			return "", proto.NewError(proto.INTERNAL, "hash cached file: "+hashErr.Error())
+		}
+		if closeErr != nil {
+			return "", proto.NewError(proto.INTERNAL, "close cached file: "+closeErr.Error())
+		}
+		if hex.EncodeToString(cachedHash.Sum(nil)) == expect {
+			n.cacheFile(env.LeaseID, fileID, path)
+			return path, nil
+		}
+	} else if !os.IsNotExist(err) {
+		return "", proto.NewError(proto.INTERNAL, "open cached file: "+err.Error())
 	}
 	f, err := os.Create(path)
 	if err != nil {
