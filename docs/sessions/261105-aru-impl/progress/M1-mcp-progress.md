@@ -34,3 +34,10 @@
 - 本段结论：`tools/list` 只暴露设计 13 名中、操作表已有对应项的工具。admin_* 与 `lease.get`/`mcp` 走 CLI 专属名单。调用 `admin_token_create` 返回 `MCP_INVALID_PARAMS`。枚举测试锁死「暴露项⊆固定表」且「每个操作要么进固定表要么进 CLI 专属」。
 - 关键决策与已否决方案：否决继续按操作表全量暴露。CLI 专属名单显式列出当前 admin 操作，新增未登记操作会红。
 - 下一步唯一动作：提交本修复，把 `admin_token_create` 注入固定表做红验后还原，跑 `make lint test` 并 push。
+
+## 2026-11-05 修复红验
+
+- 当前阶段：implementing
+- 本段结论：把固定表中 `evidence_export` 换成 `admin_token_create` 后 `TestMCPToolsMatchOpsTable` 转红为 `tools/list contains admin tool admin_token_create`（断言失败）。已按行还原。
+- 关键决策与已否决方案：红验改固定表一行，不用 `git checkout --`。
+- 下一步唯一动作：`make lint test` 后 push，不开 PR。
