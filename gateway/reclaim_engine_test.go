@@ -200,13 +200,12 @@ func TestRevokeForcesReclaim(t *testing.T) {
 		_ = h.g.db.QueryRow(`SELECT reclaim_pending_at FROM leases WHERE id = ?`, le).Scan(&pending)
 		return pending == nil
 	})
-	waitResourceClean(t, h, "mac1", "echo")
-	l2 := leaseIDFrom(t, acquireBody(t, h, a, map[string]any{"device": "mac1", "resource": "echo", "ttl_seconds": 300}, http.StatusOK))
+	l2 := leaseIDFrom(t, acquireBody(t, h, a, map[string]any{"device": "mac1", "resource": "echo", "ttl_seconds": 300, "wait_seconds": 30}, http.StatusOK))
 	h.do(t, a, "POST", "/v1/leases/release", map[string]string{"lease_id": l2}, http.StatusOK)
-	waitResourceClean(t, h, "mac1", "echo")
 
-	// 桌面资源：强制回收成功也隔离。
-	ld := leaseIDFrom(t, acquireBody(t, h, a, map[string]any{"device": "mac1", "resource": "desktop", "ttl_seconds": 300}, http.StatusOK))
+	// 桌面资源：强制回收成功也隔离（l2 归还的 echo 可能仍在 draining，
+	// 桌面与其互斥，--wait 排队等解除）。
+	ld := leaseIDFrom(t, acquireBody(t, h, a, map[string]any{"device": "mac1", "resource": "desktop", "ttl_seconds": 300, "wait_seconds": 30}, http.StatusOK))
 	h.do(t, admin, "POST", "/v1/admin/leases/revoke", map[string]string{"lease_id": ld}, http.StatusOK)
 	waitFor(t, "desktop quarantined after revoke", func() bool {
 		states, err := h.g.loadResourceStates()
@@ -390,4 +389,22 @@ func postCall(t *testing.T, url, token string, body map[string]any) []byte {
 	buf := &bytes.Buffer{}
 	_, _ = buf.ReadFrom(resp.Body)
 	return buf.Bytes()
+}
+
+// waitResourceClean 断言资源脱离 draining/quarantined（回收/clear 序列完成）。
+// 无状态行即 available；boot 对账与 device clear 场景用它验证恢复事实。
+func waitResourceClean(t *testing.T, h *harness, device, resource string) {
+	t.Helper()
+	waitFor(t, "resource "+resource+" clean on "+device, func() bool {
+		states, err := h.g.loadResourceStates()
+		if err != nil {
+			return false
+		}
+		for _, s := range states {
+			if s.Device == device && s.Resource == resource {
+				return false
+			}
+		}
+		return true
+	})
 }
