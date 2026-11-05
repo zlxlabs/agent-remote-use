@@ -8,9 +8,9 @@ import (
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
 
-// callHTTPTimeout 要大于网关服务端调用超时（默认 60 秒）：断线时网关在
-// 服务端超时后返回 RESULT_UNKNOWN，客户端不能先到时。
-const callHTTPTimeout = 90 * time.Second
+// callHTTPTimeout 要覆盖网关服务端 30 分钟调用上限，并留 30 秒给 HTTP 响应返回；
+// 否则客户端会先超时，拿不到网关对超时调用返回的 RESULT_UNKNOWN。
+const callHTTPTimeout = proto.MaxCallTimeout + 30*time.Second
 
 func init() {
 	Register(Op{
