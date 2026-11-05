@@ -344,6 +344,7 @@ func TestFilePutMultiResourceRequiresResource(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.do(t, h.agent, "POST", "/v1/leases/release", map[string]string{"lease_id": h.lease}, http.StatusOK)
+	waitResourceClean(t, h.harness, "mac1", "echo")
 	leaseRaw := h.do(t, h.agent, "POST", "/v1/leases", map[string]any{"device": "mac1", "resources": []string{"echo", "browser:work"}}, http.StatusOK)
 	var lo struct {
 		LeaseID string `json:"lease_id"`
