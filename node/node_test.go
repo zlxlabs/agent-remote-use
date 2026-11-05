@@ -3,6 +3,8 @@ package node
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -113,5 +115,55 @@ func TestCallDoesNotBlockReadLoop(t *testing.T) {
 	}
 	if first.CallID != "c1" || first.Status != proto.CallSucceeded {
 		t.Fatalf("want c1 SUCCEEDED, got call_id=%s status=%s", first.CallID, first.Status)
+	}
+}
+
+// correctness-adapter-events-drop-on-ws-error：资源丢失事件在 WS 写失败时
+// 必须保留到重连后按原序发出，且生产者永不阻塞。旧实现把失败事件塞回
+// channel 尾部（重连后乱序），生产者在 channel 满时会永久阻塞。
+// 改坏 writeAdapterEvents 的保留/重排或 reportWebBridgeLost 的阻塞会红。
+func TestAdapterEventsRetainedUntilReconnect(t *testing.T) {
+	h := newNodeHarness(t, t.TempDir())
+	h.n.reportWebBridgeLost("browser:work", "L1")
+	h.n.reportWebBridgeLost("browser:work", "L2")
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	writes := 0
+	var delivered []string
+	write := func(msg proto.WSMessage) error {
+		writes++
+		if writes == 1 {
+			return errors.New("ws gone")
+		}
+		delivered = append(delivered, msg.LeaseID)
+		if len(delivered) == 2 {
+			cancel()
+		}
+		return nil
+	}
+	// 断连的会话：首笔事件写失败后 writer 随会话结束。
+	h.n.writeAdapterEvents(ctx, write)
+	// 重连：新会话的 writer 把保留的事件按原序补发。
+	h.n.writeAdapterEvents(ctx, write)
+	if len(delivered) != 2 || delivered[0] != "L1" || delivered[1] != "L2" {
+		t.Fatalf("events must be retained across a write failure and resent in order, got %v (writes=%d)", delivered, writes)
+	}
+}
+
+func TestResourceLostReportNeverBlocks(t *testing.T) {
+	h := newNodeHarness(t, t.TempDir())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		// 超过旧 channel 容量（32）：生产者在断连且无人消费时也不得阻塞。
+		for i := 0; i < 40; i++ {
+			h.n.reportWebBridgeLost("browser:work", fmt.Sprintf("L%d", i))
+		}
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("resource-lost report blocked; events must queue without blocking the producer")
 	}
 }

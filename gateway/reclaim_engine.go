@@ -129,6 +129,15 @@ func (g *Gateway) reconcileOnHello(device, bootID string) []proto.WSMessage {
 //   - draining：健康检查因设备级原因失败，保持 draining，设备恢复后重验。
 //   - quarantined：任一步失败，资源进隔离，不放回可用。
 func (g *Gateway) applyReclaimResult(msg proto.WSMessage) {
+	// 中止调用的真实终态先落库：aru call result 与回收证据据此看到 FAILED，
+	// 不依赖可能已丢失的单独 call_result（结果丢失后会被误定 LOST）。
+	if msg.AbortedResult != nil {
+		for _, dispatchID := range msg.AbortedResult.DispatchIDs {
+			if _, err := g.updateCallByDispatch(dispatchID, msg.AbortedResult.Status, "", "", false); err != nil {
+				proto.Log("-", msg.LeaseID, msg.Device, "reclaim aborted result: "+err.Error())
+			}
+		}
+	}
 	if msg.Status == "" {
 		proto.Log("-", msg.LeaseID, msg.Device, "reclaim_result missing status")
 		return
@@ -277,7 +286,7 @@ func (g *Gateway) applyCallResult(msg proto.WSMessage) {
 	if len(msg.Result) > 0 {
 		result = string(msg.Result)
 	}
-	updated, err := g.updateCallByDispatch(msg.DispatchID, status, result, msg.Error)
+	updated, err := g.updateCallByDispatch(msg.DispatchID, status, result, msg.Error, msg.ResultExpired)
 	if err != nil {
 		proto.Log(msg.CallID, "-", "-", "call result report: "+err.Error())
 		return

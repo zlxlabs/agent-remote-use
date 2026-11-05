@@ -56,6 +56,16 @@ type LeaseWire struct {
 	RemainingSeconds int64    `json:"remaining_seconds,omitempty"`
 }
 
+// AbortedResult 随 reclaim_result 上报回收中止分支的调用终态：经
+// close_session 中止的调用真实以 FAILED 结束。不能复用 Status——
+// reclaim_result 的 Status 是回收结果（ok/quarantined/draining），
+// 不是调用状态；专用字段让 aru call result 和回收证据看到真实 FAILED，
+// 而不是等单独的 call_result 丢失后被 ResultExpired 通道定成 LOST。
+type AbortedResult struct {
+	DispatchIDs []string `json:"dispatch_ids"`
+	Status      string   `json:"status"`
+}
+
 type WSMessage struct {
 	Type            string          `json:"type"`
 	ProtocolVersion string          `json:"protocol_version,omitempty"`
@@ -78,6 +88,8 @@ type WSMessage struct {
 	Op              string          `json:"op,omitempty"`
 	Resources       []string        `json:"resources,omitempty"`
 	ResultExpired   bool            `json:"result_expired,omitempty"`
+	// AbortedResult 是回收中止分支的调用终态上报（仅 reclaim_result 携带）。
+	AbortedResult *AbortedResult `json:"aborted_result,omitempty"`
 }
 
 const (

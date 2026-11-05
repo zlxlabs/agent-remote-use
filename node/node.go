@@ -66,7 +66,12 @@ type Node struct {
 	// release 可能因锁外写乱序到达）。resetLeases 在新会话清零。
 	lastLeaseSeq int64
 
-	adapterEvents chan proto.WSMessage
+	// adapterEventNotify 通知 writer 队列有新事件（cap 1，非阻塞通知）；
+	// adapterPending 是跨会话保留的资源丢失事件队列：WS 写失败时事件留在
+	// 队首等重连后按原序补发，生产者永不阻塞（eventsMu 保护）。
+	eventsMu           sync.Mutex
+	adapterEventNotify chan struct{}
+	adapterPending     []proto.WSMessage
 
 	// results 缓存断连期间写不回网关的调用结果，重连后上报。
 	resultsMu sync.Mutex
@@ -95,20 +100,20 @@ func New(cfg Config) (*Node, error) {
 		return nil, err
 	}
 	n := &Node{
-		cfg:           cfg,
-		bootID:        boot,
-		pipe:          defaultPipeline(),
-		version:       cfg.ProtocolVersion,
-		leases:        make(map[string]*leaseEntry),
-		inv:           make(map[string]Invoker),
-		inflight:      make(map[string]*inflightCall),
-		reclaiming:    make(map[string]bool),
-		results:       make(map[string]*cachedResult),
-		httpClient:    &http.Client{},
-		fetchTimeout:  proto.FileFetchTimeout,
-		fetchBuf:      32 << 10,
-		fileCache:     make(map[string]map[string]string),
-		adapterEvents: make(chan proto.WSMessage, 32),
+		cfg:                cfg,
+		bootID:             boot,
+		pipe:               defaultPipeline(),
+		version:            cfg.ProtocolVersion,
+		leases:             make(map[string]*leaseEntry),
+		inv:                make(map[string]Invoker),
+		inflight:           make(map[string]*inflightCall),
+		reclaiming:         make(map[string]bool),
+		results:            make(map[string]*cachedResult),
+		httpClient:         &http.Client{},
+		fetchTimeout:       proto.FileFetchTimeout,
+		fetchBuf:           32 << 10,
+		fileCache:          make(map[string]map[string]string),
+		adapterEventNotify: make(chan struct{}, 1),
 	}
 	if n.version == "" {
 		n.version = proto.ProtocolVersion
@@ -448,16 +453,50 @@ func (n *Node) applyLease(msg proto.WSMessage) {
 
 func (n *Node) writeAdapterEvents(ctx context.Context, write func(proto.WSMessage) error) {
 	for {
+		msg, ok := n.nextAdapterEvent(ctx)
+		if !ok {
+			return
+		}
+		if err := write(msg); err != nil {
+			proto.Log("-", msg.LeaseID, n.cfg.Device, "resource_lost write: "+err.Error())
+			// 写失败：事件放回队首，留到重连后按原序补发。
+			n.eventsMu.Lock()
+			n.adapterPending = append([]proto.WSMessage{msg}, n.adapterPending...)
+			n.eventsMu.Unlock()
+			return
+		}
+	}
+}
+
+// nextAdapterEvent 取下一笔待发事件：先补发保留队列，再等新事件；
+// ctx 取消时返回 false（随会话结束）。
+func (n *Node) nextAdapterEvent(ctx context.Context) (proto.WSMessage, bool) {
+	for {
+		n.eventsMu.Lock()
+		if len(n.adapterPending) > 0 {
+			msg := n.adapterPending[0]
+			n.adapterPending = n.adapterPending[1:]
+			n.eventsMu.Unlock()
+			return msg, true
+		}
+		n.eventsMu.Unlock()
 		select {
 		case <-ctx.Done():
-			return
-		case msg := <-n.adapterEvents:
-			if err := write(msg); err != nil {
-				proto.Log("-", msg.LeaseID, n.cfg.Device, "resource_lost write: "+err.Error())
-				n.adapterEvents <- msg
-				return
-			}
+			return proto.WSMessage{}, false
+		case <-n.adapterEventNotify:
 		}
+	}
+}
+
+// reportResourceLost 登记一笔资源丢失事件：只入队与通知，永不阻塞
+// （生产者运行在适配器探活/monitor goroutine 上，阻塞会拖死该 profile）。
+func (n *Node) reportResourceLost(msg proto.WSMessage) {
+	n.eventsMu.Lock()
+	n.adapterPending = append(n.adapterPending, msg)
+	n.eventsMu.Unlock()
+	select {
+	case n.adapterEventNotify <- struct{}{}:
+	default:
 	}
 }
 

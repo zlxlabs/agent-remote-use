@@ -237,17 +237,19 @@ func TestDeviceClearRestoresQuarantined(t *testing.T) {
 	}
 	raw := h.do(t, admin, "POST", "/v1/admin/devices/clear", map[string]any{"name": "mac1"}, http.StatusOK)
 	var out struct {
-		Cleared []struct {
+		Cleared []map[string]any `json:"cleared"`
+		Pending []struct {
 			Device    string   `json:"device"`
 			Resources []string `json:"resources"`
-		} `json:"cleared"`
+		} `json:"pending"`
 		Skipped []map[string]any `json:"skipped"`
 	}
 	if err := json.Unmarshal(raw, &out); err != nil {
 		t.Fatal(err)
 	}
-	if len(out.Cleared) != 1 || len(out.Cleared[0].Resources) != 1 || out.Cleared[0].Resources[0] != "desktop" {
-		t.Fatalf("clear cleared=%+v skipped=%+v", out.Cleared, out.Skipped)
+	// 节点结果是异步回报的：下发后未回前只能报 pending，不能提前 claim cleared。
+	if len(out.Pending) != 1 || len(out.Pending[0].Resources) != 1 || out.Pending[0].Resources[0] != "desktop" {
+		t.Fatalf("clear pending=%+v cleared=%+v skipped=%+v", out.Pending, out.Cleared, out.Skipped)
 	}
 	waitResourceClean(t, h, "mac1", "desktop")
 

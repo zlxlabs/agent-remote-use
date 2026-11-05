@@ -54,6 +54,8 @@ func (g *Gateway) getDevice(name string) (*deviceRow, error) {
 // selectorCandidates 解析申请选择器：设备名精确匹配单台（查不到沿用
 // getDevice 的 NO_MATCH）；否则按平台相等与标签全包含（AND）过滤，
 // 返回名字排序的候选。无匹配返回空切片，由调用方转 NO_MATCH。
+// 空平台与空/空白标签返回 BAD_REQUEST：空值当作通配会把无标签设备
+// 全部匹配进来（correctness_empty_tag_selector_wildcard）。
 func (g *Gateway) selectorCandidates(name, platform string, tags []string) ([]deviceRow, error) {
 	if name != "" {
 		dev, err := g.getDevice(name)
@@ -61,6 +63,14 @@ func (g *Gateway) selectorCandidates(name, platform string, tags []string) ([]de
 			return nil, err
 		}
 		return []deviceRow{*dev}, nil
+	}
+	if strings.TrimSpace(platform) == "" && platform != "" {
+		return nil, proto.NewError(proto.BAD_REQUEST, "platform selector must not be blank")
+	}
+	for _, tag := range tags {
+		if strings.TrimSpace(tag) == "" {
+			return nil, proto.NewError(proto.BAD_REQUEST, "tag selector must not be empty")
+		}
 	}
 	devs, err := g.listDevices()
 	if err != nil {
@@ -389,7 +399,9 @@ func (g *Gateway) clearReclaimPending(leaseID string) error {
 	return err
 }
 
-// saveReleased 全量归还：租约行与全部资源行同时打上归还时间。
+// saveReleased 全量归还：租约行与全部资源行同时打上归还时间；产物与结果
+// 的保留期重锚到实际租约结束（设计：保留到租约结束后 7 天，与证据导出
+// 窗口一致）——写入时锚的 ExpiresAt 在续期超出后会在窗口内提前过期。
 func (g *Gateway) saveReleased(l *lease.Lease) error {
 	if l.ReleasedAt == nil {
 		return proto.NewError(proto.INTERNAL, "released_at missing")
@@ -403,6 +415,10 @@ func (g *Gateway) saveReleased(l *lease.Lease) error {
 		return err
 	}
 	if _, err := tx.Exec(`UPDATE lease_resources SET released_at = ? WHERE lease_id = ? AND released_at IS NULL`, l.ReleasedAt.Unix(), l.ID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`UPDATE files SET expire_at = ? WHERE lease_id = ? AND kind IN ('output', 'result')`,
+		l.ReleasedAt.Unix()+int64(proto.ArtifactRetention/time.Second), l.ID); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -596,14 +612,49 @@ func (g *Gateway) cancelRunningCall(tokenID, callID string) (bool, error) {
 
 // updateCallByDispatch 按 dispatch_id 把「结果未落库」的调用更新为真实结果
 // 或 LOST：RESULT_UNKNOWN（网关放弃等待）与 RUNNING（wait=false 异步发起，
-// MCP device_exec）都视为未落。返回是否更新；无行或已终态时不覆盖。用于
-// 节点断连重连后上报的结果：RESULT_UNKNOWN 不是终态，节点上报后变成真实结果。
-func (g *Gateway) updateCallByDispatch(dispatchID, status, result, errText string) (bool, error) {
+// MCP device_exec）都视为未落。返回是否更新；无行或其他终态时不覆盖。
+// 用于节点断连重连后上报的结果：RESULT_UNKNOWN 不是终态，节点上报后变成
+// 真实结果。expired=true（节点缓存已过期的上报）只把未落库的行定为 LOST；
+// 新鲜上报还允许把 LOST 改回真实结果——节点重启时网关先批量定 LOST，
+// 节点随后上报的缓存真实结果写不进去会把它永久埋成 LOST（设计：重连上报
+// 后恢复真实结果）。
+func (g *Gateway) updateCallByDispatch(dispatchID, status, result, errText string, expired bool) (bool, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	var res sql.Result
+	var err error
+	if expired {
+		res, err = g.db.Exec(
+			`UPDATE calls SET status = ?, result = ?, error = ? WHERE dispatch_id = ? AND status IN (?, ?)`,
+			status, nullIfEmpty(result), nullIfEmpty(errText), dispatchID, proto.CallUnknown, proto.CallRunning,
+		)
+	} else {
+		res, err = g.db.Exec(
+			`UPDATE calls SET status = ?, result = ?, error = ? WHERE dispatch_id = ? AND status IN (?, ?, ?)`,
+			status, nullIfEmpty(result), nullIfEmpty(errText), dispatchID, proto.CallUnknown, proto.CallRunning, proto.LOST,
+		)
+	}
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return n > 0, nil
+}
+
+// updateCallUnlessCanceled 条件落库：行已是 FAILED 且 error 为 CANCELED
+// 时不覆盖（cancel 接口已答已取消，节点真实结果若在 cancelRunningCall 与
+// 等待方被唤醒之间到达，不得把行改写回成功），返回是否落库。条件写在
+// SQL 里，不做先读后写。唯一消费者是 finishCall/abandonCall 的收尾落库；
+// 其他路径（下发失败置 RESULT_UNKNOWN）保持 updateCall 不变。
+func (g *Gateway) updateCallUnlessCanceled(tokenID, callID, status, result, errText string) (bool, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	res, err := g.db.Exec(
-		`UPDATE calls SET status = ?, result = ?, error = ? WHERE dispatch_id = ? AND status IN (?, ?)`,
-		status, nullIfEmpty(result), nullIfEmpty(errText), dispatchID, proto.CallUnknown, proto.CallRunning,
+		`UPDATE calls SET status = ?, result = ?, error = ? WHERE token_id = ? AND call_id = ? AND NOT (status = ? AND error = ?)`,
+		status, nullIfEmpty(result), nullIfEmpty(errText), tokenID, callID, proto.CallFailed, "CANCELED",
 	)
 	if err != nil {
 		return false, err

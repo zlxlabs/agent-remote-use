@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -31,6 +32,11 @@ type runningProc struct {
 	cancel  context.CancelFunc
 	done    chan struct{}
 }
+
+// stdioGrace 是等待 stdio 复制 goroutine 自然结束（读到 EOF）的宽限期；
+// 到期说明有残留进程持有管道写端、EOF 不会到来，此时才关读端强收
+// （只丢尾部输出，不改调用结果状态）。
+const stdioGrace = 2 * time.Second
 
 func New(dataDir string) *Adapter {
 	return &Adapter{DataDir: dataDir, running: make(map[string]*runningProc)}
@@ -73,20 +79,20 @@ func (a *Adapter) Invoke(tool string, params []byte) ([]byte, error) {
 	if tool != execdecl.Declaration.Actions[0].Name {
 		return nil, proto.NewError(proto.BAD_REQUEST, "unknown exec tool")
 	}
-	var p execdecl.Params
+	var p execdecl.Internal
 	if len(params) > 0 && string(params) != "null" {
 		if err := json.Unmarshal(params, &p); err != nil {
 			return nil, proto.NewError(proto.BAD_REQUEST, "exec params must be a JSON object: "+err.Error())
 		}
 	}
-	if len(p.Argv) == 0 || p.Argv[0] == "" {
+	if len(p.Params.Argv) == 0 || p.Params.Argv[0] == "" {
 		return nil, proto.NewError(proto.BAD_REQUEST, "exec requires a non-empty argv")
 	}
 	if p.LeaseDir == "" || p.LeaseID == "" || p.DispatchID == "" {
 		return nil, proto.NewError(proto.BAD_REQUEST, "exec requires node-injected lease context")
 	}
-	timeout := time.Duration(p.TimeoutSeconds) * time.Second
-	if p.TimeoutSeconds <= 0 {
+	timeout := time.Duration(p.Params.TimeoutSeconds) * time.Second
+	if p.Params.TimeoutSeconds <= 0 {
 		timeout = proto.ExecCallTimeout
 	}
 	if timeout > proto.MaxCallTimeout {
@@ -95,25 +101,25 @@ func (a *Adapter) Invoke(tool string, params []byte) ([]byte, error) {
 	// 秘密占位符换真值；占位了但没给真值时 authorize 已拒绝，这里是
 	// 执行器自洽的最后防线（不经 authorize 的直接调用也不至于把占位符
 	// 字面传进进程 argv）。
-	for i, arg := range p.Argv {
+	for i, arg := range p.Params.Argv {
 		name, ok := strings.CutPrefix(arg, execdecl.SecretRefPrefix)
 		if !ok {
 			continue
 		}
-		v, ok := p.Secrets[name]
+		v, ok := p.Params.Secrets[name]
 		if !ok {
 			return nil, proto.NewError(proto.BAD_REQUEST, "missing --secret-arg value for "+name)
 		}
-		p.Argv[i] = v
+		p.Params.Argv[i] = v
 	}
 	return a.run(&p, timeout)
 }
 
-func (a *Adapter) run(p *execdecl.Params, timeout time.Duration) ([]byte, error) {
+func (a *Adapter) run(p *execdecl.Internal, timeout time.Duration) ([]byte, error) {
 	if err := os.MkdirAll(p.LeaseDir, 0o700); err != nil {
 		return nil, proto.NewError(proto.INTERNAL, "lease dir: "+err.Error())
 	}
-	cmd := exec.Command(p.Argv[0], p.Argv[1:]...)
+	cmd := exec.Command(p.Params.Argv[0], p.Params.Argv[1:]...)
 	cmd.Dir = p.LeaseDir
 	starter, err := newProcStarter()
 	if err != nil {
@@ -128,8 +134,32 @@ func (a *Adapter) run(p *execdecl.Params, timeout time.Duration) ([]byte, error)
 	stderrPath := filepath.Join(outDir, "stderr_overflow")
 	stdoutW := newCappedWriter(stdoutPath, execdecl.StreamCap)
 	stderrW := newCappedWriter(stderrPath, execdecl.StreamCap)
-	cmd.Stdout = stdoutW
-	cmd.Stderr = stderrW
+	// 显式管道：子进程拿写端 *os.File（exec 直接传 fd，Wait 不等复制完），
+	// 读端由本方 goroutine 复制进 cappedWriter；终止后关读端让复制立刻
+	// 结束——残留孙进程（脱离进程组、持有写端）不再卡住调用返回
+	// （security-reclaim-quarantine-oversize-stdio）。
+	stdoutR, stdoutChildW, err := os.Pipe()
+	if err != nil {
+		return nil, proto.NewError(proto.INTERNAL, "stdout pipe: "+err.Error())
+	}
+	stderrR, stderrChildW, err := os.Pipe()
+	if err != nil {
+		stdoutR.Close()
+		stdoutChildW.Close()
+		return nil, proto.NewError(proto.INTERNAL, "stderr pipe: "+err.Error())
+	}
+	// 读端只关一次：正常路径在复制结束后关（否则每次调用漏两个 fd），
+	// 强收路径在宽限期到点先关（EOF 永远不来）；两条路径汇合后二次调用
+	// 是空操作，不存在重复关或重复关错误被吞。
+	var closeReadEndsOnce sync.Once
+	closeReadEnds := func() {
+		closeReadEndsOnce.Do(func() {
+			_ = stdoutR.Close()
+			_ = stderrR.Close()
+		})
+	}
+	cmd.Stdout = stdoutChildW
+	cmd.Stderr = stderrChildW
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -143,10 +173,28 @@ func (a *Adapter) run(p *execdecl.Params, timeout time.Duration) ([]byte, error)
 	rp := &runningProc{leaseID: p.LeaseID, cancel: terminate, done: make(chan struct{})}
 
 	if err := cmd.Start(); err != nil {
+		stdoutChildW.Close()
+		stderrChildW.Close()
+		closeReadEnds()
 		return nil, proto.NewError(proto.INTERNAL, "start process: "+err.Error())
 	}
+	// 父进程侧写端即关：子进程持自己继承的 fd。
+	stdoutChildW.Close()
+	stderrChildW.Close()
+	var copiers sync.WaitGroup
+	copiers.Add(2)
+	go func() {
+		defer copiers.Done()
+		_, _ = io.Copy(stdoutW, stdoutR)
+	}()
+	go func() {
+		defer copiers.Done()
+		_, _ = io.Copy(stderrW, stderrR)
+	}()
 	if err := starter.afterStart(cmd); err != nil {
 		terminate()
+		closeReadEnds()
+		copiers.Wait()
 		return nil, err
 	}
 	a.writeLeaseProc(p.LeaseID, starter)
@@ -181,6 +229,27 @@ func (a *Adapter) run(p *execdecl.Params, timeout time.Duration) ([]byte, error)
 		}
 	}
 	starter.release()
+	// 先等复制 goroutine 读到 EOF 自然结束（宽限期 stdioGrace）：Wait 返回
+	// 只代表子进程退出，输出可能还在管道里未读；立即关读端会把尾部输出
+	// 静默丢掉（结果错但不报错）。宽限期到点说明有残留进程持有写端、
+	// EOF 不会到来，此时才关读端强收：写日志、只丢尾部输出，不改调用
+	// 结果状态（残留孙进程场景下调用仍在宽限期内返回）。
+	stdioDone := make(chan struct{})
+	go func() {
+		copiers.Wait()
+		close(stdioDone)
+	}()
+	graceTimer := time.NewTimer(stdioGrace)
+	select {
+	case <-stdioDone:
+		graceTimer.Stop()
+	case <-graceTimer.C:
+		proto.Log(p.DispatchID, p.LeaseID, "-", "exec stdio copy did not finish within grace; closing read ends")
+		closeReadEnds()
+		<-stdioDone
+	}
+	// 正常路径也必须关读端：复制 goroutine 因 EOF 退出后 fd 不会自行关闭。
+	closeReadEnds()
 	_ = stdoutW.close()
 	_ = stderrW.close()
 	defer func() {
@@ -190,6 +259,10 @@ func (a *Adapter) run(p *execdecl.Params, timeout time.Duration) ([]byte, error)
 		close(rp.done)
 	}()
 
+	if cmd.ProcessState == nil {
+		// 终止后 10 秒仍未等到进程退出：无法给出可信结果，如实失败。
+		return nil, proto.NewError(proto.INTERNAL, "exec process did not exit after termination")
+	}
 	res := execdecl.Result{ExitCode: cmd.ProcessState.ExitCode()}
 	if sig := starter.signalOf(cmd.ProcessState); sig != "" {
 		res.Signal = sig

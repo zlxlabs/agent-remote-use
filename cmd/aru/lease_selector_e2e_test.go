@@ -102,8 +102,9 @@ func TestE2ESelectorPlatformTag(t *testing.T) {
 	runCLI(t, aruBin, "lease", "release", "--lease", leaseC, "--gateway", gwURL, "--token", agent.Token)
 	runCLI(t, aruBin, "lease", "release", "--lease", leaseB, "--gateway", gwURL, "--token", agentB.Token)
 
-	// --tag vm 只匹配 win1（desktop 回收由上一步 release 触发，echo 空闲）。
-	leaseD, device := selectorE2ELease(t, gwURL, agent.Token, "--tag", "vm", "--resource", "echo")
+	// --tag vm 只匹配 win1。上一步归还触发 desktop 回收，draining 期间桌面
+	// 仍与 echo 互斥（设计：互斥延续到清理完成），所以要 --wait 排队。
+	leaseD, device := selectorE2ELease(t, gwURL, agent.Token, "--tag", "vm", "--resource", "echo", "--wait", "30s")
 	if device != "win1" {
 		t.Fatalf("tag=vm device=%s want win1", device)
 	}
