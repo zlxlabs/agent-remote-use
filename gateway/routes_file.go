@@ -317,6 +317,21 @@ func handleNodeFilePut(g *Gateway, id *identity, w http.ResponseWriter, r *http.
 		writeErr(w, proto.NewError(proto.STORAGE_FULL, "storage limit exceeded"))
 		return
 	}
+	// 入库与租约复核同一把锁：内容写盘期间租约可能已释放/回收资源，
+	// 不复核会把产物挂到不再持有资源的租约上。
+	l2, err := g.getLease(q.Get("lease"))
+	if err != nil {
+		g.mu.Unlock()
+		_ = g.removeFileContent(fileID)
+		writeErr(w, err)
+		return
+	}
+	if !heldResource(l2, resource) {
+		g.mu.Unlock()
+		_ = g.removeFileContent(fileID)
+		writeErr(w, proto.NewError(proto.LEASE_EXPIRED, "lease no longer holds this resource"))
+		return
+	}
 	if err := g.insertFile(rec); err != nil {
 		g.mu.Unlock()
 		_ = g.removeFileContent(fileID)
@@ -401,11 +416,28 @@ func handleNodeResultPut(g *Gateway, id *identity, w http.ResponseWriter, r *htt
 		// 保留期锚定租约结束：租约结束 + 7 天，与证据导出窗口一致。
 		ExpireAt: l.ExpiresAt.Unix() + int64(proto.ArtifactRetention/time.Second),
 	}
-	if err := g.insertFile(rec); err != nil {
+	// 入库与租约复核同一把锁：内容写盘期间调用的租约可能已释放/回收资源。
+	g.mu.Lock()
+	l, err = g.getLease(c.LeaseID)
+	if err != nil {
+		g.mu.Unlock()
 		_ = g.removeFileContent(fileID)
 		writeErr(w, err)
 		return
 	}
+	if !heldResource(l, c.Resource) {
+		g.mu.Unlock()
+		_ = g.removeFileContent(fileID)
+		writeErr(w, proto.NewError(proto.LEASE_EXPIRED, "lease no longer holds the call resource"))
+		return
+	}
+	if err := g.insertFile(rec); err != nil {
+		g.mu.Unlock()
+		_ = g.removeFileContent(fileID)
+		writeErr(w, err)
+		return
+	}
+	g.mu.Unlock()
 	writeJSON(w, http.StatusOK, proto.FilePutResponse{
 		FileID: fileID, SHA256: sha, Size: size, Name: rec.Name,
 	})

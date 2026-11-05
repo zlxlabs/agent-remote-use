@@ -226,3 +226,101 @@ func runExpectFail(t *testing.T, bin string, args ...string) []byte {
 	}
 	return out
 }
+
+// file get 的原子落盘（PR #8 收口）：先写同目录临时文件、校验通过再 rename，
+// 任何失败只删临时文件，绝不删 --out 原有文件；--out 是目录时明确报错。
+// 改坏 client/ops_file.go 的落盘顺序（直接 Create --out、失败删 --out）会红。
+func TestE2EFileGetPreservesOutOnFailure(t *testing.T) {
+	gwDir := t.TempDir()
+	admin := strings.TrimSpace(string(runCLI(t, aruBin, "gateway", "init", "--data-dir", gwDir)))
+	gwURL := startGatewayProc(t, gwDir)
+	agentRaw := runCLI(t, aruBin, "admin", "token", "create", "--kind", "agent", "--user", "u1",
+		"--resources", "mac1:echo", "--gateway", gwURL, "--token", admin)
+	var agentOut struct {
+		Token string `json:"token"`
+	}
+	if err := json.Unmarshal(agentRaw, &agentOut); err != nil {
+		t.Fatal(err, string(agentRaw))
+	}
+	devRaw := runCLI(t, aruBin, "admin", "device", "add", "--name", "mac1", "--gateway", gwURL, "--token", admin)
+	var devOut struct {
+		Token string `json:"token"`
+	}
+	if err := json.Unmarshal(devRaw, &devOut); err != nil {
+		t.Fatal(err, string(devOut.Token))
+	}
+	stopNode, _ := startNodeProc(t, gwURL, devOut.Token, "mac1", t.TempDir())
+	defer stopNode()
+	waitCLIStatus(t, gwURL, admin, "mac1", "online")
+	leaseRaw := runCLI(t, aruBin, "lease", "acquire", "--device", "mac1", "--resource", "echo", "--gateway", gwURL, "--token", agentOut.Token)
+	var leaseOut struct {
+		LeaseID string `json:"lease_id"`
+	}
+	if err := json.Unmarshal(leaseRaw, &leaseOut); err != nil {
+		t.Fatal(err, string(leaseRaw))
+	}
+
+	content := []byte("artifact-payload")
+	src := filepath.Join(t.TempDir(), "artifact.bin")
+	if err := os.WriteFile(src, content, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	putRaw := runCLI(t, aruBin, "file", "put", src, "--lease", leaseOut.LeaseID, "--resource", "echo", "--gateway", gwURL, "--token", agentOut.Token)
+	var put struct {
+		FileID string `json:"file_id"`
+	}
+	if err := json.Unmarshal(putRaw, &put); err != nil {
+		t.Fatal(err, string(putRaw))
+	}
+
+	// --out 已有文件：下载失败（网关侧内容被改 → 哈希不符）不得动它。
+	outDir := t.TempDir()
+	out := filepath.Join(outDir, "keep.bin")
+	if err := os.WriteFile(out, []byte("sentinel"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	gwFile := filepath.Join(gwDir, "files", put.FileID)
+	if err := os.WriteFile(gwFile, []byte("tampered-bytes"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	failed := runExpectFail(t, aruBin, "file", "get", put.FileID, "--out", out, "--gateway", gwURL, "--token", agentOut.Token)
+	if !bytes.Contains(failed, []byte("FILE_HASH_MISMATCH")) {
+		t.Fatalf("tampered download want FILE_HASH_MISMATCH, got %s", failed)
+	}
+	kept, readErr := os.ReadFile(out)
+	if readErr != nil || string(kept) != "sentinel" {
+		t.Fatalf("failed download must not touch the existing --out file, want sentinel got %q (err=%v)", kept, readErr)
+	}
+	entries, err := os.ReadDir(outDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if e.Name() != "keep.bin" {
+			t.Fatalf("failed download must clean its temp file, leftover %s", e.Name())
+		}
+	}
+
+	// 内容还原后下载成功，--out 被替换为下载内容。
+	if err := os.WriteFile(gwFile, content, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runCLI(t, aruBin, "file", "get", put.FileID, "--out", out, "--gateway", gwURL, "--token", agentOut.Token)
+	got, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, content) {
+		t.Fatalf("download content mismatch: got %q", got)
+	}
+
+	// --out 是目录：明确报错，不在目录里落文件。
+	dirOut := filepath.Join(outDir, "as-dir")
+	if err := os.MkdirAll(dirOut, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	failed = runExpectFail(t, aruBin, "file", "get", put.FileID, "--out", dirOut, "--gateway", gwURL, "--token", agentOut.Token)
+	if !bytes.Contains(failed, []byte("is a directory")) {
+		t.Fatalf("--out directory want explicit error, got %s", failed)
+	}
+}
