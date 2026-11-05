@@ -8,6 +8,8 @@ import (
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
 
+func init() { registerRoutes(leaseRoutes()...) }
+
 func leaseRoutes() []route {
 	return []route{
 		{method: "POST", path: "/v1/leases", kinds: agentOnly, fn: handleLeaseAcquire},

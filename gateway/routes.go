@@ -13,14 +13,13 @@ type route struct {
 	fn     func(*Gateway, *identity, http.ResponseWriter, *http.Request)
 }
 
-func allRoutes() []route {
-	var rs []route
-	rs = append(rs, adminRoutes()...)
-	rs = append(rs, leaseRoutes()...)
-	rs = append(rs, callRoutes()...)
-	rs = append(rs, statusRoutes()...)
-	return rs
+var routeRegistry []route
+
+func registerRoutes(rs ...route) {
+	routeRegistry = append(routeRegistry, rs...)
 }
+
+func allRoutes() []route { return routeRegistry }
 
 func mount(g *Gateway, mux *http.ServeMux) {
 	for _, r := range allRoutes() {

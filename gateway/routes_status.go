@@ -2,6 +2,8 @@ package gateway
 
 import "net/http"
 
+func init() { registerRoutes(statusRoutes()...) }
+
 func statusRoutes() []route {
 	return []route{
 		{method: "GET", path: "/v1/status", kinds: agentOrAdmin, fn: handleStatus},

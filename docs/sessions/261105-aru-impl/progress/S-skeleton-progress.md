@@ -20,3 +20,10 @@
 - 本段结论：CALL_ID_CONFLICT 红验转红为 `POST /v1/calls status=200 want=409`（断言对比，非编译错误）。声明分层检查在网关 import `adapter/echo` 时打印该包并退出 1。e2e 与重连 -race count=5 全 PASS。
 - 关键决策与已否决方案：红验只改 `existing.ParamsHash != ph` 那一行谓词为 `false && ...`，还原同一行，不用 checkout 整文件。
 - 下一步唯一动作：提交 AGENTS/README，跑 scope check，写报告并 push。
+
+## 2026-11-05 路由自挂
+
+- 当前阶段：implementing
+- 本段结论：网关路由改为各域文件 `init` 里 `registerRoutes`，后续线加 `routes_*.go` 不必改 `routes.go` 的列表。回归测试通过。
+- 关键决策与已否决方案：否决保留 `allRoutes` 里手写 append——那会让并行线挤在同一处。
+- 下一步唯一动作：提交本改动、写报告。

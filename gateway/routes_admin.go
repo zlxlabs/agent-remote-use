@@ -6,6 +6,8 @@ import (
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
 
+func init() { registerRoutes(adminRoutes()...) }
+
 func adminRoutes() []route {
 	return []route{
 		{method: "POST", path: "/v1/admin/tokens", kinds: adminOnly, fn: handleTokenCreate},
