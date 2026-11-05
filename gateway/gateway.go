@@ -9,9 +9,11 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -26,6 +28,36 @@ type identity struct {
 	kind    string
 	user    string
 	device  string
+}
+
+// sqliteDSN 构造带连接级 pragma 的 DSN。pragma 放在连接串里（而不是 Open 后
+// db.Exec）才能让连接池里每条新连接都生效：否则后开的连接没有 busy_timeout，
+// 与后台清扫并发时直接 SQLITE_BUSY（PR #8 run 42045026503）。
+// _txlock=immediate 让事务以 BEGIN IMMEDIATE 开始，避免读后写升级锁在
+// busy_timeout 之外直接失败。
+// 路径转成绝对路径（保持相对路径相对进程 cwd 的语义）后按 file URI 编码：
+// 空格转 %20，Windows 盘符转正斜杠并补前导斜杠（file:///C:/...，SQLite 按
+// URI 规范解码回原路径）。
+func sqliteDSN(path string) string {
+	if len(path) >= 2 && path[1] == ':' && isASCIILetter(path[0]) {
+		path = "/" + strings.ReplaceAll(path, "\\", "/")
+	} else if abs, err := filepath.Abs(path); err == nil {
+		path = abs
+	}
+	p := filepath.ToSlash(path)
+	if !strings.HasPrefix(p, "/") {
+		p = "/" + p
+	}
+	u := url.URL{
+		Scheme:   "file",
+		Path:     p,
+		RawQuery: "_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(ON)&_txlock=immediate",
+	}
+	return u.String()
+}
+
+func isASCIILetter(b byte) bool {
+	return (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z')
 }
 
 type Gateway struct {
@@ -80,9 +112,7 @@ func Open(dataDir string, clock lease.Clock) (*Gateway, error) {
 		return nil, err
 	}
 	dbPath := filepath.Join(dataDir, "aru.db")
-	// PRAGMA 经 DSN 参数下发：database/sql 连接池的每条新连接都会应用；
-	// 单独 Exec 只作用于首条连接，并发写（心跳/清扫）会立即 SQLITE_BUSY。
-	db, err := sql.Open("sqlite", "file:"+dbPath+"?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(ON)")
+	db, err := sql.Open("sqlite", sqliteDSN(dbPath))
 	if err != nil {
 		return nil, err
 	}
