@@ -1,0 +1,674 @@
+// Package ego adapts ego lite's isolated browser instances to aru's browser resources.
+package ego
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"time"
+
+	egodecl "github.com/zlxlabs/agent-remote-use/adapter/ego/decl"
+	exectree "github.com/zlxlabs/agent-remote-use/adapter/exec"
+	"github.com/zlxlabs/agent-remote-use/proto"
+)
+
+const (
+	ConfigFile       = "ego-profiles.json"
+	TemplateDir      = "ego/template"
+	ProfilesDir      = "ego/profiles"
+	defaultReadyTime = 15 * time.Second
+	defaultPollEvery = 50 * time.Millisecond
+	closeTimeout     = 5 * time.Second
+)
+
+type Profile struct {
+	Name string `json:"name"`
+	App  string `json:"app"`
+	CLI  string `json:"cli"`
+}
+
+type Config struct {
+	DataDir        string
+	Profile        Profile
+	OnLost         func(resource, leaseID string)
+	ReadyTimeout   time.Duration
+	ReadyPollEvery time.Duration
+	Now            func() time.Time
+	Wait           func(context.Context, time.Duration) error
+}
+
+type Adapter struct {
+	cfg Config
+
+	startMu sync.Mutex
+	callMu  sync.Mutex
+	mu      sync.Mutex
+	current *instance
+	leaseID string
+	calls   map[string]context.CancelFunc
+}
+
+type instance struct {
+	tree    *exectree.ProcessTree
+	dir     string
+	done    chan struct{}
+	closing bool
+	ready   bool
+}
+
+type Params struct {
+	Script         string   `json:"script"`
+	Files          []string `json:"files,omitempty"`
+	Output         string   `json:"output,omitempty"`
+	TimeoutSeconds int64    `json:"timeout_seconds,omitempty"`
+}
+
+type Internal struct {
+	Params     json.RawMessage `json:"params"`
+	LeaseID    string          `json:"lease_id"`
+	DispatchID string          `json:"dispatch_id"`
+}
+
+type Result struct {
+	Stdout         string `json:"stdout,omitempty"`
+	Stderr         string `json:"stderr,omitempty"`
+	ExitCode       int    `json:"exit_code"`
+	StdoutBytes    int64  `json:"stdout_bytes,omitempty"`
+	StderrBytes    int64  `json:"stderr_bytes,omitempty"`
+	StdoutOverflow string `json:"stdout_overflow,omitempty"`
+	StderrOverflow string `json:"stderr_overflow,omitempty"`
+	Output         string `json:"output,omitempty"`
+	Timeout        bool   `json:"timeout,omitempty"`
+	Canceled       bool   `json:"canceled,omitempty"`
+}
+
+func New(cfg Config) (*Adapter, error) {
+	if cfg.DataDir == "" {
+		return nil, proto.NewError(proto.BAD_REQUEST, "ego data-dir required")
+	}
+	if err := validateProfile(cfg.Profile); err != nil {
+		return nil, err
+	}
+	if cfg.ReadyTimeout == 0 {
+		cfg.ReadyTimeout = defaultReadyTime
+	}
+	if cfg.ReadyTimeout < 0 || cfg.ReadyTimeout > defaultReadyTime {
+		return nil, proto.NewError(proto.BAD_REQUEST, "ego readiness timeout must be at most 15 seconds")
+	}
+	if cfg.ReadyPollEvery == 0 {
+		cfg.ReadyPollEvery = defaultPollEvery
+	}
+	if cfg.ReadyPollEvery < 0 {
+		return nil, proto.NewError(proto.BAD_REQUEST, "ego readiness poll interval must be positive")
+	}
+	if cfg.Now == nil {
+		cfg.Now = time.Now
+	}
+	if cfg.Wait == nil {
+		cfg.Wait = waitContext
+	}
+	return &Adapter{cfg: cfg, calls: make(map[string]context.CancelFunc)}, nil
+}
+
+func LoadProfiles(dataDir string) ([]Profile, error) {
+	path := filepath.Join(dataDir, ConfigFile)
+	b, err := os.ReadFile(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("read ego config: %w", err)
+	}
+	var profiles []Profile
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&profiles); err != nil {
+		return nil, fmt.Errorf("decode ego config: %w", err)
+	}
+	var trailing any
+	if err := dec.Decode(&trailing); err != io.EOF {
+		return nil, proto.NewError(proto.BAD_REQUEST, "ego config has trailing JSON")
+	}
+	seen := make(map[string]bool, len(profiles))
+	for _, p := range profiles {
+		if err := validateProfile(p); err != nil {
+			return nil, err
+		}
+		if seen[p.Name] {
+			return nil, proto.NewError(proto.BAD_REQUEST, "duplicate ego profile "+p.Name)
+		}
+		seen[p.Name] = true
+	}
+	return profiles, nil
+}
+
+func validateProfile(p Profile) error {
+	if !validName(p.Name) {
+		return proto.NewError(proto.BAD_REQUEST, "invalid ego profile name")
+	}
+	if !filepath.IsAbs(p.App) || !filepath.IsAbs(p.CLI) {
+		return proto.NewError(proto.BAD_REQUEST, "ego app and cli must be absolute paths")
+	}
+	return nil
+}
+
+func validName(name string) bool {
+	if name == "" || len(name) > 64 || name == "." || name == ".." {
+		return false
+	}
+	for _, c := range []byte(name) {
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.') {
+			return false
+		}
+	}
+	return true
+}
+
+func (a *Adapter) Decl() proto.AdapterDecl {
+	decl := egodecl.Declaration
+	decl.Resource = "browser:" + a.cfg.Profile.Name
+	decl.Actions = append([]proto.ActionDecl(nil), decl.Actions...)
+	return decl
+}
+
+func (a *Adapter) Start() error { return nil }
+func (a *Adapter) Close() error { return a.stopInstance() }
+
+// Health probes configured binaries without starting a browser instance.
+func (a *Adapter) Health() error {
+	for _, path := range []string{a.cfg.Profile.App, a.cfg.Profile.CLI} {
+		info, err := os.Stat(path)
+		if err != nil || info.IsDir() {
+			return proto.NewError(proto.TOOL_UNAVAILABLE, "ego executable is unavailable")
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), closeTimeout)
+	defer cancel()
+	if err := exec.CommandContext(ctx, a.cfg.Profile.CLI, "--version").Run(); err != nil {
+		return proto.NewError(proto.TOOL_UNAVAILABLE, "ego CLI version probe failed")
+	}
+	return nil
+}
+
+func (a *Adapter) DoctorHealth() (string, error) {
+	if err := a.Health(); err != nil {
+		return "ego app=" + a.cfg.Profile.App + " cli=" + a.cfg.Profile.CLI, err
+	}
+	return "ego app=" + a.cfg.Profile.App + " cli=" + a.cfg.Profile.CLI, nil
+}
+
+func (a *Adapter) LeaseGranted(leaseID string) {
+	a.mu.Lock()
+	a.leaseID = leaseID
+	a.mu.Unlock()
+}
+
+func (a *Adapter) LeaseReleased(leaseID string) {
+	a.mu.Lock()
+	if a.leaseID == leaseID {
+		a.leaseID = ""
+	}
+	a.mu.Unlock()
+}
+
+func (a *Adapter) CancelCall(dispatchID string) bool {
+	a.mu.Lock()
+	cancel, ok := a.calls[dispatchID]
+	a.mu.Unlock()
+	if ok {
+		cancel()
+	}
+	return ok
+}
+
+func (a *Adapter) Invoke(tool string, raw []byte) ([]byte, error) {
+	if tool != "run_script" {
+		return nil, proto.NewError(proto.BAD_REQUEST, "ego action is not declared")
+	}
+	var in Internal
+	if err := json.Unmarshal(raw, &in); err != nil || in.LeaseID == "" || in.DispatchID == "" {
+		return nil, proto.NewError(proto.BAD_REQUEST, "ego call context is invalid")
+	}
+	var p Params
+	if err := json.Unmarshal(in.Params, &p); err != nil || p.Script == "" {
+		return nil, proto.NewError(proto.BAD_REQUEST, "ego run_script requires script")
+	}
+	timeout := proto.ExecCallTimeout
+	if p.TimeoutSeconds > int64(proto.MaxCallTimeout/time.Second) {
+		return nil, proto.NewError(proto.BAD_REQUEST, "ego timeout exceeds the 30 minute limit")
+	}
+	if p.TimeoutSeconds > 0 {
+		timeout = time.Duration(p.TimeoutSeconds) * time.Second
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	a.mu.Lock()
+	a.calls[in.DispatchID] = cancel
+	a.mu.Unlock()
+	defer func() {
+		cancel()
+		a.mu.Lock()
+		delete(a.calls, in.DispatchID)
+		a.mu.Unlock()
+	}()
+	a.callMu.Lock()
+	defer a.callMu.Unlock()
+	if ctx.Err() != nil {
+		return marshalContextResult(ctx.Err())
+	}
+	if err := a.ensureReady(ctx); err != nil {
+		if ctx.Err() != nil {
+			if stopErr := a.stopInstance(); stopErr != nil {
+				return nil, proto.NewError(proto.TOOL_UNAVAILABLE, "ego instance termination failed: "+stopErr.Error())
+			}
+			return marshalContextResult(ctx.Err())
+		}
+		return nil, err
+	}
+	result, runErr := a.runCLI(ctx, in, p)
+	ctxErr := ctx.Err()
+	if ctxErr != nil {
+		if err := a.stopInstance(); err != nil {
+			return nil, proto.NewError(proto.TOOL_UNAVAILABLE, "ego instance termination failed: "+err.Error())
+		}
+		result.Timeout = errors.Is(ctxErr, context.DeadlineExceeded)
+		result.Canceled = errors.Is(ctxErr, context.Canceled) && !result.Timeout
+	}
+	if runErr != nil && ctxErr == nil {
+		return nil, proto.NewError(proto.TOOL_UNAVAILABLE, "ego CLI invocation failed")
+	}
+	b, err := json.Marshal(result)
+	return b, err
+}
+
+func (a *Adapter) runCLI(ctx context.Context, in Internal, p Params) (Result, error) {
+	files := p.Files
+	if files == nil {
+		files = []string{}
+	}
+	wrapper, err := json.Marshal(struct {
+		Files  []string `json:"files"`
+		Output string   `json:"output"`
+	}{files, p.Output})
+	if err != nil {
+		return Result{}, err
+	}
+	script := "const aru = Object.freeze(" + string(wrapper) + ");\n" + p.Script
+	cmd := exec.CommandContext(ctx, a.cfg.Profile.CLI, "--ego-server-name=aru-"+a.cfg.Profile.Name, "nodejs")
+	cmd.Stdin = strings.NewReader(script)
+	res := Result{ExitCode: -1, Output: p.Output}
+	outDir := filepath.Join(a.cfg.DataDir, "leases", in.LeaseID, "out")
+	stdout := &streamCapture{path: filepath.Join(outDir, "ego_stdout_overflow")}
+	stderr := &streamCapture{path: filepath.Join(outDir, "ego_stderr_overflow")}
+	cmd.Stdout, cmd.Stderr = stdout, stderr
+	err = cmd.Run()
+	closeErr := errors.Join(stdout.Close(), stderr.Close())
+	var exitErr *exec.ExitError
+	if err != nil && !errors.As(err, &exitErr) {
+		return res, errors.Join(err, closeErr)
+	}
+	if cmd.ProcessState != nil {
+		res.ExitCode = cmd.ProcessState.ExitCode()
+	}
+	res.Stdout, res.Stderr = stdout.buffer.String(), stderr.buffer.String()
+	res.StdoutBytes, res.StderrBytes = stdout.total, stderr.total
+	if stdout.file != nil || stdout.overflowed {
+		res.StdoutOverflow = stdout.path
+	}
+	if stderr.file != nil || stderr.overflowed {
+		res.StderrOverflow = stderr.path
+	}
+	return res, closeErr
+}
+
+func marshalContextResult(ctxErr error) ([]byte, error) {
+	result := Result{ExitCode: -1, Timeout: errors.Is(ctxErr, context.DeadlineExceeded), Canceled: errors.Is(ctxErr, context.Canceled)}
+	return json.Marshal(result)
+}
+
+func (a *Adapter) ensureReady(ctx context.Context) error {
+	a.startMu.Lock()
+	defer a.startMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	a.mu.Lock()
+	if a.current != nil && a.current.ready {
+		a.mu.Unlock()
+		return nil
+	}
+	if a.current != nil {
+		a.mu.Unlock()
+		return proto.NewError(proto.TOOL_UNAVAILABLE, "ego instance is not ready")
+	}
+	a.mu.Unlock()
+
+	dir := a.profileDir()
+	if err := os.MkdirAll(filepath.Dir(dir), 0o700); err != nil {
+		return proto.NewError(proto.TOOL_UNAVAILABLE, "ego profile directory unavailable")
+	}
+	if err := recoverOrphan(dir); err != nil {
+		return proto.NewError(proto.TOOL_UNAVAILABLE, "ego orphan instance could not be confirmed")
+	}
+	if _, err := os.Stat(dir); os.IsNotExist(err) {
+		if err := copyTemplate(filepath.Join(a.cfg.DataDir, TemplateDir), dir); err != nil {
+			_ = os.RemoveAll(dir)
+			return proto.NewError(proto.TOOL_UNAVAILABLE, "ego template unavailable")
+		}
+	} else if err != nil {
+		return proto.NewError(proto.TOOL_UNAVAILABLE, "ego profile directory unavailable")
+	}
+	args := []string{"--ego-server-name=aru-" + a.cfg.Profile.Name, "--user-data-dir=" + dir}
+	cmd := exec.Command(a.cfg.Profile.App, args...)
+	tree, err := exectree.StartProcessTree(cmd)
+	if err != nil {
+		return proto.NewError(proto.TOOL_UNAVAILABLE, "ego app failed to start")
+	}
+	if runtime.GOOS != "windows" {
+		if err := os.WriteFile(filepath.Join(dir, "aru-ego.pid"), []byte(fmt.Sprint(cmd.Process.Pid)), 0o600); err != nil {
+			_ = tree.Close()
+			return proto.NewError(proto.TOOL_UNAVAILABLE, "ego instance identity could not be recorded")
+		}
+	}
+	inst := &instance{tree: tree, dir: dir, done: make(chan struct{})}
+	a.mu.Lock()
+	a.current = inst
+	a.mu.Unlock()
+	go a.monitor(inst)
+	if err := a.waitReady(ctx, inst); err != nil {
+		if stopErr := a.stopSpecific(inst); stopErr != nil {
+			return proto.NewError(proto.TOOL_UNAVAILABLE, "ego browser did not become ready; instance termination failed")
+		}
+		return proto.NewError(proto.TOOL_UNAVAILABLE, "ego browser did not become ready")
+	}
+	a.mu.Lock()
+	if a.current == inst {
+		inst.ready = true
+	}
+	a.mu.Unlock()
+	return nil
+}
+
+func (a *Adapter) waitReady(parent context.Context, inst *instance) error {
+	tokenBytes := make([]byte, 24)
+	if _, err := rand.Read(tokenBytes); err != nil {
+		return err
+	}
+	token := hex.EncodeToString(tokenBytes)
+	deadline := a.cfg.Now().Add(a.cfg.ReadyTimeout)
+	for {
+		remaining := deadline.Sub(a.cfg.Now())
+		if remaining <= 0 {
+			return errors.New("ego readiness deadline exceeded")
+		}
+		commandTimeout := remaining
+		if commandTimeout > 5*time.Second {
+			commandTimeout = 5 * time.Second
+		}
+		ctx, cancel := context.WithTimeout(parent, commandTimeout)
+		cmd := exec.CommandContext(ctx, a.cfg.Profile.CLI, "--ego-server-name=aru-"+a.cfg.Profile.Name, "nodejs")
+		cmd.Stdin = strings.NewReader("console.log(" + strconvQuote(token) + ");\n")
+		var stdout, stderr boundedBuffer
+		cmd.Stdout, cmd.Stderr = &stdout, &stderr
+		runErr := cmd.Run()
+		cancel()
+		if strings.Contains(stdout.String(), token) || strings.Contains(stderr.String(), token) {
+			return nil
+		}
+		if parent.Err() != nil {
+			return parent.Err()
+		}
+		if runErr != nil && !errors.Is(runErr, context.DeadlineExceeded) {
+			// ego may exit 0 during first-run onboarding; process exit is not readiness.
+		}
+		if err := a.cfg.Wait(parent, a.cfg.ReadyPollEvery); err != nil {
+			return err
+		}
+		select {
+		case <-inst.tree.Done():
+			return errors.New("ego app exited before readiness")
+		default:
+		}
+	}
+}
+
+func strconvQuote(s string) string {
+	b, _ := json.Marshal(s)
+	return string(b)
+}
+
+type boundedBuffer struct{ bytes.Buffer }
+
+func (b *boundedBuffer) Write(p []byte) (int, error) {
+	const limit = 64 << 10
+	n := len(p)
+	if b.Len() < limit {
+		keep := limit - b.Len()
+		if keep > len(p) {
+			keep = len(p)
+		}
+		_, _ = b.Buffer.Write(p[:keep])
+	}
+	return n, nil
+}
+
+func (a *Adapter) monitor(inst *instance) {
+	_ = inst.tree.WaitErr()
+	close(inst.done)
+	a.mu.Lock()
+	unexpected := !inst.closing && a.current == inst
+	leaseID := a.leaseID
+	a.mu.Unlock()
+	if unexpected {
+		closeErr := inst.tree.Close()
+		if closeErr == nil {
+			_ = os.Remove(filepath.Join(inst.dir, "aru-ego.pid"))
+			a.mu.Lock()
+			if a.current == inst {
+				a.current = nil
+			}
+			a.mu.Unlock()
+		}
+		if leaseID != "" && a.cfg.OnLost != nil {
+			a.cfg.OnLost("browser:"+a.cfg.Profile.Name, leaseID)
+		}
+	}
+}
+
+func (a *Adapter) stopInstance() error {
+	a.mu.Lock()
+	inst := a.current
+	a.mu.Unlock()
+	if inst == nil {
+		return nil
+	}
+	return a.stopSpecific(inst)
+}
+
+func (a *Adapter) stopSpecific(inst *instance) error {
+	a.mu.Lock()
+	inst.closing = true
+	a.mu.Unlock()
+	err := inst.tree.Close()
+	<-inst.done
+	a.mu.Lock()
+	if err == nil && a.current == inst {
+		a.current = nil
+	}
+	a.mu.Unlock()
+	var removeErr error
+	if err == nil {
+		removeErr = os.Remove(filepath.Join(inst.dir, "aru-ego.pid"))
+		if os.IsNotExist(removeErr) {
+			removeErr = nil
+		}
+	}
+	return errors.Join(err, removeErr)
+}
+
+func (a *Adapter) CleanupSession(leaseID, resource string) error {
+	if resource != "browser:"+a.cfg.Profile.Name {
+		return proto.NewError(proto.BAD_REQUEST, "ego cleanup resource does not match profile")
+	}
+	a.mu.Lock()
+	inst := a.current
+	if inst != nil {
+		if a.leaseID != "" && a.leaseID != leaseID {
+			a.mu.Unlock()
+			return proto.NewError(proto.LEASE_EXPIRED, "ego instance belongs to another lease")
+		}
+		inst.closing = true
+	}
+	a.mu.Unlock()
+	if inst == nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), closeTimeout)
+	cmd := exec.CommandContext(ctx, a.cfg.Profile.CLI, "--ego-server-name=aru-"+a.cfg.Profile.Name, "nodejs")
+	cmd.Stdin = strings.NewReader("const t=await taskSpace(\"aru-close\");await t.cdp(\"Browser.close\",{})\n")
+	closeErr := cmd.Run()
+	cancel()
+	timer := time.NewTimer(closeTimeout)
+	select {
+	case <-inst.tree.Done():
+		timer.Stop()
+	case <-timer.C:
+	}
+	killErr := inst.tree.Close()
+	<-inst.done
+	a.mu.Lock()
+	if killErr == nil && a.current == inst {
+		a.current = nil
+	}
+	if killErr == nil && a.leaseID == leaseID {
+		a.leaseID = ""
+	}
+	a.mu.Unlock()
+	var removeErr error
+	if killErr == nil {
+		removeErr = os.Remove(filepath.Join(inst.dir, "aru-ego.pid"))
+		if os.IsNotExist(removeErr) {
+			removeErr = nil
+		}
+	}
+	if closeErr != nil {
+		closeErr = errors.New("ego Browser.close failed")
+	}
+	return errors.Join(closeErr, killErr, removeErr)
+}
+
+func (a *Adapter) profileDir() string {
+	return filepath.Join(a.cfg.DataDir, ProfilesDir, a.cfg.Profile.Name)
+}
+
+func waitContext(ctx context.Context, d time.Duration) error {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
+	}
+}
+
+func copyTemplate(src, dst string) error {
+	info, err := os.Stat(src)
+	if err != nil || !info.IsDir() {
+		return errors.New("ego template directory missing")
+	}
+	return filepath.WalkDir(src, func(path string, entry os.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if path == src {
+			return os.MkdirAll(dst, 0o700)
+		}
+		if strings.HasPrefix(entry.Name(), "Singleton") {
+			if entry.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		rel, err := filepath.Rel(src, path)
+		if err != nil {
+			return err
+		}
+		target := filepath.Join(dst, rel)
+		info, err := entry.Info()
+		if err != nil {
+			return err
+		}
+		if entry.IsDir() {
+			return os.MkdirAll(target, info.Mode().Perm())
+		}
+		in, err := os.Open(path)
+		if err != nil {
+			return err
+		}
+		defer in.Close()
+		out, err := os.OpenFile(target, os.O_CREATE|os.O_EXCL|os.O_WRONLY, info.Mode().Perm())
+		if err != nil {
+			return err
+		}
+		_, copyErr := io.Copy(out, in)
+		closeErr := out.Close()
+		return errors.Join(copyErr, closeErr)
+	})
+}
+
+// streamCapture 保留 exec 同等的前 1 MiB，并将溢出字节写进租约目录。
+type streamCapture struct {
+	buffer     bytes.Buffer
+	file       *os.File
+	path       string
+	total      int64
+	overflowed bool
+}
+
+func (w *streamCapture) Write(p []byte) (int, error) {
+	w.total += int64(len(p))
+	const capBytes = 1 << 20
+	if w.file != nil {
+		_, err := w.file.Write(p)
+		return len(p), err
+	}
+	if int64(w.buffer.Len()+len(p)) <= capBytes {
+		return w.buffer.Write(p)
+	}
+	take := capBytes - w.buffer.Len()
+	_, _ = w.buffer.Write(p[:take])
+	if err := os.MkdirAll(filepath.Dir(w.path), 0o700); err != nil {
+		return 0, err
+	}
+	file, err := os.OpenFile(w.path, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
+	if err != nil {
+		return 0, err
+	}
+	w.file, w.overflowed = file, true
+	_, err = file.Write(p[take:])
+	return len(p), err
+}
+
+func (w *streamCapture) Close() error {
+	if w.file == nil {
+		return nil
+	}
+	err := w.file.Close()
+	w.file = nil
+	return err
+}
+
+func recoverOrphan(dir string) error {
+	return recoverOrphanProcess(dir)
+}
