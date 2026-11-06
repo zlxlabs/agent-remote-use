@@ -3,8 +3,7 @@ package decl
 import "github.com/zlxlabs/agent-remote-use/proto"
 
 var Declaration = proto.AdapterDecl{
-	Name:     "desktop",
-	Resource: "desktop",
+	Name: "desktop", Resource: "desktop", Schema: map[string]any{"type": "object", "properties": map[string]any{}, "additionalProperties": true},
 	Actions: []proto.ActionDecl{
 		{Name: "list-windows", Capability: "ui"},
 		{Name: "list-displays", Capability: "ui"},

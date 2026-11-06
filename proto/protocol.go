@@ -28,6 +28,7 @@ const (
 type AdapterDecl struct {
 	Name     string
 	Resource string
+	Schema   map[string]any
 	Actions  []ActionDecl
 }
 
