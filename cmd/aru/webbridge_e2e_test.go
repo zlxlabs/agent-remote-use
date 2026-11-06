@@ -120,9 +120,11 @@ func TestWebBridgeDaemonLossQuarantinesUntilAdminClear(t *testing.T) {
 			t.Fatalf("profile=%s call status=%s error=%s body=%s", profile, call.Status, call.Error, callRaw)
 		}
 		var received struct {
-			Command string `json:"command"`
+			Action  string `json:"action"`
 			Session string `json:"session"`
-			Files   string `json:"files"`
+			Args    struct {
+				Files string `json:"files"`
+			} `json:"args"`
 		}
 		body, err := os.ReadFile(captures[profile])
 		if err != nil {
@@ -131,14 +133,14 @@ func TestWebBridgeDaemonLossQuarantinesUntilAdminClear(t *testing.T) {
 		if err := json.Unmarshal([]byte(strings.TrimSpace(string(body))), &received); err != nil {
 			t.Fatalf("profile=%s actual POST /command body %s: %v", profile, body, err)
 		}
-		if received.Command != "upload" || received.Session != lease.LeaseID+":"+profile {
-			t.Fatalf("profile=%s producer payload command=%q session=%q", profile, received.Command, received.Session)
+		if received.Action != "upload" || received.Session != lease.LeaseID+":"+profile {
+			t.Fatalf("profile=%s producer payload action=%q session=%q", profile, received.Action, received.Session)
 		}
 		wantPath := filepath.Join(nodeDir, "leases", lease.LeaseID, "files", put.FileID, "upload.bin")
-		if received.Files != wantPath || !filepath.IsAbs(received.Files) {
-			t.Fatalf("profile=%s producer upload path=%q want %q", profile, received.Files, wantPath)
+		if received.Args.Files != wantPath || !filepath.IsAbs(received.Args.Files) {
+			t.Fatalf("profile=%s producer upload path=%q want %q", profile, received.Args.Files, wantPath)
 		}
-		got, err := os.ReadFile(received.Files)
+		got, err := os.ReadFile(received.Args.Files)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -183,6 +185,100 @@ func TestWebBridgeDaemonLossQuarantinesUntilAdminClear(t *testing.T) {
 	newLease := waitAvailableAgain(t, gwURL, agent.Token, "mac1", "browser:work")
 	runCLI(t, aruBin, "lease", "release", "--lease", newLease, "--gateway", gwURL, "--token", agent.Token)
 	runCLI(t, aruBin, "lease", "release", "--lease", leaseIDs["personal"], "--gateway", gwURL, "--token", agent.Token)
+}
+
+func TestWebBridgeDisconnectedExtensionDoesNotTakeNodeOffline(t *testing.T) {
+	dir := t.TempDir()
+	admin := strings.TrimSpace(string(runCLI(t, aruBin, "gateway", "init", "--data-dir", dir)))
+	gwURL := startGatewayProc(t, dir)
+	agent := mustAgentToken(t, gwURL, admin, "webbridge-liveness", "mac1:browser:work", "")
+	device := mustDeviceToken(t, gwURL, admin, "mac1")
+	fake := filepath.Join(t.TempDir(), "fake-webbridge")
+	if out, err := exec.Command("go", "build", "-o", fake, "../../testdata/fake_webbridge").CombinedOutput(); err != nil {
+		t.Fatalf("build fake WebBridge: %v\n%s", err, out)
+	}
+	nodeDir, capture, state := t.TempDir(), filepath.Join(t.TempDir(), "requests.jsonl"), filepath.Join(t.TempDir(), "extension")
+	screenshotPath := filepath.Join(t.TempDir(), "screenshot.png")
+	if err := os.WriteFile(state, []byte("false"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	config, err := json.Marshal(map[string]any{"profiles": []any{map[string]any{
+		"name": "work", "command": fake, "args": []string{"--capture", capture, "--extension-state", state, "--fail-action", "snapshot", "--screenshot-path", screenshotPath},
+	}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(nodeDir, "webbridge.json"), config, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	node := exec.Command(aruBin, "node", "run", "--gateway", gwURL, "--token", device, "--device", "mac1", "--data-dir", nodeDir)
+	startAndWait(t, node, "connected boot_id=")
+	waitCLIStatus(t, gwURL, admin, "mac1", "online")
+	metadata, err := os.ReadFile(capture + ".env")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var daemon struct {
+		Port string `json:"port"`
+	}
+	if err := json.Unmarshal(metadata, &daemon); err != nil {
+		t.Fatal(err)
+	}
+	badRequest, err := http.Post("http://127.0.0.1:"+daemon.Port+"/command", "application/json", strings.NewReader(`{"command":"screenshot","session":"legacy"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = badRequest.Body.Close()
+	if badRequest.StatusCode != http.StatusBadRequest {
+		t.Fatalf("fake WebBridge accepted legacy request shape: HTTP %d want 400", badRequest.StatusCode)
+	}
+	leaseRaw := runCLI(t, aruBin, "lease", "acquire", "--device", "mac1", "--browser", "work", "--gateway", gwURL, "--token", agent)
+	var lease struct {
+		LeaseID string `json:"lease_id"`
+	}
+	if err := json.Unmarshal(leaseRaw, &lease); err != nil {
+		t.Fatal(err, string(leaseRaw))
+	}
+	call := func(id, tool, params string) []byte {
+		return runCLI(t, aruBin, "call", "--lease", lease.LeaseID, "--resource", "browser:work", "--tool", tool, "--params", params, "--call-id", id, "--gateway", gwURL, "--token", agent)
+	}
+	var unavailable struct{ Status, Error string }
+	if err := json.Unmarshal(call("c_disconnected", "screenshot", `{}`), &unavailable); err != nil || unavailable.Status != "FAILED" || !strings.Contains(unavailable.Error, "TOOL_UNAVAILABLE") || !strings.Contains(unavailable.Error, "extension is not connected") {
+		t.Fatalf("disconnected call status=%q error=%q decode=%v", unavailable.Status, unavailable.Error, err)
+	}
+	if _, err := os.Stat(capture); !os.IsNotExist(err) {
+		t.Fatalf("disconnected call reached upstream: %v", err)
+	}
+	if err := os.WriteFile(state, []byte("true"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var connected struct {
+		Status string `json:"status"`
+		Result struct {
+			Data struct {
+				Path string `json:"path"`
+			} `json:"data"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(call("c_connected", "screenshot", `{}`), &connected); err != nil || connected.Status != "SUCCEEDED" || !strings.HasPrefix(connected.Result.Data.Path, "f_") {
+		t.Fatalf("connected screenshot status=%q path=%q decode=%v", connected.Status, connected.Result.Data.Path, err)
+	}
+	body, err := os.ReadFile(capture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var request struct {
+		Action  string                     `json:"action"`
+		Args    map[string]json.RawMessage `json:"args"`
+		Session string                     `json:"session"`
+	}
+	if err := json.Unmarshal([]byte(strings.TrimSpace(string(body))), &request); err != nil || request.Action != "screenshot" || request.Args == nil || len(request.Args) != 0 || request.Session != lease.LeaseID+":work" {
+		t.Fatalf("actual POST /command payload=%s decode=%v", body, err)
+	}
+	var upstreamFailure struct{ Status, Error string }
+	if err := json.Unmarshal(call("c_upstream_failure", "snapshot", `{}`), &upstreamFailure); err != nil || upstreamFailure.Status != "FAILED" || !strings.Contains(upstreamFailure.Error, "FAKE_UPSTREAM_FAILURE") || strings.Count(upstreamFailure.Error, "x") != 256 {
+		t.Fatalf("upstream failure status=%q error=%q decode=%v", upstreamFailure.Status, upstreamFailure.Error, err)
+	}
 }
 
 func waitWebBridgeResourceState(t *testing.T, gwURL, admin, device, resource, want string) {

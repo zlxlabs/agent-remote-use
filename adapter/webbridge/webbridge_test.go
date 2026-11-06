@@ -1,6 +1,7 @@
 package webbridge
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -67,7 +68,13 @@ func TestWebBridgeFileFieldDeclarations(t *testing.T) {
 			t.Errorf("%s must be declared abortable, action=%+v found=%v", name, action, ok)
 		}
 	}
-	for _, action := range []string{"attach_tab", "list_browser_tabs", "cdp"} {
+	for _, name := range []string{"fill", "send_keys", "snapshot", "read_page", "find", "find_tab", "list_tabs"} {
+		action, ok := declaredAction(name)
+		if !ok || action.Capability != "ui" {
+			t.Errorf("%s declaration=%+v found=%v; want ui action", name, action, ok)
+		}
+	}
+	for _, action := range []string{"type", "press", "attach_tab", "list_browser_tabs", "cdp", "network", "close_tab"} {
 		if _, ok := declaredAction(action); ok {
 			t.Errorf("action %q must not be declared", action)
 		}
@@ -139,26 +146,31 @@ func TestNavigateRejectsUnsafeURLs(t *testing.T) {
 	}
 }
 
-func TestProbeUsesStatusExtensionConnection(t *testing.T) {
+func TestDaemonLivenessAndExtensionHealthAreSeparate(t *testing.T) {
 	for _, tc := range []struct {
+		running   bool
 		connected bool
-		wantReady bool
 	}{
-		{connected: true, wantReady: true},
-		{connected: false, wantReady: false},
+		{running: true, connected: false},
+		{running: true, connected: true},
+		{running: false, connected: false},
+		{running: false, connected: true},
 	} {
-		t.Run(fmt.Sprintf("connected=%t", tc.connected), func(t *testing.T) {
+		t.Run(fmt.Sprintf("running=%t_connected=%t", tc.running, tc.connected), func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path != "/status" {
 					http.NotFound(w, r)
 					return
 				}
 				w.Header().Set("Content-Type", "application/json")
-				_, _ = fmt.Fprintf(w, `{"extension_connected":%t}`, tc.connected)
+				_, _ = fmt.Fprintf(w, `{"extension_connected":%t,"extension_id":"","extension_version":"","port":10187,"running":%t,"skills":[],"tab_id_arg":true,"uptime_seconds":1,"version":"v2.0.32"}`, tc.connected, tc.running)
 			}))
 			defer server.Close()
 			port := server.Listener.Addr().(*net.TCPAddr).Port
-			adapter, err := New(Config{DataDir: t.TempDir(), Profile: Profile{Name: "work", Port: port, Command: "unused"}, Client: server.Client()})
+			adapter, err := New(Config{
+				DataDir: t.TempDir(), Profile: Profile{Name: "work", Port: port, Command: "unused"}, Client: server.Client(),
+				ReadyTimeout: 5 * time.Millisecond, ReadyPollEvery: time.Millisecond,
+			})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -166,10 +178,20 @@ func TestProbeUsesStatusExtensionConnection(t *testing.T) {
 			adapter.cmd = &exec.Cmd{Process: &os.Process{Pid: os.Getpid()}}
 			adapter.port = port
 			adapter.exited = make(chan struct{})
+			adapter.started, adapter.startedOnce = true, true
 			adapter.mu.Unlock()
-			err = adapter.probe()
-			if gotReady := err == nil; gotReady != tc.wantReady {
-				t.Fatalf("probe ready=%t error=%v want ready=%t", gotReady, err, tc.wantReady)
+
+			readyErr := adapter.waitReady()
+			if gotReady, wantReady := readyErr == nil, tc.running; gotReady != wantReady {
+				t.Fatalf("waitReady ready=%t error=%v want ready=%t", gotReady, readyErr, wantReady)
+			}
+			healthErr := adapter.Health()
+			wantHealthy := tc.running && tc.connected
+			if gotHealthy := healthErr == nil; gotHealthy != wantHealthy {
+				t.Fatalf("Health healthy=%t error=%v want healthy=%t", gotHealthy, healthErr, wantHealthy)
+			}
+			if !wantHealthy && !proto.Is(healthErr, proto.TOOL_UNAVAILABLE) {
+				t.Fatalf("Health error=%v want TOOL_UNAVAILABLE", healthErr)
 			}
 		})
 	}
@@ -206,18 +228,42 @@ func TestAdapterPostsActualCommandPayloadToProfileDaemon(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var received map[string]json.RawMessage
+	var received struct {
+		Action  string                     `json:"action"`
+		Args    map[string]json.RawMessage `json:"args"`
+		Session string                     `json:"session"`
+	}
 	if err := json.Unmarshal(body, &received); err != nil {
 		t.Fatalf("actual POST /command body=%s: %v", body, err)
 	}
-	var command, session, files string
-	for key, dst := range map[string]*string{"command": &command, "session": &session, "files": &files} {
-		if err := json.Unmarshal(received[key], dst); err != nil {
-			t.Fatalf("body field %s: %v", key, err)
-		}
+	if received.Action != "upload" || received.Session != "L1:work" {
+		t.Fatalf("actual upstream body action=%q session=%q want action=upload session=L1:work", received.Action, received.Session)
 	}
-	if command != "upload" || session != "L1:work" || files != "/lease/L1/file.bin" {
-		t.Fatalf("actual upstream body command=%q session=%q files=%q", command, session, files)
+	var files string
+	if err := json.Unmarshal(received.Args["files"], &files); err != nil {
+		t.Fatalf("body args.files: %v", err)
+	}
+	if files != "/lease/L1/file.bin" {
+		t.Fatalf("actual upstream args.files=%q want /lease/L1/file.bin", files)
+	}
+	if _, ok := received.Args["session"]; ok {
+		t.Fatal("session leaked into upstream args")
+	}
+	addr, err := adapter.address()
+	if err != nil {
+		t.Fatal(err)
+	}
+	badRequest, err := http.NewRequest(http.MethodPost, addr+"/command", bytes.NewReader([]byte(`{"command":"upload","session":"L1:work"}`)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	badResponse, err := adapter.client.Do(badRequest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = badResponse.Body.Close()
+	if badResponse.StatusCode != http.StatusBadRequest {
+		t.Fatalf("fake upstream accepted legacy request shape: HTTP %d want 400", badResponse.StatusCode)
 	}
 	if _, err := adapter.Invoke("attach_tab", params); !proto.Is(err, proto.BAD_REQUEST) {
 		t.Fatalf("undeclared attach_tab error=%v want BAD_REQUEST", err)
@@ -227,6 +273,37 @@ func TestAdapterPostsActualCommandPayloadToProfileDaemon(t *testing.T) {
 	}
 	if _, err := adapter.Invoke("cdp", params); !proto.Is(err, proto.BAD_REQUEST) {
 		t.Fatalf("undeclared cdp error=%v want BAD_REQUEST", err)
+	}
+}
+
+func TestInvokeFailsOnFalseOrMissingUpstreamOK(t *testing.T) {
+	capture := filepath.Join(t.TempDir(), "request.json")
+	t.Setenv("ARU_TEST_WEBBRIDGE_HELPER", "1")
+	t.Setenv("ARU_TEST_WEBBRIDGE_CAPTURE", capture)
+	t.Setenv("ARU_TEST_WEBBRIDGE_FAIL_ACTION", "snapshot")
+	t.Setenv("ARU_TEST_WEBBRIDGE_MISSING_OK_ACTION", "find")
+	t.Setenv("ARU_TEST_WEBBRIDGE_ERROR_MESSAGE", strings.Repeat("x", 512))
+	adapter, err := New(Config{DataDir: t.TempDir(), Profile: Profile{Name: "work", Port: 0, Command: os.Args[0], Args: []string{"-test.run=^TestWebBridgeFakeDaemonProcess$"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := adapter.Close(); err != nil {
+			t.Errorf("stop fake WebBridge: %v", err)
+		}
+	})
+	for _, tc := range []struct{ tool, want string }{{"snapshot", "FAKE_UPSTREAM_FAILURE"}, {"find", "missing ok"}} {
+		params, err := BindSession([]byte(`{}`), "L1", "work")
+		if err != nil {
+			t.Fatal(err)
+		}
+		result, err := adapter.Invoke(tc.tool, params)
+		if result != nil || !proto.Is(err, proto.INTERNAL) || !strings.Contains(err.Error(), tc.want) {
+			t.Fatalf("Invoke(%s) result=%s error=%v; want INTERNAL containing %q", tc.tool, result, err, tc.want)
+		}
+		if tc.tool == "snapshot" && (!strings.Contains(err.Error(), strings.Repeat("x", 256)+"…") || strings.Contains(err.Error(), strings.Repeat("x", 257))) {
+			t.Fatalf("upstream message was not truncated: %q", err)
+		}
 	}
 }
 
@@ -314,7 +391,7 @@ func TestWebBridgeFakeDaemonProcess(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /status", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"extension_connected":true}`))
+		_, _ = w.Write([]byte(`{"extension_connected":true,"extension_id":"","extension_version":"","port":10187,"running":true,"skills":[],"tab_id_arg":true,"uptime_seconds":1,"version":"v2.0.32"}`))
 	})
 	mux.HandleFunc("POST /command", func(w http.ResponseWriter, r *http.Request) {
 		defer r.Body.Close()
@@ -322,16 +399,35 @@ func TestWebBridgeFakeDaemonProcess(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if os.Getenv("ARU_TEST_WEBBRIDGE_REJECT_CLOSE") == "1" && strings.Contains(string(body), `"command":"close_session"`) {
-			w.WriteHeader(http.StatusInternalServerError)
-			_, _ = w.Write([]byte(`{"error":"close_session rejected by test daemon"}`))
+		var request struct {
+			Action  string                     `json:"action"`
+			Args    map[string]json.RawMessage `json:"args"`
+			Session string                     `json:"session"`
+		}
+		decoder := json.NewDecoder(bytes.NewReader(body))
+		decoder.DisallowUnknownFields()
+		if err := decoder.Decode(&request); err != nil || request.Action == "" || request.Args == nil || request.Session == "" {
+			http.Error(w, "invalid WebBridge command", http.StatusBadRequest)
 			return
 		}
 		if err := os.WriteFile(capture, body, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(`{"ok":true}`))
+		w.Header().Set("Content-Type", "application/json")
+		if os.Getenv("ARU_TEST_WEBBRIDGE_REJECT_CLOSE") == "1" && request.Action == "close_session" {
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": map[string]string{"code": "FAKE_CLOSE_FAILURE", "message": "close_session rejected by fake daemon"}})
+			return
+		}
+		if request.Action == os.Getenv("ARU_TEST_WEBBRIDGE_FAIL_ACTION") {
+			message := os.Getenv("ARU_TEST_WEBBRIDGE_ERROR_MESSAGE")
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": map[string]string{"code": "FAKE_UPSTREAM_FAILURE", "message": message}})
+			return
+		}
+		if request.Action == os.Getenv("ARU_TEST_WEBBRIDGE_MISSING_OK_ACTION") {
+			_, _ = io.WriteString(w, `{"data":{"success":true}}`)
+			return
+		}
+		_, _ = io.WriteString(w, `{"ok":true,"data":{"success":true}}`)
 	})
 	if err := http.ListenAndServe("127.0.0.1:"+port, mux); err != nil {
 		t.Fatal(err)
