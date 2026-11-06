@@ -3,8 +3,7 @@ package decl
 import "github.com/zlxlabs/agent-remote-use/proto"
 
 var Declaration = proto.AdapterDecl{
-	Name:     "echo",
-	Resource: "echo",
+	Name: "echo", Resource: "echo", Schema: map[string]any{"type": "object", "properties": map[string]any{}, "additionalProperties": true},
 	Actions: []proto.ActionDecl{{
 		Name:       "echo",
 		Capability: "ui",

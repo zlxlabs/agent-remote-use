@@ -5,8 +5,7 @@ import "github.com/zlxlabs/agent-remote-use/proto"
 // Declaration uses a resource template; the gateway matches browser:<profile>
 // against this shared action contract.
 var Declaration = proto.AdapterDecl{
-	Name:     "webbridge",
-	Resource: "browser:*",
+	Name: "webbridge", Resource: "browser:*", Schema: map[string]any{"type": "object", "properties": map[string]any{}, "additionalProperties": true},
 	Actions: []proto.ActionDecl{
 		{Name: "navigate", Capability: "ui"},
 		{Name: "click", Capability: "ui"},

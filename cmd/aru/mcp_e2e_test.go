@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"io"
 	"os"
@@ -49,7 +50,7 @@ func startMCP(t *testing.T, gw, token string) *mcpClient {
 	return &mcpClient{stdin: stdin, stdout: sc}
 }
 
-func (c *mcpClient) send(t *testing.T, method string, params any) map[string]json.RawMessage {
+func (c *mcpClient) sendBytes(t *testing.T, method string, params any) []byte {
 	t.Helper()
 	c.nextID++
 	req := map[string]any{"jsonrpc": "2.0", "id": c.nextID, "method": method}
@@ -62,12 +63,18 @@ func (c *mcpClient) send(t *testing.T, method string, params any) map[string]jso
 	if !c.stdout.Scan() {
 		t.Fatalf("mcp eof method=%s err=%v", method, c.stdout.Err())
 	}
+	return append([]byte(nil), c.stdout.Bytes()...)
+}
+
+func (c *mcpClient) send(t *testing.T, method string, params any) map[string]json.RawMessage {
+	t.Helper()
+	raw := c.sendBytes(t, method, params)
 	var resp map[string]json.RawMessage
-	if err := json.Unmarshal(c.stdout.Bytes(), &resp); err != nil {
-		t.Fatal(err, c.stdout.Text())
+	if err := json.Unmarshal(raw, &resp); err != nil {
+		t.Fatal(err, string(raw))
 	}
-	if raw, ok := resp["error"]; ok && len(raw) > 0 && string(raw) != "null" {
-		t.Fatalf("rpc error method=%s body=%s", method, c.stdout.Text())
+	if body, ok := resp["error"]; ok && len(body) > 0 && string(body) != "null" {
+		t.Fatalf("rpc error method=%s body=%s", method, raw)
 	}
 	return resp
 }
@@ -80,9 +87,27 @@ func (c *mcpClient) notify(t *testing.T, method string) {
 	}
 }
 
-func (c *mcpClient) callTool(t *testing.T, name string, args map[string]any) string {
+func (c *mcpClient) callToolBytes(t *testing.T, name string, args map[string]any) []byte {
 	t.Helper()
-	resp := c.send(t, "tools/call", map[string]any{"name": name, "arguments": args})
+	raw := c.sendBytes(t, "tools/call", map[string]any{"name": name, "arguments": args})
+	if !bytes.Contains(raw, []byte(`"jsonrpc":"2.0"`)) {
+		t.Fatalf("tools/call response is not JSON-RPC: %s", raw)
+	}
+	return raw
+}
+
+func (c *mcpClient) callTool(t *testing.T, name string, args map[string]any) string {
+	text, _ := c.callToolWithBytes(t, name, args)
+	return text
+}
+
+func (c *mcpClient) callToolWithBytes(t *testing.T, name string, args map[string]any) (string, []byte) {
+	t.Helper()
+	raw := c.callToolBytes(t, name, args)
+	var resp map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &resp); err != nil {
+		t.Fatal(err, string(raw))
+	}
 	var result struct {
 		Content []struct {
 			Type string `json:"type"`
@@ -99,7 +124,19 @@ func (c *mcpClient) callTool(t *testing.T, name string, args map[string]any) str
 	if len(result.Content) == 0 {
 		t.Fatalf("tool %s empty content", name)
 	}
-	return result.Content[0].Text
+	return result.Content[0].Text, raw
+}
+
+func mcpFilePut(t *testing.T, mcp *mcpClient, path, leaseID string) string {
+	t.Helper()
+	text := mcp.callTool(t, "file_put", map[string]any{"path": path, "lease": leaseID, "resource": "echo"})
+	var out struct {
+		FileID string `json:"file_id"`
+	}
+	if err := json.Unmarshal([]byte(text), &out); err != nil || out.FileID == "" {
+		t.Fatalf("file_put response=%s decode=%v", text, err)
+	}
+	return out.FileID
 }
 
 func TestE2EMCPAcquireCallRelease(t *testing.T) {
@@ -166,6 +203,68 @@ func TestE2EMCPAcquireCallRelease(t *testing.T) {
 		t.Fatalf("empty lease_id body=%s", leaseText)
 	}
 
+	png := []byte("\x89PNG\r\n\x1a\n")
+	imagePath, plainPath := filepath.Join(t.TempDir(), "image.png"), filepath.Join(t.TempDir(), "notes.txt")
+	plain := []byte("file-get non-image payload")
+	if err := os.WriteFile(imagePath, png, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(plainPath, plain, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	imageID, plainID := mcpFilePut(t, mcp, imagePath, leaseOut.LeaseID), mcpFilePut(t, mcp, plainPath, leaseOut.LeaseID)
+	imageResponse := mcp.callToolBytes(t, "file_get", map[string]any{"id": imageID})
+	if !bytes.Contains(imageResponse, []byte(`"type":"image"`)) || !bytes.Contains(imageResponse, []byte(`"mimeType":"image/png"`)) || !bytes.Contains(imageResponse, []byte(`"data":"`+base64.StdEncoding.EncodeToString(png)+`"`)) {
+		t.Fatalf("file_get image JSON-RPC response bytes=%s", imageResponse)
+	}
+	localPath, plainResponse := mcp.callToolWithBytes(t, "file_get", map[string]any{"id": plainID})
+	if !bytes.Contains(plainResponse, []byte(localPath)) {
+		t.Fatalf("file_get path absent from JSON-RPC bytes: %s", plainResponse)
+	}
+	if !filepath.IsAbs(localPath) || strings.Contains(filepath.ToSlash(localPath), "../") {
+		t.Fatalf("unsafe file_get path %q", localPath)
+	}
+	got, err := os.ReadFile(localPath)
+	if err != nil || !bytes.Equal(got, plain) {
+		t.Fatalf("file_get disk bytes=%q want=%q err=%v", got, plain, err)
+	}
+	if err := os.Remove(localPath); err != nil {
+		t.Fatal(err)
+	}
+	large := append(bytes.Clone(png), bytes.Repeat([]byte("x"), 5<<20)...)
+	largePath := filepath.Join(t.TempDir(), "large.png")
+	if err := os.WriteFile(largePath, large, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	largeID := mcpFilePut(t, mcp, largePath, leaseOut.LeaseID)
+	largeLocal, largeResponse := mcp.callToolWithBytes(t, "file_get", map[string]any{"id": largeID})
+	if !filepath.IsAbs(largeLocal) || !bytes.Contains(largeResponse, []byte(largeLocal)) {
+		t.Fatalf("oversized image response=%s", largeResponse)
+	}
+	largeBytes, err := os.ReadFile(largeLocal)
+	if err != nil || !bytes.Equal(largeBytes, large) {
+		t.Fatalf("oversized image bytes=%d want=%d err=%v", len(largeBytes), len(large), err)
+	}
+	if err := os.Remove(largeLocal); err != nil {
+		t.Fatal(err)
+	}
+	toolsResponse := mcp.callToolBytes(t, "device_tools", map[string]any{"device": "mac1", "resource": "echo"})
+	if !bytes.Contains(toolsResponse, []byte(`\"name\":\"echo\"`)) || !bytes.Contains(toolsResponse, []byte(`\"input_schema\"`)) {
+		t.Fatalf("device_tools response=%s", toolsResponse)
+	}
+	deniedTools := mcp.callToolBytes(t, "device_tools", map[string]any{"device": "mac1", "resource": "desktop"})
+	if !bytes.Contains(deniedTools, []byte(`"isError":true`)) || !bytes.Contains(deniedTools, []byte("UNAUTHORIZED")) {
+		t.Fatalf("device_tools exposed unauthorized resource: %s", deniedTools)
+	}
+	outDir := filepath.Join(t.TempDir(), "evidence")
+	evidenceResponse := mcp.callToolBytes(t, "evidence_export", map[string]any{"lease": leaseOut.LeaseID, "out": outDir})
+	if !bytes.Contains(evidenceResponse, []byte(`\"lease\":\"`+leaseOut.LeaseID+`\"`)) {
+		t.Fatalf("evidence_export response=%s", evidenceResponse)
+	}
+	if _, err := os.Stat(filepath.Join(outDir, "evidence.json")); err != nil {
+		t.Fatalf("evidence not written: %v", err)
+	}
+
 	callText := mcp.callTool(t, "device_call", map[string]any{
 		"lease":    leaseOut.LeaseID,
 		"resource": "echo",
@@ -221,9 +320,7 @@ func TestE2EMCPAcquireCallRelease(t *testing.T) {
 	}
 }
 
-// MCP 的 device_exec 长调用：真实 MCP 进程经网关和节点启动真实子进程，
-// 立即返回调用 ID，call_result 轮询到终态。改坏 deviceExecMCP 的 wait=false
-// 组装或 MCP 工具映射会红。
+// MCP device_exec uses a real stdio process, gateway and node; it returns a call ID before completion.
 func TestE2EMCPDeviceExecLongCall(t *testing.T) {
 	dir := t.TempDir()
 	admin := strings.TrimSpace(string(runCLI(t, aruBin, "gateway", "init", "--data-dir", dir)))

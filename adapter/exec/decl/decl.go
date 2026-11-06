@@ -6,8 +6,7 @@ import "github.com/zlxlabs/agent-remote-use/proto"
 // 租约上（节点 authorize 阶段校验，设计适配器表「桌面（必须持有桌面租约）」）。
 // 能力分级里 exec 默认关：网关校验令牌 capabilities，节点校验设备配置。
 var Declaration = proto.AdapterDecl{
-	Name:     "exec",
-	Resource: "exec",
+	Name: "exec", Resource: "exec", Schema: map[string]any{"type": "object", "properties": map[string]any{}, "additionalProperties": true},
 	Actions: []proto.ActionDecl{{
 		Name:       "exec",
 		Capability: "exec",
