@@ -152,10 +152,20 @@ func (g *Gateway) applyReclaimResult(msg proto.WSMessage) {
 		proto.Log("-", msg.LeaseID, msg.Device, "reclaim_result missing status")
 		return
 	}
+	failedResources := make(map[string]struct{}, len(msg.FailedResources))
+	for _, r := range msg.FailedResources {
+		failedResources[r] = struct{}{}
+	}
 	if msg.Op == proto.ReclaimRevalidate {
 		for _, r := range msg.Resources {
 			switch msg.Status {
 			case proto.ReclaimOK:
+				if _, failed := failedResources[r]; failed {
+					if err := g.setResourceState(msg.Device, r, lease.StateQuarantined); err != nil {
+						proto.Log("-", msg.LeaseID, msg.Device, "revalidate quarantine: "+err.Error())
+					}
+					continue
+				}
 				if _, err := g.db.Exec(`DELETE FROM resource_states WHERE device = ? AND resource = ? AND state = ?`,
 					msg.Device, r, lease.StateDraining); err != nil {
 					proto.Log("-", msg.LeaseID, msg.Device, "revalidate restore: "+err.Error())
@@ -177,6 +187,12 @@ func (g *Gateway) applyReclaimResult(msg proto.WSMessage) {
 		for _, r := range msg.Resources {
 			switch msg.Status {
 			case proto.ReclaimOK:
+				if _, failed := failedResources[r]; failed {
+					if err := g.setResourceState(msg.Device, r, lease.StateQuarantined); err != nil {
+						proto.Log("-", "", msg.Device, "clear quarantine: "+err.Error())
+					}
+					continue
+				}
 				if err := g.clearResourceState(msg.Device, r); err != nil {
 					proto.Log("-", "", msg.Device, "clear restore: "+err.Error())
 				}
@@ -244,10 +260,6 @@ func (g *Gateway) applyReclaimResult(msg proto.WSMessage) {
 				resources = append(resources, r.Name)
 			}
 		}
-	}
-	failedResources := make(map[string]struct{}, len(msg.FailedResources))
-	for _, r := range msg.FailedResources {
-		failedResources[r] = struct{}{}
 	}
 	switch msg.Status {
 	case proto.ReclaimOK:
