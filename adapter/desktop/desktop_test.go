@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -157,6 +158,40 @@ func TestParseWindowIDsRealAgentDesktopOutput(t *testing.T) {
 	}
 	if len(ids) != 1 || ids[0] != "window-1" {
 		t.Fatalf("window IDs = %v, want [window-1]", ids)
+	}
+}
+
+func TestRunBuildsPlatformCommand(t *testing.T) {
+	bin := `C:\Program Files\Agent Tools\agent-desktop.exe`
+	argv := []string{"list-windows", "--window-id", "window with spaces"}
+	cases := []struct {
+		name    string
+		goos    string
+		wantBin string
+		wantArg []string
+	}{
+		{name: "darwin", goos: "darwin", wantBin: "/bin/zsh", wantArg: []string{"-c", `exec "$0" "$@"`, bin, "list-windows", "--window-id", "window with spaces"}},
+		{name: "windows", goos: "windows", wantBin: bin, wantArg: argv},
+		{name: "linux", goos: "linux", wantBin: bin, wantArg: argv},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			a := New(Config{Bin: bin})
+			a.goos = func() string { return tc.goos }
+			var gotBin string
+			var gotArg []string
+			a.execer = func(bin string, args []string) ([]byte, error) {
+				gotBin = bin
+				gotArg = append([]string(nil), args...)
+				return nil, nil
+			}
+			if _, err := a.run(bin, argv); err != nil {
+				t.Fatal(err)
+			}
+			if gotBin != tc.wantBin || !reflect.DeepEqual(gotArg, tc.wantArg) {
+				t.Fatalf("command = (%q, %#v), want (%q, %#v)", gotBin, gotArg, tc.wantBin, tc.wantArg)
+			}
+		})
 	}
 }
 
