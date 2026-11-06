@@ -53,7 +53,7 @@ aru admin token create --kind agent --user agent-a --resources mac1:desktop,mac1
 
 ## Mac 节点
 
-下载匹配架构的 `aru_<version>_darwin_<arch>`、`aru-node.zsh`、plist；从上游安装 `agent-desktop` 到节点数据目录的 `bin/agent-desktop`。使用真实固定路径，不用软链：macOS 隐私权限绑定实际二进制路径。创建用户数据目录和 LaunchAgent 目录，把 aru 安装为 `$HOME/Library/Application Support/aru/aru`、agent-desktop 安装为 `$HOME/Library/Application Support/aru/data/bin/agent-desktop`，脚本、plist 放入 `$HOME/Library/LaunchAgents/`；在 plist 中把 `__ARU_BIN__`、`__ARU_ZSH_SCRIPT__`、`__ARU_GATEWAY__`、`__ARU_TOKEN__`、`__ARU_DEVICE__`、`__ARU_DATA_DIR__` 替换为实际绝对路径、网关、节点令牌、设备名和数据目录，并限制 plist 仅当前用户可读。`ARU_DATA_DIR` 示例为 `$HOME/Library/Application Support/aru/data`。复制文件并在当前登录用户的桌面会话加载：
+下载匹配架构的 `aru_<version>_darwin_<arch>`、`aru-node.zsh`、plist；从上游安装 `agent-desktop` 到节点数据目录的 `bin/agent-desktop`。使用真实固定路径，不用软链：macOS 隐私权限绑定实际二进制路径。创建用户数据目录和 LaunchAgent 目录，把 aru 安装为 `$HOME/Library/Application Support/aru/aru`、agent-desktop 安装为 `$HOME/Library/Application Support/aru/data/bin/agent-desktop`，`aru-node.zsh` 放在 `$HOME/Library/Application Support/aru/`，plist 放入 `$HOME/Library/LaunchAgents/`；在 plist 中把 `__ARU_BIN__`、`__ARU_ZSH_SCRIPT__`、`__ARU_GATEWAY__`、`__ARU_TOKEN__`、`__ARU_DEVICE__`、`__ARU_DATA_DIR__` 替换为实际绝对路径、网关、节点令牌、设备名和数据目录，并限制 plist 仅当前用户可读。`ARU_DATA_DIR` 示例为 `$HOME/Library/Application Support/aru/data`。复制文件并在当前登录用户的桌面会话加载：
 
 ```sh
 VERSION=0.1.0
