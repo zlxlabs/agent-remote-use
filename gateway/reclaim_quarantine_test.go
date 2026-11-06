@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"net/http"
 	"strings"
@@ -83,6 +84,19 @@ func TestRevalidateResultCannotClearQuarantine(t *testing.T) {
 	if err := h.g.setResourceState("mac1", "desktop", lease.StateDraining); err != nil {
 		t.Fatal(err)
 	}
+	assertQuarantined := func() {
+		t.Helper()
+		var state string
+		err := h.g.db.QueryRow(`SELECT state FROM resource_states WHERE device = ? AND resource = ?`, "mac1", "desktop").Scan(&state)
+		if err == sql.ErrNoRows {
+			state = lease.StateAvailable
+		} else if err != nil {
+			t.Fatal(err)
+		}
+		if state != lease.StateQuarantined {
+			t.Fatalf("resource state=%q want=%q", state, lease.StateQuarantined)
+		}
+	}
 	h.g.revalidateDraining("mac1")
 	_, payload, err := conn.Read(ctx)
 	if err != nil {
@@ -100,14 +114,14 @@ func TestRevalidateResultCannotClearQuarantine(t *testing.T) {
 		Type: proto.WSReclaimResult, Op: proto.ReclaimRestart, LeaseID: leaseID,
 		Device: "mac1", Resources: []string{"desktop"}, Status: proto.ReclaimOK,
 	})
-	assertResourceQuarantined(t, h, "mac1", "desktop")
+	assertQuarantined()
 
 	// 先发出的重验结果晚到，不得覆盖回收结果建立的隔离。
 	h.g.applyReclaimResult(proto.WSMessage{
 		Type: proto.WSReclaimResult, Op: proto.ReclaimRevalidate, LeaseID: leaseID,
 		Device: "mac1", Resources: []string{"desktop"}, Status: proto.ReclaimOK,
 	})
-	assertResourceQuarantined(t, h, "mac1", "desktop")
+	assertQuarantined()
 
 	// 只有人工 clear 的结果才能解除隔离。
 	h.g.applyReclaimResult(proto.WSMessage{
