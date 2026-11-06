@@ -2,13 +2,18 @@
 param(
     [Parameter(Mandatory = $true)][string]$Gateway,
     [Parameter(Mandatory = $true)][string]$Device,
-    [Parameter(Mandatory = $true)][string]$TokenFile
+    [Parameter(Mandatory = $true)][string]$TokenFile,
+    [Parameter(Mandatory = $true)][string]$AgentDesktopExe,
+    [switch]$AllowExec
 )
 
 $ErrorActionPreference = 'Stop'
 $installDir = Join-Path $env:USERPROFILE 'aru'
 New-Item -ItemType Directory -Path $installDir -Force | Out-Null
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'aru.exe') -Destination (Join-Path $installDir 'aru.exe') -Force
+$binDir = Join-Path $installDir 'bin'
+New-Item -ItemType Directory -Path $binDir -Force | Out-Null
+Copy-Item -LiteralPath $AgentDesktopExe -Destination (Join-Path $binDir 'agent-desktop-win32-x64.exe') -Force
 
 $configPath = Join-Path $installDir 'node-config.json'
 $config = [ordered]@{
@@ -16,6 +21,7 @@ $config = [ordered]@{
     Device = $Device
     TokenFile = (Resolve-Path -LiteralPath $TokenFile).Path
     DataDir = Join-Path $installDir 'data'
+    AllowExec = [bool]$AllowExec
 } | ConvertTo-Json
 Set-Content -LiteralPath $configPath -Value $config -Encoding UTF8
 
@@ -37,7 +43,12 @@ $token = [System.Net.NetworkCredential]::new('', $secureToken).Password
 $env:ARU_TOKEN = $token
 $aru = Join-Path $PSScriptRoot 'aru.exe'
 $log = Join-Path $PSScriptRoot 'node.log'
-& $aru node run --gateway $config.Gateway --device $config.Device --data-dir $config.DataDir *>> $log
+$allowExecArgs = ''
+if ($config.AllowExec) {
+    $allowExecArgs = ' --allow-exec'
+}
+$command = '"{0}" node run --gateway "{1}" --device "{2}" --data-dir "{3}"{4} >> "{5}" 2>&1' -f $aru, $config.Gateway, $config.Device, $config.DataDir, $allowExecArgs, $log
+& $env:ComSpec /d /s /c $command
 exit $LASTEXITCODE
 '@
 Set-Content -LiteralPath $runScript -Value $startScript -Encoding UTF8
@@ -50,3 +61,4 @@ $taskPrincipal = New-ScheduledTaskPrincipal -UserId $identity -LogonType Interac
 $s = New-ScheduledTaskSettingsSet
 $s.ExecutionTimeLimit = 'PT0S'
 Register-ScheduledTask -TaskName $taskName -Action $taskAction -Trigger $taskTrigger -Principal $taskPrincipal -Settings $s -Force | Out-Null
+Start-ScheduledTask -TaskName $taskName

@@ -15,8 +15,9 @@ aru call --lease <id> --resource echo --tool echo --params '{"message":"hi"}' --
 aru lease release --lease <id> --gateway http://127.0.0.1:8080 --token <agent>
 ```
 
-Windows 节点（`aru.exe` 与脚本放在同一目录）：`.\install-node.ps1 -Gateway http://127.0.0.1:8080 -Device win1 -TokenFile C:\path\node-token.txt`。
+Windows 节点（`aru.exe` 与脚本放在同一目录）：`.\install-node.ps1 -Gateway http://127.0.0.1:8080 -Device win1 -TokenFile C:\path\node-token.txt -AgentDesktopExe C:\path\agent-desktop-win32-x64.exe`。
 任务在当前用户交互登录时启动；令牌文件首次读取后删除，日志追加到 `%USERPROFILE%\aru\node.log`。
+需要启用进程执行能力时再加 `-AllowExec`。
 
 网关的 `--listen` 和 `--data-dir` 必须显式给出，没有默认值。
 

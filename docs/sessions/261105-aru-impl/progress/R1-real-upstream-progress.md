@@ -83,3 +83,10 @@
 - 本段结论：`Doctor` 使用独立 `DoctorHealth`，在 list-windows 和 screenshot 通过后再对首个窗口运行 `snapshot --window-id`；snapshot 失败映射 `permission_missing`。周期 `Health` 仍只运行原来的两个命令。
 - 关键决策与已否决方案：不把 snapshot 放入周期探活，避免每 5 秒增加设备负担；doctor 保持单次深度检查。
 - 下一步唯一动作：处理真实 screenshot 响应的 `data.path` 并验证文件回传 E2E。
+
+## 2026-11-06 Windows 安装脚本真机问题修订
+
+- 当前阶段：implementing
+- 本段结论：Windows 安装脚本改由 `cmd.exe /d /s /c` 重定向原生程序输出；新增必填上游 exe 参数并安装到 `bin/agent-desktop-win32-x64.exe`，注册后立即启动任务，`-AllowExec` 可选映射到节点参数。脚本契约测试通过。
+- 关键决策与已否决方案：不再用 PowerShell 5.1 的 `*>>` 捕获原生 stderr；保留 DPAPI 当前用户密文以供任务后续登录重启。
+- 下一步唯一动作：完成 `stage_finish` 对 `data.path` 的解析及端到端下载断言（等待范围 seq 1）。
