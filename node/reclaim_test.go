@@ -186,13 +186,15 @@ func (h *nodeHarness) call(callID, leaseID, tool string) proto.WSMessage {
 
 func TestReclaimContinuesAfterEachResourceCleanupFailure(t *testing.T) {
 	for _, tc := range []struct {
-		name       string
-		failed     []string
-		wantFailed []string
+		name           string
+		failed         []string
+		wantFailed     []string
+		terminateFails bool
 	}{
 		{name: "all succeed"},
 		{name: "one fails", failed: []string{"echo"}, wantFailed: []string{"echo"}},
 		{name: "all fail", failed: []string{"echo", "echo2"}, wantFailed: []string{"echo", "echo2"}},
+		{name: "process tree termination fails", terminateFails: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -214,18 +216,34 @@ func TestReclaimContinuesAfterEachResourceCleanupFailure(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(leaseDir, "private.txt"), []byte("private"), 0o600); err != nil {
 				t.Fatal(err)
 			}
+			if tc.terminateFails {
+				b, err := json.Marshal(leaseProc{PID: os.Getpid(), StartTime: "0"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(leaseDir, "lease.json"), b, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			wantStatus := proto.ReclaimOK
+			wantCleanups := []string{"L1/echo", "L1/echo2"}
+			if tc.terminateFails {
+				wantStatus = proto.ReclaimQuarantine
+				wantCleanups = nil
+			}
 			res := h.runReclaim("L1", nil, proto.ReclaimRelease)
-			if res.Status != proto.ReclaimOK {
-				t.Fatalf("adapter failures must not become lease-wide status: status=%s error=%s", res.Status, res.Error)
+			if res.Status != wantStatus {
+				t.Fatalf("reclaim status=%s want=%s error=%s", res.Status, wantStatus, res.Error)
 			}
 			if !slices.Equal(res.FailedResources, tc.wantFailed) {
 				t.Fatalf("failed_resources=%v want=%v", res.FailedResources, tc.wantFailed)
 			}
-			if got := h.up.cleanupCalls(); !slices.Equal(got, []string{"L1/echo", "L1/echo2"}) {
-				t.Fatalf("cleanup calls=%v want both resources in lease order", got)
+			if got := h.up.cleanupCalls(); !slices.Equal(got, wantCleanups) {
+				t.Fatalf("cleanup calls=%v want=%v", got, wantCleanups)
 			}
-			if _, err := os.Stat(leaseDir); !os.IsNotExist(err) {
-				t.Fatalf("lease directory must be removed after resource cleanup failures, stat err=%v", err)
+			_, statErr := os.Stat(leaseDir)
+			if tc.terminateFails && statErr != nil || !tc.terminateFails && !os.IsNotExist(statErr) {
+				t.Fatalf("lease dir stat err=%v terminate_failure=%t", statErr, tc.terminateFails)
 			}
 			if len(tc.wantFailed) > 0 {
 				payload, err := json.Marshal(res)

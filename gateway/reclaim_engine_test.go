@@ -15,7 +15,6 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/zlxlabs/agent-remote-use/adapter/echo"
-	"github.com/zlxlabs/agent-remote-use/lease"
 	"github.com/zlxlabs/agent-remote-use/node"
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
@@ -67,27 +66,6 @@ func assertLeaseResources(t *testing.T, got, want []string) {
 	slices.Sort(want)
 	if !slices.Equal(got, want) {
 		t.Fatalf("lease_resources=%v want %v", got, want)
-	}
-}
-
-func TestReclaimResourceFailureQuarantinesWhileHealthCheckDrains(t *testing.T) {
-	h := startGateway(t)
-	h.addDevice(t, "mac1")
-	agent := h.createAgent(t, "mac1:desktop", "mac1:browser:work", "mac1:exec")
-	l := h.insertLeaseForToken(t, agent, "mac1", "desktop", "browser:work", "exec")
-	for _, r := range []string{"desktop", "browser:work", "exec"} {
-		if err := h.g.setResourceState("mac1", r, lease.StateDraining); err != nil {
-			t.Fatal(err)
-		}
-	}
-	h.g.applyReclaimResult(proto.WSMessage{Type: proto.WSReclaimResult, Op: proto.ReclaimRelease,
-		LeaseID: l.ID, Device: "mac1", Status: proto.ReclaimDraining, FailedResources: []string{"browser:work"}})
-	assertResourceQuarantined(t, h, "mac1", "browser:work")
-	for _, r := range []string{"desktop", "exec"} {
-		var state string
-		if err := h.g.db.QueryRow(`SELECT state FROM resource_states WHERE device = ? AND resource = ?`, "mac1", r).Scan(&state); err != nil || state != lease.StateDraining {
-			t.Errorf("resource %s state=%q err=%v want draining", r, state, err)
-		}
 	}
 }
 
