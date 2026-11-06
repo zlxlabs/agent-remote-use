@@ -323,6 +323,32 @@ func TestScreenshotRejectsAgentPath(t *testing.T) {
 	}
 }
 
+func TestResolveBinResolvesSymlink(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "real", "agent-desktop")
+	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(target, []byte("synthetic executable"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "agent-desktop-link")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	want, err := filepath.Abs(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := New(Config{Bin: link}).ResolveBin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != want {
+		t.Fatalf("resolved path = %q, want real target %q", got, want)
+	}
+}
+
 func TestResolveMissingBinToolUnavailable(t *testing.T) {
 	a := New(Config{Bin: filepath.Join(t.TempDir(), "missing-agent-desktop")})
 	_, err := a.ResolveBin()

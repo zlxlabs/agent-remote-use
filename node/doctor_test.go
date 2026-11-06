@@ -41,6 +41,25 @@ func TestDoctorReportsResolvedPathAndPermissionMissing(t *testing.T) {
 	}
 }
 
+func TestDoctorReportsRealSymlinkPath(t *testing.T) {
+	bin := buildDoctorFake(t)
+	link := filepath.Join(t.TempDir(), "agent-desktop-link")
+	if err := os.Symlink(bin, link); err != nil {
+		t.Fatal(err)
+	}
+	want, err := filepath.Abs(bin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rep, err := Doctor(link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.DesktopPath != want {
+		t.Fatalf("doctor desktop path = %q, want real target %q", rep.DesktopPath, want)
+	}
+}
+
 func TestLaunchAgentScriptExecsAru(t *testing.T) {
 	b, err := os.ReadFile(filepath.Join("..", "packaging", "macos", "aru-node.zsh"))
 	if err != nil {

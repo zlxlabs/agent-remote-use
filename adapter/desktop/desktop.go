@@ -101,13 +101,17 @@ func (a *Adapter) ResolveBin() (string, error) {
 	if a.Bin != "" {
 		abs, err := filepath.Abs(a.Bin)
 		if err != nil {
-			abs = a.Bin
+			return "", err
 		}
 		st, err := os.Stat(abs)
 		if err != nil || st.IsDir() {
 			return abs, proto.NewError(proto.TOOL_UNAVAILABLE, "agent-desktop not found")
 		}
-		return abs, nil
+		resolved, err := filepath.EvalSymlinks(abs)
+		if err != nil {
+			return "", err
+		}
+		return resolved, nil
 	}
 	name := BinaryName(runtime.GOOS)
 	var cands []string
@@ -125,9 +129,13 @@ func (a *Adapter) ResolveBin() (string, error) {
 		}
 		abs, err := filepath.Abs(c)
 		if err != nil {
-			return c, nil
+			return "", err
 		}
-		return abs, nil
+		resolved, err := filepath.EvalSymlinks(abs)
+		if err != nil {
+			return "", err
+		}
+		return resolved, nil
 	}
 	return "", proto.NewError(proto.PERMISSION_MISSING, "agent-desktop binary not found")
 }
