@@ -25,7 +25,7 @@ import (
 const (
 	ConfigFile       = "webbridge.json"
 	sessionField     = "session"
-	commandField     = "command"
+	actionField      = "action"
 	defaultHealth    = "/status"
 	defaultInterval  = 5 * time.Second
 	startupTimeout   = 5 * time.Second
@@ -556,18 +556,12 @@ func (a *Adapter) ClearSession(leaseID, resource string) error {
 
 // postCommand 向守护进程发一次 /command 请求，session 由调用方给定
 // （Invoke 的正常调用与 ClearSession 的丢失会话重发共用）。
-func (a *Adapter) postCommand(tool string, values map[string]json.RawMessage, session string) ([]byte, error) {
-	command, err := json.Marshal(tool)
-	if err != nil {
-		return nil, err
-	}
-	sessionJSON, err := json.Marshal(session)
-	if err != nil {
-		return nil, err
-	}
-	values[commandField] = command
-	values[sessionField] = sessionJSON
-	body, err := json.Marshal(values)
+func (a *Adapter) postCommand(tool string, args map[string]json.RawMessage, session string) ([]byte, error) {
+	body, err := json.Marshal(struct {
+		Action  string                     `json:"action"`
+		Args    map[string]json.RawMessage `json:"args"`
+		Session string                     `json:"session"`
+	}{tool, args, session})
 	if err != nil {
 		return nil, err
 	}
@@ -598,7 +592,32 @@ func (a *Adapter) postCommand(tool string, values map[string]json.RawMessage, se
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, proto.NewError(proto.INTERNAL, fmt.Sprintf("WebBridge HTTP status %d", resp.StatusCode))
 	}
+	var response struct {
+		OK    *bool `json:"ok"`
+		Error struct {
+			Code    string `json:"code"`
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(result, &response); err != nil {
+		return nil, proto.NewError(proto.INTERNAL, "decode WebBridge response: "+err.Error())
+	}
+	if response.OK == nil {
+		return nil, proto.NewError(proto.INTERNAL, "WebBridge response missing ok")
+	}
+	if !*response.OK {
+		return nil, proto.NewError(proto.INTERNAL, fmt.Sprintf("WebBridge upstream %s: %s", response.Error.Code, truncateUpstreamMessage(response.Error.Message)))
+	}
 	return result, nil
+}
+
+func truncateUpstreamMessage(message string) string {
+	const limit = 256
+	runes := []rune(message)
+	if len(runes) > limit {
+		return string(runes[:limit]) + "…"
+	}
+	return message
 }
 
 func (a *Adapter) Health() error {
@@ -630,8 +649,8 @@ func (a *Adapter) Invoke(tool string, params []byte) ([]byte, error) {
 		return nil, proto.NewError(proto.BAD_REQUEST, "WebBridge session is required")
 	}
 	delete(values, sessionField)
-	if _, ok := values[commandField]; ok {
-		return nil, proto.NewError(proto.BAD_REQUEST, "command is filled by node")
+	if _, ok := values[actionField]; ok {
+		return nil, proto.NewError(proto.BAD_REQUEST, "action is filled by node")
 	}
 	if tool == "navigate" {
 		var target string

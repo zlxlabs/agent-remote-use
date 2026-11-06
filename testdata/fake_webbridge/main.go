@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -17,6 +18,8 @@ import (
 func main() {
 	capture := flag.String("capture", "", "append received /command bodies here")
 	extensionState := flag.String("extension-state", "", "file containing the current extension connection state")
+	failAction := flag.String("fail-action", "", "action returning an ok:false response")
+	screenshotPath := flag.String("screenshot-path", "", "path returned by successful screenshot action")
 	flag.Parse()
 	if *capture == "" {
 		log.Fatal("--capture is required")
@@ -66,6 +69,22 @@ func main() {
 			return
 		}
 		defer r.Body.Close()
+		var request struct {
+			Action  string                     `json:"action"`
+			Args    map[string]json.RawMessage `json:"args"`
+			Session string                     `json:"session"`
+		}
+		decoder := json.NewDecoder(bytes.NewReader(body))
+		decoder.DisallowUnknownFields()
+		if err := decoder.Decode(&request); err != nil || request.Action == "" || request.Args == nil || request.Session == "" {
+			http.Error(w, "invalid WebBridge command", http.StatusBadRequest)
+			return
+		}
+		var trailing any
+		if decoder.Decode(&trailing) != io.EOF {
+			http.Error(w, "trailing WebBridge command data", http.StatusBadRequest)
+			return
+		}
 		mu.Lock()
 		f, err := os.OpenFile(*capture, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 		if err == nil {
@@ -81,7 +100,31 @@ func main() {
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `{"ok":true}`)
+		if os.Getenv("ARU_TEST_WEBBRIDGE_REJECT_CLOSE") == "1" && request.Action == "close_session" {
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": map[string]string{"code": "FAKE_CLOSE_FAILURE", "message": "close_session rejected by fake daemon"}})
+			return
+		}
+		if request.Action == *failAction || request.Action == os.Getenv("ARU_TEST_WEBBRIDGE_FAIL_ACTION") {
+			message := os.Getenv("ARU_TEST_WEBBRIDGE_ERROR_MESSAGE")
+			if message == "" {
+				message = strings.Repeat("x", 512)
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": map[string]string{"code": "FAKE_UPSTREAM_FAILURE", "message": message}})
+			return
+		}
+		if request.Action == os.Getenv("ARU_TEST_WEBBRIDGE_MISSING_OK_ACTION") {
+			_, _ = io.WriteString(w, `{"data":{"success":true}}`)
+			return
+		}
+		var data any = map[string]bool{"success": true}
+		if request.Action == "screenshot" && *screenshotPath != "" {
+			if err := os.WriteFile(*screenshotPath, []byte("fake-png"), 0o600); err != nil {
+				http.Error(w, "write screenshot", http.StatusInternalServerError)
+				return
+			}
+			data = map[string]any{"format": "png", "path": *screenshotPath, "sizeBytes": 8, "mimeType": "image/png"}
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "data": data})
 	})
 	if err := http.ListenAndServe("127.0.0.1:"+port, mux); err != nil {
 		log.Fatal(err)
