@@ -80,10 +80,11 @@ type Adapter struct {
 	SessionInteractive func() (bool, error)
 	lookBin            func() (string, error)
 	execer             func(bin string, argv []string) ([]byte, error)
+	goos               func() string
 }
 
 func New(cfg Config) *Adapter {
-	return &Adapter{Bin: cfg.Bin, DataDir: cfg.DataDir, SessionInteractive: cfg.SessionInteractive}
+	return &Adapter{Bin: cfg.Bin, DataDir: cfg.DataDir, SessionInteractive: cfg.SessionInteractive, goos: func() string { return runtime.GOOS }}
 }
 
 func BinaryName(goos string) string {
@@ -329,6 +330,10 @@ func healthProbeError(tool string, err error) error {
 }
 
 func (a *Adapter) run(bin string, argv []string) ([]byte, error) {
+	if a.goos() == "darwin" {
+		argv = append([]string{"-c", `exec "$0" "$@"`, bin}, argv...)
+		bin = "/bin/zsh"
+	}
 	if a.execer != nil {
 		return a.execer(bin, argv)
 	}
