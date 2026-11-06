@@ -34,3 +34,10 @@
 - 本段结论：全包测试发现 `cmd/aru` 的端到端假上游仍发旧 `windows` 字段，导致节点探活失败；夹具改成真实 1.0.2 输出后 `TestDesktopE2EArgvSession` 通过。
 - 关键决策与已否决方案：不为旧夹具形状加兼容解析；生产契约和 producer fixture 一致使用 `data`。
 - 下一步唯一动作：提交 Windows 安装产物并运行全量 `make lint test`。
+
+## 2026-11-06 全量验证
+
+- 当前阶段：completed
+- 本段结论：Docker `golang:1.25` 下 `make lint test` 退出码 0，包含 gofmt、vet、三平台交叉编译和全量 race 测试；卡面 scope 检查通过，11 个变更文件均在授权范围。
+- 关键决策与已否决方案：当前环境没有 Windows 交互会话，安装任务以静态契约测试验证，不声称完成 Windows 真机运行验证。
+- 下一步唯一动作：完成报告合同检查并确认最终工作树干净。
