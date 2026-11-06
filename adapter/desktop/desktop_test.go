@@ -489,6 +489,41 @@ func TestDoctorHealthProbesAccessibleWindow(t *testing.T) {
 	}
 }
 
+func TestHealthSurfaceReadFailureClassification(t *testing.T) {
+	fixture, err := os.ReadFile("testdata/surface_read_retry_safe.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		name, output, wantCode string
+	}{
+		{"safe surface read failure", string(fixture), proto.TOOL_UNAVAILABLE},
+		{"surface read without safe retry", `{"error":{"code":"PERM_DENIED","details":{"kind":"surface_read"}}}`, proto.PERMISSION_MISSING},
+		{"ordinary permission denial", `{"error":{"code":"PERM_DENIED"}}`, proto.PERMISSION_MISSING},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := 0
+			a := &Adapter{
+				lookBin: func() (string, error) { return "agent-desktop", nil },
+				execer: func(_ string, argv []string) ([]byte, error) {
+					calls++
+					if !reflect.DeepEqual(argv, []string{"list-windows"}) {
+						t.Fatalf("upstream argv = %v, want [list-windows]", argv)
+					}
+					return []byte(tc.output), errors.New("exit status 1")
+				},
+			}
+			if err := a.Health(); !proto.Is(err, tc.wantCode) {
+				t.Fatalf("Health error = %v, want %s", err, tc.wantCode)
+			}
+			if calls != 1 {
+				t.Fatalf("health probe calls = %d, want 1", calls)
+			}
+		})
+	}
+}
+
 func TestHealthFailureClassification(t *testing.T) {
 	cases := []struct{ code, wantCode string }{
 		{"PERM_DENIED", proto.PERMISSION_MISSING},

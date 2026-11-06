@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -193,6 +194,38 @@ func TestRejectAgentSession(t *testing.T) {
 	})
 	if !strings.HasPrefix(got.Error, proto.BAD_REQUEST) {
 		t.Fatalf("got=%+v", got)
+	}
+}
+
+func TestSurfaceReadFailureReportedAsToolUnavailable(t *testing.T) {
+	fixture, err := os.ReadFile(filepath.Join("..", "adapter", "desktop", "testdata", "surface_read_retry_safe.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(t.TempDir(), "agent-desktop")
+	argvLog := filepath.Join(t.TempDir(), "argv.log")
+	script := "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$ARU_ARGV_LOG\"\nprintf '%s\\n' '" + strings.TrimSpace(string(fixture)) + "'\n"
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ARU_ARGV_LOG", argvLog)
+	n, err := New(Config{
+		GatewayURL: "http://127.0.0.1:1", Token: "t", Device: "mac1",
+		DesktopBin: bin,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg := n.statusMessage()
+	if msg.Status != proto.DeviceToolUnavailable || !strings.Contains(msg.Reason, "upstream temporary accessibility surface read failure") {
+		t.Fatalf("node status = %+v, want temporary surface read reported as tool unavailable", msg)
+	}
+	argv, err := os.ReadFile(argvLog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(argv) != "list-windows\n" {
+		t.Fatalf("actual probe argv = %q, want one list-windows call", argv)
 	}
 }
 
