@@ -108,14 +108,16 @@ func hasAllTags(deviceTags string, want []string) bool {
 
 func (g *Gateway) setDeviceStatus(name, status, version, bootID string) error {
 	_, err := g.db.Exec(
-		`UPDATE devices SET status = ?, protocol_version = ?, boot_id = ?, last_seen = ? WHERE name = ?`,
-		status, version, bootID, g.clock.Now().Unix(), name,
+		`UPDATE devices SET reported_status = ?, status = CASE WHEN disabled = 1 THEN ? ELSE ? END,
+		 protocol_version = ?, boot_id = ?, last_seen = ? WHERE name = ?`,
+		status, proto.DeviceDisabled, status, version, bootID, g.clock.Now().Unix(), name,
 	)
 	return err
 }
 
 func (g *Gateway) markOffline(name string) error {
-	_, err := g.db.Exec(`UPDATE devices SET status = ?, last_seen = ? WHERE name = ?`, proto.DeviceOffline, g.clock.Now().Unix(), name)
+	_, err := g.db.Exec(`UPDATE devices SET reported_status = ?, status = CASE WHEN disabled = 1 THEN ? ELSE ? END, last_seen = ? WHERE name = ?`,
+		proto.DeviceOffline, proto.DeviceDisabled, proto.DeviceOffline, g.clock.Now().Unix(), name)
 	return err
 }
 

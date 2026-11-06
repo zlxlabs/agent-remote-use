@@ -1,6 +1,8 @@
 package client
 
 func init() {
+	registerAdminDeviceToggle("disable")
+	registerAdminDeviceToggle("enable")
 	Register(Op{
 		Name: "admin.token.create",
 		Use:  "admin token create",
@@ -108,6 +110,29 @@ func init() {
 			var out map[string]any
 			c := &Client{Gateway: env.Gateway, Token: env.Token}
 			if err := c.Do("POST", "/v1/admin/devices/clear", body, &out); err != nil {
+				return err
+			}
+			return printJSON(env, out)
+		},
+	})
+}
+
+func registerAdminDeviceToggle(action string) {
+	Register(Op{
+		Name: "admin.device." + action,
+		Use:  "admin device " + action,
+		Params: []Param{
+			{Name: "name", Flag: "name", Schema: "string"},
+			{Name: "all", Flag: "all", Schema: "bool"},
+		},
+		Run: func(env *Env, args map[string]string) error {
+			body := map[string]any{"name": args["name"]}
+			if args["all"] != "" {
+				body["all"] = true
+			}
+			var out map[string]any
+			c := &Client{Gateway: env.Gateway, Token: env.Token}
+			if err := c.Do("POST", "/v1/admin/devices/"+action, body, &out); err != nil {
 				return err
 			}
 			return printJSON(env, out)

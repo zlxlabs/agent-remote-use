@@ -19,6 +19,8 @@ func adminRoutes() []route {
 		{method: "POST", path: "/v1/admin/devices", kinds: adminOnly, fn: handleDeviceAdd},
 		{method: "POST", path: "/v1/admin/leases/revoke", kinds: adminOnly, fn: handleLeaseRevoke},
 		{method: "POST", path: "/v1/admin/devices/clear", kinds: adminOnly, fn: handleDeviceClear},
+		{method: "POST", path: "/v1/admin/devices/disable", kinds: adminOnly, fn: handleDeviceDisable},
+		{method: "POST", path: "/v1/admin/devices/enable", kinds: adminOnly, fn: handleDeviceEnable},
 	}
 }
 
@@ -91,22 +93,10 @@ func handleDeviceClear(g *Gateway, _ *identity, w http.ResponseWriter, r *http.R
 		writeErr(w, err)
 		return
 	}
-	if !req.All && req.Name == "" {
-		writeErr(w, proto.NewError(proto.BAD_REQUEST, "name or all required"))
+	names, err := adminDeviceNames(g, req.Name, req.All)
+	if err != nil {
+		writeErr(w, err)
 		return
-	}
-	var names []string
-	if req.All {
-		devs, err := g.listDevices()
-		if err != nil {
-			writeErr(w, err)
-			return
-		}
-		for _, d := range devs {
-			names = append(names, d.Name)
-		}
-	} else {
-		names = []string{req.Name}
 	}
 	cleared := []map[string]any{}
 	pending := []map[string]any{}
@@ -141,6 +131,77 @@ func handleDeviceClear(g *Gateway, _ *identity, w http.ResponseWriter, r *http.R
 		pending = append(pending, map[string]any{"device": name, "resources": res})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"cleared": cleared, "pending": pending, "skipped": skipped})
+}
+
+func handleDeviceDisable(g *Gateway, _ *identity, w http.ResponseWriter, r *http.Request) {
+	handleDeviceToggle(g, w, r, true)
+}
+
+func handleDeviceEnable(g *Gateway, _ *identity, w http.ResponseWriter, r *http.Request) {
+	handleDeviceToggle(g, w, r, false)
+}
+
+func adminDeviceNames(g *Gateway, name string, all bool) ([]string, error) {
+	if all == (name != "") {
+		return nil, proto.NewError(proto.BAD_REQUEST, "exactly one of name or all is required")
+	}
+	if all {
+		devs, err := g.listDevices()
+		if err != nil {
+			return nil, err
+		}
+		names := make([]string, len(devs))
+		for i, d := range devs {
+			names[i] = d.Name
+		}
+		return names, nil
+	}
+	if _, err := g.getDevice(name); err != nil {
+		return nil, err
+	}
+	return []string{name}, nil
+}
+
+func handleDeviceToggle(g *Gateway, w http.ResponseWriter, r *http.Request, disable bool) {
+	var req struct {
+		Name string `json:"name"`
+		All  bool   `json:"all"`
+	}
+	if err := readJSON(r, &req); err != nil {
+		writeErr(w, err)
+		return
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	names, err := adminDeviceNames(g, req.Name, req.All)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	updated := make([]map[string]string, 0, len(names))
+	for _, name := range names {
+		status := proto.DeviceDisabled
+		if disable {
+			_, err = g.db.Exec(`UPDATE devices SET reported_status = CASE WHEN disabled = 1 THEN reported_status ELSE status END,
+				disabled = 1, status = ? WHERE name = ?`, proto.DeviceDisabled, name)
+		} else {
+			_, err = g.db.Exec(`UPDATE devices SET disabled = 0, status = COALESCE(reported_status, status) WHERE name = ?`, name)
+		}
+		if err != nil {
+			writeErr(w, err)
+			return
+		}
+		if !disable {
+			dev, err := g.getDevice(name)
+			if err != nil {
+				writeErr(w, err)
+				return
+			}
+			status = dev.Status
+		}
+		updated = append(updated, map[string]string{"device": name, "status": status})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"updated": updated})
 }
 
 func handleTokenCreate(g *Gateway, _ *identity, w http.ResponseWriter, r *http.Request) {

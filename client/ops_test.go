@@ -1,6 +1,14 @@
 package client
 
-import "testing"
+import (
+	"bytes"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"reflect"
+	"testing"
+)
 
 func TestOpsTable(t *testing.T) {
 	want := []string{
@@ -8,6 +16,9 @@ func TestOpsTable(t *testing.T) {
 		"admin.token.list",
 		"admin.token.revoke",
 		"admin.device.add",
+		"admin.device.clear",
+		"admin.device.disable",
+		"admin.device.enable",
 		"lease.acquire",
 		"lease.release",
 		"lease.get",
@@ -25,6 +36,59 @@ func TestOpsTable(t *testing.T) {
 		if !got[name] {
 			t.Fatalf("missing op %s", name)
 		}
+	}
+}
+
+func TestAdminDeviceToggleOperationsSendTargets(t *testing.T) {
+	for _, tc := range []struct {
+		action string
+		args   map[string]string
+		want   map[string]any
+	}{
+		{action: "disable", args: map[string]string{"name": "mac1"}, want: map[string]any{"name": "mac1"}},
+		{action: "enable", args: map[string]string{"all": "1"}, want: map[string]any{"name": "", "all": true}},
+	} {
+		t.Run(tc.action, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodPost || r.URL.Path != "/v1/admin/devices/"+tc.action {
+					t.Errorf("request=%s %s", r.Method, r.URL.Path)
+				}
+				if got := r.Header.Get("Authorization"); got != "Bearer admin-token" {
+					t.Errorf("authorization=%q", got)
+				}
+				body, err := io.ReadAll(r.Body)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var got map[string]any
+				if err := json.Unmarshal(body, &got); err != nil {
+					t.Fatal(err)
+				}
+				if !reflect.DeepEqual(got, tc.want) {
+					t.Errorf("HTTP payload=%s want fields=%v", body, tc.want)
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"updated":[]}`))
+			}))
+			defer server.Close()
+			var stdout bytes.Buffer
+			var op *Op
+			for _, candidate := range Table() {
+				if candidate.Name == "admin.device."+tc.action {
+					op = &candidate
+					break
+				}
+			}
+			if op == nil {
+				t.Fatalf("operation admin.device.%s missing", tc.action)
+			}
+			if err := op.Run(&Env{Gateway: server.URL, Token: "admin-token", Stdout: &stdout}, tc.args); err != nil {
+				t.Fatal(err)
+			}
+			if stdout.String() != "{\"updated\":[]}\n" {
+				t.Fatalf("stdout=%q", stdout.String())
+			}
+		})
 	}
 }
 

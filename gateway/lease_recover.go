@@ -61,7 +61,8 @@ func (g *Gateway) recoverLeases() {
 	}
 	// 启动时没有任何节点连着；清理停机前遗留的陈旧 online 状态，
 	// 节点重连后由 hello 恢复 online。
-	if _, err := g.db.Exec(`UPDATE devices SET status = ? WHERE status = ?`, proto.DeviceOffline, proto.DeviceOnline); err != nil {
+	if _, err := g.db.Exec(`UPDATE devices SET reported_status = ?, status = CASE WHEN disabled = 1 THEN ? ELSE ? END WHERE COALESCE(reported_status, status) = ?`,
+		proto.DeviceOffline, proto.DeviceDisabled, proto.DeviceOffline, proto.DeviceOnline); err != nil {
 		proto.Log("-", "-", "-", "recover mark offline: "+err.Error())
 	}
 	leases, err := g.loadRecoverableLeases()
