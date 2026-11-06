@@ -55,3 +55,10 @@
 - 本段结论：补强提交后再次通过 `make lint test`、scope 检查，分支 `card/aru-R1-real-upstream` 已推送并核对远端 ref 与本地 HEAD 一致。
 - 关键决策与已否决方案：未创建 PR；卡面授权 commit+push，本地全量验证已通过，PR 与 hosted gate 留给主脑后续验收。
 - 下一步唯一动作：完成报告合同检查并确认干净工作树。
+
+## 2026-11-06 对照实验撤回 zsh 启动层
+
+- 当前阶段：implementing
+- 本段结论：按新真机对照，移除 darwin 下 `/bin/zsh -c` 包装；三平台测试现在要求直接以真实路径启动二进制，macOS 断言在旧实现上按命令/参数差异转红，修复后通过。
+- 关键决策与已否决方案：以本轮 `launchd` 对照结果覆盖上一轮推断；zsh wrapper 不仅无效，带 session 时未通过，不保留兼容分支。
+- 下一步唯一动作：让 `ResolveBin` 对显式和自动发现的可执行路径返回 `EvalSymlinks` 解析后的真实路径。

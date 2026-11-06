@@ -330,10 +330,6 @@ func healthProbeError(tool string, err error) error {
 }
 
 func (a *Adapter) run(bin string, argv []string) ([]byte, error) {
-	if a.goos() == "darwin" {
-		argv = append([]string{"-c", `exec "$0" "$@"`, bin}, argv...)
-		bin = "/bin/zsh"
-	}
 	if a.execer != nil {
 		return a.execer(bin, argv)
 	}
