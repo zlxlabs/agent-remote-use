@@ -16,7 +16,7 @@ aru status
 
 `aru status` 查看设备、资源和状态。设备不可用时不要反复申请抢占；先按错误处理章节判断下一步。
 
-当前源码尚未实现 `aru version`（实测会报 `unknown command`）。共享发布约定要求它输出一行 `aru <version> protocol <ProtocolVersion>`，未注入版本时版本为 `dev`；在该命令实际出现在所用二进制前，不要把它当作可用的版本检查手段。
+`aru version` 输出一行 `aru <version> protocol <ProtocolVersion>`；版本未注入时 `<version>` 为 `dev`。
 
 ## 申请、续期、归还
 ```sh
@@ -115,6 +115,8 @@ Windows 窗口截图接近上游 5 秒上限，可能超时。先查调用结果
 ## 本地 MCP
 在 Agent 宿主的 MCP 配置中，将 aru 作为 **stdio 子进程**启动：`command` 指向 aru 二进制，参数为 `mcp`；通过宿主进程环境提供 `ARU_GATEWAY` 和 `ARU_TOKEN`（也可在 `aru mcp` 后传 `--gateway`、`--token`）。宿主配置文件格式各不相同，敏感令牌由宿主的密钥注入机制提供，不要提交明文令牌。
 
-当前二进制的 `tools/list` 实际提供：`device_call`、`call_result`、`evidence_export`、`device_exec`、`call_cancel`、`file_put`、`file_get`、`lease_acquire`、`lease_renew`、`lease_extend`、`lease_release`、`device_status`。工具参数 schema 由 client 操作表生成；`device_call` 的 `params` 是对象，`device_exec` 的 `argv` 是字符串数组。当前 MCP 表虽含 `device_tools` 名称，但实际工具列表没有该工具，不要调用它。
+当前主干二进制的 `tools/list` 实际提供：`device_call`、`call_result`、`evidence_export`、`device_exec`、`call_cancel`、`file_put`、`file_get`、`lease_acquire`、`lease_renew`、`lease_extend`、`lease_release`、`device_status`、`device_tools`。`device_call` 的 `params` 是对象，`device_exec` 的 `argv` 是字符串数组。
 
-当前 MCP schema 未暴露 `file_put` 的本地路径、`file_get` 的文件 ID、`evidence_export` 的租约 ID（这些是 CLI 操作表的位置参数），这些工具无法按完整参数调用。此版本请用 CLI 执行文件上传/下载和证据导出；MCP 可用于其余已列出且 schema 完整的操作。
+`file_put`、`file_get`、`evidence_export` 均可用。`file_get` 对 5 MB（5 MiB）以内的图片以内联图片返回；其他文件写入 MCP 客户端本机临时文件并返回路径。
+
+用 `device_tools` 查看某设备资源支持的动作及每个动作的 `input_schema`（InputSchema）。MCP 参数为 `device`、`resource`；CLI 命令名和参数按 `client/ops_tools.go` 为 `aru device tools --device <设备名> --resource <资源>`。WebBridge 多数动作未声明字段，空 `properties` 不代表动作无参数；结合该动作的实际输入要求填写参数，不要从空 schema 推断可省略。
