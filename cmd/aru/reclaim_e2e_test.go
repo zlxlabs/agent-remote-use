@@ -319,6 +319,8 @@ echo '{"data":[{"id":"w1"}]}'
 	}
 	runCLI(t, aruBin, "lease", "release", "--lease", leaseOut.LeaseID, "--gateway", gwURL, "--token", agent)
 	deadline := time.Now().Add(10 * time.Second)
+	poll := time.NewTicker(50 * time.Millisecond)
+	defer poll.Stop()
 	var out []byte
 	for {
 		out = runCLI(t, aruBin, "status", "--gateway", gwURL, "--token", admin)
@@ -329,7 +331,7 @@ echo '{"data":[{"id":"w1"}]}'
 		if !time.Now().Before(deadline) {
 			t.Fatalf("resource states after browser cleanup failure=%s, want browser:e2e quarantined only", out)
 		}
-		time.Sleep(50 * time.Millisecond)
+		<-poll.C
 	}
 	if _, err := os.Stat(leaseDir); !os.IsNotExist(err) {
 		t.Fatalf("lease directory must be removed after per-resource cleanup failure, stat err=%v", err)
