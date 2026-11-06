@@ -451,8 +451,8 @@ func (g *Gateway) lastLeaseForResource(device, resource string) (string, error) 
 	return "", proto.NewError(proto.NOT_FOUND, "no lease held this resource")
 }
 
-// revalidateDraining 在设备恢复 online 时触发，只重验因设备级健康失败停在 draining 的资源；
-// 仍有待回收租约持有的资源留给原回收序列处理。
+// revalidateDraining 在设备恢复 online，或 DesktopOnly 下浏览器仍可用时触发；
+// 只重验 deviceAllowsResource 允许的 draining 资源，待回收租约仍留给原回收序列处理。
 func (g *Gateway) revalidateDraining(device string) {
 	targets, online, err := g.clearTargetsForDevice(device)
 	if err != nil {
@@ -500,6 +500,6 @@ func (g *Gateway) revalidateDraining(device string) {
 	if len(draining) == 0 {
 		return
 	}
-	proto.Log("-", "-", device, "device online, revalidating draining resources")
+	proto.Log("-", "-", device, "device status permits resource, revalidating draining resources")
 	g.dispatchClearWithOp(device, draining, proto.ReclaimRevalidate)
 }

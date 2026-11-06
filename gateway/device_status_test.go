@@ -2,12 +2,14 @@ package gateway
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"net/http"
 	"testing"
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/zlxlabs/agent-remote-use/lease"
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
 
@@ -84,6 +86,92 @@ func TestQueueRechecksDesktopOnlyResources(t *testing.T) {
 	}
 	if result := <-browser.ch; result.err != nil || result.l == nil {
 		t.Fatalf("queued browser result=%+v, want granted lease", result)
+	}
+}
+
+func TestDesktopOnlyStatusRevalidatesOnlyBrowserDraining(t *testing.T) {
+	h := startGateway(t)
+	nodeToken := h.addDevice(t, "mac1")
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	header := http.Header{"Authorization": []string{"Bearer " + nodeToken}}
+	conn, _, err := websocket.Dial(ctx, "ws://"+h.url[len("http://"):]+"/v1/node/ws", &websocket.DialOptions{HTTPHeader: header})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(websocket.StatusNormalClosure, "")
+	helloRequest, err := json.Marshal(proto.WSMessage{
+		Type: "hello", ProtocolVersion: proto.ProtocolVersion, Device: "mac1", BootID: "boot_desktop_only_revalidate",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.Write(ctx, websocket.MessageText, helloRequest); err != nil {
+		t.Fatal(err)
+	}
+	_, data, err := conn.Read(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var hello proto.WSMessage
+	if err := json.Unmarshal(data, &hello); err != nil || hello.Type != "hello_ok" {
+		t.Fatalf("hello response=%s decode=%v, want hello_ok", data, err)
+	}
+
+	agent := h.createAgent(t, "mac1:desktop", "mac1:browser:work")
+	leaseID := leaseIDFrom(t, acquireBody(t, h, agent, map[string]any{
+		"device": "mac1", "resources": []string{"desktop", "browser:work"},
+	}, http.StatusOK))
+	if _, _, err := conn.Read(ctx); err != nil {
+		t.Fatal(err)
+	}
+	l, err := h.g.getLease(leaseID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.g.saveReleased(lease.Release(h.g.clock.Now().UTC(), l)); err != nil {
+		t.Fatal(err)
+	}
+	for _, resource := range []string{"desktop", "browser:work"} {
+		if err := h.g.setResourceState("mac1", resource, lease.StateDraining); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if err := h.g.applyDeviceStatus("mac1", proto.DeviceToolUnavailable, "surface_read", true); err != nil {
+		t.Fatal(err)
+	}
+	readCtx, stopRead := context.WithTimeout(context.Background(), 2*time.Second)
+	defer stopRead()
+	_, payload, err := conn.Read(readCtx)
+	if err != nil {
+		t.Fatalf("DesktopOnly status revalidate dispatched=false, want true: %v", err)
+	}
+	var request proto.WSMessage
+	if err := json.Unmarshal(payload, &request); err != nil {
+		t.Fatal(err)
+	}
+	if request.Type != proto.WSReclaimClear || request.Op != proto.ReclaimRevalidate || len(request.Resources) != 1 || request.Resources[0] != "browser:work" {
+		t.Fatalf("DesktopOnly revalidate payload=%s, want only browser:work", payload)
+	}
+
+	h.g.applyReclaimResult(proto.WSMessage{
+		Type: proto.WSReclaimResult, Op: proto.ReclaimRevalidate, Device: "mac1",
+		Resources: []string{"browser:work"}, Status: proto.ReclaimOK,
+	})
+	for resource, want := range map[string]string{
+		"desktop": lease.StateDraining, "browser:work": lease.StateAvailable,
+	} {
+		var got string
+		err := h.g.db.QueryRow(`SELECT state FROM resource_states WHERE device = ? AND resource = ?`, "mac1", resource).Scan(&got)
+		if err == sql.ErrNoRows {
+			got = lease.StateAvailable
+		} else if err != nil {
+			t.Fatal(err)
+		}
+		if got != want {
+			t.Errorf("after browser revalidate %s state=%q want %q", resource, got, want)
+		}
 	}
 }
 
