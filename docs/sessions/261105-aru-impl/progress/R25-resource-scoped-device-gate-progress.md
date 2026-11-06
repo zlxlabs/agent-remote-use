@@ -13,3 +13,10 @@
 - 本段结论：网关按设备内存保存节点最近上报的 `desktop_only`，`deviceAllowsResource` 集中判定申请、续租、追加、排队与选择器资源；旧节点缺字段默认 false，未加迁移。网关 race 测试通过。
 - 关键决策与已否决方案：offline/disabled 及锁屏等状态即使有陈旧标记也拒绝；队列中已等待的 desktop/exec 在桌面-only 时立即出队报不可用，浏览器项可继续等待互斥资源释放。
 - 下一步唯一动作：跑真实 aru + 节点 + 假 agent-desktop/WebBridge 端到端测试并收尾验证。
+
+## 2026-11-06 端到端回归
+
+- 当前阶段：implementing
+- 本段结论：真实 aru、节点、假 agent-desktop 与假 WebBridge 端到端通过，覆盖状态回报、浏览器申请/续租/调用、desktop/exec/mixed 拒绝、platform/tag 选择以及故障恢复前后浏览器租约保留。调用断言检查节点实际发出的 `/command` 请求体。
+- 关键决策与已否决方案：发现并修正浏览器归还仍被全局桌面健康检查隔离的问题；现按回收资源报告失败资源，浏览器回收不受 DesktopOnly 影响，桌面/exec 仍隔离。
+- 下一步唯一动作：运行 `make lint test`、scope check，提交 E2E 与最终报告并推送分支。

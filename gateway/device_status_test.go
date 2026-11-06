@@ -120,7 +120,24 @@ func TestDeviceStatusFromNode(t *testing.T) {
 		t.Fatalf("reply=%+v", reply)
 	}
 	waitStatus(t, h, h.admin, "mac1", proto.DeviceOnline)
-	st, err := json.Marshal(proto.WSMessage{Type: proto.WSDeviceStatus, Status: proto.DeviceLocked, Reason: "screen locked"})
+	st, err := json.Marshal(proto.WSMessage{Type: proto.WSDeviceStatus, Status: proto.DeviceToolUnavailable, Reason: "surface_read", DesktopOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.Write(ctx, websocket.MessageText, st); err != nil {
+		t.Fatal(err)
+	}
+	waitStatus(t, h, h.admin, "mac1", proto.DeviceToolUnavailable)
+	statusRaw := h.do(t, h.admin, http.MethodGet, "/v1/status", nil, http.StatusOK)
+	var status struct {
+		Devices []struct {
+			DesktopOnly json.RawMessage `json:"desktop_only"`
+		} `json:"devices"`
+	}
+	if err := json.Unmarshal(statusRaw, &status); err != nil || len(status.Devices) != 1 || string(status.Devices[0].DesktopOnly) != "true" {
+		t.Fatalf("status desktop_only payload=%s decode=%v", statusRaw, err)
+	}
+	st, err = json.Marshal(proto.WSMessage{Type: proto.WSDeviceStatus, Status: proto.DeviceLocked, Reason: "screen locked"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -128,4 +145,8 @@ func TestDeviceStatusFromNode(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitStatus(t, h, h.admin, "mac1", proto.DeviceLocked)
+	statusRaw = h.do(t, h.admin, http.MethodGet, "/v1/status", nil, http.StatusOK)
+	if err := json.Unmarshal(statusRaw, &status); err != nil || len(status.Devices) != 1 || string(status.Devices[0].DesktopOnly) != "false" {
+		t.Fatalf("locked status desktop_only payload=%s decode=%v", statusRaw, err)
+	}
 }
