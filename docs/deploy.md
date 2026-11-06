@@ -1,0 +1,114 @@
+# 从零部署 aru
+
+aru 由常开网关、每台设备一个节点、Agent 侧客户端组成：网关负责认证、租约、转发、文件和审计；节点从已登录的桌面会话主动连网关，并调用本机的桌面工具或 WebBridge。
+
+## 前置条件
+
+- 一台持续在线的 Linux 网关主机和一张可从节点、Agent 到达的 tailnet；先配置 tailnet ACL，仅允许预期的客户端访问网关端口。网关只监听 tailnet IP，不暴露到公网。
+- 待用设备已安装上游 `agent-desktop`（以及需要时的 WebBridge），并能保持登录桌面会话；节点不能作为系统服务或容器运行。
+- 从同一 GitHub Release 下载 aru 单文件与 `SHA256SUMS`；资产名为 `aru_<版本>_<linux|darwin|windows>_<amd64|arm64>`（Windows 带 `.exe`），共六种。`.github/workflows/release.yml` 从 tag 去掉 `v` 后调用 `make dist`，生成六个二进制及 `SHA256SUMS`；Release 再以原名附带 `install-node.ps1`、`aru-node.zsh`、`com.zlxlabs.aru-node.plist`。`aru version` 输出单行 `aru <version> protocol <ProtocolVersion>`，未注入时为 `aru dev protocol <ProtocolVersion>`。
+
+## 网关：常开 Linux 单文件 + systemd
+
+以下为唯一的网关部署流程。数据目录用本地磁盘（SQLite WAL 不支持网络文件系统）；把 `<gateway-ip>` 换成网关的 tailnet IP。systemd 模板见 [`packaging/linux/aru-gateway.service`](../packaging/linux/aru-gateway.service)。先用 SHA256SUMS 校验所选单文件，再安装：
+
+```bash
+set -o pipefail
+VERSION=0.1.0; ARCH=amd64; ASSET="aru_${VERSION}_linux_${ARCH}"
+grep -F "  ${ASSET}" SHA256SUMS | sha256sum --check -
+sudo useradd --system --home-dir /var/lib/aru --create-home --shell /usr/sbin/nologin aru
+sudo install -o root -g root -m 0755 "$ASSET" /usr/local/bin/aru
+sudo install -d -o aru -g aru -m 0700 /var/lib/aru
+sudo install -d -o root -g root -m 0755 /etc/aru
+sudoedit /etc/aru/gateway.env
+```
+
+`/etc/aru/gateway.env` 只写实际值，不留默认值：`ARU_LISTEN=<gateway-ip>:8080`、`ARU_DATA_DIR=/var/lib/aru`。然后安装模板并初始化网关；初始化会在数据目录写入权限为 `0600` 的 `admin.token`，只显示一次的明文令牌须安全保管：
+
+```sh
+sudo install -o root -g root -m 0644 packaging/linux/aru-gateway.service /etc/systemd/system/aru-gateway.service
+sudo -u aru /usr/local/bin/aru gateway init --data-dir /var/lib/aru > /dev/null
+sudo systemd-analyze verify /etc/systemd/system/aru-gateway.service
+sudo systemctl daemon-reload
+sudo systemctl enable --now aru-gateway.service
+sudo systemctl is-active aru-gateway.service
+```
+
+初始化后，网关主机上的 `/var/lib/aru/admin.token` 由 `aru` 用户持有且权限为 `0600`。在管理终端用 SSH 加密传输到仅当前用户可读的文件，不回显令牌；远端管理账号需能非交互执行 `sudo -u aru cat`：
+
+```bash
+install -d -m 0700 "$HOME/.config/aru"
+umask 077
+ssh '<gateway-host>' 'sudo -n -u aru cat /var/lib/aru/admin.token' > "$HOME/.config/aru/admin.token"
+export ARU_GATEWAY='http://<gateway-ip>:8080'
+export ARU_TOKEN="$(< "$HOME/.config/aru/admin.token")"
+```
+
+在同一管理终端使用 `ARU_TOKEN` 环境变量而非命令行参数；注册响应也重定向到上述权限保护目录，安全交接其中的节点/Agent 令牌，不写入日志或源码。网关不提供 TLS；传输仅应留在 tailnet 内并由 ACL 限制。
+
+Docker 仅支持 Linux 宿主且只绑定 tailnet IP；示例见 [`deploy/docker-compose.example.yml`](../deploy/docker-compose.example.yml)。
+
+## 建设备和令牌
+
+先在管理终端设置 `ARU_GATEWAY`、`ARU_TOKEN`（`admin.token` 中的管理员令牌），然后按 `aru admin device add --help`、`aru admin token create --help` 所列参数操作。注册设备会返回该设备唯一的节点令牌；安全保存后交给对应节点。为 Agent 建单独令牌并精确限制资源，例如：
+
+`umask 077 && aru admin device add --name mac1 --platform darwin > "$HOME/.config/aru/mac1-node.json" && aru admin token create --kind agent --user agent-a --resources mac1:desktop,mac1:browser:work > "$HOME/.config/aru/mac1-agent.json"`
+
+创建命令返回的明文令牌只显示一次。`ui` 默认开启且不可声明；可声明能力只有 `exec`、`raw`，按需使用 `--capabilities exec` 或 `--capabilities raw`，且节点侧也必须启用 `exec`。遵循 `aru admin token create --help` 的参数定义；不要把管理员令牌交给 Agent。
+
+## Mac 节点
+
+下载匹配架构的 `aru_<version>_darwin_<arch>`、`aru-node.zsh`、plist；从上游安装 `agent-desktop` 到节点数据目录的 `bin/agent-desktop`。使用真实固定路径，不用软链：macOS 隐私权限绑定实际二进制路径。创建用户数据目录和 LaunchAgent 目录，把 aru 安装为 `$HOME/Library/Application Support/aru/aru`、agent-desktop 安装为 `$HOME/Library/Application Support/aru/data/bin/agent-desktop`，`aru-node.zsh` 放在 `$HOME/Library/Application Support/aru/`，plist 放入 `$HOME/Library/LaunchAgents/`；在 plist 中把 `__ARU_BIN__`、`__ARU_ZSH_SCRIPT__`、`__ARU_GATEWAY__`、`__ARU_TOKEN__`、`__ARU_DEVICE__`、`__ARU_DATA_DIR__` 替换为实际绝对路径、网关、节点令牌、设备名和数据目录，并限制 plist 仅当前用户可读。`ARU_DATA_DIR` 示例为 `$HOME/Library/Application Support/aru/data`。复制文件并在当前登录用户的桌面会话加载：
+
+```sh
+VERSION=0.1.0; ARCH=arm64 # Intel Mac 改为 amd64
+mkdir -p "$HOME/Library/Application Support/aru/data/bin" "$HOME/Library/LaunchAgents"
+install -m 0755 "aru_${VERSION}_darwin_${ARCH}" "$HOME/Library/Application Support/aru/aru"
+install -m 0755 /path/to/agent-desktop "$HOME/Library/Application Support/aru/data/bin/agent-desktop"
+install -m 0755 aru-node.zsh "$HOME/Library/Application Support/aru/aru-node.zsh"
+install -m 0600 com.zlxlabs.aru-node.plist "$HOME/Library/LaunchAgents/com.zlxlabs.aru-node.plist"
+launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.zlxlabs.aru-node.plist"
+```
+
+LaunchAgent 必须启动 `aru-node.zsh`，由脚本 `exec aru node`；不能让 launchd 直接启动 `aru`。到“系统设置 → 隐私与安全性”给 `agent-desktop` 的**实际路径**授权辅助功能和屏幕录制，LaunchAgent 启动后确认节点自检报告权限正常；可在同一桌面登录会话运行 `aru node doctor` 辅助诊断，SSH 下的权限检查结果不算。若需要执行命令，在 plist 的 `EnvironmentVariables` 增加 `ARU_ALLOW_EXEC`=`1`；默认关闭。
+
+## Windows 节点
+
+节点必须在当前已登录用户的交互桌面会话运行：用任务计划程序（安装脚本会创建“用户登录时”任务），不要安装为系统服务或运行在容器/Session 0。当前只验证过 x64 节点；Release 虽包含 `aru_<version>_windows_arm64.exe`，ARM64 节点未验证。安装脚本把 `-AgentDesktopExe` 固定复制为 `agent-desktop-win32-x64.exe`；x64 流程使用该架构的上游可执行文件，上游是否提供/支持 ARM64 版 `agent-desktop` 未确认。将设备注册输出中的节点令牌写入仅当前用户可读的文件，并准备上游 x64 可执行文件：
+
+```powershell
+.\install-node.ps1 -Gateway 'http://<gateway-ip>:8080' -Device win1 -TokenFile 'C:\secure\node-token.txt' -AgentDesktopExe 'C:\tools\agent-desktop-win32-x64.exe'
+```
+
+需要 `exec` 时才加 `-AllowExec`，并同时给 Agent 令牌声明 `exec`。安装脚本首次启动会读取并删除明文令牌文件，随后用当前用户 DPAPI 保护令牌；安装和节点运行应使用同一 Windows 用户。未签名二进制可能被 SmartScreen 拦截；按组织策略核实来源与校验和后再放行。
+
+## WebBridge 配置
+
+在节点的 `<data-dir>/webbridge.json` 创建配置；格式由 `adapter/webbridge` 与 `node/` 代码定义：顶层 `profiles` 数组，每项含必需 `name`、`command`，可选 `port`、`args`、`health_path`。每个 profile 使用独立端口和对应的本机 WebBridge/扩展；`health_path` 默认 `/status`。例如：`{"profiles":[{"name":"work","port":10086,"command":"/absolute/path/to/webbridge","args":[],"health_path":"/status"}]}`
+
+`command` 必须是本机 WebBridge 守护进程的绝对可执行路径，`args` 按该上游版本的说明填写；不要照抄示例路径。守护进程仅监听 `127.0.0.1`，在浏览器扩展中按 WebBridge 上游说明配置对应端口。不要复用其他用户正在使用的浏览器 profile。
+
+## 验证：第一次申请、调用和归还
+
+节点运行并连上网关后，在 Agent 终端设置专用 `ARU_TOKEN`，执行 `aru lease acquire --device mac1 --desktop` 申请桌面租约。
+
+从 JSON 响应取 `lease_id`，再调用窗口列表并归还：`aru call --lease <lease-id> --resource desktop --tool list-windows --params '{}'`；`aru lease release --lease <lease-id>`。
+
+`aru status` 可查看设备状态。租约可含多个资源；多资源租约的 `aru file put <path> --lease <id>` 必须显式加 `--resource desktop` 或 `--resource browser:<profile>`。需要文件闭环时，先 `aru file put --help`、上传后按调用结果使用，再在释放前完成下载；不要以 WebBridge 返回的 `fileCount` 代替对字节或 SHA-256 的核对。
+
+## 升级
+
+先备份网关本地数据目录并确认 SQLite、文件存储有足够空间；下载新 Release 并校验所用资产的 SHA-256，停止相应进程后原位替换单文件，再启动并检查状态。节点和网关协议版本不一致会使设备进入 `version_mismatch`，必须成对升级网关与节点。Mac 替换 aru 后仍需在 LaunchAgent 会话下运行 `aru node doctor`；升级 `agent-desktop` 后必须人工重新授权辅助功能和屏幕录制。Windows 更新前停止 `aru-node` 任务、替换 `aru.exe` 后再启动；检查 SmartScreen 提示及节点状态。不要自动重发已执行的调用。
+
+## 卸载
+
+先停止并禁用网关服务（`sudo systemctl disable --now aru-gateway.service`），再删除 `/etc/systemd/system/aru-gateway.service`、`/etc/aru/gateway.env` 和 `/usr/local/bin/aru`；只有确认不再需要数据库、审计与文件时，才单独备份后删除 `/var/lib/aru`。Mac 用 `launchctl bootout "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.zlxlabs.aru-node.plist"` 停止 LaunchAgent，再移除 plist、脚本和 aru；Windows 在任务计划程序停止并删除 `aru-node` 任务，再移除 `%USERPROFILE%\aru`。卸载不吊销已发出的令牌；管理员应按 `aru admin token revoke --help` 吊销相关令牌。
+
+## 排障
+
+- 设备为 `offline`：确认用户桌面已登录、节点进程仍运行、网关地址可达；节点不要放进 Session 0。macOS 必须从 LaunchAgent 链路检查权限。
+- `version_mismatch`：查询网关与节点版本并一起升级；不要只替换一端。
+- `permission_missing`（Mac）：检查系统隐私权限登记的**实际** `agent-desktop` 路径；软链或 SSH 下的检查不能证明 LaunchAgent 有权限。Windows 未签名程序可能被 SmartScreen 阻止。
+- 设备资源被隔离：`aru admin device clear --help` 后执行 `aru admin device clear --name <device>`；设备隔离恢复需此命令。返回 `pending` 表示异步清理尚未完成，之后再查 `aru status`。浏览器资源隔离时桌面也可能暂不可申请（反例 26），不能据此判断桌面本身损坏。
+- 设备不可用或 `TOOL_UNAVAILABLE`：核对本地上游服务是否运行且只监听回环地址、profile 端口和健康检查路径是否正确。保留错误码与相关状态，不要整段公开日志或响应体。
+- `exec` 被拒：默认关闭；Mac 需 LaunchAgent 环境变量 `ARU_ALLOW_EXEC=1`，Windows 安装需 `-AllowExec`，并且 Agent 令牌也要声明 `exec`。

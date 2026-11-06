@@ -18,10 +18,12 @@ func main() {
 
 func run(args []string) int {
 	if len(args) == 0 {
-		fmt.Fprintln(os.Stderr, "usage: aru <gateway|node|admin|lease|call|status> ...")
+		fmt.Fprintln(os.Stderr, "usage: aru <gateway|node|admin|lease|call|status|version> ...")
 		return 2
 	}
 	switch args[0] {
+	case "version":
+		return runVersion()
 	case "gateway":
 		return runGateway(args[1:])
 	case "node":
