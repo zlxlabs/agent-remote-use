@@ -8,18 +8,23 @@ import (
 )
 
 func TestWebBridgeWildcardDeclarationRoutesProfileActionsAndFiles(t *testing.T) {
-	g := &Gateway{decls: []proto.AdapterDecl{webbridgedecl.Declaration}}
-	if !g.knownAction("browser:work", "upload") || !g.knownAction("browser:personal", "navigate") {
-		t.Fatal("browser profile actions did not match the shared declaration")
+	g := &Gateway{
+		decls: []proto.AdapterDecl{webbridgedecl.Declaration},
+		resourceAdapters: map[string]map[string]string{"mac1": {
+			"browser:work": "webbridge", "browser:personal": "webbridge",
+		}},
 	}
-	if g.knownAction("browser:", "upload") || g.knownAction("browser:work", "attach_tab") {
-		t.Fatal("invalid profile or undeclared action matched the shared declaration")
+	if !g.knownAction("mac1", "browser:work", "upload") || !g.knownAction("mac1", "browser:personal", "navigate") {
+		t.Fatal("browser profile actions did not match the device's shared declaration")
 	}
-	fields, ok := g.fileFields("browser:work", "upload")
+	if g.knownAction("mac1", "browser:", "upload") || g.knownAction("mac1", "browser:work", "attach_tab") || g.knownAction("mac2", "browser:work", "upload") {
+		t.Fatal("undeclared resource, action, or device mapping matched")
+	}
+	fields, ok := g.fileFields("mac1", "browser:work", "upload")
 	if !ok || len(fields.Input) != 1 || fields.Input[0] != "files" {
 		t.Fatalf("upload input fields=%+v, found=%v", fields, ok)
 	}
-	fields, ok = g.fileFields("browser:personal", "screenshot")
+	fields, ok = g.fileFields("mac1", "browser:personal", "screenshot")
 	if !ok || len(fields.Output) != 1 || fields.Output[0] != "path" {
 		t.Fatalf("screenshot output fields=%+v, found=%v", fields, ok)
 	}

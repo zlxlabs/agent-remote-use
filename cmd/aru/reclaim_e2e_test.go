@@ -318,11 +318,20 @@ echo '{"data":[{"id":"w1"}]}'
 		t.Fatal(err)
 	}
 	runCLI(t, aruBin, "lease", "release", "--lease", leaseOut.LeaseID, "--gateway", gwURL, "--token", agent)
-	waitWebBridgeResourceState(t, gwURL, admin, "mac1", "browser:e2e", "quarantined")
-	out := runCLI(t, aruBin, "status", "--gateway", gwURL, "--token", admin)
-	if !bytes.Contains(out, []byte(`"resource":"browser:e2e","state":"quarantined"`)) ||
-		bytes.Contains(out, []byte(`"resource":"desktop"`)) || bytes.Contains(out, []byte(`"resource":"exec"`)) {
-		t.Fatalf("resource states after browser cleanup failure=%s, want browser:e2e quarantined only", out)
+	deadline := time.Now().Add(10 * time.Second)
+	poll := time.NewTicker(50 * time.Millisecond)
+	defer poll.Stop()
+	var out []byte
+	for {
+		out = runCLI(t, aruBin, "status", "--gateway", gwURL, "--token", admin)
+		if bytes.Contains(out, []byte(`"resource":"browser:e2e","state":"quarantined"`)) &&
+			!bytes.Contains(out, []byte(`"resource":"desktop"`)) && !bytes.Contains(out, []byte(`"resource":"exec"`)) {
+			break
+		}
+		if !time.Now().Before(deadline) {
+			t.Fatalf("resource states after browser cleanup failure=%s, want browser:e2e quarantined only", out)
+		}
+		<-poll.C
 	}
 	if _, err := os.Stat(leaseDir); !os.IsNotExist(err) {
 		t.Fatalf("lease directory must be removed after per-resource cleanup failure, stat err=%v", err)

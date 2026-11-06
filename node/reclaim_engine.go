@@ -147,13 +147,13 @@ func runningInflight(pending []*inflightCall) []*inflightCall {
 
 // abortable 报告动作是否被适配器声明为可中止。
 func (n *Node) abortable(resource, tool string) bool {
-	for _, d := range n.cfg.Decls {
-		if d.Resource != resource {
+	for _, decl := range n.cfg.Decls {
+		if !declarationMatchesResource(decl.Resource, resource) {
 			continue
 		}
-		for _, a := range d.Actions {
-			if a.Name == tool {
-				return a.Abortable
+		for _, action := range decl.Actions {
+			if action.Name == tool {
+				return action.Abortable
 			}
 		}
 	}

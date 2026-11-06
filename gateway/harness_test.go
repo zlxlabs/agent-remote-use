@@ -94,6 +94,19 @@ func (h *harness) createAgent(t *testing.T, resources ...string) string {
 	return out.Token
 }
 
+func (h *harness) bindResourceAdapter(t *testing.T, device, resource, adapter string) {
+	t.Helper()
+	h.g.mu.Lock()
+	defer h.g.mu.Unlock()
+	if h.g.resourceAdapters == nil {
+		h.g.resourceAdapters = make(map[string]map[string]string)
+	}
+	if h.g.resourceAdapters[device] == nil {
+		h.g.resourceAdapters[device] = make(map[string]string)
+	}
+	h.g.resourceAdapters[device][resource] = adapter
+}
+
 func (h *harness) addDevice(t *testing.T, name string) string {
 	t.Helper()
 	raw := h.do(t, h.admin, "POST", "/v1/admin/devices", map[string]string{"name": name}, http.StatusOK)
