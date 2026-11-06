@@ -109,6 +109,7 @@ const (
 	ReclaimRevoke        = "revoke"
 	ReclaimRestart       = "restart"
 	ReclaimWebBridgeLost = "webbridge_lost"
+	ReclaimRevalidate    = "revalidate"
 
 	ReclaimOK         = "ok"
 	ReclaimQuarantine = "quarantined"
