@@ -88,6 +88,30 @@ LaunchAgent 必须启动 `aru-node.zsh`，由脚本 `exec aru node`；不能让 
 
 `command` 必须是本机 WebBridge 守护进程的绝对可执行路径，`args` 按该上游版本的说明填写；不要照抄示例路径。守护进程仅监听 `127.0.0.1`，在浏览器扩展中按 WebBridge 上游说明配置对应端口。不要复用其他用户正在使用的浏览器 profile。
 
+## ego 浏览器配置
+
+节点必须以 `aru node run --allow-exec` 启动，且 Agent 令牌必须声明 `exec` 能力；Mac LaunchAgent 设 `ARU_ALLOW_EXEC=1`，Windows 安装节点时加 `-AllowExec`。ego 的脚本具有本机执行权限，只有在信任 Agent 的情况下才开放。
+
+在节点 `<data-dir>/ego-profiles.json` 配置 profile 数组。`app` 和 `cli` 都必须是本机可执行文件的绝对路径，按操作系统替换占位路径；profile 名不能与同一节点 `webbridge.json` 中的 profile 重名：
+
+```json
+[
+  {
+    "name": "work",
+    "app": "/absolute/path/to/ego",
+    "cli": "/absolute/path/to/ego-browser"
+  }
+]
+```
+
+在 `<data-dir>/ego/template/` 放置完成引导的 ego 数据目录：在一台机器上完成 ego 引导后退出 ego，再复制完整数据目录作为模板。不可用过小的种子目录代替；完整模板可在 Mac 与 Windows 之间共用，复制时符号链接不会被复制。节点按需从模板为 profile 建立独立数据目录。
+
+账号隔离单位是 profile；同一 profile 同一时刻只能由一个 Agent 使用。需要并行访问不同账号时，分别配置独立 profile，不要让多个 Agent 共用一个 profile。
+
+Windows 安装 ego 需要管理员权限。断开的会话中 UAC 提示框不可见；可从持有管理员令牌的 SSH 会话启动安装。但节点和 `ego-browser` 必须以非管理员身份运行，否则 ego 会以退出码 `9` 拒绝连接。Windows 的 `ego-browser.exe` 位于版本号目录中，自动更新后配置路径可能失效；启动实例时报 `TOOL_UNAVAILABLE` 时检查并更新 `cli` 路径。
+
+桌面探活失败时，`browser:*` 仍可用，但 `desktop` 与 `exec` 不可用；节点桌面会话不可用时，所有资源都不可用。
+
 ## 验证：第一次申请、调用和归还
 
 节点运行并连上网关后，在 Agent 终端设置 `ARU_GATEWAY` 和专用 `ARU_TOKEN`，执行 `aru lease acquire --device mac1 --desktop` 申请桌面租约。
