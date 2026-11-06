@@ -5,15 +5,111 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/coder/websocket"
 	"github.com/zlxlabs/agent-remote-use/adapter/echo"
 	"github.com/zlxlabs/agent-remote-use/node"
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
+
+func captureWSClient(t *testing.T, h *harness, device string) *websocket.Conn {
+	t.Helper()
+	accepted := make(chan *websocket.Conn, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, _ := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
+		accepted <- conn
+	}))
+	client, _, err := websocket.Dial(context.Background(), "ws"+strings.TrimPrefix(server.URL, "http"), nil)
+	if err != nil {
+		server.Close()
+		t.Fatal(err)
+	}
+	serverConn := <-accepted
+	if serverConn == nil {
+		t.Fatal("websocket accept failed")
+	}
+	t.Cleanup(func() {
+		_ = client.Close(websocket.StatusNormalClosure, "")
+		server.Close()
+	})
+	h.g.mu.Lock()
+	h.g.conns[device] = &wsSession{conn: serverConn, device: device}
+	h.g.mu.Unlock()
+	return client
+}
+
+func readWSMessage(t *testing.T, conn *websocket.Conn) proto.WSMessage {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	typ, payload, err := conn.Read(ctx)
+	if err != nil || typ != websocket.MessageText {
+		t.Fatalf("websocket read type=%v err=%v", typ, err)
+	}
+	var msg proto.WSMessage
+	if err := json.Unmarshal(payload, &msg); err != nil {
+		t.Fatalf("decode websocket message: %v", err)
+	}
+	return msg
+}
+
+func assertLeaseResources(t *testing.T, got, want []string) {
+	t.Helper()
+	slices.Sort(got)
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Fatalf("lease_resources=%v want %v", got, want)
+	}
+}
+
+func TestReleaseAndExpiryWireReclaimLeaseResources(t *testing.T) {
+	for _, expired := range []bool{false, true} {
+		name := "release"
+		if expired {
+			name = "expiry"
+		}
+		t.Run(name, func(t *testing.T) {
+			h := startGateway(t)
+			h.addDevice(t, "mac1")
+			if err := h.g.setDeviceStatus("mac1", proto.DeviceOnline, "1", "boot_test"); err != nil {
+				t.Fatal(err)
+			}
+			agent := h.createAgent(t, "mac1:echo", "mac1:browser:work")
+			leaseID := leaseIDFrom(t, acquireBody(t, h, agent, map[string]any{
+				"device": "mac1", "resources": []string{"echo", "browser:work"},
+			}, http.StatusOK))
+			client := captureWSClient(t, h, "mac1")
+			if expired {
+				if _, err := h.g.db.Exec(`UPDATE leases SET expires_at = ? WHERE id = ?`, h.g.clock.Now().Unix()-1, leaseID); err != nil {
+					t.Fatal(err)
+				}
+				h.g.sweepExpiredNow()
+			} else {
+				h.do(t, agent, "POST", "/v1/leases/release", map[string]string{"lease_id": leaseID}, http.StatusOK)
+			}
+
+			update := readWSMessage(t, client)
+			if update.Type != proto.WSLeaseUpdate || update.Op != "release" {
+				t.Fatalf("first message=%+v want release lease_update", update)
+			}
+			reclaim := readWSMessage(t, client)
+			if reclaim.Type != proto.WSReclaim || reclaim.LeaseID != leaseID {
+				t.Fatalf("reclaim message=%+v", reclaim)
+			}
+			assertLeaseResources(t, reclaim.LeaseResources, []string{"echo", "browser:work"})
+			if len(reclaim.Resources) != 0 {
+				t.Fatalf("full reclaim Resources=%v want nil", reclaim.Resources)
+			}
+		})
+	}
+}
 
 type slowInv struct {
 	enter chan struct{}
@@ -346,6 +442,13 @@ func TestPendingReclaimWithoutReasonQuarantines(t *testing.T) {
 	}
 	if pending == nil || reason != "" {
 		t.Fatalf("missing-reason reclaim must remain pending and unchanged: pending=%v reason=%q", pending, reason)
+	}
+	if _, err := h.g.db.Exec(`UPDATE leases SET reclaim_reason = ? WHERE id = ?`, proto.ReclaimExpired, leaseID); err != nil {
+		t.Fatal(err)
+	}
+	orders = h.g.reconcileOnHello("mac1", "boot_test")
+	if len(orders) != 1 || len(orders[0].LeaseResources) != 1 || orders[0].LeaseResources[0] != "echo" {
+		t.Fatalf("reconciled reclaim=%+v want lease_resources=[echo]", orders)
 	}
 }
 

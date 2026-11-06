@@ -315,21 +315,28 @@ func (n *Node) runReclaim(msg proto.WSMessage, reply func(proto.WSMessage) error
 		pending = append(pending, ic)
 	}
 	n.opsMu.Unlock()
-	resources := msg.Resources
-	if !partial && hadLease {
-		resources = leaseResources
+	reclaimResources := msg.Resources
+	if !partial {
+		reclaimResources = msg.LeaseResources
 	}
-	n.releaseLeaseObservers(leaseID, resources)
-
 	status := proto.ReclaimOK
 	errMsg := ""
+	if !partial && len(reclaimResources) == 0 {
+		status = proto.ReclaimQuarantine
+		errMsg = "full reclaim missing lease resource list"
+	}
+	if len(reclaimResources) > 0 {
+		n.releaseLeaseObservers(leaseID, reclaimResources)
+	}
 	cleaned := make(map[string]bool)
 	abortedDispatchID := ""
 	var abortedDispatchIDs []string
 	if !n.drainInflight(pending) {
 		if aborted, ok := n.abortPending(leaseID, pending); !ok {
-			status = proto.ReclaimQuarantine
-			errMsg = "inflight calls did not return during reclaim"
+			if status == proto.ReclaimOK {
+				status = proto.ReclaimQuarantine
+				errMsg = "inflight calls did not return during reclaim"
+			}
 		} else {
 			// 中止分支已经跑过清理的资源不再重复跑（close_session 幂等，
 			// 但对已关闭会话重复调用只会留噪声证据）。
@@ -349,11 +356,7 @@ func (n *Node) runReclaim(msg proto.WSMessage, reply func(proto.WSMessage) error
 		}
 	}
 	if status == proto.ReclaimOK {
-		resources := msg.Resources
-		if !partial && entry != nil {
-			resources = entry.wire.Resources
-		}
-		for _, r := range resources {
+		for _, r := range reclaimResources {
 			if cleaned[r] {
 				continue
 			}
