@@ -34,3 +34,10 @@
 - 本段结论：`clear` 与 `revalidate` 在 `ReclaimOK` 下已逐资源应用 `FailedResources`；失败资源保持隔离/转入隔离，其他资源按原路径恢复。两分支表驱动测试通过。
 - 关键决策与已否决方案：将 failed resource 集合在结果分支前统一解析，避免普通租约回收、clear、revalidate 对同一字段解释不一致。
 - 下一步唯一动作：修正 DesktopOnly 下 `permission_missing` 的节点回收状态语义。
+
+## 2026-11-06 permission_missing 回收语义
+
+- 当前阶段：implementing
+- 本段结论：DesktopOnly 且包含非浏览器资源时，`permission_missing` 返回 `ReclaimDraining` 且不填 `FailedResources`；`tool_unavailable` 仍只隔离桌面资源。状态与资源组合测试通过。
+- 关键决策与已否决方案：保留权限缺失原先的可自动重验语义，不将它与持续工具错误合并为隔离。
+- 下一步唯一动作：让 DesktopOnly 状态上报触发仅浏览器资源的 draining 重验。

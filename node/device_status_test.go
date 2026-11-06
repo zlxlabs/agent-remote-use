@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -267,26 +268,31 @@ func TestDesktopOnlyReadinessIsResourceScoped(t *testing.T) {
 }
 
 func TestDesktopOnlyReclaimHealthIsResourceScoped(t *testing.T) {
-	probe := &Probe{DesktopHealth: func() error { return proto.NewError(proto.TOOL_UNAVAILABLE, "surface_read") }}
-	n, err := New(Config{GatewayURL: "http://127.0.0.1:1", Token: "t", Device: "mac1", Probe: probe})
-	if err != nil {
-		t.Fatal(err)
+	cases := []struct {
+		name      string
+		probe     *Probe
+		resources []string
+		wantState string
+		wantError string
+		wantFails []string
+	}{
+		{name: "tool unavailable browser", probe: &Probe{DesktopHealth: func() error { return proto.NewError(proto.TOOL_UNAVAILABLE, "surface_read") }}, resources: []string{"browser:work"}, wantState: proto.ReclaimOK},
+		{name: "tool unavailable mixed", probe: &Probe{DesktopHealth: func() error { return proto.NewError(proto.TOOL_UNAVAILABLE, "surface_read") }}, resources: []string{"desktop", "browser:work", "exec"}, wantState: proto.ReclaimOK, wantError: "surface_read", wantFails: []string{"desktop", "exec"}},
+		{name: "permission missing browser", probe: &Probe{DesktopHealth: func() error { return proto.NewError(proto.PERMISSION_MISSING, "permissions unavailable") }}, resources: []string{"browser:work"}, wantState: proto.ReclaimOK},
+		{name: "permission missing mixed", probe: &Probe{DesktopHealth: func() error { return proto.NewError(proto.PERMISSION_MISSING, "permissions unavailable") }}, resources: []string{"desktop", "browser:work", "exec"}, wantState: proto.ReclaimDraining, wantError: "permissions unavailable"},
+		{name: "locked browser", probe: &Probe{Locked: func() (bool, error) { return true, nil }}, resources: []string{"browser:work"}, wantState: proto.ReclaimDraining, wantError: "screen locked"},
 	}
-	status, reason, failed := n.healthCheck([]string{"browser:work"})
-	if status != proto.ReclaimOK || reason != "" || len(failed) != 0 {
-		t.Fatalf("browser reclaim health=(%q,%q,%v), want ok with no failures", status, reason, failed)
-	}
-	status, reason, failed = n.healthCheck([]string{"desktop", "browser:work", "exec"})
-	if status != proto.ReclaimOK || !strings.Contains(reason, "surface_read") || len(failed) != 2 || failed[0] != "desktop" || failed[1] != "exec" {
-		t.Fatalf("mixed reclaim health=(%q,%q,%v), want only desktop and exec failed", status, reason, failed)
-	}
-	locked, err := New(Config{GatewayURL: "http://127.0.0.1:1", Token: "t", Device: "mac1", Probe: &Probe{Locked: func() (bool, error) { return true, nil }}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	status, reason, failed = locked.healthCheck([]string{"browser:work"})
-	if status != proto.ReclaimDraining || !strings.Contains(reason, "screen locked") || len(failed) != 0 {
-		t.Fatalf("locked browser reclaim health=(%q,%q,%v), want draining", status, reason, failed)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			n, err := New(Config{GatewayURL: "http://127.0.0.1:1", Token: "t", Device: "mac1", Probe: tc.probe})
+			if err != nil {
+				t.Fatal(err)
+			}
+			status, reason, failed := n.healthCheck(tc.resources)
+			if status != tc.wantState || (tc.wantError == "" && reason != "") || (tc.wantError != "" && !strings.Contains(reason, tc.wantError)) || !slices.Equal(failed, tc.wantFails) {
+				t.Fatalf("healthCheck(%v)=(%q,%q,%v), want=(%q, error containing %q, %v)", tc.resources, status, reason, failed, tc.wantState, tc.wantError, tc.wantFails)
+			}
+		})
 	}
 }
 
