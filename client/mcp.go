@@ -332,8 +332,7 @@ func mcpToolError(err error) mcpToolResult {
 }
 
 func fileGetMCP(env *Env, id string) (mcpToolResult, *rpcError) {
-	c := &Client{Gateway: env.Gateway, Token: env.Token}
-	resp, err := c.Stream(http.MethodGet, "/v1/files/"+url.PathEscape(id), nil, -1)
+	resp, err := (&Client{Gateway: env.Gateway, Token: env.Token}).Stream(http.MethodGet, "/v1/files/"+url.PathEscape(id), nil, -1)
 	if err != nil {
 		return mcpToolError(err), nil
 	}
@@ -343,7 +342,7 @@ func fileGetMCP(env *Env, id string) (mcpToolResult, *rpcError) {
 		return mcpToolError(err), nil
 	}
 	mimeType := http.DetectContentType(data)
-	if int64(len(data)) <= mcpInlineImageLimit && strings.HasPrefix(mimeType, "image/") {
+	if len(data) <= mcpInlineImageLimit && strings.HasPrefix(mimeType, "image/") {
 		return mcpToolResult{Content: []mcpContent{{Type: "image", Data: base64.StdEncoding.EncodeToString(data), MimeType: mimeType}}}, nil
 	}
 	f, err := os.CreateTemp(os.TempDir(), "aru-file-*")
@@ -355,8 +354,7 @@ func fileGetMCP(env *Env, id string) (mcpToolResult, *rpcError) {
 	if err == nil {
 		_, err = io.Copy(f, resp.Body)
 	}
-	closeErr := f.Close()
-	if err == nil {
+	if closeErr := f.Close(); err == nil {
 		err = closeErr
 	}
 	if err != nil {
