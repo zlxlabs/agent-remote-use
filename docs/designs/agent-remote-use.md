@@ -480,7 +480,41 @@ OIDC、Web 控制台、实时画面与人工接管、手机、网关高可用、
 - **WebBridge profile：** 独立 `HOME` 之外还要独立 `USERPROFILE`。Chrome 156 正式版忽略 `--load-extension`，真机测试要用 Chrome for Testing 加载扩展副本，并把副本里的默认端口改掉，否则会抢占已有守护进程的连接。
 - **未开放的上游动作：** `list_browser_tabs`、`attach_tab`、`cdp`、`network`、`close_tab` 能碰到本会话以外的标签页或绕过能力分级，第一版不声明。
 
-未测：macOS 上的 WebBridge、桌面写操作在 macOS 和连接状态的 Windows 上的表现、macOS 和 Windows Active 会话的真实锁屏、网络长时间中断。
+未测：桌面写操作在连接状态的 Windows 上的表现、macOS 和 Windows Active 会话的真实锁屏、网络长时间中断。macOS 上的 WebBridge 和桌面写操作见「Mac 主链路验证」。
+
+### Mac 主链路验证（2026-11-06，主干 9ddef94）
+
+用系统自带的 TextEdit 和隔离的 Chrome for Testing，跑完成功标准的主链路，14 项全过：申请桌面、`exec`、浏览器资源，上传构建包并在设备上核对 SHA-256，解压，读到构建号，打开应用，快照看到构建号，写入含 `&`、`"`、中文的文本并逐字节读回，窗口截图下载，浏览器上传后页面读到的大小和 SHA-256 与本地一致，浏览器截图下载，导出含构建号和 SHA-256 的证据，归还后设备恢复干净。
+
+同一轮验证的反例：`navigate` 到 `file://` 被拒（反例 13、16 的直接打开部分）；字面路径上传被拒（反例 3）；从 tailnet 另一台机器直连设备上游端口被拒（反例 7）。真实 `aru mcp` 经 stdio 走通申请、调用、归还。替换 aru 程序多次，不需要重新授权（反例 19）。
+
+`admin device disable`、`enable` 已验证：心跳和网关重启后仍是 `disabled`；禁用期间续期被拒，租约保留；禁用期间节点离线再网关重启，启用后显示 `offline`，节点回来才变 `online`。
+
+Mac 上桌面操作的结论（TextEdit，只代表这一个应用）：
+
+| 操作 | 默认无头 | `headed`（会抢前台） |
+|---|---|---|
+| `set-value`、`get`、`type` | 可用 | `type` 可用 |
+| `click` | `POLICY_DENIED`：目标不支持语义点击，且不允许物理回退 | 可用 |
+| `press` | 不稳定：`cmd+a` 成功，`delete` 因无法确认窗口焦点报 `STALE_REF` | 可用 |
+
+本轮修复的缺陷：
+
+| 缺陷 | 后果 |
+|---|---|
+| `upload` 的 `files` 只接受字符串，真实上游要字符串数组 | 浏览器上传完全不可用，假上游接受字符串所以 CI 全绿 |
+| doctor 固定探测第一个窗口 | 窗口不支持辅助功能时误报缺权限 |
+| macOS 打包脚本不能开启 `exec` | 打包部署的节点用不了 `exec`，现读 `ARU_ALLOW_EXEC=1` |
+| 回收时一个资源清理失败就整租约隔离 | 违反「隔离只作用于出问题的资源」，协议版本因此升到 2 |
+
+已知情况：
+
+- **浏览器隔离时桌面仍不能申请（反例 26 的规则）：** 持有桌面和浏览器时用户关掉 Chrome，归还后只有浏览器被隔离，但桌面申请仍返回 `DEVICE_UNAVAILABLE`，要 `aru admin device clear`。
+- **扩展休眠：** 守护进程重启时，如果扩展的后台进程已休眠且浏览器没有页面，扩展不会自动重连，浏览器调用报 `TOOL_UNAVAILABLE`，直到 Chrome 被唤醒。
+- **一次未解释的 `permission_missing`：** 全新部署后节点首次启动报过一次且持续到重启，之后连续 5 次重启未复现，原因未查明。
+- 整租约隔离后 `clear` 不删除租约目录，见 issue #35。
+
+未测：Windows 上的完整主链路和上传、2 台 Windows 加 2 台 Mac 的规模验收、同设备不同 profile 并行、Electron 等复杂应用、真实锁屏（issue #27）。
 
 ## Success Criteria
 
