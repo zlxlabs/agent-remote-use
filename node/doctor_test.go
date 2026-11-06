@@ -69,6 +69,52 @@ func TestLaunchAgentScriptExecsAru(t *testing.T) {
 	}
 }
 
+func TestWindowsNodeInstallerContract(t *testing.T) {
+	readme, err := os.ReadFile(filepath.Join("..", "README.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(readme), "install-node.ps1 -Gateway") {
+		t.Fatal("README must document the Windows node installer command")
+	}
+
+	script, err := os.ReadFile(filepath.Join("..", "packaging", "windows", "install-node.ps1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(script)
+	for _, want := range []string{
+		"[string]$Gateway",
+		"[string]$Device",
+		"[string]$TokenFile",
+		"$env:USERPROFILE",
+		"[Security.Principal.WindowsIdentity]::GetCurrent().Name",
+		"New-ScheduledTaskTrigger -AtLogOn -User $identity",
+		"-LogonType Interactive",
+		"$s.ExecutionTimeLimit = 'PT0S'",
+		"$env:ARU_TOKEN = $token",
+		"node run --gateway $config.Gateway --device $config.Device",
+		"*>> $log",
+		"[System.IO.File]::ReadAllText($config.TokenFile)",
+		"Remove-Item -LiteralPath $config.TokenFile -Force",
+		"ConvertFrom-SecureString $secureToken",
+		"ConvertTo-SecureString $protectedToken",
+	} {
+		if !strings.Contains(s, want) {
+			t.Errorf("Windows installer missing %q", want)
+		}
+	}
+	if strings.Contains(s, "$env:USERNAME") || strings.Contains(s, "$env:USERDOMAIN") {
+		t.Fatal("Windows installer must use the current Windows identity, not environment account variables")
+	}
+	if strings.Contains(s, "-ExecutionTimeLimit 0") {
+		t.Fatal("Windows installer must set ExecutionTimeLimit through the settings object")
+	}
+	if strings.Index(s, "[System.IO.File]::ReadAllText($config.TokenFile)") > strings.Index(s, "Remove-Item -LiteralPath $config.TokenFile -Force") {
+		t.Fatal("Windows installer must read the token before deleting its file")
+	}
+}
+
 func buildDoctorFake(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()

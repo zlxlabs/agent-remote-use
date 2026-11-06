@@ -47,7 +47,7 @@ func TestDesktopE2EArgvSession(t *testing.T) {
 		"if [ \"$1\" = \"set-value\" ]; then\n" +
 		"  printf '%s\\0' \"$@\" > \"" + argvFile + "\"\n" +
 		"fi\n" +
-		"echo '{\"ok\":true,\"windows\":[{\"id\":\"1\"}]}'\n"
+		"echo '{\"command\":\"list-windows\",\"data\":[{\"id\":\"1\",\"title\":\"Synthetic title\",\"app_name\":\"Synthetic app\",\"pid\":1,\"bounds\":{},\"is_focused\":false,\"visible\":true,\"accessible\":true,\"process_instance\":\"synthetic-process\"}],\"ok\":true,\"version\":\"1.0.2\"}'\n"
 	if err := os.WriteFile(fakeBin, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
