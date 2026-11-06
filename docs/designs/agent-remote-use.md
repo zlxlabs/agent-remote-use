@@ -237,7 +237,7 @@ MCP 用固定的一组工具，不依赖动态工具列表，能力和命令行�
 
 - `aru admin token create|revoke|list`
 - `aru admin device add <name>`：注册设备并生成绑定它的节点令牌
-- `aru admin device disable|enable|clear <name|--all>`：摘除、恢复、解除隔离。`clear` 重新执行失败的回收步骤和健康检查，全部通过才放回可用，失败时保持隔离并报告原因；离线设备跳过并列出。`clear <name>` 作用于这台设备上全部隔离中的资源。`disable` 后新申请和新调用返回 `DEVICE_UNAVAILABLE`，在途调用跑完，现有租约继续计时，和「持有期间设备不可用」的规则相同。
+- `aru admin device disable|enable|clear --name <name>|--all`：摘除、恢复、解除隔离。`clear` 重新执行失败的回收步骤和健康检查，全部通过才放回可用，失败时保持隔离并报告原因；离线设备跳过并列出。`clear <name>` 作用于这台设备上全部隔离中的资源。`disable` 后新申请和新调用返回 `DEVICE_UNAVAILABLE`，在途调用跑完，现有租约继续计时，和「持有期间设备不可用」的规则相同。
 - `aru admin lease revoke <id>`：强制回收
 
 设备的 profile 和允许的能力写在节点配置文件里，连接时上报。
@@ -316,7 +316,7 @@ OIDC、Web 控制台、实时画面与人工接管、手机、网关高可用、
 4. **agent-desktop headless 与 headed（部分有解，见飞书实测）：** 读取、导航、截图够用；飞书搜索框的文本输入 headless 和 headed 都失败。Windows 下 `type`、`right-click` 等 headless 被拒。用户决定飞书验证后收口，文本输入遇到实际场景再处理。
 5. **需要提权的安装：** `.msi`、`.pkg` 通常要提权。是否支持节点账户预配置免提权，要看实测和安全影响。第一版不支持。
 6. **Windows 上的 WebBridge：** skill 文档有 Windows 用法，需实测守护进程和扩展能否在虚拟机上稳定工作。不可用时，Windows 成功标准的浏览器部分降级，并另选适配器。
-7. **锁屏检测：** macOS 和 Windows 上用什么方法判断会话已锁屏，需实测。WebBridge 的 `close_session` 已实测，结论见 E2。
+7. **锁屏检测：** 方法已定，见「真机验证记录」；真实锁定态的手工验证在 issue #27。WebBridge 的 `close_session` 已实测，结论见 E2。
 8. **开源时的 TLS：** 默认绑 tailnet IP，靠 WireGuard 加密。无 Tailscale 的用户需要反向代理，文档说明即可，还是内置？
 
 ### 实测记录（2026-11-05，agent-desktop 1.0.2）
@@ -379,7 +379,7 @@ OIDC、Web 控制台、实时画面与人工接管、手机、网关高可用、
 对设计的影响：
 
 - 开放问题 3 已解决：一个守护进程只有一个扩展名额，只能走「每个 profile 单开守护进程和端口」这一支。
-- 节点为每个 profile 用独立 `HOME` 启动守护进程，地址写入扩展的 `local_url`。
+- 节点为每个 profile 用独立 `HOME` 和 `USERPROFILE` 启动守护进程，地址写入扩展的 `local_url`。
 - `aru node doctor` 要检查每个 profile 的扩展版本，以及「允许访问文件网址」是否打开。
 - 不同 profile 的扩展版本可能不同：2.0.22 没有 `list_browser_tabs`。第一版不声明这个动作（见适配器规则），差异不影响主链路。
 - 字面路径拒绝规则确有必要：错误路径在 2.0.22 上会假成功。
@@ -427,6 +427,60 @@ OIDC、Web 控制台、实时画面与人工接管、手机、网关高可用、
 - 主链路的「操作桌面应用」目前只有点击类操作在真实 Electron 应用上走通。文本输入等遇到实际被测应用时再处理，不通时再决定是否开放剪贴板路径。
 - 上游偶发失败按 `FAILED` 返回，由 Agent 决定是否重做，不自动重试。
 - 文档和 skill 说明：`--app` 用系统显示名，先 `list-windows` 确认，不能按品牌名猜。
+
+### 真机验证记录（2026-11-06，主干含 R1 至 R8）
+
+用正式打包物部署：真实网关，mac-studio 经 LaunchAgent，duola 经任务计划，agent-desktop 1.0.2，kimi-webbridge 2.0.32。WebBridge 用独立端口、独立 profile 和 Chrome for Testing，没有碰已有的守护进程和浏览器。
+
+| 场景 | 结果 |
+|---|---|
+| 桌面主链路（申请、列窗口、快照、截图、下载、归还），macOS、Windows | 通过，截图回传为文件 ID，下载是有效 PNG |
+| 持租约时杀节点 | 租约判丢失，桌面停在 `quarantined`，只有 `aru admin device clear` 能解除 |
+| 持租约时杀网关再启动 | 约 0.5 秒重连，租约和调用保留 |
+| 网关重启后的节点 | 自动重连，无残留状态循环 |
+| 四个 Agent 抢同一桌面 | 无 `--wait` 时一个成功、其余立即 `BUSY`；带 `--wait` 时按到达顺序轮流，最多一个持有者 |
+| 已持有租约的令牌带 `--wait` | 立即 `BUSY`，不排队（防死锁，符合设计） |
+| exec，Windows | 普通执行通过；超时和执行中归还都杀掉整棵进程树，含 `start /b` 脱离的子进程 |
+| exec 不带桌面资源 | 拒绝，符合设计 |
+| 桌面写操作，Windows 断开会话，测试自开记事本 | `set-value`、`get`、`clear` 生效；`--screenshot=x.html` 作为文本按字面写入，不被解析成选项 |
+| 同上，`type`、`click`、`press` | 被上游以 `POLICY_DENIED`、`STALE_REF` 拒绝，错误如实返回，与断开会话无物理输入的结论一致 |
+| WebBridge 主链路，Windows | `navigate`、`evaluate`、`screenshot`（下载为有效 PNG）通过 |
+| WebBridge 上游失败 | `click` 不存在的元素报 `FAILED`，不再假成功 |
+| WebBridge 归还、到期 | 本会话标签页被关闭 |
+| 持有会话时杀 WebBridge 守护进程 | 3.5 秒内 `quarantined`，守护进程重启后不自动放回 |
+| 扩展未连接时启动节点 | 节点上线，桌面可用，浏览器调用报 `TOOL_UNAVAILABLE`；扩展连上后无需重启节点即恢复 |
+
+本轮修复的缺陷：
+
+| 缺陷 | 后果 |
+|---|---|
+| 节点重启后自动重验把 `quarantined` 清掉 | 未经确认的桌面约 0.5 秒放回可用 |
+| 归还和到期时网关先推 `release`，节点随后的回收拿不到资源列表 | 适配器清理被静默跳过，回收仍报成功，下一个 Agent 接到脏环境 |
+| 上游 `ok:false` 是 HTTP 200，适配器只看状态码 | 失败报成 `SUCCEEDED` |
+| 桌面写操作用 `--ref`、`--text`、`--value`，真实是位置参数 | 全部不可用 |
+| WebBridge 请求用平铺字段，真实是 `action`、`args`、`session` | 全部不可用 |
+| WebBridge 探测 `/health` 和 `extension`，真实是 `/status` 和 `extension_connected` | 无法上线 |
+| 动作名 `type`、`press`，真实是 `fill`、`send_keys`，且缺 `snapshot` | 动作不可用，Agent 读不到页面 |
+| 守护进程只隔离 `HOME`，Windows 按 `USERPROFILE` 取家目录 | 与现有实例的 pid 文件冲突，起不来 |
+| 扩展未连接让节点启动失败 | 浏览器没开，整台设备离线 |
+| 重连后旧 `statusLoop` 不退出 | 持续写已关闭连接并探测设备，每重连一次多一个循环 |
+| 周期健康检查每轮截图，超时一律算缺权限 | Windows 断开会话反复掉线，空闲设备持续截屏 |
+| `list-windows` 读 `windows` 字段，真实是 `data`；截图路径在 `data.path` | 设备上不了线，截图从未回传 |
+| 软链路径和 `--session` 的 macOS 权限问题 | 见下 |
+| 令牌在 `node run` 的 argv 里 | 同机进程可读 |
+
+根因是一类：假上游照着错误的形状写，所以 CI 全绿，真实写操作和 WebBridge 却全部不可用。此后假上游都按真实形状改严格，遇到未声明选项或错误形状直接失败。新增上游或升级版本时，先录真实请求和响应，再写假上游。
+
+对设计的影响：
+
+- **macOS 权限（修正 E1）：** 实测授权绑定实际调用路径，软链不算，节点用 `EvalSymlinks` 解析真实路径。第三方进程调用时带 `--session` 确定性返回 `PERM_DENIED`，不带则成功，经 `/bin/zsh -c` 包一层也不解决。所以 macOS 不传 `--session`；桌面资源按设备独占，不依赖 session 隔离。Go 进程直接启动 `agent-desktop` 在 launchd 下可用，「Go 父进程必被拒」的判断不成立，LaunchAgent 启动 zsh 脚本的方案保留。
+- **Windows 断开会话：** `Disconnected` 算交互会话。窗口截图每次约 4.9 秒，上游时限 5 秒且不可调，约六分之一返回 `TIMEOUT`。按至多一次语义原样返回，由 Agent 决定是否重做。周期健康检查因此不截图，深度探测只在 `aru node doctor`。
+- **doctor：** `list-windows` 和截图通过不代表辅助功能可用，真判据是 `snapshot`。
+- **锁屏检测：** Windows 用 `WTSSessionInfoEx` 的 `SessionFlags`。`Disconnected` 时标志恒为锁定，语义调用仍成功，所以只有 `Active` 且锁定才算锁屏。macOS 读 `ioreg -n Root -d1` 的 `IOConsoleLocked`，不用 cgo。真实锁定态的手工验证见 issue #27。
+- **WebBridge profile：** 独立 `HOME` 之外还要独立 `USERPROFILE`。Chrome 156 正式版忽略 `--load-extension`，真机测试要用 Chrome for Testing 加载扩展副本，并把副本里的默认端口改掉，否则会抢占已有守护进程的连接。
+- **未开放的上游动作：** `list_browser_tabs`、`attach_tab`、`cdp`、`network`、`close_tab` 能碰到本会话以外的标签页或绕过能力分级，第一版不声明。
+
+未测：macOS 上的 WebBridge、桌面写操作在 macOS 和连接状态的 Windows 上的表现、macOS 和 Windows Active 会话的真实锁屏、网络长时间中断。
 
 ## Success Criteria
 
@@ -1192,6 +1246,8 @@ feature answers: 没有提出功能删减；structure: B「Original arrangement�
 ## Decision ledger
 
 ### E1: Mac 节点的启动方式
+> 2026-11-06 修正：下方「直接启动被拒」的归因不完整，真实原因是软链路径和 `--session`，见「真机验证记录」。启动方案不变。
+
 Finding: 1，CRITICAL，confidence 9，设计文档「节点启动方式」的「macOS：LaunchAgent，用户登录时启动」和实测记录里「权限是否仍落在 agent-desktop 上是推断」，reviewer: Claude 加 mac-studio 实测
 Plan baseline: LaunchAgent 启动节点，文档未写是否经过脚本；未批准具体启动链
 Runtime evidence: 见「本轮核对的事实」。直接启动被拒，经 zsh 脚本启动成功。真实 Go 节点未测
