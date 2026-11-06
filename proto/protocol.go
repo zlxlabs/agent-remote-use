@@ -32,14 +32,24 @@ type AdapterDecl struct {
 }
 
 type ActionDecl struct {
-	Name       string
-	Capability string
+	Name        string
+	Capability  string
+	InputSchema map[string]any
 	// Abortable 声明回收时可通过 close_session 中止且不再产生副作用的动作
 	// （设计：可中止列表只收实测过「回收后不再产生副作用」的动作）。
 	Abortable bool `json:"abortable,omitempty"`
 	// FileFields 声明该动作的文件输入/输出字段，定义见 proto/file.go；
 	// 零值表示动作不涉及文件通道。
 	FileFields FileFieldDecl
+}
+
+// ObjectSchema builds a JSON Schema object for an adapter action's caller parameters.
+func ObjectSchema(properties map[string]any, required []string, additionalProperties bool) map[string]any {
+	schema := map[string]any{"type": "object", "properties": properties, "additionalProperties": additionalProperties}
+	if len(required) > 0 {
+		schema["required"] = required
+	}
+	return schema
 }
 
 type LeaseWire struct {

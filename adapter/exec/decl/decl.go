@@ -6,11 +6,15 @@ import "github.com/zlxlabs/agent-remote-use/proto"
 // 租约上（节点 authorize 阶段校验，设计适配器表「桌面（必须持有桌面租约）」）。
 // 能力分级里 exec 默认关：网关校验令牌 capabilities，节点校验设备配置。
 var Declaration = proto.AdapterDecl{
-	Name:     "exec",
-	Resource: "exec",
+	Name: "exec", Resource: "exec",
 	Actions: []proto.ActionDecl{{
 		Name:       "exec",
 		Capability: "exec",
+		InputSchema: proto.ObjectSchema(map[string]any{
+			"argv":            map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+			"timeout_seconds": map[string]any{"type": "integer"},
+			"secrets":         map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "string"}},
+		}, []string{"argv"}, false),
 		// argv 是输入数组：aru-file: 占位符由节点换成绝对路径（含 argv[0]），
 		// 其他元素原样传递，不做字面路径拒绝（无法区分路径和普通参数，设计）。
 		// 溢出字段是输出：stdout/stderr 超 StreamCap 的部分由节点写到租约目录
