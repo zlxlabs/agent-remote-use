@@ -177,6 +177,10 @@ func TakeSession(params []byte) (session string, rest []byte, err error) {
 }
 
 func BuildArgv(tool string, params []byte, session, dataDir string) ([]string, error) {
+	return buildArgv(runtime.GOOS, tool, params, session, dataDir)
+}
+
+func buildArgv(goos, tool string, params []byte, session, dataDir string) ([]string, error) {
 	if tool == "batch" {
 		return nil, proto.NewError(proto.BAD_REQUEST, "batch is not declared")
 	}
@@ -239,7 +243,12 @@ func BuildArgv(tool string, params []byte, session, dataDir string) ([]string, e
 		}
 		argv = append(argv, s)
 	}
-	argv = append(argv, "--session", session)
+	if goos == "darwin" {
+		// 桌面资源按设备独占，不靠 session 隔离。launchd 真机对照中，带 --session 的 snapshot 被拒；
+		// 不带 session 成功，zsh 包装也未通过，因此 macOS 不向 agent-desktop 传此参数。
+	} else {
+		argv = append(argv, "--session", session)
+	}
 	if spec.outputPos {
 		out, err := leaseScreenshotPath(dataDir, session)
 		if err != nil {
@@ -266,7 +275,7 @@ func (a *Adapter) Invoke(tool string, params []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	argv, err := BuildArgv(tool, rest, session, a.DataDir)
+	argv, err := buildArgv(a.goos(), tool, rest, session, a.DataDir)
 	if err != nil {
 		return nil, err
 	}

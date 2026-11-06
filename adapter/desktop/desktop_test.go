@@ -186,6 +186,48 @@ func TestParseWindowIDs(t *testing.T) {
 	}
 }
 
+func TestInvokeSessionArgvByPlatform(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "Agent Tools", "agent-desktop")
+	if err := os.MkdirAll(filepath.Dir(bin), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(bin, []byte("synthetic executable"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		name    string
+		goos    string
+		wantArg []string
+	}{
+		{name: "darwin", goos: "darwin", wantArg: []string{"list-windows"}},
+		{name: "windows", goos: "windows", wantArg: []string{"list-windows", "--session", "lease-1"}},
+		{name: "linux", goos: "linux", wantArg: []string{"list-windows", "--session", "lease-1"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			a := New(Config{Bin: bin})
+			a.goos = func() string { return tc.goos }
+			var gotBin string
+			var gotArg []string
+			a.execer = func(bin string, args []string) ([]byte, error) {
+				gotBin = bin
+				gotArg = append([]string(nil), args...)
+				return []byte(`{"command":"list-windows","data":[],"ok":true,"version":"1.0.2"}`), nil
+			}
+			bound, err := BindSession([]byte(`{}`), "lease-1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := a.Invoke("list-windows", bound); err != nil {
+				t.Fatal(err)
+			}
+			if gotBin != bin || !reflect.DeepEqual(gotArg, tc.wantArg) {
+				t.Fatalf("command = (%q, %#v), want (%q, %#v)", gotBin, gotArg, bin, tc.wantArg)
+			}
+		})
+	}
+}
+
 func TestRunExecutesBinaryDirectly(t *testing.T) {
 	bin := `C:\Program Files\Agent Tools\agent-desktop.exe`
 	argv := []string{"list-windows", "--window-id", "window with spaces"}

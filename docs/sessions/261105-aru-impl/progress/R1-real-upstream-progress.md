@@ -69,3 +69,10 @@
 - 本段结论：`ResolveBin` 对显式配置路径和自动发现路径均返回 `filepath.EvalSymlinks` 结果；节点执行和 `aru node doctor` 共用该路径，新增两个软链断言测试通过。
 - 关键决策与已否决方案：解析失败直接上抛，不继续使用软链别名；权限归属以实际二进制路径为准。
 - 下一步唯一动作：让 darwin 实际 argv 不带 `--session`，并保留其他平台参数。
+
+## 2026-11-06 macOS 不传 session
+
+- 当前阶段：implementing
+- 本段结论：darwin 的上游 argv 不再带 `--session`，Windows/Linux 原样保留；注释记录桌面设备独占及真机对照结论，三平台 argv 测试和 `BindSession` 防调用方伪造测试通过。
+- 关键决策与已否决方案：只在上游参数层省略 session，节点侧 lease 绑定/调用方校验仍保留；不改协议与租约模型。
+- 下一步唯一动作：仅在 `aru node doctor` 增加一次 `snapshot --window-id` 深度权限探测，保持周期 Health 不变。
