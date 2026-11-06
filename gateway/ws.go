@@ -131,6 +131,12 @@ func (g *Gateway) handleWS(w http.ResponseWriter, r *http.Request) {
 		_ = conn.Close(websocket.StatusPolicyViolation, proto.DeviceVersionMismatch)
 		return
 	}
+	if err := g.validateResourceAdapters(hello.ResourceAdapters); err != nil {
+		_ = sess.write(proto.WSMessage{Type: "hello_reject", Reason: err.Error()})
+		proto.Log("-", "-", id.device, "invalid resource adapter declaration: "+err.Error())
+		_ = conn.Close(websocket.StatusPolicyViolation, "invalid resource adapters")
+		return
+	}
 	// 断连/重启对账以网关记录为准，必须在 setDeviceStatus 覆盖 boot_id 之前：
 	// boot 变更判丢失租约走非正常回收；相同 boot 补发离线期间标记的待回收。
 	// orders 里的租约已置 draining。
@@ -142,6 +148,7 @@ func (g *Gateway) handleWS(w http.ResponseWriter, r *http.Request) {
 	g.mu.Lock()
 	old := g.conns[id.device]
 	g.conns[id.device] = sess
+	g.resourceAdapters[id.device] = hello.ResourceAdapters
 	g.leaseSeqs[id.device] = 0
 	leases, _ := g.loadActiveLeases()
 	g.mu.Unlock()

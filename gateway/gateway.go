@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -73,8 +74,9 @@ type Gateway struct {
 	// Open 时从 gateway_state 加载或生成。
 	auditKey []byte
 
-	mu    sync.Mutex
-	conns map[string]*wsSession
+	mu               sync.Mutex
+	conns            map[string]*wsSession
+	resourceAdapters map[string]map[string]string
 
 	decls []proto.AdapterDecl
 
@@ -134,14 +136,15 @@ func Open(dataDir string, clock lease.Clock) (*Gateway, error) {
 		return nil, err
 	}
 	g := &Gateway{
-		db:           db,
-		clock:        clock,
-		dir:          dataDir,
-		storageLimit: proto.DefaultStorageLimit,
-		conns:        make(map[string]*wsSession),
-		decls:        append([]proto.AdapterDecl(nil), declRegistry...),
-		leaseSeqs:    make(map[string]int64),
-		callTimeout:  callTimeout,
+		db:               db,
+		clock:            clock,
+		dir:              dataDir,
+		storageLimit:     proto.DefaultStorageLimit,
+		conns:            make(map[string]*wsSession),
+		resourceAdapters: make(map[string]map[string]string),
+		decls:            append([]proto.AdapterDecl(nil), declRegistry...),
+		leaseSeqs:        make(map[string]int64),
+		callTimeout:      callTimeout,
 	}
 	// 审计密钥必须在服务可用前就绪（第一个调用就可能打码 secret）。
 	if err := g.ensureAuditKey(); err != nil {
@@ -267,15 +270,49 @@ func readJSON(r *http.Request, v any) error {
 	return nil
 }
 
-func (g *Gateway) knownAction(resource, tool string) bool {
-	for _, d := range g.decls {
-		if !declarationResourceMatches(d.Resource, resource) {
-			continue
+func (g *Gateway) declarationFor(device, resource string) (proto.AdapterDecl, bool) {
+	g.mu.Lock()
+	adapterName := g.resourceAdapters[device][resource]
+	g.mu.Unlock()
+	if adapterName == "" {
+		return proto.AdapterDecl{}, false
+	}
+	for _, decl := range g.decls {
+		if decl.Name == adapterName && declarationResourceMatches(decl.Resource, resource) {
+			return decl, true
 		}
-		for _, a := range d.Actions {
-			if a.Name == tool {
-				return true
+	}
+	return proto.AdapterDecl{}, false
+}
+
+func (g *Gateway) validateResourceAdapters(resourceAdapters map[string]string) error {
+	for resource, adapterName := range resourceAdapters {
+		foundName := false
+		for _, decl := range g.decls {
+			if decl.Name != adapterName {
+				continue
 			}
+			foundName = true
+			if !declarationResourceMatches(decl.Resource, resource) {
+				return fmt.Errorf("resource %q does not match adapter %q", resource, adapterName)
+			}
+			break
+		}
+		if !foundName {
+			return fmt.Errorf("unknown adapter %q", adapterName)
+		}
+	}
+	return nil
+}
+
+func (g *Gateway) knownAction(device, resource, tool string) bool {
+	decl, ok := g.declarationFor(device, resource)
+	if !ok {
+		return false
+	}
+	for _, a := range decl.Actions {
+		if a.Name == tool {
+			return true
 		}
 	}
 	return false

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"sort"
 
+	"github.com/zlxlabs/agent-remote-use/lease"
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
 
@@ -136,6 +137,28 @@ func declarationsOf(inv map[string]Invoker) []proto.AdapterDecl {
 		out = append(out, decl)
 	}
 	return out
+}
+
+func resourceAdaptersOf(inv map[string]Invoker) map[string]string {
+	adapters := make(map[string]string, len(inv))
+	for _, resource := range sortedInvokerNames(inv) {
+		declarer, ok := inv[resource].(declSource)
+		if !ok {
+			continue
+		}
+		decl := declarer.Decl()
+		if declarationMatchesResource(decl.Resource, resource) {
+			adapters[resource] = decl.Name
+		}
+	}
+	return adapters
+}
+
+func declarationMatchesResource(declared, resource string) bool {
+	if declared == resource {
+		return true
+	}
+	return declared == "browser:*" && lease.IsBrowser(resource)
 }
 
 func sortedInvokerNames(inv map[string]Invoker) []string {

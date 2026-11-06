@@ -35,7 +35,7 @@ type Config struct {
 	// AllowExec 是设备配置允许的 exec 能力（node run --allow-exec）。
 	// 未允许时不注册 exec 适配器，authorize 报 CAPABILITY_DENIED。
 	AllowExec bool
-	// Decls 是适配器声明（动作、能力、可中止标记），供回收中止分支判定。
+	// Decls 是节点已挂载适配器的纯声明数据，回收中止分支据此判断动作。
 	Decls []proto.AdapterDecl
 	// DrainTimeout 回收等待在途调用的上限（生产 30 秒）；AbortGrace 是
 	// close_session 后的追加等待（生产 5 秒）；ResultCacheTTL 是断连结果
@@ -192,16 +192,12 @@ func (n *Node) session(ctx context.Context) error {
 	conn.SetReadLimit(proto.MaxWSMessage)
 	defer conn.Close(websocket.StatusNormalClosure, "")
 
-	adapters := make([]string, 0, len(n.inv))
-	for k := range n.inv {
-		adapters = append(adapters, k)
-	}
 	hello := proto.WSMessage{
-		Type:            "hello",
-		ProtocolVersion: n.version,
-		Device:          n.cfg.Device,
-		BootID:          n.bootID,
-		Adapters:        adapters,
+		Type:             "hello",
+		ProtocolVersion:  n.version,
+		Device:           n.cfg.Device,
+		BootID:           n.bootID,
+		ResourceAdapters: resourceAdaptersOf(n.inv),
 	}
 	if err := writeWS(conn, hello); err != nil {
 		return err
