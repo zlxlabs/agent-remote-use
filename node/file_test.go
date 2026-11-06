@@ -248,6 +248,59 @@ func TestPrepareReplacesPlaceholderAndReturnsArtifact(t *testing.T) {
 	}
 }
 
+func TestPrepareReplacesFileRefArrayAndKeepsArrayShape(t *testing.T) {
+	fg := newFakeGateway(t)
+	fg.setFile([]byte("FILE-CONTENT-1234"), "app.bin")
+	ad := &echo.Adapter{}
+	n := newNodeForTest(t, fg.srv.URL, ad)
+	grantLease(n, "L1")
+
+	resp := n.handleCall(callMsg("c_array", "L1", `{"path":["aru-file:f_one","aru-file:f_two"]}`))
+	if resp.Status != proto.CallSucceeded {
+		t.Fatalf("status=%s error=%s result=%s", resp.Status, resp.Error, resp.Result)
+	}
+	var sent struct {
+		Path []string `json:"path"`
+	}
+	if err := json.Unmarshal(ad.LastParams, &sent); err != nil {
+		t.Fatal(err, string(ad.LastParams))
+	}
+	if len(sent.Path) != 2 {
+		t.Fatalf("upstream paths=%q want two absolute paths", sent.Path)
+	}
+	for i, id := range []string{"f_one", "f_two"} {
+		wantPart := filepath.Join("leases", "L1", "files", id, "app.bin")
+		if !filepath.IsAbs(sent.Path[i]) || !strings.Contains(sent.Path[i], wantPart) {
+			t.Fatalf("upstream path[%d]=%q want absolute path containing %q", i, sent.Path[i], wantPart)
+		}
+	}
+}
+
+func TestInvalidFileRefArraysRejectedBeforeFetch(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		params string
+	}{
+		{"literal path", `{"path":["/tmp/app.zip"]}`},
+		{"empty array", `{"path":[]}`},
+		{"non-string element", `{"path":["aru-file:f_test",3]}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fg := newFakeGateway(t)
+			ad := &echo.Adapter{}
+			n := newNodeForTest(t, fg.srv.URL, ad)
+			grantLease(n, "L1")
+			resp := n.handleCall(callMsg("c_invalid_array", "L1", tc.params))
+			if resp.Status != proto.CallFailed || !errorCodeMatches(resp.Error, proto.INVALID_FILE_REF) {
+				t.Fatalf("status=%s error=%s want INVALID_FILE_REF", resp.Status, resp.Error)
+			}
+			if ad.Invokes.Load() != 0 || fg.fetchCount() != 0 {
+				t.Fatalf("invalid array reached upstream or fetch: invokes=%d fetches=%d", ad.Invokes.Load(), fg.fetchCount())
+			}
+		})
+	}
+}
+
 func TestCachedFileHashMismatchRedownloads(t *testing.T) {
 	fg := newFakeGateway(t)
 	content := []byte("AUTHENTIC-CONTENT-12345678")

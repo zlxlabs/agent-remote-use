@@ -100,6 +100,22 @@ func main() {
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
+		if request.Action == "upload" {
+			var selector string
+			var files []string
+			selectorOK := json.Unmarshal(request.Args["selector"], &selector) == nil && selector != ""
+			filesOK := json.Unmarshal(request.Args["files"], &files) == nil
+			if !selectorOK || !filesOK {
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"ok": false,
+					"error": map[string]string{
+						"code":    "extension_error",
+						"message": "upload: give attachments (attachment_ids from the <context> block) or files (absolute local paths)",
+					},
+				})
+				return
+			}
+		}
 		if os.Getenv("ARU_TEST_WEBBRIDGE_REJECT_CLOSE") == "1" && request.Action == "close_session" {
 			_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": map[string]string{"code": "FAKE_CLOSE_FAILURE", "message": "close_session rejected by fake daemon"}})
 			return

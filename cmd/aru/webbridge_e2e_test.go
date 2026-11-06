@@ -107,7 +107,7 @@ func TestWebBridgeDaemonLossQuarantinesUntilAdminClear(t *testing.T) {
 		}
 		callRaw := runCLI(t, aruBin, "call", "--lease", lease.LeaseID,
 			"--resource", "browser:"+profile, "--tool", "upload",
-			"--params", `{"files":"aru-file:`+put.FileID+`"}`, "--call-id", "c_webbridge_"+profile,
+			"--params", `{"selector":"#files","files":["aru-file:`+put.FileID+`"]}`, "--call-id", "c_webbridge_"+profile,
 			"--gateway", gwURL, "--token", agent.Token)
 		var call struct {
 			Status string `json:"status"`
@@ -123,7 +123,8 @@ func TestWebBridgeDaemonLossQuarantinesUntilAdminClear(t *testing.T) {
 			Action  string `json:"action"`
 			Session string `json:"session"`
 			Args    struct {
-				Files string `json:"files"`
+				Selector string   `json:"selector"`
+				Files    []string `json:"files"`
 			} `json:"args"`
 		}
 		body, err := os.ReadFile(captures[profile])
@@ -133,20 +134,64 @@ func TestWebBridgeDaemonLossQuarantinesUntilAdminClear(t *testing.T) {
 		if err := json.Unmarshal([]byte(strings.TrimSpace(string(body))), &received); err != nil {
 			t.Fatalf("profile=%s actual POST /command body %s: %v", profile, body, err)
 		}
-		if received.Action != "upload" || received.Session != lease.LeaseID+":"+profile {
-			t.Fatalf("profile=%s producer payload action=%q session=%q", profile, received.Action, received.Session)
+		if received.Action != "upload" || received.Session != lease.LeaseID+":"+profile || received.Args.Selector != "#files" {
+			t.Fatalf("profile=%s producer payload action=%q selector=%q session=%q", profile, received.Action, received.Args.Selector, received.Session)
 		}
 		wantPath := filepath.Join(nodeDir, "leases", lease.LeaseID, "files", put.FileID, "upload.bin")
-		if received.Args.Files != wantPath || !filepath.IsAbs(received.Args.Files) {
-			t.Fatalf("profile=%s producer upload path=%q want %q", profile, received.Args.Files, wantPath)
+		if len(received.Args.Files) != 1 || received.Args.Files[0] != wantPath || !filepath.IsAbs(received.Args.Files[0]) {
+			t.Fatalf("profile=%s producer upload paths=%q want [%q]", profile, received.Args.Files, wantPath)
 		}
-		got, err := os.ReadFile(received.Args.Files)
+		got, err := os.ReadFile(received.Args.Files[0])
 		if err != nil {
 			t.Fatal(err)
 		}
 		gotSHA, wantSHA := sha256.Sum256(got), sha256.Sum256(content)
 		if gotSHA != wantSHA {
 			t.Fatalf("profile=%s received file SHA-256=%s want=%s", profile, hex.EncodeToString(gotSHA[:]), hex.EncodeToString(wantSHA[:]))
+		}
+
+		scalarRaw := runCLI(t, aruBin, "call", "--lease", lease.LeaseID,
+			"--resource", "browser:"+profile, "--tool", "upload",
+			"--params", `{"selector":"#files","files":"aru-file:`+put.FileID+`"}`, "--call-id", "c_webbridge_scalar_"+profile,
+			"--gateway", gwURL, "--token", agent.Token)
+		var scalarCall struct{ Status, Error string }
+		if err := json.Unmarshal(scalarRaw, &scalarCall); err != nil || scalarCall.Status != "FAILED" || !strings.Contains(scalarCall.Error, "extension_error: upload: give attachments (attachment_ids from the <context> block) or files (absolute local paths)") {
+			t.Fatalf("profile=%s scalar shape status=%q error=%q decode=%v", profile, scalarCall.Status, scalarCall.Error, err)
+		}
+
+		metadata, err := os.ReadFile(captures[profile] + ".env")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var daemon struct {
+			Port string `json:"port"`
+		}
+		if err := json.Unmarshal(metadata, &daemon); err != nil {
+			t.Fatal(err)
+		}
+		for _, malformed := range []struct {
+			name string
+			body string
+		}{
+			{"missing selector", `{"action":"upload","args":{"files":["/tmp/a"]},"session":"L1:work"}`},
+			{"files is scalar", `{"action":"upload","args":{"selector":"#files","files":"/tmp/a"},"session":"L1:work"}`},
+		} {
+			resp, err := http.Post("http://127.0.0.1:"+daemon.Port+"/command", "application/json", strings.NewReader(malformed.body))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var rejected struct {
+				OK    bool `json:"ok"`
+				Error struct {
+					Code    string `json:"code"`
+					Message string `json:"message"`
+				} `json:"error"`
+			}
+			decodeErr := json.NewDecoder(resp.Body).Decode(&rejected)
+			_ = resp.Body.Close()
+			if decodeErr != nil || rejected.OK || rejected.Error.Code != "extension_error" || rejected.Error.Message != "upload: give attachments (attachment_ids from the <context> block) or files (absolute local paths)" {
+				t.Fatalf("profile=%s malformed %s response=%+v decode=%v", profile, malformed.name, rejected, decodeErr)
+			}
 		}
 	}
 	runCLI(t, aruBin, "lease", "release", "--lease", leaseIDs["personal"], "--gateway", gwURL, "--token", agent.Token)

@@ -1,6 +1,38 @@
 package proto
 
-import "testing"
+import (
+	"encoding/json"
+	"testing"
+)
+
+func TestParseFileRefs(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		raw   string
+		ids   []string
+		array bool
+		valid bool
+	}{
+		{name: "string", raw: `"aru-file:f_a"`, ids: []string{"f_a"}, valid: true},
+		{name: "single array", raw: `["aru-file:f_a"]`, ids: []string{"f_a"}, array: true, valid: true},
+		{name: "multi array", raw: `["aru-file:f_a","aru-file:f_b"]`, ids: []string{"f_a", "f_b"}, array: true, valid: true},
+		{name: "literal path array", raw: `["aru-file:f_a","/tmp/a"]`},
+		{name: "empty array", raw: `[]`},
+		{name: "non-string element", raw: `["aru-file:f_a",3]`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, ok := ParseFileRefs(json.RawMessage(tc.raw))
+			if ok != tc.valid || got.Array != tc.array || len(got.IDs) != len(tc.ids) {
+				t.Fatalf("ParseFileRefs(%s)=%+v,%t want ids=%v array=%t valid=%t", tc.raw, got, ok, tc.ids, tc.array, tc.valid)
+			}
+			for i := range tc.ids {
+				if got.IDs[i] != tc.ids[i] {
+					t.Fatalf("ParseFileRefs(%s) ids=%v want %v", tc.raw, got.IDs, tc.ids)
+				}
+			}
+		})
+	}
+}
 
 func TestValidFileName(t *testing.T) {
 	cases := []struct {
