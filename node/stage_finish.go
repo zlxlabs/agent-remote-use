@@ -32,7 +32,22 @@ func (finishStage) run(env *callEnv) error {
 	var missing []string
 	changed := false
 	for _, field := range fields.Output {
-		raw, ok := m[field]
+		container := m
+		raw, ok := container[field]
+		nested := false
+		missingField := field
+		if !ok {
+			if dataRaw, found := m["data"]; found {
+				var data map[string]json.RawMessage
+				if json.Unmarshal(dataRaw, &data) == nil {
+					if raw, ok = data[field]; ok {
+						container = data
+						nested = true
+						missingField = "data." + field
+					}
+				}
+			}
+		}
 		if !ok || string(raw) == "null" {
 			continue
 		}
@@ -43,8 +58,15 @@ func (finishStage) run(env *callEnv) error {
 		fileID, err := env.n.uploadArtifact(env, p)
 		if err != nil {
 			proto.Log(env.CallID, env.LeaseID, env.Device, "artifact upload failed: "+err.Error())
-			m[field] = json.RawMessage("null")
-			missing = append(missing, field)
+			container[field] = json.RawMessage("null")
+			if nested {
+				dataRaw, err := json.Marshal(container)
+				if err != nil {
+					return err
+				}
+				m["data"] = dataRaw
+			}
+			missing = append(missing, missingField)
 			changed = true
 			continue
 		}
@@ -52,7 +74,14 @@ func (finishStage) run(env *callEnv) error {
 		if err != nil {
 			return err
 		}
-		m[field] = b
+		container[field] = b
+		if nested {
+			dataRaw, err := json.Marshal(container)
+			if err != nil {
+				return err
+			}
+			m["data"] = dataRaw
+		}
 		changed = true
 	}
 	if !changed {
