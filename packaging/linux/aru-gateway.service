@@ -1,7 +1,7 @@
 [Unit]
 Description=aru remote-use gateway
-After=network-online.target
-Wants=network-online.target
+After=network-online.target tailscaled.service
+Wants=network-online.target tailscaled.service
 
 [Service]
 Type=simple
@@ -12,6 +12,8 @@ WorkingDirectory=/var/lib/aru
 StateDirectory=aru
 StateDirectoryMode=0700
 UMask=0077
+Restart=on-failure
+RestartSec=5
 ExecStart=/usr/local/bin/aru gateway run --listen ${ARU_LISTEN} --data-dir ${ARU_DATA_DIR}
 NoNewPrivileges=yes
 PrivateTmp=yes
