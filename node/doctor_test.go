@@ -53,6 +53,9 @@ func TestLaunchAgentScriptExecsAru(t *testing.T) {
 	if strings.Contains(s, "cgo") {
 		t.Fatal("script must not involve cgo")
 	}
+	if strings.Contains(s, `--token "$ARU_TOKEN"`) {
+		t.Fatal("LaunchAgent script must not expose the token in argv")
+	}
 	plist, err := os.ReadFile(filepath.Join("..", "packaging", "macos", "com.zlxlabs.aru-node.plist"))
 	if err != nil {
 		t.Fatal(err)
