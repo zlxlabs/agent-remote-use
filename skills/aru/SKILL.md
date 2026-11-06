@@ -92,7 +92,7 @@ aru call --lease "$ARU_LEASE" --resource "browser:<profile>" --tool upload --par
 aru call --lease "$ARU_LEASE" --resource "browser:<profile>" --tool run_script --params '{"script":"const space = await taskSpace(\"aru-task\"); console.log(\"ready\");"}'
 ```
 
-按 ego 提供的 API 在 Space 中完成浏览器步骤。不要在脚本中使用 `await new Promise(r => setTimeout(r, n))`：真实上游中它不会返回，直至调用超时；需要等待时用 `page.waitForTimeout(n)`。
+按 ego 提供的 API 在 Space 中完成浏览器步骤。需要等待时用 `page.waitForTimeout(n)`，不要在脚本中使用 `await new Promise(r => setTimeout(r, n))`：Windows 版 ego 0.6.2.7 实测它不会返回，直至调用超时；Mac 版 0.6.2.9 正常。
 
 上传文件时，`run_script` 的 `files` 数组使用 `aru-file:<id>` 引用；脚本中的 `aru.files` 是这些上传文件在设备本机上的路径。需要返回文件时，把参数设为 `"output": null`，并在脚本中将产物写入 `aru.output`；调用结果的 `output` 用 MCP `aru.file_get` 或 CLI `aru file get` 取回。脚本输出可能出现在 `stderr` 或 `stdout`，两边都要查看。
 
