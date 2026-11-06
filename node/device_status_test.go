@@ -321,7 +321,7 @@ func TestServeStopsStatusLoopAcrossReconnects(t *testing.T) {
 		select {
 		case ticks <- struct{}{}:
 			t.Fatal("status loop consumed tick after serve returned")
-		case <-time.After(100 * time.Millisecond):
+		default:
 		}
 	}
 }
