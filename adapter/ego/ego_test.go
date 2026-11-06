@@ -155,6 +155,86 @@ func (p *controlledProcessTree) Close() error {
 func (p *controlledProcessTree) Done() <-chan struct{} { return p.done }
 func (p *controlledProcessTree) WaitErr() error        { <-p.done; return nil }
 
+func TestCopyTemplateCopiesOnlyRegularFilesAndDirectories(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		setup     func(t *testing.T, src, outside string)
+		wantFile  string
+		wantBytes string
+	}{
+		{
+			name: "regular file",
+			setup: func(t *testing.T, src, _ string) {
+				t.Helper()
+				if err := os.WriteFile(filepath.Join(src, "ordinary"), []byte("template"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			},
+			wantFile: "ordinary", wantBytes: "template",
+		},
+		{
+			name: "directory",
+			setup: func(t *testing.T, src, _ string) {
+				t.Helper()
+				if err := os.MkdirAll(filepath.Join(src, "nested"), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(src, "nested", "state"), []byte("nested"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			},
+			wantFile: "nested/state", wantBytes: "nested",
+		},
+		{
+			name: "broken symlink",
+			setup: func(t *testing.T, src, _ string) {
+				t.Helper()
+				if err := os.Symlink(filepath.Join(src, "missing"), filepath.Join(src, "broken")); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		{
+			name: "symlink to outside template",
+			setup: func(t *testing.T, src, outside string) {
+				t.Helper()
+				if err := os.WriteFile(outside, []byte("outside"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(outside, filepath.Join(src, "external")); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			src, dst := filepath.Join(root, "template"), filepath.Join(root, "profile")
+			if err := os.Mkdir(src, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			outside := filepath.Join(root, "outside")
+			tc.setup(t, src, outside)
+			if err := copyTemplate(src, dst); err != nil {
+				t.Fatalf("copyTemplate() error = %v", err)
+			}
+			copied := filepath.Join(dst, tc.wantFile)
+			if tc.wantFile == "" {
+				if _, err := os.Lstat(filepath.Join(dst, "broken")); !os.IsNotExist(err) {
+					t.Fatalf("broken symlink was copied: err=%v", err)
+				}
+				if _, err := os.Lstat(filepath.Join(dst, "external")); !os.IsNotExist(err) {
+					t.Fatalf("external symlink was copied: err=%v", err)
+				}
+				return
+			}
+			if got, err := os.ReadFile(copied); err != nil || string(got) != tc.wantBytes {
+				t.Fatalf("copied %q = %q, err=%v; want %q", tc.wantFile, got, err, tc.wantBytes)
+			}
+		})
+	}
+}
+
 func TestRunScriptUsesExactArgvStdinAndCopiesTemplate(t *testing.T) {
 	a, dir, paths := newFixtureAdapter(t, "")
 	profileDir := filepath.Join(dir, ProfilesDir, "work")
