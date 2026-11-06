@@ -332,32 +332,20 @@ func mustJSON(t *testing.T, v any) json.RawMessage {
 	return b
 }
 
-// device_call 的 params 经 MCP 传输后仍保留 upload.files 数组。
+// device_call 的 MCP producer 请求体仍保留 upload.files 数组。
 func TestMCPDeviceCallPreservesUploadFilesArray(t *testing.T) {
-	var received json.RawMessage
+	var body []byte
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var body struct {
-			Params json.RawMessage `json:"params"`
-		}
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-			t.Error(err)
-		}
-		received = body.Params
+		body, _ = io.ReadAll(r.Body)
 		_, _ = w.Write([]byte(`{"call_id":"c_mcp_upload","status":"SUCCEEDED"}`))
 	}))
 	defer srv.Close()
 	_, rpcErr := callTool(&Env{Gateway: srv.URL, Token: "agent"}, mustJSON(t, map[string]any{
-		"name": "device_call", "arguments": map[string]any{
-			"lease": "L1", "resource": "browser:work", "tool": "upload",
-			"params": map[string]any{"selector": "#files", "files": []string{"aru-file:f_one", "aru-file:f_two"}},
-		},
+		"name": "device_call", "arguments": map[string]any{"lease": "L1", "resource": "browser:work", "tool": "upload",
+			"params": map[string]any{"selector": "#files", "files": []string{"aru-file:f_one", "aru-file:f_two"}}},
 	}))
-	var args struct {
-		Selector string   `json:"selector"`
-		Files    []string `json:"files"`
-	}
-	if rpcErr != nil || json.Unmarshal(received, &args) != nil || args.Selector != "#files" || strings.Join(args.Files, ",") != "aru-file:f_one,aru-file:f_two" {
-		t.Fatalf("MCP request params=%s error=%v", received, rpcErr)
+	if rpcErr != nil || !bytes.Contains(body, []byte(`"files":["aru-file:f_one","aru-file:f_two"]`)) || !bytes.Contains(body, []byte(`"selector":"#files"`)) {
+		t.Fatalf("MCP actual gateway request=%s error=%v", body, rpcErr)
 	}
 }
 

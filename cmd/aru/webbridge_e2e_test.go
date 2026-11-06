@@ -150,22 +150,15 @@ func TestWebBridgeDaemonLossQuarantinesUntilAdminClear(t *testing.T) {
 			t.Fatalf("profile=%s received file SHA-256=%s want=%s", profile, hex.EncodeToString(gotSHA[:]), hex.EncodeToString(wantSHA[:]))
 		}
 
-		scalarRaw := runCLI(t, aruBin, "call", "--lease", lease.LeaseID,
-			"--resource", "browser:"+profile, "--tool", "upload",
-			"--params", `{"selector":"#files","files":"aru-file:`+put.FileID+`"}`, "--call-id", "c_webbridge_scalar_"+profile,
-			"--gateway", gwURL, "--token", agent.Token)
-		var scalarCall struct{ Status, Error string }
-		if err := json.Unmarshal(scalarRaw, &scalarCall); err != nil || scalarCall.Status != "FAILED" || !strings.Contains(scalarCall.Error, "extension_error: upload: give attachments (attachment_ids from the <context> block) or files (absolute local paths)") {
-			t.Fatalf("profile=%s scalar shape status=%q error=%q decode=%v", profile, scalarCall.Status, scalarCall.Error, err)
-		}
-
-		missingSelectorRaw := runCLI(t, aruBin, "call", "--lease", lease.LeaseID,
-			"--resource", "browser:"+profile, "--tool", "upload",
-			"--params", `{"files":["aru-file:`+put.FileID+`"]}`, "--call-id", "c_webbridge_no_selector_"+profile,
-			"--gateway", gwURL, "--token", agent.Token)
-		var missingSelector struct{ Status, Error string }
-		if err := json.Unmarshal(missingSelectorRaw, &missingSelector); err != nil || missingSelector.Status != "FAILED" || !strings.Contains(missingSelector.Error, "extension_error: upload: give attachments (attachment_ids from the <context> block) or files (absolute local paths)") {
-			t.Fatalf("profile=%s missing selector status=%q error=%q decode=%v", profile, missingSelector.Status, missingSelector.Error, err)
+		for _, bad := range []struct{ id, params string }{
+			{"scalar", `{"selector":"#files","files":"aru-file:` + put.FileID + `"}`},
+			{"missing_selector", `{"files":["aru-file:` + put.FileID + `"]}`},
+		} {
+			result := runCLI(t, aruBin, "call", "--lease", lease.LeaseID, "--resource", "browser:"+profile, "--tool", "upload",
+				"--params", bad.params, "--call-id", "c_webbridge_"+bad.id+"_"+profile, "--gateway", gwURL, "--token", agent.Token)
+			if !strings.Contains(string(result), `"status":"FAILED"`) || !strings.Contains(string(result), "extension_error: upload: give attachments (attachment_ids from the <context> block) or files (absolute local paths)") {
+				t.Fatalf("profile=%s malformed %s payload result=%s", profile, bad.id, result)
+			}
 		}
 	}
 	runCLI(t, aruBin, "lease", "release", "--lease", leaseIDs["personal"], "--gateway", gwURL, "--token", agent.Token)
