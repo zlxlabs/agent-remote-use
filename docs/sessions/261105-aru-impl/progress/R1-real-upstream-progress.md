@@ -104,3 +104,10 @@
 - 本段结论：新增平台无关 `isInteractiveWTSSession`，非 Session 0 的 WTS Active/Disconnected 都判交互，Session 0 与其他状态不判交互；Windows 实现调用该纯函数，表驱动覆盖全部状态通过。
 - 关键决策与已否决方案：只改连接状态映射，不改变 WTS 查询错误的 fail-fast/不可用语义。
 - 下一步唯一动作：运行 `make lint test -count=1` 等价的全量无缓存验证、scope 检查并准备单次 push。
+
+## 2026-11-06 修复轮全量验证
+
+- 当前阶段：completed
+- 本段结论：`make lint` 退出码 0；Docker `golang:1.25` 下 `go test -race -count=1 ./...` 退出码 0。无测试缓存，全量 suite 通过。
+- 关键决策与已否决方案：不跑普通带缓存的测试替代验收；保留任务卡要求的 `-count=1` 真实执行。
+- 下一步唯一动作：运行最终 scope 检查并将本轮全部提交一次性推送到 delegate 分支。
