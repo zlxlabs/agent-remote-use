@@ -368,6 +368,23 @@ func (a *Adapter) emptyDesktopVerdict() error {
 
 // healthProbeFailure 将上游权限拒绝映射为缺权限，将 TIMEOUT 映射为工具不可用。
 func healthProbeFailure(tool string, out []byte, err error) error {
+	var response struct {
+		Error struct {
+			Code    string `json:"code"`
+			Details struct {
+				Kind string `json:"kind"`
+			} `json:"details"`
+			Disposition struct {
+				Retry string `json:"retry"`
+			} `json:"disposition"`
+		} `json:"error"`
+	}
+	if json.Unmarshal(out, &response) == nil && response.Error.Code == "PERM_DENIED" {
+		if response.Error.Details.Kind == "surface_read" && response.Error.Disposition.Retry == "safe" {
+			return proto.NewError(proto.TOOL_UNAVAILABLE, tool+": upstream temporary accessibility surface read failure; safe to check again on the next health probe")
+		}
+		return proto.NewError(proto.PERMISSION_MISSING, tool+": "+excerpt(out))
+	}
 	switch upstreamErrorCode(out) {
 	case "PERM_DENIED":
 		return proto.NewError(proto.PERMISSION_MISSING, tool+": "+excerpt(out))
