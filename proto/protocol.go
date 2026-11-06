@@ -38,6 +38,8 @@ type ActionDecl struct {
 	// Abortable 声明回收时可通过 close_session 中止且不再产生副作用的动作
 	// （设计：可中止列表只收实测过「回收后不再产生副作用」的动作）。
 	Abortable bool `json:"abortable,omitempty"`
+	// AuditHMACFields declares caller fields whose string values are persisted only as HMAC.
+	AuditHMACFields []string `json:"audit_hmac_fields,omitempty"`
 	// FileFields 声明该动作的文件输入/输出字段，定义见 proto/file.go；
 	// 零值表示动作不涉及文件通道。
 	FileFields FileFieldDecl

@@ -4,9 +4,14 @@ package exec
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
 	"os/exec"
+	"strconv"
+	"strings"
 	"syscall"
+	"time"
 )
 
 // procStarter 在 POSIX 上用独立进程组承载进程树：Setpgid 让子进程成为新
@@ -38,7 +43,55 @@ func (p *posixProcStarter) terminate() error {
 
 func (p *posixProcStarter) release() {}
 
-func (p *posixProcStarter) cleanup() error { return nil }
+func (p *posixProcStarter) cleanup() error {
+	if p.pid <= 0 {
+		return nil
+	}
+	return TerminateProcessGroup(p.pid)
+}
+
+// TerminateProcessGroup kills one process group and confirms no live member remains.
+// Zombie members are ignored because they cannot execute and may be waiting for PID 1.
+func TerminateProcessGroup(pgid int) error {
+	if err := syscall.Kill(-pgid, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
+		return err
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		live, err := processGroupHasLiveMembers(pgid)
+		if err != nil {
+			return err
+		}
+		if !live {
+			return nil
+		}
+		if !time.Now().Before(deadline) {
+			return fmt.Errorf("timed out waiting for process group %d to exit", pgid)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func processGroupHasLiveMembers(pgid int) (bool, error) {
+	out, err := exec.Command("ps", "-axo", "pgid=,stat=").Output()
+	if err != nil {
+		return false, fmt.Errorf("inspect process group %d: %w", pgid, err)
+	}
+	for _, line := range strings.Split(string(out), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 2 {
+			continue
+		}
+		group, err := strconv.Atoi(fields[0])
+		if err != nil {
+			return false, fmt.Errorf("inspect process group: invalid ps output")
+		}
+		if group == pgid && !strings.HasPrefix(fields[1], "Z") {
+			return true, nil
+		}
+	}
+	return false, nil
+}
 
 func (p *posixProcStarter) retainForLease() bool { return false }
 
