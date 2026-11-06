@@ -447,6 +447,9 @@ func TestCheckFileRefsViaCall(t *testing.T) {
 		want   string
 	}{
 		{"literal path", `{"path":"/tmp/in.txt"}`, proto.INVALID_FILE_REF},
+		{"literal path array", `{"path":["/tmp/in.txt"]}`, proto.INVALID_FILE_REF},
+		{"empty array", `{"path":[]}`, proto.INVALID_FILE_REF},
+		{"non-string array element", `{"path":["aru-file:` + pr.FileID + `",3]}`, proto.INVALID_FILE_REF},
 		{"wrong prefix", `{"path":"file:abc"}`, proto.INVALID_FILE_REF},
 		{"unknown id", `{"path":"aru-file:f_deadbeefdeadbeefdeadbeefdeadbeef"}`, proto.NOT_FOUND},
 		{"output filled", `{"path":"aru-file:` + pr.FileID + `","out_path":"/tmp/o"}`, proto.INVALID_FILE_REF},
@@ -460,7 +463,7 @@ func TestCheckFileRefsViaCall(t *testing.T) {
 	// 合法引用走通真实节点
 	ok := fileTimedCall(t, h.url, h.agent, h.lease, `{"path":"aru-file:`+pr.FileID+`","out_path":""}`)
 	if !bytes.Contains(ok, []byte(proto.CallSucceeded)) {
-		t.Fatalf("valid ref should succeed, got %s", ok)
+		t.Fatalf("valid scalar ref should succeed, got %s", ok)
 	}
 	// 释放后同 User 的 u2 拿到新租约，引用 u1 的文件仍被拒（文件归属 User）
 	h.do(t, h.agent, "POST", "/v1/leases/release", map[string]string{"lease_id": h.lease}, http.StatusOK)
@@ -476,6 +479,12 @@ func TestCheckFileRefsViaCall(t *testing.T) {
 	raw := fileTimedCall(t, h.url, u2, l2.LeaseID, `{"path":"aru-file:`+pr.FileID+`","out_path":""}`)
 	if !bytes.Contains(raw, []byte(proto.UNAUTHORIZED)) {
 		t.Fatalf("cross user ref: want UNAUTHORIZED, got %s", raw)
+	}
+}
+
+func TestEvidenceFileRefsCollectArrayReferences(t *testing.T) {
+	if got := strings.Join(fileRefsInParams(`{"files":["aru-file:f_one","aru-file:f_two"]}`), ","); got != "f_one,f_two" {
+		t.Fatalf("evidence file refs=%s", got)
 	}
 }
 

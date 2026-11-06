@@ -332,6 +332,23 @@ func mustJSON(t *testing.T, v any) json.RawMessage {
 	return b
 }
 
+// device_call 的 MCP producer 请求体仍保留 upload.files 数组。
+func TestMCPDeviceCallPreservesUploadFilesArray(t *testing.T) {
+	var body []byte
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ = io.ReadAll(r.Body)
+		_, _ = w.Write([]byte(`{"call_id":"c_mcp_upload","status":"SUCCEEDED"}`))
+	}))
+	defer srv.Close()
+	_, rpcErr := callTool(&Env{Gateway: srv.URL, Token: "agent"}, mustJSON(t, map[string]any{
+		"name": "device_call", "arguments": map[string]any{"lease": "L1", "resource": "browser:work", "tool": "upload",
+			"params": map[string]any{"selector": "#files", "files": []string{"aru-file:f_one", "aru-file:f_two"}}},
+	}))
+	if rpcErr != nil || !bytes.Contains(body, []byte(`"files":["aru-file:f_one","aru-file:f_two"]`)) || !bytes.Contains(body, []byte(`"selector":"#files"`)) {
+		t.Fatalf("MCP actual gateway request=%s error=%v", body, rpcErr)
+	}
+}
+
 // 省略可选参数不产生空串键（PR #4 收口）；bool 参数接受 boolean。
 // 改坏 coerceArgs 的省略语义或 coerceParam 的类型闸会红。
 func TestMCPCoerceArgsOmittedParamsNotPrefilled(t *testing.T) {

@@ -50,19 +50,23 @@ func (prepareStage) run(env *callEnv) error {
 		if !ok || string(raw) == "null" {
 			continue
 		}
-		var s string
-		if err := json.Unmarshal(raw, &s); err != nil {
+		refs, valid := proto.ParseFileRefs(raw)
+		if !valid {
 			return proto.NewError(proto.INVALID_FILE_REF, "input field "+field+" only accepts "+proto.FileRefPrefix+"<id>")
 		}
-		fileID, ok := proto.ParseFileRef(s)
-		if !ok {
-			return proto.NewError(proto.INVALID_FILE_REF, "input field "+field+" only accepts "+proto.FileRefPrefix+"<id>")
+		paths := make([]string, 0, len(refs.IDs))
+		for _, fileID := range refs.IDs {
+			path, err := env.n.fetchInputFile(env, fileID)
+			if err != nil {
+				return err
+			}
+			paths = append(paths, path)
 		}
-		path, err := env.n.fetchInputFile(env, fileID)
-		if err != nil {
-			return err
+		var value any = paths
+		if !refs.Array {
+			value = paths[0]
 		}
-		b, err := json.Marshal(path)
+		b, err := json.Marshal(value)
 		if err != nil {
 			return err
 		}

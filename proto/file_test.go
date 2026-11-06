@@ -1,6 +1,29 @@
 package proto
 
-import "testing"
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+)
+
+func TestParseFileRefs(t *testing.T) {
+	for _, tc := range []struct {
+		raw, ids  string
+		array, ok bool
+	}{
+		{`"aru-file:f_a"`, "f_a", false, true},
+		{`["aru-file:f_a"]`, "f_a", true, true},
+		{`["aru-file:f_a","aru-file:f_b"]`, "f_a,f_b", true, true},
+		{`["aru-file:f_a","/tmp/a"]`, "", false, false},
+		{`[]`, "", false, false},
+		{`["aru-file:f_a",3]`, "", false, false},
+	} {
+		got, ok := ParseFileRefs(json.RawMessage(tc.raw))
+		if ok != tc.ok || got.Array != tc.array || strings.Join(got.IDs, ",") != tc.ids {
+			t.Fatalf("ParseFileRefs(%s)=%+v,%t want ids=%q array=%t valid=%t", tc.raw, got, ok, tc.ids, tc.array, tc.ok)
+		}
+	}
+}
 
 func TestValidFileName(t *testing.T) {
 	cases := []struct {
