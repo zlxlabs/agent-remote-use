@@ -161,25 +161,29 @@ func (n *Node) statusMessage() proto.WSMessage {
 }
 
 func (n *Node) statusLoop(ctx context.Context, write func(proto.WSMessage) error) {
-	if n.cfg.Probe == nil && n.cfg.StatusTicks == nil {
+	ticks := n.cfg.StatusTicks
+	if n.cfg.Probe == nil && ticks == nil {
 		return
 	}
-	report := func() {
+	report := func() bool {
 		if err := write(n.statusMessage()); err != nil {
 			proto.Log("-", "-", n.cfg.Device, "device_status write: "+err.Error())
+			return false
 		}
+		return true
 	}
-	report()
-	if n.cfg.StatusTicks != nil {
+	if !report() {
+		return
+	}
+	if ticks != nil {
 		for {
 			select {
 			case <-ctx.Done():
 				return
-			case _, ok := <-n.cfg.StatusTicks:
-				if !ok {
+			case _, ok := <-ticks:
+				if !ok || !report() {
 					return
 				}
-				report()
 			}
 		}
 	}
@@ -190,7 +194,9 @@ func (n *Node) statusLoop(ctx context.Context, write func(proto.WSMessage) error
 		case <-ctx.Done():
 			return
 		case <-tick.C:
-			report()
+			if !report() {
+				return
+			}
 		}
 	}
 }

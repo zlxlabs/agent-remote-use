@@ -4,11 +4,15 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/coder/websocket"
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
 
@@ -258,6 +262,84 @@ func TestMissingDesktopBinToolUnavailable(t *testing.T) {
 	if !strings.HasPrefix(got.Error, proto.TOOL_UNAVAILABLE) {
 		t.Fatalf("got=%+v", got)
 	}
+}
+
+func TestStatusLoopStopsAfterWriteFailure(t *testing.T) {
+	ticks, writes := make(chan struct{}, 1), make(chan struct{}, 2)
+	ctx, cancel := context.WithCancel(context.Background())
+	n := &Node{cfg: Config{Device: "mac1", StatusTicks: ticks}}
+	done := make(chan struct{})
+	go func() {
+		n.statusLoop(ctx, func(proto.WSMessage) error { writes <- struct{}{}; return errors.New("closed") })
+		close(done)
+	}()
+	defer func() { cancel(); <-done }()
+	<-writes
+	ticks <- struct{}{}
+	select {
+	case <-writes:
+		t.Fatal("status loop wrote again after write failure")
+	case <-done:
+	}
+}
+
+func TestServeStopsStatusLoopAcrossReconnects(t *testing.T) {
+	ticks := make(chan struct{})
+	var probes atomic.Int64
+	n := &Node{cfg: Config{Device: "mac1", StatusTicks: ticks,
+		Probe: &Probe{Locked: func() (bool, error) { probes.Add(1); return false, nil }}}}
+	for i := 0; i < 3; i++ {
+		client, conn := newStatusLoopTestConns(t)
+		ctx, cancel := context.WithCancel(context.Background())
+		t.Cleanup(cancel)
+		done := make(chan struct{})
+		go func() { _ = n.serve(ctx, conn, func(m proto.WSMessage) error { return writeWS(conn, m) }); close(done) }()
+		readStatus := func() {
+			ctx, stop := context.WithTimeout(context.Background(), 2*time.Second)
+			defer stop()
+			var msg proto.WSMessage
+			if err := readWS(ctx, client, &msg); err != nil {
+				t.Fatal(err)
+			}
+			if msg.Type != proto.WSDeviceStatus {
+				t.Fatalf("message type = %q", msg.Type)
+			}
+		}
+		readStatus()
+		before := probes.Load()
+		ticks <- struct{}{}
+		readStatus()
+		if got := probes.Load(); got != before+1 {
+			t.Fatalf("one tick probed %d times, want 1", got-before)
+		}
+		_ = client.CloseNow()
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+			t.Fatal("serve did not return after disconnect")
+		}
+		select {
+		case ticks <- struct{}{}:
+			t.Fatal("status loop consumed tick after serve returned")
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+}
+
+func newStatusLoopTestConns(t *testing.T) (*websocket.Conn, *websocket.Conn) {
+	accepted := make(chan *websocket.Conn, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
+		if err == nil {
+			accepted <- conn
+		}
+	}))
+	t.Cleanup(srv.Close)
+	client, _, err := websocket.Dial(context.Background(), "ws"+strings.TrimPrefix(srv.URL, "http"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return client, <-accepted
 }
 
 func TestNilProbeStatusDoesNotPanic(t *testing.T) {
