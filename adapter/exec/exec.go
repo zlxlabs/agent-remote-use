@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"os/exec"
@@ -23,8 +24,21 @@ import (
 type Adapter struct {
 	DataDir string
 
-	mu      sync.Mutex
-	running map[string]*runningProc
+	starterFactory func() (procStarter, error)
+	mu             sync.Mutex
+	running        map[string]*runningProc
+	leaseStarters  map[string][]procStarter
+}
+
+type procStarter interface {
+	beforeStart(*exec.Cmd) error
+	afterStart(*exec.Cmd) error
+	terminate() error
+	release()
+	cleanup() error
+	retainForLease() bool
+	signalOf(*os.ProcessState) string
+	leaseProcJSON() string
 }
 
 type runningProc struct {
@@ -39,7 +53,12 @@ type runningProc struct {
 const stdioGrace = 2 * time.Second
 
 func New(dataDir string) *Adapter {
-	return &Adapter{DataDir: dataDir, running: make(map[string]*runningProc)}
+	return &Adapter{
+		DataDir:        dataDir,
+		starterFactory: func() (procStarter, error) { return newProcStarter() },
+		running:        make(map[string]*runningProc),
+		leaseStarters:  make(map[string][]procStarter),
+	}
 }
 
 func (a *Adapter) Decl() proto.AdapterDecl { return execdecl.Declaration }
@@ -57,7 +76,7 @@ func (a *Adapter) CancelCall(dispatchID string) bool {
 	return true
 }
 
-// CleanupSession 实现 SessionCleaner：终止该租约名下仍在运行的全部进程树。
+// CleanupSession 实现 SessionCleaner：终止该租约名下的进程树并清理保留的 Job。
 // 进程已自行结束（或节点重启后内存无记录）时为 no-op——节点重启后的残留
 // 由回收序列的 terminateLeaseProcs 按 lease.json 终止（Linux）。
 func (a *Adapter) CleanupSession(leaseID, resource string) error {
@@ -68,11 +87,17 @@ func (a *Adapter) CleanupSession(leaseID, resource string) error {
 			targets = append(targets, p)
 		}
 	}
+	starters := a.leaseStarters[leaseID]
+	delete(a.leaseStarters, leaseID)
 	a.mu.Unlock()
 	for _, p := range targets {
 		p.cancel()
 	}
-	return nil
+	var cleanupErr error
+	for _, starter := range starters {
+		cleanupErr = errors.Join(cleanupErr, starter.cleanup())
+	}
+	return cleanupErr
 }
 
 func (a *Adapter) Invoke(tool string, params []byte) ([]byte, error) {
@@ -121,10 +146,11 @@ func (a *Adapter) run(p *execdecl.Internal, timeout time.Duration) ([]byte, erro
 	}
 	cmd := exec.Command(p.Params.Argv[0], p.Params.Argv[1:]...)
 	cmd.Dir = p.LeaseDir
-	starter, err := newProcStarter()
+	starter, err := a.starterFactory()
 	if err != nil {
 		return nil, err
 	}
+	defer starter.release()
 	if err := starter.beforeStart(cmd); err != nil {
 		return nil, err
 	}
@@ -197,6 +223,11 @@ func (a *Adapter) run(p *execdecl.Internal, timeout time.Duration) ([]byte, erro
 		copiers.Wait()
 		return nil, err
 	}
+	if starter.retainForLease() {
+		a.mu.Lock()
+		a.leaseStarters[p.LeaseID] = append(a.leaseStarters[p.LeaseID], starter)
+		a.mu.Unlock()
+	}
 	a.writeLeaseProc(p.LeaseID, starter)
 	// 登记必须在 Start/afterStart 之后：CancelCall 只在登记后才会触发
 	// terminate，此时 procStarter 的 PID 已就绪，无跨 goroutine 竞态。
@@ -228,7 +259,6 @@ func (a *Adapter) run(p *execdecl.Internal, timeout time.Duration) ([]byte, erro
 			proto.Log(p.DispatchID, p.LeaseID, "-", "exec process tree did not exit after kill")
 		}
 	}
-	starter.release()
 	// 先等复制 goroutine 读到 EOF 自然结束（宽限期 stdioGrace）：Wait 返回
 	// 只代表子进程退出，输出可能还在管道里未读；立即关读端会把尾部输出
 	// 静默丢掉（结果错但不报错）。宽限期到点说明有残留进程持有写端、
@@ -289,7 +319,7 @@ func (a *Adapter) run(p *execdecl.Internal, timeout time.Duration) ([]byte, erro
 // writeLeaseProc 落盘进程归属（Linux 写 PID+启动时间，其他平台内容为空时跳过），
 // 供节点重启后回收凭 lease.json 终止残留进程。同一租约并发多个 exec 调用时
 // 覆盖为最新进程；其余进程由节点在途时的内存清理兜底。
-func (a *Adapter) writeLeaseProc(leaseID string, starter *procStarter) {
+func (a *Adapter) writeLeaseProc(leaseID string, starter procStarter) {
 	if a.DataDir == "" {
 		return
 	}
