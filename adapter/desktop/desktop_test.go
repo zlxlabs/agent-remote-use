@@ -239,7 +239,7 @@ func TestFakeRejectsUndeclaredOption(t *testing.T) {
 	}
 }
 
-func TestParseWindowIDs(t *testing.T) {
+func TestParseWindows(t *testing.T) {
 	cases := []struct {
 		name    string
 		output  []byte
@@ -258,18 +258,19 @@ func TestParseWindowIDs(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			ids, err := parseWindowIDs(tc.output)
+			windows, err := parseWindows(tc.output)
 			if tc.wantErr != "" {
 				if err == nil || err.Error() != tc.wantErr {
 					t.Fatalf("error = %v, want %q", err, tc.wantErr)
 				}
 				return
 			}
-			if err != nil {
-				t.Fatalf("parse list-windows output: %v", err)
+			ids := make([]string, len(windows))
+			for i, window := range windows {
+				ids[i] = window.ID
 			}
-			if !reflect.DeepEqual(ids, tc.wantIDs) {
-				t.Fatalf("window IDs = %v, want %v", ids, tc.wantIDs)
+			if err != nil || !reflect.DeepEqual(ids, tc.wantIDs) {
+				t.Fatalf("window IDs = %v, error = %v; want %v", ids, err, tc.wantIDs)
 			}
 		})
 	}
@@ -370,6 +371,73 @@ func TestPeriodicHealthRunsListWindowsOnly(t *testing.T) {
 	}
 	if !reflect.DeepEqual(calls, [][]string{{"list-windows"}}) {
 		t.Fatalf("periodic health argv = %v, want [[list-windows]]", calls)
+	}
+}
+
+func TestDoctorHealthProbesAccessibleWindow(t *testing.T) {
+	windowFixture, err := os.ReadFile("testdata/list_windows.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	unsupported, err := os.ReadFile("testdata/window_without_accessibility.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		name, probe, note string
+		windows           []byte
+		denied            bool
+	}{
+		{"skips inaccessible first window", "synthetic-accessible-window", "", windowFixture, false},
+		{"no accessible window", "", "no accessible window to probe", bytes.ReplaceAll(windowFixture, []byte(`"accessible":true`), []byte(`"accessible":false`)), false},
+		{"missing accessible field is probeable", "synthetic-missing-field", "", []byte(`{"data":[{"id":"synthetic-missing-field"}]}`), false},
+		{"PERM_DENIED remains permission missing", "synthetic-accessible", "", []byte(`{"data":[{"id":"synthetic-accessible","accessible":true}]}`), true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls [][]string
+			a := &Adapter{
+				lookBin: func() (string, error) { return "agent-desktop", nil },
+				execer: func(_ string, argv []string) ([]byte, error) {
+					calls = append(calls, append([]string(nil), argv...))
+					switch argv[0] {
+					case "list-windows":
+						return tc.windows, nil
+					case "screenshot":
+						return []byte(`{"ok":true}`), nil
+					case "snapshot":
+						if tc.denied {
+							return []byte(`{"error":{"code":"PERM_DENIED"}}`), errors.New("exit status 1")
+						}
+						if slices.Contains(argv, tc.probe) {
+							return []byte(`{"ok":true}`), nil
+						}
+						return unsupported, errors.New("exit status 1")
+					default:
+						t.Fatalf("unexpected probe argv=%v", argv)
+						return nil, nil
+					}
+				},
+			}
+			note, err := a.DoctorHealth()
+			if tc.denied {
+				if !proto.Is(err, proto.PERMISSION_MISSING) {
+					t.Fatalf("DoctorHealth error = %v, want PERMISSION_MISSING", err)
+				}
+			} else if err != nil {
+				t.Fatalf("DoctorHealth error = %v", err)
+			}
+			if note != tc.note {
+				t.Fatalf("DoctorHealth note = %q, want %q", note, tc.note)
+			}
+			want := [][]string{{"list-windows"}}
+			if tc.probe != "" {
+				want = append(want, []string{"screenshot", "--window-id", tc.probe}, []string{"snapshot", "--window-id", tc.probe})
+			}
+			if !reflect.DeepEqual(calls, want) {
+				t.Fatalf("upstream argv = %v, want %v", calls, want)
+			}
+		})
 	}
 }
 

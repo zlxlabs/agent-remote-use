@@ -314,24 +314,34 @@ func (a *Adapter) health(deepProbe bool) (string, error) {
 	if probeErr := healthProbeFailure("list-windows", out, err); probeErr != nil {
 		return "", probeErr
 	}
-	ids, err := parseWindowIDs(out)
+	windows, err := parseWindows(out)
 	if err != nil {
 		return "", proto.NewError(proto.PERMISSION_MISSING, "list-windows unexpected output: "+err.Error())
 	}
-	if len(ids) == 0 {
+	if len(windows) == 0 {
 		// Session 0 / SSH 假成功的特征是 ok 且列表为空；只有确认交互会话才允许空列表。
 		return "", a.emptyDesktopVerdict()
 	}
 	var note string
 	if deepProbe {
-		out, err = a.run(bin, []string{"screenshot", "--window-id", ids[0]})
+		var probeWindow *windowInfo
+		for i := range windows {
+			if windows[i].Accessible {
+				probeWindow = &windows[i]
+				break
+			}
+		}
+		if probeWindow == nil {
+			return "no accessible window to probe", nil
+		}
+		out, err = a.run(bin, []string{"screenshot", "--window-id", probeWindow.ID})
 		if probeErr := healthProbeFailure("screenshot", out, err); probeErr != nil {
 			if upstreamErrorCode(out) != "TIMEOUT" {
 				return "", probeErr
 			}
 			note = "capture timeout: agent-desktop screenshot exceeded its upstream time limit"
 		}
-		out, err = a.run(bin, []string{"snapshot", "--window-id", ids[0]})
+		out, err = a.run(bin, []string{"snapshot", "--window-id", probeWindow.ID})
 		if probeErr := healthProbeFailure("snapshot", out, err); probeErr != nil {
 			return note, probeErr
 		}
@@ -460,9 +470,9 @@ func jsonToArg(v json.RawMessage) (string, error) {
 	return string(v), nil
 }
 
-// parseWindowIDs 严格解析 list-windows 输出：顶层对象必须带 "data" 数组，
-// 每个窗口对象必须带可用的 id。解析不了=输出异常，Health 不得报健康。
-func parseWindowIDs(out []byte) ([]string, error) {
+// parseWindows 严格解析 list-windows 输出：顶层对象必须带 "data" 数组，
+// 每个窗口对象必须带可用的 id。缺少 accessible 字段时按可探测处理。
+func parseWindows(out []byte) ([]windowInfo, error) {
 	var top map[string]json.RawMessage
 	if err := json.Unmarshal(out, &top); err != nil {
 		return nil, errors.New("output is not a JSON object")
@@ -475,10 +485,11 @@ func parseWindowIDs(out []byte) ([]string, error) {
 	if err := json.Unmarshal(raw, &wins); err != nil {
 		return nil, errors.New(`"data" is not an array`)
 	}
-	ids := make([]string, 0, len(wins))
+	windows := make([]windowInfo, 0, len(wins))
 	for _, w := range wins {
 		var entry struct {
-			ID json.RawMessage `json:"id"`
+			ID         json.RawMessage `json:"id"`
+			Accessible *bool           `json:"accessible"`
 		}
 		if json.Unmarshal(w, &entry) != nil {
 			return nil, errors.New("window entry is not an object")
@@ -490,7 +501,13 @@ func parseWindowIDs(out []byte) ([]string, error) {
 		if err != nil {
 			return nil, err
 		}
-		ids = append(ids, s)
+		accessible := entry.Accessible == nil || *entry.Accessible
+		windows = append(windows, windowInfo{ID: s, Accessible: accessible})
 	}
-	return ids, nil
+	return windows, nil
+}
+
+type windowInfo struct {
+	ID         string
+	Accessible bool
 }
