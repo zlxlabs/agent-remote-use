@@ -1,26 +1,10 @@
 # agent-remote-use
 
-让 tailnet 内的多个 Agent 安全共用多台真实设备的薄网关。Agent 自己借一台 Windows 或 Mac，装包、操作桌面和浏览器，带回证据，再把设备还掉。
+aru 是 tailnet 内共享真实 Windows、Mac 设备的薄网关：提供认证、租约、转发、文件与审计，桌面和浏览器操作由上游适配器执行。已实现网关、节点、CLI/MCP 客户端、租约回收、文件通道、桌面、`exec` 与 WebBridge 适配器；Mac 与 Windows 主链路已完成真机验证，`exec` 默认关闭。
 
-状态：骨架可跑。工具链走 Docker（`make lint` / `make test`），本机不需要 `go`。
+最短部署路径：按[部署指南](docs/deploy.md)安装 Linux 网关、注册设备与令牌、启动桌面会话节点，再申请租约、调用并归还。网关 `--listen`、`--data-dir` 必须显式配置。
 
-```
-aru gateway init --data-dir ./data
-aru gateway run --listen 127.0.0.1:8080 --data-dir ./data
-aru admin token create --kind agent --resources mac1:echo --gateway http://127.0.0.1:8080 --token <admin>
-aru admin device add --name mac1 --gateway http://127.0.0.1:8080 --token <admin>
-aru node run --gateway http://127.0.0.1:8080 --token <node> --device mac1 --enable-echo
-aru lease acquire --device mac1 --resource echo --gateway http://127.0.0.1:8080 --token <agent>
-aru call --lease <id> --resource echo --tool echo --params '{"message":"hi"}' --gateway http://127.0.0.1:8080 --token <agent>
-aru lease release --lease <id> --gateway http://127.0.0.1:8080 --token <agent>
-```
+Windows 脚本入口：`.\install-node.ps1 -Gateway http://<gateway-ip>:8080 -Device win1 -TokenFile <token-file> -AgentDesktopExe <agent-desktop.exe>`；需要时加 `-AllowExec`。
 
-Windows 节点（`aru.exe` 与脚本放在同一目录）：`.\install-node.ps1 -Gateway http://127.0.0.1:8080 -Device win1 -TokenFile C:\path\node-token.txt -AgentDesktopExe C:\path\agent-desktop-win32-x64.exe`。
-任务在当前用户交互登录时启动；令牌文件首次读取后删除，日志追加到 `%USERPROFILE%\aru\node.log`。
-需要启用进程执行能力时再加 `-AllowExec`。
-
-网关的 `--listen` 和 `--data-dir` 必须显式给出，没有默认值。
-
-- 设计：[docs/designs/agent-remote-use.md](docs/designs/agent-remote-use.md)
-- 调研材料：[docs/ref/](docs/ref/)
-- 协作约定：[AGENTS.md](AGENTS.md)
+- [部署与第一次归还](docs/deploy.md) · [权威设计与验收反例](docs/designs/agent-remote-use.md)
+- [调研材料](docs/ref/) · [协作约定](AGENTS.md) · 开发验证：`make lint`、`make test`（Docker 工具链）
