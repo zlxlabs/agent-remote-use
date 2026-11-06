@@ -15,6 +15,7 @@ if [ "${EGO_CLI_MODE:-}" = "guide" ] && [ ! -e "$EGO_READY_MARKER" ]; then
   exit 0
 fi
 case "$script" in
+  *RUN_HOLD_STDOUT*) sleep 60 & echo "$!" > "$EGO_HOLD_PID"; wait ;;
   *RUN_HANG*) exec sleep 60 ;;
 esac
 case "$script" in

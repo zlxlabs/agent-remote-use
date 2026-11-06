@@ -13,3 +13,10 @@
 - 本段结论：gateway 声明和 script HMAC 审计、节点按 exec 能力注册 ego、按适配器绑定 WebBridge session、文件路径注入和资源丢失上报均已接通。真实 `aru` E2E 覆盖 `device tools`、无 exec 拒绝、上传/执行/输出取回、超时杀实例、下次重启和归还；node 与 gateway 相关测试通过。
 - 关键决策与已否决方案：session binder 改按运行时声明的适配器名选择，避免 `browser:*` 对 ego 注入 `session`；ego 与 WebBridge 同名在启动时拒绝，即使节点尚未启用 exec。
 - 下一步唯一动作：运行 `make lint test`、范围检查并处理验证结果。
+
+## 2026-11-07 返工：回收与跨边界缺陷
+
+- 当前阶段：implementing
+- 本段结论：恢复 HEAD 的 ego/node/gateway/aru 端到端测试后，完成关闭错误不等待、Browser.close 失败按进程树结果判定、WaitDelay、Health 启动前探测、声明驱动审计 HMAC、隐藏 Agent output schema 六项修复。新增隔离、stdout 后代、Health 与声明字段测试；`make lint test` 和 race `-count=1` 全绿。
+- 关键决策与已否决方案：仅当 ProcessTree.Close 成功才等待 adapter instance.done；失败立刻上抛供隔离，测试用进程树接口注入 Close 错误。ego HMAC 字段加入 ActionDecl，由 gateway 查实际资源/动作声明；exec secrets 仍按原路径打码。
+- 下一步唯一动作：提交本轮已验证修复，做“只杀 CLI”最小红验并恢复该一行后重跑验证，再 push。

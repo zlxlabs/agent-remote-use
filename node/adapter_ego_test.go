@@ -2,12 +2,14 @@ package node
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/zlxlabs/agent-remote-use/adapter/ego"
+	egodecl "github.com/zlxlabs/agent-remote-use/adapter/ego/decl"
 	"github.com/zlxlabs/agent-remote-use/adapter/webbridge"
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
@@ -109,6 +111,40 @@ func TestEgoRunScriptTraversesNodePipelineWithoutSessionInjection(t *testing.T) 
 	if err := adapter.CleanupSession("L1", "browser:work"); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func TestEgoCleanupFailureQuarantinesBrowserResource(t *testing.T) {
+	n, err := New(Config{
+		GatewayURL: "http://127.0.0.1:1", Token: "t", Device: "mac1",
+		Adapters: map[string]Invoker{"browser:work": egoCleanupFailureInvoker{}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	n.applyLease(proto.WSMessage{Type: proto.WSLeaseUpdate, Op: "grant", Lease: &proto.LeaseWire{
+		ID: "L1", Device: "mac1", Resources: []string{"browser:work"}, RemainingSeconds: 60,
+	}})
+	result := make(chan proto.WSMessage, 1)
+	n.runReclaim(proto.WSMessage{Type: proto.WSReclaim, LeaseID: "L1", Device: "mac1",
+		Resources: []string{"browser:work"}, Reason: proto.ReclaimRelease}, func(msg proto.WSMessage) error {
+		result <- msg
+		return nil
+	})
+	if got := <-result; got.Status != proto.ReclaimOK || len(got.FailedResources) != 1 || got.FailedResources[0] != "browser:work" || !strings.Contains(got.Error, "cleanup failed") {
+		t.Fatalf("ego cleanup result=%+v, want browser failure reported for quarantine", got)
+	}
+}
+
+type egoCleanupFailureInvoker struct{}
+
+func (egoCleanupFailureInvoker) Invoke(string, []byte) ([]byte, error) { return nil, nil }
+func (egoCleanupFailureInvoker) Decl() proto.AdapterDecl {
+	decl := egodecl.Declaration
+	decl.Resource = "browser:work"
+	return decl
+}
+func (egoCleanupFailureInvoker) CleanupSession(string, string) error {
+	return errors.New("cleanup failed")
 }
 
 func TestSessionBinderFollowsActualAdapterDeclaration(t *testing.T) {

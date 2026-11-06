@@ -3,6 +3,7 @@ package gateway
 import (
 	"encoding/json"
 	"net/http"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -179,8 +180,25 @@ func TestAuditParamsMasksExecSecrets(t *testing.T) {
 	}
 }
 
-// Ego 声明以 exec 能力保护 run_script；脚本审计只保留 HMAC，文件字段预检
-// 拒绝字面输入路径和调用方指定的输出路径。
+func TestAuditParamsUsesDeclaredHMACFields(t *testing.T) {
+	field, ok := reflect.TypeOf(proto.ActionDecl{}).FieldByName("AuditHMACFields")
+	if !ok {
+		t.Fatal("proto.ActionDecl lacks AuditHMACFields")
+	}
+	action := proto.ActionDecl{Name: "opaque_script", Capability: "exec"}
+	reflect.ValueOf(&action).Elem().FieldByIndex(field.Index).Set(reflect.ValueOf([]string{"payload"}))
+	h := startGateway(t)
+	h.g.decls = append(h.g.decls, proto.AdapterDecl{Name: "audit-probe", Resource: "browser:*", Actions: []proto.ActionDecl{action}})
+	h.bindResourceAdapter(t, "mac1", "browser:work", "audit-probe")
+	got, err := h.g.auditParams("mac1", "browser:work", "opaque_script", json.RawMessage(`{"payload":"sensitive"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(got, "sensitive") || !strings.Contains(got, "hmac:") {
+		t.Fatalf("declared field was not HMAC-masked: %s", got)
+	}
+}
+
 func TestEgoAuditStoresOnlyScriptHMAC(t *testing.T) {
 	h := startGateway(t)
 	h.bindResourceAdapter(t, "mac1", "browser:work", "ego")

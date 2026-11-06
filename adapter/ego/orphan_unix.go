@@ -7,14 +7,16 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
-	"time"
+
+	exectree "github.com/zlxlabs/agent-remote-use/adapter/exec"
 )
 
 func recoverOrphanProcess(dir string) error {
-	pidPath := dir + string(os.PathSeparator) + "aru-ego.pid"
+	pidPath := filepath.Join(dir, "aru-ego.pid")
 	b, err := os.ReadFile(pidPath)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -32,45 +34,14 @@ func recoverOrphanProcess(dir string) error {
 		return err
 	}
 	cmdline, err := exec.Command("ps", "-o", "command=", "-p", strconv.Itoa(pid)).Output()
-	if err != nil || !strings.Contains(string(cmdline), dir) {
+	if err != nil {
+		return fmt.Errorf("cannot inspect ego pid %d command line: %w", pid, err)
+	}
+	if !strings.Contains(string(cmdline), dir) {
 		return fmt.Errorf("ego pid %d command line does not identify profile directory", pid)
 	}
-	if err := syscall.Kill(-pid, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
+	if err := exectree.TerminateProcessGroup(pid); err != nil {
 		return err
 	}
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		live, err := processGroupHasLiveMembers(pid)
-		if err != nil {
-			return err
-		}
-		if !live {
-			return os.Remove(pidPath)
-		}
-		if !time.Now().Before(deadline) {
-			return errors.New("timed out waiting for orphan ego process group")
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-}
-
-func processGroupHasLiveMembers(pgid int) (bool, error) {
-	out, err := exec.Command("ps", "-axo", "pgid=,stat=").Output()
-	if err != nil {
-		return false, fmt.Errorf("inspect orphan process group: %w", err)
-	}
-	for _, line := range strings.Split(string(out), "\n") {
-		fields := strings.Fields(line)
-		if len(fields) < 2 {
-			continue
-		}
-		group, err := strconv.Atoi(fields[0])
-		if err != nil {
-			return false, errors.New("inspect orphan process group: invalid ps output")
-		}
-		if group == pgid && !strings.HasPrefix(fields[1], "Z") {
-			return true, nil
-		}
-	}
-	return false, nil
+	return os.Remove(pidPath)
 }

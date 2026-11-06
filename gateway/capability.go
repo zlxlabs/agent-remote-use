@@ -105,64 +105,91 @@ func (g *Gateway) callTimeoutFor(device, resource, tool string) (time.Duration, 
 // auditSecretKey 返回审计 HMAC 密钥（Open 时加载或生成，见 gateway.go）。
 func (g *Gateway) auditSecretKey() []byte { return g.auditKey }
 
-// auditParams 返回落库/审计用的参数：exec 动作的 secrets 真值替换成网关
-// 密钥的 HMAC（设计「--secret-arg 只记 HMAC」）；argv 明文保留；其他适配器
-// 维持现状原样存储。params 本身（下发 WS 用）不被改动。
+// auditParams masks fields declared on the action and retains exec secret masking.
 func (g *Gateway) auditParams(device, resource, tool string, params json.RawMessage) (string, error) {
-	if g.capabilityOf(device, resource, tool) != "exec" || len(params) == 0 || string(params) == "null" {
+	if len(params) == 0 || string(params) == "null" {
+		return string(params), nil
+	}
+	maskSecrets := g.capabilityOf(device, resource, tool) == "exec"
+	var hmacFields []string
+	if decl, ok := g.declarationFor(device, resource); ok {
+		for _, action := range decl.Actions {
+			if action.Name == tool {
+				hmacFields = action.AuditHMACFields
+				break
+			}
+		}
+	}
+	if !maskSecrets && len(hmacFields) == 0 {
 		return string(params), nil
 	}
 	var m map[string]json.RawMessage
 	if err := json.Unmarshal(params, &m); err != nil || m == nil {
-		if tool == "run_script" {
-			return "", proto.NewError(proto.BAD_REQUEST, "ego audit params must be an object")
+		if len(hmacFields) > 0 {
+			return "", proto.NewError(proto.BAD_REQUEST, "audit params must be an object")
 		}
 		return string(params), nil
 	}
-	if tool == "run_script" {
-		var script string
-		if raw, ok := m["script"]; !ok || json.Unmarshal(raw, &script) != nil {
-			return "", proto.NewError(proto.BAD_REQUEST, "ego audit script must be a string")
+	maskedField := false
+	for _, field := range hmacFields {
+		raw, ok := m[field]
+		if !ok {
+			continue
 		}
-		mac := hmac.New(sha256.New, g.auditSecretKey())
-		mac.Write([]byte(script))
-		maskedScript, err := json.Marshal("hmac:" + hex.EncodeToString(mac.Sum(nil)))
+		var value string
+		if err := json.Unmarshal(raw, &value); err != nil {
+			return "", proto.NewError(proto.BAD_REQUEST, "audit HMAC field must be a string")
+		}
+		masked, err := json.Marshal(auditHMAC(g.auditSecretKey(), value))
 		if err != nil {
 			return "", err
 		}
-		m["script"] = maskedScript
+		m[field] = masked
+		maskedField = true
 	}
-	raw, ok := m["secrets"]
-	if !ok || string(raw) == "null" {
-		if tool != "run_script" {
+	if !maskSecrets {
+		if !maskedField {
 			return string(params), nil
 		}
-		nb, err := json.Marshal(m)
-		return string(nb), err
+		b, err := json.Marshal(m)
+		return string(b), err
+	}
+	rawSecrets, ok := m["secrets"]
+	if !ok || string(rawSecrets) == "null" {
+		if !maskedField {
+			return string(params), nil
+		}
+		b, err := json.Marshal(m)
+		return string(b), err
 	}
 	var secrets map[string]string
-	if err := json.Unmarshal(raw, &secrets); err != nil {
-		if tool == "run_script" {
-			return "", proto.NewError(proto.BAD_REQUEST, "ego audit secrets must be an object")
+	if err := json.Unmarshal(rawSecrets, &secrets); err != nil {
+		if !maskedField {
+			return string(params), nil
 		}
-		return string(params), nil
+		b, marshalErr := json.Marshal(m)
+		return string(b), marshalErr
 	}
-	masked := make(map[string]string, len(secrets))
-	for k, v := range secrets {
-		mac := hmac.New(sha256.New, g.auditSecretKey())
-		mac.Write([]byte(v))
-		masked[k] = "hmac:" + hex.EncodeToString(mac.Sum(nil))
+	maskedSecrets := make(map[string]string, len(secrets))
+	for key, value := range secrets {
+		maskedSecrets[key] = auditHMAC(g.auditSecretKey(), value)
 	}
-	b, err := json.Marshal(masked)
+	b, err := json.Marshal(maskedSecrets)
 	if err != nil {
 		return string(params), err
 	}
 	m["secrets"] = b
-	nb, err := json.Marshal(m)
+	b, err = json.Marshal(m)
 	if err != nil {
 		return string(params), err
 	}
-	return string(nb), nil
+	return string(b), nil
+}
+
+func auditHMAC(key []byte, value string) string {
+	mac := hmac.New(sha256.New, key)
+	mac.Write([]byte(value))
+	return "hmac:" + hex.EncodeToString(mac.Sum(nil))
 }
 
 // ensureAuditKey 从 gateway_state 读审计密钥，首次调用生成并落库。

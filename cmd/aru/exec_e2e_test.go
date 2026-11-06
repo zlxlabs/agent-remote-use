@@ -264,6 +264,7 @@ func TestE2ECallCancelTerminatesProcess(t *testing.T) {
 	if countProcs("sleep 424242") == 0 {
 		t.Fatal("sleep process never started")
 	}
+	waitCallRunning(t, gwURL, execAgent, "c_cancel_e2e")
 	runCLI(t, aruBin, "call", "cancel", "--id", "c_cancel_e2e", "--gateway", gwURL, "--token", execAgent)
 	out := <-done
 	if !bytes.Contains(out, []byte("CANCELED")) {
@@ -278,6 +279,32 @@ func TestE2ECallCancelTerminatesProcess(t *testing.T) {
 		time.Sleep(100 * time.Millisecond)
 	}
 	t.Fatalf("sleep survived cancel (count=%d)", countProcs("sleep 424242"))
+}
+
+func waitCallRunning(t *testing.T, gw, token, callID string) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		out, err := exec.Command(aruBin, "call", "result", "--id", callID, "--gateway", gw, "--token", token).CombinedOutput()
+		if err != nil {
+			if strings.Contains(string(out), "NOT_FOUND") {
+				time.Sleep(20 * time.Millisecond)
+				continue
+			}
+			t.Fatalf("call_result lookup failed: %v: %s", err, out)
+		}
+		var result struct {
+			Status string `json:"status"`
+		}
+		if err := json.Unmarshal(out, &result); err != nil {
+			t.Fatal(err, string(out))
+		}
+		if result.Status == "RUNNING" {
+			return
+		}
+		t.Fatalf("call %s reached %s before cancel", callID, result.Status)
+	}
+	t.Fatalf("call %s never became visible as RUNNING", callID)
 }
 
 // countProcs 数当前系统里 args 含标记的进程数（真实子进程判据，非网关回显）。
