@@ -269,3 +269,70 @@ func TestE2EAdminRevokeAndClear(t *testing.T) {
 		t.Fatalf("device clear output missing cleared, got %s", clearRaw)
 	}
 }
+
+func TestE2ENodeRestartDesktopStaysQuarantinedUntilAdminClear(t *testing.T) {
+	gwURL, admin, _, nodeTok := setupE2E(t, 0)
+	agentRaw := runCLI(t, aruBin, "admin", "token", "create", "--kind", "agent", "--user", "u1",
+		"--resources", "mac1:desktop", "--gateway", gwURL, "--token", admin)
+	var agentOut struct {
+		Token string `json:"token"`
+	}
+	if err := json.Unmarshal(agentRaw, &agentOut); err != nil {
+		t.Fatal(err, string(agentRaw))
+	}
+	nodeDir := t.TempDir()
+	desktopBin := filepath.Join(nodeDir, "fake-desktop")
+	fakeDesktop := `#!/bin/sh
+case "$1" in
+list-windows) printf '{"windows":[{"id":"w1"}]}' ;;
+screenshot) printf '{"ok":true}' ;;
+*) exit 2 ;;
+esac
+`
+	if err := os.WriteFile(desktopBin, []byte(fakeDesktop), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	startNode := func() (func(), *exec.Cmd) {
+		nd := exec.Command(aruBin, "node", "run", "--gateway", gwURL, "--token", nodeTok,
+			"--device", "mac1", "--data-dir", nodeDir, "--desktop-bin", desktopBin, "--enable-echo")
+		startAndWait(t, nd, "connected boot_id=")
+		return func() {
+			if nd.Process != nil {
+				_ = syscall.Kill(-nd.Process.Pid, syscall.SIGKILL)
+				_, _ = nd.Process.Wait()
+			}
+		}, nd
+	}
+	stopNode, nd := startNode()
+	defer func() { stopNode() }()
+	waitCLIStatus(t, gwURL, admin, "mac1", "online")
+	runCLI(t, aruBin, "lease", "acquire", "--device", "mac1", "--resource", "desktop",
+		"--gateway", gwURL, "--token", agentOut.Token)
+	if err := syscall.Kill(-nd.Process.Pid, syscall.SIGKILL); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = nd.Process.Wait()
+	stopNode, _ = startNode()
+	waitCLIStatus(t, gwURL, admin, "mac1", "online")
+
+	quarantined := func() bool {
+		out := runCLI(t, aruBin, "status", "--gateway", gwURL, "--token", admin)
+		return bytes.Contains(out, []byte(`"resource":"desktop","state":"quarantined"`))
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for !quarantined() {
+		if time.Now().After(deadline) {
+			t.Fatal("desktop resource did not become quarantined after node restart")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if !quarantined() {
+			t.Fatal("desktop resource escaped quarantine before admin clear")
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	runCLI(t, aruBin, "admin", "device", "clear", "--name", "mac1", "--gateway", gwURL, "--token", admin)
+	waitAvailableAgain(t, gwURL, agentOut.Token, "mac1", "desktop")
+}
