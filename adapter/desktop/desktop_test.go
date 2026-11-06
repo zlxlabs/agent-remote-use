@@ -149,6 +149,17 @@ func TestInvokeFakeArgvAndOffscreen(t *testing.T) {
 	}
 }
 
+func TestParseWindowIDsRealAgentDesktopOutput(t *testing.T) {
+	out := []byte(`{"command":"list-windows","data":[{"id":"window-1","title":"Synthetic title","app_name":"Synthetic app","pid":1,"bounds":{},"is_focused":false,"visible":true,"accessible":true,"process_instance":"synthetic-process"}],"ok":true,"version":"1.0.2"}`)
+	ids, err := parseWindowIDs(out)
+	if err != nil {
+		t.Fatalf("parse real list-windows output: %v", err)
+	}
+	if len(ids) != 1 || ids[0] != "window-1" {
+		t.Fatalf("window IDs = %v, want [window-1]", ids)
+	}
+}
+
 func TestHealthPermissionMissing(t *testing.T) {
 	bin := buildFake(t)
 	t.Setenv("ARU_FAKE_MODE", "perm")
@@ -195,7 +206,7 @@ func TestHealthUnexpectedOutputFails(t *testing.T) {
 	bin := buildFake(t)
 	cases := map[string]string{
 		"garbage":   "not a JSON object",
-		"nowindows": `no "windows" field`,
+		"nowindows": `no "data" field`,
 		"no-id":     "window entry has no id",
 	}
 	for mode, want := range cases {

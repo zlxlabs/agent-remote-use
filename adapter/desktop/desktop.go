@@ -394,20 +394,20 @@ func jsonToArg(v json.RawMessage) (string, error) {
 	return string(v), nil
 }
 
-// parseWindowIDs 严格解析 list-windows 输出：顶层对象必须带 "windows" 数组，
+// parseWindowIDs 严格解析 list-windows 输出：顶层对象必须带 "data" 数组，
 // 每个窗口对象必须带可用的 id。解析不了=输出异常，Health 不得报健康。
 func parseWindowIDs(out []byte) ([]string, error) {
 	var top map[string]json.RawMessage
 	if err := json.Unmarshal(out, &top); err != nil {
 		return nil, errors.New("output is not a JSON object")
 	}
-	raw, ok := top["windows"]
+	raw, ok := top["data"]
 	if !ok {
-		return nil, errors.New(`no "windows" field`)
+		return nil, errors.New(`no "data" field`)
 	}
 	var wins []json.RawMessage
 	if err := json.Unmarshal(raw, &wins); err != nil {
-		return nil, errors.New(`"windows" is not an array`)
+		return nil, errors.New(`"data" is not an array`)
 	}
 	ids := make([]string, 0, len(wins))
 	for _, w := range wins {
