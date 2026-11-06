@@ -149,7 +149,7 @@ func TestNonInteractiveSessionUnavailable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := n.checkDeviceReady(); err != nil {
+	if err := n.checkDeviceReady("echo"); err != nil {
 		t.Fatalf("interactive session should pass session check: %v", err)
 	}
 }
@@ -217,8 +217,8 @@ func TestSurfaceReadFailureReportedAsToolUnavailable(t *testing.T) {
 		t.Fatal(err)
 	}
 	msg := n.statusMessage()
-	if msg.Status != proto.DeviceToolUnavailable || !strings.Contains(msg.Reason, "upstream temporary accessibility surface read failure") {
-		t.Fatalf("node status = %+v, want temporary surface read reported as tool unavailable", msg)
+	if msg.Status != proto.DeviceToolUnavailable || !msg.DesktopOnly || !strings.Contains(msg.Reason, "upstream temporary accessibility surface read failure") {
+		t.Fatalf("node status = %+v, want desktop-only temporary surface read failure", msg)
 	}
 	argv, err := os.ReadFile(argvLog)
 	if err != nil {
@@ -226,6 +226,67 @@ func TestSurfaceReadFailureReportedAsToolUnavailable(t *testing.T) {
 	}
 	if string(argv) != "list-windows\n" {
 		t.Fatalf("actual probe argv = %q, want one list-windows call", argv)
+	}
+}
+
+func TestDesktopOnlyReadinessIsResourceScoped(t *testing.T) {
+	cases := []struct {
+		name      string
+		probe     *Probe
+		resource  string
+		wantError string
+		wantOnly  bool
+	}{
+		{name: "browser after desktop failure", probe: &Probe{DesktopHealth: func() error { return proto.NewError(proto.TOOL_UNAVAILABLE, "surface_read") }}, resource: "browser:work", wantOnly: true},
+		{name: "desktop after desktop failure", probe: &Probe{DesktopHealth: func() error { return proto.NewError(proto.TOOL_UNAVAILABLE, "surface_read") }}, resource: "desktop", wantError: proto.TOOL_UNAVAILABLE, wantOnly: true},
+		{name: "exec after desktop failure", probe: &Probe{DesktopHealth: func() error { return proto.NewError(proto.TOOL_UNAVAILABLE, "surface_read") }}, resource: "exec", wantError: proto.TOOL_UNAVAILABLE, wantOnly: true},
+		{name: "other resource after desktop failure", probe: &Probe{DesktopHealth: func() error { return proto.NewError(proto.TOOL_UNAVAILABLE, "surface_read") }}, resource: "echo", wantError: proto.TOOL_UNAVAILABLE, wantOnly: true},
+		{name: "browser while locked", probe: &Probe{Locked: func() (bool, error) { return true, nil }}, resource: "browser:work", wantError: proto.DEVICE_UNAVAILABLE},
+		{name: "browser without interactive session", probe: &Probe{SessionState: func() (sessionState, error) { return sessionState{ID: 0}, nil }}, resource: "browser:work", wantError: proto.DEVICE_UNAVAILABLE},
+		{name: "browser with unsafe listener", probe: &Probe{ListenAddrs: func() ([]string, error) { return []string{"0.0.0.0:10086"}, nil }}, resource: "browser:work", wantError: proto.PERMISSION_MISSING},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			n, err := New(Config{GatewayURL: "http://127.0.0.1:1", Token: "t", Device: "mac1", Probe: tc.probe})
+			if err != nil {
+				t.Fatal(err)
+			}
+			snap := n.evaluate()
+			if snap.DesktopOnly != tc.wantOnly {
+				t.Fatalf("DesktopOnly=%t, want %t (snap=%+v)", snap.DesktopOnly, tc.wantOnly, snap)
+			}
+			err = n.checkDeviceReady(tc.resource)
+			if tc.wantError == "" && err != nil {
+				t.Fatalf("checkDeviceReady(%q) = %v, want nil", tc.resource, err)
+			}
+			if tc.wantError != "" && (err == nil || !strings.HasPrefix(err.Error(), tc.wantError)) {
+				t.Fatalf("checkDeviceReady(%q) = %v, want %s", tc.resource, err, tc.wantError)
+			}
+		})
+	}
+}
+
+func TestDesktopOnlyReclaimHealthIsResourceScoped(t *testing.T) {
+	probe := &Probe{DesktopHealth: func() error { return proto.NewError(proto.TOOL_UNAVAILABLE, "surface_read") }}
+	n, err := New(Config{GatewayURL: "http://127.0.0.1:1", Token: "t", Device: "mac1", Probe: probe})
+	if err != nil {
+		t.Fatal(err)
+	}
+	status, reason, failed := n.healthCheck([]string{"browser:work"})
+	if status != proto.ReclaimOK || reason != "" || len(failed) != 0 {
+		t.Fatalf("browser reclaim health=(%q,%q,%v), want ok with no failures", status, reason, failed)
+	}
+	status, reason, failed = n.healthCheck([]string{"desktop", "browser:work", "exec"})
+	if status != proto.ReclaimOK || !strings.Contains(reason, "surface_read") || len(failed) != 2 || failed[0] != "desktop" || failed[1] != "exec" {
+		t.Fatalf("mixed reclaim health=(%q,%q,%v), want only desktop and exec failed", status, reason, failed)
+	}
+	locked, err := New(Config{GatewayURL: "http://127.0.0.1:1", Token: "t", Device: "mac1", Probe: &Probe{Locked: func() (bool, error) { return true, nil }}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	status, reason, failed = locked.healthCheck([]string{"browser:work"})
+	if status != proto.ReclaimDraining || !strings.Contains(reason, "screen locked") || len(failed) != 0 {
+		t.Fatalf("locked browser reclaim health=(%q,%q,%v), want draining", status, reason, failed)
 	}
 }
 
@@ -270,7 +331,7 @@ func TestStatusMessageLocked(t *testing.T) {
 		t.Fatal(err)
 	}
 	msg := n.statusMessage()
-	if msg.Type != proto.WSDeviceStatus || msg.Status != proto.DeviceLocked {
+	if msg.Type != proto.WSDeviceStatus || msg.Status != proto.DeviceLocked || msg.DesktopOnly {
 		t.Fatalf("msg=%+v", msg)
 	}
 }
@@ -402,7 +463,7 @@ func TestNilProbeStatusDoesNotPanic(t *testing.T) {
 	if msg.Status != proto.DeviceOnline {
 		t.Fatalf("msg=%+v", msg)
 	}
-	if err := n.checkDeviceReady(); err != nil {
+	if err := n.checkDeviceReady("echo"); err != nil {
 		t.Fatalf("ready: %v", err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())

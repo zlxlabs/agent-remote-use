@@ -5,6 +5,7 @@ import (
 	"net"
 	"time"
 
+	"github.com/zlxlabs/agent-remote-use/lease"
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
 
@@ -40,6 +41,8 @@ type StatusSnap struct {
 	// SessionUnavailable：会话非交互或无法确认时置位，
 	// checkDeviceReady 据此回 DEVICE_UNAVAILABLE 而非 PERMISSION_MISSING。
 	SessionUnavailable bool
+	// DesktopOnly 表示设备只因桌面工具探活失败而不可用；浏览器仍可使用。
+	DesktopOnly bool
 }
 
 func (p *Probe) Evaluate() StatusSnap {
@@ -103,6 +106,7 @@ func (p *Probe) Evaluate() StatusSnap {
 			} else {
 				snap.Reason = err.Error()
 			}
+			snap.DesktopOnly = true
 			return snap
 		}
 	}
@@ -130,11 +134,14 @@ func (n *Node) evaluate() StatusSnap {
 	return n.cfg.Probe.Evaluate()
 }
 
-func (n *Node) checkDeviceReady() error {
+func (n *Node) checkDeviceReady(resource string) error {
 	if n.cfg.Probe == nil {
 		return nil
 	}
 	r := n.evaluate()
+	if r.DesktopOnly && lease.IsBrowser(resource) {
+		return nil
+	}
 	switch r.Status {
 	case "", proto.DeviceOnline:
 		return nil
@@ -153,10 +160,11 @@ func (n *Node) checkDeviceReady() error {
 func (n *Node) statusMessage() proto.WSMessage {
 	r := n.evaluate()
 	return proto.WSMessage{
-		Type:   proto.WSDeviceStatus,
-		Device: n.cfg.Device,
-		Status: r.Status,
-		Reason: r.Reason,
+		Type:        proto.WSDeviceStatus,
+		Device:      n.cfg.Device,
+		Status:      r.Status,
+		Reason:      r.Reason,
+		DesktopOnly: r.DesktopOnly,
 	}
 }
 
