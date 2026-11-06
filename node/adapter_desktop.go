@@ -38,7 +38,7 @@ func defaultProbe(a *desktop.Adapter) *Probe {
 	}
 	return &Probe{
 		SessionState:  currentSessionState,
-		Locked:        stubLocked,
+		Locked:        currentLocked,
 		DesktopHealth: a.Health,
 	}
 }
