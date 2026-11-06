@@ -15,14 +15,16 @@ import (
 )
 
 var mcpCLIOnlyOps = map[string]bool{
-	"mcp":                true,
-	"lease.get":          true,
-	"admin.token.create": true,
-	"admin.token.list":   true,
-	"admin.token.revoke": true,
-	"admin.device.add":   true,
-	"admin.lease.revoke": true,
-	"admin.device.clear": true,
+	"mcp":                  true,
+	"lease.get":            true,
+	"admin.token.create":   true,
+	"admin.token.list":     true,
+	"admin.token.revoke":   true,
+	"admin.device.add":     true,
+	"admin.lease.revoke":   true,
+	"admin.device.clear":   true,
+	"admin.device.disable": true,
+	"admin.device.enable":  true,
 }
 
 func TestMCPToolsMatchOpsTable(t *testing.T) {
