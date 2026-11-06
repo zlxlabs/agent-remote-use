@@ -49,6 +49,41 @@ esac
 	}
 }
 
+func TestDoctorSurfaceReadFailureSuggestsWaitingNotReauthorization(t *testing.T) {
+	fixture, err := os.ReadFile(filepath.Join("..", "adapter", "desktop", "testdata", "surface_read_retry_safe.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(t.TempDir(), "agent-desktop")
+	argvLog := filepath.Join(t.TempDir(), "argv.log")
+	script := "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$ARU_ARGV_LOG\"\nprintf '%s\\n' '" + strings.TrimSpace(string(fixture)) + "'\n"
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ARU_ARGV_LOG", argvLog)
+	rep, err := Doctor(bin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixes := strings.Join(rep.Fixes, " ")
+	if rep.OK || rep.DeviceStatus != proto.DeviceToolUnavailable {
+		t.Fatalf("doctor status = %+v, want TOOL_UNAVAILABLE", rep)
+	}
+	if !strings.Contains(fixes, "temporary upstream accessibility surface read failure") || !strings.Contains(fixes, "next health check") || !strings.Contains(fixes, "do not reauthorize") {
+		t.Fatalf("doctor fixes = %q, want wait for the upstream read failure and no reauthorization", fixes)
+	}
+	if strings.Contains(fixes, "grant accessibility") {
+		t.Fatalf("doctor incorrectly suggests reauthorization: %q", fixes)
+	}
+	argv, err := os.ReadFile(argvLog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(argv) != "list-windows\n" {
+		t.Fatalf("doctor actual argv = %q, want one list-windows call", argv)
+	}
+}
+
 func TestDoctorNoAccessibleWindowDoesNotReportMissingPermission(t *testing.T) {
 	t.Setenv("ARU_FAKE_MODE", "no-accessible")
 	rep, err := Doctor(buildDoctorFake(t))
