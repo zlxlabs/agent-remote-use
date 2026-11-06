@@ -66,7 +66,8 @@ func TestE2EEgoRunScriptFilesTimeoutAndRelease(t *testing.T) {
 	var tools struct {
 		Adapter string `json:"adapter"`
 		Tools   []struct {
-			Name string `json:"name"`
+			Name        string         `json:"name"`
+			InputSchema map[string]any `json:"input_schema"`
 		} `json:"tools"`
 	}
 	if err := json.Unmarshal(toolsRaw, &tools); err != nil {
@@ -74,6 +75,11 @@ func TestE2EEgoRunScriptFilesTimeoutAndRelease(t *testing.T) {
 	}
 	if tools.Adapter != "ego" || len(tools.Tools) != 1 || tools.Tools[0].Name != "run_script" {
 		t.Fatalf("device tools=%s", toolsRaw)
+	}
+	properties, _ := tools.Tools[0].InputSchema["properties"].(map[string]any)
+	outputSchema, _ := properties["output"].(map[string]any)
+	if outputSchema["type"] != "null" || outputSchema["description"] != "传 null 时节点分配输出路径，脚本写到 aru.output" {
+		t.Fatalf("device_tools output schema=%v", outputSchema)
 	}
 
 	noCapLease := acquireEgoLease(t, gwURL, noExec)
@@ -174,10 +180,18 @@ func TestE2EEgoRunScriptFilesTimeoutAndRelease(t *testing.T) {
 	restartRaw := runCLI(t, aruBin, "call", "--lease", leaseID, "--resource", "browser:work", "--tool", "run_script",
 		"--params", `{"script":"console.log('restarted')"}`, "--call-id", "ego-after-timeout", "--gateway", gwURL, "--token", agent)
 	var restarted struct {
-		Status string `json:"status"`
+		Status string          `json:"status"`
+		Result json.RawMessage `json:"result"`
 	}
 	if err := json.Unmarshal(restartRaw, &restarted); err != nil || restarted.Status != "SUCCEEDED" {
 		t.Fatalf("post-timeout call=%s err=%v", restartRaw, err)
+	}
+	var omittedOutput map[string]any
+	if err := json.Unmarshal(restarted.Result, &omittedOutput); err != nil {
+		t.Fatal(err, string(restarted.Result))
+	}
+	if _, exists := omittedOutput["output"]; exists {
+		t.Fatalf("omitting output unexpectedly allocated one: result=%s", restarted.Result)
 	}
 	secondPID, err := readEgoPID(filepath.Join(profileDir, "fake.pid"))
 	if err != nil || secondPID == firstPID {
