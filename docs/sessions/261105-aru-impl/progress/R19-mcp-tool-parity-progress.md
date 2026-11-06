@@ -13,3 +13,10 @@
 - 本段结论：最小注入只反转 `mcpInputSchema` 的位置参数条件，测试按预期以属性/required 断言失败，随后恢复原行；`make lint test` 与 `go test -race -count=1 ./...` 均通过，scope 检查通过。
 - 关键决策与已否决方案：仅改判据所依赖的一个条件并恢复该行；没有使用 stash、绕过守卫或修改测试断言。
 - 下一步唯一动作：写入最终报告并核对工作区干净。
+
+## 2026-11-06 device_tools 字段级 schema 修正
+
+- 当前阶段：implementing
+- 本段结论：`AdapterDecl.Schema` 已迁移为逐动作 `ActionDecl.InputSchema`；desktop、exec、echo 绑定测试和桌面字段 stdio e2e 通过，webbridge 只声明可由现有代码/测试证实的 `navigate.url` 与 `upload.files`。
+- 关键决策与已否决方案：desktop 当前 `tools` 表实际列出 11 个动作（任务说明写 12）；按实际表做等集绑定，不虚构动作。无证据的 webbridge 参数保持空 properties 和 `additionalProperties:true`。
+- 下一步唯一动作：提交已通过实现后进行 schema 绑定最小注入红验并运行 `-count=1` 全量测试。

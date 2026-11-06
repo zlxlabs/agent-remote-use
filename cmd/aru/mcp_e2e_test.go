@@ -150,7 +150,7 @@ func TestE2EMCPAcquireCallRelease(t *testing.T) {
 	addr := startAndWait(t, gw, "listening on ")
 	gwURL := "http://" + addr
 
-	agentRaw := runCLI(t, aruBin, "admin", "token", "create", "--kind", "agent", "--user", "u1", "--resources", "mac1:echo", "--gateway", gwURL, "--token", admin)
+	agentRaw := runCLI(t, aruBin, "admin", "token", "create", "--kind", "agent", "--user", "u1", "--resources", "mac1:echo,mac1:desktop", "--gateway", gwURL, "--token", admin)
 	var agentOut struct {
 		Token string `json:"token"`
 	}
@@ -248,11 +248,41 @@ func TestE2EMCPAcquireCallRelease(t *testing.T) {
 	if err := os.Remove(largeLocal); err != nil {
 		t.Fatal(err)
 	}
-	toolsResponse := mcp.callToolBytes(t, "device_tools", map[string]any{"device": "mac1", "resource": "echo"})
-	if !bytes.Contains(toolsResponse, []byte(`\"name\":\"echo\"`)) || !bytes.Contains(toolsResponse, []byte(`\"input_schema\"`)) {
-		t.Fatalf("device_tools response=%s", toolsResponse)
+	toolsText, toolsResponse := mcp.callToolWithBytes(t, "device_tools", map[string]any{"device": "mac1", "resource": "desktop"})
+	var listed struct {
+		Tools []struct {
+			Name        string         `json:"name"`
+			InputSchema map[string]any `json:"input_schema"`
+		} `json:"tools"`
 	}
-	deniedTools := mcp.callToolBytes(t, "device_tools", map[string]any{"device": "mac1", "resource": "desktop"})
+	if err := json.Unmarshal([]byte(toolsText), &listed); err != nil {
+		t.Fatalf("device_tools text=%s: %v", toolsText, err)
+	}
+	byName := make(map[string]map[string]any, len(listed.Tools))
+	for _, tool := range listed.Tools {
+		byName[tool.Name] = tool.InputSchema
+	}
+	propertyType := func(tool, property string) any {
+		properties, _ := byName[tool]["properties"].(map[string]any)
+		field, _ := properties[property].(map[string]any)
+		return field["type"]
+	}
+	if propertyType("snapshot", "window-id") != "string" || propertyType("set-value", "headed") != "boolean" {
+		t.Fatalf("desktop schemas=%s", toolsText)
+	}
+	getSchema := byName["get"]
+	getRequired, _ := getSchema["required"].([]any)
+	hasRequiredRef := false
+	for _, field := range getRequired {
+		hasRequiredRef = hasRequiredRef || field == "ref"
+	}
+	if !hasRequiredRef {
+		t.Fatalf("desktop get schema must require ref: %s", toolsText)
+	}
+	if !bytes.Contains(toolsResponse, []byte(`\"input_schema\"`)) {
+		t.Fatalf("device_tools JSON-RPC response=%s", toolsResponse)
+	}
+	deniedTools := mcp.callToolBytes(t, "device_tools", map[string]any{"device": "mac1", "resource": "browser:work"})
 	if !bytes.Contains(deniedTools, []byte(`"isError":true`)) || !bytes.Contains(deniedTools, []byte("UNAUTHORIZED")) {
 		t.Fatalf("device_tools exposed unauthorized resource: %s", deniedTools)
 	}

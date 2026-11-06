@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"testing"
@@ -14,6 +15,47 @@ import (
 	execdecl "github.com/zlxlabs/agent-remote-use/adapter/exec/decl"
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
+
+func TestDeclaredInputSchemaMatchesParams(t *testing.T) {
+	schema := execdecl.Declaration.Actions[0].InputSchema
+	properties, ok := schema["properties"].(map[string]any)
+	if !ok || schema["type"] != "object" || schema["additionalProperties"] != false || len(properties) != reflect.TypeOf(execdecl.Params{}).NumField() {
+		t.Fatalf("exec input schema=%v", schema)
+	}
+	var required []string
+	paramsType := reflect.TypeOf(execdecl.Params{})
+	for i := 0; i < paramsType.NumField(); i++ {
+		field := paramsType.Field(i)
+		name, options, _ := strings.Cut(field.Tag.Get("json"), ",")
+		property, exists := properties[name].(map[string]any)
+		if !exists {
+			t.Errorf("Params.%s missing schema property %q", field.Name, name)
+			continue
+		}
+		want := map[reflect.Kind]string{reflect.Slice: "array", reflect.Int64: "integer", reflect.Map: "object"}[field.Type.Kind()]
+		if property["type"] != want {
+			t.Errorf("%s schema=%v want type=%s", name, property, want)
+		}
+		if field.Type.Kind() == reflect.Slice {
+			items, ok := property["items"].(map[string]any)
+			if !ok || items["type"] != "string" {
+				t.Errorf("%s items=%v want string", name, property["items"])
+			}
+		}
+		if field.Type.Kind() == reflect.Map {
+			values, ok := property["additionalProperties"].(map[string]any)
+			if !ok || values["type"] != "string" {
+				t.Errorf("%s values must be strings: %v", name, property)
+			}
+		}
+		if options == "" {
+			required = append(required, name)
+		}
+	}
+	if !reflect.DeepEqual(schema["required"], required) {
+		t.Fatalf("required=%v want=%v", schema["required"], required)
+	}
+}
 
 func testParams(dir string, argv ...string) []byte {
 	b, _ := json.Marshal(execdecl.Internal{
