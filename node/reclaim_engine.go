@@ -329,6 +329,7 @@ func (n *Node) runReclaim(msg proto.WSMessage, reply func(proto.WSMessage) error
 		n.releaseLeaseObservers(leaseID, reclaimResources)
 	}
 	cleaned := make(map[string]bool)
+	var failedResources []string
 	abortedDispatchID := ""
 	var abortedDispatchIDs []string
 	if !n.drainInflight(pending) {
@@ -361,9 +362,12 @@ func (n *Node) runReclaim(msg proto.WSMessage, reply func(proto.WSMessage) error
 				continue
 			}
 			if err := n.cleanupResource(leaseID, r); err != nil {
-				status = proto.ReclaimQuarantine
-				errMsg = "adapter cleanup: " + err.Error()
-				break
+				failedResources = append(failedResources, r)
+				if errMsg == "" {
+					errMsg = "adapter cleanup: " + err.Error()
+				} else {
+					errMsg += "; adapter cleanup " + r + ": " + err.Error()
+				}
 			}
 		}
 	}
@@ -374,7 +378,14 @@ func (n *Node) runReclaim(msg proto.WSMessage, reply func(proto.WSMessage) error
 		}
 	}
 	if status == proto.ReclaimOK {
-		status, errMsg = n.healthCheck()
+		healthStatus, healthErr := n.healthCheck()
+		status = healthStatus
+		if healthErr != "" {
+			if errMsg != "" {
+				errMsg += "; "
+			}
+			errMsg += healthErr
+		}
 	}
 	if msg.Reason == proto.ReclaimWebBridgeLost {
 		status = proto.ReclaimQuarantine
@@ -388,14 +399,15 @@ func (n *Node) runReclaim(msg proto.WSMessage, reply func(proto.WSMessage) error
 	n.opsMu.Unlock()
 
 	res := proto.WSMessage{
-		Type:       proto.WSReclaimResult,
-		Op:         msg.Reason,
-		LeaseID:    leaseID,
-		Device:     n.cfg.Device,
-		Resources:  msg.Resources,
-		DispatchID: abortedDispatchID,
-		Status:     status,
-		Error:      errMsg,
+		Type:            proto.WSReclaimResult,
+		Op:              msg.Reason,
+		LeaseID:         leaseID,
+		Device:          n.cfg.Device,
+		Resources:       msg.Resources,
+		FailedResources: failedResources,
+		DispatchID:      abortedDispatchID,
+		Status:          status,
+		Error:           errMsg,
 	}
 	// 中止分支的调用真实以 FAILED 结束（close_session 使上游返回错误），
 	// 走专用字段上报，不占用 Status（那是回收结果）。
