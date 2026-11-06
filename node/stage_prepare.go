@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/zlxlabs/agent-remote-use/adapter/ego"
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
 
@@ -27,9 +28,19 @@ func (prepareStage) run(env *callEnv) error {
 	if !ok || (len(fields.Input) == 0 && len(fields.Output) == 0) {
 		return nil
 	}
+	var egoCall *ego.Internal
+	params := env.Params
+	if declarer, ok := inv.(declSource); ok && declarer.Decl().Name == "ego" {
+		var internal ego.Internal
+		if err := json.Unmarshal(env.Params, &internal); err != nil || internal.LeaseID == "" || internal.DispatchID == "" {
+			return proto.NewError(proto.BAD_REQUEST, "ego call context is invalid")
+		}
+		egoCall = &internal
+		params = internal.Params
+	}
 	m := map[string]json.RawMessage{}
-	if len(env.Params) > 0 && string(env.Params) != "null" {
-		if err := json.Unmarshal(env.Params, &m); err != nil {
+	if len(params) > 0 && string(params) != "null" {
+		if err := json.Unmarshal(params, &m); err != nil || m == nil {
 			return proto.NewError(proto.BAD_REQUEST, "params must be a JSON object when the action declares file fields")
 		}
 	}
@@ -98,13 +109,23 @@ func (prepareStage) run(env *callEnv) error {
 		replaced = true
 	}
 	if !replaced {
-		return nil
+		if egoCall == nil {
+			return nil
+		}
 	}
 	nb, err := json.Marshal(m)
 	if err != nil {
 		return err
 	}
-	env.Params = nb
+	if egoCall != nil {
+		egoCall.Params = nb
+		env.Params, err = json.Marshal(egoCall)
+		if err != nil {
+			return err
+		}
+	} else {
+		env.Params = nb
+	}
 	// 启动上游前复核：拉取文件期间租约可能已被回收（反例 25）
 	if _, ok := env.n.lookupLease(env.LeaseID); !ok {
 		return proto.NewError(proto.LEASE_EXPIRED, "lease released before invoke")
