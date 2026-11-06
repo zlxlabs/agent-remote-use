@@ -260,6 +260,30 @@ func TestRunExecutesBinaryDirectly(t *testing.T) {
 	}
 }
 
+func TestPeriodicHealthDoesNotRunSnapshot(t *testing.T) {
+	bin := buildFake(t)
+	a := New(Config{Bin: bin})
+	var calls []string
+	a.execer = func(_ string, argv []string) ([]byte, error) {
+		calls = append(calls, argv[0])
+		switch argv[0] {
+		case "list-windows":
+			return []byte(`{"command":"list-windows","data":[{"id":"window-1"}],"ok":true,"version":"1.0.2"}`), nil
+		case "screenshot":
+			return []byte(`{"command":"screenshot","data":{"path":"synthetic.png"},"ok":true,"version":"1.0.2"}`), nil
+		default:
+			t.Fatalf("unexpected periodic health command argv=%v", argv)
+			return nil, nil
+		}
+	}
+	if err := a.Health(); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(calls, []string{"list-windows", "screenshot"}) {
+		t.Fatalf("periodic health calls = %v, want list-windows and screenshot only", calls)
+	}
+}
+
 func TestHealthPermissionMissing(t *testing.T) {
 	bin := buildFake(t)
 	t.Setenv("ARU_FAKE_MODE", "perm")
