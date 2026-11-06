@@ -118,3 +118,10 @@
 - 本段结论：全量测试后检查到 screenshot 假上游把周期 Health 的无输出路径截图误当成调用产物，生成了工作目录文件；夹具现在仅在存在输出路径参数时写截图，`TestDesktopE2EArgvSession` 重跑通过且不留文件。
 - 关键决策与已否决方案：不在 Health 探测中伪造截图产物；区分 doctor/周期截图探测与 Agent 明确发起的 screenshot 调用。
 - 下一步唯一动作：重新运行无测试缓存全量验证、scope 检查，再进行唯一一次 push。
+
+## 2026-11-06 最终复验
+
+- 当前阶段：completed
+- 本段结论：`make lint` 与 Docker `go test -race -count=1 ./...` 均退出码 0；最终 scope 检查通过，18 个变更文件均在卡面范围或批准 seq 1 的扩展范围。
+- 关键决策与已否决方案：Windows 已完成交叉编译和静态安装脚本契约验证；本次环境无 Windows 桌面会话，不声称完成 Windows 真机复测。
+- 下一步唯一动作：按 Push-Budget=1 将本轮提交一次性推送到 `card/aru-R1-real-upstream`。
