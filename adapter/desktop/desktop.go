@@ -366,7 +366,7 @@ func (a *Adapter) emptyDesktopVerdict() error {
 	return proto.NewError(proto.DEVICE_UNAVAILABLE, reason)
 }
 
-// healthProbeFailure 将上游权限拒绝映射为缺权限，将 TIMEOUT 映射为工具不可用。
+// healthProbeFailure 将普通权限拒绝映射为缺权限，将暂时的 surface_read 失败和 TIMEOUT 映射为工具不可用。
 func healthProbeFailure(tool string, out []byte, err error) error {
 	var response struct {
 		Error struct {
