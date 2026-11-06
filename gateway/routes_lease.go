@@ -161,8 +161,15 @@ func handleLeaseAcquire(g *Gateway, id *identity, w http.ResponseWriter, r *http
 	var busyDevs []deviceRow
 	var busyReason, unavailable error
 	for _, dev := range authorized {
-		if dev.Status != proto.DeviceOnline {
-			// 匹配设备 offline/disabled 时不进队列，立即 DEVICE_UNAVAILABLE。
+		allowsResources := true
+		for _, resource := range wants {
+			if !g.deviceAllowsResource(&dev, resource) {
+				allowsResources = false
+				break
+			}
+		}
+		if !allowsResources {
+			// 与申请资源不兼容的设备立即返回 DEVICE_UNAVAILABLE，不进入队列。
 			if unavailable == nil {
 				unavailable = proto.NewError(proto.DEVICE_UNAVAILABLE, "device "+dev.Name+" is "+dev.Status)
 			}
@@ -330,8 +337,14 @@ func handleLeaseRenew(g *Gateway, id *identity, w http.ResponseWriter, r *http.R
 		writeErr(w, err)
 		return
 	}
-	if dev.Status != proto.DeviceOnline {
-		// 设备离线：拒绝续期，租约在网关侧继续计时。
+	allowsResources := true
+	for _, resource := range lease.ActiveResources(l) {
+		if !g.deviceAllowsResource(dev, resource) {
+			allowsResources = false
+			break
+		}
+	}
+	if !allowsResources {
 		g.mu.Unlock()
 		writeErr(w, proto.NewError(proto.DEVICE_UNAVAILABLE, "device "+l.Device+" is "+dev.Status))
 		return
@@ -419,7 +432,14 @@ func handleLeaseExtend(g *Gateway, id *identity, w http.ResponseWriter, r *http.
 		writeErr(w, err)
 		return
 	}
-	if dev.Status != proto.DeviceOnline {
+	allowsResources := true
+	for _, resource := range append(lease.ActiveResources(l), adds...) {
+		if !g.deviceAllowsResource(dev, resource) {
+			allowsResources = false
+			break
+		}
+	}
+	if !allowsResources {
 		g.mu.Unlock()
 		writeErr(w, proto.NewError(proto.DEVICE_UNAVAILABLE, "device "+l.Device+" is "+dev.Status))
 		return
@@ -506,12 +526,19 @@ func handleLeaseRelease(g *Gateway, id *identity, w http.ResponseWriter, r *http
 		writeErr(w, err)
 		return
 	}
-	if req.Resource != "" && dev.Status != proto.DeviceOnline {
-		// 离线时无法确认资源侧清理点，部分归一并立即放弃会丢现场；
-		// 持有者可以等设备回来再做部分归还，或整租离线归还（标记待回收）。
+	if req.Resource != "" && !g.deviceAllowsResource(dev, req.Resource) {
+		// 目标资源不可用时无法确认资源侧清理点；持有者可等设备恢复，
+		// 或整租归还并标记待回收。
 		g.mu.Unlock()
-		writeErr(w, proto.NewError(proto.DEVICE_UNAVAILABLE, "partial release requires device online"))
+		writeErr(w, proto.NewError(proto.DEVICE_UNAVAILABLE, "partial release requires available resource"))
 		return
+	}
+	releaseAllowed := true
+	for _, resource := range lease.ActiveResources(l) {
+		if !g.deviceAllowsResource(dev, resource) {
+			releaseAllowed = false
+			break
+		}
 	}
 	pushOp := ""
 	var reclaimResources []string
@@ -531,7 +558,7 @@ func handleLeaseRelease(g *Gateway, id *identity, w http.ResponseWriter, r *http
 		pushOp = "grant"
 		// 部分归还：被归还资源走资源级回收（部分归还不删租约目录）。
 		reclaimResources = []string{req.Resource}
-	} else if dev.Status == proto.DeviceOnline {
+	} else if releaseAllowed {
 		out = lease.Release(now, l)
 		if err := g.saveReleased(out); err != nil {
 			g.mu.Unlock()
@@ -573,7 +600,7 @@ func handleLeaseRelease(g *Gateway, id *identity, w http.ResponseWriter, r *http
 	}
 	if len(reclaimResources) > 0 {
 		g.startReclaim(out, proto.ReclaimRelease, reclaimResources)
-	} else if pushOp == "release" && dev.Status == proto.DeviceOnline {
+	} else if pushOp == "release" && releaseAllowed {
 		g.startReclaim(out, proto.ReclaimRelease, nil)
 	}
 	writeJSON(w, http.StatusOK, leaseJSON(out))

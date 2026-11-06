@@ -30,9 +30,13 @@ func handleStatus(g *Gateway, _ *identity, w http.ResponseWriter, _ *http.Reques
 	}
 	list := make([]map[string]any, 0, len(devs))
 	for _, d := range devs {
+		g.mu.Lock()
+		desktopOnly := g.desktopOnly[d.Name]
+		g.mu.Unlock()
 		item := map[string]any{
 			"name":             d.Name,
 			"status":           d.Status,
+			"desktop_only":     desktopOnly,
 			"protocol_version": d.ProtocolVersion,
 			"boot_id":          d.BootID,
 		}

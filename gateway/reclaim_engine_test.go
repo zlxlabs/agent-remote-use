@@ -494,7 +494,7 @@ func TestUnknownDeviceStatusRejected(t *testing.T) {
 	if err := h.g.setDeviceStatus("mac1", proto.DeviceOnline, "1", "boot_x"); err != nil {
 		t.Fatal(err)
 	}
-	if err := h.g.applyDeviceStatus("mac1", "zombie", ""); err == nil {
+	if err := h.g.applyDeviceStatus("mac1", "zombie", "", false); err == nil {
 		t.Fatal("unknown status must be rejected")
 	}
 	var status string
