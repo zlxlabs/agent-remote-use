@@ -90,7 +90,7 @@ LaunchAgent 必须启动 `aru-node.zsh`，由脚本 `exec aru node`；不能让 
 
 ## 验证：第一次申请、调用和归还
 
-节点运行并连上网关后，在 Agent 终端设置专用 `ARU_TOKEN`，执行 `aru lease acquire --device mac1 --desktop` 申请桌面租约。
+节点运行并连上网关后，在 Agent 终端设置 `ARU_GATEWAY` 和专用 `ARU_TOKEN`，执行 `aru lease acquire --device mac1 --desktop` 申请桌面租约。
 
 从 JSON 响应取 `lease_id`，再调用窗口列表并归还：`aru call --lease <lease-id> --resource desktop --tool list-windows --params '{}'`；`aru lease release --lease <lease-id>`。
 
