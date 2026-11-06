@@ -111,3 +111,10 @@
 - 本段结论：`make lint` 退出码 0；Docker `golang:1.25` 下 `go test -race -count=1 ./...` 退出码 0。无测试缓存，全量 suite 通过。
 - 关键决策与已否决方案：不跑普通带缓存的测试替代验收；保留任务卡要求的 `-count=1` 真实执行。
 - 下一步唯一动作：运行最终 scope 检查并将本轮全部提交一次性推送到 delegate 分支。
+
+## 2026-11-06 screenshot E2E 健康探测夹具修正
+
+- 当前阶段：implementing
+- 本段结论：全量测试后检查到 screenshot 假上游把周期 Health 的无输出路径截图误当成调用产物，生成了工作目录文件；夹具现在仅在存在输出路径参数时写截图，`TestDesktopE2EArgvSession` 重跑通过且不留文件。
+- 关键决策与已否决方案：不在 Health 探测中伪造截图产物；区分 doctor/周期截图探测与 Agent 明确发起的 screenshot 调用。
+- 下一步唯一动作：重新运行无测试缓存全量验证、scope 检查，再进行唯一一次 push。

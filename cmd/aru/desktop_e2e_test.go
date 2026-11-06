@@ -47,7 +47,7 @@ func TestDesktopE2EArgvSession(t *testing.T) {
 		"if [ \"$1\" = \"set-value\" ]; then\n" +
 		"  printf '%s\\0' \"$@\" > \"" + argvFile + "\"\n" +
 		"fi\n" +
-		"if [ \"$1\" = \"screenshot\" ]; then\n" +
+		"if [ \"$1\" = \"screenshot\" ] && [ \"$#\" -gt 3 ]; then\n" +
 		"  output_path=\"\"\n" +
 		"  for arg in \"$@\"; do output_path=\"$arg\"; done\n" +
 		"  printf '%s' 'SYNTHETIC-PNG-BYTES' > \"$output_path\"\n" +
