@@ -22,6 +22,13 @@ func (authorizeStage) run(env *callEnv) error {
 			return err
 		}
 	}
+	if inv, ok := env.n.invoker(env.Resource); ok {
+		if declarer, ok := inv.(declSource); ok && declarer.Decl().Name == "ego" {
+			if err := prepareEgo(env); err != nil {
+				return err
+			}
+		}
+	}
 	// 复核与在途登记在同一把锁内：回收在锁内移除租约后，新调用进不来；
 	// 已登记的调用若在启动上游前被回收标记，invoke 阶段拒绝启动。
 	return env.n.beginInflight(env)

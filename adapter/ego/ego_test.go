@@ -37,6 +37,13 @@ func TestLoadProfilesMissingFileMeansNoRegistration(t *testing.T) {
 	if err != nil || len(profiles) != 0 {
 		t.Fatalf("missing ego config: profiles=%v err=%v", profiles, err)
 	}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, ConfigFile), []byte("null"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadProfiles(dir); err == nil {
+		t.Fatal("null config was accepted instead of a profile array")
+	}
 }
 
 func TestRunScriptUsesExactArgvStdinAndCopiesTemplate(t *testing.T) {
@@ -123,6 +130,35 @@ func TestReadinessWaitsForRandomTokenEvenWhenCLIExitsZero(t *testing.T) {
 	}
 }
 
+func TestKillingOnlyCLILeavesAppHeartbeatRunning(t *testing.T) {
+	a, dir, paths := newFixtureAdapter(t, "")
+	if err := a.ensureReady(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	profileDir := filepath.Join(dir, ProfilesDir, "work")
+	heartbeat := filepath.Join(profileDir, "heartbeat")
+	before, err := os.Stat(heartbeat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cli := exec.Command(a.cfg.Profile.CLI, "--ego-server-name=aru-work", "nodejs")
+	cli.Stdin = strings.NewReader("RUN_HANG")
+	if err := cli.Start(); err != nil {
+		t.Fatal(err)
+	}
+	waitForFileContent(t, paths.cliStdin, "RUN_HANG")
+	if err := cli.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	if err := cli.Wait(); err == nil {
+		t.Fatal("fake CLI kill returned success")
+	}
+	waitForHeartbeatGrowth(t, heartbeat, before.Size())
+	if err := a.CleanupSession("L1", "browser:work"); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestTimeoutKillsAppProcessTree(t *testing.T) {
 	a, _, paths := newFixtureAdapter(t, "")
 	a.LeaseGranted("L1")
@@ -173,6 +209,38 @@ func TestCancelCallKillsAppProcessTree(t *testing.T) {
 	}
 	if !result.Canceled || a.current != nil {
 		t.Fatalf("cancel result=%+v, current=%v", result, a.current)
+	}
+}
+
+func TestCancelDuringReadinessKillsAppProcessTree(t *testing.T) {
+	a, _, paths := newFixtureAdapter(t, "guide")
+	a.cfg.Wait = func(ctx context.Context, _ time.Duration) error {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	params, _ := json.Marshal(Params{Script: "not-started", TimeoutSeconds: 60})
+	internal, _ := json.Marshal(Internal{Params: params, LeaseID: "L1", DispatchID: "D-ready-cancel"})
+	resultCh := make(chan []byte, 1)
+	errCh := make(chan error, 1)
+	go func() {
+		result, err := a.Invoke("run_script", internal)
+		resultCh <- result
+		errCh <- err
+	}()
+	waitForFileContent(t, paths.cliStdin, "console.log(")
+	if !a.CancelCall("D-ready-cancel") {
+		t.Fatal("CancelCall did not find readiness call")
+	}
+	got := <-resultCh
+	if err := <-errCh; err != nil {
+		t.Fatal(err)
+	}
+	var result Result
+	if err := json.Unmarshal(got, &result); err != nil || !result.Canceled {
+		t.Fatalf("readiness cancellation result=%+v err=%v", result, err)
+	}
+	if a.current != nil {
+		t.Fatal("canceled readiness left its app instance alive")
 	}
 }
 

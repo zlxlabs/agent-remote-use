@@ -179,10 +179,54 @@ func TestAuditParamsMasksExecSecrets(t *testing.T) {
 	}
 }
 
-// WebBridge 的 evaluate 声明为 raw 能力，声明在 browser:* 模板上：穿过真实
-// 入口 POST /v1/calls，无 raw 能力的令牌调用 browser:<profile> 实例资源时
-// 必须按模板命中动作声明并返回 CAPABILITY_DENIED（不能被默认 ui 绕过）。
-// 改坏 capabilityOf 的模板命中会红。
+// Ego 声明以 exec 能力保护 run_script；脚本审计只保留 HMAC，文件字段预检
+// 拒绝字面输入路径和调用方指定的输出路径。
+func TestEgoAuditStoresOnlyScriptHMAC(t *testing.T) {
+	h := startGateway(t)
+	h.bindResourceAdapter(t, "mac1", "browser:work", "ego")
+	plain := h.createAgentWithCaps(t, "", "mac1:browser:work")
+	id, err := h.g.lookupToken(plain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.g.checkCapability(id, "mac1", "browser:work", "run_script"); err == nil || !proto.Is(err, proto.CAPABILITY_DENIED) {
+		t.Fatalf("ego run_script without exec capability: %v", err)
+	}
+	id.capabilities = "exec"
+	if err := h.g.checkCapability(id, "mac1", "browser:work", "run_script"); err != nil {
+		t.Fatalf("ego run_script with exec capability: %v", err)
+	}
+	fields, ok := h.g.fileFields("mac1", "browser:work", "run_script")
+	if !ok || len(fields.Input) != 1 || fields.Input[0] != "files" || len(fields.Output) != 3 || fields.Output[0] != "output" {
+		t.Fatalf("ego file fields=%+v ok=%v", fields, ok)
+	}
+	if err := h.g.checkFileRefs(id, "mac1", "browser:work", "run_script", json.RawMessage(`{"script":"x","output":"/agent/path"}`)); err == nil || !proto.Is(err, proto.INVALID_FILE_REF) {
+		t.Fatalf("Agent-supplied ego output path precheck=%v", err)
+	}
+	if err := h.g.checkFileRefs(id, "mac1", "browser:work", "run_script", json.RawMessage(`{"script":"x","files":["/agent/path"]}`)); err == nil || !proto.Is(err, proto.INVALID_FILE_REF) {
+		t.Fatalf("literal ego input path precheck=%v", err)
+	}
+	params := json.RawMessage(`{"script":"sensitive browser contents","files":["aru-file:file1"]}`)
+	masked, err := h.g.auditParams("mac1", "browser:work", "run_script", params)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(masked, "sensitive browser contents") {
+		t.Fatalf("script leaked into audit params: %s", masked)
+	}
+	var got map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(masked), &got); err != nil {
+		t.Fatal(err)
+	}
+	var script string
+	if err := json.Unmarshal(got["script"], &script); err != nil || !strings.HasPrefix(script, "hmac:") {
+		t.Fatalf("script audit value=%q err=%v", script, err)
+	}
+	if _, ok := got["files"]; !ok {
+		t.Fatalf("non-script file reference was dropped: %s", masked)
+	}
+}
+
 func TestWebBridgeEvaluateRequiresRawCapability(t *testing.T) {
 	h := startGateway(t)
 	// 两个令牌同 user：一个只有 ui 场景（无 raw），一个声明 raw；白名单都
@@ -191,6 +235,8 @@ func TestWebBridgeEvaluateRequiresRawCapability(t *testing.T) {
 	withRaw := h.createAgentWithCaps(t, "raw", "mac2:browser:default")
 	lNoRaw := h.insertLeaseForToken(t, noRaw, "mac1", "browser:default")
 	lRaw := h.insertLeaseForToken(t, withRaw, "mac2", "browser:default")
+	h.bindResourceAdapter(t, "mac1", "browser:default", "webbridge")
+	h.bindResourceAdapter(t, "mac2", "browser:default", "webbridge")
 
 	callReq := func(leaseID, callID string) map[string]any {
 		return map[string]any{
