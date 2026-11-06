@@ -8,4 +8,8 @@ set -euo pipefail
 : "${ARU_TOKEN:?}"
 : "${ARU_DEVICE:?}"
 : "${ARU_DATA_DIR:?}"
-exec "$ARU_BIN" node run --gateway "$ARU_GATEWAY" --device "$ARU_DEVICE" --data-dir "$ARU_DATA_DIR"
+allow_exec_args=()
+if [[ "${ARU_ALLOW_EXEC:-}" == "1" ]]; then
+	allow_exec_args=(--allow-exec)
+fi
+exec "$ARU_BIN" node run --gateway "$ARU_GATEWAY" --device "$ARU_DEVICE" --data-dir "$ARU_DATA_DIR" ${allow_exec_args[@]}

@@ -40,6 +40,8 @@ func main() {
 		_, _ = os.Stdout.WriteString(`{"ok":true,"blob":"` + blob + `"}`)
 	case "windows":
 		_, _ = os.Stdout.WriteString(`{"command":"list-windows","data":[{"id":"1","title":"Synthetic title","app_name":"Synthetic app","pid":1,"bounds":{},"is_focused":false,"visible":true,"accessible":true,"process_instance":"synthetic-process"}],"ok":true,"version":"1.0.2"}`)
+	case "no-accessible":
+		_, _ = os.Stdout.WriteString(`{"command":"list-windows","data":[{"id":"synthetic-inaccessible","accessible":false}],"ok":true,"version":"1.0.2"}`)
 	case "empty":
 		_, _ = os.Stdout.WriteString(`{"command":"list-windows","data":[],"ok":true,"version":"1.0.2"}`)
 	case "garbage":
