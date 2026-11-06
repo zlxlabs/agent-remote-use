@@ -97,3 +97,10 @@
 - 本段结论：桌面 screenshot 声明现在提供 `path` 输出字段；节点完成阶段既处理顶层字段，也在真实 `data` 对象中查找/替换同名字段。节点测试验证实际上传字节，端到端 `aru call` 获得文件 ID 后用 `aru file get` 下载成功。
 - 关键决策与已否决方案：节点只将 `data.path` 的既有 `path` 声明字段提升到文件通道，不改协议；保留现有顶层输出字段兼容。
 - 下一步唯一动作：把 Windows WTS Active/Disconnected 交互判定抽成平台无关纯函数并表驱动验证。
+
+## 2026-11-06 Windows 断开桌面会话
+
+- 当前阶段：implementing
+- 本段结论：新增平台无关 `isInteractiveWTSSession`，非 Session 0 的 WTS Active/Disconnected 都判交互，Session 0 与其他状态不判交互；Windows 实现调用该纯函数，表驱动覆盖全部状态通过。
+- 关键决策与已否决方案：只改连接状态映射，不改变 WTS 查询错误的 fail-fast/不可用语义。
+- 下一步唯一动作：运行 `make lint test -count=1` 等价的全量无缓存验证、scope 检查并准备单次 push。

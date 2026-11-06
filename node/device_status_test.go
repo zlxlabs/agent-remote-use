@@ -41,6 +41,35 @@ func TestLockedCallFailsFast(t *testing.T) {
 	}
 }
 
+func TestInteractiveWTSSession(t *testing.T) {
+	cases := []struct {
+		name         string
+		sessionID    uint32
+		connectState uint32
+		want         bool
+	}{
+		{name: "active", sessionID: 1, connectState: 0, want: true},
+		{name: "disconnected RDP", sessionID: 3, connectState: 4, want: true},
+		{name: "session zero active", sessionID: 0, connectState: 0, want: false},
+		{name: "session zero disconnected", sessionID: 0, connectState: 4, want: false},
+		{name: "connected", sessionID: 3, connectState: 1, want: false},
+		{name: "connect query", sessionID: 3, connectState: 2, want: false},
+		{name: "shadow", sessionID: 3, connectState: 3, want: false},
+		{name: "idle", sessionID: 3, connectState: 5, want: false},
+		{name: "reset", sessionID: 3, connectState: 6, want: false},
+		{name: "down", sessionID: 3, connectState: 7, want: false},
+		{name: "initializing", sessionID: 3, connectState: 8, want: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := isInteractiveWTSSession(tc.sessionID, tc.connectState)
+			if got != tc.want {
+				t.Fatalf("isInteractiveWTSSession(%d, %d) = %t, want %t", tc.sessionID, tc.connectState, got, tc.want)
+			}
+		})
+	}
+}
+
 func TestSession0UnavailableIgnoresEmptyList(t *testing.T) {
 	inv := &countingInv{}
 	n, err := New(Config{
@@ -72,8 +101,8 @@ func TestNonInteractiveSessionUnavailable(t *testing.T) {
 		ss   sessionState
 	}{
 		{"windows session 0", sessionState{ID: 0, Interactive: false}},
-		// 会话 ID 非零但非交互（如断开的 RDP 会话）同样不可用
-		{"windows disconnected", sessionState{ID: 3, Interactive: false}},
+		// 会话 ID 非零但平台判为非交互（例如 WTS 的其他连接状态）同样不可用
+		{"windows other state", sessionState{ID: 3, Interactive: false}},
 		// 非 Windows 平台的 SSH/系统域（macOS managername=System）
 		{"darwin ssh", sessionState{ID: 1, Interactive: false}},
 	}

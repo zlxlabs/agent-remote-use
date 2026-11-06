@@ -15,11 +15,8 @@ var (
 	procWTSFreeMemory        = syscall.NewLazyDLL("wtsapi32.dll").NewProc("WTSFreeMemory")
 )
 
-// WTS_INFO_CLASS 的 WTSConnectState / WTS_CONNECTSTATE_CLASS 的 WTSActive。
-const (
-	wtsConnectStateClass = 8
-	wtsActive            = 0
-)
+// WTS_INFO_CLASS 的 WTSConnectState。
+const wtsConnectStateClass = 8
 
 func currentSessionID() (uint32, error) {
 	pid := uint32(os.Getpid())
@@ -61,5 +58,5 @@ func currentSessionState() (sessionState, error) {
 		return sessionState{}, errors.New("wts connect state: short read")
 	}
 	state := *(*uint32)(unsafe.Pointer(buf))
-	return sessionState{ID: sid, Interactive: sid != 0 && state == wtsActive}, nil
+	return sessionState{ID: sid, Interactive: isInteractiveWTSSession(sid, state)}, nil
 }
