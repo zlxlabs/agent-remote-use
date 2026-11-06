@@ -150,14 +150,39 @@ func TestInvokeFakeArgvAndOffscreen(t *testing.T) {
 	}
 }
 
-func TestParseWindowIDsRealAgentDesktopOutput(t *testing.T) {
-	out := []byte(`{"command":"list-windows","data":[{"id":"window-1","title":"Synthetic title","app_name":"Synthetic app","pid":1,"bounds":{},"is_focused":false,"visible":true,"accessible":true,"process_instance":"synthetic-process"}],"ok":true,"version":"1.0.2"}`)
-	ids, err := parseWindowIDs(out)
-	if err != nil {
-		t.Fatalf("parse real list-windows output: %v", err)
+func TestParseWindowIDs(t *testing.T) {
+	cases := []struct {
+		name    string
+		output  []byte
+		wantIDs []string
+		wantErr string
+	}{
+		{
+			name:    "agent-desktop 1.0.2 data payload",
+			output:  []byte(`{"command":"list-windows","data":[{"id":"window-1","title":"Synthetic title","app_name":"Synthetic app","pid":1,"bounds":{},"is_focused":false,"visible":true,"accessible":true,"process_instance":"synthetic-process"}],"ok":true,"version":"1.0.2"}`),
+			wantIDs: []string{"window-1"},
+		},
+		{name: "missing data", output: []byte(`{"command":"list-windows","ok":true}`), wantErr: `no "data" field`},
+		{name: "data not array", output: []byte(`{"data":{"id":"window-1"}}`), wantErr: `"data" is not an array`},
+		{name: "entry not object", output: []byte(`{"data":[42]}`), wantErr: "window entry is not an object"},
+		{name: "entry missing id", output: []byte(`{"data":[{"title":"Synthetic title"}]}`), wantErr: "window entry has no id"},
 	}
-	if len(ids) != 1 || ids[0] != "window-1" {
-		t.Fatalf("window IDs = %v, want [window-1]", ids)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ids, err := parseWindowIDs(tc.output)
+			if tc.wantErr != "" {
+				if err == nil || err.Error() != tc.wantErr {
+					t.Fatalf("error = %v, want %q", err, tc.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("parse list-windows output: %v", err)
+			}
+			if !reflect.DeepEqual(ids, tc.wantIDs) {
+				t.Fatalf("window IDs = %v, want %v", ids, tc.wantIDs)
+			}
+		})
 	}
 }
 
