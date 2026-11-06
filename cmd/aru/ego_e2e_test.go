@@ -45,6 +45,16 @@ func TestE2EEgoRunScriptFilesTimeoutAndRelease(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(nodeDir, "ego", "template", "SingletonLock"), []byte("exclude"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.Symlink("0.6.2.9:1", filepath.Join(nodeDir, "ego", "template", "RunningChromeVersion")); err != nil {
+		t.Fatal(err)
+	}
+	externalTemplateFile := filepath.Join(nodeDir, "outside-template")
+	if err := os.WriteFile(externalTemplateFile, []byte("must not be copied"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(externalTemplateFile, filepath.Join(nodeDir, "ego", "template", "ExternalLink")); err != nil {
+		t.Fatal(err)
+	}
 	appArgv := filepath.Join(nodeDir, "app.argv")
 	cliArgv := filepath.Join(nodeDir, "cli.argv")
 	cliStdin := filepath.Join(nodeDir, "cli.stdin")
@@ -134,6 +144,12 @@ func TestE2EEgoRunScriptFilesTimeoutAndRelease(t *testing.T) {
 	if result.ExitCode != 0 || result.Stdout != "fake stdout\n" || !strings.Contains(result.Stderr, "ego e2e") || result.Output == "" {
 		t.Fatalf("run_script result=%+v", result)
 	}
+	profileDir := filepath.Join(nodeDir, "ego", "profiles", "work")
+	for _, skipped := range []string{"RunningChromeVersion", "ExternalLink"} {
+		if _, err := os.Lstat(filepath.Join(profileDir, skipped)); !os.IsNotExist(err) {
+			t.Fatalf("template symlink %q was copied or followed: err=%v", skipped, err)
+		}
+	}
 	wantAppArgv := "--ego-server-name=aru-work\n--user-data-dir=" + filepath.Join(nodeDir, "ego", "profiles", "work") + "\n"
 	if got, err := os.ReadFile(appArgv); err != nil || string(got) != wantAppArgv {
 		t.Fatalf("actual app argv=%q err=%v want=%q", got, err, wantAppArgv)
@@ -155,7 +171,6 @@ func TestE2EEgoRunScriptFilesTimeoutAndRelease(t *testing.T) {
 		t.Fatalf("downloaded output=%q err=%v", got, err)
 	}
 
-	profileDir := filepath.Join(nodeDir, "ego", "profiles", "work")
 	firstPID, err := readEgoPID(filepath.Join(profileDir, "fake.pid"))
 	if err != nil {
 		t.Fatal(err)
