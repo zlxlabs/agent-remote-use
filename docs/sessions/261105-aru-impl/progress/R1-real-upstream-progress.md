@@ -20,3 +20,17 @@
 - 本段结论：`node run` 在显式 `--token` 缺省时读取 `ARU_TOKEN`，两者均空则在创建节点前报错；macOS 启动脚本不再把令牌放入 argv，优先级与脚本契约测试通过。
 - 关键决策与已否决方案：保留 `--token` 兼容入口，但显式令牌优先；不把令牌复制到命令行或生成的配置。
 - 下一步唯一动作：实现 Windows 登录任务安装脚本及 README 使用说明。
+
+## 2026-11-06 Windows 节点安装
+
+- 当前阶段：implementing
+- 本段结论：新增 Windows 任务计划安装脚本，以当前 Windows 身份和交互式登录类型启动节点；首次读取令牌后删除原文件，并用当前用户 DPAPI 保护令牌供后续登录启动，日志追加到安装目录。README 已补安装用法，契约测试通过。
+- 关键决策与已否决方案：账户取 `WindowsIdentity.GetCurrent().Name`，不拼环境变量；不把令牌留在 argv 或明文磁盘上。重复登录需要重启节点，因此使用当前用户 DPAPI 密文保存已消费的令牌。
+- 下一步唯一动作：运行全量 `make lint test`，随后 scope 检查并整理交付报告。
+
+## 2026-11-06 端到端上游夹具对齐
+
+- 当前阶段：implementing
+- 本段结论：全包测试发现 `cmd/aru` 的端到端假上游仍发旧 `windows` 字段，导致节点探活失败；夹具改成真实 1.0.2 输出后 `TestDesktopE2EArgvSession` 通过。
+- 关键决策与已否决方案：不为旧夹具形状加兼容解析；生产契约和 producer fixture 一致使用 `data`。
+- 下一步唯一动作：提交 Windows 安装产物并运行全量 `make lint test`。
