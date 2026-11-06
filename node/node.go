@@ -238,20 +238,25 @@ func (n *Node) session(ctx context.Context) error {
 }
 
 func (n *Node) serve(ctx context.Context, conn *websocket.Conn, write func(proto.WSMessage) error) error {
-	eventCtx, cancelEvents := context.WithCancel(ctx)
+	sessionCtx, cancelSession := context.WithCancel(ctx)
 	eventsDone := make(chan struct{})
 	go func() {
 		defer close(eventsDone)
-		n.writeAdapterEvents(eventCtx, write)
+		n.writeAdapterEvents(sessionCtx, write)
+	}()
+	statusDone := make(chan struct{})
+	go func() {
+		defer close(statusDone)
+		n.statusLoop(sessionCtx, write)
 	}()
 	defer func() {
-		cancelEvents()
+		cancelSession()
 		<-eventsDone
+		<-statusDone
 	}()
-	go n.statusLoop(ctx, write)
 	for {
 		var msg proto.WSMessage
-		if err := readWS(ctx, conn, &msg); err != nil {
+		if err := readWS(sessionCtx, conn, &msg); err != nil {
 			return err
 		}
 		switch msg.Type {
