@@ -8,7 +8,7 @@ import (
 )
 
 const (
-	ProtocolVersion = "1"
+	ProtocolVersion = "2"
 	MaxWSMessage    = 16 << 20
 
 	DeviceOnline          = "online"
@@ -88,6 +88,7 @@ type WSMessage struct {
 	Op              string          `json:"op,omitempty"`
 	Resources       []string        `json:"resources,omitempty"`
 	LeaseResources  []string        `json:"lease_resources,omitempty"`
+	FailedResources []string        `json:"failed_resources,omitempty"`
 	ResultExpired   bool            `json:"result_expired,omitempty"`
 	// AbortedResult 是回收中止分支的调用终态上报（仅 reclaim_result 携带）。
 	AbortedResult *AbortedResult `json:"aborted_result,omitempty"`
