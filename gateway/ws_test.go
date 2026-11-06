@@ -27,10 +27,7 @@ func TestProtocolVersionMismatch(t *testing.T) {
 	}
 	defer conn.Close(websocket.StatusNormalClosure, "")
 	hello, err := json.Marshal(proto.WSMessage{
-		Type:            "hello",
-		ProtocolVersion: "999",
-		Device:          "mac1",
-		BootID:          "boot_test",
+		Type: "hello", ProtocolVersion: "999", Device: "mac1", BootID: "boot_test",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -50,6 +47,40 @@ func TestProtocolVersionMismatch(t *testing.T) {
 		t.Fatalf("reply=%+v", reply)
 	}
 	waitStatus(t, h, h.admin, "mac1", proto.DeviceVersionMismatch)
+}
+
+func TestWSHelloRejectsUnknownOrMismatchedResourceAdapter(t *testing.T) {
+	for _, mapping := range []map[string]string{
+		{"browser:work": "missing"}, {"desktop": "webbridge"},
+	} {
+		h := startGateway(t)
+		nodeTok := h.addDevice(t, "mac1")
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		header := http.Header{"Authorization": []string{"Bearer " + nodeTok}}
+		conn, _, err := websocket.Dial(ctx, "ws://"+h.url[len("http://"):]+"/v1/node/ws", &websocket.DialOptions{HTTPHeader: header})
+		if err != nil {
+			cancel()
+			t.Fatal(err)
+		}
+		hello, err := json.Marshal(proto.WSMessage{Type: "hello", ProtocolVersion: proto.ProtocolVersion,
+			Device: "mac1", BootID: "boot_bad_adapter", ResourceAdapters: mapping})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := conn.Write(ctx, websocket.MessageText, hello); err != nil {
+			t.Fatal(err)
+		}
+		_, data, err := conn.Read(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var reply proto.WSMessage
+		if err := json.Unmarshal(data, &reply); err != nil || reply.Type != "hello_reject" || reply.Reason == "" {
+			t.Fatalf("invalid resource adapter mapping accepted: reply=%+v err=%v", reply, err)
+		}
+		_ = conn.Close(websocket.StatusNormalClosure, "")
+		cancel()
+	}
 }
 
 func TestWSMessageTooBig(t *testing.T) {
@@ -95,13 +126,8 @@ func TestNodeReconnectAfterDisconnect(t *testing.T) {
 		t.Fatalf("node token has agent resource grants: %d", resourceGrants)
 	}
 	connected := make(chan struct{}, 8)
-	n, err := node.New(node.Config{
-		GatewayURL: h.url,
-		Token:      nodeTok,
-		Device:     "mac1",
-		Adapters:   map[string]node.Invoker{"echo": &echo.Adapter{}},
-		Connected:  connected,
-	})
+	n, err := node.New(node.Config{GatewayURL: h.url, Token: nodeTok, Device: "mac1",
+		Adapters: map[string]node.Invoker{"echo": &echo.Adapter{}}, Connected: connected})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -112,6 +138,12 @@ func TestNodeReconnectAfterDisconnect(t *testing.T) {
 	case <-connected:
 	case <-time.After(10 * time.Second):
 		t.Fatal("first connect")
+	}
+	h.g.mu.Lock()
+	resourceAdapter := h.g.resourceAdapters["mac1"]["echo"]
+	h.g.mu.Unlock()
+	if resourceAdapter != "echo" {
+		t.Fatalf("node hello resource_adapters[echo]=%q, want declaration name echo", resourceAdapter)
 	}
 	waitStatus(t, h, h.admin, "mac1", proto.DeviceOnline)
 	h.g.Disconnect("mac1")

@@ -8,7 +8,7 @@ import (
 )
 
 const (
-	ProtocolVersion = "2"
+	ProtocolVersion = "3"
 	MaxWSMessage    = 16 << 20
 
 	DeviceOnline          = "online"
@@ -77,29 +77,29 @@ type AbortedResult struct {
 }
 
 type WSMessage struct {
-	Type            string          `json:"type"`
-	ProtocolVersion string          `json:"protocol_version,omitempty"`
-	Device          string          `json:"device,omitempty"`
-	BootID          string          `json:"boot_id,omitempty"`
-	Adapters        []string        `json:"adapters,omitempty"`
-	Reason          string          `json:"reason,omitempty"`
-	GatewayVersion  string          `json:"gateway_version,omitempty"`
-	NodeVersion     string          `json:"node_version,omitempty"`
-	CallID          string          `json:"call_id,omitempty"`
-	DispatchID      string          `json:"dispatch_id,omitempty"`
-	LeaseID         string          `json:"lease_id,omitempty"`
-	Resource        string          `json:"resource,omitempty"`
-	Tool            string          `json:"tool,omitempty"`
-	Params          json.RawMessage `json:"params,omitempty"`
-	Status          string          `json:"status,omitempty"`
-	Result          json.RawMessage `json:"result,omitempty"`
-	Error           string          `json:"error,omitempty"`
-	Lease           *LeaseWire      `json:"lease,omitempty"`
-	Op              string          `json:"op,omitempty"`
-	Resources       []string        `json:"resources,omitempty"`
-	LeaseResources  []string        `json:"lease_resources,omitempty"`
-	FailedResources []string        `json:"failed_resources,omitempty"`
-	ResultExpired   bool            `json:"result_expired,omitempty"`
+	Type             string            `json:"type"`
+	ProtocolVersion  string            `json:"protocol_version,omitempty"`
+	Device           string            `json:"device,omitempty"`
+	BootID           string            `json:"boot_id,omitempty"`
+	ResourceAdapters map[string]string `json:"resource_adapters,omitempty"`
+	Reason           string            `json:"reason,omitempty"`
+	GatewayVersion   string            `json:"gateway_version,omitempty"`
+	NodeVersion      string            `json:"node_version,omitempty"`
+	CallID           string            `json:"call_id,omitempty"`
+	DispatchID       string            `json:"dispatch_id,omitempty"`
+	LeaseID          string            `json:"lease_id,omitempty"`
+	Resource         string            `json:"resource,omitempty"`
+	Tool             string            `json:"tool,omitempty"`
+	Params           json.RawMessage   `json:"params,omitempty"`
+	Status           string            `json:"status,omitempty"`
+	Result           json.RawMessage   `json:"result,omitempty"`
+	Error            string            `json:"error,omitempty"`
+	Lease            *LeaseWire        `json:"lease,omitempty"`
+	Op               string            `json:"op,omitempty"`
+	Resources        []string          `json:"resources,omitempty"`
+	LeaseResources   []string          `json:"lease_resources,omitempty"`
+	FailedResources  []string          `json:"failed_resources,omitempty"`
+	ResultExpired    bool              `json:"result_expired,omitempty"`
 	// AbortedResult 是回收中止分支的调用终态上报（仅 reclaim_result 携带）。
 	AbortedResult *AbortedResult `json:"aborted_result,omitempty"`
 }

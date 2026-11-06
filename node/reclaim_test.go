@@ -98,6 +98,22 @@ func reclaimDecls() []proto.AdapterDecl {
 	}}
 }
 
+func TestAbortableMatchesBrowserResourceTemplate(t *testing.T) {
+	decl := proto.AdapterDecl{Name: "webbridge", Resource: "browser:*", Actions: []proto.ActionDecl{
+		{Name: "evaluate", Abortable: true},
+		{Name: "wait", Abortable: true},
+	}}
+	n := &Node{cfg: Config{Decls: []proto.AdapterDecl{decl}}}
+	for _, tool := range []string{"evaluate", "wait"} {
+		if !n.abortable("browser:work", tool) {
+			t.Errorf("abortable(browser:work, %s)=false, want true from browser:* declaration", tool)
+		}
+	}
+	if n.abortable("browser:work", "navigate") {
+		t.Fatal("navigate must not be abortable")
+	}
+}
+
 type nodeHarness struct {
 	n       *Node
 	up      *fakeUpstream

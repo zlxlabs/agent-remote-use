@@ -192,7 +192,7 @@ func startBlockingNode(t *testing.T, h *harness, name string) (context.CancelFun
 		GatewayURL: h.url,
 		Token:      h.addDevice(t, name),
 		Device:     name,
-		Adapters:   map[string]node.Invoker{"echo": adapter},
+		Adapters:   testInvokersWithDeclarations(h.g, map[string]node.Invoker{"echo": adapter}),
 		Connected:  connected,
 	})
 	if err != nil {

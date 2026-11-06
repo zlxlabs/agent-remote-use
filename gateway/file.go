@@ -15,16 +15,15 @@ func (g *Gateway) fileResourceGranted(tokenID string, f *fileRow) (bool, error) 
 	return g.hasResourceGrant(tokenID, f.Device, f.Resource)
 }
 
-// fileFields 取资源+动作的文件字段声明（声明数据来自 declRegistry）。
-func (g *Gateway) fileFields(resource, tool string) (proto.FileFieldDecl, bool) {
-	for _, d := range g.decls {
-		if !declarationResourceMatches(d.Resource, resource) {
-			continue
-		}
-		for _, a := range d.Actions {
-			if a.Name == tool {
-				return a.FileFields, true
-			}
+// fileFields 通过设备和资源对应的声明取动作文件字段。
+func (g *Gateway) fileFields(device, resource, tool string) (proto.FileFieldDecl, bool) {
+	decl, ok := g.declarationFor(device, resource)
+	if !ok {
+		return proto.FileFieldDecl{}, false
+	}
+	for _, action := range decl.Actions {
+		if action.Name == tool {
+			return action.FileFields, true
 		}
 	}
 	return proto.FileFieldDecl{}, false
@@ -34,8 +33,8 @@ func (g *Gateway) fileFields(resource, tool string) (proto.FileFieldDecl, bool) 
 // 输入字段只接受 aru-file: 占位符，字面路径 INVALID_FILE_REF；
 // 引用的文件不得过期，且归属调用者 User 并有资源白名单权限，管理员除外；
 // 输出字段由节点填路径，Agent 传值拒绝。
-func (g *Gateway) checkFileRefs(id *identity, resource, tool string, params json.RawMessage) error {
-	fields, ok := g.fileFields(resource, tool)
+func (g *Gateway) checkFileRefs(id *identity, device, resource, tool string, params json.RawMessage) error {
+	fields, ok := g.fileFields(device, resource, tool)
 	if !ok || (len(fields.Input) == 0 && len(fields.Output) == 0) {
 		return nil
 	}

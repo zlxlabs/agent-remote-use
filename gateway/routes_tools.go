@@ -26,16 +26,14 @@ func handleDeviceTools(g *Gateway, id *identity, w http.ResponseWriter, r *http.
 		writeErr(w, proto.NewError(proto.UNAUTHORIZED, "resource is not in token whitelist"))
 		return
 	}
-	for _, decl := range g.decls {
-		if !declarationResourceMatches(decl.Resource, resource) {
-			continue
-		}
-		tools := make([]map[string]any, 0, len(decl.Actions))
-		for _, action := range decl.Actions {
-			tools = append(tools, map[string]any{"name": action.Name, "input_schema": action.InputSchema})
-		}
-		writeJSON(w, http.StatusOK, map[string]any{"device": device, "resource": resource, "adapter": decl.Name, "tools": tools})
+	decl, ok := g.declarationFor(device, resource)
+	if !ok {
+		writeErr(w, proto.NewError(proto.NOT_FOUND, "resource adapter not found"))
 		return
 	}
-	writeErr(w, proto.NewError(proto.NOT_FOUND, "resource adapter not found"))
+	tools := make([]map[string]any, 0, len(decl.Actions))
+	for _, action := range decl.Actions {
+		tools = append(tools, map[string]any{"name": action.Name, "input_schema": action.InputSchema})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"device": device, "resource": resource, "adapter": decl.Name, "tools": tools})
 }

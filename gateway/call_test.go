@@ -153,9 +153,9 @@ func TestCallIDIsolatedAcrossTokens(t *testing.T) {
 	h := startGateway(t)
 	a1, a2 := h.createAgent(t, "mac1:echo"), h.createAgent(t, "mac1:echo2")
 	nodeTok := h.addDevice(t, "mac1")
-	h.g.decls = append(h.g.decls, proto.AdapterDecl{Name: "echo", Resource: "echo2", Actions: []proto.ActionDecl{{Name: "echo"}}})
+	h.g.decls = append(h.g.decls, proto.AdapterDecl{Name: "echo2", Resource: "echo2", Actions: []proto.ActionDecl{{Name: "echo"}}})
 	hold, connected := &holdInv{rel: make(chan struct{})}, make(chan struct{}, 1)
-	n, err := node.New(node.Config{GatewayURL: h.url, Token: nodeTok, Device: "mac1", Adapters: map[string]node.Invoker{"echo": hold, "echo2": hold}, Connected: connected})
+	n, err := node.New(node.Config{GatewayURL: h.url, Token: nodeTok, Device: "mac1", Adapters: testInvokersWithDeclarations(h.g, map[string]node.Invoker{"echo": hold, "echo2": hold}), Connected: connected})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -263,7 +263,7 @@ func TestCallCancelTerminatesRunningCall(t *testing.T) {
 	n, err := node.New(node.Config{
 		GatewayURL: h.url, Token: nodeTok, Device: "mac1",
 		AllowExec: true, DataDir: t.TempDir(),
-		Adapters:  map[string]node.Invoker{"exec": inv},
+		Adapters:  testInvokersWithDeclarations(h.g, map[string]node.Invoker{"exec": inv}),
 		Connected: connected,
 	})
 	if err != nil {
@@ -344,10 +344,12 @@ func TestCallCancelTerminatesRunningCall(t *testing.T) {
 // 改坏 callTimeoutFor 的能力分支会红。
 func TestExecCallWaitTimeout(t *testing.T) {
 	h := startGateway(t)
-	if got, err := h.g.callTimeoutFor("exec", "exec"); err != nil || got != proto.ExecCallTimeout {
+	h.bindResourceAdapter(t, "mac1", "exec", "exec")
+	h.bindResourceAdapter(t, "mac1", "echo", "echo")
+	if got, err := h.g.callTimeoutFor("mac1", "exec", "exec"); err != nil || got != proto.ExecCallTimeout {
 		t.Fatalf("exec timeout=%v err=%v, want %v", got, err, proto.ExecCallTimeout)
 	}
-	if got, err := h.g.callTimeoutFor("echo", "echo"); err != nil || got != 60*time.Second {
+	if got, err := h.g.callTimeoutFor("mac1", "echo", "echo"); err != nil || got != 60*time.Second {
 		t.Fatalf("echo timeout=%v err=%v, want 60s", got, err)
 	}
 }

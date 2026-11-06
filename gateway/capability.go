@@ -66,29 +66,27 @@ func tokenAllowsCapability(caps string, capability string) bool {
 
 // checkCapability 是调用下发前的能力闸（反例 5）：动作声明的能力未被令牌
 // 允许时拒绝，错误码 CAPABILITY_DENIED。
-func (g *Gateway) checkCapability(id *identity, resource, tool string) error {
-	capability := g.capabilityOf(resource, tool)
+func (g *Gateway) checkCapability(id *identity, device, resource, tool string) error {
+	capability := g.capabilityOf(device, resource, tool)
 	if tokenAllowsCapability(id.capabilities, capability) {
 		return nil
 	}
 	return proto.NewError(proto.CAPABILITY_DENIED, "token does not allow capability "+capability)
 }
 
-// capabilityOf 取资源+动作声明的能力；未声明时默认 ui。
-// WebBridge 声明用 browser:* 模板（#11）：按动作声明命中 browser:<profile>
-// 实例资源，否则 evaluate 的 raw 能力校验会被默认 ui 绕过。
-func (g *Gateway) capabilityOf(resource, tool string) string {
-	for _, d := range g.decls {
-		if !declarationResourceMatches(d.Resource, resource) {
-			continue
-		}
-		for _, a := range d.Actions {
-			if a.Name == tool {
-				if a.Capability == "" {
-					return capabilityUI
-				}
-				return a.Capability
+// capabilityOf 取设备+资源+动作声明的能力；未声明时返回默认 ui，调用入口
+// 仍由 knownAction 默认拒绝未声明动作。
+func (g *Gateway) capabilityOf(device, resource, tool string) string {
+	decl, ok := g.declarationFor(device, resource)
+	if !ok {
+		return capabilityUI
+	}
+	for _, action := range decl.Actions {
+		if action.Name == tool {
+			if action.Capability == "" {
+				return capabilityUI
 			}
+			return action.Capability
 		}
 	}
 	return capabilityUI
@@ -97,8 +95,8 @@ func (g *Gateway) capabilityOf(resource, tool string) string {
 // callTimeoutFor 返回一次调用的服务端等待超时：exec 类动作默认 10 分钟
 // （proto.ExecCallTimeout），其余用全局调用超时（默认 60 秒）。上限仍由
 // ARU_CALL_TIMEOUT 的部署约束与节点进程超时分别把守。
-func (g *Gateway) callTimeoutFor(resource, tool string) (time.Duration, error) {
-	if g.capabilityOf(resource, tool) == "exec" {
+func (g *Gateway) callTimeoutFor(device, resource, tool string) (time.Duration, error) {
+	if g.capabilityOf(device, resource, tool) == "exec" {
 		return proto.ExecCallTimeout, nil
 	}
 	return g.callTimeout, nil
@@ -110,8 +108,8 @@ func (g *Gateway) auditSecretKey() []byte { return g.auditKey }
 // auditParams 返回落库/审计用的参数：exec 动作的 secrets 真值替换成网关
 // 密钥的 HMAC（设计「--secret-arg 只记 HMAC」）；argv 明文保留；其他适配器
 // 维持现状原样存储。params 本身（下发 WS 用）不被改动。
-func (g *Gateway) auditParams(resource, tool string, params json.RawMessage) (string, error) {
-	if g.capabilityOf(resource, tool) != "exec" || len(params) == 0 || string(params) == "null" {
+func (g *Gateway) auditParams(device, resource, tool string, params json.RawMessage) (string, error) {
+	if g.capabilityOf(device, resource, tool) != "exec" || len(params) == 0 || string(params) == "null" {
 		return string(params), nil
 	}
 	var m map[string]json.RawMessage
