@@ -27,3 +27,10 @@
 - 本段结论：`make lint test` 退出码 0，包含 Windows/amd64 交叉编译与 `go test -race ./...`；`git diff --check` 通过。实现把进程句柄等待和 ActiveProcesses 检查绑定到同一个 5 秒截止时间。
 - 关键决策与已否决方案：不再把 `ActiveProcesses==0` 当作最终退出证明；终止前取得并保留当前 Job 进程对象句柄，清理时等待句柄信号。
 - 下一步唯一动作：提交并推送此修正，跑本派发的 scope 检查；Windows 真机由主脑复验。
+
+## 2026-11-06 本轮收口
+
+- 当前阶段：finalizing
+- 本段结论：修正提交 `d8af6900509711c37e6e3a3cf82d868876695718` 已推送；远端读取确认 `d8af6900509711c37e6e3a3cf82d868876695718\trefs/heads/card/aru-R14-windows-exec-job-lifetime`。Scope 检查通过，工作树干净。
+- 关键决策与已否决方案：累计代码 diff 为 406 行，卡面 hard 为 240；保留本轮要求的 Windows 进程对象等待实现，不改预算、不绕过守卫，在报告中说明超限。
+- 下一步唯一动作：主脑在 Windows 真机复验归还后租约目录可立即删除。
