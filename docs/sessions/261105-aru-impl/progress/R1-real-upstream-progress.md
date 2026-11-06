@@ -90,3 +90,10 @@
 - 本段结论：Windows 安装脚本改由 `cmd.exe /d /s /c` 重定向原生程序输出；新增必填上游 exe 参数并安装到 `bin/agent-desktop-win32-x64.exe`，注册后立即启动任务，`-AllowExec` 可选映射到节点参数。脚本契约测试通过。
 - 关键决策与已否决方案：不再用 PowerShell 5.1 的 `*>>` 捕获原生 stderr；保留 DPAPI 当前用户密文以供任务后续登录重启。
 - 下一步唯一动作：完成 `stage_finish` 对 `data.path` 的解析及端到端下载断言（等待范围 seq 1）。
+
+## 2026-11-06 screenshot data.path 回传
+
+- 当前阶段：implementing
+- 本段结论：桌面 screenshot 声明现在提供 `path` 输出字段；节点完成阶段既处理顶层字段，也在真实 `data` 对象中查找/替换同名字段。节点测试验证实际上传字节，端到端 `aru call` 获得文件 ID 后用 `aru file get` 下载成功。
+- 关键决策与已否决方案：节点只将 `data.path` 的既有 `path` 声明字段提升到文件通道，不改协议；保留现有顶层输出字段兼容。
+- 下一步唯一动作：把 Windows WTS Active/Disconnected 交互判定抽成平台无关纯函数并表驱动验证。

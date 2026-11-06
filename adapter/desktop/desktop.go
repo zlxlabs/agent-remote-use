@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"time"
 
+	desktopdecl "github.com/zlxlabs/agent-remote-use/adapter/desktop/decl"
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
 
@@ -86,6 +87,8 @@ type Adapter struct {
 func New(cfg Config) *Adapter {
 	return &Adapter{Bin: cfg.Bin, DataDir: cfg.DataDir, SessionInteractive: cfg.SessionInteractive, goos: func() string { return runtime.GOOS }}
 }
+
+func (*Adapter) Decl() proto.AdapterDecl { return desktopdecl.Declaration }
 
 func BinaryName(goos string) string {
 	if goos == "windows" {

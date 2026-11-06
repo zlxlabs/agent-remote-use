@@ -10,7 +10,7 @@ var Declaration = proto.AdapterDecl{
 		{Name: "list-displays", Capability: "ui"},
 		{Name: "list-apps", Capability: "ui"},
 		{Name: "snapshot", Capability: "ui"},
-		{Name: "screenshot", Capability: "ui"},
+		{Name: "screenshot", Capability: "ui", FileFields: proto.FileFieldDecl{Output: []string{"path"}}},
 		{Name: "set-value", Capability: "ui"},
 		{Name: "get", Capability: "ui"},
 		{Name: "press", Capability: "ui"},
