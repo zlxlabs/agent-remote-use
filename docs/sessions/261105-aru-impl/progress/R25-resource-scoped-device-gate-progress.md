@@ -48,3 +48,10 @@
 - 本段结论：节点状态为 `tool_unavailable + desktop_only=true` 时触发既有重验流程；该流程实际下发的资源只有 browser，回 `ok` 后 browser 恢复，desktop 保持 draining。
 - 关键决策与已否决方案：沿用 `clearTargetsForDevice` 的统一资源判定，不新增重验入口；desktop/exec 继续等待桌面探活恢复。
 - 下一步唯一动作：完成三处反向红验、全量 lint/race 验证并推送一次，等待 PR #56 最终门禁。
+
+## 2026-11-06 R24 合并后返工验收
+
+- 当前阶段：ready_to_push
+- 本段结论：按要求 fetch 并 merge `origin/main`（含 R24）；三处回收缺陷各有红绿对照，`make lint test` 与 `CGO_ENABLED=1 go test -race -count=1 ./...` 通过，scope check 覆盖 19 个最终差异文件。
+- 关键决策与已否决方案：返工只改 `applyReclaimResult` 的 clear/revalidate 失败资源处理、DesktopOnly 下 permission_missing 回收语义、以及 DesktopOnly 状态触发既有资源过滤重验；未改原 PR 的其他已验收行为。
+- 下一步唯一动作：一次性推送返工提交并等待 PR #56 最终 head 的门禁终态。
