@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -27,6 +28,7 @@ type fakeUpstream struct {
 	releaseOnCleanup bool     // CleanupSession 是否让挂起调用返回（模拟 close_session 生效）
 	abortOnCleanup   bool     // close_session 放行时，挂起调用是否以中止错误结束
 	cleanups         []string // "leaseID/resource"
+	cleanupErrors    map[string]error
 	enter            chan struct{}
 }
 
@@ -64,11 +66,12 @@ func (f *fakeUpstream) releaseHold() {
 func (f *fakeUpstream) CleanupSession(leaseID, resource string) error {
 	f.mu.Lock()
 	f.cleanups = append(f.cleanups, leaseID+"/"+resource)
+	cleanupErr := f.cleanupErrors[resource]
 	f.mu.Unlock()
 	if f.releaseOnCleanup {
 		f.releaseHold()
 	}
-	return nil
+	return cleanupErr
 }
 
 func (f *fakeUpstream) invokedTools() []string {
@@ -179,6 +182,63 @@ func (h *nodeHarness) call(callID, leaseID, tool string) proto.WSMessage {
 		LeaseID: leaseID, Device: "mac1", Resource: "echo", Tool: tool,
 		Params: json.RawMessage(`{"k":"v"}`),
 	})
+}
+
+func TestReclaimContinuesAfterEachResourceCleanupFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		failed     []string
+		wantFailed []string
+	}{
+		{name: "all succeed"},
+		{name: "one fails", failed: []string{"echo"}, wantFailed: []string{"echo"}},
+		{name: "all fail", failed: []string{"echo", "echo2"}, wantFailed: []string{"echo", "echo2"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			h := newNodeHarness(t, dir)
+			h.n.inv["echo2"] = h.up
+			h.up.mu.Lock()
+			h.up.cleanupErrors = make(map[string]error)
+			for _, resource := range tc.failed {
+				h.up.cleanupErrors[resource] = errors.New("cleanup failed")
+			}
+			h.up.mu.Unlock()
+			h.n.applyLease(proto.WSMessage{Type: proto.WSLeaseUpdate, Op: "grant", Lease: &proto.LeaseWire{
+				ID: "L1", Device: "mac1", Resources: []string{"echo", "echo2"},
+			}})
+			leaseDir := filepath.Join(dir, "leases", "L1")
+			if err := os.MkdirAll(leaseDir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(leaseDir, "private.txt"), []byte("private"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			res := h.runReclaim("L1", nil, proto.ReclaimRelease)
+			if res.Status != proto.ReclaimOK {
+				t.Fatalf("adapter failures must not become lease-wide status: status=%s error=%s", res.Status, res.Error)
+			}
+			if !slices.Equal(res.FailedResources, tc.wantFailed) {
+				t.Fatalf("failed_resources=%v want=%v", res.FailedResources, tc.wantFailed)
+			}
+			if got := h.up.cleanupCalls(); !slices.Equal(got, []string{"L1/echo", "L1/echo2"}) {
+				t.Fatalf("cleanup calls=%v want both resources in lease order", got)
+			}
+			if _, err := os.Stat(leaseDir); !os.IsNotExist(err) {
+				t.Fatalf("lease directory must be removed after resource cleanup failures, stat err=%v", err)
+			}
+			if len(tc.wantFailed) > 0 {
+				payload, err := json.Marshal(res)
+				if err != nil {
+					t.Fatal(err)
+				}
+				wantJSON := `"failed_resources":["` + strings.Join(tc.wantFailed, `","`) + `"]`
+				if !strings.Contains(string(payload), wantJSON) {
+					t.Fatalf("producer JSON lacks %s: %s", wantJSON, payload)
+				}
+			}
+		})
+	}
 }
 
 func TestReclaimAfterLeaseReleaseStillCleansResources(t *testing.T) {

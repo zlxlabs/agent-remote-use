@@ -245,9 +245,19 @@ func (g *Gateway) applyReclaimResult(msg proto.WSMessage) {
 			}
 		}
 	}
+	failedResources := make(map[string]struct{}, len(msg.FailedResources))
+	for _, r := range msg.FailedResources {
+		failedResources[r] = struct{}{}
+	}
 	switch msg.Status {
 	case proto.ReclaimOK:
 		for _, r := range resources {
+			if _, failed := failedResources[r]; failed {
+				if err := g.setResourceState(l.Device, r, lease.StateQuarantined); err != nil {
+					proto.Log("-", l.ID, l.Device, "reclaim quarantine: "+err.Error())
+				}
+				continue
+			}
 			if reason == proto.ReclaimRestart || reason == proto.ReclaimRevoke {
 				if lease.IsDesktop(r) {
 					if err := g.setResourceState(l.Device, r, lease.StateQuarantined); err != nil {
@@ -284,7 +294,12 @@ func (g *Gateway) applyReclaimResult(msg proto.WSMessage) {
 			}
 		}
 	case proto.ReclaimDraining:
-		// 保持 draining：设备恢复（applyDeviceStatus online）时重验。
+		// 设备级健康检查失败的资源保持 draining；清理失败的资源独立隔离。
+		for _, r := range msg.FailedResources {
+			if err := g.setResourceState(l.Device, r, lease.StateQuarantined); err != nil {
+				proto.Log("-", l.ID, l.Device, "reclaim quarantine: "+err.Error())
+			}
+		}
 		proto.Log("-", l.ID, l.Device, "reclaim draining: "+msg.Error)
 	case proto.ReclaimQuarantine:
 		for _, r := range resources {
