@@ -1,0 +1,2 @@
+ALTER TABLE devices ADD COLUMN reported_status TEXT;
+ALTER TABLE devices ADD COLUMN disabled INTEGER NOT NULL DEFAULT 0;

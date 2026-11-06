@@ -103,6 +103,15 @@ func (g *Gateway) dispatchCall(ctx context.Context, id *identity, waitResult boo
 		g.mu.Unlock()
 		return nil, proto.NewError(proto.BAD_REQUEST, "resource does not match lease")
 	}
+	var disabled bool
+	if err := g.db.QueryRow(`SELECT COALESCE(MAX(disabled), 0) = 1 FROM devices WHERE name = ?`, l.Device).Scan(&disabled); err != nil {
+		g.mu.Unlock()
+		return nil, err
+	}
+	if disabled {
+		g.mu.Unlock()
+		return nil, proto.NewError(proto.DEVICE_UNAVAILABLE, "device "+l.Device+" is "+proto.DeviceDisabled)
+	}
 	// 节点在线才继续：节点离线返回 DEVICE_UNAVAILABLE，不写调用行、
 	// 不续期（调用即续期只在确认节点在线、调用真正下发时落库）。
 	sess := g.conns[l.Device]
