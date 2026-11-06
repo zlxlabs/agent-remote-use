@@ -364,6 +364,7 @@ func TestRenewExpiryAndCallRenewal(t *testing.T) {
 	setOnline(t, h, "mac1")
 	a := h.createAgent(t, "mac1:echo")
 	l := leaseIDFrom(t, acquireBody(t, h, a, map[string]any{"device": "mac1", "resource": "echo"}, http.StatusOK))
+	h.bindResourceAdapter(t, "mac1", "echo", "echo")
 
 	// 续期延长到期时间，但不改写租约自身 TTL。
 	raw := h.do(t, a, "POST", "/v1/leases/renew", map[string]any{"lease_id": l, "ttl_seconds": 3600}, http.StatusOK)

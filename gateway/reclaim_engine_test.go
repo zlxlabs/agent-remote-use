@@ -111,6 +111,30 @@ func TestReleaseAndExpiryWireReclaimLeaseResources(t *testing.T) {
 	}
 }
 
+type declaredTestInvoker struct {
+	node.Invoker
+	declaration proto.AdapterDecl
+}
+
+func (d declaredTestInvoker) Decl() proto.AdapterDecl { return d.declaration }
+
+func testInvokersWithDeclarations(g *Gateway, adapters map[string]node.Invoker) map[string]node.Invoker {
+	declared := make(map[string]node.Invoker, len(adapters))
+	for resource, inv := range adapters {
+		if _, ok := inv.(interface{ Decl() proto.AdapterDecl }); ok {
+			declared[resource] = inv
+			continue
+		}
+		for _, decl := range g.decls {
+			if declarationResourceMatches(decl.Resource, resource) {
+				declared[resource] = declaredTestInvoker{Invoker: inv, declaration: decl}
+				break
+			}
+		}
+	}
+	return declared
+}
+
 type slowInv struct {
 	enter chan struct{}
 	rel   chan struct{}
@@ -141,7 +165,7 @@ func runNodeCustom(t *testing.T, h *harness, name, nodeTok string, adapters map[
 		GatewayURL: h.url,
 		Token:      nodeTok,
 		Device:     name,
-		Adapters:   adapters,
+		Adapters:   testInvokersWithDeclarations(h.g, adapters),
 		Probe:      probe,
 		Connected:  connected,
 	})

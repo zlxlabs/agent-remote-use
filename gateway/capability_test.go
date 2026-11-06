@@ -37,6 +37,14 @@ func (h *harness) insertLeaseForToken(t *testing.T, plainToken string, device st
 	if err := h.g.insertLease(l); err != nil {
 		t.Fatal(err)
 	}
+	for _, resource := range resources {
+		for _, decl := range h.g.decls {
+			if declarationResourceMatches(decl.Resource, resource) {
+				h.bindResourceAdapter(t, device, resource, decl.Name)
+				break
+			}
+		}
+	}
 	return l
 }
 
@@ -81,19 +89,21 @@ func TestCheckCapabilityDeniesUndeclared(t *testing.T) {
 	h := startGateway(t)
 	g := h.g
 	id := &identity{tokenID: "tok_x", kind: proto.KindAgent, user: "u1", capabilities: ""}
-	if err := g.checkCapability(id, "exec", decl.Declaration.Actions[0].Name); err == nil || !proto.Is(err, proto.CAPABILITY_DENIED) {
+	h.bindResourceAdapter(t, "mac1", "exec", "exec")
+	h.bindResourceAdapter(t, "mac1", "echo", "echo")
+	if err := g.checkCapability(id, "mac1", "exec", decl.Declaration.Actions[0].Name); err == nil || !proto.Is(err, proto.CAPABILITY_DENIED) {
 		t.Fatalf("want CAPABILITY_DENIED, got %v", err)
 	}
 	id.capabilities = "exec"
-	if err := g.checkCapability(id, "exec", decl.Declaration.Actions[0].Name); err != nil {
+	if err := g.checkCapability(id, "mac1", "exec", decl.Declaration.Actions[0].Name); err != nil {
 		t.Fatalf("exec-capability token should pass: %v", err)
 	}
 	// ui 能力隐含放行：无声明的令牌可以调 echo 动作。
-	if err := g.checkCapability(id, "echo", "echo"); err != nil {
+	if err := g.checkCapability(id, "mac1", "echo", "echo"); err != nil {
 		t.Fatalf("ui capability should be implicit: %v", err)
 	}
 	id.capabilities = ""
-	if err := g.checkCapability(id, "echo", "echo"); err != nil {
+	if err := g.checkCapability(id, "mac1", "echo", "echo"); err != nil {
 		t.Fatalf("ui capability should be implicit for plain token: %v", err)
 	}
 }
@@ -123,7 +133,9 @@ func TestAuditParamsMasksExecSecrets(t *testing.T) {
 	h := startGateway(t)
 	g := h.g
 	params := json.RawMessage(`{"argv":["curl","-u","user:aru-secret:pw"],"secrets":{"pw":"hunter2"}}`)
-	out, err := g.auditParams("exec", "exec", params)
+	h.bindResourceAdapter(t, "mac1", "exec", "exec")
+	h.bindResourceAdapter(t, "mac1", "echo", "echo")
+	out, err := g.auditParams("mac1", "exec", "exec", params)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -142,7 +154,7 @@ func TestAuditParamsMasksExecSecrets(t *testing.T) {
 	if !strings.HasPrefix(m.Secrets["pw"], "hmac:") {
 		t.Fatalf("secret not replaced by hmac: %s", out)
 	}
-	again, _ := g.auditParams("exec", "exec", params)
+	again, _ := g.auditParams("mac1", "exec", "exec", params)
 	var m2 struct {
 		Secrets map[string]string `json:"secrets"`
 	}
@@ -150,7 +162,7 @@ func TestAuditParamsMasksExecSecrets(t *testing.T) {
 	if m2.Secrets["pw"] != m.Secrets["pw"] {
 		t.Fatal("same secret must map to same hmac")
 	}
-	other, _ := g.auditParams("exec", "exec", json.RawMessage(`{"argv":["x"],"secrets":{"pw":"different"}}`))
+	other, _ := g.auditParams("mac1", "exec", "exec", json.RawMessage(`{"argv":["x"],"secrets":{"pw":"different"}}`))
 	var m3 struct {
 		Secrets map[string]string `json:"secrets"`
 	}
@@ -158,7 +170,7 @@ func TestAuditParamsMasksExecSecrets(t *testing.T) {
 	if m3.Secrets["pw"] == m.Secrets["pw"] {
 		t.Fatal("different secrets must map to different hmacs")
 	}
-	echo, err := g.auditParams("echo", "echo", json.RawMessage(`{"message":"hunter2"}`))
+	echo, err := g.auditParams("mac1", "echo", "echo", json.RawMessage(`{"message":"hunter2"}`))
 	if err != nil {
 		t.Fatal(err)
 	}

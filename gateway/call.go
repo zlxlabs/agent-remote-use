@@ -39,44 +39,67 @@ func callFingerprint(leaseID, resource, tool string, params []byte) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-// dispatchCall 下发一次调用：先能力闸与文件预检，后校验租约、写去重行、
-// 推租约、下发节点。waitResult=false 时下发后立即返回 RUNNING
+func (g *Gateway) replayCall(existing *callRow, leaseID, resource, tool string, params json.RawMessage) (*callResponse, error) {
+	audited, err := g.auditParams(existing.Device, resource, tool, params)
+	if err != nil {
+		return nil, err
+	}
+	if existing.ParamsHash != callFingerprint(leaseID, resource, tool, json.RawMessage(audited)) {
+		return nil, proto.NewError(proto.CALL_ID_CONFLICT, "same call_id with different request")
+	}
+	return g.callRowResponse(existing)
+}
+
+// dispatchCall 下发一次调用：先复用已存在的调用 ID，再校验租约持有者和设备声明、
+// 能力与文件字段，随后锁内复核租约、写去重行、推租约并下发节点。waitResult=false
+// 时下发后立即返回 RUNNING
 // （MCP device_exec 长调用：Agent 用 call result 轮询，MCP 进程内部续租）。
 func (g *Gateway) dispatchCall(ctx context.Context, id *identity, waitResult bool, callID, leaseID, resource, tool string, params json.RawMessage) (*callResponse, error) {
 	if params == nil {
 		params = json.RawMessage("null")
 	}
-	if err := g.checkCapability(id, resource, tool); err != nil {
+	existing, err := g.getCall(id.tokenID, callID)
+	if err != nil {
 		return nil, err
 	}
-	if err := g.checkFileRefs(id, resource, tool, params); err != nil {
+	if existing != nil {
+		return g.replayCall(existing, leaseID, resource, tool, params)
+	}
+	leaseAtStart, err := g.getLease(leaseID)
+	if err != nil {
+		return nil, err
+	}
+	device := leaseAtStart.Device
+	if !g.knownAction(device, resource, tool) {
+		return nil, proto.NewError(proto.BAD_REQUEST, "unknown tool")
+	}
+	if err := g.checkCapability(id, device, resource, tool); err != nil {
+		return nil, err
+	}
+	if err := g.checkFileRefs(id, device, resource, tool, params); err != nil {
 		return nil, err
 	}
 	// 审计打码只影响落库（calls.params 是审计存储）；下发 WS 与指纹
 	// 之外的请求链路用原 params。指纹用打码版：同 secret 同指纹、
 	// 异 secret 异指纹，与审计行自洽。
-	auditParams, err := g.auditParams(resource, tool, params)
+	auditParams, err := g.auditParams(device, resource, tool, params)
 	if err != nil {
 		return nil, err
+	}
+	if leaseAtStart.HolderTokenID != id.tokenID {
+		return nil, proto.NewError(proto.UNAUTHORIZED, "lease not held by this token")
 	}
 	fingerprint := callFingerprint(leaseID, resource, tool, json.RawMessage(auditParams))
 
 	g.mu.Lock()
-	existing, err := g.getCall(id.tokenID, callID)
+	existing, err = g.getCall(id.tokenID, callID)
 	if err != nil {
 		g.mu.Unlock()
 		return nil, err
 	}
 	if existing != nil {
 		g.mu.Unlock()
-		if existing.ParamsHash != fingerprint {
-			return nil, proto.NewError(proto.CALL_ID_CONFLICT, "same call_id with different request")
-		}
-		resp, err := g.callRowResponse(existing)
-		if err != nil {
-			return nil, err
-		}
-		return resp, nil
+		return g.replayCall(existing, leaseID, resource, tool, params)
 	}
 
 	l, err := g.getLease(leaseID)
@@ -174,7 +197,7 @@ func (g *Gateway) dispatchCall(ctx context.Context, id *identity, waitResult boo
 		_ = g.updateCall(id.tokenID, callID, proto.CallUnknown, "", proto.CallUnknown)
 		return &callResponse{CallID: callID, Status: proto.CallUnknown, Error: proto.CallUnknown}, nil
 	}
-	timeout, err := g.callTimeoutFor(resource, tool)
+	timeout, err := g.callTimeoutFor(renewed.Device, resource, tool)
 	if err != nil {
 		return nil, err
 	}

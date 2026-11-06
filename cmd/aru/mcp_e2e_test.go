@@ -248,9 +248,10 @@ func TestE2EMCPAcquireCallRelease(t *testing.T) {
 	if err := os.Remove(largeLocal); err != nil {
 		t.Fatal(err)
 	}
-	toolsText, toolsResponse := mcp.callToolWithBytes(t, "device_tools", map[string]any{"device": "mac1", "resource": "desktop"})
+	toolsText, toolsResponse := mcp.callToolWithBytes(t, "device_tools", map[string]any{"device": "mac1", "resource": "echo"})
 	var listed struct {
-		Tools []struct {
+		Adapter string `json:"adapter"`
+		Tools   []struct {
 			Name        string         `json:"name"`
 			InputSchema map[string]any `json:"input_schema"`
 		} `json:"tools"`
@@ -258,26 +259,13 @@ func TestE2EMCPAcquireCallRelease(t *testing.T) {
 	if err := json.Unmarshal([]byte(toolsText), &listed); err != nil {
 		t.Fatalf("device_tools text=%s: %v", toolsText, err)
 	}
-	byName := make(map[string]map[string]any, len(listed.Tools))
-	for _, tool := range listed.Tools {
-		byName[tool.Name] = tool.InputSchema
+	if listed.Adapter != "echo" || len(listed.Tools) != 1 || listed.Tools[0].Name != "echo" {
+		t.Fatalf("device_tools did not reflect the node-reported echo adapter: %s", toolsText)
 	}
-	propertyType := func(tool, property string) any {
-		properties, _ := byName[tool]["properties"].(map[string]any)
-		field, _ := properties[property].(map[string]any)
-		return field["type"]
-	}
-	if propertyType("snapshot", "window-id") != "string" || propertyType("set-value", "headed") != "boolean" {
-		t.Fatalf("desktop schemas=%s", toolsText)
-	}
-	getSchema := byName["get"]
-	getRequired, _ := getSchema["required"].([]any)
-	hasRequiredRef := false
-	for _, field := range getRequired {
-		hasRequiredRef = hasRequiredRef || field == "ref"
-	}
-	if !hasRequiredRef {
-		t.Fatalf("desktop get schema must require ref: %s", toolsText)
+	properties, _ := listed.Tools[0].InputSchema["properties"].(map[string]any)
+	message, _ := properties["message"].(map[string]any)
+	if message["type"] != "string" {
+		t.Fatalf("echo schema=%s", toolsText)
 	}
 	if !bytes.Contains(toolsResponse, []byte(`\"input_schema\"`)) {
 		t.Fatalf("device_tools JSON-RPC response=%s", toolsResponse)

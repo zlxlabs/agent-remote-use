@@ -127,10 +127,6 @@ func handleCall(g *Gateway, id *identity, w http.ResponseWriter, r *http.Request
 		writeErr(w, proto.NewError(proto.BAD_REQUEST, "call_id, lease_id, resource, tool required"))
 		return
 	}
-	if !g.knownAction(req.Resource, req.Tool) {
-		writeErr(w, proto.NewError(proto.BAD_REQUEST, "unknown tool"))
-		return
-	}
 	resp, err := g.dispatchCall(r.Context(), id, req.Wait == nil || *req.Wait, req.CallID, req.LeaseID, req.Resource, req.Tool, req.Params)
 	if err != nil {
 		writeErr(w, err)
