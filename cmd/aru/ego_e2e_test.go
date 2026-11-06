@@ -31,11 +31,6 @@ func TestE2EEgoRunScriptFilesTimeoutAndRelease(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, path := range []string{app, cli} {
-		if err := os.Chmod(path, 0o700); err != nil {
-			t.Fatal(err)
-		}
-	}
 	nodeDir := t.TempDir()
 	profiles, _ := json.Marshal([]map[string]string{{"name": "work", "app": app, "cli": cli}})
 	if err := os.WriteFile(filepath.Join(nodeDir, "ego-profiles.json"), profiles, 0o600); err != nil {

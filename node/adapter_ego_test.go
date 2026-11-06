@@ -39,13 +39,6 @@ func TestEgoAttachesOnlyWithExecAndRejectsWebBridgeNameCollision(t *testing.T) {
 func TestEgoRunScriptTraversesNodePipelineWithoutSessionInjection(t *testing.T) {
 	dir := t.TempDir()
 	writeEgoNodeConfigs(t, dir, "work", "")
-	app, _ := filepath.Abs("../adapter/ego/testdata/fake_app.sh")
-	cli, _ := filepath.Abs("../adapter/ego/testdata/fake_cli.sh")
-	for _, path := range []string{app, cli} {
-		if err := os.Chmod(path, 0o700); err != nil {
-			t.Fatal(err)
-		}
-	}
 	paths := map[string]string{
 		"app": filepath.Join(dir, "app.argv"), "cli": filepath.Join(dir, "cli.argv"),
 		"stdin": filepath.Join(dir, "cli.stdin"),
