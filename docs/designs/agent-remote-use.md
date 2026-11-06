@@ -237,7 +237,7 @@ MCP 用固定的一组工具，不依赖动态工具列表，能力和命令行�
 
 - `aru admin token create|revoke|list`
 - `aru admin device add <name>`：注册设备并生成绑定它的节点令牌
-- `aru admin device disable|enable|clear --name <name>|--all`：摘除、恢复、解除隔离。`clear` 重新执行失败的回收步骤和健康检查，全部通过才放回可用，失败时保持隔离并报告原因；离线设备跳过并列出。`clear <name>` 作用于这台设备上全部隔离中的资源。`disable` 后新申请和新调用返回 `DEVICE_UNAVAILABLE`，在途调用跑完，现有租约继续计时，和「持有期间设备不可用」的规则相同。
+- `aru admin device disable|enable|clear --name <name>|--all`：摘除、恢复、解除隔离。`clear` 重新执行失败的回收步骤和健康检查，全部通过才放回可用，失败时保持隔离并报告原因；离线设备跳过并列出。`clear --name <name>` 作用于这台设备上全部隔离中的资源。`disable` 后新申请和新调用返回 `DEVICE_UNAVAILABLE`，在途调用跑完，现有租约继续计时，和「持有期间设备不可用」的规则相同。
 - `aru admin lease revoke <id>`：强制回收
 
 设备的 profile 和允许的能力写在节点配置文件里，连接时上报。
