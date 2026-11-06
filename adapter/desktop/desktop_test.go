@@ -13,8 +13,56 @@ import (
 	"strings"
 	"testing"
 
+	desktopdecl "github.com/zlxlabs/agent-remote-use/adapter/desktop/decl"
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
+
+func TestDeclaredInputSchemasMatchToolSpecs(t *testing.T) {
+	declared := make(map[string]proto.ActionDecl, len(desktopdecl.Declaration.Actions))
+	for _, action := range desktopdecl.Declaration.Actions {
+		if _, duplicate := declared[action.Name]; duplicate {
+			t.Fatalf("duplicate declaration %s", action.Name)
+		}
+		declared[action.Name] = action
+	}
+	if len(declared) != len(tools) {
+		t.Fatalf("declared actions=%v tools=%v", declared, tools)
+	}
+	for name, spec := range tools {
+		action, ok := declared[name]
+		if !ok {
+			t.Fatalf("tool %s missing declaration", name)
+		}
+		schema := action.InputSchema
+		if schema["type"] != "object" || schema["additionalProperties"] != false {
+			t.Fatalf("%s schema=%v", name, schema)
+		}
+		properties, ok := schema["properties"].(map[string]any)
+		if !ok || len(properties) != len(spec.flags)+len(spec.positionals) {
+			t.Fatalf("%s properties=%v spec=%+v", name, properties, spec)
+		}
+		for _, flag := range spec.flags {
+			want := "string"
+			if spec.boolFlags[flag] {
+				want = "boolean"
+			}
+			property, ok := properties[flag].(map[string]any)
+			if !ok || property["type"] != want {
+				t.Errorf("%s.%s schema=%v want type=%s", name, flag, properties[flag], want)
+			}
+		}
+		for _, positional := range spec.positionals {
+			property, ok := properties[positional].(map[string]any)
+			if !ok || property["type"] != "string" {
+				t.Errorf("%s.%s schema=%v want string", name, positional, properties[positional])
+			}
+		}
+		required, _ := schema["required"].([]string)
+		if !slices.Equal(required, spec.positionals) {
+			t.Errorf("%s required=%v want positionals=%v", name, required, spec.positionals)
+		}
+	}
+}
 
 func TestBinaryName(t *testing.T) {
 	if BinaryName("windows") != "agent-desktop-win32-x64.exe" {
