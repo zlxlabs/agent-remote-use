@@ -40,23 +40,19 @@ func TestDesktopE2EArgvSession(t *testing.T) {
 	fakeBin := filepath.Join(fakeDir, "agent-desktop")
 	argvFile := filepath.Join(fakeDir, "argv.bin")
 	script := "#!/bin/sh\n" +
-		"if [ \"$1\" = \"snapshot\" ]; then\n" +
-		"  echo '{\"ok\":false,\"code\":\"UPSTREAM_DEAD\",\"reason\":\"backend crashed on startup\"}' >&2\n" +
-		"  exit 3\n" +
-		"fi\n" +
-		"if [ \"$1\" = \"set-value\" ]; then\n" +
-		"  printf '%s\\0' \"$@\" > \"" + argvFile + "\"\n" +
-		"fi\n" +
-		"if [ \"$1\" = \"screenshot\" ] && [ \"$#\" -gt 3 ]; then\n" +
-		"  output_path=\"\"\n" +
-		"  for arg in \"$@\"; do output_path=\"$arg\"; done\n" +
-		"  printf '%s' 'SYNTHETIC-PNG-BYTES' > \"$output_path\"\n" +
-		"  printf '{\"command\":\"screenshot\",\"data\":{\"format\":\"png\",\"height\":1,\"path\":\"%s\",\"scale_factor\":1,\"width\":1},\"ok\":true,\"version\":\"1.0.2\"}\\n' \"$output_path\"\n" +
-		"  exit 0\n" +
-		"fi\n" +
+		"if [ \"$1\" = \"set-value\" ]; then printf '%s\\0' \"$@\" > \"" + argvFile + "\"; fi\n" +
+		"if [ \"$1\" = \"screenshot\" ]; then for arg in \"$@\"; do output_path=\"$arg\"; done; fi\n" +
+		"command_name=$1; shift; while [ $# -gt 0 ]; do arg=$1; shift; [ \"$arg\" = \"--\" ] && break; case \"$command_name:$arg\" in *:--session|list-windows:--app|snapshot:--window-id|snapshot:--app|snapshot:--max-depth|screenshot:--window-id|screenshot:--app|get:--property|press:--app|press:--window-id) [ $# -gt 0 ] || exit 1; shift ;; snapshot:-i|click:--headed|type:--headed|set-value:--headed|press:--headed) ;; *:-*) echo \"unknown option $arg for $command_name\" >&2; exit 1 ;; esac; done\n" +
+		"if [ \"$command_name\" = \"snapshot\" ]; then echo '{\"ok\":false,\"code\":\"UPSTREAM_DEAD\",\"reason\":\"backend crashed on startup\"}' >&2; exit 3; fi\n" +
+		"if [ \"$command_name\" = \"screenshot\" ]; then printf '%s' 'SYNTHETIC-PNG-BYTES' > \"$output_path\"; printf '{\"command\":\"screenshot\",\"data\":{\"format\":\"png\",\"height\":1,\"path\":\"%s\",\"scale_factor\":1,\"width\":1},\"ok\":true,\"version\":\"1.0.2\"}\\n' \"$output_path\"; exit 0; fi\n" +
 		"echo '{\"command\":\"list-windows\",\"data\":[{\"id\":\"1\",\"title\":\"Synthetic title\",\"app_name\":\"Synthetic app\",\"pid\":1,\"bounds\":{},\"is_focused\":false,\"visible\":true,\"accessible\":true,\"process_instance\":\"synthetic-process\"}],\"ok\":true,\"version\":\"1.0.2\"}'\n"
 	if err := os.WriteFile(fakeBin, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
+	}
+	if err := exec.Command(fakeBin, "click", "--ref", "@snapshot:e1").Run(); err == nil {
+		t.Fatal("fake agent-desktop accepted undeclared --ref option")
+	} else if exitErr, ok := err.(*exec.ExitError); !ok || exitErr.ExitCode() != 1 {
+		t.Fatalf("fake agent-desktop error = %v, want exit 1", err)
 	}
 
 	nodeDir := t.TempDir()
@@ -67,7 +63,7 @@ func TestDesktopE2EArgvSession(t *testing.T) {
 	waitCLIStatus(t, gwURL, admin, "mac1", "online")
 
 	val := "a&b\"c中文"
-	params, err := json.Marshal(map[string]string{"value": val, "window-id": "1"})
+	params, err := json.Marshal(map[string]string{"ref": "@snapshot:e1", "value": val})
 	if err != nil {
 		t.Fatal(err)
 	}

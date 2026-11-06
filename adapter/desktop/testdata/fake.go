@@ -2,12 +2,17 @@ package main
 
 import (
 	"encoding/binary"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 )
 
 func main() {
+	if err := validateArgv(os.Args[1:]); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
 	out := os.Getenv("ARU_ARGV_FILE")
 	if out == "" {
 		out = filepath.Join(filepath.Dir(os.Args[0]), "argv.bin")
@@ -49,4 +54,35 @@ func main() {
 	default:
 		_, _ = os.Stdout.WriteString(`{"ok":true}`)
 	}
+}
+
+func validateArgv(argv []string) error {
+	allowed := map[string]string{
+		"list-windows": " --app ", "snapshot": " --window-id --app --max-depth -i ",
+		"screenshot": " --window-id --app ", "set-value": " --headed ", "get": " --property ",
+		"press": " --app --window-id --headed ", "type": " --headed ", "clear": " ",
+		"click": " --headed ", "list-displays": " ", "list-apps": " ",
+	}
+	if len(argv) == 0 || allowed[argv[0]] == "" {
+		return fmt.Errorf("unknown or missing command")
+	}
+	for i := 1; i < len(argv); i++ {
+		arg := argv[i]
+		if arg == "--" {
+			return nil
+		}
+		if !strings.HasPrefix(arg, "-") {
+			continue
+		}
+		if arg != "--session" && !strings.Contains(allowed[argv[0]], " "+arg+" ") {
+			return fmt.Errorf("unknown option %s", arg)
+		}
+		if arg != "--headed" && arg != "-i" {
+			i++
+			if i == len(argv) {
+				return fmt.Errorf("missing value for %s", arg)
+			}
+		}
+	}
+	return nil
 }
