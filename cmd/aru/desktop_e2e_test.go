@@ -47,7 +47,14 @@ func TestDesktopE2EArgvSession(t *testing.T) {
 		"if [ \"$1\" = \"set-value\" ]; then\n" +
 		"  printf '%s\\0' \"$@\" > \"" + argvFile + "\"\n" +
 		"fi\n" +
-		"echo '{\"ok\":true,\"windows\":[{\"id\":\"1\"}]}'\n"
+		"if [ \"$1\" = \"screenshot\" ] && [ \"$#\" -gt 3 ]; then\n" +
+		"  output_path=\"\"\n" +
+		"  for arg in \"$@\"; do output_path=\"$arg\"; done\n" +
+		"  printf '%s' 'SYNTHETIC-PNG-BYTES' > \"$output_path\"\n" +
+		"  printf '{\"command\":\"screenshot\",\"data\":{\"format\":\"png\",\"height\":1,\"path\":\"%s\",\"scale_factor\":1,\"width\":1},\"ok\":true,\"version\":\"1.0.2\"}\\n' \"$output_path\"\n" +
+		"  exit 0\n" +
+		"fi\n" +
+		"echo '{\"command\":\"list-windows\",\"data\":[{\"id\":\"1\",\"title\":\"Synthetic title\",\"app_name\":\"Synthetic app\",\"pid\":1,\"bounds\":{},\"is_focused\":false,\"visible\":true,\"accessible\":true,\"process_instance\":\"synthetic-process\"}],\"ok\":true,\"version\":\"1.0.2\"}'\n"
 	if err := os.WriteFile(fakeBin, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -101,6 +108,43 @@ func TestDesktopE2EArgvSession(t *testing.T) {
 	}
 	if callOut.Status != "SUCCEEDED" {
 		t.Fatalf("status=%s body=%s", callOut.Status, callRaw)
+	}
+
+	screenshotRaw := runCLI(t, aruBin, "call",
+		"--lease", leaseOut.LeaseID, "--resource", "desktop", "--tool", "screenshot",
+		"--params", `{"window-id":"1"}`, "--call-id", "c_desktop_screenshot",
+		"--gateway", gwURL, "--token", agentOut.Token)
+	var screenshotOut struct {
+		Status string          `json:"status"`
+		Error  string          `json:"error"`
+		Result json.RawMessage `json:"result"`
+	}
+	if err := json.Unmarshal(screenshotRaw, &screenshotOut); err != nil {
+		t.Fatal(err, string(screenshotRaw))
+	}
+	if screenshotOut.Status != "SUCCEEDED" {
+		t.Fatalf("screenshot status=%s error=%s body=%s", screenshotOut.Status, screenshotOut.Error, screenshotRaw)
+	}
+	var screenshotResult struct {
+		Data struct {
+			Path string `json:"path"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(screenshotOut.Result, &screenshotResult); err != nil {
+		t.Fatal(err, string(screenshotOut.Result))
+	}
+	fileID := screenshotResult.Data.Path
+	if !strings.HasPrefix(fileID, "f_") {
+		t.Fatalf("screenshot data.path = %q, want returned file ID", fileID)
+	}
+	downloadPath := filepath.Join(t.TempDir(), "screenshot.png")
+	runCLI(t, aruBin, "file", "get", fileID, "--out", downloadPath, "--gateway", gwURL, "--token", agentOut.Token)
+	downloaded, err := os.ReadFile(downloadPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(downloaded) != "SYNTHETIC-PNG-BYTES" {
+		t.Fatalf("downloaded screenshot = %q", downloaded)
 	}
 
 	// 上游非零退出：结构化错误原文（含 stderr 内容）经 aru call 原样返回调用方。

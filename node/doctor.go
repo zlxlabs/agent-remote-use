@@ -25,7 +25,7 @@ func Doctor(desktopBin string) (*DoctorReport, error) {
 	path, _ := a.ResolveBin()
 	p := defaultProbe(a)
 	if desktopBin != "" || path != "" {
-		p.DesktopHealth = a.Health
+		p.DesktopHealth = a.DoctorHealth
 	}
 	snap := p.Evaluate()
 	rep := &DoctorReport{

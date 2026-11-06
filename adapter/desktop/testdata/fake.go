@@ -34,15 +34,15 @@ func main() {
 		blob := strings.Repeat("a", 400*1024)
 		_, _ = os.Stdout.WriteString(`{"ok":true,"blob":"` + blob + `"}`)
 	case "windows":
-		_, _ = os.Stdout.WriteString(`{"ok":true,"windows":[{"id":"1"}]}`)
+		_, _ = os.Stdout.WriteString(`{"command":"list-windows","data":[{"id":"1","title":"Synthetic title","app_name":"Synthetic app","pid":1,"bounds":{},"is_focused":false,"visible":true,"accessible":true,"process_instance":"synthetic-process"}],"ok":true,"version":"1.0.2"}`)
 	case "empty":
-		_, _ = os.Stdout.WriteString(`{"ok":true,"windows":[]}`)
+		_, _ = os.Stdout.WriteString(`{"command":"list-windows","data":[],"ok":true,"version":"1.0.2"}`)
 	case "garbage":
 		_, _ = os.Stdout.WriteString("this is not json at all")
 	case "nowindows":
-		_, _ = os.Stdout.WriteString(`{"ok":true}`)
+		_, _ = os.Stdout.WriteString(`{"command":"list-windows","ok":true,"version":"1.0.2"}`)
 	case "no-id":
-		_, _ = os.Stdout.WriteString(`{"ok":true,"windows":[{"title":"no id here"}]}`)
+		_, _ = os.Stdout.WriteString(`{"command":"list-windows","data":[{"title":"Synthetic title"}],"ok":true,"version":"1.0.2"}`)
 	case "fail":
 		_, _ = os.Stderr.WriteString("upstream backend crashed on startup")
 		os.Exit(3)

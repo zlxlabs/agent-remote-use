@@ -10,6 +10,44 @@ import (
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
 
+func TestDoctorRequiresSnapshotAccessibility(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "agent-desktop")
+	logPath := filepath.Join(t.TempDir(), "argv.log")
+	script := `#!/bin/sh
+printf '%s\n' "$*" >> "$ARU_ARGV_LOG"
+case "$1" in
+list-windows)
+  printf '%s\n' '{"command":"list-windows","data":[{"id":"synthetic-window","title":"Synthetic title","app_name":"Synthetic app","pid":1,"bounds":{},"is_focused":false,"visible":true,"accessible":true,"process_instance":"synthetic-process"}],"ok":true,"version":"1.0.2"}'
+  ;;
+screenshot)
+  printf '%s\n' '{"command":"screenshot","data":{"format":"png","height":1,"path":"synthetic-screen.png","scale_factor":1,"width":1},"ok":true,"version":"1.0.2"}'
+  ;;
+snapshot)
+  printf '%s\n' 'PERM_DENIED: Accessibility permission not granted' >&2
+  exit 1
+  ;;
+esac
+`
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ARU_ARGV_LOG", logPath)
+	rep, err := Doctor(bin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.OK || rep.Permission != proto.DevicePermissionMissing {
+		t.Fatalf("doctor must reject snapshot accessibility failure: %+v", rep)
+	}
+	argv, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(argv) != "list-windows\nscreenshot --window-id synthetic-window\nsnapshot --window-id synthetic-window\n" {
+		t.Fatalf("doctor argv = %q", argv)
+	}
+}
+
 func TestDoctorReportsResolvedPathAndPermissionMissing(t *testing.T) {
 	bin := buildDoctorFake(t)
 	t.Setenv("ARU_FAKE_MODE", "perm")
@@ -41,6 +79,25 @@ func TestDoctorReportsResolvedPathAndPermissionMissing(t *testing.T) {
 	}
 }
 
+func TestDoctorReportsRealSymlinkPath(t *testing.T) {
+	bin := buildDoctorFake(t)
+	link := filepath.Join(t.TempDir(), "agent-desktop-link")
+	if err := os.Symlink(bin, link); err != nil {
+		t.Fatal(err)
+	}
+	want, err := filepath.Abs(bin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rep, err := Doctor(link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.DesktopPath != want {
+		t.Fatalf("doctor desktop path = %q, want real target %q", rep.DesktopPath, want)
+	}
+}
+
 func TestLaunchAgentScriptExecsAru(t *testing.T) {
 	b, err := os.ReadFile(filepath.Join("..", "packaging", "macos", "aru-node.zsh"))
 	if err != nil {
@@ -53,6 +110,9 @@ func TestLaunchAgentScriptExecsAru(t *testing.T) {
 	if strings.Contains(s, "cgo") {
 		t.Fatal("script must not involve cgo")
 	}
+	if strings.Contains(s, `--token "$ARU_TOKEN"`) {
+		t.Fatal("LaunchAgent script must not expose the token in argv")
+	}
 	plist, err := os.ReadFile(filepath.Join("..", "packaging", "macos", "com.zlxlabs.aru-node.plist"))
 	if err != nil {
 		t.Fatal(err)
@@ -63,6 +123,69 @@ func TestLaunchAgentScriptExecsAru(t *testing.T) {
 	}
 	if strings.Contains(ps, "aru node") {
 		t.Fatal("LaunchAgent must not start aru directly")
+	}
+}
+
+func TestWindowsNodeInstallerContract(t *testing.T) {
+	readme, err := os.ReadFile(filepath.Join("..", "README.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(readme), "install-node.ps1 -Gateway") {
+		t.Fatal("README must document the Windows node installer command")
+	}
+	if !strings.Contains(string(readme), "-AgentDesktopExe") || !strings.Contains(string(readme), "-AllowExec") {
+		t.Fatal("README must document the agent-desktop executable and optional exec flag")
+	}
+
+	script, err := os.ReadFile(filepath.Join("..", "packaging", "windows", "install-node.ps1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(script)
+	for _, want := range []string{
+		"[string]$Gateway",
+		"[string]$Device",
+		"[string]$TokenFile",
+		"[string]$AgentDesktopExe",
+		"[switch]$AllowExec",
+		"$env:USERPROFILE",
+		"[Security.Principal.WindowsIdentity]::GetCurrent().Name",
+		"New-ScheduledTaskTrigger -AtLogOn -User $identity",
+		"-LogonType Interactive",
+		"$s.ExecutionTimeLimit = 'PT0S'",
+		"$env:ARU_TOKEN = $token",
+		"node run --gateway \"{1}\" --device \"{2}\" --data-dir \"{3}\"{4} >> \"{5}\" 2>&1",
+		"$config.Gateway, $config.Device, $config.DataDir, $allowExecArgs, $log",
+		"$env:ComSpec /d /s /c",
+		"$allowExecArgs = ' --allow-exec'",
+		"AgentDesktopExe",
+		"Join-Path $binDir 'agent-desktop-win32-x64.exe'",
+		"2>&1",
+		"Start-ScheduledTask -TaskName $taskName",
+		"[System.IO.File]::ReadAllText($config.TokenFile)",
+		"Remove-Item -LiteralPath $config.TokenFile -Force",
+		"ConvertFrom-SecureString $secureToken",
+		"ConvertTo-SecureString $protectedToken",
+	} {
+		if !strings.Contains(s, want) {
+			t.Errorf("Windows installer missing %q", want)
+		}
+	}
+	if strings.Contains(s, "$env:USERNAME") || strings.Contains(s, "$env:USERDOMAIN") {
+		t.Fatal("Windows installer must use the current Windows identity, not environment account variables")
+	}
+	if strings.Contains(s, "-ExecutionTimeLimit 0") {
+		t.Fatal("Windows installer must set ExecutionTimeLimit through the settings object")
+	}
+	if strings.Contains(s, "*>> $log") {
+		t.Fatal("PowerShell 5.1 native stderr must be redirected by cmd.exe")
+	}
+	if strings.Index(s, "[System.IO.File]::ReadAllText($config.TokenFile)") > strings.Index(s, "Remove-Item -LiteralPath $config.TokenFile -Force") {
+		t.Fatal("Windows installer must read the token before deleting its file")
+	}
+	if strings.Index(s, "Register-ScheduledTask") > strings.Index(s, "Start-ScheduledTask") {
+		t.Fatal("Windows installer must start the task after registering it")
 	}
 }
 
