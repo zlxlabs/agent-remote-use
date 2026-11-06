@@ -217,7 +217,7 @@ func TestAdapterPostsActualCommandPayloadToProfileDaemon(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	params, err := BindSession([]byte(`{"selector":"#files","files":["/lease/L1/file.bin"]}`), "L1", "work")
+	params, err := BindSession([]byte(`{"files":"/lease/L1/file.bin"}`), "L1", "work")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -239,18 +239,12 @@ func TestAdapterPostsActualCommandPayloadToProfileDaemon(t *testing.T) {
 	if received.Action != "upload" || received.Session != "L1:work" {
 		t.Fatalf("actual upstream body action=%q session=%q want action=upload session=L1:work", received.Action, received.Session)
 	}
-	var args struct {
-		Selector string   `json:"selector"`
-		Files    []string `json:"files"`
-	}
-	if err := json.Unmarshal(received.Args["selector"], &args.Selector); err != nil {
-		t.Fatalf("body args.selector: %v", err)
-	}
-	if err := json.Unmarshal(received.Args["files"], &args.Files); err != nil {
+	var files string
+	if err := json.Unmarshal(received.Args["files"], &files); err != nil {
 		t.Fatalf("body args.files: %v", err)
 	}
-	if args.Selector != "#files" || len(args.Files) != 1 || args.Files[0] != "/lease/L1/file.bin" {
-		t.Fatalf("actual upstream args=%+v want selector #files and files [/lease/L1/file.bin]", args)
+	if files != "/lease/L1/file.bin" {
+		t.Fatalf("actual upstream args.files=%q want /lease/L1/file.bin", files)
 	}
 	if _, ok := received.Args["session"]; ok {
 		t.Fatal("session leaked into upstream args")

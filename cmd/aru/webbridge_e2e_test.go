@@ -159,39 +159,13 @@ func TestWebBridgeDaemonLossQuarantinesUntilAdminClear(t *testing.T) {
 			t.Fatalf("profile=%s scalar shape status=%q error=%q decode=%v", profile, scalarCall.Status, scalarCall.Error, err)
 		}
 
-		metadata, err := os.ReadFile(captures[profile] + ".env")
-		if err != nil {
-			t.Fatal(err)
-		}
-		var daemon struct {
-			Port string `json:"port"`
-		}
-		if err := json.Unmarshal(metadata, &daemon); err != nil {
-			t.Fatal(err)
-		}
-		for _, malformed := range []struct {
-			name string
-			body string
-		}{
-			{"missing selector", `{"action":"upload","args":{"files":["/tmp/a"]},"session":"L1:work"}`},
-			{"files is scalar", `{"action":"upload","args":{"selector":"#files","files":"/tmp/a"},"session":"L1:work"}`},
-		} {
-			resp, err := http.Post("http://127.0.0.1:"+daemon.Port+"/command", "application/json", strings.NewReader(malformed.body))
-			if err != nil {
-				t.Fatal(err)
-			}
-			var rejected struct {
-				OK    bool `json:"ok"`
-				Error struct {
-					Code    string `json:"code"`
-					Message string `json:"message"`
-				} `json:"error"`
-			}
-			decodeErr := json.NewDecoder(resp.Body).Decode(&rejected)
-			_ = resp.Body.Close()
-			if decodeErr != nil || rejected.OK || rejected.Error.Code != "extension_error" || rejected.Error.Message != "upload: give attachments (attachment_ids from the <context> block) or files (absolute local paths)" {
-				t.Fatalf("profile=%s malformed %s response=%+v decode=%v", profile, malformed.name, rejected, decodeErr)
-			}
+		missingSelectorRaw := runCLI(t, aruBin, "call", "--lease", lease.LeaseID,
+			"--resource", "browser:"+profile, "--tool", "upload",
+			"--params", `{"files":["aru-file:`+put.FileID+`"]}`, "--call-id", "c_webbridge_no_selector_"+profile,
+			"--gateway", gwURL, "--token", agent.Token)
+		var missingSelector struct{ Status, Error string }
+		if err := json.Unmarshal(missingSelectorRaw, &missingSelector); err != nil || missingSelector.Status != "FAILED" || !strings.Contains(missingSelector.Error, "extension_error: upload: give attachments (attachment_ids from the <context> block) or files (absolute local paths)") {
+			t.Fatalf("profile=%s missing selector status=%q error=%q decode=%v", profile, missingSelector.Status, missingSelector.Error, err)
 		}
 	}
 	runCLI(t, aruBin, "lease", "release", "--lease", leaseIDs["personal"], "--gateway", gwURL, "--token", agent.Token)
