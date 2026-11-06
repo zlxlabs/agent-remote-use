@@ -148,6 +148,46 @@ func TestDoctorReportsRealSymlinkPath(t *testing.T) {
 	}
 }
 
+func TestMacOSNodeScriptAllowExecArgv(t *testing.T) {
+	dir := t.TempDir()
+	fake := filepath.Join(dir, "aru")
+	if err := os.WriteFile(fake, []byte(`#!/bin/sh
+printf '%s\n' "$@" > "$ARU_ARGV_CAPTURE"
+`), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		name, value string
+		enabled     bool
+	}{
+		{"unset", "", false}, {"zero", "0", false}, {"other", "true", false}, {"one", "1", true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			capture := filepath.Join(dir, "argv-"+tc.name)
+			cmd := exec.Command("bash", filepath.Join("..", "packaging", "macos", "aru-node.zsh"))
+			cmd.Env = []string{"ARU_BIN=" + fake, "ARU_GATEWAY=https://gateway.invalid", "ARU_TOKEN=synthetic-token", "ARU_DEVICE=synthetic-device", "ARU_DATA_DIR=" + dir, "ARU_ARGV_CAPTURE=" + capture}
+			if tc.value != "" {
+				cmd.Env = append(cmd.Env, "ARU_ALLOW_EXEC="+tc.value)
+			}
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("run macOS node script: %s: %v", out, err)
+			}
+			got, err := os.ReadFile(capture)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := []string{"node", "run", "--gateway", "https://gateway.invalid", "--device", "synthetic-device", "--data-dir", dir}
+			if tc.enabled {
+				want = append(want, "--allow-exec")
+			}
+			if string(got) != strings.Join(want, "\n")+"\n" {
+				t.Fatalf("actual aru argv = %q, want %v", got, want)
+			}
+		})
+	}
+}
+
 func TestLaunchAgentScriptExecsAru(t *testing.T) {
 	b, err := os.ReadFile(filepath.Join("..", "packaging", "macos", "aru-node.zsh"))
 	if err != nil {
@@ -173,6 +213,9 @@ func TestLaunchAgentScriptExecsAru(t *testing.T) {
 	}
 	if strings.Contains(ps, "aru node") {
 		t.Fatal("LaunchAgent must not start aru directly")
+	}
+	if strings.Contains(ps, "ARU_ALLOW_EXEC") || strings.Contains(ps, "--allow-exec") {
+		t.Fatal("LaunchAgent plist must not enable exec by default")
 	}
 }
 
