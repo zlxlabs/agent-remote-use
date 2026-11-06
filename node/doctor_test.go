@@ -134,6 +134,9 @@ func TestWindowsNodeInstallerContract(t *testing.T) {
 	if !strings.Contains(string(readme), "install-node.ps1 -Gateway") {
 		t.Fatal("README must document the Windows node installer command")
 	}
+	if !strings.Contains(string(readme), "-AgentDesktopExe") || !strings.Contains(string(readme), "-AllowExec") {
+		t.Fatal("README must document the agent-desktop executable and optional exec flag")
+	}
 
 	script, err := os.ReadFile(filepath.Join("..", "packaging", "windows", "install-node.ps1"))
 	if err != nil {
@@ -144,14 +147,22 @@ func TestWindowsNodeInstallerContract(t *testing.T) {
 		"[string]$Gateway",
 		"[string]$Device",
 		"[string]$TokenFile",
+		"[string]$AgentDesktopExe",
+		"[switch]$AllowExec",
 		"$env:USERPROFILE",
 		"[Security.Principal.WindowsIdentity]::GetCurrent().Name",
 		"New-ScheduledTaskTrigger -AtLogOn -User $identity",
 		"-LogonType Interactive",
 		"$s.ExecutionTimeLimit = 'PT0S'",
 		"$env:ARU_TOKEN = $token",
-		"node run --gateway $config.Gateway --device $config.Device",
-		"*>> $log",
+		"node run --gateway \"{1}\" --device \"{2}\" --data-dir \"{3}\"{4} >> \"{5}\" 2>&1",
+		"$config.Gateway, $config.Device, $config.DataDir, $allowExecArgs, $log",
+		"$env:ComSpec /d /s /c",
+		"$allowExecArgs = ' --allow-exec'",
+		"AgentDesktopExe",
+		"Join-Path $binDir 'agent-desktop-win32-x64.exe'",
+		"2>&1",
+		"Start-ScheduledTask -TaskName $taskName",
 		"[System.IO.File]::ReadAllText($config.TokenFile)",
 		"Remove-Item -LiteralPath $config.TokenFile -Force",
 		"ConvertFrom-SecureString $secureToken",
@@ -167,8 +178,14 @@ func TestWindowsNodeInstallerContract(t *testing.T) {
 	if strings.Contains(s, "-ExecutionTimeLimit 0") {
 		t.Fatal("Windows installer must set ExecutionTimeLimit through the settings object")
 	}
+	if strings.Contains(s, "*>> $log") {
+		t.Fatal("PowerShell 5.1 native stderr must be redirected by cmd.exe")
+	}
 	if strings.Index(s, "[System.IO.File]::ReadAllText($config.TokenFile)") > strings.Index(s, "Remove-Item -LiteralPath $config.TokenFile -Force") {
 		t.Fatal("Windows installer must read the token before deleting its file")
+	}
+	if strings.Index(s, "Register-ScheduledTask") > strings.Index(s, "Start-ScheduledTask") {
+		t.Fatal("Windows installer must start the task after registering it")
 	}
 }
 
