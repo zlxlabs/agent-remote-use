@@ -20,3 +20,15 @@
 - 本段结论：`AdapterDecl.Schema` 已迁移为逐动作 `ActionDecl.InputSchema`；desktop、exec、echo 绑定测试和桌面字段 stdio e2e 通过，webbridge 只声明可由现有代码/测试证实的 `navigate.url` 与 `upload.files`。
 - 关键决策与已否决方案：desktop 当前 `tools` 表实际列出 11 个动作（任务说明写 12）；按实际表做等集绑定，不虚构动作。无证据的 webbridge 参数保持空 properties 和 `additionalProperties:true`。
 - 下一步唯一动作：提交已通过实现后进行 schema 绑定最小注入红验并运行 `-count=1` 全量测试。
+
+## 2026-11-06 绑定红验与最终测试
+
+- 当前阶段：implementing
+- 本段结论：只把 desktop schema builder 的 properties 参数临时替换为空，绑定测试以属性断言失败，随后恢复原行；最终 `make lint test` 和第二次 `go test -race -count=1 ./...` 通过。第一次 `-count=1` 的外部时序红未能由派发基线归因，原始输出片段如下：
+  ```text
+  --- FAIL: TestE2EReclaimQuarantinesOnlyFailedResource (0.97s)
+      reclaim_e2e_test.go:325: resource states after browser cleanup failure={"devices":[{"boot_id":"boot_cac7ba9758c1ceecb3b8a9c569a6c068","last_seen":1793975178,"name":"mac1","protocol_version":"2","resources":[{"resource":"browser:e2e","state":"quarantined"},{"resource":"exec","state":"draining"}],"status":"online"}]}
+          , want browser:e2e quarantined only
+  ```
+- 关键决策与已否决方案：红验只改并恢复 schema builder 的单行输入；没有为一次性 `exec:draining` 状态改变 node/lease 路径，也没有 stash 或绕过守卫。
+- 下一步唯一动作：提交进度记录，重跑 scope check 并推送授权分支。
