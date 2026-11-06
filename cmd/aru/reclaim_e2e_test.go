@@ -270,6 +270,132 @@ func TestE2EAdminRevokeAndClear(t *testing.T) {
 	}
 }
 
+func TestE2EReclaimQuarantinesOnlyFailedResource(t *testing.T) {
+	gwDir := t.TempDir()
+	admin := strings.TrimSpace(string(runCLI(t, aruBin, "gateway", "init", "--data-dir", gwDir)))
+	gw := exec.Command(aruBin, "gateway", "run", "--listen", "127.0.0.1:0", "--data-dir", gwDir)
+	gwURL := "http://" + startAndWait(t, gw, "listening on ")
+	agent := mustAgentToken(t, gwURL, admin, "reclaim-e2e", "mac1:desktop,mac1:browser:e2e,mac1:exec", "exec")
+	device := mustDeviceToken(t, gwURL, admin, "mac1")
+
+	fakeWebBridge := filepath.Join(t.TempDir(), "fake-webbridge")
+	if out, err := exec.Command("go", "build", "-o", fakeWebBridge, "../../testdata/fake_webbridge").CombinedOutput(); err != nil {
+		t.Fatalf("build fake WebBridge: %v\\n%s", err, out)
+	}
+	nodeDir := t.TempDir()
+	extensionState := filepath.Join(t.TempDir(), "extension-state")
+	if err := os.WriteFile(extensionState, []byte("false"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	capture := filepath.Join(t.TempDir(), "webbridge.jsonl")
+	config, err := json.Marshal(map[string]any{"profiles": []any{map[string]any{
+		"name": "e2e", "command": fakeWebBridge, "args": []string{"--capture", capture, "--extension-state", extensionState},
+	}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(nodeDir, "webbridge.json"), config, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	desktopBin := filepath.Join(t.TempDir(), "fake-desktop")
+	if err := os.WriteFile(desktopBin, []byte(`#!/bin/sh
+ echo '{"command":"list-windows","data":[{"id":"w1","title":"fake","app_name":"fake","pid":1,"bounds":{},"is_focused":false,"visible":true,"accessible":true,"process_instance":"fake"}],"ok":true,"version":"1.0.2"}'
+`), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	node := exec.Command(aruBin, "node", "run", "--gateway", gwURL, "--token", device,
+		"--device", "mac1", "--data-dir", nodeDir, "--desktop-bin", desktopBin, "--allow-exec")
+	startAndWait(t, node, "connected boot_id=")
+	waitCLIStatus(t, gwURL, admin, "mac1", "online")
+
+	leaseRaw := runCLI(t, aruBin, "lease", "acquire", "--device", "mac1", "--desktop", "--browser", "e2e", "--resource", "exec",
+		"--gateway", gwURL, "--token", agent)
+	var leaseOut struct {
+		LeaseID string `json:"lease_id"`
+	}
+	if err := json.Unmarshal(leaseRaw, &leaseOut); err != nil {
+		t.Fatal(err, string(leaseRaw))
+	}
+	leaseDir := filepath.Join(nodeDir, "leases", leaseOut.LeaseID)
+	if err := os.MkdirAll(leaseDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(leaseDir, "previous-holder.txt"), []byte("private"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runCLI(t, aruBin, "lease", "release", "--lease", leaseOut.LeaseID, "--gateway", gwURL, "--token", agent)
+
+	deadline := time.Now().Add(10 * time.Second)
+	states := map[string]string{}
+	for time.Now().Before(deadline) {
+		out := runCLI(t, aruBin, "status", "--gateway", gwURL, "--token", admin)
+		var parsed struct {
+			Devices []struct {
+				Name      string `json:"name"`
+				Resources []struct {
+					Resource string `json:"resource"`
+					State    string `json:"state"`
+				} `json:"resources"`
+			} `json:"devices"`
+		}
+		if err := json.Unmarshal(out, &parsed); err != nil {
+			t.Fatal(err, string(out))
+		}
+		for _, d := range parsed.Devices {
+			if d.Name == "mac1" {
+				states = make(map[string]string)
+				for _, resource := range d.Resources {
+					states[resource.Resource] = resource.State
+				}
+			}
+		}
+		settled := true
+		for _, state := range states {
+			if state == "draining" {
+				settled = false
+			}
+		}
+		if states["browser:e2e"] == "quarantined" && settled {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if states["browser:e2e"] != "quarantined" || states["desktop"] != "" || states["exec"] != "" {
+		t.Fatalf("resource states after browser cleanup failure=%v, want browser:e2e quarantined only", states)
+	}
+	if _, err := os.Stat(leaseDir); !os.IsNotExist(err) {
+		t.Fatalf("lease directory must be removed after per-resource cleanup failure, stat err=%v", err)
+	}
+
+	// 资源级隔离不改桌面/浏览器互斥：浏览器隔离时桌面仍返回 DEVICE_UNAVAILABLE。
+	if out, err := exec.Command(aruBin, "lease", "acquire", "--device", "mac1", "--desktop", "--gateway", gwURL, "--token", agent).CombinedOutput(); err == nil || !bytes.Contains(out, []byte("DEVICE_UNAVAILABLE")) {
+		t.Fatalf("desktop acquire with quarantined browser want DEVICE_UNAVAILABLE, err=%v output=%s", err, out)
+	}
+	// 与桌面/浏览器互斥无关的 exec 资源保持可用。
+	execLease := runCLI(t, aruBin, "lease", "acquire", "--device", "mac1", "--resource", "exec", "--gateway", gwURL, "--token", agent)
+	var execOut struct {
+		LeaseID string `json:"lease_id"`
+	}
+	if err := json.Unmarshal(execLease, &execOut); err != nil {
+		t.Fatal(err, string(execLease))
+	}
+	runCLI(t, aruBin, "lease", "release", "--lease", execOut.LeaseID, "--gateway", gwURL, "--token", agent)
+
+	if err := os.WriteFile(extensionState, []byte("true"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	clearRaw := runCLI(t, aruBin, "admin", "device", "clear", "--name", "mac1", "--gateway", gwURL, "--token", admin)
+	if !bytes.Contains(clearRaw, []byte("browser:e2e")) {
+		t.Fatalf("admin clear did not target only quarantined browser resource: %s", clearRaw)
+	}
+	waitStatusResources(t, gwURL, admin, "mac1")
+	clearedLease := runCLI(t, aruBin, "lease", "acquire", "--device", "mac1", "--desktop", "--browser", "e2e", "--resource", "exec",
+		"--gateway", gwURL, "--token", agent)
+	if !bytes.Contains(clearedLease, []byte("lease_id")) {
+		t.Fatalf("all resources should be acquirable after admin clear: %s", clearedLease)
+	}
+}
+
 func TestE2ENodeRestartDesktopStaysQuarantinedUntilAdminClear(t *testing.T) {
 	gwURL, admin, _, nodeTok := setupE2E(t, 0)
 	agentRaw := runCLI(t, aruBin, "admin", "token", "create", "--kind", "agent", "--user", "u1",
