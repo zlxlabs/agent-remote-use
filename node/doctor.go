@@ -24,7 +24,9 @@ type DoctorReport struct {
 func Doctor(desktopBin string) (*DoctorReport, error) {
 	a := desktop.New(desktop.Config{Bin: desktopBin})
 	path, _ := a.ResolveBin()
+	locked, lockErr := currentLocked()
 	p := defaultProbe(a)
+	p.Locked = func() (bool, error) { return locked, lockErr }
 	var notes []string
 	if desktopBin != "" || path != "" {
 		p.DesktopHealth = func() error {
@@ -36,6 +38,18 @@ func Doctor(desktopBin string) (*DoctorReport, error) {
 		}
 	}
 	snap := p.Evaluate()
+	supported := runtime.GOOS == "windows" || runtime.GOOS == "darwin"
+	screenLock, screenLockNote := "unlocked", "/usr/sbin/ioreg -n Root -d1 -a 的 IOConsoleLocked 实时检测"
+	if runtime.GOOS == "windows" {
+		screenLockNote = "WTSQuerySessionInformationW(WTSSessionInfoEx)：Active 且 SessionFlags=0 判锁屏"
+	} else if !supported {
+		screenLock, screenLockNote = "unsupported", "当前平台不检测锁屏状态"
+	}
+	if supported && lockErr != nil {
+		screenLock, screenLockNote = "unknown", screenLockNote+"失败："+lockErr.Error()
+	} else if supported && locked {
+		screenLock = "locked"
+	}
 	rep := &DoctorReport{
 		DesktopPath:        path,
 		Platform:           runtime.GOOS,
@@ -43,8 +57,8 @@ func Doctor(desktopBin string) (*DoctorReport, error) {
 		InteractiveSession: !snap.SessionUnavailable,
 		DeviceStatus:       snap.Status,
 		Permission:         "ok",
-		ScreenLock:         "unverified",
-		ScreenLockNote:     "未实测：真实平台锁屏检测方法留到 E-T5",
+		ScreenLock:         screenLock,
+		ScreenLockNote:     screenLockNote,
 		Notes:              notes,
 	}
 	if path == "" {
