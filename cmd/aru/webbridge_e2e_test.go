@@ -149,6 +149,25 @@ func TestWebBridgeDaemonLossQuarantinesUntilAdminClear(t *testing.T) {
 			t.Fatalf("profile=%s received file SHA-256=%s want=%s", profile, hex.EncodeToString(gotSHA[:]), hex.EncodeToString(wantSHA[:]))
 		}
 	}
+	runCLI(t, aruBin, "lease", "release", "--lease", leaseIDs["personal"], "--gateway", gwURL, "--token", agent.Token)
+	waitWebBridgeResourceState(t, gwURL, admin, "mac1", "browser:personal", "")
+	personalCapture, err := os.ReadFile(captures["personal"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	closedSession := false
+	for _, line := range strings.Split(strings.TrimSpace(string(personalCapture)), "\n") {
+		var request struct {
+			Action  string `json:"action"`
+			Session string `json:"session"`
+		}
+		if json.Unmarshal([]byte(line), &request) == nil && request.Action == "close_session" && request.Session == leaseIDs["personal"]+":personal" {
+			closedSession = true
+		}
+	}
+	if !closedSession {
+		t.Fatalf("release capture lacks close_session for %s: %s", leaseIDs["personal"], personalCapture)
+	}
 	page, err := os.ReadFile(filepath.Join("..", "..", "testdata", "webbridge-upload.html"))
 	if err != nil {
 		t.Fatal(err)
@@ -184,7 +203,6 @@ func TestWebBridgeDaemonLossQuarantinesUntilAdminClear(t *testing.T) {
 	waitWebBridgeResourceState(t, gwURL, admin, "mac1", "browser:work", "")
 	newLease := waitAvailableAgain(t, gwURL, agent.Token, "mac1", "browser:work")
 	runCLI(t, aruBin, "lease", "release", "--lease", newLease, "--gateway", gwURL, "--token", agent.Token)
-	runCLI(t, aruBin, "lease", "release", "--lease", leaseIDs["personal"], "--gateway", gwURL, "--token", agent.Token)
 }
 
 func TestWebBridgeDisconnectedExtensionDoesNotTakeNodeOffline(t *testing.T) {
