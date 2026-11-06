@@ -434,6 +434,9 @@ func (n *Node) healthCheck(resources []string) (string, string, []string) {
 			}
 		}
 		if len(failed) > 0 {
+			if r.Status == proto.DevicePermissionMissing {
+				return proto.ReclaimDraining, "health check: " + r.Reason, nil
+			}
 			return proto.ReclaimOK, "health check: " + r.Reason, failed
 		}
 		return proto.ReclaimOK, "", nil
