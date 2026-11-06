@@ -1,0 +1,1 @@
+{"command":"snapshot","error":{"code":"ACTION_NOT_SUPPORTED","details":{"kind":"window_without_accessibility_element","window_id":"synthetic-inaccessible-window"},"disposition":{"delivery":"not_delivered","retry":"safe"},"message":"Window 'synthetic-inaccessible-window' exists but is not exposed through accessibility"}}

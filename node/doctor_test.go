@@ -49,6 +49,14 @@ esac
 	}
 }
 
+func TestDoctorNoAccessibleWindowDoesNotReportMissingPermission(t *testing.T) {
+	t.Setenv("ARU_FAKE_MODE", "no-accessible")
+	rep, err := Doctor(buildDoctorFake(t))
+	if err != nil || !rep.OK || !strings.Contains(strings.Join(rep.Notes, " "), "no accessible window to probe") {
+		t.Fatalf("doctor report=%+v error=%v", rep, err)
+	}
+}
+
 func TestDoctorScreenshotTimeoutIsNonFatalAndClassified(t *testing.T) {
 	bin := filepath.Join(t.TempDir(), "agent-desktop")
 	script := `#!/bin/sh
