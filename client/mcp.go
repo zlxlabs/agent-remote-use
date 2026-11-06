@@ -2,8 +2,11 @@ package client
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"io"
+	"net/http"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -23,6 +26,8 @@ func init() {
 }
 
 const mcpProtocolVersion = "2024-11-05"
+
+const mcpInlineImageLimit = 5 << 20
 
 var mcpAgentTools = []string{
 	"lease_acquire",
@@ -47,8 +52,10 @@ type mcpTool struct {
 }
 
 type mcpContent struct {
-	Type string `json:"type"`
-	Text string `json:"text"`
+	Type     string `json:"type"`
+	Text     string `json:"text,omitempty"`
+	Data     string `json:"data,omitempty"`
+	MimeType string `json:"mimeType,omitempty"`
 }
 
 type mcpToolResult struct {
@@ -112,13 +119,24 @@ func mcpPropSchema(kind string) map[string]any {
 	}
 }
 
+func mcpHasInput(op Op, p Param) bool { return op.Name != "file.get" || p.Name != "out" }
+
 func mcpInputSchema(op Op) map[string]any {
-	props := make(map[string]any, len(op.Params))
-	required := make([]string, 0, len(op.Params))
+	props := make(map[string]any, len(op.Params)+1)
+	required := make([]string, 0, len(op.Params)+1)
 	for _, p := range op.Params {
+		if !mcpHasInput(op, p) {
+			continue
+		}
 		props[p.Name] = mcpPropSchema(p.Schema)
 		if p.Required {
 			required = append(required, p.Name)
+		}
+	}
+	if op.Positional != "" {
+		props[op.Positional] = mcpPropSchema("string")
+		if !(op.Positional == "lease" && os.Getenv("ARU_LEASE") != "") {
+			required = append(required, op.Positional)
 		}
 	}
 	schema := map[string]any{
@@ -206,9 +224,15 @@ func coerceArgs(op Op, raw json.RawMessage) (map[string]string, *rpcError) {
 	if err := json.Unmarshal(raw, &obj); err != nil {
 		return nil, invalidParams("arguments must be an object")
 	}
-	known := make(map[string]Param, len(op.Params))
+	known := make(map[string]Param, len(op.Params)+1)
 	for _, p := range op.Params {
+		if !mcpHasInput(op, p) {
+			continue
+		}
 		known[p.Name] = p
+	}
+	if op.Positional != "" {
+		known[op.Positional] = Param{Name: op.Positional, Schema: "string"}
 	}
 	// 省略的可选参数不进 out（PR #4 收口：不预填空串）；显式传入的按
 	// schema 类型 coerce。缺失键在 Run 里读出零值，与空串同义。
@@ -231,9 +255,15 @@ func coerceArgs(op Op, raw json.RawMessage) (map[string]string, *rpcError) {
 		out["lease"] = os.Getenv("ARU_LEASE")
 	}
 	for _, p := range op.Params {
+		if !mcpHasInput(op, p) {
+			continue
+		}
 		if p.Required && out[p.Name] == "" {
 			return nil, invalidParams("missing " + p.Name)
 		}
+	}
+	if op.Positional != "" && out[op.Positional] == "" {
+		return nil, invalidParams("missing " + op.Positional)
 	}
 	return out, nil
 }
@@ -284,17 +314,54 @@ func callTool(env *Env, params json.RawMessage) (mcpToolResult, *rpcError) {
 	if p.Name == "device_exec" {
 		return deviceExecMCP(env, op, args)
 	}
+	if p.Name == "file_get" {
+		return fileGetMCP(env, args["id"])
+	}
 	var buf bytes.Buffer
 	runEnv := &Env{Gateway: env.Gateway, Token: env.Token, Stdout: &buf, Stderr: env.Stderr}
 	if err := op.Run(runEnv, args); err != nil {
-		return mcpToolResult{
-			Content: []mcpContent{{Type: "text", Text: err.Error()}},
-			IsError: true,
-		}, nil
+		return mcpToolError(err), nil
 	}
 	return mcpToolResult{
 		Content: []mcpContent{{Type: "text", Text: strings.TrimRight(buf.String(), "\n")}},
 	}, nil
+}
+
+func mcpToolError(err error) mcpToolResult {
+	return mcpToolResult{Content: []mcpContent{{Type: "text", Text: err.Error()}}, IsError: true}
+}
+
+func fileGetMCP(env *Env, id string) (mcpToolResult, *rpcError) {
+	resp, err := (&Client{Gateway: env.Gateway, Token: env.Token}).Stream(http.MethodGet, "/v1/files/"+url.PathEscape(id), nil, -1)
+	if err != nil {
+		return mcpToolError(err), nil
+	}
+	defer resp.Body.Close()
+	data, err := io.ReadAll(io.LimitReader(resp.Body, mcpInlineImageLimit+1))
+	if err != nil {
+		return mcpToolError(err), nil
+	}
+	mimeType := http.DetectContentType(data)
+	if len(data) <= mcpInlineImageLimit && strings.HasPrefix(mimeType, "image/") {
+		return mcpToolResult{Content: []mcpContent{{Type: "image", Data: base64.StdEncoding.EncodeToString(data), MimeType: mimeType}}}, nil
+	}
+	f, err := os.CreateTemp(os.TempDir(), "aru-file-*")
+	if err != nil {
+		return mcpToolError(err), nil
+	}
+	path := f.Name()
+	_, err = f.Write(data)
+	if err == nil {
+		_, err = io.Copy(f, resp.Body)
+	}
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		_ = os.Remove(path)
+		return mcpToolError(err), nil
+	}
+	return mcpToolResult{Content: []mcpContent{{Type: "text", Text: path}}}, nil
 }
 
 // renewLoopInterval 是 MCP 长调用期间的续期周期（设计「60 秒续期循环」）。
