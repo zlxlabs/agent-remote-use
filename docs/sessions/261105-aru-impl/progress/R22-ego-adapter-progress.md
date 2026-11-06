@@ -27,3 +27,10 @@
 - 本段结论：恢复 HEAD 的 15 个 ego 测试后，关闭错误不再等待实例完成、CLI 失败按进程树结果判定、三个 CLI 路径设置 WaitDelay、启动前 Health、声明驱动 HMAC 和 node-owned output schema 均已实现。`make lint test` 与 `go test -race -count=1 ./...` 通过，CLI-only timeout 红验已按断言失败并恢复单行注入。
 - 关键决策与已否决方案：用 `processTree` 接口仅作可控 Close 故障注入；审计 HMAC 元数据放入 `ActionDecl`，exec `secrets` 保持原语义；增加 WaitDelay 后代管道关闭上限 250ms。
 - 下一步唯一动作：push 当前分支并核对远端 ref，再写最终报告并运行报告契约检查。
+
+## 2026-11-07 续派最终验证与推送
+
+- 当前阶段：completed
+- 本段结论：恢复 HEAD 的 ego 测试后新增缺陷测试，修复七项要求并完成“只杀 CLI”最小红验；随后 `make lint test` 与 `go test -race -count=1 ./...` 均通过。分支已推送，远端核对输出为 `9aa91bc26ee5d6307ff9f232958ebad602be3813\trefs/heads/card/agent-remote-use-20261107-03`，测试结束未发现 fake app/sleep 残留。
+- 关键决策与已否决方案：Close 错误时立即上抛不等待 adapter `done`；Browser.close CLI 失败本身不隔离，只有进程树无法确认才失败；WaitDelay 固定为 250ms，覆盖 run_script、就绪、归还 CLI。
+- 下一步唯一动作：主脑验收并安排 Mac/Windows 真机复验。
