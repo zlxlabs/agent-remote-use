@@ -8,4 +8,4 @@ set -euo pipefail
 : "${ARU_TOKEN:?}"
 : "${ARU_DEVICE:?}"
 : "${ARU_DATA_DIR:?}"
-exec "$ARU_BIN" node run --gateway "$ARU_GATEWAY" --token "$ARU_TOKEN" --device "$ARU_DEVICE" --data-dir "$ARU_DATA_DIR"
+exec "$ARU_BIN" node run --gateway "$ARU_GATEWAY" --device "$ARU_DEVICE" --data-dir "$ARU_DATA_DIR"

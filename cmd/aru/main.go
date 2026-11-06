@@ -77,6 +77,13 @@ func runGateway(args []string) int {
 	}
 }
 
+func resolveNodeToken(flagToken, envToken string) string {
+	if flagToken != "" {
+		return flagToken
+	}
+	return envToken
+}
+
 func runNode(args []string) int {
 	if len(args) == 0 {
 		fmt.Fprintln(os.Stderr, "usage: aru node <run|doctor>")
@@ -95,9 +102,14 @@ func runNode(args []string) int {
 		if err := fs.Parse(args[1:]); err != nil {
 			return 2
 		}
+		nodeToken := resolveNodeToken(*token, os.Getenv("ARU_TOKEN"))
+		if nodeToken == "" {
+			fmt.Fprintln(os.Stderr, "node run requires --token or ARU_TOKEN")
+			return 2
+		}
 		n, err := node.New(node.Config{
 			GatewayURL: *gw,
-			Token:      *token,
+			Token:      nodeToken,
 			Device:     *device,
 			DataDir:    *dataDir,
 			EnableEcho: *enableEcho,

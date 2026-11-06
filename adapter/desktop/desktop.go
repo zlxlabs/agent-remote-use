@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"time"
 
+	desktopdecl "github.com/zlxlabs/agent-remote-use/adapter/desktop/decl"
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
 
@@ -80,11 +81,14 @@ type Adapter struct {
 	SessionInteractive func() (bool, error)
 	lookBin            func() (string, error)
 	execer             func(bin string, argv []string) ([]byte, error)
+	goos               func() string
 }
 
 func New(cfg Config) *Adapter {
-	return &Adapter{Bin: cfg.Bin, DataDir: cfg.DataDir, SessionInteractive: cfg.SessionInteractive}
+	return &Adapter{Bin: cfg.Bin, DataDir: cfg.DataDir, SessionInteractive: cfg.SessionInteractive, goos: func() string { return runtime.GOOS }}
 }
+
+func (*Adapter) Decl() proto.AdapterDecl { return desktopdecl.Declaration }
 
 func BinaryName(goos string) string {
 	if goos == "windows" {
@@ -100,13 +104,17 @@ func (a *Adapter) ResolveBin() (string, error) {
 	if a.Bin != "" {
 		abs, err := filepath.Abs(a.Bin)
 		if err != nil {
-			abs = a.Bin
+			return "", err
 		}
 		st, err := os.Stat(abs)
 		if err != nil || st.IsDir() {
 			return abs, proto.NewError(proto.TOOL_UNAVAILABLE, "agent-desktop not found")
 		}
-		return abs, nil
+		resolved, err := filepath.EvalSymlinks(abs)
+		if err != nil {
+			return "", err
+		}
+		return resolved, nil
 	}
 	name := BinaryName(runtime.GOOS)
 	var cands []string
@@ -124,9 +132,13 @@ func (a *Adapter) ResolveBin() (string, error) {
 		}
 		abs, err := filepath.Abs(c)
 		if err != nil {
-			return c, nil
+			return "", err
 		}
-		return abs, nil
+		resolved, err := filepath.EvalSymlinks(abs)
+		if err != nil {
+			return "", err
+		}
+		return resolved, nil
 	}
 	return "", proto.NewError(proto.PERMISSION_MISSING, "agent-desktop binary not found")
 }
@@ -168,6 +180,10 @@ func TakeSession(params []byte) (session string, rest []byte, err error) {
 }
 
 func BuildArgv(tool string, params []byte, session, dataDir string) ([]string, error) {
+	return buildArgv(runtime.GOOS, tool, params, session, dataDir)
+}
+
+func buildArgv(goos, tool string, params []byte, session, dataDir string) ([]string, error) {
 	if tool == "batch" {
 		return nil, proto.NewError(proto.BAD_REQUEST, "batch is not declared")
 	}
@@ -230,7 +246,12 @@ func BuildArgv(tool string, params []byte, session, dataDir string) ([]string, e
 		}
 		argv = append(argv, s)
 	}
-	argv = append(argv, "--session", session)
+	if goos == "darwin" {
+		// 桌面资源按设备独占，不靠 session 隔离。launchd 真机对照中，带 --session 的 snapshot 被拒；
+		// 不带 session 成功，zsh 包装也未通过，因此 macOS 不向 agent-desktop 传此参数。
+	} else {
+		argv = append(argv, "--session", session)
+	}
 	if spec.outputPos {
 		out, err := leaseScreenshotPath(dataDir, session)
 		if err != nil {
@@ -257,7 +278,7 @@ func (a *Adapter) Invoke(tool string, params []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	argv, err := BuildArgv(tool, rest, session, a.DataDir)
+	argv, err := buildArgv(a.goos(), tool, rest, session, a.DataDir)
 	if err != nil {
 		return nil, err
 	}
@@ -269,6 +290,15 @@ func (a *Adapter) Invoke(tool string, params []byte) ([]byte, error) {
 }
 
 func (a *Adapter) Health() error {
+	return a.health(false)
+}
+
+// DoctorHealth 包含一次 snapshot 深度权限探测；周期 Health 不做这次额外调用。
+func (a *Adapter) DoctorHealth() error {
+	return a.health(true)
+}
+
+func (a *Adapter) health(checkSnapshot bool) error {
 	bin, err := a.ResolveBin()
 	if err != nil {
 		if proto.Is(err, proto.TOOL_UNAVAILABLE) {
@@ -297,6 +327,15 @@ func (a *Adapter) Health() error {
 	}
 	if bytes.Contains(out, []byte("PERM_DENIED")) {
 		return proto.NewError(proto.PERMISSION_MISSING, "screenshot: "+excerpt(out))
+	}
+	if checkSnapshot {
+		out, err = a.run(bin, []string{"snapshot", "--window-id", ids[0]})
+		if err != nil {
+			return healthProbeError("snapshot", err)
+		}
+		if bytes.Contains(out, []byte("PERM_DENIED")) {
+			return proto.NewError(proto.PERMISSION_MISSING, "snapshot: "+excerpt(out))
+		}
 	}
 	return nil
 }
@@ -394,20 +433,20 @@ func jsonToArg(v json.RawMessage) (string, error) {
 	return string(v), nil
 }
 
-// parseWindowIDs 严格解析 list-windows 输出：顶层对象必须带 "windows" 数组，
+// parseWindowIDs 严格解析 list-windows 输出：顶层对象必须带 "data" 数组，
 // 每个窗口对象必须带可用的 id。解析不了=输出异常，Health 不得报健康。
 func parseWindowIDs(out []byte) ([]string, error) {
 	var top map[string]json.RawMessage
 	if err := json.Unmarshal(out, &top); err != nil {
 		return nil, errors.New("output is not a JSON object")
 	}
-	raw, ok := top["windows"]
+	raw, ok := top["data"]
 	if !ok {
-		return nil, errors.New(`no "windows" field`)
+		return nil, errors.New(`no "data" field`)
 	}
 	var wins []json.RawMessage
 	if err := json.Unmarshal(raw, &wins); err != nil {
-		return nil, errors.New(`"windows" is not an array`)
+		return nil, errors.New(`"data" is not an array`)
 	}
 	ids := make([]string, 0, len(wins))
 	for _, w := range wins {

@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -149,6 +150,140 @@ func TestInvokeFakeArgvAndOffscreen(t *testing.T) {
 	}
 }
 
+func TestParseWindowIDs(t *testing.T) {
+	cases := []struct {
+		name    string
+		output  []byte
+		wantIDs []string
+		wantErr string
+	}{
+		{
+			name:    "agent-desktop 1.0.2 data payload",
+			output:  []byte(`{"command":"list-windows","data":[{"id":"window-1","title":"Synthetic title","app_name":"Synthetic app","pid":1,"bounds":{},"is_focused":false,"visible":true,"accessible":true,"process_instance":"synthetic-process"}],"ok":true,"version":"1.0.2"}`),
+			wantIDs: []string{"window-1"},
+		},
+		{name: "missing data", output: []byte(`{"command":"list-windows","ok":true}`), wantErr: `no "data" field`},
+		{name: "data not array", output: []byte(`{"data":{"id":"window-1"}}`), wantErr: `"data" is not an array`},
+		{name: "entry not object", output: []byte(`{"data":[42]}`), wantErr: "window entry is not an object"},
+		{name: "entry missing id", output: []byte(`{"data":[{"title":"Synthetic title"}]}`), wantErr: "window entry has no id"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ids, err := parseWindowIDs(tc.output)
+			if tc.wantErr != "" {
+				if err == nil || err.Error() != tc.wantErr {
+					t.Fatalf("error = %v, want %q", err, tc.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("parse list-windows output: %v", err)
+			}
+			if !reflect.DeepEqual(ids, tc.wantIDs) {
+				t.Fatalf("window IDs = %v, want %v", ids, tc.wantIDs)
+			}
+		})
+	}
+}
+
+func TestInvokeSessionArgvByPlatform(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "Agent Tools", "agent-desktop")
+	if err := os.MkdirAll(filepath.Dir(bin), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(bin, []byte("synthetic executable"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		name    string
+		goos    string
+		wantArg []string
+	}{
+		{name: "darwin", goos: "darwin", wantArg: []string{"list-windows"}},
+		{name: "windows", goos: "windows", wantArg: []string{"list-windows", "--session", "lease-1"}},
+		{name: "linux", goos: "linux", wantArg: []string{"list-windows", "--session", "lease-1"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			a := New(Config{Bin: bin})
+			a.goos = func() string { return tc.goos }
+			var gotBin string
+			var gotArg []string
+			a.execer = func(bin string, args []string) ([]byte, error) {
+				gotBin = bin
+				gotArg = append([]string(nil), args...)
+				return []byte(`{"command":"list-windows","data":[],"ok":true,"version":"1.0.2"}`), nil
+			}
+			bound, err := BindSession([]byte(`{}`), "lease-1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := a.Invoke("list-windows", bound); err != nil {
+				t.Fatal(err)
+			}
+			if gotBin != bin || !reflect.DeepEqual(gotArg, tc.wantArg) {
+				t.Fatalf("command = (%q, %#v), want (%q, %#v)", gotBin, gotArg, bin, tc.wantArg)
+			}
+		})
+	}
+}
+
+func TestRunExecutesBinaryDirectly(t *testing.T) {
+	bin := `C:\Program Files\Agent Tools\agent-desktop.exe`
+	argv := []string{"list-windows", "--window-id", "window with spaces"}
+	cases := []struct {
+		name string
+		goos string
+	}{
+		{name: "darwin", goos: "darwin"},
+		{name: "windows", goos: "windows"},
+		{name: "linux", goos: "linux"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			a := New(Config{Bin: bin})
+			a.goos = func() string { return tc.goos }
+			var gotBin string
+			var gotArg []string
+			a.execer = func(bin string, args []string) ([]byte, error) {
+				gotBin = bin
+				gotArg = append([]string(nil), args...)
+				return nil, nil
+			}
+			if _, err := a.run(bin, argv); err != nil {
+				t.Fatal(err)
+			}
+			if gotBin != bin || !reflect.DeepEqual(gotArg, argv) {
+				t.Fatalf("command = (%q, %#v), want direct binary (%q, %#v)", gotBin, gotArg, bin, argv)
+			}
+		})
+	}
+}
+
+func TestPeriodicHealthDoesNotRunSnapshot(t *testing.T) {
+	bin := buildFake(t)
+	a := New(Config{Bin: bin})
+	var calls []string
+	a.execer = func(_ string, argv []string) ([]byte, error) {
+		calls = append(calls, argv[0])
+		switch argv[0] {
+		case "list-windows":
+			return []byte(`{"command":"list-windows","data":[{"id":"window-1"}],"ok":true,"version":"1.0.2"}`), nil
+		case "screenshot":
+			return []byte(`{"command":"screenshot","data":{"path":"synthetic.png"},"ok":true,"version":"1.0.2"}`), nil
+		default:
+			t.Fatalf("unexpected periodic health command argv=%v", argv)
+			return nil, nil
+		}
+	}
+	if err := a.Health(); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(calls, []string{"list-windows", "screenshot"}) {
+		t.Fatalf("periodic health calls = %v, want list-windows and screenshot only", calls)
+	}
+}
+
 func TestHealthPermissionMissing(t *testing.T) {
 	bin := buildFake(t)
 	t.Setenv("ARU_FAKE_MODE", "perm")
@@ -195,7 +330,7 @@ func TestHealthUnexpectedOutputFails(t *testing.T) {
 	bin := buildFake(t)
 	cases := map[string]string{
 		"garbage":   "not a JSON object",
-		"nowindows": `no "windows" field`,
+		"nowindows": `no "data" field`,
 		"no-id":     "window entry has no id",
 	}
 	for mode, want := range cases {
@@ -251,6 +386,32 @@ func TestScreenshotRejectsAgentPath(t *testing.T) {
 	_, err := BuildArgv("screenshot", []byte(`{"window-id":"1","path":"/tmp/x.png"}`), "l_1", t.TempDir())
 	if !proto.Is(err, proto.BAD_REQUEST) {
 		t.Fatalf("err=%v", err)
+	}
+}
+
+func TestResolveBinResolvesSymlink(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "real", "agent-desktop")
+	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(target, []byte("synthetic executable"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "agent-desktop-link")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	want, err := filepath.Abs(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := New(Config{Bin: link}).ResolveBin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != want {
+		t.Fatalf("resolved path = %q, want real target %q", got, want)
 	}
 }
 
