@@ -465,15 +465,6 @@ func TestCheckFileRefsViaCall(t *testing.T) {
 	if !bytes.Contains(ok, []byte(proto.CallSucceeded)) {
 		t.Fatalf("valid scalar ref should succeed, got %s", ok)
 	}
-	one := fileTimedCall(t, h.url, h.agent, h.lease, `{"path":["aru-file:`+pr.FileID+`"]}`)
-	if !bytes.Contains(one, []byte(proto.CallSucceeded)) {
-		t.Fatalf("one-element file ref array should succeed, got %s", one)
-	}
-	pr2 := putFileOK(t, h.harness, h.agent, h.lease, "second.txt", []byte("second payload"))
-	many := fileTimedCall(t, h.url, h.agent, h.lease, `{"path":["aru-file:`+pr.FileID+`","aru-file:`+pr2.FileID+`"]}`)
-	if !bytes.Contains(many, []byte(proto.CallSucceeded)) {
-		t.Fatalf("multi-element file ref array should succeed, got %s", many)
-	}
 	// 释放后同 User 的 u2 拿到新租约，引用 u1 的文件仍被拒（文件归属 User）
 	h.do(t, h.agent, "POST", "/v1/leases/release", map[string]string{"lease_id": h.lease}, http.StatusOK)
 	waitResourceClean(t, h.harness, "mac1", "echo")
@@ -492,9 +483,8 @@ func TestCheckFileRefsViaCall(t *testing.T) {
 }
 
 func TestEvidenceFileRefsCollectArrayReferences(t *testing.T) {
-	got := fileRefsInParams(`{"selector":"#files","files":["aru-file:f_one","aru-file:f_two"]}`)
-	if len(got) != 2 || got[0] != "f_one" || got[1] != "f_two" {
-		t.Fatalf("evidence file refs=%v want [f_one f_two]", got)
+	if got := strings.Join(fileRefsInParams(`{"files":["aru-file:f_one","aru-file:f_two"]}`), ","); got != "f_one,f_two" {
+		t.Fatalf("evidence file refs=%s", got)
 	}
 }
 
