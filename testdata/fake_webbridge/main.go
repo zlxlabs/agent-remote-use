@@ -39,9 +39,9 @@ func main() {
 	}
 	var mu sync.Mutex
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /health", func(w http.ResponseWriter, _ *http.Request) {
+	mux.HandleFunc("GET /status", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `{"extension":"ready"}`)
+		_, _ = io.WriteString(w, `{"extension_connected":true}`)
 	})
 	mux.HandleFunc("POST /command", func(w http.ResponseWriter, r *http.Request) {
 		body, err := io.ReadAll(r.Body)

@@ -26,7 +26,7 @@ const (
 	ConfigFile       = "webbridge.json"
 	sessionField     = "session"
 	commandField     = "command"
-	defaultHealth    = "/health"
+	defaultHealth    = "/status"
 	defaultInterval  = 5 * time.Second
 	startupTimeout   = 5 * time.Second
 	startupPollEvery = 25 * time.Millisecond
@@ -355,9 +355,9 @@ func (a *Adapter) probe() error {
 		return fmt.Errorf("WebBridge health status %d", resp.StatusCode)
 	}
 	var health struct {
-		Extension string `json:"extension"`
+		ExtensionConnected bool `json:"extension_connected"`
 	}
-	if err := json.Unmarshal(body, &health); err != nil || health.Extension != "ready" {
+	if err := json.Unmarshal(body, &health); err != nil || !health.ExtensionConnected {
 		return fmt.Errorf("WebBridge extension health unavailable")
 	}
 	return nil
