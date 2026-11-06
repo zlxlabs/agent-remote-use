@@ -1,6 +1,8 @@
 package main
 
 import (
+	"os/exec"
+	"strings"
 	"testing"
 )
 
@@ -22,6 +24,21 @@ func TestResolveNodeTokenPriority(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestNodeRunUsesARUToken(t *testing.T) {
+	dir := t.TempDir()
+	admin := strings.TrimSpace(string(runCLI(t, aruBin, "gateway", "init", "--data-dir", dir)))
+	gw := exec.Command(aruBin, "gateway", "run", "--listen", "127.0.0.1:0", "--data-dir", dir)
+	gwURL := "http://" + startAndWait(t, gw, "listening on ")
+	deviceName := "env-token-device"
+	device := tokenJSON(t, runCLI(t, aruBin, "admin", "device", "add", "--name", deviceName, "--gateway", gwURL, "--token", admin))
+
+	t.Setenv("ARU_TOKEN", device.Token)
+	nodeDir := t.TempDir()
+	nd := exec.Command(aruBin, "node", "run", "--gateway", gwURL, "--device", deviceName, "--data-dir", nodeDir, "--enable-echo")
+	startAndWait(t, nd, "connected boot_id=")
+	waitCLIStatus(t, gwURL, admin, deviceName, "online")
 }
 
 func TestRunNodeRequiresExplicitOrEnvironmentToken(t *testing.T) {
