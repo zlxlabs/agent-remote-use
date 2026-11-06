@@ -42,7 +42,7 @@ type StatusSnap struct {
 	// checkDeviceReady 据此回 DEVICE_UNAVAILABLE 而非 PERMISSION_MISSING。
 	SessionUnavailable bool
 	// DesktopOnly 表示设备只因桌面工具探活失败而不可用；浏览器仍可使用。
-	DesktopOnly bool
+	DesktopOnly bool `json:"desktop_only,omitempty"`
 }
 
 func (p *Probe) Evaluate() StatusSnap {
