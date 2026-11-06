@@ -7,7 +7,9 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -137,6 +139,42 @@ func TestNavigateRejectsUnsafeURLs(t *testing.T) {
 	}
 }
 
+func TestProbeUsesStatusExtensionConnection(t *testing.T) {
+	for _, tc := range []struct {
+		connected bool
+		wantReady bool
+	}{
+		{connected: true, wantReady: true},
+		{connected: false, wantReady: false},
+	} {
+		t.Run(fmt.Sprintf("connected=%t", tc.connected), func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/status" {
+					http.NotFound(w, r)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = fmt.Fprintf(w, `{"extension_connected":%t}`, tc.connected)
+			}))
+			defer server.Close()
+			port := server.Listener.Addr().(*net.TCPAddr).Port
+			adapter, err := New(Config{DataDir: t.TempDir(), Profile: Profile{Name: "work", Port: port, Command: "unused"}, Client: server.Client()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			adapter.mu.Lock()
+			adapter.cmd = &exec.Cmd{Process: &os.Process{Pid: os.Getpid()}}
+			adapter.port = port
+			adapter.exited = make(chan struct{})
+			adapter.mu.Unlock()
+			err = adapter.probe()
+			if gotReady := err == nil; gotReady != tc.wantReady {
+				t.Fatalf("probe ready=%t error=%v want ready=%t", gotReady, err, tc.wantReady)
+			}
+		})
+	}
+}
+
 func TestAdapterPostsActualCommandPayloadToProfileDaemon(t *testing.T) {
 	capture := filepath.Join(t.TempDir(), "request.json")
 	t.Setenv("ARU_TEST_WEBBRIDGE_HELPER", "1")
@@ -192,6 +230,78 @@ func TestAdapterPostsActualCommandPayloadToProfileDaemon(t *testing.T) {
 	}
 }
 
+func TestDaemonCommandEnvUsesProfileHome(t *testing.T) {
+	t.Setenv("HOME", "parent-home")
+	t.Setenv("USERPROFILE", "parent-userprofile")
+	adapter, err := New(Config{
+		DataDir: t.TempDir(),
+		Profile: Profile{Name: "work", Command: os.Args[0], Args: []string{"-test.run=^TestProfileFromResource$"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := adapter.Close(); err != nil {
+			t.Errorf("stop env capture child: %v", err)
+		}
+	})
+	if err := adapter.startProcess(); err != nil {
+		t.Fatal(err)
+	}
+
+	adapter.mu.Lock()
+	env := append([]string(nil), adapter.cmd.Env...)
+	adapter.mu.Unlock()
+	assertProfileHomeEnv(t, env, adapter.homePath())
+}
+
+func assertProfileHomeEnv(t *testing.T, env []string, home string) {
+	t.Helper()
+	for _, key := range []string{"HOME", "USERPROFILE"} {
+		count, value := 0, ""
+		for _, item := range env {
+			name, current, ok := strings.Cut(item, "=")
+			if ok && strings.EqualFold(name, key) {
+				count, value = count+1, current
+			}
+		}
+		if count != 1 || value != home {
+			t.Errorf("exec.Cmd.Env %s has %d entries and value %q; want one entry with %q", key, count, value, home)
+		}
+	}
+}
+
+func TestDaemonEnvOverwritesHomeVariablesCaseInsensitively(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		parent   []string
+		preserve []string
+	}{
+		{
+			name:     "standard names",
+			parent:   []string{"HOME=/old-home", "USERPROFILE=C:\\old-profile", "PATH=/bin", "CUSTOM=value"},
+			preserve: []string{"PATH=/bin", "CUSTOM=value"},
+		},
+		{
+			name:     "mixed-case duplicates",
+			parent:   []string{"hOmE=/old-home", "USERprofile=C:\\old-profile", "Home=/another-home", "uSeRpRoFiLe=C:\\another-profile", "OTHER=value"},
+			preserve: []string{"OTHER=value"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cmd := exec.Command("unused")
+			cmd.Env = daemonEnv(tc.parent, "/profile/home", 1234, "work")
+			assertProfileHomeEnv(t, cmd.Env, "/profile/home")
+			joined := "\n" + strings.Join(cmd.Env, "\n") + "\n"
+			for _, item := range tc.preserve {
+				if !strings.Contains(joined, "\n"+item+"\n") {
+					t.Errorf("exec.Cmd.Env missing preserved variable %q: %v", item, cmd.Env)
+				}
+			}
+		})
+	}
+}
+
 func TestWebBridgeFakeDaemonProcess(t *testing.T) {
 	if os.Getenv("ARU_TEST_WEBBRIDGE_HELPER") != "1" {
 		return
@@ -202,9 +312,9 @@ func TestWebBridgeFakeDaemonProcess(t *testing.T) {
 	}
 	capture := os.Getenv("ARU_TEST_WEBBRIDGE_CAPTURE")
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /health", func(w http.ResponseWriter, _ *http.Request) {
+	mux.HandleFunc("GET /status", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"extension":"ready"}`))
+		_, _ = w.Write([]byte(`{"extension_connected":true}`))
 	})
 	mux.HandleFunc("POST /command", func(w http.ResponseWriter, r *http.Request) {
 		defer r.Body.Close()

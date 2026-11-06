@@ -26,7 +26,7 @@ const (
 	ConfigFile       = "webbridge.json"
 	sessionField     = "session"
 	commandField     = "command"
-	defaultHealth    = "/health"
+	defaultHealth    = "/status"
 	defaultInterval  = 5 * time.Second
 	startupTimeout   = 5 * time.Second
 	startupPollEvery = 25 * time.Millisecond
@@ -268,12 +268,7 @@ func (a *Adapter) startProcess() error {
 		args[i] = strings.ReplaceAll(arg, "{port}", strconv.Itoa(port))
 	}
 	cmd := exec.Command(a.cfg.Profile.Command, args...)
-	cmd.Env = envWithoutHome(os.Environ())
-	cmd.Env = append(cmd.Env,
-		"HOME="+home,
-		"ARU_WEBBRIDGE_PORT="+strconv.Itoa(port),
-		"ARU_WEBBRIDGE_PROFILE="+a.cfg.Profile.Name,
-	)
+	cmd.Env = daemonEnv(os.Environ(), home, port, a.cfg.Profile.Name)
 	if err := cmd.Start(); err != nil {
 		return proto.NewError(proto.TOOL_UNAVAILABLE, "start WebBridge daemon: "+err.Error())
 	}
@@ -296,14 +291,21 @@ func (a *Adapter) homePath() string {
 	return filepath.Join(a.cfg.DataDir, "webbridge", a.cfg.Profile.Name, "home")
 }
 
-func envWithoutHome(env []string) []string {
-	out := make([]string, 0, len(env)+3)
-	for _, item := range env {
-		if !strings.HasPrefix(item, "HOME=") {
-			out = append(out, item)
+func daemonEnv(parent []string, home string, port int, profile string) []string {
+	out := make([]string, 0, len(parent)+4)
+	for _, item := range parent {
+		name, _, ok := strings.Cut(item, "=")
+		if ok && (strings.EqualFold(name, "HOME") || strings.EqualFold(name, "USERPROFILE")) {
+			continue
 		}
+		out = append(out, item)
 	}
-	return out
+	return append(out,
+		"HOME="+home,
+		"USERPROFILE="+home,
+		"ARU_WEBBRIDGE_PORT="+strconv.Itoa(port),
+		"ARU_WEBBRIDGE_PROFILE="+profile,
+	)
 }
 
 func (a *Adapter) waitReady() error {
@@ -353,9 +355,9 @@ func (a *Adapter) probe() error {
 		return fmt.Errorf("WebBridge health status %d", resp.StatusCode)
 	}
 	var health struct {
-		Extension string `json:"extension"`
+		ExtensionConnected bool `json:"extension_connected"`
 	}
-	if err := json.Unmarshal(body, &health); err != nil || health.Extension != "ready" {
+	if err := json.Unmarshal(body, &health); err != nil || !health.ExtensionConnected {
 		return fmt.Errorf("WebBridge extension health unavailable")
 	}
 	return nil
