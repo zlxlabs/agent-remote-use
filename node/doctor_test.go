@@ -112,8 +112,8 @@ func TestDoctorReportsResolvedPathAndPermissionMissing(t *testing.T) {
 	if len(rep.Fixes) == 0 || !strings.Contains(rep.Fixes[0], rep.DesktopPath) {
 		t.Fatalf("fixes=%v", rep.Fixes)
 	}
-	if rep.ScreenLockNote == "" || !strings.Contains(rep.ScreenLockNote, "未实测") {
-		t.Fatalf("lock note=%s", rep.ScreenLockNote)
+	if rep.ScreenLockNote == "" || strings.Contains(rep.ScreenLockNote, "未实测") || rep.ScreenLock == "" || rep.ScreenLock == "unverified" {
+		t.Fatalf("screen lock state=%q, note=%q", rep.ScreenLock, rep.ScreenLockNote)
 	}
 	// InteractiveSession 来自会话判定（linux 占位实现视为交互），不再只看 windows sid==0
 	if !rep.InteractiveSession || rep.SessionID != 1 {
