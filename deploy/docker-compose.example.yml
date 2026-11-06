@@ -1,0 +1,17 @@
+# 仅支持 Linux 宿主：host 网络共享宿主 Tailscale；ARU_LISTEN 必须是 tailnet IP:端口，不能监听所有网卡。
+# 数据目录必须在本地文件系统（不可用 NFS），容量至少预留默认文件上限 20 GiB 加 SQLite。
+# 首次使用：mkdir -p deploy/data && sudo chown 65532:65532 deploy/data
+# 设置 ARU_LISTEN 后初始化：admin token 只显示一次：
+# ARU_LISTEN=<tailnet-IP:port> docker compose -f deploy/docker-compose.example.yml run --rm gateway gateway init --data-dir /var/lib/aru
+services:
+  gateway:
+    build:
+      context: ..
+      args:
+        VERSION: ${ARU_VERSION:-dev}
+    image: aru-gateway:local
+    network_mode: host
+    command: ["gateway", "run", "--listen", "${ARU_LISTEN:?Set ARU_LISTEN to a tailnet IP:port}", "--data-dir", "/var/lib/aru"]
+    volumes:
+      - ./data:/var/lib/aru
+    restart: unless-stopped

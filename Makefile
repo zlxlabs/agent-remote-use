@@ -3,6 +3,8 @@ VOL ?= aru-go-cache
 UID := $(shell id -u)
 GID := $(shell id -g)
 
+export VERSION
+
 DOCKER := docker run --rm --user $(UID):$(GID) \
 	-e HOME=/tmp \
 	-e GOCACHE=/cache/go-build \
@@ -10,12 +12,13 @@ DOCKER := docker run --rm --user $(UID):$(GID) \
 	-e GOPATH=/cache/go-path \
 	-e GOTMPDIR=/tmp \
 	-e GOFLAGS=-buildvcs=false \
+	-e VERSION \
 	-v "$(CURDIR)":/src \
 	-v $(VOL):/cache \
 	-w /src \
 	$(IMAGE)
 
-.PHONY: cache-init lint test
+.PHONY: cache-init lint test dist
 
 cache-init:
 	@docker volume create $(VOL) >/dev/null
@@ -34,3 +37,17 @@ lint: cache-init
 
 test: cache-init
 	$(DOCKER) env CGO_ENABLED=1 go test -race ./...
+
+dist: cache-init
+	@test -n "$$VERSION" || { echo "VERSION is required (for example: make dist VERSION=0.1.0)" >&2; exit 1; }
+	$(DOCKER) bash -ec ' \
+		set -euo pipefail; \
+		version_re="^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-((0|[1-9][0-9]*|[0-9A-Za-z-]*[A-Za-z-][0-9A-Za-z-]*)(\\.(0|[1-9][0-9]*|[0-9A-Za-z-]*[A-Za-z-][0-9A-Za-z-]*))*))?(\\+[0-9A-Za-z-]+(\\.[0-9A-Za-z-]+)*)?$$"; \
+		if [[ ! "$$VERSION" =~ $$version_re ]]; then echo "VERSION is not a valid version: $$VERSION" >&2; exit 1; fi; \
+		rm -rf dist; mkdir -p dist; \
+		for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 windows/arm64; do \
+			os="$${target%/*}"; arch="$${target#*/}"; suffix=; \
+			if [[ "$$os" == windows ]]; then suffix=.exe; fi; \
+			CGO_ENABLED=0 GOOS="$$os" GOARCH="$$arch" go build -trimpath -ldflags="-X main.version=$$VERSION" -o "dist/aru_$${VERSION}_$${os}_$${arch}$$suffix" ./cmd/aru; \
+		done; \
+		(cd dist && sha256sum aru_$${VERSION}_* > SHA256SUMS)'
