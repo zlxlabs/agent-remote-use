@@ -34,3 +34,10 @@
 - 本段结论：恢复 HEAD 的 ego 测试后新增缺陷测试，修复七项要求并完成“只杀 CLI”最小红验；随后 `make lint test` 与 `go test -race -count=1 ./...` 均通过。分支已推送，远端核对输出为 `9aa91bc26ee5d6307ff9f232958ebad602be3813\trefs/heads/card/agent-remote-use-20261107-03`，测试结束未发现 fake app/sleep 残留。
 - 关键决策与已否决方案：Close 错误时立即上抛不等待 adapter `done`；Browser.close CLI 失败本身不隔离，只有进程树无法确认才失败；WaitDelay 固定为 250ms，覆盖 run_script、就绪、归还 CLI。
 - 下一步唯一动作：主脑验收并安排 Mac/Windows 真机复验。
+
+## 2026-11-07 非属主只读挂载验证
+
+- 当前阶段：completed
+- 本段结论：删除所有针对仓库内假 app/CLI 的 `os.Chmod`；假进程仍直接使用 git `100755` 文件，所有日志、心跳、配置和进程记录落入临时目录。用户给定的 `--user 12345:12345` 加只读挂载命令退出码 0，完整 race `-count=1` 也通过。
+- 关键决策与已否决方案：不尝试在测试中变更 testdata 权限；只依赖仓库已跟踪的可执行位，消费端所有写入均隔离在 `t.TempDir()`。
+- 下一步唯一动作：提交测试兼容改动并推送，核对远端 tip 与干净工作树。

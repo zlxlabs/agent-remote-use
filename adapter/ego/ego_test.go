@@ -608,11 +608,6 @@ func newFixtureAdapter(t *testing.T, cliMode string) (*Adapter, string, fixtureP
 	}
 	app, _ := filepath.Abs("testdata/fake_app.sh")
 	cli, _ := filepath.Abs("testdata/fake_cli.sh")
-	for _, path := range []string{app, cli} {
-		if err := os.Chmod(path, 0o700); err != nil {
-			t.Fatal(err)
-		}
-	}
 	paths := fixturePaths{
 		appArgv: filepath.Join(dir, "app.argv"), cliArgv: filepath.Join(dir, "cli.argv"),
 		cliStdin: filepath.Join(dir, "cli.stdin"), readyMarker: filepath.Join(dir, "ready.marker"),
