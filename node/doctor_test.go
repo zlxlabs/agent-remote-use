@@ -10,6 +10,44 @@ import (
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
 
+func TestDoctorRequiresSnapshotAccessibility(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "agent-desktop")
+	logPath := filepath.Join(t.TempDir(), "argv.log")
+	script := `#!/bin/sh
+printf '%s\n' "$*" >> "$ARU_ARGV_LOG"
+case "$1" in
+list-windows)
+  printf '%s\n' '{"command":"list-windows","data":[{"id":"synthetic-window","title":"Synthetic title","app_name":"Synthetic app","pid":1,"bounds":{},"is_focused":false,"visible":true,"accessible":true,"process_instance":"synthetic-process"}],"ok":true,"version":"1.0.2"}'
+  ;;
+screenshot)
+  printf '%s\n' '{"command":"screenshot","data":{"format":"png","height":1,"path":"synthetic-screen.png","scale_factor":1,"width":1},"ok":true,"version":"1.0.2"}'
+  ;;
+snapshot)
+  printf '%s\n' 'PERM_DENIED: Accessibility permission not granted' >&2
+  exit 1
+  ;;
+esac
+`
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ARU_ARGV_LOG", logPath)
+	rep, err := Doctor(bin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.OK || rep.Permission != proto.DevicePermissionMissing {
+		t.Fatalf("doctor must reject snapshot accessibility failure: %+v", rep)
+	}
+	argv, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(argv) != "list-windows\nscreenshot --window-id synthetic-window\nsnapshot --window-id synthetic-window\n" {
+		t.Fatalf("doctor argv = %q", argv)
+	}
+}
+
 func TestDoctorReportsResolvedPathAndPermissionMissing(t *testing.T) {
 	bin := buildDoctorFake(t)
 	t.Setenv("ARU_FAKE_MODE", "perm")

@@ -76,3 +76,10 @@
 - 本段结论：darwin 的上游 argv 不再带 `--session`，Windows/Linux 原样保留；注释记录桌面设备独占及真机对照结论，三平台 argv 测试和 `BindSession` 防调用方伪造测试通过。
 - 关键决策与已否决方案：只在上游参数层省略 session，节点侧 lease 绑定/调用方校验仍保留；不改协议与租约模型。
 - 下一步唯一动作：仅在 `aru node doctor` 增加一次 `snapshot --window-id` 深度权限探测，保持周期 Health 不变。
+
+## 2026-11-06 doctor 辅助功能深度探测
+
+- 当前阶段：implementing
+- 本段结论：`Doctor` 使用独立 `DoctorHealth`，在 list-windows 和 screenshot 通过后再对首个窗口运行 `snapshot --window-id`；snapshot 失败映射 `permission_missing`。周期 `Health` 仍只运行原来的两个命令。
+- 关键决策与已否决方案：不把 snapshot 放入周期探活，避免每 5 秒增加设备负担；doctor 保持单次深度检查。
+- 下一步唯一动作：处理真实 screenshot 响应的 `data.path` 并验证文件回传 E2E。

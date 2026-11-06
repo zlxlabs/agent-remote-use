@@ -287,6 +287,15 @@ func (a *Adapter) Invoke(tool string, params []byte) ([]byte, error) {
 }
 
 func (a *Adapter) Health() error {
+	return a.health(false)
+}
+
+// DoctorHealth 包含一次 snapshot 深度权限探测；周期 Health 不做这次额外调用。
+func (a *Adapter) DoctorHealth() error {
+	return a.health(true)
+}
+
+func (a *Adapter) health(checkSnapshot bool) error {
 	bin, err := a.ResolveBin()
 	if err != nil {
 		if proto.Is(err, proto.TOOL_UNAVAILABLE) {
@@ -315,6 +324,15 @@ func (a *Adapter) Health() error {
 	}
 	if bytes.Contains(out, []byte("PERM_DENIED")) {
 		return proto.NewError(proto.PERMISSION_MISSING, "screenshot: "+excerpt(out))
+	}
+	if checkSnapshot {
+		out, err = a.run(bin, []string{"snapshot", "--window-id", ids[0]})
+		if err != nil {
+			return healthProbeError("snapshot", err)
+		}
+		if bytes.Contains(out, []byte("PERM_DENIED")) {
+			return proto.NewError(proto.PERMISSION_MISSING, "snapshot: "+excerpt(out))
+		}
 	}
 	return nil
 }
