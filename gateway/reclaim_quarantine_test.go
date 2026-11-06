@@ -1,0 +1,125 @@
+package gateway
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/coder/websocket"
+	"github.com/zlxlabs/agent-remote-use/lease"
+	"github.com/zlxlabs/agent-remote-use/proto"
+)
+
+func TestRevalidateSkipsResourceWithPendingReclaimLease(t *testing.T) {
+	h := startGateway(t)
+	h.addDevice(t, "mac1")
+	setOnline(t, h, "mac1")
+	a := h.createAgent(t, "mac1:desktop")
+	leaseID := leaseIDFrom(t, acquireBody(t, h, a, map[string]any{
+		"device": "mac1", "resource": "desktop",
+	}, http.StatusOK))
+	if _, err := h.g.db.Exec(`UPDATE leases SET released_at = ?, reclaim_pending_at = ?, reclaim_reason = ? WHERE id = ?`,
+		h.g.clock.Now().Unix(), h.g.clock.Now().Unix(), proto.ReclaimRestart, leaseID); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.g.setResourceState("mac1", "desktop", lease.StateDraining); err != nil {
+		t.Fatal(err)
+	}
+
+	writeEntered := make(chan struct{}, 1)
+	writeReleased := make(chan struct{})
+	close(writeReleased)
+	h.g.mu.Lock()
+	h.g.conns["mac1"] = &wsSession{
+		device:       "mac1",
+		writeEntered: writeEntered,
+		blockWrite:   writeReleased,
+	}
+	h.g.mu.Unlock()
+
+	h.g.revalidateDraining("mac1")
+	select {
+	case <-writeEntered:
+		t.Fatal("automatic revalidation dispatched a resource with a pending reclaim lease")
+	default:
+	}
+}
+
+func TestRevalidateResultCannotClearQuarantine(t *testing.T) {
+	h := startGateway(t)
+	nodeToken := h.addDevice(t, "mac1")
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	header := http.Header{"Authorization": []string{"Bearer " + nodeToken}}
+	conn, _, err := websocket.Dial(ctx, "ws://"+strings.TrimPrefix(h.url, "http://")+"/v1/node/ws", &websocket.DialOptions{HTTPHeader: header})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(websocket.StatusNormalClosure, "")
+	hello, err := json.Marshal(proto.WSMessage{
+		Type: "hello", ProtocolVersion: proto.ProtocolVersion, Device: "mac1", BootID: "boot_quarantine",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.Write(ctx, websocket.MessageText, hello); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := conn.Read(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	a := h.createAgent(t, "mac1:desktop")
+	leaseID := leaseIDFrom(t, acquireBody(t, h, a, map[string]any{
+		"device": "mac1", "resource": "desktop",
+	}, http.StatusOK))
+	// 消费实际推送的 grant，之后读取的字节就是网关发出的重验请求。
+	if _, _, err := conn.Read(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.g.setResourceState("mac1", "desktop", lease.StateDraining); err != nil {
+		t.Fatal(err)
+	}
+	h.g.revalidateDraining("mac1")
+	_, payload, err := conn.Read(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var request proto.WSMessage
+	if err := json.Unmarshal(payload, &request); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.g.db.Exec(`UPDATE leases SET released_at = ?, reclaim_pending_at = ?, reclaim_reason = ? WHERE id = ?`,
+		h.g.clock.Now().Unix(), h.g.clock.Now().Unix(), proto.ReclaimRestart, leaseID); err != nil {
+		t.Fatal(err)
+	}
+	h.g.applyReclaimResult(proto.WSMessage{
+		Type: proto.WSReclaimResult, Op: proto.ReclaimRestart, LeaseID: leaseID,
+		Device: "mac1", Resources: []string{"desktop"}, Status: proto.ReclaimOK,
+	})
+	assertResourceQuarantined(t, h, "mac1", "desktop")
+
+	// 先发出的重验结果晚到，不得覆盖回收结果建立的隔离。
+	h.g.applyReclaimResult(proto.WSMessage{
+		Type: proto.WSReclaimResult, Op: proto.ReclaimRevalidate, LeaseID: leaseID,
+		Device: "mac1", Resources: []string{"desktop"}, Status: proto.ReclaimOK,
+	})
+	assertResourceQuarantined(t, h, "mac1", "desktop")
+
+	// 只有人工 clear 的结果才能解除隔离。
+	h.g.applyReclaimResult(proto.WSMessage{
+		Type: proto.WSReclaimResult, Op: "clear", LeaseID: leaseID,
+		Device: "mac1", Resources: []string{"desktop"}, Status: proto.ReclaimOK,
+	})
+	waitResourceClean(t, h, "mac1", "desktop")
+
+	if request.Type != proto.WSReclaimClear || request.Op != proto.ReclaimRevalidate || len(request.Resources) != 1 || request.Resources[0] != "desktop" {
+		t.Fatalf("wire revalidation request=%s, want reclaim_clear op=revalidate resources=[desktop]", payload)
+	}
+	if !strings.Contains(string(payload), `"op":"`+proto.ReclaimRevalidate+`"`) {
+		t.Fatalf("actual WebSocket payload omitted revalidate operation: %s", payload)
+	}
+}
