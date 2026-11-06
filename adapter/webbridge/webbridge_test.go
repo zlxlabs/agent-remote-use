@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -135,6 +136,42 @@ func TestNavigateRejectsUnsafeURLs(t *testing.T) {
 	}
 	if err := validateURL(context.Background(), "https://unknown.example/", lookup); !proto.Is(err, proto.INVALID_URL) {
 		t.Fatalf("unresolved host error=%v want INVALID_URL", err)
+	}
+}
+
+func TestProbeUsesStatusExtensionConnection(t *testing.T) {
+	for _, tc := range []struct {
+		connected bool
+		wantReady bool
+	}{
+		{connected: true, wantReady: true},
+		{connected: false, wantReady: false},
+	} {
+		t.Run(fmt.Sprintf("connected=%t", tc.connected), func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/status" {
+					http.NotFound(w, r)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = fmt.Fprintf(w, `{"extension_connected":%t}`, tc.connected)
+			}))
+			defer server.Close()
+			port := server.Listener.Addr().(*net.TCPAddr).Port
+			adapter, err := New(Config{DataDir: t.TempDir(), Profile: Profile{Name: "work", Port: port, Command: "unused"}, Client: server.Client()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			adapter.mu.Lock()
+			adapter.cmd = &exec.Cmd{Process: &os.Process{Pid: os.Getpid()}}
+			adapter.port = port
+			adapter.exited = make(chan struct{})
+			adapter.mu.Unlock()
+			err = adapter.probe()
+			if gotReady := err == nil; gotReady != tc.wantReady {
+				t.Fatalf("probe ready=%t error=%v want ready=%t", gotReady, err, tc.wantReady)
+			}
+		})
 	}
 }
 
@@ -275,9 +312,9 @@ func TestWebBridgeFakeDaemonProcess(t *testing.T) {
 	}
 	capture := os.Getenv("ARU_TEST_WEBBRIDGE_CAPTURE")
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /health", func(w http.ResponseWriter, _ *http.Request) {
+	mux.HandleFunc("GET /status", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"extension":"ready"}`))
+		_, _ = w.Write([]byte(`{"extension_connected":true}`))
 	})
 	mux.HandleFunc("POST /command", func(w http.ResponseWriter, r *http.Request) {
 		defer r.Body.Close()

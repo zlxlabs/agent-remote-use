@@ -264,10 +264,14 @@ func waitWebBridgeReady(t *testing.T, metadataPath string, oldPID int) {
 			if json.Unmarshal(body, &metadata) == nil {
 				pid, _ := strconv.Atoi(metadata.PID)
 				if pid > 0 && pid != oldPID {
-					resp, err := client.Get("http://127.0.0.1:" + metadata.Port + "/health")
+					resp, err := client.Get("http://127.0.0.1:" + metadata.Port + "/status")
 					if err == nil {
+						var status struct {
+							ExtensionConnected bool `json:"extension_connected"`
+						}
+						decodeErr := json.NewDecoder(resp.Body).Decode(&status)
 						_ = resp.Body.Close()
-						if resp.StatusCode == http.StatusOK {
+						if resp.StatusCode == http.StatusOK && decodeErr == nil && status.ExtensionConnected {
 							return
 						}
 					}
