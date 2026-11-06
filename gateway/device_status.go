@@ -22,7 +22,8 @@ func (g *Gateway) applyDeviceStatus(device, status, reason string) error {
 		return proto.NewError(proto.BAD_REQUEST, "unknown device status "+status)
 	}
 	proto.Log("-", "-", device, "device_status "+status+" "+reason)
-	_, err := g.db.Exec(`UPDATE devices SET status = ?, last_seen = ? WHERE name = ?`, status, g.clock.Now().Unix(), device)
+	_, err := g.db.Exec(`UPDATE devices SET reported_status = ?, status = CASE WHEN disabled = 1 THEN ? ELSE ? END,
+		last_seen = ? WHERE name = ?`, status, proto.DeviceDisabled, status, g.clock.Now().Unix(), device)
 	if err != nil {
 		return err
 	}
