@@ -44,6 +44,7 @@ agent-remote-use 是 tailnet 内的薄网关，让多个 Agent 安全共用多�
 
 - `make lint`：`gofmt` 无差异、`go vet ./...`、`CGO_ENABLED=0` 下交叉编译 `windows/amd64`、`darwin/arm64`、`linux/amd64`，并检查 `go list -deps ./gateway` 不得依赖 `adapter/` 下非 `/decl` 包。
 - `make test`：`go test -race ./...`（仅测试开 cgo；构建产物始终 `CGO_ENABLED=0`）。
+- `make dist VERSION=0.1.0`：经 Docker 交叉构建六个平台单文件并生成 `dist/SHA256SUMS`；版本必须是合法版本号。
 
 ## Coding Style & Naming Conventions
 
