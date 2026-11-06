@@ -437,14 +437,14 @@ func (n *Node) runClear(msg proto.WSMessage, reply func(proto.WSMessage) error) 
 	}
 	res := proto.WSMessage{
 		Type:      proto.WSReclaimResult,
-		Op:        "clear",
+		Op:        msg.Op,
 		LeaseID:   msg.LeaseID,
 		Device:    n.cfg.Device,
 		Resources: msg.Resources,
 		Status:    status,
 		Error:     errMsg,
 	}
-	proto.Log("-", msg.LeaseID, n.cfg.Device, "clear done status="+status+" "+errMsg)
+	proto.Log("-", msg.LeaseID, n.cfg.Device, msg.Op+" done status="+status+" "+errMsg)
 	if err := reply(res); err != nil {
 		proto.Log("-", msg.LeaseID, n.cfg.Device, "reclaim_result write: "+err.Error())
 	}

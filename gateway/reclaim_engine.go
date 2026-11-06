@@ -142,8 +142,28 @@ func (g *Gateway) applyReclaimResult(msg proto.WSMessage) {
 		proto.Log("-", msg.LeaseID, msg.Device, "reclaim_result missing status")
 		return
 	}
+	if msg.Op == proto.ReclaimRevalidate {
+		for _, r := range msg.Resources {
+			switch msg.Status {
+			case proto.ReclaimOK:
+				if _, err := g.db.Exec(`DELETE FROM resource_states WHERE device = ? AND resource = ? AND state = ?`,
+					msg.Device, r, lease.StateDraining); err != nil {
+					proto.Log("-", msg.LeaseID, msg.Device, "revalidate restore: "+err.Error())
+				}
+			case proto.ReclaimQuarantine:
+				if _, err := g.db.Exec(`UPDATE resource_states SET state = ?, updated_at = ? WHERE device = ? AND resource = ? AND state = ?`,
+					lease.StateQuarantined, g.clock.Now().Unix(), msg.Device, r, lease.StateDraining); err != nil {
+					proto.Log("-", msg.LeaseID, msg.Device, "revalidate quarantine: "+err.Error())
+				}
+			case proto.ReclaimDraining:
+				// 保持 draining，等设备恢复再次重验。
+			}
+		}
+		proto.Log("-", msg.LeaseID, msg.Device, "revalidate done status="+msg.Status+" "+msg.Error)
+		return
+	}
 	if msg.Op == "clear" {
-		// clear（解除隔离/draining 重验）只作用于资源状态，无租约语义。
+		// clear（管理员确认解除隔离）只作用于资源状态，无租约语义。
 		for _, r := range msg.Resources {
 			switch msg.Status {
 			case proto.ReclaimOK:
@@ -298,6 +318,11 @@ func (g *Gateway) applyCallResult(msg proto.WSMessage) {
 
 // dispatchClear 请求节点重跑清理与健康检查；设备离线时返回 false 由调用方报告跳过。
 func (g *Gateway) dispatchClear(device string, targets []clearTarget) bool {
+	return g.dispatchClearWithOp(device, targets, "clear")
+}
+
+// dispatchClearWithOp 共享人工清理与自动重验的清理请求构造；二者通过 Op 区分结果权限。
+func (g *Gateway) dispatchClearWithOp(device string, targets []clearTarget, op string) bool {
 	if len(targets) == 0 {
 		return true
 	}
@@ -320,7 +345,7 @@ func (g *Gateway) dispatchClear(device string, targets []clearTarget) bool {
 	}
 	msg := proto.WSMessage{
 		Type:      proto.WSReclaimClear,
-		Op:        "clear",
+		Op:        op,
 		LeaseID:   leaseID,
 		Device:    device,
 		Resources: resources,
@@ -386,8 +411,8 @@ func (g *Gateway) lastLeaseForResource(device, resource string) (string, error) 
 	return "", proto.NewError(proto.NOT_FOUND, "no lease held this resource")
 }
 
-// revalidateDraining 在设备恢复 online 时触发：节点重跑清理与健康检查，
-// 通过的资源恢复可用（设计：资源停在 draining，设备恢复后自动重跑）。
+// revalidateDraining 在设备恢复 online 时触发，只重验因设备级健康失败停在 draining 的资源；
+// 仍有待回收租约持有的资源留给原回收序列处理。
 func (g *Gateway) revalidateDraining(device string) {
 	targets, online, err := g.clearTargetsForDevice(device)
 	if err != nil {
@@ -397,21 +422,44 @@ func (g *Gateway) revalidateDraining(device string) {
 	if !online {
 		return
 	}
+	pending, err := g.pendingReclaimLeases()
+	if err != nil {
+		proto.Log("-", "-", device, "revalidate pending reclaim leases: "+err.Error())
+		return
+	}
+	pendingResources := make(map[string]struct{})
+	for _, l := range pending {
+		if l.Device != device {
+			continue
+		}
+		for _, resource := range lease.ActiveResources(l) {
+			pendingResources[resource] = struct{}{}
+		}
+	}
+	states, err := g.loadResourceStates()
+	if err != nil {
+		proto.Log("-", "-", device, "revalidate load resource states: "+err.Error())
+		return
+	}
+	stateByResource := make(map[string]string)
+	for _, s := range states {
+		if s.Device == device {
+			stateByResource[s.Resource] = s.State
+		}
+	}
 	var draining []clearTarget
 	for _, t := range targets {
-		states, err := g.loadResourceStates()
-		if err != nil {
-			return
+		if stateByResource[t.resource] != lease.StateDraining {
+			continue
 		}
-		for _, s := range states {
-			if s.Device == device && s.Resource == t.resource && s.State == lease.StateDraining {
-				draining = append(draining, t)
-			}
+		if _, reclaiming := pendingResources[t.resource]; reclaiming {
+			continue
 		}
+		draining = append(draining, t)
 	}
 	if len(draining) == 0 {
 		return
 	}
 	proto.Log("-", "-", device, "device online, revalidating draining resources")
-	g.dispatchClear(device, draining)
+	g.dispatchClearWithOp(device, draining, proto.ReclaimRevalidate)
 }

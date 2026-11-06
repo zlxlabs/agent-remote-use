@@ -175,6 +175,20 @@ func (h *nodeHarness) call(callID, leaseID, tool string) proto.WSMessage {
 	})
 }
 
+func TestRunClearPreservesOperation(t *testing.T) {
+	h := newNodeHarness(t, t.TempDir())
+	var got proto.WSMessage
+	h.n.runClear(proto.WSMessage{
+		Type: proto.WSReclaimClear, Op: proto.ReclaimRevalidate, Device: "mac1",
+	}, func(msg proto.WSMessage) error {
+		got = msg
+		return nil
+	})
+	if got.Type != proto.WSReclaimResult || got.Op != proto.ReclaimRevalidate {
+		t.Fatalf("reclaim clear result=%+v, want op=%q preserved", got, proto.ReclaimRevalidate)
+	}
+}
+
 // 反例 2（节点部分）：旧租约倒计时到点后的调用被节点拒绝；
 // 续期推送重新锚定倒计时。
 func TestLeaseCountdownRejectsCalls(t *testing.T) {
