@@ -20,3 +20,10 @@
 - 本段结论：真实 aru、节点、假 agent-desktop 与假 WebBridge 端到端通过，覆盖状态回报、浏览器申请/续租/调用、desktop/exec/mixed 拒绝、platform/tag 选择以及故障恢复前后浏览器租约保留。调用断言检查节点实际发出的 `/command` 请求体。
 - 关键决策与已否决方案：发现并修正浏览器归还仍被全局桌面健康检查隔离的问题；现按回收资源报告失败资源，浏览器回收不受 DesktopOnly 影响，桌面/exec 仍隔离。
 - 下一步唯一动作：运行 `make lint test`、scope check，提交 E2E 与最终报告并推送分支。
+
+## 2026-11-06 验收与交付
+
+- 当前阶段：completed
+- 本段结论：`make lint test`、`go test -race -count=1 ./...`、scope check 均通过；三笔代码提交已推送，PR #56 主门禁 run/job 结论 success。
+- 关键决策与已否决方案：`node/reclaim_engine.go` 经 scope-request seq=1 批准后纳入；未改协议版本、迁移或验证基线。
+- 下一步唯一动作：主脑复核 PR #56 并在合并后执行 Mac 真机复验。
