@@ -6,6 +6,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -74,8 +76,15 @@ func TestMCPToolsMatchOpsTable(t *testing.T) {
 				t.Fatalf("tool %s schema type=%v", name, tool.InputSchema["type"])
 			}
 			props, _ := tool.InputSchema["properties"].(map[string]any)
-			if len(props) != len(op.Params) {
-				t.Fatalf("tool %s properties=%d params=%d", name, len(props), len(op.Params))
+			wantProperties := len(op.Params)
+			if op.Positional != "" {
+				wantProperties++
+			}
+			if op.Name == "file.get" {
+				wantProperties-- // MCP file_get uses inline/temporary output, not CLI --out.
+			}
+			if len(props) != wantProperties {
+				t.Fatalf("tool %s properties=%d want=%d", name, len(props), wantProperties)
 			}
 		}
 	}
@@ -125,6 +134,29 @@ func initReq(id int) map[string]any {
 	}
 }
 
+func TestMCPPositionalSchemaAndCoercion(t *testing.T) {
+	t.Setenv("ARU_LEASE", "")
+	op := Op{Name: "evidence", Positional: "lease", Params: []Param{{Name: "out", Required: true, Schema: "string"}}}
+	schema := mcpInputSchema(op)
+	props, required := schema["properties"].(map[string]any), schema["required"].([]string)
+	if _, ok := props["lease"]; !ok || len(required) != 2 || required[1] != "lease" {
+		t.Fatalf("positional schema properties=%v required=%v", props, required)
+	}
+	args, re := coerceArgs(op, json.RawMessage(`{"lease":"L-pos","out":"/tmp/evidence"}`))
+	if re != nil || args["lease"] != "L-pos" {
+		t.Fatalf("positional lease args=%v error=%v", args, re)
+	}
+	t.Setenv("ARU_LEASE", "L-env")
+	required = mcpInputSchema(op)["required"].([]string)
+	if len(required) != 1 || required[0] != "out" {
+		t.Fatalf("ARU_LEASE positional required=%v", required)
+	}
+	args, re = coerceArgs(op, json.RawMessage(`{"out":"/tmp/evidence"}`))
+	if re != nil || args["lease"] != "L-env" {
+		t.Fatalf("ARU_LEASE positional args=%v error=%v", args, re)
+	}
+}
+
 func TestServeMCPInitializeAndList(t *testing.T) {
 	resps := serveMsgs(t, nil,
 		initReq(1),
@@ -162,6 +194,11 @@ func TestServeMCPInitializeAndList(t *testing.T) {
 	names := map[string]bool{}
 	for _, tool := range list.Result.Tools {
 		names[tool.Name] = true
+	}
+	for _, name := range mcpAgentTools {
+		if !names[name] {
+			t.Fatalf("fixed tool %s absent from actual tools/list", name)
+		}
 	}
 	if !names["device_call"] || !names["lease_acquire"] || !names["lease_release"] {
 		t.Fatalf("tools=%v", names)
@@ -335,6 +372,27 @@ func mustJSON(t *testing.T, v any) json.RawMessage {
 }
 
 // device_call 的 MCP producer 请求体仍保留 upload.files 数组。
+func TestMCPFileGetIgnoresUntrustedName(t *testing.T) {
+	payload := []byte("not an image")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("X-ARU-File-Name", "../../escape.bin")
+		w.Write(payload)
+	}))
+	defer srv.Close()
+	result, _ := fileGetMCP(&Env{Gateway: srv.URL, Token: "agent"}, "f_test")
+	path := result.Content[0].Text
+	if result.Content[0].Type != "text" || !filepath.IsAbs(path) || filepath.Dir(path) != os.TempDir() {
+		t.Fatalf("unsafe downloaded path: %+v", result)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil || !bytes.Equal(got, payload) {
+		t.Fatalf("saved bytes=%q err=%v", got, err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestMCPDeviceCallPreservesUploadFilesArray(t *testing.T) {
 	var body []byte
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
