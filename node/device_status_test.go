@@ -192,7 +192,7 @@ func TestRejectAgentSession(t *testing.T) {
 	}
 }
 
-func TestHealthFailPermissionMissing(t *testing.T) {
+func TestHealthFailureStatusClassification(t *testing.T) {
 	n, err := New(Config{
 		GatewayURL: "http://127.0.0.1:1", Token: "t", Device: "mac1",
 		Probe: &Probe{DesktopHealth: func() error {
@@ -208,6 +208,10 @@ func TestHealthFailPermissionMissing(t *testing.T) {
 	})
 	if !strings.HasPrefix(got.Error, proto.PERMISSION_MISSING) {
 		t.Fatalf("got=%+v", got)
+	}
+	timeout := (&Probe{SessionState: func() (sessionState, error) { return sessionState{ID: 1, Interactive: true}, nil }, DesktopHealth: func() error { return proto.NewError(proto.TOOL_UNAVAILABLE, "upstream TIMEOUT") }}).Evaluate()
+	if timeout.Status != proto.DeviceToolUnavailable {
+		t.Fatalf("timeout status = %q, want %q", timeout.Status, proto.DeviceToolUnavailable)
 	}
 }
 

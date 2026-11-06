@@ -17,6 +17,7 @@ type DoctorReport struct {
 	Permission         string   `json:"permission"`
 	ScreenLock         string   `json:"screen_lock"`
 	ScreenLockNote     string   `json:"screen_lock_note"`
+	Notes              []string `json:"notes,omitempty"`
 	Fixes              []string `json:"fixes"`
 }
 
@@ -24,8 +25,15 @@ func Doctor(desktopBin string) (*DoctorReport, error) {
 	a := desktop.New(desktop.Config{Bin: desktopBin})
 	path, _ := a.ResolveBin()
 	p := defaultProbe(a)
+	var notes []string
 	if desktopBin != "" || path != "" {
-		p.DesktopHealth = a.DoctorHealth
+		p.DesktopHealth = func() error {
+			note, err := a.DoctorHealth()
+			if note != "" {
+				notes = append(notes, note)
+			}
+			return err
+		}
 	}
 	snap := p.Evaluate()
 	rep := &DoctorReport{
@@ -37,6 +45,7 @@ func Doctor(desktopBin string) (*DoctorReport, error) {
 		Permission:         "ok",
 		ScreenLock:         "unverified",
 		ScreenLockNote:     "未实测：真实平台锁屏检测方法留到 E-T5",
+		Notes:              notes,
 	}
 	if path == "" {
 		rep.OK = false
@@ -48,7 +57,9 @@ func Doctor(desktopBin string) (*DoctorReport, error) {
 	if snap.Status != proto.DeviceOnline {
 		rep.OK = false
 		rep.Permission = snap.Status
-		if snap.Reason != "" {
+		if snap.Status == proto.DeviceToolUnavailable {
+			rep.Fixes = append(rep.Fixes, "check agent-desktop availability ("+snap.Reason+")")
+		} else if snap.Reason != "" {
 			rep.Fixes = append(rep.Fixes, "grant accessibility and screen recording to "+path+" ("+snap.Reason+")")
 		} else {
 			rep.Fixes = append(rep.Fixes, "grant accessibility and screen recording to "+path)

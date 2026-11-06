@@ -260,12 +260,12 @@ func TestRunExecutesBinaryDirectly(t *testing.T) {
 	}
 }
 
-func TestPeriodicHealthDoesNotRunSnapshot(t *testing.T) {
+func TestPeriodicHealthRunsListWindowsOnly(t *testing.T) {
 	bin := buildFake(t)
 	a := New(Config{Bin: bin})
-	var calls []string
+	var calls [][]string
 	a.execer = func(_ string, argv []string) ([]byte, error) {
-		calls = append(calls, argv[0])
+		calls = append(calls, append([]string(nil), argv...))
 		switch argv[0] {
 		case "list-windows":
 			return []byte(`{"command":"list-windows","data":[{"id":"window-1"}],"ok":true,"version":"1.0.2"}`), nil
@@ -279,8 +279,29 @@ func TestPeriodicHealthDoesNotRunSnapshot(t *testing.T) {
 	if err := a.Health(); err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(calls, []string{"list-windows", "screenshot"}) {
-		t.Fatalf("periodic health calls = %v, want list-windows and screenshot only", calls)
+	if !reflect.DeepEqual(calls, [][]string{{"list-windows"}}) {
+		t.Fatalf("periodic health argv = %v, want [[list-windows]]", calls)
+	}
+}
+
+func TestHealthFailureClassification(t *testing.T) {
+	cases := []struct{ code, wantCode string }{
+		{"PERM_DENIED", proto.PERMISSION_MISSING},
+		{"TIMEOUT", proto.TOOL_UNAVAILABLE},
+		{"ACTION_FAILED", proto.PERMISSION_MISSING},
+	}
+	for _, tc := range cases {
+		t.Run(tc.code, func(t *testing.T) {
+			a := &Adapter{
+				lookBin: func() (string, error) { return "agent-desktop", nil },
+				execer: func(string, []string) ([]byte, error) {
+					return []byte(`{"ok":false,"error":{"code":"` + tc.code + `","message":"probe failed"}}`), errors.New("exit status 1")
+				},
+			}
+			if err := a.Health(); !proto.Is(err, tc.wantCode) {
+				t.Fatalf("Health error = %v, want %s", err, tc.wantCode)
+			}
+		})
 	}
 }
 

@@ -1,6 +1,7 @@
 package node
 
 import (
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -45,6 +46,47 @@ esac
 	}
 	if string(argv) != "list-windows\nscreenshot --window-id synthetic-window\nsnapshot --window-id synthetic-window\n" {
 		t.Fatalf("doctor argv = %q", argv)
+	}
+}
+
+func TestDoctorScreenshotTimeoutIsNonFatalAndClassified(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "agent-desktop")
+	script := `#!/bin/sh
+printf '%s\n' "$*" >> "$ARU_ARGV_LOG"
+case "$1" in
+list-windows) printf '%s\n' '{"command":"list-windows","data":[{"id":"synthetic-window"}],"ok":true,"version":"1.0.2"}' ;;
+screenshot)
+  printf '%s\n' '{"ok":false,"error":{"code":"TIMEOUT","message":"capture exceeded upstream limit"}}'
+  exit 1
+  ;;
+snapshot) printf '%s\n' '{"command":"snapshot","data":{},"ok":true,"version":"1.0.2"}' ;;
+esac
+`
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	logPath := filepath.Join(t.TempDir(), "argv.log")
+	t.Setenv("ARU_ARGV_LOG", logPath)
+	rep, err := Doctor(bin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !rep.OK || rep.Permission != "ok" {
+		t.Fatalf("screenshot TIMEOUT must be nonfatal: %+v", rep)
+	}
+	argv, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(argv) != "list-windows\nscreenshot --window-id synthetic-window\nsnapshot --window-id synthetic-window\n" {
+		t.Fatalf("doctor argv = %q", argv)
+	}
+	serialized, err := json.Marshal(rep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(serialized), "capture timeout") {
+		t.Fatalf("doctor output lacks capture timeout note: %s", serialized)
 	}
 }
 
