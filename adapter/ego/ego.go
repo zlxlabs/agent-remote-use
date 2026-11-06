@@ -30,6 +30,7 @@ const (
 	defaultReadyTime = 15 * time.Second
 	defaultPollEvery = 50 * time.Millisecond
 	closeTimeout     = 5 * time.Second
+	cliWaitDelay     = 250 * time.Millisecond
 )
 
 type Profile struct {
@@ -59,8 +60,14 @@ type Adapter struct {
 	calls   map[string]context.CancelFunc
 }
 
+type processTree interface {
+	Close() error
+	Done() <-chan struct{}
+	WaitErr() error
+}
+
 type instance struct {
-	tree    *exectree.ProcessTree
+	tree    processTree
 	dir     string
 	done    chan struct{}
 	closing bool
@@ -199,17 +206,12 @@ func (a *Adapter) Health() error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), closeTimeout)
 	defer cancel()
-	if err := exec.CommandContext(ctx, a.cfg.Profile.CLI, "--version").Run(); err != nil {
+	cmd := exec.CommandContext(ctx, a.cfg.Profile.CLI, "--version")
+	cmd.WaitDelay = cliWaitDelay
+	if err := cmd.Run(); err != nil {
 		return proto.NewError(proto.TOOL_UNAVAILABLE, "ego CLI version probe failed")
 	}
 	return nil
-}
-
-func (a *Adapter) DoctorHealth() (string, error) {
-	if err := a.Health(); err != nil {
-		return "ego app=" + a.cfg.Profile.App + " cli=" + a.cfg.Profile.CLI, err
-	}
-	return "ego app=" + a.cfg.Profile.App + " cli=" + a.cfg.Profile.CLI, nil
 }
 
 func (a *Adapter) LeaseGranted(leaseID string) {
@@ -309,11 +311,12 @@ func (a *Adapter) runCLI(ctx context.Context, in Internal, p Params) (Result, er
 	}
 	script := "const aru = Object.freeze(" + string(wrapper) + ");\n" + p.Script
 	cmd := exec.CommandContext(ctx, a.cfg.Profile.CLI, "--ego-server-name=aru-"+a.cfg.Profile.Name, "nodejs")
+	cmd.WaitDelay = cliWaitDelay
 	cmd.Stdin = strings.NewReader(script)
 	res := Result{ExitCode: -1, Output: p.Output}
 	outDir := filepath.Join(a.cfg.DataDir, "leases", in.LeaseID, "out")
-	stdout := &streamCapture{path: filepath.Join(outDir, "ego_stdout_overflow")}
-	stderr := &streamCapture{path: filepath.Join(outDir, "ego_stderr_overflow")}
+	stdout := exectree.NewOutputCapture(filepath.Join(outDir, "ego_stdout_overflow"))
+	stderr := exectree.NewOutputCapture(filepath.Join(outDir, "ego_stderr_overflow"))
 	cmd.Stdout, cmd.Stderr = stdout, stderr
 	err = cmd.Run()
 	closeErr := errors.Join(stdout.Close(), stderr.Close())
@@ -324,14 +327,9 @@ func (a *Adapter) runCLI(ctx context.Context, in Internal, p Params) (Result, er
 	if cmd.ProcessState != nil {
 		res.ExitCode = cmd.ProcessState.ExitCode()
 	}
-	res.Stdout, res.Stderr = stdout.buffer.String(), stderr.buffer.String()
-	res.StdoutBytes, res.StderrBytes = stdout.total, stderr.total
-	if stdout.file != nil || stdout.overflowed {
-		res.StdoutOverflow = stdout.path
-	}
-	if stderr.file != nil || stderr.overflowed {
-		res.StderrOverflow = stderr.path
-	}
+	res.Stdout, res.Stderr = stdout.String(), stderr.String()
+	res.StdoutBytes, res.StderrBytes = stdout.TotalBytes(), stderr.TotalBytes()
+	res.StdoutOverflow, res.StderrOverflow = stdout.OverflowPath(), stderr.OverflowPath()
 	return res, closeErr
 }
 
@@ -369,6 +367,9 @@ func (a *Adapter) ensureReady(ctx context.Context) error {
 	}
 	if err := recoverOrphan(dir); err != nil {
 		return proto.NewError(proto.TOOL_UNAVAILABLE, "ego orphan instance could not be confirmed")
+	}
+	if err := a.Health(); err != nil {
+		return err
 	}
 	if _, err := os.Stat(dir); os.IsNotExist(err) {
 		if err := copyTemplate(filepath.Join(a.cfg.DataDir, TemplateDir), dir); err != nil {
@@ -418,28 +419,26 @@ func (a *Adapter) waitReady(parent context.Context, inst *instance) error {
 	deadline := a.cfg.Now().Add(a.cfg.ReadyTimeout)
 	for {
 		remaining := deadline.Sub(a.cfg.Now())
-		if remaining <= 0 {
+		commandTimeout := remaining - cliWaitDelay
+		if commandTimeout <= 0 {
 			return errors.New("ego readiness deadline exceeded")
 		}
-		commandTimeout := remaining
 		if commandTimeout > 5*time.Second {
 			commandTimeout = 5 * time.Second
 		}
 		ctx, cancel := context.WithTimeout(parent, commandTimeout)
 		cmd := exec.CommandContext(ctx, a.cfg.Profile.CLI, "--ego-server-name=aru-"+a.cfg.Profile.Name, "nodejs")
+		cmd.WaitDelay = cliWaitDelay
 		cmd.Stdin = strings.NewReader("console.log(" + strconvQuote(token) + ");\n")
 		var stdout, stderr boundedBuffer
 		cmd.Stdout, cmd.Stderr = &stdout, &stderr
-		runErr := cmd.Run()
+		_ = cmd.Run()
 		cancel()
 		if strings.Contains(stdout.String(), token) || strings.Contains(stderr.String(), token) {
 			return nil
 		}
 		if parent.Err() != nil {
 			return parent.Err()
-		}
-		if runErr != nil && !errors.Is(runErr, context.DeadlineExceeded) {
-			// ego may exit 0 during first-run onboarding; process exit is not readiness.
 		}
 		if err := a.cfg.Wait(parent, a.cfg.ReadyPollEvery); err != nil {
 			return err
@@ -510,6 +509,9 @@ func (a *Adapter) stopSpecific(inst *instance) error {
 	inst.closing = true
 	a.mu.Unlock()
 	err := inst.tree.Close()
+	if err != nil {
+		return err
+	}
 	<-inst.done
 	a.mu.Lock()
 	if err == nil && a.current == inst {
@@ -545,6 +547,7 @@ func (a *Adapter) CleanupSession(leaseID, resource string) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), closeTimeout)
 	cmd := exec.CommandContext(ctx, a.cfg.Profile.CLI, "--ego-server-name=aru-"+a.cfg.Profile.Name, "nodejs")
+	cmd.WaitDelay = cliWaitDelay
 	cmd.Stdin = strings.NewReader("const t=await taskSpace(\"aru-close\");await t.cdp(\"Browser.close\",{})\n")
 	closeErr := cmd.Run()
 	cancel()
@@ -555,6 +558,9 @@ func (a *Adapter) CleanupSession(leaseID, resource string) error {
 	case <-timer.C:
 	}
 	killErr := inst.tree.Close()
+	if killErr != nil {
+		return killErr
+	}
 	<-inst.done
 	a.mu.Lock()
 	if killErr == nil && a.current == inst {
@@ -572,9 +578,9 @@ func (a *Adapter) CleanupSession(leaseID, resource string) error {
 		}
 	}
 	if closeErr != nil {
-		closeErr = errors.New("ego Browser.close failed")
+		proto.Log("-", leaseID, "-", "ego Browser.close CLI failed; process tree was confirmed exited")
 	}
-	return errors.Join(closeErr, killErr, removeErr)
+	return removeErr
 }
 
 func (a *Adapter) profileDir() string {
@@ -635,48 +641,6 @@ func copyTemplate(src, dst string) error {
 		closeErr := out.Close()
 		return errors.Join(copyErr, closeErr)
 	})
-}
-
-// streamCapture 保留 exec 同等的前 1 MiB，并将溢出字节写进租约目录。
-type streamCapture struct {
-	buffer     bytes.Buffer
-	file       *os.File
-	path       string
-	total      int64
-	overflowed bool
-}
-
-func (w *streamCapture) Write(p []byte) (int, error) {
-	w.total += int64(len(p))
-	const capBytes = 1 << 20
-	if w.file != nil {
-		_, err := w.file.Write(p)
-		return len(p), err
-	}
-	if int64(w.buffer.Len()+len(p)) <= capBytes {
-		return w.buffer.Write(p)
-	}
-	take := capBytes - w.buffer.Len()
-	_, _ = w.buffer.Write(p[:take])
-	if err := os.MkdirAll(filepath.Dir(w.path), 0o700); err != nil {
-		return 0, err
-	}
-	file, err := os.OpenFile(w.path, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
-	if err != nil {
-		return 0, err
-	}
-	w.file, w.overflowed = file, true
-	_, err = file.Write(p[take:])
-	return len(p), err
-}
-
-func (w *streamCapture) Close() error {
-	if w.file == nil {
-		return nil
-	}
-	err := w.file.Close()
-	w.file = nil
-	return err
 }
 
 func recoverOrphan(dir string) error {

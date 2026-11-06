@@ -5,6 +5,7 @@ package ego
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -17,6 +18,14 @@ import (
 
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
+
+func TestFakeCLIRejectsUndeclaredOptions(t *testing.T) {
+	a, _, _ := newFixtureAdapter(t, "")
+	cmd := exec.Command(a.cfg.Profile.CLI, "--not-declared", "nodejs")
+	if err := cmd.Run(); err == nil {
+		t.Fatal("fake CLI accepted an undeclared option")
+	}
+}
 
 func TestProfileConfigRejectsInvalidNamesAndRelativeBinaries(t *testing.T) {
 	for _, name := range []string{"", "..", "with/slash", "café", strings.Repeat("x", 65)} {
@@ -45,6 +54,106 @@ func TestLoadProfilesMissingFileMeansNoRegistration(t *testing.T) {
 		t.Fatal("null config was accepted instead of a profile array")
 	}
 }
+
+func TestEnsureReadyHealthFailureDoesNotStartApp(t *testing.T) {
+	a, dir, paths := newFixtureAdapter(t, "")
+	a.cfg.Profile.CLI = filepath.Join(dir, "missing-cli")
+	var now = time.Unix(300, 0)
+	a.cfg.Now = func() time.Time { return now }
+	a.cfg.ReadyTimeout = 100 * time.Millisecond
+	a.cfg.Wait = func(_ context.Context, d time.Duration) error {
+		waitForFileContent(t, paths.appArgv, "--user-data-dir=")
+		now = now.Add(d)
+		return nil
+	}
+	params, _ := json.Marshal(Params{Script: "must-not-start"})
+	internal, _ := json.Marshal(Internal{Params: params, LeaseID: "L1", DispatchID: "D-health"})
+	if _, err := a.Invoke("run_script", internal); err == nil || !proto.Is(err, proto.TOOL_UNAVAILABLE) {
+		t.Fatalf("missing CLI health error=%v, want TOOL_UNAVAILABLE", err)
+	}
+	if _, err := os.Stat(paths.appArgv); !os.IsNotExist(err) {
+		t.Fatalf("app started after Health failed: %v", err)
+	}
+}
+
+func TestCleanupSuccessDependsOnProcessTreeNotBrowserCloseCLI(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		closeErr  error
+		wantError bool
+	}{
+		{name: "CLI failed but tree exited"},
+		{name: "tree exit unconfirmed", closeErr: errors.New("cannot confirm process tree exit"), wantError: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			cli := filepath.Join(dir, "missing-ego-cli")
+			a, err := New(Config{DataDir: dir, Profile: Profile{Name: "work", App: filepath.Join(dir, "app"), CLI: cli}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			done := make(chan struct{})
+			close(done)
+			inst := &instance{dir: a.profileDir(), done: make(chan struct{})}
+			inst.tree = &controlledProcessTree{done: done, closeErr: tc.closeErr, closeFn: func() { close(inst.done) }}
+			a.current = inst
+			err = a.CleanupSession("L1", "browser:work")
+			if tc.wantError && err == nil {
+				t.Fatal("unconfirmed process tree returned success")
+			}
+			if !tc.wantError && err != nil {
+				t.Fatalf("Browser.close CLI failure isolated a confirmed-exited instance: %v", err)
+			}
+		})
+	}
+}
+
+func TestCloseFailureDoesNotWaitForInstanceDone(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		run  func(*Adapter, *instance) error
+	}{
+		{name: "stopSpecific", run: func(a *Adapter, inst *instance) error { return a.stopSpecific(inst) }},
+		{name: "CleanupSession", run: func(a *Adapter, _ *instance) error { return a.CleanupSession("L1", "browser:work") }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, _, _ := newFixtureAdapter(t, "")
+			treeDone := make(chan struct{})
+			close(treeDone)
+			closeErr := errors.New("injected process tree close failure")
+			inst := &instance{tree: &controlledProcessTree{done: treeDone, closeErr: closeErr}, dir: a.profileDir(), done: make(chan struct{})}
+			a.current = inst
+			returned := make(chan error, 1)
+			go func() { returned <- tc.run(a, inst) }()
+			select {
+			case err := <-returned:
+				if !errors.Is(err, closeErr) {
+					t.Fatalf("cleanup error=%v, want injected close failure", err)
+				}
+				close(inst.done)
+			case <-time.After(2 * time.Second):
+				close(inst.done)
+				err := <-returned
+				t.Fatalf("cleanup blocked waiting for instance.done after Close error; returned %v", err)
+			}
+		})
+	}
+}
+
+type controlledProcessTree struct {
+	done     <-chan struct{}
+	closeErr error
+	closeFn  func()
+}
+
+func (p *controlledProcessTree) Close() error {
+	if p.closeFn != nil {
+		p.closeFn()
+	}
+	return p.closeErr
+}
+func (p *controlledProcessTree) Done() <-chan struct{} { return p.done }
+func (p *controlledProcessTree) WaitErr() error        { <-p.done; return nil }
 
 func TestRunScriptUsesExactArgvStdinAndCopiesTemplate(t *testing.T) {
 	a, dir, paths := newFixtureAdapter(t, "")
@@ -161,6 +270,7 @@ func TestKillingOnlyCLILeavesAppHeartbeatRunning(t *testing.T) {
 
 func TestTimeoutKillsAppProcessTree(t *testing.T) {
 	a, _, paths := newFixtureAdapter(t, "")
+	t.Cleanup(func() { _ = a.stopInstance() })
 	a.LeaseGranted("L1")
 	params, _ := json.Marshal(Params{Script: "RUN_HANG", TimeoutSeconds: 1})
 	internal, _ := json.Marshal(Internal{Params: params, LeaseID: "L1", DispatchID: "D-timeout"})
@@ -180,6 +290,58 @@ func TestTimeoutKillsAppProcessTree(t *testing.T) {
 	}
 	if a.current != nil {
 		t.Fatal("timed-out call left ego instance alive")
+	}
+}
+
+func TestTimeoutBoundsCLIWithDescendantHoldingStdout(t *testing.T) {
+	a, dir, paths := newFixtureAdapter(t, "")
+	holdPIDPath := filepath.Join(dir, "hold.pid")
+	t.Setenv("EGO_HOLD_PID", holdPIDPath)
+	a.LeaseGranted("L1")
+	params, _ := json.Marshal(Params{Script: "RUN_HOLD_STDOUT", TimeoutSeconds: 1})
+	internal, _ := json.Marshal(Internal{Params: params, LeaseID: "L1", DispatchID: "D-hold-stdout"})
+	type callResult struct {
+		result []byte
+		err    error
+	}
+	done := make(chan callResult, 1)
+	started := time.Now()
+	go func() {
+		result, err := a.Invoke("run_script", internal)
+		done <- callResult{result: result, err: err}
+	}()
+	waitForFileContent(t, paths.cliStdin, "RUN_HOLD_STDOUT")
+	waitForFileContent(t, holdPIDPath, "\n")
+	var completed callResult
+	select {
+	case completed = <-done:
+	case <-time.After(3 * time.Second):
+		if pidBytes, err := os.ReadFile(holdPIDPath); err == nil {
+			if pid, parseErr := strconv.Atoi(strings.TrimSpace(string(pidBytes))); parseErr == nil {
+				_ = syscall.Kill(pid, syscall.SIGKILL)
+			}
+		}
+		completed = <-done
+		t.Fatalf("CLI descendant holding stdout blocked past 3 seconds; call err=%v", completed.err)
+	}
+	pidBytes, err := os.ReadFile(holdPIDPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(pidBytes)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = syscall.Kill(pid, syscall.SIGKILL)
+	if completed.err != nil {
+		t.Fatal(completed.err)
+	}
+	var result Result
+	if err := json.Unmarshal(completed.result, &result); err != nil || !result.Timeout {
+		t.Fatalf("bounded timeout result=%+v err=%v", result, err)
+	}
+	if time.Since(started) >= 3*time.Second {
+		t.Fatalf("CLI WaitDelay exceeded bound: %s", time.Since(started))
 	}
 }
 
@@ -248,7 +410,7 @@ func TestReadinessFailureReturnsToolUnavailableAndStopsApp(t *testing.T) {
 	a, _, _ := newFixtureAdapter(t, "guide")
 	var now = time.Unix(200, 0)
 	a.cfg.Now = func() time.Time { return now }
-	a.cfg.ReadyTimeout = 150 * time.Millisecond
+	a.cfg.ReadyTimeout = time.Second
 	a.cfg.ReadyPollEvery = 100 * time.Millisecond
 	a.cfg.Wait = func(_ context.Context, d time.Duration) error {
 		now = now.Add(d)

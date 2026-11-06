@@ -47,12 +47,18 @@ func (p *posixProcStarter) cleanup() error {
 	if p.pid <= 0 {
 		return nil
 	}
-	if err := p.terminate(); err != nil && !errors.Is(err, syscall.ESRCH) {
+	return TerminateProcessGroup(p.pid)
+}
+
+// TerminateProcessGroup kills one process group and confirms no live member remains.
+// Zombie members are ignored because they cannot execute and may be waiting for PID 1.
+func TerminateProcessGroup(pgid int) error {
+	if err := syscall.Kill(-pgid, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
 		return err
 	}
 	deadline := time.Now().Add(5 * time.Second)
 	for {
-		live, err := processGroupHasLiveMembers(p.pid)
+		live, err := processGroupHasLiveMembers(pgid)
 		if err != nil {
 			return err
 		}
@@ -60,7 +66,7 @@ func (p *posixProcStarter) cleanup() error {
 			return nil
 		}
 		if !time.Now().Before(deadline) {
-			return fmt.Errorf("timed out waiting for process group %d to exit", p.pid)
+			return fmt.Errorf("timed out waiting for process group %d to exit", pgid)
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
