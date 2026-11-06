@@ -20,3 +20,10 @@
 - 本段结论：恢复 HEAD 的 ego/node/gateway/aru 端到端测试后，完成关闭错误不等待、Browser.close 失败按进程树结果判定、WaitDelay、Health 启动前探测、声明驱动审计 HMAC、隐藏 Agent output schema 六项修复。新增隔离、stdout 后代、Health 与声明字段测试；`make lint test` 和 race `-count=1` 全绿。
 - 关键决策与已否决方案：仅当 ProcessTree.Close 成功才等待 adapter instance.done；失败立刻上抛供隔离，测试用进程树接口注入 Close 错误。ego HMAC 字段加入 ActionDecl，由 gateway 查实际资源/动作声明；exec secrets 仍按原路径打码。
 - 下一步唯一动作：提交本轮已验证修复，做“只杀 CLI”最小红验并恢复该一行后重跑验证，再 push。
+
+## 2026-11-07 续派缺陷收尾
+
+- 当前阶段：implementing
+- 本段结论：恢复 HEAD 的 15 个 ego 测试后，关闭错误不再等待实例完成、CLI 失败按进程树结果判定、三个 CLI 路径设置 WaitDelay、启动前 Health、声明驱动 HMAC 和 node-owned output schema 均已实现。`make lint test` 与 `go test -race -count=1 ./...` 通过，CLI-only timeout 红验已按断言失败并恢复单行注入。
+- 关键决策与已否决方案：用 `processTree` 接口仅作可控 Close 故障注入；审计 HMAC 元数据放入 `ActionDecl`，exec `secrets` 保持原语义；增加 WaitDelay 后代管道关闭上限 250ms。
+- 下一步唯一动作：push 当前分支并核对远端 ref，再写最终报告并运行报告契约检查。
