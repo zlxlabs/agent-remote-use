@@ -1,0 +1,23 @@
+[Unit]
+Description=aru remote-use gateway
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=aru
+Group=aru
+EnvironmentFile=/etc/aru/gateway.env
+WorkingDirectory=/var/lib/aru
+StateDirectory=aru
+StateDirectoryMode=0700
+UMask=0077
+ExecStart=/usr/local/bin/aru gateway run --listen ${ARU_LISTEN} --data-dir ${ARU_DATA_DIR}
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/aru
+
+[Install]
+WantedBy=multi-user.target
