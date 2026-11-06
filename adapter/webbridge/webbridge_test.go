@@ -139,26 +139,31 @@ func TestNavigateRejectsUnsafeURLs(t *testing.T) {
 	}
 }
 
-func TestProbeUsesStatusExtensionConnection(t *testing.T) {
+func TestDaemonLivenessAndExtensionHealthAreSeparate(t *testing.T) {
 	for _, tc := range []struct {
+		running   bool
 		connected bool
-		wantReady bool
 	}{
-		{connected: true, wantReady: true},
-		{connected: false, wantReady: false},
+		{running: true, connected: false},
+		{running: true, connected: true},
+		{running: false, connected: false},
+		{running: false, connected: true},
 	} {
-		t.Run(fmt.Sprintf("connected=%t", tc.connected), func(t *testing.T) {
+		t.Run(fmt.Sprintf("running=%t_connected=%t", tc.running, tc.connected), func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path != "/status" {
 					http.NotFound(w, r)
 					return
 				}
 				w.Header().Set("Content-Type", "application/json")
-				_, _ = fmt.Fprintf(w, `{"extension_connected":%t}`, tc.connected)
+				_, _ = fmt.Fprintf(w, `{"extension_connected":%t,"extension_id":"","extension_version":"","port":10187,"running":%t,"skills":[],"tab_id_arg":true,"uptime_seconds":1,"version":"v2.0.32"}`, tc.connected, tc.running)
 			}))
 			defer server.Close()
 			port := server.Listener.Addr().(*net.TCPAddr).Port
-			adapter, err := New(Config{DataDir: t.TempDir(), Profile: Profile{Name: "work", Port: port, Command: "unused"}, Client: server.Client()})
+			adapter, err := New(Config{
+				DataDir: t.TempDir(), Profile: Profile{Name: "work", Port: port, Command: "unused"}, Client: server.Client(),
+				ReadyTimeout: 5 * time.Millisecond, ReadyPollEvery: time.Millisecond,
+			})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -166,10 +171,20 @@ func TestProbeUsesStatusExtensionConnection(t *testing.T) {
 			adapter.cmd = &exec.Cmd{Process: &os.Process{Pid: os.Getpid()}}
 			adapter.port = port
 			adapter.exited = make(chan struct{})
+			adapter.started, adapter.startedOnce = true, true
 			adapter.mu.Unlock()
-			err = adapter.probe()
-			if gotReady := err == nil; gotReady != tc.wantReady {
-				t.Fatalf("probe ready=%t error=%v want ready=%t", gotReady, err, tc.wantReady)
+
+			readyErr := adapter.waitReady()
+			if gotReady, wantReady := readyErr == nil, tc.running; gotReady != wantReady {
+				t.Fatalf("waitReady ready=%t error=%v want ready=%t", gotReady, readyErr, wantReady)
+			}
+			healthErr := adapter.Health()
+			wantHealthy := tc.running && tc.connected
+			if gotHealthy := healthErr == nil; gotHealthy != wantHealthy {
+				t.Fatalf("Health healthy=%t error=%v want healthy=%t", gotHealthy, healthErr, wantHealthy)
+			}
+			if !wantHealthy && !proto.Is(healthErr, proto.TOOL_UNAVAILABLE) {
+				t.Fatalf("Health error=%v want TOOL_UNAVAILABLE", healthErr)
 			}
 		})
 	}
@@ -314,7 +329,7 @@ func TestWebBridgeFakeDaemonProcess(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /status", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"extension_connected":true}`))
+		_, _ = w.Write([]byte(`{"extension_connected":true,"extension_id":"","extension_version":"","port":10187,"running":true,"skills":[],"tab_id_arg":true,"uptime_seconds":1,"version":"v2.0.32"}`))
 	})
 	mux.HandleFunc("POST /command", func(w http.ResponseWriter, r *http.Request) {
 		defer r.Body.Close()

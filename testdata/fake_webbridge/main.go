@@ -3,17 +3,20 @@ package main
 import (
 	"encoding/json"
 	"flag"
+	"fmt"
 	"io"
 	"log"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 )
 
 func main() {
 	capture := flag.String("capture", "", "append received /command bodies here")
+	extensionState := flag.String("extension-state", "", "file containing the current extension connection state")
 	flag.Parse()
 	if *capture == "" {
 		log.Fatal("--capture is required")
@@ -40,8 +43,21 @@ func main() {
 	var mu sync.Mutex
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /status", func(w http.ResponseWriter, _ *http.Request) {
+		connected := true
+		if *extensionState != "" {
+			state, err := os.ReadFile(*extensionState)
+			if err != nil {
+				http.Error(w, "read extension state", http.StatusInternalServerError)
+				return
+			}
+			connected, err = strconv.ParseBool(strings.TrimSpace(string(state)))
+			if err != nil {
+				http.Error(w, "invalid extension state", http.StatusInternalServerError)
+				return
+			}
+		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `{"extension_connected":true}`)
+		_, _ = fmt.Fprintf(w, `{"extension_connected":%t,"extension_id":"","extension_version":"","port":%s,"running":true,"skills":[],"tab_id_arg":true,"uptime_seconds":1,"version":"v2.0.32"}`, connected, port)
 	})
 	mux.HandleFunc("POST /command", func(w http.ResponseWriter, r *http.Request) {
 		body, err := io.ReadAll(r.Body)

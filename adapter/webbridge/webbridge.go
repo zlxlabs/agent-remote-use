@@ -314,7 +314,7 @@ func (a *Adapter) waitReady() error {
 	tick := time.NewTicker(a.cfg.ReadyPollEvery)
 	defer tick.Stop()
 	for {
-		if err := a.probe(); err == nil {
+		if err := a.probeDaemon(); err == nil {
 			return nil
 		}
 		a.mu.Lock()
@@ -330,15 +330,17 @@ func (a *Adapter) waitReady() error {
 	}
 }
 
-func (a *Adapter) probe() error {
+func (a *Adapter) probeDaemon() error    { return a.probe(false) }
+func (a *Adapter) probeExtension() error { return a.probe(true) }
+
+func (a *Adapter) probe(requireExtension bool) error {
 	addr, err := a.address()
 	if err != nil {
 		return err
 	}
-	u := addr + a.cfg.Profile.HealthPath
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, addr+a.cfg.Profile.HealthPath, nil)
 	if err != nil {
 		return err
 	}
@@ -355,10 +357,17 @@ func (a *Adapter) probe() error {
 		return fmt.Errorf("WebBridge health status %d", resp.StatusCode)
 	}
 	var health struct {
+		Running            bool `json:"running"`
 		ExtensionConnected bool `json:"extension_connected"`
 	}
-	if err := json.Unmarshal(body, &health); err != nil || !health.ExtensionConnected {
-		return fmt.Errorf("WebBridge extension health unavailable")
+	if err := json.Unmarshal(body, &health); err != nil {
+		return err
+	}
+	if !health.Running {
+		return fmt.Errorf("WebBridge daemon is not running")
+	}
+	if requireExtension && !health.ExtensionConnected {
+		return fmt.Errorf("WebBridge extension is not connected")
 	}
 	return nil
 }
@@ -433,9 +442,9 @@ func (a *Adapter) monitor() {
 			a.mu.Unlock()
 		default:
 		}
-		if err := a.probe(); err != nil {
+		if err := a.probeDaemon(); err != nil {
 			a.mu.Lock()
-			a.lastError = proto.NewError(proto.TOOL_UNAVAILABLE, "WebBridge daemon or extension unavailable")
+			a.lastError = proto.NewError(proto.TOOL_UNAVAILABLE, "WebBridge daemon unavailable")
 			a.mu.Unlock()
 			continue
 		}
@@ -602,8 +611,8 @@ func (a *Adapter) Health() error {
 	if err != nil {
 		return err
 	}
-	if err := a.probe(); err != nil {
-		return proto.NewError(proto.TOOL_UNAVAILABLE, "WebBridge daemon or extension unavailable")
+	if err := a.probeExtension(); err != nil {
+		return proto.NewError(proto.TOOL_UNAVAILABLE, err.Error())
 	}
 	return nil
 }
@@ -647,6 +656,9 @@ func (a *Adapter) Invoke(tool string, params []byte) ([]byte, error) {
 		return nil, err
 	}
 	a.mu.Unlock()
+	if err := a.probeExtension(); err != nil {
+		return nil, proto.NewError(proto.TOOL_UNAVAILABLE, err.Error())
+	}
 
 	result, err := a.postCommand(tool, values, session)
 	if err != nil {
