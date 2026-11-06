@@ -332,6 +332,43 @@ func mustJSON(t *testing.T, v any) json.RawMessage {
 	return b
 }
 
+// device_call 的 params JSON 经 MCP 类型处理后仍保留 upload.files 数组。
+func TestMCPDeviceCallPreservesUploadFilesArray(t *testing.T) {
+	var received struct {
+		Params struct {
+			Selector string   `json:"selector"`
+			Files    []string `json:"files"`
+		} `json:"params"`
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/v1/calls" {
+			t.Errorf("request %s %s", r.Method, r.URL.Path)
+		}
+		if err := json.NewDecoder(r.Body).Decode(&received); err != nil {
+			t.Errorf("decode actual gateway request: %v", err)
+		}
+		_, _ = w.Write([]byte(`{"call_id":"c_mcp_upload","status":"SUCCEEDED"}`))
+	}))
+	defer srv.Close()
+
+	_, rpcErr := callTool(&Env{Gateway: srv.URL, Token: "agent"}, mustJSON(t, map[string]any{
+		"name": "device_call",
+		"arguments": map[string]any{
+			"lease": "L1", "resource": "browser:work", "tool": "upload",
+			"params": map[string]any{
+				"selector": "#files",
+				"files":    []string{"aru-file:f_one", "aru-file:f_two"},
+			},
+		},
+	}))
+	if rpcErr != nil {
+		t.Fatalf("MCP call error: %+v", rpcErr)
+	}
+	if received.Params.Selector != "#files" || len(received.Params.Files) != 2 || received.Params.Files[0] != "aru-file:f_one" || received.Params.Files[1] != "aru-file:f_two" {
+		t.Fatalf("actual gateway params=%+v; upload files array changed or was dropped", received.Params)
+	}
+}
+
 // 省略可选参数不产生空串键（PR #4 收口）；bool 参数接受 boolean。
 // 改坏 coerceArgs 的省略语义或 coerceParam 的类型闸会红。
 func TestMCPCoerceArgsOmittedParamsNotPrefilled(t *testing.T) {
