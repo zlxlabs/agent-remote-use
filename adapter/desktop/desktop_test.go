@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -81,7 +82,7 @@ func TestSnapshotDefaultMaxDepth(t *testing.T) {
 
 func TestSpecialCharArgvBytes(t *testing.T) {
 	val := "a&b\"c中文"
-	params, err := json.Marshal(map[string]string{"value": val, "window-id": "1"})
+	params, err := json.Marshal(map[string]string{"ref": "@snapshot:e1", "value": val})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -100,12 +101,78 @@ func TestSpecialCharArgvBytes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := pair(argv, "--value")
-	if got != val {
-		t.Fatalf("value bytes want %q got %q", val, got)
+	if !containsStr(argv, val) || !containsStr(argv, "--") || !containsStr(argv, "@snapshot:e1") {
+		t.Fatalf("positionals missing from argv=%v", argv)
 	}
 	if pair(argv, "--session") != "l_lease" {
 		t.Fatalf("session argv=%v", argv)
+	}
+}
+
+func TestWriteToolArgvMatchesAgentDesktopHelp(t *testing.T) {
+	cases := []struct {
+		tool, params string
+		args         []string
+	}{
+		{"click", `{"headed":true,"ref":"@s42:e1"}`, []string{"click", "--headed", "--", "@s42:e1"}},
+		{"type", `{"headed":true,"ref":"@s42:e2","text":"--screenshot=x.html"}`, []string{"type", "--headed", "--", "@s42:e2", "--screenshot=x.html"}},
+		{"set-value", `{"ref":"@s42:e3","value":"a&b\"c中文"}`, []string{"set-value", "--", "@s42:e3", "a&b\"c中文"}},
+		{"clear", `{"ref":"@s42:e4"}`, []string{"clear", "--", "@s42:e4"}},
+		{"get", `{"property":"value","ref":"@s42:e5"}`, []string{"get", "--property", "value", "--", "@s42:e5"}},
+		{"press", `{"app":"Editor","headed":true,"keys":"ctrl+shift+p","window-id":"w-7"}`, []string{"press", "--app", "Editor", "--window-id", "w-7", "--headed", "--", "ctrl+shift+p"}},
+	}
+	for _, goos := range []string{"linux", "windows", "darwin"} {
+		for _, tc := range cases {
+			t.Run(goos+"/"+tc.tool, func(t *testing.T) {
+				var got []string
+				a := New(Config{})
+				a.goos, a.lookBin = func() string { return goos }, func() (string, error) { return "agent-desktop", nil }
+				a.execer = func(_ string, argv []string) ([]byte, error) {
+					got = append([]string(nil), argv...)
+					return []byte(`{"ok":true}`), nil
+				}
+				bound, err := BindSession([]byte(tc.params), "lease-1")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := a.Invoke(tc.tool, bound); err != nil {
+					t.Fatal(err)
+				}
+				want := append([]string(nil), tc.args...)
+				if goos != "darwin" {
+					i := slices.Index(want, "--")
+					want = slices.Insert(want, i, "--session", "lease-1")
+				}
+				if !reflect.DeepEqual(got, want) {
+					t.Fatalf("argv=%#v, want %#v", got, want)
+				}
+			})
+		}
+	}
+}
+
+func TestWriteArgvRejectsMissingOrUnsupportedParams(t *testing.T) {
+	missing := map[string]string{"click": `{}`, "type": `{"ref":"@s:e1"}`, "set-value": `{"ref":"@s:e1"}`, "clear": `{}`, "get": `{}`, "press": `{}`}
+	for tool, params := range missing {
+		a := New(Config{})
+		a.lookBin = func() (string, error) { return "agent-desktop", nil }
+		called := false
+		a.execer = func(string, []string) ([]byte, error) { called = true; return nil, nil }
+		bound, err := BindSession([]byte(params), "lease-1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = a.Invoke(tool, bound)
+		if !proto.Is(err, proto.BAD_REQUEST) || called {
+			t.Fatalf("tool=%s err=%v upstream=%t", tool, err, called)
+		}
+	}
+	for _, tool := range []string{"click", "type", "set-value", "clear", "get"} {
+		for _, key := range []string{"app", "window-id"} {
+			if _, err := BuildArgv(tool, []byte(`{"`+key+`":"x"}`), "lease-1", ""); !proto.Is(err, proto.BAD_REQUEST) {
+				t.Fatalf("tool=%s key=%s err=%v", tool, key, err)
+			}
+		}
 	}
 }
 
@@ -113,7 +180,7 @@ func TestInvokeFakeArgvAndOffscreen(t *testing.T) {
 	bin := buildFake(t)
 	a := New(Config{Bin: bin, DataDir: t.TempDir()})
 	val := "a&b\"c中文"
-	params, err := json.Marshal(map[string]string{"value": val})
+	params, err := json.Marshal(map[string]string{"ref": "@snapshot:e1", "value": val})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -136,8 +203,20 @@ func TestInvokeFakeArgvAndOffscreen(t *testing.T) {
 		t.Fatalf("session missing %q", got)
 	}
 
+	typeBound, err := BindSession([]byte(`{"ref":"@snapshot:e2","text":"--screenshot=x.html"}`), "l_lease")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Invoke("type", typeBound); err != nil {
+		t.Fatalf("text beginning with option syntax was rejected upstream: %v", err)
+	}
+	typeArgv := readArgv(t, filepath.Join(filepath.Dir(bin), "argv.bin"))
+	if len(typeArgv) == 0 || !containsPair(typeArgv, "--", "@snapshot:e2") || typeArgv[len(typeArgv)-1] != "--screenshot=x.html" {
+		t.Fatalf("text was not preserved as a positional after --: argv=%q", typeArgv)
+	}
+
 	t.Setenv("ARU_FAKE_MODE", "offscreen")
-	clickBound, err := BindSession([]byte(`{"ref":"e1"}`), "l_lease")
+	clickBound, err := BindSession([]byte(`{"ref":"@snapshot:e1"}`), "l_lease")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -147,6 +226,16 @@ func TestInvokeFakeArgvAndOffscreen(t *testing.T) {
 	}
 	if !bytes.Contains(out, []byte("offscreen")) {
 		t.Fatalf("offscreen not passed through: %s", out)
+	}
+}
+
+func TestFakeRejectsUndeclaredOption(t *testing.T) {
+	bin := buildFake(t)
+	cmd := exec.Command(bin, "click", "--ref", "@snapshot:e1")
+	if err := cmd.Run(); err == nil {
+		t.Fatal("fake agent-desktop accepted undeclared --ref option")
+	} else if exitErr, ok := err.(*exec.ExitError); !ok || exitErr.ExitCode() != 1 {
+		t.Fatalf("fake agent-desktop error = %v, want exit 1", err)
 	}
 }
 

@@ -35,12 +35,12 @@ var tools = map[string]toolSpec{
 		defaults:  map[string]string{"max-depth": "25"},
 	},
 	"screenshot": {flags: []string{"window-id", "app"}, outputPos: true},
-	"set-value":  {flags: []string{"window-id", "app", "ref", "value", "headed"}, boolFlags: map[string]bool{"headed": true}},
-	"get":        {flags: []string{"window-id", "app", "ref"}},
-	"press":      {flags: []string{"window-id", "app", "headed"}, boolFlags: map[string]bool{"headed": true}, positionals: []string{"keys"}},
-	"type":       {flags: []string{"window-id", "app", "headed", "text"}, boolFlags: map[string]bool{"headed": true}},
-	"clear":      {flags: []string{"window-id", "app", "ref"}},
-	"click":      {flags: []string{"window-id", "app", "ref", "headed"}, boolFlags: map[string]bool{"headed": true}},
+	"set-value":  {flags: []string{"headed"}, boolFlags: map[string]bool{"headed": true}, positionals: []string{"ref", "value"}},
+	"get":        {flags: []string{"property"}, positionals: []string{"ref"}},
+	"press":      {flags: []string{"app", "window-id", "headed"}, boolFlags: map[string]bool{"headed": true}, positionals: []string{"keys"}},
+	"type":       {flags: []string{"headed"}, boolFlags: map[string]bool{"headed": true}, positionals: []string{"ref", "text"}},
+	"clear":      {positionals: []string{"ref"}},
+	"click":      {flags: []string{"headed"}, boolFlags: map[string]bool{"headed": true}, positionals: []string{"ref"}},
 }
 
 func forbiddenParam(k string) bool {
@@ -235,22 +235,25 @@ func buildArgv(goos, tool string, params []byte, session, dataDir string) ([]str
 		}
 		argv = append(argv, "--"+f, s)
 	}
-	for _, p := range spec.positionals {
-		v, ok := raw[p]
-		if !ok {
-			continue
-		}
-		s, err := jsonToArg(v)
-		if err != nil {
-			return nil, err
-		}
-		argv = append(argv, s)
-	}
 	if goos == "darwin" {
 		// 桌面资源按设备独占，不靠 session 隔离。launchd 真机对照中，带 --session 的 snapshot 被拒；
 		// 不带 session 成功，zsh 包装也未通过，因此 macOS 不向 agent-desktop 传此参数。
 	} else {
 		argv = append(argv, "--session", session)
+	}
+	if len(spec.positionals) > 0 {
+		argv = append(argv, "--")
+		for _, p := range spec.positionals {
+			v, ok := raw[p]
+			if !ok {
+				return nil, proto.NewError(proto.BAD_REQUEST, "missing positional parameter: "+p)
+			}
+			s, err := jsonToArg(v)
+			if err != nil {
+				return nil, err
+			}
+			argv = append(argv, s)
+		}
 	}
 	if spec.outputPos {
 		out, err := leaseScreenshotPath(dataDir, session)
