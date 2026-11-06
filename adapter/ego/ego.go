@@ -130,8 +130,12 @@ func LoadProfiles(dataDir string) ([]Profile, error) {
 		}
 		return nil, fmt.Errorf("read ego config: %w", err)
 	}
+	trimmed := bytes.TrimSpace(b)
+	if len(trimmed) == 0 || trimmed[0] != '[' {
+		return nil, proto.NewError(proto.BAD_REQUEST, "ego config must be a JSON array")
+	}
 	var profiles []Profile
-	dec := json.NewDecoder(bytes.NewReader(b))
+	dec := json.NewDecoder(bytes.NewReader(trimmed))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&profiles); err != nil {
 		return nil, fmt.Errorf("decode ego config: %w", err)
@@ -344,8 +348,14 @@ func (a *Adapter) ensureReady(ctx context.Context) error {
 	}
 	a.mu.Lock()
 	if a.current != nil && a.current.ready {
-		a.mu.Unlock()
-		return nil
+		select {
+		case <-a.current.tree.Done():
+			a.mu.Unlock()
+			return proto.NewError(proto.TOOL_UNAVAILABLE, "ego instance exited unexpectedly")
+		default:
+			a.mu.Unlock()
+			return nil
+		}
 	}
 	if a.current != nil {
 		a.mu.Unlock()

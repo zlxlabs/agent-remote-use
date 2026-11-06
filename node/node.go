@@ -343,11 +343,13 @@ func (n *Node) handleCall(msg proto.WSMessage) proto.WSMessage {
 	if err := n.checkDeviceReady(); err != nil {
 		return callFailed(env, err)
 	}
-	bound, err := bindSession(env.Resource, env.Params, env.LeaseID)
-	if err != nil {
-		return callFailed(env, err)
+	if inv, ok := n.invoker(env.Resource); ok {
+		bound, err := bindSession(inv, env.Resource, env.Params, env.LeaseID)
+		if err != nil {
+			return callFailed(env, err)
+		}
+		env.Params = bound
 	}
-	env.Params = bound
 	proto.Log(env.CallID, env.LeaseID, env.Device, "invoke "+env.Tool)
 	if err := n.pipe.run(env); err != nil {
 		var pe *partialError

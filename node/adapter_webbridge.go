@@ -7,7 +7,7 @@ import (
 
 func init() {
 	registerAdapterAttacher("webbridge", attachWebBridge)
-	registerSessionBinder("browser:", func(resource string, params []byte, leaseID string) ([]byte, error) {
+	registerSessionBinder("webbridge", func(resource string, params []byte, leaseID string) ([]byte, error) {
 		profile, ok := webbridge.ProfileFromResource(resource)
 		if !ok {
 			return nil, proto.NewError(proto.BAD_REQUEST, "invalid browser profile resource")

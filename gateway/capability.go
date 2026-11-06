@@ -113,15 +113,38 @@ func (g *Gateway) auditParams(device, resource, tool string, params json.RawMess
 		return string(params), nil
 	}
 	var m map[string]json.RawMessage
-	if err := json.Unmarshal(params, &m); err != nil {
+	if err := json.Unmarshal(params, &m); err != nil || m == nil {
+		if tool == "run_script" {
+			return "", proto.NewError(proto.BAD_REQUEST, "ego audit params must be an object")
+		}
 		return string(params), nil
+	}
+	if tool == "run_script" {
+		var script string
+		if raw, ok := m["script"]; !ok || json.Unmarshal(raw, &script) != nil {
+			return "", proto.NewError(proto.BAD_REQUEST, "ego audit script must be a string")
+		}
+		mac := hmac.New(sha256.New, g.auditSecretKey())
+		mac.Write([]byte(script))
+		maskedScript, err := json.Marshal("hmac:" + hex.EncodeToString(mac.Sum(nil)))
+		if err != nil {
+			return "", err
+		}
+		m["script"] = maskedScript
 	}
 	raw, ok := m["secrets"]
 	if !ok || string(raw) == "null" {
-		return string(params), nil
+		if tool != "run_script" {
+			return string(params), nil
+		}
+		nb, err := json.Marshal(m)
+		return string(nb), err
 	}
 	var secrets map[string]string
 	if err := json.Unmarshal(raw, &secrets); err != nil {
+		if tool == "run_script" {
+			return "", proto.NewError(proto.BAD_REQUEST, "ego audit secrets must be an object")
+		}
 		return string(params), nil
 	}
 	masked := make(map[string]string, len(secrets))
