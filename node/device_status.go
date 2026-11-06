@@ -15,6 +15,17 @@ type sessionState struct {
 	Interactive bool
 }
 
+const (
+	wtsActiveState       uint32 = 0
+	wtsDisconnectedState uint32 = 4
+)
+
+// isInteractiveWTSSession 是纯判定：WTS 的 Active 与 Disconnected 都保留
+// 用户桌面会话，Session 0 和其他状态不作为交互会话。
+func isInteractiveWTSSession(sessionID, connectState uint32) bool {
+	return sessionID != 0 && (connectState == wtsActiveState || connectState == wtsDisconnectedState)
+}
+
 type Probe struct {
 	SessionState  func() (sessionState, error)
 	Locked        func() (bool, error)
@@ -40,7 +51,7 @@ func (p *Probe) Evaluate() StatusSnap {
 	if ssFn == nil {
 		ssFn = currentSessionState
 	}
-	// 会话判定：非交互（Session 0、SSH、断开）或无法确认都判不可用。
+	// 会话判定：Session 0、SSH、非 Active/Disconnected 状态或无法确认都判不可用。
 	if ss, err := ssFn(); err != nil {
 		snap.Status = proto.DevicePermissionMissing
 		snap.Reason = "session state: " + err.Error()
