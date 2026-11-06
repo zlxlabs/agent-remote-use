@@ -27,3 +27,10 @@
 - 本段结论：`make lint test`、`go test -race -count=1 ./...`、scope check 均通过；三笔代码提交已推送，PR #56 主门禁 run/job 结论 success。
 - 关键决策与已否决方案：`node/reclaim_engine.go` 经 scope-request seq=1 批准后纳入；未改协议版本、迁移或验证基线。
 - 下一步唯一动作：主脑复核 PR #56 并在合并后执行 Mac 真机复验。
+
+## 2026-11-06 FailedResources 特殊回收结果
+
+- 当前阶段：implementing
+- 本段结论：`clear` 与 `revalidate` 在 `ReclaimOK` 下已逐资源应用 `FailedResources`；失败资源保持隔离/转入隔离，其他资源按原路径恢复。两分支表驱动测试通过。
+- 关键决策与已否决方案：将 failed resource 集合在结果分支前统一解析，避免普通租约回收、clear、revalidate 对同一字段解释不一致。
+- 下一步唯一动作：修正 DesktopOnly 下 `permission_missing` 的节点回收状态语义。
