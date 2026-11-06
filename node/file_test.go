@@ -248,6 +248,29 @@ func TestPrepareReplacesPlaceholderAndReturnsArtifact(t *testing.T) {
 	}
 }
 
+func TestPrepareReplacesFileRefArrayAndKeepsArrayShape(t *testing.T) {
+	fg := newFakeGateway(t)
+	fg.setFile([]byte("FILE-CONTENT-1234"), "app.bin")
+	ad := &echo.Adapter{}
+	n := newNodeForTest(t, fg.srv.URL, ad)
+	grantLease(n, "L1")
+	resp := n.handleCall(callMsg("c_array", "L1", `{"path":["aru-file:f_one","aru-file:f_two"]}`))
+	if resp.Status != proto.CallSucceeded {
+		t.Fatalf("status=%s error=%s", resp.Status, resp.Error)
+	}
+	var sent struct {
+		Path []string `json:"path"`
+	}
+	if err := json.Unmarshal(ad.LastParams, &sent); err != nil || len(sent.Path) != 2 {
+		t.Fatalf("upstream paths=%q error=%v", sent.Path, err)
+	}
+	for i, id := range []string{"f_one", "f_two"} {
+		if !filepath.IsAbs(sent.Path[i]) || !strings.Contains(sent.Path[i], filepath.Join("leases", "L1", "files", id, "app.bin")) {
+			t.Fatalf("upstream path[%d]=%q", i, sent.Path[i])
+		}
+	}
+}
+
 func TestCachedFileHashMismatchRedownloads(t *testing.T) {
 	fg := newFakeGateway(t)
 	content := []byte("AUTHENTIC-CONTENT-12345678")
@@ -292,15 +315,14 @@ func TestLiteralPathRejected(t *testing.T) {
 	ad := &echo.Adapter{}
 	n := newNodeForTest(t, fg.srv.URL, ad)
 	grantLease(n, "L1")
-	resp := n.handleCall(callMsg("c_2", "L1", `{"path":"/tmp/app.zip"}`))
-	if resp.Status != proto.CallFailed || !errorCodeMatches(resp.Error, proto.INVALID_FILE_REF) {
-		t.Fatalf("status=%s error=%s", resp.Status, resp.Error)
+	for i, params := range []string{`{"path":"/tmp/app.zip"}`, `{"path":["/tmp/app.zip"]}`, `{"path":[]}`, `{"path":["aru-file:f_test",3]}`} {
+		resp := n.handleCall(callMsg(fmt.Sprintf("c_literal_%d", i), "L1", params))
+		if resp.Status != proto.CallFailed || !errorCodeMatches(resp.Error, proto.INVALID_FILE_REF) {
+			t.Fatalf("params=%s status=%s error=%s", params, resp.Status, resp.Error)
+		}
 	}
-	if ad.Invokes.Load() != 0 {
-		t.Fatalf("literal path reached upstream: %d", ad.Invokes.Load())
-	}
-	if fg.fetchCount() != 0 {
-		t.Fatalf("literal path triggered fetch: %d", fg.fetchCount())
+	if ad.Invokes.Load() != 0 || fg.fetchCount() != 0 {
+		t.Fatalf("invalid file ref reached upstream or fetch: invokes=%d fetches=%d", ad.Invokes.Load(), fg.fetchCount())
 	}
 }
 

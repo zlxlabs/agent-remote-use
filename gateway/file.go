@@ -56,33 +56,31 @@ func (g *Gateway) checkFileRefs(id *identity, resource, tool string, params json
 		if !ok || string(raw) == "null" {
 			continue
 		}
-		var s string
-		if err := json.Unmarshal(raw, &s); err != nil {
+		refs, valid := proto.ParseFileRefs(raw)
+		if !valid {
 			return proto.NewError(proto.INVALID_FILE_REF, "input field "+field+" only accepts "+proto.FileRefPrefix+"<id>")
 		}
-		fileID, ok := proto.ParseFileRef(s)
-		if !ok {
-			return proto.NewError(proto.INVALID_FILE_REF, "input field "+field+" only accepts "+proto.FileRefPrefix+"<id>")
-		}
-		f, err := g.getFile(fileID)
-		if err != nil {
-			return err
-		}
-		if f.ExpireAt <= g.clock.Now().Unix() {
-			return proto.NewError(proto.NOT_FOUND, "file expired")
-		}
-		if id.kind == proto.KindAdmin {
-			continue
-		}
-		if f.UserID != id.user {
-			return proto.NewError(proto.UNAUTHORIZED, "file belongs to another user")
-		}
-		allowed, err := g.fileResourceGranted(id.tokenID, f)
-		if err != nil {
-			return err
-		}
-		if !allowed {
-			return proto.NewError(proto.UNAUTHORIZED, "file resource is not in token whitelist")
+		for _, fileID := range refs.IDs {
+			f, err := g.getFile(fileID)
+			if err != nil {
+				return err
+			}
+			if f.ExpireAt <= g.clock.Now().Unix() {
+				return proto.NewError(proto.NOT_FOUND, "file expired")
+			}
+			if id.kind == proto.KindAdmin {
+				continue
+			}
+			if f.UserID != id.user {
+				return proto.NewError(proto.UNAUTHORIZED, "file belongs to another user")
+			}
+			allowed, err := g.fileResourceGranted(id.tokenID, f)
+			if err != nil {
+				return err
+			}
+			if !allowed {
+				return proto.NewError(proto.UNAUTHORIZED, "file resource is not in token whitelist")
+			}
 		}
 	}
 	return nil

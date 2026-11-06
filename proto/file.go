@@ -1,6 +1,7 @@
 package proto
 
 import (
+	"encoding/json"
 	"strings"
 	"time"
 )
@@ -25,7 +26,7 @@ const (
 )
 
 // FileFieldDecl 声明一个动作的文件字段，是适配器声明数据的一部分，网关和节点都用：
-// Input 里的参数只接受 aru-file: 占位符（字面路径 INVALID_FILE_REF）；
+// Input 里的参数接受单个 aru-file: 占位符或非空占位符数组（字面路径 INVALID_FILE_REF）；
 // Output 由节点在调用前填入租约目录路径（Agent 传入时拒绝），执行后回传网关换成文件 ID。
 type FileFieldDecl struct {
 	Input  []string
@@ -49,6 +50,37 @@ func ParseFileRef(v string) (string, bool) {
 		return "", false
 	}
 	return rest, true
+}
+
+// FileRefInput 保存输入字段引用及其原始形状，供网关校验与节点替换后保形。
+type FileRefInput struct {
+	IDs   []string
+	Array bool
+}
+
+// ParseFileRefs 接受单个 aru-file:<id> 或非空的引用字符串数组；不接受字面路径。
+func ParseFileRefs(raw json.RawMessage) (FileRefInput, bool) {
+	var scalar string
+	if json.Unmarshal(raw, &scalar) == nil {
+		id, ok := ParseFileRef(scalar)
+		if !ok {
+			return FileRefInput{}, false
+		}
+		return FileRefInput{IDs: []string{id}}, true
+	}
+	var refs []string
+	if json.Unmarshal(raw, &refs) != nil || len(refs) == 0 {
+		return FileRefInput{}, false
+	}
+	ids := make([]string, len(refs))
+	for i, ref := range refs {
+		id, ok := ParseFileRef(ref)
+		if !ok {
+			return FileRefInput{}, false
+		}
+		ids[i] = id
+	}
+	return FileRefInput{IDs: ids, Array: true}, true
 }
 
 // ValidFileName 校验文件名：只允许最后一段，不含路径分隔符、Windows 非法字符
