@@ -290,54 +290,50 @@ func (a *Adapter) Invoke(tool string, params []byte) ([]byte, error) {
 }
 
 func (a *Adapter) Health() error {
-	return a.health(false)
+	_, err := a.health(false)
+	return err
 }
 
-// DoctorHealth 包含一次 snapshot 深度权限探测；周期 Health 不做这次额外调用。
-func (a *Adapter) DoctorHealth() error {
+// DoctorHealth 深度探测窗口截图和快照；截图超时作为提示返回并继续探测快照。
+func (a *Adapter) DoctorHealth() (string, error) {
 	return a.health(true)
 }
 
-func (a *Adapter) health(checkSnapshot bool) error {
+func (a *Adapter) health(deepProbe bool) (string, error) {
 	bin, err := a.ResolveBin()
 	if err != nil {
 		if proto.Is(err, proto.TOOL_UNAVAILABLE) {
-			return err
+			return "", err
 		}
-		return proto.NewError(proto.PERMISSION_MISSING, err.Error())
+		return "", proto.NewError(proto.PERMISSION_MISSING, err.Error())
 	}
 	out, err := a.run(bin, []string{"list-windows"})
-	if err != nil {
-		return healthProbeError("list-windows", err)
-	}
-	if bytes.Contains(out, []byte("PERM_DENIED")) {
-		return proto.NewError(proto.PERMISSION_MISSING, "list-windows: "+excerpt(out))
+	if probeErr := healthProbeFailure("list-windows", out, err); probeErr != nil {
+		return "", probeErr
 	}
 	ids, err := parseWindowIDs(out)
 	if err != nil {
-		return proto.NewError(proto.PERMISSION_MISSING, "list-windows unexpected output: "+err.Error())
+		return "", proto.NewError(proto.PERMISSION_MISSING, "list-windows unexpected output: "+err.Error())
 	}
 	if len(ids) == 0 {
 		// Session 0 / SSH 假成功的特征是 ok 且列表为空；只有确认交互会话才允许空列表。
-		return a.emptyDesktopVerdict()
+		return "", a.emptyDesktopVerdict()
 	}
-	out, err = a.run(bin, []string{"screenshot", "--window-id", ids[0]})
-	if err != nil {
-		return healthProbeError("screenshot", err)
-	}
-	if bytes.Contains(out, []byte("PERM_DENIED")) {
-		return proto.NewError(proto.PERMISSION_MISSING, "screenshot: "+excerpt(out))
-	}
-	if checkSnapshot {
+	var note string
+	if deepProbe {
+		out, err = a.run(bin, []string{"screenshot", "--window-id", ids[0]})
+		if probeErr := healthProbeFailure("screenshot", out, err); probeErr != nil {
+			if upstreamErrorCode(out) != "TIMEOUT" {
+				return "", probeErr
+			}
+			note = "capture timeout: agent-desktop screenshot exceeded its upstream time limit"
+		}
 		out, err = a.run(bin, []string{"snapshot", "--window-id", ids[0]})
-		if err != nil {
-			return healthProbeError("snapshot", err)
-		}
-		if bytes.Contains(out, []byte("PERM_DENIED")) {
-			return proto.NewError(proto.PERMISSION_MISSING, "snapshot: "+excerpt(out))
+		if probeErr := healthProbeFailure("snapshot", out, err); probeErr != nil {
+			return note, probeErr
 		}
 	}
-	return nil
+	return note, nil
 }
 
 // emptyDesktopVerdict：空窗口列表只有在确认交互会话时才判健康；
@@ -357,8 +353,36 @@ func (a *Adapter) emptyDesktopVerdict() error {
 	return proto.NewError(proto.DEVICE_UNAVAILABLE, reason)
 }
 
-// healthProbeError：Health 语义下探活失败=桌面不可用（权限缺失最常见），
-// 但错误原文保留给 doctor 和调用方，不再吞成一句 "failed"。
+// healthProbeFailure 将上游权限拒绝映射为缺权限，将 TIMEOUT 映射为工具不可用。
+func healthProbeFailure(tool string, out []byte, err error) error {
+	switch upstreamErrorCode(out) {
+	case "PERM_DENIED":
+		return proto.NewError(proto.PERMISSION_MISSING, tool+": "+excerpt(out))
+	case "TIMEOUT":
+		return proto.NewError(proto.TOOL_UNAVAILABLE, tool+": upstream TIMEOUT")
+	}
+	if bytes.Contains(out, []byte("PERM_DENIED")) {
+		return proto.NewError(proto.PERMISSION_MISSING, tool+": "+excerpt(out))
+	}
+	if err != nil {
+		return healthProbeError(tool, err)
+	}
+	return nil
+}
+
+func upstreamErrorCode(out []byte) string {
+	var response struct {
+		Error struct {
+			Code string `json:"code"`
+		} `json:"error"`
+	}
+	if json.Unmarshal(out, &response) != nil {
+		return ""
+	}
+	return response.Error.Code
+}
+
+// healthProbeError 保留非权限错误的既有分类和上游错误信息。
 func healthProbeError(tool string, err error) error {
 	var pe *proto.Error
 	if errors.As(err, &pe) && pe.Message != "" {

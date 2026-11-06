@@ -284,7 +284,7 @@ func TestE2ENodeRestartDesktopStaysQuarantinedUntilAdminClear(t *testing.T) {
 	desktopBin := filepath.Join(nodeDir, "fake-desktop")
 	fakeDesktop := `#!/bin/sh
 case "$1" in
-list-windows) printf '{"windows":[{"id":"w1"}]}' ;;
+list-windows) printf '{"data":[{"id":"w1"}]}' ;;
 screenshot) printf '{"ok":true}' ;;
 *) exit 2 ;;
 esac
