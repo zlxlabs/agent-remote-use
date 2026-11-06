@@ -41,3 +41,10 @@
 - 本段结论：DesktopOnly 且包含非浏览器资源时，`permission_missing` 返回 `ReclaimDraining` 且不填 `FailedResources`；`tool_unavailable` 仍只隔离桌面资源。状态与资源组合测试通过。
 - 关键决策与已否决方案：保留权限缺失原先的可自动重验语义，不将它与持续工具错误合并为隔离。
 - 下一步唯一动作：让 DesktopOnly 状态上报触发仅浏览器资源的 draining 重验。
+
+## 2026-11-06 DesktopOnly 浏览器 draining 重验
+
+- 当前阶段：implementing
+- 本段结论：节点状态为 `tool_unavailable + desktop_only=true` 时触发既有重验流程；该流程实际下发的资源只有 browser，回 `ok` 后 browser 恢复，desktop 保持 draining。
+- 关键决策与已否决方案：沿用 `clearTargetsForDevice` 的统一资源判定，不新增重验入口；desktop/exec 继续等待桌面探活恢复。
+- 下一步唯一动作：完成三处反向红验、全量 lint/race 验证并推送一次，等待 PR #56 最终门禁。

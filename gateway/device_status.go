@@ -33,9 +33,9 @@ func (g *Gateway) applyDeviceStatus(device, status, reason string, desktopOnly b
 	g.mu.Lock()
 	g.desktopOnly[device] = desktopOnly
 	g.mu.Unlock()
-	// 设备恢复 online 时触发 draining 资源重验（健康检查因设备级原因
-	// 失败的资源停在 draining，恢复后自动重跑）。
-	if status == proto.DeviceOnline {
+	// 设备 online 时重验全部 draining 资源；DesktopOnly 时只重验仍可用的
+	// 浏览器资源，桌面与 exec 保持 draining 等待桌面探活恢复。
+	if status == proto.DeviceOnline || desktopOnly {
 		g.revalidateDraining(device)
 	}
 	return nil
