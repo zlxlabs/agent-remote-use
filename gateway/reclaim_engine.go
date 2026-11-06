@@ -14,6 +14,14 @@ func (g *Gateway) nextLeaseSeq(device string) int64 {
 	return g.leaseSeqs[device]
 }
 
+func reclaimLeaseResources(l *lease.Lease) []string {
+	resources := make([]string, 0, len(l.Resources))
+	for _, resource := range l.Resources {
+		resources = append(resources, resource.Name)
+	}
+	return resources
+}
+
 // startReclaim 置资源 draining（清理完成前互斥继续有效）并向节点下发回收指令。
 // 设备离线时只置状态：租约已标待回收，节点重连时由 hello 补发。
 func (g *Gateway) startReclaim(l *lease.Lease, reason string, resources []string) {
@@ -36,11 +44,12 @@ func (g *Gateway) startReclaim(l *lease.Lease, reason string, resources []string
 	// Resources 为空表示全部资源；置 draining 用的是 targets，下发指令保留
 	// 原语义（nil=全部），节点回显时网关才能区分全量与资源级回收。
 	msg := proto.WSMessage{
-		Type:      proto.WSReclaim,
-		LeaseID:   l.ID,
-		Device:    l.Device,
-		Resources: resources,
-		Reason:    reason,
+		Type:           proto.WSReclaim,
+		LeaseID:        l.ID,
+		Device:         l.Device,
+		Resources:      resources,
+		LeaseResources: reclaimLeaseResources(l),
+		Reason:         reason,
 	}
 	if err := sess.write(msg); err != nil {
 		proto.Log("-", l.ID, l.Device, "reclaim dispatch: "+err.Error())
@@ -113,11 +122,12 @@ func (g *Gateway) reconcileOnHello(device, bootID string) []proto.WSMessage {
 			}
 		}
 		orders = append(orders, proto.WSMessage{
-			Type:      proto.WSReclaim,
-			LeaseID:   l.ID,
-			Device:    device,
-			Resources: nil,
-			Reason:    reason,
+			Type:           proto.WSReclaim,
+			LeaseID:        l.ID,
+			Device:         device,
+			Resources:      nil,
+			LeaseResources: reclaimLeaseResources(l),
+			Reason:         reason,
 		})
 	}
 	return orders

@@ -150,11 +150,17 @@ func (h *nodeHarness) grant(id, resource string, remaining int64, seq int64) {
 	}})
 }
 
-func (h *nodeHarness) runReclaim(leaseID string, resources []string, reason string) proto.WSMessage {
+func (h *nodeHarness) runReclaim(leaseID string, resources []string, reason string, override ...[]string) proto.WSMessage {
+	var leaseResources []string
+	if len(override) > 0 {
+		leaseResources = override[0]
+	} else if entry, ok := h.n.lookupLease(leaseID); ok {
+		leaseResources = wireResources(&entry.wire)
+	}
 	done := make(chan proto.WSMessage, 1)
 	go h.n.runReclaim(proto.WSMessage{
 		Type: proto.WSReclaim, LeaseID: leaseID, Device: "mac1",
-		Resources: resources, Reason: reason,
+		Resources: resources, LeaseResources: leaseResources, Reason: reason,
 	}, func(msg proto.WSMessage) error {
 		done <- msg
 		return nil
@@ -173,6 +179,33 @@ func (h *nodeHarness) call(callID, leaseID, tool string) proto.WSMessage {
 		LeaseID: leaseID, Device: "mac1", Resource: "echo", Tool: tool,
 		Params: json.RawMessage(`{"k":"v"}`),
 	})
+}
+
+func TestReclaimAfterLeaseReleaseStillCleansResources(t *testing.T) {
+	h := newNodeHarness(t, t.TempDir())
+	h.grant("L1", "echo", 0, 1)
+	h.n.applyLease(proto.WSMessage{Type: proto.WSLeaseUpdate, Op: "release", Lease: &proto.LeaseWire{
+		ID: "L1", Device: "mac1", Seq: 2,
+	}})
+
+	res := h.runReclaim("L1", nil, proto.ReclaimRelease, []string{"echo"})
+	if res.Status != proto.ReclaimOK {
+		t.Fatalf("reclaim status=%s err=%s, want ok", res.Status, res.Error)
+	}
+	if got := h.up.cleanupCalls(); len(got) != 1 || got[0] != "L1/echo" {
+		t.Fatalf("cleanup calls=%v, want [L1/echo] after lease release", got)
+	}
+}
+
+func TestReclaimWithoutLeaseAndResourceListQuarantines(t *testing.T) {
+	h := newNodeHarness(t, t.TempDir())
+	res := h.runReclaim("missing", nil, proto.ReclaimExpired)
+	if res.Status != proto.ReclaimQuarantine {
+		t.Fatalf("reclaim status=%s err=%s, want quarantined without lease resources", res.Status, res.Error)
+	}
+	if res.Error == "" {
+		t.Fatal("quarantined reclaim must explain missing lease resource list")
+	}
 }
 
 func TestRunClearPreservesOperation(t *testing.T) {
@@ -299,7 +332,7 @@ func TestReclaimWaitsInflightThenCompletes(t *testing.T) {
 	}
 
 	rec := make(chan proto.WSMessage, 1)
-	go h.n.runReclaim(proto.WSMessage{Type: proto.WSReclaim, LeaseID: "L1", Device: "mac1", Reason: proto.ReclaimExpired},
+	go h.n.runReclaim(proto.WSMessage{Type: proto.WSReclaim, LeaseID: "L1", Device: "mac1", LeaseResources: []string{"echo"}, Reason: proto.ReclaimExpired},
 		func(msg proto.WSMessage) error { rec <- msg; return nil })
 
 	h.up.releaseHold()
