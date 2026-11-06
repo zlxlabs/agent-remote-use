@@ -34,8 +34,10 @@ func currentLocked() (bool, error) {
 	if returnLength < 20 || buffer == nil {
 		return false, errors.New("wts session info ex: short read")
 	}
-	base := unsafe.Pointer(buffer)
-	state := *(*uint32)(unsafe.Add(base, 12))
-	flags := *(*uint32)(unsafe.Add(base, 16))
+	raw := unsafe.Slice(buffer, int(returnLength))
+	state, flags, err := parseWTSInfoEx(raw, sid)
+	if err != nil {
+		return false, err
+	}
 	return isLockedWTS(state, flags), nil
 }
