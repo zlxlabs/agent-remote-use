@@ -62,3 +62,10 @@
 - 本段结论：按新真机对照，移除 darwin 下 `/bin/zsh -c` 包装；三平台测试现在要求直接以真实路径启动二进制，macOS 断言在旧实现上按命令/参数差异转红，修复后通过。
 - 关键决策与已否决方案：以本轮 `launchd` 对照结果覆盖上一轮推断；zsh wrapper 不仅无效，带 session 时未通过，不保留兼容分支。
 - 下一步唯一动作：让 `ResolveBin` 对显式和自动发现的可执行路径返回 `EvalSymlinks` 解析后的真实路径。
+
+## 2026-11-06 agent-desktop 真实路径
+
+- 当前阶段：implementing
+- 本段结论：`ResolveBin` 对显式配置路径和自动发现路径均返回 `filepath.EvalSymlinks` 结果；节点执行和 `aru node doctor` 共用该路径，新增两个软链断言测试通过。
+- 关键决策与已否决方案：解析失败直接上抛，不继续使用软链别名；权限归属以实际二进制路径为准。
+- 下一步唯一动作：让 darwin 实际 argv 不带 `--session`，并保留其他平台参数。
