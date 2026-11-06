@@ -11,6 +11,82 @@ import (
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
 
+func TestDeviceAllowsResourceMatrix(t *testing.T) {
+	h := startGateway(t)
+	cases := []struct {
+		name        string
+		status      string
+		desktopOnly bool
+		resource    string
+		want        bool
+	}{
+		{name: "online browser", status: proto.DeviceOnline, resource: "browser:work", want: true},
+		{name: "online desktop", status: proto.DeviceOnline, resource: "desktop", want: true},
+		{name: "online exec", status: proto.DeviceOnline, resource: "exec", want: true},
+		{name: "tool unavailable browser", status: proto.DeviceToolUnavailable, desktopOnly: true, resource: "browser:work", want: true},
+		{name: "tool unavailable desktop", status: proto.DeviceToolUnavailable, desktopOnly: true, resource: "desktop"},
+		{name: "tool unavailable exec", status: proto.DeviceToolUnavailable, desktopOnly: true, resource: "exec"},
+		{name: "tool unavailable other", status: proto.DeviceToolUnavailable, desktopOnly: true, resource: "echo"},
+		{name: "permission missing browser", status: proto.DevicePermissionMissing, desktopOnly: true, resource: "browser:work", want: true},
+		{name: "permission missing desktop", status: proto.DevicePermissionMissing, desktopOnly: true, resource: "desktop"},
+		{name: "offline stale desktop-only", status: proto.DeviceOffline, desktopOnly: true, resource: "browser:work"},
+		{name: "disabled stale desktop-only", status: proto.DeviceDisabled, desktopOnly: true, resource: "browser:work"},
+		{name: "locked stale desktop-only", status: proto.DeviceLocked, desktopOnly: true, resource: "browser:work"},
+		{name: "tool unavailable flag false", status: proto.DeviceToolUnavailable, resource: "browser:work"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h.g.mu.Lock()
+			h.g.desktopOnly["mac1"] = tc.desktopOnly
+			got := h.g.deviceAllowsResource(&deviceRow{Name: "mac1", Status: tc.status}, tc.resource)
+			h.g.mu.Unlock()
+			if got != tc.want {
+				t.Fatalf("deviceAllowsResource(status=%q, desktop_only=%t, resource=%q)=%t want %t", tc.status, tc.desktopOnly, tc.resource, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestQueueRechecksDesktopOnlyResources(t *testing.T) {
+	h := startGateway(t)
+	h.addDevice(t, "mac1")
+	agent := h.createAgent(t, "mac1:desktop", "mac1:browser:work")
+	var tokenID string
+	if err := h.g.db.QueryRow(`SELECT id FROM tokens WHERE hash = ?`, hashToken(agent)).Scan(&tokenID); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.g.applyDeviceStatus("mac1", proto.DeviceToolUnavailable, "surface_read", true); err != nil {
+		t.Fatal(err)
+	}
+
+	desktop := &queueEntry{device: "mac1", tokenID: tokenID, wants: []string{"desktop"}, ttl: time.Minute, ch: make(chan queueResult, 1)}
+	h.g.mu.Lock()
+	h.g.enqueueLocked(desktop)
+	_, err := h.g.pumpLocked(h.g.clock.Now(), "mac1")
+	h.g.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result := <-desktop.ch; !proto.Is(result.err, proto.DEVICE_UNAVAILABLE) {
+		t.Fatalf("queued desktop result=%+v, want DEVICE_UNAVAILABLE", result)
+	}
+
+	browser := &queueEntry{device: "mac1", tokenID: tokenID, wants: []string{"browser:work"}, ttl: time.Minute, ch: make(chan queueResult, 1)}
+	h.g.mu.Lock()
+	h.g.enqueueLocked(browser)
+	granted, err := h.g.pumpLocked(h.g.clock.Now(), "mac1")
+	h.g.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(granted) != 1 || granted[0] == nil {
+		t.Fatalf("queued browser grant=%v, want one lease", granted)
+	}
+	if result := <-browser.ch; result.err != nil || result.l == nil {
+		t.Fatalf("queued browser result=%+v, want granted lease", result)
+	}
+}
+
 func TestDeviceStatusFromNode(t *testing.T) {
 	h := startGateway(t)
 	nodeTok := h.addDevice(t, "mac1")

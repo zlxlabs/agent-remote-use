@@ -149,6 +149,7 @@ func (g *Gateway) handleWS(w http.ResponseWriter, r *http.Request) {
 	old := g.conns[id.device]
 	g.conns[id.device] = sess
 	g.resourceAdapters[id.device] = hello.ResourceAdapters
+	g.desktopOnly[id.device] = false
 	g.leaseSeqs[id.device] = 0
 	leases, _ := g.loadActiveLeases()
 	g.mu.Unlock()
@@ -204,7 +205,7 @@ func (g *Gateway) readLoop(ctx context.Context, sess *wsSession) {
 			go g.handleWebBridgeLost(sess.device, msg)
 		}
 		if msg.Type == proto.WSDeviceStatus {
-			if err := g.applyDeviceStatus(sess.device, msg.Status, msg.Reason); err != nil {
+			if err := g.applyDeviceStatus(sess.device, msg.Status, msg.Reason, msg.DesktopOnly); err != nil {
 				proto.Log("-", "-", sess.device, "device_status: "+err.Error())
 			}
 		}
@@ -265,6 +266,7 @@ func (g *Gateway) dropConn(device string, sess *wsSession) {
 	g.mu.Lock()
 	if g.conns[device] == sess {
 		delete(g.conns, device)
+		g.desktopOnly[device] = false
 		_ = g.markOffline(device)
 	}
 	g.mu.Unlock()

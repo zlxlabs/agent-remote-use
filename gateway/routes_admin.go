@@ -73,7 +73,15 @@ func handleLeaseRevoke(g *Gateway, _ *identity, w http.ResponseWriter, r *http.R
 		writeErr(w, err)
 		return
 	}
-	online = dev.Status == proto.DeviceOnline
+	g.mu.Lock()
+	online = true
+	for _, resource := range lease.ActiveResources(l) {
+		if !g.deviceAllowsResource(dev, resource) {
+			online = false
+			break
+		}
+	}
+	g.mu.Unlock()
 	if online {
 		g.startReclaim(l, proto.ReclaimRevoke, nil)
 	}

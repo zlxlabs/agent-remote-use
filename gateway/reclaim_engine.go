@@ -393,19 +393,20 @@ func (g *Gateway) clearTargetsForDevice(device string) ([]clearTarget, bool, err
 	if err != nil {
 		return nil, false, err
 	}
-	if dev.Status != proto.DeviceOnline {
-		return nil, false, nil
-	}
 	states, err := g.loadResourceStates()
 	if err != nil {
 		return nil, false, err
 	}
 	var targets []clearTarget
+	g.mu.Lock()
 	for _, s := range states {
 		if s.Device != device {
 			continue
 		}
 		if s.State != lease.StateQuarantined && s.State != lease.StateDraining {
+			continue
+		}
+		if !g.deviceAllowsResource(dev, s.Resource) {
 			continue
 		}
 		t := clearTarget{resource: s.Resource}
@@ -417,7 +418,9 @@ func (g *Gateway) clearTargetsForDevice(device string) ([]clearTarget, bool, err
 		}
 		targets = append(targets, t)
 	}
-	return targets, true, nil
+	available := dev.Status == proto.DeviceOnline || len(targets) > 0
+	g.mu.Unlock()
+	return targets, available, nil
 }
 
 // lastLeaseForResource 查设备上某资源最近一次被哪个租约持有（清理会话引用）。

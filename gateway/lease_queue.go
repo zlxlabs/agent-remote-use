@@ -58,8 +58,13 @@ func (g *Gateway) tryGrantLocked(now time.Time, e *queueEntry) (*lease.Lease, er
 	if err != nil {
 		return nil, proto.NewError(proto.BUSY, "queue wait: "+err.Error())
 	}
-	if dev.Status != proto.DeviceOnline {
-		return nil, proto.NewError(proto.BUSY, "device offline")
+	for _, resource := range e.wants {
+		if !g.deviceAllowsResource(dev, resource) {
+			if g.desktopOnly[dev.Name] {
+				return nil, proto.NewError(proto.DEVICE_UNAVAILABLE, "device unavailable for queued resources")
+			}
+			return nil, proto.NewError(proto.BUSY, "device offline")
+		}
 	}
 	holdings, err := g.loadHoldings()
 	if err != nil {
