@@ -124,6 +124,29 @@ Windows 安装 ego 需要管理员权限。断开的会话中 UAC 提示框不�
 
 桌面探活失败时，`browser:*` 仍可用，但 `desktop` 与 `exec` 不可用；节点桌面会话不可用时，所有资源都不可用。
 
+## 本机 Agent 接入
+
+本机 Agent 默认走 CLI 加技能，不注册 MCP：MCP 的工具定义每次会话都进上下文，也会诱导 Agent 优先走远程；CLI 只在技能触发时才用。MCP 留给不能跑命令行的客户端。
+
+为 Agent 单独建令牌（见「建设备和令牌」），把连接参数写进仅 Agent 可读的 `~/.config/aru/agent.env`（0600，目录 0700），只含两行：
+
+```sh
+ARU_GATEWAY=http://<gateway-ip>:8080
+ARU_TOKEN=<agent-token>
+```
+
+再装 `~/.local/bin/aru` 包装脚本，`set -a` 后 source 环境再 `exec` 真实二进制，令牌不进命令行参数：
+
+```sh
+#!/bin/sh
+set -a
+. "$HOME/.config/aru/agent.env"
+set +a
+exec /usr/local/bin/aru "$@"
+```
+
+技能安装：把仓库中的 `skills/aru` 链接或复制到 Agent 的技能目录，例如 `ln -s <aru仓库>/skills/aru <agent技能目录>/aru`；技能未触发时 aru 不占上下文。
+
 ## 验证：第一次申请、调用和归还
 
 节点运行并连上网关后，在 Agent 终端设置 `ARU_GATEWAY` 和专用 `ARU_TOKEN`，执行 `aru lease acquire --device mac1 --desktop` 申请桌面租约。
