@@ -4,11 +4,13 @@ package exec
 
 import (
 	"errors"
+	"os/exec"
 	"runtime"
 	"testing"
 	"time"
 
 	execdecl "github.com/zlxlabs/agent-remote-use/adapter/exec/decl"
+	"github.com/zlxlabs/agent-remote-use/proto"
 )
 
 type fakeProcStarter struct {
@@ -39,11 +41,35 @@ func (s *fakeProcStarter) cleanup() error {
 }
 func (s *fakeProcStarter) retainForLease() bool { s.retained = true; return true }
 
+type gateStarter struct {
+	fakeProcStarter
+	reached     chan struct{}
+	startGate   chan struct{}
+	cleanupGate chan struct{}
+}
+
+func (s *gateStarter) afterStart(cmd *exec.Cmd) error {
+	if s.reached != nil {
+		s.reached <- struct{}{}
+	}
+	if s.startGate != nil {
+		<-s.startGate
+	}
+	return s.posixProcStarter.afterStart(cmd)
+}
+
+func (s *gateStarter) cleanup() error {
+	if s.cleanupGate != nil {
+		<-s.cleanupGate
+	}
+	return s.fakeProcStarter.cleanup()
+}
+
 func TestExecProcStarterLifecycle(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		run  func(*testing.T)
-	}{{"normal/multiple", normalAndMultipleJobs}, {"timeout", timeoutKillsNow}, {"cancel", cancelKillsNow}, {"wait timeout/close once", waitTimeoutClosesOnce}} {
+	}{{"normal/multiple", normalAndMultipleJobs}, {"timeout", timeoutKillsNow}, {"cancel", cancelKillsNow}, {"cleanup failure retained until recleanup", cleanupFailureRetainedUntilRecleanup}, {"late registration taken over by cleanup", cleanupClaimsBeforeLateRegistration}, {"concurrent cleanup joins same result", concurrentCleanupJoinsSameResult}, {"late refusal failure surfaces", cleanupSurfacesLateRefusalFailure}} {
 		t.Run(tc.name, tc.run)
 	}
 }
@@ -57,6 +83,8 @@ func normalAndMultipleJobs(t *testing.T) {
 	must(t, a.CleanupSession("L", "exec"))
 	counts(t, one, 1, 1, 1)
 	counts(t, two, 1, 1, 1)
+	must(t, a.CleanupSession("L", "exec")) // 再清是空成功，不得触发第二次 cleanup
+	counts(t, one, 1, 1, 1)
 }
 func timeoutKillsNow(t *testing.T) {
 	s := &fakeProcStarter{}
@@ -75,13 +103,87 @@ func cancelKillsNow(t *testing.T) {
 	counts(t, s, 1, 0, 0)
 	must(t, a.CleanupSession("L", "exec"))
 }
-func waitTimeoutClosesOnce(t *testing.T) {
+
+func cleanupFailureRetainedUntilRecleanup(t *testing.T) {
 	s := &fakeProcStarter{cleanupErr: errors.New("wait timeout")}
 	a := starterAdapter(t, s)
 	runCall(a, []string{"true"}, time.Second)
 	mustIs(t, a.CleanupSession("L", "exec"), s.cleanupErr)
-	must(t, a.CleanupSession("L", "exec"))
-	counts(t, s, 1, 1, 1)
+	mustIs(t, a.CleanupSession("L", "exec"), s.cleanupErr)
+	counts(t, s, 1, 2, 2)
+}
+
+// 契约（#39 第一条）：清理认领先于启动登记时须等启动窗口内 run 落地：迟到 starter 被拒登记
+// 并由本调用自行终止，清理确认其结束后才返回、调用 LEASE_EXPIRED 失败；改坏互斥交接会红。
+func cleanupClaimsBeforeLateRegistration(t *testing.T) {
+	s := &gateStarter{reached: make(chan struct{}), startGate: make(chan struct{})}
+	a := New(t.TempDir())
+	a.starterFactory = func() (procStarter, error) { return s, nil }
+	t.Cleanup(func() { _ = exec.Command("pkill", "-f", "sleep 424242").Run() })
+	invoke, cleanedUp := make(chan error, 1), make(chan error, 1)
+	go func() { invoke <- runCall(a, []string{"sleep", "424242"}, time.Minute) }()
+	<-s.reached // afterStart 已入，认领计数必已递增
+	go func() { cleanedUp <- a.CleanupSession("L", "exec") }()
+	select {
+	case err := <-cleanedUp:
+		t.Fatalf("cleanup returned before the late registration resolved: %v", err)
+	case <-time.After(200 * time.Millisecond):
+	}
+	close(s.startGate)
+	must(t, <-cleanedUp)
+	if err := <-invoke; !proto.Is(err, proto.LEASE_EXPIRED) {
+		t.Fatalf("late call err=%v want LEASE_EXPIRED", err)
+	}
+	counts(t, &s.fakeProcStarter, 1, 1, 1)
+	if left := func() int { a.mu.Lock(); defer a.mu.Unlock(); return len(a.running) }(); left != 0 {
+		t.Fatalf("leftover registrations after cleanup: %d", left)
+	}
+}
+
+func concurrentCleanupJoinsSameResult(t *testing.T) {
+	s := &gateStarter{cleanupGate: make(chan struct{}), fakeProcStarter: fakeProcStarter{cleanupErr: errors.New("job wait timeout")}}
+	a := New(t.TempDir())
+	a.starterFactory = func() (procStarter, error) { return s, nil }
+	must(t, runCall(a, []string{"true"}, time.Second))
+	first, second := make(chan error, 1), make(chan error, 1)
+	go func() { first <- a.CleanupSession("L", "exec") }()
+	notDone(t, first, "first cleanup")
+	go func() { second <- a.CleanupSession("L", "exec") }()
+	notDone(t, second, "second cleanup")
+	close(s.cleanupGate)
+	mustIs(t, <-first, s.cleanupErr)
+	mustIs(t, <-second, s.cleanupErr)
+	counts(t, &s.fakeProcStarter, 1, 1, 1)
+}
+
+func notDone(t *testing.T, errCh chan error, what string) {
+	t.Helper()
+	select {
+	case err := <-errCh:
+		t.Fatalf("%s returned while still blocked: %v", what, err)
+	case <-time.After(200 * time.Millisecond):
+	}
+}
+
+// 契约：迟到 starter 终止失败浮出为清理失败，并发等待方拿同一错误，失败保留重执行；改坏收尾会红。
+func cleanupSurfacesLateRefusalFailure(t *testing.T) {
+	s := &gateStarter{reached: make(chan struct{}), startGate: make(chan struct{}), fakeProcStarter: fakeProcStarter{cleanupErr: errors.New("late kill failed")}}
+	a := New(t.TempDir())
+	a.starterFactory = func() (procStarter, error) { return s, nil }
+	t.Cleanup(func() { _ = exec.Command("pkill", "-f", "sleep 424243").Run() })
+	first, second := make(chan error, 1), make(chan error, 1)
+	go func() { _ = runCall(a, []string{"sleep", "424243"}, time.Minute) }()
+	<-s.reached
+	go func() { first <- a.CleanupSession("L", "exec") }()
+	go func() { second <- a.CleanupSession("L", "exec") }()
+	notDone(t, first, "first cleanup") // 等两个认领/join 落地再关闸，保证迟到时序
+	close(s.startGate)
+	for _, ch := range []chan error{first, second} {
+		mustIs(t, <-ch, s.cleanupErr)
+	}
+	counts(t, &s.fakeProcStarter, 1, 2, 2)
+	mustIs(t, a.CleanupSession("L", "exec"), s.cleanupErr)
+	counts(t, &s.fakeProcStarter, 1, 3, 3)
 }
 func starterAdapter(t *testing.T, ss ...*fakeProcStarter) *Adapter {
 	t.Helper()

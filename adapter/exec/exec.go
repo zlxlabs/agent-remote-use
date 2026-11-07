@@ -24,10 +24,28 @@ import (
 type Adapter struct {
 	DataDir string
 
-	starterFactory func() (procStarter, error)
-	mu             sync.Mutex
-	running        map[string]*runningProc
-	leaseStarters  map[string][]procStarter
+	starterFactory  func() (procStarter, error)
+	mu              sync.Mutex
+	running         map[string]*runningProc
+	leaseLifecycles map[string]*leaseLifecycle
+}
+
+// 租约清理阶段：open 收登记；→cleaning 拒新登记；→done 失败保留待重执行。
+const (
+	lifecycleOpen = iota
+	lifecycleCleaning
+	lifecycleDone
+)
+
+// leaseLifecycle 是每租约的进程清理所有权记录：登记与认领同锁互斥转换阶段（open 收登记；
+// →cleaning 拒新登记；→done 失败保留待重执行），inflight 计数启动窗口内的 run。
+type leaseLifecycle struct {
+	state    int
+	starters []procStarter
+	inflight int
+	done     chan struct{}
+	err      error
+	cond     *sync.Cond
 }
 
 type procStarter interface {
@@ -54,10 +72,10 @@ const stdioGrace = 2 * time.Second
 
 func New(dataDir string) *Adapter {
 	return &Adapter{
-		DataDir:        dataDir,
-		starterFactory: func() (procStarter, error) { return newProcStarter() },
-		running:        make(map[string]*runningProc),
-		leaseStarters:  make(map[string][]procStarter),
+		DataDir:         dataDir,
+		starterFactory:  func() (procStarter, error) { return newProcStarter() },
+		running:         make(map[string]*runningProc),
+		leaseLifecycles: make(map[string]*leaseLifecycle),
 	}
 }
 
@@ -76,9 +94,7 @@ func (a *Adapter) CancelCall(dispatchID string) bool {
 	return true
 }
 
-// CleanupSession 实现 SessionCleaner：终止该租约名下的进程树并清理保留的 Job。
-// 进程已自行结束（或节点重启后内存无记录）时为 no-op——节点重启后的残留
-// 由回收序列的 terminateLeaseProcs 按 lease.json 终止（Linux）。
+// CleanupSession 终止租约名下进程树并清理保留 Job；并发等同一轮 done 拿同一结果，失败保留重执行。
 func (a *Adapter) CleanupSession(leaseID, resource string) error {
 	a.mu.Lock()
 	var targets []*runningProc
@@ -87,17 +103,79 @@ func (a *Adapter) CleanupSession(leaseID, resource string) error {
 			targets = append(targets, p)
 		}
 	}
-	starters := a.leaseStarters[leaseID]
-	delete(a.leaseStarters, leaseID)
+	rec := a.leaseLifecycles[leaseID]
+	var join chan struct{}
+	if rec != nil {
+		if rec.state == lifecycleCleaning {
+			join = rec.done
+		} else {
+			rec.state, rec.err, rec.done = lifecycleCleaning, nil, make(chan struct{})
+		}
+	}
 	a.mu.Unlock()
 	for _, p := range targets {
 		p.cancel()
 	}
-	var cleanupErr error
-	for _, starter := range starters {
-		cleanupErr = errors.Join(cleanupErr, starter.cleanup())
+	if rec == nil {
+		return nil
 	}
-	return cleanupErr
+	if join != nil {
+		<-join
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		return rec.err
+	}
+	var cleanupErr error
+	a.mu.Lock()
+	// 一轮只取一批：认领后登记已被拒绝，失败回填留给下一次显式清理。
+	processed := false
+	for {
+		for (processed || len(rec.starters) == 0) && rec.inflight > 0 {
+			rec.cond.Wait()
+		}
+		if processed || len(rec.starters) == 0 {
+			break
+		}
+		processed = true
+		batch := rec.starters
+		rec.starters = nil
+		a.mu.Unlock()
+		for _, starter := range batch {
+			cleanupErr = errors.Join(cleanupErr, starter.cleanup())
+		}
+		a.mu.Lock()
+		if cleanupErr != nil {
+			rec.starters = append(batch, rec.starters...) // 失败保留，下一次显式清理重执行
+		}
+	}
+	result := errors.Join(rec.err, cleanupErr) // 并入迟到拒绝路径的错误；覆盖会把迟到终止失败静默成成功
+	rec.err, rec.state = result, lifecycleDone
+	close(rec.done)
+	if result == nil {
+		delete(a.leaseLifecycles, leaseID)
+	}
+	a.mu.Unlock()
+	return result
+}
+
+// beginLeaseRun 在 cmd.Start 前把「已 Start 未登记」记入租约记录，清理认领据此等启动窗口内的 run 落地。
+func (a *Adapter) beginLeaseRun(leaseID string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	rec := a.leaseLifecycles[leaseID]
+	if rec == nil {
+		rec = &leaseLifecycle{cond: sync.NewCond(&a.mu)}
+		a.leaseLifecycles[leaseID] = rec
+	}
+	rec.inflight++
+}
+
+func (a *Adapter) endLeaseRun(leaseID string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	rec := a.leaseLifecycles[leaseID]
+	rec.inflight--
+	rec.cond.Broadcast()
 }
 
 func (a *Adapter) Invoke(tool string, params []byte) ([]byte, error) {
@@ -198,10 +276,12 @@ func (a *Adapter) run(p *execdecl.Internal, timeout time.Duration) ([]byte, erro
 	}
 	rp := &runningProc{leaseID: p.LeaseID, cancel: terminate, done: make(chan struct{})}
 
+	a.beginLeaseRun(p.LeaseID)
 	if err := cmd.Start(); err != nil {
 		stdoutChildW.Close()
 		stderrChildW.Close()
 		closeReadEnds()
+		a.endLeaseRun(p.LeaseID)
 		return nil, proto.NewError(proto.INTERNAL, "start process: "+err.Error())
 	}
 	// 父进程侧写端即关：子进程持自己继承的 fd。
@@ -221,19 +301,41 @@ func (a *Adapter) run(p *execdecl.Internal, timeout time.Duration) ([]byte, erro
 		terminate()
 		closeReadEnds()
 		copiers.Wait()
+		a.endLeaseRun(p.LeaseID)
 		return nil, err
 	}
-	if starter.retainForLease() {
-		a.mu.Lock()
-		a.leaseStarters[p.LeaseID] = append(a.leaseStarters[p.LeaseID], starter)
-		a.mu.Unlock()
-	}
-	a.writeLeaseProc(p.LeaseID, starter)
-	// 登记必须在 Start/afterStart 之后：CancelCall 只在登记后才会触发
-	// terminate，此时 procStarter 的 PID 已就绪，无跨 goroutine 竞态。
+	// 登记在 Start/afterStart 之后（PID 已就绪）；与清理认领互斥：迟到登记被拒并由本调用终止；retain 先行。
+	retained := starter.retainForLease()
 	a.mu.Lock()
+	rec := a.leaseLifecycles[p.LeaseID]
+	if rec.state != lifecycleOpen {
+		a.mu.Unlock()
+		cleanupErr := starter.cleanup()
+		a.mu.Lock()
+		if cleanupErr != nil {
+			rec.err = errors.Join(rec.err, cleanupErr)
+			rec.starters = append(rec.starters, starter)
+		}
+		a.mu.Unlock()
+		a.endLeaseRun(p.LeaseID)
+		closeReadEnds()
+		copiers.Wait()
+		_ = stdoutW.close()
+		_ = stderrW.close()
+		if cleanupErr != nil {
+			return nil, proto.NewError(proto.INTERNAL, "exec starter cleanup after lease cleanup started: "+cleanupErr.Error())
+		}
+		return nil, proto.NewError(proto.LEASE_EXPIRED, "exec call aborted: lease cleanup already started")
+	}
+	if retained {
+		rec.starters = append(rec.starters, starter)
+	}
 	a.running[p.DispatchID] = rp
+	rec.inflight--
+	rec.cond.Broadcast()
 	a.mu.Unlock()
+	// 拒绝路径不写 lease.json：进程已终止，残留 PID 会被回收误判 PID 复用。
+	a.writeLeaseProc(p.LeaseID, starter)
 
 	waitCh := make(chan error, 1)
 	go func() { waitCh <- cmd.Wait() }()
