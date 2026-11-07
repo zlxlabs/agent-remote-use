@@ -461,6 +461,10 @@ func (g *Gateway) dispatchClearWithOp(device string, targets []clearTarget, op s
 	if err := sess.write(msg); err != nil {
 		g.unregisterReclaimInFlight(device, resources)
 		proto.Log("-", leaseID, device, "clear dispatch: "+err.Error())
+		// 写失败即未送达：与 sess==nil 同语义报不可达，由调用方跳过并列出。
+		// 报 pending 等于宣称节点会回执，消息实际已静默丢弃，隔离资源
+		// 不再有恢复触发点。
+		return false
 	}
 	return true
 }

@@ -420,26 +420,10 @@ func (a *Adapter) monitor() {
 				}
 			}
 			// 重启失败不退出 monitor：下一轮探活继续尝试，失败写日志，
-			// 否则该 profile 永远无法恢复。
-			if err := a.startProcess(); err != nil {
-				proto.Log("-", "-", a.cfg.Profile.Name, "WebBridge restart failed: "+err.Error())
-				a.mu.Lock()
-				a.lastError = err
-				a.mu.Unlock()
+			// 否则该 profile 永远无法恢复。OnLost 已在 startMu 外完成。
+			if err := a.restartProcess(); err != nil {
 				continue
 			}
-			if err := a.waitReady(); err != nil {
-				_ = a.stopProcess()
-				proto.Log("-", "-", a.cfg.Profile.Name, "WebBridge restart health check failed: "+err.Error())
-				a.mu.Lock()
-				a.lastError = err
-				a.mu.Unlock()
-				continue
-			}
-			a.mu.Lock()
-			a.started = true
-			a.lastError = nil
-			a.mu.Unlock()
 		default:
 		}
 		if err := a.probeDaemon(); err != nil {
@@ -452,6 +436,35 @@ func (a *Adapter) monitor() {
 		a.lastError = nil
 		a.mu.Unlock()
 	}
+}
+
+// restartProcess 在 startMu 内完成拉起与探活，让 Start/Health/Invoke 等到
+// 重启定局再读 started/lastError。OnLost 必须在锁外调用，否则回收路径
+// 再进 Health/Start 会死锁。Close 不持 startMu，可与重启并发。锁顺序
+// startMu → mu。
+func (a *Adapter) restartProcess() error {
+	a.startMu.Lock()
+	defer a.startMu.Unlock()
+	if err := a.startProcess(); err != nil {
+		proto.Log("-", "-", a.cfg.Profile.Name, "WebBridge restart failed: "+err.Error())
+		a.mu.Lock()
+		a.lastError = err
+		a.mu.Unlock()
+		return err
+	}
+	if err := a.waitReady(); err != nil {
+		_ = a.stopProcess()
+		proto.Log("-", "-", a.cfg.Profile.Name, "WebBridge restart health check failed: "+err.Error())
+		a.mu.Lock()
+		a.lastError = err
+		a.mu.Unlock()
+		return err
+	}
+	a.mu.Lock()
+	a.started = true
+	a.lastError = nil
+	a.mu.Unlock()
+	return nil
 }
 
 func (a *Adapter) Close() error {
