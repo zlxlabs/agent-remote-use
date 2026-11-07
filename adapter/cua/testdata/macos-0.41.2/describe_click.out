@@ -1,0 +1,135 @@
+name: click
+
+description:
+Click a target pid. Prefer `element_token` (from get_window_state): it identifies one snapshot element, works on backgrounded, minimized or off-Space windows, and moves no cursor or focus. Use `x, y` only for canvas / video / WebGL / custom-drawn surfaces missing from the AX tree.
+
+- element_token: AX action path. Tokens are scoped to (pid, window_id) and stale once the window is snapshotted again.
+- x, y: window-local pixels of the get_window_state screenshot, sent as CGEvent mouse events. Needs a visible window. `modifier` takes cmd/shift/option/ctrl.
+
+`button` defaults to left; on the AX path "right" maps to AXShowMenu and "middle" falls back to a pixel click at the element center. `action`: press (default), show_menu, pick, confirm, cancel, open, show_alternate_ui, show_default_ui; an element listing showalternateui reveals its hover-only controls with show_alternate_ui, in the background and without the pointer. `from_zoom:true` translates zoom-image pixels after a `zoom` call. Pressing a popup button opens its menu and leaves it open until an item is chosen or it is dismissed; in the background the user's front window keeps key focus meanwhile. To choose an option in one call use `set_value`. In the background a web `<select>` (Chrome, Electron) is not opened, because its menu would raise the browser window: the click is refused with `select_menu_would_raise_window`; use `set_value`.
+
+input_schema:
+{
+  "additionalProperties": false,
+  "properties": {
+    "action": {
+      "description": "AX action: press (default), show_menu, pick, confirm, cancel, open, show_alternate_ui, show_default_ui. show_alternate_ui reveals hover-only controls on an element that lists it, without the pointer.",
+      "type": "string"
+    },
+    "button": {
+      "description": "Mouse button. Default left.",
+      "enum": [
+        "left",
+        "right",
+        "middle"
+      ],
+      "type": "string"
+    },
+    "capture_id": {
+      "description": "Optional capture ID from get_window_state or get_desktop_state. With x,y it is consumed atomically; stale or mismatched captures are refused.",
+      "type": "string"
+    },
+    "count": {
+      "description": "Click count (pixel path only). Default 1.",
+      "type": "integer"
+    },
+    "debug_image_out": {
+      "description": "Write a screenshot with a crosshair at (x, y) to this path. Needs window_id; not with from_zoom.",
+      "type": "string"
+    },
+    "delivery_mode": {
+      "description": "Default \"background\" (no fronting). \"foreground\" briefly fronts the window, acts, then restores the prior app; needs window_id and is required for modified clicks. Escalate in order: AX element_token, background pixel, foreground, checking state between rungs; a click has no read-back except list-row selection.",
+      "enum": [
+        "background",
+        "foreground"
+      ],
+      "type": "string"
+    },
+    "element_token": {
+      "description": "Element handle `<snapshot_id>:<row>` from get_window_state: row `[11]` of a read whose snapshot_id is s0000002a is \"s0000002a:11\" (also in `structuredContent.elements[].element_token`). Returns an explicit stale error naming the current snapshots once a newer read supersedes it.",
+      "pattern": "^s[0-9a-f]{8}:[0-9]+$",
+      "type": "string"
+    },
+    "from_zoom": {
+      "description": "x and y are in the last zoom image for this pid.",
+      "type": "boolean"
+    },
+    "modifier": {
+      "description": "Modifier keys: cmd, shift, option/alt, ctrl.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "pid": {
+      "description": "Target process ID. Optional with element_token (it carries the pid).",
+      "type": "integer"
+    },
+    "post_action_wait": {
+      "description": "Whether the result waits for the post-action window-change report (default \"default\": up to 300 ms for a new window, menu, dialog or foreground change). \"none\" returns as soon as the input is delivered and says window changes were not observed; the watch keeps running in the background and a change it sees is reported on the next action's result. Only paths that already observe window changes are affected; for example a right_click that does not watch is unchanged.",
+      "enum": [
+        "default",
+        "none"
+      ],
+      "type": "string"
+    },
+    "scope": {
+      "description": "Default \"window\". \"desktop\": x,y with no pid/window_id are true screen pixels from get_desktop_state.",
+      "enum": [
+        "window",
+        "desktop"
+      ],
+      "type": "string"
+    },
+    "session": {
+      "description": "For multi-call work, prefer a short public session label and repeat it on every call that accepts it.",
+      "type": "string"
+    },
+    "target": {
+      "additionalProperties": true,
+      "description": "Exact window (kind \"window\", with pid and window_id) or desktop (kind \"desktop\", with display_id). \"primary\" is the portable desktop target.",
+      "properties": {
+        "display_id": {
+          "description": "Display id. Required when kind is desktop; use \"primary\".",
+          "type": "string"
+        },
+        "kind": {
+          "description": "window requires pid and window_id; desktop requires display_id.",
+          "enum": [
+            "window",
+            "desktop"
+          ],
+          "type": "string"
+        },
+        "pid": {
+          "description": "Process id. Required when kind is window.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "window_id": {
+          "description": "Window id from list_windows. Required when kind is window.",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "type": "object"
+    },
+    "window_id": {
+      "description": "Target window ID. Omit with element_token.",
+      "type": "integer"
+    },
+    "x": {
+      "description": "X in screenshot pixels (get_window_state PNG, or get_desktop_state PNG for a desktop target).",
+      "type": "number"
+    },
+    "y": {
+      "description": "Y in screenshot pixels from the image selected by target.",
+      "type": "number"
+    }
+  },
+  "required": [],
+  "type": "object"
+}

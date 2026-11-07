@@ -94,6 +94,48 @@ LaunchAgent 必须启动 `aru-node.zsh`，由脚本 `exec aru node`；`exec` 之
 
 需要 `exec` 时才加 `-AllowExec`，并同时给 Agent 令牌声明 `exec`。安装脚本首次启动会读取并删除明文令牌文件，随后用当前用户 DPAPI 保护令牌；安装和节点运行应使用同一 Windows 用户。未签名二进制可能被 SmartScreen 拦截；按组织策略核实来源与校验和后再放行。
 
+## cua-driver 桌面后端（可选）
+
+设备的 desktop 资源默认由上游 agent-desktop 提供；在节点数据目录写 `cua.json` 可切到 cua-driver。同一设备两个桌面后端二选一：`cua.json` 存在时 desktop 由 cua 提供、agent-desktop 不挂载，没有 cua 失败退回 agent-desktop 的路径。上游版本固定为 `cua-driver-rs-v0.41.2`（GitHub tag）；不要用上游 README 的 latest 安装脚本，固定版本便于核对校验和与回滚。已实测平台为 macOS（授权由 `CuaDriver.app` 持有）；守护进程只监听本机端点，节点每次动作执行 `cua-driver call` 短进程连接预启动的守护进程，不开放设备端口。
+
+### Mac
+
+先按上文「Mac 节点」装好 aru 节点（cua 后端不改变 aru-node 的授权要求），再装守护进程。`CuaDriver.app` 持有辅助功能与屏幕录制授权，节点不需要单独申请这两项：
+
+```sh
+CUA_VERSION=0.41.2
+cd "$(mktemp -d)"
+gh release download "cua-driver-rs-v${CUA_VERSION}" --repo trycua/cua \
+  --pattern "cua-driver-rs-${CUA_VERSION}-darwin-arm64.tar.gz" --pattern 'checksums.txt'
+grep -F "cua-driver-rs-${CUA_VERSION}-darwin-arm64.tar.gz" checksums.txt | shasum -a 256 --check -
+tar -tZf "cua-driver-rs-${CUA_VERSION}-darwin-arm64.tar.gz"   # 先看包内布局，确认 CuaDriver.app 及其中 cua-driver 可执行文件的路径
+tar -xzf "cua-driver-rs-${CUA_VERSION}-darwin-arm64.tar.gz"
+ditto "CuaDriver.app" "/Applications/CuaDriver.app"
+codesign --verify "/Applications/CuaDriver.app"
+/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "/Applications/CuaDriver.app"
+mkdir -p ~/.local/bin
+ln -sf "/Applications/CuaDriver.app/Contents/MacOS/cua-driver" ~/.local/bin/cua-driver   # 软链目标以 tar -tZf 看到的包内布局为准
+~/.local/bin/cua-driver telemetry disable
+~/.local/bin/cua-driver permissions grant   # 随后在系统设置里为 CuaDriver 打开辅助功能与屏幕录制
+~/.local/bin/cua-driver permissions status  # 两项都显示已授权再接入节点
+```
+
+升级时下载同一 tag 的新补丁版本要同步更新 `cua.json` 里的 `version`；`cua-driver --version` 输出与 `cua.json` 的 `version` 不一致时设备按 `tool_unavailable` 上报。
+
+### Windows
+
+按上游文档在交互桌面会话预启动 cua-driver 守护进程（安装与启动步骤见 trycua/cua 仓库 `cua-driver-rs-v0.41.2` release 附带说明；本节未在 Windows 实测，以实测后再补充为准）。守护进程与节点必须在同一交互会话，不进 Session 0。
+
+### 节点接入与回退
+
+节点数据目录写 `cua.json`（`bin` 必须绝对路径；`socket` 可选，为本机 Unix 套接字或命名管道路径，缺省用守护进程默认端点；`version` 必填，用于健康检查）：
+
+```json
+{"bin":"/绝对路径/到/cua-driver","version":"0.41.2"}
+```
+
+重启节点（Mac 重新 `launchctl bootstrap`，Windows 重跑安装脚本创建的任务），`aru device tools --device <设备名> --resource desktop` 返回的 `adapter` 应显示 `cua`。回退：删除 `cua.json` 并重启节点，desktop 回到 agent-desktop（需按上文对应平台小节装好 agent-desktop）。
+
 ## WebBridge 配置
 
 在节点的 `<data-dir>/webbridge.json` 创建配置；格式由 `adapter/webbridge` 与 `node/` 代码定义：顶层 `profiles` 数组，每项含必需 `name`、`command`，可选 `port`、`args`、`health_path`、`slots`。每个 profile 使用独立端口和对应的本机 WebBridge/扩展；`health_path` 默认 `/status`。`slots` 缺省为 1（资源名仍是 `browser:<profile>`）；大于 1 时同一守护进程拆成 `browser:<profile>#1` 到 `browser:<profile>#N`（N 最大 16，非法值启动失败），不再登记 `browser:<profile>`。profile 名不能包含 `#`。令牌要逐个授权槽资源，例如 `mac1:browser:work#1,mac1:browser:work#2`；申请时用 `--browser work#1`。槽共用同一份 Chrome 登录态，一个 Agent 登出或改账号会影响所有槽，风险由使用者承担。`find_tab` 带 `active:true` 会借用用户当前标签页。例如：`{"profiles":[{"name":"work","port":10086,"command":"/absolute/path/to/kimi-webbridge","args":["run","--addr","127.0.0.1:{port}"],"health_path":"/status","slots":4}]}`，`args` 里的 `{port}` 由节点替换成该项的 `port`

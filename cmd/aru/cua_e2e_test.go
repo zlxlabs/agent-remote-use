@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -325,4 +326,155 @@ func waitForCondition(t *testing.T, what string, cond func() bool) {
 		time.Sleep(100 * time.Millisecond)
 	}
 	t.Fatalf("condition not reached: %s", what)
+}
+
+const cuaPendingJSON = `{"code":"session_cleanup_pending","cleanup_in_progress":true,"cleanup_complete":false,"failed_hooks":[],"session":"pending"}`
+
+// startCuaCleanupEnv 起网关、设备、节点（cua.json 指向假 cua CLI）。假 CLI
+// 形状来自真实 CLI 固定版本（--version、call 子命令，其余子命令拒绝）；
+// endSessionSnippet 是 end_session 分支的 shell 逻辑（$c 为调用计数）。
+// 返回网关地址、管理员/Agent 令牌、节点目录与 argv 录制文件。
+func startCuaCleanupEnv(t *testing.T, endSessionSnippet string) (gwURL, admin, agent, nodeDir, argvFile, countFile string) {
+	t.Helper()
+	dir := t.TempDir()
+	admin = strings.TrimSpace(string(runCLI(t, aruBin, "gateway", "init", "--data-dir", dir)))
+	if admin == "" {
+		t.Fatal("empty admin token")
+	}
+	gw := exec.Command(aruBin, "gateway", "run", "--listen", "127.0.0.1:0", "--data-dir", dir)
+	gwURL = "http://" + startAndWait(t, gw, "listening on ")
+
+	agentRaw := runCLI(t, aruBin, "admin", "token", "create", "--kind", "agent", "--user", "u1", "--resources", "mac1:desktop", "--gateway", gwURL, "--token", admin)
+	var agentOut struct {
+		Token string `json:"token"`
+	}
+	if err := json.Unmarshal([]byte(agentRaw), &agentOut); err != nil {
+		t.Fatal(err, string(agentRaw))
+	}
+	agent = agentOut.Token
+	devRaw := runCLI(t, aruBin, "admin", "device", "add", "--name", "mac1", "--gateway", gwURL, "--token", admin)
+	var devOut struct {
+		Token string `json:"token"`
+	}
+	if err := json.Unmarshal([]byte(devRaw), &devOut); err != nil {
+		t.Fatal(err, string(devRaw))
+	}
+
+	fakeDir := t.TempDir()
+	fakeBin := filepath.Join(fakeDir, "cua-driver")
+	argvFile = filepath.Join(fakeDir, "argv.bin")
+	countFile = filepath.Join(fakeDir, "end_session_count")
+	script := "#!/bin/sh\n" +
+		"if [ \"$1\" = \"--version\" ]; then echo \"cua-driver 0.41.2 (fake for tests)\"; exit 0; fi\n" +
+		"if [ \"$1\" != \"call\" ]; then echo \"unknown subcommand $1\" >&2; exit 64; fi\n" +
+		"printf '%s\\0' \"$@\" >> \"" + argvFile + "\"\n" +
+		"if [ \"$2\" = \"end_session\" ]; then\n" +
+		"  c=$(cat \"" + countFile + "\" 2>/dev/null || echo 0); c=$((c+1)); echo \"$c\" > \"" + countFile + "\"\n" +
+		endSessionSnippet + "\n" +
+		"fi\n" +
+		"echo '{\"apps\":[],\"windows\":[]}'\n"
+	if err := os.WriteFile(fakeBin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	nodeDir = t.TempDir()
+	cuaCfg, err := json.Marshal(map[string]string{"bin": fakeBin, "version": "0.41.2"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(nodeDir, "cua.json"), cuaCfg, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	nd := exec.Command(aruBin, "node", "run",
+		"--gateway", gwURL, "--token", devOut.Token, "--device", "mac1",
+		"--data-dir", nodeDir)
+	startAndWait(t, nd, "connected boot_id=")
+	waitCLIStatus(t, gwURL, admin, "mac1", "online")
+	return gwURL, admin, agent, nodeDir, argvFile, countFile
+}
+
+func acquireDesktopLease(t *testing.T, gwURL, agent string) string {
+	t.Helper()
+	leaseRaw := runCLI(t, aruBin, "lease", "acquire", "--device", "mac1", "--resource", "desktop", "--gateway", gwURL, "--token", agent)
+	var leaseOut struct {
+		LeaseID string `json:"lease_id"`
+	}
+	if err := json.Unmarshal([]byte(leaseRaw), &leaseOut); err != nil || leaseOut.LeaseID == "" {
+		t.Fatal(err, string(leaseRaw))
+	}
+	return leaseOut.LeaseID
+}
+
+// TestCuaE2ECleanupPendingThenConfirmed 归还遇到 session_cleanup_pending：
+// 假 CLI 先回两次 pending 再回 active:false，归还成功，资源回可用；断言实际
+// 发给上游的 end_session argv 都带本租约会话且共调用三次（确认读取，非重发动作）。
+func TestCuaE2ECleanupPendingThenConfirmed(t *testing.T) {
+	gwURL, _, agent, _, argvFile, countFile := startCuaCleanupEnv(t,
+		`if [ "$c" -le 2 ]; then echo '`+cuaPendingJSON+`'; exit 1; fi; echo '{"session":"aru-end","active":false}'; exit 0`)
+	leaseID := acquireDesktopLease(t, gwURL, agent)
+	leaseSession := "aru-" + leaseID
+
+	runCLI(t, aruBin, "lease", "release", "--lease", leaseID, "--gateway", gwURL, "--token", agent)
+
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		countRaw, _ := os.ReadFile(countFile)
+		count, _ := strconv.Atoi(strings.TrimSpace(string(countRaw)))
+		if count >= 3 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("cleanup not confirmed: count=%d argv=%q", count, recordedCalls(t, argvFile))
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	// 清理确认完成即归还成功：资源回可用，同设备 desktop 能再次申请。
+	second := acquireDesktopLease(t, gwURL, agent)
+	if second == "" || second == leaseID {
+		t.Fatalf("second acquire got %q", second)
+	}
+	runCLI(t, aruBin, "lease", "release", "--lease", second, "--gateway", gwURL, "--token", agent)
+
+	calls := recordedCalls(t, argvFile)
+	bySession := map[string]int{}
+	for _, c := range calls {
+		toolName, jsonArg, _ := strings.Cut(c, " ")
+		if toolName != "end_session" {
+			continue
+		}
+		var m struct {
+			Session string `json:"session"`
+		}
+		if err := json.Unmarshal([]byte(jsonArg), &m); err != nil {
+			t.Fatal(err, c)
+		}
+		bySession[m.Session]++
+	}
+	// 第二个租约的归还清理是异步的，这里只断言本卡验收点：首个租约
+	// 恰好三次 end_session（两次 pending 确认 + 一次 active:false）。
+	if bySession[leaseSession] != 3 {
+		t.Fatalf("first lease end_session calls=%d want 3 (argv=%v)", bySession[leaseSession], calls)
+	}
+}
+
+// TestCuaE2ECleanupPendingTimeoutQuarantines 归还时守护进程持续 pending：
+// 有界确认（默认 10 秒）超时后归还失败，desktop 按现有机制进隔离。
+func TestCuaE2ECleanupPendingTimeoutQuarantines(t *testing.T) {
+	gwURL, admin, agent, _, _, _ := startCuaCleanupEnv(t,
+		`echo '`+cuaPendingJSON+`'; exit 1`)
+	leaseID := acquireDesktopLease(t, gwURL, agent)
+
+	runCLI(t, aruBin, "lease", "release", "--lease", leaseID, "--gateway", gwURL, "--token", agent)
+
+	deadline := time.Now().Add(45 * time.Second)
+	for {
+		status := runCLI(t, aruBin, "status", "--gateway", gwURL, "--token", admin)
+		if bytes.Contains(status, []byte(`"resource":"desktop","state":"quarantined"`)) {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("desktop not quarantined after pending timeout: %s", status)
+		}
+		time.Sleep(300 * time.Millisecond)
+	}
 }
