@@ -20,3 +20,10 @@
 - 本段结论：`aru node request-permissions --data-dir` 解析 agent-desktop 后由 aru 直接启动 `permissions --request`，stdout JSON 与退出码透传。真实 aru + 假上游锁定 argv。
 - 关键决策与已否决方案：不 syscall.Exec（responsible 必须仍是 aru）。不增加 `--desktop-bin`，只按卡面 `--data-dir` 解析。
 - 下一步唯一动作：提交本段并更新 deploy.md 与 Makefile `zsh -n`。
+
+## 2026-11-07 部署文档与 lint
+
+- 当前阶段：implementing
+- 本段结论：Mac 节点改为 setup → install → 数据目录软链到已签名 agent-desktop → plist `ARU_BIN` 指向 aru-node → request 两次。写明必须先签名后授权；升级只跑 install。`make lint` 增加 `zsh -n`，无 zsh 时打印 skip。
+- 关键决策与已否决方案：软链允许（TCC 看真实路径）。不把证书放进登录钥匙串或系统域。Linux 不写假 codesign 测试。
+- 下一步唯一动作：红验 `-25211` 分类断言后跑 scope check。
