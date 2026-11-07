@@ -7,6 +7,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 )
 
 // startNodeCLI 启动带回显与假桌面适配器的节点进程（令牌由 admin device add
@@ -118,4 +119,56 @@ func TestE2ESelectorPlatformTag(t *testing.T) {
 	waitCLIStatus(t, gwURL, admin, "win1", "offline")
 	runCLIErr(t, "DEVICE_UNAVAILABLE", "lease", "acquire", "--tag", "vm",
 		"--resource", "echo", "--gateway", gwURL, "--token", agent.Token)
+}
+
+// TestE2EQueueMultiCandidateSecondFreesFirst 是卡面 E2E-Assertion：真实网关+
+// 两节点按标签申请，两台都忙，后释放的第二台先空时等待中的 CLI 拿到第二台。
+// 改回只排第一台会红。
+func TestE2EQueueMultiCandidateSecondFreesFirst(t *testing.T) {
+	dir := t.TempDir()
+	admin := strings.TrimSpace(string(runCLI(t, aruBin, "gateway", "init", "--data-dir", dir)))
+	gw := exec.Command(aruBin, "gateway", "run", "--listen", "127.0.0.1:0", "--data-dir", dir)
+	addr := startAndWait(t, gw, "listening on ")
+	gwURL := "http://" + addr
+	agentA := tokenJSON(t, runCLI(t, aruBin, "admin", "token", "create", "--kind", "agent", "--user", "a",
+		"--resources", "win1:echo,win2:echo", "--gateway", gwURL, "--token", admin))
+	agentB := tokenJSON(t, runCLI(t, aruBin, "admin", "token", "create", "--kind", "agent", "--user", "b",
+		"--resources", "win1:echo,win2:echo", "--gateway", gwURL, "--token", admin))
+	waiter := tokenJSON(t, runCLI(t, aruBin, "admin", "token", "create", "--kind", "agent", "--user", "c",
+		"--resources", "win1:echo,win2:echo", "--gateway", gwURL, "--token", admin))
+	dev1 := tokenJSON(t, runCLI(t, aruBin, "admin", "device", "add", "--name", "win1",
+		"--platform", "windows", "--tag", "vm", "--gateway", gwURL, "--token", admin))
+	dev2 := tokenJSON(t, runCLI(t, aruBin, "admin", "device", "add", "--name", "win2",
+		"--platform", "windows", "--tag", "vm", "--gateway", gwURL, "--token", admin))
+	startNodeCLI(t, aruBin, gwURL, dev1.Token, "win1")
+	startNodeCLI(t, aruBin, gwURL, dev2.Token, "win2")
+	waitCLIStatus(t, gwURL, admin, "win1", "online")
+	waitCLIStatus(t, gwURL, admin, "win2", "online")
+	leaseA, _ := selectorE2ELease(t, gwURL, agentA.Token, "--device", "win1", "--resource", "echo")
+	leaseB, _ := selectorE2ELease(t, gwURL, agentB.Token, "--device", "win2", "--resource", "echo")
+	done := make(chan []byte, 1)
+	go func() {
+		out, err := exec.Command(aruBin, "lease", "acquire", "--tag", "vm", "--resource", "echo",
+			"--wait", "30s", "--gateway", gwURL, "--token", waiter.Token).CombinedOutput()
+		if err != nil {
+			done <- append(out, []byte("\n"+err.Error())...)
+			return
+		}
+		done <- out
+	}()
+	runCLI(t, aruBin, "lease", "release", "--lease", leaseB, "--gateway", gwURL, "--token", agentB.Token)
+	var raw []byte
+	select {
+	case raw = <-done:
+	case <-time.After(30 * time.Second):
+		t.Fatal("waiter CLI did not get a lease after win2 released")
+	}
+	var out struct {
+		LeaseID string `json:"lease_id"`
+		Device  string `json:"device"`
+	}
+	if err := json.Unmarshal(raw, &out); err != nil || out.Device != "win2" {
+		t.Fatalf("waiter device=%s lease=%s body=%s, want win2", out.Device, out.LeaseID, raw)
+	}
+	_ = leaseA
 }
