@@ -42,14 +42,19 @@ func (s *fakeProcStarter) cleanup() error {
 func (s *fakeProcStarter) retainForLease() bool { s.retained = true; return true }
 
 // gateStarter 在 afterStart→登记交接处和 cleanup 内部插可控暂停点，
-// 用于测清理认领接管迟到登记、并发清理等同信号同结果。
+// 用于测清理认领接管迟到登记、并发清理等同信号同结果。reached 在 afterStart
+// 入口（必已过 beginLeaseRun、未到登记）发信号，供测试确定性对齐时序。
 type gateStarter struct {
 	fakeProcStarter
+	reached     chan struct{}
 	startGate   chan struct{}
 	cleanupGate chan struct{}
 }
 
 func (s *gateStarter) afterStart(cmd *exec.Cmd) error {
+	if s.reached != nil {
+		s.reached <- struct{}{}
+	}
 	if s.startGate != nil {
 		<-s.startGate
 	}
@@ -120,12 +125,14 @@ func cleanupFailureRetainedUntilRecleanup(t *testing.T) {
 // 确认其结束后才返回；无遗留登记，调用以 LEASE_EXPIRED 失败。
 // 改坏 exec.go 的互斥交接（空表直接返回、或不等 inflight）会红。
 func cleanupClaimsBeforeLateRegistration(t *testing.T) {
-	s := &gateStarter{startGate: make(chan struct{})}
+	s := &gateStarter{reached: make(chan struct{}), startGate: make(chan struct{})}
 	a := New(t.TempDir())
 	a.starterFactory = func() (procStarter, error) { return s, nil }
 	t.Cleanup(func() { _ = exec.Command("pkill", "-f", "sleep 424242").Run() })
 	invoke := make(chan error, 1)
 	go func() { invoke <- runCall(a, []string{"sleep", "424242"}, time.Minute) }()
+	// afterStart 已入（必已过启动登记前的认领计数）才启动清理，对齐时序。
+	<-s.reached
 	cleanedUp := make(chan error, 1)
 	go func() { cleanedUp <- a.CleanupSession("L", "exec") }()
 	select {
