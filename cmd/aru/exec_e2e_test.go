@@ -33,7 +33,8 @@ func execE2EEnv(t *testing.T) (string, string, string, string) {
 	nodeDir := t.TempDir()
 	nd := exec.Command(aruBin, "node", "run",
 		"--gateway", gwURL, "--token", mustDeviceToken(t, gwURL, admin, "mac1"),
-		"--device", "mac1", "--data-dir", nodeDir, "--allow-exec")
+		"--device", "mac1", "--data-dir", nodeDir, "--allow-exec",
+		"--desktop-bin", fakeDesktopBin(t))
 	startAndWait(t, nd, "connected boot_id=")
 	waitCLIStatus(t, gwURL, admin, "mac1", "online")
 	return gwURL, execAgent, noCapAgent, nodeDir
@@ -361,10 +362,10 @@ func TestEvidenceTarLayout(t *testing.T) {
 	agent := mustAgentToken(t, gwURL, admin, "u1", "mac1:echo", "")
 	devTok := mustDeviceToken(t, gwURL, admin, "mac1")
 
-	// 租约授予要求设备 online：连一个不带任何适配器的节点（evidence 只看记录）。
+	// 租约授予要求资源由节点声明（#17）：连一个只带 echo 的节点（evidence 只看记录）。
 	nd := exec.Command(aruBin, "node", "run",
-		"--gateway", gwURL, "--token", devTok,
-		"--device", "mac1", "--data-dir", t.TempDir())
+		"--gateway", gwURL, "--token", devTok, "--device", "mac1",
+		"--data-dir", t.TempDir(), "--enable-echo")
 	startAndWait(t, nd, "connected boot_id=")
 
 	// 无节点也能导出（只有租约记录的空证据）。

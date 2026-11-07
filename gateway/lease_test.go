@@ -156,6 +156,7 @@ func TestAcquireDeviceSelector(t *testing.T) {
 		t.Fatalf("offline device want DEVICE_UNAVAILABLE got %s (%s)", code, raw)
 	}
 	setOnline(t, h, "mac1")
+	h.declareResources(t, "mac1", "desktop", "browser:work")
 	raw = acquireBody(t, h, offline, map[string]any{"device": "mac1", "resources": []string{"desktop", "browser:work"}}, http.StatusOK)
 	if got := resourcesFrom(t, raw); len(got) != 2 || got[0] != "desktop" || got[1] != "browser:work" {
 		t.Fatalf("resources=%v", got)
@@ -164,6 +165,7 @@ func TestAcquireDeviceSelector(t *testing.T) {
 	// 桌面与一切互斥，所以换 mac2 验证表单）。
 	h.addDevice(t, "mac2")
 	setOnline(t, h, "mac2")
+	h.declareResources(t, "mac2", "echo")
 	legacy := h.createAgent(t, "mac2:echo")
 	raw = acquireBody(t, h, legacy, map[string]any{"device": "mac2", "resource": "echo"}, http.StatusOK)
 	if got := resourcesFrom(t, raw); len(got) != 1 || got[0] != "echo" {
@@ -173,7 +175,10 @@ func TestAcquireDeviceSelector(t *testing.T) {
 
 func TestLeaseMutexMatrixHTTP(t *testing.T) {
 	h := startGateway(t)
-	startNode(t, h, "mac1")
+	nodeTok := h.addDevice(t, "mac1")
+	dialDeclaredNode(t, h, "mac1", nodeTok, map[string]string{
+		"desktop": "desktop", "browser:work": "webbridge", "browser:personal": "webbridge", "echo": "echo",
+	})
 	a := h.createAgent(t, "mac1:desktop", "mac1:browser:work", "mac1:browser:personal", "mac1:echo")
 	b := h.createAgent(t, "mac1:desktop", "mac1:browser:work", "mac1:browser:personal", "mac1:echo")
 
@@ -225,7 +230,10 @@ func TestLeaseMutexMatrixHTTP(t *testing.T) {
 
 func TestLeaseQueueAndFairness(t *testing.T) {
 	h := startGateway(t)
-	startNode(t, h, "mac1")
+	nodeTok := h.addDevice(t, "mac1")
+	dialDeclaredNode(t, h, "mac1", nodeTok, map[string]string{
+		"desktop": "desktop", "browser:work": "webbridge",
+	})
 	waitStatus(t, h, h.admin, "mac1", proto.DeviceOnline)
 	a := h.createAgent(t, "mac1:desktop", "mac1:browser:work")
 	b := h.createAgent(t, "mac1:desktop", "mac1:browser:work")
@@ -319,6 +327,7 @@ func TestAntiDeadlockNoQueueForHolder(t *testing.T) {
 	h := startGateway(t)
 	h.addDevice(t, "mac1")
 	setOnline(t, h, "mac1")
+	h.declareResources(t, "mac1", "echo", "browser:work", "browser:personal", "desktop")
 	a := h.createAgent(t, "mac1:echo", "mac1:browser:work", "mac1:browser:personal", "mac1:desktop")
 	l := leaseIDFrom(t, acquireBody(t, h, a, map[string]any{"device": "mac1", "resource": "echo"}, http.StatusOK))
 	// 占住 browser:work 的对手，让 a 对该资源的申请必须等待。
@@ -362,6 +371,7 @@ func TestRenewExpiryAndCallRenewal(t *testing.T) {
 	h := startGateway(t)
 	h.addDevice(t, "mac1")
 	setOnline(t, h, "mac1")
+	h.declareResources(t, "mac1", "echo")
 	a := h.createAgent(t, "mac1:echo")
 	l := leaseIDFrom(t, acquireBody(t, h, a, map[string]any{"device": "mac1", "resource": "echo"}, http.StatusOK))
 	h.bindResourceAdapter(t, "mac1", "echo", "echo")
@@ -440,7 +450,10 @@ func TestCallRenewsLease(t *testing.T) {
 
 func TestPartialRelease(t *testing.T) {
 	h := startGateway(t)
-	startNode(t, h, "mac1")
+	nodeTok := h.addDevice(t, "mac1")
+	dialDeclaredNode(t, h, "mac1", nodeTok, map[string]string{
+		"echo": "echo", "browser:work": "webbridge",
+	})
 	a := h.createAgent(t, "mac1:echo", "mac1:browser:work")
 	b := h.createAgent(t, "mac1:echo", "mac1:browser:work")
 	l := leaseIDFrom(t, acquireBody(t, h, a, map[string]any{"device": "mac1", "resources": []string{"echo", "browser:work"}}, http.StatusOK))
@@ -576,7 +589,10 @@ func TestGatewayRestartExtension(t *testing.T) {
 // 之后。X 归还后 Y 拿到桌面，Y 归还后才轮到 Z。
 func TestFairnessQueueNoJump(t *testing.T) {
 	h := startGateway(t)
-	startNode(t, h, "mac1")
+	nodeTok := h.addDevice(t, "mac1")
+	dialDeclaredNode(t, h, "mac1", nodeTok, map[string]string{
+		"browser:work": "webbridge", "desktop": "desktop", "browser:personal": "webbridge",
+	})
 	waitStatus(t, h, h.admin, "mac1", proto.DeviceOnline)
 	x := h.createAgent(t, "mac1:browser:work")
 	y := h.createAgent(t, "mac1:desktop")
@@ -645,6 +661,7 @@ func TestNoMatchAndBusyForSelector(t *testing.T) {
 	h := startGateway(t)
 	h.addDevice(t, "mac1")
 	setOnline(t, h, "mac1")
+	h.declareResources(t, "mac1", "echo")
 	a := h.createAgent(t, "mac1:echo")
 	leaseIDFrom(t, acquireBody(t, h, a, map[string]any{"device": "mac1", "resource": "echo"}, http.StatusOK))
 	// 全忙：同资源第二个申请者。

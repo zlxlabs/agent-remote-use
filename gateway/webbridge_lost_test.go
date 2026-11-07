@@ -81,6 +81,7 @@ func TestWebBridgeDaemonLossSiblingProfileAcquirable(t *testing.T) {
 	h := startGateway(t)
 	h.addDevice(t, "mac1")
 	setOnline(t, h, "mac1")
+	h.declareResources(t, "mac1", "browser:work", "browser:personal")
 	a := h.createAgent(t, "mac1:browser:work", "mac1:browser:personal")
 	l := h.insertLeaseForToken(t, a, "mac1", "browser:work")
 	h.g.handleWebBridgeLost("mac1", proto.WSMessage{

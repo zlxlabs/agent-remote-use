@@ -161,17 +161,18 @@ func handleLeaseAcquire(g *Gateway, id *identity, w http.ResponseWriter, r *http
 	var busyDevs []deviceRow
 	var busyReason, unavailable error
 	for _, dev := range authorized {
-		allowsResources := true
+		var grantErr error
 		for _, resource := range wants {
-			if !g.deviceAllowsResource(&dev, resource) {
-				allowsResources = false
+			if err := g.grantAllowsResource(&dev, resource); err != nil {
+				grantErr = err
 				break
 			}
 		}
-		if !allowsResources {
-			// 与申请资源不兼容的设备立即返回 DEVICE_UNAVAILABLE，不进入队列。
+		if grantErr != nil {
+			// 授予谓词拒绝（资源未由节点提供或设备状态不可用）：立即返回
+			// DEVICE_UNAVAILABLE，不进入队列。
 			if unavailable == nil {
-				unavailable = proto.NewError(proto.DEVICE_UNAVAILABLE, "device "+dev.Name+" is "+dev.Status)
+				unavailable = grantErr
 			}
 			continue
 		}
@@ -432,16 +433,16 @@ func handleLeaseExtend(g *Gateway, id *identity, w http.ResponseWriter, r *http.
 		writeErr(w, err)
 		return
 	}
-	allowsResources := true
+	var grantErr error
 	for _, resource := range append(lease.ActiveResources(l), adds...) {
-		if !g.deviceAllowsResource(dev, resource) {
-			allowsResources = false
+		if err := g.grantAllowsResource(dev, resource); err != nil {
+			grantErr = err
 			break
 		}
 	}
-	if !allowsResources {
+	if grantErr != nil {
 		g.mu.Unlock()
-		writeErr(w, proto.NewError(proto.DEVICE_UNAVAILABLE, "device "+l.Device+" is "+dev.Status))
+		writeErr(w, grantErr)
 		return
 	}
 	if len(adds) > 0 {

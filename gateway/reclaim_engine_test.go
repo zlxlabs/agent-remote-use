@@ -81,6 +81,7 @@ func TestReleaseAndExpiryWireReclaimLeaseResources(t *testing.T) {
 			if err := h.g.setDeviceStatus("mac1", proto.DeviceOnline, "1", "boot_test"); err != nil {
 				t.Fatal(err)
 			}
+			h.declareResources(t, "mac1", "echo", "browser:work")
 			agent := h.createAgent(t, "mac1:echo", "mac1:browser:work")
 			leaseID := leaseIDFrom(t, acquireBody(t, h, agent, map[string]any{
 				"device": "mac1", "resources": []string{"echo", "browser:work"},
@@ -306,6 +307,7 @@ func TestBootChangeMarksLostAndRecovers(t *testing.T) {
 func TestRevokeForcesReclaim(t *testing.T) {
 	h := startGateway(t)
 	startNode(t, h, "mac1")
+	h.declareResources(t, "mac1", "desktop", "browser:work")
 	admin := h.admin
 	a := h.createAgent(t, "mac1:echo", "mac1:desktop", "mac1:browser:work")
 
@@ -442,6 +444,7 @@ func TestPendingReclaimWithoutReasonQuarantines(t *testing.T) {
 	if err := h.g.setDeviceStatus("mac1", proto.DeviceOnline, "1", "boot_test"); err != nil {
 		t.Fatal(err)
 	}
+	h.declareResources(t, "mac1", "echo")
 	a := h.createAgent(t, "mac1:echo")
 	leaseID := leaseIDFrom(t, acquireBody(t, h, a, map[string]any{"device": "mac1", "resource": "echo"}, http.StatusOK))
 	if _, err := h.g.db.Exec(`UPDATE leases SET reclaim_pending_at = ?, reclaim_reason = '' WHERE id = ?`, h.g.clock.Now().Unix(), leaseID); err != nil {

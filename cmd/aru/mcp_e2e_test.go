@@ -363,7 +363,7 @@ func TestE2EMCPDeviceExecLongCall(t *testing.T) {
 	}
 	nd := exec.Command(aruBin, "node", "run",
 		"--gateway", gwURL, "--token", devOut.Token, "--device", "mac1",
-		"--data-dir", t.TempDir(), "--allow-exec")
+		"--data-dir", t.TempDir(), "--allow-exec", "--desktop-bin", fakeDesktopBin(t))
 	startAndWait(t, nd, "connected boot_id=")
 	waitCLIStatus(t, gwURL, admin, "mac1", "online")
 

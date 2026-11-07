@@ -151,7 +151,7 @@ func TestCallIdentitySurvivesRestartAndDeclarationChange(t *testing.T) {
 	agent := h.createAgentWithCaps(t, "exec", "mac1:desktop", "mac1:exec", "mac1:browser:work")
 	nodeTok := h.addDevice(t, "mac1")
 	execInv, egoInv := &countInv{}, &countInv{}
-	cancelNode := runNodeAdapters(t, h, nodeTok, map[string]node.Invoker{"exec": execInv, "browser:work": egoInv})
+	cancelNode := runNodeAdapters(t, h, nodeTok, map[string]node.Invoker{"exec": execInv, "browser:work": egoInv, "desktop": nopInvoker{}})
 
 	var lo struct {
 		LeaseID string `json:"lease_id"`
