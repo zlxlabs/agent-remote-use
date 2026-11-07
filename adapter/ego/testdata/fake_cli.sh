@@ -21,20 +21,13 @@ case "$script" in
   *listTaskSpaces*)
     prefix=$(printf '%s\n' "$script" | sed -n '1s/^const prefix = "\(.*\)";$/\1/p')
     if [ -n "${EGO_FAKE_SPACES:-}" ] && [ -f "$EGO_FAKE_SPACES" ]; then
-      if [ "${EGO_CLEAN_FAIL:-}" = "1" ]; then
-        printf 'fake task space finish failed\n' >&2
-        exit 70
-      fi
+      if [ "${EGO_CLEAN_FAIL:-}" = "1" ]; then printf 'fake task space finish failed\n' >&2; exit 70; fi
       grep -v "^$prefix" "$EGO_FAKE_SPACES" > "$EGO_FAKE_SPACES.next" || true
       mv "$EGO_FAKE_SPACES.next" "$EGO_FAKE_SPACES"
-    fi
-    ;;
+    fi ;;
   *)
     space=$(printf '%s\n' "$script" | sed -n '1s/.*"space":"\([^"]*\)".*/\1/p')
-    if [ -n "$space" ] && [ -n "${EGO_FAKE_SPACES:-}" ]; then
-      printf '%s\n' "$space" >> "$EGO_FAKE_SPACES"
-    fi
-    ;;
+    if [ -n "$space" ] && [ -n "${EGO_FAKE_SPACES:-}" ]; then printf '%s\n' "$space" >> "$EGO_FAKE_SPACES"; fi ;;
 esac
 case "$script" in
   *RUN_HOLD_STDOUT*) sleep 60 & echo "$!" > "$EGO_HOLD_PID"; wait ;;

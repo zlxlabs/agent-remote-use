@@ -12,6 +12,14 @@ import (
 	"time"
 )
 
+// must fails the test on a non-nil error.
+func must(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
 func startEgoSlotsNode(t *testing.T) (gwURL, admin, agent, spaces, stdinLog, appArgv, profileDir string) {
 	t.Helper()
 	dir := t.TempDir()
@@ -22,42 +30,33 @@ func startEgoSlotsNode(t *testing.T) (gwURL, admin, agent, spaces, stdinLog, app
 	agent = mustAgentToken(t, gwURL, admin, "u1", "mac1:browser:work,mac1:browser:work#1,mac1:browser:work#2", "exec")
 
 	app, err := filepath.Abs("../../adapter/ego/testdata/fake_app.sh")
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	cli, err := filepath.Abs("../../adapter/ego/testdata/fake_cli.sh")
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	nodeDir := t.TempDir()
 	profiles, err := json.Marshal([]map[string]any{{"name": "work", "app": app, "cli": cli, "slots": 2}})
-	if err != nil {
-		t.Fatal(err)
+	must(t, err)
+	mustWriteFile := func(path, data string) {
+		t.Helper()
+		must(t, os.MkdirAll(filepath.Dir(path), 0o700))
+		must(t, os.WriteFile(path, []byte(data), 0o600))
 	}
-	if err := os.WriteFile(filepath.Join(nodeDir, "ego-profiles.json"), profiles, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(filepath.Join(nodeDir, "ego", "template", "Default"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(nodeDir, "ego", "template", "Default", "Preferences"), []byte("template"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(nodeDir, "ego", "template", "SingletonLock"), []byte("exclude"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	mustWriteFile(filepath.Join(nodeDir, "ego-profiles.json"), string(profiles))
+	mustWriteFile(filepath.Join(nodeDir, "ego", "template", "Default", "Preferences"), "template")
+	mustWriteFile(filepath.Join(nodeDir, "ego", "template", "SingletonLock"), "exclude")
 	spaces = filepath.Join(nodeDir, "spaces")
 	stdinLog = filepath.Join(nodeDir, "stdin.log")
 	appArgv = filepath.Join(nodeDir, "app.argv")
 	profileDir = filepath.Join(nodeDir, "ego", "profiles", "work")
-	t.Setenv("EGO_APP_ARGV", appArgv)
-	t.Setenv("EGO_CLI_ARGV", filepath.Join(nodeDir, "cli.argv"))
-	t.Setenv("EGO_CLI_STDIN", filepath.Join(nodeDir, "cli.stdin"))
-	t.Setenv("EGO_READY_MARKER", filepath.Join(nodeDir, "ready.marker"))
-	t.Setenv("EGO_FAKE_PROFILE_DIR", profileDir)
-	t.Setenv("EGO_FAKE_SPACES", spaces)
-	t.Setenv("EGO_CLI_STDIN_LOG", stdinLog)
-	t.Setenv("EGO_CLI_MODE", "")
+	spaceEnv := map[string]string{
+		"EGO_APP_ARGV": appArgv, "EGO_CLI_ARGV": filepath.Join(nodeDir, "cli.argv"),
+		"EGO_CLI_STDIN": filepath.Join(nodeDir, "cli.stdin"), "EGO_READY_MARKER": filepath.Join(nodeDir, "ready.marker"),
+		"EGO_FAKE_PROFILE_DIR": profileDir, "EGO_FAKE_SPACES": spaces,
+		"EGO_CLI_STDIN_LOG": stdinLog, "EGO_CLI_MODE": "",
+	}
+	for k, v := range spaceEnv {
+		t.Setenv(k, v)
+	}
 	node := exec.Command(aruBin, "node", "run", "--gateway", gwURL, "--token", device, "--device", "mac1", "--data-dir", nodeDir, "--allow-exec")
 	startAndWait(t, node, "connected boot_id=")
 	waitCLIStatus(t, gwURL, admin, "mac1", "online")
@@ -80,21 +79,20 @@ func TestE2EEgoSlotsTwoLeasesShareOneInstance(t *testing.T) {
 	lease2 := acquireSlotLease(t, gwURL, agent, "work#2")
 	var wg sync.WaitGroup
 	errs := make(chan string, 2)
-	for _, item := range []struct{ id, lease, resource, script string }{
-		{"c_slot1", lease1, "browser:work#1", "console.log('slot1')"},
-		{"c_slot2", lease2, "browser:work#2", "console.log('slot2')"},
-	} {
+	call := func(id, lease, resource, script string) {
 		wg.Add(1)
-		go func(item struct{ id, lease, resource, script string }) {
+		go func() {
 			defer wg.Done()
-			raw := runCLI(t, aruBin, "call", "--lease", item.lease, "--resource", item.resource,
-				"--tool", "run_script", "--params", `{"script":"`+item.script+`"}`, "--call-id", item.id,
+			raw := runCLI(t, aruBin, "call", "--lease", lease, "--resource", resource,
+				"--tool", "run_script", "--params", `{"script":"`+script+`"}`, "--call-id", id,
 				"--gateway", gwURL, "--token", agent)
 			if !strings.Contains(string(raw), `"status":"SUCCEEDED"`) {
-				errs <- item.id + " " + string(raw)
+				errs <- id + " " + string(raw)
 			}
-		}(item)
+		}()
 	}
+	call("c_slot1", lease1, "browser:work#1", "console.log('slot1')")
+	call("c_slot2", lease2, "browser:work#2", "console.log('slot2')")
 	wg.Wait()
 	close(errs)
 	for msg := range errs {
@@ -102,21 +100,15 @@ func TestE2EEgoSlotsTwoLeasesShareOneInstance(t *testing.T) {
 	}
 	// 跨发布边界：真实发给假 ego CLI 的脚本里，两个租约各自拿到 aru-<租约ID> 空间。
 	body, err := os.ReadFile(stdinLog)
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	for _, leaseID := range []string{lease1, lease2} {
-		want := `"space":"aru-` + leaseID + `"`
-		if !strings.Contains(string(body), want) {
+		if want := `"space":"aru-` + leaseID + `"`; !strings.Contains(string(body), want) {
 			t.Fatalf("stdin log missing %s:\n%s", want, body)
 		}
 	}
-	// 一个 profile 只起一个实例：fake_app.sh 覆盖写 argv，仍是一次启动的形状。
-	argv, err := os.ReadFile(appArgv)
-	if err != nil || string(argv) != "--ego-server-name=aru-work\n--user-data-dir="+profileDir+"\n" {
-		t.Fatalf("app argv=%q err=%v", argv, err)
-	}
-	pid := readEgoInstancePID(t, filepath.Join(profileDir, "fake.pid"))
+	assertSingleInstanceArgv(t, appArgv, profileDir)
+	pid, err := readEgoPID(filepath.Join(profileDir, "fake.pid"))
+	must(t, err)
 
 	runCLI(t, aruBin, "lease", "release", "--lease", lease1, "--gateway", gwURL, "--token", agent)
 	waitSpacesWithout(t, spaces, "aru-"+lease1)
@@ -152,48 +144,39 @@ func TestE2EEgoSlotsTimeoutKeepsInstanceAndExitQuarantinesAll(t *testing.T) {
 	if !strings.Contains(string(okRaw), `"status":"SUCCEEDED"`) {
 		t.Fatalf("other slot call after timeout=%s", okRaw)
 	}
-	pid := readEgoInstancePID(t, filepath.Join(profileDir, "fake.pid"))
+	pid, err := readEgoPID(filepath.Join(profileDir, "fake.pid"))
+	must(t, err)
 	if !processAliveEgo(pid) {
 		t.Fatal("timeout stopped the shared instance")
 	}
 	// 实例意外退出：两个租约都按各自槽资源收到丢失通知。
-	if err := syscall.Kill(pid, syscall.SIGKILL); err != nil {
-		t.Fatal(err)
-	}
+	must(t, syscall.Kill(pid, syscall.SIGKILL))
 	waitWebBridgeResourceState(t, gwURL, admin, "mac1", "browser:work#1", "quarantined")
 	waitWebBridgeResourceState(t, gwURL, admin, "mac1", "browser:work#2", "quarantined")
+	assertSingleInstanceArgv(t, appArgv, profileDir)
+}
+
+func assertSingleInstanceArgv(t *testing.T, appArgv, profileDir string) {
+	t.Helper()
+	// fake_app.sh 每次启动覆盖写 argv；形状不变说明实例从未重启（共享单实例）。
 	argv, err := os.ReadFile(appArgv)
 	if err != nil || string(argv) != "--ego-server-name=aru-work\n--user-data-dir="+profileDir+"\n" {
 		t.Fatalf("app argv=%q err=%v (unexpected instance restart)", argv, err)
 	}
 }
-
-func readEgoInstancePID(t *testing.T, path string) int {
-	t.Helper()
-	pid, err := readEgoPID(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return pid
-}
-
 func processAliveEgo(pid int) bool { return syscall.Kill(pid, 0) == nil }
 
 func waitSpacesWithout(t *testing.T, path, prefix string) {
 	t.Helper()
-	deadline := time.NewTimer(15 * time.Second)
-	defer deadline.Stop()
-	tick := time.NewTicker(50 * time.Millisecond)
-	defer tick.Stop()
+	deadline := time.Now().Add(15 * time.Second)
 	for {
 		if body, err := os.ReadFile(path); err == nil && !strings.Contains(string(body), prefix) {
 			return
 		}
-		select {
-		case <-tick.C:
-		case <-deadline.C:
+		if time.Now().After(deadline) {
 			body, _ := os.ReadFile(path)
 			t.Fatalf("spaces still contains %s: %s", prefix, body)
 		}
+		time.Sleep(50 * time.Millisecond)
 	}
 }

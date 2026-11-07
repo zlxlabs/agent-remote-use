@@ -245,12 +245,7 @@ func (a *Adapter) invokeSlot(i int, tool string, raw []byte) ([]byte, error) {
 	a.mu.Lock()
 	a.calls[in.DispatchID] = cancel
 	a.mu.Unlock()
-	defer func() {
-		cancel()
-		a.mu.Lock()
-		delete(a.calls, in.DispatchID)
-		a.mu.Unlock()
-	}()
+	defer func() { cancel(); a.mu.Lock(); delete(a.calls, in.DispatchID); a.mu.Unlock() }()
 	slot := &a.slots[i]
 	slot.callMu.Lock()
 	defer slot.callMu.Unlock()
@@ -259,8 +254,7 @@ func (a *Adapter) invokeSlot(i int, tool string, raw []byte) ([]byte, error) {
 	}
 	if err := a.ensureReady(ctx); err != nil {
 		if ctx.Err() != nil {
-			// 多槽共享实例：本次调用取消不终止实例；slots=1 保持原行为。
-			if a.slotCount() == 1 {
+			if a.slotCount() == 1 { // slots=1 保持原行为；多槽共享实例不因单次取消终止。
 				if stopErr := a.stopInstance(); stopErr != nil {
 					return nil, proto.NewError(proto.TOOL_UNAVAILABLE, "ego instance termination failed: "+stopErr.Error())
 				}
@@ -272,9 +266,7 @@ func (a *Adapter) invokeSlot(i int, tool string, raw []byte) ([]byte, error) {
 	result, runErr := a.runCLI(ctx, in, p)
 	ctxErr := ctx.Err()
 	if ctxErr != nil {
-		// 多槽共享实例：超时只终止本次 CLI 客户端，实例留给其他槽；
-		// 该租约的空间在归还时清理。slots=1 保持原行为。
-		if a.slotCount() == 1 {
+		if a.slotCount() == 1 { // 超时/取消终止实例是 slots=1 旧行为；多槽只杀本次 CLI，空间归还时清。
 			if err := a.stopInstance(); err != nil {
 				return nil, proto.NewError(proto.TOOL_UNAVAILABLE, "ego instance termination failed: "+err.Error())
 			}
@@ -583,25 +575,13 @@ func (a *Adapter) CleanupSession(leaseID, resource string) error {
 	return a.cleanupSlot(0, leaseID)
 }
 
-// finishLeaseSpaces ends every task space named aru-<leaseID>… on the shared
-// instance and fails unless the confirmation pass finds none left.
+// finishLeaseSpaces ends every task space named aru-<leaseID>… and fails unless none is left.
 func (a *Adapter) finishLeaseSpaces(leaseID string) error {
 	script := "const prefix = " + strconvQuote("aru-"+leaseID) + ";\n" +
-		"const spaces = await listTaskSpaces();\n" +
-		"for (const s of spaces) {\n" +
-		"  const n = (s && typeof s === 'object') ? s.name : s;\n" +
-		"  if (typeof n === 'string' && n.startsWith(prefix)) {\n" +
-		"    const t = await taskSpace(n);\n" +
-		"    await t.finish({keep: []});\n" +
-		"  }\n" +
-		"}\n" +
-		"const left = await listTaskSpaces();\n" +
-		"for (const s of left) {\n" +
-		"  const n = (s && typeof s === 'object') ? s.name : s;\n" +
-		"  if (typeof n === 'string' && n.startsWith(prefix)) {\n" +
-		"    throw new Error('task space ' + n + ' still exists');\n" +
-		"  }\n" +
-		"}\n"
+		"for (const s of await listTaskSpaces()) { const n = (s && typeof s === 'object') ? s.name : s;\n" +
+		"  if (typeof n === 'string' && n.startsWith(prefix)) { (await taskSpace(n)).finish({keep: []}); } }\n" +
+		"for (const s of await listTaskSpaces()) { const n = (s && typeof s === 'object') ? s.name : s;\n" +
+		"  if (typeof n === 'string' && n.startsWith(prefix)) { throw new Error('task space ' + n + ' still exists'); } }\n"
 	ctx, cancel := context.WithTimeout(context.Background(), closeTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, a.cfg.Profile.CLI, "--ego-server-name=aru-"+a.cfg.Profile.Name, "nodejs")
@@ -648,9 +628,7 @@ func (a *Adapter) cleanupSlot(i int, leaseID string) error {
 				last = false
 			}
 		}
-		if last {
-			inst.closing = true
-		}
+		inst.closing = last
 		a.mu.Unlock()
 		if !last {
 			return nil
@@ -693,7 +671,6 @@ func (a *Adapter) cleanupSlot(i int, leaseID string) error {
 	}
 	return removeErr
 }
-
 func (a *Adapter) profileDir() string {
 	return filepath.Join(a.cfg.DataDir, ProfilesDir, a.cfg.Profile.Name)
 }
