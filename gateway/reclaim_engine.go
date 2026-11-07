@@ -458,63 +458,97 @@ func (g *Gateway) applyCallResult(msg proto.WSMessage) {
 	}
 }
 
+type clearTarget struct {
+	resource string
+	leaseID  string
+}
+
+// clearGroup 是按租约分组的 clear 下发单元：一条帧一个租约（或无租约组）。
+type clearGroup struct {
+	leaseID   string
+	resources []string
+}
+
+// groupClearTargets 把 clear 目标按 leaseID 分组，保持首次出现顺序；无 leaseID
+// 的目标单独成组（只做适配器清理与健康检查，节点不碰目录）。不同租约的资源
+// 混在一帧里会把归属压丢：帧上只有一个 LeaseID，节点无法安全删除其他活跃
+// 租约的目录。
+func groupClearTargets(targets []clearTarget) []clearGroup {
+	var groups []clearGroup
+	index := make(map[string]int, len(targets))
+	for _, t := range targets {
+		i, ok := index[t.leaseID]
+		if !ok {
+			i = len(groups)
+			index[t.leaseID] = i
+			groups = append(groups, clearGroup{leaseID: t.leaseID})
+		}
+		groups[i].resources = append(groups[i].resources, t.resource)
+	}
+	return groups
+}
+
 // dispatchClear 请求节点重跑清理与健康检查；设备离线时返回 false 由调用方报告跳过。
 func (g *Gateway) dispatchClear(device string, targets []clearTarget) bool {
 	return g.dispatchClearWithOp(device, targets, "clear")
 }
 
 // dispatchClearWithOp 共享人工清理与自动重验的清理请求构造；二者通过 Op 区分结果权限。
+// 目标按租约分组：每组一条 clear 帧、各自的 ReclaimID；已结束租约（released_at
+// 非空）的组带 LeaseEnded=true，节点据此补完原回收（终止归属进程、删除租约
+// 目录）。任一组写帧失败返回 false（调用方按不可达跳过并列出，资源保持隔离）。
 func (g *Gateway) dispatchClearWithOp(device string, targets []clearTarget, op string) bool {
 	if len(targets) == 0 {
 		return true
 	}
-	resources := make([]string, len(targets))
-	for i, t := range targets {
-		resources[i] = t.resource
-	}
-	leaseID := ""
-	for _, t := range targets {
-		if t.leaseID != "" {
-			leaseID = t.leaseID
-			break
-		}
-	}
 	g.mu.Lock()
 	sess := g.conns[device]
-	if sess == nil {
-		g.mu.Unlock()
-		return false
-	}
-	reclaimID, err := newReclaimID(sess)
-	if err != nil {
-		g.mu.Unlock()
-		proto.Log("-", leaseID, device, "clear id: "+err.Error())
-		return false
-	}
-	g.registerReclaimInFlightLocked(device, reclaimID, resources)
 	g.mu.Unlock()
-	msg := proto.WSMessage{
-		Type:      proto.WSReclaimClear,
-		Op:        op,
-		LeaseID:   leaseID,
-		Device:    device,
-		Resources: resources,
-		ReclaimID: reclaimID,
-	}
-	if err := sess.write(msg); err != nil {
-		g.unregisterReclaimInFlightByID(device, reclaimID)
-		proto.Log("-", leaseID, device, "clear dispatch: "+err.Error())
-		// 写失败即未送达：与 sess==nil 同语义报不可达，由调用方跳过并列出。
-		// 报 pending 等于宣称节点会回执，消息实际已静默丢弃，隔离资源
-		// 不再有恢复触发点。
+	if sess == nil {
 		return false
 	}
-	return true
-}
-
-type clearTarget struct {
-	resource string
-	leaseID  string
+	dispatched := true
+	for _, group := range groupClearTargets(targets) {
+		leaseEnded := false
+		if group.leaseID != "" {
+			l, err := g.getLease(group.leaseID)
+			if err != nil {
+				// 租约行查不到：结束与否未经证实，按 false 处理（节点不删目录
+				// 的安全侧），留日志。删目录是危险动作，未知事实不能猜。
+				proto.Log("-", group.leaseID, device, "clear lease lookup: "+err.Error())
+			} else {
+				leaseEnded = l.ReleasedAt != nil
+			}
+		}
+		g.mu.Lock()
+		reclaimID, err := newReclaimID(sess)
+		if err != nil {
+			g.mu.Unlock()
+			proto.Log("-", group.leaseID, device, "clear id: "+err.Error())
+			dispatched = false
+			continue
+		}
+		g.registerReclaimInFlightLocked(device, reclaimID, group.resources)
+		g.mu.Unlock()
+		msg := proto.WSMessage{
+			Type:       proto.WSReclaimClear,
+			Op:         op,
+			LeaseID:    group.leaseID,
+			Device:     device,
+			Resources:  group.resources,
+			ReclaimID:  reclaimID,
+			LeaseEnded: leaseEnded,
+		}
+		if err := sess.write(msg); err != nil {
+			g.unregisterReclaimInFlightByID(device, reclaimID)
+			proto.Log("-", group.leaseID, device, "clear dispatch: "+err.Error())
+			// 写失败即未送达：与 sess==nil 同语义报不可达，由调用方跳过并列出。
+			// 报 pending 等于宣称节点会回执，消息实际已静默丢弃，隔离资源
+			// 不再有恢复触发点。
+			dispatched = false
+		}
+	}
+	return dispatched
 }
 
 // clearTargetsForDevice 汇总设备上隔离与 draining 中的资源及各自最近持有的租约
@@ -563,6 +597,9 @@ func (g *Gateway) clearTargetsForDevice(device string) ([]clearTarget, []string,
 }
 
 // lastLeaseForResource 查设备上某资源最近一次被哪个租约持有（清理会话引用）。
+// 归属前提：调用方只对隔离（quarantined）与 draining 中的资源调用本函数，
+// 这两种状态的资源不能被新租约借走（互斥不放行），所以「最近持有者」就是
+// 待清理现场的所有者；不为此持久化第二份归属表。
 func (g *Gateway) lastLeaseForResource(device, resource string) (string, error) {
 	leases, err := g.queryLeases(`WHERE device = ? ORDER BY created_at DESC, id DESC`, device)
 	if err != nil {
