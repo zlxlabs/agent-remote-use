@@ -2,10 +2,12 @@ package gateway
 
 import (
 	"context"
+	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"strings"
 	"time"
 
 	"github.com/zlxlabs/agent-remote-use/lease"
@@ -28,23 +30,36 @@ type callResponse struct {
 	Error  string          `json:"error,omitempty"`
 }
 
-func callFingerprint(leaseID, resource, tool string, params []byte) string {
-	h := sha256.New()
+// fingerprintVersion 是请求身份哈希的版本前缀：v2 起身份是对原始 params
+// 的带密钥 HMAC（#50）；无前缀的旧行存的是打码后参数的无密钥指纹，无法
+// 离线重算原请求身份，重放明确报 legacy fingerprint 冲突（结果仍可经
+// call result 读取）。只加前缀不加列、不迁移。
+const fingerprintVersion = "v2:"
+
+// callFingerprint 计算「同一请求」的稳定身份：用持久审计密钥对长度分隔的
+// lease/resource/tool/原始 params 字节做 HMAC-SHA256。身份是请求本身的属性，
+// 与设备声明怎么打码无关（#50）——打码只决定落库的 calls.params。保持
+// 现有字节等价规则，不做 JSON 规范化。
+func callFingerprint(key []byte, leaseID, resource, tool string, params []byte) string {
+	mac := hmac.New(sha256.New, key)
 	for _, field := range [][]byte{[]byte(leaseID), []byte(resource), []byte(tool), params} {
 		var length [8]byte
 		binary.BigEndian.PutUint64(length[:], uint64(len(field)))
-		_, _ = h.Write(length[:])
-		_, _ = h.Write(field)
+		_, _ = mac.Write(length[:])
+		_, _ = mac.Write(field)
 	}
-	return hex.EncodeToString(h.Sum(nil))
+	return fingerprintVersion + hex.EncodeToString(mac.Sum(nil))
 }
 
 func (g *Gateway) replayCall(existing *callRow, leaseID, resource, tool string, params json.RawMessage) (*callResponse, error) {
-	audited, err := g.auditParams(existing.Device, resource, tool, params)
-	if err != nil {
-		return nil, err
+	// 重放只对请求身份与已存身份（#50）：不再为去重调用 auditParams——
+	// 打码规则来自内存里的设备声明，重启后到节点 hello 前为空，用它算
+	// 身份会让同一请求在重启窗口误报 CALL_ID_CONFLICT。身份相同直接
+	// 返回已有状态，不查当前设备声明、不再下发（至多一次）。
+	if !strings.HasPrefix(existing.ParamsHash, fingerprintVersion) {
+		return nil, proto.NewError(proto.CALL_ID_CONFLICT, "legacy fingerprint, use call result")
 	}
-	if existing.ParamsHash != callFingerprint(leaseID, resource, tool, json.RawMessage(audited)) {
+	if existing.ParamsHash != callFingerprint(g.auditSecretKey(), leaseID, resource, tool, params) {
 		return nil, proto.NewError(proto.CALL_ID_CONFLICT, "same call_id with different request")
 	}
 	return g.callRowResponse(existing)
@@ -79,9 +94,9 @@ func (g *Gateway) dispatchCall(ctx context.Context, id *identity, waitResult boo
 	if err := g.checkFileRefs(id, device, resource, tool, params); err != nil {
 		return nil, err
 	}
-	// 审计打码只影响落库（calls.params 是审计存储）；下发 WS 与指纹
-	// 之外的请求链路用原 params。指纹用打码版：同 secret 同指纹、
-	// 异 secret 异指纹，与审计行自洽。
+	// 审计打码只影响落库（calls.params 是审计存储）；下发 WS 与请求身份
+	// 都用原 params：身份是对原始 params 的带密钥 HMAC（#50），不随设备
+	// 声明的打码规则变化，重启后声明未恢复也能离线判重。
 	auditParams, err := g.auditParams(device, resource, tool, params)
 	if err != nil {
 		return nil, err
@@ -89,7 +104,7 @@ func (g *Gateway) dispatchCall(ctx context.Context, id *identity, waitResult boo
 	if leaseAtStart.HolderTokenID != id.tokenID {
 		return nil, proto.NewError(proto.UNAUTHORIZED, "lease not held by this token")
 	}
-	fingerprint := callFingerprint(leaseID, resource, tool, json.RawMessage(auditParams))
+	fingerprint := callFingerprint(g.auditSecretKey(), leaseID, resource, tool, params)
 
 	g.mu.Lock()
 	existing, err = g.getCall(id.tokenID, callID)
