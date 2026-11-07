@@ -199,13 +199,31 @@ func TestRejectAgentSession(t *testing.T) {
 }
 
 func TestSurfaceReadFailureReportedAsToolUnavailable(t *testing.T) {
+	cases := []struct {
+		name, output, wantStatus, wantReason string
+	}{
+		{"other ax_error retry safe", `{"error":{"code":"PERM_DENIED","details":{"kind":"surface_read","ax_error":-25204},"disposition":{"retry":"safe"}}}`, proto.DeviceToolUnavailable, "upstream temporary accessibility surface read failure"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			assertDesktopHealthStatus(t, tc.output, tc.wantStatus, tc.wantReason)
+		})
+	}
+}
+
+func TestAXError25211ReportedAsPermissionMissing(t *testing.T) {
 	fixture, err := os.ReadFile(filepath.Join("..", "adapter", "desktop", "testdata", "surface_read_retry_safe.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
+	assertDesktopHealthStatus(t, strings.TrimSpace(string(fixture)), proto.DevicePermissionMissing, "authorization does not match")
+}
+
+func assertDesktopHealthStatus(t *testing.T, output, wantStatus, wantReason string) {
+	t.Helper()
 	bin := filepath.Join(t.TempDir(), "agent-desktop")
 	argvLog := filepath.Join(t.TempDir(), "argv.log")
-	script := "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$ARU_ARGV_LOG\"\nprintf '%s\\n' '" + strings.TrimSpace(string(fixture)) + "'\n"
+	script := "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$ARU_ARGV_LOG\"\nprintf '%s\\n' '" + output + "'\n"
 	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -218,8 +236,8 @@ func TestSurfaceReadFailureReportedAsToolUnavailable(t *testing.T) {
 		t.Fatal(err)
 	}
 	msg := n.statusMessage()
-	if msg.Status != proto.DeviceToolUnavailable || !msg.DesktopOnly || !strings.Contains(msg.Reason, "upstream temporary accessibility surface read failure") {
-		t.Fatalf("node status = %+v, want desktop-only temporary surface read failure", msg)
+	if msg.Status != wantStatus || !msg.DesktopOnly || !strings.Contains(msg.Reason, wantReason) {
+		t.Fatalf("node status = %+v, want %s desktop_only=true reason %q", msg, wantStatus, wantReason)
 	}
 	argv, err := os.ReadFile(argvLog)
 	if err != nil {

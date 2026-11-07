@@ -50,13 +50,10 @@ esac
 }
 
 func TestDoctorSurfaceReadFailureSuggestsWaitingNotReauthorization(t *testing.T) {
-	fixture, err := os.ReadFile(filepath.Join("..", "adapter", "desktop", "testdata", "surface_read_retry_safe.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	otherSafe := `{"error":{"code":"PERM_DENIED","details":{"kind":"surface_read","ax_error":-25204},"disposition":{"retry":"safe"}}}`
 	bin := filepath.Join(t.TempDir(), "agent-desktop")
 	argvLog := filepath.Join(t.TempDir(), "argv.log")
-	script := "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$ARU_ARGV_LOG\"\nprintf '%s\\n' '" + strings.TrimSpace(string(fixture)) + "'\n"
+	script := "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$ARU_ARGV_LOG\"\nprintf '%s\\n' '" + otherSafe + "'\n"
 	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -74,6 +71,41 @@ func TestDoctorSurfaceReadFailureSuggestsWaitingNotReauthorization(t *testing.T)
 	}
 	if strings.Contains(fixes, "grant accessibility") {
 		t.Fatalf("doctor incorrectly suggests reauthorization: %q", fixes)
+	}
+	argv, err := os.ReadFile(argvLog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(argv) != "list-windows\n" {
+		t.Fatalf("doctor actual argv = %q, want one list-windows call", argv)
+	}
+}
+
+func TestDoctorAXError25211SuggestsResignAndReauthorize(t *testing.T) {
+	fixture, err := os.ReadFile(filepath.Join("..", "adapter", "desktop", "testdata", "surface_read_retry_safe.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(t.TempDir(), "agent-desktop")
+	argvLog := filepath.Join(t.TempDir(), "argv.log")
+	script := "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$ARU_ARGV_LOG\"\nprintf '%s\\n' '" + strings.TrimSpace(string(fixture)) + "'\n"
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ARU_ARGV_LOG", argvLog)
+	rep, err := Doctor(bin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixes := strings.Join(rep.Fixes, " ")
+	if rep.OK || rep.DeviceStatus != proto.DevicePermissionMissing {
+		t.Fatalf("doctor status = %+v, want PERMISSION_MISSING", rep)
+	}
+	if !strings.Contains(fixes, "authorization does not match") || !strings.Contains(fixes, "aru-node") || !strings.Contains(fixes, "docs/deploy.md") {
+		t.Fatalf("doctor fixes = %q, want authorization mismatch hint for aru-node", fixes)
+	}
+	if strings.Contains(fixes, "do not reauthorize") {
+		t.Fatalf("doctor incorrectly treats -25211 as temporary: %q", fixes)
 	}
 	argv, err := os.ReadFile(argvLog)
 	if err != nil {
@@ -238,6 +270,12 @@ func TestLaunchAgentScriptExecsAru(t *testing.T) {
 	if strings.Contains(s, `--token "$ARU_TOKEN"`) {
 		t.Fatal("LaunchAgent script must not expose the token in argv")
 	}
+	if !strings.Contains(s, "aru-node") {
+		t.Fatal("script comment must say TCC responsible is aru-node")
+	}
+	if strings.Contains(s, "agent-desktop permissions would fail") {
+		t.Fatal("stale comment: exec does attribute TCC to aru")
+	}
 	plist, err := os.ReadFile(filepath.Join("..", "packaging", "macos", "com.zlxlabs.aru-node.plist"))
 	if err != nil {
 		t.Fatal(err)
@@ -251,6 +289,44 @@ func TestLaunchAgentScriptExecsAru(t *testing.T) {
 	}
 	if strings.Contains(ps, "ARU_ALLOW_EXEC") || strings.Contains(ps, "--allow-exec") {
 		t.Fatal("LaunchAgent plist must not enable exec by default")
+	}
+}
+
+func TestMacSigningScriptContract(t *testing.T) {
+	b, err := os.ReadFile(filepath.Join("..", "packaging", "macos", "aru-signing.zsh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(b)
+	for _, want := range []string{
+		"setup", "install", "request",
+		"/usr/bin/openssl",
+		"extendedKeyUsage=critical,codeSigning",
+		"security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k",
+		"security add-trusted-cert -r trustRoot -p codeSign",
+		"com.zlxlabs.aru",
+		"com.zlxlabs.aru.agent-desktop",
+		"codesign --force --sign",
+		"--timestamp=none",
+		"list-keychains -d user",
+		"lock-keychain",
+		"aru-node.new",
+		"agent-desktop.new",
+		"com.zlxlabs.aru-node-grant",
+		"node request-permissions",
+	} {
+		if !strings.Contains(s, want) {
+			t.Errorf("signing script missing %q", want)
+		}
+	}
+	if strings.Contains(s, "add-trusted-cert -d") || strings.Contains(s, "-d -r trustRoot") {
+		t.Fatal("add-trusted-cert must not use -d or the system domain")
+	}
+	if !strings.Contains(s, "restore_keychains") || !strings.Contains(s, "trap restore_keychains EXIT") {
+		t.Fatal("signing must restore the original keychain search list on exit")
+	}
+	if strings.Contains(s, "rm -f \"$key\"") && !strings.Contains(s, "rm -f \"$key\" \"$p12\"") {
+		t.Fatal("setup must delete the plaintext key and p12")
 	}
 }
 
