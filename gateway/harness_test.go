@@ -130,6 +130,47 @@ func (h *harness) bindResourceAdapter(t *testing.T, device, resource, adapter st
 	h.g.resourceAdapters[device][resource] = adapter
 }
 
+// declareResources 按真实 hello 形状登记设备资源声明（resource -> adapter
+// 名组合取自 declRegistry 的注册声明，过 validateResourceAdapters 校验），
+// 供只测授予逻辑、不起真实节点连接的测试使用。
+func (h *harness) declareResources(t *testing.T, device string, resources ...string) {
+	t.Helper()
+	declared := make(map[string]string, len(resources))
+	for _, r := range resources {
+		switch {
+		case r == "desktop":
+			declared[r] = "desktop"
+		case r == "desktop:cua":
+			declared[r] = "cua"
+		case r == "exec":
+			declared[r] = "exec"
+		case r == "echo":
+			declared[r] = "echo"
+		case lease.IsBrowser(r):
+			declared[r] = "webbridge"
+		default:
+			t.Fatalf("declareResources: no declared adapter for resource %q", r)
+		}
+	}
+	h.g.mu.Lock()
+	defer h.g.mu.Unlock()
+	if err := h.g.validateResourceAdapters(declared); err != nil {
+		t.Fatalf("declareResources %v: %v", resources, err)
+	}
+	if h.g.resourceAdapters[device] == nil {
+		h.g.resourceAdapters[device] = make(map[string]string)
+	}
+	for r, a := range declared {
+		h.g.resourceAdapters[device][r] = a
+	}
+}
+
+// nopInvoker 只用于占住声明位（desktop 仅做互斥锁，永不被调用），
+// 供 testInvokersWithDeclarations 包上真实声明形状。
+type nopInvoker struct{}
+
+func (nopInvoker) Invoke(string, []byte) ([]byte, error) { return nil, nil }
+
 func (h *harness) addDevice(t *testing.T, name string) string {
 	t.Helper()
 	raw := h.do(t, h.admin, "POST", "/v1/admin/devices", map[string]string{"name": name}, http.StatusOK)

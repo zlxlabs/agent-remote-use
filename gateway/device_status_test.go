@@ -61,6 +61,7 @@ func TestQueueRechecksDesktopOnlyResources(t *testing.T) {
 	if err := h.g.applyDeviceStatus("mac1", proto.DeviceToolUnavailable, "surface_read", true); err != nil {
 		t.Fatal(err)
 	}
+	h.declareResources(t, "mac1", "desktop", "browser:work")
 
 	desktop := &queueEntry{device: "mac1", tokenID: tokenID, wants: []string{"desktop"}, ttl: time.Minute, ch: make(chan queueResult, 1)}
 	h.g.mu.Lock()
@@ -103,6 +104,7 @@ func TestDesktopOnlyStatusRevalidatesOnlyBrowserDraining(t *testing.T) {
 	defer conn.Close(websocket.StatusNormalClosure, "")
 	helloRequest, err := json.Marshal(proto.WSMessage{
 		Type: "hello", ProtocolVersion: proto.ProtocolVersion, Device: "mac1", BootID: "boot_desktop_only_revalidate",
+		ResourceAdapters: map[string]string{"desktop": "desktop", "browser:work": "webbridge"},
 	})
 	if err != nil {
 		t.Fatal(err)
