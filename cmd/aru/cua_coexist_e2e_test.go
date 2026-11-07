@@ -64,7 +64,14 @@ func TestCuaDesktopCoexistE2E(t *testing.T) {
 		t.Fatalf("token without desktop:cua: %s", denied)
 	}
 
-	leaseA := acquireResource(t, gwURL, agentA, "desktop")
+	execLease := acquireResource(t, gwURL, agentA, "desktop:cua,exec")
+	execOut := runCLI(t, aruBin, "exec", "--lease", execLease, "--gateway", gwURL, "--token", agentA, "--", "true")
+	if !bytes.Contains(execOut, []byte(`"status":"SUCCEEDED"`)) && !bytes.Contains(execOut, []byte("SUCCEEDED")) {
+		t.Fatalf("exec with desktop:cua: %s", execOut)
+	}
+	runCLI(t, aruBin, "lease", "release", "--lease", execLease, "--gateway", gwURL, "--token", agentA)
+	// desktop:cua 回收中会按桌面类互斥挡住 desktop，等到可再借再测互斥。
+	leaseA := waitAvailableAgain(t, gwURL, agentA, "mac1", "desktop")
 	busy := runCLIErr(t, "BUSY", "lease", "acquire", "--device", "mac1",
 		"--resource", "desktop:cua", "--gateway", gwURL, "--token", agentB)
 	if !bytes.Contains(busy, []byte("BUSY")) {
@@ -97,13 +104,6 @@ func TestCuaDesktopCoexistE2E(t *testing.T) {
 		t.Fatalf("desktop:cua vs desktop want BUSY, got %s", busy2)
 	}
 	runCLI(t, aruBin, "lease", "release", "--lease", leaseB, "--gateway", gwURL, "--token", agentB)
-
-	execLease := acquireResource(t, gwURL, agentA, "desktop:cua,exec")
-	execOut := runCLI(t, aruBin, "exec", "--lease", execLease, "--gateway", gwURL, "--token", agentA, "--", "true")
-	if !bytes.Contains(execOut, []byte(`"status":"SUCCEEDED"`)) && !bytes.Contains(execOut, []byte("SUCCEEDED")) {
-		t.Fatalf("exec with desktop:cua: %s", execOut)
-	}
-	runCLI(t, aruBin, "lease", "release", "--lease", execLease, "--gateway", gwURL, "--token", agentA)
 }
 
 func assertAdapter(t *testing.T, gw, token, resource, want string) {
