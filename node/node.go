@@ -340,7 +340,7 @@ func (n *Node) handleCall(msg proto.WSMessage) proto.WSMessage {
 		Params:     msg.Params,
 		n:          n,
 	}
-	if err := n.checkDeviceReady(); err != nil {
+	if err := n.checkDeviceReady(env.Resource); err != nil {
 		return callFailed(env, err)
 	}
 	if inv, ok := n.invoker(env.Resource); ok {

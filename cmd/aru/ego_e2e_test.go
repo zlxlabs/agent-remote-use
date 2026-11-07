@@ -45,6 +45,16 @@ func TestE2EEgoRunScriptFilesTimeoutAndRelease(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(nodeDir, "ego", "template", "SingletonLock"), []byte("exclude"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.Symlink("0.6.2.9:1", filepath.Join(nodeDir, "ego", "template", "RunningChromeVersion")); err != nil {
+		t.Fatal(err)
+	}
+	externalTemplateFile := filepath.Join(nodeDir, "outside-template")
+	if err := os.WriteFile(externalTemplateFile, []byte("must not be copied"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(externalTemplateFile, filepath.Join(nodeDir, "ego", "template", "ExternalLink")); err != nil {
+		t.Fatal(err)
+	}
 	appArgv := filepath.Join(nodeDir, "app.argv")
 	cliArgv := filepath.Join(nodeDir, "cli.argv")
 	cliStdin := filepath.Join(nodeDir, "cli.stdin")
@@ -66,7 +76,8 @@ func TestE2EEgoRunScriptFilesTimeoutAndRelease(t *testing.T) {
 	var tools struct {
 		Adapter string `json:"adapter"`
 		Tools   []struct {
-			Name string `json:"name"`
+			Name        string         `json:"name"`
+			InputSchema map[string]any `json:"input_schema"`
 		} `json:"tools"`
 	}
 	if err := json.Unmarshal(toolsRaw, &tools); err != nil {
@@ -74,6 +85,11 @@ func TestE2EEgoRunScriptFilesTimeoutAndRelease(t *testing.T) {
 	}
 	if tools.Adapter != "ego" || len(tools.Tools) != 1 || tools.Tools[0].Name != "run_script" {
 		t.Fatalf("device tools=%s", toolsRaw)
+	}
+	properties, _ := tools.Tools[0].InputSchema["properties"].(map[string]any)
+	outputSchema, _ := properties["output"].(map[string]any)
+	if outputSchema["type"] != "null" || outputSchema["description"] != "传 null 时节点分配输出路径，脚本写到 aru.output" {
+		t.Fatalf("device_tools output schema=%v", outputSchema)
 	}
 
 	noCapLease := acquireEgoLease(t, gwURL, noExec)
@@ -128,6 +144,12 @@ func TestE2EEgoRunScriptFilesTimeoutAndRelease(t *testing.T) {
 	if result.ExitCode != 0 || result.Stdout != "fake stdout\n" || !strings.Contains(result.Stderr, "ego e2e") || result.Output == "" {
 		t.Fatalf("run_script result=%+v", result)
 	}
+	profileDir := filepath.Join(nodeDir, "ego", "profiles", "work")
+	for _, skipped := range []string{"RunningChromeVersion", "ExternalLink"} {
+		if _, err := os.Lstat(filepath.Join(profileDir, skipped)); !os.IsNotExist(err) {
+			t.Fatalf("template symlink %q was copied or followed: err=%v", skipped, err)
+		}
+	}
 	wantAppArgv := "--ego-server-name=aru-work\n--user-data-dir=" + filepath.Join(nodeDir, "ego", "profiles", "work") + "\n"
 	if got, err := os.ReadFile(appArgv); err != nil || string(got) != wantAppArgv {
 		t.Fatalf("actual app argv=%q err=%v want=%q", got, err, wantAppArgv)
@@ -149,7 +171,6 @@ func TestE2EEgoRunScriptFilesTimeoutAndRelease(t *testing.T) {
 		t.Fatalf("downloaded output=%q err=%v", got, err)
 	}
 
-	profileDir := filepath.Join(nodeDir, "ego", "profiles", "work")
 	firstPID, err := readEgoPID(filepath.Join(profileDir, "fake.pid"))
 	if err != nil {
 		t.Fatal(err)
@@ -174,10 +195,18 @@ func TestE2EEgoRunScriptFilesTimeoutAndRelease(t *testing.T) {
 	restartRaw := runCLI(t, aruBin, "call", "--lease", leaseID, "--resource", "browser:work", "--tool", "run_script",
 		"--params", `{"script":"console.log('restarted')"}`, "--call-id", "ego-after-timeout", "--gateway", gwURL, "--token", agent)
 	var restarted struct {
-		Status string `json:"status"`
+		Status string          `json:"status"`
+		Result json.RawMessage `json:"result"`
 	}
 	if err := json.Unmarshal(restartRaw, &restarted); err != nil || restarted.Status != "SUCCEEDED" {
 		t.Fatalf("post-timeout call=%s err=%v", restartRaw, err)
+	}
+	var omittedOutput map[string]any
+	if err := json.Unmarshal(restarted.Result, &omittedOutput); err != nil {
+		t.Fatal(err, string(restarted.Result))
+	}
+	if _, exists := omittedOutput["output"]; exists {
+		t.Fatalf("omitting output unexpectedly allocated one: result=%s", restarted.Result)
 	}
 	secondPID, err := readEgoPID(filepath.Join(profileDir, "fake.pid"))
 	if err != nil || secondPID == firstPID {

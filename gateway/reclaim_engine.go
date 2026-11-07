@@ -152,10 +152,20 @@ func (g *Gateway) applyReclaimResult(msg proto.WSMessage) {
 		proto.Log("-", msg.LeaseID, msg.Device, "reclaim_result missing status")
 		return
 	}
+	failedResources := make(map[string]struct{}, len(msg.FailedResources))
+	for _, r := range msg.FailedResources {
+		failedResources[r] = struct{}{}
+	}
 	if msg.Op == proto.ReclaimRevalidate {
 		for _, r := range msg.Resources {
 			switch msg.Status {
 			case proto.ReclaimOK:
+				if _, failed := failedResources[r]; failed {
+					if err := g.setResourceState(msg.Device, r, lease.StateQuarantined); err != nil {
+						proto.Log("-", msg.LeaseID, msg.Device, "revalidate quarantine: "+err.Error())
+					}
+					continue
+				}
 				if _, err := g.db.Exec(`DELETE FROM resource_states WHERE device = ? AND resource = ? AND state = ?`,
 					msg.Device, r, lease.StateDraining); err != nil {
 					proto.Log("-", msg.LeaseID, msg.Device, "revalidate restore: "+err.Error())
@@ -177,6 +187,12 @@ func (g *Gateway) applyReclaimResult(msg proto.WSMessage) {
 		for _, r := range msg.Resources {
 			switch msg.Status {
 			case proto.ReclaimOK:
+				if _, failed := failedResources[r]; failed {
+					if err := g.setResourceState(msg.Device, r, lease.StateQuarantined); err != nil {
+						proto.Log("-", "", msg.Device, "clear quarantine: "+err.Error())
+					}
+					continue
+				}
 				if err := g.clearResourceState(msg.Device, r); err != nil {
 					proto.Log("-", "", msg.Device, "clear restore: "+err.Error())
 				}
@@ -244,10 +260,6 @@ func (g *Gateway) applyReclaimResult(msg proto.WSMessage) {
 				resources = append(resources, r.Name)
 			}
 		}
-	}
-	failedResources := make(map[string]struct{}, len(msg.FailedResources))
-	for _, r := range msg.FailedResources {
-		failedResources[r] = struct{}{}
 	}
 	switch msg.Status {
 	case proto.ReclaimOK:
@@ -388,24 +400,27 @@ type clearTarget struct {
 
 // clearTargetsForDevice 汇总设备上隔离与 draining 中的资源及各自最近持有的租约
 // （清理需要租约 ID 构造会话）；设备离线时返回 false。
-func (g *Gateway) clearTargetsForDevice(device string) ([]clearTarget, bool, error) {
+func (g *Gateway) clearTargetsForDevice(device string) ([]clearTarget, []string, bool, error) {
 	dev, err := g.getDevice(device)
 	if err != nil {
-		return nil, false, err
-	}
-	if dev.Status != proto.DeviceOnline {
-		return nil, false, nil
+		return nil, nil, false, err
 	}
 	states, err := g.loadResourceStates()
 	if err != nil {
-		return nil, false, err
+		return nil, nil, false, err
 	}
 	var targets []clearTarget
+	var deferred []string
+	g.mu.Lock()
 	for _, s := range states {
 		if s.Device != device {
 			continue
 		}
 		if s.State != lease.StateQuarantined && s.State != lease.StateDraining {
+			continue
+		}
+		if !g.deviceAllowsResource(dev, s.Resource) {
+			deferred = append(deferred, s.Resource)
 			continue
 		}
 		t := clearTarget{resource: s.Resource}
@@ -417,7 +432,9 @@ func (g *Gateway) clearTargetsForDevice(device string) ([]clearTarget, bool, err
 		}
 		targets = append(targets, t)
 	}
-	return targets, true, nil
+	available := dev.Status == proto.DeviceOnline || len(targets) > 0
+	g.mu.Unlock()
+	return targets, deferred, available, nil
 }
 
 // lastLeaseForResource 查设备上某资源最近一次被哪个租约持有（清理会话引用）。
@@ -436,10 +453,10 @@ func (g *Gateway) lastLeaseForResource(device, resource string) (string, error) 
 	return "", proto.NewError(proto.NOT_FOUND, "no lease held this resource")
 }
 
-// revalidateDraining 在设备恢复 online 时触发，只重验因设备级健康失败停在 draining 的资源；
-// 仍有待回收租约持有的资源留给原回收序列处理。
+// revalidateDraining 在设备恢复 online，或 DesktopOnly 下浏览器仍可用时触发；
+// 只重验 deviceAllowsResource 允许的 draining 资源，待回收租约仍留给原回收序列处理。
 func (g *Gateway) revalidateDraining(device string) {
-	targets, online, err := g.clearTargetsForDevice(device)
+	targets, _, online, err := g.clearTargetsForDevice(device)
 	if err != nil {
 		proto.Log("-", "-", device, "revalidate: "+err.Error())
 		return
@@ -485,6 +502,6 @@ func (g *Gateway) revalidateDraining(device string) {
 	if len(draining) == 0 {
 		return
 	}
-	proto.Log("-", "-", device, "device online, revalidating draining resources")
+	proto.Log("-", "-", device, "device status permits resource, revalidating draining resources")
 	g.dispatchClearWithOp(device, draining, proto.ReclaimRevalidate)
 }

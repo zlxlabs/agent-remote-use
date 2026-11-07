@@ -77,6 +77,7 @@ type Gateway struct {
 	mu               sync.Mutex
 	conns            map[string]*wsSession
 	resourceAdapters map[string]map[string]string
+	desktopOnly      map[string]bool
 
 	decls []proto.AdapterDecl
 
@@ -142,6 +143,7 @@ func Open(dataDir string, clock lease.Clock) (*Gateway, error) {
 		storageLimit:     proto.DefaultStorageLimit,
 		conns:            make(map[string]*wsSession),
 		resourceAdapters: make(map[string]map[string]string),
+		desktopOnly:      make(map[string]bool),
 		decls:            append([]proto.AdapterDecl(nil), declRegistry...),
 		leaseSeqs:        make(map[string]int64),
 		callTimeout:      callTimeout,
