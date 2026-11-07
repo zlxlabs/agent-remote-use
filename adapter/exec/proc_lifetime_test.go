@@ -41,8 +41,7 @@ func (s *fakeProcStarter) cleanup() error {
 }
 func (s *fakeProcStarter) retainForLease() bool { s.retained = true; return true }
 
-// gateStarter 在 afterStart→登记交接处和 cleanup 内部插可控暂停点；reached
-// 在 afterStart 入口（必已过认领计数、未到登记）发信号，供测试对齐时序。
+// gateStarter 在 afterStart→登记交接处（reached 信号）和 cleanup 内部插可控暂停点。
 type gateStarter struct {
 	fakeProcStarter
 	reached     chan struct{}
@@ -71,7 +70,7 @@ func TestExecProcStarterLifecycle(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		run  func(*testing.T)
-	}{{"normal/multiple", normalAndMultipleJobs}, {"timeout", timeoutKillsNow}, {"cancel", cancelKillsNow}, {"cleanup failure retained until recleanup", cleanupFailureRetainedUntilRecleanup}, {"late registration taken over by cleanup", cleanupClaimsBeforeLateRegistration}, {"concurrent cleanup joins same result", concurrentCleanupJoinsSameResult}} {
+	}{{"normal/multiple", normalAndMultipleJobs}, {"timeout", timeoutKillsNow}, {"cancel", cancelKillsNow}, {"cleanup failure retained until recleanup", cleanupFailureRetainedUntilRecleanup}, {"late registration taken over by cleanup", cleanupClaimsBeforeLateRegistration}, {"concurrent cleanup joins same result", concurrentCleanupJoinsSameResult}, {"late refusal failure surfaces", cleanupSurfacesLateRefusalFailure}} {
 		t.Run(tc.name, tc.run)
 	}
 }
@@ -108,8 +107,7 @@ func cancelKillsNow(t *testing.T) {
 	must(t, a.CleanupSession("L", "exec"))
 }
 
-// 契约（#39 第二条）：清理失败不是「列表取走即完成」——失败结果保留，
-// 下一次显式清理重新执行而不是空成功；改坏 exec.go 会红。
+// 契约（#39 第二条）：清理失败不是空成功，失败结果保留到下一次显式清理重执行；改坏 exec.go 会红。
 func cleanupFailureRetainedUntilRecleanup(t *testing.T) {
 	s := &fakeProcStarter{cleanupErr: errors.New("wait timeout")}
 	a := starterAdapter(t, s)
@@ -177,6 +175,30 @@ func concurrentCleanupJoinsSameResult(t *testing.T) {
 	mustIs(t, <-first, s.cleanupErr)
 	mustIs(t, <-second, s.cleanupErr)
 	counts(t, &s.fakeProcStarter, 1, 1, 1) // cleanup 只执行一次，等待方拿到同一失败结果
+}
+
+// 契约：迟到 starter 的自行终止失败浮出为清理失败——本轮与并发等待方拿
+// 同一错误，失败 starter 保留到下一次显式清理重执行；改坏收尾（覆盖错误
+// 或失败仍删记录）会红。
+func cleanupSurfacesLateRefusalFailure(t *testing.T) {
+	s := &gateStarter{reached: make(chan struct{}), startGate: make(chan struct{}), fakeProcStarter: fakeProcStarter{cleanupErr: errors.New("late kill failed")}}
+	a := New(t.TempDir())
+	a.starterFactory = func() (procStarter, error) { return s, nil }
+	t.Cleanup(func() { _ = exec.Command("pkill", "-f", "sleep 424243").Run() })
+	first, second, invoke := make(chan error, 1), make(chan error, 1), make(chan error, 1)
+	go func() { invoke <- runCall(a, []string{"sleep", "424243"}, time.Minute) }()
+	<-s.reached
+	go func() { first <- a.CleanupSession("L", "exec") }()
+	go func() { second <- a.CleanupSession("L", "exec") }()
+	close(s.startGate)
+	mustIs(t, <-first, s.cleanupErr)
+	mustIs(t, <-second, s.cleanupErr)
+	if err := <-invoke; !proto.Is(err, proto.INTERNAL) {
+		t.Fatalf("late call err=%v want INTERNAL", err)
+	}
+	counts(t, &s.fakeProcStarter, 1, 2, 2)
+	mustIs(t, a.CleanupSession("L", "exec"), s.cleanupErr)
+	counts(t, &s.fakeProcStarter, 1, 3, 3) // 下一次显式清理重执行保留的 starter
 }
 func starterAdapter(t *testing.T, ss ...*fakeProcStarter) *Adapter {
 	t.Helper()
