@@ -279,6 +279,7 @@ func TestE2ECallCancelTerminatesProcess(t *testing.T) {
 		done <- out
 	}()
 	childPID := waitPIDFile(t, pidFile)
+	t.Cleanup(func() { _ = syscall.Kill(childPID, syscall.SIGKILL) })
 	if childPID == decoyPID {
 		t.Fatalf("pid file is decoy %d", childPID)
 	}
