@@ -268,13 +268,10 @@ func (n *Node) clearResource(leaseID, resource string) error {
 	return n.cleanupResource(leaseID, resource)
 }
 
-// finishLeaseReclaim 完成租约终局清理：校验并终止 lease.json 声明的归属进程
-// 组，删除租约目录。runReclaim（正常全量回收）与 runClear（LeaseEnded=true
-// 补完回收）共用；任一步失败即返回错误，调用方保持隔离、目录保留。
-func (n *Node) finishLeaseReclaim(leaseID string) error {
-	if err := n.terminateLeaseProcs(leaseID); err != nil {
-		return err
-	}
+// removeLeaseDir 删除租约目录；DataDir 未配置时无目录可删。runReclaim
+// （正常全量回收尾段）与 runClear（LeaseEnded=true 补完回收尾段）共用；
+// 失败返回错误，调用方保持隔离、目录保留。
+func (n *Node) removeLeaseDir(leaseID string) error {
 	if n.cfg.DataDir == "" {
 		return nil
 	}
@@ -287,6 +284,8 @@ func (n *Node) finishLeaseReclaim(leaseID string) error {
 // runReclaim 执行回收序列：拒绝新调用（锁内移除租约）、等在途最多
 // drainTimeout、超时走中止分支、终止进程树、适配器清理、删租约目录、
 // 健康检查，然后把结果回报网关。健康检查因设备级原因失败停在 draining。
+// 顺序与基线一致：删目录必须在适配器清理之后——Windows 上 exec Job 里的
+// 进程工作目录就在租约目录，Job 关闭前 RemoveAll 必然失败。
 func (n *Node) runReclaim(msg proto.WSMessage, reply func(proto.WSMessage) error) {
 	leaseID := msg.LeaseID
 	partial := len(msg.Resources) > 0
@@ -368,7 +367,7 @@ func (n *Node) runReclaim(msg proto.WSMessage, reply func(proto.WSMessage) error
 		}
 	}
 	if status == proto.ReclaimOK && !partial {
-		if err := n.finishLeaseReclaim(leaseID); err != nil {
+		if err := n.terminateLeaseProcs(leaseID); err != nil {
 			status = proto.ReclaimQuarantine
 			errMsg = err.Error()
 		}
@@ -386,6 +385,12 @@ func (n *Node) runReclaim(msg proto.WSMessage, reply func(proto.WSMessage) error
 					errMsg += "; adapter cleanup " + r + ": " + err.Error()
 				}
 			}
+		}
+	}
+	if status == proto.ReclaimOK && !partial {
+		if err := n.removeLeaseDir(leaseID); err != nil {
+			status = proto.ReclaimQuarantine
+			errMsg = err.Error()
 		}
 	}
 	if status == proto.ReclaimOK {
@@ -487,7 +492,8 @@ func (n *Node) healthCheck(resources []string) (string, string, []string) {
 // runClear 重新执行失败的回收步骤（适配器清理）、补完已结束租约的回收
 // （终止归属进程、删除租约目录）与健康检查，逐资源回报。只有网关显式
 // LeaseEnded=true（租约已归还/过期/回收）才补完终局步骤；false 表示租约
-// 仍持有活跃资源（部分归还），绝不删目录、不终止租约进程。
+// 仍持有活跃资源（部分归还），绝不删目录、不终止租约进程。补完顺序与
+// runReclaim 尾段一致：适配器清理已在上面跑完，再终止归属进程、删目录。
 func (n *Node) runClear(msg proto.WSMessage, reply func(proto.WSMessage) error) {
 	status := proto.ReclaimOK
 	errMsg := ""
@@ -501,7 +507,10 @@ func (n *Node) runClear(msg proto.WSMessage, reply func(proto.WSMessage) error) 
 		}
 	}
 	if status == proto.ReclaimOK && msg.LeaseEnded && msg.LeaseID != "" {
-		if err := n.finishLeaseReclaim(msg.LeaseID); err != nil {
+		if err := n.terminateLeaseProcs(msg.LeaseID); err != nil {
+			status = proto.ReclaimQuarantine
+			errMsg = err.Error()
+		} else if err := n.removeLeaseDir(msg.LeaseID); err != nil {
 			status = proto.ReclaimQuarantine
 			errMsg = err.Error()
 		}

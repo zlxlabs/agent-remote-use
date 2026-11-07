@@ -29,7 +29,10 @@ type fakeUpstream struct {
 	abortOnCleanup   bool     // close_session 放行时，挂起调用是否以中止错误结束
 	cleanups         []string // "leaseID/resource"
 	cleanupErrors    map[string]error
-	enter            chan struct{}
+	// cleanupProbe 在每次 CleanupSession 时执行（如断言租约目录仍在），
+	// 返回错误即视为该资源清理失败。
+	cleanupProbe func(leaseID, resource string) error
+	enter        chan struct{}
 }
 
 func (f *fakeUpstream) Invoke(tool string, params []byte) ([]byte, error) {
@@ -67,7 +70,13 @@ func (f *fakeUpstream) CleanupSession(leaseID, resource string) error {
 	f.mu.Lock()
 	f.cleanups = append(f.cleanups, leaseID+"/"+resource)
 	cleanupErr := f.cleanupErrors[resource]
+	probe := f.cleanupProbe
 	f.mu.Unlock()
+	if probe != nil {
+		if err := probe(leaseID, resource); err != nil {
+			return err
+		}
+	}
 	if f.releaseOnCleanup {
 		f.releaseHold()
 	}
