@@ -6,3 +6,10 @@
 - 本段结论：worktree 干净、基线 `01d2a88`（R31 合并后主干）。整读设计适配器章节与 Success Criteria、R31 WebBridge 槽实现（`adapter/webbridge/slot.go`、`node/adapter_webbridge.go`）、ego 现状（`adapter/ego/ego.go` 约 600 行）后开工。槽逻辑放同包新文件 `slot.go`。
 - 关键决策与已否决方案：卡面「slots=1 也注入 `aru.space`」与「现有 ego 测试全部不改仍绿」矛盾：`TestRunScriptUsesExactArgvStdinAndCopiesTemplate` 逐字节断言 wrapper 前缀，注入 space 必然改变该字节。按卡面「给执行器的一条要求」处理：以目标段为准（slots=1 也注入），仅更新该测试 prefix 断言一行，偏差写入 report.md。
 - 下一步唯一动作：写 `slot_test.go` 失败测试与可编译骨架，跑红后提交。
+
+## 2026-11-07 槽位实现与注入红验
+
+- 当前阶段：implementing
+- 本段结论：骨架+失败测试 `3b19c47`（8 个测试全红且为断言失败）；实现 `e97b70b` 后 `adapter/ego` 与全量 `go test -race -count=1 ./...`、`make lint` 绿。三处最小注入红验（真修复已提交后改判据行、只还原该行）：① `OpenSlots` 槽数谓词改字面量 1 → `slot_test.go:89: slots=2 opened [browser:work#1]`；② space 注入改空串 → prefix 测试与 `slot_test.go:127` 期望-实际对比红；③ monitor 通知改 `resourceName(0)` → `slot_test.go:332: lost notifications=map[browser:work#1:L1:true browser:work#1:L2:true]`。还原后复绿。
+- 关键决策与已否决方案：`slotState{callMu, leaseID}` 每槽一把串行锁、共享 `calls` 表供跨槽 CancelCall；归还按「清空间（listTaskSpaces→finish→确认）→ 最后持有者才关实例」两段；slots=1 与今天路径逐字保持（Browser.close+杀树）。容器内 `go build` VCS stamping 失败为环境继承红，`make lint`/`make test` 在本机 docker 下绿。否决了在 `Invoke` 里加槽参数（会改 node 调用链）——以 Slot 包装转发。
+- 下一步唯一动作：节点注册 Slot、e2e 测试与文档。
