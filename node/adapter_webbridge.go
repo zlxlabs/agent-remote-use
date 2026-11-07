@@ -8,11 +8,11 @@ import (
 func init() {
 	registerAdapterAttacher("webbridge", attachWebBridge)
 	registerSessionBinder("webbridge", func(resource string, params []byte, leaseID string) ([]byte, error) {
-		profile, ok := webbridge.ProfileFromResource(resource)
+		slot, ok := webbridge.SlotNameFromResource(resource)
 		if !ok {
 			return nil, proto.NewError(proto.BAD_REQUEST, "invalid browser profile resource")
 		}
-		return webbridge.BindSession(params, leaseID, profile)
+		return webbridge.BindSession(params, leaseID, slot)
 	})
 }
 
@@ -30,8 +30,9 @@ func attachWebBridge(n *Node) error {
 		if err != nil {
 			return err
 		}
-		resource := "browser:" + profile.Name
-		n.inv[resource] = adapter
+		for _, slot := range webbridge.OpenSlots(adapter) {
+			n.inv[slot.Resource()] = slot
+		}
 	}
 	return nil
 }

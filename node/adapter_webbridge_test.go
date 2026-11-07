@@ -1,8 +1,12 @@
 package node
 
 import (
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"testing"
 
+	"github.com/zlxlabs/agent-remote-use/adapter/webbridge"
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
 
@@ -49,5 +53,35 @@ func TestPartialWebBridgeReclaimKeepsSiblingProfileLease(t *testing.T) {
 	entry, ok := n.lookupLease("L1")
 	if !ok || !wireHolds(&entry.wire, "browser:personal") || wireHolds(&entry.wire, "browser:work") {
 		t.Fatalf("remaining lease=%+v, want personal retained and work removed", entry)
+	}
+}
+
+func TestAttachWebBridgeRegistersSlotResources(t *testing.T) {
+	dir := t.TempDir()
+	body, err := json.Marshal(map[string]any{
+		"profiles": []any{map[string]any{"name": "work", "command": "fake", "slots": 2}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, webbridge.ConfigFile), body, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	n, err := New(Config{GatewayURL: "http://127.0.0.1:1", Token: "t", Device: "mac1", DataDir: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := n.inv["browser:work"]; ok {
+		t.Fatal("slots=2 must not register browser:work")
+	}
+	for _, resource := range []string{"browser:work#1", "browser:work#2"} {
+		inv, ok := n.inv[resource]
+		if !ok {
+			t.Fatalf("missing %s", resource)
+		}
+		declarer, ok := inv.(declSource)
+		if !ok || declarer.Decl().Resource != resource || declarer.Decl().Name != "webbridge" {
+			t.Fatalf("%s decl=%+v", resource, inv)
+		}
 	}
 }
