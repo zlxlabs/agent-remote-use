@@ -107,6 +107,11 @@ type WSMessage struct {
 	AbortedResult *AbortedResult `json:"aborted_result,omitempty"`
 	// ReclaimID 是网关下发的回收操作身份，节点原样回显；不占用 DispatchID。
 	ReclaimID string `json:"reclaim_id,omitempty"`
+	// LeaseEnded 由网关随 reclaim_clear 声明目标租约已结束（已归还/过期/回收，
+	// released_at 非空）：节点据此补完原回收剩余步骤（终止归属进程、删除租约
+	// 目录）。false 时节点绝不删目录——租约可能仍有活跃资源。归属判定在网关，
+	// 节点不凭本地状态猜。与 ReclaimID 同属协议 4，不单独升版本。
+	LeaseEnded bool `json:"lease_ended,omitempty"`
 }
 
 const (
