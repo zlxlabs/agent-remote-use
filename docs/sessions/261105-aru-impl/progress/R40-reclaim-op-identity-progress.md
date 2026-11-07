@@ -18,3 +18,9 @@
 - 本段结论：空身份丢弃会让先升级网关的窗口里资源永久 draining，不是 fail-loud。ProtocolVersion 升到 4，混用在 hello 被 VERSION_MISMATCH 拒绝。
 - 关键决策与已否决方案：否决继续靠空 ReclaimID 丢弃当兼容；升级窗口必须显式 version_mismatch。范围申请 seq=1：deploy.md 与 gateway.go 注释。
 - 下一步唯一动作：等范围批准后改注释和部署文档，合并 origin/main，跑 make lint test。
+
+## 段 4：合并主干并验证
+- 当前阶段：implementing
+- 本段结论：seq=1 获批后改了 gateway.go 注释和 deploy.md；已 merge origin/main。`make lint` 退出码 0；`go test -race -count=1 ./...` 全包 ok（cmd/aru 63.733s，gateway 42.301s）。
+- 关键决策与已否决方案：无。
+- 下一步唯一动作：写报告并 push。
