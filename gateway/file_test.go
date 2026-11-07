@@ -553,7 +553,7 @@ func TestLargeResultRoundTrip(t *testing.T) {
 	if err := h.g.db.QueryRow(`SELECT id FROM tokens WHERE hash = ?`, hashToken(h.agent)).Scan(&tid); err != nil {
 		t.Fatal(err)
 	}
-	fingerprint := callFingerprint(h.lease, "echo", "echo", []byte(`{}`))
+	fingerprint := callFingerprint(h.g.auditSecretKey(), h.lease, "echo", "echo", []byte(`{}`))
 	if err := h.g.insertCall(callRow{
 		TokenID: tid, CallID: "c_big", ParamsHash: fingerprint,
 		LeaseID: h.lease, Device: "mac1", Resource: "echo", Tool: "echo",
