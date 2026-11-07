@@ -12,3 +12,9 @@
 - 本段结论：`ReclaimID` 含连接代+随机号；不符丢弃并打日志；注销 CAS。seq=1 已批。
 - 关键决策与已否决方案：否决重载 DispatchID；不改 ProtocolVersion。
 - 下一步唯一动作：提交并写报告。
+
+## 段 3：审查反馈，升协议 4
+- 当前阶段：implementing
+- 本段结论：空身份丢弃会让先升级网关的窗口里资源永久 draining，不是 fail-loud。ProtocolVersion 升到 4，混用在 hello 被 VERSION_MISMATCH 拒绝。
+- 关键决策与已否决方案：否决继续靠空 ReclaimID 丢弃当兼容；升级窗口必须显式 version_mismatch。范围申请 seq=1：deploy.md 与 gateway.go 注释。
+- 下一步唯一动作：等范围批准后改注释和部署文档，合并 origin/main，跑 make lint test。

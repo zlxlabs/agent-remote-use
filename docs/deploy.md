@@ -226,7 +226,7 @@ exec /usr/local/bin/aru "$@"
 
 ## 升级
 
-先备份网关本地数据目录并确认 SQLite、文件存储有足够空间；下载新 Release 并校验所用资产的 SHA-256，停止相应进程后原位替换单文件，再启动并检查状态。节点和网关协议版本不一致会使设备进入 `version_mismatch`，必须成对升级网关与节点。Mac 升级只需再跑 `zsh packaging/macos/aru-signing.zsh install <新aru> <新agent-desktop>`，用同一张本地证书覆盖 `$HOME/.aru-signing/bin/`，无需重新授权；之后在 LaunchAgent 会话下运行 `aru node doctor`。Windows 更新前停止 `aru-node` 任务、替换 `aru.exe` 后再启动；检查 SmartScreen 提示及节点状态。不要自动重发已执行的调用。
+先备份网关本地数据目录并确认 SQLite、文件存储有足够空间；下载新 Release 并校验所用资产的 SHA-256，停止相应进程后原位替换单文件，再启动并检查状态。节点和网关协议版本不一致会使设备进入 `version_mismatch`，必须成对升级网关与节点。协议 4 起回收回执带操作身份，网关与节点必须成对升级，升级窗口内设备显示 `version_mismatch` 属预期。Mac 升级只需再跑 `zsh packaging/macos/aru-signing.zsh install <新aru> <新agent-desktop>`，用同一张本地证书覆盖 `$HOME/.aru-signing/bin/`，无需重新授权；之后在 LaunchAgent 会话下运行 `aru node doctor`。Windows 更新前停止 `aru-node` 任务、替换 `aru.exe` 后再启动；检查 SmartScreen 提示及节点状态。不要自动重发已执行的调用。
 
 ## 卸载
 
