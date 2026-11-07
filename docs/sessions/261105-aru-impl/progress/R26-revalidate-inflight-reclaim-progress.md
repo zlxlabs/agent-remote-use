@@ -13,3 +13,10 @@
 - 本段结论：审查 finding 落实：入口立即解除在「状态落库、队列驱动完成前」开窗（readLoop 同步处理状态帧与 `go applyReclaimResult` 并发），改为入口声明 `defer` 解除，保留原 switch 逻辑，覆盖全部提前返回。新测试用 `blockWrite` 会话把 OK 分支的 `pushLeaseTo` 变成确定性暂停点（排队授予者 + 资源已放回、函数未返回），断言暂停点登记仍在、窗口内状态上报无下发、放行后登记解除且重验通道照常——首跑在旧代码上转红（断言失败），改 defer 后绿。
 - 关键决策与已否决方案：`advanceToRevalidateInFlight` 的同步点从「pending 清空」改为「登记已解除」——pending 清除在函数体中段，defer 语义下它不再蕴含处理完成，旧同步点会让 (c)(d)(e) 的 online 上报落在窗口内而漏发重验帧。否决了在生产代码加测试钩子（卡面明令禁止），否决了用 `getLease` 提前返回做直接单测（defer 与立即解除在该路径行为相同，无区分度，无法支撑红验）。
 - 下一步唯一动作：commit 后注入 defer→立即 复红验证，跑 `CGO_ENABLED=1 go test -race -count=1 ./...`，scope check，报告收尾。
+
+## 2026-11-07 第二次返工：draining 结果补发重验修门禁红
+
+- 当前阶段：implementing
+- 本段结论：PR #57 门禁红（`TestHealthDrainingRevalidatedOnRecover` 10.24s 超时）：defer 推迟登记解除后，「上报先到、结果后处理完」的交错里重验被在飞登记挡住，之后无下一次上报则资源卡死。按卡面在 defer 解除登记之后补 `if msg.Status == proto.ReclaimDraining { g.revalidateDraining(msg.Device) }`（仅普通回收结果，revalidate/clear 排除防循环）。新增两测试：draining 结果与上报两种到达顺序均恰好一条 reclaim_clear（首跑在旧代码上双红）；revalidate 回 draining 且设备 online 不自动补发（防循环）。
+- 关键决策与已否决方案：draining 结果的 defer 解除后立即补发重验并重新登记，「等登记解除」不再能当处理完成同步点——`advanceToRevalidateInFlight` 与新测试改用 defer 补发的 reclaim_clear 帧本身做同步点（帧到达即处理完成）。另修 harness 既有清理竞态（count=30 复现 `TempDir ... directory not empty`）：cleanup 先关全部节点会话、等 readLoop 退出链（dropConn→markOffline 写库）收敛后再关库——原先库先关，退出链撞已关连接池与 TempDir 清理并发残 WAL。修后 count=30 全绿。
+- 下一步唯一动作：双注入红验（去补发调用 / 去 Op 条件），make lint test + CGO race count=1 全量，push 后等 PR #57 门禁终态。
