@@ -69,3 +69,10 @@
 - 本段结论：desktop-only 单资源、desktop 与 browser 混合、offline 三种 HTTP clear 响应表驱动测试通过；混合时同时报告 browser pending 与 desktop deferred skipped。
 - 关键决策与已否决方案：offline 响应保持原有 `reason=offline` 形状；非 offline 的 deferred 资源带当前设备状态和资源列表。
 - 下一步唯一动作：提交本单元后做最小反向红验，再执行全量验证。
+
+## 2026-11-07 deferred 响应验收
+
+- 当前阶段：ready_to_push
+- 本段结论：`deferred` 资源摘要在 only-desktop、desktop+browser、offline 三种响应中均由表驱动测试锁定；反向单行注入分别使两种 DesktopOnly 场景的断言失败。`make lint test`、全量 race count=1 与 scope check 均通过。
+- 关键决策与已否决方案：不改变准入/清理许可、不新增错误码，只把被过滤资源和真实 status 透明返回；offline wire response 保持不变。
+- 下一步唯一动作：合并所有本轮提交后单次推送，等待 PR #56 门禁终态。
