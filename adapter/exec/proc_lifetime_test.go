@@ -41,9 +41,8 @@ func (s *fakeProcStarter) cleanup() error {
 }
 func (s *fakeProcStarter) retainForLease() bool { s.retained = true; return true }
 
-// gateStarter 在 afterStart→登记交接处和 cleanup 内部插可控暂停点，
-// 用于测清理认领接管迟到登记、并发清理等同信号同结果。reached 在 afterStart
-// 入口（必已过 beginLeaseRun、未到登记）发信号，供测试确定性对齐时序。
+// gateStarter 在 afterStart→登记交接处和 cleanup 内部插可控暂停点；reached
+// 在 afterStart 入口（必已过认领计数、未到登记）发信号，供测试对齐时序。
 type gateStarter struct {
 	fakeProcStarter
 	reached     chan struct{}
@@ -110,8 +109,7 @@ func cancelKillsNow(t *testing.T) {
 }
 
 // 契约（#39 第二条）：清理失败不是「列表取走即完成」——失败结果保留，
-// 下一次显式清理重新执行 cleanup 而不是空成功。
-// 改坏 exec.go（提前发完成信号或丢弃失败 starter）会红。
+// 下一次显式清理重新执行而不是空成功；改坏 exec.go 会红。
 func cleanupFailureRetainedUntilRecleanup(t *testing.T) {
 	s := &fakeProcStarter{cleanupErr: errors.New("wait timeout")}
 	a := starterAdapter(t, s)
@@ -121,10 +119,9 @@ func cleanupFailureRetainedUntilRecleanup(t *testing.T) {
 	counts(t, s, 1, 2, 2)
 }
 
-// 契约（#39 第一条）：清理认领抢在启动登记之前时，必须等待启动窗口内
-// 在途的 run 落地；迟到的 starter 被拒绝登记、由本调用自行终止，本轮清理
-// 确认其结束后才返回；无遗留登记，调用以 LEASE_EXPIRED 失败。
-// 改坏 exec.go 的互斥交接（空表直接返回、或不等 inflight）会红。
+// 契约（#39 第一条）：清理认领抢在启动登记之前时，必须等启动窗口内的 run
+// 落地：迟到 starter 被拒绝登记、由本调用自行终止，清理确认其结束后才返回，
+// 无遗留登记，调用以 LEASE_EXPIRED 失败；改坏互斥交接会红。
 func cleanupClaimsBeforeLateRegistration(t *testing.T) {
 	s := &gateStarter{reached: make(chan struct{}), startGate: make(chan struct{})}
 	a := New(t.TempDir())
@@ -132,7 +129,7 @@ func cleanupClaimsBeforeLateRegistration(t *testing.T) {
 	t.Cleanup(func() { _ = exec.Command("pkill", "-f", "sleep 424242").Run() })
 	invoke := make(chan error, 1)
 	go func() { invoke <- runCall(a, []string{"sleep", "424242"}, time.Minute) }()
-	// afterStart 已入（必已过启动登记前的认领计数）才启动清理，对齐时序。
+	// afterStart 已入（认领计数必已递增）才启动清理，对齐时序。
 	<-s.reached
 	cleanedUp := make(chan error, 1)
 	go func() { cleanedUp <- a.CleanupSession("L", "exec") }()
@@ -156,8 +153,7 @@ func cleanupClaimsBeforeLateRegistration(t *testing.T) {
 }
 
 // 契约（#39 第二条）：并发 CleanupSession 等同一个完成信号、拿同一个结果，
-// cleanup 只执行一次；第二个调用不得在首个清理仍在进行时以空表返回 nil。
-// 改坏 exec.go（先 delete 后清理）会红。
+// cleanup 只执行一次；改坏 exec.go（先 delete 后清理）会红。
 func concurrentCleanupJoinsSameResult(t *testing.T) {
 	s := &gateStarter{cleanupGate: make(chan struct{}), fakeProcStarter: fakeProcStarter{cleanupErr: errors.New("job wait timeout")}}
 	a := New(t.TempDir())
