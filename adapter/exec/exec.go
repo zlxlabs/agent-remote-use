@@ -76,7 +76,7 @@ const stdioGrace = 2 * time.Second
 
 func New(dataDir string) *Adapter {
 	return &Adapter{
-		DataDir:        dataDir,
+		DataDir:         dataDir,
 		starterFactory:  func() (procStarter, error) { return newProcStarter() },
 		running:         make(map[string]*runningProc),
 		leaseLifecycles: make(map[string]*leaseLifecycle),

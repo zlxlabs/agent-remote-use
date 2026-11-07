@@ -108,6 +108,7 @@ func cancelKillsNow(t *testing.T) {
 	counts(t, s, 1, 0, 0)
 	must(t, a.CleanupSession("L", "exec"))
 }
+
 // 契约（#39 第二条）：清理失败不是「列表取走即完成」——失败结果保留，
 // 下一次显式清理重新执行 cleanup 而不是空成功。
 // 改坏 exec.go（提前发完成信号或丢弃失败 starter）会红。

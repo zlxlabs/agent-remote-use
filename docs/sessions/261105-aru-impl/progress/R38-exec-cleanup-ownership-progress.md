@@ -6,3 +6,10 @@
 - 本段结论：worktree 干净，HEAD `1ef679b` 与卡面基线一致。分诊报告 #39 节与设计「清理的最低保证」「Success Criteria」已整读；在当前主干复核确认：`CleanupSession` 先取走并 delete `leaseStarters` 再清理（`exec.go:82–100`）、`run` 在 afterStart 之后独立登记 retained starter（`exec.go:226–235`），两类竞态与基线一致。
 - 关键决策与已否决方案：采用「每租约一份生命周期记录 + inflight 计数」：启动登记与清理认领在 `Adapter.mu` 下做 open/cleaning/done 阶段转换，清理认领后迟到的 starter 由调用自身终止、本轮清理经 inflight 等待其结束。已否决「清理循环轮询迟到登记」（轮询结束之后的登记仍被丢弃，洞没关死）；已否决 POSIX 改为无条件 retain（改变 Linux 回收时序，超出本卡范围）。
 - 下一步唯一动作：先写失败测试（迟到登记被接管、并发清理等同信号同结果、清理失败保留并重执行），在基线上跑红并提交。
+
+## 2026-11-07 实现落地
+
+- 当前阶段：implementing
+- 本段结论：红验三例在基线均为断言失败转红（`error=<nil> want wait timeout`、`cleanup returned before the late registration resolved: <nil>`、`second cleanup returned empty success while first still cleaning: <nil>`），提交 `24432db`。实现提交 `329f649`：leaseLifecycle 记录 + inflight 计数 + cond 等待，`adapter/exec` 与 `node` 包 `-race` 全绿。首轮实现曾把失败批在同一轮内反复重清导致测试死循环，已改为一轮只取一批。
+- 关键决策与已否决方案：retain 决策提前到登记锁外（拒绝路径 release 不重复关闭 Job）；拒绝路径不写 lease.json（残留 PID 会被回收误判 PID 复用进隔离）；否决在清理轮询内重试失败批（应留给下一次显式清理）。
+- 下一步唯一动作：跑 `make lint test` 全量门与 cmd/aru e2e，更新报告。
