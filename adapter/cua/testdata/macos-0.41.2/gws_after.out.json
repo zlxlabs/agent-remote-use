@@ -1,0 +1,263 @@
+{
+  "app_name": "xxxx",
+  "element_count": 15,
+  "elements": [
+    {
+      "actions": [
+        "AXRaise"
+      ],
+      "depth": 0,
+      "element_index": 0,
+      "element_token": "s00000004:0",
+      "frame": {
+        "h": 422.0,
+        "w": 656.0,
+        "x": 213.0,
+        "y": 77.0
+      },
+      "label": "xxxxxxxxxxxxxxxx",
+      "role": "AXWindow"
+    },
+    {
+      "actions": [
+        "AXShowMenu"
+      ],
+      "depth": 1,
+      "element_index": 1,
+      "element_token": "s00000004:1",
+      "frame": {
+        "h": 384.0,
+        "w": 656.0,
+        "x": 213.0,
+        "y": 109.0
+      },
+      "label": "xxx\nxxx xxx xxxxx",
+      "parent_index": 0,
+      "role": "AXTextArea",
+      "value": "xxx\nxxx xxx xxxxx"
+    },
+    {
+      "actions": [
+        "AXPress"
+      ],
+      "depth": 1,
+      "element_index": 2,
+      "element_token": "s00000004:2",
+      "enabled": true,
+      "frame": {
+        "h": 16.0,
+        "w": 16.0,
+        "x": 221.0,
+        "y": 85.0
+      },
+      "parent_index": 0,
+      "role": "AXButton"
+    },
+    {
+      "actions": [
+        "AXPress",
+        "AXZoomWindow",
+        "AXShowMenu"
+      ],
+      "depth": 1,
+      "element_index": 3,
+      "element_token": "s00000004:3",
+      "enabled": true,
+      "frame": {
+        "h": 16.0,
+        "w": 16.0,
+        "x": 267.0,
+        "y": 85.0
+      },
+      "parent_index": 0,
+      "role": "AXButton"
+    },
+    {
+      "actions": [
+        "AXPress"
+      ],
+      "depth": 1,
+      "element_index": 4,
+      "element_token": "s00000004:4",
+      "enabled": true,
+      "frame": {
+        "h": 16.0,
+        "w": 16.0,
+        "x": 244.0,
+        "y": 85.0
+      },
+      "parent_index": 0,
+      "role": "AXButton"
+    },
+    {
+      "actions": [
+        "AXPress",
+        "AXShowMenu"
+      ],
+      "depth": 1,
+      "element_index": 5,
+      "element_token": "s00000004:5",
+      "enabled": false,
+      "frame": {
+        "h": 18.0,
+        "w": 55.0,
+        "x": 438.0,
+        "y": 84.0
+      },
+      "label": "xxx",
+      "parent_index": 0,
+      "role": "AXMenuButton"
+    },
+    {
+      "actions": [
+        "AXCancel"
+      ],
+      "depth": 0,
+      "element_index": 6,
+      "element_token": "s00000004:6",
+      "enabled": true,
+      "frame": {
+        "h": 30.0,
+        "w": 1920.0,
+        "x": 0.0,
+        "y": 0.0
+      },
+      "label": "xxxxxxx",
+      "role": "AXMenuBar",
+      "selected": false
+    },
+    {
+      "actions": [
+        "AXCancel",
+        "AXPress",
+        "AXPick"
+      ],
+      "depth": 1,
+      "element_index": 7,
+      "element_token": "s00000004:7",
+      "enabled": true,
+      "label": "xxxxx",
+      "parent_index": 6,
+      "role": "AXMenuBarItem",
+      "selected": false
+    },
+    {
+      "actions": [
+        "AXCancel",
+        "AXPress",
+        "AXPick"
+      ],
+      "depth": 1,
+      "element_index": 8,
+      "element_token": "s00000004:8",
+      "enabled": true,
+      "label": "xxxx",
+      "parent_index": 6,
+      "role": "AXMenuBarItem",
+      "selected": false
+    },
+    {
+      "actions": [
+        "AXCancel",
+        "AXPress",
+        "AXPick"
+      ],
+      "depth": 1,
+      "element_index": 9,
+      "element_token": "s00000004:9",
+      "enabled": true,
+      "label": "xx",
+      "parent_index": 6,
+      "role": "AXMenuBarItem",
+      "selected": false
+    },
+    {
+      "actions": [
+        "AXCancel",
+        "AXPress",
+        "AXPick"
+      ],
+      "depth": 1,
+      "element_index": 10,
+      "element_token": "s00000004:10",
+      "enabled": true,
+      "label": "xx",
+      "parent_index": 6,
+      "role": "AXMenuBarItem",
+      "selected": false
+    },
+    {
+      "actions": [
+        "AXCancel",
+        "AXPress",
+        "AXPick"
+      ],
+      "depth": 1,
+      "element_index": 11,
+      "element_token": "s00000004:11",
+      "enabled": true,
+      "label": "xx",
+      "parent_index": 6,
+      "role": "AXMenuBarItem",
+      "selected": false
+    },
+    {
+      "actions": [
+        "AXCancel",
+        "AXPress",
+        "AXPick"
+      ],
+      "depth": 1,
+      "element_index": 12,
+      "element_token": "s00000004:12",
+      "enabled": true,
+      "label": "xx",
+      "parent_index": 6,
+      "role": "AXMenuBarItem",
+      "selected": false
+    },
+    {
+      "actions": [
+        "AXCancel",
+        "AXPress",
+        "AXPick"
+      ],
+      "depth": 1,
+      "element_index": 13,
+      "element_token": "s00000004:13",
+      "enabled": true,
+      "label": "xx",
+      "parent_index": 6,
+      "role": "AXMenuBarItem",
+      "selected": false
+    },
+    {
+      "actions": [
+        "AXCancel",
+        "AXPress",
+        "AXPick"
+      ],
+      "depth": 1,
+      "element_index": 14,
+      "element_token": "s00000004:14",
+      "enabled": true,
+      "label": "xx",
+      "parent_index": 6,
+      "role": "AXMenuBarItem",
+      "selected": false
+    }
+  ],
+  "elements_complete": false,
+  "invalidated_snapshot_ids": [
+    "s00000003"
+  ],
+  "pid": 78885,
+  "returned_element_count": 15,
+  "snapshot_id": "s00000004",
+  "timeout_ms": 1000,
+  "total_element_count": 15,
+  "tree_format": "elements",
+  "truncated": false,
+  "window_id": 13523,
+  "window_title": "aru-cua-test.txt"
+}

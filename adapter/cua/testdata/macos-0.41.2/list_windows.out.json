@@ -1,0 +1,25 @@
+{
+  "current_space_id": 1,
+  "windows": [
+    {
+      "app_name": "xxxx",
+      "bounds": {
+        "height": 422.0,
+        "width": 656.0,
+        "x": 213.0,
+        "y": 77.0
+      },
+      "current_space_id": 1,
+      "is_on_screen": true,
+      "layer": 0,
+      "on_current_space": true,
+      "pid": 78885,
+      "space_ids": [
+        1
+      ],
+      "title": "xxxxxxxxxxxxxxxx",
+      "window_id": 13523,
+      "z_index": 0
+    }
+  ]
+}

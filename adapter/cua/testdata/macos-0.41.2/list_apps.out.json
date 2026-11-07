@@ -1,0 +1,32 @@
+{
+  "apps": [
+    {
+      "active": false,
+      "bundle_id": "xxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "kind": "desktop",
+      "last_used": "2023-09-25T13:55:29Z",
+      "launch_path": "xxxxxxxxxxxxxxxxxxxxxxx xxxxx",
+      "name": "xxxxxxxxx x",
+      "pid": 869,
+      "running": true
+    },
+    {
+      "active": false,
+      "bundle_id": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "kind": "desktop",
+      "launch_path": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "name": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "pid": 797,
+      "running": true
+    },
+    {
+      "active": false,
+      "bundle_id": "xxxxxxxxxxxxxxxx",
+      "kind": "desktop",
+      "launch_path": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "name": "xxxxxx",
+      "pid": 441,
+      "running": true
+    }
+  ]
+}

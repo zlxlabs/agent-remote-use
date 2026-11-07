@@ -1,0 +1,14 @@
+{
+  "delivery": {
+    "mode": "background"
+  },
+  "effect": "confirmed",
+  "evidence": [
+    {
+      "detail": "the same native AX element changed value or selection after the key post",
+      "kind": "value_readback"
+    }
+  ],
+  "route": "synthetic_events",
+  "summary": "✅ Pressed return on pid 78885."
+}

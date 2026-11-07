@@ -1,0 +1,13 @@
+{
+  "code": "window_id_not_found",
+  "hint": "No window matches that target now. List the app's windows and use a current window_id; launch or restore the app if it has none.",
+  "next_call": {
+    "arguments": {
+      "pid": 78885
+    },
+    "tool": "list_windows"
+  },
+  "pid": 78885,
+  "suggestion": "call list_windows for current window_ids; the window may have closed",
+  "window_id": 1
+}

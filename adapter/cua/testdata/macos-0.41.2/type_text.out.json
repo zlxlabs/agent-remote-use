@@ -1,0 +1,14 @@
+{
+  "delivery": {
+    "delivered_count": 4,
+    "mode": "background"
+  },
+  "effect": "confirmed",
+  "evidence": [
+    {
+      "kind": "value_readback"
+    }
+  ],
+  "route": "accessibility",
+  "summary": "✅ Inserted 4 char(s) into [1] AXTextArea \"<s>\" A net-zero key edit (space, backspace) was sent so the document registers the change and saves it; an accessibility write alone does not."
+}

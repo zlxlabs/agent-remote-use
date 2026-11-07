@@ -1,0 +1,8 @@
+{
+  "hint": "An argument is missing, misspelled or the wrong type. Check the tool's input schema (tools/list, or `cua-driver describe <tool>`) and resend valid arguments.",
+  "refusal": {
+    "code": "invalid_arguments",
+    "message": "set_value: unknown argument delivery_mode; accepted: element_token, pid, post_action_wait, value, window_id"
+  },
+  "status": "refused"
+}
