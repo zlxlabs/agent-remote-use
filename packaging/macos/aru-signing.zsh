@@ -49,22 +49,48 @@ resolve_real() {
 
 typeset -a ORIG_KEYCHAINS
 
+# Reads `security list-keychains -d user` lines from stdin; prints one path per line.
+parse_keychain_list() {
+	local line kc
+	while IFS= read -r line; do
+		[[ -z $line ]] && continue
+		kc=$(printf '%s\n' "$line" | sed -E 's/^[[:space:]]*"(.*)"[[:space:]]*$/\1/')
+		print -r -- "$kc"
+	done
+}
+
 capture_keychains() {
 	ORIG_KEYCHAINS=()
-	local line
-	while IFS= read -r line; do
-		line=${${line##[[:space:]]#}%%[[:space:]]#}
-		line=${line#\"}
-		line=${line%\"}
-		[[ -n $line ]] && ORIG_KEYCHAINS+=("$line")
-	done < <(security list-keychains -d user)
+	local kc
+	while IFS= read -r kc; do
+		[[ -n $kc ]] && ORIG_KEYCHAINS+=("$kc")
+	done < <(security list-keychains -d user | parse_keychain_list)
+	if (( ${#ORIG_KEYCHAINS} == 0 )); then
+		print -u2 "error: keychain search list is empty"
+		exit 1
+	fi
+	local p
+	for p in "${ORIG_KEYCHAINS[@]}"; do
+		if [[ ! -f $p ]]; then
+			print -u2 "error: keychain path is not an existing file: $p"
+			exit 1
+		fi
+	done
 }
 
 restore_keychains() {
-	if (( ${#ORIG_KEYCHAINS} )); then
-		security list-keychains -d user -s "${ORIG_KEYCHAINS[@]}"
+	if (( ${#ORIG_KEYCHAINS} == 0 )); then
+		print -u2 "error: original keychain search list is empty, refusing to restore"
+		security lock-keychain "$KEYCHAIN" 2>/dev/null || true
+		return 1
 	fi
+	security list-keychains -d user -s "${ORIG_KEYCHAINS[@]}"
 	security lock-keychain "$KEYCHAIN" 2>/dev/null || true
+}
+
+cleanup_setup() {
+	rm -f "${SIGN_DIR}/key.pem" "${SIGN_DIR}/signing.p12" "${SIGN_DIR}/openssl.cnf"
+	restore_keychains
 }
 
 identity_hash() {
@@ -88,7 +114,7 @@ cmd_setup() {
 	mkdir -p -m 0700 "$SIGN_DIR"
 	if [[ ! -f $CERT || ! -f $KEYCHAIN || ! -f $PASSFILE ]]; then
 		capture_keychains
-		trap restore_keychains EXIT
+		trap cleanup_setup EXIT
 		/usr/bin/openssl rand -hex 16 | tr -d '\n' > "$PASSFILE"
 		chmod 0600 "$PASSFILE"
 		local pass key p12 cnf
@@ -115,9 +141,6 @@ EOF
 		security unlock-keychain -p "$pass" "$KEYCHAIN"
 		security import "$p12" -k "$KEYCHAIN" -P "$pass" -T /usr/bin/codesign -T /usr/bin/security
 		security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$pass" "$KEYCHAIN"
-		rm -f "$key" "$p12" "$cnf"
-		restore_keychains
-		trap - EXIT
 	fi
 	if ! identity_valid; then
 		security add-trusted-cert -r trustRoot -p codeSign "$CERT"
@@ -144,8 +167,6 @@ cmd_install() {
 	codesign --force --sign "$hash" --identifier "$DESKTOP_ID" --timestamp=none "${BIN_DIR}/agent-desktop.new"
 	mv "${BIN_DIR}/aru-node.new" "${BIN_DIR}/aru-node"
 	mv "${BIN_DIR}/agent-desktop.new" "${BIN_DIR}/agent-desktop"
-	restore_keychains
-	trap - EXIT
 }
 
 cmd_request() {
@@ -202,25 +223,42 @@ cmd_request() {
 EOF
 	launchctl bootout "${gui}/${GRANT_LABEL}" 2>/dev/null || true
 	launchctl bootstrap "$gui" "$plist"
-	local i=0
+	local i=0 last_line="" exit_code=""
 	while (( i < 120 )); do
-		if launchctl print "${gui}/${GRANT_LABEL}" 2>/dev/null | grep -q 'state = running'; then
-			sleep 0.25
-			i=$((i + 1))
-			continue
+		last_line=$(launchctl print "${gui}/${GRANT_LABEL}" 2>/dev/null | sed -n 's/^[[:space:]]*last exit code = //p' | tail -n 1 || true)
+		if [[ -n $last_line && $last_line != '(never exited)' ]]; then
+			exit_code=${last_line%%[^0-9]*}
+			break
 		fi
-		break
+		sleep 0.25
+		i=$((i + 1))
 	done
+	if [[ -z $exit_code ]]; then
+		print -u2 "error: grant LaunchAgent did not finish within 30s"
+		launchctl bootout "${gui}/${GRANT_LABEL}" 2>/dev/null || true
+		rm -f "$plist"
+		if [[ -s $err ]]; then
+			cat "$err" >&2
+		fi
+		exit 1
+	fi
 	launchctl bootout "${gui}/${GRANT_LABEL}" 2>/dev/null || true
 	rm -f "$plist"
-	[[ -s $out ]] && cat "$out"
-	[[ -s $err ]] && cat "$err" >&2
+	if [[ -s $out ]]; then
+		cat "$out"
+	fi
+	if [[ $exit_code != 0 && -s $err ]]; then
+		cat "$err" >&2
+	fi
+	return "$exit_code"
 }
 
-(( $# >= 1 )) || usage
-case $1 in
-	setup) shift; cmd_setup "$@" ;;
-	install) shift; cmd_install "$@" ;;
-	request) shift; cmd_request "$@" ;;
-	*) usage ;;
-esac
+if [[ ${ZSH_EVAL_CONTEXT} == toplevel ]]; then
+	(( $# >= 1 )) || usage
+	case $1 in
+		setup) shift; cmd_setup "$@" ;;
+		install) shift; cmd_install "$@" ;;
+		request) shift; cmd_request "$@" ;;
+		*) usage ;;
+	esac
+fi
