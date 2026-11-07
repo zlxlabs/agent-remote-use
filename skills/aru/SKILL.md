@@ -88,7 +88,7 @@ aru call --lease "$ARU_LEASE" --resource desktop --tool click --params '{"ref":"
 默认无头模式不抢前台。`headed: true` 可用于 `click`、`press`、`type`、`set-value`，但会抢占前台，可能打断用户。Mac 实测中无头 `click` 可能被上游以 `POLICY_DENIED` 拒绝，`press` 不稳定；需要交互焦点时才考虑 `headed`。这些是上游桌面工具的行为，不是 aru 协议错误码。
 
 ## 操作浏览器
-浏览器资源名为 `browser:<profile>`。用 `device_call`/`aru call` 时，`--resource` 必须是租约实际持有的该资源。适配器声明的常用动作包括 `navigate`、`click`、`fill`、`send_keys`、`snapshot`、`read_page`、`find`、`list_tabs`、`screenshot`、`upload`。
+浏览器资源名为 `browser:<profile>`。同一 profile 配了多个槽（`browser:<profile>#1` 起）时，任选一个空闲槽，不要在一个任务里占多个槽。用 `device_call`/`aru call` 时，`--resource` 必须是租约实际持有的该资源。适配器声明的常用动作包括 `navigate`、`click`、`fill`、`send_keys`、`snapshot`、`read_page`、`find`、`list_tabs`、`screenshot`、`upload`。
 
 `navigate` 只接受 `http`、`https`；回环和链路本地地址也会被拒绝。`upload` 的 `files` 是字符串数组，数组元素使用文件引用：
 
