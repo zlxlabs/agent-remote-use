@@ -1,12 +1,9 @@
 package main
 
 import (
-	"bufio"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"fmt"
-	"io"
 	"net/http"
 	"os"
 	"os/exec"
@@ -22,7 +19,7 @@ func TestWebBridgeDaemonLossQuarantinesUntilAdminClear(t *testing.T) {
 	dir := t.TempDir()
 	admin := strings.TrimSpace(string(runCLI(t, aruBin, "gateway", "init", "--data-dir", dir)))
 	gw := exec.Command(aruBin, "gateway", "run", "--listen", "127.0.0.1:0", "--data-dir", dir)
-	addr := startAndWaitPassThrough(t, gw, "listening on ")
+	addr := startAndWait(t, gw, "listening on ")
 	gwURL := "http://" + addr
 
 	agentRaw := runCLI(t, aruBin, "admin", "token", "create", "--kind", "agent", "--user", "webbridge-e2e",
@@ -212,7 +209,6 @@ func TestWebBridgeDaemonLossQuarantinesUntilAdminClear(t *testing.T) {
 	waitWebBridgeResourceState(t, gwURL, admin, "mac1", "browser:personal", "")
 
 	clearRaw := runCLI(t, aruBin, "admin", "device", "clear", "--name", "mac1", "--gateway", gwURL, "--token", admin)
-	t.Logf("admin clear response: %s", clearRaw)
 	if !strings.Contains(string(clearRaw), "browser:work") {
 		t.Fatalf("admin clear did not target quarantined profile: %s", clearRaw)
 	}
@@ -312,47 +308,6 @@ func TestWebBridgeDisconnectedExtensionDoesNotTakeNodeOffline(t *testing.T) {
 	var upstreamFailure struct{ Status, Error string }
 	if err := json.Unmarshal(call("c_upstream_failure", "snapshot", `{}`), &upstreamFailure); err != nil || upstreamFailure.Status != "FAILED" || !strings.Contains(upstreamFailure.Error, "FAKE_UPSTREAM_FAILURE") || strings.Count(upstreamFailure.Error, "x") != 256 {
 		t.Fatalf("upstream failure status=%q error=%q decode=%v", upstreamFailure.Status, upstreamFailure.Error, err)
-	}
-}
-
-// startAndWaitPassThrough 同 startAndWait，但把子进程日志逐行透传到测试进程
-// stderr：flaky 排查需要网关的完整日志现场，startAndWait 的管道只留 needle 行。
-func startAndWaitPassThrough(t *testing.T, cmd *exec.Cmd, needle string) string {
-	t.Helper()
-	r, w := io.Pipe()
-	cmd.Stdout, cmd.Stderr = w, w
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	found := make(chan string, 1)
-	go func() {
-		sc := bufio.NewScanner(r)
-		sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
-		for sc.Scan() {
-			line := sc.Text()
-			fmt.Fprintln(os.Stderr, line)
-			if i := strings.Index(line, needle); i >= 0 {
-				select {
-				case found <- strings.TrimSpace(line[i+len(needle):]):
-				default:
-				}
-			}
-		}
-	}()
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		if cmd.Process != nil {
-			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-			_, _ = cmd.Process.Wait()
-		}
-		_ = w.Close()
-	})
-	select {
-	case v := <-found:
-		return v
-	case <-time.After(15 * time.Second):
-		t.Fatalf("timeout waiting for %q", needle)
-		return ""
 	}
 }
 
