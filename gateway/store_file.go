@@ -14,6 +14,8 @@ import (
 
 // fileRow 是 files 表的一行，也是文件存储的元数据。
 // kind: input（Agent 上传）、output（节点回传的租约产物）、result（超限调用结果）。
+// CallID 只在 kind=result 时非空：节点经 /v1/node/results?call_id= 上传时写入，
+// 是「文件就是节点为本次调用上传的结果文件」的绑定证据。
 type fileRow struct {
 	ID         string
 	UserID     string
@@ -24,6 +26,7 @@ type fileRow struct {
 	Device     string
 	Resource   string
 	LeaseID    string
+	CallID     string
 	Kind       string
 	CreatedAt  int64
 	ExpireAt   int64
@@ -33,21 +36,21 @@ func (g *Gateway) filesDir() string { return filepath.Join(g.dir, "files") }
 
 func (g *Gateway) insertFile(f fileRow) error {
 	_, err := g.db.Exec(
-		`INSERT INTO files(id, user_id, name, sha256, size, executable, device, resource, lease_id, kind, created_at, expire_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		f.ID, f.UserID, f.Name, f.SHA256, f.Size, boolInt(f.Executable), f.Device, f.Resource, f.LeaseID, f.Kind, f.CreatedAt, f.ExpireAt,
+		`INSERT INTO files(id, user_id, name, sha256, size, executable, device, resource, lease_id, call_id, kind, created_at, expire_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		f.ID, f.UserID, f.Name, f.SHA256, f.Size, boolInt(f.Executable), f.Device, f.Resource, f.LeaseID, f.CallID, f.Kind, f.CreatedAt, f.ExpireAt,
 	)
 	return err
 }
 
 func (g *Gateway) getFile(id string) (*fileRow, error) {
 	row := g.db.QueryRow(
-		`SELECT id, user_id, name, sha256, size, executable, device, resource, lease_id, kind, created_at, expire_at
+		`SELECT id, user_id, name, sha256, size, executable, device, resource, lease_id, call_id, kind, created_at, expire_at
 		 FROM files WHERE id = ?`, id,
 	)
 	var f fileRow
 	var exec int
-	if err := row.Scan(&f.ID, &f.UserID, &f.Name, &f.SHA256, &f.Size, &exec, &f.Device, &f.Resource, &f.LeaseID, &f.Kind, &f.CreatedAt, &f.ExpireAt); err != nil {
+	if err := row.Scan(&f.ID, &f.UserID, &f.Name, &f.SHA256, &f.Size, &exec, &f.Device, &f.Resource, &f.LeaseID, &f.CallID, &f.Kind, &f.CreatedAt, &f.ExpireAt); err != nil {
 		if err == sql.ErrNoRows {
 			return nil, proto.NewError(proto.NOT_FOUND, "file not found")
 		}
