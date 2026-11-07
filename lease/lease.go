@@ -13,6 +13,7 @@ const (
 	MinRecoverRemaining = 60 * time.Second
 
 	ResourceDesktop = "desktop"
+	desktopPrefix   = "desktop:"
 	browserPrefix   = "browser:"
 
 	ReclaimExpired = "expired"
@@ -62,13 +63,29 @@ type ResourceState struct {
 	State    string
 }
 
-func IsDesktop(r string) bool { return r == ResourceDesktop }
+// IsDesktop 对 desktop 与 desktop:<后端> 都为真，互斥/防饿死/排队把桌面类一视同仁。
+func IsDesktop(r string) bool {
+	return r == ResourceDesktop || desktopBackend(r) != ""
+}
+
+// desktopBackend 返回 desktop:<后端> 的后端名。后缀规则与无冒号资源名一致：
+// 非空、无首尾空白、不含冒号；不合规则返回空串。
+func desktopBackend(r string) string {
+	if !strings.HasPrefix(r, desktopPrefix) {
+		return ""
+	}
+	suffix := r[len(desktopPrefix):]
+	if suffix == "" || strings.TrimSpace(suffix) != suffix || strings.Contains(suffix, ":") {
+		return ""
+	}
+	return suffix
+}
 
 func IsBrowser(r string) bool {
 	return strings.HasPrefix(r, browserPrefix) && len(r) > len(browserPrefix)
 }
 
-// ValidateResource 校验单个资源名：desktop、browser:<profile>、无冒号的适配器资源。
+// ValidateResource 校验单个资源名：desktop、desktop:<后端>、browser:<profile>、无冒号的适配器资源。
 func ValidateResource(r string) error {
 	if r == "" || strings.TrimSpace(r) != r {
 		return proto.NewError(proto.BAD_REQUEST, "invalid resource name")
