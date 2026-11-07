@@ -70,6 +70,20 @@ func TestExecDeniedWhenDeviceConfigDisallows(t *testing.T) {
 	}
 }
 
+func TestExecAllowsDesktopCuaOnSameLease(t *testing.T) {
+	n := newExecNodeForTest(t, true, "http://127.0.0.1:1", nil)
+	n.mu.Lock()
+	n.leases["L1"] = &leaseEntry{wire: proto.LeaseWire{ID: "L1", Device: "mac1", Resources: []string{"desktop:cua", "exec"}}}
+	n.mu.Unlock()
+	resp := n.handleCall(proto.WSMessage{
+		CallID: "c_cua_exec", DispatchID: "d_cua_exec", LeaseID: "L1", Resource: "exec", Tool: "exec",
+		Params: json.RawMessage(`{"argv":["true"]}`),
+	})
+	if strings.HasPrefix(resp.Error, proto.UNAUTHORIZED) {
+		t.Fatalf("desktop:cua should satisfy exec desktop requirement: %s", resp.Error)
+	}
+}
+
 // exec 必须持有桌面租约（设计适配器表）：租约只有 exec 资源时拒绝。
 // 改坏 stage_authorize 的 desktop 校验会红。
 func TestExecRequiresDesktopOnSameLease(t *testing.T) {

@@ -13,7 +13,7 @@ aru 消耗真实设备和租约，能用更轻的手段就不要用。按从轻�
 2. `curl` 或普通 HTTP 抓取：公开页面和不需要登录的接口。
 3. 本机无头浏览器：需要渲染但不需要真实登录态。
 4. aru `browser:<profile>`：必须用设备上真实的登录态或扩展。
-5. aru `desktop`：目标只有桌面应用，或确实没有网页和 API。
+5. aru `desktop`：目标只有桌面应用、要用 agent-desktop 动作集（`list-windows` / `snapshot` / `set-value` 等），或确实没有网页和 API。同一设备若还挂了 `desktop:cua`（cua-driver），二者互斥——同一时刻只有一个持有者能拿到这台设备的桌面。cua 适合后台操作、不抢前台；要原有动作集时用 `desktop`。CLI `--desktop` 只借 `desktop`；借 cua 用 `--resource desktop:cua`。
 
 反例：读公开网页不要申请租约；能用 API 读的飞书文档不要开浏览器；不要为了「看一眼」占桌面租约。申请租约前先确认前几档确实不行，且失败原因具体（例如「接口没有这个字段」「需要设备上的登录态」），不要凭「可能方便」就占用设备。
 
@@ -61,7 +61,7 @@ aru file get <文件ID> --out <本地输出文件>
 
 需要让上传文件带执行权限时，`file put` 加 `--executable`。`file get` 的 ID 是工具结果或文件上传响应里的文件 ID。
 
-`exec` 将命令及参数作为 argv 传递，不经过 shell。连接参数和租约参数必须放在 `--` 之前；其后才是设备上的命令。令牌需要 `exec` 能力，节点也须允许 `exec`，且此租约必须同时持有桌面资源：
+`exec` 将命令及参数作为 argv 传递，不经过 shell。连接参数和租约参数必须放在 `--` 之前；其后才是设备上的命令。令牌需要 `exec` 能力，节点也须允许 `exec`，且此租约必须同时持有任一桌面类资源（`desktop` 或 `desktop:cua`）：
 
 ```sh
 aru exec --gateway "$ARU_GATEWAY" --token "$ARU_TOKEN" --lease "$ARU_LEASE" -- <程序及参数>
@@ -87,9 +87,9 @@ aru call --lease "$ARU_LEASE" --resource desktop --tool click --params '{"ref":"
 
 默认无头模式不抢前台。`headed: true` 可用于 `click`、`press`、`type`、`set-value`，但会抢占前台，可能打断用户。Mac 实测中无头 `click` 可能被上游以 `POLICY_DENIED` 拒绝，`press` 不稳定；需要交互焦点时才考虑 `headed`。这些是上游桌面工具的行为，不是 aru 协议错误码。
 
-### 桌面后端为 cua 时
+### 使用 desktop:cua（cua-driver）
 
-`aru device tools` 返回 `adapter` 为 `cua` 时，desktop 动作是 snake_case：`list_apps`、`list_windows`、`get_window_state`、`click`、`type_text`、`set_value`、`press_key`、`hotkey`、`scroll`；窗口目标用 `pid`+`window_id` 或 `element_token`，以动作声明的 schema 为准。Mac 真机实测要点：
+`aru device tools --resource desktop:cua` 返回 `adapter` 为 `cua` 时，动作是 snake_case：`list_apps`、`list_windows`、`get_window_state`、`click`、`type_text`、`set_value`、`press_key`、`hotkey`、`scroll`；窗口目标用 `pid`+`window_id` 或 `element_token`，以动作声明的 schema 为准。Mac 真机实测要点：
 
 - `get_window_state` 默认返回 markdown 树（`tree_markdown`），元素 token 是 `<snapshot_id>:<行号>`（如 `s00000002a:11`）；要结构化 `elements` 数组和逐元素的 `element_token`，传 `tree_format: "elements"`。
 - 截图由节点落盘，结果里的 `screenshot_file_path` 是文件 ID，用 `aru file get` 取回。

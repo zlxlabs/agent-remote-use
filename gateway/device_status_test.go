@@ -27,6 +27,7 @@ func TestDeviceAllowsResourceMatrix(t *testing.T) {
 		{name: "online exec", status: proto.DeviceOnline, resource: "exec", want: true},
 		{name: "tool unavailable browser", status: proto.DeviceToolUnavailable, desktopOnly: true, resource: "browser:work", want: true},
 		{name: "tool unavailable desktop", status: proto.DeviceToolUnavailable, desktopOnly: true, resource: "desktop"},
+		{name: "tool unavailable desktop:cua", status: proto.DeviceToolUnavailable, desktopOnly: true, resource: "desktop:cua", want: true},
 		{name: "tool unavailable exec", status: proto.DeviceToolUnavailable, desktopOnly: true, resource: "exec"},
 		{name: "tool unavailable other", status: proto.DeviceToolUnavailable, desktopOnly: true, resource: "echo"},
 		{name: "permission missing browser", status: proto.DevicePermissionMissing, desktopOnly: true, resource: "browser:work", want: true},
