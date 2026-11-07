@@ -42,9 +42,12 @@ var Declaration = proto.AdapterDecl{
 		}, nil, false)},
 		{
 			Name: "get_window_state", Capability: "ui",
+			// required 含 window_id：Linux live schema 只必需 pid（缺省由守护
+			// 进程选窗），Mac/Windows 契约与设计卡都要求显式窗口定位；录制
+			// 见 testdata/describe-get_window_state.txt，真机后由主脑裁决对齐。
 			InputSchema: proto.ObjectSchema(map[string]any{
 				"pid": intType, "window_id": intType,
-				"query":                     strType,
+				"query":                      strType,
 				"include_accessibility_tree": boolType,
 				"include_screenshot":         boolType,
 				"max_elements":               intType,
@@ -76,7 +79,7 @@ var Declaration = proto.AdapterDecl{
 		{
 			Name: "type_text", Capability: "ui",
 			InputSchema: proto.ObjectSchema(map[string]any{
-				"text": strType,
+				"text":          strType,
 				"element_token": strType, "pid": intType, "window_id": intType,
 				"delay_ms":      intType,
 				"delivery_mode": deliveryMode,
@@ -103,7 +106,7 @@ var Declaration = proto.AdapterDecl{
 		{
 			Name: "hotkey", Capability: "ui",
 			InputSchema: proto.ObjectSchema(map[string]any{
-				"keys": strList,
+				"keys":          strList,
 				"element_token": strType, "pid": intType, "window_id": intType,
 				"delivery_mode": deliveryMode,
 			}, []string{"keys"}, false),
