@@ -30,6 +30,7 @@ const (
 	defaultInterval  = 5 * time.Second
 	startupTimeout   = 5 * time.Second
 	startupPollEvery = 25 * time.Millisecond
+	maxProfileSlots  = 16
 )
 
 type Profile struct {
@@ -38,6 +39,7 @@ type Profile struct {
 	Command    string   `json:"command"`
 	Args       []string `json:"args,omitempty"`
 	HealthPath string   `json:"health_path,omitempty"`
+	Slots      *int     `json:"slots,omitempty"`
 }
 
 type Config struct {
@@ -152,7 +154,7 @@ func LoadProfiles(dataDir string) ([]Profile, error) {
 }
 
 func validateProfile(p Profile) error {
-	if p.Name == "" || strings.TrimSpace(p.Name) != p.Name || strings.ContainsAny(p.Name, `/\\:`) || p.Name == "." || p.Name == ".." {
+	if p.Name == "" || strings.TrimSpace(p.Name) != p.Name || strings.ContainsAny(p.Name, `/\\:#`) || p.Name == "." || p.Name == ".." {
 		return proto.NewError(proto.BAD_REQUEST, "invalid WebBridge profile name")
 	}
 	if p.Port < 0 || p.Port > 65535 {
@@ -163,6 +165,9 @@ func validateProfile(p Profile) error {
 	}
 	if p.HealthPath != "" && (!strings.HasPrefix(p.HealthPath, "/") || strings.Contains(p.HealthPath, "..")) {
 		return proto.NewError(proto.BAD_REQUEST, "invalid WebBridge health path")
+	}
+	if p.Slots != nil && (*p.Slots < 1 || *p.Slots > maxProfileSlots) {
+		return proto.NewError(proto.BAD_REQUEST, "invalid WebBridge slots")
 	}
 	return nil
 }
@@ -197,7 +202,7 @@ func BindSession(params []byte, leaseID, profile string) ([]byte, error) {
 
 func ProfileFromResource(resource string) (string, bool) {
 	profile, ok := strings.CutPrefix(resource, "browser:")
-	if !ok || profile == "" || strings.ContainsAny(profile, `/\\:`) {
+	if !ok || profile == "" || strings.ContainsAny(profile, `/\\:#`) {
 		return "", false
 	}
 	return profile, true
@@ -402,21 +407,25 @@ func (a *Adapter) monitor() {
 		select {
 		case <-a.exited:
 			a.mu.Lock()
-			lostLeases := make(map[string]bool, len(a.sessions))
+			var lost []struct{ resource, leaseID string }
 			for session := range a.sessions {
 				if a.lost[session] {
 					continue
 				}
 				a.lost[session] = true
-				leaseID := strings.TrimSuffix(session, ":"+a.cfg.Profile.Name)
-				lostLeases[leaseID] = true
+				leaseID, slotName, ok := sessionParts(session, a.cfg.Profile.Name)
+				if !ok {
+					leaseID = strings.TrimSuffix(session, ":"+a.cfg.Profile.Name)
+					slotName = a.cfg.Profile.Name
+				}
+				lost = append(lost, struct{ resource, leaseID string }{"browser:" + slotName, leaseID})
 			}
 			a.started = false
 			a.lastError = proto.NewError(proto.TOOL_UNAVAILABLE, "WebBridge daemon exited")
 			a.mu.Unlock()
 			if a.cfg.OnLost != nil {
-				for leaseID := range lostLeases {
-					a.cfg.OnLost("browser:"+a.cfg.Profile.Name, leaseID)
+				for _, item := range lost {
+					a.cfg.OnLost(item.resource, item.leaseID)
 				}
 			}
 			// 重启失败不退出 monitor：下一轮探活继续尝试，失败写日志，
@@ -521,7 +530,11 @@ func (a *Adapter) CleanupSession(leaseID, resource string) error {
 	if !ok || profile != a.cfg.Profile.Name {
 		return proto.NewError(proto.BAD_REQUEST, "WebBridge cleanup resource does not match profile")
 	}
-	session := leaseID + ":" + profile
+	return a.cleanupOwnedSession(leaseID, profile)
+}
+
+func (a *Adapter) cleanupOwnedSession(leaseID, slotName string) error {
+	session := leaseID + ":" + slotName
 	a.mu.Lock()
 	lost := a.lost[session]
 	a.mu.Unlock()
@@ -545,12 +558,16 @@ func (a *Adapter) ClearSession(leaseID, resource string) error {
 	if !ok || profile != a.cfg.Profile.Name {
 		return proto.NewError(proto.BAD_REQUEST, "WebBridge clear resource does not match profile")
 	}
-	session := leaseID + ":" + profile
+	return a.clearOwnedSession(leaseID, profile)
+}
+
+func (a *Adapter) clearOwnedSession(leaseID, slotName string) error {
+	session := leaseID + ":" + slotName
 	a.mu.Lock()
 	lost := a.lost[session]
 	a.mu.Unlock()
 	if !lost {
-		return a.CleanupSession(leaseID, resource)
+		return a.cleanupOwnedSession(leaseID, slotName)
 	}
 	if err := a.Health(); err != nil {
 		return err
