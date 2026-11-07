@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -241,29 +242,52 @@ func captureCLI(t *testing.T, bin string, args ...string) ([]byte, error) {
 	return out, err
 }
 
-// aru call cancel 终止真实子进程：带唯一标记的 sleep（424242 秒，罕见参数
-// 避免误匹配无关进程）被 cancel 后调用返回 FAILED CANCELED，节点无残留
-// 子进程（现场还原）。
+// aru call cancel 终止真实子进程：节点子进程把 PID 写进临时文件作为启动握手，
+// 取消后只确认该 PID 消失。命令行同样含 sleep 424242 的无关进程不能冒充本次
+// 子进程，取消也不得误杀它。waitCallRunning 入库屏障保留。
 func TestE2ECallCancelTerminatesProcess(t *testing.T) {
 	gwURL, execAgent, _, _ := execE2EEnv(t)
 	leaseID := acquireExecLease(t, gwURL, execAgent)
 
+	pidFile := filepath.Join(t.TempDir(), "child.pid")
+	if _, err := os.Stat(pidFile); !os.IsNotExist(err) {
+		t.Fatalf("pid file should be absent before start: %v", err)
+	}
+
+	// 旧判据（ps 子串）会把这个无关进程当成「本次子进程已启动」。
+	decoy := exec.Command("sleep", "424242")
+	if err := decoy.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = decoy.Process.Kill()
+		_, _ = decoy.Process.Wait()
+	})
+	decoyPID := decoy.Process.Pid
+	if !pidAlive(decoyPID) {
+		t.Fatal("decoy not running")
+	}
+	if _, err := os.Stat(pidFile); !os.IsNotExist(err) {
+		t.Fatalf("new criterion matched decoy: %v", err)
+	}
+
 	done := make(chan []byte, 1)
 	go func() {
 		out, _ := captureCLI(t, aruBin, "exec", "--call-id", "c_cancel_e2e",
-			"--lease", leaseID, "--gateway", gwURL, "--token", execAgent, "--", "sleep", "424242")
+			"--lease", leaseID, "--gateway", gwURL, "--token", execAgent, "--",
+			"sh", "-c", `printf %s "$$" > "$1.tmp" && mv "$1.tmp" "$1"; exec sleep 424242`, "sh", pidFile)
 		done <- out
 	}()
-	// 盯守：真实子进程出现（判据是 ps 的 args 匹配，不是网关状态回显）。
-	deadline := time.Now().Add(15 * time.Second)
-	for time.Now().Before(deadline) {
-		if countProcs("sleep 424242") > 0 {
-			break
-		}
-		time.Sleep(50 * time.Millisecond)
+	childPID := waitPIDFile(t, pidFile)
+	if childPID == decoyPID {
+		t.Fatalf("pid file is decoy %d", childPID)
 	}
-	if countProcs("sleep 424242") == 0 {
-		t.Fatal("sleep process never started")
+	if !pidAlive(childPID) {
+		t.Fatalf("child pid %d not alive", childPID)
+	}
+	cmdline, err := os.ReadFile("/proc/" + strconv.Itoa(childPID) + "/cmdline")
+	if err != nil || !bytes.Contains(cmdline, []byte("424242")) {
+		t.Fatalf("child pid %d identity cmdline=%q err=%v", childPID, cmdline, err)
 	}
 	waitCallRunning(t, gwURL, execAgent, "c_cancel_e2e")
 	runCLI(t, aruBin, "call", "cancel", "--id", "c_cancel_e2e", "--gateway", gwURL, "--token", execAgent)
@@ -271,15 +295,10 @@ func TestE2ECallCancelTerminatesProcess(t *testing.T) {
 	if !bytes.Contains(out, []byte("CANCELED")) {
 		t.Fatalf("expected CANCELED, got %s", out)
 	}
-	// 现场还原：真实子进程被终止。
-	deadline = time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		if countProcs("sleep 424242") == 0 {
-			return
-		}
-		time.Sleep(100 * time.Millisecond)
+	waitPIDGone(t, childPID)
+	if !pidAlive(decoyPID) {
+		t.Fatal("decoy killed; cancel used marker match not exact pid")
 	}
-	t.Fatalf("sleep survived cancel (count=%d)", countProcs("sleep 424242"))
 }
 
 func waitCallRunning(t *testing.T, gw, token, callID string) {
@@ -308,16 +327,39 @@ func waitCallRunning(t *testing.T, gw, token, callID string) {
 	t.Fatalf("call %s never became visible as RUNNING", callID)
 }
 
-// countProcs 数当前系统里 args 含标记的进程数（真实子进程判据，非网关回显）。
-func countProcs(marker string) int {
-	// grep 的字符类防自匹配：模式串本身不出现在 ps 输出的 grep 行里。
-	pattern := "[" + marker[:1] + "]" + marker[1:]
-	out, err := exec.Command("sh", "-c", "ps -eo args 2>/dev/null | grep -c '"+pattern+"' || true").Output()
-	if err != nil {
-		return 0
+func waitPIDFile(t *testing.T, path string) int {
+	t.Helper()
+	deadline := time.Now().Add(15 * time.Second)
+	tick := time.NewTicker(20 * time.Millisecond)
+	defer tick.Stop()
+	for time.Now().Before(deadline) {
+		if b, err := os.ReadFile(path); err == nil {
+			if n, convErr := strconv.Atoi(strings.TrimSpace(string(b))); convErr == nil && n > 0 {
+				return n
+			}
+		}
+		<-tick.C
 	}
-	n, _ := strconv.Atoi(strings.TrimSpace(string(out)))
-	return n
+	t.Fatalf("pid file %s never appeared", path)
+	return 0
+}
+
+func waitPIDGone(t *testing.T, pid int) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	tick := time.NewTicker(20 * time.Millisecond)
+	defer tick.Stop()
+	for time.Now().Before(deadline) {
+		if !pidAlive(pid) {
+			return
+		}
+		<-tick.C
+	}
+	t.Fatalf("pid %d survived cancel", pid)
+}
+
+func pidAlive(pid int) bool {
+	return syscall.Kill(pid, 0) == nil
 }
 
 // stdout 超 1 MiB 的部分落溢出文件并回传：result 只带前 1 MiB，
