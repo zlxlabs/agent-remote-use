@@ -1,0 +1,113 @@
+name: press_key
+
+description:
+Press and release one key. `delivery_mode` as in click/type_text.
+- `background` (default): posts to the pid without raising the window; with `element_token` it focuses that element first.
+- `foreground`: fronts the exact window (needs `window_id`), sends a real HID key transition (Chromium content, inline editors, menu equivalents), then restores the prior app.
+
+An element target whose focus cannot be confirmed is refused with `target_focus_unconfirmed`, effect "refused", and no key dispatched.
+Confirmed only when a native AX value/selection read-back changes; otherwise `effect:"unverifiable"` (not a delivery failure). Keys: return, tab, escape, up/down/left/right, space, delete, home, end, pageup, pagedown, f1-f12, any letter or digit.
+
+input_schema:
+{
+  "additionalProperties": false,
+  "properties": {
+    "delivery_mode": {
+      "description": "Default \"background\": no fronting or focus steal. \"foreground\": briefly front the window, act, restore the prior app; last resort when background did not land.",
+      "enum": [
+        "background",
+        "foreground"
+      ],
+      "type": "string"
+    },
+    "element_token": {
+      "description": "Element handle `<snapshot_id>:<row>` from get_window_state: row `[11]` of a read whose snapshot_id is s0000002a is \"s0000002a:11\" (also in `structuredContent.elements[].element_token`). Returns an explicit stale error naming the current snapshots once a newer read supersedes it.",
+      "pattern": "^s[0-9a-f]{8}:[0-9]+$",
+      "type": "string"
+    },
+    "key": {
+      "description": "Key name.",
+      "type": "string"
+    },
+    "modifiers": {
+      "description": "cmd, shift, option/alt, ctrl, fn.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "pid": {
+      "description": "Target process ID.",
+      "type": "integer"
+    },
+    "post_action_wait": {
+      "description": "Whether the result waits for the post-action window-change report (default \"default\": up to 300 ms for a new window, menu, dialog or foreground change). \"none\" returns as soon as the input is delivered and says window changes were not observed; the watch keeps running in the background and a change it sees is reported on the next action's result. Only paths that already observe window changes are affected; for example a right_click that does not watch is unchanged.",
+      "enum": [
+        "default",
+        "none"
+      ],
+      "type": "string"
+    },
+    "scope": {
+      "default": "window",
+      "description": "\"desktop\" with no pid/window_id sends to the frontmost app.",
+      "enum": [
+        "window",
+        "desktop"
+      ],
+      "type": "string"
+    },
+    "session": {
+      "description": "For multi-call work, prefer a short public session label and repeat it on every call that accepts it.",
+      "type": "string"
+    },
+    "target": {
+      "additionalProperties": true,
+      "description": "Preferred per-call target: an exact window (`kind=\"window\"`, `pid`, `window_id`) or the\nprimary desktop (`kind=\"desktop\"`, `display_id=\"primary\"`).",
+      "properties": {
+        "display_id": {
+          "description": "Display id. Required when kind is desktop; use \"primary\".",
+          "type": "string"
+        },
+        "kind": {
+          "description": "window requires pid and window_id; desktop requires display_id.",
+          "enum": [
+            "window",
+            "desktop"
+          ],
+          "type": "string"
+        },
+        "pid": {
+          "description": "Process id. Required when kind is window.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "window_id": {
+          "description": "Window id from list_windows. Required when kind is window.",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "type": "object"
+    },
+    "window_id": {
+      "description": "Target window; required for foreground. Does not raise by itself.",
+      "type": "integer"
+    },
+    "x": {
+      "description": "Screenshot-pixel X: pixel-click to focus, then send the key. With y, no element_token.",
+      "type": "number"
+    },
+    "y": {
+      "description": "Screenshot-pixel Y (see x).",
+      "type": "number"
+    }
+  },
+  "required": [
+    "key"
+  ],
+  "type": "object"
+}

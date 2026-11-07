@@ -1,0 +1,109 @@
+name: type_text
+
+description:
+Insert text via `AXSetAttribute(kAXSelectedText)` into the element given by `element_token`, or the pid's focused element. Does not press keys: use `press_key` / `hotkey` for Return, Escape, arrows. If AX insertion is unsupported (Chromium/Electron), it falls back to CGEvent typing when the route fits the transport budget; longer routes are refused with a safe chunk size.
+
+Web content (browser tabs, Slack, VS Code): AXValue is not proof the DOM saw the text, so the result is `effect:"unverifiable"` and Electron web content refuses background delivery. For a browser tab use the `page` tool. For an embedded web view pass `x, y` (no element_token) to pixel-click the field then type in one call; a pixel click will not reliably open a closed control, so AX-press it open first. Confirm from the screenshot, and use `delivery_mode:"foreground"` only if background still drops the text.
+
+input_schema:
+{
+  "additionalProperties": false,
+  "properties": {
+    "delay_ms": {
+      "description": "Ms between characters in the CGEvent fallback. Default 30.",
+      "maximum": 200,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "delivery_mode": {
+      "description": "Default \"background\": AX insert, then CGEvent keys, no focus steal. \"foreground\": front the window, type, restore; last resort for surfaces (WhatsApp/Catalyst) where background keys do not land.",
+      "enum": [
+        "background",
+        "foreground"
+      ],
+      "type": "string"
+    },
+    "element_token": {
+      "description": "Element handle `<snapshot_id>:<row>` from get_window_state: row `[11]` of a read whose snapshot_id is s0000002a is \"s0000002a:11\" (also in `structuredContent.elements[].element_token`). Returns an explicit stale error naming the current snapshots once a newer read supersedes it.",
+      "pattern": "^s[0-9a-f]{8}:[0-9]+$",
+      "type": "string"
+    },
+    "pid": {
+      "description": "Target process ID.",
+      "type": "integer"
+    },
+    "post_action_wait": {
+      "description": "Whether the result waits for the post-action window-change report (default \"default\": up to 300 ms for a new window, menu, dialog or foreground change). \"none\" returns as soon as the input is delivered and says window changes were not observed; the watch keeps running in the background and a change it sees is reported on the next action's result. Only paths that already observe window changes are affected; for example a right_click that does not watch is unchanged.",
+      "enum": [
+        "default",
+        "none"
+      ],
+      "type": "string"
+    },
+    "scope": {
+      "default": "window",
+      "description": "\"desktop\" with no pid/window_id types into the frontmost app.",
+      "enum": [
+        "window",
+        "desktop"
+      ],
+      "type": "string"
+    },
+    "session": {
+      "description": "For multi-call work, prefer a short public session label and repeat it on every call that accepts it.",
+      "type": "string"
+    },
+    "target": {
+      "additionalProperties": true,
+      "description": "Preferred per-call target: an exact window (`kind=\"window\"`, `pid`, `window_id`) or the\nprimary desktop (`kind=\"desktop\"`, `display_id=\"primary\"`).",
+      "properties": {
+        "display_id": {
+          "description": "Display id. Required when kind is desktop; use \"primary\".",
+          "type": "string"
+        },
+        "kind": {
+          "description": "window requires pid and window_id; desktop requires display_id.",
+          "enum": [
+            "window",
+            "desktop"
+          ],
+          "type": "string"
+        },
+        "pid": {
+          "description": "Process id. Required when kind is window.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "window_id": {
+          "description": "Window id from list_windows. Required when kind is window.",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "type": "object"
+    },
+    "text": {
+      "description": "Text to insert.",
+      "type": "string"
+    },
+    "window_id": {
+      "description": "Window ID. Omit with element_token.",
+      "type": "integer"
+    },
+    "x": {
+      "description": "Screenshot-pixel X of the field (get_window_state PNG, as in click). With y and no element_token, pixel-clicks to focus, then types.",
+      "type": "number"
+    },
+    "y": {
+      "description": "Screenshot-pixel Y (see x).",
+      "type": "number"
+    }
+  },
+  "required": [
+    "text"
+  ],
+  "type": "object"
+}

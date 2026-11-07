@@ -44,6 +44,8 @@
 `<用例>.out.json` 或 `<用例>.out`（stdout 原文）、`<用例>.err`（stderr 原文）、
 `<用例>.rc`（退出码）；另有 `describe_*.out`（10 份动作 schema）、
 `call_help.out`、`list_tools.out`、`version.out`、`typed.flag`（探测标记）。
+注意：仓库根 `.gitignore` 全局忽略 `*.out`，本目录及子目录的 `.out` 录制文件
+入库须 `git add -f` 逐个显式加入，否则本地测试绿、干净检出上缺文件变红。
 单测与端到端用这些真实字节做假 CLI 的输出，断言实际发出的 argv 与映射后的
 错误码；错误映射的形状依据都在这里。
 

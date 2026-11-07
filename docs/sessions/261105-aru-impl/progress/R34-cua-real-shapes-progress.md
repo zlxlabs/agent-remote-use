@@ -74,3 +74,15 @@
 - 关键决策与已否决方案：Mac 包内二进制路径无法在本环境解包核实（下载超
   时），文档写「以 tar -tZf 看到的包内布局为准」，不虚构精确路径。
 - 下一步唯一动作：收尾全量 make lint test、scope/budget 检查、写报告。
+
+## 2026-11-07 审查修复：被 .gitignore 静默忽略的 .out 录制
+
+- 当前阶段：fixing（R34 第 1 轮审查反馈）
+- 本段结论：根 `.gitignore` 的 `*.out` 静默吞掉 15 个录制文件（10 份
+  describe、call_help、list_tools、version、shot_badpath、bad_json），
+  本地绿而 PR #67 CI 红（干净检出缺 fixture）。`git add -f` 逐个加入并
+  在 testdata/README.md 写明此坑；验证改在干净检出（git clone 本分支到
+  /tmp）跑 make test。
+- 关键决策与已否决方案：不改根 `.gitignore`（不在本卡 Scope）；否决
+  `git stash -u` 对照（#2636 禁用），改用克隆验证。
+- 下一步唯一动作：干净检出 make test 后提交推送。
