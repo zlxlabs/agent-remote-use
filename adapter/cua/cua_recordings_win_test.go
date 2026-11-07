@@ -7,8 +7,10 @@ package cua
 
 import (
 	"bytes"
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -121,6 +123,79 @@ func TestInvokeReplaysWindowsRecordings(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// windowsInputSchema 从 describe_<action>.out 录制解析 input_schema JSON。
+func windowsInputSchema(t *testing.T, action string) map[string]any {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join("testdata", "windows-0.41.2", "describe_"+action+".out"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const marker = "input_schema:\n"
+	i := bytes.Index(b, []byte(marker))
+	if i < 0 {
+		t.Fatalf("describe_%s.out has no input_schema", action)
+	}
+	var schema map[string]any
+	if err := json.Unmarshal(b[i+len(marker):], &schema); err != nil {
+		t.Fatalf("describe_%s.out input_schema: %v", action, err)
+	}
+	return schema
+}
+
+// TestWhitelistMatchesWindowsSchema 按真机 describe 录制核对白名单：与
+// Windows schema 共有的参数类型和枚举必须一致。白名单是跨平台并集：
+// Windows 没有的参数（get_window_state 的 screenshot_format 与
+// screenshot_quality，Mac-only）保留；Windows 多出的参数
+// （capture_mode、scope、target、x、y 等）不在白名单，网关按声明默认拒绝。
+func TestWhitelistMatchesWindowsSchema(t *testing.T) {
+	names := make([]string, 0, len(actions))
+	for name := range actions {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	for _, name := range names {
+		schema := windowsInputSchema(t, name)
+		if schema["type"] != "object" {
+			t.Fatalf("%s schema type=%v", name, schema["type"])
+		}
+		properties, ok := schema["properties"].(map[string]any)
+		if !ok {
+			t.Fatalf("%s schema has no properties", name)
+		}
+		spec := actions[name]
+		params := make([]string, 0, len(spec.params))
+		for param := range spec.params {
+			params = append(params, param)
+		}
+		slices.Sort(params)
+		for _, param := range params {
+			ps := spec.params[param]
+			up, ok := properties[param].(map[string]any)
+			if !ok {
+				if name == "get_window_state" && (param == "screenshot_format" || param == "screenshot_quality") {
+					continue
+				}
+				t.Errorf("%s.%s absent from windows schema and not a documented union param", name, param)
+				continue
+			}
+			if up["type"] != ps.kind {
+				t.Errorf("%s.%s windows type=%v want %s", name, param, up["type"], ps.kind)
+			}
+			if len(ps.enum) > 0 {
+				rawEnum, _ := up["enum"].([]any)
+				got := make([]string, 0, len(rawEnum))
+				for _, v := range rawEnum {
+					s, _ := v.(string)
+					got = append(got, s)
+				}
+				if !slices.Equal(got, ps.enum) {
+					t.Errorf("%s.%s windows enum=%v want %v", name, param, got, ps.enum)
+				}
+			}
+		}
 	}
 }
 
