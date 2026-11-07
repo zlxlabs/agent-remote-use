@@ -281,7 +281,7 @@ func TestRunScriptUsesExactArgvStdinAndCopiesTemplate(t *testing.T) {
 		t.Fatalf("CLI argv bytes=%q, want %q", got, wantCLIArgs)
 	}
 	stdin := readTestFile(t, paths.cliStdin)
-	prefix := "const aru = Object.freeze({\"files\":[" + mustJSON(input) + "],\"output\":" + mustJSON(output) + "});\n"
+	prefix := "const aru = Object.freeze({\"files\":[" + mustJSON(input) + "],\"output\":" + mustJSON(output) + ",\"space\":\"aru-L1\"});\n"
 	if !strings.HasPrefix(stdin, prefix) || !strings.HasSuffix(stdin, `console.log("hello")`) {
 		t.Fatalf("actual CLI stdin=%q, want prefix %q and script suffix", stdin, prefix)
 	}

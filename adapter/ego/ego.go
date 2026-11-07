@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -34,9 +35,10 @@ const (
 )
 
 type Profile struct {
-	Name string `json:"name"`
-	App  string `json:"app"`
-	CLI  string `json:"cli"`
+	Name  string `json:"name"`
+	App   string `json:"app"`
+	CLI   string `json:"cli"`
+	Slots *int   `json:"slots,omitempty"`
 }
 
 type Config struct {
@@ -53,11 +55,16 @@ type Adapter struct {
 	cfg Config
 
 	startMu sync.Mutex
-	callMu  sync.Mutex
 	mu      sync.Mutex
 	current *instance
-	leaseID string
 	calls   map[string]context.CancelFunc
+	slots   []slotState
+}
+
+// slotState serializes calls on one slot and tracks its holder lease.
+type slotState struct {
+	callMu  sync.Mutex
+	leaseID string
 }
 
 type processTree interface {
@@ -125,7 +132,7 @@ func New(cfg Config) (*Adapter, error) {
 	if cfg.Wait == nil {
 		cfg.Wait = waitContext
 	}
-	return &Adapter{cfg: cfg, calls: make(map[string]context.CancelFunc)}, nil
+	return &Adapter{cfg: cfg, calls: make(map[string]context.CancelFunc), slots: make([]slotState, SlotCount(cfg.Profile))}, nil
 }
 
 func LoadProfiles(dataDir string) ([]Profile, error) {
@@ -168,6 +175,9 @@ func validateProfile(p Profile) error {
 	if !validName(p.Name) {
 		return proto.NewError(proto.BAD_REQUEST, "invalid ego profile name")
 	}
+	if (p.Slots != nil) && (*p.Slots < 1 || *p.Slots > maxEgoSlots) {
+		return proto.NewError(proto.BAD_REQUEST, "invalid ego slots")
+	}
 	if !filepath.IsAbs(p.App) || !filepath.IsAbs(p.CLI) {
 		return proto.NewError(proto.BAD_REQUEST, "ego app and cli must be absolute paths")
 	}
@@ -185,6 +195,93 @@ func validName(name string) bool {
 	}
 	return true
 }
+
+func (a *Adapter) resourceName(i int) string {
+	if SlotCount(a.cfg.Profile) == 1 {
+		return "browser:" + a.cfg.Profile.Name
+	}
+	return "browser:" + a.cfg.Profile.Name + "#" + strconv.Itoa(i+1)
+}
+
+// grantLease and releaseLease track the holder lease of one slot.
+func (a *Adapter) grantLease(i int, leaseID string) {
+	a.mu.Lock()
+	a.slots[i].leaseID = leaseID
+	a.mu.Unlock()
+}
+
+func (a *Adapter) releaseLease(i int, leaseID string) {
+	a.mu.Lock()
+	if a.slots[i].leaseID == leaseID {
+		a.slots[i].leaseID = ""
+	}
+	a.mu.Unlock()
+}
+
+func (a *Adapter) Invoke(tool string, raw []byte) ([]byte, error) {
+	return a.invokeSlot(0, tool, raw)
+}
+
+func (a *Adapter) invokeSlot(i int, tool string, raw []byte) ([]byte, error) {
+	if tool != "run_script" {
+		return nil, proto.NewError(proto.BAD_REQUEST, "ego action is not declared")
+	}
+	var in Internal
+	if err := json.Unmarshal(raw, &in); err != nil || in.LeaseID == "" || in.DispatchID == "" {
+		return nil, proto.NewError(proto.BAD_REQUEST, "ego call context is invalid")
+	}
+	var p Params
+	if err := json.Unmarshal(in.Params, &p); err != nil || p.Script == "" {
+		return nil, proto.NewError(proto.BAD_REQUEST, "ego run_script requires script")
+	}
+	timeout := proto.ExecCallTimeout
+	if p.TimeoutSeconds > int64(proto.MaxCallTimeout/time.Second) {
+		return nil, proto.NewError(proto.BAD_REQUEST, "ego timeout exceeds the 30 minute limit")
+	}
+	if p.TimeoutSeconds > 0 {
+		timeout = time.Duration(p.TimeoutSeconds) * time.Second
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	a.mu.Lock()
+	a.calls[in.DispatchID] = cancel
+	a.mu.Unlock()
+	defer func() { cancel(); a.mu.Lock(); delete(a.calls, in.DispatchID); a.mu.Unlock() }()
+	slot := &a.slots[i]
+	slot.callMu.Lock()
+	defer slot.callMu.Unlock()
+	if ctx.Err() != nil {
+		return marshalContextResult(ctx.Err())
+	}
+	if err := a.ensureReady(ctx); err != nil {
+		if ctx.Err() != nil {
+			if a.slotCount() == 1 { // slots=1 保持原行为；多槽共享实例不因单次取消终止。
+				if stopErr := a.stopInstance(); stopErr != nil {
+					return nil, proto.NewError(proto.TOOL_UNAVAILABLE, "ego instance termination failed: "+stopErr.Error())
+				}
+			}
+			return marshalContextResult(ctx.Err())
+		}
+		return nil, err
+	}
+	result, runErr := a.runCLI(ctx, in, p)
+	ctxErr := ctx.Err()
+	if ctxErr != nil {
+		if a.slotCount() == 1 { // slots=1 旧行为；多槽超时只杀本次 CLI，空间归还时清。
+			if err := a.stopInstance(); err != nil {
+				return nil, proto.NewError(proto.TOOL_UNAVAILABLE, "ego instance termination failed: "+err.Error())
+			}
+		}
+		result.Timeout = errors.Is(ctxErr, context.DeadlineExceeded)
+		result.Canceled = errors.Is(ctxErr, context.Canceled) && !result.Timeout
+	}
+	if runErr != nil && ctxErr == nil {
+		return nil, proto.NewError(proto.TOOL_UNAVAILABLE, "ego CLI invocation failed")
+	}
+	b, err := json.Marshal(result)
+	return b, err
+}
+
+func (a *Adapter) slotCount() int { return SlotCount(a.cfg.Profile) }
 
 func (a *Adapter) Decl() proto.AdapterDecl {
 	decl := egodecl.Declaration
@@ -214,19 +311,11 @@ func (a *Adapter) Health() error {
 	return nil
 }
 
-func (a *Adapter) LeaseGranted(leaseID string) {
-	a.mu.Lock()
-	a.leaseID = leaseID
-	a.mu.Unlock()
-}
+// LeaseGranted and LeaseReleased address slot 0; other slots are granted
+// through their Slot objects.
+func (a *Adapter) LeaseGranted(leaseID string) { a.grantLease(0, leaseID) }
 
-func (a *Adapter) LeaseReleased(leaseID string) {
-	a.mu.Lock()
-	if a.leaseID == leaseID {
-		a.leaseID = ""
-	}
-	a.mu.Unlock()
-}
+func (a *Adapter) LeaseReleased(leaseID string) { a.releaseLease(0, leaseID) }
 
 func (a *Adapter) CancelCall(dispatchID string) bool {
 	a.mu.Lock()
@@ -238,65 +327,6 @@ func (a *Adapter) CancelCall(dispatchID string) bool {
 	return ok
 }
 
-func (a *Adapter) Invoke(tool string, raw []byte) ([]byte, error) {
-	if tool != "run_script" {
-		return nil, proto.NewError(proto.BAD_REQUEST, "ego action is not declared")
-	}
-	var in Internal
-	if err := json.Unmarshal(raw, &in); err != nil || in.LeaseID == "" || in.DispatchID == "" {
-		return nil, proto.NewError(proto.BAD_REQUEST, "ego call context is invalid")
-	}
-	var p Params
-	if err := json.Unmarshal(in.Params, &p); err != nil || p.Script == "" {
-		return nil, proto.NewError(proto.BAD_REQUEST, "ego run_script requires script")
-	}
-	timeout := proto.ExecCallTimeout
-	if p.TimeoutSeconds > int64(proto.MaxCallTimeout/time.Second) {
-		return nil, proto.NewError(proto.BAD_REQUEST, "ego timeout exceeds the 30 minute limit")
-	}
-	if p.TimeoutSeconds > 0 {
-		timeout = time.Duration(p.TimeoutSeconds) * time.Second
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
-	a.mu.Lock()
-	a.calls[in.DispatchID] = cancel
-	a.mu.Unlock()
-	defer func() {
-		cancel()
-		a.mu.Lock()
-		delete(a.calls, in.DispatchID)
-		a.mu.Unlock()
-	}()
-	a.callMu.Lock()
-	defer a.callMu.Unlock()
-	if ctx.Err() != nil {
-		return marshalContextResult(ctx.Err())
-	}
-	if err := a.ensureReady(ctx); err != nil {
-		if ctx.Err() != nil {
-			if stopErr := a.stopInstance(); stopErr != nil {
-				return nil, proto.NewError(proto.TOOL_UNAVAILABLE, "ego instance termination failed: "+stopErr.Error())
-			}
-			return marshalContextResult(ctx.Err())
-		}
-		return nil, err
-	}
-	result, runErr := a.runCLI(ctx, in, p)
-	ctxErr := ctx.Err()
-	if ctxErr != nil {
-		if err := a.stopInstance(); err != nil {
-			return nil, proto.NewError(proto.TOOL_UNAVAILABLE, "ego instance termination failed: "+err.Error())
-		}
-		result.Timeout = errors.Is(ctxErr, context.DeadlineExceeded)
-		result.Canceled = errors.Is(ctxErr, context.Canceled) && !result.Timeout
-	}
-	if runErr != nil && ctxErr == nil {
-		return nil, proto.NewError(proto.TOOL_UNAVAILABLE, "ego CLI invocation failed")
-	}
-	b, err := json.Marshal(result)
-	return b, err
-}
-
 func (a *Adapter) runCLI(ctx context.Context, in Internal, p Params) (Result, error) {
 	files := p.Files
 	if files == nil {
@@ -305,7 +335,8 @@ func (a *Adapter) runCLI(ctx context.Context, in Internal, p Params) (Result, er
 	wrapper, err := json.Marshal(struct {
 		Files  []string `json:"files"`
 		Output string   `json:"output"`
-	}{files, p.Output})
+		Space  string   `json:"space"`
+	}{files, p.Output, "aru-" + in.LeaseID})
 	if err != nil {
 		return Result{}, err
 	}
@@ -476,7 +507,14 @@ func (a *Adapter) monitor(inst *instance) {
 	close(inst.done)
 	a.mu.Lock()
 	unexpected := !inst.closing && a.current == inst
-	leaseID := a.leaseID
+	var lost []struct{ resource, leaseID string }
+	if unexpected {
+		for i := range a.slots {
+			if a.slots[i].leaseID != "" {
+				lost = append(lost, struct{ resource, leaseID string }{a.resourceName(i), a.slots[i].leaseID})
+			}
+		}
+	}
 	a.mu.Unlock()
 	if unexpected {
 		closeErr := inst.tree.Close()
@@ -488,8 +526,10 @@ func (a *Adapter) monitor(inst *instance) {
 			}
 			a.mu.Unlock()
 		}
-		if leaseID != "" && a.cfg.OnLost != nil {
-			a.cfg.OnLost("browser:"+a.cfg.Profile.Name, leaseID)
+		if a.cfg.OnLost != nil {
+			for _, l := range lost {
+				a.cfg.OnLost(l.resource, l.leaseID)
+			}
 		}
 	}
 }
@@ -532,18 +572,67 @@ func (a *Adapter) CleanupSession(leaseID, resource string) error {
 	if resource != "browser:"+a.cfg.Profile.Name {
 		return proto.NewError(proto.BAD_REQUEST, "ego cleanup resource does not match profile")
 	}
+	return a.cleanupSlot(0, leaseID)
+}
+
+// finishLeaseSpaces ends every task space named aru-<leaseID>… and fails unless none is left.
+func (a *Adapter) finishLeaseSpaces(leaseID string) error {
+	script := "const prefix = " + strconvQuote("aru-"+leaseID) + ";\n" +
+		"for (const s of await listTaskSpaces()) { const n = (s && typeof s === 'object') ? s.name : s;\n" +
+		"  if (typeof n === 'string' && n.startsWith(prefix)) { await (await taskSpace(n)).finish({ keep: [] }); } }\n" +
+		"for (const s of await listTaskSpaces()) { const n = (s && typeof s === 'object') ? s.name : s;\n" +
+		"  if (typeof n === 'string' && n.startsWith(prefix)) { throw new Error('task space ' + n + ' still exists'); } }\n"
+	ctx, cancel := context.WithTimeout(context.Background(), closeTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, a.cfg.Profile.CLI, "--ego-server-name=aru-"+a.cfg.Profile.Name, "nodejs")
+	cmd.WaitDelay = cliWaitDelay
+	cmd.Stdin = strings.NewReader(script)
+	if err := cmd.Run(); err != nil {
+		return proto.NewError(proto.TOOL_UNAVAILABLE, "ego task space cleanup failed")
+	}
+	return nil
+}
+
+func (a *Adapter) cleanupSlot(i int, leaseID string) error {
+	multi := a.slotCount() > 1
 	a.mu.Lock()
 	inst := a.current
 	if inst != nil {
-		if a.leaseID != "" && a.leaseID != leaseID {
+		holder := a.slots[i].leaseID
+		if holder != "" && holder != leaseID {
 			a.mu.Unlock()
 			return proto.NewError(proto.LEASE_EXPIRED, "ego instance belongs to another lease")
 		}
-		inst.closing = true
+		// 多槽时是否关闭实例要等清完空间、确认是最后一个持有者再定。
+		if !multi {
+			inst.closing = true
+		}
 	}
 	a.mu.Unlock()
 	if inst == nil {
 		return nil
+	}
+	if multi {
+		select {
+		case <-inst.tree.Done():
+		default:
+			if err := a.finishLeaseSpaces(leaseID); err != nil {
+				return err
+			}
+		}
+		a.mu.Lock()
+		a.slots[i].leaseID = ""
+		last := true
+		for j := range a.slots {
+			if j != i && a.slots[j].leaseID != "" {
+				last = false
+			}
+		}
+		inst.closing = last
+		a.mu.Unlock()
+		if !last {
+			return nil
+		}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), closeTimeout)
 	cmd := exec.CommandContext(ctx, a.cfg.Profile.CLI, "--ego-server-name=aru-"+a.cfg.Profile.Name, "nodejs")
@@ -566,8 +655,8 @@ func (a *Adapter) CleanupSession(leaseID, resource string) error {
 	if killErr == nil && a.current == inst {
 		a.current = nil
 	}
-	if killErr == nil && a.leaseID == leaseID {
-		a.leaseID = ""
+	if killErr == nil && a.slots[i].leaseID == leaseID {
+		a.slots[i].leaseID = ""
 	}
 	a.mu.Unlock()
 	var removeErr error
@@ -582,7 +671,6 @@ func (a *Adapter) CleanupSession(leaseID, resource string) error {
 	}
 	return removeErr
 }
-
 func (a *Adapter) profileDir() string {
 	return filepath.Join(a.cfg.DataDir, ProfilesDir, a.cfg.Profile.Name)
 }

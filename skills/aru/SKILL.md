@@ -99,17 +99,19 @@ aru call --lease "$ARU_LEASE" --resource "browser:<profile>" --tool upload --par
 
 ### ego 脚本调用
 
-先用 `device_tools` 查看租约设备和浏览器资源的工具（CLI 可用 `aru device tools --device <设备名> --resource "browser:<profile>"`）。返回的 `adapter` 为 `ego` 时，只提供 `run_script`；它要求 Agent 令牌和节点都允许 `exec`。一次 `run_script` 调用中完成多步操作，脚本先调用 `taskSpace(name)` 建立任务 Space：
+先用 `device_tools` 查看租约设备和浏览器资源的工具（CLI 可用 `aru device tools --device <设备名> --resource "browser:<profile>"`）。返回的 `adapter` 为 `ego` 时，只提供 `run_script`；它要求 Agent 令牌和节点都允许 `exec`。一次 `run_script` 调用中完成多步操作，脚本先用节点注入的 `aru.space` 建立本租约的任务 Space：
 
 ```sh
-aru call --lease "$ARU_LEASE" --resource "browser:<profile>" --tool run_script --params '{"script":"const space = await taskSpace(\"aru-task\"); console.log(\"ready\");"}'
+aru call --lease "$ARU_LEASE" --resource "browser:<profile>" --tool run_script --params '{"script":"const space = await taskSpace(aru.space); console.log(\"ready\");"}'
 ```
+
+不要用固定空间名（如 `taskSpace("my-task")`）：多个 Agent 共用同一 ego 实例（profile 配了多个槽）时，固定名会把所有 Agent 带进同一个空间；`aru.space` 是节点为本租约分配的空间名。
 
 按 ego 提供的 API 在 Space 中完成浏览器步骤。需要等待时用 `page.waitForTimeout(n)`，不要在脚本中使用 `await new Promise(r => setTimeout(r, n))`：Windows 版 ego 0.6.2.7 实测它不会返回，直至调用超时；Mac 版 0.6.2.9 正常。
 
 上传文件时，`run_script` 的 `files` 数组使用 `aru-file:<id>` 引用；脚本中的 `aru.files` 是这些上传文件在设备本机上的路径。需要返回文件时，把参数设为 `"output": null`，并在脚本中将产物写入 `aru.output`；调用结果的 `output` 用 MCP `aru.file_get` 或 CLI `aru file get` 取回。脚本输出可能出现在 `stderr` 或 `stdout`，两边都要查看。
 
-`run_script` 超时或取消会终止整个 ego 实例；下一次调用会重新启动实例，之前的 Space 和页面状态不保留，Cookie 可能丢失最近约 30 秒内的写入。正常归还租约会保留 Cookie。脚本等同在设备本机执行，权限级别为 `exec`；只对可信 Agent 开放。
+`run_script` 超时或取消的行为分两种：profile 未配多槽（`slots` 缺省）时终止整个 ego 实例，下一次调用会重新启动实例，之前的 Space 和页面状态不保留，Cookie 可能丢失最近约 30 秒内的写入；profile 配了多个槽时只终止本次客户端进程，实例和其他槽不受影响，本租约的空间在归还租约时结束。正常归还租约会保留 Cookie。脚本等同在设备本机执行，权限级别为 `exec`；只对可信 Agent 开放。
 
 ## 取证据并结束
 被测构建必须带界面上可见且唯一的标识（如构建号）。操作后用截图或快照核对界面显示的标识确实与上传的构建相符；文件上传记录或哈希本身不能证明界面运行的就是该构建。

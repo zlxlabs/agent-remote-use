@@ -60,7 +60,7 @@ func TestEgoRunScriptTraversesNodePipelineWithoutSessionInjection(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	adapter, ok := n.inv["browser:work"].(*ego.Adapter)
+	adapter, ok := n.inv["browser:work"].(*ego.Slot)
 	if !ok {
 		t.Fatalf("attached browser adapter=%T, want ego", n.inv["browser:work"])
 	}

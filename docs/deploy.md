@@ -111,14 +111,17 @@ LaunchAgent 必须启动 `aru-node.zsh`，由脚本 `exec aru node`；`exec` 之
   {
     "name": "work",
     "app": "/absolute/path/to/ego",
-    "cli": "/absolute/path/to/ego-browser"
+    "cli": "/absolute/path/to/ego-browser",
+    "slots": 2
   }
 ]
 ```
 
+`slots` 是可选整数，缺省 `1`（资源为 `browser:<profile>`，行为与单槽一致）；取值 `1` 到 `16`，其他值拒绝启动。`slots` 大于 `1` 时节点登记 `browser:<profile>#1` 到 `#N` 共 N 个单持有者资源，共用一个 ego 实例，资源名中不登记裸 `browser:<profile>`。Agent 令牌要逐个授权槽资源（如 `mac1:browser:work#1`、`mac1:browser:work#2`），网关不自动挑槽。
+
 在 `<data-dir>/ego/template/` 放置完成引导的 ego 数据目录：在一台机器上完成 ego 引导后退出 ego，再复制完整数据目录作为模板。不可用过小的种子目录代替；完整模板可在 Mac 与 Windows 之间共用，复制时符号链接不会被复制。节点按需从模板为 profile 建立独立数据目录。
 
-账号隔离单位是 profile；同一 profile 同一时刻只能由一个 Agent 使用。需要并行访问不同账号时，分别配置独立 profile，不要让多个 Agent 共用一个 profile。
+账号隔离单位是 profile；同一 profile（或同一槽）同一时刻只能由一个 Agent 使用。需要并行访问不同账号时，分别配置独立 profile，不要让多个 Agent 共用一个 profile。多个可信 Agent 需要共用一个 ego 实例时，把 profile 配成多个 `slots`：每个租约的脚本在 `aru.space`（形如 `aru-<租约ID>`）自己的任务空间里运行，归还只结束本租约的空间，最后一个持有者归还后实例关闭。空间边界靠约定：脚本可以列出并接管其他 Agent 的空间，超时只终止自己的客户端而不影响其他槽，所以只适合互相信任的 Agent；同一 profile 还共享同一登录态，风险由使用者承担。
 
 Windows 安装 ego 需要管理员权限。断开的会话中 UAC 提示框不可见；可从持有管理员令牌的 SSH 会话启动安装。但节点和 `ego-browser` 必须以非管理员身份运行，否则 ego 会以退出码 `9` 拒绝连接。Windows 的 `ego-browser.exe` 位于版本号目录中，自动更新后配置路径可能失效；启动实例时报 `TOOL_UNAVAILABLE` 时检查并更新 `cli` 路径。
 

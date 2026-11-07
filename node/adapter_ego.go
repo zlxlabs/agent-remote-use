@@ -36,15 +36,17 @@ func attachEgo(n *Node) error {
 		return nil
 	}
 	for _, profile := range profiles {
-		resource := "browser:" + profile.Name
-		if _, exists := n.inv[resource]; exists {
-			return proto.NewError(proto.BAD_REQUEST, "duplicate browser resource "+resource)
-		}
 		adapter, err := ego.New(ego.Config{DataDir: n.cfg.DataDir, Profile: profile, OnLost: n.reportEgoLost})
 		if err != nil {
 			return fmt.Errorf("attach ego profile: %w", err)
 		}
-		n.inv[resource] = adapter
+		for _, slot := range ego.OpenSlots(adapter) {
+			resource := slot.Resource()
+			if _, exists := n.inv[resource]; exists {
+				return proto.NewError(proto.BAD_REQUEST, "duplicate browser resource "+resource)
+			}
+			n.inv[resource] = slot
+		}
 	}
 	return nil
 }
