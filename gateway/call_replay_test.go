@@ -8,10 +8,10 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
-	"database/sql"
 	"net"
 	"net/http"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -21,12 +21,26 @@ import (
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
 
-// countInv 上游桩：计数调用次数，结果固定；收到的 params 由测试按需断言。
-type countInv struct{ calls atomic.Int32 }
+// countInv 上游桩：计数调用次数并记录最近一次收到的 params（上游边界
+// payload），结果固定。
+type countInv struct {
+	calls atomic.Int32
+	mu    sync.Mutex
+	last  []byte
+}
 
 func (c *countInv) Invoke(tool string, params []byte) ([]byte, error) {
 	c.calls.Add(1)
+	c.mu.Lock()
+	c.last = append([]byte(nil), params...)
+	c.mu.Unlock()
 	return []byte(`{"tool":"` + tool + `"}`), nil
+}
+
+func (c *countInv) lastParams() []byte {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.last
 }
 
 // startGatewayAt 在既有数据目录上开网关（重启场景：同一目录不重复 Init），
@@ -86,7 +100,7 @@ func runNodeAdapters(t *testing.T, h *harness, tok string, adapters map[string]n
 	n, err := node.New(node.Config{
 		GatewayURL: h.url, Token: tok, Device: "mac1",
 		AllowExec: true, DataDir: t.TempDir(),
-		Adapters:  testInvokersWithDeclarations(h.g, adapters), Connected: connected,
+		Adapters: testInvokersWithDeclarations(h.g, adapters), Connected: connected,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -147,12 +161,17 @@ func TestCallIdentitySurvivesRestartAndDeclarationChange(t *testing.T) {
 	egoParams := json.RawMessage(`{"script":"print('sekret-ego-plain')"}`)
 	execRaw := h.do(t, agent, "POST", "/v1/calls", callBody("c_exec", lo.LeaseID, "exec", "exec", execParams), http.StatusOK)
 	egoRaw := h.do(t, agent, "POST", "/v1/calls", callBody("c_ego", lo.LeaseID, "browser:work", "run_script", egoParams), http.StatusOK)
-	var first struct{ Status string `json:"status"` }
+	var first struct {
+		Status string `json:"status"`
+	}
 	if err := json.Unmarshal(execRaw, &first); err != nil || first.Status != proto.CallSucceeded {
 		t.Fatalf("first exec call status=%s err=%v raw=%s", first.Status, err, execRaw)
 	}
 	// 跨边界：节点适配器收到的是原始 params（明文 secret 在 WS 下发链路上，
 	// 不在打码链路上）；节点收到恰好一次。
+	if !bytes.Contains(execInv.lastParams(), []byte("sekret-exec-plain")) {
+		t.Fatalf("node adapter did not receive raw params: %s", execInv.lastParams())
+	}
 	if execInv.calls.Load() != 1 || egoInv.calls.Load() != 1 {
 		t.Fatalf("invokes exec=%d ego=%d, want 1/1", execInv.calls.Load(), egoInv.calls.Load())
 	}
@@ -264,9 +283,14 @@ func TestLegacyFingerprintRowReplayConflicts(t *testing.T) {
 		TokenID: tid.tokenID, CallID: "c_legacy", DispatchID: "d_legacy",
 		ParamsHash: hex.EncodeToString(sum.Sum(nil)),
 		LeaseID:    "L_legacy", Device: "mac1", Resource: "browser:work", Tool: "run_script",
-		Params: params, Status: proto.CallSucceeded, Result: sql.NullString{String: `{"done":true}`, Valid: true},
+		Params: params, Status: proto.CallRunning,
 	}); err != nil {
 		t.Fatal(err)
+	}
+	// 真实行形状：结果由 finish 路径条件落库，insertCall 不写 result 列。
+	updated, err := h.g.updateCallUnlessCanceled(tid.tokenID, "c_legacy", proto.CallSucceeded, `{"done":true}`, "")
+	if err != nil || !updated {
+		t.Fatalf("seed legacy result: updated=%v err=%v", updated, err)
 	}
 	raw := h.do(t, agent, "POST", "/v1/calls", callBody("c_legacy", "L_legacy", "browser:work", "run_script", json.RawMessage(`{"script":"print('x')"}`)), http.StatusConflict)
 	wantConflict(t, raw, true)
