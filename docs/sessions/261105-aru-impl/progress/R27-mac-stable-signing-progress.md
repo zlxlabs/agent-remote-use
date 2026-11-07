@@ -13,3 +13,10 @@
 - 本段结论：`surface_read` 且 `ax_error=-25211` 判 `PERMISSION_MISSING`（授权对不上当前程序），其它 `surface_read`+`retry=safe` 仍 `TOOL_UNAVAILABLE`；`DesktopOnly` 不变。resource-gate e2e 期望改为 `permission_missing`。签名脚本与 `aru-node.zsh` 注释已落盘，`zsh -n` 通过。
 - 关键决策与已否决方案：沿用已录制 fixture 作为 -25211 用例，其它 ax_error 内联 JSON。否决改 `exec` 启动方式；钥匙串搜索列表退出时恢复原值，不写死 login。
 - 下一步唯一动作：提交本段并补 `request-permissions`。
+
+## 2026-11-07 request-permissions
+
+- 当前阶段：implementing
+- 本段结论：`aru node request-permissions --data-dir` 解析 agent-desktop 后由 aru 直接启动 `permissions --request`，stdout JSON 与退出码透传。真实 aru + 假上游锁定 argv。
+- 关键决策与已否决方案：不 syscall.Exec（responsible 必须仍是 aru）。不增加 `--desktop-bin`，只按卡面 `--data-dir` 解析。
+- 下一步唯一动作：提交本段并更新 deploy.md 与 Makefile `zsh -n`。
