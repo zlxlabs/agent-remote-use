@@ -2,6 +2,7 @@ package node
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -34,6 +35,15 @@ func TestRunClearLeaseEndedCompletesReclaim(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(leaseDir, "lease.json"), b, 0o600); err != nil {
 		t.Fatal(err)
 	}
+	// 清理执行时目录必须仍在（runClear 顺序：适配器清理→终止进程→删目录）。
+	h.up.mu.Lock()
+	h.up.cleanupProbe = func(leaseID, resource string) error {
+		if _, err := os.Stat(leaseDir); err != nil {
+			return fmt.Errorf("lease dir missing during adapter cleanup: %w", err)
+		}
+		return nil
+	}
+	h.up.mu.Unlock()
 	var got proto.WSMessage
 	h.n.runClear(proto.WSMessage{
 		Type: proto.WSReclaimClear, Op: "clear", LeaseID: "L1", Device: "mac1",
@@ -178,5 +188,45 @@ func TestRunClearLeaseEndedKillsLeaseProcessGroup(t *testing.T) {
 	}
 	if _, err := os.Stat(leaseDir); !os.IsNotExist(err) {
 		t.Fatalf("lease dir must be removed after clear completion, stat err=%v", err)
+	}
+}
+
+// reclaim-order-adapter-cleanup-before-remove：全量回收顺序必须保持基线行为
+// ——终止归属进程 → 适配器清理 → 删租约目录。适配器清理执行时租约目录必须
+// 仍存在：Windows 上 exec Job 里的进程工作目录就在租约目录，Job 关闭（清理）
+// 前删目录必然失败。提前删目录（回归）会让探针在清理时报目录缺失、资源
+// 带 failed_resources，必须红。
+func TestReclaimRunsAdapterCleanupBeforeRemovingLeaseDir(t *testing.T) {
+	dir := t.TempDir()
+	h := newNodeHarness(t, dir)
+	h.grant("L1", "echo", 0, 1)
+	leaseDir := filepath.Join(dir, "leases", "L1")
+	if err := os.MkdirAll(leaseDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(leaseDir, "workdir.txt"), []byte("held by upstream"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h.up.mu.Lock()
+	h.up.cleanupProbe = func(leaseID, resource string) error {
+		if _, err := os.Stat(leaseDir); err != nil {
+			return fmt.Errorf("lease dir missing during adapter cleanup: %w", err)
+		}
+		return nil
+	}
+	h.up.mu.Unlock()
+
+	res := h.runReclaim("L1", nil, proto.ReclaimExpired)
+	if res.Status != proto.ReclaimOK {
+		t.Fatalf("reclaim status=%s err=%s, want ok", res.Status, res.Error)
+	}
+	if got := res.FailedResources; len(got) != 0 {
+		t.Fatalf("adapter cleanup must run while the lease dir still exists, failed_resources=%v", got)
+	}
+	if got := h.up.cleanupCalls(); !slices.Equal(got, []string{"L1/echo"}) {
+		t.Fatalf("cleanup calls=%v want [L1/echo]", got)
+	}
+	if _, err := os.Stat(leaseDir); !os.IsNotExist(err) {
+		t.Fatalf("lease dir must be removed after the full reclaim, stat err=%v", err)
 	}
 }
