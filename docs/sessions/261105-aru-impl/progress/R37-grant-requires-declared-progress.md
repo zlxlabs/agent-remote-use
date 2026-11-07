@@ -23,3 +23,9 @@
 - **本段结论**：红验注入（谓词判据行改恒假，替换计数 1）后四个新测试全红，已还原。make lint 退出码 0、make test（-race）全绿。card_scope_check 对 1ef679b..HEAD 通过：25 个变更文件，其中 8 个路径经 scope decision #1-#8 批准。diff 452+/31-，超 hard=300，已在 report「与卡面的偏差」显式提出（卡面第 4 条夹具修复的覆盖面与预算矛盾）。
 - **关键决策与已否决方案**：无（收尾段）。
 - **下一步唯一动作**：写 report.md 并过 delegate_report_contract check。
+
+## 第五段
+- **当前阶段**：主脑反馈第 1 轮——修与已合并 PR #71 的交互红。
+- **本段结论**：merge origin/main（fd508c7，无冲突）后本地复现 TestCallIdentitySurvivesRestartAndDeclarationChange 红（desktop 未声明被谓词拒）；scope seq=1 批准后按本卡夹具惯例给 call_replay_test.go 的节点 Adapters 加 nopInvoker 占 desktop 声明位，测试绿。
+- **关键决策与已否决方案**：否决 declareResources 写 map——该测试用真实节点连接，hello 会整表替换声明，补 map 条目与节点声明脱节；用 nopInvoker 让 hello 真实上报 desktop。
+- **下一步唯一动作**：合并后全量 make lint test（-count=1）绿后推送并写报告。
