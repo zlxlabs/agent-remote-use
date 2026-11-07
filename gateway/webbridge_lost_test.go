@@ -44,6 +44,7 @@ func TestWebBridgeDaemonLossKeepsSiblings(t *testing.T) {
 	}
 
 	// 节点按 webbridge_lost 回报 quarantined：browser 资源隔离，桌面不受影响。
+	seedReclaimID(t, h, "mac1", "rcl_wb", "browser:work")
 	h.g.applyReclaimResult(proto.WSMessage{
 		Type:      proto.WSReclaimResult,
 		Op:        proto.ReclaimWebBridgeLost,
@@ -52,6 +53,7 @@ func TestWebBridgeDaemonLossKeepsSiblings(t *testing.T) {
 		Resources: []string{"browser:work"},
 		Status:    proto.ReclaimQuarantine,
 		Error:     "WebBridge daemon loss invalidated the active session",
+		ReclaimID: "rcl_wb",
 	})
 	states, err := h.g.loadResourceStates()
 	if err != nil {
@@ -87,9 +89,11 @@ func TestWebBridgeDaemonLossSiblingProfileAcquirable(t *testing.T) {
 	h.g.handleWebBridgeLost("mac1", proto.WSMessage{
 		Type: proto.WSResourceLost, Device: "mac1", LeaseID: l.ID, Resource: "browser:work",
 	})
+	seedReclaimID(t, h, "mac1", "rcl_wb", "browser:work")
 	h.g.applyReclaimResult(proto.WSMessage{
 		Type: proto.WSReclaimResult, Op: proto.ReclaimWebBridgeLost, LeaseID: l.ID,
 		Device: "mac1", Resources: []string{"browser:work"}, Status: proto.ReclaimQuarantine,
+		ReclaimID: "rcl_wb",
 	})
 	b := h.createAgent(t, "mac1:browser:personal")
 	acquireBody(t, h, b, map[string]any{"device": "mac1", "resource": "browser:personal"}, http.StatusOK)
@@ -117,6 +121,7 @@ func TestWebBridgeDaemonLossLastResourceQuarantines(t *testing.T) {
 		t.Fatalf("sole-resource lease must be judged lost with reason %s, released=%v pending=%v reason=%s",
 			proto.ReclaimWebBridgeLost, l2.ReleasedAt, l2.ReclaimPendingAt, l2.ReclaimReason)
 	}
+	seedReclaimID(t, h, "mac1", "rcl_wb", "browser:work")
 	h.g.applyReclaimResult(proto.WSMessage{
 		Type:      proto.WSReclaimResult,
 		Op:        proto.ReclaimWebBridgeLost,
@@ -124,6 +129,7 @@ func TestWebBridgeDaemonLossLastResourceQuarantines(t *testing.T) {
 		Device:    "mac1",
 		Resources: nil,
 		Status:    proto.ReclaimQuarantine,
+		ReclaimID: "rcl_wb",
 	})
 	// 重新探活成功（设备 online）不清隔离：只有 admin clear 能恢复。
 	setOnline(t, h, "mac1")

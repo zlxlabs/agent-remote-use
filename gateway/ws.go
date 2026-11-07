@@ -20,6 +20,7 @@ type wsSession struct {
 	watched      chan string
 	writeEntered chan struct{}
 	blockWrite   chan struct{}
+	gen          int64
 }
 
 func (s *wsSession) write(msg proto.WSMessage) error {
@@ -152,6 +153,11 @@ func (g *Gateway) handleWS(w http.ResponseWriter, r *http.Request) {
 	}
 	g.mu.Lock()
 	old := g.conns[id.device]
+	if old != nil {
+		sess.gen = old.gen + 1
+	} else {
+		sess.gen = 1
+	}
 	g.conns[id.device] = sess
 	// 新会话接管：旧连接的回收/重验结果不会再被消费，清掉在飞登记，
 	// 由下面的补发与重连后的上报重建。
@@ -173,11 +179,17 @@ func (g *Gateway) handleWS(w http.ResponseWriter, r *http.Request) {
 			g.pushLeaseTo(sess, l, "grant")
 		}
 	}
-	for _, msg := range orders {
-		g.registerReclaimInFlight(id.device, msg.LeaseID, msg.LeaseResources)
-		if err := sess.write(msg); err != nil {
-			g.unregisterReclaimInFlight(id.device, msg.LeaseResources)
-			proto.Log("-", msg.LeaseID, id.device, "reclaim dispatch: "+err.Error())
+	for _, order := range orders {
+		rid, err := newReclaimID(sess)
+		if err != nil {
+			proto.Log("-", order.LeaseID, id.device, "reclaim id: "+err.Error())
+			continue
+		}
+		order.ReclaimID = rid
+		g.registerReclaimInFlight(id.device, rid, order.LeaseResources)
+		if err := sess.write(order); err != nil {
+			g.unregisterReclaimInFlightByID(id.device, rid)
+			proto.Log("-", order.LeaseID, id.device, "reclaim dispatch: "+err.Error())
 		}
 	}
 	proto.Log("-", "-", id.device, "node online boot_id="+hello.BootID)
