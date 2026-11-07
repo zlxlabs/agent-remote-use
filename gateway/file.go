@@ -3,6 +3,7 @@ package gateway
 import (
 	"encoding/json"
 	"io"
+	"os"
 
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
@@ -85,40 +86,51 @@ func (g *Gateway) checkFileRefs(id *identity, device, resource, tool string, par
 	return nil
 }
 
-// expandResultFile 把超限结果的 {"result_file":"<id>"} 引用展开成文件内容。
-// 只展开归属同一 User 的文件（call/token/User 一致即可），跨 User 引用原样
-// 保留文件 ID 不展开——上游输出可能构造引用读取他人文件；超过 WS 单条上限
-// 的文件同样不整读，返回引用。
-func (g *Gateway) expandResultFile(r json.RawMessage, user string) (json.RawMessage, error) {
+// expandCallResult 把调用结果里的 {"result_file":"<id>"} 引用展开成文件内容，
+// 供调用响应的唯一投影 projectCallResponse 使用（首次响应、重复提交、call
+// result、cancel 幂等返回同一出口）。引用只在文件是节点为本次调用上传的结果
+// 文件时生效：/v1/node/results?call_id= 上传时把调用行写入 files.call_id，
+// kind=result、call_id 绑定本调用、user 同为调用者（同 call_id 可被同设备上
+// 不同令牌使用，user 是绑定校验的一部分，不是旧「同 User 即展开」的近似判断）。
+// 上游输出可以构造任意引用，绑定是唯一可信证据；不满足绑定的引用是普通结果，
+// 原样返回、不读文件。超过 WS 单条上限不整读：返回引用并由响应顶层标
+// result_file 与 too_large。文件行/内容丢失或读失败不改写调用状态：返回引用
+// 并由响应顶层标 result_error（错误码字面量）。DB 故障仍上抛。
+func (g *Gateway) expandCallResult(c *callRow, user string, raw json.RawMessage) (json.RawMessage, string, string, error) {
 	var ref struct {
 		ResultFile string `json:"result_file"`
 	}
-	if err := json.Unmarshal(r, &ref); err != nil || ref.ResultFile == "" {
-		return r, nil
+	if err := json.Unmarshal(raw, &ref); err != nil || ref.ResultFile == "" {
+		return raw, "", "", nil
 	}
 	f, err := g.getFile(ref.ResultFile)
 	if err != nil {
-		return nil, err
+		if pe, ok := err.(*proto.Error); ok && pe.Code == proto.NOT_FOUND {
+			return raw, ref.ResultFile, proto.NOT_FOUND, nil
+		}
+		return nil, "", "", err
 	}
-	if f.UserID != user {
-		proto.Log("-", "-", "-", "result_file "+ref.ResultFile+" belongs to another user, not expanded")
-		return r, nil
+	if f.Kind != "result" || f.CallID != c.CallID || f.UserID != user {
+		return raw, "", "", nil
 	}
 	if f.Size > proto.MaxWSMessage {
-		return r, nil
+		return raw, ref.ResultFile, "too_large", nil
 	}
 	file, err := g.openFileContent(f.ID)
 	if err != nil {
-		return nil, err
+		if os.IsNotExist(err) {
+			return raw, ref.ResultFile, proto.NOT_FOUND, nil
+		}
+		return raw, ref.ResultFile, proto.INTERNAL, nil
 	}
 	defer file.Close()
 	data, err := io.ReadAll(io.LimitReader(file, proto.MaxWSMessage+1))
 	if err != nil {
-		return nil, err
+		return raw, ref.ResultFile, proto.INTERNAL, nil
 	}
 	if len(data) > proto.MaxWSMessage {
 		// 行上 size 与实际内容不一致时以实际为准：超限不展开。
-		return r, nil
+		return raw, ref.ResultFile, "too_large", nil
 	}
-	return json.RawMessage(data), nil
+	return json.RawMessage(data), "", "", nil
 }
