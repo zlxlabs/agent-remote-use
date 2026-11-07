@@ -20,3 +20,10 @@
 - 本段结论：`TestCuaDesktopCoexistE2E` 曾在 `desktop:cua` 归还后立刻再借，撞上 draining→BUSY。exec 改到互斥之前，随后 `waitAvailableAgain` 再借 `desktop`。红验：`IsDesktop` 去掉后端分支 → `want BUSY, got BAD_REQUEST`；`n.inv[resource]` 改回 `desktop` → `desktop:cua invoker missing`。均已还原。
 - 关键决策与已否决方案：无
 - 下一步唯一动作：全量 `make lint test`，写报告并 push。
+
+## 2026-11-07 收尾
+
+- 当前阶段：implementing
+- 本段结论：`make lint` 退出码 0；`make test` 全包 ok（cmd/aru 62.842s）。scope check 22 个文件均匹配。不升 ProtocolVersion。
+- 关键决策与已否决方案：无
+- 下一步唯一动作：写 report.md 并 push 分支。
