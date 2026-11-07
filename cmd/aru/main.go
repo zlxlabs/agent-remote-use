@@ -88,7 +88,7 @@ func resolveNodeToken(flagToken, envToken string) string {
 
 func runNode(args []string) int {
 	if len(args) == 0 {
-		fmt.Fprintln(os.Stderr, "usage: aru node <run|doctor>")
+		fmt.Fprintln(os.Stderr, "usage: aru node <run|doctor|request-permissions>")
 		return 2
 	}
 	switch args[0] {
@@ -148,8 +148,19 @@ func runNode(args []string) int {
 			return 1
 		}
 		return 0
+	case "request-permissions":
+		fs := flag.NewFlagSet("node request-permissions", flag.ContinueOnError)
+		dataDir := fs.String("data-dir", "", "")
+		if err := fs.Parse(args[1:]); err != nil {
+			return 2
+		}
+		if *dataDir == "" {
+			fmt.Fprintln(os.Stderr, "node request-permissions requires --data-dir")
+			return 2
+		}
+		return node.RequestPermissions(*dataDir)
 	default:
-		fmt.Fprintln(os.Stderr, "usage: aru node <run|doctor>")
+		fmt.Fprintln(os.Stderr, "usage: aru node <run|doctor|request-permissions>")
 		return 2
 	}
 }

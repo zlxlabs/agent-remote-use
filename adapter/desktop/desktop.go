@@ -366,13 +366,16 @@ func (a *Adapter) emptyDesktopVerdict() error {
 	return proto.NewError(proto.DEVICE_UNAVAILABLE, reason)
 }
 
-// healthProbeFailure 将普通权限拒绝映射为缺权限，将暂时的 surface_read 失败和 TIMEOUT 映射为工具不可用。
+// healthProbeFailure 将普通权限拒绝映射为缺权限。
+// surface_read 且 ax_error=-25211 是授权对不上当前程序，开关显示开着也可能无效。
+// 其他 surface_read 加 retry=safe 以及 TIMEOUT 映射为工具不可用。
 func healthProbeFailure(tool string, out []byte, err error) error {
 	var response struct {
 		Error struct {
 			Code    string `json:"code"`
 			Details struct {
-				Kind string `json:"kind"`
+				Kind    string `json:"kind"`
+				AXError int    `json:"ax_error"`
 			} `json:"details"`
 			Disposition struct {
 				Retry string `json:"retry"`
@@ -380,6 +383,9 @@ func healthProbeFailure(tool string, out []byte, err error) error {
 		} `json:"error"`
 	}
 	if json.Unmarshal(out, &response) == nil && response.Error.Code == "PERM_DENIED" {
+		if response.Error.Details.Kind == "surface_read" && response.Error.Details.AXError == -25211 {
+			return proto.NewError(proto.PERMISSION_MISSING, tool+": authorization does not match the current program; the privacy toggle may show enabled while remaining ineffective, see docs/deploy.md")
+		}
 		if response.Error.Details.Kind == "surface_read" && response.Error.Disposition.Retry == "safe" {
 			return proto.NewError(proto.TOOL_UNAVAILABLE, tool+": upstream temporary accessibility surface read failure; safe to check again on the next health probe")
 		}

@@ -34,6 +34,12 @@ lint: cache-init
 		CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build ./...; \
 		bad=$$(go list -deps -f "{{if not .Standard}}{{.ImportPath}}{{end}}" ./gateway | awk "/\\/adapter\\// && !/\\/decl$$/"); \
 		if [ -n "$$bad" ]; then echo "gateway imported adapter execution packages:"; echo "$$bad"; exit 1; fi'
+	@if command -v zsh >/dev/null 2>&1; then \
+		zsh -n packaging/macos/aru-node.zsh; \
+		zsh -n packaging/macos/aru-signing.zsh; \
+	else \
+		echo "skip zsh -n: zsh not found"; \
+	fi
 
 test: cache-init
 	$(DOCKER) env CGO_ENABLED=1 go test -race ./...

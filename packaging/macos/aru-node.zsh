@@ -1,7 +1,7 @@
 #!/bin/zsh
 # LaunchAgent starts this script; the script execs aru node.
-# launchd must not start aru directly: macOS would attribute TCC to aru,
-# and agent-desktop permissions would fail (all denied).
+# After exec, TCC responsible is aru-node (the aru binary). Grant
+# Accessibility and Screen Recording to aru-node and agent-desktop.
 set -euo pipefail
 : "${ARU_BIN:?ARU_BIN is the aru executable}"
 : "${ARU_GATEWAY:?}"
