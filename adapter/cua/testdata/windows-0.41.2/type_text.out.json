@@ -1,0 +1,9 @@
+{
+  "delivery": {
+    "mode": "background"
+  },
+  "effect": "unverifiable",
+  "hint": "The text was delivered but not read back. Read the field before typing again, or it may be duplicated.",
+  "route": "synthetic_events",
+  "summary": "📨 Sent 4 char(s) to pid 4524 via PostMessage (30ms delay; the field changed and now contains the requested text, but the insertion point is not known). Take a fresh snapshot to verify the intended final value before retrying."
+}

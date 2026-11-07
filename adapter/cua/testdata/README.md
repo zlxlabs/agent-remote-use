@@ -2,9 +2,10 @@
 
 上游固定版本 `cua-driver-rs-v0.41.2`（GitHub tag，上游提交
 `86b5ea2d403017d224bb7a1057f1841668b0a68c`）。形状材料有两批：
-`macos-0.41.2/` 是 Mac 真机 `call` 输出录制（已入库，单测与端到端直接回放）；
+`macos-0.41.2/` 与 `windows-0.41.2/` 是真机 `call` 输出录制（已入库，单测与端到端直接回放）；
 本文件其余部分记录的 Linux 裸 shell 录制未入库（当时超 diff 预算），
-是 R33 声明与参数白名单的 schema 来源。
+是 R33 声明与参数白名单的 schema 来源；两平台 describe 录制共同约束
+白名单（取并集，测试分别比对）。
 
 ## Linux 裸 shell 录制（未入库，schema 来源）
 
@@ -44,8 +45,6 @@
 `<用例>.out.json` 或 `<用例>.out`（stdout 原文）、`<用例>.err`（stderr 原文）、
 `<用例>.rc`（退出码）；另有 `describe_*.out`（10 份动作 schema）、
 `call_help.out`、`list_tools.out`、`version.out`、`typed.flag`（探测标记）。
-注意：仓库根 `.gitignore` 全局忽略 `*.out`，本目录及子目录的 `.out` 录制文件
-入库须 `git add -f` 逐个显式加入，否则本地测试绿、干净检出上缺文件变红。
 单测与端到端用这些真实字节做假 CLI 的输出，断言实际发出的 argv 与映射后的
 错误码；错误映射的形状依据都在这里。
 
@@ -73,3 +72,31 @@
 - R33 按源码构造的「`effect:"refused"` 且退出码 0」形状未在真机出现，
   对应构造样例已删除；退出码 0 的 `effect:"refused"` 分支保留（拒绝绝不
   当成功），其测试沿用原构造形状。
+
+## windows-0.41.2/（Windows 真机录制，已入库）
+
+主脑在 Windows 真机（cua-driver 0.41.2 windows-x86_64，守护进程在交互
+会话）录制，命名与 Mac 录制一致；已脱敏。窗口标题保留测试文档名
+（`aru-cua-rec.txt`，主脑为录制自建），与 Mac 录制保留
+`aru-cua-test.txt` 同一做法；其余字符串值替换为 `x`。仓库根
+`.gitignore` 的 `*.out` 对 `**/testdata/**/*.out` 有例外，录制文件直接
+`git add` 即可。
+
+Windows 与 Mac 的 `call` 失败形状差异（错误映射的依据）：
+
+- 窗口定位失败（`no_window.out`）：退出码 1，stdout 是纯文本，以
+  `No window with window_id ` 开头（Mac 是顶层 `code` 的 JSON）。映射
+  `NOT_FOUND`，归一化代号 `window_not_found`，文本不回给调用方。
+- `set_value` 目标不支持 ValuePattern（`set_value.out`）：退出码 1，
+  stdout 纯文本，含 `does not implement ValuePattern`（Mac 同名用例是
+  参数被拒的 refused JSON）。调用方选错元素，映射 `BAD_REQUEST`，
+  归一化代号 `pattern_unsupported`，文本不回给调用方。
+- 截图路径不可写（`shot_badpath.out.json`）：退出码 1，stdout 是
+  refusal JSON，`refusal.code = protected_resource_scope_invalid`
+  （Mac 是纯文本）。按「其他 refusal → TOOL_UNAVAILABLE」处理。
+- `bad_token`（`stale_element_token`）、`bad_field`（`invalid_arguments`）、
+  `bad_json`（退出码 2）与 Mac 一致。
+- 成功结果平台差异原样透传不改写：`list_windows.out.json` 带
+  `_legacy_windows` 字段；`type_text.out.json` 的 `effect` 为
+  `unverifiable`、`route` 为 `synthetic_events`；`press_key.out.json`
+  带 `escalation`。

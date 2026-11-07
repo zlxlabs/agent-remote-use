@@ -4,7 +4,9 @@
 /dist/
 /bin/
 *.test
+# *.out 指构建产物；testdata 下的上游输出录制是夹具，不是产物（R36）。
 *.out
+!**/testdata/**/*.out
 coverage.*
 
 # Secrets and local config

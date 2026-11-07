@@ -1,0 +1,7 @@
+{
+  "refusal": {
+    "code": "protected_resource_scope_invalid",
+    "message": "the output path has no existing ancestor"
+  },
+  "status": "refused"
+}
