@@ -96,7 +96,7 @@ LaunchAgent 必须启动 `aru-node.zsh`，由脚本 `exec aru node`；`exec` 之
 
 ## WebBridge 配置
 
-在节点的 `<data-dir>/webbridge.json` 创建配置；格式由 `adapter/webbridge` 与 `node/` 代码定义：顶层 `profiles` 数组，每项含必需 `name`、`command`，可选 `port`、`args`、`health_path`。每个 profile 使用独立端口和对应的本机 WebBridge/扩展；`health_path` 默认 `/status`。例如：`{"profiles":[{"name":"work","port":10086,"command":"/absolute/path/to/kimi-webbridge","args":["run","--addr","127.0.0.1:{port}"],"health_path":"/status"}]}`，`args` 里的 `{port}` 由节点替换成该项的 `port`
+在节点的 `<data-dir>/webbridge.json` 创建配置；格式由 `adapter/webbridge` 与 `node/` 代码定义：顶层 `profiles` 数组，每项含必需 `name`、`command`，可选 `port`、`args`、`health_path`、`slots`。每个 profile 使用独立端口和对应的本机 WebBridge/扩展；`health_path` 默认 `/status`。`slots` 缺省为 1（资源名仍是 `browser:<profile>`）；大于 1 时同一守护进程拆成 `browser:<profile>#1` 到 `browser:<profile>#N`（N 最大 16，非法值启动失败），不再登记 `browser:<profile>`。profile 名不能包含 `#`。令牌要逐个授权槽资源，例如 `mac1:browser:work#1,mac1:browser:work#2`；申请时用 `--browser work#1`。槽共用同一份 Chrome 登录态，一个 Agent 登出或改账号会影响所有槽，风险由使用者承担。`find_tab` 带 `active:true` 会借用用户当前标签页。例如：`{"profiles":[{"name":"work","port":10086,"command":"/absolute/path/to/kimi-webbridge","args":["run","--addr","127.0.0.1:{port}"],"health_path":"/status","slots":4}]}`，`args` 里的 `{port}` 由节点替换成该项的 `port`
 
 `command` 必须是本机 WebBridge 守护进程的绝对可执行路径，`args` 按该上游版本的说明填写；不要照抄示例路径。守护进程仅监听 `127.0.0.1`，扩展的 `local_url` 必须是 `ws://127.0.0.1:<port>/ws`；写成 `http://127.0.0.1:<port>` 时握手返回 404，扩展连不上。端口不要和设备上已有的 WebBridge 守护进程冲突：改 `local_url` 后，原来连着的守护进程会失去扩展。不要复用其他用户正在使用的浏览器 profile。
 
