@@ -85,6 +85,7 @@ type WSMessage struct {
 	BootID           string            `json:"boot_id,omitempty"`
 	ResourceAdapters map[string]string `json:"resource_adapters,omitempty"`
 	Reason           string            `json:"reason,omitempty"`
+	DesktopOnly      bool              `json:"desktop_only,omitempty"`
 	GatewayVersion   string            `json:"gateway_version,omitempty"`
 	NodeVersion      string            `json:"node_version,omitempty"`
 	CallID           string            `json:"call_id,omitempty"`
