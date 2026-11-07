@@ -30,11 +30,11 @@ var (
 	scrollBy     = enum("line", "page")
 )
 
-// Declaration 声明 Name "cua" 承载 desktop 资源：同一设备二选一，
-// 节点数据目录存在 cua.json 时由本适配器提供 desktop，agent-desktop 不挂载。
+// Declaration 声明 Name "cua" 承载 desktop:cua：与 agent-desktop 的 desktop
+// 并存，租约层按桌面类互斥。节点数据目录存在 cua.json 时挂载本资源。
 // 所有动作 Abortable=false（零值）：杀掉 call 子进程不等于取消守护进程里的动作。
 var Declaration = proto.AdapterDecl{
-	Name: "cua", Resource: "desktop",
+	Name: "cua", Resource: "desktop:cua",
 	Actions: []proto.ActionDecl{
 		{Name: "list_apps", Capability: "ui", InputSchema: proto.ObjectSchema(map[string]any{}, nil, false)},
 		{Name: "list_windows", Capability: "ui", InputSchema: proto.ObjectSchema(map[string]any{

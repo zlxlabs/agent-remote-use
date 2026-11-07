@@ -260,6 +260,7 @@ func TestDesktopOnlyReadinessIsResourceScoped(t *testing.T) {
 		{name: "desktop after desktop failure", probe: &Probe{DesktopHealth: func() error { return proto.NewError(proto.TOOL_UNAVAILABLE, "surface_read") }}, resource: "desktop", wantError: proto.TOOL_UNAVAILABLE, wantOnly: true},
 		{name: "exec after desktop failure", probe: &Probe{DesktopHealth: func() error { return proto.NewError(proto.TOOL_UNAVAILABLE, "surface_read") }}, resource: "exec", wantError: proto.TOOL_UNAVAILABLE, wantOnly: true},
 		{name: "other resource after desktop failure", probe: &Probe{DesktopHealth: func() error { return proto.NewError(proto.TOOL_UNAVAILABLE, "surface_read") }}, resource: "echo", wantError: proto.TOOL_UNAVAILABLE, wantOnly: true},
+		{name: "desktop:cua after desktop failure", probe: &Probe{DesktopHealth: func() error { return proto.NewError(proto.TOOL_UNAVAILABLE, "surface_read") }}, resource: "desktop:cua", wantOnly: true},
 		{name: "browser while locked", probe: &Probe{Locked: func() (bool, error) { return true, nil }}, resource: "browser:work", wantError: proto.DEVICE_UNAVAILABLE},
 		{name: "browser without interactive session", probe: &Probe{SessionState: func() (sessionState, error) { return sessionState{ID: 0}, nil }}, resource: "browser:work", wantError: proto.DEVICE_UNAVAILABLE},
 		{name: "browser with unsafe listener", probe: &Probe{ListenAddrs: func() ([]string, error) { return []string{"0.0.0.0:10086"}, nil }}, resource: "browser:work", wantError: proto.PERMISSION_MISSING},
@@ -299,6 +300,7 @@ func TestDesktopOnlyReclaimHealthIsResourceScoped(t *testing.T) {
 		{name: "permission missing browser", probe: &Probe{DesktopHealth: func() error { return proto.NewError(proto.PERMISSION_MISSING, "permissions unavailable") }}, resources: []string{"browser:work"}, wantState: proto.ReclaimOK},
 		{name: "permission missing mixed", probe: &Probe{DesktopHealth: func() error { return proto.NewError(proto.PERMISSION_MISSING, "permissions unavailable") }}, resources: []string{"desktop", "browser:work", "exec"}, wantState: proto.ReclaimDraining, wantError: "permissions unavailable"},
 		{name: "locked browser", probe: &Probe{Locked: func() (bool, error) { return true, nil }}, resources: []string{"browser:work"}, wantState: proto.ReclaimDraining, wantError: "screen locked"},
+		{name: "desktop only does not fail desktop:cua", probe: &Probe{DesktopHealth: func() error { return proto.NewError(proto.TOOL_UNAVAILABLE, "surface_read") }}, resources: []string{"desktop:cua", "browser:work"}, wantState: proto.ReclaimOK},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

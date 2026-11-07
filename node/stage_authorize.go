@@ -37,7 +37,7 @@ func (authorizeStage) run(env *callEnv) error {
 // prepareExec 是 exec 资源的 authorize（设计能力分级：节点校验设备配置；
 // 适配器表：exec 必须持有桌面租约）：
 //   - 设备配置不允许 exec 时 CAPABILITY_DENIED（反例 5 的设备侧一半）；
-//   - 租约必须持有 desktop 资源（exec 不是独立物理资源，借用桌面互斥）；
+//   - 租约必须持有任一桌面类资源（desktop 或 desktop:<后端>；exec 不是独立物理资源，借用桌面互斥）；
 //   - argv 里的 aru-secret:<name> 先全部校验（真值存在），再拉文件——
 //     注定被拒的调用不触发下载（security-exec-secrets-validate-before-fetch）；
 //   - aru-file: 占位符换成租约目录内绝对路径（含 argv[0]），其他元素原样
@@ -50,7 +50,7 @@ func prepareExec(env *callEnv) error {
 		return proto.NewError(proto.CAPABILITY_DENIED, "exec capability is not allowed on this device")
 	}
 	entry, ok := env.n.lookupLease(env.LeaseID)
-	if !ok || !wireHolds(&entry.wire, lease.ResourceDesktop) {
+	if !ok || !lease.WantsDesktop(wireResources(&entry.wire)) {
 		return proto.NewError(proto.UNAUTHORIZED, "exec requires the desktop resource on the same lease")
 	}
 	var p execdecl.Params

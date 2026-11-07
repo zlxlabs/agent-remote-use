@@ -96,7 +96,7 @@ LaunchAgent 必须启动 `aru-node.zsh`，由脚本 `exec aru node`；`exec` 之
 
 ## cua-driver 桌面后端（可选）
 
-设备的 desktop 资源默认由上游 agent-desktop 提供；在节点数据目录写 `cua.json` 可切到 cua-driver。同一设备两个桌面后端二选一：`cua.json` 存在时 desktop 由 cua 提供、agent-desktop 不挂载，没有 cua 失败退回 agent-desktop 的路径。上游版本固定为 `cua-driver-rs-v0.41.2`（GitHub tag）；不要用上游 README 的 latest 安装脚本，固定版本便于核对校验和与回滚。已实测平台为 macOS（授权由 `CuaDriver.app` 持有）；守护进程只监听本机端点，节点每次动作执行 `cua-driver call` 短进程连接预启动的守护进程，不开放设备端口。
+设备的 `desktop` 资源由上游 agent-desktop 提供；在节点数据目录写 `cua.json` 会**额外**挂上 `desktop:cua`（cua-driver），两套工具并存、租约互斥。没有 cua 失败退回 agent-desktop 的路径：删掉 `cua.json` 即去掉 `desktop:cua`，`desktop` 不受影响。启用前网关必须先升级到含 cua 声明的版本（否则节点注册被拒 `VERSION_MISMATCH: unknown adapter "cua"`）；令牌需加 `<设备>:desktop:cua`。上游版本固定为 `cua-driver-rs-v0.41.2`（GitHub tag）；不要用上游 README 的 latest 安装脚本，固定版本便于核对校验和与回滚。已实测平台为 macOS（授权由 `CuaDriver.app` 持有）；守护进程只监听本机端点，节点每次动作执行 `cua-driver call` 短进程连接预启动的守护进程，不开放设备端口。
 
 ### Mac
 
@@ -120,7 +120,7 @@ ln -sf "/Applications/CuaDriver.app/Contents/MacOS/cua-driver" ~/.local/bin/cua-
 ~/.local/bin/cua-driver permissions status  # 两项都显示已授权再接入节点
 ```
 
-升级时下载同一 tag 的新补丁版本要同步更新 `cua.json` 里的 `version`；`cua-driver --version` 输出与 `cua.json` 的 `version` 不一致时设备按 `tool_unavailable` 上报。
+升级时下载同一 tag 的新补丁版本要同步更新 `cua.json` 里的 `version`；`cua-driver --version` 输出与 `cua.json` 的 `version` 不一致时只让 `desktop:cua` 按 `tool_unavailable` 拒绝调用，`desktop` 不受影响。
 
 ### Windows
 
@@ -134,7 +134,7 @@ ln -sf "/Applications/CuaDriver.app/Contents/MacOS/cua-driver" ~/.local/bin/cua-
 {"bin":"/绝对路径/到/cua-driver","version":"0.41.2"}
 ```
 
-重启节点（Mac 重新 `launchctl bootstrap`，Windows 重跑安装脚本创建的任务），`aru device tools --device <设备名> --resource desktop` 返回的 `adapter` 应显示 `cua`。回退：删除 `cua.json` 并重启节点，desktop 回到 agent-desktop（需按上文对应平台小节装好 agent-desktop）。
+重启节点（Mac 重新 `launchctl bootstrap`，Windows 重跑安装脚本创建的任务），`aru device tools --device <设备名> --resource desktop:cua` 返回的 `adapter` 应显示 `cua`，`--resource desktop` 仍是 agent-desktop。回退：删除 `cua.json` 并重启节点，`desktop:cua` 消失，`desktop` 仍是 agent-desktop（需按上文对应平台小节装好 agent-desktop）。
 
 ## WebBridge 配置
 
