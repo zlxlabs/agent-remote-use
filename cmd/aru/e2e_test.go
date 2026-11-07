@@ -41,12 +41,14 @@ func writeWebbridgeProfiles(t *testing.T, nodeDir string, names ...string) {
 		t.Fatalf("build fake WebBridge: %v\n%s", err, out)
 	}
 	type profile struct {
-		Name    string `json:"name"`
-		Command string `json:"command"`
+		Name    string   `json:"name"`
+		Command string   `json:"command"`
+		Args    []string `json:"args,omitempty"`
 	}
 	profiles := make([]profile, 0, len(names))
 	for _, n := range names {
-		profiles = append(profiles, profile{Name: n, Command: fake})
+		profiles = append(profiles, profile{Name: n, Command: fake,
+			Args: []string{"--capture", filepath.Join(t.TempDir(), n+".jsonl")}})
 	}
 	config, err := json.Marshal(struct {
 		Profiles any `json:"profiles"`
