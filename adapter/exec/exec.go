@@ -30,8 +30,8 @@ type Adapter struct {
 	leaseLifecycles map[string]*leaseLifecycle
 }
 
-// 租约清理记录的阶段：open 只接受启动登记；清理认领（open/done→cleaning）
-// 后拒绝新登记；本轮结束（→done）后失败记录连同 starter 等下一次显式清理重执行。
+// 租约清理阶段：open 只接受登记；认领（→cleaning）后拒绝新登记；
+// 本轮结束（→done）后失败记录等下一次显式清理重执行。
 const (
 	lifecycleOpen = iota
 	lifecycleCleaning
@@ -39,10 +39,8 @@ const (
 )
 
 // leaseLifecycle 是每租约的进程清理所有权记录：启动登记与清理认领在同一把
-// 锁（Adapter.mu）下互斥做阶段转换，清理完成信号与结果都发布在这份记录上——
-// 并发 CleanupSession 等同一轮 done、拿同一个结果；inflight 计数已 Start
-// 未登记的 run，清理认领不会把启动窗口内的进程当成不存在。记录在清理成功
-// 后移除；失败时连同错误保留到下一次显式清理。
+// 锁下互斥做阶段转换，完成信号与结果发布在这份记录上；inflight 计数已
+// Start 未登记的 run，清理认领不把启动窗口内的进程当成不存在。
 type leaseLifecycle struct {
 	state    int
 	starters []procStarter
@@ -99,11 +97,9 @@ func (a *Adapter) CancelCall(dispatchID string) bool {
 }
 
 // CleanupSession 实现 SessionCleaner：终止该租约名下的进程树并清理保留的 Job。
-// 启动登记与清理认领在同一把锁下互斥做阶段转换：认领后迟到的 starter 被拒绝
-// 登记、由其调用自行终止，本轮清理经 inflight 等待其结束；并发 CleanupSession
-// 等同一个完成信号、拿到同一个结果；失败结果保留到下一次显式清理重新执行。
-// 进程已自行结束（或节点重启后内存无记录）时为 no-op——节点重启后的残留
-// 由回收序列的 terminateLeaseProcs 按 lease.json 终止（Linux）。
+// 启动登记与清理认领在同一把锁下互斥做阶段转换；并发调用等同一轮 done、拿
+// 同一个结果；失败结果保留到下一次显式清理重新执行。进程已自行结束（或节点
+// 重启后内存无记录）时为 no-op——残留由回收序列的 terminateLeaseProcs 处理。
 func (a *Adapter) CleanupSession(leaseID, resource string) error {
 	a.mu.Lock()
 	var targets []*runningProc
@@ -138,8 +134,7 @@ func (a *Adapter) CleanupSession(leaseID, resource string) error {
 	}
 	var cleanupErr error
 	a.mu.Lock()
-	// 一轮只取一批：认领后登记已被拒绝，不会有新 starter 入表；失败回填的
-	// 批留给下一次显式清理重执行，不在本轮内反复重试。
+	// 一轮只取一批：认领后登记已被拒绝，失败回填的批留给下一次显式清理。
 	processed := false
 	for {
 		for (processed || len(rec.starters) == 0) && rec.inflight > 0 {
@@ -157,8 +152,7 @@ func (a *Adapter) CleanupSession(leaseID, resource string) error {
 		}
 		a.mu.Lock()
 		if cleanupErr != nil {
-			// 取走列表不等于清理完成：失败保留这批 starter 与错误，
-			// 下一次显式清理重新执行。
+			// 失败保留这批 starter 与错误，下一次显式清理重新执行。
 			rec.starters = append(batch, rec.starters...)
 		}
 	}
@@ -172,9 +166,8 @@ func (a *Adapter) CleanupSession(leaseID, resource string) error {
 	return cleanupErr
 }
 
-// beginLeaseRun 在 cmd.Start 前把「已 Start 未登记」记入租约记录，启动窗口
-// 内的清理认领据此等待本 run 落地，而不是把进程当成不存在。之后每条返回
-// 路径（Start 失败、afterStart 失败、登记落地或拒绝）都必须 endLeaseRun。
+// beginLeaseRun 在 cmd.Start 前把「已 Start 未登记」记入租约记录，清理认领
+// 据此等待启动窗口内的 run 落地；之后每条返回路径都必须 endLeaseRun。
 func (a *Adapter) beginLeaseRun(leaseID string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -322,11 +315,9 @@ func (a *Adapter) run(p *execdecl.Internal, timeout time.Duration) ([]byte, erro
 	}
 	// 登记必须在 Start/afterStart 之后：CancelCall 只在登记后才会触发
 	// terminate，此时 procStarter 的 PID 已就绪，无跨 goroutine 竞态。
-	// 启动登记与清理认领在同一把锁下互斥做阶段转换：认领后迟到的登记被
-	// 拒绝，本调用自行终止自己的 starter（本轮清理经 inflight 等待其结束，
-	// 终止失败并入记录错误随清理结果浮出），而不是登记到无人清理的列表里。
-	// retain 决策先于登记做出：认领后拒绝路径下 release 不得重复关闭
-	// （Job/进程组已由下方 cleanup 终止并关闭）。
+	// 登记与清理认领互斥：认领后迟到的登记被拒绝，本调用自行终止自己的
+	// starter（本轮清理经 inflight 等待其结束）；retain 先于登记决策，
+	// 拒绝路径 release 不重复关闭已终止的 Job。
 	retained := starter.retainForLease()
 	a.mu.Lock()
 	rec := a.leaseLifecycles[p.LeaseID]
@@ -353,8 +344,7 @@ func (a *Adapter) run(p *execdecl.Internal, timeout time.Duration) ([]byte, erro
 	rec.inflight--
 	rec.cond.Broadcast()
 	a.mu.Unlock()
-	// 拒绝路径不写 lease.json：进程已由本调用终止，残留 PID 会让回收的
-	// terminateLeaseProcs 误判 PID 复用。
+	// 拒绝路径不写 lease.json：进程已终止，残留 PID 会被回收误判 PID 复用。
 	a.writeLeaseProc(p.LeaseID, starter)
 
 	waitCh := make(chan error, 1)
