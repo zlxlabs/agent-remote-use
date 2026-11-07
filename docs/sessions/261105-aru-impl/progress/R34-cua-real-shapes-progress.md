@@ -44,3 +44,18 @@
   重做，未产生脏提交。拆分后 make lint、make test 复绿。
 - 关键决策与已否决方案：未绕闸、未上调基线。
 - 下一步唯一动作：提交本里程碑，做最小注入红验。
+
+## 2026-11-07 红验与端到端
+
+- 当前阶段：implementing
+- 本段结论：两处最小注入红验均转红且只还原被改那一行（cp 备份，未用
+  stash）：①refusal 判据 BAD_REQUEST→TOOL_UNAVAILABLE 后三个用例红
+  「err=TOOL_UNAVAILABLE: cua-driver refused invalid_arguments; hint: …
+  want BAD_REQUEST」；②CleanupSession 的 active:false 判据反转后三个子测
+  红「TOOL_UNAVAILABLE: cua-driver session cleanup still pending after
+  10s」。e2e 新增两条：pending 两次后归还成功（断言 3 次 end_session argv
+  带本租约会话、资源回可用可再申请）、持续 pending 超时后 desktop 进
+  quarantined。TestCuaE2E 全部通过。
+- 关键决策与已否决方案：status 只列异常状态资源（available 不出现），
+  「归还成功」的 e2e 判据改为行为验收——同一设备能再次申请 desktop。
+- 下一步唯一动作：docs/deploy.md 与 skills/aru/SKILL.md 文档两处。
