@@ -137,6 +137,11 @@ func (g *Gateway) handleWS(w http.ResponseWriter, r *http.Request) {
 		_ = conn.Close(websocket.StatusPolicyViolation, "invalid resource adapters")
 		return
 	}
+	// 声明先于 online 发布（授予谓词读声明在 g.mu 内、读设备状态走库）：
+	// 保证 online 可见时声明必然可见，重连换声明的空窗内不会按旧声明授予。
+	g.mu.Lock()
+	g.resourceAdapters[id.device] = hello.ResourceAdapters
+	g.mu.Unlock()
 	// 断连/重启对账以网关记录为准，必须在 setDeviceStatus 覆盖 boot_id 之前：
 	// boot 变更判丢失租约走非正常回收；相同 boot 补发离线期间标记的待回收。
 	// orders 里的租约已置 draining。
@@ -151,7 +156,6 @@ func (g *Gateway) handleWS(w http.ResponseWriter, r *http.Request) {
 	// 新会话接管：旧连接的回收/重验结果不会再被消费，清掉在飞登记，
 	// 由下面的补发与重连后的上报重建。
 	delete(g.reclaimInFlight, id.device)
-	g.resourceAdapters[id.device] = hello.ResourceAdapters
 	g.desktopOnly[id.device] = false
 	g.leaseSeqs[id.device] = 0
 	leases, _ := g.loadActiveLeases()

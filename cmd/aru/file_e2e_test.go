@@ -42,6 +42,7 @@ func TestE2EFileChannel(t *testing.T) {
 	}
 
 	nodeDir := t.TempDir()
+	writeWebbridgeProfiles(t, nodeDir, "work")
 	nd := exec.Command(aruBin, "node", "run",
 		"--gateway", gwURL, "--token", devOut.Token, "--device", "mac1",
 		"--data-dir", nodeDir, "--enable-echo")

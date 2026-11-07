@@ -101,9 +101,10 @@ func TestE2ELeaseMutexAndQueue(t *testing.T) {
 	devOut := tokenJSON(t, runCLI(t, aruBin, "admin", "device", "add", "--name", "mac1", "--gateway", gwURL, "--token", admin))
 
 	nodeDir := t.TempDir()
+	writeWebbridgeProfiles(t, nodeDir, "work")
 	nd := exec.Command(aruBin, "node", "run",
 		"--gateway", gwURL, "--token", devOut.Token, "--device", "mac1",
-		"--data-dir", nodeDir, "--enable-echo")
+		"--data-dir", nodeDir, "--enable-echo", "--desktop-bin", fakeDesktopBin(t))
 	startAndWait(t, nd, "connected boot_id=")
 	waitCLIStatus(t, gwURL, admin, "mac1", "online")
 
@@ -171,9 +172,10 @@ func TestE2EFairnessNoJump(t *testing.T) {
 		"--resources", "mac1:browser:personal", "--gateway", gwURL, "--token", admin))
 	devOut := tokenJSON(t, runCLI(t, aruBin, "admin", "device", "add", "--name", "mac1", "--gateway", gwURL, "--token", admin))
 	nodeDir := t.TempDir()
+	writeWebbridgeProfiles(t, nodeDir, "work", "personal")
 	nd := exec.Command(aruBin, "node", "run",
 		"--gateway", gwURL, "--token", devOut.Token, "--device", "mac1",
-		"--data-dir", nodeDir, "--enable-echo")
+		"--data-dir", nodeDir, "--enable-echo", "--desktop-bin", fakeDesktopBin(t))
 	startAndWait(t, nd, "connected boot_id=")
 	waitCLIStatus(t, gwURL, admin, "mac1", "online")
 
@@ -280,9 +282,10 @@ func TestE2EMultiResourceAndPartialRelease(t *testing.T) {
 		"--resources", "mac1:desktop,mac1:browser:work", "--gateway", gwURL, "--token", admin))
 	devOut := tokenJSON(t, runCLI(t, aruBin, "admin", "device", "add", "--name", "mac1", "--gateway", gwURL, "--token", admin))
 	nodeDir := t.TempDir()
+	writeWebbridgeProfiles(t, nodeDir, "work")
 	nd := exec.Command(aruBin, "node", "run",
 		"--gateway", gwURL, "--token", devOut.Token, "--device", "mac1",
-		"--data-dir", nodeDir, "--enable-echo")
+		"--data-dir", nodeDir, "--enable-echo", "--desktop-bin", fakeDesktopBin(t))
 	startAndWait(t, nd, "connected boot_id=")
 	waitCLIStatus(t, gwURL, admin, "mac1", "online")
 
