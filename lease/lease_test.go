@@ -46,6 +46,16 @@ func TestMutexMatrix(t *testing.T) {
 		{name: "multi-resource vs multi-resource", wants: []string{"desktop", "browser:work"}, holdings: []Holding{hold("l1", "mac1", "t1", "desktop", "browser:work")}, wantErr: proto.BUSY},
 		{name: "duplicate wants rejected", wants: []string{"echo", "echo"}, wantErr: proto.BAD_REQUEST},
 		{name: "empty wants rejected", wants: nil, wantErr: proto.BAD_REQUEST},
+		{name: "desktop vs desktop:cua", wants: []string{"desktop:cua"}, holdings: []Holding{hold("l1", "mac1", "t1", "desktop")}, wantErr: proto.BUSY},
+		{name: "desktop:cua vs desktop", wants: []string{"desktop"}, holdings: []Holding{hold("l1", "mac1", "t1", "desktop:cua")}, wantErr: proto.BUSY},
+		{name: "desktop:cua vs browser", wants: []string{"desktop:cua"}, holdings: []Holding{hold("l1", "mac1", "t1", "browser:work")}, wantErr: proto.BUSY},
+		{name: "browser vs desktop:cua", wants: []string{"browser:work"}, holdings: []Holding{hold("l1", "mac1", "t1", "desktop:cua")}, wantErr: proto.BUSY},
+		{name: "desktop:cua vs echo", wants: []string{"echo"}, holdings: []Holding{hold("l1", "mac1", "t1", "desktop:cua")}, wantErr: proto.BUSY},
+		{name: "quarantined desktop:cua blocks browser", wants: []string{"browser:work"}, states: []ResourceState{{Device: "mac1", Resource: "desktop:cua", State: StateQuarantined}}, wantErr: proto.DEVICE_UNAVAILABLE},
+		{name: "draining desktop:cua blocks desktop with BUSY", wants: []string{"desktop"}, states: []ResourceState{{Device: "mac1", Resource: "desktop:cua", State: StateDraining}}, wantErr: proto.BUSY},
+		{name: "quarantined desktop blocks desktop:cua", wants: []string{"desktop:cua"}, states: []ResourceState{{Device: "mac1", Resource: "desktop", State: StateQuarantined}}, wantErr: proto.DEVICE_UNAVAILABLE},
+		{name: "tool_unavailable desktop:cua does not block desktop", wants: []string{"desktop"}, states: []ResourceState{{Device: "mac1", Resource: "desktop:cua", State: StateToolUnavail}}},
+		{name: "tool_unavailable desktop:cua blocks itself", wants: []string{"desktop:cua"}, states: []ResourceState{{Device: "mac1", Resource: "desktop:cua", State: StateToolUnavail}}, wantErr: proto.DEVICE_UNAVAILABLE},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -64,8 +74,8 @@ func TestMutexMatrix(t *testing.T) {
 }
 
 func TestValidateResource(t *testing.T) {
-	ok := []string{"desktop", "browser:work", "echo", "webbridge"}
-	bad := []string{"", " browser:work", "browser:", "foo:bar", ":"}
+	ok := []string{"desktop", "desktop:cua", "browser:work", "echo", "webbridge"}
+	bad := []string{"", " browser:work", "browser:", "foo:bar", ":", "desktop:", "desktop:foo:bar", "desktop: cua"}
 	for _, r := range ok {
 		if err := ValidateResource(r); err != nil {
 			t.Fatalf("%q want ok, got %v", r, err)
@@ -100,6 +110,16 @@ func TestFairnessBlocked(t *testing.T) {
 	// Z 申请空闲且不冲突的 browser:personal——必须被拦下不插队。
 	if !FairnessBlocked([]string{"browser:personal"}, queuedDesktop) {
 		t.Fatal("free sibling profile must not jump queued desktop")
+	}
+	queuedCua := [][]string{{"desktop:cua"}}
+	if !FairnessBlocked([]string{"browser:work"}, queuedCua) {
+		t.Fatal("browser must not jump queued desktop:cua")
+	}
+	if FairnessBlocked([]string{"desktop:cua"}, queuedDesktop) {
+		t.Fatal("desktop:cua request never fairness-blocked")
+	}
+	if FairnessBlocked([]string{"desktop"}, queuedCua) {
+		t.Fatal("desktop request never fairness-blocked by queued desktop:cua")
 	}
 }
 
