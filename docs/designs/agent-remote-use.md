@@ -158,7 +158,7 @@ aru lease acquire --platform windows --tag vm --desktop --wait 10m
 - **至多一次：** 每次调用带唯一 ID，绝不自动重发。网关先把「令牌加调用 ID」写入 SQLite 再下发，同一键重复提交不再执行，只返回已有状态；参数不同时拒绝（`CALL_ID_CONFLICT`）。去重记录和结果保留同样长。网关重启后靠这条记录识别已接收的调用。
 - 断线时 Agent 立刻收到 `RESULT_UNKNOWN`，由 Agent 先观察设备状态再决定是否重做。
 - `aru call result <id>` 和 `call_result` 返回四种状态：`RUNNING`、`SUCCEEDED`、`FAILED`、`RESULT_UNKNOWN`。`RESULT_UNKNOWN` 不是终态：节点重连并上报后，它会变成真实结果；节点缓存已过期或节点重启时，定为终态 `LOST`。
-- 结果到达网关后由网关保存，保留到租约结束后 7 天，和证据导出窗口一致。超过 64 KiB 的结果存进文件存储，SQLite 只存文件 ID。`aru call result` 和 `aru call cancel` 校验 User，也校验令牌对调用所在资源有白名单权限。节点的 5 分钟缓存只用于断连期间。结果为 `LOST` 的调用在证据中单独标注。
+- 结果到达网关后由网关保存，保留到租约结束后 7 天，和证据导出窗口一致。超过 64 KiB 的结果存进文件存储，SQLite 只存文件 ID，例外：`PARTIAL` 且结果超过 64 KiB 时大结果不落库，行上只留原因（响应中原样带给等待方，`aru call result` 明确告知结果未保留）。引用 `result_file` 只在文件是节点为本次调用上传的结果文件时展开（上传时写入调用绑定）；展开结果超过 WS 单条上限 16 MiB 时不整读，调用响应保持真实终态，顶层另给 `result_file`（文件 ID）与 `result_error: too_large`；文件丢失或读失败时 `status` 同样保持行上终态，顶层给 `result_error`（`NOT_FOUND` / `INTERNAL`）——首次响应、重复提交、`aru call result` 三个入口用同一投影，内容一致。`aru call result` 和 `aru call cancel` 校验 User，也校验令牌对调用所在资源有白名单权限。节点的 5 分钟缓存只用于断连期间。结果为 `LOST` 的调用在证据中单独标注。
 - 调用默认超时 60 秒，`exec` 默认 10 分钟、上限 30 分钟，超时终止进程树。文件拉取不计入调用超时，单独限时 10 分钟。
 - **长调用：** MCP 的 `device_exec` 立即返回调用 ID，Agent 用 `call_result` 轮询，避免被客户端工具超时切断。CLI 的 `aru exec` 默认阻塞等待。客户端取消不影响远端进程，要终止用 `aru call cancel <id>` 或 MCP 的 `call_cancel`。
 
