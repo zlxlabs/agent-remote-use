@@ -89,14 +89,14 @@ aru call --lease "$ARU_LEASE" --resource desktop --tool click --params '{"ref":"
 
 ### 使用 desktop:cua（cua-driver）
 
-`aru device tools --resource desktop:cua` 返回 `adapter` 为 `cua` 时，动作是 snake_case：`list_apps`、`list_windows`、`get_window_state`、`click`、`type_text`、`set_value`、`press_key`、`hotkey`、`scroll`；窗口目标用 `pid`+`window_id` 或 `element_token`，以动作声明的 schema 为准。Mac 真机实测要点：
+`aru device tools --resource desktop:cua` 返回 `adapter` 为 `cua` 时，动作是 snake_case：`list_apps`、`list_windows`、`get_window_state`、`click`、`type_text`、`set_value`、`press_key`、`hotkey`、`scroll`；窗口目标用 `pid`+`window_id` 或 `element_token`，以动作声明的 schema 为准。Mac 与 Windows 真机实测要点：
 
 - `get_window_state` 默认返回 markdown 树（`tree_markdown`），元素 token 是 `<snapshot_id>:<行号>`（如 `s00000002a:11`）；要结构化 `elements` 数组和逐元素的 `element_token`，传 `tree_format: "elements"`。
 - 截图由节点落盘，结果里的 `screenshot_file_path` 是文件 ID，用 `aru file get` 取回。
 - 动作结果 `effect` 为 `unverifiable` 时上游没能验证动作是否生效，必须再读窗口确认后再继续，不能当成功。
 - 后台对非焦点窗口发组合键（`hotkey`）会被拒绝（`effect: "refused"` 并建议改前台）。不要自动把目标窗口切到前台：那会打断设备当前使用者；需要前台时先与任务发起方确认。
-- `type_text` 把文本插在光标处，不是追加到末尾。
-- 参数按平台不同（Mac 的 `set_value` 不接受 `delivery_mode`）；上游拒绝未知参数返回 `BAD_REQUEST`，按返回的 `hint` 修正参数后用新调用 ID 重发。
+- `type_text` 把文本插在光标处，不是追加到末尾。Windows 真机实测：后台键入常返回 `effect: "unverifiable"`（`route: "synthetic_events"`），必须读回字段确认后再继续，否则可能重复输入。
+- 参数按平台不同（Mac 的 `set_value` 不接受 `delivery_mode`；`get_window_state` 的 `screenshot_format`/`screenshot_quality` 仅 Mac schema 有）；上游拒绝未知参数返回 `BAD_REQUEST`，按返回的 `hint` 修正参数后用新调用 ID 重发。
 
 ## 操作浏览器
 浏览器资源名为 `browser:<profile>`。同一 profile 配了多个槽（`browser:<profile>#1` 起）时，任选一个空闲槽，不要在一个任务里占多个槽。用 `device_call`/`aru call` 时，`--resource` 必须是租约实际持有的该资源。适配器声明的常用动作包括 `navigate`、`click`、`fill`、`send_keys`、`snapshot`、`read_page`、`find`、`list_tabs`、`screenshot`、`upload`。
