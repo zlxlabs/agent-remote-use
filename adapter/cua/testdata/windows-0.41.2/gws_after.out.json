@@ -1,0 +1,219 @@
+{
+  "app_name": "xxxxxxxxxxx",
+  "element_count": 11,
+  "elements": [
+    {
+      "actions": [
+        "set_value",
+        "scroll"
+      ],
+      "depth": 1,
+      "element_index": 0,
+      "element_token": "s00000006:0",
+      "enabled": true,
+      "frame": {
+        "h": 416,
+        "w": 980,
+        "x": 132,
+        "y": 135
+      },
+      "label": "xxxxx",
+      "role": "Edit",
+      "value": " xxx\r\nxxx xxx xxxxx\r\n"
+    },
+    {
+      "actions": [
+        "set_value"
+      ],
+      "depth": 1,
+      "element_index": 1,
+      "element_token": "s00000006:1",
+      "enabled": true,
+      "frame": {
+        "h": 28,
+        "w": 964,
+        "x": 148,
+        "y": 87
+      },
+      "label": "xxxxxxxxxxxxxxxx x xxx",
+      "role": "TitleBar",
+      "value": "xxxxxxxxxxxxxxxx x xxx"
+    },
+    {
+      "actions": [
+        "expand"
+      ],
+      "depth": 3,
+      "element_index": 2,
+      "element_token": "s00000006:2",
+      "enabled": true,
+      "frame": {
+        "h": 22,
+        "w": 22,
+        "x": 132,
+        "y": 92
+      },
+      "label": "xx",
+      "parent_index": 1,
+      "role": "MenuItem"
+    },
+    {
+      "actions": [
+        "invoke"
+      ],
+      "depth": 2,
+      "element_index": 3,
+      "element_token": "s00000006:3",
+      "enabled": true,
+      "frame": {
+        "h": 30,
+        "w": 47,
+        "x": 973,
+        "y": 85
+      },
+      "label": "xxx",
+      "parent_index": 1,
+      "role": "Button"
+    },
+    {
+      "actions": [
+        "invoke"
+      ],
+      "depth": 2,
+      "element_index": 4,
+      "element_token": "s00000006:4",
+      "enabled": true,
+      "frame": {
+        "h": 30,
+        "w": 46,
+        "x": 1020,
+        "y": 85
+      },
+      "label": "xxx",
+      "parent_index": 1,
+      "role": "Button"
+    },
+    {
+      "actions": [
+        "invoke"
+      ],
+      "depth": 2,
+      "element_index": 5,
+      "element_token": "s00000006:5",
+      "enabled": true,
+      "frame": {
+        "h": 30,
+        "w": 47,
+        "x": 1066,
+        "y": 85
+      },
+      "label": "xx",
+      "parent_index": 1,
+      "role": "Button"
+    },
+    {
+      "actions": [
+        "expand"
+      ],
+      "depth": 2,
+      "element_index": 6,
+      "element_token": "s00000006:6",
+      "enabled": true,
+      "frame": {
+        "h": 19,
+        "w": 52,
+        "x": 132,
+        "y": 115
+      },
+      "label": "xxxxx",
+      "role": "MenuItem"
+    },
+    {
+      "actions": [
+        "expand"
+      ],
+      "depth": 2,
+      "element_index": 7,
+      "element_token": "s00000006:7",
+      "enabled": true,
+      "frame": {
+        "h": 19,
+        "w": 53,
+        "x": 184,
+        "y": 115
+      },
+      "label": "xxxxx",
+      "role": "MenuItem"
+    },
+    {
+      "actions": [
+        "expand"
+      ],
+      "depth": 2,
+      "element_index": 8,
+      "element_token": "s00000006:8",
+      "enabled": true,
+      "frame": {
+        "h": 19,
+        "w": 56,
+        "x": 237,
+        "y": 115
+      },
+      "label": "xxxxx",
+      "role": "MenuItem"
+    },
+    {
+      "actions": [
+        "expand"
+      ],
+      "depth": 2,
+      "element_index": 9,
+      "element_token": "s00000006:9",
+      "enabled": true,
+      "frame": {
+        "h": 19,
+        "w": 54,
+        "x": 293,
+        "y": 115
+      },
+      "label": "xxxxx",
+      "role": "MenuItem"
+    },
+    {
+      "actions": [
+        "expand"
+      ],
+      "depth": 2,
+      "element_index": 10,
+      "element_token": "s00000006:10",
+      "enabled": true,
+      "frame": {
+        "h": 19,
+        "w": 55,
+        "x": 347,
+        "y": 115
+      },
+      "label": "xxxxx",
+      "role": "MenuItem"
+    }
+  ],
+  "elements_complete": true,
+  "invalidated_snapshot_ids": [
+    "s00000005"
+  ],
+  "pid": 4524,
+  "returned_element_count": 11,
+  "snapshot_id": "s00000006",
+  "timeout_ms": 1000,
+  "total_element_count": 11,
+  "tree_format": "elements",
+  "truncated": false,
+  "window_bounds": {
+    "height": 490,
+    "width": 982,
+    "x": 131,
+    "y": 84
+  },
+  "window_id": 6490180,
+  "window_title": "*aru-cua-rec.txt - 记事本"
+}

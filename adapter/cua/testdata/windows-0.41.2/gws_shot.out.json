@@ -1,0 +1,18 @@
+{
+  "app_name": "xxxxxxxxxxx",
+  "capture_id": "capture_1f78ddae63d24adc8f9891f028de9ec9_0000000000000000",
+  "pid": 4524,
+  "screenshot_file_path": "<lease-dir>/shot.png",
+  "screenshot_height": 488,
+  "screenshot_mime_type": "image/png",
+  "screenshot_width": 980,
+  "snapshot_id": "s00000004",
+  "window_bounds": {
+    "height": 490,
+    "width": 982,
+    "x": 131,
+    "y": 84
+  },
+  "window_id": 6490180,
+  "window_title": "aru-cua-rec.txt - 记事本"
+}
