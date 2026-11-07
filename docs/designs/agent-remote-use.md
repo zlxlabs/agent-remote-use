@@ -188,12 +188,13 @@ aru lease acquire --platform windows --tag vm --desktop --wait 10m
 
 ### 适配器
 
-每个适配器内置：怎么启动或连接、怎么调用、怎么探活、工具列表和 schema、动作到能力的映射、文件字段、可入审计的参数、属于哪种资源、怎么清理。**未在映射里声明的动作默认拒绝**，上游新增命令要更新适配器才可用。工具调用仍原样转发，这些元数据只决定放不放行、怎么换文件、怎么记录。
+每个适配器内置：怎么启动或连接、怎么调用、怎么探活、工具列表和 schema、动作到能力的映射、文件字段、可入审计的参数、属于哪种资源、怎么清理。**未在映射里声明的动作默认拒绝**，上游新增命令要更新适配器才可用。工具调用仍原样转发，这些元数据只决定放不放行、怎么换文件、怎么记录。设备上的 `browser:<profile>` 可以由 WebBridge 或 ego 承载；节点按设备资源上报实际适配器，网关按设备和资源查找对应声明。
 
 | 适配器 | 调用方式 | 资源 | 文件字段 | 清理 |
 |---|---|---|---|---|
 | agent-desktop | 节点调用本机 CLI，每条命令一个 JSON 结果 | 桌面 | 输出：截图路径 | 无自动清理，靠上面的最低保证 |
 | WebBridge | 节点调本机 `POST /command`，`session` 为「租约 ID 加 profile」 | 浏览器 profile | 输入：`upload.files`；输出：`screenshot.path`、`save_as_pdf.path` | `close_session` |
+| ego | 每个 profile 启动独立实例；通过 `ego-browser --ego-server-name=aru-<profile> nodejs` 执行 `run_script` | 浏览器 profile | 输入：`files`；输出：`output` | `Browser.close`，并在必要时终止实例进程树 |
 | exec | 节点直接启动进程，参数数组不走 shell，工作目录为租约目录 | 桌面（必须持有桌面租约） | argv 中的占位符（见下） | 终止进程树 |
 
 **agent-desktop 适配器规则：**
@@ -570,6 +571,12 @@ Mac 上桌面操作的结论（TextEdit，只代表这一个应用）：
 26. 桌面处于 `quarantined` 时申请浏览器租约，立即返回 `DEVICE_UNAVAILABLE`；浏览器处于 `quarantined` 时申请桌面同样如此。
 
 之后在 Windows 上跑通同一条链路，再用 2 台 Windows、2 台 Mac、4 个 Agent 并行跑一轮：两个 Agent 用同一台设备的不同 profile 能并行，桌面请求会等待。
+
+## ego 真机验证
+
+Mac 与 Windows 各一台，使用真实 `aru` CLI 经网关和节点分别完成 17 项验证，全部通过。验证覆盖：无 `exec` 能力的令牌被拒、`device_tools`、打开页面和快照、截图取回、上传文件、中文脚本、超时、超时只停止自己的心跳、另一 profile 继续运行、归还时回收在途脚本、归还后无实例进程、未被隔离，以及 `Browser.close` 后重启仍保留 Cookie。Windows 上 Job Object 覆盖全部子进程，归还后实例进程数为 0。
+
+4 个简单页面批量处理约 0.8 秒，逐次调用约 1.3 秒；这不是实际任务性能对比，尚未与 WebBridge 比较真实任务速度。
 
 ## Distribution Plan
 
