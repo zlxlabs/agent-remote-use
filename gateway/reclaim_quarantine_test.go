@@ -49,6 +49,50 @@ func TestRevalidateSkipsResourceWithPendingReclaimLease(t *testing.T) {
 	}
 }
 
+func TestReclaimClearAndRevalidateHonorFailedResources(t *testing.T) {
+	cases := []struct {
+		name        string
+		op          string
+		initial     string
+		wantDesktop string
+	}{
+		{name: "clear", op: "clear", initial: lease.StateQuarantined, wantDesktop: lease.StateQuarantined},
+		{name: "revalidate", op: proto.ReclaimRevalidate, initial: lease.StateDraining, wantDesktop: lease.StateQuarantined},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := startGateway(t)
+			h.addDevice(t, "mac1")
+			for _, resource := range []string{"desktop", "browser:work"} {
+				if err := h.g.setResourceState("mac1", resource, tc.initial); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			h.g.applyReclaimResult(proto.WSMessage{
+				Type: proto.WSReclaimResult, Op: tc.op, Device: "mac1",
+				Resources: []string{"desktop", "browser:work"}, FailedResources: []string{"desktop"},
+				Status: proto.ReclaimOK,
+			})
+
+			for resource, want := range map[string]string{
+				"desktop": tc.wantDesktop, "browser:work": lease.StateAvailable,
+			} {
+				var got string
+				err := h.g.db.QueryRow(`SELECT state FROM resource_states WHERE device = ? AND resource = ?`, "mac1", resource).Scan(&got)
+				if err == sql.ErrNoRows {
+					got = lease.StateAvailable
+				} else if err != nil {
+					t.Fatal(err)
+				}
+				if got != want {
+					t.Errorf("%s result resource %s state=%q want %q", tc.op, resource, got, want)
+				}
+			}
+		})
+	}
+}
+
 func TestRevalidateResultCannotClearQuarantine(t *testing.T) {
 	h := startGateway(t)
 	nodeToken := h.addDevice(t, "mac1")
