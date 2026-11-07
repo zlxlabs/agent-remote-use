@@ -51,6 +51,9 @@ func selectorHabitat(t *testing.T, h *harness) string {
 	setOnline(t, h, "win1")
 	setOnline(t, h, "win2")
 	setOnline(t, h, "mac1")
+	for _, name := range []string{"win1", "win2", "mac1"} {
+		h.declareResources(t, name, "desktop", "echo")
+	}
 	return h.createAgent(t,
 		"win1:desktop", "win1:echo",
 		"win2:desktop", "win2:echo",
@@ -138,6 +141,8 @@ func TestSelectorThreeStatesUnavailable(t *testing.T) {
 	// 资源 quarantined：互斥延续，同样 DEVICE_UNAVAILABLE。
 	setOnline(t, h, "win1")
 	setOnline(t, h, "win2")
+	h.declareResources(t, "win1", "echo")
+	h.declareResources(t, "win2", "echo")
 	if err := h.g.setResourceState("win1", "echo", lease.StateQuarantined); err != nil {
 		t.Fatal(err)
 	}

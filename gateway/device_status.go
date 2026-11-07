@@ -59,3 +59,25 @@ func (g *Gateway) deviceAllowsResource(dev *deviceRow, resource string) bool {
 	}
 	return lease.IsDesktop(resource) && resource != lease.ResourceDesktop
 }
+
+// resourceDeclaredLocked 报告资源是否在该设备当前连接 hello 上报的
+// ResourceAdapters 中（节点 hello 上报是资源存在性的唯一事实源，不新增
+// 平行配置）。调用方持有 g.mu。
+func (g *Gateway) resourceDeclaredLocked(device, resource string) bool {
+	_, ok := g.resourceAdapters[device][resource]
+	return ok
+}
+
+// grantAllowsResource 是授予谓词：资源必须已由该设备当前连接 hello 上报，
+// 再过设备状态闸。直接申请、extend 追加资源、排队出队授予三条路径共用
+// 这一个谓词；调用方持有 g.mu。不可授予时返回 DEVICE_UNAVAILABLE，原因
+// 区分「资源未由节点提供」与设备状态；排队路径据此自行决定转 BUSY 继续等。
+func (g *Gateway) grantAllowsResource(dev *deviceRow, resource string) error {
+	if !g.resourceDeclaredLocked(dev.Name, resource) {
+		return proto.NewError(proto.DEVICE_UNAVAILABLE, "device "+dev.Name+" does not provide resource "+resource)
+	}
+	if !g.deviceAllowsResource(dev, resource) {
+		return proto.NewError(proto.DEVICE_UNAVAILABLE, "device "+dev.Name+" is "+dev.Status)
+	}
+	return nil
+}

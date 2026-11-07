@@ -16,6 +16,7 @@ func TestQuarantinedMutexContinuation(t *testing.T) {
 	h := startGateway(t)
 	h.addDevice(t, "mac1")
 	setOnline(t, h, "mac1")
+	h.declareResources(t, "mac1", "desktop", "browser:work", "browser:personal")
 	a := h.createAgent(t, "mac1:desktop", "mac1:browser:work", "mac1:browser:personal")
 	// 桌面隔离（反例 26）：浏览器申请立即 DEVICE_UNAVAILABLE，不排队。
 	if _, err := h.g.db.Exec(`INSERT INTO resource_states(device, resource, state, updated_at) VALUES ('mac1', 'desktop', 'quarantined', 0)`); err != nil {
@@ -40,6 +41,7 @@ func TestQuarantinedMutexContinuation(t *testing.T) {
 	// mac1 的桌面仍处于第一段的隔离状态）。
 	h.addDevice(t, "mac2")
 	setOnline(t, h, "mac2")
+	h.declareResources(t, "mac2", "desktop", "browser:work", "browser:personal")
 	c := h.createAgent(t, "mac2:desktop", "mac2:browser:work", "mac2:browser:personal")
 	if _, err := h.g.db.Exec(`INSERT INTO resource_states(device, resource, state, updated_at) VALUES ('mac2', 'browser:work', 'draining', 0)`); err != nil {
 		t.Fatal(err)
@@ -119,6 +121,7 @@ func TestSweeperMarksExpired(t *testing.T) {
 	h := startGateway(t)
 	h.addDevice(t, "mac1")
 	setOnline(t, h, "mac1")
+	h.declareResources(t, "mac1", "echo")
 	a := h.createAgent(t, "mac1:echo")
 	l := leaseIDFrom(t, acquireBody(t, h, a, map[string]any{"device": "mac1", "resource": "echo", "ttl_seconds": 1}, http.StatusOK))
 	deadline := time.Now().Add(5 * time.Second)

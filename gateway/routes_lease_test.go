@@ -85,6 +85,7 @@ func TestExpiredLeaseRenewLEASE_EXPIRED(t *testing.T) {
 	h := startGateway(t)
 	h.addDevice(t, "mac1")
 	setOnline(t, h, "mac1")
+	h.declareResources(t, "mac1", "echo")
 	a := h.createAgent(t, "mac1:echo")
 	lid := leaseIDFrom(t, acquireBody(t, h, a, map[string]any{"device": "mac1", "resource": "echo"}, http.StatusOK))
 	if _, err := h.g.db.Exec(`UPDATE leases SET expires_at = ? WHERE id = ?`, h.g.clock.Now().Unix()-10, lid); err != nil {
