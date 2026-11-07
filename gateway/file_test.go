@@ -56,17 +56,17 @@ func startGatewayClock(t *testing.T, clock lease.Clock) *harness {
 	return h
 }
 
-// startFileNode 起一个真实节点（echo 适配器、带临时 DataDir，文件调用必需）并等到设备 online。
-func startFileNode(t *testing.T, h *harness, device, nodeTok string) *echo.Adapter {
+// startNodeInvoker 起一个真实节点（带临时 DataDir）并等到设备 online；
+// 上游执行体由 invoker 注入（真 echo 适配器或测试假上游）。
+func startNodeInvoker(t *testing.T, h *harness, device, nodeTok string, inv node.Invoker) {
 	t.Helper()
-	ad := &echo.Adapter{}
 	connected := make(chan struct{}, 4)
 	n, err := node.New(node.Config{
 		GatewayURL: h.url,
 		Token:      nodeTok,
 		Device:     device,
 		DataDir:    t.TempDir(),
-		Adapters:   map[string]node.Invoker{"echo": ad},
+		Adapters:   map[string]node.Invoker{"echo": inv},
 		Connected:  connected,
 	})
 	if err != nil {
@@ -81,6 +81,13 @@ func startFileNode(t *testing.T, h *harness, device, nodeTok string) *echo.Adapt
 		t.Fatal("node did not connect")
 	}
 	waitStatus(t, h, h.admin, device, proto.DeviceOnline)
+}
+
+// startFileNode 起一个真实节点（echo 适配器、带临时 DataDir，文件调用必需）并等到设备 online。
+func startFileNode(t *testing.T, h *harness, device, nodeTok string) *echo.Adapter {
+	t.Helper()
+	ad := &echo.Adapter{}
+	startNodeInvoker(t, h, device, nodeTok, ad)
 	return ad
 }
 

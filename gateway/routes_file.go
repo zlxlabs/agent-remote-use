@@ -411,6 +411,8 @@ func handleNodeResultPut(g *Gateway, id *identity, w http.ResponseWriter, r *htt
 		Device:    l.Device,
 		Resource:  c.Resource,
 		LeaseID:   c.LeaseID,
+		// 绑定证据：引用展开只认这份文件是节点为本次调用上传的结果文件。
+		CallID:    c.CallID,
 		Kind:      "result",
 		CreatedAt: now,
 		// 保留期锚定租约结束：租约结束 + 7 天，与证据导出窗口一致。

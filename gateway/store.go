@@ -553,7 +553,7 @@ func (g *Gateway) listCallsByLease(leaseID string) ([]*callRow, error) {
 // 上传 SHA-256、产物、结果文件）。字节由 evidence 流式附在 tar 里。
 func (g *Gateway) listFilesByLease(leaseID string) ([]*fileRow, error) {
 	rows, err := g.db.Query(
-		`SELECT id, user_id, name, sha256, size, executable, device, resource, lease_id, kind, created_at, expire_at
+		`SELECT id, user_id, name, sha256, size, executable, device, resource, lease_id, call_id, kind, created_at, expire_at
 		 FROM files WHERE lease_id = ? ORDER BY created_at, id`, leaseID,
 	)
 	if err != nil {
@@ -564,7 +564,7 @@ func (g *Gateway) listFilesByLease(leaseID string) ([]*fileRow, error) {
 	for rows.Next() {
 		var f fileRow
 		var exec int
-		if err := rows.Scan(&f.ID, &f.UserID, &f.Name, &f.SHA256, &f.Size, &exec, &f.Device, &f.Resource, &f.LeaseID, &f.Kind, &f.CreatedAt, &f.ExpireAt); err != nil {
+		if err := rows.Scan(&f.ID, &f.UserID, &f.Name, &f.SHA256, &f.Size, &exec, &f.Device, &f.Resource, &f.LeaseID, &f.CallID, &f.Kind, &f.CreatedAt, &f.ExpireAt); err != nil {
 			return nil, err
 		}
 		f.Executable = exec != 0
