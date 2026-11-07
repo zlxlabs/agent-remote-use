@@ -282,7 +282,7 @@ func TestE2EMultiResourceAndPartialRelease(t *testing.T) {
 		"--resources", "mac1:desktop,mac1:browser:work", "--gateway", gwURL, "--token", admin))
 	devOut := tokenJSON(t, runCLI(t, aruBin, "admin", "device", "add", "--name", "mac1", "--gateway", gwURL, "--token", admin))
 	nodeDir := t.TempDir()
-	writeWebbridgeProfiles(t, nodeDir, "work")
+	writeWebbridgeProfiles(t, nodeDir, "work", "personal")
 	nd := exec.Command(aruBin, "node", "run",
 		"--gateway", gwURL, "--token", devOut.Token, "--device", "mac1",
 		"--data-dir", nodeDir, "--enable-echo", "--desktop-bin", fakeDesktopBin(t))
