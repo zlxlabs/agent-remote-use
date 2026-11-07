@@ -76,7 +76,7 @@ func (n *declaredNode) replyReclaims() {
 		}
 		reply, err := json.Marshal(proto.WSMessage{
 			Type: proto.WSReclaimResult, Op: op, LeaseID: msg.LeaseID, Device: msg.Device,
-			Resources: msg.Resources, Status: proto.ReclaimOK,
+			Resources: msg.Resources, Status: proto.ReclaimOK, ReclaimID: msg.ReclaimID,
 		})
 		if err != nil {
 			return
