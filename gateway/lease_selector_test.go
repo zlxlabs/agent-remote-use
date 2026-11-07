@@ -282,8 +282,12 @@ func TestQueueMultiCandidateSecondFreesFirst(t *testing.T) {
 	}
 	waiterID := leaseIDFrom(t, raw)
 	h.do(t, h1, "POST", "/v1/leases/release", map[string]string{"lease_id": l1}, http.StatusOK)
-	waitFor(t, "only waiter lease remains", func() bool {
-		return len(activeLeaseIDs(t, h)) == 1
+	waitFor(t, "win1 reclaimed, still one waiter lease", func() bool {
+		var n int
+		if err := h.g.db.QueryRow(`SELECT COUNT(1) FROM resource_states WHERE device = 'win1' AND resource = 'echo'`).Scan(&n); err != nil {
+			return false
+		}
+		return n == 0 && len(activeLeaseIDs(t, h)) == 1
 	})
 	if ids := activeLeaseIDs(t, h); len(ids) != 1 || ids[0] != waiterID {
 		t.Fatalf("after win1 freed active=%v want only %s", ids, waiterID)
@@ -353,15 +357,16 @@ func TestQueueUnauthorizedDeviceNotCandidate(t *testing.T) {
 		return len(h.g.queue) == 1
 	})
 	h.do(t, other, "POST", "/v1/leases/release", map[string]string{"lease_id": l2}, http.StatusOK)
-	waitFor(t, "win2 reclaimed without granting limited", func() bool {
-		return len(activeLeaseIDs(t, h)) == 1
+	waitFor(t, "win2 reclaimed, limited still queued", func() bool {
+		h.g.mu.Lock()
+		q := len(h.g.queue)
+		h.g.mu.Unlock()
+		var n int
+		if err := h.g.db.QueryRow(`SELECT COUNT(1) FROM resource_states WHERE device = 'win2' AND resource = 'echo'`).Scan(&n); err != nil {
+			return false
+		}
+		return q == 1 && n == 0
 	})
-	h.g.mu.Lock()
-	queued := len(h.g.queue)
-	h.g.mu.Unlock()
-	if queued != 1 {
-		t.Fatalf("limited waiter dequeued after unauthorized win2 freed, queue=%d", queued)
-	}
 	select {
 	case raw := <-done:
 		t.Fatalf("limited waiter granted %s; unauthorized win2 must not be a candidate", raw)
