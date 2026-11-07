@@ -1,0 +1,8 @@
+{
+  "hint": "That element_token comes from an older read. Read the window again for fresh tokens, then act with the new one.",
+  "refusal": {
+    "code": "stale_element_token",
+    "message": "element_token is stale or unknown; call get_window_state again to refresh. This token cannot be attributed to a pid: this runtime never minted it, or the snapshot it names has been gone long enough that the process is no longer known."
+  },
+  "status": "refused"
+}

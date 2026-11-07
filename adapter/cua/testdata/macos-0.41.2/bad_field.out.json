@@ -1,0 +1,8 @@
+{
+  "hint": "An argument is missing, misspelled or the wrong type. Check the tool's input schema (tools/list, or `cua-driver describe <tool>`) and resend valid arguments.",
+  "refusal": {
+    "code": "invalid_arguments",
+    "message": "list_windows: unknown argument bogus; accepted: app, on_screen_only, pid"
+  },
+  "status": "refused"
+}
