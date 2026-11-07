@@ -96,9 +96,9 @@ LaunchAgent 必须启动 `aru-node.zsh`，由脚本 `exec aru node`；`exec` 之
 
 ## WebBridge 配置
 
-在节点的 `<data-dir>/webbridge.json` 创建配置；格式由 `adapter/webbridge` 与 `node/` 代码定义：顶层 `profiles` 数组，每项含必需 `name`、`command`，可选 `port`、`args`、`health_path`。每个 profile 使用独立端口和对应的本机 WebBridge/扩展；`health_path` 默认 `/status`。例如：`{"profiles":[{"name":"work","port":10086,"command":"/absolute/path/to/webbridge","args":[],"health_path":"/status"}]}`
+在节点的 `<data-dir>/webbridge.json` 创建配置；格式由 `adapter/webbridge` 与 `node/` 代码定义：顶层 `profiles` 数组，每项含必需 `name`、`command`，可选 `port`、`args`、`health_path`。每个 profile 使用独立端口和对应的本机 WebBridge/扩展；`health_path` 默认 `/status`。例如：`{"profiles":[{"name":"work","port":10086,"command":"/absolute/path/to/kimi-webbridge","args":["run","--addr","127.0.0.1:{port}"],"health_path":"/status"}]}`，`args` 里的 `{port}` 由节点替换成该项的 `port`
 
-`command` 必须是本机 WebBridge 守护进程的绝对可执行路径，`args` 按该上游版本的说明填写；不要照抄示例路径。守护进程仅监听 `127.0.0.1`，在浏览器扩展中按 WebBridge 上游说明配置对应端口。不要复用其他用户正在使用的浏览器 profile。
+`command` 必须是本机 WebBridge 守护进程的绝对可执行路径，`args` 按该上游版本的说明填写；不要照抄示例路径。守护进程仅监听 `127.0.0.1`，扩展的 `local_url` 必须是 `ws://127.0.0.1:<port>/ws`；写成 `http://127.0.0.1:<port>` 时握手返回 404，扩展连不上。端口不要和设备上已有的 WebBridge 守护进程冲突：改 `local_url` 后，原来连着的守护进程会失去扩展。不要复用其他用户正在使用的浏览器 profile。
 
 ## ego 浏览器配置
 
@@ -144,6 +144,8 @@ set -a
 set +a
 exec /usr/local/bin/aru "$@"
 ```
+
+包装脚本固定用 Agent 令牌；`aru admin` 命令要直接调真实二进制并带管理员环境，否则返回 `UNAUTHORIZED`。`aru status` 不列 profile 名，建议在 `~/.config/aru/devices.md` 写本机设备和资源清单，这个文件不进仓库。
 
 技能安装：把仓库中的 `skills/aru` 链接或复制到 Agent 的技能目录，例如 `ln -s <aru仓库>/skills/aru <agent技能目录>/aru`；技能未触发时 aru 不占上下文。
 
