@@ -13,3 +13,10 @@
 - 本段结论：红验三例在基线均为断言失败转红（`error=<nil> want wait timeout`、`cleanup returned before the late registration resolved: <nil>`、`second cleanup returned empty success while first still cleaning: <nil>`），提交 `24432db`。实现提交 `329f649`：leaseLifecycle 记录 + inflight 计数 + cond 等待，`adapter/exec` 与 `node` 包 `-race` 全绿。首轮实现曾把失败批在同一轮内反复重清导致测试死循环，已改为一轮只取一批。
 - 关键决策与已否决方案：retain 决策提前到登记锁外（拒绝路径 release 不重复关闭 Job）；拒绝路径不写 lease.json（残留 PID 会被回收误判 PID 复用进隔离）；否决在清理轮询内重试失败批（应留给下一次显式清理）。
 - 下一步唯一动作：跑 `make lint test` 全量门与 cmd/aru e2e，更新报告。
+
+## 2026-11-07 验收绿、已推送
+
+- 当前阶段：verifying
+- 本段结论：终态 `6fa9df0` 上 `make lint test` 退出码 0（首次真实耗时：exec 6.679s / cmd/aru 63.120s / gateway 39.368s / node 2.930s；复跑全缓存命中退出码 0）。基线红验用 HEAD 测试文件 vs base 代码机械复现，三个新契约均为断言失败（`proc_lifetime_test.go:118 error=<nil> want wait timeout`、`:138 cleanup returned before the late registration resolved: <nil>`、`:173 second cleanup returned empty success while first still cleaning: <nil>`），原始输出存派发目录 executor-material/red-on-base.log。scope 闸绿（3 个变更文件均匹配 glob）；分支已推远端并 `git ls-remote` 核实 `6fa9df00`。
+- 关键决策与已否决方案：注释压缩到 270 行以进 hard 280（target 150 超出已在报告偏差中说明）。否决 git stash 做红绿对照（#2636），改用临时 base worktree。
+- 下一步唯一动作：写 report.md 并过 report contract 检查。
