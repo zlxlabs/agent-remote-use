@@ -1,0 +1,71 @@
+{
+  "apps": [
+    {
+      "active": false,
+      "bundle_id": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "kind": "desktop",
+      "last_used": "2019-12-06T21:48:00Z",
+      "launch_path": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "name": "xxxxxxx",
+      "pid": 4524,
+      "running": true,
+      "windows": []
+    },
+    {
+      "active": false,
+      "bundle_id": null,
+      "kind": "desktop",
+      "last_used": null,
+      "launch_path": null,
+      "name": "xxxxxxxxxxxxxx",
+      "pid": 8056,
+      "running": true,
+      "windows": []
+    },
+    {
+      "active": false,
+      "bundle_id": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "kind": "desktop",
+      "last_used": "2019-12-07T09:12:42Z",
+      "launch_path": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "name": "xxxxxxx xxxxxxxxxx",
+      "pid": 11580,
+      "running": true,
+      "windows": []
+    }
+  ],
+  "processes": [
+    {
+      "name": "xxxxxxx",
+      "pid": 4524
+    },
+    {
+      "name": "xxxxxxxxxxxxxx",
+      "pid": 8056
+    },
+    {
+      "name": "xxxxxxx xxxxxxxxxx",
+      "pid": 11580
+    },
+    {
+      "name": "xxxxxxxxxx",
+      "pid": 10632
+    },
+    {
+      "name": "xx xxxxxx",
+      "pid": 13540
+    },
+    {
+      "name": "xxxxx",
+      "pid": 13232
+    },
+    {
+      "name": "xxxxxxxxxxxxxxxxx",
+      "pid": 12900
+    },
+    {
+      "name": "xxxxxxxxxxxx",
+      "pid": 8340
+    }
+  ]
+}

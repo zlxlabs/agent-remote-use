@@ -1,0 +1,25 @@
+Invoke an MCP tool through the running daemon.
+
+Requires a Cua Driver daemon. JSON arguments may be passed as a positional JSON object or through stdin.
+
+Usage: cua-driver call [OPTIONS] <tool-name> [<json-args>]
+
+Arguments:
+  <tool-name>  Name of the MCP tool to invoke.
+  <json-args>  JSON object for the tool input schema. If omitted, stdin is read when piped.
+
+Options:
+  --screenshot-out-file <path>  Write the first image content block from the response to this path.
+  --socket <string>             Override the daemon socket or named-pipe path.
+
+Examples:
+  # Call a tool with no arguments
+  cua-driver call list_apps
+  # Click at window coordinates
+  cua-driver call click '{"pid":844,"x":100,"y":200}'
+  # Save the screenshot from a tool response
+  cua-driver call get_window_state '{"pid":844,"window_id":10725}' --screenshot-out-file state.png
+  # Read only what changed since an earlier snapshot_id
+  cua-driver call get_window_state '{"pid":844,"window_id":10725,"since":"s0000002a"}'
+  # Return the structured elements instead of the markdown tree
+  cua-driver call get_window_state '{"pid":844,"window_id":10725,"tree_format":"elements"}'

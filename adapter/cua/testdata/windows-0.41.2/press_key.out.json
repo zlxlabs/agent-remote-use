@@ -1,0 +1,13 @@
+{
+  "delivery": {
+    "mode": "background"
+  },
+  "effect": "unverifiable",
+  "escalation": {
+    "reason": "delivery_failed",
+    "target": "foreground"
+  },
+  "hint": "The key was sent but its effect is not confirmed. Read what changed before sending it again.",
+  "route": "synthetic_events",
+  "summary": "📨 Sent return to pid 4524 via PostMessage (not verified). If it didn't land, retry with delivery_mode:\"<s>\"."
+}
