@@ -198,6 +198,15 @@ func (g *Gateway) applyReclaimResult(msg proto.WSMessage) {
 			} else {
 				g.unregisterReclaimInFlight(msg.Device, msg.Resources)
 			}
+			// 设备级失败（draining）：登记解除后，恢复不能依赖下一次周期上报
+			// 的时序——状态上报在 readLoop 同步处理，可能在本次结果处理完成
+			// 之前到达而被仍在飞的重验挡住，错过后不再有触发点。这里补一次
+			// 重验；revalidateDraining 按设备状态过滤，设备仍不可用（锁定、
+			// 离线等）时不下发。revalidate/clear 的结果不进此分支：节点对设
+			// 备级失败持续回 draining 时会形成重验循环。
+			if msg.Status == proto.ReclaimDraining {
+				g.revalidateDraining(msg.Device)
+			}
 		}
 	}()
 	// 中止调用的真实终态先落库：aru call result 与回收证据据此看到 FAILED，

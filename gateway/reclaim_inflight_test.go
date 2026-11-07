@@ -77,16 +77,22 @@ func (f *fakeNodeConn) readFrame(t *testing.T, desc string) proto.WSMessage {
 	return msg
 }
 
-// expectSilence 断言屏障同步点之后网关不再发帧：回收/重验在飞时，状态上报
-// 不得触发新的 reclaim_clear 下发。
-func (f *fakeNodeConn) expectSilence(t *testing.T, desc string) {
+// expectSilenceFor 是带窗口的负读：期望窗口内无帧，读到帧即失败。
+func (f *fakeNodeConn) expectSilenceFor(t *testing.T, window time.Duration, desc string) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	ctx, cancel := context.WithTimeout(context.Background(), window)
 	defer cancel()
 	_, payload, err := f.conn.Read(ctx)
 	if err == nil {
 		t.Fatalf("%s: want no frame, got %s", desc, payload)
 	}
+}
+
+// expectSilence 断言屏障同步点之后网关不再发帧：回收/重验在飞时，状态上报
+// 不得触发新的 reclaim_clear 下发。
+func (f *fakeNodeConn) expectSilence(t *testing.T, desc string) {
+	t.Helper()
+	f.expectSilenceFor(t, 300*time.Millisecond, desc)
 }
 
 // sendStatusBarrier 用 readLoop 的串行处理做同步：屏障状态落到 devices 表时，
@@ -136,22 +142,15 @@ func advanceToRevalidateInFlight(t *testing.T, h *harness, token string) (agent,
 		Device: "mac1", Resources: []string{"browser:work"},
 		Status: proto.ReclaimDraining, Error: "health check: locked",
 	})
-	// 等解除登记（defer 在处理完成后执行）而非 pending 清空：后者在函数体
-	// 中段，此刻 go applyReclaimResult 可能还没返回，窗口内发 online 会被
-	// 仍在飞的重验挡住。登记解除 ⇒ 处理已完成、后续上报能触发重验。
-	waitFor(t, "reclaim draining result fully processed", func() bool {
-		h.g.mu.Lock()
-		defer h.g.mu.Unlock()
-		_, busy := h.g.reclaimInFlight["mac1"]["browser:work"]
-		return !busy
-	})
-	assertResourceState(t, h, "mac1", "browser:work", lease.StateDraining)
-	node.send(t, proto.WSMessage{Type: proto.WSDeviceStatus, Status: proto.DeviceOnline})
-	clear := node.readFrame(t, "revalidate dispatch")
+	// draining 结果处理完即由 defer 补发重验（设备 online）：帧到达即
+	// 「处理完成 + 补发完成」的同步点。不再等登记解除——补发的 reclaim_clear
+	// 下发时登记已更新为重验在飞。
+	clear := node.readFrame(t, "revalidate dispatched on draining result")
 	if clear.Type != proto.WSReclaimClear || clear.Op != proto.ReclaimRevalidate ||
 		!slices.Equal(clear.Resources, []string{"browser:work"}) {
 		t.Fatalf("revalidate dispatch=%+v want reclaim_clear revalidate [browser:work]", clear)
 	}
+	assertResourceState(t, h, "mac1", "browser:work", lease.StateDraining)
 	return agent, leaseID, node
 }
 
@@ -255,6 +254,68 @@ func TestApplyReclaimResultKeepsRegistryUntilProcessingCompletes(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("no revalidate dispatched after result processing completed")
 	}
+}
+
+// 回收回 draining 与状态上报先后到达，两种顺序下都恰好下发一条 reclaim_clear：
+// 上报先到时会被仍在飞的重验挡住（defer 未解除登记），defer 里的补发重验是
+// 唯一恢复触发点；结果先处理完时，defer 已下发，后续上报不得双发。
+func TestReclaimDrainingResultRecoversRegardlessOfReportOrder(t *testing.T) {
+	drainingResult := func(leaseID string) proto.WSMessage {
+		return proto.WSMessage{
+			Type: proto.WSReclaimResult, Op: proto.ReclaimRelease, LeaseID: leaseID,
+			Device: "mac1", Resources: []string{"browser:work"},
+			Status: proto.ReclaimDraining, Error: "health check: locked",
+		}
+	}
+	t.Run("result finishes, later report must not double dispatch", func(t *testing.T) {
+		h := startGateway(t)
+		_, leaseID, node := setupReleaseInFlight(t, h, h.addDevice(t, "mac1"))
+		node.send(t, drainingResult(leaseID))
+		// defer 补发的 reclaim_clear 即处理完成同步点（设备 online，无需再等上报）。
+		clear := node.readFrame(t, "revalidate dispatched on draining result")
+		if clear.Type != proto.WSReclaimClear || clear.Op != proto.ReclaimRevalidate ||
+			!slices.Equal(clear.Resources, []string{"browser:work"}) {
+			t.Fatalf("dispatch=%+v want reclaim_clear revalidate [browser:work]", clear)
+		}
+		node.send(t, proto.WSMessage{Type: proto.WSDeviceStatus, Status: proto.DeviceOnline})
+		node.sendStatusBarrier(t, h, "mac1")
+		node.expectSilence(t, "second report must not redispatch (already in flight)")
+	})
+	t.Run("report arrives before result processing finishes", func(t *testing.T) {
+		h := startGateway(t)
+		_, leaseID, node := setupReleaseInFlight(t, h, h.addDevice(t, "mac1"))
+		node.send(t, proto.WSMessage{Type: proto.WSDeviceStatus, Status: proto.DeviceOnline})
+		node.send(t, drainingResult(leaseID))
+		clear := node.readFrame(t, "revalidate dispatched after result processing")
+		if clear.Type != proto.WSReclaimClear || clear.Op != proto.ReclaimRevalidate ||
+			!slices.Equal(clear.Resources, []string{"browser:work"}) {
+			t.Fatalf("dispatch=%+v want reclaim_clear revalidate [browser:work]", clear)
+		}
+		node.expectSilence(t, "exactly one revalidate dispatch")
+	})
+}
+
+// revalidate/clear 结果回 draining 时不得自动补发重验：节点对设备级失败
+// 持续回 draining，自动补发会形成重验循环；等下一次设备状态上报触发。
+func TestRevalidateDrainingResultDoesNotLoop(t *testing.T) {
+	h := startGateway(t)
+	_, _, node := advanceToRevalidateInFlight(t, h, h.addDevice(t, "mac1"))
+	node.send(t, proto.WSMessage{
+		Type: proto.WSReclaimResult, Op: proto.ReclaimRevalidate, Device: "mac1",
+		Resources: []string{"browser:work"}, Status: proto.ReclaimDraining, Error: "health check: locked",
+	})
+	// 负读在前：设备 online 时 revalidate 结果回 draining 不得自动补发，
+	// 若被注入成补发，帧会在处理 goroutine 完成后立刻到达；正读在后，
+	// 登记解除（或注入版再登记卡住）作为处理完成的第二证据。
+	node.expectSilenceFor(t, 2*time.Second, "revalidate draining result must not auto-redspatch while device online")
+	waitFor(t, "revalidate draining result processed", func() bool {
+		h.g.mu.Lock()
+		defer h.g.mu.Unlock()
+		_, busy := h.g.reclaimInFlight["mac1"]["browser:work"]
+		return !busy
+	})
+	node.expectSilence(t, "revalidate draining result must not auto-redspatch while device online")
+	assertResourceState(t, h, "mac1", "browser:work", lease.StateDraining)
 }
 
 // 回收或重验已下发、未收到终态期间，设备状态上报与管理员 clear 不得把资源
