@@ -110,16 +110,34 @@ func handleDeviceClear(g *Gateway, _ *identity, w http.ResponseWriter, r *http.R
 	pending := []map[string]any{}
 	skipped := []map[string]any{}
 	for _, name := range names {
-		targets, online, err := g.clearTargetsForDevice(name)
+		targets, deferred, available, err := g.clearTargetsForDevice(name)
 		if err != nil {
 			writeErr(w, err)
 			return
 		}
-		if !online {
-			// 离线设备无法重跑清理与健康检查，跳过并列出（设计），
-			// 无论其是否有隔离中的资源。
-			skipped = append(skipped, map[string]any{"device": name, "reason": "offline"})
-			continue
+		var dev *deviceRow
+		if len(deferred) > 0 || !available {
+			dev, err = g.getDevice(name)
+			if err != nil {
+				writeErr(w, err)
+				return
+			}
+			if dev.Status == proto.DeviceOffline {
+				// 离线设备保持既有跳过响应，无论其是否有隔离中的资源。
+				skipped = append(skipped, map[string]any{"device": name, "reason": "offline"})
+				continue
+			}
+			if len(deferred) > 0 {
+				skipped = append(skipped, map[string]any{
+					"device": name, "reason": "device " + dev.Status, "resources": deferred,
+				})
+			}
+			if !available {
+				if len(deferred) == 0 {
+					skipped = append(skipped, map[string]any{"device": name, "reason": "device " + dev.Status})
+				}
+				continue
+			}
 		}
 		res := make([]string, len(targets))
 		for i, t := range targets {

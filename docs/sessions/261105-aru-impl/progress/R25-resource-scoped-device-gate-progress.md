@@ -55,3 +55,17 @@
 - 本段结论：按要求 fetch 并 merge `origin/main`（含 R24）；三处回收缺陷各有红绿对照，`make lint test` 与 `CGO_ENABLED=1 go test -race -count=1 ./...` 通过，scope check 覆盖 19 个最终差异文件。
 - 关键决策与已否决方案：返工只改 `applyReclaimResult` 的 clear/revalidate 失败资源处理、DesktopOnly 下 permission_missing 回收语义、以及 DesktopOnly 状态触发既有资源过滤重验；未改原 PR 的其他已验收行为。
 - 下一步唯一动作：一次性推送返工提交并等待 PR #56 最终 head 的门禁终态。
+
+## 2026-11-07 clear 响应列出 deferred 资源
+
+- 当前阶段：implementing
+- 本段结论：`clearTargetsForDevice` 额外返回因设备状态不允许而略过的 quarantined/draining 资源；admin clear 同设备可同时报告 browser pending 与 desktop skipped，只有 desktop-only 时也报告真实设备状态，offline 响应保持原样。表驱动 HTTP 测试覆盖三种组合。
+- 关键决策与已否决方案：不放行 desktop/exec 清理，只把既有资源过滤的结果显式报告；无可处理资源时从数据库取当前状态构造 skipped reason，不把非 offline 状态伪报为 offline。
+- 下一步唯一动作：对 deferred 响应做最小反向红验并运行全量 lint/race，然后按返工卡只推送一次。
+
+## 2026-11-07 clear deferred 报告初步通过
+
+- 当前阶段：implementing
+- 本段结论：desktop-only 单资源、desktop 与 browser 混合、offline 三种 HTTP clear 响应表驱动测试通过；混合时同时报告 browser pending 与 desktop deferred skipped。
+- 关键决策与已否决方案：offline 响应保持原有 `reason=offline` 形状；非 offline 的 deferred 资源带当前设备状态和资源列表。
+- 下一步唯一动作：提交本单元后做最小反向红验，再执行全量验证。
