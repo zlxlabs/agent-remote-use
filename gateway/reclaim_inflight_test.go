@@ -136,12 +136,14 @@ func advanceToRevalidateInFlight(t *testing.T, h *harness, token string) (agent,
 		Device: "mac1", Resources: []string{"browser:work"},
 		Status: proto.ReclaimDraining, Error: "health check: locked",
 	})
-	waitFor(t, "reclaim draining result applied", func() bool {
-		var pending any
-		if err := h.g.db.QueryRow(`SELECT reclaim_pending_at FROM leases WHERE id = ?`, leaseID).Scan(&pending); err != nil {
-			return false
-		}
-		return pending == nil
+	// 等解除登记（defer 在处理完成后执行）而非 pending 清空：后者在函数体
+	// 中段，此刻 go applyReclaimResult 可能还没返回，窗口内发 online 会被
+	// 仍在飞的重验挡住。登记解除 ⇒ 处理已完成、后续上报能触发重验。
+	waitFor(t, "reclaim draining result fully processed", func() bool {
+		h.g.mu.Lock()
+		defer h.g.mu.Unlock()
+		_, busy := h.g.reclaimInFlight["mac1"]["browser:work"]
+		return !busy
 	})
 	assertResourceState(t, h, "mac1", "browser:work", lease.StateDraining)
 	node.send(t, proto.WSMessage{Type: proto.WSDeviceStatus, Status: proto.DeviceOnline})
@@ -182,6 +184,76 @@ func assertRevalidateSkipsInFlight(t *testing.T, node *fakeNodeConn, sentinel st
 	if clear.Type != proto.WSReclaimClear || clear.Op != proto.ReclaimRevalidate ||
 		!slices.Equal(clear.Resources, []string{sentinel}) {
 		t.Fatalf("revalidate dispatch=%+v want reclaim_clear revalidate [%s] only (in-flight resource must be skipped)", clear, sentinel)
+	}
+}
+
+// TestApplyReclaimResultKeepsRegistryUntilProcessingCompletes 证明解除登记发生在
+// 结果处理完成之后而非入口：readLoop 同步处理状态帧，与 go applyReclaimResult
+// 并发，入口立即解除会在资源状态落库前开窗，窗口内的重验会抢在旧回收前面。
+// 暂停点用 blockWrite 会话截获 OK 分支的 pushLeaseTo（资源已放回、排队者已
+// 授予，函数尚未返回）。
+func TestApplyReclaimResultKeepsRegistryUntilProcessingCompletes(t *testing.T) {
+	h := startGateway(t)
+	token := h.addDevice(t, "mac1")
+	if err := h.g.setDeviceStatus("mac1", proto.DeviceOnline, "1", "boot_r26"); err != nil {
+		t.Fatal(err)
+	}
+	agent, leaseID, _ := setupReleaseInFlight(t, h, token)
+	// 排队一个 browser:work 申请者：结果处理放回资源时立即授予并 pushLeaseTo。
+	var tokenID string
+	if err := h.g.db.QueryRow(`SELECT id FROM tokens WHERE hash = ?`, hashToken(agent)).Scan(&tokenID); err != nil {
+		t.Fatal(err)
+	}
+	entry := &queueEntry{device: "mac1", tokenID: tokenID, wants: []string{"browser:work"}, ttl: time.Minute, ch: make(chan queueResult, 1)}
+	block := make(chan struct{})
+	blocking := &wsSession{device: "mac1", blockWrite: block, writeEntered: make(chan struct{}, 8)}
+	h.g.mu.Lock()
+	h.g.conns["mac1"] = blocking
+	h.g.enqueueLocked(entry)
+	h.g.mu.Unlock()
+	// 与生产同构：readLoop 用 go 处理 reclaim_result。
+	go h.g.applyReclaimResult(proto.WSMessage{
+		Type: proto.WSReclaimResult, Op: proto.ReclaimRelease, LeaseID: leaseID,
+		Device: "mac1", Resources: []string{"browser:work"}, Status: proto.ReclaimOK,
+	})
+	select {
+	case <-blocking.writeEntered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("result processing did not reach the lease push")
+	}
+	// 暂停点：函数未返回，登记必须仍在。
+	h.g.mu.Lock()
+	_, busy := h.g.reclaimInFlight["mac1"]["browser:work"]
+	h.g.mu.Unlock()
+	if !busy {
+		t.Fatal("registry cleared while reclaim result still processing: a status report in this window would redispatch revalidate over the running reclaim")
+	}
+	// 同一窗口内状态上报不得触发任何下发。
+	if err := h.g.applyDeviceStatus("mac1", proto.DeviceOnline, "probe", false); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-blocking.writeEntered:
+		t.Fatal("unexpected dispatch while reclaim result still processing")
+	case <-time.After(300 * time.Millisecond):
+	}
+	// 放行：处理完成，解除登记。
+	close(block)
+	waitFor(t, "registry cleared after result processing", func() bool {
+		h.g.mu.Lock()
+		defer h.g.mu.Unlock()
+		_, busy := h.g.reclaimInFlight["mac1"]["browser:work"]
+		return !busy
+	})
+	// 处理完成后状态上报照常触发重验（防登记残留把资源永久卡死）。
+	sentinelDrainingResource(t, h, "browser:work2")
+	if err := h.g.applyDeviceStatus("mac1", proto.DeviceOnline, "probe2", false); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-blocking.writeEntered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("no revalidate dispatched after result processing completed")
 	}
 }
 

@@ -183,19 +183,23 @@ func (g *Gateway) reconcileOnHello(device, bootID string) []proto.WSMessage {
 //   - draining：健康检查因设备级原因失败，保持 draining，设备恢复后重验。
 //   - quarantined：任一步失败，资源进隔离，不放回可用。
 func (g *Gateway) applyReclaimResult(msg proto.WSMessage) {
-	// 结果已到，先解除在飞登记（放在任何提前返回之前）：设备级失败（draining）
-	// 保持的资源解除登记后才能在设备恢复时被重验；节点至多一次回执，不会有
+	// 解除在飞登记延迟到本函数返回（defer）：readLoop 同步处理状态帧，与本
+	// goroutine 并发；入口立即解除会在资源状态落库、队列驱动完成之前开窗，
+	// 窗口内的重验/clear 会抢在仍在跑的旧回收前面下发。提前返回（status
+	// 缺失、getLease 失败等）同样由 defer 覆盖；节点至多一次回执，不会有
 	// 第二条结果。全量回收的回执不携带资源列表，按租约解除全部登记。
-	switch msg.Op {
-	case proto.ReclaimRevalidate, "clear":
-		g.unregisterReclaimInFlight(msg.Device, msg.Resources)
-	default:
-		if len(msg.Resources) == 0 {
-			g.unregisterLeaseReclaimInFlight(msg.Device, msg.LeaseID)
-		} else {
+	defer func() {
+		switch msg.Op {
+		case proto.ReclaimRevalidate, "clear":
 			g.unregisterReclaimInFlight(msg.Device, msg.Resources)
+		default:
+			if len(msg.Resources) == 0 {
+				g.unregisterLeaseReclaimInFlight(msg.Device, msg.LeaseID)
+			} else {
+				g.unregisterReclaimInFlight(msg.Device, msg.Resources)
+			}
 		}
-	}
+	}()
 	// 中止调用的真实终态先落库：aru call result 与回收证据据此看到 FAILED，
 	// 不依赖可能已丢失的单独 call_result（结果丢失后会被误定 LOST）。
 	if msg.AbortedResult != nil {
