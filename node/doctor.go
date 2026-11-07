@@ -72,14 +72,16 @@ func Doctor(desktopBin string) (*DoctorReport, error) {
 	if snap.Status != proto.DeviceOnline {
 		rep.OK = false
 		rep.Permission = snap.Status
-		if snap.Status == proto.DeviceToolUnavailable && strings.Contains(snap.Reason, "upstream temporary accessibility surface read failure") {
+		if snap.Status == proto.DevicePermissionMissing && strings.Contains(snap.Reason, "authorization does not match") {
+			rep.Fixes = append(rep.Fixes, "authorization does not match the current program; the privacy toggle may show enabled while remaining ineffective; grant accessibility and screen recording to aru-node and agent-desktop, see docs/deploy.md")
+		} else if snap.Status == proto.DeviceToolUnavailable && strings.Contains(snap.Reason, "upstream temporary accessibility surface read failure") {
 			rep.Fixes = append(rep.Fixes, "agent-desktop had a temporary upstream accessibility surface read failure; wait for the application to finish updating its accessibility surfaces and let the next health check run (do not reauthorize)")
 		} else if snap.Status == proto.DeviceToolUnavailable {
 			rep.Fixes = append(rep.Fixes, "check agent-desktop availability ("+snap.Reason+")")
 		} else if snap.Reason != "" {
-			rep.Fixes = append(rep.Fixes, "grant accessibility and screen recording to "+path+" ("+snap.Reason+")")
+			rep.Fixes = append(rep.Fixes, "grant accessibility and screen recording to aru-node and "+path+" ("+snap.Reason+")")
 		} else {
-			rep.Fixes = append(rep.Fixes, "grant accessibility and screen recording to "+path)
+			rep.Fixes = append(rep.Fixes, "grant accessibility and screen recording to aru-node and "+path)
 		}
 		return rep, nil
 	}

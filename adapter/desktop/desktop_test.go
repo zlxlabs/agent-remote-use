@@ -495,11 +495,12 @@ func TestHealthSurfaceReadFailureClassification(t *testing.T) {
 		t.Fatal(err)
 	}
 	cases := []struct {
-		name, output, wantCode string
+		name, output, wantCode, wantMsg string
 	}{
-		{"safe surface read failure", string(fixture), proto.TOOL_UNAVAILABLE},
-		{"surface read without safe retry", `{"error":{"code":"PERM_DENIED","details":{"kind":"surface_read"}}}`, proto.PERMISSION_MISSING},
-		{"ordinary permission denial", `{"error":{"code":"PERM_DENIED"}}`, proto.PERMISSION_MISSING},
+		{"ax_error -25211", string(fixture), proto.PERMISSION_MISSING, "docs/deploy.md"},
+		{"other surface read with safe retry", `{"error":{"code":"PERM_DENIED","details":{"kind":"surface_read","ax_error":-25204},"disposition":{"retry":"safe"}}}`, proto.TOOL_UNAVAILABLE, "temporary accessibility surface read failure"},
+		{"surface read without safe retry", `{"error":{"code":"PERM_DENIED","details":{"kind":"surface_read"}}}`, proto.PERMISSION_MISSING, "PERM_DENIED"},
+		{"ordinary permission denial", `{"error":{"code":"PERM_DENIED"}}`, proto.PERMISSION_MISSING, "PERM_DENIED"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -514,8 +515,12 @@ func TestHealthSurfaceReadFailureClassification(t *testing.T) {
 					return []byte(tc.output), errors.New("exit status 1")
 				},
 			}
-			if err := a.Health(); !proto.Is(err, tc.wantCode) {
+			err := a.Health()
+			if !proto.Is(err, tc.wantCode) {
 				t.Fatalf("Health error = %v, want %s", err, tc.wantCode)
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.wantMsg) {
+				t.Fatalf("Health error = %v, want substring %q", err, tc.wantMsg)
 			}
 			if calls != 1 {
 				t.Fatalf("health probe calls = %d, want 1", calls)

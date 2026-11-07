@@ -63,7 +63,7 @@ func TestDesktopHealthFailureAllowsBrowserOnly(t *testing.T) {
 			_, _ = nodeCmd.Process.Wait()
 		}
 	})
-	waitCLIStatus(t, gwURL, admin, "mac1", "tool_unavailable")
+	waitCLIStatus(t, gwURL, admin, "mac1", "permission_missing")
 
 	var status struct {
 		Devices []struct {
@@ -76,8 +76,8 @@ func TestDesktopHealthFailureAllowsBrowserOnly(t *testing.T) {
 	if err := json.Unmarshal(statusRaw, &status); err != nil {
 		t.Fatalf("decode aru status %s: %v", statusRaw, err)
 	}
-	if len(status.Devices) != 1 || status.Devices[0].Name != "mac1" || status.Devices[0].Status != "tool_unavailable" || !status.Devices[0].DesktopOnly {
-		t.Fatalf("aru status device = %+v, want tool_unavailable and desktop_only=true", status.Devices)
+	if len(status.Devices) != 1 || status.Devices[0].Name != "mac1" || status.Devices[0].Status != "permission_missing" || !status.Devices[0].DesktopOnly {
+		t.Fatalf("aru status device = %+v, want permission_missing and desktop_only=true", status.Devices)
 	}
 
 	browserLease, _ := selectorE2ELease(t, gwURL, agent.Token, "--device", "mac1", "--browser", "work")
@@ -145,7 +145,7 @@ func TestDesktopHealthFailureAllowsBrowserOnly(t *testing.T) {
 	if err := os.WriteFile(failHealth, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	waitCLIStatus(t, gwURL, admin, "mac1", "tool_unavailable")
+	waitCLIStatus(t, gwURL, admin, "mac1", "permission_missing")
 	browserCall = runCLI(t, aruBin, "call", "--lease", browserLease, "--resource", "browser:work", "--tool", "snapshot",
 		"--params", `{}`, "--call-id", "c_resource_gate_browser_after_transition",
 		"--gateway", gwURL, "--token", agent.Token)
