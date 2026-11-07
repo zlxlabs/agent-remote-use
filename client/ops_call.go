@@ -12,6 +12,13 @@ import (
 // 否则客户端会先超时，拿不到网关对超时调用返回的 RESULT_UNKNOWN。
 const callHTTPTimeout = proto.MaxCallTimeout + 30*time.Second
 
+// call 与 call result 的响应（首次响应、重复提交、call result 三者同一投影）：
+// 正常时 result 是工具结果原文；大结果引用不展开时响应顶层另带两个字段——
+// result_file 是被引用的结果文件 ID（可用 file get 读取），result_error 是
+// 原因：too_large（结果超过 WS 单条上限 16 MiB）或 NOT_FOUND / INTERNAL
+// （结果文件丢失、读失败）。这两种情况 call status 都保持工具的真实终态，
+// 不把交付问题报成调用失败。
+
 func init() {
 	Register(Op{
 		Name: "call",
