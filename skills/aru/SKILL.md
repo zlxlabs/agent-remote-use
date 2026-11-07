@@ -67,7 +67,7 @@ aru file get <文件ID> --out <本地输出文件>
 aru exec --gateway "$ARU_GATEWAY" --token "$ARU_TOKEN" --lease "$ARU_LEASE" -- <程序及参数>
 ```
 
-Windows 上可用 `cmd /c start "" <程序>` 启动 GUI 程序；该进程可在 `exec` 调用返回后继续运行，直到租约回收。回收会终止租约内仍归属该进程组/Job 的进程；软件安装本身不会自动回滚。
+Windows 上可用 `cmd /c start "" <程序>` 启动 GUI 程序；该进程可在 `exec` 调用返回后继续运行，直到租约回收。回收会终止租约内仍归属该进程组/Job 的进程；软件安装本身不会自动回滚。`stdio_truncated=true` 表示输出不完整（主进程已退出但管道未读到 EOF 被强收）；`exit_code` 仍是进程退出码。
 
 ## 操作桌面
 先列窗口，使用返回的窗口 ID 和实际窗口信息定位目标；不要猜品牌名。`--app` 必须使用系统返回的应用显示名。优先使用窗口列表给出的精确窗口标识；若上游明确提供窗口标题或 bundle ID，使用原值，不自行推测。
