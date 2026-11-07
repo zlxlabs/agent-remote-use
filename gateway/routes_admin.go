@@ -110,10 +110,16 @@ func handleDeviceClear(g *Gateway, _ *identity, w http.ResponseWriter, r *http.R
 	pending := []map[string]any{}
 	skipped := []map[string]any{}
 	for _, name := range names {
-		targets, deferred, available, err := g.clearTargetsForDevice(name)
+		targets, deferred, inflight, available, err := g.clearTargetsForDevice(name)
 		if err != nil {
 			writeErr(w, err)
 			return
+		}
+		if len(inflight) > 0 {
+			// 回收/重验在飞的资源不得重复下发，等节点回执决定去向。
+			skipped = append(skipped, map[string]any{
+				"device": name, "reason": "reclaim in progress", "resources": inflight,
+			})
 		}
 		var dev *deviceRow
 		if len(deferred) > 0 || !available {
