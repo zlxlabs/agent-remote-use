@@ -13,3 +13,10 @@
 - **本段结论**：单元 1（commit 44be03d）：proto 新增 `LeaseEnded`，`dispatchClearWithOp` 按租约分组、每组独立 ReclaimID 与 `LeaseEnded`（`released_at` 非空即 true；租约行查不到按 false 安全侧处理并留日志），`TestClearDispatchGroupsTargetsByLease` 先红（旧代码单帧，第二帧读取超时）后绿，gateway 包全绿（43.7s）。单元 2：`finishLeaseReclaim`（终止归属进程→删目录）从 `runReclaim` 抽出，`runClear` 仅在 `LeaseEnded=true && LeaseID!=""` 时补完，node 包 4 个新测试（补完成功/终止失败隔离保留目录/未结束保留目录/linux 真进程组终止）先红后绿，node 包全绿。
 - **关键决策与已否决方案**：否决「revalidate 不带 LeaseEnded」——重验与 clear 走同一 `dispatchClearWithOp`/`runClear`，统一带标记才不产生两套语义；已验证重验场景（全量回收后 draining）目录早已删除，补完步骤幂等（lease.json 与目录已不存在时 terminate/RemoveAll 均返回 nil）。否决「租约行查不到时视为已结束」——删目录是危险方向，未知事实落在不删的安全侧。
 - **下一步唯一动作**：写 cmd/aru 真实二进制端到端（注入 lease.json 归属失败→隔离保留目录→修复后 clear 补完、目录消失、资源可再申请），然后全量 `make lint test`。
+
+## 第 3 段
+
+- **当前阶段**：验证与收尾。
+- **本段结论**：E2E `TestE2EClearCompletesFailedReclaim` 一次绿（真实网关+节点：归属失败→隔离且目录保留→修复后 clear 补完，目录消失、资源可再申且 ID 不同）。全量 `make lint` exit 0、`make test`（-race 全仓）exit 0。docs/deploy.md 半句经范围申请 seq=1 批准后落地（commit 5beca51）。`card_scope_check.py` 绿：8 个变更文件均匹配声明 glob。手工注入红验按注入约束留给验收预检机械执行（测试先行红证据已采集：网关旧构造单帧→读帧超时 Fatalf；节点三个 LeaseEnded 用例对旧代码目录未删/未隔离/进程存活 Fatalf）。
+- **关键决策与已否决方案**：新测试放同包新文件 `node/reclaim_clear_test.go` 而非塞进 reclaim_test.go——file-size 闸拦截（882>800），按闸建议改同包兄弟文件，scope 内 `node/reclaim_*.go` 已覆盖。
+- **下一步唯一动作**：推送分支、开 PR、写 report.md 收尾。
