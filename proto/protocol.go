@@ -8,7 +8,7 @@ import (
 )
 
 const (
-	ProtocolVersion = "3"
+	ProtocolVersion = "4"
 	MaxWSMessage    = 16 << 20
 
 	DeviceOnline          = "online"
