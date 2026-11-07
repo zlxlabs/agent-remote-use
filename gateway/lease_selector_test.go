@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/zlxlabs/agent-remote-use/lease"
 	"github.com/zlxlabs/agent-remote-use/proto"
@@ -214,5 +215,161 @@ func TestSelectorRequestValidation(t *testing.T) {
 	}
 	if platform != "windows" || tags != "vm,ci" {
 		t.Fatalf("device meta platform=%q tags=%q want windows vm,ci", platform, tags)
+	}
+}
+
+func activeLeaseIDs(t *testing.T, h *harness) []string {
+	t.Helper()
+	rows, err := h.g.db.Query(`SELECT id FROM leases WHERE released_at IS NULL AND reclaim_pending_at IS NULL ORDER BY id`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return ids
+}
+
+func twoWindowsEchoNodes(t *testing.T) *harness {
+	t.Helper()
+	h := startGateway(t)
+	tok1 := addDeviceTags(t, h, "win1", "windows", []string{"vm"})
+	tok2 := addDeviceTags(t, h, "win2", "windows", []string{"vm"})
+	dialDeclaredNode(t, h, "win1", tok1, map[string]string{"echo": "echo"})
+	dialDeclaredNode(t, h, "win2", tok2, map[string]string{"echo": "echo"})
+	waitStatus(t, h, h.admin, "win1", proto.DeviceOnline)
+	waitStatus(t, h, h.admin, "win2", proto.DeviceOnline)
+	return h
+}
+
+// TestQueueMultiCandidateSecondFreesFirst 锁死 #45：两个候选都忙、第二台先空时
+// 同一等待请求拿到第二台；随后第一台空不会再授第二个租约；队列只有一条目。
+// 改回 busyDevs[0] 或按设备复制条目会红。
+func TestQueueMultiCandidateSecondFreesFirst(t *testing.T) {
+	h := twoWindowsEchoNodes(t)
+	h1 := h.createAgent(t, "win1:echo", "win2:echo")
+	h2 := h.createAgent(t, "win1:echo", "win2:echo")
+	waiter := h.createAgent(t, "win1:echo", "win2:echo")
+	l1 := leaseIDFrom(t, acquireBody(t, h, h1, map[string]any{"device": "win1", "resources": []string{"echo"}}, http.StatusOK))
+	l2 := leaseIDFrom(t, acquireBody(t, h, h2, map[string]any{"device": "win2", "resources": []string{"echo"}}, http.StatusOK))
+	done := make(chan []byte, 1)
+	go func() {
+		done <- postAcquire(t, h.url, waiter, map[string]any{"platform": "windows", "resources": []string{"echo"}, "wait_seconds": 20})
+	}()
+	waitFor(t, "waiter queued once", func() bool {
+		h.g.mu.Lock()
+		defer h.g.mu.Unlock()
+		return len(h.g.queue) == 1
+	})
+	h.do(t, h2, "POST", "/v1/leases/release", map[string]string{"lease_id": l2}, http.StatusOK)
+	var raw []byte
+	select {
+	case raw = <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("waiter did not get a lease after win2 released")
+	}
+	if got := deviceFrom(t, raw); got != "win2" {
+		t.Fatalf("second-free-first device=%s want win2 (%s)", got, raw)
+	}
+	waiterID := leaseIDFrom(t, raw)
+	h.do(t, h1, "POST", "/v1/leases/release", map[string]string{"lease_id": l1}, http.StatusOK)
+	waitFor(t, "win1 reclaimed, still one waiter lease", func() bool {
+		var n int
+		if err := h.g.db.QueryRow(`SELECT COUNT(1) FROM resource_states WHERE device = 'win1' AND resource = 'echo'`).Scan(&n); err != nil {
+			return false
+		}
+		return n == 0 && len(activeLeaseIDs(t, h)) == 1
+	})
+	if ids := activeLeaseIDs(t, h); len(ids) != 1 || ids[0] != waiterID {
+		t.Fatalf("after win1 freed active=%v want only %s", ids, waiterID)
+	}
+}
+
+// TestQueueMultiCandidateFairnessOnIntersection 锁死交集 FIFO：桌面等待挡住
+// 其候选设备上后到的浏览器；不相交设备照常并行。改坏 queuedWantsLocked
+// 不按候选集合过滤、或 pump 越过未满足的较早请求会红。
+func TestQueueMultiCandidateFairnessOnIntersection(t *testing.T) {
+	h := startGateway(t)
+	adapters := map[string]string{"desktop": "desktop", "browser:work": "webbridge", "browser:personal": "webbridge", "echo": "echo"}
+	tok1 := addDeviceTags(t, h, "win1", "windows", []string{"vm"})
+	tok2 := addDeviceTags(t, h, "win2", "windows", []string{"vm"})
+	tok3 := addDeviceTags(t, h, "mac1", "darwin", []string{"ci"})
+	dialDeclaredNode(t, h, "win1", tok1, adapters)
+	dialDeclaredNode(t, h, "win2", tok2, adapters)
+	dialDeclaredNode(t, h, "mac1", tok3, adapters)
+	for _, name := range []string{"win1", "win2", "mac1"} {
+		waitStatus(t, h, h.admin, name, proto.DeviceOnline)
+	}
+	grant := []string{
+		"win1:desktop", "win1:browser:work", "win1:browser:personal", "win1:echo",
+		"win2:desktop", "win2:browser:work", "win2:browser:personal", "win2:echo",
+		"mac1:desktop", "mac1:browser:work", "mac1:browser:personal", "mac1:echo",
+	}
+	h1 := h.createAgent(t, grant...)
+	h2 := h.createAgent(t, grant...)
+	desk := h.createAgent(t, grant...)
+	browse := h.createAgent(t, grant...)
+	acquireBody(t, h, h1, map[string]any{"device": "win1", "resources": []string{"browser:work"}}, http.StatusOK)
+	acquireBody(t, h, h2, map[string]any{"device": "win2", "resources": []string{"browser:work"}}, http.StatusOK)
+	go func() {
+		postAcquire(t, h.url, desk, map[string]any{"platform": "windows", "resources": []string{"desktop"}, "wait_seconds": 20})
+	}()
+	waitFor(t, "desktop waiter queued", func() bool {
+		h.g.mu.Lock()
+		defer h.g.mu.Unlock()
+		return len(h.g.queue) == 1
+	})
+	raw := selectorAcquire(t, h, browse, map[string]any{"device": "win2", "resources": []string{"browser:personal"}}, http.StatusConflict)
+	if code := errCode(t, raw); code != proto.BUSY {
+		t.Fatalf("browser on intersecting win2 jumped queued desktop want BUSY got %s (%s)", code, raw)
+	}
+	raw = selectorAcquire(t, h, browse, map[string]any{"device": "mac1", "resources": []string{"echo"}}, http.StatusOK)
+	if got := deviceFrom(t, raw); got != "mac1" {
+		t.Fatalf("disjoint mac1 got %s want mac1", got)
+	}
+}
+
+// TestQueueUnauthorizedDeviceNotCandidate 锁死未授权设备不进候选：win2 空闲
+// 但令牌只有 win1 时，--wait 不得拿到 win2。改坏授权过滤会红。
+func TestQueueUnauthorizedDeviceNotCandidate(t *testing.T) {
+	h := twoWindowsEchoNodes(t)
+	holder := h.createAgent(t, "win1:echo", "win2:echo")
+	other := h.createAgent(t, "win1:echo", "win2:echo")
+	limited := h.createAgent(t, "win1:echo")
+	acquireBody(t, h, holder, map[string]any{"device": "win1", "resources": []string{"echo"}}, http.StatusOK)
+	l2 := leaseIDFrom(t, acquireBody(t, h, other, map[string]any{"device": "win2", "resources": []string{"echo"}}, http.StatusOK))
+	done := make(chan []byte, 1)
+	go func() {
+		done <- postAcquire(t, h.url, limited, map[string]any{"platform": "windows", "resources": []string{"echo"}, "wait_seconds": 20})
+	}()
+	waitFor(t, "limited waiter queued", func() bool {
+		h.g.mu.Lock()
+		defer h.g.mu.Unlock()
+		return len(h.g.queue) == 1
+	})
+	h.do(t, other, "POST", "/v1/leases/release", map[string]string{"lease_id": l2}, http.StatusOK)
+	waitFor(t, "win2 reclaimed, limited still queued", func() bool {
+		h.g.mu.Lock()
+		q := len(h.g.queue)
+		h.g.mu.Unlock()
+		var n int
+		if err := h.g.db.QueryRow(`SELECT COUNT(1) FROM resource_states WHERE device = 'win2' AND resource = 'echo'`).Scan(&n); err != nil {
+			return false
+		}
+		return q == 1 && n == 0
+	})
+	select {
+	case raw := <-done:
+		t.Fatalf("limited waiter granted %s; unauthorized win2 must not be a candidate", raw)
+	default:
 	}
 }

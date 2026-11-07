@@ -159,8 +159,19 @@ func handleLeaseAcquire(g *Gateway, id *identity, w http.ResponseWriter, r *http
 	}
 	// 按名字序找第一台可立即授予的设备；一次申请只限一台，跨设备申请多个租约。
 	var busyDevs []deviceRow
+	var frozen []string
 	var busyReason, unavailable error
 	for _, dev := range authorized {
+		allDecl := true
+		for _, resource := range wants {
+			if !g.resourceDeclaredLocked(dev.Name, resource) {
+				allDecl = false
+				break
+			}
+		}
+		if allDecl && dev.Status != proto.DeviceDisabled {
+			frozen = append(frozen, dev.Name)
+		}
 		var grantErr error
 		for _, resource := range wants {
 			if err := g.grantAllowsResource(&dev, resource); err != nil {
@@ -234,8 +245,9 @@ func handleLeaseAcquire(g *Gateway, id *identity, w http.ResponseWriter, r *http
 		writeErr(w, busyReason)
 		return
 	}
-	// 排队语义是设备级 FIFO 队列，一次申请只限一台：排到第一台忙的设备。
+	// 一个请求一个条目：候选在入队时按选择器+授权+已上报资源冻结。
 	entry := &queueEntry{
+		devices:  frozen,
 		device:   busyDevs[0].Name,
 		tokenID:  id.tokenID,
 		wants:    wants,
