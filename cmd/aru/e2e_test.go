@@ -17,6 +17,48 @@ import (
 
 var aruBin string
 
+// fakeDesktopBin 写一个只应答 list-windows 的假 agent-desktop（响应形状
+// 与真实上游一致）：节点 --desktop-bin 挂上后 hello 才声明 desktop，
+// 授予谓词才放行 desktop 资源（#17）。不被真实调用，仅做互斥锁。
+func fakeDesktopBin(t *testing.T) string {
+	t.Helper()
+	bin := filepath.Join(t.TempDir(), "agent-desktop")
+	script := "#!/bin/sh\n" +
+		"if [ \"$1\" = \"list-windows\" ]; then echo '{\"command\":\"list-windows\",\"data\":[{\"id\":\"1\",\"title\":\"Synthetic title\",\"app_name\":\"Synthetic app\",\"pid\":1,\"bounds\":{},\"is_focused\":false,\"visible\":true,\"accessible\":true,\"process_instance\":\"synthetic-process\"}],\"ok\":true,\"version\":\"1.0.2\"}'; exit 0; fi\n" +
+		"exit 1\n"
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return bin
+}
+
+// writeWebbridgeProfiles 写 webbridge.json（上游为仓内 fake_webbridge），
+// 让节点 hello 声明 browser:<name> 资源（#17 授予谓词消费真实声明）。
+func writeWebbridgeProfiles(t *testing.T, nodeDir string, names ...string) {
+	t.Helper()
+	fake := filepath.Join(t.TempDir(), "fake-webbridge")
+	if out, err := exec.Command("go", "build", "-o", fake, "../../testdata/fake_webbridge").CombinedOutput(); err != nil {
+		t.Fatalf("build fake WebBridge: %v\n%s", err, out)
+	}
+	type profile struct {
+		Name    string `json:"name"`
+		Command string `json:"command"`
+	}
+	profiles := make([]profile, 0, len(names))
+	for _, n := range names {
+		profiles = append(profiles, profile{Name: n, Command: fake})
+	}
+	config, err := json.Marshal(struct {
+		Profiles any `json:"profiles"`
+	}{Profiles: profiles})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(nodeDir, "webbridge.json"), config, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestMain(m *testing.M) {
 	os.Exit(testMain(m))
 }

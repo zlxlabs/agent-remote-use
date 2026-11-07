@@ -33,7 +33,8 @@ func execE2EEnv(t *testing.T) (string, string, string, string) {
 	nodeDir := t.TempDir()
 	nd := exec.Command(aruBin, "node", "run",
 		"--gateway", gwURL, "--token", mustDeviceToken(t, gwURL, admin, "mac1"),
-		"--device", "mac1", "--data-dir", nodeDir, "--allow-exec")
+		"--device", "mac1", "--data-dir", nodeDir, "--allow-exec",
+		"--desktop-bin", fakeDesktopBin(t))
 	startAndWait(t, nd, "connected boot_id=")
 	waitCLIStatus(t, gwURL, admin, "mac1", "online")
 	return gwURL, execAgent, noCapAgent, nodeDir

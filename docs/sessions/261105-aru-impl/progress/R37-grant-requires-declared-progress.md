@@ -11,3 +11,9 @@
 - **本段结论**：`grantAllowsResource`（声明检查+状态闸）落在 gateway/device_status.go；acquire/extend/queue 出队三路径共用。新增四个真实入口红测试（lease_grant_declared_test.go）全绿；25 个借虚构资源的老夹具已修（harness.declareResources 或 dialDeclaredNode 真实 hello 帧）。gateway `-race` 全绿。
 - **关键决策与已否决方案**：老测试修夹具用 declareResources（声明形状过 validateResourceAdapters 校验）而非真实连接——互斥/回收矩阵测试不需要节点进程，真实 hello 帧保留给授予路径新测试与改资源集的用例。
 - **下一步唯一动作**：修 cmd/aru e2e 夹具（--desktop-bin / webbridge.json），改 gateway/ws.go 发布顺序（scope seq=1），红验注入。
+
+## 第三段
+- **当前阶段**：implementing——ws.go 发布顺序已改（scope seq=1 批准），cmd/aru 夹具已改，待跑 cmd/aru e2e。
+- **本段结论**：scope-wait seq=1 批准 gateway/ws.go；声明发布提前到 setDeviceStatus 之前，online 可见即声明可见。cmd/aru 修复：exec/mcp/lease_e2e/lease_selector/file 的节点加 --desktop-bin 假桌面或 webbridge.json（fake_webbridge，同 webbridge_e2e 模式，进程组 kill 清理）。
+- **关键决策与已否决方案**：假桌面 bin 应答 list-windows 返回一条合成窗口（防 health 空列表判不健康）；否决 lease_e2e 用 ego 声明 browser——slot 形状与测试申请的 browser:work 不符。
+- **下一步唯一动作**：跑 cmd/aru 全量 e2e，修剩余红。
