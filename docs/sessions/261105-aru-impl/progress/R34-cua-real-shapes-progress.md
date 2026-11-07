@@ -59,3 +59,18 @@
 - 关键决策与已否决方案：status 只列异常状态资源（available 不出现），
   「归还成功」的 e2e 判据改为行为验收——同一设备能再次申请 desktop。
 - 下一步唯一动作：docs/deploy.md 与 skills/aru/SKILL.md 文档两处。
+
+## 2026-11-07 部署与技能文档
+
+- 当前阶段：documenting
+- 本段结论：docs/deploy.md 新增「cua-driver 桌面后端（可选）」节（Mac 安装
+  固定版本 tar.gz、checksums 核对、ditto/codesign/lsregister、telemetry
+  disable、permissions grant/status、cua.json 接入与回退；Windows 引用上游
+  文档并注明未实测）。skills/aru/SKILL.md 在「操作桌面」下补 cua 要点
+  （markdown 树与 `<snapshot_id>:<行号>` token、tree_format elements、
+  unverifiable 必须读回确认、后台组合键拒绝且不自动切前台、type_text 插入
+  光标处、平台参数差异）。decl.go 陈旧的录制文件指引改指新位置。lint/test
+  全绿。
+- 关键决策与已否决方案：Mac 包内二进制路径无法在本环境解包核实（下载超
+  时），文档写「以 tar -tZf 看到的包内布局为准」，不虚构精确路径。
+- 下一步唯一动作：收尾全量 make lint test、scope/budget 检查、写报告。
