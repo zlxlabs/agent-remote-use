@@ -13,3 +13,10 @@
 - 本段结论：骨架+失败测试 `3b19c47`（8 个测试全红且为断言失败）；实现 `e97b70b` 后 `adapter/ego` 与全量 `go test -race -count=1 ./...`、`make lint` 绿。三处最小注入红验（真修复已提交后改判据行、只还原该行）：① `OpenSlots` 槽数谓词改字面量 1 → `slot_test.go:89: slots=2 opened [browser:work#1]`；② space 注入改空串 → prefix 测试与 `slot_test.go:127` 期望-实际对比红；③ monitor 通知改 `resourceName(0)` → `slot_test.go:332: lost notifications=map[browser:work#1:L1:true browser:work#1:L2:true]`。还原后复绿。
 - 关键决策与已否决方案：`slotState{callMu, leaseID}` 每槽一把串行锁、共享 `calls` 表供跨槽 CancelCall；归还按「清空间（listTaskSpaces→finish→确认）→ 最后持有者才关实例」两段；slots=1 与今天路径逐字保持（Browser.close+杀树）。容器内 `go build` VCS stamping 失败为环境继承红，`make lint`/`make test` 在本机 docker 下绿。否决了在 `Invoke` 里加槽参数（会改 node 调用链）——以 Slot 包装转发。
 - 下一步唯一动作：节点注册 Slot、e2e 测试与文档。
+
+## 2026-11-07 节点注册与 e2e
+
+- 当前阶段：implementing
+- 本段结论：`attachEgo` 改为登记 `OpenSlots` 的槽对象（slots=1 也走 Slot 包装，resource 不变）；`node/adapter_ego_test.go` 类型断言从 `*ego.Adapter` 改为 `*ego.Slot`（注册结构变化的必然结果，与 R31 WebBridge 同理）。新增 `cmd/aru/ego_slots_e2e_test.go` 两个端到端：两租约并发共享单实例、各自 `aru.space`、归还逐槽清空间、最后归还关实例；超时只杀客户端、杀实例后两槽 quarantined。`./node/ ./cmd/aru/` `-count=1` 绿。
+- 关键决策与已否决方案：e2e 令牌额外授权裸 `browser:work` 以对齐 webbridge slots e2e 的 NOT_FOUND 断言（白名单先于资源存在性检查，否则 UNAUTHORIZED）；fake_cli.sh 新增 `EGO_CLI_STDIN_LOG`（append 全部调用脚本）与 `EGO_FAKE_SPACES`（空间目录文件）+ `EGO_CLEAN_FAIL` 注入，均在未设 env 时无行为变化。
+- 下一步唯一动作：文档（deploy.md、SKILL.md）与收尾。
