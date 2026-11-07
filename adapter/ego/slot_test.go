@@ -37,7 +37,6 @@ func readEgoPID(path string) (int, error) {
 	return strconv.Atoi(string(b))
 }
 
-// invokeScript runs one successful run_script call on a slot.
 func invokeScript(t *testing.T, slot *Slot, leaseID, dispatchID, script string) {
 	t.Helper()
 	params, _ := json.Marshal(Params{Script: script})
@@ -201,7 +200,9 @@ func TestSlotReleaseFinishesOnlyOwnSpaces(t *testing.T) {
 				t.Fatalf("spaces after slot#1 release=%q", left)
 			}
 			stdin := readTestFile(t, paths.cliStdin)
-			if !contains(stdin, "listTaskSpaces()") || !contains(stdin, "aru-L1") || contains(stdin, "aru-L2") {
+			// 上游 ego-browser skill v2.2.0：finish() 必须 await 到 resolve 才算结束，
+			// 清理脚本必须是被 await 的结束调用。
+			if !contains(stdin, "listTaskSpaces()") || !contains(stdin, "await (await taskSpace(") || !contains(stdin, ".finish(") || !contains(stdin, "aru-L1") || contains(stdin, "aru-L2") {
 				t.Fatalf("cleanup script stdin=%q", stdin)
 			}
 			if !processAlive(pid) {

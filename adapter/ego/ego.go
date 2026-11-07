@@ -266,7 +266,7 @@ func (a *Adapter) invokeSlot(i int, tool string, raw []byte) ([]byte, error) {
 	result, runErr := a.runCLI(ctx, in, p)
 	ctxErr := ctx.Err()
 	if ctxErr != nil {
-		if a.slotCount() == 1 { // 超时/取消终止实例是 slots=1 旧行为；多槽只杀本次 CLI，空间归还时清。
+		if a.slotCount() == 1 { // slots=1 旧行为；多槽超时只杀本次 CLI，空间归还时清。
 			if err := a.stopInstance(); err != nil {
 				return nil, proto.NewError(proto.TOOL_UNAVAILABLE, "ego instance termination failed: "+err.Error())
 			}
@@ -579,7 +579,7 @@ func (a *Adapter) CleanupSession(leaseID, resource string) error {
 func (a *Adapter) finishLeaseSpaces(leaseID string) error {
 	script := "const prefix = " + strconvQuote("aru-"+leaseID) + ";\n" +
 		"for (const s of await listTaskSpaces()) { const n = (s && typeof s === 'object') ? s.name : s;\n" +
-		"  if (typeof n === 'string' && n.startsWith(prefix)) { (await taskSpace(n)).finish({keep: []}); } }\n" +
+		"  if (typeof n === 'string' && n.startsWith(prefix)) { await (await taskSpace(n)).finish({ keep: [] }); } }\n" +
 		"for (const s of await listTaskSpaces()) { const n = (s && typeof s === 'object') ? s.name : s;\n" +
 		"  if (typeof n === 'string' && n.startsWith(prefix)) { throw new Error('task space ' + n + ' still exists'); } }\n"
 	ctx, cancel := context.WithTimeout(context.Background(), closeTimeout)
