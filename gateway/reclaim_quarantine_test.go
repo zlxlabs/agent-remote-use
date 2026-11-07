@@ -18,6 +18,7 @@ func TestRevalidateSkipsResourceWithPendingReclaimLease(t *testing.T) {
 	h := startGateway(t)
 	h.addDevice(t, "mac1")
 	setOnline(t, h, "mac1")
+	h.declareResources(t, "mac1", "desktop")
 	a := h.createAgent(t, "mac1:desktop")
 	leaseID := leaseIDFrom(t, acquireBody(t, h, a, map[string]any{
 		"device": "mac1", "resource": "desktop",
@@ -106,6 +107,7 @@ func TestRevalidateResultCannotClearQuarantine(t *testing.T) {
 	defer conn.Close(websocket.StatusNormalClosure, "")
 	hello, err := json.Marshal(proto.WSMessage{
 		Type: "hello", ProtocolVersion: proto.ProtocolVersion, Device: "mac1", BootID: "boot_quarantine",
+		ResourceAdapters: map[string]string{"desktop": "desktop"},
 	})
 	if err != nil {
 		t.Fatal(err)

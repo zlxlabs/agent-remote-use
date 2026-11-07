@@ -79,6 +79,7 @@ func TestAcquireNotBlockedByPeerWrite(t *testing.T) {
 		if err := h.g.setDeviceStatus(name, proto.DeviceOnline, "1", "boot_test"); err != nil {
 			t.Fatal(err)
 		}
+		h.declareResources(t, name, "echo")
 	}
 	ag := h.createAgent(t, "a:echo", "b:echo")
 	en, bl := make(chan struct{}, 1), make(chan struct{})
@@ -136,6 +137,7 @@ func TestAgentResourceWhitelist(t *testing.T) {
 	if err := h.g.setDeviceStatus("mac1", proto.DeviceOnline, "1", "boot_test"); err != nil {
 		t.Fatal(err)
 	}
+	h.declareResources(t, "mac1", "echo")
 	h.do(t, allowed, "POST", "/v1/leases", map[string]string{"device": "mac1", "resource": "echo"}, 200)
 	denied := h.do(t, allowed, "POST", "/v1/leases", map[string]string{"device": "mac2", "resource": "echo"}, http.StatusUnauthorized)
 	var deniedErr proto.Error
@@ -173,6 +175,7 @@ func TestAgentResourceWhitelist(t *testing.T) {
 		t.Fatal(err)
 	}
 	cuaTok := create("mac-studio:desktop:cua")
+	h.declareResources(t, "mac-studio", "desktop:cua")
 	h.do(t, cuaTok, "POST", "/v1/leases", map[string]string{"device": "mac-studio", "resource": "desktop:cua"}, 200)
 	desktopOnly := create("mac-studio:desktop")
 	deniedCua := h.do(t, desktopOnly, "POST", "/v1/leases", map[string]string{"device": "mac-studio", "resource": "desktop:cua"}, http.StatusUnauthorized)

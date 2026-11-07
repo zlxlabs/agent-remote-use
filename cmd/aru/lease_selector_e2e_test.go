@@ -9,13 +9,14 @@ import (
 	"testing"
 )
 
-// startNodeCLI 启动带回显适配器的节点进程（令牌由 admin device add 产生）。
+// startNodeCLI 启动带回显与假桌面适配器的节点进程（令牌由 admin device add
+// 产生）；desktop 声明供授予谓词放行 desktop 申请（#17）。
 func startNodeCLI(t *testing.T, aruBin, gwURL, token, device string) *exec.Cmd {
 	t.Helper()
 	nodeDir := t.TempDir()
 	nd := exec.Command(aruBin, "node", "run",
 		"--gateway", gwURL, "--token", token, "--device", device,
-		"--data-dir", nodeDir, "--enable-echo")
+		"--data-dir", nodeDir, "--enable-echo", "--desktop-bin", fakeDesktopBin(t))
 	startAndWait(t, nd, "connected boot_id=")
 	return nd
 }

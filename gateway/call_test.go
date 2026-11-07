@@ -263,7 +263,7 @@ func TestCallCancelTerminatesRunningCall(t *testing.T) {
 	n, err := node.New(node.Config{
 		GatewayURL: h.url, Token: nodeTok, Device: "mac1",
 		AllowExec: true, DataDir: t.TempDir(),
-		Adapters:  testInvokersWithDeclarations(h.g, map[string]node.Invoker{"exec": inv}),
+		Adapters:  testInvokersWithDeclarations(h.g, map[string]node.Invoker{"exec": inv, "desktop": nopInvoker{}}),
 		Connected: connected,
 	})
 	if err != nil {

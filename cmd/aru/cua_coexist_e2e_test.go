@@ -42,6 +42,7 @@ func TestCuaDesktopCoexistE2E(t *testing.T) {
 	}
 
 	nodeDir := t.TempDir()
+	writeWebbridgeProfiles(t, nodeDir, "work")
 	cuaCfg, err := json.Marshal(map[string]string{"bin": cuaBin, "version": "0.41.2"})
 	if err != nil {
 		t.Fatal(err)

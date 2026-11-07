@@ -59,12 +59,17 @@ func (g *Gateway) tryGrantLocked(now time.Time, e *queueEntry) (*lease.Lease, er
 		return nil, proto.NewError(proto.BUSY, "queue wait: "+err.Error())
 	}
 	for _, resource := range e.wants {
-		if !g.deviceAllowsResource(dev, resource) {
-			if g.desktopOnly[dev.Name] {
-				return nil, proto.NewError(proto.DEVICE_UNAVAILABLE, "device unavailable for queued resources")
-			}
+		err := g.grantAllowsResource(dev, resource)
+		if err == nil {
+			continue
+		}
+		// 已声明且非 DesktopOnly：拒绝来自设备状态（offline/locked 等），
+		// 状态可能恢复，保持 BUSY 继续等；未声明（声明只在 hello 发布，
+		// 等不来）或 DesktopOnly 属不可恢复，fail fast 出队。
+		if g.resourceDeclaredLocked(dev.Name, resource) && !g.desktopOnly[dev.Name] {
 			return nil, proto.NewError(proto.BUSY, "device offline")
 		}
+		return nil, err
 	}
 	holdings, err := g.loadHoldings()
 	if err != nil {
