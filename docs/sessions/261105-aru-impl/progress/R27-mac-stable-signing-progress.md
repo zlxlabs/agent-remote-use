@@ -27,3 +27,10 @@
 - 本段结论：Mac 节点改为 setup → install → 数据目录软链到已签名 agent-desktop → plist `ARU_BIN` 指向 aru-node → request 两次。写明必须先签名后授权；升级只跑 install。`make lint` 增加 `zsh -n`，无 zsh 时打印 skip。
 - 关键决策与已否决方案：软链允许（TCC 看真实路径）。不把证书放进登录钥匙串或系统域。Linux 不写假 codesign 测试。
 - 下一步唯一动作：红验 `-25211` 分类断言后跑 scope check。
+
+## 2026-11-07 红验与收口
+
+- 当前阶段：implementing
+- 本段结论：`-25211` 改成 `25211` 后表驱动断言红：`want PERMISSION_MISSING` 实际 `TOOL_UNAVAILABLE`。request-permissions 改成 `--grant` 后 e2e 断言红：`actual argv="permissions --grant"`。均只还原刚改的那一行。scope check 通过。
+- 关键决策与已否决方案：红验不用 `git checkout --` 整文件，不用 stash。
+- 下一步唯一动作：写报告、push，不在本进程等 CI。
