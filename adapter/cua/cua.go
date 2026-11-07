@@ -25,6 +25,11 @@ const (
 	// 调用超时一致。杀掉 call 只断开客户端连接，不代表守护进程里的动作已停止，
 	// 因此所有动作 Abortable=false，不能把它当成取消。
 	binTimeout = 60 * time.Second
+	// cleanupConfirmTimeout/cleanupPollInterval 是归还确认的上限与轮询间隔：
+	// end_session 回 session_cleanup_pending 时重试确认的总时长（卡面定 10 秒）
+	// 与两次确认之间的间隔。确认是读取，不是动作重发。
+	cleanupConfirmTimeout = 10 * time.Second
+	cleanupPollInterval   = 500 * time.Millisecond
 )
 
 // paramSpec 是调用方参数的 JSON 类型；enum 非空时值必须取自其中。
@@ -147,6 +152,8 @@ type Adapter struct {
 	cfg     Config
 	DataDir string
 	execer  func(bin string, argv []string) ([]byte, error)
+	now     func() time.Time
+	pause   func(time.Duration)
 }
 
 // New 校验 bin 存在（LoadConfig 已保证绝对路径）；不存在按工具不可用报错，
@@ -159,7 +166,7 @@ func New(cfg Config, dataDir string) (*Adapter, error) {
 	if st.IsDir() {
 		return nil, proto.NewError(proto.TOOL_UNAVAILABLE, "cua-driver binary is a directory: "+cfg.Bin)
 	}
-	return &Adapter{cfg: cfg, DataDir: dataDir}, nil
+	return &Adapter{cfg: cfg, DataDir: dataDir, now: time.Now, pause: time.Sleep}, nil
 }
 
 func (*Adapter) Decl() proto.AdapterDecl { return cuadecl.Declaration }
@@ -491,25 +498,78 @@ func (a *Adapter) run(bin string, argv []string) ([]byte, error) {
 
 // exitError 把非零退出映射到既有 proto 错误码（不新增码）。原始 stderr 既
 // 不进日志也不回给调用方（可能含界面文字或本机路径），只保留退出码、上游
-// 结构化错误码和 stderr 长度。exit 2（位置 JSON 解析失败）与 64（CLI 用法
-// 错误）是调用方参数问题；其余按上游/守护进程不可用处理，不重试。
+// 结构化错误码和 stderr 长度。真机录制形状（testdata/macos-0.41.2/）与映射：
+//
+//   - 退出 1 + {"status":"refused","refusal":{"code","message"},"hint"}：
+//     refusal.code 是 invalid_arguments 或 stale_element_token（调用方参数/
+//     状态问题）→ BAD_REQUEST；其他 refusal.code → TOOL_UNAVAILABLE；
+//   - 退出 1 + 顶层 code 的定位失败（如 window_id_not_found）→ NOT_FOUND；
+//   - 退出 1 + 纯文本 stdout（截图路径不可写等）→ TOOL_UNAVAILABLE，
+//     文本不回给调用方；
+//   - 退出 2（位置 JSON 解析失败，bad_json 录制）、退出 64（CLI 用法）→
+//     BAD_REQUEST。
+//
+// 返回给调用方的错误信息只带上游 code 和 hint，不带 message 原文；日志只见
+// code。不认识的 JSON 形状按通用映射处理，不重试。
 func exitError(err error, stdout []byte, stderrLen int) error {
-	code := -1
+	exitCode := -1
 	var exitErr *exec.ExitError
 	if errors.As(err, &exitErr) {
-		code = exitErr.ExitCode()
+		exitCode = exitErr.ExitCode()
 	}
+	trimmed := bytes.TrimSpace(stdout)
 	var m map[string]json.RawMessage
-	_ = json.Unmarshal(bytes.TrimSpace(stdout), &m)
-	upstream := upstreamErrorCode(m)
-	detail := fmt.Sprintf("cua-driver exit=%d stderr_bytes=%d", code, stderrLen)
-	if upstream != "" {
+	_ = json.Unmarshal(trimmed, &m)
+	if exitCode == 1 && m != nil {
+		if mapped := mapUpstreamFailure(m); mapped != nil {
+			return mapped
+		}
+	}
+	detail := fmt.Sprintf("cua-driver exit=%d stderr_bytes=%d", exitCode, stderrLen)
+	if upstream := upstreamErrorCode(m); upstream != "" {
 		detail += " upstream_code=" + upstream
 	}
-	if code == 2 || code == 64 {
+	if exitCode == 2 || exitCode == 64 {
 		return proto.NewError(proto.BAD_REQUEST, detail)
 	}
 	return proto.NewError(proto.TOOL_UNAVAILABLE, detail)
+}
+
+// mapUpstreamFailure 按真机录制映射退出 1 且 stdout 是 JSON 对象的形状；
+// 形状不认识时返回 nil 走通用映射。session_cleanup_pending 属于归还清理
+// 流程（CleanupSession 自行有界重试确认），万一从调用路径漏出按通用映射
+// 处理。
+func mapUpstreamFailure(m map[string]json.RawMessage) error {
+	var refusal struct {
+		Code string `json:"code"`
+	}
+	if raw, ok := m["refusal"]; ok && json.Unmarshal(raw, &refusal) == nil && refusal.Code != "" {
+		switch refusal.Code {
+		case "invalid_arguments", "stale_element_token":
+			return upstreamFailure(proto.BAD_REQUEST, "refused "+refusal.Code, m)
+		default:
+			return upstreamFailure(proto.TOOL_UNAVAILABLE, "refused "+refusal.Code, m)
+		}
+	}
+	var code string
+	if err := json.Unmarshal(m["code"], &code); err == nil && code != "" {
+		if code == "session_cleanup_pending" {
+			return nil
+		}
+		return upstreamFailure(proto.NOT_FOUND, code, m)
+	}
+	return nil
+}
+
+// upstreamFailure 组装返回给调用方的错误信息：只有上游 code 和 hint，
+// 不带上游 message 原文（可能回显参数名以外的内容）。
+func upstreamFailure(protoCode, upstreamCode string, m map[string]json.RawMessage) error {
+	msg := "cua-driver " + upstreamCode
+	var hint string
+	if json.Unmarshal(m["hint"], &hint) == nil && hint != "" {
+		msg += "; hint: " + hint
+	}
+	return proto.NewError(protoCode, msg)
 }
 
 // Health：`--version` 输出与配置版本一致才算健康；bin 缺失或不可执行在
@@ -526,8 +586,14 @@ func (a *Adapter) Health() error {
 }
 
 // CleanupSession 实现节点回收序列的适配器清理：租约归还时对上游调
-// end_session（幂等）清理该会话，失败如实返回错误，资源按现有机制隔离。
-// 只清理会话，不停止部署方预启动的共享守护进程。
+// end_session（幂等，重复调用只读会话状态，不重发任何动作）清理该会话，
+// 直到退出码 0 且 active:false 才算清理完成。守护进程还有动作未结束时
+// end_session 退出 1 并返回
+// {"code":"session_cleanup_pending","cleanup_complete":false,...}
+// （issue #65 停止语义实测），在 cleanupConfirmTimeout（默认 10 秒）内按
+// cleanupPollInterval 间隔重新调用确认；超时仍未完成返回错误（只带上游
+// code，不带 hint/message），资源按现有机制隔离。只清理会话，不停止部署方
+// 预启动的共享守护进程。时钟与暂停点可注入，测试不真睡。
 func (a *Adapter) CleanupSession(leaseID, resource string) error {
 	if resource != "desktop" {
 		return proto.NewError(proto.BAD_REQUEST, "cua cleanup requires the desktop resource")
@@ -543,6 +609,35 @@ func (a *Adapter) CleanupSession(leaseID, resource string) error {
 	if a.cfg.Socket != "" {
 		argv = append(argv, "--socket", a.cfg.Socket)
 	}
-	_, err = a.run(a.cfg.Bin, argv)
-	return err
+	deadline := a.now().Add(cleanupConfirmTimeout)
+	for {
+		out, err := a.run(a.cfg.Bin, argv)
+		if err == nil {
+			var m struct {
+				Active *bool `json:"active"`
+			}
+			if json.Unmarshal(bytes.TrimSpace(out), &m) != nil || m.Active == nil {
+				return proto.NewError(proto.INTERNAL, "cua-driver end_session output has no active field")
+			}
+			if !*m.Active {
+				return nil
+			}
+		} else if !cleanupPending(out) {
+			return err
+		}
+		if !a.now().Before(deadline) {
+			return proto.NewError(proto.TOOL_UNAVAILABLE,
+				fmt.Sprintf("cua-driver session cleanup still pending after %s upstream_code=session_cleanup_pending", cleanupConfirmTimeout))
+		}
+		a.pause(cleanupPollInterval)
+	}
+}
+
+// cleanupPending 报告 end_session 的退出输出是否为 session_cleanup_pending
+// （守护进程还在执行该会话的动作）。
+func cleanupPending(stdout []byte) bool {
+	var m struct {
+		Code string `json:"code"`
+	}
+	return json.Unmarshal(bytes.TrimSpace(stdout), &m) == nil && m.Code == "session_cleanup_pending"
 }
