@@ -17,3 +17,9 @@
 - **本段结论**：scope-wait seq=1 批准 gateway/ws.go；声明发布提前到 setDeviceStatus 之前，online 可见即声明可见。cmd/aru 修复：exec/mcp/lease_e2e/lease_selector/file 的节点加 --desktop-bin 假桌面或 webbridge.json（fake_webbridge，同 webbridge_e2e 模式，进程组 kill 清理）。
 - **关键决策与已否决方案**：假桌面 bin 应答 list-windows 返回一条合成窗口（防 health 空列表判不健康）；否决 lease_e2e 用 ego 声明 browser——slot 形状与测试申请的 browser:work 不符。
 - **下一步唯一动作**：跑 cmd/aru 全量 e2e，修剩余红。
+
+## 第四段
+- **当前阶段**：收尾——全量验证绿，scope 检查通过，写报告。
+- **本段结论**：红验注入（谓词判据行改恒假，替换计数 1）后四个新测试全红，已还原。make lint 退出码 0、make test（-race）全绿。card_scope_check 对 1ef679b..HEAD 通过：25 个变更文件，其中 8 个路径经 scope decision #1-#8 批准。diff 452+/31-，超 hard=300，已在 report「与卡面的偏差」显式提出（卡面第 4 条夹具修复的覆盖面与预算矛盾）。
+- **关键决策与已否决方案**：无（收尾段）。
+- **下一步唯一动作**：写 report.md 并过 delegate_report_contract check。
