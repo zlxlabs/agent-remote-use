@@ -41,8 +41,9 @@ func (g *Gateway) applyDeviceStatus(device, status, reason string, desktopOnly b
 	return nil
 }
 
-// deviceAllowsResource 只允许在线设备的全部资源，或 DesktopOnly 设备的浏览器资源。
-// 调用方持有 g.mu；offline、disabled 及其他设备级故障始终拒绝。
+// deviceAllowsResource 只允许在线设备的全部资源，或 DesktopOnly 设备的浏览器
+// 以及其它桌面后端（desktop:<后端>）。DesktopOnly 是 agent-desktop 探活失败，
+// 不株连 desktop:cua。调用方持有 g.mu；offline、disabled 及其他设备级故障始终拒绝。
 func (g *Gateway) deviceAllowsResource(dev *deviceRow, resource string) bool {
 	if dev.Status == proto.DeviceOnline {
 		return true
@@ -50,5 +51,11 @@ func (g *Gateway) deviceAllowsResource(dev *deviceRow, resource string) bool {
 	if dev.Status != proto.DeviceToolUnavailable && dev.Status != proto.DevicePermissionMissing {
 		return false
 	}
-	return g.desktopOnly[dev.Name] && lease.IsBrowser(resource)
+	if !g.desktopOnly[dev.Name] {
+		return false
+	}
+	if lease.IsBrowser(resource) {
+		return true
+	}
+	return lease.IsDesktop(resource) && resource != lease.ResourceDesktop
 }

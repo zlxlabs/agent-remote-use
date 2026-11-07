@@ -245,7 +245,7 @@ func TestCleanupSession(t *testing.T) {
 			seen = append(seen, argv)
 			return []byte(`{"session":"aru-l1","active":false}`), nil
 		})
-		if err := a.CleanupSession("l1", "desktop"); err != nil {
+		if err := a.CleanupSession("l1", "desktop:cua"); err != nil {
 			t.Fatal(err)
 		}
 		if len(seen) != 1 {
@@ -262,7 +262,7 @@ func TestCleanupSession(t *testing.T) {
 			t.Fatal(err)
 		}
 		a := newAdapter(t, Config{}, func([]string) ([]byte, error) { return raw, nil })
-		if err := a.CleanupSession("l1", "desktop"); err != nil {
+		if err := a.CleanupSession("l1", "desktop:cua"); err != nil {
 			t.Fatalf("err=%v", err)
 		}
 	})
@@ -282,7 +282,7 @@ func TestCleanupSession(t *testing.T) {
 		}
 		a.now = func() time.Time { return base.Add(elapsed) }
 		a.pause = func(d time.Duration) { elapsed += d }
-		if err := a.CleanupSession("l1", "desktop"); err != nil {
+		if err := a.CleanupSession("l1", "desktop:cua"); err != nil {
 			t.Fatalf("err=%v", err)
 		}
 		if calls != 3 {
@@ -306,7 +306,7 @@ func TestCleanupSession(t *testing.T) {
 		}
 		a.now = func() time.Time { return base.Add(elapsed) }
 		a.pause = func(d time.Duration) { elapsed += d }
-		err := a.CleanupSession("l1", "desktop")
+		err := a.CleanupSession("l1", "desktop:cua")
 		if !proto.Is(err, proto.TOOL_UNAVAILABLE) {
 			t.Fatalf("err=%v want TOOL_UNAVAILABLE", err)
 		}
@@ -324,7 +324,7 @@ func TestCleanupSession(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := a.CleanupSession("l1", "desktop"); !proto.Is(err, proto.TOOL_UNAVAILABLE) {
+		if err := a.CleanupSession("l1", "desktop:cua"); !proto.Is(err, proto.TOOL_UNAVAILABLE) {
 			t.Fatalf("err=%v", err)
 		}
 	})
@@ -335,7 +335,7 @@ func TestCleanupSession(t *testing.T) {
 			calls++
 			return []byte(`{"session":"aru-l1"}`), nil
 		}
-		if err := a.CleanupSession("l1", "desktop"); !proto.Is(err, proto.INTERNAL) {
+		if err := a.CleanupSession("l1", "desktop:cua"); !proto.Is(err, proto.INTERNAL) {
 			t.Fatalf("err=%v", err)
 		}
 		if calls != 1 {
@@ -347,7 +347,10 @@ func TestCleanupSession(t *testing.T) {
 		if err := a.CleanupSession("l1", "browser:work"); !proto.Is(err, proto.BAD_REQUEST) {
 			t.Fatalf("err=%v", err)
 		}
-		if err := a.CleanupSession("", "desktop"); !proto.Is(err, proto.BAD_REQUEST) {
+		if err := a.CleanupSession("l1", "desktop"); !proto.Is(err, proto.BAD_REQUEST) {
+			t.Fatalf("agent-desktop resource must not clean cua session: %v", err)
+		}
+		if err := a.CleanupSession("", "desktop:cua"); !proto.Is(err, proto.BAD_REQUEST) {
 			t.Fatalf("err=%v", err)
 		}
 	})

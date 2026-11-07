@@ -25,7 +25,7 @@ Agent 写完代码，自己借一台真实的 Windows 或 Mac，装上包，操�
 
 - 规模：约 2 台 Windows、2 台 Mac、4 个 Agent，少量 User。
 - 网络：全部在 Tailscale 内。
-- 上游工具不改、不替换：桌面上游按设备二选一——agent-desktop（CLI 与 stdio MCP）或 cua-driver（`call` 短进程连预启动的本机守护进程，节点数据目录有 `cua.json` 时该设备的桌面由 cua 提供，否则为 agent-desktop）；浏览器仍为 Kimi WebBridge（本地 HTTP `/command`）。
+- 上游工具不改、不替换：同一设备可并存两套桌面工具——agent-desktop 提供 `desktop`，cua-driver（`call` 短进程连预启动的本机守护进程）在节点数据目录有 `cua.json` 时额外提供 `desktop:cua`；二者互斥（同一时刻只有一个持有者能拿到这台设备的桌面），也与浏览器互斥。没有 `cua.json` 时只有 agent-desktop。浏览器仍为 Kimi WebBridge（本地 HTTP `/command`）。
 - 必须能接不支持 MCP 的 Agent 工具（如 PI），所以 Agent 入口不能只有 MCP。
 - 要能开源：不能依赖作者的私有环境，安装要简单。
 
@@ -193,7 +193,7 @@ aru lease acquire --platform windows --tag vm --desktop --wait 10m
 | 适配器 | 调用方式 | 资源 | 文件字段 | 清理 |
 |---|---|---|---|---|
 | agent-desktop | 节点调用本机 CLI，每条命令一个 JSON 结果 | 桌面 | 输出：截图路径 | 无自动清理，靠上面的最低保证 |
-| cua-driver | 节点直接 exec `<bin> call <tool> <JSON> [--socket <端点>]`，JSON 参数按白名单校验并重新序列化 | 桌面 | 输出：`get_window_state` 的 `screenshot_file_path` | 归还时 `end_session` 清理会话，失败进隔离 |
+| cua-driver | 节点直接 exec `<bin> call <tool> <JSON> [--socket <端点>]`，JSON 参数按白名单校验并重新序列化 | `desktop:cua`（桌面类，与 `desktop` 互斥） | 输出：`get_window_state` 的 `screenshot_file_path` | 归还时 `end_session` 清理会话，失败进隔离 |
 | WebBridge | 节点调本机 `POST /command`，`session` 为「租约 ID 加 profile」 | 浏览器 profile | 输入：`upload.files`；输出：`screenshot.path`、`save_as_pdf.path` | `close_session` |
 | ego | 每个 profile 启动独立实例；通过 `ego-browser --ego-server-name=aru-<profile> nodejs` 执行 `run_script` | 浏览器 profile | 输入：`files`；输出：`output` | `Browser.close`，并在必要时终止实例进程树 |
 | exec | 节点直接启动进程，参数数组不走 shell，工作目录为租约目录 | 桌面（必须持有桌面租约） | argv 中的占位符（见下） | 终止进程树 |

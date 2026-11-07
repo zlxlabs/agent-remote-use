@@ -13,7 +13,7 @@ import (
 )
 
 // TestCuaE2E 用真实 aru 二进制、真实网关和节点加假 cua CLI 走通：
-// cua.json 选择桌面后端 → 申请 → 调用（session 注入、截图下载）→ 归还清理。
+// cua.json 挂上 desktop:cua → 申请 → 调用（session 注入、截图下载）→ 归还清理。
 // 断言假 CLI 实际收到的 argv，不只测内部结构体。
 func TestCuaE2E(t *testing.T) {
 	dir := t.TempDir()
@@ -26,7 +26,7 @@ func TestCuaE2E(t *testing.T) {
 	addr := startAndWait(t, gw, "listening on ")
 	gwURL := "http://" + addr
 
-	agentRaw := runCLI(t, aruBin, "admin", "token", "create", "--kind", "agent", "--user", "u1", "--resources", "mac1:desktop", "--gateway", gwURL, "--token", admin)
+	agentRaw := runCLI(t, aruBin, "admin", "token", "create", "--kind", "agent", "--user", "u1", "--resources", "mac1:desktop:cua", "--gateway", gwURL, "--token", admin)
 	var agentOut struct {
 		Token string `json:"token"`
 	}
@@ -84,7 +84,7 @@ func TestCuaE2E(t *testing.T) {
 	startAndWait(t, nd, "connected boot_id=")
 	waitCLIStatus(t, gwURL, admin, "mac1", "online")
 
-	toolsRaw := runCLI(t, aruBin, "device", "tools", "--device", "mac1", "--resource", "desktop", "--gateway", gwURL, "--token", agentOut.Token)
+	toolsRaw := runCLI(t, aruBin, "device", "tools", "--device", "mac1", "--resource", "desktop:cua", "--gateway", gwURL, "--token", agentOut.Token)
 	var toolsOut struct {
 		Adapter string `json:"adapter"`
 		Tools   []struct {
@@ -101,7 +101,7 @@ func TestCuaE2E(t *testing.T) {
 		t.Fatalf("tools=%d body=%s", len(toolsOut.Tools), toolsRaw)
 	}
 
-	leaseRaw := runCLI(t, aruBin, "lease", "acquire", "--device", "mac1", "--resource", "desktop", "--gateway", gwURL, "--token", agentOut.Token)
+	leaseRaw := runCLI(t, aruBin, "lease", "acquire", "--device", "mac1", "--resource", "desktop:cua", "--gateway", gwURL, "--token", agentOut.Token)
 	var leaseOut struct {
 		LeaseID string `json:"lease_id"`
 	}
@@ -112,7 +112,7 @@ func TestCuaE2E(t *testing.T) {
 
 	// 未声明的动作网关按声明默认拒绝。
 	dragOut, dragErr := exec.Command(aruBin, "call",
-		"--lease", leaseOut.LeaseID, "--resource", "desktop", "--tool", "drag",
+		"--lease", leaseOut.LeaseID, "--resource", "desktop:cua", "--tool", "drag",
 		"--params", "{}", "--call-id", "c_cua_drag",
 		"--gateway", gwURL, "--token", agentOut.Token).CombinedOutput()
 	if dragErr == nil && bytes.Contains(dragOut, []byte(`"status":"SUCCEEDED"`)) {
@@ -120,7 +120,7 @@ func TestCuaE2E(t *testing.T) {
 	}
 
 	sessionCall := runCLI(t, aruBin, "call",
-		"--lease", leaseOut.LeaseID, "--resource", "desktop", "--tool", "set_value",
+		"--lease", leaseOut.LeaseID, "--resource", "desktop:cua", "--tool", "set_value",
 		"--params", `{"session":"stolen","value":"x","element_token":"s1:1"}`, "--call-id", "c_cua_session",
 		"--gateway", gwURL, "--token", agentOut.Token)
 	var sessionOut struct {
@@ -131,7 +131,7 @@ func TestCuaE2E(t *testing.T) {
 		t.Fatalf("agent session should be rejected: %s", sessionCall)
 	}
 	pathCall := runCLI(t, aruBin, "call",
-		"--lease", leaseOut.LeaseID, "--resource", "desktop", "--tool", "get_window_state",
+		"--lease", leaseOut.LeaseID, "--resource", "desktop:cua", "--tool", "get_window_state",
 		"--params", `{"pid":1,"window_id":2,"screenshot_out_file":"/tmp/steal.png"}`, "--call-id", "c_cua_path",
 		"--gateway", gwURL, "--token", agentOut.Token)
 	var pathOut struct {
@@ -143,7 +143,7 @@ func TestCuaE2E(t *testing.T) {
 	}
 
 	callRaw := runCLI(t, aruBin, "call",
-		"--lease", leaseOut.LeaseID, "--resource", "desktop", "--tool", "list_windows",
+		"--lease", leaseOut.LeaseID, "--resource", "desktop:cua", "--tool", "list_windows",
 		"--params", `{"on_screen_only":true}`, "--call-id", "c_cua_list",
 		"--gateway", gwURL, "--token", agentOut.Token)
 	var listCallOut struct {
@@ -157,7 +157,7 @@ func TestCuaE2E(t *testing.T) {
 	}
 
 	callRaw = runCLI(t, aruBin, "call",
-		"--lease", leaseOut.LeaseID, "--resource", "desktop", "--tool", "type_text",
+		"--lease", leaseOut.LeaseID, "--resource", "desktop:cua", "--tool", "type_text",
 		"--params", `{"text":"a&b\"c\nd中文-e","delivery_mode":"background"}`, "--call-id", "c_cua_type",
 		"--gateway", gwURL, "--token", agentOut.Token)
 	var callOut struct {
@@ -172,7 +172,7 @@ func TestCuaE2E(t *testing.T) {
 	}
 
 	screenshotRaw := runCLI(t, aruBin, "call",
-		"--lease", leaseOut.LeaseID, "--resource", "desktop", "--tool", "get_window_state",
+		"--lease", leaseOut.LeaseID, "--resource", "desktop:cua", "--tool", "get_window_state",
 		"--params", `{"pid":1,"window_id":2,"include_screenshot":true}`, "--call-id", "c_cua_shot",
 		"--gateway", gwURL, "--token", agentOut.Token)
 	var shotOut struct {
@@ -344,7 +344,7 @@ func startCuaCleanupEnv(t *testing.T, endSessionSnippet string) (gwURL, admin, a
 	gw := exec.Command(aruBin, "gateway", "run", "--listen", "127.0.0.1:0", "--data-dir", dir)
 	gwURL = "http://" + startAndWait(t, gw, "listening on ")
 
-	agentRaw := runCLI(t, aruBin, "admin", "token", "create", "--kind", "agent", "--user", "u1", "--resources", "mac1:desktop", "--gateway", gwURL, "--token", admin)
+	agentRaw := runCLI(t, aruBin, "admin", "token", "create", "--kind", "agent", "--user", "u1", "--resources", "mac1:desktop:cua", "--gateway", gwURL, "--token", admin)
 	var agentOut struct {
 		Token string `json:"token"`
 	}
@@ -395,7 +395,7 @@ func startCuaCleanupEnv(t *testing.T, endSessionSnippet string) (gwURL, admin, a
 
 func acquireDesktopLease(t *testing.T, gwURL, agent string) string {
 	t.Helper()
-	leaseRaw := runCLI(t, aruBin, "lease", "acquire", "--device", "mac1", "--resource", "desktop", "--gateway", gwURL, "--token", agent)
+	leaseRaw := runCLI(t, aruBin, "lease", "acquire", "--device", "mac1", "--resource", "desktop:cua", "--gateway", gwURL, "--token", agent)
 	var leaseOut struct {
 		LeaseID string `json:"lease_id"`
 	}
@@ -428,7 +428,7 @@ func TestCuaE2ECleanupPendingThenConfirmed(t *testing.T) {
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
-	// 清理确认完成即归还成功：资源回可用，同设备 desktop 能再次申请。
+	// 清理确认完成即归还成功：资源回可用，同设备 desktop:cua 能再次申请。
 	second := acquireDesktopLease(t, gwURL, agent)
 	if second == "" || second == leaseID {
 		t.Fatalf("second acquire got %q", second)
@@ -458,7 +458,7 @@ func TestCuaE2ECleanupPendingThenConfirmed(t *testing.T) {
 }
 
 // TestCuaE2ECleanupPendingTimeoutQuarantines 归还时守护进程持续 pending：
-// 有界确认（默认 10 秒）超时后归还失败，desktop 按现有机制进隔离。
+// 有界确认（默认 10 秒）超时后归还失败，desktop:cua 按现有机制进隔离。
 func TestCuaE2ECleanupPendingTimeoutQuarantines(t *testing.T) {
 	gwURL, admin, agent, _, _, _ := startCuaCleanupEnv(t,
 		`echo '`+cuaPendingJSON+`'; exit 1`)
@@ -469,11 +469,11 @@ func TestCuaE2ECleanupPendingTimeoutQuarantines(t *testing.T) {
 	deadline := time.Now().Add(45 * time.Second)
 	for {
 		status := runCLI(t, aruBin, "status", "--gateway", gwURL, "--token", admin)
-		if bytes.Contains(status, []byte(`"resource":"desktop","state":"quarantined"`)) {
+		if bytes.Contains(status, []byte(`"resource":"desktop:cua","state":"quarantined"`)) {
 			return
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("desktop not quarantined after pending timeout: %s", status)
+			t.Fatalf("desktop:cua not quarantined after pending timeout: %s", status)
 		}
 		time.Sleep(300 * time.Millisecond)
 	}

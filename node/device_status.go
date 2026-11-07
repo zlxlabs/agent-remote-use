@@ -135,26 +135,49 @@ func (n *Node) evaluate() StatusSnap {
 }
 
 func (n *Node) checkDeviceReady(resource string) error {
-	if n.cfg.Probe == nil {
-		return nil
-	}
-	r := n.evaluate()
-	if r.DesktopOnly && lease.IsBrowser(resource) {
-		return nil
-	}
-	switch r.Status {
-	case "", proto.DeviceOnline:
-		return nil
-	case proto.DeviceToolUnavailable:
-		return proto.NewError(proto.TOOL_UNAVAILABLE, r.Reason)
-	case proto.DevicePermissionMissing:
-		if r.SessionUnavailable {
-			return proto.NewError(proto.DEVICE_UNAVAILABLE, r.Reason)
+	if n.cfg.Probe != nil {
+		r := n.evaluate()
+		skipDesktopOnly := r.DesktopOnly && (lease.IsBrowser(resource) || otherDesktopBackend(resource))
+		if r.DesktopOnly && lease.IsBrowser(resource) {
+			return nil
 		}
-		return proto.NewError(proto.PERMISSION_MISSING, r.Reason)
-	default:
-		return proto.NewError(proto.DEVICE_UNAVAILABLE, r.Reason)
+		if !skipDesktopOnly {
+			switch r.Status {
+			case "", proto.DeviceOnline:
+			case proto.DeviceToolUnavailable:
+				return proto.NewError(proto.TOOL_UNAVAILABLE, r.Reason)
+			case proto.DevicePermissionMissing:
+				if r.SessionUnavailable {
+					return proto.NewError(proto.DEVICE_UNAVAILABLE, r.Reason)
+				}
+				return proto.NewError(proto.PERMISSION_MISSING, r.Reason)
+			default:
+				return proto.NewError(proto.DEVICE_UNAVAILABLE, r.Reason)
+			}
+		}
 	}
+	return n.desktopBackendHealth(resource)
+}
+
+func otherDesktopBackend(resource string) bool {
+	return lease.IsDesktop(resource) && resource != lease.ResourceDesktop
+}
+
+// desktopBackendHealth 只探 desktop:<后端> 自己的 Health；agent-desktop 的
+// 探活仍走 Probe.DesktopHealth，避免对 desktop 重复调用。
+func (n *Node) desktopBackendHealth(resource string) error {
+	if !otherDesktopBackend(resource) {
+		return nil
+	}
+	inv, ok := n.invoker(resource)
+	if !ok {
+		return nil
+	}
+	h, ok := inv.(interface{ Health() error })
+	if !ok {
+		return nil
+	}
+	return h.Health()
 }
 
 func (n *Node) statusMessage() proto.WSMessage {
