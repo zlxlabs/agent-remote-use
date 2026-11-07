@@ -41,7 +41,30 @@ func startGateway(t *testing.T) *harness {
 	go func() { _ = srv.Serve(ln) }()
 	h := &harness{g: g, url: "http://" + ln.Addr().String(), admin: admin, srv: srv, dir: dir}
 	t.Cleanup(func() {
-		_ = srv.Close()
+		// 先断开全部节点会话，等 readLoop 退出链（dropConn→markOffline 写库）
+		// 收敛后再关库：本 cleanup 在各假节点连接的 cleanup 之前执行，若先关
+		// 库，退出链的写库会撞上已关闭的连接池，与 TempDir 清理竞态残留
+		// WAL 文件（count=30 下复现 directory not empty）。
+		g.mu.Lock()
+		sessions := make([]*wsSession, 0, len(g.conns))
+		for _, s := range g.conns {
+			sessions = append(sessions, s)
+		}
+		g.mu.Unlock()
+		for _, s := range sessions {
+			if s.conn != nil {
+				s.close("test done")
+			}
+		}
+		for i := 0; i < 500; i++ {
+			g.mu.Lock()
+			empty := len(g.conns) == 0
+			g.mu.Unlock()
+			if empty {
+				break
+			}
+			time.Sleep(2 * time.Millisecond)
+		}
 		_ = g.Close()
 	})
 	return h

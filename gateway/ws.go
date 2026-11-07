@@ -148,6 +148,9 @@ func (g *Gateway) handleWS(w http.ResponseWriter, r *http.Request) {
 	g.mu.Lock()
 	old := g.conns[id.device]
 	g.conns[id.device] = sess
+	// 新会话接管：旧连接的回收/重验结果不会再被消费，清掉在飞登记，
+	// 由下面的补发与重连后的上报重建。
+	delete(g.reclaimInFlight, id.device)
 	g.resourceAdapters[id.device] = hello.ResourceAdapters
 	g.desktopOnly[id.device] = false
 	g.leaseSeqs[id.device] = 0
@@ -167,7 +170,9 @@ func (g *Gateway) handleWS(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	for _, msg := range orders {
+		g.registerReclaimInFlight(id.device, msg.LeaseID, msg.LeaseResources)
 		if err := sess.write(msg); err != nil {
+			g.unregisterReclaimInFlight(id.device, msg.LeaseResources)
 			proto.Log("-", msg.LeaseID, id.device, "reclaim dispatch: "+err.Error())
 		}
 	}
@@ -266,6 +271,8 @@ func (g *Gateway) dropConn(device string, sess *wsSession) {
 	g.mu.Lock()
 	if g.conns[device] == sess {
 		delete(g.conns, device)
+		// 连接断开后回收/重验结果不会再来；登记残留会让资源永远不再重验。
+		delete(g.reclaimInFlight, device)
 		g.desktopOnly[device] = false
 		_ = g.markOffline(device)
 	}
