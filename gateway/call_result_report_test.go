@@ -34,6 +34,8 @@ func TestReclaimResultCarriesAbortedCallStatus(t *testing.T) {
 	if err := json.Unmarshal([]byte(`{"type":"reclaim_result","lease_id":"L1","device":"mac1","op":"expired","status":"ok","dispatch_id":"d_abort","aborted_result":{"dispatch_ids":["d_abort"],"status":"FAILED"}}`), &msg); err != nil {
 		t.Fatal(err)
 	}
+	seedReclaimID(t, h, "mac1", "rcl_abort", "echo")
+	msg.ReclaimID = "rcl_abort"
 	h.g.applyReclaimResult(msg)
 
 	// 穿真实入口：aru call result 看到真实 FAILED。

@@ -161,6 +161,7 @@ func TestDesktopOnlyStatusRevalidatesOnlyBrowserDraining(t *testing.T) {
 	h.g.applyReclaimResult(proto.WSMessage{
 		Type: proto.WSReclaimResult, Op: proto.ReclaimRevalidate, Device: "mac1",
 		Resources: []string{"browser:work"}, Status: proto.ReclaimOK,
+		ReclaimID: request.ReclaimID,
 	})
 	for resource, want := range map[string]string{
 		"desktop": lease.StateDraining, "browser:work": lease.StateAvailable,

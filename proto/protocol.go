@@ -105,6 +105,8 @@ type WSMessage struct {
 	ResultExpired    bool              `json:"result_expired,omitempty"`
 	// AbortedResult 是回收中止分支的调用终态上报（仅 reclaim_result 携带）。
 	AbortedResult *AbortedResult `json:"aborted_result,omitempty"`
+	// ReclaimID 是网关下发的回收操作身份，节点原样回显；不占用 DispatchID。
+	ReclaimID string `json:"reclaim_id,omitempty"`
 }
 
 const (
