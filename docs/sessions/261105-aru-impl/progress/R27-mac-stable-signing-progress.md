@@ -34,3 +34,10 @@
 - 本段结论：`-25211` 改成 `25211` 后表驱动断言红：`want PERMISSION_MISSING` 实际 `TOOL_UNAVAILABLE`。request-permissions 改成 `--grant` 后 e2e 断言红：`actual argv="permissions --grant"`。均只还原刚改的那一行。scope check 通过。
 - 关键决策与已否决方案：红验不用 `git checkout --` 整文件，不用 stash。
 - 下一步唯一动作：写报告、push，不在本进程等 CI。
+
+## 2026-11-07 返工：钥匙串列表解析与 request 退出码
+
+- 当前阶段：implementing
+- 本段结论：`parse_keychain_list` 用 sed 抽路径，改搜索列表前空列表/非文件 fail fast。`request` 等到 `last exit code` 不是 `(never exited)` 再 bootout，透传退出码；err 空时不再因 `&&` 退出 1。setup 失败路径由 trap 删除 key.pem/p12/cnf。
+- 关键决策与已否决方案：不用 `local path`（zsh 会绑 PATH）。成功路径只靠函数 EXIT trap 恢复，不手动再 restore 一遍。否决假 codesign/launchctl 测试。
+- 下一步唯一动作：提交、红验旧解析、push 一次并等 PR #58。
