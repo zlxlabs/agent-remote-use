@@ -1,0 +1,8 @@
+error: positional JSON arg to 'cua-driver call' did not parse: expected ident at line 1 column 2
+       received <redacted>
+
+hint: PowerShell 5.1 strips quotes around JSON field names in
+      multi-field args. Pipe the JSON via stdin instead:
+        '{"pid":1234,"window_id":5678}' | cua-driver call list_apps
+
+      Or use PowerShell 7+ (pwsh) which preserves the quotes.
