@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -34,9 +35,10 @@ const (
 )
 
 type Profile struct {
-	Name string `json:"name"`
-	App  string `json:"app"`
-	CLI  string `json:"cli"`
+	Name  string `json:"name"`
+	App   string `json:"app"`
+	CLI   string `json:"cli"`
+	Slots *int   `json:"slots,omitempty"`
 }
 
 type Config struct {
@@ -184,6 +186,22 @@ func validName(name string) bool {
 		}
 	}
 	return true
+}
+
+func (a *Adapter) resourceName(i int) string {
+	if SlotCount(a.cfg.Profile) == 1 {
+		return "browser:" + a.cfg.Profile.Name
+	}
+	return "browser:" + a.cfg.Profile.Name + "#" + strconv.Itoa(i+1)
+}
+
+func (a *Adapter) grantLease(i int, leaseID string)   {}
+func (a *Adapter) releaseLease(i int, leaseID string) {}
+func (a *Adapter) invokeSlot(i int, tool string, raw []byte) ([]byte, error) {
+	return nil, proto.NewError(proto.BAD_REQUEST, "ego slot invoke is not implemented")
+}
+func (a *Adapter) cleanupSlot(i int, leaseID string) error {
+	return proto.NewError(proto.BAD_REQUEST, "ego slot cleanup is not implemented")
 }
 
 func (a *Adapter) Decl() proto.AdapterDecl {
