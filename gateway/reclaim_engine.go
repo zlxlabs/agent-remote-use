@@ -22,6 +22,46 @@ func reclaimLeaseResources(l *lease.Lease) []string {
 	return resources
 }
 
+// registerReclaimInFlight 在下发前登记在飞回收/重验资源；写失败即撤销登记。
+func (g *Gateway) registerReclaimInFlight(device, leaseID string, resources []string) {
+	if len(resources) == 0 {
+		return
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	m := g.reclaimInFlight[device]
+	if m == nil {
+		m = make(map[string]string)
+		g.reclaimInFlight[device] = m
+	}
+	for _, r := range resources {
+		m[r] = leaseID
+	}
+}
+
+func (g *Gateway) unregisterReclaimInFlight(device string, resources []string) {
+	if len(resources) == 0 {
+		return
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for _, r := range resources {
+		delete(g.reclaimInFlight[device], r)
+	}
+}
+
+// unregisterLeaseReclaimInFlight 解除租约在该设备上的全部登记：全量回收的
+// 结果回执不携带资源列表（节点回显指令 Resources，nil=全部）。
+func (g *Gateway) unregisterLeaseReclaimInFlight(device, leaseID string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for r, id := range g.reclaimInFlight[device] {
+		if id == leaseID {
+			delete(g.reclaimInFlight[device], r)
+		}
+	}
+}
+
 // startReclaim 置资源 draining（清理完成前互斥继续有效）并向节点下发回收指令。
 // 设备离线时只置状态：租约已标待回收，节点重连时由 hello 补发。
 func (g *Gateway) startReclaim(l *lease.Lease, reason string, resources []string) {
@@ -51,7 +91,11 @@ func (g *Gateway) startReclaim(l *lease.Lease, reason string, resources []string
 		LeaseResources: reclaimLeaseResources(l),
 		Reason:         reason,
 	}
+	// targets 是实际回收的资源集合（resources 为空时是全部活跃资源），
+	// 全量回收的回执按租约解除，资源级按资源解除。
+	g.registerReclaimInFlight(l.Device, l.ID, targets)
 	if err := sess.write(msg); err != nil {
+		g.unregisterReclaimInFlight(l.Device, targets)
 		proto.Log("-", l.ID, l.Device, "reclaim dispatch: "+err.Error())
 	}
 }
@@ -139,6 +183,19 @@ func (g *Gateway) reconcileOnHello(device, bootID string) []proto.WSMessage {
 //   - draining：健康检查因设备级原因失败，保持 draining，设备恢复后重验。
 //   - quarantined：任一步失败，资源进隔离，不放回可用。
 func (g *Gateway) applyReclaimResult(msg proto.WSMessage) {
+	// 结果已到，先解除在飞登记（放在任何提前返回之前）：设备级失败（draining）
+	// 保持的资源解除登记后才能在设备恢复时被重验；节点至多一次回执，不会有
+	// 第二条结果。全量回收的回执不携带资源列表，按租约解除全部登记。
+	switch msg.Op {
+	case proto.ReclaimRevalidate, "clear":
+		g.unregisterReclaimInFlight(msg.Device, msg.Resources)
+	default:
+		if len(msg.Resources) == 0 {
+			g.unregisterLeaseReclaimInFlight(msg.Device, msg.LeaseID)
+		} else {
+			g.unregisterReclaimInFlight(msg.Device, msg.Resources)
+		}
+	}
 	// 中止调用的真实终态先落库：aru call result 与回收证据据此看到 FAILED，
 	// 不依赖可能已丢失的单独 call_result（结果丢失后会被误定 LOST）。
 	if msg.AbortedResult != nil {
@@ -387,7 +444,9 @@ func (g *Gateway) dispatchClearWithOp(device string, targets []clearTarget, op s
 		Device:    device,
 		Resources: resources,
 	}
+	g.registerReclaimInFlight(device, leaseID, resources)
 	if err := sess.write(msg); err != nil {
+		g.unregisterReclaimInFlight(device, resources)
 		proto.Log("-", leaseID, device, "clear dispatch: "+err.Error())
 	}
 	return true
@@ -399,18 +458,20 @@ type clearTarget struct {
 }
 
 // clearTargetsForDevice 汇总设备上隔离与 draining 中的资源及各自最近持有的租约
-// （清理需要租约 ID 构造会话）；设备离线时返回 false。
-func (g *Gateway) clearTargetsForDevice(device string) ([]clearTarget, []string, bool, error) {
+// （清理需要租约 ID 构造会话）；回收/重验在飞的资源单独返回，不得重复下发；
+// 设备离线时返回 false。
+func (g *Gateway) clearTargetsForDevice(device string) ([]clearTarget, []string, []string, bool, error) {
 	dev, err := g.getDevice(device)
 	if err != nil {
-		return nil, nil, false, err
+		return nil, nil, nil, false, err
 	}
 	states, err := g.loadResourceStates()
 	if err != nil {
-		return nil, nil, false, err
+		return nil, nil, nil, false, err
 	}
 	var targets []clearTarget
 	var deferred []string
+	var inflight []string
 	g.mu.Lock()
 	for _, s := range states {
 		if s.Device != device {
@@ -421,6 +482,10 @@ func (g *Gateway) clearTargetsForDevice(device string) ([]clearTarget, []string,
 		}
 		if !g.deviceAllowsResource(dev, s.Resource) {
 			deferred = append(deferred, s.Resource)
+			continue
+		}
+		if _, busy := g.reclaimInFlight[device][s.Resource]; busy {
+			inflight = append(inflight, s.Resource)
 			continue
 		}
 		t := clearTarget{resource: s.Resource}
@@ -434,7 +499,7 @@ func (g *Gateway) clearTargetsForDevice(device string) ([]clearTarget, []string,
 	}
 	available := dev.Status == proto.DeviceOnline || len(targets) > 0
 	g.mu.Unlock()
-	return targets, deferred, available, nil
+	return targets, deferred, inflight, available, nil
 }
 
 // lastLeaseForResource 查设备上某资源最近一次被哪个租约持有（清理会话引用）。
@@ -456,7 +521,7 @@ func (g *Gateway) lastLeaseForResource(device, resource string) (string, error) 
 // revalidateDraining 在设备恢复 online，或 DesktopOnly 下浏览器仍可用时触发；
 // 只重验 deviceAllowsResource 允许的 draining 资源，待回收租约仍留给原回收序列处理。
 func (g *Gateway) revalidateDraining(device string) {
-	targets, _, online, err := g.clearTargetsForDevice(device)
+	targets, _, _, online, err := g.clearTargetsForDevice(device)
 	if err != nil {
 		proto.Log("-", "-", device, "revalidate: "+err.Error())
 		return
