@@ -390,6 +390,12 @@ func TestWebBridgeFakeDaemonProcess(t *testing.T) {
 	capture := os.Getenv("ARU_TEST_WEBBRIDGE_CAPTURE")
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /status", func(w http.ResponseWriter, _ *http.Request) {
+		if gate := os.Getenv("ARU_TEST_WEBBRIDGE_STATUS_GATE"); gate != "" {
+			if _, err := os.Stat(gate); err != nil {
+				http.Error(w, "status gate closed", http.StatusServiceUnavailable)
+				return
+			}
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"extension_connected":true,"extension_id":"","extension_version":"","port":10187,"running":true,"skills":[],"tab_id_arg":true,"uptime_seconds":1,"version":"v2.0.32"}`))
 	})

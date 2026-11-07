@@ -7,6 +7,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/coder/websocket"
 	"github.com/zlxlabs/agent-remote-use/lease"
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
@@ -119,5 +120,59 @@ func TestDeviceClearReportsPendingBeforeNodeResult(t *testing.T) {
 	}
 	if bytes.Contains(raw, []byte(`"cleared":[{"device":"mac1"`)) {
 		t.Fatalf("offline clear must not claim cleared, got %s", raw)
+	}
+}
+
+// device-clear-reports-skipped-when-dispatch-write-fails：clear 指令向节点
+// 会话写帧失败时响应必须如实报 skipped（reason=node offline），不得报
+// pending——报 pending 等于宣称节点会回执，消息实际已被静默丢弃，
+// quarantined 资源不再有任何恢复触发点（admin clear 是唯一出口）。
+// 与 sess==nil 的 skipped 分支同一语义：连接对象残留但已不可写同样是
+// 节点不可达。改坏 dispatchClearWithOp 的 write 失败返回值会红。
+func TestDeviceClearReportsSkippedWhenDispatchWriteFails(t *testing.T) {
+	h := startGateway(t)
+	token := h.addDevice(t, "mac1")
+	if err := h.g.applyDeviceStatus("mac1", proto.DeviceOnline, "test status", false); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.g.setResourceState("mac1", "browser:work", lease.StateQuarantined); err != nil {
+		t.Fatal(err)
+	}
+	// 会话仍在注册表（设备状态 online）但连接已断：write 必失败，且无
+	// readLoop/dropConn 清理会话与在飞登记——模拟残留的坏死会话。
+	node := dialFakeNode(t, h, "mac1", token, map[string]string{"browser:work": "webbridge"})
+	_ = node.conn.Close(websocket.StatusGoingAway, "test")
+	// 等真实连接的 readLoop 退出（dropConn 标 offline），再重建现场：
+	// 设备状态 online + 一个写必失败的残留会话。
+	waitStatus(t, h, h.admin, "mac1", proto.DeviceOffline)
+	h.g.mu.Lock()
+	h.g.conns["mac1"] = &wsSession{device: "mac1", conn: node.conn}
+	h.g.mu.Unlock()
+	if err := h.g.applyDeviceStatus("mac1", proto.DeviceOnline, "rebuild", false); err != nil {
+		t.Fatal(err)
+	}
+
+	raw := h.do(t, h.admin, "POST", "/v1/admin/devices/clear", map[string]any{"name": "mac1"}, http.StatusOK)
+	var out struct {
+		Cleared []map[string]any `json:"cleared"`
+		Pending []map[string]any `json:"pending"`
+		Skipped []map[string]any `json:"skipped"`
+	}
+	if err := json.Unmarshal(raw, &out); err != nil {
+		t.Fatal(err, string(raw))
+	}
+	if len(out.Pending) != 0 || len(out.Cleared) != 0 {
+		t.Fatalf("unreachable node must not be reported pending/cleared, got %s", raw)
+	}
+	if len(out.Skipped) != 1 || out.Skipped[0]["device"] != "mac1" || out.Skipped[0]["reason"] != "node offline" {
+		t.Fatalf("unreachable node must be skipped with reason=node offline, got %s", raw)
+	}
+	assertResourceState(t, h, "mac1", "browser:work", lease.StateQuarantined)
+	// 在飞登记必须已撤销：残留会把后续重验/clear 永久挡在 inflight 判定外。
+	h.g.mu.Lock()
+	_, busy := h.g.reclaimInFlight["mac1"]["browser:work"]
+	h.g.mu.Unlock()
+	if busy {
+		t.Fatal("in-flight registration left behind after failed clear dispatch")
 	}
 }
