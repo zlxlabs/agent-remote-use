@@ -270,6 +270,85 @@ func TestE2EAdminRevokeAndClear(t *testing.T) {
 	}
 }
 
+// R45/#35 端到端：整租约回收因终止归属进程失败（lease.json 启动时间不匹配，
+// 不误杀）进隔离、目录保留；修复故障后 admin device clear 补完原回收：
+// 目录被删除、资源可再申请。节点只在网关声明 lease_ended=true 时删目录——
+// 目录消失本身即网关帧带标记的端到端证据（帧字节由 gateway 包
+// TestClearDispatchGroupsTargetsByLease 锁定）。删掉 runClear 的补完分支或
+// 恢复「取第一个 LeaseID」的旧帧构造会红。
+func TestE2EClearCompletesFailedReclaim(t *testing.T) {
+	gwURL, admin, agent, nodeTok := setupE2E(t, 0)
+	nodeDir := t.TempDir()
+	stopNode, _ := startNodeProc(t, gwURL, nodeTok, "mac1", nodeDir)
+	defer stopNode()
+	waitCLIStatus(t, gwURL, admin, "mac1", "online")
+
+	leaseRaw := runCLI(t, aruBin, "lease", "acquire", "--device", "mac1", "--resource", "echo",
+		"--ttl", "30m", "--gateway", gwURL, "--token", agent)
+	var leaseOut struct {
+		LeaseID string `json:"lease_id"`
+	}
+	if err := json.Unmarshal(leaseRaw, &leaseOut); err != nil {
+		t.Fatal(err, string(leaseRaw))
+	}
+	leaseID := leaseOut.LeaseID
+
+	// 注入故障：lease.json 声明测试进程自身的 PID 且启动时间不匹配 →
+	// 归属无法确认，回收终止步骤失败（不误杀测试进程）。
+	leaseDir := filepath.Join(nodeDir, "leases", leaseID)
+	if err := os.MkdirAll(leaseDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	procJSON, err := json.Marshal(map[string]any{"pid": os.Getpid(), "start_time": "0"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(leaseDir, "lease.json"), procJSON, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	runCLI(t, aruBin, "admin", "lease", "revoke", "--id", leaseID, "--gateway", gwURL, "--token", admin)
+
+	// 回收失败：资源隔离、目录保留。
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		out := runCLI(t, aruBin, "status", "--gateway", gwURL, "--token", admin)
+		if bytes.Contains(out, []byte(`"resource":"echo","state":"quarantined"`)) {
+			break
+		}
+		if !time.Now().Before(deadline) {
+			t.Fatalf("echo not quarantined after failed reclaim: %s", out)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if _, err := os.Stat(filepath.Join(leaseDir, "lease.json")); err != nil {
+		t.Fatalf("lease dir must survive the failed reclaim: %v", err)
+	}
+
+	// 修复故障（移除坏的 lease.json，归属进程已不存在），admin clear 补完。
+	if err := os.Remove(filepath.Join(leaseDir, "lease.json")); err != nil {
+		t.Fatal(err)
+	}
+	runCLI(t, aruBin, "admin", "device", "clear", "--name", "mac1", "--gateway", gwURL, "--token", admin)
+
+	// 补完成功：租约目录消失、资源放回可再申（新租约 ID 不同）。
+	deadline = time.Now().Add(10 * time.Second)
+	for {
+		if _, err := os.Stat(leaseDir); os.IsNotExist(err) {
+			break
+		}
+		if !time.Now().Before(deadline) {
+			t.Fatalf("lease dir %s still present after admin clear", leaseDir)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	newID := waitAvailableAgain(t, gwURL, agent, "mac1", "echo")
+	if newID == leaseID {
+		t.Fatalf("expected fresh lease, got %s", newID)
+	}
+	waitStatusResources(t, gwURL, admin, "mac1")
+}
+
 func TestE2EReclaimQuarantinesOnlyFailedResource(t *testing.T) {
 	gwURL, admin, _, device := setupE2E(t, 0)
 	agent := mustAgentToken(t, gwURL, admin, "reclaim-e2e", "mac1:desktop,mac1:browser:e2e,mac1:exec", "exec")
