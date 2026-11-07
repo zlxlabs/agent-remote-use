@@ -42,9 +42,10 @@ var Declaration = proto.AdapterDecl{
 		}, nil, false)},
 		{
 			Name: "get_window_state", Capability: "ui",
-			// required 含 window_id：Linux live schema 只必需 pid（缺省由守护
-			// 进程选窗），Mac/Windows 契约与设计卡都要求显式窗口定位；录制
-			// 见 testdata/describe-get_window_state.txt，真机后由主脑裁决对齐。
+			// required 含 window_id：Linux/Mac 的 live schema 都只必需 pid
+			// （缺省由守护进程选窗），设计卡与 Mac/Windows 契约都要求显式
+			// 窗口定位，故保持更严；录制见
+			// testdata/macos-0.41.2/describe_get_window_state.out。
 			InputSchema: proto.ObjectSchema(map[string]any{
 				"pid": intType, "window_id": intType,
 				"query":                      strType,
