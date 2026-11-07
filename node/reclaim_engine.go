@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/zlxlabs/agent-remote-use/lease"
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
 
@@ -378,8 +379,9 @@ func (n *Node) runReclaim(msg proto.WSMessage, reply func(proto.WSMessage) error
 		}
 	}
 	if status == proto.ReclaimOK {
-		healthStatus, healthErr := n.healthCheck()
+		healthStatus, healthErr, healthFailed := n.healthCheck(reclaimResources)
 		status = healthStatus
+		failedResources = append(failedResources, healthFailed...)
 		if healthErr != "" {
 			if errMsg != "" {
 				errMsg += "; "
@@ -422,15 +424,30 @@ func (n *Node) runReclaim(msg proto.WSMessage, reply func(proto.WSMessage) error
 
 // healthCheck 把设备探活映射为回收结果：设备级原因（锁屏、权限缺失、禁用）
 // 停在 draining，设备恢复后由网关触发重验；资源级失败（工具不可用）进隔离。
-func (n *Node) healthCheck() (string, string) {
+func (n *Node) healthCheck(resources []string) (string, string, []string) {
 	r := n.evaluate()
+	if r.DesktopOnly {
+		var failed []string
+		for _, resource := range resources {
+			if !lease.IsBrowser(resource) {
+				failed = append(failed, resource)
+			}
+		}
+		if len(failed) > 0 {
+			if r.Status == proto.DevicePermissionMissing {
+				return proto.ReclaimDraining, "health check: " + r.Reason, nil
+			}
+			return proto.ReclaimOK, "health check: " + r.Reason, failed
+		}
+		return proto.ReclaimOK, "", nil
+	}
 	switch r.Status {
 	case proto.DeviceOnline, "":
-		return proto.ReclaimOK, ""
+		return proto.ReclaimOK, "", nil
 	case proto.DeviceToolUnavailable:
-		return proto.ReclaimQuarantine, "health check: " + r.Reason
+		return proto.ReclaimQuarantine, "health check: " + r.Reason, nil
 	default:
-		return proto.ReclaimDraining, "health check: " + r.Reason
+		return proto.ReclaimDraining, "health check: " + r.Reason, nil
 	}
 }
 
@@ -447,17 +464,19 @@ func (n *Node) runClear(msg proto.WSMessage, reply func(proto.WSMessage) error) 
 			}
 		}
 	}
+	var failedResources []string
 	if status == proto.ReclaimOK {
-		status, errMsg = n.healthCheck()
+		status, errMsg, failedResources = n.healthCheck(msg.Resources)
 	}
 	res := proto.WSMessage{
-		Type:      proto.WSReclaimResult,
-		Op:        msg.Op,
-		LeaseID:   msg.LeaseID,
-		Device:    n.cfg.Device,
-		Resources: msg.Resources,
-		Status:    status,
-		Error:     errMsg,
+		Type:            proto.WSReclaimResult,
+		Op:              msg.Op,
+		LeaseID:         msg.LeaseID,
+		Device:          n.cfg.Device,
+		Resources:       msg.Resources,
+		FailedResources: failedResources,
+		Status:          status,
+		Error:           errMsg,
 	}
 	proto.Log("-", msg.LeaseID, n.cfg.Device, msg.Op+" done status="+status+" "+errMsg)
 	if err := reply(res); err != nil {

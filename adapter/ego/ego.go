@@ -628,6 +628,9 @@ func copyTemplate(src, dst string) error {
 		if entry.IsDir() {
 			return os.MkdirAll(target, info.Mode().Perm())
 		}
+		if !info.Mode().IsRegular() {
+			return nil
+		}
 		in, err := os.Open(path)
 		if err != nil {
 			return err
