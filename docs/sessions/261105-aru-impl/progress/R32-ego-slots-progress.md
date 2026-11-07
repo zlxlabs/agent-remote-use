@@ -27,3 +27,10 @@
 - 本段结论：首次全量 diff 935 行超 hard 800；压缩至预算口径 799（`git numstat` ins+del 合计且排除 `docs/sessions/`，progress 文件不计入）。压缩手段：合并同 fixture 测试场景（space 注入并入串行锁测试、超时并入丢失通知）、抽 `must(t, err)` helper 消重复错误块、紧凑化 fake_cli.sh 分支；未删除任何卡面要求的行为断言。`card_scope_check.py` 11 文件全部命中 Scope-Globs；`make lint`、`make test` 退出码均 0。
 - 关键决策与已否决方案：否决删除 NOT_FOUND 与清理失败隔离等断言（锁定决策/行为验收覆盖），改为结构去重。否决删除 `TestOpenSlotsResourceNames`（红验①引用它的红输出已存档）。gofmt 会强制展开单行 if 体，单行化策略对 Go 文件无效，改用 helper 抽取。
 - 下一步唯一动作：push 分支并写 report.md。
+
+## 2026-11-07 第 1 轮审查修复
+
+- 当前阶段：fixing（审查反馈轮）
+- 本段结论：必修 1 修复——`finishLeaseSpaces` 清理脚本改为 `await (await taskSpace(n)).finish({ keep: [] })`（ego.go:582）；`TestSlotReleaseFinishesOnlyOwnSpaces` 清理脚本断言追加 `await (await taskSpace(` 与 `.finish(` 形状条件锁死。TDD 红（修复前 `slot_test.go:207: cleanup script stdin=...` 断言失败）+ 提交后二次注入红（`slot_test.go:206` 同型断言失败），只还原被改的那一行后复绿。必修 2：开非草稿 PR。`make lint`、`make test` 退出码 0。
+- 关键决策与已否决方案：测试锁选 slot_test.go 断言假 CLI 实际收到的 stdin 脚本形状（审查者建议的更优做法），不改假 CLI（省预算且不重复覆盖）。预算等量削减：fake_cli.sh stdin log 块单行化、删两条冗余注释，预算 799→798。
+- 下一步唯一动作：push、开 PR、写 report.md。
