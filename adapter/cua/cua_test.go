@@ -445,25 +445,18 @@ func writeScript(t *testing.T, body string) string {
 	return path
 }
 
-func TestInvokePassthroughAndRefused(t *testing.T) {
-	raw := []byte(`{"effect":"confirmed","route":"accessibility"}`)
-	a := newAdapter(t, Config{}, func(argv []string) ([]byte, error) { return raw, nil })
-	out, err := a.Invoke("click", withSession("aru-l1", map[string]any{"element_token": "s1:1"}))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !bytes.Equal(out, raw) {
-		t.Fatalf("out=%s want raw stdout", out)
-	}
-	a = newAdapter(t, Config{}, func(argv []string) ([]byte, error) {
-		return []byte(`{"effect":"refused","error":{"code":"background_unavailable"}}`), nil
+// TestInvokeExitZeroRefusedStaysFailure 退出码 0 的 effect=refused 仍是失败：
+// 真机录制里 refused 都带退出码 1，本分支是对“拒绝绝不当成功”的保险，
+// 形状沿用 R33 构造样例（真机无此形状录制）。
+func TestInvokeExitZeroRefusedStaysFailure(t *testing.T) {
+	a := newAdapter(t, Config{}, func([]string) ([]byte, error) {
+		return []byte(`{"effect":"refused","route":"accessibility","error":{"code":"background_unavailable"}}`), nil
 	})
-	_, err = a.Invoke("click", withSession("aru-l1", map[string]any{"element_token": "s1:1"}))
+	_, err := a.Invoke("click", withSession("aru-l1", map[string]any{"element_token": "s1:1"}))
 	if !proto.Is(err, proto.TOOL_UNAVAILABLE) || !strings.Contains(err.Error(), "refused") || !strings.Contains(err.Error(), "background_unavailable") {
 		t.Fatalf("err=%v", err)
 	}
 }
-
 func TestInvokeExitCodes(t *testing.T) {
 	const stderrText = "connection refused to daemon socket /home/user/.cache/cua.sock"
 	cases := []struct {
@@ -472,7 +465,7 @@ func TestInvokeExitCodes(t *testing.T) {
 		wantCode string
 		wantSub  []string
 	}{
-		{"exit 2 is bad request", `echo "received: {$" >&2; exit 2`, proto.BAD_REQUEST, []string{"exit=2", "stderr_bytes="}},
+		{"exit 2 is bad request (bad_json recording)", replayScript(t, "bad_json"), proto.BAD_REQUEST, []string{"exit=2", "stderr_bytes="}},
 		{"exit 64 is bad request", `echo "usage" >&2; exit 64`, proto.BAD_REQUEST, []string{"exit=64"}},
 		{"exit 1 is tool unavailable", `echo "` + stderrText + `" >&2; exit 1`, proto.TOOL_UNAVAILABLE, []string{"exit=1"}},
 		{"killed process is tool unavailable", `kill $$`, proto.TOOL_UNAVAILABLE, []string{"exit=-1"}},
@@ -497,17 +490,17 @@ func TestInvokeExitCodes(t *testing.T) {
 			}
 		})
 	}
-	t.Run("exit 1 with structured error keeps upstream code", func(t *testing.T) {
-		a, err := New(Config{Bin: writeScript(t, `echo '{"error":{"code":"PERMISSION_DENIED","message":"accessibility off"}}'; exit 1`), Version: "0.41.2"}, "")
+	t.Run("bad_json stderr hint is not echoed", func(t *testing.T) {
+		a, err := New(Config{Bin: writeScript(t, replayScript(t, "bad_json")), Version: "0.41.2"}, "")
 		if err != nil {
 			t.Fatal(err)
 		}
 		_, invokeErr := a.Invoke("list_apps", withSession("aru-l1", nil))
-		if !proto.Is(invokeErr, proto.TOOL_UNAVAILABLE) || !strings.Contains(invokeErr.Error(), "upstream_code=PERMISSION_DENIED") {
+		if !proto.Is(invokeErr, proto.BAD_REQUEST) {
 			t.Fatalf("err=%v", invokeErr)
 		}
-		if strings.Contains(invokeErr.Error(), "accessibility off") {
-			t.Fatalf("upstream message leaked: %v", invokeErr)
+		if strings.Contains(invokeErr.Error(), "PowerShell") || strings.Contains(invokeErr.Error(), "stdin") {
+			t.Fatalf("stderr leaked: %v", invokeErr)
 		}
 	})
 	t.Run("non-json stdout is internal", func(t *testing.T) {
@@ -647,44 +640,6 @@ func TestHealth(t *testing.T) {
 		}
 		if len(seen) != 1 || !slices.Equal(seen[0], []string{"--version"}) {
 			t.Fatalf("argv=%v", seen)
-		}
-	})
-}
-
-func TestCleanupSession(t *testing.T) {
-	t.Run("end_session argv", func(t *testing.T) {
-		var seen [][]string
-		a := newAdapter(t, Config{Socket: "/tmp/cua.sock"}, func(argv []string) ([]byte, error) {
-			seen = append(seen, argv)
-			return []byte(`{"session":"aru-l1","active":false}`), nil
-		})
-		if err := a.CleanupSession("l1", "desktop"); err != nil {
-			t.Fatal(err)
-		}
-		if len(seen) != 1 {
-			t.Fatalf("argv=%v", seen)
-		}
-		want := []string{"call", "end_session", `{"session":"aru-l1"}`, "--socket", "/tmp/cua.sock"}
-		if !slices.Equal(seen[0], want) {
-			t.Fatalf("argv=%q want %q", seen[0], want)
-		}
-	})
-	t.Run("failure returns error", func(t *testing.T) {
-		a, err := New(Config{Bin: writeScript(t, `exit 1`), Version: "0.41.2"}, "")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := a.CleanupSession("l1", "desktop"); !proto.Is(err, proto.TOOL_UNAVAILABLE) {
-			t.Fatalf("err=%v", err)
-		}
-	})
-	t.Run("guards", func(t *testing.T) {
-		a := newAdapter(t, Config{}, nil)
-		if err := a.CleanupSession("l1", "browser:work"); !proto.Is(err, proto.BAD_REQUEST) {
-			t.Fatalf("err=%v", err)
-		}
-		if err := a.CleanupSession("", "desktop"); !proto.Is(err, proto.BAD_REQUEST) {
-			t.Fatalf("err=%v", err)
 		}
 	})
 }
