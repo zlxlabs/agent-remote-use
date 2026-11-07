@@ -58,19 +58,31 @@ Docker 仅支持 Linux 宿主且只绑定 tailnet IP；示例见 [`deploy/docker
 
 ## Mac 节点
 
-下载匹配架构的 `aru_<version>_darwin_<arch>`、`aru-node.zsh`、plist；从上游安装 `agent-desktop` 到节点数据目录的 `bin/agent-desktop`。使用真实固定路径，不用软链：macOS 隐私权限绑定实际二进制路径。创建用户数据目录和 LaunchAgent 目录，把 aru 安装为 `$HOME/Library/Application Support/aru/aru`、agent-desktop 安装为 `$HOME/Library/Application Support/aru/data/bin/agent-desktop`，`aru-node.zsh` 放在 `$HOME/Library/Application Support/aru/`，plist 放入 `$HOME/Library/LaunchAgents/`；在 plist 中把 `__ARU_BIN__`、`__ARU_ZSH_SCRIPT__`、`__ARU_GATEWAY__`、`__ARU_TOKEN__`、`__ARU_DEVICE__`、`__ARU_DATA_DIR__` 替换为实际绝对路径、网关、节点令牌、设备名和数据目录，并限制 plist 仅当前用户可读。`ARU_DATA_DIR` 示例为 `$HOME/Library/Application Support/aru/data`。复制文件并在当前登录用户的桌面会话加载：
+下载匹配架构的 `aru_<version>_darwin_<arch>`、`aru-node.zsh`、`aru-signing.zsh`、plist，以及上游 `agent-desktop`。
+
+**必须先签名后授权。** 已有的 ad-hoc 记录开关不生效；换路径或在隐私列表里删除旧项后再授权。升级只需再跑 `install`。真机验证：`aru-node` 与 `agent-desktop` 都换内容后，截图无需重新授权。
 
 ```sh
 VERSION=0.1.0; ARCH=arm64 # Intel Mac 改为 amd64
-mkdir -p "$HOME/Library/Application Support/aru/data/bin" "$HOME/Library/LaunchAgents"
-install -m 0755 "aru_${VERSION}_darwin_${ARCH}" "$HOME/Library/Application Support/aru/aru"
-install -m 0755 /path/to/agent-desktop "$HOME/Library/Application Support/aru/data/bin/agent-desktop"
+DATA="$HOME/Library/Application Support/aru/data"
+mkdir -p "$DATA/bin" "$HOME/Library/LaunchAgents"
+zsh packaging/macos/aru-signing.zsh setup   # 弹系统确认框，把证书信任为 codeSign
+zsh packaging/macos/aru-signing.zsh install "aru_${VERSION}_darwin_${ARCH}" /path/to/agent-desktop
+ln -sf "$HOME/.aru-signing/bin/agent-desktop" "$DATA/bin/agent-desktop"  # 软链可以，TCC 看真实路径
 install -m 0755 aru-node.zsh "$HOME/Library/Application Support/aru/aru-node.zsh"
 install -m 0600 com.zlxlabs.aru-node.plist "$HOME/Library/LaunchAgents/com.zlxlabs.aru-node.plist"
-launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.zlxlabs.aru-node.plist"
 ```
 
-LaunchAgent 必须启动 `aru-node.zsh`，由脚本 `exec aru node`；不能让 launchd 直接启动 `aru`。到“系统设置 → 隐私与安全性”给 `agent-desktop` 的**实际路径**授权辅助功能和屏幕录制，LaunchAgent 启动后确认节点自检报告权限正常；可在同一桌面登录会话运行 `aru node doctor` 辅助诊断，SSH 下的权限检查结果不算。若需要执行命令，在 plist 的 `EnvironmentVariables` 增加 `ARU_ALLOW_EXEC`=`1`；默认关闭。
+在 plist 中把 `__ARU_BIN__` 换成 `$HOME/.aru-signing/bin/aru-node`，把 `__ARU_ZSH_SCRIPT__`、`__ARU_GATEWAY__`、`__ARU_TOKEN__`、`__ARU_DEVICE__`、`__ARU_DATA_DIR__` 换成实际绝对路径、网关、节点令牌、设备名和 `$DATA`，并限制 plist 仅当前用户可读。当前登录用户的桌面会话加载 LaunchAgent：
+
+```sh
+launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.zlxlabs.aru-node.plist"
+zsh packaging/macos/aru-signing.zsh request   # 第一次弹辅助功能
+# 在系统设置里授权 aru-node 和 agent-desktop 后，再运行一次（第二次弹屏幕录制）
+zsh packaging/macos/aru-signing.zsh request
+```
+
+LaunchAgent 必须启动 `aru-node.zsh`，由脚本 `exec aru node`；`exec` 之后 TCC responsible 是 `aru-node`。不要从终端调用 `aru node request-permissions`，终端会变成 responsible。授权对象是 `aru-node` 和 `agent-desktop` 两个。可在同一桌面登录会话运行 `aru node doctor` 辅助诊断，SSH 下的权限检查结果不算。若需要执行命令，在 plist 的 `EnvironmentVariables` 增加 `ARU_ALLOW_EXEC`=`1`；默认关闭。
 
 ## Windows 节点
 
@@ -122,7 +134,7 @@ Windows 安装 ego 需要管理员权限。断开的会话中 UAC 提示框不�
 
 ## 升级
 
-先备份网关本地数据目录并确认 SQLite、文件存储有足够空间；下载新 Release 并校验所用资产的 SHA-256，停止相应进程后原位替换单文件，再启动并检查状态。节点和网关协议版本不一致会使设备进入 `version_mismatch`，必须成对升级网关与节点。Mac 替换 aru 后仍需在 LaunchAgent 会话下运行 `aru node doctor`；升级 `agent-desktop` 后必须人工重新授权辅助功能和屏幕录制。Windows 更新前停止 `aru-node` 任务、替换 `aru.exe` 后再启动；检查 SmartScreen 提示及节点状态。不要自动重发已执行的调用。
+先备份网关本地数据目录并确认 SQLite、文件存储有足够空间；下载新 Release 并校验所用资产的 SHA-256，停止相应进程后原位替换单文件，再启动并检查状态。节点和网关协议版本不一致会使设备进入 `version_mismatch`，必须成对升级网关与节点。Mac 升级只需再跑 `zsh packaging/macos/aru-signing.zsh install <新aru> <新agent-desktop>`，用同一张本地证书覆盖 `$HOME/.aru-signing/bin/`，无需重新授权；之后在 LaunchAgent 会话下运行 `aru node doctor`。Windows 更新前停止 `aru-node` 任务、替换 `aru.exe` 后再启动；检查 SmartScreen 提示及节点状态。不要自动重发已执行的调用。
 
 ## 卸载
 
@@ -132,7 +144,7 @@ Windows 安装 ego 需要管理员权限。断开的会话中 UAC 提示框不�
 
 - 设备为 `offline`：确认用户桌面已登录、节点进程仍运行、网关地址可达；节点不要放进 Session 0。macOS 必须从 LaunchAgent 链路检查权限。
 - `version_mismatch`：查询网关与节点版本并一起升级；不要只替换一端。
-- `permission_missing`（Mac）：检查系统隐私权限登记的**实际** `agent-desktop` 路径；软链或 SSH 下的检查不能证明 LaunchAgent 有权限。Windows 未签名程序可能被 SmartScreen 阻止。
+- `permission_missing`（Mac）：授权要给当前的 `aru-node` 和 `agent-desktop`。开关显示开着也可能无效——授权绑的是签名身份，ad-hoc 换二进制即失效。`ax_error=-25211` 表示授权对不上当前程序，先签名后授权，或在隐私列表里删除旧项再授权。软链可以（TCC 看真实路径）；SSH 下的检查不能证明 LaunchAgent 有权限。Windows 未签名程序可能被 SmartScreen 阻止。
 - 设备资源被隔离：`aru admin device clear --help` 后执行 `aru admin device clear --name <device>`；设备隔离恢复需此命令。返回 `pending` 表示异步清理尚未完成，之后再查 `aru status`。浏览器资源隔离时桌面也可能暂不可申请（反例 26），不能据此判断桌面本身损坏。
 - 设备不可用或 `TOOL_UNAVAILABLE`：核对本地上游服务是否运行且只监听回环地址、profile 端口和健康检查路径是否正确。保留错误码与相关状态，不要整段公开日志或响应体。
 - `exec` 被拒：默认关闭；Mac 需 LaunchAgent 环境变量 `ARU_ALLOW_EXEC=1`，Windows 安装需 `-AllowExec`，并且 Agent 令牌也要声明 `exec`。
