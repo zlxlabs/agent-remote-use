@@ -168,9 +168,40 @@ func TestAgentResourceWhitelist(t *testing.T) {
 		t.Fatalf("empty-whitelist request created a lease: count=%d", leases)
 	}
 
+	h.addDevice(t, "mac-studio")
+	if err := h.g.setDeviceStatus("mac-studio", proto.DeviceOnline, "1", "boot_test"); err != nil {
+		t.Fatal(err)
+	}
+	cuaTok := create("mac-studio:desktop:cua")
+	h.do(t, cuaTok, "POST", "/v1/leases", map[string]string{"device": "mac-studio", "resource": "desktop:cua"}, 200)
+	desktopOnly := create("mac-studio:desktop")
+	deniedCua := h.do(t, desktopOnly, "POST", "/v1/leases", map[string]string{"device": "mac-studio", "resource": "desktop:cua"}, http.StatusUnauthorized)
+	if err := json.Unmarshal(deniedCua, &deniedErr); err != nil {
+		t.Fatal(err)
+	}
+	if deniedErr.Code != proto.UNAUTHORIZED {
+		t.Fatalf("token without desktop:cua want UNAUTHORIZED, got %s body=%s", deniedErr.Code, deniedCua)
+	}
+
 	listed := h.do(t, h.admin, "GET", "/v1/admin/tokens", nil, 200)
 	if !bytes.Contains(listed, []byte(`"resources":["mac1:echo"]`)) || bytes.Contains(listed, []byte(`"hash"`)) || bytes.Contains(listed, []byte(allowed)) {
 		t.Fatalf("token list must show whitelist but not token or hash: %s", listed)
+	}
+}
+
+func TestParseResourceGrantsTwoColons(t *testing.T) {
+	got, err := parseResourceGrants("mac-studio:desktop:cua,mac-studio:desktop")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("grants=%+v", got)
+	}
+	if got[0].device != "mac-studio" || got[0].resource != "desktop" {
+		t.Fatalf("first=%+v", got[0])
+	}
+	if got[1].device != "mac-studio" || got[1].resource != "desktop:cua" {
+		t.Fatalf("second=%+v", got[1])
 	}
 }
 

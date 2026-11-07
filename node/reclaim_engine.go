@@ -429,9 +429,16 @@ func (n *Node) healthCheck(resources []string) (string, string, []string) {
 	if r.DesktopOnly {
 		var failed []string
 		for _, resource := range resources {
-			if !lease.IsBrowser(resource) {
-				failed = append(failed, resource)
+			if lease.IsBrowser(resource) {
+				continue
 			}
+			if otherDesktopBackend(resource) {
+				if err := n.desktopBackendHealth(resource); err != nil {
+					failed = append(failed, resource)
+				}
+				continue
+			}
+			failed = append(failed, resource)
 		}
 		if len(failed) > 0 {
 			if r.Status == proto.DevicePermissionMissing {
@@ -443,6 +450,21 @@ func (n *Node) healthCheck(resources []string) (string, string, []string) {
 	}
 	switch r.Status {
 	case proto.DeviceOnline, "":
+		var failed []string
+		errMsg := ""
+		for _, resource := range resources {
+			if err := n.desktopBackendHealth(resource); err != nil {
+				failed = append(failed, resource)
+				if pe, ok := err.(*proto.Error); ok && pe.Message != "" {
+					errMsg = pe.Message
+				} else {
+					errMsg = err.Error()
+				}
+			}
+		}
+		if len(failed) > 0 {
+			return proto.ReclaimOK, "health check: " + errMsg, failed
+		}
 		return proto.ReclaimOK, "", nil
 	case proto.DeviceToolUnavailable:
 		return proto.ReclaimQuarantine, "health check: " + r.Reason, nil

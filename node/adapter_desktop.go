@@ -24,8 +24,12 @@ func attachDesktop(n *Node) error {
 	}
 	a := desktop.New(desktop.Config{Bin: n.cfg.DesktopBin, DataDir: n.cfg.DataDir})
 	n.inv["desktop"] = a
+	p := defaultProbe(a)
 	if n.cfg.Probe == nil {
-		n.cfg.Probe = defaultProbe(a)
+		n.cfg.Probe = p
+	} else if n.cfg.Probe.DesktopHealth == nil {
+		// cua 可能已写入会话/锁屏探测；补上 agent-desktop 的 DesktopHealth。
+		n.cfg.Probe.DesktopHealth = p.DesktopHealth
 	}
 	return nil
 }

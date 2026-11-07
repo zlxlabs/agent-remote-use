@@ -573,7 +573,8 @@ func upstreamFailure(protoCode, upstreamCode string, m map[string]json.RawMessag
 }
 
 // Health：`--version` 输出与配置版本一致才算健康；bin 缺失或不可执行在
-// run 里按工具不可用报错。版本不一致时设备按 tool_unavailable 上报。
+// run 里按工具不可用报错。版本不一致时只让 desktop:cua 按 TOOL_UNAVAILABLE
+// 拒绝调用，不影响 desktop。
 func (a *Adapter) Health() error {
 	out, err := a.run(a.cfg.Bin, []string{"--version"})
 	if err != nil {
@@ -595,8 +596,8 @@ func (a *Adapter) Health() error {
 // code，不带 hint/message），资源按现有机制隔离。只清理会话，不停止部署方
 // 预启动的共享守护进程。时钟与暂停点可注入，测试不真睡。
 func (a *Adapter) CleanupSession(leaseID, resource string) error {
-	if resource != "desktop" {
-		return proto.NewError(proto.BAD_REQUEST, "cua cleanup requires the desktop resource")
+	if resource != cuadecl.Declaration.Resource {
+		return proto.NewError(proto.BAD_REQUEST, "cua cleanup requires the desktop:cua resource")
 	}
 	if leaseID == "" {
 		return proto.NewError(proto.BAD_REQUEST, "lease id required for cua session cleanup")
