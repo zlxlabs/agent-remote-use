@@ -28,6 +28,7 @@ type Adapter struct {
 	mu              sync.Mutex
 	running         map[string]*runningProc
 	leaseLifecycles map[string]*leaseLifecycle
+	stdioGrace      time.Duration // 0 用默认 const；测试注入，生产不配置
 }
 
 // 租约清理阶段：open 收登记；→cleaning 拒新登记；→done 失败保留待重执行。
@@ -67,7 +68,7 @@ type runningProc struct {
 
 // stdioGrace 是等待 stdio 复制 goroutine 自然结束（读到 EOF）的宽限期；
 // 到期说明有残留进程持有管道写端、EOF 不会到来，此时才关读端强收
-// （只丢尾部输出，不改调用结果状态）。
+// （只丢尾部输出；exit_code 不变，stdio_truncated 由捕获是否读到 EOF 决定）。
 const stdioGrace = 2 * time.Second
 
 func New(dataDir string) *Adapter {
@@ -288,14 +289,15 @@ func (a *Adapter) run(p *execdecl.Internal, timeout time.Duration) ([]byte, erro
 	stdoutChildW.Close()
 	stderrChildW.Close()
 	var copiers sync.WaitGroup
+	var stdoutCopyErr, stderrCopyErr error
 	copiers.Add(2)
 	go func() {
 		defer copiers.Done()
-		_, _ = io.Copy(stdoutW, stdoutR)
+		_, stdoutCopyErr = io.Copy(stdoutW, stdoutR)
 	}()
 	go func() {
 		defer copiers.Done()
-		_, _ = io.Copy(stderrW, stderrR)
+		_, stderrCopyErr = io.Copy(stderrW, stderrR)
 	}()
 	if err := starter.afterStart(cmd); err != nil {
 		terminate()
@@ -371,7 +373,11 @@ func (a *Adapter) run(p *execdecl.Internal, timeout time.Duration) ([]byte, erro
 		copiers.Wait()
 		close(stdioDone)
 	}()
-	graceTimer := time.NewTimer(stdioGrace)
+	grace := stdioGrace
+	if a.stdioGrace > 0 {
+		grace = a.stdioGrace
+	}
+	graceTimer := time.NewTimer(grace)
 	select {
 	case <-stdioDone:
 		graceTimer.Stop()
@@ -411,6 +417,8 @@ func (a *Adapter) run(p *execdecl.Internal, timeout time.Duration) ([]byte, erro
 	}
 	res.Timeout = timedOut
 	res.Canceled = canceled
+	// io.Copy 读到 EOF 返回 nil；强关读端则非 nil。不按宽限期是否到期推断。
+	res.StdioTruncated = stdoutCopyErr != nil || stderrCopyErr != nil
 	b, err := json.Marshal(res)
 	if err != nil {
 		return nil, err
