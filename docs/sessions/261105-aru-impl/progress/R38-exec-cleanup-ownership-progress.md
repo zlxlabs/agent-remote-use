@@ -19,4 +19,11 @@
 - 当前阶段：verifying
 - 本段结论：终态 `6fa9df0` 上 `make lint test` 退出码 0（首次真实耗时：exec 6.679s / cmd/aru 63.120s / gateway 39.368s / node 2.930s；复跑全缓存命中退出码 0）。基线红验用 HEAD 测试文件 vs base 代码机械复现，三个新契约均为断言失败（`proc_lifetime_test.go:118 error=<nil> want wait timeout`、`:138 cleanup returned before the late registration resolved: <nil>`、`:173 second cleanup returned empty success while first still cleaning: <nil>`），原始输出存派发目录 executor-material/red-on-base.log。scope 闸绿（3 个变更文件均匹配 glob）；分支已推远端并 `git ls-remote` 核实 `6fa9df00`。
 - 关键决策与已否决方案：注释压缩到 270 行以进 hard 280（target 150 超出已在报告偏差中说明）。否决 git stash 做红绿对照（#2636），改用临时 base worktree。
-- 下一步唯一动作：写 report.md 并过 report contract 检查。
+- 下一步唯一动作：推送分支，写 report.md（含门禁问题答复）并过 contract check。
+
+## 2026-11-07 审查返修（迟到终止失败被覆盖）
+
+- 当前阶段：implementing
+- 本段结论：主脑必修 1 属实——清理方收尾 `rec.err = cleanupErr` 覆盖拒绝路径并入的错误，静默报成功。修复：收尾与 `rec.err` 合并发布、返回合并结果、非 nil 不删记录；拒绝路径终止失败时 starter 留在 `rec.starters` 待重执行；顺带修掉 race 实测出的 publish 后无锁 `return rec.err` 数据竞争（改为局部变量持锁快照）。新测试 `late_refusal_failure_surfaces` 在基线断言失败转红（`error=<nil> want late kill failed`），四例新契约在 base 全红（断言失败，行号 112/129/152/179）；`make lint test` 退出码 0。
+- 关键决策与已否决方案：否决「错误并入但记录照删」（审查要求失败可重执行，须保留 starter）；预算从返修中段 306 压回 278（hard 280 内），靠注释等量精简与测试排版收致，未动断言语义。测试时序用 notDone 屏障等认领落地再关闸（否决 sleep）。
+- 下一步唯一动作：推送分支，写 report.md（含门禁问题答复）并过 contract check。
