@@ -268,6 +268,22 @@ func (n *Node) clearResource(leaseID, resource string) error {
 	return n.cleanupResource(leaseID, resource)
 }
 
+// finishLeaseReclaim 完成租约终局清理：校验并终止 lease.json 声明的归属进程
+// 组，删除租约目录。runReclaim（正常全量回收）与 runClear（LeaseEnded=true
+// 补完回收）共用；任一步失败即返回错误，调用方保持隔离、目录保留。
+func (n *Node) finishLeaseReclaim(leaseID string) error {
+	if err := n.terminateLeaseProcs(leaseID); err != nil {
+		return err
+	}
+	if n.cfg.DataDir == "" {
+		return nil
+	}
+	if err := os.RemoveAll(n.leaseDir(leaseID)); err != nil {
+		return fmt.Errorf("remove lease dir: %w", err)
+	}
+	return nil
+}
+
 // runReclaim 执行回收序列：拒绝新调用（锁内移除租约）、等在途最多
 // drainTimeout、超时走中止分支、终止进程树、适配器清理、删租约目录、
 // 健康检查，然后把结果回报网关。健康检查因设备级原因失败停在 draining。
@@ -352,7 +368,7 @@ func (n *Node) runReclaim(msg proto.WSMessage, reply func(proto.WSMessage) error
 		}
 	}
 	if status == proto.ReclaimOK && !partial {
-		if err := n.terminateLeaseProcs(leaseID); err != nil {
+		if err := n.finishLeaseReclaim(leaseID); err != nil {
 			status = proto.ReclaimQuarantine
 			errMsg = err.Error()
 		}
@@ -370,12 +386,6 @@ func (n *Node) runReclaim(msg proto.WSMessage, reply func(proto.WSMessage) error
 					errMsg += "; adapter cleanup " + r + ": " + err.Error()
 				}
 			}
-		}
-	}
-	if status == proto.ReclaimOK && !partial && n.cfg.DataDir != "" {
-		if err := os.RemoveAll(n.leaseDir(leaseID)); err != nil {
-			status = proto.ReclaimQuarantine
-			errMsg = "remove lease dir: " + err.Error()
 		}
 	}
 	if status == proto.ReclaimOK {
@@ -474,7 +484,10 @@ func (n *Node) healthCheck(resources []string) (string, string, []string) {
 	}
 }
 
-// runClear 重新执行失败的回收步骤（适配器清理）与健康检查，逐资源回报。
+// runClear 重新执行失败的回收步骤（适配器清理）、补完已结束租约的回收
+// （终止归属进程、删除租约目录）与健康检查，逐资源回报。只有网关显式
+// LeaseEnded=true（租约已归还/过期/回收）才补完终局步骤；false 表示租约
+// 仍持有活跃资源（部分归还），绝不删目录、不终止租约进程。
 func (n *Node) runClear(msg proto.WSMessage, reply func(proto.WSMessage) error) {
 	status := proto.ReclaimOK
 	errMsg := ""
@@ -485,6 +498,12 @@ func (n *Node) runClear(msg proto.WSMessage, reply func(proto.WSMessage) error) 
 				errMsg = "adapter cleanup: " + err.Error()
 				break
 			}
+		}
+	}
+	if status == proto.ReclaimOK && msg.LeaseEnded && msg.LeaseID != "" {
+		if err := n.finishLeaseReclaim(msg.LeaseID); err != nil {
+			status = proto.ReclaimQuarantine
+			errMsg = err.Error()
 		}
 	}
 	var failedResources []string
