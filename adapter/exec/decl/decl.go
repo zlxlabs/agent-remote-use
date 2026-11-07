@@ -70,4 +70,6 @@ type Result struct {
 	// 被终止；两者都为 false 时进程自行退出。
 	Timeout  bool `json:"timeout,omitempty"`
 	Canceled bool `json:"canceled,omitempty"`
+	// StdioTruncated=true 表示强收时 stdout/stderr 未读到 EOF，输出不完整。
+	StdioTruncated bool `json:"stdio_truncated,omitempty"`
 }
