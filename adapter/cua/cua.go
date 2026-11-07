@@ -504,8 +504,9 @@ func (a *Adapter) run(bin string, argv []string) ([]byte, error) {
 //     refusal.code 是 invalid_arguments 或 stale_element_token（调用方参数/
 //     状态问题）→ BAD_REQUEST；其他 refusal.code → TOOL_UNAVAILABLE；
 //   - 退出 1 + 顶层 code 的定位失败（如 window_id_not_found）→ NOT_FOUND；
-//   - 退出 1 + 纯文本 stdout（截图路径不可写等）→ TOOL_UNAVAILABLE，
-//     文本不回给调用方；
+//   - 退出 1 + 纯文本 stdout（Mac：截图路径不可写等）→ TOOL_UNAVAILABLE，
+//     文本不回给调用方；Windows 的两种纯文本形状按前缀映射，见
+//     mapPlainTextFailure（前缀表集中一处，来源 Windows 真机录制）；
 //   - 退出 2（位置 JSON 解析失败，bad_json 录制）、退出 64（CLI 用法）→
 //     BAD_REQUEST。
 //
@@ -522,6 +523,11 @@ func exitError(err error, stdout []byte, stderrLen int) error {
 	_ = json.Unmarshal(trimmed, &m)
 	if exitCode == 1 && m != nil {
 		if mapped := mapUpstreamFailure(m); mapped != nil {
+			return mapped
+		}
+	}
+	if exitCode == 1 && m == nil {
+		if mapped := mapPlainTextFailure(trimmed); mapped != nil {
 			return mapped
 		}
 	}
@@ -557,6 +563,22 @@ func mapUpstreamFailure(m map[string]json.RawMessage) error {
 			return nil
 		}
 		return upstreamFailure(proto.NOT_FOUND, code, m)
+	}
+	return nil
+}
+
+// mapPlainTextFailure 映射退出 1 且 stdout 非 JSON 的纯文本形状。前缀表
+// 集中一处，形状来源 Windows 真机录制（testdata/windows-0.41.2/ 的
+// no_window.out、set_value.out，cua-driver 0.41.2 windows-x86_64；Mac 同
+// 场景输出 JSON，见 mapUpstreamFailure）。返回给调用方的错误信息只带
+// 归一化原因代号，不带上游纯文本原文（可能含界面文字），日志同样只记
+// 代号；前缀不匹配时返回 nil 走通用映射（TOOL_UNAVAILABLE）。
+func mapPlainTextFailure(stdout []byte) error {
+	if bytes.HasPrefix(stdout, []byte("No window with window_id ")) {
+		return proto.NewError(proto.NOT_FOUND, "cua-driver window_not_found")
+	}
+	if bytes.Contains(stdout, []byte("does not implement ValuePattern")) {
+		return proto.NewError(proto.BAD_REQUEST, "cua-driver pattern_unsupported")
 	}
 	return nil
 }

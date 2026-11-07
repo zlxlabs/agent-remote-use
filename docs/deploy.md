@@ -96,7 +96,7 @@ LaunchAgent 必须启动 `aru-node.zsh`，由脚本 `exec aru node`；`exec` 之
 
 ## cua-driver 桌面后端（可选）
 
-设备的 `desktop` 资源由上游 agent-desktop 提供；在节点数据目录写 `cua.json` 会**额外**挂上 `desktop:cua`（cua-driver），两套工具并存、租约互斥。没有 cua 失败退回 agent-desktop 的路径：删掉 `cua.json` 即去掉 `desktop:cua`，`desktop` 不受影响。启用前网关必须先升级到含 cua 声明的版本（否则节点注册被拒 `VERSION_MISMATCH: unknown adapter "cua"`）；令牌需加 `<设备>:desktop:cua`。上游版本固定为 `cua-driver-rs-v0.41.2`（GitHub tag）；不要用上游 README 的 latest 安装脚本，固定版本便于核对校验和与回滚。已实测平台为 macOS（授权由 `CuaDriver.app` 持有）；守护进程只监听本机端点，节点每次动作执行 `cua-driver call` 短进程连接预启动的守护进程，不开放设备端口。
+设备的 `desktop` 资源由上游 agent-desktop 提供；在节点数据目录写 `cua.json` 会**额外**挂上 `desktop:cua`（cua-driver），两套工具并存、租约互斥。没有 cua 失败退回 agent-desktop 的路径：删掉 `cua.json` 即去掉 `desktop:cua`，`desktop` 不受影响。启用前网关必须先升级到含 cua 声明的版本（否则节点注册被拒 `VERSION_MISMATCH: unknown adapter "cua"`）；令牌需加 `<设备>:desktop:cua`。上游版本固定为 `cua-driver-rs-v0.41.2`（GitHub tag）；不要用上游 README 的 latest 安装脚本，固定版本便于核对校验和与回滚。已实测平台为 macOS 与 Windows（Mac 授权由 `CuaDriver.app` 持有）；守护进程只监听本机端点，节点每次动作执行 `cua-driver call` 短进程连接预启动的守护进程，不开放设备端口。
 
 ### Mac
 
@@ -124,15 +124,37 @@ ln -sf "/Applications/CuaDriver.app/Contents/MacOS/cua-driver" ~/.local/bin/cua-
 
 ### Windows
 
-按上游文档在交互桌面会话预启动 cua-driver 守护进程（安装与启动步骤见 trycua/cua 仓库 `cua-driver-rs-v0.41.2` release 附带说明；本节未在 Windows 实测，以实测后再补充为准）。守护进程与节点必须在同一交互会话，不进 Session 0。
+先按上文「Windows 节点」装好 aru 节点，再在**同一交互桌面会话**装守护进程（不进 Session 0）。在管理员 PowerShell 里：
+
+```powershell
+$CUA_VERSION = "0.41.2"
+cd "$env:TEMP"
+gh release download "cua-driver-rs-v${CUA_VERSION}" --repo trycua/cua `
+  --pattern "cua-driver-rs-${CUA_VERSION}-windows-x86_64.zip" --pattern 'checksums.txt'
+# zip 的 SHA-256 必须与 checksums.txt 里对应行一致，不一致停下不要解压
+(Get-FileHash "cua-driver-rs-${CUA_VERSION}-windows-x86_64.zip" -Algorithm SHA256).Hash
+Select-String -Path checksums.txt -Pattern "windows-x86_64"
+Expand-Archive "cua-driver-rs-${CUA_VERSION}-windows-x86_64.zip" -DestinationPath "$env:USERPROFILE\cua-driver"
+# 确认 cua-driver.exe 实际位置（包内布局以解压结果为准）
+Get-ChildItem -Recurse "$env:USERPROFILE\cua-driver"
+$cua = "<解压后的 cua-driver.exe 绝对路径>"
+& $cua telemetry disable
+& $cua autostart enable   # 注册「用户登录时启动」的计划任务 cua-driver-serve（RunLevel Highest）；需管理员账户
+& $cua autostart kick     # 不等重新登录，立即启动守护进程
+& $cua autostart status   # 显示 running 再接入节点
+```
+
+守护进程由计划任务拉起，与 aru 节点同在用户登录的交互会话；节点跑在 Session 0 时窗口列表为空是假成功（见故障排查）。
 
 ### 节点接入与回退
 
-节点数据目录写 `cua.json`（`bin` 必须绝对路径；`socket` 可选，为本机 Unix 套接字或命名管道路径，缺省用守护进程默认端点；`version` 必填，用于健康检查）：
+节点数据目录写 `cua.json`（`bin` 必须绝对路径；`socket` 可选，为本机 Unix 套接字或命名管道路径，缺省用守护进程默认端点；`version` 必填，用于健康检查）。Windows 上 `bin` 写解压后 `cua-driver.exe` 的绝对路径：
 
 ```json
 {"bin":"/绝对路径/到/cua-driver","version":"0.41.2"}
 ```
+
+Windows 示例：`{"bin":"C:\\\\Users\\\\<你>\\\\cua-driver\\\\cua-driver.exe","version":"0.41.2"}`（JSON 里反斜杠要转义）。
 
 重启节点（Mac 重新 `launchctl bootstrap`，Windows 重跑安装脚本创建的任务），`aru device tools --device <设备名> --resource desktop:cua` 返回的 `adapter` 应显示 `cua`，`--resource desktop` 仍是 agent-desktop。回退：删除 `cua.json` 并重启节点，`desktop:cua` 消失，`desktop` 仍是 agent-desktop（需按上文对应平台小节装好 agent-desktop）。
 
