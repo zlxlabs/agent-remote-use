@@ -180,6 +180,7 @@ func (h *nodeHarness) runReclaim(leaseID string, resources []string, reason stri
 	go h.n.runReclaim(proto.WSMessage{
 		Type: proto.WSReclaim, LeaseID: leaseID, Device: "mac1",
 		Resources: resources, LeaseResources: leaseResources, Reason: reason,
+		ReclaimID: "rcl_" + leaseID,
 	}, func(msg proto.WSMessage) error {
 		done <- msg
 		return nil
@@ -307,12 +308,25 @@ func TestRunClearPreservesOperation(t *testing.T) {
 	var got proto.WSMessage
 	h.n.runClear(proto.WSMessage{
 		Type: proto.WSReclaimClear, Op: proto.ReclaimRevalidate, Device: "mac1",
+		ReclaimID: "rcl_clear",
 	}, func(msg proto.WSMessage) error {
 		got = msg
 		return nil
 	})
 	if got.Type != proto.WSReclaimResult || got.Op != proto.ReclaimRevalidate {
 		t.Fatalf("reclaim clear result=%+v, want op=%q preserved", got, proto.ReclaimRevalidate)
+	}
+	if got.ReclaimID != "rcl_clear" {
+		t.Fatalf("clear result reclaim_id=%q want rcl_clear", got.ReclaimID)
+	}
+}
+
+func TestReclaimEchoesReclaimID(t *testing.T) {
+	h := newNodeHarness(t, t.TempDir())
+	h.grant("L1", "echo", 60, 1)
+	res := h.runReclaim("L1", nil, proto.ReclaimRelease)
+	if res.ReclaimID != "rcl_L1" {
+		t.Fatalf("reclaim_result reclaim_id=%q want rcl_L1", res.ReclaimID)
 	}
 }
 

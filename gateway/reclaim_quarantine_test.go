@@ -70,10 +70,11 @@ func TestReclaimClearAndRevalidateHonorFailedResources(t *testing.T) {
 				}
 			}
 
+			seedReclaimID(t, h, "mac1", "rcl_fail", "desktop", "browser:work")
 			h.g.applyReclaimResult(proto.WSMessage{
 				Type: proto.WSReclaimResult, Op: tc.op, Device: "mac1",
 				Resources: []string{"desktop", "browser:work"}, FailedResources: []string{"desktop"},
-				Status: proto.ReclaimOK,
+				Status: proto.ReclaimOK, ReclaimID: "rcl_fail",
 			})
 
 			for resource, want := range map[string]string{
@@ -156,23 +157,29 @@ func TestRevalidateResultCannotClearQuarantine(t *testing.T) {
 		h.g.clock.Now().Unix(), h.g.clock.Now().Unix(), proto.ReclaimRestart, leaseID); err != nil {
 		t.Fatal(err)
 	}
+	h.g.unregisterReclaimInFlightByID("mac1", request.ReclaimID)
+	seedReclaimID(t, h, "mac1", "rcl_restart", "desktop")
 	h.g.applyReclaimResult(proto.WSMessage{
 		Type: proto.WSReclaimResult, Op: proto.ReclaimRestart, LeaseID: leaseID,
 		Device: "mac1", Resources: []string{"desktop"}, Status: proto.ReclaimOK,
+		ReclaimID: "rcl_restart",
 	})
 	assertQuarantined()
 
-	// 先发出的重验结果晚到，不得覆盖回收结果建立的隔离。
+	// 先发出的重验结果晚到，身份已不是当前操作，不得覆盖回收结果建立的隔离。
 	h.g.applyReclaimResult(proto.WSMessage{
 		Type: proto.WSReclaimResult, Op: proto.ReclaimRevalidate, LeaseID: leaseID,
 		Device: "mac1", Resources: []string{"desktop"}, Status: proto.ReclaimOK,
+		ReclaimID: request.ReclaimID,
 	})
 	assertQuarantined()
 
-	// 只有人工 clear 的结果才能解除隔离。
+	// 只有当前操作的人工 clear 结果才能解除隔离。
+	seedReclaimID(t, h, "mac1", "rcl_clear", "desktop")
 	h.g.applyReclaimResult(proto.WSMessage{
 		Type: proto.WSReclaimResult, Op: "clear", LeaseID: leaseID,
 		Device: "mac1", Resources: []string{"desktop"}, Status: proto.ReclaimOK,
+		ReclaimID: "rcl_clear",
 	})
 	waitResourceClean(t, h, "mac1", "desktop")
 

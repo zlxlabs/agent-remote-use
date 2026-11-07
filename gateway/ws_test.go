@@ -27,7 +27,7 @@ func TestProtocolVersionMismatch(t *testing.T) {
 	}
 	defer conn.Close(websocket.StatusNormalClosure, "")
 	hello, err := json.Marshal(proto.WSMessage{
-		Type: "hello", ProtocolVersion: "999", Device: "mac1", BootID: "boot_test",
+		Type: "hello", ProtocolVersion: "3", Device: "mac1", BootID: "boot_test",
 	})
 	if err != nil {
 		t.Fatal(err)

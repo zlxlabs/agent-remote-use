@@ -1,6 +1,8 @@
 package gateway
 
 import (
+	"strconv"
+
 	"github.com/zlxlabs/agent-remote-use/lease"
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
@@ -22,44 +24,72 @@ func reclaimLeaseResources(l *lease.Lease) []string {
 	return resources
 }
 
-// registerReclaimInFlight 在下发前登记在飞回收/重验资源；写失败即撤销登记。
-func (g *Gateway) registerReclaimInFlight(device, leaseID string, resources []string) {
-	if len(resources) == 0 {
+// newReclaimID 把连接代与随机操作号编进同一个身份；比较它即同时比较两样。
+func newReclaimID(sess *wsSession) (string, error) {
+	id, err := proto.NewID("rcl_")
+	if err != nil {
+		return "", err
+	}
+	gen := int64(0)
+	if sess != nil {
+		gen = sess.gen
+	}
+	return strconv.FormatInt(gen, 10) + "." + id, nil
+}
+
+// registerReclaimInFlight 在下发前登记在飞回收/重验资源；值是 ReclaimID。
+func (g *Gateway) registerReclaimInFlight(device, reclaimID string, resources []string) {
+	if len(resources) == 0 || reclaimID == "" {
 		return
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	g.registerReclaimInFlightLocked(device, reclaimID, resources)
+}
+
+func (g *Gateway) registerReclaimInFlightLocked(device, reclaimID string, resources []string) {
 	m := g.reclaimInFlight[device]
 	if m == nil {
 		m = make(map[string]string)
 		g.reclaimInFlight[device] = m
 	}
 	for _, r := range resources {
-		m[r] = leaseID
+		m[r] = reclaimID
 	}
 }
 
-func (g *Gateway) unregisterReclaimInFlight(device string, resources []string) {
-	if len(resources) == 0 {
+func (g *Gateway) unregisterReclaimInFlightByID(device, reclaimID string) {
+	if reclaimID == "" {
 		return
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	for _, r := range resources {
-		delete(g.reclaimInFlight[device], r)
-	}
-}
-
-// unregisterLeaseReclaimInFlight 解除租约在该设备上的全部登记：全量回收的
-// 结果回执不携带资源列表（节点回显指令 Resources，nil=全部）。
-func (g *Gateway) unregisterLeaseReclaimInFlight(device, leaseID string) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
 	for r, id := range g.reclaimInFlight[device] {
-		if id == leaseID {
+		if id == reclaimID {
 			delete(g.reclaimInFlight[device], r)
 		}
 	}
+}
+
+func (g *Gateway) reclaimResultCurrentLocked(msg proto.WSMessage) bool {
+	if msg.ReclaimID == "" {
+		return false
+	}
+	m := g.reclaimInFlight[msg.Device]
+	if len(msg.Resources) == 0 {
+		for _, id := range m {
+			if id == msg.ReclaimID {
+				return true
+			}
+		}
+		return false
+	}
+	for _, r := range msg.Resources {
+		if m[r] != msg.ReclaimID {
+			return false
+		}
+	}
+	return true
 }
 
 // startReclaim 置资源 draining（清理完成前互斥继续有效）并向节点下发回收指令。
@@ -68,19 +98,32 @@ func (g *Gateway) startReclaim(l *lease.Lease, reason string, resources []string
 	targets := resources
 	if len(targets) == 0 {
 		targets = lease.ActiveResources(l)
+		if len(targets) == 0 {
+			for _, r := range l.Resources {
+				targets = append(targets, r.Name)
+			}
+		}
+	}
+	g.mu.Lock()
+	sess := g.conns[l.Device]
+	reclaimID, err := newReclaimID(sess)
+	if err != nil {
+		g.mu.Unlock()
+		proto.Log("-", l.ID, l.Device, "reclaim id: "+err.Error())
+		return
 	}
 	for _, r := range targets {
 		if err := g.setResourceState(l.Device, r, lease.StateDraining); err != nil {
 			proto.Log("-", l.ID, l.Device, "reclaim drain state: "+err.Error())
 		}
 	}
-	g.mu.Lock()
-	sess := g.conns[l.Device]
-	g.mu.Unlock()
 	if sess == nil {
+		g.mu.Unlock()
 		proto.Log("-", l.ID, l.Device, "reclaim deferred, node offline")
 		return
 	}
+	g.registerReclaimInFlightLocked(l.Device, reclaimID, targets)
+	g.mu.Unlock()
 	// Resources 为空表示全部资源；置 draining 用的是 targets，下发指令保留
 	// 原语义（nil=全部），节点回显时网关才能区分全量与资源级回收。
 	msg := proto.WSMessage{
@@ -90,12 +133,10 @@ func (g *Gateway) startReclaim(l *lease.Lease, reason string, resources []string
 		Resources:      resources,
 		LeaseResources: reclaimLeaseResources(l),
 		Reason:         reason,
+		ReclaimID:      reclaimID,
 	}
-	// targets 是实际回收的资源集合（resources 为空时是全部活跃资源），
-	// 全量回收的回执按租约解除，资源级按资源解除。
-	g.registerReclaimInFlight(l.Device, l.ID, targets)
 	if err := sess.write(msg); err != nil {
-		g.unregisterReclaimInFlight(l.Device, targets)
+		g.unregisterReclaimInFlightByID(l.Device, reclaimID)
 		proto.Log("-", l.ID, l.Device, "reclaim dispatch: "+err.Error())
 	}
 }
@@ -183,30 +224,24 @@ func (g *Gateway) reconcileOnHello(device, bootID string) []proto.WSMessage {
 //   - draining：健康检查因设备级原因失败，保持 draining，设备恢复后重验。
 //   - quarantined：任一步失败，资源进隔离，不放回可用。
 func (g *Gateway) applyReclaimResult(msg proto.WSMessage) {
+	g.mu.Lock()
+	current := g.reclaimResultCurrentLocked(msg)
+	g.mu.Unlock()
+	if !current {
+		proto.Log("-", msg.LeaseID, msg.Device, "stale reclaim_result discarded reclaim_id="+msg.ReclaimID)
+		return
+	}
 	// 解除在飞登记延迟到本函数返回（defer）：readLoop 同步处理状态帧，与本
 	// goroutine 并发；入口立即解除会在资源状态落库、队列驱动完成之前开窗，
 	// 窗口内的重验/clear 会抢在仍在跑的旧回收前面下发。提前返回（status
 	// 缺失、getLease 失败等）同样由 defer 覆盖；节点至多一次回执，不会有
-	// 第二条结果。全量回收的回执不携带资源列表，按租约解除全部登记。
+	// 第二条结果。注销按操作身份比较：新一轮覆盖后旧回执不能摘掉新身份。
 	defer func() {
-		switch msg.Op {
-		case proto.ReclaimRevalidate, "clear":
-			g.unregisterReclaimInFlight(msg.Device, msg.Resources)
-		default:
-			if len(msg.Resources) == 0 {
-				g.unregisterLeaseReclaimInFlight(msg.Device, msg.LeaseID)
-			} else {
-				g.unregisterReclaimInFlight(msg.Device, msg.Resources)
-			}
-			// 设备级失败（draining）：登记解除后，恢复不能依赖下一次周期上报
-			// 的时序——状态上报在 readLoop 同步处理，可能在本次结果处理完成
-			// 之前到达而被仍在飞的重验挡住，错过后不再有触发点。这里补一次
-			// 重验；revalidateDraining 按设备状态过滤，设备仍不可用（锁定、
-			// 离线等）时不下发。revalidate/clear 的结果不进此分支：节点对设
-			// 备级失败持续回 draining 时会形成重验循环。
-			if msg.Status == proto.ReclaimDraining {
-				g.revalidateDraining(msg.Device)
-			}
+		g.unregisterReclaimInFlightByID(msg.Device, msg.ReclaimID)
+		if msg.Op != proto.ReclaimRevalidate && msg.Op != "clear" && msg.Status == proto.ReclaimDraining {
+			// 设备级失败（draining）：登记解除后补一次重验。revalidate/clear
+			// 的结果不进此分支，避免节点持续回 draining 时形成重验循环。
+			g.revalidateDraining(msg.Device)
 		}
 	}()
 	// 中止调用的真实终态先落库：aru call result 与回收证据据此看到 FAILED，
@@ -433,12 +468,6 @@ func (g *Gateway) dispatchClearWithOp(device string, targets []clearTarget, op s
 	if len(targets) == 0 {
 		return true
 	}
-	g.mu.Lock()
-	sess := g.conns[device]
-	g.mu.Unlock()
-	if sess == nil {
-		return false
-	}
 	resources := make([]string, len(targets))
 	for i, t := range targets {
 		resources[i] = t.resource
@@ -450,16 +479,30 @@ func (g *Gateway) dispatchClearWithOp(device string, targets []clearTarget, op s
 			break
 		}
 	}
+	g.mu.Lock()
+	sess := g.conns[device]
+	if sess == nil {
+		g.mu.Unlock()
+		return false
+	}
+	reclaimID, err := newReclaimID(sess)
+	if err != nil {
+		g.mu.Unlock()
+		proto.Log("-", leaseID, device, "clear id: "+err.Error())
+		return false
+	}
+	g.registerReclaimInFlightLocked(device, reclaimID, resources)
+	g.mu.Unlock()
 	msg := proto.WSMessage{
 		Type:      proto.WSReclaimClear,
 		Op:        op,
 		LeaseID:   leaseID,
 		Device:    device,
 		Resources: resources,
+		ReclaimID: reclaimID,
 	}
-	g.registerReclaimInFlight(device, leaseID, resources)
 	if err := sess.write(msg); err != nil {
-		g.unregisterReclaimInFlight(device, resources)
+		g.unregisterReclaimInFlightByID(device, reclaimID)
 		proto.Log("-", leaseID, device, "clear dispatch: "+err.Error())
 		// 写失败即未送达：与 sess==nil 同语义报不可达，由调用方跳过并列出。
 		// 报 pending 等于宣称节点会回执，消息实际已静默丢弃，隔离资源

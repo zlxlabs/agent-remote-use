@@ -408,6 +408,7 @@ func (n *Node) runReclaim(msg proto.WSMessage, reply func(proto.WSMessage) error
 		Resources:       msg.Resources,
 		FailedResources: failedResources,
 		DispatchID:      abortedDispatchID,
+		ReclaimID:       msg.ReclaimID,
 		Status:          status,
 		Error:           errMsg,
 	}
@@ -497,6 +498,7 @@ func (n *Node) runClear(msg proto.WSMessage, reply func(proto.WSMessage) error) 
 		Device:          n.cfg.Device,
 		Resources:       msg.Resources,
 		FailedResources: failedResources,
+		ReclaimID:       msg.ReclaimID,
 		Status:          status,
 		Error:           errMsg,
 	}

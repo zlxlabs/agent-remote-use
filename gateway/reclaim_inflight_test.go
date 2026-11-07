@@ -15,7 +15,8 @@ import (
 
 // fakeNodeConn 是直连网关 WS 的假节点：真实协议帧往返，断言网关实际发出的帧。
 type fakeNodeConn struct {
-	conn *websocket.Conn
+	conn      *websocket.Conn
+	reclaimID string
 }
 
 func dialFakeNode(t *testing.T, h *harness, device, token string, adapters map[string]string) *fakeNodeConn {
@@ -129,6 +130,7 @@ func setupReleaseInFlight(t *testing.T, h *harness, token string) (agent, leaseI
 		!slices.Equal(reclaim.Resources, []string{"browser:work"}) {
 		t.Fatalf("third frame=%+v want reclaim [browser:work] for %s", reclaim, leaseID)
 	}
+	node.reclaimID = reclaim.ReclaimID
 	return agent, leaseID, node
 }
 
@@ -141,6 +143,7 @@ func advanceToRevalidateInFlight(t *testing.T, h *harness, token string) (agent,
 		Type: proto.WSReclaimResult, Op: proto.ReclaimRelease, LeaseID: leaseID,
 		Device: "mac1", Resources: []string{"browser:work"},
 		Status: proto.ReclaimDraining, Error: "health check: locked",
+		ReclaimID: node.reclaimID,
 	})
 	// draining 结果处理完即由 defer 补发重验（设备 online）：帧到达即
 	// 「处理完成 + 补发完成」的同步点。不再等登记解除——补发的 reclaim_clear
@@ -150,6 +153,7 @@ func advanceToRevalidateInFlight(t *testing.T, h *harness, token string) (agent,
 		!slices.Equal(clear.Resources, []string{"browser:work"}) {
 		t.Fatalf("revalidate dispatch=%+v want reclaim_clear revalidate [browser:work]", clear)
 	}
+	node.reclaimID = clear.ReclaimID
 	assertResourceState(t, h, "mac1", "browser:work", lease.StateDraining)
 	return agent, leaseID, node
 }
@@ -197,7 +201,7 @@ func TestApplyReclaimResultKeepsRegistryUntilProcessingCompletes(t *testing.T) {
 	if err := h.g.setDeviceStatus("mac1", proto.DeviceOnline, "1", "boot_r26"); err != nil {
 		t.Fatal(err)
 	}
-	agent, leaseID, _ := setupReleaseInFlight(t, h, token)
+	agent, leaseID, node := setupReleaseInFlight(t, h, token)
 	// 排队一个 browser:work 申请者：结果处理放回资源时立即授予并 pushLeaseTo。
 	var tokenID string
 	if err := h.g.db.QueryRow(`SELECT id FROM tokens WHERE hash = ?`, hashToken(agent)).Scan(&tokenID); err != nil {
@@ -214,6 +218,7 @@ func TestApplyReclaimResultKeepsRegistryUntilProcessingCompletes(t *testing.T) {
 	go h.g.applyReclaimResult(proto.WSMessage{
 		Type: proto.WSReclaimResult, Op: proto.ReclaimRelease, LeaseID: leaseID,
 		Device: "mac1", Resources: []string{"browser:work"}, Status: proto.ReclaimOK,
+		ReclaimID: node.reclaimID,
 	})
 	select {
 	case <-blocking.writeEntered:
@@ -260,17 +265,18 @@ func TestApplyReclaimResultKeepsRegistryUntilProcessingCompletes(t *testing.T) {
 // 上报先到时会被仍在飞的重验挡住（defer 未解除登记），defer 里的补发重验是
 // 唯一恢复触发点；结果先处理完时，defer 已下发，后续上报不得双发。
 func TestReclaimDrainingResultRecoversRegardlessOfReportOrder(t *testing.T) {
-	drainingResult := func(leaseID string) proto.WSMessage {
+	drainingResult := func(leaseID, reclaimID string) proto.WSMessage {
 		return proto.WSMessage{
 			Type: proto.WSReclaimResult, Op: proto.ReclaimRelease, LeaseID: leaseID,
 			Device: "mac1", Resources: []string{"browser:work"},
 			Status: proto.ReclaimDraining, Error: "health check: locked",
+			ReclaimID: reclaimID,
 		}
 	}
 	t.Run("result finishes, later report must not double dispatch", func(t *testing.T) {
 		h := startGateway(t)
 		_, leaseID, node := setupReleaseInFlight(t, h, h.addDevice(t, "mac1"))
-		node.send(t, drainingResult(leaseID))
+		node.send(t, drainingResult(leaseID, node.reclaimID))
 		// defer 补发的 reclaim_clear 即处理完成同步点（设备 online，无需再等上报）。
 		clear := node.readFrame(t, "revalidate dispatched on draining result")
 		if clear.Type != proto.WSReclaimClear || clear.Op != proto.ReclaimRevalidate ||
@@ -285,7 +291,7 @@ func TestReclaimDrainingResultRecoversRegardlessOfReportOrder(t *testing.T) {
 		h := startGateway(t)
 		_, leaseID, node := setupReleaseInFlight(t, h, h.addDevice(t, "mac1"))
 		node.send(t, proto.WSMessage{Type: proto.WSDeviceStatus, Status: proto.DeviceOnline})
-		node.send(t, drainingResult(leaseID))
+		node.send(t, drainingResult(leaseID, node.reclaimID))
 		clear := node.readFrame(t, "revalidate dispatched after result processing")
 		if clear.Type != proto.WSReclaimClear || clear.Op != proto.ReclaimRevalidate ||
 			!slices.Equal(clear.Resources, []string{"browser:work"}) {
@@ -303,6 +309,7 @@ func TestRevalidateDrainingResultDoesNotLoop(t *testing.T) {
 	node.send(t, proto.WSMessage{
 		Type: proto.WSReclaimResult, Op: proto.ReclaimRevalidate, Device: "mac1",
 		Resources: []string{"browser:work"}, Status: proto.ReclaimDraining, Error: "health check: locked",
+		ReclaimID: node.reclaimID,
 	})
 	// 负读在前：设备 online 时 revalidate 结果回 draining 不得自动补发，
 	// 若被注入成补发，帧会在处理 goroutine 完成后立刻到达；正读在后，
@@ -349,7 +356,7 @@ func TestReclaimInFlightBlocksPrematureRelease(t *testing.T) {
 		// 全量回执不携带资源列表：按租约解除全部在飞登记。
 		node.send(t, proto.WSMessage{
 			Type: proto.WSReclaimResult, Op: proto.ReclaimRelease, LeaseID: leaseID,
-			Device: "mac1", Status: proto.ReclaimOK,
+			Device: "mac1", Status: proto.ReclaimOK, ReclaimID: node.reclaimID,
 		})
 		waitResourceClean(t, h, "mac1", "browser:work")
 		leaseIDFrom(t, acquireBody(t, h, agent, map[string]any{
@@ -433,4 +440,62 @@ func TestReclaimInFlightBlocksPrematureRelease(t *testing.T) {
 			t.Fatalf("device clear skipped=%v want reclaim-in-progress entry for browser:work", out.Skipped)
 		}
 	})
+}
+
+func seedReclaimID(t *testing.T, h *harness, device, reclaimID string, resources ...string) {
+	t.Helper()
+	h.g.registerReclaimInFlight(device, reclaimID, resources)
+}
+
+func reconnectRevalidate(t *testing.T, h *harness, token string, node *fakeNodeConn) (*fakeNodeConn, proto.WSMessage) {
+	t.Helper()
+	_ = node.conn.Close(websocket.StatusGoingAway, "test")
+	waitStatus(t, h, h.admin, "mac1", proto.DeviceOffline)
+	node2 := dialFakeNode(t, h, "mac1", token, map[string]string{"browser:work": "webbridge"})
+	node2.send(t, proto.WSMessage{Type: proto.WSDeviceStatus, Status: proto.DeviceOnline})
+	var b proto.WSMessage
+	for {
+		b = node2.readFrame(t, "after reconnect")
+		if b.Type == proto.WSLeaseUpdate {
+			continue
+		}
+		break
+	}
+	if b.Type != proto.WSReclaimClear || b.Op != proto.ReclaimRevalidate ||
+		!slices.Equal(b.Resources, []string{"browser:work"}) {
+		t.Fatalf("after reconnect dispatch=%+v want reclaim_clear revalidate [browser:work]", b)
+	}
+	return node2, b
+}
+
+// 旧回执 A 已读未应用 → 换连接下发 B → 再应用 A：成功/失败/clear 都不得改写 B。
+func TestStaleReclaimResultDoesNotRewriteNewRound(t *testing.T) {
+	for _, tc := range []struct{ name, op, status string }{
+		{"old success", proto.ReclaimRelease, proto.ReclaimOK},
+		{"old failure", proto.ReclaimRelease, proto.ReclaimQuarantine},
+		{"old clear", "clear", proto.ReclaimOK},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := startGateway(t)
+			token := h.addDevice(t, "mac1")
+			_, leaseID, node := setupReleaseInFlight(t, h, token)
+			node2, b := reconnectRevalidate(t, h, token, node)
+			h.g.applyReclaimResult(proto.WSMessage{
+				Type: proto.WSReclaimResult, Op: tc.op, LeaseID: leaseID, Device: "mac1",
+				Resources: []string{"browser:work"}, Status: tc.status, ReclaimID: node.reclaimID,
+			})
+			assertResourceState(t, h, "mac1", "browser:work", lease.StateDraining)
+			h.g.mu.Lock()
+			got := h.g.reclaimInFlight["mac1"]["browser:work"]
+			h.g.mu.Unlock()
+			if got != b.ReclaimID {
+				t.Fatalf("inflight reclaim_id=%q want new round %q", got, b.ReclaimID)
+			}
+			node2.send(t, proto.WSMessage{
+				Type: proto.WSReclaimResult, Op: proto.ReclaimRevalidate, Device: "mac1",
+				Resources: []string{"browser:work"}, Status: proto.ReclaimOK, ReclaimID: b.ReclaimID,
+			})
+			waitResourceClean(t, h, "mac1", "browser:work")
+		})
+	}
 }
