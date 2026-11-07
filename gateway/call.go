@@ -28,6 +28,12 @@ type callResponse struct {
 	Status string          `json:"status"`
 	Result json.RawMessage `json:"result,omitempty"`
 	Error  string          `json:"error,omitempty"`
+	// ResultFile 与 ResultError 只在 result_file 引用不展开时出现：
+	// ResultFile 是被引用的文件 ID，ResultError 是原因（too_large，或
+	// 文件丢失/读失败的错误码字面量 NOT_FOUND / INTERNAL）。调用状态
+	// 始终来自行上的真实终态，不因结果交付问题改写。
+	ResultFile  string `json:"result_file,omitempty"`
+	ResultError string `json:"result_error,omitempty"`
 }
 
 // fingerprintVersion 是请求身份哈希的版本前缀：v2 起身份是对原始 params
@@ -62,7 +68,7 @@ func (g *Gateway) replayCall(existing *callRow, leaseID, resource, tool string, 
 	if existing.ParamsHash != callFingerprint(g.auditSecretKey(), leaseID, resource, tool, params) {
 		return nil, proto.NewError(proto.CALL_ID_CONFLICT, "same call_id with different request")
 	}
-	return g.callRowResponse(existing)
+	return g.projectCallResponse(existing, nil)
 }
 
 // dispatchCall 下发一次调用：先复用已存在的调用 ID，再校验租约持有者和设备声明、
@@ -249,10 +255,10 @@ func (g *Gateway) abandonCall(sess *wsSession, dispatchID, tokenID, callID strin
 	return &callResponse{CallID: callID, Status: proto.CallUnknown, Error: proto.CallUnknown}, nil
 }
 
-// finishCall 落库结果并返回响应。PARTIAL 且结果超过落库阈值时不把大结果
-// 写进 SQLite（超过 64 KiB 的结果不落库，PR #8 data_loss 收口）：响应里
-// 原样带给等待中的调用方，calls 行只留 PARTIAL 和原因，aru call result
-// 据此明确告知结果未保留。
+// finishCall 落库结果并经唯一投影返回首次响应。PARTIAL 且结果超过落库阈值时
+// 不把大结果写进 SQLite（超过 64 KiB 的结果不落库，PR #8 data_loss 收口）：
+// inline 把原始结果原样带给等待中的调用方，calls 行只留 PARTIAL 和原因，
+// aru call result 据此明确告知结果未保留。
 func (g *Gateway) finishCall(tokenID, callID string, result proto.WSMessage) (*callResponse, error) {
 	status := result.Status
 	if status == "" {
@@ -264,8 +270,10 @@ func (g *Gateway) finishCall(tokenID, callID string, result proto.WSMessage) (*c
 		resultBytes = string(result.Result)
 	}
 	storedResult := resultBytes
+	inline := json.RawMessage(nil)
 	if status == proto.PARTIAL && len(result.Result) > proto.ResultFileThreshold {
 		storedResult = ""
+		inline = result.Result
 	}
 	updated, err := g.updateCallUnlessCanceled(tokenID, callID, status, storedResult, errText)
 	if err != nil {
@@ -276,32 +284,40 @@ func (g *Gateway) finishCall(tokenID, callID string, result proto.WSMessage) (*c
 		// 返回已取消（cancel 竞态：节点回的结果先于唤醒到达）。
 		return &callResponse{CallID: callID, Status: proto.CallFailed, Error: "CANCELED"}, nil
 	}
-	user, err := g.tokenUser(tokenID)
+	row, err := g.getCall(tokenID, callID)
 	if err != nil {
 		return nil, err
 	}
-	expanded, err := g.expandResultFile(result.Result, user)
-	if err != nil {
-		return nil, err
-	}
-	return &callResponse{CallID: callID, Status: status, Result: expanded, Error: errText}, nil
+	return g.projectCallResponse(row, inline)
 }
 
-func (g *Gateway) callRowResponse(c *callRow) (*callResponse, error) {
+// projectCallResponse 是调用响应的唯一投影：首次响应（finishCall）、重复提交
+// （replayCall）、call result 与 cancel 幂等返回全部从这里生成，保证三个入口
+// 看到的内容与顶层字段一致。result 引用展开与 result_file/result_error 顶层
+// 字段见 expandCallResult；inline 只在 PARTIAL 大结果不落库时非空（等待方
+// 拿到的原始结果），查询路径为 nil。
+func (g *Gateway) projectCallResponse(c *callRow, inline json.RawMessage) (*callResponse, error) {
 	resp := &callResponse{CallID: c.CallID, Status: c.Status}
-	if c.Result.Valid {
-		user, err := g.tokenUser(c.TokenID)
-		if err != nil {
-			return nil, err
-		}
-		expanded, err := g.expandResultFile(json.RawMessage(c.Result.String), user)
-		if err != nil {
-			return nil, err
-		}
-		resp.Result = expanded
-	}
 	if c.Err.Valid {
 		resp.Error = c.Err.String
 	}
+	raw := inline
+	if raw == nil && c.Result.Valid {
+		raw = json.RawMessage(c.Result.String)
+	}
+	if len(raw) == 0 {
+		return resp, nil
+	}
+	user, err := g.tokenUser(c.TokenID)
+	if err != nil {
+		return nil, err
+	}
+	result, fileID, reason, err := g.expandCallResult(c, user, raw)
+	if err != nil {
+		return nil, err
+	}
+	resp.Result = result
+	resp.ResultFile = fileID
+	resp.ResultError = reason
 	return resp, nil
 }

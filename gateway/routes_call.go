@@ -79,7 +79,7 @@ func handleCallCancel(g *Gateway, id *identity, w http.ResponseWriter, r *http.R
 			return
 		}
 	}
-	resp, err := g.callRowResponse(row)
+	resp, err := g.projectCallResponse(row, nil)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -100,7 +100,7 @@ func handleCallResult(g *Gateway, id *identity, w http.ResponseWriter, r *http.R
 		writeErr(w, callLookupErr(callID, err))
 		return
 	}
-	resp, err := g.callRowResponse(row)
+	resp, err := g.projectCallResponse(row, nil)
 	if err != nil {
 		writeErr(w, err)
 		return
