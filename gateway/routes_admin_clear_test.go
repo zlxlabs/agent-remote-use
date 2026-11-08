@@ -28,9 +28,9 @@ func TestDeviceClearReportsDesktopOnlyDeferredResources(t *testing.T) {
 		wantSkippedReason    string
 		wantSkippedResources []string
 	}{
-		{name: "desktop only", status: proto.DeviceToolUnavailable, desktopOnly: true, resources: []string{"desktop"}, wantSkippedReason: "device tool_unavailable", wantSkippedResources: []string{"desktop"}},
-		{name: "desktop and browser", status: proto.DeviceToolUnavailable, desktopOnly: true, resources: []string{"desktop", "browser:work"}, connected: true, wantPending: true, wantPendingResources: []string{"browser:work"}, wantSkippedReason: "device tool_unavailable", wantSkippedResources: []string{"desktop"}},
-		{name: "offline keeps existing response", status: proto.DeviceOffline, resources: []string{"desktop"}, wantSkippedReason: "offline"},
+		{name: "desktop only", status: proto.DeviceToolUnavailable, desktopOnly: true, resources: []string{"desktop:agent-desktop"}, wantSkippedReason: "device tool_unavailable", wantSkippedResources: []string{"desktop:agent-desktop"}},
+		{name: "desktop and browser", status: proto.DeviceToolUnavailable, desktopOnly: true, resources: []string{"desktop:agent-desktop", "browser:webbridge:work"}, connected: true, wantPending: true, wantPendingResources: []string{"browser:webbridge:work"}, wantSkippedReason: "device tool_unavailable", wantSkippedResources: []string{"desktop:agent-desktop"}},
+		{name: "offline keeps existing response", status: proto.DeviceOffline, resources: []string{"desktop:agent-desktop"}, wantSkippedReason: "offline"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -86,7 +86,7 @@ func TestDeviceClearReportsPendingBeforeNodeResult(t *testing.T) {
 	stopNode := startNode(t, h, "mac1")
 	defer stopNode()
 	waitStatus(t, h, h.admin, "mac1", proto.DeviceOnline)
-	if _, err := h.g.db.Exec(`INSERT INTO resource_states(device, resource, state, updated_at) VALUES ('mac1', 'desktop', 'quarantined', 0)`); err != nil {
+	if _, err := h.g.db.Exec(`INSERT INTO resource_states(device, resource, state, updated_at) VALUES ('mac1', 'desktop:agent-desktop', 'quarantined', 0)`); err != nil {
 		t.Fatal(err)
 	}
 	raw := h.do(t, h.admin, "POST", "/v1/admin/devices/clear", map[string]any{"name": "mac1"}, http.StatusOK)
@@ -135,12 +135,12 @@ func TestDeviceClearReportsSkippedWhenDispatchWriteFails(t *testing.T) {
 	if err := h.g.applyDeviceStatus("mac1", proto.DeviceOnline, "test status", false); err != nil {
 		t.Fatal(err)
 	}
-	if err := h.g.setResourceState("mac1", "browser:work", lease.StateQuarantined); err != nil {
+	if err := h.g.setResourceState("mac1", "browser:webbridge:work", lease.StateQuarantined); err != nil {
 		t.Fatal(err)
 	}
 	// 会话仍在注册表（设备状态 online）但连接已断：write 必失败，且无
 	// readLoop/dropConn 清理会话与在飞登记——模拟残留的坏死会话。
-	node := dialFakeNode(t, h, "mac1", token, map[string]string{"browser:work": "webbridge"})
+	node := dialFakeNode(t, h, "mac1", token, map[string]string{"browser:webbridge:work": "webbridge"})
 	_ = node.conn.Close(websocket.StatusGoingAway, "test")
 	// 等真实连接的 readLoop 退出（dropConn 标 offline），再重建现场：
 	// 设备状态 online + 一个写必失败的残留会话。
@@ -167,10 +167,10 @@ func TestDeviceClearReportsSkippedWhenDispatchWriteFails(t *testing.T) {
 	if len(out.Skipped) != 1 || out.Skipped[0]["device"] != "mac1" || out.Skipped[0]["reason"] != "node offline" {
 		t.Fatalf("unreachable node must be skipped with reason=node offline, got %s", raw)
 	}
-	assertResourceState(t, h, "mac1", "browser:work", lease.StateQuarantined)
+	assertResourceState(t, h, "mac1", "browser:webbridge:work", lease.StateQuarantined)
 	// 在飞登记必须已撤销：残留会把后续重验/clear 永久挡在 inflight 判定外。
 	h.g.mu.Lock()
-	_, busy := h.g.reclaimInFlight["mac1"]["browser:work"]
+	_, busy := h.g.reclaimInFlight["mac1"]["browser:webbridge:work"]
 	h.g.mu.Unlock()
 	if busy {
 		t.Fatal("in-flight registration left behind after failed clear dispatch")

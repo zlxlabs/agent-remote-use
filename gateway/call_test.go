@@ -256,14 +256,14 @@ func (c *cancelableInv) CancelCall(dispatchID string) bool {
 // 改坏 cancelRunningCall 的条件更新或 WSCallCancel 分发会红。
 func TestCallCancelTerminatesRunningCall(t *testing.T) {
 	h := startGateway(t)
-	agent := h.createAgentWithCaps(t, "exec", "mac1:desktop", "mac1:exec")
+	agent := h.createAgentWithCaps(t, "exec", "mac1:desktop:agent-desktop", "mac1:exec")
 	nodeTok := h.addDevice(t, "mac1")
 	inv := &cancelableInv{enter: make(chan struct{}, 1), begin: make(chan struct{}, 1)}
 	connected := make(chan struct{}, 1)
 	n, err := node.New(node.Config{
 		GatewayURL: h.url, Token: nodeTok, Device: "mac1",
 		AllowExec: true, DataDir: t.TempDir(),
-		Adapters:  testInvokersWithDeclarations(h.g, map[string]node.Invoker{"exec": inv, "desktop": nopInvoker{}}),
+		Adapters:  testInvokersWithDeclarations(h.g, map[string]node.Invoker{"exec": inv, "desktop:agent-desktop": nopInvoker{}}),
 		Connected: connected,
 	})
 	if err != nil {
@@ -281,7 +281,7 @@ func TestCallCancelTerminatesRunningCall(t *testing.T) {
 	var l struct {
 		LeaseID string `json:"lease_id"`
 	}
-	_ = json.Unmarshal(h.do(t, agent, "POST", "/v1/leases", map[string]any{"device": "mac1", "resources": []string{"desktop", "exec"}}, 200), &l)
+	_ = json.Unmarshal(h.do(t, agent, "POST", "/v1/leases", map[string]any{"device": "mac1", "resources": []string{"desktop:agent-desktop", "exec"}}, 200), &l)
 
 	type callResp struct {
 		CallID string `json:"call_id"`

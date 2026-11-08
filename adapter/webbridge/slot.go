@@ -21,7 +21,7 @@ type Slot struct {
 	slotName string
 }
 
-func (s *Slot) Resource() string { return "browser:" + s.slotName }
+func (s *Slot) Resource() string { return resourceName(s.slotName) }
 
 func (s *Slot) Decl() proto.AdapterDecl {
 	d := webbridgedecl.Declaration
@@ -65,7 +65,7 @@ func (s *Slot) ClearSession(leaseID, resource string) error {
 }
 
 // OpenSlots returns one slot object per configured slot sharing adapter's daemon.
-// slots=1 keeps resource browser:<profile>; slots>1 yields browser:<profile>#1..N.
+// slots=1 keeps resource browser:webbridge:<profile>; slots>1 yields browser:webbridge:<profile>#1..N.
 func OpenSlots(a *Adapter) []*Slot {
 	n := a.cfg.Profile.slotCount()
 	if n <= 1 {
@@ -80,7 +80,7 @@ func OpenSlots(a *Adapter) []*Slot {
 
 // SlotNameFromResource returns the session suffix: profile, or profile#N for a slot resource.
 func SlotNameFromResource(resource string) (string, bool) {
-	rest, ok := strings.CutPrefix(resource, "browser:")
+	rest, ok := strings.CutPrefix(resource, resourcePrefix)
 	if !ok || rest == "" || strings.ContainsAny(rest, `/\:`) {
 		return "", false
 	}

@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/zlxlabs/agent-remote-use/adapter/ego"
-	"github.com/zlxlabs/agent-remote-use/adapter/webbridge"
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
 
@@ -18,19 +17,6 @@ func attachEgo(n *Node) error {
 	profiles, err := ego.LoadProfiles(n.cfg.DataDir)
 	if err != nil {
 		return err
-	}
-	webProfiles, err := webbridge.LoadProfiles(n.cfg.DataDir)
-	if err != nil {
-		return err
-	}
-	webNames := make(map[string]bool, len(webProfiles))
-	for _, profile := range webProfiles {
-		webNames[profile.Name] = true
-	}
-	for _, profile := range profiles {
-		if webNames[profile.Name] {
-			return proto.NewError(proto.BAD_REQUEST, "ego and WebBridge profile names must differ")
-		}
 	}
 	if !n.cfg.AllowExec {
 		return nil

@@ -344,10 +344,10 @@ func TestCleanupSession(t *testing.T) {
 	})
 	t.Run("guards", func(t *testing.T) {
 		a := newAdapter(t, Config{}, nil)
-		if err := a.CleanupSession("l1", "browser:work"); !proto.Is(err, proto.BAD_REQUEST) {
+		if err := a.CleanupSession("l1", "browser:webbridge:work"); !proto.Is(err, proto.BAD_REQUEST) {
 			t.Fatalf("err=%v", err)
 		}
-		if err := a.CleanupSession("l1", "desktop"); !proto.Is(err, proto.BAD_REQUEST) {
+		if err := a.CleanupSession("l1", "desktop:agent-desktop"); !proto.Is(err, proto.BAD_REQUEST) {
 			t.Fatalf("agent-desktop resource must not clean cua session: %v", err)
 		}
 		if err := a.CleanupSession("", "desktop:cua"); !proto.Is(err, proto.BAD_REQUEST) {

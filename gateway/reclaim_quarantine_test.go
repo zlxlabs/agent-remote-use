@@ -18,16 +18,16 @@ func TestRevalidateSkipsResourceWithPendingReclaimLease(t *testing.T) {
 	h := startGateway(t)
 	h.addDevice(t, "mac1")
 	setOnline(t, h, "mac1")
-	h.declareResources(t, "mac1", "desktop")
-	a := h.createAgent(t, "mac1:desktop")
+	h.declareResources(t, "mac1", "desktop:agent-desktop")
+	a := h.createAgent(t, "mac1:desktop:agent-desktop")
 	leaseID := leaseIDFrom(t, acquireBody(t, h, a, map[string]any{
-		"device": "mac1", "resource": "desktop",
+		"device": "mac1", "resource": "desktop:agent-desktop",
 	}, http.StatusOK))
 	if _, err := h.g.db.Exec(`UPDATE leases SET released_at = ?, reclaim_pending_at = ?, reclaim_reason = ? WHERE id = ?`,
 		h.g.clock.Now().Unix(), h.g.clock.Now().Unix(), proto.ReclaimRestart, leaseID); err != nil {
 		t.Fatal(err)
 	}
-	if err := h.g.setResourceState("mac1", "desktop", lease.StateDraining); err != nil {
+	if err := h.g.setResourceState("mac1", "desktop:agent-desktop", lease.StateDraining); err != nil {
 		t.Fatal(err)
 	}
 
@@ -64,21 +64,21 @@ func TestReclaimClearAndRevalidateHonorFailedResources(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			h := startGateway(t)
 			h.addDevice(t, "mac1")
-			for _, resource := range []string{"desktop", "browser:work"} {
+			for _, resource := range []string{"desktop:agent-desktop", "browser:webbridge:work"} {
 				if err := h.g.setResourceState("mac1", resource, tc.initial); err != nil {
 					t.Fatal(err)
 				}
 			}
 
-			seedReclaimID(t, h, "mac1", "rcl_fail", "desktop", "browser:work")
+			seedReclaimID(t, h, "mac1", "rcl_fail", "desktop:agent-desktop", "browser:webbridge:work")
 			h.g.applyReclaimResult(proto.WSMessage{
 				Type: proto.WSReclaimResult, Op: tc.op, Device: "mac1",
-				Resources: []string{"desktop", "browser:work"}, FailedResources: []string{"desktop"},
+				Resources: []string{"desktop:agent-desktop", "browser:webbridge:work"}, FailedResources: []string{"desktop:agent-desktop"},
 				Status: proto.ReclaimOK, ReclaimID: "rcl_fail",
 			})
 
 			for resource, want := range map[string]string{
-				"desktop": tc.wantDesktop, "browser:work": lease.StateAvailable,
+				"desktop:agent-desktop": tc.wantDesktop, "browser:webbridge:work": lease.StateAvailable,
 			} {
 				var got string
 				err := h.g.db.QueryRow(`SELECT state FROM resource_states WHERE device = ? AND resource = ?`, "mac1", resource).Scan(&got)
@@ -90,7 +90,7 @@ func TestReclaimClearAndRevalidateHonorFailedResources(t *testing.T) {
 				if got != want {
 					t.Errorf("%s result resource %s state=%q want %q", tc.op, resource, got, want)
 				}
-				if resource == "desktop" && want == lease.StateQuarantined {
+				if resource == "desktop:agent-desktop" && want == lease.StateQuarantined {
 					var reason string
 					if err := h.g.db.QueryRow(`SELECT reason FROM resource_states WHERE device = ? AND resource = ?`, "mac1", resource).Scan(&reason); err != nil {
 						t.Fatal(err)
@@ -117,7 +117,7 @@ func TestRevalidateResultCannotClearQuarantine(t *testing.T) {
 	defer conn.Close(websocket.StatusNormalClosure, "")
 	hello, err := json.Marshal(proto.WSMessage{
 		Type: "hello", ProtocolVersion: proto.ProtocolVersion, Device: "mac1", BootID: "boot_quarantine",
-		ResourceAdapters: map[string]string{"desktop": "desktop"},
+		ResourceAdapters: map[string]string{"desktop:agent-desktop": "desktop"},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -129,21 +129,21 @@ func TestRevalidateResultCannotClearQuarantine(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	a := h.createAgent(t, "mac1:desktop")
+	a := h.createAgent(t, "mac1:desktop:agent-desktop")
 	leaseID := leaseIDFrom(t, acquireBody(t, h, a, map[string]any{
-		"device": "mac1", "resource": "desktop",
+		"device": "mac1", "resource": "desktop:agent-desktop",
 	}, http.StatusOK))
 	// 消费实际推送的 grant，之后读取的字节就是网关发出的重验请求。
 	if _, _, err := conn.Read(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if err := h.g.setResourceState("mac1", "desktop", lease.StateDraining); err != nil {
+	if err := h.g.setResourceState("mac1", "desktop:agent-desktop", lease.StateDraining); err != nil {
 		t.Fatal(err)
 	}
 	assertQuarantined := func() {
 		t.Helper()
 		var state string
-		err := h.g.db.QueryRow(`SELECT state FROM resource_states WHERE device = ? AND resource = ?`, "mac1", "desktop").Scan(&state)
+		err := h.g.db.QueryRow(`SELECT state FROM resource_states WHERE device = ? AND resource = ?`, "mac1", "desktop:agent-desktop").Scan(&state)
 		if err == sql.ErrNoRows {
 			state = lease.StateAvailable
 		} else if err != nil {
@@ -167,10 +167,10 @@ func TestRevalidateResultCannotClearQuarantine(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.g.unregisterReclaimInFlightByID("mac1", request.ReclaimID)
-	seedReclaimID(t, h, "mac1", "rcl_restart", "desktop")
+	seedReclaimID(t, h, "mac1", "rcl_restart", "desktop:agent-desktop")
 	h.g.applyReclaimResult(proto.WSMessage{
 		Type: proto.WSReclaimResult, Op: proto.ReclaimRestart, LeaseID: leaseID,
-		Device: "mac1", Resources: []string{"desktop"}, Status: proto.ReclaimOK,
+		Device: "mac1", Resources: []string{"desktop:agent-desktop"}, Status: proto.ReclaimOK,
 		ReclaimID: "rcl_restart",
 	})
 	assertQuarantined()
@@ -178,21 +178,21 @@ func TestRevalidateResultCannotClearQuarantine(t *testing.T) {
 	// 先发出的重验结果晚到，身份已不是当前操作，不得覆盖回收结果建立的隔离。
 	h.g.applyReclaimResult(proto.WSMessage{
 		Type: proto.WSReclaimResult, Op: proto.ReclaimRevalidate, LeaseID: leaseID,
-		Device: "mac1", Resources: []string{"desktop"}, Status: proto.ReclaimOK,
+		Device: "mac1", Resources: []string{"desktop:agent-desktop"}, Status: proto.ReclaimOK,
 		ReclaimID: request.ReclaimID,
 	})
 	assertQuarantined()
 
 	// 只有当前操作的人工 clear 结果才能解除隔离。
-	seedReclaimID(t, h, "mac1", "rcl_clear", "desktop")
+	seedReclaimID(t, h, "mac1", "rcl_clear", "desktop:agent-desktop")
 	h.g.applyReclaimResult(proto.WSMessage{
 		Type: proto.WSReclaimResult, Op: "clear", LeaseID: leaseID,
-		Device: "mac1", Resources: []string{"desktop"}, Status: proto.ReclaimOK,
+		Device: "mac1", Resources: []string{"desktop:agent-desktop"}, Status: proto.ReclaimOK,
 		ReclaimID: "rcl_clear",
 	})
-	waitResourceClean(t, h, "mac1", "desktop")
+	waitResourceClean(t, h, "mac1", "desktop:agent-desktop")
 
-	if request.Type != proto.WSReclaimClear || request.Op != proto.ReclaimRevalidate || len(request.Resources) != 1 || request.Resources[0] != "desktop" {
+	if request.Type != proto.WSReclaimClear || request.Op != proto.ReclaimRevalidate || len(request.Resources) != 1 || request.Resources[0] != "desktop:agent-desktop" {
 		t.Fatalf("wire revalidation request=%s, want reclaim_clear op=revalidate resources=[desktop]", payload)
 	}
 	if !strings.Contains(string(payload), `"op":"`+proto.ReclaimRevalidate+`"`) {

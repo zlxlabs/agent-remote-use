@@ -274,7 +274,7 @@ func TestBuildCallArgv(t *testing.T) {
 	})
 	t.Run("unknown fields rejected", func(t *testing.T) {
 		a := newAdapter(t, Config{}, nil)
-		for _, field := range []string{"from_zoom", "x", "y", "capture_id", "action", "timeout_ms", "post_action_wait", "desktop"} {
+		for _, field := range []string{"from_zoom", "x", "y", "capture_id", "action", "timeout_ms", "post_action_wait", "desktop:agent-desktop"} {
 			params := withSession("aru-l1", map[string]any{"pid": 1, "window_id": 2, field: true})
 			if _, err := a.BuildCall("click", params); !proto.Is(err, proto.BAD_REQUEST) {
 				t.Fatalf("%s err=%v", field, err)

@@ -16,7 +16,7 @@ func TestDesktopHealthFailureAllowsBrowserOnly(t *testing.T) {
 	gw := exec.Command(aruBin, "gateway", "run", "--listen", "127.0.0.1:0", "--data-dir", dir)
 	gwURL := "http://" + startAndWait(t, gw, "listening on ")
 	agent := tokenJSON(t, runCLI(t, aruBin, "admin", "token", "create", "--kind", "agent", "--user", "resource-gate",
-		"--resources", "mac1:desktop,mac1:exec,mac1:browser:work,mac1:browser:personal", "--gateway", gwURL, "--token", admin))
+		"--resources", "mac1:desktop:agent-desktop,mac1:exec,mac1:browser:webbridge:work,mac1:browser:webbridge:personal", "--gateway", gwURL, "--token", admin))
 	device := tokenJSON(t, runCLI(t, aruBin, "admin", "device", "add", "--name", "mac1", "--platform", "macos", "--tag", "lab",
 		"--gateway", gwURL, "--token", admin))
 
@@ -80,8 +80,8 @@ func TestDesktopHealthFailureAllowsBrowserOnly(t *testing.T) {
 		t.Fatalf("aru status device = %+v, want permission_missing and desktop_only=true", status.Devices)
 	}
 
-	browserLease, _ := selectorE2ELease(t, gwURL, agent.Token, "--device", "mac1", "--browser", "work")
-	browserCall := runCLI(t, aruBin, "call", "--lease", browserLease, "--resource", "browser:work", "--tool", "snapshot",
+	browserLease, _ := selectorE2ELease(t, gwURL, agent.Token, "--device", "mac1", "--browser", "webbridge:work")
+	browserCall := runCLI(t, aruBin, "call", "--lease", browserLease, "--resource", "browser:webbridge:work", "--tool", "snapshot",
 		"--params", `{}`, "--call-id", "c_resource_gate_browser",
 		"--gateway", gwURL, "--token", agent.Token)
 	if !strings.Contains(string(browserCall), `"status":"SUCCEEDED"`) {
@@ -111,12 +111,12 @@ func TestDesktopHealthFailureAllowsBrowserOnly(t *testing.T) {
 		t.Fatalf("actual WebBridge request = %+v; want snapshot payload with bound work session", sent)
 	}
 	runCLI(t, aruBin, "lease", "extend", "--lease", browserLease, "--ttl", "1m", "--gateway", gwURL, "--token", agent.Token)
-	output, err := captureCLI(t, aruBin, "lease", "extend", "--lease", browserLease, "--add", "desktop", "--gateway", gwURL, "--token", agent.Token)
+	output, err := captureCLI(t, aruBin, "lease", "extend", "--lease", browserLease, "--add", "desktop:agent-desktop", "--gateway", gwURL, "--token", agent.Token)
 	if err == nil || !strings.Contains(string(output), "DEVICE_UNAVAILABLE") {
 		t.Fatalf("DesktopOnly browser lease extend --add desktop output=%s error=%v, want DEVICE_UNAVAILABLE", output, err)
 	}
 
-	for _, args := range [][]string{{"--desktop"}, {"--resource", "exec"}, {"--desktop", "--browser", "work"}} {
+	for _, args := range [][]string{{"--desktop"}, {"--resource", "exec"}, {"--desktop", "--browser", "webbridge:work"}} {
 		acquireArgs := append([]string{"lease", "acquire", "--device", "mac1"}, args...)
 		acquireArgs = append(acquireArgs, "--gateway", gwURL, "--token", agent.Token)
 		output, err := captureCLI(t, aruBin, acquireArgs...)
@@ -127,10 +127,10 @@ func TestDesktopHealthFailureAllowsBrowserOnly(t *testing.T) {
 			t.Fatalf("resource request %v output = %s, want DEVICE_UNAVAILABLE", args, output)
 		}
 	}
-	selectorLease, _ := selectorE2ELease(t, gwURL, agent.Token, "--platform", "macos", "--browser", "personal")
+	selectorLease, _ := selectorE2ELease(t, gwURL, agent.Token, "--platform", "macos", "--browser", "webbridge:personal")
 	runCLI(t, aruBin, "lease", "release", "--lease", selectorLease, "--gateway", gwURL, "--token", agent.Token)
-	waitWebBridgeResourceState(t, gwURL, admin, "mac1", "browser:personal", "")
-	tagLease, _ := selectorE2ELease(t, gwURL, agent.Token, "--tag", "lab", "--browser", "personal", "--wait", "10s")
+	waitWebBridgeResourceState(t, gwURL, admin, "mac1", "browser:webbridge:personal", "")
+	tagLease, _ := selectorE2ELease(t, gwURL, agent.Token, "--tag", "lab", "--browser", "webbridge:personal", "--wait", "10s")
 	runCLI(t, aruBin, "lease", "renew", "--lease", browserLease, "--gateway", gwURL, "--token", agent.Token)
 	runCLI(t, aruBin, "lease", "release", "--lease", tagLease, "--gateway", gwURL, "--token", agent.Token)
 
@@ -139,14 +139,14 @@ func TestDesktopHealthFailureAllowsBrowserOnly(t *testing.T) {
 	}
 	waitCLIStatus(t, gwURL, admin, "mac1", "online")
 	leaseRaw := runCLI(t, aruBin, "lease", "get", "--lease", browserLease, "--gateway", gwURL, "--token", agent.Token)
-	if !strings.Contains(string(leaseRaw), `"browser:work"`) {
+	if !strings.Contains(string(leaseRaw), `"browser:webbridge:work"`) {
 		t.Fatalf("browser lease disappeared during desktop recovery: %s", leaseRaw)
 	}
 	if err := os.WriteFile(failHealth, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	waitCLIStatus(t, gwURL, admin, "mac1", "permission_missing")
-	browserCall = runCLI(t, aruBin, "call", "--lease", browserLease, "--resource", "browser:work", "--tool", "snapshot",
+	browserCall = runCLI(t, aruBin, "call", "--lease", browserLease, "--resource", "browser:webbridge:work", "--tool", "snapshot",
 		"--params", `{}`, "--call-id", "c_resource_gate_browser_after_transition",
 		"--gateway", gwURL, "--token", agent.Token)
 	if !strings.Contains(string(browserCall), `"status":"SUCCEEDED"`) {

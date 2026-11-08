@@ -15,8 +15,8 @@ import (
 func TestNodeArtifactPutRevalidatesLeaseBeforeInsert(t *testing.T) {
 	h := startGateway(t)
 	nodeTok := h.addDevice(t, "mac1")
-	agent := h.createAgent(t, "mac1:desktop")
-	l := h.insertLeaseForToken(t, agent, "mac1", "desktop")
+	agent := h.createAgent(t, "mac1:desktop:agent-desktop")
+	l := h.insertLeaseForToken(t, agent, "mac1", "desktop:agent-desktop")
 	nodeID, err := h.g.lookupToken(nodeTok)
 	if err != nil {
 		t.Fatal(err)
@@ -25,7 +25,7 @@ func TestNodeArtifactPutRevalidatesLeaseBeforeInsert(t *testing.T) {
 	// 请求体用管道控制暂停点：先写一半让首次校验通过、进入内容写盘，
 	// 期间释放租约，再关管道让处理继续到入库。
 	pr, pw := io.Pipe()
-	req := httptest.NewRequest("POST", "/v1/node/files?lease="+l.ID+"&resource=desktop&name=a.bin", pr)
+	req := httptest.NewRequest("POST", "/v1/node/files?lease="+l.ID+"&resource=desktop:agent-desktop&name=a.bin", pr)
 	req.ContentLength = 8
 	rec := httptest.NewRecorder()
 	done := make(chan struct{})
@@ -41,7 +41,7 @@ func TestNodeArtifactPutRevalidatesLeaseBeforeInsert(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	out, _, err := lease.ReleaseResource(now, l2, "desktop")
+	out, _, err := lease.ReleaseResource(now, l2, "desktop:agent-desktop")
 	if err != nil {
 		t.Fatal(err)
 	}

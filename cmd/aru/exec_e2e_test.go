@@ -28,8 +28,8 @@ func execE2EEnv(t *testing.T) (string, string, string, string) {
 	addr := startAndWait(t, gw, "listening on ")
 	gwURL := "http://" + addr
 
-	execAgent := mustAgentToken(t, gwURL, admin, "u1", "mac1:desktop,mac1:exec", "exec")
-	noCapAgent := mustAgentToken(t, gwURL, admin, "u1", "mac1:desktop,mac1:exec", "")
+	execAgent := mustAgentToken(t, gwURL, admin, "u1", "mac1:desktop:agent-desktop,mac1:exec", "exec")
+	noCapAgent := mustAgentToken(t, gwURL, admin, "u1", "mac1:desktop:agent-desktop,mac1:exec", "")
 
 	nodeDir := t.TempDir()
 	nd := exec.Command(aruBin, "node", "run",
@@ -211,7 +211,7 @@ func TestE2EExecEvidence(t *testing.T) {
 	if !foundHash {
 		t.Fatalf("uploaded file sha256 missing from evidence: %s", recRaw)
 	}
-	if _, ok := rec.Previous["desktop"]; !ok {
+	if _, ok := rec.Previous["desktop:agent-desktop"]; !ok {
 		t.Fatalf("previous_lease_ended_normally missing desktop: %s", recRaw)
 	}
 	if rec.AgentReported["commit"] != "abc123" {

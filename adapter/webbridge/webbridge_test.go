@@ -98,10 +98,12 @@ func TestProfileFromResource(t *testing.T) {
 		profile  string
 		ok       bool
 	}{
-		{resource: "browser:work", profile: "work", ok: true},
-		{resource: "browser:", ok: false},
-		{resource: "browser:bad/name", ok: false},
-		{resource: "desktop", ok: false},
+		{resource: "browser:webbridge:work", profile: "work", ok: true},
+		{resource: "browser:webbridge:", ok: false},
+		{resource: "browser:webbridge:bad/name", ok: false},
+		{resource: "browser:work", ok: false},
+		{resource: "browser:ego:work", ok: false},
+		{resource: "desktop:agent-desktop", ok: false},
 	} {
 		got, ok := ProfileFromResource(c.resource)
 		if got != c.profile || ok != c.ok {
@@ -479,8 +481,8 @@ func TestDaemonLossReportsLeaseAndRequiresAdminClear(t *testing.T) {
 	}
 	select {
 	case event := <-lost:
-		if event.resource != "browser:work" || event.leaseID != "L-lost" {
-			t.Fatalf("loss event=(%q,%q) want (browser:work,L-lost)", event.resource, event.leaseID)
+		if event.resource != "browser:webbridge:work" || event.leaseID != "L-lost" {
+			t.Fatalf("loss event=(%q,%q) want (browser:webbridge:work,L-lost)", event.resource, event.leaseID)
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("daemon loss was not reported")
@@ -493,10 +495,10 @@ func TestDaemonLossReportsLeaseAndRequiresAdminClear(t *testing.T) {
 	if _, err := adapter.Invoke("screenshot", params); !proto.Is(err, proto.LEASE_EXPIRED) {
 		t.Fatalf("lost session invoke error=%v want LEASE_EXPIRED", err)
 	}
-	if err := adapter.CleanupSession("L-lost", "browser:work"); !proto.Is(err, proto.TOOL_UNAVAILABLE) {
+	if err := adapter.CleanupSession("L-lost", "browser:webbridge:work"); !proto.Is(err, proto.TOOL_UNAVAILABLE) {
 		t.Fatalf("lost session cleanup error=%v want TOOL_UNAVAILABLE", err)
 	}
-	if err := adapter.ClearSession("L-lost", "browser:work"); err != nil {
+	if err := adapter.ClearSession("L-lost", "browser:webbridge:work"); err != nil {
 		t.Fatalf("admin clear after healthy restart: %v", err)
 	}
 }
@@ -660,7 +662,7 @@ func TestClearSessionReportsUpstreamResultAfterDaemonLoss(t *testing.T) {
 	}
 	waitAdapterAvailable(t, adapter)
 
-	err = adapter.ClearSession("L-reject", "browser:work")
+	err = adapter.ClearSession("L-reject", "browser:webbridge:work")
 	if err == nil {
 		t.Fatal("clear must report the upstream close_session result, got nil (session returned while the daemon cannot clean it)")
 	}
@@ -701,7 +703,7 @@ func TestClearSessionSucceedsWhenDaemonConfirmsClose(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitAdapterAvailable(t, adapter)
-	if err := adapter.ClearSession("L-ok", "browser:work"); err != nil {
+	if err := adapter.ClearSession("L-ok", "browser:webbridge:work"); err != nil {
 		t.Fatalf("clear with confirmed close_session: %v", err)
 	}
 	adapter.mu.Lock()

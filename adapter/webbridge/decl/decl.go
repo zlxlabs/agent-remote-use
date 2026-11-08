@@ -2,8 +2,8 @@ package decl
 
 import "github.com/zlxlabs/agent-remote-use/proto"
 
-// Declaration uses a resource template; the gateway matches browser:<profile>
-// against this shared action contract.
+// Declaration uses a resource template; the gateway matches
+// browser:webbridge:<profile> against this shared action contract.
 func webInputSchema(properties map[string]any, required []string) map[string]any {
 	return proto.ObjectSchema(properties, required, true)
 }
@@ -11,7 +11,7 @@ func webInputSchema(properties map[string]any, required []string) map[string]any
 func emptyInputSchema() map[string]any { return webInputSchema(map[string]any{}, nil) }
 
 var Declaration = proto.AdapterDecl{
-	Name: "webbridge", Resource: "browser:*",
+	Name: "webbridge", Resource: "browser:webbridge:*",
 	Actions: []proto.ActionDecl{
 		{Name: "navigate", Capability: "ui", InputSchema: webInputSchema(map[string]any{"url": map[string]any{"type": "string"}}, []string{"url"})},
 		{Name: "click", Capability: "ui", InputSchema: emptyInputSchema()},

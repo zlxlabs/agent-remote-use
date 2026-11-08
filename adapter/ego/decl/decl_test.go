@@ -26,7 +26,7 @@ func TestRunScriptOutputSchemaAllowsNodeAllocationRequest(t *testing.T) {
 
 func TestDeclarationIsExecOnlyRunScript(t *testing.T) {
 	want := proto.AdapterDecl{
-		Name: "ego", Resource: "browser:*",
+		Name: "ego", Resource: "browser:ego:*",
 		Actions: []proto.ActionDecl{{
 			Name: "run_script", Capability: "exec", Abortable: true, AuditHMACFields: []string{"script"},
 			InputSchema: proto.ObjectSchema(map[string]any{

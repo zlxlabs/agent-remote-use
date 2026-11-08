@@ -31,7 +31,10 @@ const (
 	startupTimeout   = 5 * time.Second
 	startupPollEvery = 25 * time.Millisecond
 	maxProfileSlots  = 16
+	resourcePrefix   = "browser:webbridge:"
 )
+
+func resourceName(slotName string) string { return resourcePrefix + slotName }
 
 type Profile struct {
 	Name       string   `json:"name"`
@@ -174,7 +177,7 @@ func validateProfile(p Profile) error {
 
 func (a *Adapter) Decl() proto.AdapterDecl {
 	d := webbridgedecl.Declaration
-	d.Resource = "browser:" + a.cfg.Profile.Name
+	d.Resource = resourceName(a.cfg.Profile.Name)
 	d.Actions = append([]proto.ActionDecl(nil), d.Actions...)
 	return d
 }
@@ -201,7 +204,7 @@ func BindSession(params []byte, leaseID, profile string) ([]byte, error) {
 }
 
 func ProfileFromResource(resource string) (string, bool) {
-	profile, ok := strings.CutPrefix(resource, "browser:")
+	profile, ok := strings.CutPrefix(resource, resourcePrefix)
 	if !ok || profile == "" || strings.ContainsAny(profile, `/\\:#`) {
 		return "", false
 	}
@@ -418,7 +421,7 @@ func (a *Adapter) monitor() {
 					leaseID = strings.TrimSuffix(session, ":"+a.cfg.Profile.Name)
 					slotName = a.cfg.Profile.Name
 				}
-				lost = append(lost, struct{ resource, leaseID string }{"browser:" + slotName, leaseID})
+				lost = append(lost, struct{ resource, leaseID string }{resourceName(slotName), leaseID})
 			}
 			a.started = false
 			a.lastError = proto.NewError(proto.TOOL_UNAVAILABLE, "WebBridge daemon exited")

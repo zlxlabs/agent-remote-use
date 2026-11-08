@@ -18,15 +18,15 @@ import (
 func TestArtifactRetentionAnchoredToLeaseEnd(t *testing.T) {
 	h := startGateway(t)
 	nodeTok := h.addDevice(t, "mac1")
-	agent := h.createAgent(t, "mac1:desktop")
-	l := h.insertLeaseForToken(t, agent, "mac1", "desktop")
+	agent := h.createAgent(t, "mac1:desktop:agent-desktop")
+	l := h.insertLeaseForToken(t, agent, "mac1", "desktop:agent-desktop")
 	// 把租约到期推到未来更远处，让「租约结束 + 7 天」明显晚于「写入 + 7 天」。
 	l.ExpiresAt = h.g.clock.Now().UTC().Add(30 * 24 * time.Hour)
 	if err := h.g.updateLeaseTimes(l); err != nil {
 		t.Fatal(err)
 	}
 	// 节点令牌需要 resource grant 检查：heldResource 只查租约资源，OK。
-	q := "/v1/node/files?lease=" + l.ID + "&resource=desktop&name=app.bin"
+	q := "/v1/node/files?lease=" + l.ID + "&resource=desktop:agent-desktop&name=app.bin"
 	raw := h.doNodeUpload(t, nodeTok, q, []byte("artifact-bytes"))
 	var out proto.FilePutResponse
 	if err := json.Unmarshal(raw, &out); err != nil {
@@ -117,13 +117,13 @@ func TestResultRetentionAnchoredToLeaseEnd(t *testing.T) {
 func TestArtifactRetentionReanchoredAtLeaseRelease(t *testing.T) {
 	h := startGateway(t)
 	nodeTok := h.addDevice(t, "mac1")
-	agent := h.createAgent(t, "mac1:desktop")
-	l := h.insertLeaseForToken(t, agent, "mac1", "desktop")
+	agent := h.createAgent(t, "mac1:desktop:agent-desktop")
+	l := h.insertLeaseForToken(t, agent, "mac1", "desktop:agent-desktop")
 	l.ExpiresAt = h.g.clock.Now().UTC().Add(30 * 24 * time.Hour)
 	if err := h.g.updateLeaseTimes(l); err != nil {
 		t.Fatal(err)
 	}
-	q := "/v1/node/files?lease=" + l.ID + "&resource=desktop&name=app.bin"
+	q := "/v1/node/files?lease=" + l.ID + "&resource=desktop:agent-desktop&name=app.bin"
 	raw := h.doNodeUpload(t, nodeTok, q, []byte("artifact-bytes"))
 	var out proto.FilePutResponse
 	if err := json.Unmarshal(raw, &out); err != nil {

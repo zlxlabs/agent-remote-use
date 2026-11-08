@@ -441,7 +441,7 @@ func TestMCPDeviceCallPreservesUploadFilesArray(t *testing.T) {
 	}))
 	defer srv.Close()
 	_, rpcErr := callTool(&Env{Gateway: srv.URL, Token: "agent"}, mustJSON(t, map[string]any{
-		"name": "device_call", "arguments": map[string]any{"lease": "L1", "resource": "browser:work", "tool": "upload",
+		"name": "device_call", "arguments": map[string]any{"lease": "L1", "resource": "browser:webbridge:work", "tool": "upload",
 			"params": map[string]any{"selector": "#files", "files": []string{"aru-file:f_one", "aru-file:f_two"}}},
 	}))
 	if rpcErr != nil || !bytes.Contains(body, []byte(`"files":["aru-file:f_one","aru-file:f_two"]`)) || !bytes.Contains(body, []byte(`"selector":"#files"`)) {
