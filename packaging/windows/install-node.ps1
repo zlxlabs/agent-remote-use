@@ -3,6 +3,7 @@ param(
     [Parameter(Mandatory = $true)][string]$Gateway,
     [Parameter(Mandatory = $true)][string]$Device,
     [Parameter(Mandatory = $true)][string]$TokenFile,
+    [Parameter(Mandatory = $true)][string]$AruExe,
     [Parameter(Mandatory = $true)][string]$AgentDesktopExe,
     [switch]$AllowExec
 )
@@ -10,7 +11,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $installDir = Join-Path $env:USERPROFILE 'aru'
 New-Item -ItemType Directory -Path $installDir -Force | Out-Null
-Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'aru.exe') -Destination (Join-Path $installDir 'aru.exe') -Force
+Copy-Item -LiteralPath $AruExe -Destination (Join-Path $installDir 'aru.exe') -Force
 $binDir = Join-Path $installDir 'bin'
 New-Item -ItemType Directory -Path $binDir -Force | Out-Null
 Copy-Item -LiteralPath $AgentDesktopExe -Destination (Join-Path $binDir 'agent-desktop-win32-x64.exe') -Force

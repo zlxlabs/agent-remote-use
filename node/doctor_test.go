@@ -338,8 +338,8 @@ func TestWindowsNodeInstallerContract(t *testing.T) {
 	if !strings.Contains(string(readme), "install-node.ps1 -Gateway") {
 		t.Fatal("README must document the Windows node installer command")
 	}
-	if !strings.Contains(string(readme), "-AgentDesktopExe") || !strings.Contains(string(readme), "-AllowExec") {
-		t.Fatal("README must document the agent-desktop executable and optional exec flag")
+	if !strings.Contains(string(readme), "-AgentDesktopExe") || !strings.Contains(string(readme), "-AllowExec") || !strings.Contains(string(readme), "-AruExe") {
+		t.Fatal("README must document the downloaded aru binary, agent-desktop executable, and optional exec flag")
 	}
 
 	script, err := os.ReadFile(filepath.Join("..", "packaging", "windows", "install-node.ps1"))
@@ -351,8 +351,10 @@ func TestWindowsNodeInstallerContract(t *testing.T) {
 		"[string]$Gateway",
 		"[string]$Device",
 		"[string]$TokenFile",
+		"[string]$AruExe",
 		"[string]$AgentDesktopExe",
 		"[switch]$AllowExec",
+		"Copy-Item -LiteralPath $AruExe",
 		"$env:USERPROFILE",
 		"[Security.Principal.WindowsIdentity]::GetCurrent().Name",
 		"New-ScheduledTaskTrigger -AtLogOn -User $identity",
@@ -376,6 +378,9 @@ func TestWindowsNodeInstallerContract(t *testing.T) {
 		if !strings.Contains(s, want) {
 			t.Errorf("Windows installer missing %q", want)
 		}
+	}
+	if strings.Contains(s, "Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'aru.exe')") {
+		t.Fatal("Windows installer must copy -AruExe, not $PSScriptRoot\\aru.exe")
 	}
 	if strings.Contains(s, "$env:USERNAME") || strings.Contains(s, "$env:USERDOMAIN") {
 		t.Fatal("Windows installer must use the current Windows identity, not environment account variables")
