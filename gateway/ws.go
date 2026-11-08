@@ -144,9 +144,9 @@ func (g *Gateway) handleWS(w http.ResponseWriter, r *http.Request) {
 	g.resourceAdapters[id.device] = hello.ResourceAdapters
 	g.mu.Unlock()
 	// 断连/重启对账以网关记录为准，必须在 setDeviceStatus 覆盖 boot_id 之前：
-	// boot 变更判丢失租约走非正常回收；相同 boot 补发离线期间标记的待回收。
-	// orders 里的租约已置 draining。
-	orders := g.reconcileOnHello(id.device, hello.BootID)
+	// boot 变更判丢失租约走非正常回收（标待回收），与离线期间标记的待回收
+	// 一起由连接注册后的 resumePendingReclaims 补发。
+	g.reconcileOnHello(id.device, hello.BootID)
 	if err := g.setDeviceStatus(id.device, proto.DeviceOnline, hello.ProtocolVersion, hello.BootID); err != nil {
 		proto.Log("-", "-", id.device, "status: "+err.Error())
 		return
@@ -179,19 +179,7 @@ func (g *Gateway) handleWS(w http.ResponseWriter, r *http.Request) {
 			g.pushLeaseTo(sess, l, "grant")
 		}
 	}
-	for _, order := range orders {
-		rid, err := newReclaimID(sess)
-		if err != nil {
-			proto.Log("-", order.LeaseID, id.device, "reclaim id: "+err.Error())
-			continue
-		}
-		order.ReclaimID = rid
-		g.registerReclaimInFlight(id.device, rid, order.LeaseResources)
-		if err := sess.write(order); err != nil {
-			g.unregisterReclaimInFlightByID(id.device, rid)
-			proto.Log("-", order.LeaseID, id.device, "reclaim dispatch: "+err.Error())
-		}
-	}
+	g.resumePendingReclaims(id.device)
 	proto.Log("-", "-", id.device, "node online boot_id="+hello.BootID)
 	g.readLoop(r.Context(), sess)
 	g.dropConn(id.device, sess)

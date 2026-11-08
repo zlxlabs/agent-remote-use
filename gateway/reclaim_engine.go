@@ -141,52 +141,69 @@ func (g *Gateway) startReclaim(l *lease.Lease, reason string, resources []string
 	}
 }
 
-// pendingReclaimLeases 返回待回收且未完成的租约，供节点 hello 时补发。
+// pendingReclaimLeases 返回待回收且未完成的租约，供 hello 补发与设备状态恢复
+// 推进共用（resumePendingReclaims）。
 func (g *Gateway) pendingReclaimLeases() ([]*lease.Lease, error) {
 	return g.queryLeases(`WHERE reclaim_pending_at IS NOT NULL ORDER BY created_at, id`)
 }
 
 // reconcileOnHello 在节点连上后做断连/重启对账：以网关记录为准。
-//   - 启动 ID 与记录不符：设备重启过，活跃租约判丢失，走非正常回收（restart）；
+//   - 启动 ID 与记录不符：设备重启过，活跃租约判丢失，标待回收（restart）；
 //     该设备全部 RESULT_UNKNOWN 的调用缓存已随进程丢失，定为终态 LOST。
-//   - 相同启动 ID：只是断线重连，补发待回收租约（离线期间的过期、归还、强制回收）。
-//
-// 返回本连接需要下发的回收指令（已置 draining），由调用方锁外逐条写出。
-func (g *Gateway) reconcileOnHello(device, bootID string) []proto.WSMessage {
-	now := g.clock.Now().UTC()
+//   - 相同启动 ID：只是断线重连，离线期间标记的待回收由连接注册后的
+//     resumePendingReclaims 补发。
+func (g *Gateway) reconcileOnHello(device, bootID string) {
 	prev, err := g.getDevice(device)
 	if err != nil {
 		proto.Log("-", "-", device, "reconcile get device: "+err.Error())
-		return nil
+		return
 	}
-	restart := prev.BootID != "" && prev.BootID != bootID
-	var orders []proto.WSMessage
-	if restart {
-		leases, err := g.queryLeases(`WHERE released_at IS NULL AND reclaim_pending_at IS NULL`)
-		if err != nil {
-			proto.Log("-", "-", device, "reconcile load leases: "+err.Error())
-			return nil
-		}
-		for _, l := range leases {
-			if l.Device != device {
-				continue
-			}
-			m := lease.MarkReclaimPending(now, l, proto.ReclaimRestart)
-			if err := g.updateReclaim(m); err != nil {
-				proto.Log("-", l.ID, device, "reconcile mark restart: "+err.Error())
-				continue
-			}
-			proto.Log("-", l.ID, device, "boot id changed, lease lost, pending reclaim")
-		}
-		if err := g.markUnknownLost(device); err != nil {
-			proto.Log("-", "-", device, "reconcile mark lost: "+err.Error())
-		}
+	if prev.BootID == "" || prev.BootID == bootID {
+		return
 	}
+	// 设备重启过：活跃租约判丢失，走非正常回收（restart）。
+	now := g.clock.Now().UTC()
+	leases, err := g.queryLeases(`WHERE released_at IS NULL AND reclaim_pending_at IS NULL`)
+	if err != nil {
+		proto.Log("-", "-", device, "reconcile load leases: "+err.Error())
+		return
+	}
+	for _, l := range leases {
+		if l.Device != device {
+			continue
+		}
+		m := lease.MarkReclaimPending(now, l, proto.ReclaimRestart)
+		if err := g.updateReclaim(m); err != nil {
+			proto.Log("-", l.ID, device, "reconcile mark restart: "+err.Error())
+			continue
+		}
+		proto.Log("-", l.ID, device, "boot id changed, lease lost, pending reclaim")
+	}
+	if err := g.markUnknownLost(device); err != nil {
+		proto.Log("-", "-", device, "reconcile mark lost: "+err.Error())
+	}
+}
+
+// resumePendingReclaims 推进设备的待回收租约：置 draining、生成回收身份并下发。
+// hello 与设备状态恢复两个消费者复用同一段补发：节点 hello（断连/重启期间标记
+// 的过期、归还、强制回收）与设备恢复 online（locked、tool_unavailable 等
+// 期间归还的租约——节点连接未断，状态恢复不产生 hello，只靠 hello 补发时
+// 资源被静默占住直到碰巧重连）。设备无连接时不下发，与基线一致：离线期间
+// 标记的待回收仍由下一次 hello 补发。资源回收在途（已有 ReclaimID 登记）的
+// 租约跳过，同一租约不并发下发两次；reason 丢失的租约不出帧，资源直接隔离。
+func (g *Gateway) resumePendingReclaims(device string) {
 	pending, err := g.pendingReclaimLeases()
 	if err != nil {
-		proto.Log("-", "-", device, "reconcile load pending: "+err.Error())
-		return nil
+		proto.Log("-", "-", device, "resume pending load: "+err.Error())
+		return
 	}
+	g.mu.Lock()
+	sess := g.conns[device]
+	if sess == nil {
+		g.mu.Unlock()
+		return
+	}
+	var orders []proto.WSMessage
 	for _, l := range pending {
 		if l.Device != device {
 			continue
@@ -201,11 +218,28 @@ func (g *Gateway) reconcileOnHello(device, bootID string) []proto.WSMessage {
 			}
 			continue
 		}
-		for _, r := range lease.ActiveResources(l) {
+		resources := lease.ActiveResources(l)
+		inFlight := false
+		for _, r := range resources {
+			if _, busy := g.reclaimInFlight[device][r]; busy {
+				inFlight = true
+				break
+			}
+		}
+		if inFlight {
+			continue
+		}
+		for _, r := range resources {
 			if err := g.setResourceState(device, r, lease.StateDraining); err != nil {
 				proto.Log("-", l.ID, device, "reclaim drain state: "+err.Error())
 			}
 		}
+		reclaimID, err := newReclaimID(sess)
+		if err != nil {
+			proto.Log("-", l.ID, device, "reclaim id: "+err.Error())
+			continue
+		}
+		g.registerReclaimInFlightLocked(device, reclaimID, resources)
 		orders = append(orders, proto.WSMessage{
 			Type:           proto.WSReclaim,
 			LeaseID:        l.ID,
@@ -213,9 +247,16 @@ func (g *Gateway) reconcileOnHello(device, bootID string) []proto.WSMessage {
 			Resources:      nil,
 			LeaseResources: reclaimLeaseResources(l),
 			Reason:         reason,
+			ReclaimID:      reclaimID,
 		})
 	}
-	return orders
+	g.mu.Unlock()
+	for _, order := range orders {
+		if err := sess.write(order); err != nil {
+			g.unregisterReclaimInFlightByID(device, order.ReclaimID)
+			proto.Log("-", order.LeaseID, device, "reclaim dispatch: "+err.Error())
+		}
+	}
 }
 
 // applyReclaimResult 应用节点的回收结果：
