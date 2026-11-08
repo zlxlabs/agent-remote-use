@@ -16,6 +16,7 @@ type wsSession struct {
 	mu           sync.Mutex
 	conn         *websocket.Conn
 	device       string
+	tokenID      string
 	results      map[string]chan proto.WSMessage
 	watched      chan string
 	writeEntered chan struct{}
@@ -43,8 +44,11 @@ func (s *wsSession) write(msg proto.WSMessage) error {
 
 func (s *wsSession) close(reason string) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	_ = s.conn.Close(websocket.StatusGoingAway, reason)
+	conn := s.conn
+	s.mu.Unlock()
+	if conn != nil {
+		_ = conn.Close(websocket.StatusGoingAway, reason)
+	}
 }
 
 func (s *wsSession) watch(callID string) chan proto.WSMessage {
@@ -87,6 +91,19 @@ func (g *Gateway) handleWS(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
+	dev, err := g.getDevice(id.device)
+	if err != nil {
+		if proto.Is(err, proto.NO_MATCH) {
+			writeErr(w, proto.NewError(proto.UNAUTHORIZED, "token is not the current node token"))
+			return
+		}
+		writeErr(w, err)
+		return
+	}
+	if dev.NodeTokenID != id.tokenID {
+		writeErr(w, proto.NewError(proto.UNAUTHORIZED, "token is not the current node token"))
+		return
+	}
 	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
 	if err != nil {
 		proto.Log("-", "-", id.device, "ws accept: "+err.Error())
@@ -118,7 +135,7 @@ func (g *Gateway) handleWS(w http.ResponseWriter, r *http.Request) {
 		_ = conn.Close(websocket.StatusPolicyViolation, "device mismatch")
 		return
 	}
-	sess := &wsSession{conn: conn, device: id.device, results: make(map[string]chan proto.WSMessage)}
+	sess := &wsSession{conn: conn, device: id.device, tokenID: id.tokenID, results: make(map[string]chan proto.WSMessage)}
 	if hello.ProtocolVersion != proto.ProtocolVersion {
 		_ = g.setDeviceStatus(id.device, proto.DeviceVersionMismatch, hello.ProtocolVersion, hello.BootID)
 		reject := proto.WSMessage{

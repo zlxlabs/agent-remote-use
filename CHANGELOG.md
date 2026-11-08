@@ -51,6 +51,7 @@ The project is in an alpha, pre-release state; there are no stable releases yet.
 
 ### Fixed
 
+- Node token revoke closes the live WebSocket; `aru admin device retoken` rotates an existing device's node token without changing its name or agent grants; duplicate device add no longer leaves an orphan token.
 - The gateway resumes pending reclaims when a device returns online,
   instead of only when the node reconnects (#80).
 - The Windows node is supervised by a restart loop in `run-node.ps1`

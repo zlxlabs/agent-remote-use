@@ -134,6 +134,22 @@ func TestDeviceDisabledSurvivesGatewayRestart(t *testing.T) {
 	assertDeviceStatus(t, restarted, "mac1", proto.DeviceLocked)
 }
 
+func TestDeviceAddDuplicateLeavesNoOrphanToken(t *testing.T) {
+	h := startGateway(t)
+	h.addDevice(t, "mac1")
+	raw := h.do(t, h.admin, "POST", "/v1/admin/devices", map[string]string{"name": "mac1"}, http.StatusBadRequest)
+	if got := errCode(t, raw); got != proto.BAD_REQUEST {
+		t.Fatalf("duplicate device add error=%s want %s body=%s", got, proto.BAD_REQUEST, raw)
+	}
+	var n int
+	if err := h.g.db.QueryRow(`SELECT COUNT(1) FROM tokens WHERE kind = ? AND device = ?`, proto.KindNode, "mac1").Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if n != 1 {
+		t.Fatalf("duplicate device add left %d node tokens for mac1, want 1", n)
+	}
+}
+
 func TestDeviceAdminRequiresExactlyOneTarget(t *testing.T) {
 	h := startGateway(t)
 	h.addDevice(t, "mac1")

@@ -207,6 +207,14 @@ func (g *Gateway) authenticate(r *http.Request, kinds []string) (*identity, erro
 }
 
 func (g *Gateway) revokeToken(id string) error {
+	var kind, device string
+	err := g.db.QueryRow(`SELECT kind, device FROM tokens WHERE id = ? AND revoked_at IS NULL`, id).Scan(&kind, &device)
+	if err != nil {
+		if err == sql.ErrNoRows {
+			return proto.NewError(proto.NOT_FOUND, "token not found")
+		}
+		return err
+	}
 	res, err := g.db.Exec(`UPDATE tokens SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL`, g.clock.Now().Unix(), id)
 	if err != nil {
 		return err
@@ -218,7 +226,25 @@ func (g *Gateway) revokeToken(id string) error {
 	if n == 0 {
 		return proto.NewError(proto.NOT_FOUND, "token not found")
 	}
+	if kind == proto.KindNode {
+		g.nodeTokenRevokedDisconnect(device, id)
+	}
 	return nil
+}
+
+// nodeTokenRevokedDisconnect 关闭仍持有该节点令牌的在线 WebSocket。
+// 失败可见性：node_token_revoked_disconnect
+func (g *Gateway) nodeTokenRevokedDisconnect(device, tokenID string) {
+	if device == "" || tokenID == "" {
+		return
+	}
+	proto.Log("-", "-", device, "node_token_revoked_disconnect")
+	g.mu.Lock()
+	s := g.conns[device]
+	g.mu.Unlock()
+	if s != nil && s.tokenID == tokenID {
+		s.close("token revoked")
+	}
 }
 
 func (g *Gateway) hasResourceGrant(tokenID, device, resource string) (bool, error) {
