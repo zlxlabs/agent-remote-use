@@ -27,3 +27,15 @@ gateway 层修复完成，全量绿，准备 e2e。
 
 ## 下一步唯一动作
 写 cmd/aru 真实二进制 e2e（假节点上报 locked→release→online→再申请成功），跑 make lint test。
+
+## 当前阶段
+收尾：全量验证绿，红验完成，待写报告。
+
+## 本段结论
+e2e（cmd/aru/reclaim_resume_e2e_test.go）：真实网关二进制 + 进程内假节点 WS，locked→release（reclaim_pending=true）→online 不重连→断言回收帧（LeaseID/ReclaimID/reason=release_offline）→回执 ok→再申请新租约，一次绿（0.07s）。红验：删 applyDeviceStatus 里的 resumePendingReclaims 调用后 gateway 两个新测试与 e2e 全部转红（no frame within 5s / no frame from gateway，期望-实际对比型断言失败），已精确还原（git diff 回 HEAD 零残留）。`make lint` exit 0；`make test` exit 0；`-count=1` 全量 14 包全绿（gateway 44s，cmd/aru 64s）。
+
+## 关键决策与已否决方案
+- 红验注入选最小方式：只删状态恢复处一行调用（改坏被测不变式本身），不动其他文件；还原后 git diff 为空。
+
+## 下一步唯一动作
+写 report.md，跑 scope 自检与 report contract check，收尾提交。
