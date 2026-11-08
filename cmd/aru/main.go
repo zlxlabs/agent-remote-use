@@ -16,13 +16,53 @@ func main() {
 	os.Exit(run(os.Args[1:]))
 }
 
-func run(args []string) int {
-	if len(args) == 0 {
-		fmt.Fprintln(os.Stderr, "usage: aru <gateway|node|admin|lease|call|status|version> ...")
+func extraHelpOps() []client.Op {
+	return []client.Op{
+		{Use: "gateway init", Summary: "Initialize gateway data and print the admin token."},
+		{Use: "gateway run", Summary: "Run the gateway HTTP server."},
+		{Use: "node run", Summary: "Run a device node and connect to the gateway."},
+		{Use: "node doctor", Summary: "Check desktop permissions and print a JSON report."},
+		{Use: "node request-permissions", Summary: "Request macOS permissions needed by the node."},
+		{Use: "version", Summary: "Print aru and protocol version."},
+	}
+}
+
+func wantsHelp(args []string) bool {
+	for _, a := range args {
+		if a == "--" {
+			return false
+		}
+		if a == "--help" || a == "-h" {
+			return true
+		}
+	}
+	return false
+}
+
+func parseOrHelp(fs *flag.FlagSet, use, summary string, args []string) int {
+	if wantsHelp(args) {
+		fmt.Fprintf(os.Stdout, "usage: aru %s\n\n%s\n", use, summary)
+		fs.SetOutput(os.Stdout)
+		fs.PrintDefaults()
+		return 0
+	}
+	if err := fs.Parse(args); err != nil {
 		return 2
+	}
+	return -1
+}
+
+func run(args []string) int {
+	if len(args) == 0 || (len(args) == 1 && (args[0] == "--help" || args[0] == "-h" || args[0] == "help")) {
+		client.WriteRootHelp(os.Stdout, extraHelpOps())
+		return 0
 	}
 	switch args[0] {
 	case "version":
+		if wantsHelp(args[1:]) {
+			client.WriteOpHelp(os.Stdout, extraHelpOps()[5])
+			return 0
+		}
 		return runVersion()
 	case "gateway":
 		return runGateway(args[1:])
@@ -42,9 +82,9 @@ func runGateway(args []string) int {
 	case "init":
 		{
 			fs := flag.NewFlagSet("gateway init", flag.ContinueOnError)
-			dataDir := fs.String("data-dir", "", "")
-			if err := fs.Parse(args[1:]); err != nil {
-				return 2
+			dataDir := fs.String("data-dir", "", "gateway data directory")
+			if code := parseOrHelp(fs, "gateway init", extraHelpOps()[0].Summary, args[1:]); code >= 0 {
+				return code
 			}
 			if *dataDir == "" {
 				fmt.Fprintln(os.Stderr, "gateway init requires --data-dir")
@@ -61,11 +101,11 @@ func runGateway(args []string) int {
 	case "run":
 		{
 			fs := flag.NewFlagSet("gateway run", flag.ContinueOnError)
-			listen := fs.String("listen", "", "")
-			dataDir := fs.String("data-dir", "", "")
+			listen := fs.String("listen", "", "listen address, for example 127.0.0.1:0")
+			dataDir := fs.String("data-dir", "", "gateway data directory")
 			storageLimit := fs.Int64("storage-limit", 0, "storage limit in bytes, default 20GiB")
-			if err := fs.Parse(args[1:]); err != nil {
-				return 2
+			if code := parseOrHelp(fs, "gateway run", extraHelpOps()[1].Summary, args[1:]); code >= 0 {
+				return code
 			}
 			if err := gateway.Run(*listen, *dataDir, *storageLimit); err != nil {
 				fmt.Fprintln(os.Stderr, err.Error())
@@ -74,6 +114,10 @@ func runGateway(args []string) int {
 			return 0
 		}
 	default:
+		if args[0] == "--help" || args[0] == "-h" {
+			client.WriteHelpList(os.Stdout, "aru gateway <init|run>", extraHelpOps()[:2])
+			return 0
+		}
 		fmt.Fprintln(os.Stderr, "usage: aru gateway <init|run>")
 		return 2
 	}
@@ -94,15 +138,15 @@ func runNode(args []string) int {
 	switch args[0] {
 	case "run":
 		fs := flag.NewFlagSet("node run", flag.ContinueOnError)
-		gw := fs.String("gateway", "", "")
-		token := fs.String("token", "", "")
-		device := fs.String("device", "", "")
-		dataDir := fs.String("data-dir", "", "")
-		enableEcho := fs.Bool("enable-echo", false, "")
-		desktopBin := fs.String("desktop-bin", "", "")
-		allowExec := fs.Bool("allow-exec", false, "")
-		if err := fs.Parse(args[1:]); err != nil {
-			return 2
+		gw := fs.String("gateway", "", "gateway URL")
+		token := fs.String("token", "", "node token (env ARU_TOKEN)")
+		device := fs.String("device", "", "device name this node registers as")
+		dataDir := fs.String("data-dir", "", "node data directory")
+		enableEcho := fs.Bool("enable-echo", false, "enable the echo adapter")
+		desktopBin := fs.String("desktop-bin", "", "path to the agent-desktop binary")
+		allowExec := fs.Bool("allow-exec", false, "allow the exec adapter")
+		if code := parseOrHelp(fs, "node run", extraHelpOps()[2].Summary, args[1:]); code >= 0 {
+			return code
 		}
 		nodeToken := resolveNodeToken(*token, os.Getenv("ARU_TOKEN"))
 		if nodeToken == "" {
@@ -129,9 +173,9 @@ func runNode(args []string) int {
 		return 0
 	case "doctor":
 		fs := flag.NewFlagSet("node doctor", flag.ContinueOnError)
-		bin := fs.String("desktop-bin", "", "")
-		if err := fs.Parse(args[1:]); err != nil {
-			return 2
+		bin := fs.String("desktop-bin", "", "path to the agent-desktop binary")
+		if code := parseOrHelp(fs, "node doctor", extraHelpOps()[3].Summary, args[1:]); code >= 0 {
+			return code
 		}
 		rep, err := node.Doctor(*bin)
 		if err != nil {
@@ -150,9 +194,9 @@ func runNode(args []string) int {
 		return 0
 	case "request-permissions":
 		fs := flag.NewFlagSet("node request-permissions", flag.ContinueOnError)
-		dataDir := fs.String("data-dir", "", "")
-		if err := fs.Parse(args[1:]); err != nil {
-			return 2
+		dataDir := fs.String("data-dir", "", "node data directory")
+		if code := parseOrHelp(fs, "node request-permissions", extraHelpOps()[4].Summary, args[1:]); code >= 0 {
+			return code
 		}
 		if *dataDir == "" {
 			fmt.Fprintln(os.Stderr, "node request-permissions requires --data-dir")
@@ -160,6 +204,10 @@ func runNode(args []string) int {
 		}
 		return node.RequestPermissions(*dataDir)
 	default:
+		if args[0] == "--help" || args[0] == "-h" {
+			client.WriteHelpList(os.Stdout, "aru node <run|doctor|request-permissions>", extraHelpOps()[2:5])
+			return 0
+		}
 		fmt.Fprintln(os.Stderr, "usage: aru node <run|doctor|request-permissions>")
 		return 2
 	}

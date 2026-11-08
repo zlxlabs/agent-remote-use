@@ -25,13 +25,15 @@ func verifyFileIntegrity(gotSHA string, gotSize int64, hdr http.Header) error {
 
 func init() {
 	Register(Op{
-		Name:       "file.put",
-		Use:        "file put",
-		Positional: "path",
+		Name:           "file.put",
+		Use:            "file put",
+		Summary:        "Upload a local file onto a leased resource.",
+		Positional:     "path",
+		PositionalHelp: "local file to upload",
 		Params: []Param{
-			{Name: "lease", Flag: "lease", Required: true, Schema: "string"},
-			{Name: "resource", Flag: "resource", Schema: "string"},
-			{Name: "executable", Flag: "executable", Schema: "bool"},
+			{Name: "lease", Flag: "lease", Required: true, Schema: "string", Help: "lease id (env ARU_LEASE)"},
+			{Name: "resource", Flag: "resource", Schema: "string", Help: "target resource on the lease"},
+			{Name: "executable", Flag: "executable", Schema: "bool", Help: "mark the uploaded file executable"},
 		},
 		Run: func(env *Env, args map[string]string) error {
 			f, err := os.Open(args["path"])
@@ -72,11 +74,13 @@ func init() {
 		},
 	})
 	Register(Op{
-		Name:       "file.get",
-		Use:        "file get",
-		Positional: "id",
+		Name:           "file.get",
+		Use:            "file get",
+		Summary:        "Download a file by id to a local path.",
+		Positional:     "id",
+		PositionalHelp: "file id returned by file put or a call result",
 		Params: []Param{
-			{Name: "out", Flag: "out", Required: true, Schema: "string"},
+			{Name: "out", Flag: "out", Required: true, Schema: "string", Help: "destination file path, not a directory"},
 		},
 		Run: func(env *Env, args map[string]string) error {
 			// --out 是目录时明确报错，不进下载流程。
