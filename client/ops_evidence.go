@@ -17,14 +17,16 @@ import (
 
 func init() {
 	Register(Op{
-		Name:       "evidence",
-		Use:        "evidence",
-		Positional: "lease",
+		Name:           "evidence",
+		Use:            "evidence",
+		Summary:        "Download the evidence bundle for a lease.",
+		Positional:     "lease",
+		PositionalHelp: "lease id",
 		Params: []Param{
-			{Name: "out", Flag: "out", Required: true, Schema: "string"},
+			{Name: "out", Flag: "out", Required: true, Schema: "string", Help: "directory to unpack the evidence tar into"},
 			// Agent 自报（提交号、构建说明），证据里单独标注，不签名。
-			{Name: "commit", Flag: "commit", Schema: "string"},
-			{Name: "notes", Flag: "notes", Schema: "string"},
+			{Name: "commit", Flag: "commit", Schema: "string", Help: "optional commit id recorded in the bundle"},
+			{Name: "notes", Flag: "notes", Schema: "string", Help: "optional notes recorded in the bundle"},
 		},
 		Run: func(env *Env, args map[string]string) error {
 			q := url.Values{}

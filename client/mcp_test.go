@@ -76,6 +76,9 @@ func TestMCPToolsMatchOpsTable(t *testing.T) {
 			if !ok {
 				t.Fatalf("op %s missing mcp tool %s", op.Name, name)
 			}
+			if strings.TrimSpace(op.Summary) == "" || tool.Description != op.Summary {
+				t.Fatalf("tool %s description=%q want op.Summary %q", name, tool.Description, op.Summary)
+			}
 			if tool.InputSchema["type"] != "object" {
 				t.Fatalf("tool %s schema type=%v", name, tool.InputSchema["type"])
 			}
