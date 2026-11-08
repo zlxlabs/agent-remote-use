@@ -6,7 +6,10 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"sort"
 	"strings"
+
+	"github.com/zlxlabs/agent-remote-use/proto"
 )
 
 type Param struct {
@@ -14,6 +17,7 @@ type Param struct {
 	Flag     string
 	Required bool
 	Schema   string
+	Help     string
 }
 
 type Env struct {
@@ -24,12 +28,14 @@ type Env struct {
 }
 
 type Op struct {
-	Name   string
-	Use    string
-	Params []Param
+	Name    string
+	Use     string
+	Summary string
+	Params  []Param
 	// Positional 是可选的单个位置参数名（如 `aru file put <路径>`），
 	// 命中后塞进 args 再交给 Run；设计 CLI 允许 flag 写在位置参数之后。
-	Positional string
+	Positional     string
+	PositionalHelp string
 	// ArgsName 非空时，flag 解析后的剩余参数（含 -- 终止符之后的全部）
 	// 以 \x00 连接塞进 args[ArgsName]，供变长参数的操作（aru exec 的 argv）。
 	ArgsName string
@@ -79,24 +85,99 @@ func match(args []string) (*Op, []string) {
 	return best, args[bestN:]
 }
 
+func envParams() []Param {
+	return []Param{
+		{Name: "gateway", Flag: "gateway", Schema: "string", Help: "gateway URL (env ARU_GATEWAY)"},
+		{Name: "token", Flag: "token", Schema: "string", Help: "token (env ARU_TOKEN)"},
+	}
+}
+
+func flagTakesValue(op *Op, name string) (known, takes bool) {
+	if name == "h" || name == "help" {
+		return true, false
+	}
+	if name == "gateway" || name == "token" {
+		return true, true
+	}
+	for _, p := range op.Params {
+		if p.Flag == name {
+			return true, p.Schema != "bool"
+		}
+	}
+	return false, false
+}
+
+func parseFlagToken(tok string) (name, inline string, hasInline, isFlag bool) {
+	if tok == "-" || !strings.HasPrefix(tok, "-") {
+		return "", "", false, false
+	}
+	s := tok
+	if strings.HasPrefix(s, "--") {
+		s = s[2:]
+	} else {
+		s = s[1:]
+	}
+	if s == "" {
+		return "", "", false, false
+	}
+	if i := strings.IndexByte(s, '='); i >= 0 {
+		return s[:i], s[i+1:], true, true
+	}
+	return s, "", false, true
+}
+
+// splitCLIArgs 先按旗标定义消费旗标及其值，再收集位置参数。
+// 这样 `aru file put --lease L1 ./a.txt` 不会把 L1 当成文件名。
+func splitCLIArgs(op *Op, rest []string) (flags, positionals []string, help bool) {
+	i := 0
+	sawPositional := false
+	for i < len(rest) {
+		a := rest[i]
+		if a == "--" {
+			positionals = append(positionals, rest[i+1:]...)
+			break
+		}
+		name, _, hasInline, isFlag := parseFlagToken(a)
+		if isFlag && !(op.ArgsName != "" && sawPositional) {
+			if name == "h" || name == "help" {
+				return nil, nil, true
+			}
+			known, takes := flagTakesValue(op, name)
+			flags = append(flags, a)
+			if hasInline || !takes || !known || i+1 >= len(rest) {
+				i++
+				continue
+			}
+			flags = append(flags, rest[i+1])
+			i += 2
+			continue
+		}
+		positionals = append(positionals, a)
+		sawPositional = true
+		i++
+	}
+	return flags, positionals, false
+}
+
+func cliExitError(err error) int {
+	fmt.Fprintln(os.Stderr, err.Error())
+	return 2
+}
+
 func RunCLI(args []string) int {
 	op, rest := match(args)
 	if op == nil {
 		fmt.Fprintf(os.Stderr, "unknown command: %s\n", strings.Join(args, " "))
 		return 2
 	}
-	// 提取位置参数：标准库 flag 在首个非 flag 参数处停止解析，
-	// 而设计语法允许 flag 写在位置参数之后（aru file put ./app.zip --lease x）
-	positional := ""
-	filtered := make([]string, 0, len(rest))
-	for _, a := range rest {
-		if op.Positional != "" && positional == "" && !strings.HasPrefix(a, "-") {
-			positional = a
-			continue
-		}
-		filtered = append(filtered, a)
+	flags, positionals, help := splitCLIArgs(op, rest)
+	if help {
+		WriteOpHelp(os.Stdout, *op)
+		return 0
 	}
 	fs := flag.NewFlagSet(op.Use, flag.ContinueOnError)
+	fs.SetOutput(os.Stderr)
+	fs.Usage = func() {}
 	gateway := fs.String("gateway", "", "")
 	token := fs.String("token", "", "")
 	vals := make(map[string]*string)
@@ -113,8 +194,15 @@ func RunCLI(args []string) int {
 			vals[p.Name] = fs.String(p.Flag, "", "")
 		}
 	}
-	if err := fs.Parse(filtered); err != nil {
+	if err := fs.Parse(flags); err != nil {
+		if err == flag.ErrHelp {
+			WriteOpHelp(os.Stdout, *op)
+			return 0
+		}
 		return 2
+	}
+	if leftover := fs.Args(); len(leftover) > 0 {
+		return cliExitError(proto.NewError(proto.BAD_REQUEST, "unexpected argument "+leftover[0]))
 	}
 	if *gateway == "" {
 		*gateway = os.Getenv("ARU_GATEWAY")
@@ -123,10 +211,16 @@ func RunCLI(args []string) int {
 		*token = os.Getenv("ARU_TOKEN")
 	}
 	if op.Positional != "" {
-		if positional == "" {
+		switch len(positionals) {
+		case 0:
 			fmt.Fprintf(os.Stderr, "usage: aru %s <%s>\n", op.Use, op.Positional)
 			return 2
+		case 1:
+		default:
+			return cliExitError(proto.NewError(proto.BAD_REQUEST, "unexpected argument "+positionals[1]))
 		}
+	} else if op.ArgsName == "" && len(positionals) > 0 {
+		return cliExitError(proto.NewError(proto.BAD_REQUEST, "unexpected argument "+positionals[0]))
 	}
 	got := make(map[string]string)
 	for _, p := range op.Params {
@@ -144,7 +238,7 @@ func RunCLI(args []string) int {
 		}
 	}
 	if op.ArgsName != "" {
-		got[op.ArgsName] = strings.Join(fs.Args(), "\x00")
+		got[op.ArgsName] = strings.Join(positionals, "\x00")
 	}
 	fillEnvDefaults(got)
 	for _, p := range op.Params {
@@ -154,7 +248,7 @@ func RunCLI(args []string) int {
 		}
 	}
 	if op.Positional != "" {
-		got[op.Positional] = positional
+		got[op.Positional] = positionals[0]
 	}
 	env := &Env{Gateway: *gateway, Token: *token, Stdout: os.Stdout, Stderr: os.Stderr}
 	if err := op.Run(env, got); err != nil {
@@ -162,6 +256,138 @@ func RunCLI(args []string) int {
 		return 1
 	}
 	return 0
+}
+
+func includeEnvFlags(op Op) bool {
+	if op.Run == nil {
+		return false
+	}
+	for _, p := range op.Params {
+		if p.Flag == "gateway" || p.Flag == "token" {
+			return false
+		}
+	}
+	return true
+}
+
+func WriteOpHelp(w io.Writer, op Op) {
+	usage := "aru " + op.Use
+	if op.Positional != "" {
+		usage += " <" + op.Positional + ">"
+	}
+	if op.ArgsName != "" {
+		usage += " -- <command> [args...]"
+	}
+	fmt.Fprintf(w, "usage: %s\n", usage)
+	if op.Summary != "" {
+		fmt.Fprintf(w, "\n%s\n", op.Summary)
+	}
+	if op.Positional != "" || op.ArgsName != "" {
+		fmt.Fprintln(w, "\nArguments:")
+		if op.Positional != "" {
+			fmt.Fprintf(w, "  <%-12s> %s (required)\n", op.Positional, op.PositionalHelp)
+		}
+		if op.ArgsName != "" {
+			help := "command and arguments after --"
+			for _, p := range op.Params {
+				if p.Name == op.ArgsName && p.Help != "" {
+					help = p.Help
+				}
+			}
+			fmt.Fprintf(w, "  <command> ... %s (required)\n", help)
+		}
+	}
+	params := append([]Param(nil), op.Params...)
+	if includeEnvFlags(op) {
+		params = append(params, envParams()...)
+	}
+	var shown []Param
+	for _, p := range params {
+		if p.Flag == "" || (op.ArgsName != "" && p.Name == op.ArgsName) {
+			continue
+		}
+		shown = append(shown, p)
+	}
+	if len(shown) == 0 {
+		return
+	}
+	fmt.Fprintln(w, "\nFlags:")
+	for _, p := range shown {
+		kind := "string"
+		switch p.Schema {
+		case "bool":
+			kind = ""
+		case "json":
+			kind = "json"
+		case "multi":
+			kind = "string"
+		}
+		req := ""
+		if p.Required {
+			req = " (required)"
+		}
+		label := "--" + p.Flag
+		if kind != "" {
+			label += " " + kind
+		}
+		fmt.Fprintf(w, "  %-22s %s%s\n", label, p.Help, req)
+	}
+}
+
+var helpGroupOrder = []string{
+	"gateway", "node", "admin", "lease", "call", "file", "exec", "evidence", "device", "status", "mcp", "version",
+}
+
+func helpGroup(use string) string {
+	group, _, _ := strings.Cut(use, " ")
+	return group
+}
+
+func WriteRootHelp(w io.Writer, extras []Op) {
+	fmt.Fprintln(w, "usage: aru <command> [flags]")
+	fmt.Fprintln(w, "")
+	fmt.Fprintln(w, "Use aru <command> --help for flag details.")
+	writeHelpRows(w, append(append([]Op(nil), extras...), Table()...))
+}
+
+func WriteHelpList(w io.Writer, usage string, ops []Op) {
+	fmt.Fprintln(w, "usage: "+usage)
+	fmt.Fprintln(w, "")
+	fmt.Fprintln(w, "Use aru <command> --help for flag details.")
+	writeHelpRows(w, ops)
+}
+
+func writeHelpRows(w io.Writer, ops []Op) {
+	type row struct{ group, use, summary string }
+	var rows []row
+	for _, op := range ops {
+		rows = append(rows, row{helpGroup(op.Use), op.Use, op.Summary})
+	}
+	rank := make(map[string]int, len(helpGroupOrder))
+	for i, g := range helpGroupOrder {
+		rank[g] = i
+	}
+	groupRank := func(g string) int {
+		if i, ok := rank[g]; ok {
+			return i
+		}
+		return len(rank)
+	}
+	sort.SliceStable(rows, func(i, j int) bool {
+		ri, rj := groupRank(rows[i].group), groupRank(rows[j].group)
+		if ri != rj {
+			return ri < rj
+		}
+		return rows[i].use < rows[j].use
+	})
+	cur := ""
+	for _, r := range rows {
+		if r.group != cur {
+			cur = r.group
+			fmt.Fprintf(w, "\n%s\n", cur)
+		}
+		fmt.Fprintf(w, "  %-28s %s\n", r.use, r.summary)
+	}
 }
 
 // fillEnvDefaults 把操作表里空的 lease 参数填成 ARU_LEASE。

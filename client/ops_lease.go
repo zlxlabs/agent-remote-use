@@ -37,17 +37,18 @@ func parseDurationFlag(s string) (time.Duration, error) {
 
 func init() {
 	Register(Op{
-		Name: "lease.acquire",
-		Use:  "lease acquire",
+		Name:    "lease.acquire",
+		Use:     "lease acquire",
+		Summary: "Acquire a lease on a device and its resources.",
 		Params: []Param{
-			{Name: "device", Flag: "device", Schema: "string"},
-			{Name: "platform", Flag: "platform", Schema: "string"},
-			{Name: "tag", Flag: "tag", Schema: "string"},
-			{Name: "desktop", Flag: "desktop", Schema: "bool"},
-			{Name: "browser", Flag: "browser", Schema: "string"},
-			{Name: "resource", Flag: "resource", Schema: "string"},
-			{Name: "ttl", Flag: "ttl", Schema: "string"},
-			{Name: "wait", Flag: "wait", Schema: "string"},
+			{Name: "device", Flag: "device", Schema: "string", Help: "device name"},
+			{Name: "platform", Flag: "platform", Schema: "string", Help: "device platform selector, for example darwin"},
+			{Name: "tag", Flag: "tag", Schema: "string", Help: "device tag selector, comma-separated"},
+			{Name: "desktop", Flag: "desktop", Schema: "bool", Help: "request the desktop:agent-desktop resource"},
+			{Name: "browser", Flag: "browser", Schema: "string", Help: "browser shorthand, for example webbridge:work or ego:work#2"},
+			{Name: "resource", Flag: "resource", Schema: "string", Help: "extra resource names, comma-separated"},
+			{Name: "ttl", Flag: "ttl", Schema: "string", Help: "lease TTL duration, for example 30m"},
+			{Name: "wait", Flag: "wait", Schema: "string", Help: "queue wait duration, for example 60s"},
 		},
 		Run: func(env *Env, args map[string]string) error {
 			// 设备选择器：设备名、平台或标签三选一。
@@ -109,11 +110,12 @@ func init() {
 		},
 	})
 	Register(Op{
-		Name: "lease.renew",
-		Use:  "lease renew",
+		Name:    "lease.renew",
+		Use:     "lease renew",
+		Summary: "Renew a lease, optionally setting a new TTL.",
 		Params: []Param{
-			{Name: "lease", Flag: "lease", Required: true, Schema: "string"},
-			{Name: "ttl", Flag: "ttl", Schema: "string"},
+			{Name: "lease", Flag: "lease", Required: true, Schema: "string", Help: "lease id (env ARU_LEASE)"},
+			{Name: "ttl", Flag: "ttl", Schema: "string", Help: "new TTL duration, for example 30m"},
 		},
 		Run: func(env *Env, args map[string]string) error {
 			body := map[string]any{"lease_id": args["lease"]}
@@ -133,12 +135,13 @@ func init() {
 		},
 	})
 	Register(Op{
-		Name: "lease.extend",
-		Use:  "lease extend",
+		Name:    "lease.extend",
+		Use:     "lease extend",
+		Summary: "Add resources to a lease or refresh its TTL.",
 		Params: []Param{
-			{Name: "lease", Flag: "lease", Required: true, Schema: "string"},
-			{Name: "add", Flag: "add", Schema: "string"},
-			{Name: "ttl", Flag: "ttl", Schema: "string"},
+			{Name: "lease", Flag: "lease", Required: true, Schema: "string", Help: "lease id (env ARU_LEASE)"},
+			{Name: "add", Flag: "add", Schema: "string", Help: "resource names to add, comma-separated"},
+			{Name: "ttl", Flag: "ttl", Schema: "string", Help: "new TTL duration, for example 30m"},
 		},
 		Run: func(env *Env, args map[string]string) error {
 			body := map[string]any{"lease_id": args["lease"]}
@@ -162,11 +165,12 @@ func init() {
 		},
 	})
 	Register(Op{
-		Name: "lease.release",
-		Use:  "lease release",
+		Name:    "lease.release",
+		Use:     "lease release",
+		Summary: "Release a lease, or one resource on it.",
 		Params: []Param{
-			{Name: "lease", Flag: "lease", Required: true, Schema: "string"},
-			{Name: "resource", Flag: "resource", Schema: "string"},
+			{Name: "lease", Flag: "lease", Required: true, Schema: "string", Help: "lease id (env ARU_LEASE)"},
+			{Name: "resource", Flag: "resource", Schema: "string", Help: "release only this resource"},
 		},
 		Run: func(env *Env, args map[string]string) error {
 			body := map[string]any{"lease_id": args["lease"]}
@@ -182,10 +186,11 @@ func init() {
 		},
 	})
 	Register(Op{
-		Name: "lease.get",
-		Use:  "lease get",
+		Name:    "lease.get",
+		Use:     "lease get",
+		Summary: "Show the current state of a lease.",
 		Params: []Param{
-			{Name: "lease", Flag: "lease", Required: true, Schema: "string"},
+			{Name: "lease", Flag: "lease", Required: true, Schema: "string", Help: "lease id (env ARU_LEASE)"},
 		},
 		Run: func(env *Env, args map[string]string) error {
 			var out map[string]any

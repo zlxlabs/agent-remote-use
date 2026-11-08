@@ -21,14 +21,15 @@ const callHTTPTimeout = proto.MaxCallTimeout + 30*time.Second
 
 func init() {
 	Register(Op{
-		Name: "call",
-		Use:  "call",
+		Name:    "call",
+		Use:     "call",
+		Summary: "Invoke a tool on a leased resource.",
 		Params: []Param{
-			{Name: "lease", Flag: "lease", Required: true, Schema: "string"},
-			{Name: "resource", Flag: "resource", Required: true, Schema: "string"},
-			{Name: "tool", Flag: "tool", Required: true, Schema: "string"},
-			{Name: "params", Flag: "params", Required: true, Schema: "json"},
-			{Name: "call_id", Flag: "call-id", Schema: "string"},
+			{Name: "lease", Flag: "lease", Required: true, Schema: "string", Help: "lease id (env ARU_LEASE)"},
+			{Name: "resource", Flag: "resource", Required: true, Schema: "string", Help: "resource that owns the tool"},
+			{Name: "tool", Flag: "tool", Required: true, Schema: "string", Help: "tool name declared by the adapter"},
+			{Name: "params", Flag: "params", Required: true, Schema: "json", Help: "JSON object of tool parameters"},
+			{Name: "call_id", Flag: "call-id", Schema: "string", Help: "caller-chosen call id; generated if omitted"},
 		},
 		Run: func(env *Env, args map[string]string) error {
 			callID := args["call_id"]
@@ -55,10 +56,11 @@ func init() {
 		},
 	})
 	Register(Op{
-		Name: "call result",
-		Use:  "call result",
+		Name:    "call result",
+		Use:     "call result",
+		Summary: "Fetch the result of a previous call by id.",
 		Params: []Param{
-			{Name: "id", Flag: "id", Required: true, Schema: "string"},
+			{Name: "id", Flag: "id", Required: true, Schema: "string", Help: "call id"},
 		},
 		Run: func(env *Env, args map[string]string) error {
 			var out map[string]any
