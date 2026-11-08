@@ -13,3 +13,10 @@
 - 本段结论：吊销/轮换测试已用真实 HTTP 管理入口与真实 WebSocket 握手跑过；读端能收到关闭。假节点必须先挂读循环，否则 Close 握手会被未读的 lease_update 卡住。
 - 关键决策与已否决方案：`wsSession.close` 不再握着会话锁等 Close 握手。不存在设备的 retoken 坚持卡面 NOT_FOUND。diff 可能略超 300 行目标、仍低于 450 硬顶。
 - 下一步唯一动作：提交、推送、开 draft PR、写报告。
+
+## 2026-11-09 门禁续修
+
+- 当前阶段：implementing
+- 本段结论：retoken 列入 MCP CLI-only 与 ops 表清单。建连登记与吊销在同一把 `g.mu` 下复核 `revoked_at` 与 `node_token_id`：检查若在吊销提交前则会话已在 conns 会被关掉，若在提交后则登记被拒。
+- 关键决策与已否决方案：暂停点用 ws.go 包级测试信道，不改 gateway.go（不在 Scope-Globs）。锁顺序保持「先提交 DB，再取 g.mu」；登记侧持 g.mu 再读 DB。否决在 g.mu 里做 Close 握手。
+- 下一步唯一动作：跑相关测试、提交并推同一分支。

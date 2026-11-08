@@ -114,3 +114,82 @@ func TestNodeTokenRevokeDisconnectsLiveSession(t *testing.T) {
 	}
 	assertNodeWSUnauthorized(t, h, nodeTok)
 }
+
+func TestNodeWSRegisterRejectsRevokeDuringHandshake(t *testing.T) {
+	h := startGateway(t)
+	nodeTok := h.addDevice(t, "mac1")
+	ident, err := h.g.lookupToken(nodeTok)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entered := make(chan struct{}, 1)
+	hold := make(chan struct{})
+	testWSRegisterEntered = entered
+	testWSRegisterHold = hold
+	t.Cleanup(func() {
+		testWSRegisterEntered = nil
+		testWSRegisterHold = nil
+		select {
+		case <-hold:
+		default:
+			close(hold)
+		}
+	})
+
+	errCh := make(chan error, 1)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		header := http.Header{"Authorization": []string{"Bearer " + nodeTok}}
+		conn, _, dialErr := websocket.Dial(ctx, "ws://"+h.url[len("http://"):]+"/v1/node/ws", &websocket.DialOptions{HTTPHeader: header})
+		if dialErr != nil {
+			errCh <- dialErr
+			return
+		}
+		defer conn.Close(websocket.StatusNormalClosure, "")
+		hello, marshalErr := json.Marshal(proto.WSMessage{
+			Type: "hello", ProtocolVersion: proto.ProtocolVersion, Device: "mac1",
+			BootID: "boot_race", ResourceAdapters: map[string]string{"echo": "echo"},
+		})
+		if marshalErr != nil {
+			errCh <- marshalErr
+			return
+		}
+		if writeErr := conn.Write(ctx, websocket.MessageText, hello); writeErr != nil {
+			errCh <- writeErr
+			return
+		}
+		_, _, readErr := conn.Read(ctx)
+		errCh <- readErr
+	}()
+
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("connect did not pause after auth before conns register")
+	}
+	if _, err := runAdminOp(t, h, "admin token revoke", map[string]string{"id": ident.tokenID}); err != nil {
+		t.Fatal(err)
+	}
+	h.g.mu.Lock()
+	registered := h.g.conns["mac1"] != nil
+	h.g.mu.Unlock()
+	if registered {
+		t.Fatal("session registered into conns before handshake resumed")
+	}
+	close(hold)
+
+	select {
+	case readErr := <-errCh:
+		if readErr == nil {
+			t.Fatal("handshake completed after token revoke")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("connect did not finish after revoke")
+	}
+	h.g.mu.Lock()
+	defer h.g.mu.Unlock()
+	if h.g.conns["mac1"] != nil {
+		t.Fatal("revoked handshake session present in conns")
+	}
+}
