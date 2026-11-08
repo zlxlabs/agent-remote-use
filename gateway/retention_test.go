@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"bytes"
+	"database/sql"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -34,6 +35,10 @@ func TestRetentionSweepViaSweeper(t *testing.T) {
 		t.Fatal(err)
 	}
 	callA := retentionCall(t, h, agent, leaseA)
+	auditBefore := loadCallByID(t, h.g, callA)
+	if auditBefore == nil || !auditBefore.Result.Valid || auditBefore.Result.String == "" {
+		t.Fatal("call A missing result before retention")
+	}
 	h.do(t, agent, "POST", "/v1/leases/release", map[string]string{"lease_id": leaseA}, http.StatusOK)
 	waitResourceClean(t, h, "mac1", "echo")
 
@@ -51,11 +56,26 @@ func TestRetentionSweepViaSweeper(t *testing.T) {
 	callKeep := insertUnreleasedCall(t, h.g, clock.Now())
 
 	clock.Add(proto.ArtifactRetention)
-	waitUntil(t, 2*time.Second, "expired artifact or released call still present", func() bool {
-		return !fileRowExists(t, h.g, art.FileID) && !fileContentExists(h.g, art.FileID) && !callRowExists(t, h.g, callA)
+	waitUntil(t, 2*time.Second, "8d: artifact still present or result not cleared", func() bool {
+		row := loadCallByID(t, h.g, callA)
+		return !fileRowExists(t, h.g, art.FileID) && !fileContentExists(h.g, art.FileID) &&
+			row != nil && !row.Result.Valid
+	})
+	auditAt8d := loadCallByID(t, h.g, callA)
+	if auditAt8d == nil {
+		t.Fatal("call A row deleted at 8d")
+	}
+	assertCallAuditUnchanged(t, auditBefore, auditAt8d)
+	if !callRowExists(t, h.g, callKeep) {
+		t.Fatal("unreleased call deleted at 8d")
+	}
+
+	clock.Add(83 * 24 * time.Hour)
+	waitUntil(t, 2*time.Second, "91d: released call row still present", func() bool {
+		return !callRowExists(t, h.g, callA)
 	})
 	if !callRowExists(t, h.g, callKeep) {
-		t.Fatal("unreleased call deleted")
+		t.Fatal("unreleased call deleted at 91d")
 	}
 }
 
@@ -94,11 +114,40 @@ func TestRetentionSweepRetriesBusyFile(t *testing.T) {
 	})
 }
 
+func loadCallByID(t *testing.T, g *Gateway, callID string) *callRow {
+	t.Helper()
+	row := g.db.QueryRow(
+		`SELECT token_id, call_id, dispatch_id, params_hash, lease_id, device, resource, tool, params, status, result, error, created_at
+		 FROM calls WHERE call_id = ?`, callID,
+	)
+	var c callRow
+	if err := row.Scan(&c.TokenID, &c.CallID, &c.DispatchID, &c.ParamsHash, &c.LeaseID, &c.Device, &c.Resource, &c.Tool, &c.Params, &c.Status, &c.Result, &c.Err, &c.CreatedAt); err != nil {
+		if err == sql.ErrNoRows {
+			return nil
+		}
+		t.Fatal(err)
+	}
+	return &c
+}
+
+func assertCallAuditUnchanged(t *testing.T, before, after *callRow) {
+	t.Helper()
+	if before.TokenID != after.TokenID || before.CallID != after.CallID ||
+		before.DispatchID != after.DispatchID || before.ParamsHash != after.ParamsHash ||
+		before.LeaseID != after.LeaseID || before.Device != after.Device ||
+		before.Resource != after.Resource || before.Tool != after.Tool ||
+		before.Params != after.Params || before.Status != after.Status ||
+		before.CreatedAt != after.CreatedAt ||
+		before.Err.Valid != after.Err.Valid || before.Err.String != after.Err.String {
+		t.Fatalf("audit columns changed: before=%+v after=%+v", before, after)
+	}
+}
+
 func insertUnreleasedCall(t *testing.T, g *Gateway, now time.Time) string {
 	t.Helper()
 	leaseID := "l_retentionkeep00000000000001"
 	callID := "c_retentionkeep00000000000001"
-	exp := now.Add(30 * 24 * time.Hour).Unix()
+	exp := now.Add(400 * 24 * time.Hour).Unix()
 	if _, err := g.db.Exec(
 		`INSERT INTO leases(id, device, holder_token_id, ttl_seconds, created_at, expires_at) VALUES (?,?,?,?,?,?)`,
 		leaseID, "mac1", "t_keep", 3600, now.Unix(), exp,
