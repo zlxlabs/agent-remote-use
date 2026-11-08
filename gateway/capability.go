@@ -105,85 +105,81 @@ func (g *Gateway) callTimeoutFor(device, resource, tool string) (time.Duration, 
 // auditSecretKey 返回审计 HMAC 密钥（Open 时加载或生成，见 gateway.go）。
 func (g *Gateway) auditSecretKey() []byte { return g.auditKey }
 
-// auditParams masks fields declared on the action and retains exec secret masking.
+// auditParams HMAC-masks every top-level param not listed in AuditPlainFields.
+// exec secrets are still masked value-by-value; argv stays plaintext via the whitelist.
 func (g *Gateway) auditParams(device, resource, tool string, params json.RawMessage) (string, error) {
 	if len(params) == 0 || string(params) == "null" {
 		return string(params), nil
 	}
 	maskSecrets := g.capabilityOf(device, resource, tool) == "exec"
-	var hmacFields []string
+	var plainFields []string
 	if decl, ok := g.declarationFor(device, resource); ok {
 		for _, action := range decl.Actions {
 			if action.Name == tool {
-				hmacFields = action.AuditHMACFields
+				plainFields = action.AuditPlainFields
 				break
 			}
 		}
 	}
-	if !maskSecrets && len(hmacFields) == 0 {
-		return string(params), nil
-	}
 	var m map[string]json.RawMessage
 	if err := json.Unmarshal(params, &m); err != nil || m == nil {
-		if len(hmacFields) > 0 {
-			return "", proto.NewError(proto.BAD_REQUEST, "audit params must be an object")
-		}
-		return string(params), nil
+		return "", proto.NewError(proto.BAD_REQUEST, "audit params must be an object")
 	}
-	maskedField := false
-	for _, field := range hmacFields {
-		raw, ok := m[field]
-		if !ok {
+	plain := make(map[string]bool, len(plainFields))
+	for _, field := range plainFields {
+		plain[field] = true
+	}
+	changed := false
+	key := g.auditSecretKey()
+	for field, raw := range m {
+		if plain[field] {
 			continue
 		}
-		var value string
-		if err := json.Unmarshal(raw, &value); err != nil {
-			return "", proto.NewError(proto.BAD_REQUEST, "audit HMAC field must be a string")
+		if maskSecrets && field == "secrets" {
+			continue
 		}
-		masked, err := json.Marshal(auditHMAC(g.auditSecretKey(), value))
+		masked, err := hmacJSONField(key, raw)
 		if err != nil {
 			return "", err
 		}
 		m[field] = masked
-		maskedField = true
+		changed = true
 	}
-	if !maskSecrets {
-		if !maskedField {
-			return string(params), nil
+	if maskSecrets {
+		rawSecrets, ok := m["secrets"]
+		if ok && string(rawSecrets) != "null" {
+			var secrets map[string]string
+			if err := json.Unmarshal(rawSecrets, &secrets); err != nil {
+				return "", proto.NewError(proto.BAD_REQUEST, "exec secrets must be a string map")
+			}
+			maskedSecrets := make(map[string]string, len(secrets))
+			for name, value := range secrets {
+				maskedSecrets[name] = auditHMAC(key, value)
+			}
+			b, err := json.Marshal(maskedSecrets)
+			if err != nil {
+				return "", err
+			}
+			m["secrets"] = b
+			changed = true
 		}
-		b, err := json.Marshal(m)
-		return string(b), err
 	}
-	rawSecrets, ok := m["secrets"]
-	if !ok || string(rawSecrets) == "null" {
-		if !maskedField {
-			return string(params), nil
-		}
-		b, err := json.Marshal(m)
-		return string(b), err
+	if !changed {
+		return string(params), nil
 	}
-	var secrets map[string]string
-	if err := json.Unmarshal(rawSecrets, &secrets); err != nil {
-		if !maskedField {
-			return string(params), nil
-		}
-		b, marshalErr := json.Marshal(m)
-		return string(b), marshalErr
-	}
-	maskedSecrets := make(map[string]string, len(secrets))
-	for key, value := range secrets {
-		maskedSecrets[key] = auditHMAC(g.auditSecretKey(), value)
-	}
-	b, err := json.Marshal(maskedSecrets)
+	b, err := json.Marshal(m)
 	if err != nil {
-		return string(params), err
-	}
-	m["secrets"] = b
-	b, err = json.Marshal(m)
-	if err != nil {
-		return string(params), err
+		return "", err
 	}
 	return string(b), nil
+}
+
+func hmacJSONField(key []byte, raw json.RawMessage) (json.RawMessage, error) {
+	var text string
+	if err := json.Unmarshal(raw, &text); err == nil {
+		return json.Marshal(auditHMAC(key, text))
+	}
+	return json.Marshal(auditHMAC(key, string(raw)))
 }
 
 func auditHMAC(key []byte, value string) string {
