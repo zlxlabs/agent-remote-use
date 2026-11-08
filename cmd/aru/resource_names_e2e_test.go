@@ -67,17 +67,12 @@ func TestE2ECLIResourceNamesAndOldNamesFail(t *testing.T) {
 	startAndWait(t, nd, "connected boot_id=")
 	waitCLIStatus(t, gwURL, admin, "mac1", "online")
 
-	desktopID := acquireLeaseID(t, gwURL, agent, "--device", "mac1", "--desktop")
-	if got := sqliteLeaseResources(t, dir, desktopID); len(got) != 1 || got[0] != "desktop:agent-desktop" {
-		t.Fatalf("lease_resources after --desktop = %v", got)
+	leaseID := acquireLeaseID(t, gwURL, agent, "--device", "mac1", "--desktop", "--browser", "webbridge:work")
+	got := sqliteLeaseResources(t, dir, leaseID)
+	if len(got) != 2 || got[0] != "browser:webbridge:work" || got[1] != "desktop:agent-desktop" {
+		t.Fatalf("lease_resources after --desktop --browser webbridge:work = %v", got)
 	}
-	runCLI(t, aruBin, "lease", "release", "--lease", desktopID, "--gateway", gwURL, "--token", agent)
-
-	browserID := acquireLeaseID(t, gwURL, agent, "--device", "mac1", "--browser", "webbridge:work")
-	if got := sqliteLeaseResources(t, dir, browserID); len(got) != 1 || got[0] != "browser:webbridge:work" {
-		t.Fatalf("lease_resources after --browser webbridge:work = %v", got)
-	}
-	runCLI(t, aruBin, "lease", "release", "--lease", browserID, "--gateway", gwURL, "--token", agent)
+	runCLI(t, aruBin, "lease", "release", "--lease", leaseID, "--gateway", gwURL, "--token", agent)
 
 	runCLIErr(t, "UNAUTHORIZED", "lease", "acquire", "--device", "mac1", "--resource", "desktop",
 		"--gateway", gwURL, "--token", agent)

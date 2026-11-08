@@ -25,7 +25,7 @@ func TestNodeArtifactPutRevalidatesLeaseBeforeInsert(t *testing.T) {
 	// 请求体用管道控制暂停点：先写一半让首次校验通过、进入内容写盘，
 	// 期间释放租约，再关管道让处理继续到入库。
 	pr, pw := io.Pipe()
-	req := httptest.NewRequest("POST", "/v1/node/files?lease="+l.ID+"&resource=desktop&name=a.bin", pr)
+	req := httptest.NewRequest("POST", "/v1/node/files?lease="+l.ID+"&resource=desktop:agent-desktop&name=a.bin", pr)
 	req.ContentLength = 8
 	rec := httptest.NewRecorder()
 	done := make(chan struct{})

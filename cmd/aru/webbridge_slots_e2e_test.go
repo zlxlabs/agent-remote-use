@@ -97,7 +97,7 @@ func TestWebBridgeSlotsTwoLeasesShareOneDaemon(t *testing.T) {
 	if closes[released+":work#1"] != 1 || closes[lease2+":work#2"] != 0 {
 		t.Fatalf("release close_session=%v want only %s:work#1", closes, released)
 	}
-	lease1 = acquireSlotLease(t, gwURL, agent, "work#1")
+	lease1 = acquireSlotLease(t, gwURL, agent, "webbridge:work#1")
 	reheld := runCLI(t, aruBin, "call", "--lease", lease1, "--resource", "browser:webbridge:work#1",
 		"--tool", "screenshot", "--params", `{}`, "--call-id", "c_slot1_rehold",
 		"--gateway", gwURL, "--token", agent)

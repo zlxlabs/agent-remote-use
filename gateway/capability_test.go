@@ -201,31 +201,31 @@ func TestAuditParamsUsesDeclaredHMACFields(t *testing.T) {
 
 func TestEgoAuditStoresOnlyScriptHMAC(t *testing.T) {
 	h := startGateway(t)
-	h.bindResourceAdapter(t, "mac1", "browser:webbridge:work", "ego")
-	plain := h.createAgentWithCaps(t, "", "mac1:browser:webbridge:work")
+	h.bindResourceAdapter(t, "mac1", "browser:ego:work", "ego")
+	plain := h.createAgentWithCaps(t, "", "mac1:browser:ego:work")
 	id, err := h.g.lookupToken(plain)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := h.g.checkCapability(id, "mac1", "browser:webbridge:work", "run_script"); err == nil || !proto.Is(err, proto.CAPABILITY_DENIED) {
+	if err := h.g.checkCapability(id, "mac1", "browser:ego:work", "run_script"); err == nil || !proto.Is(err, proto.CAPABILITY_DENIED) {
 		t.Fatalf("ego run_script without exec capability: %v", err)
 	}
 	id.capabilities = "exec"
-	if err := h.g.checkCapability(id, "mac1", "browser:webbridge:work", "run_script"); err != nil {
+	if err := h.g.checkCapability(id, "mac1", "browser:ego:work", "run_script"); err != nil {
 		t.Fatalf("ego run_script with exec capability: %v", err)
 	}
-	fields, ok := h.g.fileFields("mac1", "browser:webbridge:work", "run_script")
+	fields, ok := h.g.fileFields("mac1", "browser:ego:work", "run_script")
 	if !ok || len(fields.Input) != 1 || fields.Input[0] != "files" || len(fields.Output) != 3 || fields.Output[0] != "output" {
 		t.Fatalf("ego file fields=%+v ok=%v", fields, ok)
 	}
-	if err := h.g.checkFileRefs(id, "mac1", "browser:webbridge:work", "run_script", json.RawMessage(`{"script":"x","output":"/agent/path"}`)); err == nil || !proto.Is(err, proto.INVALID_FILE_REF) {
+	if err := h.g.checkFileRefs(id, "mac1", "browser:ego:work", "run_script", json.RawMessage(`{"script":"x","output":"/agent/path"}`)); err == nil || !proto.Is(err, proto.INVALID_FILE_REF) {
 		t.Fatalf("Agent-supplied ego output path precheck=%v", err)
 	}
-	if err := h.g.checkFileRefs(id, "mac1", "browser:webbridge:work", "run_script", json.RawMessage(`{"script":"x","files":["/agent/path"]}`)); err == nil || !proto.Is(err, proto.INVALID_FILE_REF) {
+	if err := h.g.checkFileRefs(id, "mac1", "browser:ego:work", "run_script", json.RawMessage(`{"script":"x","files":["/agent/path"]}`)); err == nil || !proto.Is(err, proto.INVALID_FILE_REF) {
 		t.Fatalf("literal ego input path precheck=%v", err)
 	}
 	params := json.RawMessage(`{"script":"sensitive browser contents","files":["aru-file:file1"]}`)
-	masked, err := h.g.auditParams("mac1", "browser:webbridge:work", "run_script", params)
+	masked, err := h.g.auditParams("mac1", "browser:ego:work", "run_script", params)
 	if err != nil {
 		t.Fatal(err)
 	}

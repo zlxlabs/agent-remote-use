@@ -86,7 +86,7 @@ func TestDeviceClearReportsPendingBeforeNodeResult(t *testing.T) {
 	stopNode := startNode(t, h, "mac1")
 	defer stopNode()
 	waitStatus(t, h, h.admin, "mac1", proto.DeviceOnline)
-	if _, err := h.g.db.Exec(`INSERT INTO resource_states(device, resource, state, updated_at) VALUES ('mac1', 'desktop', 'quarantined', 0)`); err != nil {
+	if _, err := h.g.db.Exec(`INSERT INTO resource_states(device, resource, state, updated_at) VALUES ('mac1', 'desktop:agent-desktop', 'quarantined', 0)`); err != nil {
 		t.Fatal(err)
 	}
 	raw := h.do(t, h.admin, "POST", "/v1/admin/devices/clear", map[string]any{"name": "mac1"}, http.StatusOK)

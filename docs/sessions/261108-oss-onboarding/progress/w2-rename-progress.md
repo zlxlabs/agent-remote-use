@@ -27,3 +27,17 @@
 - 本段结论：新令牌申请旧名走白名单，返回 `UNAUTHORIZED`，不是 `DEVICE_UNAVAILABLE`。后者留给「令牌同时授权旧名和新名、但节点未声明旧名」的网关测试。
 - 关键决策与已否决方案：无。
 - 下一步唯一动作：提交这处测试预期修正，推送并开 draft PR。
+
+## 2026-11-09 门禁红修复
+
+- 当前阶段：implementing
+- 本段结论：WebBridge/ego 生产路径里残留的 `"browser:"+profile` 已改走 `resourcePrefix`/`resourceName`。OnLost 与 cleanup 用新名。ego 的 run_script 测试从误改的 `browser:webbridge:` 改回 `browser:ego:`。本地先跑完整 `make lint test`，全绿再推。
+- 关键决策与已否决方案：不调大超时；gateway 卡住是 run_script 打到 WebBridge 声明上等不到。
+- 下一步唯一动作：`make lint test` 全绿后提交推送。
+
+## 2026-11-09 本地全绿
+
+- 当前阶段：implementing
+- 本段结论：`make lint test` 退出码 0。cmd/aru 68s、gateway 56s，无 FAIL。准备提交推送。
+- 关键决策与已否决方案：无。
+- 下一步唯一动作：提交、写报告、推送 PR #101。

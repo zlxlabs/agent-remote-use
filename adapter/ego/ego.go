@@ -286,7 +286,7 @@ func (a *Adapter) slotCount() int { return SlotCount(a.cfg.Profile) }
 
 func (a *Adapter) Decl() proto.AdapterDecl {
 	decl := egodecl.Declaration
-	decl.Resource = "browser:" + a.cfg.Profile.Name
+	decl.Resource = a.resourceName(0)
 	decl.Actions = append([]proto.ActionDecl(nil), decl.Actions...)
 	return decl
 }
@@ -570,10 +570,12 @@ func (a *Adapter) stopSpecific(inst *instance) error {
 }
 
 func (a *Adapter) CleanupSession(leaseID, resource string) error {
-	if resource != "browser:"+a.cfg.Profile.Name {
-		return proto.NewError(proto.BAD_REQUEST, "ego cleanup resource does not match profile")
+	for i := 0; i < a.slotCount(); i++ {
+		if resource == a.resourceName(i) {
+			return a.cleanupSlot(i, leaseID)
+		}
 	}
-	return a.cleanupSlot(0, leaseID)
+	return proto.NewError(proto.BAD_REQUEST, "ego cleanup resource does not match profile")
 }
 
 // finishLeaseSpaces ends every task space named aru-<leaseID>… and fails unless none is left.

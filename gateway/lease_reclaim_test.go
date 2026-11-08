@@ -19,7 +19,7 @@ func TestQuarantinedMutexContinuation(t *testing.T) {
 	h.declareResources(t, "mac1", "desktop:agent-desktop", "browser:webbridge:work", "browser:webbridge:personal")
 	a := h.createAgent(t, "mac1:desktop:agent-desktop", "mac1:browser:webbridge:work", "mac1:browser:webbridge:personal")
 	// 桌面隔离（反例 26）：浏览器申请立即 DEVICE_UNAVAILABLE，不排队。
-	if _, err := h.g.db.Exec(`INSERT INTO resource_states(device, resource, state, updated_at) VALUES ('mac1', 'desktop', 'quarantined', 0)`); err != nil {
+	if _, err := h.g.db.Exec(`INSERT INTO resource_states(device, resource, state, updated_at) VALUES ('mac1', 'desktop:agent-desktop', 'quarantined', 0)`); err != nil {
 		t.Fatal(err)
 	}
 	raw := h.do(t, a, "POST", "/v1/leases", map[string]any{"device": "mac1", "resources": []string{"browser:webbridge:work"}}, http.StatusServiceUnavailable)

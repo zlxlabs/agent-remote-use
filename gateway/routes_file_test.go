@@ -26,7 +26,7 @@ func TestArtifactRetentionAnchoredToLeaseEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	// 节点令牌需要 resource grant 检查：heldResource 只查租约资源，OK。
-	q := "/v1/node/files?lease=" + l.ID + "&resource=desktop&name=app.bin"
+	q := "/v1/node/files?lease=" + l.ID + "&resource=desktop:agent-desktop&name=app.bin"
 	raw := h.doNodeUpload(t, nodeTok, q, []byte("artifact-bytes"))
 	var out proto.FilePutResponse
 	if err := json.Unmarshal(raw, &out); err != nil {
@@ -123,7 +123,7 @@ func TestArtifactRetentionReanchoredAtLeaseRelease(t *testing.T) {
 	if err := h.g.updateLeaseTimes(l); err != nil {
 		t.Fatal(err)
 	}
-	q := "/v1/node/files?lease=" + l.ID + "&resource=desktop&name=app.bin"
+	q := "/v1/node/files?lease=" + l.ID + "&resource=desktop:agent-desktop&name=app.bin"
 	raw := h.doNodeUpload(t, nodeTok, q, []byte("artifact-bytes"))
 	var out proto.FilePutResponse
 	if err := json.Unmarshal(raw, &out); err != nil {
