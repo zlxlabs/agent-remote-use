@@ -155,8 +155,10 @@ Ctrl-C 停掉网关和节点；`rm -rf "$HOME/aru-demo"` 清理现场。令牌�
 
 真实环境要加一台常开的 Linux 网关（systemd）、每台设备一个跑在已登录桌面会话里的
 节点（macOS LaunchAgent / Windows 任务计划）、macOS 二进制签名、设备本地的上游工具，
-以及按资源白名单精确限权的 Agent 令牌。分步指南（含 Windows 与 macOS 的具体事项和
-可选的 `cua-driver` 后端）见 **[docs/deploy.md](docs/deploy.md)**。
+以及按资源白名单精确限权的 Agent 令牌。Windows 节点由 PowerShell 脚本装入当前登录
+用户的计划任务：`.\install-node.ps1 -Gateway http://<gateway-ip>:8080 -Device win1 -TokenFile <token-file> -AgentDesktopExe <agent-desktop.exe>`（仅当需要 Agent 执行
+命令时才加 `-AllowExec`）。分步指南（含 Windows 与 macOS 的具体事项和可选的
+`cua-driver` 后端）见 **[docs/deploy.md](docs/deploy.md)**。
 
 ## 第三方上游组件
 

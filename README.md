@@ -173,8 +173,11 @@ shown once — save them before moving on.
 A real setup adds an always-on Linux gateway (systemd), one node per device inside the
 logged-in desktop session (macOS LaunchAgent / Windows Task Scheduler), signed macOS
 binaries, upstream tools per device, and per-agent tokens with narrow resource
-whitelists. The step-by-step guide, including Windows and macOS specifics and the
-optional `cua-driver` backend, is in **[docs/deploy.md](docs/deploy.md)**.
+whitelists. Windows nodes are installed by a PowerShell script into the logged-in
+user's scheduled task: `.\install-node.ps1 -Gateway http://<gateway-ip>:8080 -Device win1 -TokenFile <token-file> -AgentDesktopExe <agent-desktop.exe>`
+(add `-AllowExec` only if agents should run commands). The step-by-step guide,
+including Windows and macOS specifics and the optional `cua-driver` backend, is in
+**[docs/deploy.md](docs/deploy.md)**.
 
 ## Third-party upstream components
 
