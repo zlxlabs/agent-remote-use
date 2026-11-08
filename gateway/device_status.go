@@ -35,6 +35,16 @@ func (g *Gateway) applyDeviceStatus(device, status, reason string, desktopOnly b
 	g.mu.Unlock()
 	// 设备 online 时重验全部 draining 资源；DesktopOnly 时只重验仍可用的
 	// 浏览器资源，桌面与 exec 保持 draining 等待桌面探活恢复。
+	if status == proto.DeviceOnline {
+		// 设备恢复 online：先推进待回收租约（locked、tool_unavailable 等期间
+		// 归还的租约，节点连接未断不产生 hello，等不到补发），再重验 draining
+		// 资源。resume 置 draining 并登记在飞，revalidate 的在途与 pending
+		// 过滤会跳过同一批资源，不重复下发。
+		g.resumePendingReclaims(device)
+	}
+	// 设备 online 时重验全部 draining 资源；DesktopOnly 时只重验仍可用的
+	// 浏览器资源，桌面与 exec 保持 draining 等待桌面探活恢复。DesktopOnly 是
+	// 部分可用：含桌面资源的待回收租约等 online 再推进，不让可用资源陪回收。
 	if status == proto.DeviceOnline || desktopOnly {
 		g.revalidateDraining(device)
 	}
