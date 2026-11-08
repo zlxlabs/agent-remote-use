@@ -54,7 +54,9 @@ model:
   declare the `exec` capability (`node/stage_authorize.go`). It is an
   interface constraint, not a sandbox.
 
-- **Audit records do not store raw tool parameters.** Audits keep a
-  keyed HMAC of parameters instead of plaintext
-  (`gateway/capability.go`, `gateway/call.go`), except for fields a
-  declared adapter explicitly whitelists for plaintext audit.
+- **Audit records do not store raw tool parameters.** Every top-level
+  call parameter is stored as a keyed HMAC (`gateway/capability.go`
+  `auditParams`) unless the adapter action lists it in
+  `AuditPlainFields`. Nested values follow that top-level field; there
+  is no recursive whitelist. `exec` keeps `argv` in plaintext and
+  HMAC-masks each `secrets` value.

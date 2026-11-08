@@ -22,6 +22,8 @@ var Declaration = proto.AdapterDecl{
 		FileFields: proto.FileFieldDecl{
 			Output: []string{"stdout_overflow", "stderr_overflow"},
 		},
+		// argv / timeout_seconds 是排障定位字段；secrets 由网关按 map 逐值 HMAC。
+		AuditPlainFields: []string{"argv", "timeout_seconds"},
 	}},
 }
 
