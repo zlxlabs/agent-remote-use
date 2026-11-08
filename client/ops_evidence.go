@@ -2,6 +2,9 @@ package client
 
 import (
 	"archive/tar"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/url"
@@ -83,9 +86,45 @@ func init() {
 					// 证据包只含目录与常规文件；其他类型跳过不落盘。
 				}
 			}
+			if err := verifyUnpackedEvidence(outDir); err != nil {
+				return err
+			}
 			return printJSON(env, map[string]any{
 				"lease": args["lease"], "out": outDir, "files": files,
 			})
 		},
 	})
+}
+
+func verifyUnpackedEvidence(outDir string) error {
+	raw, err := os.ReadFile(filepath.Join(outDir, "evidence.json"))
+	if err != nil {
+		return proto.NewError(proto.EVIDENCE_INCOMPLETE, "evidence.json missing after unpack")
+	}
+	var rec struct {
+		Files []struct {
+			FileID string `json:"file_id"`
+			Name   string `json:"name"`
+			SHA256 string `json:"sha256"`
+			Size   int64  `json:"size"`
+		} `json:"files"`
+	}
+	if err := json.Unmarshal(raw, &rec); err != nil {
+		return proto.NewError(proto.EVIDENCE_INCOMPLETE, "evidence.json invalid")
+	}
+	for _, f := range rec.Files {
+		rel := filepath.Join("files", f.FileID, f.Name)
+		data, err := os.ReadFile(filepath.Join(outDir, rel))
+		if err != nil {
+			return proto.NewError(proto.EVIDENCE_INCOMPLETE, "evidence member missing: "+filepath.ToSlash(rel))
+		}
+		if int64(len(data)) != f.Size {
+			return proto.NewError(proto.FILE_HASH_MISMATCH, "evidence member size mismatch: "+filepath.ToSlash(rel))
+		}
+		sum := sha256.Sum256(data)
+		if hex.EncodeToString(sum[:]) != f.SHA256 {
+			return proto.NewError(proto.FILE_HASH_MISMATCH, "evidence member hash mismatch: "+filepath.ToSlash(rel))
+		}
+	}
+	return nil
 }
