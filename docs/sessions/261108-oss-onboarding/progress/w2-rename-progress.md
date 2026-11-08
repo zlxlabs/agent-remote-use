@@ -20,3 +20,10 @@
 - 本段结论：中英文 README 资源表加了上游链接、deploy 小节列和后端区别；deploy/skill/CHANGELOG Breaking 已跟新名。旧名无兼容。准备提交、推送、开 draft PR（Refs #96）。
 - 关键决策与已否决方案：无。
 - 下一步唯一动作：commit、push、开 draft PR，写 report.md 过 contract check。
+
+## 2026-11-09 旧名错误码
+
+- 当前阶段：implementing
+- 本段结论：新令牌申请旧名走白名单，返回 `UNAUTHORIZED`，不是 `DEVICE_UNAVAILABLE`。后者留给「令牌同时授权旧名和新名、但节点未声明旧名」的网关测试。
+- 关键决策与已否决方案：无。
+- 下一步唯一动作：提交这处测试预期修正，推送并开 draft PR。
