@@ -226,11 +226,11 @@ exec /usr/local/bin/aru "$@"
 
 ## 升级
 
-先备份网关本地数据目录并确认 SQLite、文件存储有足够空间；下载新 Release 并校验所用资产的 SHA-256，停止相应进程后原位替换单文件，再启动并检查状态。节点和网关协议版本不一致会使设备进入 `version_mismatch`，必须成对升级网关与节点。协议 4 起回收回执带操作身份，网关与节点必须成对升级；回收 clear 帧的 `lease_ended` 标记同属协议 4，不单独升版本，同一批成对升级即可，升级窗口内设备显示 `version_mismatch` 属预期。Mac 升级只需再跑 `zsh packaging/macos/aru-signing.zsh install <新aru> <新agent-desktop>`，用同一张本地证书覆盖 `$HOME/.aru-signing/bin/`，无需重新授权；之后在 LaunchAgent 会话下运行 `aru node doctor`。Windows 更新前停止 `aru-node` 任务（停止任务即结束守护循环），确认并结束残留的 `aru.exe` 进程（`Stop-Process -Name aru -Force`），替换 `aru.exe` 后再启动；检查 SmartScreen 提示及节点状态。不要自动重发已执行的调用。
+先备份网关本地数据目录并确认 SQLite、文件存储有足够空间；下载新 Release 并校验所用资产的 SHA-256，停止相应进程后原位替换单文件，再启动并检查状态。节点和网关协议版本不一致会使设备进入 `version_mismatch`，必须成对升级网关与节点。协议 4 起回收回执带操作身份，网关与节点必须成对升级；回收 clear 帧的 `lease_ended` 标记同属协议 4，不单独升版本，同一批成对升级即可，升级窗口内设备显示 `version_mismatch` 属预期。Mac 升级只需再跑 `zsh packaging/macos/aru-signing.zsh install <新aru> <新agent-desktop>`，用同一张本地证书覆盖 `$HOME/.aru-signing/bin/`，无需重新授权；之后在 LaunchAgent 会话下运行 `aru node doctor`。Windows 更新前停止 `aru-node` 任务（停止任务即结束守护循环），确认并结束残留的节点进程（按路径过滤，不要按进程名全杀，避免误杀 Agent 侧 CLI：`Get-Process aru -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq (Join-Path $env:USERPROFILE 'aru\aru.exe') } | Stop-Process -Force`），替换 `aru.exe` 后再启动；检查 SmartScreen 提示及节点状态。不要自动重发已执行的调用。
 
 ## 卸载
 
-先停止并禁用网关服务（`sudo systemctl disable --now aru-gateway.service`），再删除 `/etc/systemd/system/aru-gateway.service`、`/etc/aru/gateway.env` 和 `/usr/local/bin/aru`；只有确认不再需要数据库、审计与文件时，才单独备份后删除 `/var/lib/aru`。Mac 用 `launchctl bootout "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.zlxlabs.aru-node.plist"` 停止 LaunchAgent，再移除 plist、脚本和 aru；Windows 在任务计划程序停止并删除 `aru-node` 任务，结束可能残留的 `aru.exe` 进程，再移除 `%USERPROFILE%\aru`。卸载不吊销已发出的令牌；管理员应按 `aru admin token revoke --help` 吊销相关令牌。
+先停止并禁用网关服务（`sudo systemctl disable --now aru-gateway.service`），再删除 `/etc/systemd/system/aru-gateway.service`、`/etc/aru/gateway.env` 和 `/usr/local/bin/aru`；只有确认不再需要数据库、审计与文件时，才单独备份后删除 `/var/lib/aru`。Mac 用 `launchctl bootout "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.zlxlabs.aru-node.plist"` 停止 LaunchAgent，再移除 plist、脚本和 aru；Windows 在任务计划程序停止并删除 `aru-node` 任务，按升级一节的按路径过滤命令结束残留的节点进程，再移除 `%USERPROFILE%\aru`。卸载不吊销已发出的令牌；管理员应按 `aru admin token revoke --help` 吊销相关令牌。
 
 ## 排障
 
