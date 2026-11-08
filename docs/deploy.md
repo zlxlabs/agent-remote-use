@@ -56,6 +56,17 @@ Docker 仅支持 Linux 宿主且只绑定 tailnet IP；示例见 [`deploy/docker
 
 创建命令返回的明文令牌只显示一次。`ui` 默认开启且不可声明；可声明能力只有 `exec`、`raw`，按需使用 `--capabilities exec` 或 `--capabilities raw`，且节点侧也必须启用 `exec`。遵循 `aru admin token create --help` 的参数定义；不要把管理员令牌交给 Agent。
 
+## 节点令牌轮换
+
+已注册设备不要再次 `aru admin device add` 同名设备。令牌泄露或人员交接时，在管理终端执行：
+
+```sh
+umask 077
+aru admin device retoken --name mac1 > "$HOME/.config/aru/mac1-node.json"
+```
+
+设备名和该设备上已有的 Agent 资源授权不变。旧节点令牌立即失效，已建立的节点 WebSocket 会被网关关掉；新令牌只在这条命令的输出里出现一次。把新令牌写进节点配置（Mac LaunchAgent plist 的 `__ARU_TOKEN__`，或 Windows 安装脚本的 `-TokenFile`）后重启节点。`aru admin token revoke --id <节点令牌id>` 同样会立即断开该令牌的在线连接；吊销后必须再 `retoken` 才能重新建连。
+
 ## Mac 节点
 
 下载匹配架构的 `aru_<version>_darwin_<arch>`、`aru-node.zsh`、`aru-signing.zsh`、plist，以及上游 `agent-desktop`。

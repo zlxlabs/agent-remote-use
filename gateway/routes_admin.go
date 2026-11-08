@@ -21,6 +21,7 @@ func adminRoutes() []route {
 		{method: "POST", path: "/v1/admin/devices/clear", kinds: adminOnly, fn: handleDeviceClear},
 		{method: "POST", path: "/v1/admin/devices/disable", kinds: adminOnly, fn: handleDeviceDisable},
 		{method: "POST", path: "/v1/admin/devices/enable", kinds: adminOnly, fn: handleDeviceEnable},
+		{method: "POST", path: "/v1/admin/devices/retoken", kinds: adminOnly, fn: handleDeviceRetoken},
 	}
 }
 
@@ -337,15 +338,7 @@ func handleDeviceAdd(g *Gateway, _ *identity, w http.ResponseWriter, r *http.Req
 		writeErr(w, err)
 		return
 	}
-	if err := g.insertToken(rec); err != nil {
-		writeErr(w, err)
-		return
-	}
-	if err := g.insertDevice(req.Name, rec.id); err != nil {
-		writeErr(w, err)
-		return
-	}
-	if err := g.setDeviceMeta(req.Name, platform, tags); err != nil {
+	if err := g.insertRegisteredDevice(req.Name, rec, platform, tags); err != nil {
 		writeErr(w, err)
 		return
 	}
@@ -354,6 +347,31 @@ func handleDeviceAdd(g *Gateway, _ *identity, w http.ResponseWriter, r *http.Req
 		"platform": platform,
 		"tags":     tags,
 		"token":    plain,
+	})
+}
+
+func handleDeviceRetoken(g *Gateway, _ *identity, w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Name string `json:"name"`
+	}
+	if err := readJSON(r, &req); err != nil {
+		writeErr(w, err)
+		return
+	}
+	if req.Name == "" {
+		writeErr(w, proto.NewError(proto.BAD_REQUEST, "name required"))
+		return
+	}
+	plain, rec, oldID, err := g.rotateDeviceNodeToken(req.Name)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	g.nodeTokenRevokedDisconnect(req.Name, oldID)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"name":  req.Name,
+		"token": plain,
+		"id":    rec.id,
 	})
 }
 
