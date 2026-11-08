@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"strconv"
+	"unicode/utf8"
 
 	"github.com/zlxlabs/agent-remote-use/lease"
 	"github.com/zlxlabs/agent-remote-use/proto"
@@ -34,7 +35,11 @@ func truncateQuarantineDetail(s string) string {
 	if len(s) <= quarantineDetailMax {
 		return s
 	}
-	return s[:quarantineDetailMax]
+	s = s[:quarantineDetailMax]
+	for len(s) > 0 && !utf8.ValidString(s) {
+		s = s[:len(s)-1]
+	}
+	return s
 }
 
 // writeQuarantined 把资源写入 quarantined。reason 必填，禁止漏写或填通用值。

@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/coder/websocket"
 	"github.com/zlxlabs/agent-remote-use/adapter/echo"
@@ -656,6 +657,23 @@ func TestWriteQuarantinedPersistence(t *testing.T) {
 	t.Run("empty reason fails", func(t *testing.T) {
 		if err := h.g.writeQuarantined("mac1", "exec", "", "lse_3", "", false); err == nil {
 			t.Fatal("empty reason must fail")
+		}
+	})
+
+	t.Run("utf8 detail", func(t *testing.T) {
+		prefix := strings.Repeat("a", 199)
+		if err := h.g.writeQuarantined("mac1", "browser:work", quarantineReclaimFailed, "lse_4", prefix+"检查失败", false); err != nil {
+			t.Fatal(err)
+		}
+		var got string
+		if err := h.g.db.QueryRow(`SELECT detail FROM resource_states WHERE device=? AND resource=?`, "mac1", "browser:work").Scan(&got); err != nil {
+			t.Fatal(err)
+		}
+		if len(got) > 200 || !utf8.ValidString(got) {
+			t.Fatalf("detail len=%d valid=%t %q", len(got), utf8.ValidString(got), got)
+		}
+		if got != prefix {
+			t.Fatalf("detail=%q want ASCII prefix without partial rune", got)
 		}
 	})
 }
