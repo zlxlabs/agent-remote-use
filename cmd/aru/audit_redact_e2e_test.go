@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -128,4 +129,73 @@ func TestE2EAuditRedactsEchoParams(t *testing.T) {
 
 	evidenceJSON := evidenceJSONFromHTTPTar(t, gwURL, lease.LeaseID, agent)
 	assertAuditRedacted(t, "evidence.json", string(evidenceJSON))
+}
+
+// TestE2EAuditKeepsEchoFileRefForEvidence 用真实上传的 aru-file 引用调 echo，
+// 断言证据包仍能从存库 params 找回该次调用用了哪个文件，同时秘密字段仍 HMAC。
+func TestE2EAuditKeepsEchoFileRefForEvidence(t *testing.T) {
+	dir := t.TempDir()
+	admin := strings.TrimSpace(string(runCLI(t, aruBin, "gateway", "init", "--data-dir", dir)))
+	gw := exec.Command(aruBin, "gateway", "run", "--listen", "127.0.0.1:0", "--data-dir", dir)
+	gwURL := "http://" + startAndWait(t, gw, "listening on ")
+	agent := mustAgentToken(t, gwURL, admin, "u1", "mac1:echo", "")
+	stop, _ := startNodeProc(t, gwURL, mustDeviceToken(t, gwURL, admin, "mac1"), "mac1", t.TempDir())
+	defer stop()
+	waitCLIStatus(t, gwURL, admin, "mac1", "online")
+
+	var lease struct {
+		LeaseID string `json:"lease_id"`
+	}
+	if err := json.Unmarshal(runCLI(t, aruBin, "lease", "acquire", "--device", "mac1", "--resource", "echo", "--gateway", gwURL, "--token", agent), &lease); err != nil {
+		t.Fatal(err)
+	}
+	src := filepath.Join(t.TempDir(), "note.txt")
+	if err := os.WriteFile(src, []byte("audit-file-ref"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var put struct {
+		FileID string `json:"file_id"`
+	}
+	if err := json.Unmarshal(runCLI(t, aruBin, "file", "put", src, "--lease", lease.LeaseID, "--resource", "echo", "--gateway", gwURL, "--token", agent), &put); err != nil || put.FileID == "" {
+		t.Fatal(err, put.FileID)
+	}
+	params := `{"message":"` + syntheticAuditSecret + `","path":"aru-file:` + put.FileID + `"}`
+	callRaw := runCLI(t, aruBin, "call",
+		"--lease", lease.LeaseID, "--resource", "echo", "--tool", "echo",
+		"--params", params, "--call-id", "c_audit_redact_echo_file",
+		"--gateway", gwURL, "--token", agent)
+	var callOut struct {
+		Status string `json:"status"`
+	}
+	if err := json.Unmarshal(callRaw, &callOut); err != nil {
+		t.Fatal(err, string(callRaw))
+	}
+	if callOut.Status != "SUCCEEDED" {
+		t.Fatalf("status=%s body=%s", callOut.Status, callRaw)
+	}
+
+	stored := sqliteCallParams(t, dir, "c_audit_redact_echo_file")
+	assertAuditRedacted(t, "calls.params", stored)
+	if !strings.Contains(stored, "aru-file:"+put.FileID) {
+		t.Fatalf("file ref missing from calls.params: %s", stored)
+	}
+
+	evidenceJSON := evidenceJSONFromHTTPTar(t, gwURL, lease.LeaseID, agent)
+	assertAuditRedacted(t, "evidence.json", string(evidenceJSON))
+	var rec struct {
+		Uses map[string][]string `json:"exec_file_uses"`
+	}
+	if err := json.Unmarshal(evidenceJSON, &rec); err != nil {
+		t.Fatal(err, string(evidenceJSON))
+	}
+	found := false
+	for _, fid := range rec.Uses["c_audit_redact_echo_file"] {
+		if fid == put.FileID {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("exec_file_uses missing %s: %s", put.FileID, evidenceJSON)
+	}
 }
