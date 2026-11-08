@@ -1,0 +1,277 @@
+package gateway
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"io/fs"
+	"net/http"
+	"path/filepath"
+	"sort"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/coder/websocket"
+	"github.com/zlxlabs/agent-remote-use/lease"
+	"github.com/zlxlabs/agent-remote-use/proto"
+)
+
+func statusResourceJSON(t *testing.T, raw []byte, device, resource string) map[string]any {
+	t.Helper()
+	var out map[string]any
+	if err := json.Unmarshal(raw, &out); err != nil {
+		t.Fatalf("decode status %s: %v", raw, err)
+	}
+	devices, _ := out["devices"].([]any)
+	for _, d := range devices {
+		dm, _ := d.(map[string]any)
+		if dm["name"] != device {
+			continue
+		}
+		resources, _ := dm["resources"].([]any)
+		for _, r := range resources {
+			rm, _ := r.(map[string]any)
+			if rm["resource"] == resource {
+				return rm
+			}
+		}
+		t.Fatalf("resource %s/%s missing in %s", device, resource, raw)
+	}
+	t.Fatalf("device %s missing in %s", device, raw)
+	return nil
+}
+
+func TestStatusHeldFieldsAdminVsAgent(t *testing.T) {
+	h := startGateway(t)
+	h.addDevice(t, "mac1")
+	setOnline(t, h, "mac1")
+	h.declareResources(t, "mac1", "echo")
+	agentA := h.createAgent(t, "mac1:echo")
+	agentB := h.createAgent(t, "mac1:echo")
+	idA, err := h.g.lookupToken(agentA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leaseID := leaseIDFrom(t, acquireBody(t, h, agentA, map[string]any{
+		"device": "mac1", "resource": "echo",
+	}, http.StatusOK))
+	l, err := h.g.getLease(leaseID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	adminRaw := h.do(t, h.admin, "GET", "/v1/status", nil, http.StatusOK)
+	row := statusResourceJSON(t, adminRaw, "mac1", "echo")
+	if row["state"] != statusStateHeld {
+		t.Fatalf("admin state=%v want held; body=%s", row["state"], adminRaw)
+	}
+	if row["lease_id"] != leaseID {
+		t.Fatalf("admin lease_id=%v want %s", row["lease_id"], leaseID)
+	}
+	if int64(row["expires_at"].(float64)) != l.ExpiresAt.Unix() {
+		t.Fatalf("admin expires_at=%v want %d", row["expires_at"], l.ExpiresAt.Unix())
+	}
+	if row["holder_user"] != "u1" {
+		t.Fatalf("admin holder_user=%v want u1", row["holder_user"])
+	}
+	if row["holder_token_id"] != idA.tokenID {
+		t.Fatalf("admin holder_token_id=%v want %s", row["holder_token_id"], idA.tokenID)
+	}
+
+	agentRaw := h.do(t, agentB, "GET", "/v1/status", nil, http.StatusOK)
+	rowB := statusResourceJSON(t, agentRaw, "mac1", "echo")
+	if rowB["state"] != statusStateHeld || rowB["lease_id"] != leaseID {
+		t.Fatalf("agent row=%v body=%s", rowB, agentRaw)
+	}
+	if _, ok := rowB["expires_at"]; !ok {
+		t.Fatalf("agent missing expires_at: %s", agentRaw)
+	}
+	if _, ok := rowB["holder_user"]; ok {
+		t.Fatalf("agent must omit holder_user, row=%v", rowB)
+	}
+	if _, ok := rowB["holder_token_id"]; ok {
+		t.Fatalf("agent must omit holder_token_id, row=%v", rowB)
+	}
+}
+
+func dialStatusNode(t *testing.T, h *harness, device, token, bootID string, adapters map[string]string) *fakeNodeConn {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	t.Cleanup(cancel)
+	header := http.Header{"Authorization": []string{"Bearer " + token}}
+	conn, _, err := websocket.Dial(ctx, "ws://"+h.url[len("http://"):]+"/v1/node/ws", &websocket.DialOptions{HTTPHeader: header})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close(websocket.StatusNormalClosure, "") })
+	hello, err := json.Marshal(proto.WSMessage{
+		Type: "hello", ProtocolVersion: proto.ProtocolVersion, Device: device,
+		BootID: bootID, ResourceAdapters: adapters,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.Write(ctx, websocket.MessageText, hello); err != nil {
+		t.Fatal(err)
+	}
+	_, data, err := conn.Read(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reply proto.WSMessage
+	if err := json.Unmarshal(data, &reply); err != nil || reply.Type != "hello_ok" {
+		t.Fatalf("hello reply=%s decode=%v, want hello_ok", data, err)
+	}
+	return &fakeNodeConn{conn: conn}
+}
+
+func TestStatusQuarantineReasonOnBootChange(t *testing.T) {
+	h := startGateway(t)
+	nodeTok := h.addDevice(t, "mac1")
+	n1 := dialStatusNode(t, h, "mac1", nodeTok, "boot_a", map[string]string{"desktop": "desktop"})
+	agent := h.createAgent(t, "mac1:desktop")
+	leaseID := leaseIDFrom(t, acquireBody(t, h, agent, map[string]any{
+		"device": "mac1", "resources": []string{"desktop"},
+	}, http.StatusOK))
+	if grant := n1.readFrame(t, "grant"); grant.Type != proto.WSLeaseUpdate {
+		t.Fatalf("frame=%+v want lease_update", grant)
+	}
+	_ = n1.conn.Close(websocket.StatusGoingAway, "reboot")
+	waitStatus(t, h, h.admin, "mac1", proto.DeviceOffline)
+
+	n2 := dialStatusNode(t, h, "mac1", nodeTok, "boot_b", map[string]string{"desktop": "desktop"})
+	var reclaim proto.WSMessage
+	for i := 0; i < 5; i++ {
+		frame := n2.readFrame(t, "after reboot")
+		if frame.Type == proto.WSReclaim {
+			reclaim = frame
+			break
+		}
+	}
+	if reclaim.Type != proto.WSReclaim || reclaim.LeaseID != leaseID || reclaim.Reason != proto.ReclaimRestart {
+		t.Fatalf("reclaim=%+v want restart %s", reclaim, leaseID)
+	}
+	n2.send(t, proto.WSMessage{
+		Type: proto.WSReclaimResult, Op: proto.ReclaimRestart, LeaseID: leaseID,
+		Device: "mac1", Status: proto.ReclaimOK, ReclaimID: reclaim.ReclaimID,
+	})
+	waitFor(t, "desktop quarantined after restart", func() bool {
+		var state string
+		err := h.g.db.QueryRow(`SELECT state FROM resource_states WHERE device=? AND resource=?`, "mac1", "desktop").Scan(&state)
+		return err == nil && state == lease.StateQuarantined
+	})
+	raw := h.do(t, h.admin, "GET", "/v1/status", nil, http.StatusOK)
+	row := statusResourceJSON(t, raw, "mac1", "desktop")
+	if row["state"] != lease.StateQuarantined || row["reason"] != proto.ReclaimRestart {
+		t.Fatalf("status row=%v body=%s", row, raw)
+	}
+	since, ok := row["since"].(float64)
+	if !ok || since == 0 {
+		t.Fatalf("since=%v", row["since"])
+	}
+	if row["lease_id"] != leaseID {
+		t.Fatalf("lease_id=%v want %s", row["lease_id"], leaseID)
+	}
+	h.g.clock = lease.Frozen{T: time.Unix(int64(since)+100, 0)}
+	if err := h.g.writeQuarantined("mac1", "desktop", proto.ReclaimRestart, leaseID, "", false); err != nil {
+		t.Fatal(err)
+	}
+	raw = h.do(t, h.admin, "GET", "/v1/status", nil, http.StatusOK)
+	row = statusResourceJSON(t, raw, "mac1", "desktop")
+	if row["since"].(float64) != since {
+		t.Fatalf("since refreshed %v -> %v", since, row["since"])
+	}
+}
+
+func TestStatusReclaimFailedDetail(t *testing.T) {
+	h := startGateway(t)
+	h.addDevice(t, "mac1")
+	seedReclaimID(t, h, "mac1", "rcl_fail", "echo")
+	long := strings.Repeat("e", 250)
+	h.g.applyReclaimResult(proto.WSMessage{
+		Type: proto.WSReclaimResult, Op: "clear", Device: "mac1",
+		Resources: []string{"echo"}, Status: proto.ReclaimQuarantine,
+		ReclaimID: "rcl_fail", Error: long,
+	})
+	raw := h.do(t, h.admin, "GET", "/v1/status", nil, http.StatusOK)
+	row := statusResourceJSON(t, raw, "mac1", "echo")
+	if row["reason"] != quarantineReclaimFailed {
+		t.Fatalf("reason=%v body=%s", row["reason"], raw)
+	}
+	detail, _ := row["detail"].(string)
+	if detail == "" || len(detail) > 200 {
+		t.Fatalf("detail len=%d %q", len(detail), detail)
+	}
+	if detail != long[:200] {
+		t.Fatalf("detail=%q want truncated", detail)
+	}
+}
+
+func TestResourceStateReasonMigrationKeepsExistingRows(t *testing.T) {
+	dir := t.TempDir()
+	db, err := sql.Open("sqlite", sqliteDSN(filepath.Join(dir, "t.db")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`CREATE TABLE IF NOT EXISTS schema_migrations (id TEXT PRIMARY KEY, applied_at INTEGER NOT NULL)`); err != nil {
+		t.Fatal(err)
+	}
+	files, err := fs.Glob(sqlFS, "sql/*.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sort.Strings(files)
+	var neu string
+	for _, name := range files {
+		if strings.Contains(name, "0302_") {
+			neu = name
+			continue
+		}
+		applyMigrationFile(t, db, name)
+	}
+	if neu == "" {
+		t.Fatal("missing 0302 migration")
+	}
+	if _, err := db.Exec(`INSERT INTO resource_states(device, resource, state, updated_at) VALUES ('mac1', 'echo', 'quarantined', 1)`); err != nil {
+		t.Fatal(err)
+	}
+	applyMigrationFile(t, db, neu)
+	var device, resource, state, reason, leaseID, detail string
+	var since, updated int64
+	if err := db.QueryRow(`SELECT device, resource, state, reason, since, lease_id, detail, updated_at FROM resource_states`).
+		Scan(&device, &resource, &state, &reason, &since, &leaseID, &detail, &updated); err != nil {
+		t.Fatal(err)
+	}
+	if device != "mac1" || resource != "echo" || state != "quarantined" || updated != 1 {
+		t.Fatalf("old row lost: device=%s resource=%s state=%s updated=%d", device, resource, state, updated)
+	}
+	if reason != "" || since != 0 || leaseID != "" || detail != "" {
+		t.Fatalf("defaults reason=%q since=%d lease_id=%q detail=%q", reason, since, leaseID, detail)
+	}
+}
+
+func applyMigrationFile(t *testing.T, db *sql.DB, name string) {
+	t.Helper()
+	body, err := sqlFS.ReadFile(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := execScript(tx, string(body)); err != nil {
+		_ = tx.Rollback()
+		t.Fatal(name, err)
+	}
+	id := strings.TrimSuffix(baseName(name), ".sql")
+	if _, err := tx.Exec(`INSERT INTO schema_migrations(id, applied_at) VALUES (?, ?)`, id, time.Now().Unix()); err != nil {
+		_ = tx.Rollback()
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+}
