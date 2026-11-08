@@ -92,7 +92,7 @@ LaunchAgent 必须启动 `aru-node.zsh`，由脚本 `exec aru node`；`exec` 之
 .\install-node.ps1 -Gateway 'http://<gateway-ip>:8080' -Device win1 -TokenFile 'C:\secure\node-token.txt' -AgentDesktopExe 'C:\tools\agent-desktop-win32-x64.exe'
 ```
 
-需要 `exec` 时才加 `-AllowExec`，并同时给 Agent 令牌声明 `exec`。安装脚本首次启动会读取并删除明文令牌文件，随后用当前用户 DPAPI 保护令牌；安装和节点运行应使用同一 Windows 用户。未签名二进制可能被 SmartScreen 拦截；按组织策略核实来源与校验和后再放行。生成的 `run-node.ps1` 以守护循环运行 `aru node run`：节点退出后固定等 5 秒自动重启（与 Mac LaunchAgent 的 KeepAlive 对齐），不设次数上限，每次重启在 `node.log` 追加一行 `aru-node-supervisor:` 开头、含退出码的记录。计划任务的失败重启（`RestartCount`）不覆盖动作进程自行退出，自愈只靠这个循环。停止计划任务即结束守护循环、不再拉起；停止后确认并结束可能残留的 `aru.exe` 进程再做升级或卸载。
+需要 `exec` 时才加 `-AllowExec`，并同时给 Agent 令牌声明 `exec`。安装脚本首次启动会读取并删除明文令牌文件，随后用当前用户 DPAPI 保护令牌；安装和节点运行应使用同一 Windows 用户。未签名二进制可能被 SmartScreen 拦截；按组织策略核实来源与校验和后再放行。生成的 `run-node.ps1` 以守护循环运行 `aru node run`：节点退出后固定等 5 秒自动重启（与 Mac LaunchAgent 的 KeepAlive 对齐），不设次数上限，每次重启在 `node.log` 追加一行 `aru-node-supervisor:` 开头、含退出码的记录。计划任务的失败重启（`RestartCount`）不覆盖动作进程自行退出，自愈只靠这个循环。节点运行时桌面上没有可见窗口（计划任务以 `-WindowStyle Hidden` 启动）；停止节点用 `Stop-ScheduledTask -TaskName aru-node`，关掉窗口不会让守护自愈。停止计划任务即结束守护循环、不再拉起；停止后确认并结束可能残留的 `aru.exe` 进程再做升级或卸载。
 
 ## cua-driver 桌面后端（可选）
 
