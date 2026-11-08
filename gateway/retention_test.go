@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -88,12 +89,6 @@ func TestRetentionSweepRetriesBusyFile(t *testing.T) {
 	h := startGatewayClock(t, clock)
 	id := "f_busyretention000000000000001"
 	now := clock.Now().Unix()
-	if err := h.g.insertFile(fileRow{
-		ID: id, UserID: "u1", Name: "busy.bin", SHA256: "00", Size: 1,
-		Kind: "input", CreatedAt: now, ExpireAt: now - 1,
-	}); err != nil {
-		t.Fatal(err)
-	}
 	path := filepath.Join(h.g.filesDir(), id)
 	if err := os.MkdirAll(path, 0o700); err != nil {
 		t.Fatal(err)
@@ -101,17 +96,59 @@ func TestRetentionSweepRetriesBusyFile(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(path, "held"), []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	if err := h.g.insertFile(fileRow{
+		ID: id, UserID: "u1", Name: "busy.bin", SHA256: "00", Size: 1,
+		Kind: "input", CreatedAt: now, ExpireAt: now - 1,
+	}); err != nil {
+		t.Fatal(err)
+	}
 
-	time.Sleep(100 * time.Millisecond)
+	var sweeps atomic.Uint64
+	sweepWake := make(chan struct{}, 1)
+	retentionSweepTestHookMu.Lock()
+	retentionSweepTestHook = func(g *Gateway) {
+		if g != h.g {
+			return
+		}
+		sweeps.Add(1)
+		select {
+		case sweepWake <- struct{}{}:
+		default:
+		}
+	}
+	retentionSweepTestHookMu.Unlock()
+	t.Cleanup(func() {
+		retentionSweepTestHookMu.Lock()
+		retentionSweepTestHook = nil
+		retentionSweepTestHookMu.Unlock()
+	})
+	waitForSweeps := func(target uint64, failMsg string) {
+		t.Helper()
+		timer := time.NewTimer(2 * time.Second)
+		defer timer.Stop()
+		for sweeps.Load() < target {
+			select {
+			case <-sweepWake:
+			case <-timer.C:
+				t.Fatal(failMsg)
+			}
+		}
+	}
+
+	// 旧 sweep 若恰在插入前启动，最多有一个；三个完成事件保证至少两个完整 sweep 在插入后开始。
+	waitForSweeps(3, "timed out waiting for busy-file sweeps")
 	if !fileRowExists(t, h.g, id) {
 		t.Fatal("busy file row deleted while remove still failing")
 	}
+	completedBeforeUnlock := sweeps.Load()
 	if err := os.Remove(filepath.Join(path, "held")); err != nil {
 		t.Fatal(err)
 	}
-	waitUntil(t, 2*time.Second, "unlocked busy file not deleted on next sweep", func() bool {
-		return !fileRowExists(t, h.g, id)
-	})
+	// 释放时可能已有一个 sweep 在执行；再等两个完成事件，保证至少一个 sweep 在释放后开始。
+	waitForSweeps(completedBeforeUnlock+2, "timed out waiting for unlocked-file sweep")
+	if fileRowExists(t, h.g, id) {
+		t.Fatal("unlocked busy file not deleted on next sweep")
+	}
 }
 
 func loadCallByID(t *testing.T, g *Gateway, callID string) *callRow {

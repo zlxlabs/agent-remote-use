@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"sync"
 	"time"
 
 	"github.com/zlxlabs/agent-remote-use/proto"
@@ -8,6 +9,10 @@ import (
 
 // AuditRetention 是审计记录保留期（设计 docs/designs/agent-remote-use.md:181）。
 const AuditRetention = 90 * 24 * time.Hour
+
+// retentionSweepTestHook 仅供包内测试观察完整 sweep；默认 nil，不改变生产行为。
+var retentionSweepTestHookMu sync.RWMutex
+var retentionSweepTestHook func(*Gateway)
 
 // retentionSweep 删除过期文件（磁盘字节与行），并按两档处理调用行：
 // 租约结束后 7 天清空结果列，90 天删除整行。
@@ -18,6 +23,12 @@ func (g *Gateway) retentionSweep(now time.Time) {
 	}
 	if _, err := g.cleanupExpiredCalls(now); err != nil {
 		proto.Log("-", "-", "-", "retention_sweep calls: "+err.Error())
+	}
+	retentionSweepTestHookMu.RLock()
+	hook := retentionSweepTestHook
+	retentionSweepTestHookMu.RUnlock()
+	if hook != nil {
+		hook(g)
 	}
 }
 
