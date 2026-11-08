@@ -7,11 +7,12 @@ import (
 
 func init() {
 	Register(Op{
-		Name: "device.tools",
-		Use:  "device tools",
+		Name:    "device.tools",
+		Use:     "device tools",
+		Summary: "List tools declared by a device resource.",
 		Params: []Param{
-			{Name: "device", Flag: "device", Required: true, Schema: "string"},
-			{Name: "resource", Flag: "resource", Required: true, Schema: "string"},
+			{Name: "device", Flag: "device", Required: true, Schema: "string", Help: "device name"},
+			{Name: "resource", Flag: "resource", Required: true, Schema: "string", Help: "resource name, for example echo"},
 		},
 		Run: func(env *Env, args map[string]string) error {
 			q := url.Values{}
