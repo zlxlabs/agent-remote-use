@@ -97,8 +97,8 @@ func RunCLI(args []string) int {
 		filtered = append(filtered, a)
 	}
 	fs := flag.NewFlagSet(op.Use, flag.ContinueOnError)
-	gateway := fs.String("gateway", os.Getenv("ARU_GATEWAY"), "")
-	token := fs.String("token", os.Getenv("ARU_TOKEN"), "")
+	gateway := fs.String("gateway", "", "")
+	token := fs.String("token", "", "")
 	vals := make(map[string]*string)
 	bools := make(map[string]*bool)
 	multis := make(map[string]*multiValue)
@@ -115,6 +115,12 @@ func RunCLI(args []string) int {
 	}
 	if err := fs.Parse(filtered); err != nil {
 		return 2
+	}
+	if *gateway == "" {
+		*gateway = os.Getenv("ARU_GATEWAY")
+	}
+	if *token == "" {
+		*token = os.Getenv("ARU_TOKEN")
 	}
 	if op.Positional != "" {
 		if positional == "" {
