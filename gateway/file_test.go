@@ -494,6 +494,15 @@ func TestEvidenceFileRefsCollectArrayReferences(t *testing.T) {
 	if got := strings.Join(fileRefsInParams(`{"files":["aru-file:f_one","aru-file:f_two"]}`), ","); got != "f_one,f_two" {
 		t.Fatalf("evidence file refs=%s", got)
 	}
+	h := startGateway(t)
+	h.bindResourceAdapter(t, "mac1", "echo", "echo")
+	audited, err := h.g.auditParams("mac1", "echo", "echo", json.RawMessage(`{"path":"aru-file:f_one","message":"secret"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(fileRefsInParams(audited), ","); got != "f_one" {
+		t.Fatalf("echo path file refs after audit=%s audited=%s", got, audited)
+	}
 }
 
 func TestNodeArtifactRoundTrip(t *testing.T) {

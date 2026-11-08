@@ -39,7 +39,7 @@ var Declaration = proto.AdapterDecl{
 		{Name: "list_apps", Capability: "ui", InputSchema: proto.ObjectSchema(map[string]any{}, nil, false)},
 		{Name: "list_windows", Capability: "ui", InputSchema: proto.ObjectSchema(map[string]any{
 			"pid": intType, "app": strType, "on_screen_only": boolType,
-		}, nil, false)},
+		}, nil, false), AuditPlainFields: []string{"pid", "app", "on_screen_only"}},
 		{
 			Name: "get_window_state", Capability: "ui",
 			// required 含 window_id：Linux/Mac 的 live schema 都只必需 pid
@@ -64,9 +64,14 @@ var Declaration = proto.AdapterDecl{
 				"screenshot_quality":         intType,
 			}, []string{"pid", "window_id"}, false),
 			// 截图路径由节点生成并经 JSON 参数 screenshot_out_file 交给守护进程写；
-			// 结果里的本地路径经 finish 换成文件 ID。query 是界面查询词，审计只存 HMAC。
-			FileFields:      proto.FileFieldDecl{Output: []string{"screenshot_file_path"}},
-			AuditHMACFields: []string{"query"},
+			// 结果里的本地路径经 finish 换成文件 ID。query 是界面查询词，不进白名单。
+			FileFields: proto.FileFieldDecl{Output: []string{"screenshot_file_path"}},
+			AuditPlainFields: []string{
+				"pid", "window_id", "include_accessibility_tree", "include_screenshot",
+				"max_elements", "max_depth", "max_dimension", "max_image_dimension",
+				"tree_format", "since", "verbose", "full_output", "display_only",
+				"screenshot_format", "screenshot_quality",
+			},
 		},
 		{
 			Name: "click", Capability: "ui",
@@ -76,6 +81,7 @@ var Declaration = proto.AdapterDecl{
 				"modifier":      strList,
 				"delivery_mode": deliveryMode,
 			}, nil, false),
+			AuditPlainFields: []string{"element_token", "pid", "window_id", "button", "count", "delivery_mode"},
 		},
 		{
 			Name: "type_text", Capability: "ui",
@@ -85,7 +91,7 @@ var Declaration = proto.AdapterDecl{
 				"delay_ms":      intType,
 				"delivery_mode": deliveryMode,
 			}, []string{"text"}, false),
-			AuditHMACFields: []string{"text"},
+			AuditPlainFields: []string{"element_token", "pid", "window_id", "delay_ms", "delivery_mode"},
 		},
 		{
 			Name: "set_value", Capability: "ui",
@@ -94,7 +100,7 @@ var Declaration = proto.AdapterDecl{
 				"pid": intType, "window_id": intType,
 				"delivery_mode": deliveryMode,
 			}, []string{"value", "element_token"}, false),
-			AuditHMACFields: []string{"value"},
+			AuditPlainFields: []string{"element_token", "pid", "window_id", "delivery_mode"},
 		},
 		{
 			Name: "press_key", Capability: "ui",
@@ -103,6 +109,7 @@ var Declaration = proto.AdapterDecl{
 				"element_token": strType, "pid": intType, "window_id": intType,
 				"delivery_mode": deliveryMode,
 			}, []string{"key"}, false),
+			AuditPlainFields: []string{"element_token", "pid", "window_id", "delivery_mode"},
 		},
 		{
 			Name: "hotkey", Capability: "ui",
@@ -111,6 +118,7 @@ var Declaration = proto.AdapterDecl{
 				"element_token": strType, "pid": intType, "window_id": intType,
 				"delivery_mode": deliveryMode,
 			}, []string{"keys"}, false),
+			AuditPlainFields: []string{"element_token", "pid", "window_id", "delivery_mode"},
 		},
 		{
 			Name: "scroll", Capability: "ui",
@@ -120,6 +128,7 @@ var Declaration = proto.AdapterDecl{
 				"element_token": strType, "pid": intType, "window_id": intType,
 				"delivery_mode": deliveryMode,
 			}, []string{"direction"}, false),
+			AuditPlainFields: []string{"direction", "by", "amount", "element_token", "pid", "window_id", "delivery_mode"},
 		},
 	},
 }

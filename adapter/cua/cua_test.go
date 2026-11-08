@@ -65,14 +65,14 @@ func TestDeclAuditAndFileFields(t *testing.T) {
 		byName[action.Name] = action
 	}
 	if action := byName["get_window_state"]; !slices.Equal(action.FileFields.Output, []string{"screenshot_file_path"}) ||
-		!slices.Equal(action.AuditHMACFields, []string{"query"}) {
-		t.Fatalf("get_window_state file=%v audit=%v", action.FileFields, action.AuditHMACFields)
+		slices.Contains(action.AuditPlainFields, "query") || !slices.Contains(action.AuditPlainFields, "window_id") {
+		t.Fatalf("get_window_state file=%v audit=%v", action.FileFields, action.AuditPlainFields)
 	}
-	if action := byName["type_text"]; !slices.Equal(action.AuditHMACFields, []string{"text"}) {
-		t.Fatalf("type_text audit=%v", action.AuditHMACFields)
+	if action := byName["type_text"]; slices.Contains(action.AuditPlainFields, "text") || !slices.Contains(action.AuditPlainFields, "element_token") {
+		t.Fatalf("type_text audit=%v", action.AuditPlainFields)
 	}
-	if action := byName["set_value"]; !slices.Equal(action.AuditHMACFields, []string{"value"}) {
-		t.Fatalf("set_value audit=%v", action.AuditHMACFields)
+	if action := byName["set_value"]; slices.Contains(action.AuditPlainFields, "value") || !slices.Contains(action.AuditPlainFields, "element_token") {
+		t.Fatalf("set_value audit=%v", action.AuditPlainFields)
 	}
 	for _, name := range []string{"list_apps", "list_windows", "click", "press_key", "hotkey", "scroll"} {
 		if action := byName[name]; len(action.FileFields.Output) > 0 || len(action.FileFields.Input) > 0 {

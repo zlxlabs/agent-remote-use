@@ -13,7 +13,7 @@ func emptyInputSchema() map[string]any { return webInputSchema(map[string]any{},
 var Declaration = proto.AdapterDecl{
 	Name: "webbridge", Resource: "browser:webbridge:*",
 	Actions: []proto.ActionDecl{
-		{Name: "navigate", Capability: "ui", InputSchema: webInputSchema(map[string]any{"url": map[string]any{"type": "string"}}, []string{"url"})},
+		{Name: "navigate", Capability: "ui", InputSchema: webInputSchema(map[string]any{"url": map[string]any{"type": "string"}}, []string{"url"}), AuditPlainFields: []string{"url"}},
 		{Name: "click", Capability: "ui", InputSchema: emptyInputSchema()},
 		{Name: "fill", Capability: "ui", InputSchema: emptyInputSchema()},
 		{Name: "send_keys", Capability: "ui", InputSchema: emptyInputSchema()},

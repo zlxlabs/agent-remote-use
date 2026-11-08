@@ -197,10 +197,42 @@ func TestCallIDIsolatedAcrossTokens(t *testing.T) {
 	}
 	close(hold.rel)
 	wg.Wait()
-	r1, _ := h.g.getCall(id1.tokenID, "c_shared")
-	r2, _ := h.g.getCall(id2.tokenID, "c_shared")
-	if !bytes.Contains(got[0], []byte("alpha")) || bytes.Contains(got[0], []byte("beta")) || !bytes.Contains(got[1], []byte("beta")) || bytes.Contains(got[1], []byte("alpha")) || r1 == nil || r2 == nil || r1.Params != string(p1) || r2.Params != string(p2) {
-		t.Fatalf("t1=%s t2=%s sqlite=%+v %+v", got[0], got[1], r1, r2)
+	var response1, response2 struct {
+		Status string `json:"status"`
+		Result struct {
+			Tool   string            `json:"tool"`
+			Params map[string]string `json:"params"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(got[0], &response1); err != nil {
+		t.Fatalf("decode token 1 call response: %v: %s", err, got[0])
+	}
+	if err := json.Unmarshal(got[1], &response2); err != nil {
+		t.Fatalf("decode token 2 call response: %v: %s", err, got[1])
+	}
+	if response1.Status != "SUCCEEDED" || response1.Result.Tool != "echo" || response1.Result.Params["message"] != "alpha" || response2.Status != "SUCCEEDED" || response2.Result.Tool != "echo" || response2.Result.Params["message"] != "beta" {
+		t.Fatalf("call results crossed tokens: t1=%s t2=%s", got[0], got[1])
+	}
+	r1, err := h.g.getCall(id1.tokenID, "c_shared")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r2, err := h.g.getCall(id2.tokenID, "c_shared")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var audit1, audit2 map[string]string
+	if r1 == nil || r2 == nil || r1.TokenID != id1.tokenID || r2.TokenID != id2.tokenID || r1.CallID != "c_shared" || r2.CallID != "c_shared" {
+		t.Fatalf("call rows crossed tokens: sqlite=%+v %+v", r1, r2)
+	}
+	if err := json.Unmarshal([]byte(r1.Params), &audit1); err != nil {
+		t.Fatalf("decode token 1 audited params: %v: %s", err, r1.Params)
+	}
+	if err := json.Unmarshal([]byte(r2.Params), &audit2); err != nil {
+		t.Fatalf("decode token 2 audited params: %v: %s", err, r2.Params)
+	}
+	if audit1["message"] != auditHMAC(h.g.auditSecretKey(), "alpha") || audit2["message"] != auditHMAC(h.g.auditSecretKey(), "beta") {
+		t.Fatalf("call audit params must keep token-specific HMACs: t1=%s t2=%s", r1.Params, r2.Params)
 	}
 }
 
