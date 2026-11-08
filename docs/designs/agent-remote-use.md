@@ -121,7 +121,7 @@ aru lease acquire --platform windows --tag vm --desktop --wait 10m
 
 **断连和重启对账：** 以网关记录为准。
 
-- **设备离线时网关拒绝续期**，返回 `DEVICE_UNAVAILABLE`，租约在网关侧继续计时。到期的租约标记为待回收，节点连回后执行回收。离线时主动归还和强制回收同样立即成功并标记待回收，回收方式按发起动作记录。
+- **设备离线时网关拒绝续期**，返回 `DEVICE_UNAVAILABLE`，租约在网关侧继续计时。到期的租约标记为待回收，节点连回后执行回收。离线时主动归还和强制回收同样立即成功并标记待回收，回收方式按发起动作记录。节点连接未断、设备暂不可用（如 `locked`）时归还同样立即成功并标记待回收；设备恢复 `online` 后网关立即推进回收，不需要节点重连（issue #80）。
 - **网关停机不计入 TTL。** 网关运行时每 5 秒向 SQLite 写一次存活时间戳，启动时用「到期时间减最后存活时间」得到原剩余时长，误差不超过 5 秒。把每个未过期租约的到期时间设为「当前时间加原剩余时长」，但不少于 60 秒。这 60 秒是留给持有者和节点重连、续期的窗口。待回收的租约不参与恢复。所以短暂重启且持有者仍在时，租约不会丢失；长时间停机后被放弃的租约按过期回收。
 - 节点每次启动生成启动 ID，连接时上报，网关发现与记录不符时，把这台设备上的活跃租约判为丢失，走非正常回收。租约目录在节点数据目录的 `leases/<id>/` 下，进程组信息落盘在同目录的 `lease.json`，含 PID 和进程启动时间。节点重启后两者都匹配才终止；无法确认归属时不杀进程，资源进入 `quarantined`。
 - 节点重启等情况造成批量隔离时，用 `aru admin device clear --all` 恢复。
@@ -318,7 +318,7 @@ OIDC、Web 控制台、实时画面与人工接管、手机、网关高可用、
 4. **agent-desktop headless 与 headed（部分有解，见飞书实测）：** 读取、导航、截图够用；飞书搜索框的文本输入 headless 和 headed 都失败。Windows 下 `type`、`right-click` 等 headless 被拒。用户决定飞书验证后收口，文本输入遇到实际场景再处理。
 5. **需要提权的安装：** `.msi`、`.pkg` 通常要提权。是否支持节点账户预配置免提权，要看实测和安全影响。第一版不支持。
 6. **Windows 上的 WebBridge：** skill 文档有 Windows 用法，需实测守护进程和扩展能否在虚拟机上稳定工作。不可用时，Windows 成功标准的浏览器部分降级，并另选适配器。
-7. **锁屏检测：** 方法已定，见「真机验证记录」；真实锁定态的手工验证在 issue #27。WebBridge 的 `close_session` 已实测，结论见 E2。
+7. **锁屏检测（已解决）：** 真机验证结论见「锁屏与在途输入（rc.8 / rc.9）」。WebBridge 的 `close_session` 已实测，结论见 E2。
 8. **开源时的 TLS：** 默认绑 tailnet IP，靠 WireGuard 加密。无 Tailscale 的用户需要反向代理，文档说明即可，还是内置？
 
 ### 实测记录（2026-11-05，agent-desktop 1.0.2）
@@ -343,7 +343,7 @@ OIDC、Web 控制台、实时画面与人工接管、手机、网关高可用、
 - 节点不能把 Session 0 的空列表当成正常，`aru node doctor` 和启动自检要校验自己所在的会话是交互会话。
 - agent-desktop 适配器截图走 `--window-id`，不用整屏。
 - 工具结果上限要容纳 350 KB 以上的快照。
-- 未测：连接状态下的物理输入、虚拟机控制台会话、锁屏检测、Windows 上的 WebBridge。
+- 未测：连接状态下的物理输入、虚拟机控制台会话、Windows 上的 WebBridge。
 
 **macOS 26.7.2（mac-studio，arm64）：**
 
@@ -482,7 +482,7 @@ OIDC、Web 控制台、实时画面与人工接管、手机、网关高可用、
 - **WebBridge profile：** 独立 `HOME` 之外还要独立 `USERPROFILE`。Chrome 156 正式版忽略 `--load-extension`，真机测试要用 Chrome for Testing 加载扩展副本，并把副本里的默认端口改掉，否则会抢占已有守护进程的连接。
 - **未开放的上游动作：** `list_browser_tabs`、`attach_tab`、`cdp`、`network`、`close_tab` 能碰到本会话以外的标签页或绕过能力分级，第一版不声明。
 
-未测：桌面写操作在连接状态的 Windows 上的表现、macOS 和 Windows Active 会话的真实锁屏、网络长时间中断。macOS 上的 WebBridge 和桌面写操作见「Mac 主链路验证」。
+未测：桌面写操作在连接状态的 Windows 上的表现、网络长时间中断。macOS 上的 WebBridge 和桌面写操作见「Mac 主链路验证」。
 
 ### Mac 主链路验证（2026-11-06，主干 9ddef94）
 
@@ -537,6 +537,27 @@ Mac 上桌面操作的结论（TextEdit，只代表这一个应用）：
 已知情况：
 
 - **Windows 窗口截图贴着上游 5 秒上限：** 每次约 4.98 秒，6 次中 1 次超时，报 `INTERNAL: agent-desktop exit status 1`。这次在 Disconnected 会话测得，连接状态未测。aru 按至多一次语义不重试，由 Agent 决定是否重发，主链路脚本重发过一次。
+
+### 锁屏与在途输入（rc.8 / rc.9）
+
+2026-11-08 真机实测（Mac 经 LaunchAgent，Windows 经交互会话），记录见 issue #27、#70、#80。
+
+**锁屏检测（#27）：** Mac 锁屏后 2 秒内 `locked`，解锁后 5 秒内 `online`；Windows 锁屏后 5 秒内 `locked`，解锁后 2 秒内 `online`。两台设备锁屏时调用立即返回 `DEVICE_UNAVAILABLE: screen locked`，不挂起。
+
+**锁屏中归还（#80，rc.9）：** Mac 持桌面租约后锁屏，锁屏中整租约归还成功；解锁后设备恢复 `online`，第 1 次申请即成功（1 秒内），节点未重连。
+
+**在途逐键输入时归还（#70，`desktop:cua` 前台 `type_text`）：**
+
+| 场景 | 归还后资源 | 新租约授予 |
+|---|---|---|
+| Mac，81 字符 | `draining` | 在途输入调用返回后才授予 |
+| Windows，353 字符 | `draining` | 同上 |
+
+归还后资源保持 `draining`，直到在途调用返回才授给新租约；授予后文本长度稳定（Mac 81、Windows 353），无晚到输入。
+
+**在途调用超过 60 秒的超时路径（#70）：** 资源进入 `quarantined`，调用结果 `RESULT_UNKNOWN`，但 cua 守护进程（cua-driver 预启动的本机守护进程）会继续把字打完。解除隔离前须先在设备上确认输入已结束。
+
+**`delay_ms` 上限：** cua `type_text` 的 `delay_ms` 上限 200，只在逐键兜底路径生效；后台投递模式瞬间完成。
 
 ## Success Criteria
 
