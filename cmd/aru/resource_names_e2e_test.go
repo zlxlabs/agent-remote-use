@@ -79,9 +79,9 @@ func TestE2ECLIResourceNamesAndOldNamesFail(t *testing.T) {
 	}
 	runCLI(t, aruBin, "lease", "release", "--lease", browserID, "--gateway", gwURL, "--token", agent)
 
-	runCLIErr(t, "DEVICE_UNAVAILABLE", "lease", "acquire", "--device", "mac1", "--resource", "desktop",
+	runCLIErr(t, "UNAUTHORIZED", "lease", "acquire", "--device", "mac1", "--resource", "desktop",
 		"--gateway", gwURL, "--token", agent)
-	runCLIErr(t, "DEVICE_UNAVAILABLE", "lease", "acquire", "--device", "mac1", "--resource", "browser:work",
+	runCLIErr(t, "UNAUTHORIZED", "lease", "acquire", "--device", "mac1", "--resource", "browser:work",
 		"--gateway", gwURL, "--token", agent)
 	runCLIErr(t, "backend", "lease", "acquire", "--device", "mac1", "--browser", "work",
 		"--gateway", gwURL, "--token", agent)
