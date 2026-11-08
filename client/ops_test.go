@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -31,8 +32,16 @@ func TestOpsTable(t *testing.T) {
 	got := map[string]bool{}
 	for _, op := range Table() {
 		got[op.Name] = true
-		if op.Use == "" || op.Run == nil {
-			t.Fatalf("op %s missing use or run", op.Name)
+		if op.Use == "" || op.Run == nil || strings.TrimSpace(op.Summary) == "" {
+			t.Fatalf("op %s missing use, run, or summary", op.Name)
+		}
+		if op.Positional != "" && strings.TrimSpace(op.PositionalHelp) == "" {
+			t.Fatalf("op %s missing positional help", op.Name)
+		}
+		for _, p := range op.Params {
+			if strings.TrimSpace(p.Help) == "" {
+				t.Fatalf("op %s param %s missing help", op.Name, p.Name)
+			}
 		}
 	}
 	for _, name := range want {
@@ -144,35 +153,88 @@ func TestCoerceArgsFillsARULease(t *testing.T) {
 	}
 }
 
+func runCLICaptured(t *testing.T, args []string) (stdout, stderr string, code int) {
+	t.Helper()
+	or, ow, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	er, ew, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldOut, oldErr := os.Stdout, os.Stderr
+	os.Stdout, os.Stderr = ow, ew
+	code = RunCLI(args)
+	_ = ow.Close()
+	_ = ew.Close()
+	os.Stdout, os.Stderr = oldOut, oldErr
+	outb, _ := io.ReadAll(or)
+	errb, _ := io.ReadAll(er)
+	_ = or.Close()
+	_ = er.Close()
+	return string(outb), string(errb), code
+}
+
 func TestRunCLIHelpOmitsEnvSentinels(t *testing.T) {
 	const tokenSentinel = "sentinel-token-88"
 	const gatewaySentinel = "http://sentinel-gw-88:1"
 	t.Setenv("ARU_TOKEN", tokenSentinel)
 	t.Setenv("ARU_GATEWAY", gatewaySentinel)
 
-	r, w, err := os.Pipe()
-	if err != nil {
+	stdout, stderr, code := runCLICaptured(t, []string{"admin", "token", "create", "--help"})
+	if code != 0 {
+		t.Fatalf("help exit=%d want 0, stdout=%q stderr=%q", code, stdout, stderr)
+	}
+	if strings.Contains(stdout, tokenSentinel) || strings.Contains(stdout, gatewaySentinel) ||
+		strings.Contains(stderr, tokenSentinel) || strings.Contains(stderr, gatewaySentinel) {
+		t.Fatalf("help leaked env sentinel, stdout=%q stderr=%q", stdout, stderr)
+	}
+	if !strings.Contains(stdout, "--token") || !strings.Contains(stdout, "--gateway") {
+		t.Fatalf("help missing flags, stdout=%q", stdout)
+	}
+	op := mustOp(t, "admin.token.create")
+	if !strings.Contains(stdout, op.Summary) {
+		t.Fatalf("help missing summary, stdout=%q", stdout)
+	}
+}
+
+func TestRunCLIFilePutFlagOrder(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "a.txt")
+	if err := os.WriteFile(path, []byte("hello"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	old := os.Stderr
-	os.Stderr = w
-	code := RunCLI([]string{"admin", "token", "create", "--help"})
-	_ = w.Close()
-	os.Stderr = old
-	out, err := io.ReadAll(r)
-	_ = r.Close()
-	if err != nil {
+	var queries []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		queries = append(queries, r.URL.RawQuery)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"file_id":"f_1","sha256":"x","size":5}`))
+	}))
+	defer srv.Close()
+	for _, rest := range [][]string{
+		{"file", "put", "--lease", "L1", path, "--resource", "echo"},
+		{"file", "put", path, "--lease", "L1", "--resource", "echo"},
+	} {
+		queries = nil
+		args := append(append([]string{}, rest...), "--gateway", srv.URL, "--token", "t")
+		stdout, stderr, code := runCLICaptured(t, args)
+		if code != 0 {
+			t.Fatalf("args=%v exit=%d stdout=%q stderr=%q", args, code, stdout, stderr)
+		}
+		if len(queries) != 1 || !strings.Contains(queries[0], "lease=L1") || !strings.Contains(queries[0], "resource=echo") {
+			t.Fatalf("args=%v query=%v", args, queries)
+		}
+	}
+}
+
+func TestRunCLIExtraPositional(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "a.txt")
+	if err := os.WriteFile(path, []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	stderr := string(out)
-	if code != 2 {
-		t.Fatalf("help exit=%d want 2, stderr=%q", code, stderr)
-	}
-	if strings.Contains(stderr, tokenSentinel) || strings.Contains(stderr, gatewaySentinel) {
-		t.Fatalf("help leaked env sentinel, stderr=%q", stderr)
-	}
-	if !strings.Contains(stderr, "-token") || !strings.Contains(stderr, "-gateway") {
-		t.Fatalf("help missing flags, stderr=%q", stderr)
+	_, stderr, code := runCLICaptured(t, []string{"file", "put", "--lease", "L1", path, "extra", "--resource", "echo"})
+	if code == 0 || !strings.Contains(stderr, "BAD_REQUEST") {
+		t.Fatalf("extra positional exit=%d stderr=%q", code, stderr)
 	}
 }
 

@@ -19,8 +19,9 @@ import (
 
 func init() {
 	Register(Op{
-		Name: "mcp",
-		Use:  "mcp",
+		Name:    "mcp",
+		Use:     "mcp",
+		Summary: "Serve the MCP stdio endpoint generated from the operation table.",
 		Run: func(env *Env, _ map[string]string) error {
 			return ServeMCP(os.Stdin, os.Stdout, env)
 		},
@@ -130,13 +131,21 @@ func mcpInputSchema(op Op) map[string]any {
 		if !mcpHasInput(op, p) {
 			continue
 		}
-		props[p.Name] = mcpPropSchema(p.Schema)
+		schema := mcpPropSchema(p.Schema)
+		if p.Help != "" {
+			schema["description"] = p.Help
+		}
+		props[p.Name] = schema
 		if p.Required {
 			required = append(required, p.Name)
 		}
 	}
 	if op.Positional != "" {
-		props[op.Positional] = mcpPropSchema("string")
+		schema := mcpPropSchema("string")
+		if op.PositionalHelp != "" {
+			schema["description"] = op.PositionalHelp
+		}
+		props[op.Positional] = schema
 		if !(op.Positional == "lease" && os.Getenv("ARU_LEASE") != "") {
 			required = append(required, op.Positional)
 		}
@@ -161,7 +170,7 @@ func mcpTools() []mcpTool {
 		}
 		tools = append(tools, mcpTool{
 			Name:        name,
-			Description: op.Use,
+			Description: op.Summary,
 			InputSchema: mcpInputSchema(op),
 		})
 	}
