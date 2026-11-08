@@ -657,3 +657,37 @@ func TestCleanupExpiredFiles(t *testing.T) {
 	}
 	_, _ = h.doRaw(t, agent, "GET", "/v1/files/"+apr.FileID, nil, http.StatusNotFound)
 }
+
+func TestExpiredFilesExcludedFromStorageUsed(t *testing.T) {
+	old := heartbeatInterval
+	heartbeatInterval = time.Hour
+	t.Cleanup(func() { heartbeatInterval = old })
+
+	clock := newStepClock()
+	h := startGatewayClock(t, clock)
+	agent := h.createAgent(t, "mac1:echo")
+	nodeTok := h.addDevice(t, "mac1")
+	startFileNode(t, h, "mac1", nodeTok)
+	leaseID := acquireEcho(t, h, agent)
+	body := []byte("12345678")
+	put := putFileOK(t, h, agent, leaseID, "quota.bin", body)
+	used, err := h.g.storageUsed()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if used != int64(len(body)) {
+		t.Fatalf("storageUsed=%d want=%d", used, len(body))
+	}
+	if _, err := h.g.db.Exec(`UPDATE files SET expire_at = ? WHERE id = ?`, clock.Now().Unix()-1, put.FileID); err != nil {
+		t.Fatal(err)
+	}
+	used, err = h.g.storageUsed()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if used != 0 {
+		t.Fatalf("expired file counted in storageUsed=%d", used)
+	}
+	h.g.storageLimit = int64(len(body))
+	putFileOK(t, h, agent, leaseID, "next.bin", body)
+}

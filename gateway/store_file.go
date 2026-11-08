@@ -62,7 +62,7 @@ func (g *Gateway) getFile(id string) (*fileRow, error) {
 
 func (g *Gateway) storageUsed() (int64, error) {
 	var used int64
-	err := g.db.QueryRow(`SELECT COALESCE(SUM(size), 0) FROM files`).Scan(&used)
+	err := g.db.QueryRow(`SELECT COALESCE(SUM(size), 0) FROM files WHERE expire_at > ?`, g.clock.Now().Unix()).Scan(&used)
 	return used, err
 }
 
