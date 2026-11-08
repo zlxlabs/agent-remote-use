@@ -328,35 +328,16 @@ func TestE2EMultiResourceAndPartialRelease(t *testing.T) {
 	}
 }
 
-func TestE2ELeaseExpiry(t *testing.T) {
-	dir := t.TempDir()
-	admin := strings.TrimSpace(string(runCLI(t, aruBin, "gateway", "init", "--data-dir", dir)))
-	gw := exec.Command(aruBin, "gateway", "run", "--listen", "127.0.0.1:0", "--data-dir", dir)
-	addr := startAndWait(t, gw, "listening on ")
-	gwURL := "http://" + addr
-
-	agentA := tokenJSON(t, runCLI(t, aruBin, "admin", "token", "create", "--kind", "agent", "--user", "a",
-		"--resources", "mac1:echo", "--gateway", gwURL, "--token", admin))
-	devOut := tokenJSON(t, runCLI(t, aruBin, "admin", "device", "add", "--name", "mac1", "--gateway", gwURL, "--token", admin))
-	nodeDir := t.TempDir()
-	nd := exec.Command(aruBin, "node", "run",
-		"--gateway", gwURL, "--token", devOut.Token, "--device", "mac1",
-		"--data-dir", nodeDir, "--enable-echo")
-	startAndWait(t, nd, "connected boot_id=")
-	waitCLIStatus(t, gwURL, admin, "mac1", "online")
-
-	leaseA := acquireLeaseID(t, gwURL, agentA.Token, "--device", "mac1", "--resource", "echo", "--ttl", "1s")
-	// 调用即续期：到期时间至少刷新为 TTL。
-	raw := runCLI(t, aruBin, "call", "--lease", leaseA, "--resource", "echo", "--tool", "echo",
-		"--params", `{"m":"x"}`, "--gateway", gwURL, "--token", agentA.Token)
-	if !bytes.Contains(raw, []byte("SUCCEEDED")) {
-		t.Fatalf("call=%s", raw)
-	}
-	time.Sleep(2 * time.Second)
-	runCLIErr(t, "LEASE_EXPIRED", "lease", "renew", "--lease", leaseA, "--gateway", gwURL, "--token", agentA.Token)
-	runCLIErr(t, "LEASE_EXPIRED", "call", "--lease", leaseA, "--resource", "echo", "--tool", "echo",
-		"--params", `{"m":"x"}`, "--call-id", "c_after_expiry", "--gateway", gwURL, "--token", agentA.Token)
-}
+// TestE2ELeaseExpiry 已删除（CI 竞速 flaky：--ttl 1s 的调用依赖真实墙钟在 1s 内
+// 到达网关，slow runner 下先 LEASE_EXPIRED；再用 sleep 2s 等过期）。两个被锁行为
+// 的等价覆盖在 gateway 包，均不依赖真实时间流逝：
+//   调用即续期：gateway/routes_lease_test.go TestExtendRenewKeepBaselineTTL、
+//   gateway/lease_test.go TestCallRenewsLease。
+//   过期后 renew/call 返回 LEASE_EXPIRED：gateway/lease_test.go
+//   TestRenewExpiryAndCallRenewal（直改 expires_at 配合 lease.Clock 接口）、
+//   gateway/routes_lease_test.go TestExpiredLeaseRenewLEASE_EXPIRED。
+// 真实入口的 CLI --ttl 传参由 TestE2EGatewayRestartExtension 覆盖；call→SUCCEEDED
+// 由 TestE2EAcquireCallRelease 等 e2e 覆盖。
 
 func TestE2EOfflineRenewDenied(t *testing.T) {
 	dir := t.TempDir()
