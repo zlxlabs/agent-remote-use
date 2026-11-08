@@ -2,7 +2,9 @@ package client
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -337,30 +339,50 @@ func fileGetMCP(env *Env, id string) (mcpToolResult, *rpcError) {
 		return mcpToolError(err), nil
 	}
 	defer resp.Body.Close()
-	data, err := io.ReadAll(io.LimitReader(resp.Body, mcpInlineImageLimit+1))
+	h := sha256.New()
+	data, err := io.ReadAll(io.TeeReader(io.LimitReader(resp.Body, mcpInlineImageLimit+1), h))
 	if err != nil {
 		return mcpToolError(err), nil
 	}
-	mimeType := http.DetectContentType(data)
-	if len(data) <= mcpInlineImageLimit && strings.HasPrefix(mimeType, "image/") {
-		return mcpToolResult{Content: []mcpContent{{Type: "image", Data: base64.StdEncoding.EncodeToString(data), MimeType: mimeType}}}, nil
+	if int64(len(data)) <= mcpInlineImageLimit {
+		if err := verifyFileIntegrity(hex.EncodeToString(h.Sum(nil)), int64(len(data)), resp.Header); err != nil {
+			return mcpToolError(err), nil
+		}
+		mimeType := http.DetectContentType(data)
+		if strings.HasPrefix(mimeType, "image/") {
+			return mcpToolResult{Content: []mcpContent{{Type: "image", Data: base64.StdEncoding.EncodeToString(data), MimeType: mimeType}}}, nil
+		}
 	}
 	f, err := os.CreateTemp(os.TempDir(), "aru-file-*")
 	if err != nil {
 		return mcpToolError(err), nil
 	}
 	path := f.Name()
-	_, err = f.Write(data)
-	if err == nil {
-		_, err = io.Copy(f, resp.Body)
-	}
-	if closeErr := f.Close(); err == nil {
-		err = closeErr
-	}
-	if err != nil {
-		_ = os.Remove(path)
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(path)
+		}
+	}()
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
 		return mcpToolError(err), nil
 	}
+	rest := int64(0)
+	if int64(len(data)) > mcpInlineImageLimit {
+		rest, err = io.Copy(io.MultiWriter(f, h), resp.Body)
+		if err != nil {
+			_ = f.Close()
+			return mcpToolError(err), nil
+		}
+	}
+	if err := f.Close(); err != nil {
+		return mcpToolError(err), nil
+	}
+	if err := verifyFileIntegrity(hex.EncodeToString(h.Sum(nil)), int64(len(data))+rest, resp.Header); err != nil {
+		return mcpToolError(err), nil
+	}
+	cleanup = false
 	return mcpToolResult{Content: []mcpContent{{Type: "text", Text: path}}}, nil
 }
 

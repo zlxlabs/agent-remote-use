@@ -9,9 +9,19 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
+
+// verifyFileIntegrity 是 CLI file get 与 MCP file_get 共用的 SHA-256 与长度校验。
+// 头缺失或与实际字节不符一律 FILE_HASH_MISMATCH。
+func verifyFileIntegrity(gotSHA string, gotSize int64, hdr http.Header) error {
+	if gotSHA != hdr.Get("X-ARU-SHA256") || hdr.Get("X-ARU-Size") != strconv.FormatInt(gotSize, 10) {
+		return proto.NewError(proto.FILE_HASH_MISMATCH, "downloaded file hash or size mismatch")
+	}
+	return nil
+}
 
 func init() {
 	Register(Op{
@@ -93,7 +103,7 @@ func init() {
 				}
 			}()
 			h := sha256.New()
-			_, copyErr := io.Copy(io.MultiWriter(tmp, h), resp.Body)
+			n, copyErr := io.Copy(io.MultiWriter(tmp, h), resp.Body)
 			closeErr := tmp.Close()
 			if copyErr != nil {
 				return copyErr
@@ -101,8 +111,8 @@ func init() {
 			if closeErr != nil {
 				return closeErr
 			}
-			if got := hex.EncodeToString(h.Sum(nil)); got != resp.Header.Get("X-ARU-SHA256") {
-				return proto.NewError(proto.FILE_HASH_MISMATCH, "downloaded file hash mismatch")
+			if err := verifyFileIntegrity(hex.EncodeToString(h.Sum(nil)), n, resp.Header); err != nil {
+				return err
 			}
 			if err := os.Chmod(tmpName, 0o600); err != nil {
 				return err

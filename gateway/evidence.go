@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"os"
 	"regexp"
 	"time"
 
@@ -151,41 +152,46 @@ func handleEvidenceExport(g *Gateway, id *identity, w http.ResponseWriter, r *ht
 		AgentReported: map[string]string{"commit": r.URL.Query().Get("commit"), "notes": r.URL.Query().Get("notes"), "source": "agent-reported, unsigned"},
 	}
 
-	// tar 流：evidence.json + files/<file_id>/<name>（产物字节）。
+	recJSON, err := json.MarshalIndent(rec, "", "  ")
+	if err != nil {
+		writeErr(w, proto.NewError(proto.INTERNAL, err.Error()))
+		return
+	}
+	// 写 200 前打开全部应含产物；缺文件或读失败返回 EVIDENCE_INCOMPLETE。
+	opened := make([]*os.File, 0, len(files))
+	defer func() {
+		for _, f := range opened {
+			_ = f.Close()
+		}
+	}()
+	for _, f := range files {
+		content, err := g.openFileContent(f.ID)
+		if err != nil {
+			writeErr(w, proto.NewError(proto.EVIDENCE_INCOMPLETE, "evidence artifact missing or unreadable id="+f.ID))
+			return
+		}
+		opened = append(opened, content)
+	}
+
 	w.Header().Set("Content-Type", "application/x-tar")
 	w.WriteHeader(http.StatusOK)
 	tw := tar.NewWriter(w)
 	defer tw.Close()
-	recJSON, err := json.MarshalIndent(rec, "", "  ")
-	if err != nil {
-		return
-	}
 	if err := tw.WriteHeader(&tar.Header{Name: "evidence.json", Mode: 0o600, Size: int64(len(recJSON)), ModTime: time.Now()}); err != nil {
 		return
 	}
 	if _, err := tw.Write(recJSON); err != nil {
 		return
 	}
-	for _, f := range files {
-		file, err := g.openFileContent(f.ID)
-		if err != nil {
-			// 文件内容缺失（已被 TTL 清理）：记录里仍有 SHA-256 可审计。
-			proto.Log("-", leaseID, l.Device, "evidence file missing id="+f.ID)
-			continue
-		}
+	for i, f := range files {
 		hdr := &tar.Header{
 			Name: "files/" + f.ID + "/" + f.Name, Mode: 0o600,
 			Size: f.Size, ModTime: time.Unix(f.CreatedAt, 0),
 		}
 		if err := tw.WriteHeader(hdr); err != nil {
-			file.Close()
 			return
 		}
-		if _, err := io.Copy(tw, file); err != nil {
-			file.Close()
-			return
-		}
-		if err := file.Close(); err != nil {
+		if _, err := io.Copy(tw, opened[i]); err != nil {
 			return
 		}
 	}
