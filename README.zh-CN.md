@@ -52,7 +52,7 @@ flowchart LR
     G["aru 网关<br/>认证 / 租约 / 转发 / 文件 / 审计"]
     N["aru 节点<br/>在已登录的桌面会话里"]
     U["上游工具，只听回环<br/>桌面：agent-desktop、cua-driver<br/>浏览器：WebBridge、ego<br/>exec：子进程（需显式开启）"]
-    AG -- "HTTPS + Agent 令牌<br/>租约 / 调用 / 文件 / 证据" --> G
+    AG -- "HTTP + Agent 令牌<br/>租约 / 调用 / 文件 / 证据" --> G
     N -- "主动外连 WebSocket + 节点令牌" --> G
     N -- "仅 127.0.0.1" --> U
 ```
