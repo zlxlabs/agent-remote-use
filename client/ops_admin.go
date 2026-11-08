@@ -4,13 +4,14 @@ func init() {
 	registerAdminDeviceToggle("disable")
 	registerAdminDeviceToggle("enable")
 	Register(Op{
-		Name: "admin.token.create",
-		Use:  "admin token create",
+		Name:    "admin.token.create",
+		Use:     "admin token create",
+		Summary: "Create an agent or node token.",
 		Params: []Param{
-			{Name: "kind", Flag: "kind", Required: true, Schema: "string"},
-			{Name: "user", Flag: "user", Schema: "string"},
-			{Name: "resources", Flag: "resources", Schema: "string"},
-			{Name: "capabilities", Flag: "capabilities", Schema: "string"},
+			{Name: "kind", Flag: "kind", Required: true, Schema: "string", Help: "token kind, for example agent"},
+			{Name: "user", Flag: "user", Schema: "string", Help: "token owner name"},
+			{Name: "resources", Flag: "resources", Schema: "string", Help: "granted resources, comma-separated device:resource"},
+			{Name: "capabilities", Flag: "capabilities", Schema: "string", Help: "optional capability grants, comma-separated"},
 		},
 		Run: func(env *Env, args map[string]string) error {
 			var out map[string]any
@@ -30,8 +31,9 @@ func init() {
 		},
 	})
 	Register(Op{
-		Name: "admin.token.list",
-		Use:  "admin token list",
+		Name:    "admin.token.list",
+		Use:     "admin token list",
+		Summary: "List tokens.",
 		Run: func(env *Env, _ map[string]string) error {
 			var out map[string]any
 			c := &Client{Gateway: env.Gateway, Token: env.Token}
@@ -42,10 +44,11 @@ func init() {
 		},
 	})
 	Register(Op{
-		Name: "admin.token.revoke",
-		Use:  "admin token revoke",
+		Name:    "admin.token.revoke",
+		Use:     "admin token revoke",
+		Summary: "Revoke a token by id.",
 		Params: []Param{
-			{Name: "id", Flag: "id", Required: true, Schema: "string"},
+			{Name: "id", Flag: "id", Required: true, Schema: "string", Help: "token id"},
 		},
 		Run: func(env *Env, args map[string]string) error {
 			var out map[string]any
@@ -57,12 +60,13 @@ func init() {
 		},
 	})
 	Register(Op{
-		Name: "admin.device.add",
-		Use:  "admin device add",
+		Name:    "admin.device.add",
+		Use:     "admin device add",
+		Summary: "Register a device and print its node token.",
 		Params: []Param{
-			{Name: "name", Flag: "name", Required: true, Schema: "string"},
-			{Name: "platform", Flag: "platform", Schema: "string"},
-			{Name: "tag", Flag: "tag", Schema: "string"},
+			{Name: "name", Flag: "name", Required: true, Schema: "string", Help: "device name"},
+			{Name: "platform", Flag: "platform", Schema: "string", Help: "device platform, for example darwin"},
+			{Name: "tag", Flag: "tag", Schema: "string", Help: "device tags, comma-separated"},
 		},
 		Run: func(env *Env, args map[string]string) error {
 			body := map[string]any{"name": args["name"]}
@@ -81,10 +85,11 @@ func init() {
 		},
 	})
 	Register(Op{
-		Name: "admin.lease.revoke",
-		Use:  "admin lease revoke",
+		Name:    "admin.lease.revoke",
+		Use:     "admin lease revoke",
+		Summary: "Force-revoke a lease by id.",
 		Params: []Param{
-			{Name: "id", Flag: "id", Required: true, Schema: "string"},
+			{Name: "id", Flag: "id", Required: true, Schema: "string", Help: "lease id"},
 		},
 		Run: func(env *Env, args map[string]string) error {
 			var out map[string]any
@@ -96,10 +101,11 @@ func init() {
 		},
 	})
 	Register(Op{
-		Name: "admin.device.retoken",
-		Use:  "admin device retoken",
+		Name:    "admin.device.retoken",
+		Use:     "admin device retoken",
+		Summary: "Rotate a device node token.",
 		Params: []Param{
-			{Name: "name", Flag: "name", Required: true, Schema: "string"},
+			{Name: "name", Flag: "name", Required: true, Schema: "string", Help: "device name"},
 		},
 		Run: func(env *Env, args map[string]string) error {
 			var out map[string]any
@@ -111,11 +117,12 @@ func init() {
 		},
 	})
 	Register(Op{
-		Name: "admin.device.clear",
-		Use:  "admin device clear",
+		Name:    "admin.device.clear",
+		Use:     "admin device clear",
+		Summary: "Clear leftover files and state on a device.",
 		Params: []Param{
-			{Name: "name", Flag: "name", Schema: "string"},
-			{Name: "all", Flag: "all", Schema: "bool"},
+			{Name: "name", Flag: "name", Schema: "string", Help: "device name"},
+			{Name: "all", Flag: "all", Schema: "bool", Help: "clear every device"},
 		},
 		Run: func(env *Env, args map[string]string) error {
 			body := map[string]any{"name": args["name"]}
@@ -133,12 +140,17 @@ func init() {
 }
 
 func registerAdminDeviceToggle(action string) {
+	summary := "Disable a device so it cannot take leases."
+	if action == "enable" {
+		summary = "Enable a previously disabled device."
+	}
 	Register(Op{
-		Name: "admin.device." + action,
-		Use:  "admin device " + action,
+		Name:    "admin.device." + action,
+		Use:     "admin device " + action,
+		Summary: summary,
 		Params: []Param{
-			{Name: "name", Flag: "name", Schema: "string"},
-			{Name: "all", Flag: "all", Schema: "bool"},
+			{Name: "name", Flag: "name", Schema: "string", Help: "device name"},
+			{Name: "all", Flag: "all", Schema: "bool", Help: "apply to every device"},
 		},
 		Run: func(env *Env, args map[string]string) error {
 			body := map[string]any{"name": args["name"]}
