@@ -440,21 +440,23 @@ func TestHealthDrainingRevalidatedOnRecover(t *testing.T) {
 
 func TestPendingReclaimWithoutReasonQuarantines(t *testing.T) {
 	h := startGateway(t)
-	h.addDevice(t, "mac1")
-	if err := h.g.setDeviceStatus("mac1", proto.DeviceOnline, "1", "boot_test"); err != nil {
-		t.Fatal(err)
-	}
-	h.declareResources(t, "mac1", "echo")
+	nodeTok := h.addDevice(t, "mac1")
+	node := dialFakeNode(t, h, "mac1", nodeTok, map[string]string{"echo": "echo"})
 	a := h.createAgent(t, "mac1:echo")
 	leaseID := leaseIDFrom(t, acquireBody(t, h, a, map[string]any{"device": "mac1", "resource": "echo"}, http.StatusOK))
 	if _, err := h.g.db.Exec(`UPDATE leases SET reclaim_pending_at = ?, reclaim_reason = '' WHERE id = ?`, h.g.clock.Now().Unix(), leaseID); err != nil {
 		t.Fatal(err)
 	}
 
-	orders := h.g.reconcileOnHello("mac1", "boot_test")
-	if len(orders) != 0 {
-		t.Fatalf("missing reclaim reason must not dispatch a recovery instruction: %+v", orders)
+	if f := node.readFrame(t, "acquire grant"); f.Type != proto.WSLeaseUpdate {
+		t.Fatalf("frame=%+v want lease_update", f)
 	}
+
+	// 重连（同 boot）：reason 丢失的待回收不出帧，资源直接隔离。
+	_ = node.conn.Close(websocket.StatusGoingAway, "reconnect")
+	waitStatus(t, h, h.admin, "mac1", proto.DeviceOffline)
+	node2 := dialFakeNode(t, h, "mac1", nodeTok, map[string]string{"echo": "echo"})
+	node2.expectSilence(t, "missing reclaim reason must not dispatch a recovery instruction")
 	assertResourceQuarantined(t, h, "mac1", "echo")
 
 	h.g.applyReclaimResult(proto.WSMessage{
@@ -473,9 +475,14 @@ func TestPendingReclaimWithoutReasonQuarantines(t *testing.T) {
 	if _, err := h.g.db.Exec(`UPDATE leases SET reclaim_reason = ? WHERE id = ?`, proto.ReclaimExpired, leaseID); err != nil {
 		t.Fatal(err)
 	}
-	orders = h.g.reconcileOnHello("mac1", "boot_test")
-	if len(orders) != 1 || len(orders[0].LeaseResources) != 1 || orders[0].LeaseResources[0] != "echo" {
-		t.Fatalf("reconciled reclaim=%+v want lease_resources=[echo]", orders)
+	// reason 补上后再重连：hello 补发回收帧，LeaseResources 携带全部资源。
+	_ = node2.conn.Close(websocket.StatusGoingAway, "reconnect")
+	waitStatus(t, h, h.admin, "mac1", proto.DeviceOffline)
+	node3 := dialFakeNode(t, h, "mac1", nodeTok, map[string]string{"echo": "echo"})
+	frame := node3.readFrame(t, "hello resumed reclaim")
+	if frame.Type != proto.WSReclaim || frame.LeaseID != leaseID || frame.Reason != proto.ReclaimExpired ||
+		len(frame.LeaseResources) != 1 || frame.LeaseResources[0] != "echo" {
+		t.Fatalf("reconciled reclaim=%+v want reclaim for %s reason=%s lease_resources=[echo]", frame, leaseID, proto.ReclaimExpired)
 	}
 }
 
