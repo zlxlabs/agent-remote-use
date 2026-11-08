@@ -176,3 +176,37 @@ func TestDeviceClearReportsSkippedWhenDispatchWriteFails(t *testing.T) {
 		t.Fatal("in-flight registration left behind after failed clear dispatch")
 	}
 }
+
+func TestDeviceClearRemovesQuarantineFromStatus(t *testing.T) {
+	h := startGateway(t)
+	startNode(t, h, "mac1")
+	waitStatus(t, h, h.admin, "mac1", proto.DeviceOnline)
+	if err := h.g.writeQuarantined("mac1", "echo", quarantineReclaimFailed, "lse_x", "cleanup failed", false); err != nil {
+		t.Fatal(err)
+	}
+	raw := h.do(t, h.admin, "GET", "/v1/status", nil, http.StatusOK)
+	row := statusResourceJSON(t, raw, "mac1", "echo")
+	if row["state"] != lease.StateQuarantined || row["reason"] != quarantineReclaimFailed {
+		t.Fatalf("before clear row=%v body=%s", row, raw)
+	}
+	h.do(t, h.admin, "POST", "/v1/admin/devices/clear", map[string]any{"name": "mac1"}, http.StatusOK)
+	waitResourceClean(t, h, "mac1", "echo")
+	raw = h.do(t, h.admin, "GET", "/v1/status", nil, http.StatusOK)
+	var out map[string]any
+	if err := json.Unmarshal(raw, &out); err != nil {
+		t.Fatal(err)
+	}
+	devices, _ := out["devices"].([]any)
+	for _, d := range devices {
+		dm, _ := d.(map[string]any)
+		if dm["name"] != "mac1" {
+			continue
+		}
+		for _, r := range dm["resources"].([]any) {
+			rm, _ := r.(map[string]any)
+			if rm["resource"] == "echo" {
+				t.Fatalf("cleared echo still in status: %s", raw)
+			}
+		}
+	}
+}
