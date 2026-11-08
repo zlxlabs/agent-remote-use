@@ -24,7 +24,7 @@ func TestDeviceToolsAndCallsUsePerDeviceDeclarations(t *testing.T) {
 	declB := proto.AdapterDecl{Name: "test-adapter-b", Resource: "browser:webbridge:*", Actions: []proto.ActionDecl{
 		{Name: "beta", Capability: "ui", FileFields: proto.FileFieldDecl{Output: []string{"result_b"}}},
 		{Name: "shared", Capability: "ui"},
-		{Name: "long", Capability: "ui"},
+		{Name: "long", Capability: "ui", AuditPlainFields: []string{"argv"}},
 	}}
 	h.g.decls = append(h.g.decls, declA, declB)
 	nodeA := h.addDevice(t, "device-a")
@@ -92,12 +92,36 @@ func TestDeviceToolsAndCallsUsePerDeviceDeclarations(t *testing.T) {
 	}
 	secretParams := json.RawMessage(`{"argv":["run"],"secrets":{"key":"sensitive"}}`)
 	masked, err := h.g.auditParams("device-a", "browser:webbridge:work", "long", secretParams)
-	if err != nil || strings.Contains(masked, "sensitive") {
+	if err != nil || strings.Contains(masked, "sensitive") || strings.Contains(masked, `"run"`) {
 		t.Fatalf("device-a exec audit was not masked: err=%v params=%s", err, masked)
 	}
-	plain, err := h.g.auditParams("device-b", "browser:webbridge:work", "long", secretParams)
-	if err != nil || plain != string(secretParams) {
-		t.Fatalf("device-b ui audit changed: err=%v params=%s", err, plain)
+	var deviceAFields map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(masked), &deviceAFields); err != nil {
+		t.Fatalf("decode device-a audit params: %v: %s", err, masked)
+	}
+	var deviceAArgv string
+	if err := json.Unmarshal(deviceAFields["argv"], &deviceAArgv); err != nil || !strings.HasPrefix(deviceAArgv, "hmac:") {
+		t.Fatalf("device-a argv audit value=%q err=%v, want HMAC", deviceAArgv, err)
+	}
+	var deviceASecrets map[string]string
+	if err := json.Unmarshal(deviceAFields["secrets"], &deviceASecrets); err != nil || len(deviceASecrets) != 1 || !strings.HasPrefix(deviceASecrets["key"], "hmac:") {
+		t.Fatalf("device-a secrets audit values=%v err=%v, want per-value HMAC", deviceASecrets, err)
+	}
+	deviceB, err := h.g.auditParams("device-b", "browser:webbridge:work", "long", secretParams)
+	if err != nil || strings.Contains(deviceB, "sensitive") {
+		t.Fatalf("device-b UI audit did not honor its whitelist: err=%v params=%s", err, deviceB)
+	}
+	var deviceBFields map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(deviceB), &deviceBFields); err != nil {
+		t.Fatalf("decode device-b audit params: %v: %s", err, deviceB)
+	}
+	var deviceBArgv []string
+	if err := json.Unmarshal(deviceBFields["argv"], &deviceBArgv); err != nil || len(deviceBArgv) != 1 || deviceBArgv[0] != "run" {
+		t.Fatalf("device-b whitelisted argv=%v err=%v, want [run]", deviceBArgv, err)
+	}
+	var deviceBSecret string
+	if err := json.Unmarshal(deviceBFields["secrets"], &deviceBSecret); err != nil || !strings.HasPrefix(deviceBSecret, "hmac:") {
+		t.Fatalf("device-b non-whitelisted secrets audit value=%q err=%v, want HMAC", deviceBSecret, err)
 	}
 }
 
