@@ -58,7 +58,7 @@ Set-Content -LiteralPath $runScript -Value $startScript -Encoding UTF8
 
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent().Name
 $taskName = 'aru-node'
-$taskAction = New-ScheduledTaskAction -Execute (Join-Path $PSHOME 'powershell.exe') -Argument "-NoProfile -ExecutionPolicy Bypass -File `"$runScript`""
+$taskAction = New-ScheduledTaskAction -Execute (Join-Path $PSHOME 'powershell.exe') -Argument "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$runScript`""
 $taskTrigger = New-ScheduledTaskTrigger -AtLogOn -User $identity
 $taskPrincipal = New-ScheduledTaskPrincipal -UserId $identity -LogonType Interactive -RunLevel Limited
 $s = New-ScheduledTaskSettingsSet
