@@ -6,7 +6,9 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -139,4 +141,73 @@ func TestCoerceArgsFillsARULease(t *testing.T) {
 	if re == nil {
 		t.Fatal("missing lease without ARU_LEASE must fail")
 	}
+}
+
+func TestRunCLIHelpOmitsEnvSentinels(t *testing.T) {
+	const tokenSentinel = "sentinel-token-88"
+	const gatewaySentinel = "http://sentinel-gw-88:1"
+	t.Setenv("ARU_TOKEN", tokenSentinel)
+	t.Setenv("ARU_GATEWAY", gatewaySentinel)
+
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := os.Stderr
+	os.Stderr = w
+	code := RunCLI([]string{"admin", "token", "create", "--help"})
+	_ = w.Close()
+	os.Stderr = old
+	out, err := io.ReadAll(r)
+	_ = r.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stderr := string(out)
+	if code != 2 {
+		t.Fatalf("help exit=%d want 2, stderr=%q", code, stderr)
+	}
+	if strings.Contains(stderr, tokenSentinel) || strings.Contains(stderr, gatewaySentinel) {
+		t.Fatalf("help leaked env sentinel, stderr=%q", stderr)
+	}
+	if !strings.Contains(stderr, "-token") || !strings.Contains(stderr, "-gateway") {
+		t.Fatalf("help missing flags, stderr=%q", stderr)
+	}
+}
+
+func TestRunCLITokenFromEnv(t *testing.T) {
+	const sentinel = "sentinel-token-88"
+	t.Setenv("ARU_TOKEN", sentinel)
+	got := runCLIListAgainstGateway(t, nil)
+	if got != "Bearer "+sentinel {
+		t.Fatalf("authorization=%q", got)
+	}
+}
+
+func TestRunCLITokenFlagOverridesEnv(t *testing.T) {
+	t.Setenv("ARU_TOKEN", "sentinel-token-88")
+	got := runCLIListAgainstGateway(t, []string{"--token", "explicit-token-88"})
+	if got != "Bearer explicit-token-88" {
+		t.Fatalf("authorization=%q", got)
+	}
+}
+
+func runCLIListAgainstGateway(t *testing.T, extra []string) string {
+	t.Helper()
+	var gotAuth string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth = r.Header.Get("Authorization")
+		if r.Method != http.MethodGet || r.URL.Path != "/v1/admin/tokens" {
+			t.Errorf("request=%s %s", r.Method, r.URL.Path)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"tokens":[]}`))
+	}))
+	defer server.Close()
+	t.Setenv("ARU_GATEWAY", server.URL)
+	args := append([]string{"admin", "token", "list"}, extra...)
+	if code := RunCLI(args); code != 0 {
+		t.Fatalf("exit=%d", code)
+	}
+	return gotAuth
 }
