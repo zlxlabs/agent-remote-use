@@ -1,0 +1,69 @@
+# Changelog
+
+All notable changes to this project are documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+The project is in an alpha, pre-release state; there are no stable releases yet.
+
+## [Unreleased]
+
+### Added
+
+- Single `aru` binary with three run modes: gateway, node, and client
+  (CLI plus MCP). The gateway covers authentication, leases,
+  forwarding, file transfer, and audit.
+- Leases with read-write-lock mutual exclusion: a desktop lease is
+  exclusive per device session, browser profiles can run in parallel,
+  multi-resource requests are atomic, TTL renewal counts every call,
+  and a hard lifetime cap survives gateway downtime.
+- Lease waiting queues: `aru lease acquire --wait` keeps one queue
+  entry across all candidate devices with strict arrival-order
+  fairness within candidates (#45).
+- File channel: SHA-256-verified uploads, `aru-file:<id>` placeholders
+  so literal paths never reach upstream tools, result-file retrieval,
+  and per-lease evidence export.
+- Desktop adapter for `agent-desktop`, plus an optional `cua-driver`
+  backend exposed as a separate `desktop:cua` resource that coexists
+  with, and is mutually exclusive against, the plain desktop resource.
+- Browser profile adapters for WebBridge and ego, each able to split
+  one profile into N single-holder slot resources sharing one
+  instance.
+- `exec` adapter for running processes on a device, disabled by
+  default: it requires both the node's `--allow-exec` flag and the
+  agent token's `exec` capability.
+- Per-resource reclaim with draining and quarantined states, health
+  checks, and admin recovery via `aru admin device clear`.
+- Deployment assets: Linux systemd gateway unit, Docker compose
+  example, release binaries for six OS/arch platforms with
+  `SHA256SUMS`, Windows and macOS node install scripts, and an agent
+  skill for CLI usage.
+
+### Changed
+
+- Protocol version 4: reclaim and clear receipts carry an operation
+  identity. The gateway and node must be upgraded as a pair; a node
+  on a mismatched protocol version is rejected and its device shows
+  `version_mismatch` instead of serving calls.
+- Adapter declarations are resolved per device, so different devices
+  can serve different resources for the same adapter (#49).
+
+### Fixed
+
+- The gateway resumes pending reclaims when a device returns online,
+  instead of only when the node reconnects (#80).
+- The Windows node is supervised by a restart loop in `run-node.ps1`
+  with a fixed 5-second restart delay (#81).
+- `aru admin device clear` finishes the original reclaim of leases
+  the gateway already marked as ended (#35).
+- Call identity for deduplication is a keyed HMAC of the raw
+  parameters and no longer depends on audit masking (#50).
+- `result_file` references are bound to their call, and all call
+  response paths (first response, duplicate submission, `aru call
+  result`) are projected from a single place (#15).
+- `exec` reports `stdio_truncated` when output pipes are force-closed,
+  and process cleanup is owned by a single lease lifecycle (#15, #39).
+- Tokens grant only resources the node actually declared (#17).
+- A desktop liveness failure no longer blocks browser resources on
+  the same device.
