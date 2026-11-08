@@ -367,6 +367,7 @@ func TestWindowsNodeInstallerContract(t *testing.T) {
 		"Join-Path $binDir 'agent-desktop-win32-x64.exe'",
 		"2>&1",
 		"Start-ScheduledTask -TaskName $taskName",
+		"-WindowStyle Hidden -File",
 		"[System.IO.File]::ReadAllText($config.TokenFile)",
 		"Remove-Item -LiteralPath $config.TokenFile -Force",
 		"ConvertFrom-SecureString $secureToken",
