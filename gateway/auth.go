@@ -234,6 +234,7 @@ func (g *Gateway) revokeToken(id string) error {
 
 // nodeTokenRevokedDisconnect 关闭仍持有该节点令牌的在线 WebSocket。
 // 失败可见性：node_token_revoked_disconnect
+// 锁顺序：调用方先提交 DB，再在本函数里取 g.mu 查 conns，放锁后 close（不握 g.mu 等握手）。
 func (g *Gateway) nodeTokenRevokedDisconnect(device, tokenID string) {
 	if device == "" || tokenID == "" {
 		return
@@ -245,6 +246,24 @@ func (g *Gateway) nodeTokenRevokedDisconnect(device, tokenID string) {
 	if s != nil && s.tokenID == tokenID {
 		s.close("token revoked")
 	}
+}
+
+// nodeTokenCurrent 报告 tokenID 未吊销且仍是 device 的当前节点令牌。
+// 与 conns 登记配对时由调用方持有 g.mu。
+func (g *Gateway) nodeTokenCurrent(tokenID, device string) (bool, error) {
+	var revoked sql.NullInt64
+	var current string
+	err := g.db.QueryRow(
+		`SELECT t.revoked_at, d.node_token_id FROM tokens t JOIN devices d ON d.name = t.device WHERE t.id = ? AND d.name = ?`,
+		tokenID, device,
+	).Scan(&revoked, &current)
+	if err != nil {
+		if err == sql.ErrNoRows {
+			return false, nil
+		}
+		return false, err
+	}
+	return !revoked.Valid && current == tokenID, nil
 }
 
 func (g *Gateway) hasResourceGrant(tokenID, device, resource string) (bool, error) {

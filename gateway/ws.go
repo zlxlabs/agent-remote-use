@@ -12,6 +12,12 @@ import (
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
 
+// 测试暂停点：鉴权已过、尚未写入 g.conns。生产路径保持 nil。
+var (
+	testWSRegisterEntered chan struct{}
+	testWSRegisterHold    chan struct{}
+)
+
 type wsSession struct {
 	mu           sync.Mutex
 	conn         *websocket.Conn
@@ -168,7 +174,25 @@ func (g *Gateway) handleWS(w http.ResponseWriter, r *http.Request) {
 		proto.Log("-", "-", id.device, "status: "+err.Error())
 		return
 	}
+	if testWSRegisterHold != nil {
+		if testWSRegisterEntered != nil {
+			testWSRegisterEntered <- struct{}{}
+		}
+		<-testWSRegisterHold
+	}
 	g.mu.Lock()
+	current, err := g.nodeTokenCurrent(id.tokenID, id.device)
+	if err != nil {
+		g.mu.Unlock()
+		proto.Log("-", "-", id.device, "ws register token check: "+err.Error())
+		return
+	}
+	if !current {
+		g.mu.Unlock()
+		_ = conn.Close(websocket.StatusPolicyViolation, "token revoked")
+		_ = g.markOffline(id.device)
+		return
+	}
 	old := g.conns[id.device]
 	if old != nil {
 		sess.gen = old.gen + 1
