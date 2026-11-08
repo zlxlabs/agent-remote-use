@@ -100,6 +100,7 @@ func (g *Gateway) sweepExpiredNow() {
 	if err != nil {
 		g.mu.Unlock()
 		proto.Log("-", "-", "-", "sweep expired: "+err.Error())
+		g.retentionSweep(now)
 		return
 	}
 	type leasePush struct {
@@ -123,6 +124,7 @@ func (g *Gateway) sweepExpiredNow() {
 			proto.Log("-", l.ID, l.Device, "lease expired, pending reclaim")
 		}
 	}
+	g.retentionSweep(now)
 }
 
 // startSweeper 周期标记过期租约；与心跳同一个周期即可（5 秒粒度足够）。
