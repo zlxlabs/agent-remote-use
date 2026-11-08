@@ -24,7 +24,7 @@ var Declaration = proto.AdapterDecl{
 		{Name: "list_tabs", Capability: "ui", InputSchema: emptyInputSchema()},
 		{Name: "screenshot", Capability: "ui", InputSchema: emptyInputSchema(), FileFields: proto.FileFieldDecl{Output: []string{"path"}}},
 		{Name: "save_as_pdf", Capability: "ui", InputSchema: emptyInputSchema(), FileFields: proto.FileFieldDecl{Output: []string{"path"}}},
-		{Name: "upload", Capability: "ui", InputSchema: webInputSchema(map[string]any{"files": map[string]any{"type": "array", "items": map[string]any{"type": "string"}}}, nil), FileFields: proto.FileFieldDecl{Input: []string{"files"}}, AuditPlainFields: []string{"files"}},
+		{Name: "upload", Capability: "ui", InputSchema: webInputSchema(map[string]any{"files": map[string]any{"type": "array", "items": map[string]any{"type": "string"}}}, nil), FileFields: proto.FileFieldDecl{Input: []string{"files"}}},
 		{Name: "evaluate", Capability: "raw", InputSchema: emptyInputSchema(), Abortable: true},
 		{Name: "wait", Capability: "ui", InputSchema: emptyInputSchema(), Abortable: true},
 		{Name: "close_session", Capability: "ui", InputSchema: emptyInputSchema()},

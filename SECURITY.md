@@ -57,6 +57,6 @@ model:
 - **Audit records do not store raw tool parameters.** Every top-level
   call parameter is stored as a keyed HMAC (`gateway/capability.go`
   `auditParams`) unless the adapter action lists it in
-  `AuditPlainFields`. Nested values follow that top-level field; there
-  is no recursive whitelist. `exec` keeps `argv` in plaintext and
-  HMAC-masks each `secrets` value.
+  `AuditPlainFields` or `FileFields`. Nested values follow that
+  top-level field; there is no recursive whitelist. `exec` keeps
+  `argv` in plaintext and HMAC-masks each `secrets` value.

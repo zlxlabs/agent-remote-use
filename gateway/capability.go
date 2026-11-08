@@ -105,8 +105,10 @@ func (g *Gateway) callTimeoutFor(device, resource, tool string) (time.Duration, 
 // auditSecretKey 返回审计 HMAC 密钥（Open 时加载或生成，见 gateway.go）。
 func (g *Gateway) auditSecretKey() []byte { return g.auditKey }
 
-// auditParams HMAC-masks every top-level param not listed in AuditPlainFields.
-// exec secrets are still masked value-by-value; argv stays plaintext via the whitelist.
+// auditParams HMAC-masks every top-level param not listed in AuditPlainFields
+// or FileFields. File refs stay plaintext so evidence can recover aru-file:<id>
+// from stored params. exec secrets are still masked value-by-value; argv stays
+// plaintext via the whitelist.
 func (g *Gateway) auditParams(device, resource, tool string, params json.RawMessage) (string, error) {
 	if len(params) == 0 || string(params) == "null" {
 		return string(params), nil
@@ -116,7 +118,9 @@ func (g *Gateway) auditParams(device, resource, tool string, params json.RawMess
 	if decl, ok := g.declarationFor(device, resource); ok {
 		for _, action := range decl.Actions {
 			if action.Name == tool {
-				plainFields = action.AuditPlainFields
+				plainFields = append(plainFields, action.AuditPlainFields...)
+				plainFields = append(plainFields, action.FileFields.Input...)
+				plainFields = append(plainFields, action.FileFields.Output...)
 				break
 			}
 		}
