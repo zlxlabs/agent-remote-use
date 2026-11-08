@@ -32,7 +32,7 @@ func (a *desktopScreenshotOutput) Invoke(_ string, _ []byte) ([]byte, error) {
 func (*desktopScreenshotOutput) Decl() proto.AdapterDecl {
 	return proto.AdapterDecl{
 		Name:     "desktop",
-		Resource: "desktop",
+		Resource: "desktop:agent-desktop",
 		Actions: []proto.ActionDecl{{
 			Name:       "screenshot",
 			Capability: "ui",
@@ -54,18 +54,18 @@ func TestFinishUploadsPathUnderDataAndReplacesIt(t *testing.T) {
 		Token:      "node-token",
 		Device:     "mac1",
 		DataDir:    t.TempDir(),
-		Adapters:   map[string]Invoker{"desktop": adapter},
+		Adapters:   map[string]Invoker{"desktop:agent-desktop": adapter},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	n.mu.Lock()
-	n.leases["L1"] = &leaseEntry{wire: proto.LeaseWire{ID: "L1", Device: "mac1", Resource: "desktop"}}
+	n.leases["L1"] = &leaseEntry{wire: proto.LeaseWire{ID: "L1", Device: "mac1", Resource: "desktop:agent-desktop"}}
 	n.mu.Unlock()
 
 	resp := n.handleCall(proto.WSMessage{
 		Type: "call", CallID: "c_screenshot", DispatchID: "d_screenshot",
-		LeaseID: "L1", Device: "mac1", Resource: "desktop", Tool: "screenshot",
+		LeaseID: "L1", Device: "mac1", Resource: "desktop:agent-desktop", Tool: "screenshot",
 		Params: json.RawMessage(`{"window-id":"synthetic-window"}`),
 	})
 	if resp.Status != proto.CallSucceeded {

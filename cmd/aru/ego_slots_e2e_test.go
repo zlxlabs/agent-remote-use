@@ -27,7 +27,7 @@ func startEgoSlotsNode(t *testing.T) (gwURL, admin, agent, spaces, stdinLog, app
 	gw := exec.Command(aruBin, "gateway", "run", "--listen", "127.0.0.1:0", "--data-dir", dir)
 	gwURL = "http://" + startAndWait(t, gw, "listening on ")
 	device := mustDeviceToken(t, gwURL, admin, "mac1")
-	agent = mustAgentToken(t, gwURL, admin, "u1", "mac1:browser:work,mac1:browser:work#1,mac1:browser:work#2", "exec")
+	agent = mustAgentToken(t, gwURL, admin, "u1", "mac1:browser:ego:work,mac1:browser:ego:work#1,mac1:browser:ego:work#2", "exec")
 
 	app, err := filepath.Abs("../../adapter/ego/testdata/fake_app.sh")
 	must(t, err)
@@ -65,18 +65,18 @@ func startEgoSlotsNode(t *testing.T) (gwURL, admin, agent, spaces, stdinLog, app
 
 func TestE2EEgoSlotsTwoLeasesShareOneInstance(t *testing.T) {
 	gwURL, _, agent, spaces, stdinLog, appArgv, profileDir := startEgoSlotsNode(t)
-	for _, resource := range []string{"browser:work#1", "browser:work#2"} {
+	for _, resource := range []string{"browser:ego:work#1", "browser:ego:work#2"} {
 		tools := runCLI(t, aruBin, "device", "tools", "--device", "mac1", "--resource", resource, "--gateway", gwURL, "--token", agent)
 		if !strings.Contains(string(tools), `"adapter":"ego"`) {
 			t.Fatalf("tools %s=%s", resource, tools)
 		}
 	}
-	missing := runExpectFail(t, aruBin, "device", "tools", "--device", "mac1", "--resource", "browser:work", "--gateway", gwURL, "--token", agent)
+	missing := runExpectFail(t, aruBin, "device", "tools", "--device", "mac1", "--resource", "browser:ego:work", "--gateway", gwURL, "--token", agent)
 	if !strings.Contains(string(missing), "NOT_FOUND") {
-		t.Fatalf("slots=2 tools browser:work=%s want NOT_FOUND", missing)
+		t.Fatalf("slots=2 tools browser:ego:work=%s want NOT_FOUND", missing)
 	}
-	lease1 := acquireSlotLease(t, gwURL, agent, "work#1")
-	lease2 := acquireSlotLease(t, gwURL, agent, "work#2")
+	lease1 := acquireSlotLease(t, gwURL, agent, "ego:work#1")
+	lease2 := acquireSlotLease(t, gwURL, agent, "ego:work#2")
 	var wg sync.WaitGroup
 	errs := make(chan string, 2)
 	call := func(id, lease, resource, script string) {
@@ -91,8 +91,8 @@ func TestE2EEgoSlotsTwoLeasesShareOneInstance(t *testing.T) {
 			}
 		}()
 	}
-	call("c_slot1", lease1, "browser:work#1", "console.log('slot1')")
-	call("c_slot2", lease2, "browser:work#2", "console.log('slot2')")
+	call("c_slot1", lease1, "browser:ego:work#1", "console.log('slot1')")
+	call("c_slot2", lease2, "browser:ego:work#2", "console.log('slot2')")
 	wg.Wait()
 	close(errs)
 	for msg := range errs {
@@ -124,9 +124,9 @@ func TestE2EEgoSlotsTwoLeasesShareOneInstance(t *testing.T) {
 
 func TestE2EEgoSlotsTimeoutKeepsInstanceAndExitQuarantinesAll(t *testing.T) {
 	gwURL, admin, agent, _, _, appArgv, profileDir := startEgoSlotsNode(t)
-	lease1 := acquireSlotLease(t, gwURL, agent, "work#1")
-	lease2 := acquireSlotLease(t, gwURL, agent, "work#2")
-	timeoutRaw := runCLI(t, aruBin, "call", "--lease", lease1, "--resource", "browser:work#1",
+	lease1 := acquireSlotLease(t, gwURL, agent, "ego:work#1")
+	lease2 := acquireSlotLease(t, gwURL, agent, "ego:work#2")
+	timeoutRaw := runCLI(t, aruBin, "call", "--lease", lease1, "--resource", "browser:ego:work#1",
 		"--tool", "run_script", "--params", `{"script":"RUN_HANG","timeout_seconds":1}`, "--call-id", "c_slot1_timeout",
 		"--gateway", gwURL, "--token", agent)
 	var timed struct {
@@ -138,7 +138,7 @@ func TestE2EEgoSlotsTimeoutKeepsInstanceAndExitQuarantinesAll(t *testing.T) {
 		t.Fatalf("timeout call=%s err=%v", timeoutRaw, err)
 	}
 	// 超时只终止本次客户端：实例仍在，另一槽照常成功。
-	okRaw := runCLI(t, aruBin, "call", "--lease", lease2, "--resource", "browser:work#2",
+	okRaw := runCLI(t, aruBin, "call", "--lease", lease2, "--resource", "browser:ego:work#2",
 		"--tool", "run_script", "--params", `{"script":"console.log('still-ok')"}`, "--call-id", "c_slot2_after_timeout",
 		"--gateway", gwURL, "--token", agent)
 	if !strings.Contains(string(okRaw), `"status":"SUCCEEDED"`) {
@@ -151,8 +151,8 @@ func TestE2EEgoSlotsTimeoutKeepsInstanceAndExitQuarantinesAll(t *testing.T) {
 	}
 	// 实例意外退出：两个租约都按各自槽资源收到丢失通知。
 	must(t, syscall.Kill(pid, syscall.SIGKILL))
-	waitWebBridgeResourceState(t, gwURL, admin, "mac1", "browser:work#1", "quarantined")
-	waitWebBridgeResourceState(t, gwURL, admin, "mac1", "browser:work#2", "quarantined")
+	waitWebBridgeResourceState(t, gwURL, admin, "mac1", "browser:ego:work#1", "quarantined")
+	waitWebBridgeResourceState(t, gwURL, admin, "mac1", "browser:ego:work#2", "quarantined")
 	assertSingleInstanceArgv(t, appArgv, profileDir)
 }
 

@@ -19,8 +19,8 @@ import (
 var aruBin string
 
 // fakeDesktopBin 写一个只应答 list-windows 的假 agent-desktop（响应形状
-// 与真实上游一致）：节点 --desktop-bin 挂上后 hello 才声明 desktop，
-// 授予谓词才放行 desktop 资源（#17）。不被真实调用，仅做互斥锁。
+// 与真实上游一致）：节点 --desktop-bin 挂上后 hello 才声明 desktop:agent-desktop，
+// 授予谓词才放行该资源（#17）。不被真实调用，仅做互斥锁。
 func fakeDesktopBin(t *testing.T) string {
 	t.Helper()
 	bin := filepath.Join(t.TempDir(), "agent-desktop")
@@ -34,7 +34,7 @@ func fakeDesktopBin(t *testing.T) string {
 }
 
 // writeWebbridgeProfiles 写 webbridge.json（上游为仓内 fake_webbridge），
-// 让节点 hello 声明 browser:<name> 资源（#17 授予谓词消费真实声明）。
+// 让节点 hello 声明 browser:webbridge:<name> 资源（#17 授予谓词消费真实声明）。
 func writeWebbridgeProfiles(t *testing.T, nodeDir string, names ...string) {
 	t.Helper()
 	fake := filepath.Join(t.TempDir(), "fake-webbridge")
@@ -114,7 +114,7 @@ func TestE2EAcquireCallRelease(t *testing.T) {
 	startAndWait(t, nd, "connected boot_id=")
 	waitCLIStatus(t, gwURL, admin, "mac1", "online")
 
-	outside, outsideErr := exec.Command(aruBin, "lease", "acquire", "--device", "mac1", "--resource", "desktop", "--gateway", gwURL, "--token", agentOut.Token).CombinedOutput()
+	outside, outsideErr := exec.Command(aruBin, "lease", "acquire", "--device", "mac1", "--resource", "desktop:agent-desktop", "--gateway", gwURL, "--token", agentOut.Token).CombinedOutput()
 	if outsideErr == nil || !bytes.Contains(outside, []byte("UNAUTHORIZED")) {
 		t.Fatalf("outside-whitelist acquire err=%v output=%s", outsideErr, outside)
 	}

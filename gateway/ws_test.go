@@ -51,7 +51,7 @@ func TestProtocolVersionMismatch(t *testing.T) {
 
 func TestWSHelloRejectsUnknownOrMismatchedResourceAdapter(t *testing.T) {
 	for _, mapping := range []map[string]string{
-		{"browser:work": "missing"}, {"desktop": "webbridge"},
+		{"browser:webbridge:work": "missing"}, {"desktop:agent-desktop": "webbridge"},
 	} {
 		h := startGateway(t)
 		nodeTok := h.addDevice(t, "mac1")

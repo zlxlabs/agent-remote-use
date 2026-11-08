@@ -155,10 +155,7 @@ func resourceAdaptersOf(inv map[string]Invoker) map[string]string {
 }
 
 func declarationMatchesResource(declared, resource string) bool {
-	if declared == resource {
-		return true
-	}
-	return declared == "browser:*" && lease.IsBrowser(resource)
+	return lease.DeclarationMatches(declared, resource)
 }
 
 func sortedInvokerNames(inv map[string]Invoker) []string {

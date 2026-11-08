@@ -15,8 +15,8 @@ import (
 func TestNodeArtifactPutRevalidatesLeaseBeforeInsert(t *testing.T) {
 	h := startGateway(t)
 	nodeTok := h.addDevice(t, "mac1")
-	agent := h.createAgent(t, "mac1:desktop")
-	l := h.insertLeaseForToken(t, agent, "mac1", "desktop")
+	agent := h.createAgent(t, "mac1:desktop:agent-desktop")
+	l := h.insertLeaseForToken(t, agent, "mac1", "desktop:agent-desktop")
 	nodeID, err := h.g.lookupToken(nodeTok)
 	if err != nil {
 		t.Fatal(err)
@@ -41,7 +41,7 @@ func TestNodeArtifactPutRevalidatesLeaseBeforeInsert(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	out, _, err := lease.ReleaseResource(now, l2, "desktop")
+	out, _, err := lease.ReleaseResource(now, l2, "desktop:agent-desktop")
 	if err != nil {
 		t.Fatal(err)
 	}

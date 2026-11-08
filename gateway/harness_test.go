@@ -138,7 +138,7 @@ func (h *harness) declareResources(t *testing.T, device string, resources ...str
 	declared := make(map[string]string, len(resources))
 	for _, r := range resources {
 		switch {
-		case r == "desktop":
+		case r == lease.ResourceDesktop:
 			declared[r] = "desktop"
 		case r == "desktop:cua":
 			declared[r] = "cua"
@@ -146,7 +146,9 @@ func (h *harness) declareResources(t *testing.T, device string, resources ...str
 			declared[r] = "exec"
 		case r == "echo":
 			declared[r] = "echo"
-		case lease.IsBrowser(r):
+		case strings.HasPrefix(r, "browser:ego:"):
+			declared[r] = "ego"
+		case strings.HasPrefix(r, "browser:webbridge:"):
 			declared[r] = "webbridge"
 		default:
 			t.Fatalf("declareResources: no declared adapter for resource %q", r)

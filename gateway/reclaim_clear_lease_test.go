@@ -34,12 +34,12 @@ func (f *fakeNodeConn) readRawFrame(t *testing.T, desc string) []byte {
 func TestClearDispatchGroupsTargetsByLease(t *testing.T) {
 	h := startGateway(t)
 	token := h.addDevice(t, "mac1")
-	node := dialFakeNode(t, h, "mac1", token, map[string]string{"echo": "echo", "browser:work": "webbridge"})
-	agent := h.createAgent(t, "mac1:echo", "mac1:browser:work")
+	node := dialFakeNode(t, h, "mac1", token, map[string]string{"echo": "echo", "browser:webbridge:work": "webbridge"})
+	agent := h.createAgent(t, "mac1:echo", "mac1:browser:webbridge:work")
 
-	// 租约 A：持有 browser:work，真实走一遍申请→归还（released_at 落库，已结束）。
+	// 租约 A：持有 browser:webbridge:work，真实走一遍申请→归还（released_at 落库，已结束）。
 	leaseA := leaseIDFrom(t, acquireBody(t, h, agent, map[string]any{
-		"device": "mac1", "resource": "browser:work", "ttl_seconds": 300,
+		"device": "mac1", "resource": "browser:webbridge:work", "ttl_seconds": 300,
 	}, http.StatusOK))
 	node.readFrame(t, "lease A grant")
 	// 租约 B：持有 echo，保持活跃（部分归还语义：租约仍有活跃资源）。
@@ -58,20 +58,20 @@ func TestClearDispatchGroupsTargetsByLease(t *testing.T) {
 		Type: proto.WSReclaimResult, Op: proto.ReclaimRelease, LeaseID: leaseA,
 		Device: "mac1", Status: proto.ReclaimOK, ReclaimID: reclaim.ReclaimID,
 	})
-	waitResourceClean(t, h, "mac1", "browser:work")
+	waitResourceClean(t, h, "mac1", "browser:webbridge:work")
 	// 登记解除是 clear 可下发的闸：等它撤销，避免与状态写库竞态误判在飞。
 	waitFor(t, "lease A reclaim registration released", func() bool {
 		h.g.mu.Lock()
 		defer h.g.mu.Unlock()
-		_, busy := h.g.reclaimInFlight["mac1"]["browser:work"]
+		_, busy := h.g.reclaimInFlight["mac1"]["browser:webbridge:work"]
 		return !busy
 	})
 
 	// 三个隔离资源：
-	//   browser:work —— 最近持有者租约 A（已结束）→ lease_ended=true；
+	//   browser:webbridge:work —— 最近持有者租约 A（已结束）→ lease_ended=true；
 	//   echo         —— 最近持有者租约 B（活跃）→ lease_ended 缺省（false）；
 	//   desktop      —— 无任何租约持有过 → 无租约组，LeaseID 为空、不删目录。
-	for _, rc := range []string{"browser:work", "desktop", "echo"} {
+	for _, rc := range []string{"browser:webbridge:work", "desktop:agent-desktop", "echo"} {
 		if err := h.g.setResourceState("mac1", rc, lease.StateQuarantined); err != nil {
 			t.Fatal(err)
 		}
@@ -87,7 +87,7 @@ func TestClearDispatchGroupsTargetsByLease(t *testing.T) {
 	if err := json.Unmarshal(raw, &out); err != nil {
 		t.Fatal(err, string(raw))
 	}
-	if len(out.Pending) != 1 || !slices.Equal(out.Pending[0].Resources, []string{"browser:work", "desktop", "echo"}) {
+	if len(out.Pending) != 1 || !slices.Equal(out.Pending[0].Resources, []string{"browser:webbridge:work", "desktop:agent-desktop", "echo"}) {
 		t.Fatalf("clear pending=%+v, want one entry listing all three resources (%s)", out.Pending, raw)
 	}
 
@@ -118,8 +118,8 @@ func TestClearDispatchGroupsTargetsByLease(t *testing.T) {
 	if !aok || !bok || !nok {
 		t.Fatalf("frames must cover lease A (%s), lease B (%s) and the no-lease group: %v", leaseA, leaseB, rawFrames)
 	}
-	if !slices.Equal(a.Resources, []string{"browser:work"}) {
-		t.Fatalf("ended-lease group resources=%v, want [browser:work] only: %s", a.Resources, rawFrames[leaseA])
+	if !slices.Equal(a.Resources, []string{"browser:webbridge:work"}) {
+		t.Fatalf("ended-lease group resources=%v, want [browser:webbridge:work] only: %s", a.Resources, rawFrames[leaseA])
 	}
 	if !a.LeaseEnded || !bytes.Contains(rawFrames[leaseA], []byte(`"lease_ended":true`)) {
 		t.Fatalf("released lease must be dispatched with lease_ended=true, got %s", rawFrames[leaseA])
@@ -130,7 +130,7 @@ func TestClearDispatchGroupsTargetsByLease(t *testing.T) {
 	if b.LeaseEnded || bytes.Contains(rawFrames[leaseB], []byte(`"lease_ended":true`)) {
 		t.Fatalf("active lease must not carry lease_ended=true, got %s", rawFrames[leaseB])
 	}
-	if !slices.Equal(none.Resources, []string{"desktop"}) {
+	if !slices.Equal(none.Resources, []string{"desktop:agent-desktop"}) {
 		t.Fatalf("no-lease group resources=%v, want [desktop]: %s", none.Resources, rawFrames[""])
 	}
 	if none.LeaseEnded || bytes.Contains(rawFrames[""], []byte(`"lease_ended":true`)) {
@@ -156,7 +156,7 @@ func TestClearDispatchGroupsTargetsByLease(t *testing.T) {
 			Resources: f.Resources, Status: proto.ReclaimOK, ReclaimID: f.ReclaimID,
 		})
 	}
-	for _, rc := range []string{"browser:work", "desktop", "echo"} {
+	for _, rc := range []string{"browser:webbridge:work", "desktop:agent-desktop", "echo"} {
 		waitResourceClean(t, h, "mac1", rc)
 	}
 }

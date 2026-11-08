@@ -14,25 +14,31 @@ import (
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
 
-func TestEgoAttachesOnlyWithExecAndRejectsWebBridgeNameCollision(t *testing.T) {
+func TestEgoAttachesOnlyWithExecAndSharesProfileNameWithWebBridge(t *testing.T) {
 	dir := t.TempDir()
 	writeEgoNodeConfigs(t, dir, "ego-only", "work")
 	withoutExec, err := New(Config{GatewayURL: "http://127.0.0.1:1", Token: "t", Device: "mac1", DataDir: dir})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if declarer, ok := withoutExec.inv["browser:work"].(declSource); !ok || declarer.Decl().Name != "webbridge" {
-		t.Fatalf("exec-disabled WebBridge adapter=%T", withoutExec.inv["browser:work"])
+	if declarer, ok := withoutExec.inv["browser:webbridge:work"].(declSource); !ok || declarer.Decl().Name != "webbridge" {
+		t.Fatalf("exec-disabled WebBridge adapter=%T", withoutExec.inv["browser:webbridge:work"])
 	}
-	if _, ok := withoutExec.inv["browser:ego-only"]; ok {
+	if _, ok := withoutExec.inv["browser:ego:ego-only"]; ok {
 		t.Fatal("ego profile registered when exec is disabled")
 	}
 	writeEgoNodeConfigs(t, dir, "work", "work")
-	if _, err := New(Config{GatewayURL: "http://127.0.0.1:1", Token: "t", Device: "mac1", DataDir: dir}); err == nil {
-		t.Fatal("same-name profiles did not fail when ego exec is disabled")
+	same, err := New(Config{GatewayURL: "http://127.0.0.1:1", Token: "t", Device: "mac1", DataDir: dir, AllowExec: true})
+	if err != nil {
+		t.Fatal(err)
 	}
-	if _, err := New(Config{GatewayURL: "http://127.0.0.1:1", Token: "t", Device: "mac1", DataDir: dir, AllowExec: true}); err == nil {
-		t.Fatal("same-name ego and WebBridge profiles did not fail node startup")
+	web, ok := same.inv["browser:webbridge:work"].(declSource)
+	if !ok || web.Decl().Name != "webbridge" {
+		t.Fatalf("shared profile WebBridge adapter=%T", same.inv["browser:webbridge:work"])
+	}
+	egoSlot, ok := same.inv["browser:ego:work"].(declSource)
+	if !ok || egoSlot.Decl().Name != "ego" {
+		t.Fatalf("shared profile ego adapter=%T", same.inv["browser:ego:work"])
 	}
 }
 
@@ -60,15 +66,15 @@ func TestEgoRunScriptTraversesNodePipelineWithoutSessionInjection(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	adapter, ok := n.inv["browser:work"].(*ego.Slot)
+	adapter, ok := n.inv["browser:ego:work"].(*ego.Slot)
 	if !ok {
-		t.Fatalf("attached browser adapter=%T, want ego", n.inv["browser:work"])
+		t.Fatalf("attached browser adapter=%T, want ego", n.inv["browser:ego:work"])
 	}
 	n.applyLease(proto.WSMessage{Type: proto.WSLeaseUpdate, Op: "grant", Lease: &proto.LeaseWire{
-		ID: "L1", Device: "mac1", Resources: []string{"browser:work"}, RemainingSeconds: 60,
+		ID: "L1", Device: "mac1", Resources: []string{"browser:ego:work"}, RemainingSeconds: 60,
 	}})
 	got := n.handleCall(proto.WSMessage{
-		CallID: "call-ego", DispatchID: "dispatch-ego", LeaseID: "L1", Resource: "browser:work",
+		CallID: "call-ego", DispatchID: "dispatch-ego", LeaseID: "L1", Resource: "browser:ego:work",
 		Tool: "run_script", Params: json.RawMessage(`{"script":"console.log('node pipeline')","files":["aru-file:f_test"],"output":null}`),
 	})
 	if got.Status != proto.CallSucceeded {
@@ -95,13 +101,13 @@ func TestEgoRunScriptTraversesNodePipelineWithoutSessionInjection(t *testing.T) 
 		t.Fatalf("output result=%q err=%v raw=%s", result.Output, err, got.Result)
 	}
 	bad := n.handleCall(proto.WSMessage{
-		CallID: "call-ego-output-reject", DispatchID: "dispatch-ego-output-reject", LeaseID: "L1", Resource: "browser:work",
+		CallID: "call-ego-output-reject", DispatchID: "dispatch-ego-output-reject", LeaseID: "L1", Resource: "browser:ego:work",
 		Tool: "run_script", Params: json.RawMessage(`{"script":"do not run","output":"/tmp/agent-controlled"}`),
 	})
 	if bad.Status != proto.CallFailed || !strings.HasPrefix(bad.Error, proto.INVALID_FILE_REF) {
 		t.Fatalf("Agent-supplied output path was not rejected: %+v", bad)
 	}
-	if err := adapter.CleanupSession("L1", "browser:work"); err != nil {
+	if err := adapter.CleanupSession("L1", "browser:ego:work"); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -109,21 +115,21 @@ func TestEgoRunScriptTraversesNodePipelineWithoutSessionInjection(t *testing.T) 
 func TestEgoCleanupFailureQuarantinesBrowserResource(t *testing.T) {
 	n, err := New(Config{
 		GatewayURL: "http://127.0.0.1:1", Token: "t", Device: "mac1",
-		Adapters: map[string]Invoker{"browser:work": egoCleanupFailureInvoker{}},
+		Adapters: map[string]Invoker{"browser:ego:work": egoCleanupFailureInvoker{}},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	n.applyLease(proto.WSMessage{Type: proto.WSLeaseUpdate, Op: "grant", Lease: &proto.LeaseWire{
-		ID: "L1", Device: "mac1", Resources: []string{"browser:work"}, RemainingSeconds: 60,
+		ID: "L1", Device: "mac1", Resources: []string{"browser:ego:work"}, RemainingSeconds: 60,
 	}})
 	result := make(chan proto.WSMessage, 1)
 	n.runReclaim(proto.WSMessage{Type: proto.WSReclaim, LeaseID: "L1", Device: "mac1",
-		Resources: []string{"browser:work"}, Reason: proto.ReclaimRelease}, func(msg proto.WSMessage) error {
+		Resources: []string{"browser:ego:work"}, Reason: proto.ReclaimRelease}, func(msg proto.WSMessage) error {
 		result <- msg
 		return nil
 	})
-	if got := <-result; got.Status != proto.ReclaimOK || len(got.FailedResources) != 1 || got.FailedResources[0] != "browser:work" || !strings.Contains(got.Error, "cleanup failed") {
+	if got := <-result; got.Status != proto.ReclaimOK || len(got.FailedResources) != 1 || got.FailedResources[0] != "browser:ego:work" || !strings.Contains(got.Error, "cleanup failed") {
 		t.Fatalf("ego cleanup result=%+v, want browser failure reported for quarantine", got)
 	}
 }
@@ -133,7 +139,7 @@ type egoCleanupFailureInvoker struct{}
 func (egoCleanupFailureInvoker) Invoke(string, []byte) ([]byte, error) { return nil, nil }
 func (egoCleanupFailureInvoker) Decl() proto.AdapterDecl {
 	decl := egodecl.Declaration
-	decl.Resource = "browser:work"
+	decl.Resource = "browser:ego:work"
 	return decl
 }
 func (egoCleanupFailureInvoker) CleanupSession(string, string) error {
@@ -149,7 +155,7 @@ func TestSessionBinderFollowsActualAdapterDeclaration(t *testing.T) {
 		t.Fatal(err)
 	}
 	params := []byte(`{"script":"1"}`)
-	bound, err := bindSession(egoAdapter, "browser:work", params, "L1")
+	bound, err := bindSession(egoAdapter, "browser:ego:work", params, "L1")
 	if err != nil || string(bound) != string(params) {
 		t.Fatalf("ego params were session-bound: %s err=%v", bound, err)
 	}
@@ -157,7 +163,7 @@ func TestSessionBinderFollowsActualAdapterDeclaration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	bound, err = bindSession(webAdapter, "browser:work", []byte(`{}`), "L1")
+	bound, err = bindSession(webAdapter, "browser:webbridge:work", []byte(`{}`), "L1")
 	if err != nil || !strings.Contains(string(bound), `"session":"L1:work"`) {
 		t.Fatalf("WebBridge session was not injected: %s err=%v", bound, err)
 	}

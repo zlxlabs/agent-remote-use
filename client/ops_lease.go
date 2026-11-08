@@ -62,6 +62,10 @@ func init() {
 				resources = append(resources, lease.ResourceDesktop)
 			}
 			for _, p := range splitList(args["browser"]) {
+				backend, profile, found := strings.Cut(p, ":")
+				if !found || backend == "" || profile == "" || strings.HasPrefix(p, "browser:") {
+					return proto.NewError(proto.BAD_REQUEST, "browser shorthand must include backend, for example webbridge:work or ego:work#2")
+				}
 				resources = append(resources, "browser:"+p)
 			}
 			resources = append(resources, splitList(args["resource"])...)

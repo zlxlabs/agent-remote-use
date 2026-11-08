@@ -81,14 +81,14 @@ macOS 与 Windows 机器上实测；每个预发布版本的细节见
 [Releases 页](https://github.com/zlxlabs/agent-remote-use/releases)。单文件二进制
 覆盖 linux/darwin/windows 的 amd64/arm64 六个平台。
 
-| 资源 | 适配器 | 上游组件 | 说明 |
-|---|---|---|---|
-| `desktop` | 内置 | [agent-desktop](docs/deploy.md) | 真实桌面：窗口、截图、输入 |
-| `desktop:cua` | 内置 | [cua-driver](docs/deploy.md) | 可选的第二套桌面后端，与 `desktop` 互斥 |
-| `browser:<profile>` | 内置 | [WebBridge](docs/deploy.md) | 已登录的浏览器 profile |
-| `browser:<profile>` | 内置 | [ego](docs/deploy.md) | 备选浏览器后端 |
-| `exec` | 内置 | — | 进程执行，双端显式开启 |
-| `echo` | 内置 | — | 测试替身，自动化测试与下方快速试用都用它 |
+| 资源 | 适配器 | 上游 | 部署 | 说明 |
+|---|---|---|---|---|
+| `desktop:agent-desktop` | 内置 | [agent-desktop](https://github.com/vercel-labs/agent-desktop) | [Mac](docs/deploy.md#mac-节点) / [Windows](docs/deploy.md#windows-节点) | 默认桌面后端。与 `desktop:cua` 不能同时被租用。 |
+| `desktop:cua` | 内置 | [cua-driver](https://github.com/trycua/cua) | [cua-driver](docs/deploy.md#cua-driver-桌面后端可选) | 可选的第二套桌面后端，与 agent-desktop 互斥。 |
+| `browser:webbridge:<profile>` | 内置 | [WebBridge](https://www.kimi.com/en/features/webbridge)（闭源） | [WebBridge](docs/deploy.md#webbridge-配置) | 用已登录的 Chrome 加扩展。 |
+| `browser:ego:<profile>` | 内置 | [ego](https://github.com/citrolabs/ego-lite)（ego 本体闭源，仓库里是 skill 和文档） | [ego](docs/deploy.md#ego-浏览器配置) | 每个 profile 有独立数据目录；节点需开 `--allow-exec`，令牌需带 `exec` 能力。 |
+| `exec` | 内置 | — | — | 进程执行，双端显式开启 |
+| `echo` | 内置 | — | — | 测试替身，自动化测试与下方快速试用都用它 |
 
 ## 快速试用：不需要真实设备
 
@@ -167,10 +167,10 @@ Ctrl-C 停掉网关和节点；`rm -rf "$HOME/aru-demo"` 清理现场。令牌�
 
 | 组件 | 用途 | 何时需要 | 固定版本 | 许可证 |
 |---|---|---|---|---|
-| agent-desktop | `desktop` 资源 | 桌面操控 | 1.0.2 | see upstream |
+| [agent-desktop](https://github.com/vercel-labs/agent-desktop) | `desktop:agent-desktop` 资源 | 桌面操控 | 1.0.2 | see upstream |
 | [cua-driver](https://github.com/trycua/cua) | 可选的第二套桌面后端 | `desktop:cua` | `cua-driver-rs-v0.41.2` | MIT |
-| WebBridge 守护进程 + 浏览器扩展 | `browser:<profile>` | 浏览器操控 | 本仓未固定，见 docs/deploy.md | see upstream |
-| ego | 备选的 `browser:<profile>` 后端 | 浏览器操控 | 本仓未固定，见 docs/deploy.md | see upstream |
+| [WebBridge](https://www.kimi.com/en/features/webbridge) 守护进程 + 浏览器扩展（闭源） | `browser:webbridge:<profile>` | 浏览器操控 | 本仓未固定，见 docs/deploy.md | see upstream |
+| [ego](https://github.com/citrolabs/ego-lite)（ego 本体闭源，仓库里是 skill 和文档） | 备选的 `browser:ego:<profile>` 后端 | 浏览器操控 | 本仓未固定，见 docs/deploy.md | see upstream |
 
 ## 开发
 

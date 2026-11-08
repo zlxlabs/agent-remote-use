@@ -49,9 +49,9 @@ func TestE2ESelectorPlatformTag(t *testing.T) {
 	gwURL := "http://" + addr
 
 	agent := tokenJSON(t, runCLI(t, aruBin, "admin", "token", "create", "--kind", "agent", "--user", "a",
-		"--resources", "win1:echo,win1:desktop,win2:echo,win2:desktop", "--gateway", gwURL, "--token", admin))
+		"--resources", "win1:echo,win1:desktop:agent-desktop,win2:echo,win2:desktop:agent-desktop", "--gateway", gwURL, "--token", admin))
 	agentB := tokenJSON(t, runCLI(t, aruBin, "admin", "token", "create", "--kind", "agent", "--user", "b",
-		"--resources", "win1:echo,win1:desktop,win2:echo,win2:desktop", "--gateway", gwURL, "--token", admin))
+		"--resources", "win1:echo,win1:desktop:agent-desktop,win2:echo,win2:desktop:agent-desktop", "--gateway", gwURL, "--token", admin))
 	dev1 := tokenJSON(t, runCLI(t, aruBin, "admin", "device", "add", "--name", "win1",
 		"--platform", "windows", "--tag", "vm", "--gateway", gwURL, "--token", admin))
 	dev2 := tokenJSON(t, runCLI(t, aruBin, "admin", "device", "add", "--name", "win2",
@@ -91,9 +91,9 @@ func TestE2ESelectorPlatformTag(t *testing.T) {
 	runCLI(t, aruBin, "lease", "release", "--lease", leaseA, "--gateway", gwURL, "--token", agent.Token)
 
 	// 忙时自动选下一台：归还后回收序列让资源短暂 draining（互斥延续），
-	// 用 waitAvailableAgain 让 B 在回收完成后持住 win1:desktop；
+	// 用 waitAvailableAgain 让 B 在回收完成后持住 win1:desktop:agent-desktop；
 	// A --platform windows --desktop 得 win2。
-	leaseB := waitAvailableAgain(t, gwURL, agentB.Token, "win1", "desktop")
+	leaseB := waitAvailableAgain(t, gwURL, agentB.Token, "win1", "desktop:agent-desktop")
 	leaseC, device := selectorE2ELease(t, gwURL, agent.Token, "--platform", "windows", "--desktop")
 	if device != "win2" {
 		t.Fatalf("win1 busy, device=%s want win2", device)

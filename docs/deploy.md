@@ -52,7 +52,7 @@ Docker 仅支持 Linux 宿主且只绑定 tailnet IP；示例见 [`deploy/docker
 
 先在管理终端设置 `ARU_GATEWAY`、`ARU_TOKEN`（`admin.token` 中的管理员令牌），然后按 `aru admin device add --help`、`aru admin token create --help` 所列参数操作。注册设备会返回该设备唯一的节点令牌；安全保存后交给对应节点。为 Agent 建单独令牌并精确限制资源，例如：
 
-`umask 077 && aru admin device add --name mac1 --platform darwin > "$HOME/.config/aru/mac1-node.json" && aru admin token create --kind agent --user agent-a --resources mac1:desktop,mac1:browser:work > "$HOME/.config/aru/mac1-agent.json"`
+`umask 077 && aru admin device add --name mac1 --platform darwin > "$HOME/.config/aru/mac1-node.json" && aru admin token create --kind agent --user agent-a --resources mac1:desktop:agent-desktop,mac1:browser:webbridge:work > "$HOME/.config/aru/mac1-agent.json"`
 
 创建命令返回的明文令牌只显示一次。`ui` 默认开启且不可声明；可声明能力只有 `exec`、`raw`，按需使用 `--capabilities exec` 或 `--capabilities raw`，且节点侧也必须启用 `exec`。遵循 `aru admin token create --help` 的参数定义；不要把管理员令牌交给 Agent。
 
@@ -107,7 +107,7 @@ LaunchAgent 必须启动 `aru-node.zsh`，由脚本 `exec aru node`；`exec` 之
 
 ## cua-driver 桌面后端（可选）
 
-设备的 `desktop` 资源由上游 agent-desktop 提供；在节点数据目录写 `cua.json` 会**额外**挂上 `desktop:cua`（cua-driver），两套工具并存、租约互斥。没有 cua 失败退回 agent-desktop 的路径：删掉 `cua.json` 即去掉 `desktop:cua`，`desktop` 不受影响。启用前网关必须先升级到含 cua 声明的版本（否则节点注册被拒 `VERSION_MISMATCH: unknown adapter "cua"`）；令牌需加 `<设备>:desktop:cua`。上游版本固定为 `cua-driver-rs-v0.41.2`（GitHub tag）；不要用上游 README 的 latest 安装脚本，固定版本便于核对校验和与回滚。已实测平台为 macOS 与 Windows（Mac 授权由 `CuaDriver.app` 持有）；守护进程只监听本机端点，节点每次动作执行 `cua-driver call` 短进程连接预启动的守护进程，不开放设备端口。
+设备的 `desktop:agent-desktop` 资源由上游 agent-desktop 提供；在节点数据目录写 `cua.json` 会**额外**挂上 `desktop:cua`（cua-driver），两套工具并存、租约互斥。没有 cua 失败退回 agent-desktop 的路径：删掉 `cua.json` 即去掉 `desktop:cua`，`desktop:agent-desktop` 不受影响。启用前网关必须先升级到含 cua 声明的版本（否则节点注册被拒 `VERSION_MISMATCH: unknown adapter "cua"`）；令牌需加 `<设备>:desktop:cua`。上游版本固定为 `cua-driver-rs-v0.41.2`（GitHub tag）；不要用上游 README 的 latest 安装脚本，固定版本便于核对校验和与回滚。已实测平台为 macOS 与 Windows（Mac 授权由 `CuaDriver.app` 持有）；守护进程只监听本机端点，节点每次动作执行 `cua-driver call` 短进程连接预启动的守护进程，不开放设备端口。
 
 ### Mac
 
@@ -131,7 +131,7 @@ ln -sf "/Applications/CuaDriver.app/Contents/MacOS/cua-driver" ~/.local/bin/cua-
 ~/.local/bin/cua-driver permissions status  # 两项都显示已授权再接入节点
 ```
 
-升级时下载同一 tag 的新补丁版本要同步更新 `cua.json` 里的 `version`；`cua-driver --version` 输出与 `cua.json` 的 `version` 不一致时只让 `desktop:cua` 按 `tool_unavailable` 拒绝调用，`desktop` 不受影响。
+升级时下载同一 tag 的新补丁版本要同步更新 `cua.json` 里的 `version`；`cua-driver --version` 输出与 `cua.json` 的 `version` 不一致时只让 `desktop:cua` 按 `tool_unavailable` 拒绝调用，`desktop:agent-desktop` 不受影响。
 
 ### Windows
 
@@ -167,11 +167,11 @@ $cua = "<解压后的 cua-driver.exe 绝对路径>"
 
 Windows 示例：`{"bin":"C:\\\\Users\\\\<你>\\\\cua-driver\\\\cua-driver.exe","version":"0.41.2"}`（JSON 里反斜杠要转义）。
 
-重启节点（Mac 重新 `launchctl bootstrap`，Windows 重跑安装脚本创建的任务），`aru device tools --device <设备名> --resource desktop:cua` 返回的 `adapter` 应显示 `cua`，`--resource desktop` 仍是 agent-desktop。回退：删除 `cua.json` 并重启节点，`desktop:cua` 消失，`desktop` 仍是 agent-desktop（需按上文对应平台小节装好 agent-desktop）。
+重启节点（Mac 重新 `launchctl bootstrap`，Windows 重跑安装脚本创建的任务），`aru device tools --device <设备名> --resource desktop:cua` 返回的 `adapter` 应显示 `cua`，`--resource desktop:agent-desktop` 仍是 agent-desktop。回退：删除 `cua.json` 并重启节点，`desktop:cua` 消失，`desktop:agent-desktop` 仍是 agent-desktop（需按上文对应平台小节装好 agent-desktop）。
 
 ## WebBridge 配置
 
-在节点的 `<data-dir>/webbridge.json` 创建配置；格式由 `adapter/webbridge` 与 `node/` 代码定义：顶层 `profiles` 数组，每项含必需 `name`、`command`，可选 `port`、`args`、`health_path`、`slots`。每个 profile 使用独立端口和对应的本机 WebBridge/扩展；`health_path` 默认 `/status`。`slots` 缺省为 1（资源名仍是 `browser:<profile>`）；大于 1 时同一守护进程拆成 `browser:<profile>#1` 到 `browser:<profile>#N`（N 最大 16，非法值启动失败），不再登记 `browser:<profile>`。profile 名不能包含 `#`。令牌要逐个授权槽资源，例如 `mac1:browser:work#1,mac1:browser:work#2`；申请时用 `--browser work#1`。槽共用同一份 Chrome 登录态，一个 Agent 登出或改账号会影响所有槽，风险由使用者承担。`find_tab` 带 `active:true` 会借用用户当前标签页。例如：`{"profiles":[{"name":"work","port":10086,"command":"/absolute/path/to/kimi-webbridge","args":["run","--addr","127.0.0.1:{port}"],"health_path":"/status","slots":4}]}`，`args` 里的 `{port}` 由节点替换成该项的 `port`
+在节点的 `<data-dir>/webbridge.json` 创建配置；格式由 `adapter/webbridge` 与 `node/` 代码定义：顶层 `profiles` 数组，每项含必需 `name`、`command`，可选 `port`、`args`、`health_path`、`slots`。每个 profile 使用独立端口和对应的本机 WebBridge/扩展；`health_path` 默认 `/status`。`slots` 缺省为 1（资源名是 `browser:webbridge:<profile>`）；大于 1 时同一守护进程拆成 `browser:webbridge:<profile>#1` 到 `browser:webbridge:<profile>#N`（N 最大 16，非法值启动失败），不再登记无槽号的 `browser:webbridge:<profile>`。profile 名不能包含 `#`、`/`、`\`、`:`。令牌要逐个授权槽资源，例如 `mac1:browser:webbridge:work#1,mac1:browser:webbridge:work#2`；申请时用 `--browser webbridge:work#1`。槽共用同一份 Chrome 登录态，一个 Agent 登出或改账号会影响所有槽，风险由使用者承担。`find_tab` 带 `active:true` 会借用用户当前标签页。例如：`{"profiles":[{"name":"work","port":10086,"command":"/absolute/path/to/kimi-webbridge","args":["run","--addr","127.0.0.1:{port}"],"health_path":"/status","slots":4}]}`，`args` 里的 `{port}` 由节点替换成该项的 `port`
 
 `command` 必须是本机 WebBridge 守护进程的绝对可执行路径，`args` 按该上游版本的说明填写；不要照抄示例路径。守护进程仅监听 `127.0.0.1`，扩展的 `local_url` 必须是 `ws://127.0.0.1:<port>/ws`；写成 `http://127.0.0.1:<port>` 时握手返回 404，扩展连不上。端口不要和设备上已有的 WebBridge 守护进程冲突：改 `local_url` 后，原来连着的守护进程会失去扩展。不要复用其他用户正在使用的浏览器 profile。
 
@@ -179,7 +179,7 @@ Windows 示例：`{"bin":"C:\\\\Users\\\\<你>\\\\cua-driver\\\\cua-driver.exe",
 
 节点必须以 `aru node run --allow-exec` 启动，且 Agent 令牌必须声明 `exec` 能力；Mac LaunchAgent 设 `ARU_ALLOW_EXEC=1`，Windows 安装节点时加 `-AllowExec`。ego 的脚本具有本机执行权限，只有在信任 Agent 的情况下才开放。
 
-在节点 `<data-dir>/ego-profiles.json` 配置 profile 数组。`app` 和 `cli` 都必须是本机可执行文件的绝对路径，按操作系统替换占位路径；profile 名不能与同一节点 `webbridge.json` 中的 profile 重名：
+在节点 `<data-dir>/ego-profiles.json` 配置 profile 数组。`app` 和 `cli` 都必须是本机可执行文件的绝对路径，按操作系统替换占位路径。资源名带后端后，WebBridge 与 ego 可以配置同名 profile（例如两边都叫 `work`），会登记成 `browser:webbridge:work` 与 `browser:ego:work` 两个资源：
 
 ```json
 [
@@ -192,7 +192,7 @@ Windows 示例：`{"bin":"C:\\\\Users\\\\<你>\\\\cua-driver\\\\cua-driver.exe",
 ]
 ```
 
-`slots` 是可选整数，缺省 `1`（资源为 `browser:<profile>`，行为与单槽一致）；取值 `1` 到 `16`，其他值拒绝启动。`slots` 大于 `1` 时节点登记 `browser:<profile>#1` 到 `#N` 共 N 个单持有者资源，共用一个 ego 实例，资源名中不登记裸 `browser:<profile>`。Agent 令牌要逐个授权槽资源（如 `mac1:browser:work#1`、`mac1:browser:work#2`），网关不自动挑槽。
+`slots` 是可选整数，缺省 `1`（资源为 `browser:ego:<profile>`，行为与单槽一致）；取值 `1` 到 `16`，其他值拒绝启动。`slots` 大于 `1` 时节点登记 `browser:ego:<profile>#1` 到 `#N` 共 N 个单持有者资源，共用一个 ego 实例，资源名中不登记无槽号的 `browser:ego:<profile>`。Agent 令牌要逐个授权槽资源（如 `mac1:browser:ego:work#1`、`mac1:browser:ego:work#2`），网关不自动挑槽。profile 名只允许字母、数字、`-`、`_`、`.`，不能包含 `#` 或 `:`。
 
 在 `<data-dir>/ego/template/` 放置完成引导的 ego 数据目录：在一台机器上完成 ego 引导后退出 ego，再复制完整数据目录作为模板。不可用过小的种子目录代替；完整模板可在 Mac 与 Windows 之间共用，复制时符号链接不会被复制。节点按需从模板为 profile 建立独立数据目录。
 
@@ -200,7 +200,7 @@ Windows 示例：`{"bin":"C:\\\\Users\\\\<你>\\\\cua-driver\\\\cua-driver.exe",
 
 Windows 安装 ego 需要管理员权限。断开的会话中 UAC 提示框不可见；可从持有管理员令牌的 SSH 会话启动安装。但节点和 `ego-browser` 必须以非管理员身份运行，否则 ego 会以退出码 `9` 拒绝连接。Windows 的 `ego-browser.exe` 位于版本号目录中，自动更新后配置路径可能失效；启动实例时报 `TOOL_UNAVAILABLE` 时检查并更新 `cli` 路径。
 
-桌面探活失败时，`browser:*` 仍可用，但 `desktop` 与 `exec` 不可用；节点桌面会话不可用时，所有资源都不可用。
+桌面探活失败时，`browser:*` 仍可用，但 `desktop:agent-desktop`、`desktop:cua` 与 `exec` 不可用；节点桌面会话不可用时，所有资源都不可用。
 
 ## 本机 Agent 接入
 
@@ -231,9 +231,9 @@ exec /usr/local/bin/aru "$@"
 
 节点运行并连上网关后，在 Agent 终端设置 `ARU_GATEWAY` 和专用 `ARU_TOKEN`，执行 `aru lease acquire --device mac1 --desktop` 申请桌面租约。
 
-从 JSON 响应取 `lease_id`，再调用窗口列表并归还：`aru call --lease <lease-id> --resource desktop --tool list-windows --params '{}'`；`aru lease release --lease <lease-id>`。
+从 JSON 响应取 `lease_id`，再调用窗口列表并归还：`aru call --lease <lease-id> --resource desktop:agent-desktop --tool list-windows --params '{}'`；`aru lease release --lease <lease-id>`。
 
-`aru status` 可查看设备状态。租约可含多个资源；多资源租约的 `aru file put <path> --lease <id>` 必须显式加 `--resource desktop` 或 `--resource browser:<profile>`。需要文件闭环时，先 `aru file put --help`、上传后按调用结果使用，再在释放前完成下载；不要以 WebBridge 返回的 `fileCount` 代替对字节或 SHA-256 的核对。
+`aru status` 可查看设备状态。租约可含多个资源；多资源租约的 `aru file put <path> --lease <id>` 必须显式加 `--resource desktop:agent-desktop` 或 `--resource browser:webbridge:<profile>` / `--resource browser:ego:<profile>`。需要文件闭环时，先 `aru file put --help`、上传后按调用结果使用，再在释放前完成下载；不要以 WebBridge 返回的 `fileCount` 代替对字节或 SHA-256 的核对。
 
 ## 升级
 

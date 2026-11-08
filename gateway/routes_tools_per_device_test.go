@@ -16,12 +16,12 @@ import (
 
 func TestDeviceToolsAndCallsUsePerDeviceDeclarations(t *testing.T) {
 	h := startGateway(t)
-	declA := proto.AdapterDecl{Name: "test-adapter-a", Resource: "browser:*", Actions: []proto.ActionDecl{
+	declA := proto.AdapterDecl{Name: "test-adapter-a", Resource: "browser:webbridge:*", Actions: []proto.ActionDecl{
 		{Name: "alpha", Capability: "ui", FileFields: proto.FileFieldDecl{Input: []string{"source_a"}}},
 		{Name: "shared", Capability: "raw"},
 		{Name: "long", Capability: "exec"},
 	}}
-	declB := proto.AdapterDecl{Name: "test-adapter-b", Resource: "browser:*", Actions: []proto.ActionDecl{
+	declB := proto.AdapterDecl{Name: "test-adapter-b", Resource: "browser:webbridge:*", Actions: []proto.ActionDecl{
 		{Name: "beta", Capability: "ui", FileFields: proto.FileFieldDecl{Output: []string{"result_b"}}},
 		{Name: "shared", Capability: "ui"},
 		{Name: "long", Capability: "ui"},
@@ -29,15 +29,15 @@ func TestDeviceToolsAndCallsUsePerDeviceDeclarations(t *testing.T) {
 	h.g.decls = append(h.g.decls, declA, declB)
 	nodeA := h.addDevice(t, "device-a")
 	nodeB := h.addDevice(t, "device-b")
-	startFakeDeclarationNode(t, h, "device-a", nodeA, map[string]string{"browser:work": declA.Name})
-	startFakeDeclarationNode(t, h, "device-b", nodeB, map[string]string{"browser:work": declB.Name})
+	startFakeDeclarationNode(t, h, "device-a", nodeA, map[string]string{"browser:webbridge:work": declA.Name})
+	startFakeDeclarationNode(t, h, "device-b", nodeB, map[string]string{"browser:webbridge:work": declB.Name})
 
-	agentA := h.createAgentWithCaps(t, "", "device-a:browser:work")
-	agentB := h.createAgentWithCaps(t, "", "device-b:browser:work")
-	leaseA := h.insertLeaseForToken(t, agentA, "device-a", "browser:work")
-	leaseB := h.insertLeaseForToken(t, agentB, "device-b", "browser:work")
-	h.bindResourceAdapter(t, "device-a", "browser:work", declA.Name)
-	h.bindResourceAdapter(t, "device-b", "browser:work", declB.Name)
+	agentA := h.createAgentWithCaps(t, "", "device-a:browser:webbridge:work")
+	agentB := h.createAgentWithCaps(t, "", "device-b:browser:webbridge:work")
+	leaseA := h.insertLeaseForToken(t, agentA, "device-a", "browser:webbridge:work")
+	leaseB := h.insertLeaseForToken(t, agentB, "device-b", "browser:webbridge:work")
+	h.bindResourceAdapter(t, "device-a", "browser:webbridge:work", declA.Name)
+	h.bindResourceAdapter(t, "device-b", "browser:webbridge:work", declB.Name)
 	aru := buildAruForTest(t)
 
 	for _, tc := range []struct {
@@ -46,7 +46,7 @@ func TestDeviceToolsAndCallsUsePerDeviceDeclarations(t *testing.T) {
 		{"device-a", agentA, declA.Name, "alpha", "beta", leaseA.ID},
 		{"device-b", agentB, declB.Name, "beta", "alpha", leaseB.ID},
 	} {
-		out, err := runAruForTest(aru, "device", "tools", "--device", tc.device, "--resource", "browser:work", "--gateway", h.url, "--token", tc.token)
+		out, err := runAruForTest(aru, "device", "tools", "--device", tc.device, "--resource", "browser:webbridge:work", "--gateway", h.url, "--token", tc.token)
 		if err != nil {
 			t.Fatalf("device tools %s: %v: %s", tc.device, err, out)
 		}
@@ -67,35 +67,35 @@ func TestDeviceToolsAndCallsUsePerDeviceDeclarations(t *testing.T) {
 			t.Fatalf("device tools %s=%s, adapter=%q own=%q other=%q", tc.device, out, listed.Adapter, tc.own, tc.other)
 		}
 		denied, err := runAruForTest(aru, "call", "--lease", tc.lease,
-			"--resource", "browser:work", "--tool", tc.other, "--params", `{}`, "--call-id", "other-"+tc.device,
+			"--resource", "browser:webbridge:work", "--tool", tc.other, "--params", `{}`, "--call-id", "other-"+tc.device,
 			"--gateway", h.url, "--token", tc.token)
 		if err == nil || !strings.Contains(string(denied), "unknown tool") {
 			t.Fatalf("device %s accepted the other adapter's action: err=%v response=%s", tc.device, err, denied)
 		}
 	}
 
-	if h.g.capabilityOf("device-a", "browser:work", "shared") != "raw" || h.g.capabilityOf("device-b", "browser:work", "shared") != "ui" {
+	if h.g.capabilityOf("device-a", "browser:webbridge:work", "shared") != "raw" || h.g.capabilityOf("device-b", "browser:webbridge:work", "shared") != "ui" {
 		t.Fatal("same action did not retain its device-specific capability")
 	}
-	fieldsA, okA := h.g.fileFields("device-a", "browser:work", "alpha")
-	fieldsB, okB := h.g.fileFields("device-b", "browser:work", "beta")
+	fieldsA, okA := h.g.fileFields("device-a", "browser:webbridge:work", "alpha")
+	fieldsB, okB := h.g.fileFields("device-b", "browser:webbridge:work", "beta")
 	if !okA || len(fieldsA.Input) != 1 || fieldsA.Input[0] != "source_a" || !okB || len(fieldsB.Output) != 1 || fieldsB.Output[0] != "result_b" {
 		t.Fatalf("device-scoped file declarations: A=%+v/%v B=%+v/%v", fieldsA, okA, fieldsB, okB)
 	}
-	timeoutA, err := h.g.callTimeoutFor("device-a", "browser:work", "long")
+	timeoutA, err := h.g.callTimeoutFor("device-a", "browser:webbridge:work", "long")
 	if err != nil || timeoutA != proto.ExecCallTimeout {
 		t.Fatalf("device-a call timeout=%s err=%v, want exec timeout %s", timeoutA, err, proto.ExecCallTimeout)
 	}
-	timeoutB, err := h.g.callTimeoutFor("device-b", "browser:work", "long")
+	timeoutB, err := h.g.callTimeoutFor("device-b", "browser:webbridge:work", "long")
 	if err != nil || timeoutB != h.g.callTimeout {
 		t.Fatalf("device-b call timeout=%s err=%v, want default %s", timeoutB, err, h.g.callTimeout)
 	}
 	secretParams := json.RawMessage(`{"argv":["run"],"secrets":{"key":"sensitive"}}`)
-	masked, err := h.g.auditParams("device-a", "browser:work", "long", secretParams)
+	masked, err := h.g.auditParams("device-a", "browser:webbridge:work", "long", secretParams)
 	if err != nil || strings.Contains(masked, "sensitive") {
 		t.Fatalf("device-a exec audit was not masked: err=%v params=%s", err, masked)
 	}
-	plain, err := h.g.auditParams("device-b", "browser:work", "long", secretParams)
+	plain, err := h.g.auditParams("device-b", "browser:webbridge:work", "long", secretParams)
 	if err != nil || plain != string(secretParams) {
 		t.Fatalf("device-b ui audit changed: err=%v params=%s", err, plain)
 	}

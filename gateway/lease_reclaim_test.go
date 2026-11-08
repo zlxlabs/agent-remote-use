@@ -16,23 +16,23 @@ func TestQuarantinedMutexContinuation(t *testing.T) {
 	h := startGateway(t)
 	h.addDevice(t, "mac1")
 	setOnline(t, h, "mac1")
-	h.declareResources(t, "mac1", "desktop", "browser:work", "browser:personal")
-	a := h.createAgent(t, "mac1:desktop", "mac1:browser:work", "mac1:browser:personal")
+	h.declareResources(t, "mac1", "desktop:agent-desktop", "browser:webbridge:work", "browser:webbridge:personal")
+	a := h.createAgent(t, "mac1:desktop:agent-desktop", "mac1:browser:webbridge:work", "mac1:browser:webbridge:personal")
 	// 桌面隔离（反例 26）：浏览器申请立即 DEVICE_UNAVAILABLE，不排队。
 	if _, err := h.g.db.Exec(`INSERT INTO resource_states(device, resource, state, updated_at) VALUES ('mac1', 'desktop', 'quarantined', 0)`); err != nil {
 		t.Fatal(err)
 	}
-	raw := h.do(t, a, "POST", "/v1/leases", map[string]any{"device": "mac1", "resources": []string{"browser:work"}}, http.StatusServiceUnavailable)
+	raw := h.do(t, a, "POST", "/v1/leases", map[string]any{"device": "mac1", "resources": []string{"browser:webbridge:work"}}, http.StatusServiceUnavailable)
 	if code := errCode(t, raw); code != proto.DEVICE_UNAVAILABLE {
 		t.Fatalf("desktop quarantined -> browser want DEVICE_UNAVAILABLE got %s (%s)", code, raw)
 	}
 	// 桌面本身也不可授。
-	raw = h.do(t, a, "POST", "/v1/leases", map[string]any{"device": "mac1", "resources": []string{"desktop"}}, http.StatusServiceUnavailable)
+	raw = h.do(t, a, "POST", "/v1/leases", map[string]any{"device": "mac1", "resources": []string{"desktop:agent-desktop"}}, http.StatusServiceUnavailable)
 	if code := errCode(t, raw); code != proto.DEVICE_UNAVAILABLE {
 		t.Fatalf("quarantined resource want DEVICE_UNAVAILABLE got %s (%s)", code, raw)
 	}
 	// 桌面隔离时不授任何浏览器（设计：桌面不干净，旧进程可能还在操作整个会话）。
-	raw = h.do(t, a, "POST", "/v1/leases", map[string]any{"device": "mac1", "resources": []string{"browser:personal"}}, http.StatusServiceUnavailable)
+	raw = h.do(t, a, "POST", "/v1/leases", map[string]any{"device": "mac1", "resources": []string{"browser:webbridge:personal"}}, http.StatusServiceUnavailable)
 	if code := errCode(t, raw); code != proto.DEVICE_UNAVAILABLE {
 		t.Fatalf("desktop quarantined -> sibling browser also blocked want DEVICE_UNAVAILABLE got %s (%s)", code, raw)
 	}
@@ -41,16 +41,16 @@ func TestQuarantinedMutexContinuation(t *testing.T) {
 	// mac1 的桌面仍处于第一段的隔离状态）。
 	h.addDevice(t, "mac2")
 	setOnline(t, h, "mac2")
-	h.declareResources(t, "mac2", "desktop", "browser:work", "browser:personal")
-	c := h.createAgent(t, "mac2:desktop", "mac2:browser:work", "mac2:browser:personal")
-	if _, err := h.g.db.Exec(`INSERT INTO resource_states(device, resource, state, updated_at) VALUES ('mac2', 'browser:work', 'draining', 0)`); err != nil {
+	h.declareResources(t, "mac2", "desktop:agent-desktop", "browser:webbridge:work", "browser:webbridge:personal")
+	c := h.createAgent(t, "mac2:desktop:agent-desktop", "mac2:browser:webbridge:work", "mac2:browser:webbridge:personal")
+	if _, err := h.g.db.Exec(`INSERT INTO resource_states(device, resource, state, updated_at) VALUES ('mac2', 'browser:webbridge:work', 'draining', 0)`); err != nil {
 		t.Fatal(err)
 	}
-	raw = h.do(t, c, "POST", "/v1/leases", map[string]any{"device": "mac2", "resources": []string{"desktop"}}, http.StatusConflict)
+	raw = h.do(t, c, "POST", "/v1/leases", map[string]any{"device": "mac2", "resources": []string{"desktop:agent-desktop"}}, http.StatusConflict)
 	if code := errCode(t, raw); code != proto.BUSY {
 		t.Fatalf("browser draining -> desktop want BUSY (queueable) got %s (%s)", code, raw)
 	}
-	acquireBody(t, h, c, map[string]any{"device": "mac2", "resources": []string{"browser:personal"}}, http.StatusOK)
+	acquireBody(t, h, c, map[string]any{"device": "mac2", "resources": []string{"browser:webbridge:personal"}}, http.StatusOK)
 }
 
 // PR#6 收口：调用即续期只在确认节点在线、调用真正下发时落库；

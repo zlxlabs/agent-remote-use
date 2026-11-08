@@ -12,7 +12,7 @@ const (
 	HardCap             = 4 * time.Hour
 	MinRecoverRemaining = 60 * time.Second
 
-	ResourceDesktop = "desktop"
+	ResourceDesktop = "desktop:agent-desktop"
 	desktopPrefix   = "desktop:"
 	browserPrefix   = "browser:"
 
@@ -63,7 +63,8 @@ type ResourceState struct {
 	State    string
 }
 
-// IsDesktop 对 desktop 与 desktop:<后端> 都为真，互斥/防饿死/排队把桌面类一视同仁。
+// IsDesktop 对 desktop:<后端> 为真（含默认的 desktop:agent-desktop），互斥/防饿死/排队把桌面类一视同仁。
+// 旧名 desktop 不再当作桌面资源。
 func IsDesktop(r string) bool {
 	return r == ResourceDesktop || desktopBackend(r) != ""
 }
@@ -85,7 +86,9 @@ func IsBrowser(r string) bool {
 	return strings.HasPrefix(r, browserPrefix) && len(r) > len(browserPrefix)
 }
 
-// ValidateResource 校验单个资源名：desktop、desktop:<后端>、browser:<profile>、无冒号的适配器资源。
+// ValidateResource 校验单个资源名：desktop:<后端>、browser:<backend>:<profile>、无冒号的适配器资源。
+// 旧名 desktop、browser:<profile> 仍能通过格式校验（前者无冒号、后者带 browser: 前缀），
+// 由声明/白名单路径 fail fast，不做映射。
 func ValidateResource(r string) error {
 	if r == "" || strings.TrimSpace(r) != r {
 		return proto.NewError(proto.BAD_REQUEST, "invalid resource name")
@@ -94,6 +97,19 @@ func ValidateResource(r string) error {
 		return nil
 	}
 	return proto.NewError(proto.BAD_REQUEST, "invalid resource name")
+}
+
+// DeclarationMatches 判断声明模板是否覆盖资源名。精确名匹配；形如 "<prefix>:*"
+// 的模板匹配该前缀加上非空后缀的资源（网关与节点 hello/动作路由共用）。
+func DeclarationMatches(declared, resource string) bool {
+	if declared == resource {
+		return true
+	}
+	base, ok := strings.CutSuffix(declared, "*")
+	if !ok || !strings.HasSuffix(base, ":") {
+		return false
+	}
+	return strings.HasPrefix(resource, base) && resource != base
 }
 
 // Conflicts 报告 want 与 held 是否不能由不同持有者在同一设备上同时持有。

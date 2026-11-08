@@ -49,7 +49,7 @@ func newExecNodeForTest(t *testing.T, allow bool, gwURL string, inv Invoker) *No
 func grantExecLease(n *Node, leaseID string, withDesktop bool) {
 	resources := []string{"exec"}
 	if withDesktop {
-		resources = []string{"desktop", "exec"}
+		resources = []string{"desktop:agent-desktop", "exec"}
 	}
 	n.mu.Lock()
 	n.leases[leaseID] = &leaseEntry{wire: proto.LeaseWire{ID: leaseID, Device: "mac1", Resources: resources}}

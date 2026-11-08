@@ -297,7 +297,7 @@ func TestMultiresourceFileWhitelistNoBypass(t *testing.T) {
 	if err := h.g.db.QueryRow(`SELECT id FROM tokens WHERE hash = ?`, hashToken(h.agent)).Scan(&tokenID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := h.g.db.Exec(`INSERT INTO token_resources(token_id, device, resource) VALUES (?, ?, ?)`, tokenID, "mac1", "desktop"); err != nil {
+	if _, err := h.g.db.Exec(`INSERT INTO token_resources(token_id, device, resource) VALUES (?, ?, ?)`, tokenID, "mac1", "desktop:agent-desktop"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := h.g.db.Exec(`DELETE FROM token_resources WHERE token_id = ? AND device = ? AND resource = ?`, tokenID, "mac1", "echo"); err != nil {
@@ -347,13 +347,13 @@ func TestMultiresourceFileWhitelistNoBypass(t *testing.T) {
 
 func TestFilePutMultiResourceRequiresResource(t *testing.T) {
 	h := fileFixture(t)
-	if _, err := h.g.db.Exec(`INSERT INTO token_resources(token_id, device, resource) SELECT id, ?, ? FROM tokens WHERE hash = ?`, "mac1", "browser:work", hashToken(h.agent)); err != nil {
+	if _, err := h.g.db.Exec(`INSERT INTO token_resources(token_id, device, resource) SELECT id, ?, ? FROM tokens WHERE hash = ?`, "mac1", "browser:webbridge:work", hashToken(h.agent)); err != nil {
 		t.Fatal(err)
 	}
 	h.do(t, h.agent, "POST", "/v1/leases/release", map[string]string{"lease_id": h.lease}, http.StatusOK)
 	waitResourceClean(t, h.harness, "mac1", "echo")
-	h.declareResources(t, "mac1", "browser:work")
-	leaseRaw := h.do(t, h.agent, "POST", "/v1/leases", map[string]any{"device": "mac1", "resources": []string{"echo", "browser:work"}}, http.StatusOK)
+	h.declareResources(t, "mac1", "browser:webbridge:work")
+	leaseRaw := h.do(t, h.agent, "POST", "/v1/leases", map[string]any{"device": "mac1", "resources": []string{"echo", "browser:webbridge:work"}}, http.StatusOK)
 	var lo struct {
 		LeaseID string `json:"lease_id"`
 	}
@@ -367,7 +367,7 @@ func TestFilePutMultiResourceRequiresResource(t *testing.T) {
 		status   int
 	}{
 		{name: "missing resource", status: http.StatusBadRequest},
-		{name: "resource outside lease", resource: "desktop", status: http.StatusBadRequest},
+		{name: "resource outside lease", resource: "desktop:agent-desktop", status: http.StatusBadRequest},
 		{name: "resource belongs to lease", resource: "echo", status: http.StatusOK},
 	}
 	for _, c := range cases {

@@ -19,10 +19,10 @@ func TestCuaDesktopCoexistE2E(t *testing.T) {
 	gw := exec.Command(aruBin, "gateway", "run", "--listen", "127.0.0.1:0", "--data-dir", dir)
 	gwURL := "http://" + startAndWait(t, gw, "listening on ")
 
-	both := "mac1:desktop,mac1:desktop:cua,mac1:browser:work,mac1:exec"
+	both := "mac1:desktop:agent-desktop,mac1:desktop:cua,mac1:browser:webbridge:work,mac1:exec"
 	agentA := mustAgentToken(t, gwURL, admin, "u1", both, "exec")
 	agentB := mustAgentToken(t, gwURL, admin, "u2", both, "exec")
-	agentDesktopOnly := mustAgentToken(t, gwURL, admin, "u3", "mac1:desktop", "")
+	agentDesktopOnly := mustAgentToken(t, gwURL, admin, "u3", "mac1:desktop:agent-desktop", "")
 	devTok := mustDeviceToken(t, gwURL, admin, "mac1")
 
 	fakeDir := t.TempDir()
@@ -56,7 +56,7 @@ func TestCuaDesktopCoexistE2E(t *testing.T) {
 	startAndWait(t, nd, "connected boot_id=")
 	waitCLIStatus(t, gwURL, admin, "mac1", "online")
 
-	assertAdapter(t, gwURL, agentA, "desktop", "desktop")
+	assertAdapter(t, gwURL, agentA, "desktop:agent-desktop", "desktop:agent-desktop")
 	assertAdapter(t, gwURL, agentA, "desktop:cua", "cua")
 
 	denied := runCLIErr(t, "UNAUTHORIZED", "lease", "acquire", "--device", "mac1",
@@ -72,14 +72,14 @@ func TestCuaDesktopCoexistE2E(t *testing.T) {
 	}
 	runCLI(t, aruBin, "lease", "release", "--lease", execLease, "--gateway", gwURL, "--token", agentA)
 	// desktop:cua 回收中会按桌面类互斥挡住 desktop，等到可再借再测互斥。
-	leaseA := waitAvailableAgain(t, gwURL, agentA, "mac1", "desktop")
+	leaseA := waitAvailableAgain(t, gwURL, agentA, "mac1", "desktop:agent-desktop")
 	busy := runCLIErr(t, "BUSY", "lease", "acquire", "--device", "mac1",
 		"--resource", "desktop:cua", "--gateway", gwURL, "--token", agentB)
 	if !bytes.Contains(busy, []byte("BUSY")) {
 		t.Fatalf("desktop vs desktop:cua want BUSY, got %s", busy)
 	}
 	browserBusy := runCLIErr(t, "BUSY", "lease", "acquire", "--device", "mac1",
-		"--resource", "browser:work", "--gateway", gwURL, "--token", agentB)
+		"--resource", "browser:webbridge:work", "--gateway", gwURL, "--token", agentB)
 	if !bytes.Contains(browserBusy, []byte("BUSY")) {
 		t.Fatalf("browser vs desktop want BUSY, got %s", browserBusy)
 	}

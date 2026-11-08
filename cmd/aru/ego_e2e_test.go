@@ -20,8 +20,8 @@ func TestE2EEgoRunScriptFilesTimeoutAndRelease(t *testing.T) {
 	gw := exec.Command(aruBin, "gateway", "run", "--listen", "127.0.0.1:0", "--data-dir", dir)
 	gwURL := "http://" + startAndWait(t, gw, "listening on ")
 	device := mustDeviceToken(t, gwURL, admin, "mac1")
-	agent := mustAgentToken(t, gwURL, admin, "u1", "mac1:browser:work", "exec")
-	noExec := mustAgentToken(t, gwURL, admin, "u2", "mac1:browser:work", "")
+	agent := mustAgentToken(t, gwURL, admin, "u1", "mac1:browser:ego:work", "exec")
+	noExec := mustAgentToken(t, gwURL, admin, "u2", "mac1:browser:ego:work", "")
 
 	app, err := filepath.Abs("../../adapter/ego/testdata/fake_app.sh")
 	if err != nil {
@@ -72,7 +72,7 @@ func TestE2EEgoRunScriptFilesTimeoutAndRelease(t *testing.T) {
 	startAndWait(t, node, "connected boot_id=")
 	waitCLIStatus(t, gwURL, admin, "mac1", "online")
 
-	toolsRaw := runCLI(t, aruBin, "device", "tools", "--device", "mac1", "--resource", "browser:work", "--gateway", gwURL, "--token", agent)
+	toolsRaw := runCLI(t, aruBin, "device", "tools", "--device", "mac1", "--resource", "browser:ego:work", "--gateway", gwURL, "--token", agent)
 	var tools struct {
 		Adapter string `json:"adapter"`
 		Tools   []struct {
@@ -93,7 +93,7 @@ func TestE2EEgoRunScriptFilesTimeoutAndRelease(t *testing.T) {
 	}
 
 	noCapLease := acquireEgoLease(t, gwURL, noExec)
-	denied := runExpectFail(t, aruBin, "call", "--lease", noCapLease, "--resource", "browser:work", "--tool", "run_script",
+	denied := runExpectFail(t, aruBin, "call", "--lease", noCapLease, "--resource", "browser:ego:work", "--tool", "run_script",
 		"--params", `{"script":"must not run"}`, "--call-id", "ego-denied", "--gateway", gwURL, "--token", noExec)
 	if !bytes.Contains(denied, []byte("CAPABILITY_DENIED")) {
 		t.Fatalf("missing exec capability was not denied: %s", denied)
@@ -115,7 +115,7 @@ func TestE2EEgoRunScriptFilesTimeoutAndRelease(t *testing.T) {
 	var uploaded struct {
 		FileID string `json:"file_id"`
 	}
-	if err := json.Unmarshal(runCLI(t, aruBin, "file", "put", input, "--resource", "browser:work", "--lease", leaseID, "--gateway", gwURL, "--token", agent), &uploaded); err != nil || uploaded.FileID == "" {
+	if err := json.Unmarshal(runCLI(t, aruBin, "file", "put", input, "--resource", "browser:ego:work", "--lease", leaseID, "--gateway", gwURL, "--token", agent), &uploaded); err != nil || uploaded.FileID == "" {
 		t.Fatalf("file put=%s err=%v", uploaded.FileID, err)
 	}
 	outputPath := filepath.Join(nodeDir, "leases", leaseID, "out", "output")
@@ -123,7 +123,7 @@ func TestE2EEgoRunScriptFilesTimeoutAndRelease(t *testing.T) {
 		t.Fatal(err)
 	}
 	params := `{"script":"console.log('ego e2e')","files":["aru-file:` + uploaded.FileID + `"],"output":null}`
-	callRaw := runCLI(t, aruBin, "call", "--lease", leaseID, "--resource", "browser:work", "--tool", "run_script",
+	callRaw := runCLI(t, aruBin, "call", "--lease", leaseID, "--resource", "browser:ego:work", "--tool", "run_script",
 		"--params", params, "--call-id", "ego-run-script", "--gateway", gwURL, "--token", agent)
 	var call struct {
 		Status string          `json:"status"`
@@ -175,7 +175,7 @@ func TestE2EEgoRunScriptFilesTimeoutAndRelease(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	timeoutRaw := runCLI(t, aruBin, "call", "--lease", leaseID, "--resource", "browser:work", "--tool", "run_script",
+	timeoutRaw := runCLI(t, aruBin, "call", "--lease", leaseID, "--resource", "browser:ego:work", "--tool", "run_script",
 		"--params", `{"script":"RUN_HANG","timeout_seconds":1}`, "--call-id", "ego-timeout", "--gateway", gwURL, "--token", agent)
 	var timed struct {
 		Result json.RawMessage `json:"result"`
@@ -192,7 +192,7 @@ func TestE2EEgoRunScriptFilesTimeoutAndRelease(t *testing.T) {
 	waitEgoGroupStopped(t, firstPID)
 
 	// A following call gets a newly launched instance after timeout termination.
-	restartRaw := runCLI(t, aruBin, "call", "--lease", leaseID, "--resource", "browser:work", "--tool", "run_script",
+	restartRaw := runCLI(t, aruBin, "call", "--lease", leaseID, "--resource", "browser:ego:work", "--tool", "run_script",
 		"--params", `{"script":"console.log('restarted')"}`, "--call-id", "ego-after-timeout", "--gateway", gwURL, "--token", agent)
 	var restarted struct {
 		Status string          `json:"status"`
@@ -222,7 +222,7 @@ func acquireEgoLease(t *testing.T, gw, token string) string {
 	var out struct {
 		LeaseID string `json:"lease_id"`
 	}
-	if err := json.Unmarshal(runCLI(t, aruBin, "lease", "acquire", "--device", "mac1", "--resource", "browser:work", "--gateway", gw, "--token", token), &out); err != nil || out.LeaseID == "" {
+	if err := json.Unmarshal(runCLI(t, aruBin, "lease", "acquire", "--device", "mac1", "--browser", "ego:work", "--gateway", gw, "--token", token), &out); err != nil || out.LeaseID == "" {
 		t.Fatalf("ego lease=%q err=%v", out.LeaseID, err)
 	}
 	return out.LeaseID

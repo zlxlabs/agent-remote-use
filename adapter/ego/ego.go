@@ -32,6 +32,7 @@ const (
 	defaultPollEvery = 50 * time.Millisecond
 	closeTimeout     = 5 * time.Second
 	cliWaitDelay     = 250 * time.Millisecond
+	resourcePrefix   = "browser:ego:"
 )
 
 type Profile struct {
@@ -198,9 +199,9 @@ func validName(name string) bool {
 
 func (a *Adapter) resourceName(i int) string {
 	if SlotCount(a.cfg.Profile) == 1 {
-		return "browser:" + a.cfg.Profile.Name
+		return resourcePrefix + a.cfg.Profile.Name
 	}
-	return "browser:" + a.cfg.Profile.Name + "#" + strconv.Itoa(i+1)
+	return resourcePrefix + a.cfg.Profile.Name + "#" + strconv.Itoa(i+1)
 }
 
 // grantLease and releaseLease track the holder lease of one slot.

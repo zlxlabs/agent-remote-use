@@ -150,7 +150,7 @@ func TestE2EMCPAcquireCallRelease(t *testing.T) {
 	addr := startAndWait(t, gw, "listening on ")
 	gwURL := "http://" + addr
 
-	agentRaw := runCLI(t, aruBin, "admin", "token", "create", "--kind", "agent", "--user", "u1", "--resources", "mac1:echo,mac1:desktop", "--gateway", gwURL, "--token", admin)
+	agentRaw := runCLI(t, aruBin, "admin", "token", "create", "--kind", "agent", "--user", "u1", "--resources", "mac1:echo,mac1:desktop:agent-desktop", "--gateway", gwURL, "--token", admin)
 	var agentOut struct {
 		Token string `json:"token"`
 	}
@@ -270,7 +270,7 @@ func TestE2EMCPAcquireCallRelease(t *testing.T) {
 	if !bytes.Contains(toolsResponse, []byte(`\"input_schema\"`)) {
 		t.Fatalf("device_tools JSON-RPC response=%s", toolsResponse)
 	}
-	deniedTools := mcp.callToolBytes(t, "device_tools", map[string]any{"device": "mac1", "resource": "browser:work"})
+	deniedTools := mcp.callToolBytes(t, "device_tools", map[string]any{"device": "mac1", "resource": "browser:webbridge:work"})
 	if !bytes.Contains(deniedTools, []byte(`"isError":true`)) || !bytes.Contains(deniedTools, []byte("UNAUTHORIZED")) {
 		t.Fatalf("device_tools exposed unauthorized resource: %s", deniedTools)
 	}
@@ -347,7 +347,7 @@ func TestE2EMCPDeviceExecLongCall(t *testing.T) {
 	gwURL := "http://" + addr
 
 	agentRaw := runCLI(t, aruBin, "admin", "token", "create", "--kind", "agent", "--user", "u1",
-		"--resources", "mac1:desktop,mac1:exec", "--capabilities", "exec", "--gateway", gwURL, "--token", admin)
+		"--resources", "mac1:desktop:agent-desktop,mac1:exec", "--capabilities", "exec", "--gateway", gwURL, "--token", admin)
 	var agentOut struct {
 		Token string `json:"token"`
 	}
