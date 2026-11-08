@@ -90,6 +90,15 @@ func TestReclaimClearAndRevalidateHonorFailedResources(t *testing.T) {
 				if got != want {
 					t.Errorf("%s result resource %s state=%q want %q", tc.op, resource, got, want)
 				}
+				if resource == "desktop" && want == lease.StateQuarantined {
+					var reason string
+					if err := h.g.db.QueryRow(`SELECT reason FROM resource_states WHERE device = ? AND resource = ?`, "mac1", resource).Scan(&reason); err != nil {
+						t.Fatal(err)
+					}
+					if reason != quarantineReclaimFailed {
+						t.Errorf("%s desktop reason=%q want %q", tc.op, reason, quarantineReclaimFailed)
+					}
+				}
 			}
 		})
 	}

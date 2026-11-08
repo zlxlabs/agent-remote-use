@@ -483,7 +483,7 @@ func TestCuaE2ECleanupPendingTimeoutQuarantines(t *testing.T) {
 	deadline := time.Now().Add(45 * time.Second)
 	for {
 		status := runCLI(t, aruBin, "status", "--gateway", gwURL, "--token", admin)
-		if bytes.Contains(status, []byte(`"resource":"desktop:cua","state":"quarantined"`)) {
+		if state, ok := statusResourceState(status, "mac1", "desktop:cua"); ok && state == "quarantined" {
 			return
 		}
 		if time.Now().After(deadline) {

@@ -1120,7 +1120,7 @@ N+1 不适用：不用 ORM。
 
 **发现 S8-2（WARNING，未处理）：** 设备被隔离时没有主动通知，要靠 `aru status` 发现。R1 后隔离只发生在真正异常时，频率下降。通知属于范围扩展，保持范围模式下不加。Agent 收到的 `DEVICE_UNAVAILABLE` 带原因，可以作为发现途径。
 
-- 日常入口：`aru status` 显示设备状态、持有者、隔离原因。
+- 日常入口：`aru status` 显示设备状态、持有者、隔离原因。`GET /v1/status` 的 `resources[]` 含占用中（`held`：`lease_id`、`expires_at`）与隔离中（`quarantined`：`reason`、`since`、`lease_id`）资源；`holder_user` / `holder_token_id` 仅 admin 令牌可见。
 - 三周后排障：用 `call_id` 串起网关日志、节点日志和审计。
 - 运行手册（随文档发布）：隔离恢复、节点令牌轮换、macOS 重新授权、网关恢复。
 - 第一版不做仪表盘、指标和链路追踪，单机规模下日志够用。

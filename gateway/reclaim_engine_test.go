@@ -4,17 +4,21 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"log"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/coder/websocket"
 	"github.com/zlxlabs/agent-remote-use/adapter/echo"
+	"github.com/zlxlabs/agent-remote-use/lease"
 	"github.com/zlxlabs/agent-remote-use/node"
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
@@ -590,4 +594,110 @@ func waitResourceClean(t *testing.T, h *harness, device, resource string) {
 		}
 		return true
 	})
+}
+
+func TestWriteQuarantinedPersistence(t *testing.T) {
+	h := startGateway(t)
+	h.addDevice(t, "mac1")
+
+	t.Run("keeps since", func(t *testing.T) {
+		h.g.clock = lease.Frozen{T: time.Unix(1_700_000_000, 0)}
+		if err := h.g.writeQuarantined("mac1", "desktop", proto.ReclaimRestart, "lse_1", "", false); err != nil {
+			t.Fatal(err)
+		}
+		var since1 int64
+		if err := h.g.db.QueryRow(`SELECT since FROM resource_states WHERE device=? AND resource=?`, "mac1", "desktop").Scan(&since1); err != nil {
+			t.Fatal(err)
+		}
+		if since1 != 1_700_000_000 {
+			t.Fatalf("since=%d", since1)
+		}
+		h.g.clock = lease.Frozen{T: time.Unix(1_700_000_100, 0)}
+		if err := h.g.writeQuarantined("mac1", "desktop", proto.ReclaimRestart, "lse_1", "", false); err != nil {
+			t.Fatal(err)
+		}
+		var since2, updated int64
+		if err := h.g.db.QueryRow(`SELECT since, updated_at FROM resource_states WHERE device=? AND resource=?`, "mac1", "desktop").Scan(&since2, &updated); err != nil {
+			t.Fatal(err)
+		}
+		if since2 != since1 {
+			t.Fatalf("since refreshed %d -> %d", since1, since2)
+		}
+		if updated != 1_700_000_100 {
+			t.Fatalf("updated_at=%d want advanced", updated)
+		}
+	})
+
+	t.Run("onlyIfDraining", func(t *testing.T) {
+		if err := h.g.writeQuarantined("mac1", "echo", quarantineReclaimFailed, "lse_2", "x", true); err != nil {
+			t.Fatal(err)
+		}
+		var n int
+		if err := h.g.db.QueryRow(`SELECT COUNT(1) FROM resource_states WHERE device=? AND resource=?`, "mac1", "echo").Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		if n != 0 {
+			t.Fatal("onlyIfDraining must not insert")
+		}
+		if err := h.g.setResourceState("mac1", "echo", lease.StateDraining); err != nil {
+			t.Fatal(err)
+		}
+		if err := h.g.writeQuarantined("mac1", "echo", quarantineReclaimFailed, "lse_2", "x", true); err != nil {
+			t.Fatal(err)
+		}
+		var state, reason string
+		if err := h.g.db.QueryRow(`SELECT state, reason FROM resource_states WHERE device=? AND resource=?`, "mac1", "echo").Scan(&state, &reason); err != nil {
+			t.Fatal(err)
+		}
+		if state != lease.StateQuarantined || reason != quarantineReclaimFailed {
+			t.Fatalf("state=%s reason=%s", state, reason)
+		}
+	})
+
+	t.Run("empty reason fails", func(t *testing.T) {
+		if err := h.g.writeQuarantined("mac1", "exec", "", "lse_3", "", false); err == nil {
+			t.Fatal("empty reason must fail")
+		}
+	})
+
+	t.Run("utf8 detail", func(t *testing.T) {
+		prefix := strings.Repeat("a", 199)
+		if err := h.g.writeQuarantined("mac1", "browser:work", quarantineReclaimFailed, "lse_4", prefix+"检查失败", false); err != nil {
+			t.Fatal(err)
+		}
+		var got string
+		if err := h.g.db.QueryRow(`SELECT detail FROM resource_states WHERE device=? AND resource=?`, "mac1", "browser:work").Scan(&got); err != nil {
+			t.Fatal(err)
+		}
+		if len(got) > 200 || !utf8.ValidString(got) {
+			t.Fatalf("detail len=%d valid=%t %q", len(got), utf8.ValidString(got), got)
+		}
+		if got != prefix {
+			t.Fatalf("detail=%q want ASCII prefix without partial rune", got)
+		}
+	})
+}
+
+func TestWriteQuarantinedLogsOnDBError(t *testing.T) {
+	h := startGateway(t)
+	h.addDevice(t, "mac1")
+	var buf bytes.Buffer
+	log.SetOutput(&buf)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	h.g.stopSweeper()
+	h.g.stopHeartbeat()
+	if err := h.g.db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	err := h.g.writeQuarantined("mac1", "echo", quarantineReclaimFailed, "lse_x", "boom", false)
+	if err == nil {
+		t.Fatal("closed db must fail")
+	}
+	got := buf.String()
+	if !strings.Contains(got, "quarantine-write-failed") {
+		t.Fatalf("log=%q want quarantine-write-failed", got)
+	}
+	if !strings.Contains(got, "lease_id=lse_x") || !strings.Contains(got, "device=mac1") {
+		t.Fatalf("log=%q want lease_id and device", got)
+	}
 }

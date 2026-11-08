@@ -66,34 +66,65 @@ func setupE2E(t *testing.T, callTimeoutSecs int) (gwURL, admin, agent, nodeTok s
 	return gwURL, admin, agentOut.Token, devOut.Token
 }
 
-// waitStatusResources 轮询 aru status 直到设备上没有任何资源状态行
-// （available 表达为无状态行，即回收完成、资源放回可用）。
+func statusResourceState(raw []byte, device, resource string) (string, bool) {
+	var parsed struct {
+		Devices []struct {
+			Name      string `json:"name"`
+			Resources []struct {
+				Resource string `json:"resource"`
+				State    string `json:"state"`
+			} `json:"resources"`
+		} `json:"devices"`
+	}
+	if json.Unmarshal(raw, &parsed) != nil {
+		return "", false
+	}
+	for _, d := range parsed.Devices {
+		if d.Name != device {
+			continue
+		}
+		for _, r := range d.Resources {
+			if r.Resource == resource {
+				return r.State, true
+			}
+		}
+	}
+	return "", false
+}
+
+// waitStatusResources 轮询 aru status 直到设备上没有 quarantined/draining 行。
+// held 占用行仍会出现，不代表资源不可用。
 func waitStatusResources(t *testing.T, gwURL, admin, device string) {
 	t.Helper()
 	deadline := time.Now().Add(30 * time.Second)
 	for time.Now().Before(deadline) {
 		out, err := exec.Command(aruBin, "status", "--gateway", gwURL, "--token", admin).CombinedOutput()
-		clean := false
 		if err == nil {
 			var parsed struct {
 				Devices []struct {
 					Name      string `json:"name"`
 					Resources []struct {
-						Resource string `json:"resource"`
-						State    string `json:"state"`
+						State string `json:"state"`
 					} `json:"resources"`
 				} `json:"devices"`
 			}
 			if json.Unmarshal(out, &parsed) == nil {
+				found, blocked := false, false
 				for _, d := range parsed.Devices {
-					if d.Name == device && len(d.Resources) == 0 {
-						clean = true
+					if d.Name != device {
+						continue
+					}
+					found = true
+					for _, r := range d.Resources {
+						if r.State == "quarantined" || r.State == "draining" {
+							blocked = true
+						}
 					}
 				}
+				if found && !blocked {
+					return
+				}
 			}
-		}
-		if clean {
-			return
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
@@ -313,7 +344,7 @@ func TestE2EClearCompletesFailedReclaim(t *testing.T) {
 	deadline := time.Now().Add(10 * time.Second)
 	for {
 		out := runCLI(t, aruBin, "status", "--gateway", gwURL, "--token", admin)
-		if bytes.Contains(out, []byte(`"resource":"echo","state":"quarantined"`)) {
+		if state, ok := statusResourceState(out, "mac1", "echo"); ok && state == "quarantined" {
 			break
 		}
 		if !time.Now().Before(deadline) {
@@ -403,8 +434,10 @@ echo '{"data":[{"id":"w1"}]}'
 	var out []byte
 	for {
 		out = runCLI(t, aruBin, "status", "--gateway", gwURL, "--token", admin)
-		if bytes.Contains(out, []byte(`"resource":"browser:e2e","state":"quarantined"`)) &&
-			!bytes.Contains(out, []byte(`"resource":"desktop"`)) && !bytes.Contains(out, []byte(`"resource":"exec"`)) {
+		browserState, browserOK := statusResourceState(out, "mac1", "browser:e2e")
+		_, desktopOK := statusResourceState(out, "mac1", "desktop")
+		_, execOK := statusResourceState(out, "mac1", "exec")
+		if browserOK && browserState == "quarantined" && !desktopOK && !execOK {
 			break
 		}
 		if !time.Now().Before(deadline) {
@@ -490,7 +523,8 @@ esac
 
 	quarantined := func() bool {
 		out := runCLI(t, aruBin, "status", "--gateway", gwURL, "--token", admin)
-		return bytes.Contains(out, []byte(`"resource":"desktop","state":"quarantined"`))
+		state, ok := statusResourceState(out, "mac1", "desktop")
+		return ok && state == "quarantined"
 	}
 	deadline := time.Now().Add(10 * time.Second)
 	for !quarantined() {
