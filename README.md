@@ -82,8 +82,9 @@ dropped connection surfaces as `RESULT_UNKNOWN`, and the agent decides what to d
 - Tokens are stored hashed only, shown once at creation, and revocable.
 - Audit stores an HMAC of tool parameters by default; each adapter declares the few
   fields that may be recorded in plaintext.
-- `exec` (running commands on the device) is off by default and only works when both
-  the device configuration and the agent token enable it.
+- `raw` is authorized only by the agent token capability. `exec` (running commands
+  on the device) is off by default and only works when both the node and the agent
+  token enable it.
 - Calls are at-most-once: duplicate call IDs never re-execute, and there are no
   automatic retries anywhere.
 
@@ -109,15 +110,23 @@ build for linux/darwin/windows on amd64/arm64.
 
 ## Quick start, no real devices needed
 
-You can run the whole loop — lease, call, release — on one Linux machine with the
+You can run the whole loop — lease, call, release — on one machine with the
 built-in echo adapter. No desktop, browser, or upstream tool involved.
+The `--platform linux` device below is for this echo demo only; Linux is not a
+supported desktop node.
 
-Build the binary (no local Go needed; any Go 1.25 toolchain works too):
+Build a binary for the current host (no local Go needed). Pass the host OS/arch
+into Docker; if the host already has Go 1.25, run `CGO_ENABLED=0 go build -o aru ./cmd/aru`
+instead (on Windows the output is `aru.exe`).
+
+Docker `-e GOOS=` / `-e GOARCH=` values: Linux `linux`/`amd64` or `arm64`; macOS
+`darwin`/`arm64` (Intel: `amd64`); Windows `windows`/`amd64`.
 
 ```bash
 docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -e GOFLAGS=-buildvcs=false \
+  -e GOOS=<host-goos> -e GOARCH=<host-goarch> \
   -v "$PWD":/src -w /src golang:1.25 \
-  bash -ec 'CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o aru ./cmd/aru'
+  bash -ec 'CGO_ENABLED=0 go build -o aru ./cmd/aru'
 ./aru version   # → aru dev protocol 4
 ```
 
@@ -173,11 +182,15 @@ shown once — save them before moving on.
 A real setup adds an always-on Linux gateway (systemd), one node per device inside the
 logged-in desktop session (macOS LaunchAgent / Windows Task Scheduler), signed macOS
 binaries, upstream tools per device, and per-agent tokens with narrow resource
-whitelists. Windows nodes are installed by a PowerShell script into the logged-in
-user's scheduled task: `.\install-node.ps1 -Gateway http://<gateway-ip>:8080 -Device win1 -TokenFile <token-file> -AgentDesktopExe <agent-desktop.exe>`
-(add `-AllowExec` only if agents should run commands). The step-by-step guide,
-including Windows and macOS specifics and the optional `cua-driver` backend, is in
-**[docs/deploy.md](docs/deploy.md)**.
+whitelists. Gateway, node, and client must use the same Release and are upgraded as a
+group; mismatched versions are unsupported. Windows nodes are installed by a PowerShell
+script into the logged-in user's scheduled task:
+`.\install-node.ps1 -Gateway http://<gateway-ip>:8080 -Device win1 -TokenFile <token-file> -AgentDesktopExe <agent-desktop.exe> -AruExe aru_<version>_windows_<arch>.exe`
+(add `-AllowExec` only if agents should run commands). Clients that cannot run a CLI
+can attach via stdio MCP (`aru mcp`); see
+[docs/deploy.md](docs/deploy.md#mcp-stdio) for the config shape and `initialize` /
+`tools/list` check. The step-by-step guide, including Windows and macOS specifics and
+the optional `cua-driver` backend, is in **[docs/deploy.md](docs/deploy.md)**.
 
 ## Third-party upstream components
 
@@ -188,8 +201,8 @@ fixed versions keep checksum verification and rollbacks possible.
 |---|---|---|---|---|
 | [agent-desktop](https://github.com/vercel-labs/agent-desktop) | `desktop:agent-desktop` resource | desktop control | 1.0.2 | see upstream |
 | [cua-driver](https://github.com/trycua/cua) | optional second desktop backend | `desktop:cua` | `cua-driver-rs-v0.41.2` | MIT |
-| [WebBridge](https://www.kimi.com/en/features/webbridge) daemon + browser extension (closed-source) | `browser:webbridge:<profile>` | browser control | not pinned here, see docs/deploy.md | see upstream |
-| [ego](https://github.com/citrolabs/ego-lite) (ego itself is closed-source; the repo is skills and docs) | alternative `browser:ego:<profile>` backend | browser control | not pinned here, see docs/deploy.md | see upstream |
+| [WebBridge](https://www.kimi.com/en/features/webbridge) daemon + browser extension (closed-source) | `browser:webbridge:<profile>` | browser control | daemon 2.0.32, see docs/deploy.md | closed-source |
+| [ego](https://github.com/citrolabs/ego-lite) (ego itself is closed-source; the repo is skills and docs) | alternative `browser:ego:<profile>` backend | browser control | unverified, see docs/deploy.md | closed-source |
 
 ## Development
 

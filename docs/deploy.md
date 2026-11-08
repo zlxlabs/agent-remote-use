@@ -4,17 +4,40 @@ aru 由常开网关、每台设备一个节点、Agent 侧客户端组成：网�
 
 ## 前置条件
 
-- 一台持续在线的 Linux 网关主机和一张可从节点、Agent 到达的 tailnet；先配置 tailnet ACL，仅允许预期的客户端访问网关端口。网关只监听 tailnet IP，不暴露到公网。
-- 待用设备已安装上游 `agent-desktop`（以及需要时的 WebBridge），并能保持登录桌面会话；节点不能作为系统服务或容器运行。
-- 从同一 GitHub Release 下载 aru 单文件与 `SHA256SUMS`；资产名为 `aru_<版本>_<linux|darwin|windows>_<amd64|arm64>`（Windows 带 `.exe`），共六种。`.github/workflows/release.yml` 从 tag 去掉 `v` 后调用 `make dist`，生成六个二进制及 `SHA256SUMS`；Release 再以原名附带 `install-node.ps1`、`aru-node.zsh`、`com.zlxlabs.aru-node.plist`。`aru version` 输出单行 `aru <version> protocol <ProtocolVersion>`，未注入时为 `aru dev protocol <ProtocolVersion>`。
+- 一台持续在线的 Linux 网关主机，以及节点、Agent 都能到达的网络。推荐私有 overlay（如 Tailscale）：先配 ACL，只放行预期客户端访问网关端口，网关只听 overlay IP。没有 overlay 时必须在网关前面放 TLS 反向代理，且网关不能直接监听公网地址（见「网关」小节）。
+- 待用设备已安装上游 `agent-desktop`（以及需要时的 WebBridge），并能保持登录桌面会话；节点不能作为系统服务或容器运行。Linux 不是受支持的桌面节点。
+- 网关、节点、客户端使用同一 GitHub Release，成组升级；版本错配不受支持。到 [Releases](https://github.com/zlxlabs/agent-remote-use/releases) 取最新 pre-release，把下文 `<version>` 换成该版本号。
+- 从该 Release 下载单文件与附件。资产名为 `aru_<version>_<linux|darwin|windows>_<amd64|arm64>`（Windows 带 `.exe`），共六种，另有 `SHA256SUMS`。`aru version` 输出单行 `aru <version> protocol <ProtocolVersion>`，未注入时为 `aru dev protocol <ProtocolVersion>`。
+
+Release 附件与 `.github/workflows/release.yml` 的 `gh release create` 逐字一致：
+
+```
+dist/*
+packaging/windows/install-node.ps1
+packaging/macos/aru-node.zsh
+packaging/macos/com.zlxlabs.aru-node.plist
+packaging/macos/aru-signing.zsh
+packaging/linux/aru-gateway.service
+```
+
+下载后在下载目录里用这些路径的 basename（`dist/*` 展开为 `SHA256SUMS` 和六个 `aru_<version>_<os>_<arch>` 单文件）。下文命令一律写下载目录里的文件名，不写仓库源码路径。
+
+## 上游获取
+
+| 组件 | 项目地址 | 已验证版本 | 获取方式 | 许可证 |
+|---|---|---|---|---|
+| agent-desktop | https://github.com/vercel-labs/agent-desktop | 1.0.2 | GitHub Releases 下载对应平台原生二进制 | 见上游仓库 |
+| cua-driver | https://github.com/trycua/cua | `cua-driver-rs-v0.41.2` | 见下文「cua-driver」小节（GitHub Releases 固定 tag，核 checksums.txt） | MIT |
+| WebBridge | https://www.kimi.com/en/features/webbridge | 守护进程 2.0.32（实测记录见设计文档） | 闭源；从官方页面获取守护进程和浏览器扩展 | 闭源 |
+| ego | https://github.com/citrolabs/ego-lite | 未验证 | 本体闭源；按该仓库官方说明获取 ego 与 `ego-browser`（仓库本身是 skill 和文档） | 本体闭源 |
 
 ## 网关：常开 Linux 单文件 + systemd
 
-以下为唯一的网关部署流程。数据目录用本地磁盘（SQLite WAL 不支持网络文件系统）；把 `<gateway-ip>` 换成网关的 tailnet IP。systemd 模板见 [`packaging/linux/aru-gateway.service`](../packaging/linux/aru-gateway.service)。先用 SHA256SUMS 校验所选单文件，再安装：
+以下为唯一的网关部署流程。数据目录用本地磁盘（SQLite WAL 不支持网络文件系统）。systemd 模板是 Release 附件 `aru-gateway.service`。先用 SHA256SUMS 校验所选单文件，再安装：
 
 ```bash
 set -o pipefail
-VERSION=0.1.0; ARCH=amd64; ASSET="aru_${VERSION}_linux_${ARCH}"
+VERSION=<version>; ARCH=amd64; ASSET="aru_${VERSION}_linux_${ARCH}"
 grep -F "  ${ASSET}" SHA256SUMS | sha256sum --check -
 sudo useradd --system --home-dir /var/lib/aru --create-home --shell /usr/sbin/nologin aru
 sudo install -o root -g root -m 0755 "$ASSET" /usr/local/bin/aru
@@ -23,10 +46,10 @@ sudo install -d -o root -g root -m 0755 /etc/aru
 sudoedit /etc/aru/gateway.env
 ```
 
-`/etc/aru/gateway.env` 只写实际值，不留默认值：`ARU_LISTEN=<gateway-ip>:8080`、`ARU_DATA_DIR=/var/lib/aru`。然后安装模板并初始化网关；初始化会在数据目录写入权限为 `0600` 的 `admin.token`，只显示一次的明文令牌须安全保管：
+`/etc/aru/gateway.env` 只写实际值，不留默认值：`ARU_DATA_DIR=/var/lib/aru`；`ARU_LISTEN` 在 overlay 上写成 `<gateway-ip>:8080`，走 TLS 反代时写成 `127.0.0.1:8080`。禁止让网关直接监听公网地址。然后安装模板并初始化网关；初始化会在数据目录写入权限为 `0600` 的 `admin.token`，只显示一次的明文令牌须安全保管：
 
 ```sh
-sudo install -o root -g root -m 0644 packaging/linux/aru-gateway.service /etc/systemd/system/aru-gateway.service
+sudo install -o root -g root -m 0644 aru-gateway.service /etc/systemd/system/aru-gateway.service
 sudo -u aru /usr/local/bin/aru gateway init --data-dir /var/lib/aru > /dev/null
 sudo systemd-analyze verify /etc/systemd/system/aru-gateway.service
 sudo systemctl daemon-reload
@@ -44,9 +67,25 @@ export ARU_GATEWAY='http://<gateway-ip>:8080'
 export ARU_TOKEN="$(< "$HOME/.config/aru/admin.token")"
 ```
 
-在同一管理终端使用 `ARU_TOKEN` 环境变量而非命令行参数；注册响应也重定向到上述权限保护目录，安全交接其中的节点/Agent 令牌，不写入日志或源码。网关不提供 TLS；传输仅应留在 tailnet 内并由 ACL 限制。
+在同一管理终端使用 `ARU_TOKEN` 环境变量而非命令行参数；注册响应也重定向到上述权限保护目录，安全交接其中的节点/Agent 令牌，不写入日志或源码。网关不提供 TLS。走 overlay 时传输只留在 overlay 内并由 ACL 限制。没有私有 overlay 时，必须在前面放 TLS 反向代理，网关只听回环。节点 WebSocket 路径是 `/v1/node/ws`，反代必须转发 Upgrade 头。最小 nginx 示例（证书由运维配置）：
 
-Docker 仅支持 Linux 宿主且只绑定 tailnet IP；示例见 [`deploy/docker-compose.example.yml`](../deploy/docker-compose.example.yml)。
+```nginx
+server {
+    listen 443 ssl;
+    server_name aru.example.com;
+    location / {
+        proxy_pass http://127.0.0.1:8080;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+    }
+}
+```
+
+Caddy 对 WebSocket 默认升级，等价写法：`aru.example.com { reverse_proxy 127.0.0.1:8080 }`。
+
+Docker 仅支持 Linux 宿主且只绑定 overlay 或回环地址；示例见 [`deploy/docker-compose.example.yml`](../deploy/docker-compose.example.yml)。
 
 ## 建设备和令牌
 
@@ -54,7 +93,7 @@ Docker 仅支持 Linux 宿主且只绑定 tailnet IP；示例见 [`deploy/docker
 
 `umask 077 && aru admin device add --name mac1 --platform darwin > "$HOME/.config/aru/mac1-node.json" && aru admin token create --kind agent --user agent-a --resources mac1:desktop:agent-desktop,mac1:browser:webbridge:work > "$HOME/.config/aru/mac1-agent.json"`
 
-创建命令返回的明文令牌只显示一次。`ui` 默认开启且不可声明；可声明能力只有 `exec`、`raw`，按需使用 `--capabilities exec` 或 `--capabilities raw`，且节点侧也必须启用 `exec`。遵循 `aru admin token create --help` 的参数定义；不要把管理员令牌交给 Agent。
+创建命令返回的明文令牌只显示一次。`ui` 默认开启且不可声明；可声明能力只有 `exec`、`raw`。`raw` 只由令牌能力授权（`--capabilities raw`），节点侧没有对应开关。`exec` 才需要节点和令牌两端同时开启（节点 `--allow-exec` / `ARU_ALLOW_EXEC=1` / Windows `-AllowExec`，且令牌 `--capabilities exec`）。遵循 `aru admin token create --help` 的参数定义；不要把管理员令牌交给 Agent。
 
 ## 节点令牌轮换
 
@@ -74,11 +113,11 @@ aru admin device retoken --name mac1 > "$HOME/.config/aru/mac1-node.json"
 **必须先签名后授权。** 已有的 ad-hoc 记录开关不生效；换路径或在隐私列表里删除旧项后再授权。升级只需再跑 `install`。真机验证：`aru-node` 与 `agent-desktop` 都换内容后，截图无需重新授权。
 
 ```sh
-VERSION=0.1.0; ARCH=arm64 # Intel Mac 改为 amd64
+VERSION=<version>; ARCH=arm64 # Intel Mac 改为 amd64
 DATA="$HOME/Library/Application Support/aru/data"
 mkdir -p "$DATA/bin" "$HOME/Library/LaunchAgents"
-zsh packaging/macos/aru-signing.zsh setup   # 弹系统确认框，把证书信任为 codeSign
-zsh packaging/macos/aru-signing.zsh install "aru_${VERSION}_darwin_${ARCH}" /path/to/agent-desktop
+zsh aru-signing.zsh setup   # 弹系统确认框，把证书信任为 codeSign
+zsh aru-signing.zsh install "aru_${VERSION}_darwin_${ARCH}" /path/to/agent-desktop
 ln -sf "$HOME/.aru-signing/bin/agent-desktop" "$DATA/bin/agent-desktop"  # 软链可以，TCC 看真实路径
 install -m 0755 aru-node.zsh "$HOME/Library/Application Support/aru/aru-node.zsh"
 install -m 0600 com.zlxlabs.aru-node.plist "$HOME/Library/LaunchAgents/com.zlxlabs.aru-node.plist"
@@ -88,9 +127,9 @@ install -m 0600 com.zlxlabs.aru-node.plist "$HOME/Library/LaunchAgents/com.zlxla
 
 ```sh
 launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.zlxlabs.aru-node.plist"
-zsh packaging/macos/aru-signing.zsh request   # 第一次弹辅助功能
+zsh aru-signing.zsh request   # 第一次弹辅助功能
 # 在系统设置里授权 aru-node 和 agent-desktop 后，再运行一次（第二次弹屏幕录制）
-zsh packaging/macos/aru-signing.zsh request
+zsh aru-signing.zsh request
 ```
 
 LaunchAgent 必须启动 `aru-node.zsh`，由脚本 `exec aru node`；`exec` 之后 TCC responsible 是 `aru-node`。不要从终端调用 `aru node request-permissions`，终端会变成 responsible。授权对象是 `aru-node` 和 `agent-desktop` 两个。可在同一桌面登录会话运行 `aru node doctor` 辅助诊断，SSH 下的权限检查结果不算。若需要执行命令，在 plist 的 `EnvironmentVariables` 增加 `ARU_ALLOW_EXEC`=`1`；默认关闭。
@@ -100,7 +139,7 @@ LaunchAgent 必须启动 `aru-node.zsh`，由脚本 `exec aru node`；`exec` 之
 节点必须在当前已登录用户的交互桌面会话运行：用任务计划程序（安装脚本会创建“用户登录时”任务），不要安装为系统服务或运行在容器/Session 0。当前只验证过 x64 节点；Release 虽包含 `aru_<version>_windows_arm64.exe`，ARM64 节点未验证。安装脚本把 `-AgentDesktopExe` 固定复制为 `agent-desktop-win32-x64.exe`；x64 流程使用该架构的上游可执行文件，上游是否提供/支持 ARM64 版 `agent-desktop` 未确认。将设备注册输出中的节点令牌写入仅当前用户可读的文件，并准备上游 x64 可执行文件：
 
 ```powershell
-.\install-node.ps1 -Gateway 'http://<gateway-ip>:8080' -Device win1 -TokenFile 'C:\secure\node-token.txt' -AgentDesktopExe 'C:\tools\agent-desktop-win32-x64.exe'
+.\install-node.ps1 -Gateway 'http://<gateway-ip>:8080' -Device win1 -TokenFile 'C:\secure\node-token.txt' -AgentDesktopExe 'C:\tools\agent-desktop-win32-x64.exe' -AruExe aru_<version>_windows_<arch>.exe
 ```
 
 需要 `exec` 时才加 `-AllowExec`，并同时给 Agent 令牌声明 `exec`。安装脚本首次启动会读取并删除明文令牌文件，随后用当前用户 DPAPI 保护令牌；安装和节点运行应使用同一 Windows 用户。未签名二进制可能被 SmartScreen 拦截；按组织策略核实来源与校验和后再放行。生成的 `run-node.ps1` 以守护循环运行 `aru node run`：节点退出后固定等 5 秒自动重启（与 Mac LaunchAgent 的 KeepAlive 对齐），不设次数上限，每次重启在 `node.log` 追加一行 `aru-node-supervisor:` 开头、含退出码的记录。计划任务的失败重启（`RestartCount`）不覆盖动作进程自行退出，自愈只靠这个循环。节点运行时桌面上没有可见窗口（计划任务以 `-WindowStyle Hidden` 启动）；停止节点用 `Stop-ScheduledTask -TaskName aru-node`，关掉窗口不会让守护自愈。停止计划任务即结束守护循环、不再拉起；停止后确认并结束可能残留的 `aru.exe` 进程再做升级或卸载。
@@ -171,13 +210,19 @@ Windows 示例：`{"bin":"C:\\\\Users\\\\<你>\\\\cua-driver\\\\cua-driver.exe",
 
 ## WebBridge 配置
 
+WebBridge 闭源，项目页 https://www.kimi.com/en/features/webbridge 。已验证守护进程 2.0.32（设计文档实测记录；扩展在不同 profile 上见过 2.0.22 与 2.0.32）。从官方页面获取守护进程和 Chrome 扩展，按上游说明安装。本仓不发布安装包。
+
+首次连接：在本机启动守护进程（只听 `127.0.0.1`），把扩展的 `local_url` 设为 `ws://127.0.0.1:<port>/ws`，打开对应 Chrome profile。写成 `http://127.0.0.1:<port>` 时握手返回 404，扩展连不上。健康检查路径是 `/status`，扩展连上后应显示 `extension_connected`。Chrome 需打开扩展的「允许访问文件网址」。每个 profile 单独守护进程和端口；一个守护进程只有一个扩展名额。端口不要和设备上已有的 WebBridge 冲突：改 `local_url` 后，原来连着的守护进程会失去扩展。不要复用其他用户正在使用的浏览器 profile。
+
 在节点的 `<data-dir>/webbridge.json` 创建配置；格式由 `adapter/webbridge` 与 `node/` 代码定义：顶层 `profiles` 数组，每项含必需 `name`、`command`，可选 `port`、`args`、`health_path`、`slots`。每个 profile 使用独立端口和对应的本机 WebBridge/扩展；`health_path` 默认 `/status`。`slots` 缺省为 1（资源名是 `browser:webbridge:<profile>`）；大于 1 时同一守护进程拆成 `browser:webbridge:<profile>#1` 到 `browser:webbridge:<profile>#N`（N 最大 16，非法值启动失败），不再登记无槽号的 `browser:webbridge:<profile>`。profile 名不能包含 `#`、`/`、`\`、`:`。令牌要逐个授权槽资源，例如 `mac1:browser:webbridge:work#1,mac1:browser:webbridge:work#2`；申请时用 `--browser webbridge:work#1`。槽共用同一份 Chrome 登录态，一个 Agent 登出或改账号会影响所有槽，风险由使用者承担。`find_tab` 带 `active:true` 会借用用户当前标签页。例如：`{"profiles":[{"name":"work","port":10086,"command":"/absolute/path/to/kimi-webbridge","args":["run","--addr","127.0.0.1:{port}"],"health_path":"/status","slots":4}]}`，`args` 里的 `{port}` 由节点替换成该项的 `port`
 
-`command` 必须是本机 WebBridge 守护进程的绝对可执行路径，`args` 按该上游版本的说明填写；不要照抄示例路径。守护进程仅监听 `127.0.0.1`，扩展的 `local_url` 必须是 `ws://127.0.0.1:<port>/ws`；写成 `http://127.0.0.1:<port>` 时握手返回 404，扩展连不上。端口不要和设备上已有的 WebBridge 守护进程冲突：改 `local_url` 后，原来连着的守护进程会失去扩展。不要复用其他用户正在使用的浏览器 profile。
+`command` 必须是本机 WebBridge 守护进程的绝对可执行路径，`args` 按该上游版本的说明填写；不要照抄示例路径。
 
 ## ego 浏览器配置
 
-节点必须以 `aru node run --allow-exec` 启动，且 Agent 令牌必须声明 `exec` 能力；Mac LaunchAgent 设 `ARU_ALLOW_EXEC=1`，Windows 安装节点时加 `-AllowExec`。ego 的脚本具有本机执行权限，只有在信任 Agent 的情况下才开放。
+ego 本体闭源。官方获取途径是 https://github.com/citrolabs/ego-lite （该仓库是 skill 和文档，按其中说明取得 ego 与 `ego-browser`）。已验证版本：未验证。
+
+节点必须以 `aru node run --allow-exec` 启动，且 Agent 令牌必须声明 `exec` 能力；Mac LaunchAgent 设 `ARU_ALLOW_EXEC=1`，Windows 安装节点时加 `-AllowExec`。`exec` 需要节点和令牌两端同时开启；ego 的脚本具有本机执行权限，只有在信任 Agent 的情况下才开放。
 
 在节点 `<data-dir>/ego-profiles.json` 配置 profile 数组。`app` 和 `cli` 都必须是本机可执行文件的绝对路径，按操作系统替换占位路径。资源名带后端后，WebBridge 与 ego 可以配置同名 profile（例如两边都叫 `work`），会登记成 `browser:webbridge:work` 与 `browser:ego:work` 两个资源：
 
@@ -227,6 +272,24 @@ exec /usr/local/bin/aru "$@"
 
 技能安装：把仓库中的 `skills/aru` 链接或复制到 Agent 的技能目录，例如 `ln -s <aru仓库>/skills/aru <agent技能目录>/aru`；技能未触发时 aru 不占上下文。
 
+### MCP stdio
+
+不能跑命令行的客户端把 `aru mcp` 配成 stdio 服务器。凭据用环境变量，不要写进 args：
+
+```json
+{"command":"aru","args":["mcp"],"env":{"ARU_GATEWAY":"http://<gateway-ip>:8080","ARU_TOKEN":"<agent-token>"}}
+```
+
+验证：向 stdin 各写一行 JSON-RPC（`initialize`，再 `notifications/initialized`，再 `tools/list`）。`initialize` 的 `protocolVersion` 为 `2024-11-05`；`tools/list` 应列出 `lease_acquire` 等 Agent 工具，且不含 `admin` 工具。
+
+```sh
+printf '%s\n' \
+  '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"check","version":"0"}}}' \
+  '{"jsonrpc":"2.0","method":"notifications/initialized"}' \
+  '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' \
+| ARU_GATEWAY='http://<gateway-ip>:8080' ARU_TOKEN='<agent-token>' aru mcp
+```
+
 ## 验证：第一次申请、调用和归还
 
 节点运行并连上网关后，在 Agent 终端设置 `ARU_GATEWAY` 和专用 `ARU_TOKEN`，执行 `aru lease acquire --device mac1 --desktop` 申请桌面租约。
@@ -237,7 +300,19 @@ exec /usr/local/bin/aru "$@"
 
 ## 升级
 
-先备份网关本地数据目录并确认 SQLite、文件存储有足够空间；下载新 Release 并校验所用资产的 SHA-256，停止相应进程后原位替换单文件，再启动并检查状态。节点和网关协议版本不一致会使设备进入 `version_mismatch`，必须成对升级网关与节点。协议 4 起回收回执带操作身份，网关与节点必须成对升级；回收 clear 帧的 `lease_ended` 标记同属协议 4，不单独升版本，同一批成对升级即可，升级窗口内设备显示 `version_mismatch` 属预期。Mac 升级只需再跑 `zsh packaging/macos/aru-signing.zsh install <新aru> <新agent-desktop>`，用同一张本地证书覆盖 `$HOME/.aru-signing/bin/`，无需重新授权；之后在 LaunchAgent 会话下运行 `aru node doctor`。Windows 更新前停止 `aru-node` 任务（停止任务即结束守护循环），确认并结束残留的节点进程（按路径过滤，不要按进程名全杀，避免误杀 Agent 侧 CLI：`Get-Process aru -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq (Join-Path $env:USERPROFILE 'aru\aru.exe') } | Stop-Process -Force`），替换 `aru.exe` 后再启动；检查 SmartScreen 提示及节点状态。不要自动重发已执行的调用。
+网关、节点、客户端使用同一 Release，成组升级；版本错配不受支持。协议版本不一致会使设备进入 `version_mismatch`。协议 4 起回收回执带操作身份；回收 clear 帧的 `lease_ended` 标记同属协议 4，不单独升版本。升级窗口内设备显示 `version_mismatch` 属预期。不要自动重发已执行的调用。
+
+顺序：
+
+1. **先停服务。** 网关：`sudo systemctl stop aru-gateway.service`。Mac 节点：`launchctl bootout "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.zlxlabs.aru-node.plist"`。Windows 节点：`Stop-ScheduledTask -TaskName aru-node`，再按路径结束残留进程（不要按进程名全杀，避免误杀 Agent 侧 CLI）：`Get-Process aru -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq (Join-Path $env:USERPROFILE 'aru\aru.exe') } | Stop-Process -Force`。
+2. **再完整备份数据目录。** SQLite 处于 WAL 模式，不能在运行中复制。网关备份 `/var/lib/aru`；Mac 备份 `$HOME/Library/Application Support/aru/data`；Windows 备份 `%USERPROFILE%\aru\data`。确认文件存储有足够空间。
+3. **替换二进制。** 下载新 Release，校验所用资产的 SHA-256，原位替换单文件。Mac 再跑 `zsh aru-signing.zsh install <新aru> <新agent-desktop>`，用同一张本地证书覆盖 `$HOME/.aru-signing/bin/`，无需重新授权。
+4. **明确重启仍要跑的进程。** 网关：`sudo systemctl start aru-gateway.service`。Mac：`launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.zlxlabs.aru-node.plist"`，或对已加载的 LaunchAgent 用 `launchctl kickstart -k "gui/$(id -u)/com.zlxlabs.aru-node"`。Windows：`Start-ScheduledTask -TaskName aru-node`。
+5. **核验。** `aru version` 确认三端是同一版本；`aru status` 确认设备在线。Mac 在 LaunchAgent 会话下再跑 `aru node doctor`。Windows 检查 SmartScreen 提示及节点状态。
+
+### 回滚
+
+停服务（同上），把备份的数据目录还原到原路径，把旧二进制还原到原路径（Mac 用当时那份 `aru-signing.zsh install` 的二进制覆盖签名目录），再按上面第 4 步重启，用 `aru version` 和 `aru status` 核验。WAL 备份必须来自停服务之后的完整目录拷贝；缺 `-wal`/`-shm` 的拷贝不能当备份。
 
 ## 卸载
 
@@ -246,7 +321,7 @@ exec /usr/local/bin/aru "$@"
 ## 排障
 
 - 设备为 `offline`：确认用户桌面已登录、节点进程仍运行、网关地址可达；节点不要放进 Session 0。macOS 必须从 LaunchAgent 链路检查权限。
-- `version_mismatch`：查询网关与节点版本并一起升级；不要只替换一端。
+- `version_mismatch`：网关、节点、客户端必须是同一 Release；不要只替换一端。
 - `permission_missing`（Mac）：授权要给当前的 `aru-node` 和 `agent-desktop`。开关显示开着也可能无效——授权绑的是签名身份，ad-hoc 换二进制即失效。`ax_error=-25211` 表示授权对不上当前程序，先签名后授权，或在隐私列表里删除旧项再授权。软链可以（TCC 看真实路径）；SSH 下的检查不能证明 LaunchAgent 有权限。Windows 未签名程序可能被 SmartScreen 阻止。
 - 设备资源被隔离：`aru admin device clear --help` 后执行 `aru admin device clear --name <device>`；设备隔离恢复需此命令。返回 `pending` 表示异步清理尚未完成，之后再查 `aru status`。浏览器资源隔离时桌面也可能暂不可申请（反例 26），不能据此判断桌面本身损坏。
 - 桌面输入调用超时导致隔离时，上游守护进程可能仍在输入，先在设备上确认输入已停止，再执行 `aru admin device clear`（issue #70）。

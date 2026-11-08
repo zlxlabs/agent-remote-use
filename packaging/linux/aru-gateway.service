@@ -1,7 +1,11 @@
 [Unit]
 Description=aru remote-use gateway
-After=network-online.target tailscaled.service
-Wants=network-online.target tailscaled.service
+After=network-online.target
+Wants=network-online.target
+# tailscaled.service is optional. Uncomment both lines when the gateway
+# sits on a Tailscale overlay and should start after tailscaled.
+# After=tailscaled.service
+# Wants=tailscaled.service
 
 [Service]
 Type=simple
