@@ -64,7 +64,7 @@ flowchart LR
     G["aru gateway<br/>auth / leases / forwarding / files / audit"]
     N["aru node<br/>in the logged-in desktop session"]
     U["upstream tools, loopback only<br/>desktop: agent-desktop, cua-driver<br/>browser: WebBridge, ego<br/>exec: child processes (opt-in)"]
-    AG -- "HTTPS + agent token<br/>lease / call / file / evidence" --> G
+    AG -- "HTTP + agent token<br/>lease / call / file / evidence" --> G
     N -- "outbound WebSocket + node token" --> G
     N -- "127.0.0.1 only" --> U
 ```
