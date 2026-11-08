@@ -67,8 +67,8 @@ flowchart LR
   报为不可用。
 - 令牌只存哈希，创建时显示一次，可吊销。
 - 审计默认只存工具参数的 HMAC；每个适配器单独声明哪些字段可以明文记录。
-- `exec`（在设备上执行命令）默认关闭，只有设备配置和 Agent 令牌**双方**都开启
-  才生效。
+- `raw` 只由令牌能力授权。`exec`（在设备上执行命令）默认关闭，只有节点和
+  Agent 令牌**两端**都开启才生效。
 - 调用至多一次：重复的调用 ID 不会再次执行，任何地方都没有自动重发。
 
 信任边界是「哪个令牌能碰哪台设备」；它防误操作，不防持有合法令牌的恶意 Agent。
@@ -92,15 +92,22 @@ macOS 与 Windows 机器上实测；每个预发布版本的细节见
 
 ## 快速试用：不需要真实设备
 
-用内置回显适配器，在一台 Linux 机器上跑通完整闭环——申请、调用、归还。
-全程不涉及桌面、浏览器或任何上游工具。
+用内置回显适配器，在一台机器上跑通完整闭环——申请、调用、归还。
+全程不涉及桌面、浏览器或任何上游工具。下面的 `--platform linux` 节点只用于
+echo 演示，Linux 不是受支持的桌面节点。
 
-构建二进制（宿主机不需要 Go 工具链；本机装有 Go 1.25 也可直接构建）：
+构建当前宿主平台的二进制（宿主机不需要 Go 工具链）。Docker 里传入宿主的
+`GOOS`/`GOARCH`；本机已有 Go 1.25 时直接
+`CGO_ENABLED=0 go build -o aru ./cmd/aru`（Windows 产物名为 `aru.exe`）。
+
+Docker `-e GOOS=` / `-e GOARCH=` 取值：Linux 为 `linux`/`amd64` 或 `arm64`；
+macOS 为 `darwin`/`arm64`（Intel 为 `amd64`）；Windows 为 `windows`/`amd64`。
 
 ```bash
 docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -e GOFLAGS=-buildvcs=false \
+  -e GOOS=<host-goos> -e GOARCH=<host-goarch> \
   -v "$PWD":/src -w /src golang:1.25 \
-  bash -ec 'CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o aru ./cmd/aru'
+  bash -ec 'CGO_ENABLED=0 go build -o aru ./cmd/aru'
 ./aru version   # → aru dev protocol 4
 ```
 
@@ -155,10 +162,13 @@ Ctrl-C 停掉网关和节点；`rm -rf "$HOME/aru-demo"` 清理现场。令牌�
 
 真实环境要加一台常开的 Linux 网关（systemd）、每台设备一个跑在已登录桌面会话里的
 节点（macOS LaunchAgent / Windows 任务计划）、macOS 二进制签名、设备本地的上游工具，
-以及按资源白名单精确限权的 Agent 令牌。Windows 节点由 PowerShell 脚本装入当前登录
-用户的计划任务：`.\install-node.ps1 -Gateway http://<gateway-ip>:8080 -Device win1 -TokenFile <token-file> -AgentDesktopExe <agent-desktop.exe>`（仅当需要 Agent 执行
-命令时才加 `-AllowExec`）。分步指南（含 Windows 与 macOS 的具体事项和可选的
-`cua-driver` 后端）见 **[docs/deploy.md](docs/deploy.md)**。
+以及按资源白名单精确限权的 Agent 令牌。网关、节点、客户端使用同一 Release，成组升级；
+版本错配不受支持。Windows 节点由 PowerShell 脚本装入当前登录用户的计划任务：
+`.\install-node.ps1 -Gateway http://<gateway-ip>:8080 -Device win1 -TokenFile <token-file> -AgentDesktopExe <agent-desktop.exe> -AruExe aru_<version>_windows_<arch>.exe`
+（仅当需要 Agent 执行命令时才加 `-AllowExec`）。不能跑命令行的客户端可走 stdio MCP
+（`aru mcp`），配置形状和 `initialize` / `tools/list` 验证见
+[docs/deploy.md](docs/deploy.md#mcp-stdio)。分步指南（含 Windows 与 macOS 的具体事项
+和可选的 `cua-driver` 后端）见 **[docs/deploy.md](docs/deploy.md)**。
 
 ## 第三方上游组件
 
@@ -169,8 +179,8 @@ Ctrl-C 停掉网关和节点；`rm -rf "$HOME/aru-demo"` 清理现场。令牌�
 |---|---|---|---|---|
 | [agent-desktop](https://github.com/vercel-labs/agent-desktop) | `desktop:agent-desktop` 资源 | 桌面操控 | 1.0.2 | see upstream |
 | [cua-driver](https://github.com/trycua/cua) | 可选的第二套桌面后端 | `desktop:cua` | `cua-driver-rs-v0.41.2` | MIT |
-| [WebBridge](https://www.kimi.com/en/features/webbridge) 守护进程 + 浏览器扩展（闭源） | `browser:webbridge:<profile>` | 浏览器操控 | 本仓未固定，见 docs/deploy.md | see upstream |
-| [ego](https://github.com/citrolabs/ego-lite)（ego 本体闭源，仓库里是 skill 和文档） | 备选的 `browser:ego:<profile>` 后端 | 浏览器操控 | 本仓未固定，见 docs/deploy.md | see upstream |
+| [WebBridge](https://www.kimi.com/en/features/webbridge) 守护进程 + 浏览器扩展（闭源） | `browser:webbridge:<profile>` | 浏览器操控 | 守护进程 2.0.32，见 docs/deploy.md | 闭源 |
+| [ego](https://github.com/citrolabs/ego-lite)（ego 本体闭源，仓库里是 skill 和文档） | 备选的 `browser:ego:<profile>` 后端 | 浏览器操控 | 未验证，见 docs/deploy.md | 本体闭源 |
 
 ## 开发
 

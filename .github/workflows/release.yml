@@ -47,4 +47,6 @@ jobs:
             packaging/windows/install-node.ps1 \
             packaging/macos/aru-node.zsh \
             packaging/macos/com.zlxlabs.aru-node.plist \
+            packaging/macos/aru-signing.zsh \
+            packaging/linux/aru-gateway.service \
             --title "$RELEASE_TAG" "${release_flags[@]}"

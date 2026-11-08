@@ -39,6 +39,11 @@ The project is in an alpha, pre-release state; there are no stable releases yet.
   example, release binaries for six OS/arch platforms with
   `SHA256SUMS`, Windows and macOS node install scripts, and an agent
   skill for CLI usage.
+- CLI `--help` for gateway, node, and client commands.
+- Evidence export fails when a referenced artifact is missing; MCP
+  `file_get` checks SHA-256 before returning bytes.
+- Retention: uploaded temp files 24 hours, lease artifacts and call
+  results 7 days, audit rows 90 days.
 
 ### Changed
 
@@ -48,6 +53,11 @@ The project is in an alpha, pre-release state; there are no stable releases yet.
   `version_mismatch` instead of serving calls.
 - Adapter declarations are resolved per device, so different devices
   can serve different resources for the same adapter (#49).
+- Audit records an HMAC of tool parameters by default; adapters
+  declare the few fields that may be stored in plaintext.
+- External deploy docs and Release attachments are self-contained:
+  `aru-signing.zsh` and `aru-gateway.service` ship on the GitHub
+  Release; install commands use download-directory filenames.
 
 ### Breaking
 
@@ -62,6 +72,9 @@ The project is in an alpha, pre-release state; there are no stable releases yet.
   `ego-profiles.json`, `cua.json`) are unchanged. CLI `--desktop`
   means `desktop:agent-desktop`; `--browser` requires a backend, for
   example `--browser webbridge:work` or `--browser ego:work#2`.
+- Windows node installer requires `-AruExe <downloaded-binary>` and
+  copies it to the install directory as `aru.exe`. It no longer reads
+  `aru.exe` from the script directory.
 
 ### Fixed
 
