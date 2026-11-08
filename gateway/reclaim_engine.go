@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"strconv"
+	"unicode/utf8"
 
 	"github.com/zlxlabs/agent-remote-use/lease"
 	"github.com/zlxlabs/agent-remote-use/proto"
@@ -22,6 +23,67 @@ func reclaimLeaseResources(l *lease.Lease) []string {
 		resources = append(resources, resource.Name)
 	}
 	return resources
+}
+
+const (
+	quarantineReclaimFailed = "reclaim_failed"
+	quarantineReasonMissing = "reason_missing"
+	quarantineDetailMax     = 200
+)
+
+func truncateQuarantineDetail(s string) string {
+	if len(s) <= quarantineDetailMax {
+		return s
+	}
+	s = s[:quarantineDetailMax]
+	for len(s) > 0 && !utf8.ValidString(s) {
+		s = s[:len(s)-1]
+	}
+	return s
+}
+
+// writeQuarantined 把资源写入 quarantined。reason 必填，禁止漏写或填通用值。
+// onlyIfDraining 为真时只在当前状态为 draining 时更新（保留 revalidate 的
+// draining→quarantined 条件语义）。重复写 quarantined 不刷新 since。
+// 写库失败时日志含字面量 quarantine-write-failed。
+func (g *Gateway) writeQuarantined(device, resource, reason, leaseID, detail string, onlyIfDraining bool) error {
+	if reason == "" {
+		err := proto.NewError(proto.INTERNAL, "quarantine reason required")
+		proto.Log("-", leaseID, device, "quarantine-write-failed "+err.Error())
+		return err
+	}
+	detail = truncateQuarantineDetail(detail)
+	now := g.clock.Now().Unix()
+	var err error
+	if onlyIfDraining {
+		_, err = g.db.Exec(
+			`UPDATE resource_states SET state = ?, reason = ?, lease_id = ?, detail = ?, updated_at = ?,
+			 since = CASE WHEN state = ? AND since != 0 THEN since ELSE ? END
+			 WHERE device = ? AND resource = ? AND state = ?`,
+			lease.StateQuarantined, reason, leaseID, detail, now,
+			lease.StateQuarantined, now,
+			device, resource, lease.StateDraining,
+		)
+	} else {
+		_, err = g.db.Exec(
+			`INSERT INTO resource_states(device, resource, state, reason, since, lease_id, detail, updated_at)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+			 ON CONFLICT(device, resource) DO UPDATE SET
+			   state = excluded.state,
+			   reason = excluded.reason,
+			   lease_id = excluded.lease_id,
+			   detail = excluded.detail,
+			   updated_at = excluded.updated_at,
+			   since = CASE WHEN resource_states.state = ? AND resource_states.since != 0
+			     THEN resource_states.since ELSE excluded.since END`,
+			device, resource, lease.StateQuarantined, reason, now, leaseID, detail, now,
+			lease.StateQuarantined,
+		)
+	}
+	if err != nil {
+		proto.Log("-", leaseID, device, "quarantine-write-failed "+err.Error())
+	}
+	return err
 }
 
 // newReclaimID 把连接代与随机操作号编进同一个身份；比较它即同时比较两样。
@@ -212,9 +274,7 @@ func (g *Gateway) resumePendingReclaims(device string) {
 		if reason == "" {
 			proto.Log("-", l.ID, device, "reclaim pending reason missing; quarantining resources")
 			for _, r := range lease.ActiveResources(l) {
-				if err := g.setResourceState(device, r, lease.StateQuarantined); err != nil {
-					proto.Log("-", l.ID, device, "reclaim quarantine: "+err.Error())
-				}
+				_ = g.writeQuarantined(device, r, quarantineReasonMissing, l.ID, "", false)
 			}
 			continue
 		}
@@ -307,9 +367,7 @@ func (g *Gateway) applyReclaimResult(msg proto.WSMessage) {
 			switch msg.Status {
 			case proto.ReclaimOK:
 				if _, failed := failedResources[r]; failed {
-					if err := g.setResourceState(msg.Device, r, lease.StateQuarantined); err != nil {
-						proto.Log("-", msg.LeaseID, msg.Device, "revalidate quarantine: "+err.Error())
-					}
+					_ = g.writeQuarantined(msg.Device, r, quarantineReclaimFailed, msg.LeaseID, msg.Error, false)
 					continue
 				}
 				if _, err := g.db.Exec(`DELETE FROM resource_states WHERE device = ? AND resource = ? AND state = ?`,
@@ -317,10 +375,7 @@ func (g *Gateway) applyReclaimResult(msg proto.WSMessage) {
 					proto.Log("-", msg.LeaseID, msg.Device, "revalidate restore: "+err.Error())
 				}
 			case proto.ReclaimQuarantine:
-				if _, err := g.db.Exec(`UPDATE resource_states SET state = ?, updated_at = ? WHERE device = ? AND resource = ? AND state = ?`,
-					lease.StateQuarantined, g.clock.Now().Unix(), msg.Device, r, lease.StateDraining); err != nil {
-					proto.Log("-", msg.LeaseID, msg.Device, "revalidate quarantine: "+err.Error())
-				}
+				_ = g.writeQuarantined(msg.Device, r, quarantineReclaimFailed, msg.LeaseID, msg.Error, true)
 			case proto.ReclaimDraining:
 				// 保持 draining，等设备恢复再次重验。
 			}
@@ -334,18 +389,14 @@ func (g *Gateway) applyReclaimResult(msg proto.WSMessage) {
 			switch msg.Status {
 			case proto.ReclaimOK:
 				if _, failed := failedResources[r]; failed {
-					if err := g.setResourceState(msg.Device, r, lease.StateQuarantined); err != nil {
-						proto.Log("-", "", msg.Device, "clear quarantine: "+err.Error())
-					}
+					_ = g.writeQuarantined(msg.Device, r, quarantineReclaimFailed, msg.LeaseID, msg.Error, false)
 					continue
 				}
 				if err := g.clearResourceState(msg.Device, r); err != nil {
 					proto.Log("-", "", msg.Device, "clear restore: "+err.Error())
 				}
 			case proto.ReclaimQuarantine:
-				if err := g.setResourceState(msg.Device, r, lease.StateQuarantined); err != nil {
-					proto.Log("-", "", msg.Device, "clear quarantine: "+err.Error())
-				}
+				_ = g.writeQuarantined(msg.Device, r, quarantineReclaimFailed, msg.LeaseID, msg.Error, false)
 			case proto.ReclaimDraining:
 				// 保持 draining，等设备恢复再次重验。
 			}
@@ -378,9 +429,7 @@ func (g *Gateway) applyReclaimResult(msg proto.WSMessage) {
 			}
 		}
 		for _, r := range resources {
-			if err := g.setResourceState(l.Device, r, lease.StateQuarantined); err != nil {
-				proto.Log("-", l.ID, l.Device, "reclaim quarantine: "+err.Error())
-			}
+			_ = g.writeQuarantined(l.Device, r, quarantineReasonMissing, l.ID, "", false)
 		}
 		return
 	}
@@ -411,16 +460,12 @@ func (g *Gateway) applyReclaimResult(msg proto.WSMessage) {
 	case proto.ReclaimOK:
 		for _, r := range resources {
 			if _, failed := failedResources[r]; failed {
-				if err := g.setResourceState(l.Device, r, lease.StateQuarantined); err != nil {
-					proto.Log("-", l.ID, l.Device, "reclaim quarantine: "+err.Error())
-				}
+				_ = g.writeQuarantined(l.Device, r, quarantineReclaimFailed, l.ID, msg.Error, false)
 				continue
 			}
 			if reason == proto.ReclaimRestart || reason == proto.ReclaimRevoke {
 				if lease.IsDesktop(r) {
-					if err := g.setResourceState(l.Device, r, lease.StateQuarantined); err != nil {
-						proto.Log("-", l.ID, l.Device, "reclaim quarantine: "+err.Error())
-					}
+					_ = g.writeQuarantined(l.Device, r, reason, l.ID, "", false)
 					continue
 				}
 			}
@@ -454,16 +499,12 @@ func (g *Gateway) applyReclaimResult(msg proto.WSMessage) {
 	case proto.ReclaimDraining:
 		// 设备级健康检查失败的资源保持 draining；清理失败的资源独立隔离。
 		for _, r := range msg.FailedResources {
-			if err := g.setResourceState(l.Device, r, lease.StateQuarantined); err != nil {
-				proto.Log("-", l.ID, l.Device, "reclaim quarantine: "+err.Error())
-			}
+			_ = g.writeQuarantined(l.Device, r, quarantineReclaimFailed, l.ID, msg.Error, false)
 		}
 		proto.Log("-", l.ID, l.Device, "reclaim draining: "+msg.Error)
 	case proto.ReclaimQuarantine:
 		for _, r := range resources {
-			if err := g.setResourceState(l.Device, r, lease.StateQuarantined); err != nil {
-				proto.Log("-", l.ID, l.Device, "reclaim quarantine: "+err.Error())
-			}
+			_ = g.writeQuarantined(l.Device, r, quarantineReclaimFailed, l.ID, msg.Error, false)
 		}
 		proto.Log("-", l.ID, l.Device, "reclaim quarantined: "+msg.Error)
 	default:

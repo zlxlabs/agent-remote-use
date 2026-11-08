@@ -289,21 +289,43 @@ func (g *Gateway) loadHoldings() ([]lease.Holding, error) {
 	return out, rows.Err()
 }
 
-func (g *Gateway) loadResourceStates() ([]lease.ResourceState, error) {
-	rows, err := g.db.Query(`SELECT device, resource, state FROM resource_states ORDER BY device, resource`)
+type resourceStateRow struct {
+	Device   string
+	Resource string
+	State    string
+	Reason   string
+	Since    int64
+	LeaseID  string
+	Detail   string
+}
+
+func (g *Gateway) loadResourceStateRows() ([]resourceStateRow, error) {
+	rows, err := g.db.Query(`SELECT device, resource, state, reason, since, lease_id, detail FROM resource_states ORDER BY device, resource`)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var out []lease.ResourceState
+	var out []resourceStateRow
 	for rows.Next() {
-		var s lease.ResourceState
-		if err := rows.Scan(&s.Device, &s.Resource, &s.State); err != nil {
+		var s resourceStateRow
+		if err := rows.Scan(&s.Device, &s.Resource, &s.State, &s.Reason, &s.Since, &s.LeaseID, &s.Detail); err != nil {
 			return nil, err
 		}
 		out = append(out, s)
 	}
 	return out, rows.Err()
+}
+
+func (g *Gateway) loadResourceStates() ([]lease.ResourceState, error) {
+	rows, err := g.loadResourceStateRows()
+	if err != nil {
+		return nil, err
+	}
+	out := make([]lease.ResourceState, len(rows))
+	for i, s := range rows {
+		out[i] = lease.ResourceState{Device: s.Device, Resource: s.Resource, State: s.State}
+	}
+	return out, nil
 }
 
 // setResourceState 落一行资源状态（draining/quarantined）；恢复可用用
