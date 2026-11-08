@@ -48,8 +48,11 @@ if ($config.AllowExec) {
     $allowExecArgs = ' --allow-exec'
 }
 $command = '"{0}" node run --gateway "{1}" --device "{2}" --data-dir "{3}"{4} >> "{5}" 2>&1' -f $aru, $config.Gateway, $config.Device, $config.DataDir, $allowExecArgs, $log
-& $env:ComSpec /d /s /c $command
-exit $LASTEXITCODE
+while ($true) {
+    & $env:ComSpec /d /s /c $command
+    Add-Content -LiteralPath $log -Value ('aru-node-supervisor: exited code={0}, restarting in 5s at {1}' -f $LASTEXITCODE, (Get-Date -Format o))
+    Start-Sleep -Seconds 5
+}
 '@
 Set-Content -LiteralPath $runScript -Value $startScript -Encoding UTF8
 
