@@ -83,7 +83,11 @@ you intend to be reviewed.
 
 ## Adding an adapter
 
-Adapters are integrated under `adapter/<name>/`:
+Adapters are compiled into the binary; they are not plugins. Adding or
+changing one requires rebuilding both the gateway and the node, then
+shipping them as one Release. Version skew is unsupported.
+
+Layout under `adapter/<name>/`:
 
 - `adapter/<name>/decl` holds the pure declaration data (tools,
   capabilities, file fields, audit rules) used by both gateway and
@@ -91,12 +95,20 @@ Adapters are integrated under `adapter/<name>/`:
 - `gateway/decl_<name>.go` registers the declaration with the
   gateway.
 - `node/adapter_<name>.go` registers the execution side via `init`.
+  Call `registerAdapterAttacher` so `New` mounts the adapter
+  (Start/Close, lease observers). Session-like resources also call
+  `registerSessionBinder` in `node/session_binder.go` to bind a lease
+  session (for example WebBridge `session`).
 
-You do not need to edit central adapter lists. Session-like
-resources additionally register a session binder on the node side.
-See `adapter/echo/` for the smallest example and
+You do not need to edit central adapter lists in `gateway.go` /
+`node.go`. See `adapter/echo/` for the smallest example and
 `adapter/webbridge/` plus `node/session_binder.go` for the session
 pattern.
+
+Tests must record request and response shapes from the real upstream
+(or its `--help`); an undeclared option or shape fails. Walk a real
+entry point the way echo does: acquire → call → release through the
+actual gateway/node/client, not only internal structs.
 
 ## Real-device verification
 

@@ -50,14 +50,15 @@ func init() {
 	Register(Op{
 		Name:     "exec",
 		Use:      "exec",
+		Summary:  "Run a command on the leased exec resource.",
 		ArgsName: "argv",
 		Params: []Param{
-			{Name: "lease", Flag: "lease", Required: true, Schema: "string"},
-			{Name: "timeout", Flag: "timeout", Schema: "string"},
-			{Name: "secret_arg", Flag: "secret-arg", Schema: "multi"},
-			{Name: "call_id", Flag: "call-id", Schema: "string"},
+			{Name: "lease", Flag: "lease", Required: true, Schema: "string", Help: "lease id (env ARU_LEASE)"},
+			{Name: "timeout", Flag: "timeout", Schema: "string", Help: "process timeout duration, for example 10m; max 30m"},
+			{Name: "secret_arg", Flag: "secret-arg", Schema: "multi", Help: "repeatable secret name=value passed to the process"},
+			{Name: "call_id", Flag: "call-id", Schema: "string", Help: "caller-chosen call id; generated if omitted"},
 			// MCP 侧的 argv 数组（RunCLI 用 -- 后的变长参数填同一键）。
-			{Name: "argv", Flag: "argv", Schema: "array"},
+			{Name: "argv", Flag: "argv", Schema: "array", Help: "command and arguments after --"},
 		},
 		Run: func(env *Env, args map[string]string) error {
 			callID := args["call_id"]
@@ -90,10 +91,11 @@ func init() {
 		},
 	})
 	Register(Op{
-		Name: "call cancel",
-		Use:  "call cancel",
+		Name:    "call cancel",
+		Use:     "call cancel",
+		Summary: "Cancel an in-flight call by id.",
 		Params: []Param{
-			{Name: "id", Flag: "id", Required: true, Schema: "string"},
+			{Name: "id", Flag: "id", Required: true, Schema: "string", Help: "call id"},
 		},
 		Run: func(env *Env, args map[string]string) error {
 			var out map[string]any
