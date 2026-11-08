@@ -1,0 +1,113 @@
+# Contributing to agent-remote-use
+
+Thanks for your interest in contributing! This document describes the
+tooling, process, and conventions used in this repository.
+
+## Project overview
+
+`aru` is a thin gateway that lets multiple agents safely share real
+Windows and macOS devices over a private network. One Go binary
+(`cmd/aru`) provides three run modes: `gateway`, `node`, and `client`
+commands. It handles authentication, leases, forwarding, file
+transfer, and audit only; desktop and browser actions are performed by
+upstream open-source tools that are integrated through adapters.
+
+The authoritative design document is
+`docs/designs/agent-remote-use.md`; the deployment guide is
+`docs/deploy.md`.
+
+## Toolchain
+
+There is no `go` binary expected on your `PATH`; the toolchain runs
+inside the Docker image `golang:1.25` (see the `Makefile`):
+
+- `make lint` — `gofmt` with no diffs, `go vet ./...`, cross-compiles
+  `windows/amd64`, `darwin/arm64`, and `linux/amd64` with
+  `CGO_ENABLED=0`, and checks that `gateway` does not import adapter
+  execution packages (only their `/decl` declaration packages).
+- `make test` — `go test -race ./...` (CGO is enabled for tests only;
+  shipped builds are always `CGO_ENABLED=0`).
+- `make dist VERSION=x.y.z` — cross-builds six platform binaries and
+  a `SHA256SUMS` file. `VERSION` must be a valid semantic version.
+
+Both `make lint` and `make test` must pass before every commit that
+you intend to be reviewed.
+
+## Pull requests
+
+- One increment per pull request; keep `main` usable after each merge.
+- Branch names follow `feat/*`, `fix/*`, `docs/*`, `chore/*`.
+- Commit messages use Conventional Commits prefixes
+  (`feat:`, `fix:`, `docs:`, `chore:`, `test:`, ...).
+- All CI checks must be green before merge.
+- Do not commit `.env*` files, addresses, tokens, or real host and
+  device names; documentation examples use placeholders such as
+  `mac1`, `win1`, and `<gateway-host>`.
+
+## Code conventions
+
+- Go standard formatting; `CGO_ENABLED=0` must keep single-command
+  cross-compilation possible.
+- Dependencies are kept minimal (SQLite via `modernc.org/sqlite`,
+  WebSockets via `github.com/coder/websocket`); any new dependency
+  needs a stated reason.
+- No fallbacks, automatic retries, or defensive try/catch: errors
+  fail fast and propagate. The call semantics are **at most once** —
+  a call is never automatically re-sent.
+- Error codes are defined only in the `proto` package, as
+  upper-case literals (for example `LEASE_EXPIRED`).
+- Use the domain vocabulary: `lease`, `holder`, `device`,
+  `resource`, `reclaim`, `quarantined`.
+- No bare role file names (`utils`, `helpers`, `types`, `common`).
+- Log lines carry `call_id`, `lease_id`, and `device`; tool
+  parameters are never logged.
+- Tests live next to the code they test, named
+  `<sourcefile>_test.go`, table-driven where possible, using an
+  injectable clock and controllable pause points instead of sleeps.
+
+## Testing guidelines
+
+- Tests cross real entry points: the first end-to-end test walks
+  acquire → call → release through the echo adapter.
+- Every test must have an answer to "which bug does this catch?" —
+  say what breaks when the code under test regresses.
+- Tests that cross a process boundary assert the actual `argv` or
+  HTTP request body the node sends to the upstream tool, not just
+  internal structs.
+- Fake upstreams must use request and response shapes recorded from
+  the real upstream or derived from its `--help`; an undeclared
+  option or shape must fail the test. When adding a tool or upgrading
+  an upstream version, verify the real shapes first.
+- Ports in tests are assigned randomly (port `0`), data directories
+  use temporary directories.
+
+## Adding an adapter
+
+Adapters are integrated under `adapter/<name>/`:
+
+- `adapter/<name>/decl` holds the pure declaration data (tools,
+  capabilities, file fields, audit rules) used by both gateway and
+  node; the execution code is used by the node only.
+- `gateway/decl_<name>.go` registers the declaration with the
+  gateway.
+- `node/adapter_<name>.go` registers the execution side via `init`.
+
+You do not need to edit central adapter lists. Session-like
+resources additionally register a session binder on the node side.
+See `adapter/echo/` for the smallest example and
+`adapter/webbridge/` plus `node/session_binder.go` for the session
+pattern.
+
+## Real-device verification
+
+Automated tests cannot prove desktop behavior on real machines.
+Verification that involves a real desktop follows the manual
+checklists in `docs/deploy.md`:
+
+- On macOS, permissions must be verified with the node running as a
+  LaunchAgent in a logged-in desktop session; results obtained over
+  SSH do not count.
+- On Windows, the node must run in the interactive desktop session
+  of a logged-in user; running it in Session 0 (for example as a
+  system service) yields empty window lists, which is a false
+  success.
