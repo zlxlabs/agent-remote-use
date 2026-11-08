@@ -409,7 +409,7 @@ func acquireDesktopLease(t *testing.T, gwURL, agent string) string {
 // 假 CLI 先回两次 pending 再回 active:false，归还成功，资源回可用；断言实际
 // 发给上游的 end_session argv 都带本租约会话且共调用三次（确认读取，非重发动作）。
 func TestCuaE2ECleanupPendingThenConfirmed(t *testing.T) {
-	gwURL, _, agent, _, argvFile, countFile := startCuaCleanupEnv(t,
+	gwURL, admin, agent, _, argvFile, countFile := startCuaCleanupEnv(t,
 		`if [ "$c" -le 2 ]; then echo '`+cuaPendingJSON+`'; exit 1; fi; echo '{"session":"aru-end","active":false}'; exit 0`)
 	leaseID := acquireDesktopLease(t, gwURL, agent)
 	leaseSession := "aru-" + leaseID
@@ -428,7 +428,21 @@ func TestCuaE2ECleanupPendingThenConfirmed(t *testing.T) {
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
-	// 清理确认完成即归还成功：资源回可用，同设备 desktop:cua 能再次申请。
+	// 计数到 3 只说明节点确认了清理；资源回可用由网关落库决定（清掉
+	// desktop:cua 的 draining 状态行，无行即可授），负载下两者之间有窗口。
+	// 等网关 status 里 resources 不再出现 desktop:cua 行再申请，避免
+	// 第二次 acquire 撞 BUSY draining。
+	deadline = time.Now().Add(30 * time.Second)
+	for {
+		status := runCLI(t, aruBin, "status", "--gateway", gwURL, "--token", admin)
+		if !bytes.Contains(status, []byte(`"resource":"desktop:cua"`)) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("desktop:cua not releasable after cleanup confirmed: %s", status)
+		}
+		time.Sleep(300 * time.Millisecond)
+	}
 	second := acquireDesktopLease(t, gwURL, agent)
 	if second == "" || second == leaseID {
 		t.Fatalf("second acquire got %q", second)
