@@ -44,6 +44,9 @@ The project is in an alpha, pre-release state; there are no stable releases yet.
   `file_get` checks SHA-256 before returning bytes.
 - Retention: uploaded temp files 24 hours, lease artifacts and call
   results 7 days, audit rows 90 days.
+- English deployment guide: `docs/deploy.md` is the English version of
+  the deployment guide; the original Chinese guide moved to
+  `docs/deploy.zh-CN.md`.
 
 ### Changed
 
