@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -175,6 +176,61 @@ func TestE2EAcquireCallRelease(t *testing.T) {
 	}
 	if againOut.LeaseID == "" || againOut.LeaseID == leaseOut.LeaseID {
 		t.Fatalf("expected new lease, got %s", againOut.LeaseID)
+	}
+}
+
+func TestE2EEvidenceMissingArtifact(t *testing.T) {
+	dir := t.TempDir()
+	admin := strings.TrimSpace(string(runCLI(t, aruBin, "gateway", "init", "--data-dir", dir)))
+	gwURL := startGatewayProc(t, dir)
+	agent := mustAgentToken(t, gwURL, admin, "u1", "mac1:echo", "")
+	stop, _ := startNodeProc(t, gwURL, mustDeviceToken(t, gwURL, admin, "mac1"), "mac1", t.TempDir())
+	defer stop()
+	waitCLIStatus(t, gwURL, admin, "mac1", "online")
+	var lease struct {
+		LeaseID string `json:"lease_id"`
+	}
+	if err := json.Unmarshal(runCLI(t, aruBin, "lease", "acquire", "--device", "mac1", "--resource", "echo", "--gateway", gwURL, "--token", agent), &lease); err != nil {
+		t.Fatal(err)
+	}
+	src := filepath.Join(t.TempDir(), "note.txt")
+	if err := os.WriteFile(src, []byte("e2e-evidence-bytes"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var put struct {
+		FileID string `json:"file_id"`
+	}
+	if err := json.Unmarshal(runCLI(t, aruBin, "file", "put", src, "--lease", lease.LeaseID, "--resource", "echo", "--gateway", gwURL, "--token", agent), &put); err != nil || put.FileID == "" {
+		t.Fatal(err, put.FileID)
+	}
+	outDir := filepath.Join(t.TempDir(), "evidence")
+	runCLI(t, aruBin, "evidence", lease.LeaseID, "--out", outDir, "--gateway", gwURL, "--token", agent)
+	if _, err := os.Stat(filepath.Join(outDir, "files", put.FileID, "note.txt")); err != nil {
+		t.Fatalf("positive export missing member: %v", err)
+	}
+	if err := os.Remove(filepath.Join(dir, "files", put.FileID)); err != nil {
+		t.Fatal(err)
+	}
+	req, err := http.NewRequest(http.MethodGet, gwURL+"/v1/leases/"+lease.LeaseID+"/evidence", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+agent)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode == http.StatusOK || !bytes.Contains(raw, []byte("EVIDENCE_INCOMPLETE")) {
+		t.Fatalf("missing artifact status=%d body=%s", resp.StatusCode, raw)
+	}
+	failed := runExpectFail(t, aruBin, "evidence", lease.LeaseID, "--out", filepath.Join(t.TempDir(), "miss"), "--gateway", gwURL, "--token", agent)
+	if !bytes.Contains(failed, []byte("EVIDENCE_INCOMPLETE")) {
+		t.Fatalf("aru evidence want EVIDENCE_INCOMPLETE, got %s", failed)
 	}
 }
 

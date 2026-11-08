@@ -211,3 +211,14 @@ func runCLIListAgainstGateway(t *testing.T, extra []string) string {
 	}
 	return gotAuth
 }
+
+func mustOp(t *testing.T, name string) Op {
+	t.Helper()
+	for _, op := range Table() {
+		if op.Name == name {
+			return op
+		}
+	}
+	t.Fatalf("missing op %s", name)
+	return Op{}
+}

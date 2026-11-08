@@ -2,12 +2,15 @@ package client
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -374,8 +377,11 @@ func mustJSON(t *testing.T, v any) json.RawMessage {
 // device_call 的 MCP producer 请求体仍保留 upload.files 数组。
 func TestMCPFileGetIgnoresUntrustedName(t *testing.T) {
 	payload := []byte("not an image")
+	sum := sha256.Sum256(payload)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("X-ARU-File-Name", "../../escape.bin")
+		w.Header().Set("X-ARU-SHA256", hex.EncodeToString(sum[:]))
+		w.Header().Set("X-ARU-Size", strconv.Itoa(len(payload)))
 		w.Write(payload)
 	}))
 	defer srv.Close()
@@ -390,6 +396,39 @@ func TestMCPFileGetIgnoresUntrustedName(t *testing.T) {
 	}
 	if err := os.Remove(path); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestMCPFileGetBadBytesHashMismatch(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("TMPDIR", tmp)
+	good := []byte("\x89PNG\r\n\x1a\nABCD")
+	bad := []byte("\x89PNG\r\n\x1a\nWXYZ")
+	sum := sha256.Sum256(good)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("X-ARU-SHA256", hex.EncodeToString(sum[:]))
+		w.Header().Set("X-ARU-Size", strconv.Itoa(len(bad)))
+		_, _ = w.Write(bad)
+	}))
+	defer srv.Close()
+	resps := serveMsgs(t, &Env{Gateway: srv.URL, Token: "agent", Stderr: io.Discard},
+		initReq(1),
+		map[string]any{"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+			"params": map[string]any{"name": "file_get", "arguments": map[string]any{"id": "f_bad"}}},
+	)
+	if len(resps) != 2 {
+		t.Fatalf("responses=%d", len(resps))
+	}
+	raw := mustMarshal(t, resps[1])
+	if !bytes.Contains(raw, []byte(`"isError":true`)) || !bytes.Contains(raw, []byte(proto.FILE_HASH_MISMATCH)) || bytes.Contains(raw, []byte(`"type":"image"`)) {
+		t.Fatalf("want isError FILE_HASH_MISMATCH without image, got %s", raw)
+	}
+	entries, err := os.ReadDir(tmp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("leftover temp files: %v", entries)
 	}
 }
 
