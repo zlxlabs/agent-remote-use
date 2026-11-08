@@ -96,6 +96,21 @@ func init() {
 		},
 	})
 	Register(Op{
+		Name: "admin.device.retoken",
+		Use:  "admin device retoken",
+		Params: []Param{
+			{Name: "name", Flag: "name", Required: true, Schema: "string"},
+		},
+		Run: func(env *Env, args map[string]string) error {
+			var out map[string]any
+			c := &Client{Gateway: env.Gateway, Token: env.Token}
+			if err := c.Do("POST", "/v1/admin/devices/retoken", map[string]string{"name": args["name"]}, &out); err != nil {
+				return err
+			}
+			return printJSON(env, out)
+		},
+	})
+	Register(Op{
 		Name: "admin.device.clear",
 		Use:  "admin device clear",
 		Params: []Param{
