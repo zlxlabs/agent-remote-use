@@ -3,7 +3,6 @@ package gateway
 import (
 	"encoding/json"
 	"net/http"
-	"reflect"
 	"strings"
 	"testing"
 
@@ -129,7 +128,7 @@ func TestParseCapabilities(t *testing.T) {
 }
 
 // 审计打码：exec 调用的 secrets 真值只存 HMAC，argv 明文保留；同值同 HMAC、
-// 异值异 HMAC；非 exec 动作原样存储。
+// 异值异 HMAC；未声明白名单的动作（echo）整字段 HMAC。
 func TestAuditParamsMasksExecSecrets(t *testing.T) {
 	h := startGateway(t)
 	g := h.g
@@ -175,27 +174,61 @@ func TestAuditParamsMasksExecSecrets(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(echo, "hunter2") {
-		t.Fatal("non-exec params must be stored verbatim")
+	if strings.Contains(echo, "hunter2") {
+		t.Fatalf("echo params leaked into audit: %s", echo)
+	}
+	if !strings.Contains(echo, "hmac:") {
+		t.Fatalf("echo params not HMAC-masked: %s", echo)
 	}
 }
 
-func TestAuditParamsUsesDeclaredHMACFields(t *testing.T) {
-	field, ok := reflect.TypeOf(proto.ActionDecl{}).FieldByName("AuditHMACFields")
-	if !ok {
-		t.Fatal("proto.ActionDecl lacks AuditHMACFields")
-	}
-	action := proto.ActionDecl{Name: "opaque_script", Capability: "exec"}
-	reflect.ValueOf(&action).Elem().FieldByIndex(field.Index).Set(reflect.ValueOf([]string{"payload"}))
+func TestAuditParamsDefaultHMACWithoutWhitelist(t *testing.T) {
 	h := startGateway(t)
-	h.g.decls = append(h.g.decls, proto.AdapterDecl{Name: "audit-probe", Resource: "browser:webbridge:*", Actions: []proto.ActionDecl{action}})
-	h.bindResourceAdapter(t, "mac1", "browser:webbridge:work", "audit-probe")
-	got, err := h.g.auditParams("mac1", "browser:webbridge:work", "opaque_script", json.RawMessage(`{"payload":"sensitive"}`))
+	h.bindResourceAdapter(t, "mac1", "echo", "echo")
+	got, err := h.g.auditParams("mac1", "echo", "echo", json.RawMessage(`{"message":"SYNTHETIC_AUDIT_SECRET","nested":{"secret":"SYNTHETIC_AUDIT_SECRET"}}`))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(got, "sensitive") || !strings.Contains(got, "hmac:") {
-		t.Fatalf("declared field was not HMAC-masked: %s", got)
+	if strings.Contains(got, "SYNTHETIC_AUDIT_SECRET") {
+		t.Fatalf("unlisted fields leaked into audit: %s", got)
+	}
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(got), &m); err != nil {
+		t.Fatal(err, got)
+	}
+	var message string
+	if err := json.Unmarshal(m["message"], &message); err != nil || !strings.HasPrefix(message, "hmac:") {
+		t.Fatalf("message audit value=%q err=%v", message, err)
+	}
+	var nested string
+	if err := json.Unmarshal(m["nested"], &nested); err != nil || !strings.HasPrefix(nested, "hmac:") {
+		t.Fatalf("nested object was not HMAC-masked as a unit: %q err=%v", nested, err)
+	}
+}
+
+func TestAuditParamsKeepsWhitelistedFields(t *testing.T) {
+	h := startGateway(t)
+	h.bindResourceAdapter(t, "mac1", "desktop:agent-desktop", "desktop")
+	got, err := h.g.auditParams("mac1", "desktop:agent-desktop", "type", json.RawMessage(`{"ref":"e-1","text":"SYNTHETIC_AUDIT_SECRET","headed":true}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(got, "SYNTHETIC_AUDIT_SECRET") {
+		t.Fatalf("type.text leaked into audit: %s", got)
+	}
+	if !strings.Contains(got, `"ref":"e-1"`) {
+		t.Fatalf("whitelisted ref was not stored plaintext: %s", got)
+	}
+	if !strings.Contains(got, `"headed":true`) {
+		t.Fatalf("whitelisted headed was not stored plaintext: %s", got)
+	}
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(got), &m); err != nil {
+		t.Fatal(err, got)
+	}
+	var text string
+	if err := json.Unmarshal(m["text"], &text); err != nil || !strings.HasPrefix(text, "hmac:") {
+		t.Fatalf("type.text audit value=%q err=%v", text, err)
 	}
 }
 

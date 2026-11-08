@@ -5,7 +5,7 @@ import "github.com/zlxlabs/agent-remote-use/proto"
 var Declaration = proto.AdapterDecl{
 	Name: "ego", Resource: "browser:ego:*",
 	Actions: []proto.ActionDecl{{
-		Name: "run_script", Capability: "exec", Abortable: true, AuditHMACFields: []string{"script"},
+		Name: "run_script", Capability: "exec", Abortable: true, AuditPlainFields: []string{"timeout_seconds"},
 		InputSchema: proto.ObjectSchema(map[string]any{
 			"script":          map[string]any{"type": "string", "minLength": 1},
 			"files":           map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
