@@ -21,6 +21,7 @@ func TestOpsTable(t *testing.T) {
 		"admin.device.clear",
 		"admin.device.disable",
 		"admin.device.enable",
+		"admin.device.retoken",
 		"lease.acquire",
 		"lease.release",
 		"lease.get",
