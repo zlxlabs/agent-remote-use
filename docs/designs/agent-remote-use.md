@@ -557,7 +557,7 @@ Mac 上桌面操作的结论（TextEdit，只代表这一个应用）：
 
 **在途调用超过 60 秒的超时路径（#70）：** 资源进入 `quarantined`，调用结果 `RESULT_UNKNOWN`，但 cua 守护进程（cua-driver 预启动的本机守护进程）会继续把字打完。解除隔离前须先在设备上确认输入已结束。
 
-**`delay_ms` 上限：** cua `type_text` 的 `delay_ms` 上限 200，只在逐键兜底路径生效；后台投递模式走无障碍接口整段插入，瞬间完成。
+**`delay_ms` 上限：** cua `type_text` 的 `delay_ms` 上限 200，只在逐键兜底路径生效；后台投递模式瞬间完成。
 
 ## Success Criteria
 
