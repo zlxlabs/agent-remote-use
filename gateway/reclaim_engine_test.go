@@ -358,7 +358,7 @@ func TestDeviceClearRestoresQuarantined(t *testing.T) {
 	startNode(t, h, "mac1")
 	h.addDevice(t, "mac2")
 	admin := h.admin
-	if _, err := h.g.db.Exec(`INSERT INTO resource_states(device, resource, state, updated_at) VALUES ('mac1', 'desktop', 'quarantined', 0)`); err != nil {
+	if _, err := h.g.db.Exec(`INSERT INTO resource_states(device, resource, state, updated_at) VALUES ('mac1', 'desktop:agent-desktop', 'quarantined', 0)`); err != nil {
 		t.Fatal(err)
 	}
 	raw := h.do(t, admin, "POST", "/v1/admin/devices/clear", map[string]any{"name": "mac1"}, http.StatusOK)
@@ -524,7 +524,7 @@ func TestUnknownDeviceStatusRejected(t *testing.T) {
 func TestStatusShowsResourceStates(t *testing.T) {
 	h := startGateway(t)
 	h.addDevice(t, "mac1")
-	if _, err := h.g.db.Exec(`INSERT INTO resource_states(device, resource, state, updated_at) VALUES ('mac1', 'desktop', 'quarantined', 0)`); err != nil {
+	if _, err := h.g.db.Exec(`INSERT INTO resource_states(device, resource, state, updated_at) VALUES ('mac1', 'desktop:agent-desktop', 'quarantined', 0)`); err != nil {
 		t.Fatal(err)
 	}
 	raw := h.do(t, h.admin, "GET", "/v1/status", nil, http.StatusOK)

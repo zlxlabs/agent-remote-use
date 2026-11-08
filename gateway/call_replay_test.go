@@ -148,19 +148,19 @@ func TestCallIdentitySurvivesRestartAndDeclarationChange(t *testing.T) {
 	}
 	h := startGatewayAt(t, dir)
 	h.admin = admin
-	agent := h.createAgentWithCaps(t, "exec", "mac1:desktop:agent-desktop", "mac1:exec", "mac1:browser:webbridge:work")
+	agent := h.createAgentWithCaps(t, "exec", "mac1:desktop:agent-desktop", "mac1:exec", "mac1:browser:ego:work")
 	nodeTok := h.addDevice(t, "mac1")
 	execInv, egoInv := &countInv{}, &countInv{}
-	cancelNode := runNodeAdapters(t, h, nodeTok, map[string]node.Invoker{"exec": execInv, "browser:webbridge:work": egoInv, "desktop:agent-desktop": nopInvoker{}})
+	cancelNode := runNodeAdapters(t, h, nodeTok, map[string]node.Invoker{"exec": execInv, "browser:ego:work": egoInv, "desktop:agent-desktop": nopInvoker{}})
 
 	var lo struct {
 		LeaseID string `json:"lease_id"`
 	}
-	_ = json.Unmarshal(h.do(t, agent, "POST", "/v1/leases", map[string]any{"device": "mac1", "resources": []string{"desktop:agent-desktop", "exec", "browser:webbridge:work"}}, http.StatusOK), &lo)
+	_ = json.Unmarshal(h.do(t, agent, "POST", "/v1/leases", map[string]any{"device": "mac1", "resources": []string{"desktop:agent-desktop", "exec", "browser:ego:work"}}, http.StatusOK), &lo)
 	execParams := json.RawMessage(`{"argv":["tool","--flag"],"secrets":{"TOKEN":"sekret-exec-plain"}}`)
 	egoParams := json.RawMessage(`{"script":"print('sekret-ego-plain')"}`)
 	execRaw := h.do(t, agent, "POST", "/v1/calls", callBody("c_exec", lo.LeaseID, "exec", "exec", execParams), http.StatusOK)
-	egoRaw := h.do(t, agent, "POST", "/v1/calls", callBody("c_ego", lo.LeaseID, "browser:webbridge:work", "run_script", egoParams), http.StatusOK)
+	egoRaw := h.do(t, agent, "POST", "/v1/calls", callBody("c_ego", lo.LeaseID, "browser:ego:work", "run_script", egoParams), http.StatusOK)
 	var first struct {
 		Status string `json:"status"`
 	}
@@ -201,13 +201,13 @@ func TestCallIdentitySurvivesRestartAndDeclarationChange(t *testing.T) {
 	h2.admin = admin
 	// 重启后节点未重连（声明为空）：相同请求必须返回原状态，不查声明、不再下发。
 	gotExec := h2.do(t, agent, "POST", "/v1/calls", callBody("c_exec", lo.LeaseID, "exec", "exec", execParams), http.StatusOK)
-	gotEgo := h2.do(t, agent, "POST", "/v1/calls", callBody("c_ego", lo.LeaseID, "browser:webbridge:work", "run_script", egoParams), http.StatusOK)
+	gotEgo := h2.do(t, agent, "POST", "/v1/calls", callBody("c_ego", lo.LeaseID, "browser:ego:work", "run_script", egoParams), http.StatusOK)
 	if !bytes.Equal(bytes.TrimSpace(execRaw), bytes.TrimSpace(gotExec)) || !bytes.Equal(bytes.TrimSpace(egoRaw), bytes.TrimSpace(gotEgo)) {
 		t.Fatalf("replay after restart diverged: exec %s vs %s, ego %s vs %s", execRaw, gotExec, egoRaw, gotEgo)
 	}
 	for _, v := range []struct{ callID, resource, tool, params string }{
 		{"c_exec", "exec", "exec", `{"argv":["tool","--flag"],"secrets":{"TOKEN":"sekret-exec-other"}}`},
-		{"c_ego", "browser:webbridge:work", "run_script", `{"script":"print('sekret-ego-other')"}`},
+		{"c_ego", "browser:ego:work", "run_script", `{"script":"print('sekret-ego-other')"}`},
 	} {
 		raw := h2.do(t, agent, "POST", "/v1/calls", callBody(v.callID, lo.LeaseID, v.resource, v.tool, json.RawMessage(v.params)), http.StatusConflict)
 		wantConflict(t, raw, false)
@@ -265,7 +265,7 @@ func TestCallIdentitySurvivesRestartAndDeclarationChange(t *testing.T) {
 // call result；不写兼容重算分支，旧行结果照常可读。
 func TestLegacyFingerprintRowReplayConflicts(t *testing.T) {
 	h := startGateway(t)
-	agent := h.createAgent(t, "mac1:browser:webbridge:work")
+	agent := h.createAgent(t, "mac1:browser:ego:work")
 	tid, err := h.g.lookupToken(agent)
 	if err != nil {
 		t.Fatal(err)
@@ -273,7 +273,7 @@ func TestLegacyFingerprintRowReplayConflicts(t *testing.T) {
 	// 基线形状：ego run_script 的 script 已被打码成 hmac:… 后整体落库。
 	params := `{"script":"` + auditHMAC(h.g.auditSecretKey(), "print('x')") + `"}`
 	sum := sha256.New()
-	for _, f := range [][]byte{[]byte("L_legacy"), []byte("browser:webbridge:work"), []byte("run_script"), []byte(params)} {
+	for _, f := range [][]byte{[]byte("L_legacy"), []byte("browser:ego:work"), []byte("run_script"), []byte(params)} {
 		var l [8]byte
 		binary.BigEndian.PutUint64(l[:], uint64(len(f)))
 		_, _ = sum.Write(l[:])
@@ -282,7 +282,7 @@ func TestLegacyFingerprintRowReplayConflicts(t *testing.T) {
 	if err := h.g.insertCall(callRow{
 		TokenID: tid.tokenID, CallID: "c_legacy", DispatchID: "d_legacy",
 		ParamsHash: hex.EncodeToString(sum.Sum(nil)),
-		LeaseID:    "L_legacy", Device: "mac1", Resource: "browser:webbridge:work", Tool: "run_script",
+		LeaseID:    "L_legacy", Device: "mac1", Resource: "browser:ego:work", Tool: "run_script",
 		Params: params, Status: proto.CallRunning,
 	}); err != nil {
 		t.Fatal(err)
@@ -292,7 +292,7 @@ func TestLegacyFingerprintRowReplayConflicts(t *testing.T) {
 	if err != nil || !updated {
 		t.Fatalf("seed legacy result: updated=%v err=%v", updated, err)
 	}
-	raw := h.do(t, agent, "POST", "/v1/calls", callBody("c_legacy", "L_legacy", "browser:webbridge:work", "run_script", json.RawMessage(`{"script":"print('x')"}`)), http.StatusConflict)
+	raw := h.do(t, agent, "POST", "/v1/calls", callBody("c_legacy", "L_legacy", "browser:ego:work", "run_script", json.RawMessage(`{"script":"print('x')"}`)), http.StatusConflict)
 	wantConflict(t, raw, true)
 	if out := h.do(t, agent, "GET", "/v1/calls/c_legacy", nil, http.StatusOK); !bytes.Contains(out, []byte(`"done":true`)) {
 		t.Fatalf("legacy row call result unreadable: %s", out)

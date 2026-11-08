@@ -181,10 +181,20 @@ func TestSessionStateErrorUnavailable(t *testing.T) {
 	}
 }
 
+type desktopSessionInv struct{}
+
+func (*desktopSessionInv) Invoke(string, []byte) ([]byte, error) {
+	return []byte(`{"ok":true}`), nil
+}
+
+func (*desktopSessionInv) Decl() proto.AdapterDecl {
+	return proto.AdapterDecl{Name: "desktop", Resource: "desktop:agent-desktop"}
+}
+
 func TestRejectAgentSession(t *testing.T) {
 	n, err := New(Config{
 		GatewayURL: "http://127.0.0.1:1", Token: "t", Device: "mac1",
-		Adapters: map[string]Invoker{"desktop:agent-desktop": &countingInv{}},
+		Adapters: map[string]Invoker{"desktop:agent-desktop": &desktopSessionInv{}},
 	})
 	if err != nil {
 		t.Fatal(err)

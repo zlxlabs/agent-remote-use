@@ -21,7 +21,7 @@ type Slot struct {
 	slotName string
 }
 
-func (s *Slot) Resource() string { return resourcePrefix + s.slotName }
+func (s *Slot) Resource() string { return resourceName(s.slotName) }
 
 func (s *Slot) Decl() proto.AdapterDecl {
 	d := webbridgedecl.Declaration

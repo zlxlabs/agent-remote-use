@@ -34,6 +34,8 @@ const (
 	resourcePrefix   = "browser:webbridge:"
 )
 
+func resourceName(slotName string) string { return resourcePrefix + slotName }
+
 type Profile struct {
 	Name       string   `json:"name"`
 	Port       int      `json:"port"`
@@ -175,7 +177,7 @@ func validateProfile(p Profile) error {
 
 func (a *Adapter) Decl() proto.AdapterDecl {
 	d := webbridgedecl.Declaration
-	d.Resource = "browser:" + a.cfg.Profile.Name
+	d.Resource = resourceName(a.cfg.Profile.Name)
 	d.Actions = append([]proto.ActionDecl(nil), d.Actions...)
 	return d
 }
@@ -419,7 +421,7 @@ func (a *Adapter) monitor() {
 					leaseID = strings.TrimSuffix(session, ":"+a.cfg.Profile.Name)
 					slotName = a.cfg.Profile.Name
 				}
-				lost = append(lost, struct{ resource, leaseID string }{"browser:" + slotName, leaseID})
+				lost = append(lost, struct{ resource, leaseID string }{resourceName(slotName), leaseID})
 			}
 			a.started = false
 			a.lastError = proto.NewError(proto.TOOL_UNAVAILABLE, "WebBridge daemon exited")
