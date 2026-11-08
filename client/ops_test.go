@@ -21,6 +21,7 @@ func TestOpsTable(t *testing.T) {
 		"admin.device.clear",
 		"admin.device.disable",
 		"admin.device.enable",
+		"admin.device.retoken",
 		"lease.acquire",
 		"lease.release",
 		"lease.get",
@@ -210,4 +211,15 @@ func runCLIListAgainstGateway(t *testing.T, extra []string) string {
 		t.Fatalf("exit=%d", code)
 	}
 	return gotAuth
+}
+
+func mustOp(t *testing.T, name string) Op {
+	t.Helper()
+	for _, op := range Table() {
+		if op.Name == name {
+			return op
+		}
+	}
+	t.Fatalf("missing op %s", name)
+	return Op{}
 }
