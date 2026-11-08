@@ -21,41 +21,42 @@ func TestMutexMatrix(t *testing.T) {
 		states   []ResourceState
 		wantErr  string
 	}{
-		{name: "desktop vs desktop", wants: []string{"desktop"}, holdings: []Holding{hold("l1", "mac1", "t1", "desktop")}, wantErr: proto.BUSY},
-		{name: "desktop vs browser", wants: []string{"desktop"}, holdings: []Holding{hold("l1", "mac1", "t1", "browser:work")}, wantErr: proto.BUSY},
-		{name: "browser vs desktop", wants: []string{"browser:work"}, holdings: []Holding{hold("l1", "mac1", "t1", "desktop")}, wantErr: proto.BUSY},
-		{name: "same browser profile", wants: []string{"browser:work"}, holdings: []Holding{hold("l1", "mac1", "t1", "browser:work")}, wantErr: proto.BUSY},
-		{name: "different browser profiles parallel", wants: []string{"browser:work"}, holdings: []Holding{hold("l1", "mac1", "t1", "browser:personal")}},
+		{name: "desktop vs desktop", wants: []string{"desktop:agent-desktop"}, holdings: []Holding{hold("l1", "mac1", "t1", "desktop:agent-desktop")}, wantErr: proto.BUSY},
+		{name: "desktop vs browser", wants: []string{"desktop:agent-desktop"}, holdings: []Holding{hold("l1", "mac1", "t1", "browser:webbridge:work")}, wantErr: proto.BUSY},
+		{name: "browser vs desktop", wants: []string{"browser:webbridge:work"}, holdings: []Holding{hold("l1", "mac1", "t1", "desktop:agent-desktop")}, wantErr: proto.BUSY},
+		{name: "same browser profile", wants: []string{"browser:webbridge:work"}, holdings: []Holding{hold("l1", "mac1", "t1", "browser:webbridge:work")}, wantErr: proto.BUSY},
+		{name: "different browser profiles parallel", wants: []string{"browser:webbridge:work"}, holdings: []Holding{hold("l1", "mac1", "t1", "browser:webbridge:personal")}},
 		{name: "same adapter resource", wants: []string{"echo"}, holdings: []Holding{hold("l1", "mac1", "t1", "echo")}, wantErr: proto.BUSY},
-		{name: "adapter resource vs browser parallel", wants: []string{"echo"}, holdings: []Holding{hold("l1", "mac1", "t1", "browser:work")}},
-		{name: "other device unaffected", wants: []string{"desktop"}, holdings: []Holding{hold("l1", "mac2", "t1", "desktop")}},
-		{name: "released resource not blocking", wants: []string{"desktop"}, holdings: []Holding{hold("l1", "mac1", "t1")}},
-		{name: "quarantined desktop blocks browser", wants: []string{"browser:work"}, states: []ResourceState{{Device: "mac1", Resource: "desktop", State: StateQuarantined}}, wantErr: proto.DEVICE_UNAVAILABLE},
-		{name: "draining desktop blocks browser with BUSY", wants: []string{"browser:work"}, states: []ResourceState{{Device: "mac1", Resource: "desktop", State: StateDraining}}, wantErr: proto.BUSY},
-		{name: "quarantined browser blocks desktop", wants: []string{"desktop"}, states: []ResourceState{{Device: "mac1", Resource: "browser:work", State: StateQuarantined}}, wantErr: proto.DEVICE_UNAVAILABLE},
-		{name: "draining browser blocks same browser with BUSY", wants: []string{"browser:work"}, states: []ResourceState{{Device: "mac1", Resource: "browser:work", State: StateDraining}}, wantErr: proto.BUSY},
+		{name: "adapter resource vs browser parallel", wants: []string{"echo"}, holdings: []Holding{hold("l1", "mac1", "t1", "browser:webbridge:work")}},
+		{name: "other device unaffected", wants: []string{"desktop:agent-desktop"}, holdings: []Holding{hold("l1", "mac2", "t1", "desktop:agent-desktop")}},
+		{name: "released resource not blocking", wants: []string{"desktop:agent-desktop"}, holdings: []Holding{hold("l1", "mac1", "t1")}},
+		{name: "quarantined desktop blocks browser", wants: []string{"browser:webbridge:work"}, states: []ResourceState{{Device: "mac1", Resource: "desktop:agent-desktop", State: StateQuarantined}}, wantErr: proto.DEVICE_UNAVAILABLE},
+		{name: "draining desktop blocks browser with BUSY", wants: []string{"browser:webbridge:work"}, states: []ResourceState{{Device: "mac1", Resource: "desktop:agent-desktop", State: StateDraining}}, wantErr: proto.BUSY},
+		{name: "quarantined browser blocks desktop", wants: []string{"desktop:agent-desktop"}, states: []ResourceState{{Device: "mac1", Resource: "browser:webbridge:work", State: StateQuarantined}}, wantErr: proto.DEVICE_UNAVAILABLE},
+		{name: "draining browser blocks same browser with BUSY", wants: []string{"browser:webbridge:work"}, states: []ResourceState{{Device: "mac1", Resource: "browser:webbridge:work", State: StateDraining}}, wantErr: proto.BUSY},
 		{name: "draining resource itself queues with BUSY", wants: []string{"echo"}, states: []ResourceState{{Device: "mac1", Resource: "echo", State: StateDraining}}, wantErr: proto.BUSY},
-		{name: "quarantined beats draining on mixed mutex", wants: []string{"desktop"}, states: []ResourceState{{Device: "mac1", Resource: "echo", State: StateDraining}, {Device: "mac1", Resource: "browser:work", State: StateQuarantined}}, wantErr: proto.DEVICE_UNAVAILABLE},
-		{name: "quarantined browser does not block sibling profile", wants: []string{"browser:personal"}, states: []ResourceState{{Device: "mac1", Resource: "browser:work", State: StateQuarantined}}},
-		{name: "tool_unavailable blocks only itself", wants: []string{"desktop"}, states: []ResourceState{{Device: "mac1", Resource: "browser:work", State: StateToolUnavail}}},
-		{name: "tool_unavailable blocks own resource", wants: []string{"browser:work"}, states: []ResourceState{{Device: "mac1", Resource: "browser:work", State: StateToolUnavail}}, wantErr: proto.DEVICE_UNAVAILABLE},
-		{name: "state on other device ignored", wants: []string{"browser:work"}, states: []ResourceState{{Device: "mac2", Resource: "desktop", State: StateQuarantined}}},
-		{name: "state unavailable beats busy", wants: []string{"desktop", "browser:work"}, holdings: []Holding{hold("l1", "mac1", "t1", "desktop")}, states: []ResourceState{{Device: "mac1", Resource: "browser:work", State: StateQuarantined}}, wantErr: proto.DEVICE_UNAVAILABLE},
-		{name: "all-or-nothing busy on second resource", wants: []string{"echo", "desktop"}, holdings: []Holding{hold("l1", "mac1", "t1", "desktop")}, wantErr: proto.BUSY},
-		{name: "multi-resource free grant", wants: []string{"desktop", "browser:work", "echo"}},
-		{name: "multi-resource vs multi-resource", wants: []string{"desktop", "browser:work"}, holdings: []Holding{hold("l1", "mac1", "t1", "desktop", "browser:work")}, wantErr: proto.BUSY},
+		{name: "quarantined beats draining on mixed mutex", wants: []string{"desktop:agent-desktop"}, states: []ResourceState{{Device: "mac1", Resource: "echo", State: StateDraining}, {Device: "mac1", Resource: "browser:webbridge:work", State: StateQuarantined}}, wantErr: proto.DEVICE_UNAVAILABLE},
+		{name: "quarantined browser does not block sibling profile", wants: []string{"browser:webbridge:personal"}, states: []ResourceState{{Device: "mac1", Resource: "browser:webbridge:work", State: StateQuarantined}}},
+		{name: "tool_unavailable blocks only itself", wants: []string{"desktop:agent-desktop"}, states: []ResourceState{{Device: "mac1", Resource: "browser:webbridge:work", State: StateToolUnavail}}},
+		{name: "tool_unavailable blocks own resource", wants: []string{"browser:webbridge:work"}, states: []ResourceState{{Device: "mac1", Resource: "browser:webbridge:work", State: StateToolUnavail}}, wantErr: proto.DEVICE_UNAVAILABLE},
+		{name: "state on other device ignored", wants: []string{"browser:webbridge:work"}, states: []ResourceState{{Device: "mac2", Resource: "desktop:agent-desktop", State: StateQuarantined}}},
+		{name: "state unavailable beats busy", wants: []string{"desktop:agent-desktop", "browser:webbridge:work"}, holdings: []Holding{hold("l1", "mac1", "t1", "desktop:agent-desktop")}, states: []ResourceState{{Device: "mac1", Resource: "browser:webbridge:work", State: StateQuarantined}}, wantErr: proto.DEVICE_UNAVAILABLE},
+		{name: "all-or-nothing busy on second resource", wants: []string{"echo", "desktop:agent-desktop"}, holdings: []Holding{hold("l1", "mac1", "t1", "desktop:agent-desktop")}, wantErr: proto.BUSY},
+		{name: "multi-resource free grant", wants: []string{"desktop:agent-desktop", "browser:webbridge:work", "echo"}},
+		{name: "multi-resource vs multi-resource", wants: []string{"desktop:agent-desktop", "browser:webbridge:work"}, holdings: []Holding{hold("l1", "mac1", "t1", "desktop:agent-desktop", "browser:webbridge:work")}, wantErr: proto.BUSY},
 		{name: "duplicate wants rejected", wants: []string{"echo", "echo"}, wantErr: proto.BAD_REQUEST},
 		{name: "empty wants rejected", wants: nil, wantErr: proto.BAD_REQUEST},
-		{name: "desktop vs desktop:cua", wants: []string{"desktop:cua"}, holdings: []Holding{hold("l1", "mac1", "t1", "desktop")}, wantErr: proto.BUSY},
-		{name: "desktop:cua vs desktop", wants: []string{"desktop"}, holdings: []Holding{hold("l1", "mac1", "t1", "desktop:cua")}, wantErr: proto.BUSY},
-		{name: "desktop:cua vs browser", wants: []string{"desktop:cua"}, holdings: []Holding{hold("l1", "mac1", "t1", "browser:work")}, wantErr: proto.BUSY},
-		{name: "browser vs desktop:cua", wants: []string{"browser:work"}, holdings: []Holding{hold("l1", "mac1", "t1", "desktop:cua")}, wantErr: proto.BUSY},
+		{name: "desktop vs desktop:cua", wants: []string{"desktop:cua"}, holdings: []Holding{hold("l1", "mac1", "t1", "desktop:agent-desktop")}, wantErr: proto.BUSY},
+		{name: "desktop:cua vs desktop", wants: []string{"desktop:agent-desktop"}, holdings: []Holding{hold("l1", "mac1", "t1", "desktop:cua")}, wantErr: proto.BUSY},
+		{name: "desktop:cua vs browser", wants: []string{"desktop:cua"}, holdings: []Holding{hold("l1", "mac1", "t1", "browser:webbridge:work")}, wantErr: proto.BUSY},
+		{name: "browser vs desktop:cua", wants: []string{"browser:webbridge:work"}, holdings: []Holding{hold("l1", "mac1", "t1", "desktop:cua")}, wantErr: proto.BUSY},
 		{name: "desktop:cua vs echo", wants: []string{"echo"}, holdings: []Holding{hold("l1", "mac1", "t1", "desktop:cua")}, wantErr: proto.BUSY},
-		{name: "quarantined desktop:cua blocks browser", wants: []string{"browser:work"}, states: []ResourceState{{Device: "mac1", Resource: "desktop:cua", State: StateQuarantined}}, wantErr: proto.DEVICE_UNAVAILABLE},
-		{name: "draining desktop:cua blocks desktop with BUSY", wants: []string{"desktop"}, states: []ResourceState{{Device: "mac1", Resource: "desktop:cua", State: StateDraining}}, wantErr: proto.BUSY},
-		{name: "quarantined desktop blocks desktop:cua", wants: []string{"desktop:cua"}, states: []ResourceState{{Device: "mac1", Resource: "desktop", State: StateQuarantined}}, wantErr: proto.DEVICE_UNAVAILABLE},
-		{name: "tool_unavailable desktop:cua does not block desktop", wants: []string{"desktop"}, states: []ResourceState{{Device: "mac1", Resource: "desktop:cua", State: StateToolUnavail}}},
+		{name: "quarantined desktop:cua blocks browser", wants: []string{"browser:webbridge:work"}, states: []ResourceState{{Device: "mac1", Resource: "desktop:cua", State: StateQuarantined}}, wantErr: proto.DEVICE_UNAVAILABLE},
+		{name: "draining desktop:cua blocks desktop with BUSY", wants: []string{"desktop:agent-desktop"}, states: []ResourceState{{Device: "mac1", Resource: "desktop:cua", State: StateDraining}}, wantErr: proto.BUSY},
+		{name: "quarantined desktop blocks desktop:cua", wants: []string{"desktop:cua"}, states: []ResourceState{{Device: "mac1", Resource: "desktop:agent-desktop", State: StateQuarantined}}, wantErr: proto.DEVICE_UNAVAILABLE},
+		{name: "tool_unavailable desktop:cua does not block desktop", wants: []string{"desktop:agent-desktop"}, states: []ResourceState{{Device: "mac1", Resource: "desktop:cua", State: StateToolUnavail}}},
 		{name: "tool_unavailable desktop:cua blocks itself", wants: []string{"desktop:cua"}, states: []ResourceState{{Device: "mac1", Resource: "desktop:cua", State: StateToolUnavail}}, wantErr: proto.DEVICE_UNAVAILABLE},
+		{name: "webbridge and ego same profile parallel", wants: []string{"browser:webbridge:work"}, holdings: []Holding{hold("l1", "mac1", "t1", "browser:ego:work")}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -74,8 +75,8 @@ func TestMutexMatrix(t *testing.T) {
 }
 
 func TestValidateResource(t *testing.T) {
-	ok := []string{"desktop", "desktop:cua", "browser:work", "echo", "webbridge"}
-	bad := []string{"", " browser:work", "browser:", "foo:bar", ":", "desktop:", "desktop:foo:bar", "desktop: cua"}
+	ok := []string{"desktop", "desktop:agent-desktop", "desktop:cua", "browser:work", "browser:webbridge:work", "browser:ego:work", "echo", "webbridge"}
+	bad := []string{"", " browser:webbridge:work", "browser:", "foo:bar", ":", "desktop:", "desktop:foo:bar", "desktop: cua"}
 	for _, r := range ok {
 		if err := ValidateResource(r); err != nil {
 			t.Fatalf("%q want ok, got %v", r, err)
@@ -89,49 +90,49 @@ func TestValidateResource(t *testing.T) {
 }
 
 func TestFairnessBlocked(t *testing.T) {
-	queuedDesktop := [][]string{{"desktop"}}
-	queuedBrowser := [][]string{{"browser:work"}}
-	if !FairnessBlocked([]string{"browser:work"}, queuedDesktop) {
+	queuedDesktop := [][]string{{"desktop:agent-desktop"}}
+	queuedBrowser := [][]string{{"browser:webbridge:work"}}
+	if !FairnessBlocked([]string{"browser:webbridge:work"}, queuedDesktop) {
 		t.Fatal("browser must not jump queued desktop")
 	}
-	if FairnessBlocked([]string{"desktop"}, queuedDesktop) {
+	if FairnessBlocked([]string{"desktop:agent-desktop"}, queuedDesktop) {
 		t.Fatal("desktop request never fairness-blocked")
 	}
-	if FairnessBlocked([]string{"browser:work"}, queuedBrowser) {
+	if FairnessBlocked([]string{"browser:webbridge:work"}, queuedBrowser) {
 		t.Fatal("browser behind browser needs no fairness block")
 	}
-	if !FairnessBlocked([]string{"browser:work"}, [][]string{{"echo"}, {"desktop"}}) {
+	if !FairnessBlocked([]string{"browser:webbridge:work"}, [][]string{{"echo"}, {"desktop:agent-desktop"}}) {
 		t.Fatal("desktop queued after other entries still blocks browsers")
 	}
-	if FairnessBlocked([]string{"desktop", "browser:work"}, queuedDesktop) {
+	if FairnessBlocked([]string{"desktop:agent-desktop", "browser:webbridge:work"}, queuedDesktop) {
 		t.Fatal("desktop-carrying request never fairness-blocked")
 	}
-	// 可达场景：X 持 browser:work，Y 因桌面被 X 阻塞而排队，
-	// Z 申请空闲且不冲突的 browser:personal——必须被拦下不插队。
-	if !FairnessBlocked([]string{"browser:personal"}, queuedDesktop) {
+	// 可达场景：X 持 browser:webbridge:work，Y 因桌面被 X 阻塞而排队，
+	// Z 申请空闲且不冲突的 browser:webbridge:personal——必须被拦下不插队。
+	if !FairnessBlocked([]string{"browser:webbridge:personal"}, queuedDesktop) {
 		t.Fatal("free sibling profile must not jump queued desktop")
 	}
 	queuedCua := [][]string{{"desktop:cua"}}
-	if !FairnessBlocked([]string{"browser:work"}, queuedCua) {
+	if !FairnessBlocked([]string{"browser:webbridge:work"}, queuedCua) {
 		t.Fatal("browser must not jump queued desktop:cua")
 	}
 	if FairnessBlocked([]string{"desktop:cua"}, queuedDesktop) {
 		t.Fatal("desktop:cua request never fairness-blocked")
 	}
-	if FairnessBlocked([]string{"desktop"}, queuedCua) {
+	if FairnessBlocked([]string{"desktop:agent-desktop"}, queuedCua) {
 		t.Fatal("desktop request never fairness-blocked by queued desktop:cua")
 	}
 }
 
 func TestAcquireConstruction(t *testing.T) {
-	l := Acquire(base, "l1", "mac1", "tok1", []string{"desktop", "browser:work"}, 0)
+	l := Acquire(base, "l1", "mac1", "tok1", []string{"desktop:agent-desktop", "browser:webbridge:work"}, 0)
 	if l.TTL != DefaultTTL {
 		t.Fatalf("default ttl=%v", l.TTL)
 	}
 	if l.ExpiresAt != base.Add(DefaultTTL) {
 		t.Fatalf("expires=%v", l.ExpiresAt)
 	}
-	if got := ActiveResources(l); len(got) != 2 || got[0] != "desktop" || got[1] != "browser:work" {
+	if got := ActiveResources(l); len(got) != 2 || got[0] != "desktop:agent-desktop" || got[1] != "browser:webbridge:work" {
 		t.Fatalf("active=%v", got)
 	}
 	big := Acquire(base, "l2", "mac1", "tok1", []string{"echo"}, 24*time.Hour)
@@ -141,7 +142,7 @@ func TestAcquireConstruction(t *testing.T) {
 }
 
 func TestCheckUsableAndRenew(t *testing.T) {
-	l := Acquire(base, "l1", "mac1", "tok1", []string{"desktop"}, time.Minute)
+	l := Acquire(base, "l1", "mac1", "tok1", []string{"desktop:agent-desktop"}, time.Minute)
 	if err := CheckUsable(base.Add(30*time.Second), l); err != nil {
 		t.Fatalf("usable lease rejected: %v", err)
 	}
@@ -186,12 +187,12 @@ func TestCheckUsableAndRenew(t *testing.T) {
 }
 
 func TestReleaseResource(t *testing.T) {
-	l := Acquire(base, "l1", "mac1", "tok1", []string{"desktop", "browser:work"}, time.Minute)
-	out, done, err := ReleaseResource(base.Add(time.Second), l, "desktop")
+	l := Acquire(base, "l1", "mac1", "tok1", []string{"desktop:agent-desktop", "browser:webbridge:work"}, time.Minute)
+	out, done, err := ReleaseResource(base.Add(time.Second), l, "desktop:agent-desktop")
 	if err != nil || done {
 		t.Fatalf("partial release err=%v done=%v", err, done)
 	}
-	if got := ActiveResources(out); len(got) != 1 || got[0] != "browser:work" {
+	if got := ActiveResources(out); len(got) != 1 || got[0] != "browser:webbridge:work" {
 		t.Fatalf("active after partial=%v", got)
 	}
 	if out.ReleasedAt != nil {
@@ -200,10 +201,10 @@ func TestReleaseResource(t *testing.T) {
 	if _, _, err := ReleaseResource(base, out, "echo"); !proto.Is(err, proto.NOT_FOUND) {
 		t.Fatalf("unknown resource=%v", err)
 	}
-	if _, _, err := ReleaseResource(base, out, "desktop"); !proto.Is(err, proto.NOT_FOUND) {
+	if _, _, err := ReleaseResource(base, out, "desktop:agent-desktop"); !proto.Is(err, proto.NOT_FOUND) {
 		t.Fatalf("double release=%v", err)
 	}
-	full, done, err := ReleaseResource(base.Add(2*time.Second), out, "browser:work")
+	full, done, err := ReleaseResource(base.Add(2*time.Second), out, "browser:webbridge:work")
 	if err != nil || !done {
 		t.Fatalf("final release err=%v done=%v", err, done)
 	}
@@ -213,7 +214,7 @@ func TestReleaseResource(t *testing.T) {
 }
 
 func TestMarkExpired(t *testing.T) {
-	l := Acquire(base, "l1", "mac1", "tok1", []string{"desktop"}, time.Minute)
+	l := Acquire(base, "l1", "mac1", "tok1", []string{"desktop:agent-desktop"}, time.Minute)
 	if _, changed := MarkExpired(base.Add(30*time.Second), l); changed {
 		t.Fatal("unexpired lease must not be marked")
 	}
@@ -228,7 +229,7 @@ func TestMarkExpired(t *testing.T) {
 }
 
 func TestMarkReclaimPendingKeepsFirstReason(t *testing.T) {
-	l := Acquire(base, "l1", "mac1", "tok1", []string{"desktop"}, time.Minute)
+	l := Acquire(base, "l1", "mac1", "tok1", []string{"desktop:agent-desktop"}, time.Minute)
 	off := MarkReclaimPending(base.Add(time.Second), l, ReclaimOffline)
 	if off.ReleasedAt == nil || off.ReclaimPendingAt == nil || off.ReclaimReason != ReclaimOffline {
 		t.Fatalf("offline release=%+v", off)
@@ -239,14 +240,14 @@ func TestMarkReclaimPendingKeepsFirstReason(t *testing.T) {
 	}
 	// 待回收租约保留资源清单：互斥延续到清理完成。
 	got := ActiveResources(again)
-	if len(got) != 1 || got[0] != "desktop" {
+	if len(got) != 1 || got[0] != "desktop:agent-desktop" {
 		t.Fatalf("pending lease must keep occupancy, got %v", got)
 	}
 }
 
 func TestRecover(t *testing.T) {
 	created := base
-	l := Acquire(created, "l1", "mac1", "tok1", []string{"desktop"}, time.Hour)
+	l := Acquire(created, "l1", "mac1", "tok1", []string{"desktop:agent-desktop"}, time.Hour)
 	// expiry = created+1h; alive at created+40min; restart at created+50min → remaining 20min
 	alive := created.Add(40 * time.Minute)
 	now := created.Add(50 * time.Minute)
@@ -299,5 +300,41 @@ func TestRecover(t *testing.T) {
 	rel := Release(created.Add(time.Minute), l)
 	if _, changed := Recover(now, alive, rel); changed {
 		t.Fatal("released lease must not participate in recovery")
+	}
+}
+
+func TestDeclarationMatchesBackendTemplates(t *testing.T) {
+	cases := []struct {
+		declared, resource string
+		want               bool
+	}{
+		{declared: "desktop:agent-desktop", resource: "desktop:agent-desktop", want: true},
+		{declared: "desktop:agent-desktop", resource: "desktop", want: false},
+		{declared: "desktop:cua", resource: "desktop:cua", want: true},
+		{declared: "browser:webbridge:*", resource: "browser:webbridge:work", want: true},
+		{declared: "browser:webbridge:*", resource: "browser:webbridge:work#2", want: true},
+		{declared: "browser:webbridge:*", resource: "browser:work", want: false},
+		{declared: "browser:webbridge:*", resource: "browser:ego:work", want: false},
+		{declared: "browser:webbridge:*", resource: "browser:webbridge:", want: false},
+		{declared: "browser:ego:*", resource: "browser:ego:work", want: true},
+		{declared: "browser:ego:*", resource: "browser:webbridge:work", want: false},
+		{declared: "echo", resource: "echo", want: true},
+	}
+	for _, tc := range cases {
+		if got := DeclarationMatches(tc.declared, tc.resource); got != tc.want {
+			t.Errorf("DeclarationMatches(%q, %q)=%v want %v", tc.declared, tc.resource, got, tc.want)
+		}
+	}
+}
+
+func TestIsDesktopRejectsBareName(t *testing.T) {
+	if IsDesktop("desktop") {
+		t.Fatal("old name desktop must not classify as desktop")
+	}
+	if !IsDesktop("desktop:agent-desktop") || !IsDesktop("desktop:cua") {
+		t.Fatal("desktop:<backend> must classify as desktop")
+	}
+	if IsBrowser("desktop:agent-desktop") || !IsBrowser("browser:webbridge:work") || !IsBrowser("browser:ego:work#2") {
+		t.Fatal("browser:<backend>:<profile> classification")
 	}
 }

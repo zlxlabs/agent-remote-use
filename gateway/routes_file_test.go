@@ -18,8 +18,8 @@ import (
 func TestArtifactRetentionAnchoredToLeaseEnd(t *testing.T) {
 	h := startGateway(t)
 	nodeTok := h.addDevice(t, "mac1")
-	agent := h.createAgent(t, "mac1:desktop")
-	l := h.insertLeaseForToken(t, agent, "mac1", "desktop")
+	agent := h.createAgent(t, "mac1:desktop:agent-desktop")
+	l := h.insertLeaseForToken(t, agent, "mac1", "desktop:agent-desktop")
 	// 把租约到期推到未来更远处，让「租约结束 + 7 天」明显晚于「写入 + 7 天」。
 	l.ExpiresAt = h.g.clock.Now().UTC().Add(30 * 24 * time.Hour)
 	if err := h.g.updateLeaseTimes(l); err != nil {
@@ -117,8 +117,8 @@ func TestResultRetentionAnchoredToLeaseEnd(t *testing.T) {
 func TestArtifactRetentionReanchoredAtLeaseRelease(t *testing.T) {
 	h := startGateway(t)
 	nodeTok := h.addDevice(t, "mac1")
-	agent := h.createAgent(t, "mac1:desktop")
-	l := h.insertLeaseForToken(t, agent, "mac1", "desktop")
+	agent := h.createAgent(t, "mac1:desktop:agent-desktop")
+	l := h.insertLeaseForToken(t, agent, "mac1", "desktop:agent-desktop")
 	l.ExpiresAt = h.g.clock.Now().UTC().Add(30 * 24 * time.Hour)
 	if err := h.g.updateLeaseTimes(l); err != nil {
 		t.Fatal(err)

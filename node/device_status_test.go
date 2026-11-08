@@ -184,13 +184,13 @@ func TestSessionStateErrorUnavailable(t *testing.T) {
 func TestRejectAgentSession(t *testing.T) {
 	n, err := New(Config{
 		GatewayURL: "http://127.0.0.1:1", Token: "t", Device: "mac1",
-		Adapters: map[string]Invoker{"desktop": &countingInv{}},
+		Adapters: map[string]Invoker{"desktop:agent-desktop": &countingInv{}},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	got := n.handleCall(proto.WSMessage{
-		CallID: "c1", DispatchID: "d1", LeaseID: "L1", Resource: "desktop", Tool: "set-value",
+		CallID: "c1", DispatchID: "d1", LeaseID: "L1", Resource: "desktop:agent-desktop", Tool: "set-value",
 		Params: json.RawMessage(`{"session":"stolen","value":"x"}`),
 	})
 	if !strings.HasPrefix(got.Error, proto.BAD_REQUEST) {
@@ -256,14 +256,14 @@ func TestDesktopOnlyReadinessIsResourceScoped(t *testing.T) {
 		wantError string
 		wantOnly  bool
 	}{
-		{name: "browser after desktop failure", probe: &Probe{DesktopHealth: func() error { return proto.NewError(proto.TOOL_UNAVAILABLE, "surface_read") }}, resource: "browser:work", wantOnly: true},
-		{name: "desktop after desktop failure", probe: &Probe{DesktopHealth: func() error { return proto.NewError(proto.TOOL_UNAVAILABLE, "surface_read") }}, resource: "desktop", wantError: proto.TOOL_UNAVAILABLE, wantOnly: true},
+		{name: "browser after desktop failure", probe: &Probe{DesktopHealth: func() error { return proto.NewError(proto.TOOL_UNAVAILABLE, "surface_read") }}, resource: "browser:webbridge:work", wantOnly: true},
+		{name: "desktop after desktop failure", probe: &Probe{DesktopHealth: func() error { return proto.NewError(proto.TOOL_UNAVAILABLE, "surface_read") }}, resource: "desktop:agent-desktop", wantError: proto.TOOL_UNAVAILABLE, wantOnly: true},
 		{name: "exec after desktop failure", probe: &Probe{DesktopHealth: func() error { return proto.NewError(proto.TOOL_UNAVAILABLE, "surface_read") }}, resource: "exec", wantError: proto.TOOL_UNAVAILABLE, wantOnly: true},
 		{name: "other resource after desktop failure", probe: &Probe{DesktopHealth: func() error { return proto.NewError(proto.TOOL_UNAVAILABLE, "surface_read") }}, resource: "echo", wantError: proto.TOOL_UNAVAILABLE, wantOnly: true},
 		{name: "desktop:cua after desktop failure", probe: &Probe{DesktopHealth: func() error { return proto.NewError(proto.TOOL_UNAVAILABLE, "surface_read") }}, resource: "desktop:cua", wantOnly: true},
-		{name: "browser while locked", probe: &Probe{Locked: func() (bool, error) { return true, nil }}, resource: "browser:work", wantError: proto.DEVICE_UNAVAILABLE},
-		{name: "browser without interactive session", probe: &Probe{SessionState: func() (sessionState, error) { return sessionState{ID: 0}, nil }}, resource: "browser:work", wantError: proto.DEVICE_UNAVAILABLE},
-		{name: "browser with unsafe listener", probe: &Probe{ListenAddrs: func() ([]string, error) { return []string{"0.0.0.0:10086"}, nil }}, resource: "browser:work", wantError: proto.PERMISSION_MISSING},
+		{name: "browser while locked", probe: &Probe{Locked: func() (bool, error) { return true, nil }}, resource: "browser:webbridge:work", wantError: proto.DEVICE_UNAVAILABLE},
+		{name: "browser without interactive session", probe: &Probe{SessionState: func() (sessionState, error) { return sessionState{ID: 0}, nil }}, resource: "browser:webbridge:work", wantError: proto.DEVICE_UNAVAILABLE},
+		{name: "browser with unsafe listener", probe: &Probe{ListenAddrs: func() ([]string, error) { return []string{"0.0.0.0:10086"}, nil }}, resource: "browser:webbridge:work", wantError: proto.PERMISSION_MISSING},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -295,12 +295,12 @@ func TestDesktopOnlyReclaimHealthIsResourceScoped(t *testing.T) {
 		wantError string
 		wantFails []string
 	}{
-		{name: "tool unavailable browser", probe: &Probe{DesktopHealth: func() error { return proto.NewError(proto.TOOL_UNAVAILABLE, "surface_read") }}, resources: []string{"browser:work"}, wantState: proto.ReclaimOK},
-		{name: "tool unavailable mixed", probe: &Probe{DesktopHealth: func() error { return proto.NewError(proto.TOOL_UNAVAILABLE, "surface_read") }}, resources: []string{"desktop", "browser:work", "exec"}, wantState: proto.ReclaimOK, wantError: "surface_read", wantFails: []string{"desktop", "exec"}},
-		{name: "permission missing browser", probe: &Probe{DesktopHealth: func() error { return proto.NewError(proto.PERMISSION_MISSING, "permissions unavailable") }}, resources: []string{"browser:work"}, wantState: proto.ReclaimOK},
-		{name: "permission missing mixed", probe: &Probe{DesktopHealth: func() error { return proto.NewError(proto.PERMISSION_MISSING, "permissions unavailable") }}, resources: []string{"desktop", "browser:work", "exec"}, wantState: proto.ReclaimDraining, wantError: "permissions unavailable"},
-		{name: "locked browser", probe: &Probe{Locked: func() (bool, error) { return true, nil }}, resources: []string{"browser:work"}, wantState: proto.ReclaimDraining, wantError: "screen locked"},
-		{name: "desktop only does not fail desktop:cua", probe: &Probe{DesktopHealth: func() error { return proto.NewError(proto.TOOL_UNAVAILABLE, "surface_read") }}, resources: []string{"desktop:cua", "browser:work"}, wantState: proto.ReclaimOK},
+		{name: "tool unavailable browser", probe: &Probe{DesktopHealth: func() error { return proto.NewError(proto.TOOL_UNAVAILABLE, "surface_read") }}, resources: []string{"browser:webbridge:work"}, wantState: proto.ReclaimOK},
+		{name: "tool unavailable mixed", probe: &Probe{DesktopHealth: func() error { return proto.NewError(proto.TOOL_UNAVAILABLE, "surface_read") }}, resources: []string{"desktop:agent-desktop", "browser:webbridge:work", "exec"}, wantState: proto.ReclaimOK, wantError: "surface_read", wantFails: []string{"desktop:agent-desktop", "exec"}},
+		{name: "permission missing browser", probe: &Probe{DesktopHealth: func() error { return proto.NewError(proto.PERMISSION_MISSING, "permissions unavailable") }}, resources: []string{"browser:webbridge:work"}, wantState: proto.ReclaimOK},
+		{name: "permission missing mixed", probe: &Probe{DesktopHealth: func() error { return proto.NewError(proto.PERMISSION_MISSING, "permissions unavailable") }}, resources: []string{"desktop:agent-desktop", "browser:webbridge:work", "exec"}, wantState: proto.ReclaimDraining, wantError: "permissions unavailable"},
+		{name: "locked browser", probe: &Probe{Locked: func() (bool, error) { return true, nil }}, resources: []string{"browser:webbridge:work"}, wantState: proto.ReclaimDraining, wantError: "screen locked"},
+		{name: "desktop only does not fail desktop:cua", probe: &Probe{DesktopHealth: func() error { return proto.NewError(proto.TOOL_UNAVAILABLE, "surface_read") }}, resources: []string{"desktop:cua", "browser:webbridge:work"}, wantState: proto.ReclaimOK},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -376,7 +376,7 @@ func TestMissingDesktopBinToolUnavailable(t *testing.T) {
 		t.Fatalf("status=%s want tool_unavailable msg=%+v", msg.Status, msg)
 	}
 	got := n.handleCall(proto.WSMessage{
-		CallID: "c1", DispatchID: "d1", LeaseID: "L1", Resource: "desktop", Tool: "list-windows",
+		CallID: "c1", DispatchID: "d1", LeaseID: "L1", Resource: "desktop:agent-desktop", Tool: "list-windows",
 		Params: json.RawMessage(`{}`),
 	})
 	if !strings.HasPrefix(got.Error, proto.TOOL_UNAVAILABLE) {

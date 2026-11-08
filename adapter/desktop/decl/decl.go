@@ -11,7 +11,7 @@ func toolSchema(fields map[string]string, required ...string) map[string]any {
 }
 
 var Declaration = proto.AdapterDecl{
-	Name: "desktop", Resource: "desktop",
+	Name: "desktop", Resource: "desktop:agent-desktop",
 	Actions: []proto.ActionDecl{
 		{Name: "list-windows", Capability: "ui", InputSchema: toolSchema(map[string]string{"app": "string"})},
 		{Name: "list-displays", Capability: "ui", InputSchema: toolSchema(map[string]string{})},

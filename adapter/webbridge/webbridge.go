@@ -31,6 +31,7 @@ const (
 	startupTimeout   = 5 * time.Second
 	startupPollEvery = 25 * time.Millisecond
 	maxProfileSlots  = 16
+	resourcePrefix   = "browser:webbridge:"
 )
 
 type Profile struct {
@@ -201,7 +202,7 @@ func BindSession(params []byte, leaseID, profile string) ([]byte, error) {
 }
 
 func ProfileFromResource(resource string) (string, bool) {
-	profile, ok := strings.CutPrefix(resource, "browser:")
+	profile, ok := strings.CutPrefix(resource, resourcePrefix)
 	if !ok || profile == "" || strings.ContainsAny(profile, `/\\:#`) {
 		return "", false
 	}

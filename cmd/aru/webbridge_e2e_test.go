@@ -23,7 +23,7 @@ func TestWebBridgeDaemonLossQuarantinesUntilAdminClear(t *testing.T) {
 	gwURL := "http://" + addr
 
 	agentRaw := runCLI(t, aruBin, "admin", "token", "create", "--kind", "agent", "--user", "webbridge-e2e",
-		"--resources", "mac1:browser:work,mac1:browser:personal", "--gateway", gwURL, "--token", admin)
+		"--resources", "mac1:browser:webbridge:work,mac1:browser:webbridge:personal", "--gateway", gwURL, "--token", admin)
 	var agent struct {
 		Token string `json:"token"`
 	}
@@ -83,7 +83,7 @@ func TestWebBridgeDaemonLossQuarantinesUntilAdminClear(t *testing.T) {
 
 	leaseIDs := make(map[string]string)
 	for _, profile := range []string{"work", "personal"} {
-		leaseRaw := runCLI(t, aruBin, "lease", "acquire", "--device", "mac1", "--browser", profile,
+		leaseRaw := runCLI(t, aruBin, "lease", "acquire", "--device", "mac1", "--browser", "webbridge:"+profile,
 			"--gateway", gwURL, "--token", agent.Token)
 		var lease struct {
 			LeaseID string `json:"lease_id"`
@@ -98,7 +98,7 @@ func TestWebBridgeDaemonLossQuarantinesUntilAdminClear(t *testing.T) {
 			t.Fatal(err)
 		}
 		putRaw := runCLI(t, aruBin, "file", "put", src, "--lease", lease.LeaseID,
-			"--resource", "browser:"+profile, "--gateway", gwURL, "--token", agent.Token)
+			"--resource", "browser:webbridge:"+profile, "--gateway", gwURL, "--token", agent.Token)
 		var put struct {
 			FileID string `json:"file_id"`
 		}
@@ -106,7 +106,7 @@ func TestWebBridgeDaemonLossQuarantinesUntilAdminClear(t *testing.T) {
 			t.Fatal(err, string(putRaw))
 		}
 		callRaw := runCLI(t, aruBin, "call", "--lease", lease.LeaseID,
-			"--resource", "browser:"+profile, "--tool", "upload",
+			"--resource", "browser:webbridge:"+profile, "--tool", "upload",
 			"--params", `{"selector":"#files","files":["aru-file:`+put.FileID+`"]}`, "--call-id", "c_webbridge_"+profile,
 			"--gateway", gwURL, "--token", agent.Token)
 		var call struct {
@@ -154,7 +154,7 @@ func TestWebBridgeDaemonLossQuarantinesUntilAdminClear(t *testing.T) {
 			{"scalar", `{"selector":"#files","files":"aru-file:` + put.FileID + `"}`},
 			{"missing_selector", `{"files":["aru-file:` + put.FileID + `"]}`},
 		} {
-			result := runCLI(t, aruBin, "call", "--lease", lease.LeaseID, "--resource", "browser:"+profile, "--tool", "upload",
+			result := runCLI(t, aruBin, "call", "--lease", lease.LeaseID, "--resource", "browser:webbridge:"+profile, "--tool", "upload",
 				"--params", bad.params, "--call-id", "c_webbridge_"+bad.id+"_"+profile, "--gateway", gwURL, "--token", agent.Token)
 			if !strings.Contains(string(result), `"status":"FAILED"`) || !strings.Contains(string(result), "extension_error: upload: give attachments (attachment_ids from the <context> block) or files (absolute local paths)") {
 				t.Fatalf("profile=%s malformed %s payload result=%s", profile, bad.id, result)
@@ -162,7 +162,7 @@ func TestWebBridgeDaemonLossQuarantinesUntilAdminClear(t *testing.T) {
 		}
 	}
 	runCLI(t, aruBin, "lease", "release", "--lease", leaseIDs["personal"], "--gateway", gwURL, "--token", agent.Token)
-	waitWebBridgeResourceState(t, gwURL, admin, "mac1", "browser:personal", "")
+	waitWebBridgeResourceState(t, gwURL, admin, "mac1", "browser:webbridge:personal", "")
 	personalCapture, err := os.ReadFile(captures["personal"])
 	if err != nil {
 		t.Fatal(err)
@@ -197,23 +197,23 @@ func TestWebBridgeDaemonLossQuarantinesUntilAdminClear(t *testing.T) {
 	if err := process.Kill(); err != nil {
 		t.Fatal(err)
 	}
-	waitWebBridgeResourceState(t, gwURL, admin, "mac1", "browser:work", "quarantined")
-	lostLease := runExpectFail(t, aruBin, "call", "--lease", leaseIDs["work"], "--resource", "browser:work",
+	waitWebBridgeResourceState(t, gwURL, admin, "mac1", "browser:webbridge:work", "quarantined")
+	lostLease := runExpectFail(t, aruBin, "call", "--lease", leaseIDs["work"], "--resource", "browser:webbridge:work",
 		"--tool", "screenshot", "--params", `{}`, "--call-id", "c_webbridge_lost",
 		"--gateway", gwURL, "--token", agent.Token)
 	if !strings.Contains(string(lostLease), "LEASE_EXPIRED") {
 		t.Fatalf("lost lease call must return LEASE_EXPIRED, got %s", lostLease)
 	}
 	waitWebBridgeReady(t, workMeta, oldPID)
-	waitWebBridgeResourceState(t, gwURL, admin, "mac1", "browser:work", "quarantined")
-	waitWebBridgeResourceState(t, gwURL, admin, "mac1", "browser:personal", "")
+	waitWebBridgeResourceState(t, gwURL, admin, "mac1", "browser:webbridge:work", "quarantined")
+	waitWebBridgeResourceState(t, gwURL, admin, "mac1", "browser:webbridge:personal", "")
 
 	clearRaw := runCLI(t, aruBin, "admin", "device", "clear", "--name", "mac1", "--gateway", gwURL, "--token", admin)
-	if !strings.Contains(string(clearRaw), "browser:work") {
+	if !strings.Contains(string(clearRaw), "browser:webbridge:work") {
 		t.Fatalf("admin clear did not target quarantined profile: %s", clearRaw)
 	}
-	waitWebBridgeResourceState(t, gwURL, admin, "mac1", "browser:work", "")
-	newLease := waitAvailableAgain(t, gwURL, agent.Token, "mac1", "browser:work")
+	waitWebBridgeResourceState(t, gwURL, admin, "mac1", "browser:webbridge:work", "")
+	newLease := waitAvailableAgain(t, gwURL, agent.Token, "mac1", "browser:webbridge:work")
 	runCLI(t, aruBin, "lease", "release", "--lease", newLease, "--gateway", gwURL, "--token", agent.Token)
 }
 
@@ -221,7 +221,7 @@ func TestWebBridgeDisconnectedExtensionDoesNotTakeNodeOffline(t *testing.T) {
 	dir := t.TempDir()
 	admin := strings.TrimSpace(string(runCLI(t, aruBin, "gateway", "init", "--data-dir", dir)))
 	gwURL := startGatewayProc(t, dir)
-	agent := mustAgentToken(t, gwURL, admin, "webbridge-liveness", "mac1:browser:work", "")
+	agent := mustAgentToken(t, gwURL, admin, "webbridge-liveness", "mac1:browser:webbridge:work", "")
 	device := mustDeviceToken(t, gwURL, admin, "mac1")
 	fake := filepath.Join(t.TempDir(), "fake-webbridge")
 	if out, err := exec.Command("go", "build", "-o", fake, "../../testdata/fake_webbridge").CombinedOutput(); err != nil {
@@ -262,7 +262,7 @@ func TestWebBridgeDisconnectedExtensionDoesNotTakeNodeOffline(t *testing.T) {
 	if badRequest.StatusCode != http.StatusBadRequest {
 		t.Fatalf("fake WebBridge accepted legacy request shape: HTTP %d want 400", badRequest.StatusCode)
 	}
-	leaseRaw := runCLI(t, aruBin, "lease", "acquire", "--device", "mac1", "--browser", "work", "--gateway", gwURL, "--token", agent)
+	leaseRaw := runCLI(t, aruBin, "lease", "acquire", "--device", "mac1", "--browser", "webbridge:work", "--gateway", gwURL, "--token", agent)
 	var lease struct {
 		LeaseID string `json:"lease_id"`
 	}
@@ -270,7 +270,7 @@ func TestWebBridgeDisconnectedExtensionDoesNotTakeNodeOffline(t *testing.T) {
 		t.Fatal(err, string(leaseRaw))
 	}
 	call := func(id, tool, params string) []byte {
-		return runCLI(t, aruBin, "call", "--lease", lease.LeaseID, "--resource", "browser:work", "--tool", tool, "--params", params, "--call-id", id, "--gateway", gwURL, "--token", agent)
+		return runCLI(t, aruBin, "call", "--lease", lease.LeaseID, "--resource", "browser:webbridge:work", "--tool", tool, "--params", params, "--call-id", id, "--gateway", gwURL, "--token", agent)
 	}
 	var unavailable struct{ Status, Error string }
 	if err := json.Unmarshal(call("c_disconnected", "screenshot", `{}`), &unavailable); err != nil || unavailable.Status != "FAILED" || !strings.Contains(unavailable.Error, "TOOL_UNAVAILABLE") || !strings.Contains(unavailable.Error, "extension is not connected") {

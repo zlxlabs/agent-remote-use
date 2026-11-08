@@ -26,7 +26,7 @@ The project is in an alpha, pre-release state; there are no stable releases yet.
   and per-lease evidence export.
 - Desktop adapter for `agent-desktop`, plus an optional `cua-driver`
   backend exposed as a separate `desktop:cua` resource that coexists
-  with, and is mutually exclusive against, the plain desktop resource.
+  with, and is mutually exclusive against, `desktop:agent-desktop`.
 - Browser profile adapters for WebBridge and ego, each able to split
   one profile into N single-holder slot resources sharing one
   instance.
@@ -48,6 +48,20 @@ The project is in an alpha, pre-release state; there are no stable releases yet.
   `version_mismatch` instead of serving calls.
 - Adapter declarations are resolved per device, so different devices
   can serve different resources for the same adapter (#49).
+
+### Breaking
+
+- Resource names now include the backend (#96). `desktop` is
+  `desktop:agent-desktop`; WebBridge resources are
+  `browser:webbridge:<profile>` (and `#N` slots); ego resources are
+  `browser:ego:<profile>`. `desktop:cua` is unchanged. Old names are
+  not aliased: tokens issued with old grants, and acquire requests
+  that use old names, fail fast as undeclared or not-whitelisted.
+  Re-issue tokens with the new names and upgrade nodes to the same
+  Release as the gateway. Config file formats (`webbridge.json`,
+  `ego-profiles.json`, `cua.json`) are unchanged. CLI `--desktop`
+  means `desktop:agent-desktop`; `--browser` requires a backend, for
+  example `--browser webbridge:work` or `--browser ego:work#2`.
 
 ### Fixed
 

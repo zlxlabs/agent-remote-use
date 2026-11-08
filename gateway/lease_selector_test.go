@@ -53,12 +53,12 @@ func selectorHabitat(t *testing.T, h *harness) string {
 	setOnline(t, h, "win2")
 	setOnline(t, h, "mac1")
 	for _, name := range []string{"win1", "win2", "mac1"} {
-		h.declareResources(t, name, "desktop", "echo")
+		h.declareResources(t, name, "desktop:agent-desktop", "echo")
 	}
 	return h.createAgent(t,
-		"win1:desktop", "win1:echo",
-		"win2:desktop", "win2:echo",
-		"mac1:desktop", "mac1:echo")
+		"win1:desktop:agent-desktop", "win1:echo",
+		"win2:desktop:agent-desktop", "win2:echo",
+		"mac1:desktop:agent-desktop", "mac1:echo")
 }
 
 // TestSelectorPlatformAndTagMatch 锁死平台/标签匹配与全忙跳过：
@@ -70,9 +70,9 @@ func TestSelectorPlatformAndTagMatch(t *testing.T) {
 	h := startGateway(t)
 	agent := selectorHabitat(t, h)
 	other := h.createAgent(t,
-		"win1:desktop", "win1:echo",
-		"win2:desktop", "win2:echo",
-		"mac1:desktop", "mac1:echo")
+		"win1:desktop:agent-desktop", "win1:echo",
+		"win2:desktop:agent-desktop", "win2:echo",
+		"mac1:desktop:agent-desktop", "mac1:echo")
 
 	raw := selectorAcquire(t, h, agent, map[string]any{"platform": "windows", "resources": []string{"echo"}}, http.StatusOK)
 	if got := deviceFrom(t, raw); got != "win1" {
@@ -117,9 +117,9 @@ func TestSelectorThreeStatesBusyAll(t *testing.T) {
 	h := startGateway(t)
 	agent := selectorHabitat(t, h)
 
-	acquireBody(t, h, agent, map[string]any{"device": "win1", "resources": []string{"desktop"}}, http.StatusOK)
-	acquireBody(t, h, agent, map[string]any{"device": "win2", "resources": []string{"desktop"}}, http.StatusOK)
-	raw := selectorAcquire(t, h, agent, map[string]any{"platform": "windows", "resources": []string{"desktop"}}, http.StatusConflict)
+	acquireBody(t, h, agent, map[string]any{"device": "win1", "resources": []string{"desktop:agent-desktop"}}, http.StatusOK)
+	acquireBody(t, h, agent, map[string]any{"device": "win2", "resources": []string{"desktop:agent-desktop"}}, http.StatusOK)
+	raw := selectorAcquire(t, h, agent, map[string]any{"platform": "windows", "resources": []string{"desktop:agent-desktop"}}, http.StatusConflict)
 	if code := errCode(t, raw); code != proto.BUSY {
 		t.Fatalf("all busy want BUSY got %s (%s)", code, raw)
 	}
@@ -299,7 +299,7 @@ func TestQueueMultiCandidateSecondFreesFirst(t *testing.T) {
 // 不按候选集合过滤、或 pump 越过未满足的较早请求会红。
 func TestQueueMultiCandidateFairnessOnIntersection(t *testing.T) {
 	h := startGateway(t)
-	adapters := map[string]string{"desktop": "desktop", "browser:work": "webbridge", "browser:personal": "webbridge", "echo": "echo"}
+	adapters := map[string]string{"desktop:agent-desktop": "desktop", "browser:webbridge:work": "webbridge", "browser:webbridge:personal": "webbridge", "echo": "echo"}
 	tok1 := addDeviceTags(t, h, "win1", "windows", []string{"vm"})
 	tok2 := addDeviceTags(t, h, "win2", "windows", []string{"vm"})
 	tok3 := addDeviceTags(t, h, "mac1", "darwin", []string{"ci"})
@@ -310,25 +310,25 @@ func TestQueueMultiCandidateFairnessOnIntersection(t *testing.T) {
 		waitStatus(t, h, h.admin, name, proto.DeviceOnline)
 	}
 	grant := []string{
-		"win1:desktop", "win1:browser:work", "win1:browser:personal", "win1:echo",
-		"win2:desktop", "win2:browser:work", "win2:browser:personal", "win2:echo",
-		"mac1:desktop", "mac1:browser:work", "mac1:browser:personal", "mac1:echo",
+		"win1:desktop:agent-desktop", "win1:browser:webbridge:work", "win1:browser:webbridge:personal", "win1:echo",
+		"win2:desktop:agent-desktop", "win2:browser:webbridge:work", "win2:browser:webbridge:personal", "win2:echo",
+		"mac1:desktop:agent-desktop", "mac1:browser:webbridge:work", "mac1:browser:webbridge:personal", "mac1:echo",
 	}
 	h1 := h.createAgent(t, grant...)
 	h2 := h.createAgent(t, grant...)
 	desk := h.createAgent(t, grant...)
 	browse := h.createAgent(t, grant...)
-	acquireBody(t, h, h1, map[string]any{"device": "win1", "resources": []string{"browser:work"}}, http.StatusOK)
-	acquireBody(t, h, h2, map[string]any{"device": "win2", "resources": []string{"browser:work"}}, http.StatusOK)
+	acquireBody(t, h, h1, map[string]any{"device": "win1", "resources": []string{"browser:webbridge:work"}}, http.StatusOK)
+	acquireBody(t, h, h2, map[string]any{"device": "win2", "resources": []string{"browser:webbridge:work"}}, http.StatusOK)
 	go func() {
-		postAcquire(t, h.url, desk, map[string]any{"platform": "windows", "resources": []string{"desktop"}, "wait_seconds": 20})
+		postAcquire(t, h.url, desk, map[string]any{"platform": "windows", "resources": []string{"desktop:agent-desktop"}, "wait_seconds": 20})
 	}()
 	waitFor(t, "desktop waiter queued", func() bool {
 		h.g.mu.Lock()
 		defer h.g.mu.Unlock()
 		return len(h.g.queue) == 1
 	})
-	raw := selectorAcquire(t, h, browse, map[string]any{"device": "win2", "resources": []string{"browser:personal"}}, http.StatusConflict)
+	raw := selectorAcquire(t, h, browse, map[string]any{"device": "win2", "resources": []string{"browser:webbridge:personal"}}, http.StatusConflict)
 	if code := errCode(t, raw); code != proto.BUSY {
 		t.Fatalf("browser on intersecting win2 jumped queued desktop want BUSY got %s (%s)", code, raw)
 	}

@@ -85,10 +85,10 @@ func TestReleaseAndExpiryWireReclaimLeaseResources(t *testing.T) {
 			if err := h.g.setDeviceStatus("mac1", proto.DeviceOnline, "1", "boot_test"); err != nil {
 				t.Fatal(err)
 			}
-			h.declareResources(t, "mac1", "echo", "browser:work")
-			agent := h.createAgent(t, "mac1:echo", "mac1:browser:work")
+			h.declareResources(t, "mac1", "echo", "browser:webbridge:work")
+			agent := h.createAgent(t, "mac1:echo", "mac1:browser:webbridge:work")
 			leaseID := leaseIDFrom(t, acquireBody(t, h, agent, map[string]any{
-				"device": "mac1", "resources": []string{"echo", "browser:work"},
+				"device": "mac1", "resources": []string{"echo", "browser:webbridge:work"},
 			}, http.StatusOK))
 			client := captureWSClient(t, h, "mac1")
 			if expired {
@@ -108,7 +108,7 @@ func TestReleaseAndExpiryWireReclaimLeaseResources(t *testing.T) {
 			if reclaim.Type != proto.WSReclaim || reclaim.LeaseID != leaseID {
 				t.Fatalf("reclaim message=%+v", reclaim)
 			}
-			assertLeaseResources(t, reclaim.LeaseResources, []string{"echo", "browser:work"})
+			assertLeaseResources(t, reclaim.LeaseResources, []string{"echo", "browser:webbridge:work"})
 			if len(reclaim.Resources) != 0 {
 				t.Fatalf("full reclaim Resources=%v want nil", reclaim.Resources)
 			}
@@ -311,9 +311,9 @@ func TestBootChangeMarksLostAndRecovers(t *testing.T) {
 func TestRevokeForcesReclaim(t *testing.T) {
 	h := startGateway(t)
 	startNode(t, h, "mac1")
-	h.declareResources(t, "mac1", "desktop", "browser:work")
+	h.declareResources(t, "mac1", "desktop:agent-desktop", "browser:webbridge:work")
 	admin := h.admin
-	a := h.createAgent(t, "mac1:echo", "mac1:desktop", "mac1:browser:work")
+	a := h.createAgent(t, "mac1:echo", "mac1:desktop:agent-desktop", "mac1:browser:webbridge:work")
 
 	le := leaseIDFrom(t, acquireBody(t, h, a, map[string]any{"device": "mac1", "resource": "echo", "ttl_seconds": 300}, http.StatusOK))
 	raw := h.do(t, admin, "POST", "/v1/admin/leases/revoke", map[string]string{"lease_id": le}, http.StatusOK)
@@ -331,7 +331,7 @@ func TestRevokeForcesReclaim(t *testing.T) {
 
 	// 桌面资源：强制回收成功也隔离（l2 归还的 echo 可能仍在 draining，
 	// 桌面与其互斥，--wait 排队等解除）。
-	ld := leaseIDFrom(t, acquireBody(t, h, a, map[string]any{"device": "mac1", "resource": "desktop", "ttl_seconds": 300, "wait_seconds": 30}, http.StatusOK))
+	ld := leaseIDFrom(t, acquireBody(t, h, a, map[string]any{"device": "mac1", "resource": "desktop:agent-desktop", "ttl_seconds": 300, "wait_seconds": 30}, http.StatusOK))
 	h.do(t, admin, "POST", "/v1/admin/leases/revoke", map[string]string{"lease_id": ld}, http.StatusOK)
 	waitFor(t, "desktop quarantined after revoke", func() bool {
 		states, err := h.g.loadResourceStates()
@@ -339,14 +339,14 @@ func TestRevokeForcesReclaim(t *testing.T) {
 			return false
 		}
 		for _, s := range states {
-			if s.Device == "mac1" && s.Resource == "desktop" && s.State == "quarantined" {
+			if s.Device == "mac1" && s.Resource == "desktop:agent-desktop" && s.State == "quarantined" {
 				return true
 			}
 		}
 		return false
 	})
 	// 桌面隔离延续互斥：浏览器申请立即 DEVICE_UNAVAILABLE（反例 26）。
-	raw = h.do(t, a, "POST", "/v1/leases", map[string]any{"device": "mac1", "resource": "browser:work"}, http.StatusServiceUnavailable)
+	raw = h.do(t, a, "POST", "/v1/leases", map[string]any{"device": "mac1", "resource": "browser:webbridge:work"}, http.StatusServiceUnavailable)
 	if code := errCode(t, raw); code != proto.DEVICE_UNAVAILABLE {
 		t.Fatalf("desktop quarantined -> browser want DEVICE_UNAVAILABLE got %s (%s)", code, raw)
 	}
@@ -374,10 +374,10 @@ func TestDeviceClearRestoresQuarantined(t *testing.T) {
 		t.Fatal(err)
 	}
 	// 节点结果是异步回报的：下发后未回前只能报 pending，不能提前 claim cleared。
-	if len(out.Pending) != 1 || len(out.Pending[0].Resources) != 1 || out.Pending[0].Resources[0] != "desktop" {
+	if len(out.Pending) != 1 || len(out.Pending[0].Resources) != 1 || out.Pending[0].Resources[0] != "desktop:agent-desktop" {
 		t.Fatalf("clear pending=%+v cleared=%+v skipped=%+v", out.Pending, out.Cleared, out.Skipped)
 	}
-	waitResourceClean(t, h, "mac1", "desktop")
+	waitResourceClean(t, h, "mac1", "desktop:agent-desktop")
 
 	// 离线设备跳过并列出。
 	raw = h.do(t, admin, "POST", "/v1/admin/devices/clear", map[string]any{"name": "mac2"}, http.StatusOK)
@@ -546,7 +546,7 @@ func TestStatusShowsResourceStates(t *testing.T) {
 			continue
 		}
 		for _, r := range d.Resources {
-			if r.Resource == "desktop" && r.State == "quarantined" {
+			if r.Resource == "desktop:agent-desktop" && r.State == "quarantined" {
 				found = true
 			}
 		}
@@ -602,22 +602,22 @@ func TestWriteQuarantinedPersistence(t *testing.T) {
 
 	t.Run("keeps since", func(t *testing.T) {
 		h.g.clock = lease.Frozen{T: time.Unix(1_700_000_000, 0)}
-		if err := h.g.writeQuarantined("mac1", "desktop", proto.ReclaimRestart, "lse_1", "", false); err != nil {
+		if err := h.g.writeQuarantined("mac1", "desktop:agent-desktop", proto.ReclaimRestart, "lse_1", "", false); err != nil {
 			t.Fatal(err)
 		}
 		var since1 int64
-		if err := h.g.db.QueryRow(`SELECT since FROM resource_states WHERE device=? AND resource=?`, "mac1", "desktop").Scan(&since1); err != nil {
+		if err := h.g.db.QueryRow(`SELECT since FROM resource_states WHERE device=? AND resource=?`, "mac1", "desktop:agent-desktop").Scan(&since1); err != nil {
 			t.Fatal(err)
 		}
 		if since1 != 1_700_000_000 {
 			t.Fatalf("since=%d", since1)
 		}
 		h.g.clock = lease.Frozen{T: time.Unix(1_700_000_100, 0)}
-		if err := h.g.writeQuarantined("mac1", "desktop", proto.ReclaimRestart, "lse_1", "", false); err != nil {
+		if err := h.g.writeQuarantined("mac1", "desktop:agent-desktop", proto.ReclaimRestart, "lse_1", "", false); err != nil {
 			t.Fatal(err)
 		}
 		var since2, updated int64
-		if err := h.g.db.QueryRow(`SELECT since, updated_at FROM resource_states WHERE device=? AND resource=?`, "mac1", "desktop").Scan(&since2, &updated); err != nil {
+		if err := h.g.db.QueryRow(`SELECT since, updated_at FROM resource_states WHERE device=? AND resource=?`, "mac1", "desktop:agent-desktop").Scan(&since2, &updated); err != nil {
 			t.Fatal(err)
 		}
 		if since2 != since1 {
@@ -662,11 +662,11 @@ func TestWriteQuarantinedPersistence(t *testing.T) {
 
 	t.Run("utf8 detail", func(t *testing.T) {
 		prefix := strings.Repeat("a", 199)
-		if err := h.g.writeQuarantined("mac1", "browser:work", quarantineReclaimFailed, "lse_4", prefix+"检查失败", false); err != nil {
+		if err := h.g.writeQuarantined("mac1", "browser:webbridge:work", quarantineReclaimFailed, "lse_4", prefix+"检查失败", false); err != nil {
 			t.Fatal(err)
 		}
 		var got string
-		if err := h.g.db.QueryRow(`SELECT detail FROM resource_states WHERE device=? AND resource=?`, "mac1", "browser:work").Scan(&got); err != nil {
+		if err := h.g.db.QueryRow(`SELECT detail FROM resource_states WHERE device=? AND resource=?`, "mac1", "browser:webbridge:work").Scan(&got); err != nil {
 			t.Fatal(err)
 		}
 		if len(got) > 200 || !utf8.ValidString(got) {

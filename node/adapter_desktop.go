@@ -1,6 +1,9 @@
 package node
 
-import "github.com/zlxlabs/agent-remote-use/adapter/desktop"
+import (
+	"github.com/zlxlabs/agent-remote-use/adapter/desktop"
+	"github.com/zlxlabs/agent-remote-use/lease"
+)
 
 func init() {
 	registerAdapter("desktop", func(dir string) Invoker {
@@ -13,7 +16,7 @@ func init() {
 }
 
 func attachDesktop(n *Node) error {
-	if _, ok := n.inv["desktop"]; ok {
+	if _, ok := n.inv[lease.ResourceDesktop]; ok {
 		return nil
 	}
 	if n.cfg.DesktopBin == "" {
@@ -23,7 +26,7 @@ func attachDesktop(n *Node) error {
 		}
 	}
 	a := desktop.New(desktop.Config{Bin: n.cfg.DesktopBin, DataDir: n.cfg.DataDir})
-	n.inv["desktop"] = a
+	n.inv[lease.ResourceDesktop] = a
 	p := defaultProbe(a)
 	if n.cfg.Probe == nil {
 		n.cfg.Probe = p

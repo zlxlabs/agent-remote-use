@@ -97,7 +97,7 @@ func TestCleanupSuccessDependsOnProcessTreeNotBrowserCloseCLI(t *testing.T) {
 			inst := &instance{dir: a.profileDir(), done: make(chan struct{})}
 			inst.tree = &controlledProcessTree{done: done, closeErr: tc.closeErr, closeFn: func() { close(inst.done) }}
 			a.current = inst
-			err = a.CleanupSession("L1", "browser:work")
+			err = a.CleanupSession("L1", "browser:ego:work")
 			if tc.wantError && err == nil {
 				t.Fatal("unconfirmed process tree returned success")
 			}
@@ -114,7 +114,7 @@ func TestCloseFailureDoesNotWaitForInstanceDone(t *testing.T) {
 		run  func(*Adapter, *instance) error
 	}{
 		{name: "stopSpecific", run: func(a *Adapter, inst *instance) error { return a.stopSpecific(inst) }},
-		{name: "CleanupSession", run: func(a *Adapter, _ *instance) error { return a.CleanupSession("L1", "browser:work") }},
+		{name: "CleanupSession", run: func(a *Adapter, _ *instance) error { return a.CleanupSession("L1", "browser:ego:work") }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a, _, _ := newFixtureAdapter(t, "")
@@ -291,7 +291,7 @@ func TestRunScriptUsesExactArgvStdinAndCopiesTemplate(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(profileDir, "SingletonLock")); !os.IsNotExist(err) {
 		t.Fatalf("Singleton* was copied: err=%v", err)
 	}
-	if err := a.CleanupSession("L1", "browser:work"); err != nil {
+	if err := a.CleanupSession("L1", "browser:ego:work"); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -314,7 +314,7 @@ func TestReadinessWaitsForRandomTokenEvenWhenCLIExitsZero(t *testing.T) {
 	if !strings.Contains(readTestFile(t, paths.cliStdin), "console.log('ok')") {
 		t.Fatal("script call did not reach fake CLI after token readiness")
 	}
-	if err := a.CleanupSession("L1", "browser:work"); err != nil {
+	if err := a.CleanupSession("L1", "browser:ego:work"); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -343,7 +343,7 @@ func TestKillingOnlyCLILeavesAppHeartbeatRunning(t *testing.T) {
 		t.Fatal("fake CLI kill returned success")
 	}
 	waitForHeartbeatGrowth(t, heartbeat, before.Size())
-	if err := a.CleanupSession("L1", "browser:work"); err != nil {
+	if err := a.CleanupSession("L1", "browser:ego:work"); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -529,7 +529,7 @@ func TestUnexpectedAppExitReportsResourceLost(t *testing.T) {
 	}
 	select {
 	case got := <-lost:
-		if got != "browser:work:L1" {
+		if got != "browser:ego:work:L1" {
 			t.Fatalf("lost callback=%q", got)
 		}
 	case <-time.After(5 * time.Second):
@@ -607,7 +607,7 @@ func TestProfilesHaveIndependentInstanceProcessTrees(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("EGO_FAKE_PROFILE_DIR", workDir)
-	if err := work.CleanupSession("L-work", "browser:work"); err != nil {
+	if err := work.CleanupSession("L-work", "browser:ego:work"); err != nil {
 		t.Fatal(err)
 	}
 	waitForHeartbeatGrowth(t, otherHeartbeat, before.Size())
@@ -615,7 +615,7 @@ func TestProfilesHaveIndependentInstanceProcessTrees(t *testing.T) {
 		t.Fatal("cleaning work profile stopped other profile")
 	}
 	t.Setenv("EGO_FAKE_PROFILE_DIR", otherDir)
-	if err := other.CleanupSession("L-other", "browser:other"); err != nil {
+	if err := other.CleanupSession("L-other", "browser:ego:other"); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -654,7 +654,7 @@ func TestCleanupCannotConfirmProcessTreeReturnsErrorAndRetainsPID(t *testing.T) 
 		t.Fatal(err)
 	}
 	defer os.Setenv("PATH", oldPath)
-	if err := a.CleanupSession("L1", "browser:work"); err == nil {
+	if err := a.CleanupSession("L1", "browser:ego:work"); err == nil {
 		t.Fatal("process tree inspection failure was reported as successful cleanup")
 	}
 	if a.current == nil {

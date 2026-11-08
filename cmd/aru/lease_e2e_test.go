@@ -95,9 +95,9 @@ func TestE2ELeaseMutexAndQueue(t *testing.T) {
 	gwURL := "http://" + addr
 
 	agentA := tokenJSON(t, runCLI(t, aruBin, "admin", "token", "create", "--kind", "agent", "--user", "a",
-		"--resources", "mac1:desktop,mac1:browser:work,mac1:browser:personal", "--gateway", gwURL, "--token", admin))
+		"--resources", "mac1:desktop:agent-desktop,mac1:browser:webbridge:work,mac1:browser:webbridge:personal", "--gateway", gwURL, "--token", admin))
 	agentB := tokenJSON(t, runCLI(t, aruBin, "admin", "token", "create", "--kind", "agent", "--user", "b",
-		"--resources", "mac1:desktop,mac1:browser:work", "--gateway", gwURL, "--token", admin))
+		"--resources", "mac1:desktop:agent-desktop,mac1:browser:webbridge:work", "--gateway", gwURL, "--token", admin))
 	devOut := tokenJSON(t, runCLI(t, aruBin, "admin", "device", "add", "--name", "mac1", "--gateway", gwURL, "--token", admin))
 
 	nodeDir := t.TempDir()
@@ -131,7 +131,7 @@ func TestE2ELeaseMutexAndQueue(t *testing.T) {
 	if err := b2.Process.Signal(syscall.Signal(0)); err != nil {
 		t.Fatalf("queued process exited early: %s", b2buf.String())
 	}
-	runCLIErr(t, "BUSY", "lease", "acquire", "--device", "mac1", "--browser", "work", "--gateway", gwURL, "--token", agentA.Token)
+	runCLIErr(t, "BUSY", "lease", "acquire", "--device", "mac1", "--browser", "webbridge:work", "--gateway", gwURL, "--token", agentA.Token)
 
 	// 第一个归还后 B 获得租约。
 	runCLI(t, aruBin, "lease", "release", "--lease", leaseA, "--gateway", gwURL, "--token", agentA.Token)
@@ -150,13 +150,13 @@ func TestE2ELeaseMutexAndQueue(t *testing.T) {
 	}
 }
 
-// TestE2EFairnessNoJump 是防饿死的真实 CLI 可达场景：X 持 browser:work，
-// Y --wait 排队等桌面（被 browser:work 互斥拦下）；Z 申请空闲且不冲突的
-// browser:personal：无 --wait 立即 BUSY，带 --wait 排到 Y 之后；
+// TestE2EFairnessNoJump 是防饿死的真实 CLI 可达场景：X 持 browser:webbridge:work，
+// Y --wait 排队等桌面（被 browser:webbridge:work 互斥拦下）；Z 申请空闲且不冲突的
+// browser:webbridge:personal：无 --wait 立即 BUSY，带 --wait 排到 Y 之后；
 // X 归还后 Y 拿桌面，Y 归还后才轮到 Z。
-// TestE2EFairnessNoJump 是防饿死的真实 CLI 可达场景：X 持 browser:work，
-// Y --wait 排队等桌面（被 browser:work 互斥拦下）；Z 申请空闲且不冲突的
-// browser:personal：无 --wait 立即 BUSY，带 --wait 排到 Y 之后；
+// TestE2EFairnessNoJump 是防饿死的真实 CLI 可达场景：X 持 browser:webbridge:work，
+// Y --wait 排队等桌面（被 browser:webbridge:work 互斥拦下）；Z 申请空闲且不冲突的
+// browser:webbridge:personal：无 --wait 立即 BUSY，带 --wait 排到 Y 之后；
 // X 归还后 Y 拿桌面，Y 归还后才轮到 Z。
 func TestE2EFairnessNoJump(t *testing.T) {
 	dir := t.TempDir()
@@ -165,11 +165,11 @@ func TestE2EFairnessNoJump(t *testing.T) {
 	gwURL, queuedCount := startGatewayCounting(t, gw)
 
 	xTok := tokenJSON(t, runCLI(t, aruBin, "admin", "token", "create", "--kind", "agent", "--user", "x",
-		"--resources", "mac1:browser:work", "--gateway", gwURL, "--token", admin))
+		"--resources", "mac1:browser:webbridge:work", "--gateway", gwURL, "--token", admin))
 	yTok := tokenJSON(t, runCLI(t, aruBin, "admin", "token", "create", "--kind", "agent", "--user", "y",
-		"--resources", "mac1:desktop", "--gateway", gwURL, "--token", admin))
+		"--resources", "mac1:desktop:agent-desktop", "--gateway", gwURL, "--token", admin))
 	zTok := tokenJSON(t, runCLI(t, aruBin, "admin", "token", "create", "--kind", "agent", "--user", "z",
-		"--resources", "mac1:browser:personal", "--gateway", gwURL, "--token", admin))
+		"--resources", "mac1:browser:webbridge:personal", "--gateway", gwURL, "--token", admin))
 	devOut := tokenJSON(t, runCLI(t, aruBin, "admin", "device", "add", "--name", "mac1", "--gateway", gwURL, "--token", admin))
 	nodeDir := t.TempDir()
 	writeWebbridgeProfiles(t, nodeDir, "work", "personal")
@@ -179,9 +179,9 @@ func TestE2EFairnessNoJump(t *testing.T) {
 	startAndWait(t, nd, "connected boot_id=")
 	waitCLIStatus(t, gwURL, admin, "mac1", "online")
 
-	leaseX := acquireLeaseID(t, gwURL, xTok.Token, "--device", "mac1", "--browser", "work")
+	leaseX := acquireLeaseID(t, gwURL, xTok.Token, "--device", "mac1", "--browser", "webbridge:work")
 
-	// Y --wait 排队等桌面（被 X 的 browser:work 互斥拦下）。
+	// Y --wait 排队等桌面（被 X 的 browser:webbridge:work 互斥拦下）。
 	yProc := exec.Command(aruBin, "lease", "acquire", "--device", "mac1", "--desktop", "--wait", "30s",
 		"--gateway", gwURL, "--token", yTok.Token)
 	var yBuf bytes.Buffer
@@ -204,10 +204,10 @@ func TestE2EFairnessNoJump(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	// Z 无 --wait：空闲且不冲突的 profile 必须被防饿死拦下，立即 BUSY。
-	runCLIErr(t, "BUSY", "lease", "acquire", "--device", "mac1", "--browser", "personal", "--gateway", gwURL, "--token", zTok.Token)
+	runCLIErr(t, "BUSY", "lease", "acquire", "--device", "mac1", "--browser", "webbridge:personal", "--gateway", gwURL, "--token", zTok.Token)
 
 	// Z 带 --wait 排到 Y 之后（Y 未被授予前 Z 不会拿到）。
-	zProc := exec.Command(aruBin, "lease", "acquire", "--device", "mac1", "--browser", "personal", "--wait", "30s",
+	zProc := exec.Command(aruBin, "lease", "acquire", "--device", "mac1", "--browser", "webbridge:personal", "--wait", "30s",
 		"--gateway", gwURL, "--token", zTok.Token)
 	var zBuf bytes.Buffer
 	zProc.Stdout, zProc.Stderr = &zBuf, &zBuf
@@ -236,7 +236,7 @@ func TestE2EFairnessNoJump(t *testing.T) {
 		if err != nil {
 			t.Fatalf("y acquire failed: %v %s", err, yBuf.String())
 		}
-		if !bytes.Contains(yBuf.Bytes(), []byte(`"desktop"`)) {
+		if !bytes.Contains(yBuf.Bytes(), []byte(`"desktop:agent-desktop"`)) {
 			t.Fatalf("y want desktop, got %s", yBuf.String())
 		}
 	case <-time.After(20 * time.Second):
@@ -261,11 +261,11 @@ func TestE2EFairnessNoJump(t *testing.T) {
 		if err != nil {
 			t.Fatalf("z acquire failed: %v %s", err, zBuf.String())
 		}
-		if !bytes.Contains(zBuf.Bytes(), []byte(`"browser:personal"`)) {
-			t.Fatalf("z want browser:personal, got %s", zBuf.String())
+		if !bytes.Contains(zBuf.Bytes(), []byte(`"browser:webbridge:personal"`)) {
+			t.Fatalf("z want browser:webbridge:personal, got %s", zBuf.String())
 		}
 	case <-time.After(20 * time.Second):
-		t.Fatal("z did not get browser:personal after y released")
+		t.Fatal("z did not get browser:webbridge:personal after y released")
 	}
 }
 
@@ -277,9 +277,9 @@ func TestE2EMultiResourceAndPartialRelease(t *testing.T) {
 	gwURL := "http://" + addr
 
 	agentA := tokenJSON(t, runCLI(t, aruBin, "admin", "token", "create", "--kind", "agent", "--user", "a",
-		"--resources", "mac1:desktop,mac1:browser:work,mac1:browser:personal", "--gateway", gwURL, "--token", admin))
+		"--resources", "mac1:desktop:agent-desktop,mac1:browser:webbridge:work,mac1:browser:webbridge:personal", "--gateway", gwURL, "--token", admin))
 	agentB := tokenJSON(t, runCLI(t, aruBin, "admin", "token", "create", "--kind", "agent", "--user", "b",
-		"--resources", "mac1:desktop,mac1:browser:work", "--gateway", gwURL, "--token", admin))
+		"--resources", "mac1:desktop:agent-desktop,mac1:browser:webbridge:work", "--gateway", gwURL, "--token", admin))
 	devOut := tokenJSON(t, runCLI(t, aruBin, "admin", "device", "add", "--name", "mac1", "--gateway", gwURL, "--token", admin))
 	nodeDir := t.TempDir()
 	writeWebbridgeProfiles(t, nodeDir, "work", "personal")
@@ -290,7 +290,7 @@ func TestE2EMultiResourceAndPartialRelease(t *testing.T) {
 	waitCLIStatus(t, gwURL, admin, "mac1", "online")
 
 	// 一份租约含桌面与浏览器。
-	raw := runCLI(t, aruBin, "lease", "acquire", "--device", "mac1", "--desktop", "--browser", "work",
+	raw := runCLI(t, aruBin, "lease", "acquire", "--device", "mac1", "--desktop", "--browser", "webbridge:work",
 		"--gateway", gwURL, "--token", agentA.Token)
 	var out struct {
 		LeaseID   string   `json:"lease_id"`
@@ -299,30 +299,30 @@ func TestE2EMultiResourceAndPartialRelease(t *testing.T) {
 	if err := json.Unmarshal(raw, &out); err != nil {
 		t.Fatal(err, string(raw))
 	}
-	if len(out.Resources) != 2 || out.Resources[0] != "desktop" || out.Resources[1] != "browser:work" {
+	if len(out.Resources) != 2 || out.Resources[0] != "desktop:agent-desktop" || out.Resources[1] != "browser:webbridge:work" {
 		t.Fatalf("resources=%v (%s)", out.Resources, raw)
 	}
 
 	// 追加空闲资源立即成功；重复追加立即失败。
-	raw = runCLI(t, aruBin, "lease", "extend", "--lease", out.LeaseID, "--add", "browser:personal",
+	raw = runCLI(t, aruBin, "lease", "extend", "--lease", out.LeaseID, "--add", "browser:webbridge:personal",
 		"--gateway", gwURL, "--token", agentA.Token)
-	if !bytes.Contains(raw, []byte(`"browser:personal"`)) {
+	if !bytes.Contains(raw, []byte(`"browser:webbridge:personal"`)) {
 		t.Fatalf("extend output missing new resource: %s", raw)
 	}
-	runCLIErr(t, "BAD_REQUEST", "lease", "extend", "--lease", out.LeaseID, "--add", "desktop",
+	runCLIErr(t, "BAD_REQUEST", "lease", "extend", "--lease", out.LeaseID, "--add", "desktop:agent-desktop",
 		"--gateway", gwURL, "--token", agentA.Token)
 
 	// 部分归还桌面：租约仍持有浏览器，他人拿不到浏览器（桌面虽释放，浏览器互斥仍在）。
-	raw = runCLI(t, aruBin, "lease", "release", "--lease", out.LeaseID, "--resource", "desktop",
+	raw = runCLI(t, aruBin, "lease", "release", "--lease", out.LeaseID, "--resource", "desktop:agent-desktop",
 		"--gateway", gwURL, "--token", agentA.Token)
-	if !bytes.Contains(raw, []byte(`"browser:work"`)) || bytes.Contains(raw, []byte(`"desktop"`)) {
+	if !bytes.Contains(raw, []byte(`"browser:webbridge:work"`)) || bytes.Contains(raw, []byte(`"desktop:agent-desktop"`)) {
 		t.Fatalf("partial release resources=%s", raw)
 	}
-	runCLIErr(t, "BUSY", "lease", "acquire", "--device", "mac1", "--browser", "work", "--gateway", gwURL, "--token", agentB.Token)
+	runCLIErr(t, "BUSY", "lease", "acquire", "--device", "mac1", "--browser", "webbridge:work", "--gateway", gwURL, "--token", agentB.Token)
 
 	// 全量归还后等待回收完成，再由 B 获取浏览器。
 	runCLI(t, aruBin, "lease", "release", "--lease", out.LeaseID, "--gateway", gwURL, "--token", agentA.Token)
-	againLeaseID := waitAvailableAgain(t, gwURL, agentB.Token, "mac1", "browser:work")
+	againLeaseID := waitAvailableAgain(t, gwURL, agentB.Token, "mac1", "browser:webbridge:work")
 	if againLeaseID == out.LeaseID {
 		t.Fatalf("expected a new lease after reclaim, got old lease %s", againLeaseID)
 	}

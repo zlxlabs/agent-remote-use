@@ -98,14 +98,14 @@ have been exercised on real macOS and Windows machines; per-release details live
 [Releases page](https://github.com/zlxlabs/agent-remote-use/releases). Single binaries
 build for linux/darwin/windows on amd64/arm64.
 
-| Resource | Adapter | Upstream component | Notes |
-|---|---|---|---|
-| `desktop` | built-in | [agent-desktop](docs/deploy.md) | real desktop: windows, screenshots, input |
-| `desktop:cua` | built-in | [cua-driver](docs/deploy.md) | optional second desktop backend, exclusive with `desktop` |
-| `browser:<profile>` | built-in | [WebBridge](docs/deploy.md) | logged-in browser profiles |
-| `browser:<profile>` | built-in | [ego](docs/deploy.md) | alternative browser backend |
-| `exec` | built-in | — | process execution, opt-in on both ends |
-| `echo` | built-in | — | test double used by the test suite and the quick start below |
+| Resource | Adapter | Upstream | Deploy | Notes |
+|---|---|---|---|---|
+| `desktop:agent-desktop` | built-in | [agent-desktop](https://github.com/vercel-labs/agent-desktop) | [Mac](docs/deploy.md#mac-节点) / [Windows](docs/deploy.md#windows-节点) | Default desktop backend. Mutually exclusive with `desktop:cua` on the same device. |
+| `desktop:cua` | built-in | [cua-driver](https://github.com/trycua/cua) | [cua-driver](docs/deploy.md#cua-driver-桌面后端可选) | Optional second desktop backend. Cannot be leased at the same time as agent-desktop. |
+| `browser:webbridge:<profile>` | built-in | [WebBridge](https://www.kimi.com/en/features/webbridge) (closed-source) | [WebBridge](docs/deploy.md#webbridge-配置) | Uses an already-logged-in Chrome plus a browser extension. |
+| `browser:ego:<profile>` | built-in | [ego](https://github.com/citrolabs/ego-lite) (ego itself is closed-source; the repo is skills and docs) | [ego](docs/deploy.md#ego-浏览器配置) | Each profile has its own data directory. The node needs `--allow-exec`, and the token needs the `exec` capability. |
+| `exec` | built-in | — | — | process execution, opt-in on both ends |
+| `echo` | built-in | — | — | test double used by the test suite and the quick start below |
 
 ## Quick start, no real devices needed
 
@@ -186,10 +186,10 @@ fixed versions keep checksum verification and rollbacks possible.
 
 | Component | Purpose | Needed for | Pinned version | License |
 |---|---|---|---|---|
-| agent-desktop | `desktop` resource | desktop control | 1.0.2 | see upstream |
+| [agent-desktop](https://github.com/vercel-labs/agent-desktop) | `desktop:agent-desktop` resource | desktop control | 1.0.2 | see upstream |
 | [cua-driver](https://github.com/trycua/cua) | optional second desktop backend | `desktop:cua` | `cua-driver-rs-v0.41.2` | MIT |
-| WebBridge daemon + browser extension | `browser:<profile>` | browser control | not pinned here, see docs/deploy.md | see upstream |
-| ego | alternative `browser:<profile>` backend | browser control | not pinned here, see docs/deploy.md | see upstream |
+| [WebBridge](https://www.kimi.com/en/features/webbridge) daemon + browser extension (closed-source) | `browser:webbridge:<profile>` | browser control | not pinned here, see docs/deploy.md | see upstream |
+| [ego](https://github.com/citrolabs/ego-lite) (ego itself is closed-source; the repo is skills and docs) | alternative `browser:ego:<profile>` backend | browser control | not pinned here, see docs/deploy.md | see upstream |
 
 ## Development
 

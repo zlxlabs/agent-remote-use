@@ -177,7 +177,7 @@ func TestAgentResourceWhitelist(t *testing.T) {
 	cuaTok := create("mac-studio:desktop:cua")
 	h.declareResources(t, "mac-studio", "desktop:cua")
 	h.do(t, cuaTok, "POST", "/v1/leases", map[string]string{"device": "mac-studio", "resource": "desktop:cua"}, 200)
-	desktopOnly := create("mac-studio:desktop")
+	desktopOnly := create("mac-studio:desktop:agent-desktop")
 	deniedCua := h.do(t, desktopOnly, "POST", "/v1/leases", map[string]string{"device": "mac-studio", "resource": "desktop:cua"}, http.StatusUnauthorized)
 	if err := json.Unmarshal(deniedCua, &deniedErr); err != nil {
 		t.Fatal(err)
@@ -193,18 +193,25 @@ func TestAgentResourceWhitelist(t *testing.T) {
 }
 
 func TestParseResourceGrantsTwoColons(t *testing.T) {
-	got, err := parseResourceGrants("mac-studio:desktop:cua,mac-studio:desktop")
+	got, err := parseResourceGrants("mac-studio:desktop:cua,mac-studio:desktop:agent-desktop")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(got) != 2 {
 		t.Fatalf("grants=%+v", got)
 	}
-	if got[0].device != "mac-studio" || got[0].resource != "desktop" {
+	if got[0].device != "mac-studio" || got[0].resource != "desktop:agent-desktop" {
 		t.Fatalf("first=%+v", got[0])
 	}
 	if got[1].device != "mac-studio" || got[1].resource != "desktop:cua" {
 		t.Fatalf("second=%+v", got[1])
+	}
+	browser, err := parseResourceGrants("mac1:browser:webbridge:work#2,mac1:browser:ego:work")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(browser) != 2 || browser[0].resource != "browser:ego:work" || browser[1].resource != "browser:webbridge:work#2" {
+		t.Fatalf("browser grants=%+v", browser)
 	}
 }
 

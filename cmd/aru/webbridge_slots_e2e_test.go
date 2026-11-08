@@ -15,7 +15,7 @@ func TestWebBridgeSlotsTwoLeasesShareOneDaemon(t *testing.T) {
 	dir := t.TempDir()
 	admin := strings.TrimSpace(string(runCLI(t, aruBin, "gateway", "init", "--data-dir", dir)))
 	gwURL := startGatewayProc(t, dir)
-	agent := mustAgentToken(t, gwURL, admin, "webbridge-slots", "mac1:browser:work,mac1:browser:work#1,mac1:browser:work#2", "")
+	agent := mustAgentToken(t, gwURL, admin, "webbridge-slots", "mac1:browser:webbridge:work,mac1:browser:webbridge:work#1,mac1:browser:webbridge:work#2", "")
 	device := mustDeviceToken(t, gwURL, admin, "mac1")
 
 	fake := filepath.Join(t.TempDir(), "fake-webbridge")
@@ -37,24 +37,24 @@ func TestWebBridgeSlotsTwoLeasesShareOneDaemon(t *testing.T) {
 	node.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	startAndWait(t, node, "connected boot_id=")
 	waitCLIStatus(t, gwURL, admin, "mac1", "online")
-	for _, resource := range []string{"browser:work#1", "browser:work#2"} {
+	for _, resource := range []string{"browser:webbridge:work#1", "browser:webbridge:work#2"} {
 		tools := runCLI(t, aruBin, "device", "tools", "--device", "mac1", "--resource", resource, "--gateway", gwURL, "--token", agent)
 		if !strings.Contains(string(tools), `"adapter":"webbridge"`) {
 			t.Fatalf("tools %s=%s", resource, tools)
 		}
 	}
-	missing := runExpectFail(t, aruBin, "device", "tools", "--device", "mac1", "--resource", "browser:work", "--gateway", gwURL, "--token", agent)
+	missing := runExpectFail(t, aruBin, "device", "tools", "--device", "mac1", "--resource", "browser:webbridge:work", "--gateway", gwURL, "--token", agent)
 	if !strings.Contains(string(missing), "NOT_FOUND") {
-		t.Fatalf("slots=2 tools browser:work=%s want NOT_FOUND", missing)
+		t.Fatalf("slots=2 tools browser:webbridge:work=%s want NOT_FOUND", missing)
 	}
 
-	lease1 := acquireSlotLease(t, gwURL, agent, "work#1")
-	lease2 := acquireSlotLease(t, gwURL, agent, "work#2")
+	lease1 := acquireSlotLease(t, gwURL, agent, "webbridge:work#1")
+	lease2 := acquireSlotLease(t, gwURL, agent, "webbridge:work#2")
 	var wg sync.WaitGroup
 	errs := make(chan string, 2)
 	for _, item := range []struct{ id, lease, resource string }{
-		{"c_slot1", lease1, "browser:work#1"},
-		{"c_slot2", lease2, "browser:work#2"},
+		{"c_slot1", lease1, "browser:webbridge:work#1"},
+		{"c_slot2", lease2, "browser:webbridge:work#2"},
 	} {
 		wg.Add(1)
 		go func(item struct{ id, lease, resource string }) {
@@ -92,13 +92,13 @@ func TestWebBridgeSlotsTwoLeasesShareOneDaemon(t *testing.T) {
 
 	released := lease1
 	runCLI(t, aruBin, "lease", "release", "--lease", released, "--gateway", gwURL, "--token", agent)
-	waitWebBridgeResourceState(t, gwURL, admin, "mac1", "browser:work#1", "")
+	waitWebBridgeResourceState(t, gwURL, admin, "mac1", "browser:webbridge:work#1", "")
 	closes := capturedSessions(t, capture, "close_session")
 	if closes[released+":work#1"] != 1 || closes[lease2+":work#2"] != 0 {
 		t.Fatalf("release close_session=%v want only %s:work#1", closes, released)
 	}
 	lease1 = acquireSlotLease(t, gwURL, agent, "work#1")
-	reheld := runCLI(t, aruBin, "call", "--lease", lease1, "--resource", "browser:work#1",
+	reheld := runCLI(t, aruBin, "call", "--lease", lease1, "--resource", "browser:webbridge:work#1",
 		"--tool", "screenshot", "--params", `{}`, "--call-id", "c_slot1_rehold",
 		"--gateway", gwURL, "--token", agent)
 	if !strings.Contains(string(reheld), `"status":"SUCCEEDED"`) {
@@ -113,9 +113,9 @@ func TestWebBridgeSlotsTwoLeasesShareOneDaemon(t *testing.T) {
 	if err := process.Kill(); err != nil {
 		t.Fatal(err)
 	}
-	waitWebBridgeResourceState(t, gwURL, admin, "mac1", "browser:work#1", "quarantined")
-	waitWebBridgeResourceState(t, gwURL, admin, "mac1", "browser:work#2", "quarantined")
-	lost := runExpectFail(t, aruBin, "call", "--lease", lease2, "--resource", "browser:work#2",
+	waitWebBridgeResourceState(t, gwURL, admin, "mac1", "browser:webbridge:work#1", "quarantined")
+	waitWebBridgeResourceState(t, gwURL, admin, "mac1", "browser:webbridge:work#2", "quarantined")
+	lost := runExpectFail(t, aruBin, "call", "--lease", lease2, "--resource", "browser:webbridge:work#2",
 		"--tool", "screenshot", "--params", `{}`, "--call-id", "c_slot2_lost",
 		"--gateway", gwURL, "--token", agent)
 	if !strings.Contains(string(lost), "LEASE_EXPIRED") {
@@ -123,13 +123,13 @@ func TestWebBridgeSlotsTwoLeasesShareOneDaemon(t *testing.T) {
 	}
 	waitWebBridgeReady(t, capture+".env", oldPID)
 	clearRaw := runCLI(t, aruBin, "admin", "device", "clear", "--name", "mac1", "--gateway", gwURL, "--token", admin)
-	if !strings.Contains(string(clearRaw), "browser:work#1") || !strings.Contains(string(clearRaw), "browser:work#2") {
+	if !strings.Contains(string(clearRaw), "browser:webbridge:work#1") || !strings.Contains(string(clearRaw), "browser:webbridge:work#2") {
 		t.Fatalf("admin clear=%s", clearRaw)
 	}
-	waitWebBridgeResourceState(t, gwURL, admin, "mac1", "browser:work#1", "")
-	waitWebBridgeResourceState(t, gwURL, admin, "mac1", "browser:work#2", "")
-	again1 := waitAvailableAgain(t, gwURL, agent, "mac1", "browser:work#1")
-	again2 := waitAvailableAgain(t, gwURL, agent, "mac1", "browser:work#2")
+	waitWebBridgeResourceState(t, gwURL, admin, "mac1", "browser:webbridge:work#1", "")
+	waitWebBridgeResourceState(t, gwURL, admin, "mac1", "browser:webbridge:work#2", "")
+	again1 := waitAvailableAgain(t, gwURL, agent, "mac1", "browser:webbridge:work#1")
+	again2 := waitAvailableAgain(t, gwURL, agent, "mac1", "browser:webbridge:work#2")
 	runCLI(t, aruBin, "lease", "release", "--lease", again1, "--gateway", gwURL, "--token", agent)
 	runCLI(t, aruBin, "lease", "release", "--lease", again2, "--gateway", gwURL, "--token", agent)
 }

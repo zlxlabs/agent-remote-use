@@ -17,15 +17,15 @@ func TestWebBridgeDaemonLossKeepsSiblings(t *testing.T) {
 	h := startGateway(t)
 	h.addDevice(t, "mac1")
 	setOnline(t, h, "mac1")
-	agent := h.createAgent(t, "mac1:desktop", "mac1:browser:work")
-	l := h.insertLeaseForToken(t, agent, "mac1", "desktop", "browser:work")
+	agent := h.createAgent(t, "mac1:desktop:agent-desktop", "mac1:browser:webbridge:work")
+	l := h.insertLeaseForToken(t, agent, "mac1", "desktop:agent-desktop", "browser:webbridge:work")
 
-	// 守护进程丢失事件：只对 browser:work。
+	// 守护进程丢失事件：只对 browser:webbridge:work。
 	h.g.handleWebBridgeLost("mac1", proto.WSMessage{
 		Type:     proto.WSResourceLost,
 		Device:   "mac1",
 		LeaseID:  l.ID,
-		Resource: "browser:work",
+		Resource: "browser:webbridge:work",
 	})
 
 	// 租约整体未判死：桌面资源行仍持有、租约仍可用（桌面持有者不受影响）。
@@ -39,18 +39,18 @@ func TestWebBridgeDaemonLossKeepsSiblings(t *testing.T) {
 	if err := lease.CheckUsable(h.g.clock.Now().UTC(), l2); err != nil {
 		t.Fatalf("desktop holder must keep a usable lease after the profile loss: %v", err)
 	}
-	if !heldResource(l2, "desktop") {
+	if !heldResource(l2, "desktop:agent-desktop") {
 		t.Fatal("desktop resource must stay held after the browser profile loss")
 	}
 
 	// 节点按 webbridge_lost 回报 quarantined：browser 资源隔离，桌面不受影响。
-	seedReclaimID(t, h, "mac1", "rcl_wb", "browser:work")
+	seedReclaimID(t, h, "mac1", "rcl_wb", "browser:webbridge:work")
 	h.g.applyReclaimResult(proto.WSMessage{
 		Type:      proto.WSReclaimResult,
 		Op:        proto.ReclaimWebBridgeLost,
 		LeaseID:   l.ID,
 		Device:    "mac1",
-		Resources: []string{"browser:work"},
+		Resources: []string{"browser:webbridge:work"},
 		Status:    proto.ReclaimQuarantine,
 		Error:     "WebBridge daemon loss invalidated the active session",
 		ReclaimID: "rcl_wb",
@@ -63,15 +63,15 @@ func TestWebBridgeDaemonLossKeepsSiblings(t *testing.T) {
 		if s.Device != "mac1" {
 			continue
 		}
-		if s.Resource == "browser:work" && s.State != lease.StateQuarantined {
+		if s.Resource == "browser:webbridge:work" && s.State != lease.StateQuarantined {
 			t.Fatalf("lost profile resource want quarantined, got %s", s.State)
 		}
-		if s.Resource == "desktop" && (s.State == lease.StateQuarantined || s.State == lease.StateDraining) {
+		if s.Resource == "desktop:agent-desktop" && (s.State == lease.StateQuarantined || s.State == lease.StateDraining) {
 			t.Fatalf("sibling desktop must be untouched, got %s", s.State)
 		}
 	}
-	// 隔离的 browser:work 不可申请。
-	raw := h.do(t, agent, "POST", "/v1/leases", map[string]any{"device": "mac1", "resource": "browser:work"}, http.StatusServiceUnavailable)
+	// 隔离的 browser:webbridge:work 不可申请。
+	raw := h.do(t, agent, "POST", "/v1/leases", map[string]any{"device": "mac1", "resource": "browser:webbridge:work"}, http.StatusServiceUnavailable)
 	if code := errCode(t, raw); code != proto.DEVICE_UNAVAILABLE {
 		t.Fatalf("quarantined profile want DEVICE_UNAVAILABLE got %s (%s)", code, raw)
 	}
@@ -83,20 +83,20 @@ func TestWebBridgeDaemonLossSiblingProfileAcquirable(t *testing.T) {
 	h := startGateway(t)
 	h.addDevice(t, "mac1")
 	setOnline(t, h, "mac1")
-	h.declareResources(t, "mac1", "browser:work", "browser:personal")
-	a := h.createAgent(t, "mac1:browser:work", "mac1:browser:personal")
-	l := h.insertLeaseForToken(t, a, "mac1", "browser:work")
+	h.declareResources(t, "mac1", "browser:webbridge:work", "browser:webbridge:personal")
+	a := h.createAgent(t, "mac1:browser:webbridge:work", "mac1:browser:webbridge:personal")
+	l := h.insertLeaseForToken(t, a, "mac1", "browser:webbridge:work")
 	h.g.handleWebBridgeLost("mac1", proto.WSMessage{
-		Type: proto.WSResourceLost, Device: "mac1", LeaseID: l.ID, Resource: "browser:work",
+		Type: proto.WSResourceLost, Device: "mac1", LeaseID: l.ID, Resource: "browser:webbridge:work",
 	})
-	seedReclaimID(t, h, "mac1", "rcl_wb", "browser:work")
+	seedReclaimID(t, h, "mac1", "rcl_wb", "browser:webbridge:work")
 	h.g.applyReclaimResult(proto.WSMessage{
 		Type: proto.WSReclaimResult, Op: proto.ReclaimWebBridgeLost, LeaseID: l.ID,
-		Device: "mac1", Resources: []string{"browser:work"}, Status: proto.ReclaimQuarantine,
+		Device: "mac1", Resources: []string{"browser:webbridge:work"}, Status: proto.ReclaimQuarantine,
 		ReclaimID: "rcl_wb",
 	})
-	b := h.createAgent(t, "mac1:browser:personal")
-	acquireBody(t, h, b, map[string]any{"device": "mac1", "resource": "browser:personal"}, http.StatusOK)
+	b := h.createAgent(t, "mac1:browser:webbridge:personal")
+	acquireBody(t, h, b, map[string]any{"device": "mac1", "resource": "browser:webbridge:personal"}, http.StatusOK)
 }
 
 // 最后一支：browser 是租约唯一资源时，租约判丢失走非正常回收，资源隔离
@@ -104,14 +104,14 @@ func TestWebBridgeDaemonLossSiblingProfileAcquirable(t *testing.T) {
 func TestWebBridgeDaemonLossLastResourceQuarantines(t *testing.T) {
 	h := startGateway(t)
 	h.addDevice(t, "mac1")
-	agent := h.createAgent(t, "mac1:browser:work")
-	l := h.insertLeaseForToken(t, agent, "mac1", "browser:work")
+	agent := h.createAgent(t, "mac1:browser:webbridge:work")
+	l := h.insertLeaseForToken(t, agent, "mac1", "browser:webbridge:work")
 
 	h.g.handleWebBridgeLost("mac1", proto.WSMessage{
 		Type:     proto.WSResourceLost,
 		Device:   "mac1",
 		LeaseID:  l.ID,
-		Resource: "browser:work",
+		Resource: "browser:webbridge:work",
 	})
 	l2, err := h.g.getLease(l.ID)
 	if err != nil {
@@ -121,7 +121,7 @@ func TestWebBridgeDaemonLossLastResourceQuarantines(t *testing.T) {
 		t.Fatalf("sole-resource lease must be judged lost with reason %s, released=%v pending=%v reason=%s",
 			proto.ReclaimWebBridgeLost, l2.ReleasedAt, l2.ReclaimPendingAt, l2.ReclaimReason)
 	}
-	seedReclaimID(t, h, "mac1", "rcl_wb", "browser:work")
+	seedReclaimID(t, h, "mac1", "rcl_wb", "browser:webbridge:work")
 	h.g.applyReclaimResult(proto.WSMessage{
 		Type:      proto.WSReclaimResult,
 		Op:        proto.ReclaimWebBridgeLost,
@@ -138,7 +138,7 @@ func TestWebBridgeDaemonLossLastResourceQuarantines(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, s := range states {
-		if s.Device == "mac1" && s.Resource == "browser:work" && s.State != lease.StateQuarantined {
+		if s.Device == "mac1" && s.Resource == "browser:webbridge:work" && s.State != lease.StateQuarantined {
 			t.Fatalf("re-probe success must not clear the quarantine, got %s", s.State)
 		}
 	}

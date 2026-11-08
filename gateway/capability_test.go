@@ -53,10 +53,10 @@ func (h *harness) insertLeaseForToken(t *testing.T, plainToken string, device st
 // 有 exec 能力的令牌过能力闸（走到节点不在线的 DEVICE_UNAVAILABLE）。
 func TestExecCallWithoutCapabilityDenied(t *testing.T) {
 	h := startGateway(t)
-	plainAgent := h.createAgentWithCaps(t, "", "mac1:desktop", "mac1:exec")
+	plainAgent := h.createAgentWithCaps(t, "", "mac1:desktop:agent-desktop", "mac1:exec")
 	// 有能力令牌用独立设备，避开 lease_resources 活跃唯一索引的互斥。
 	plainExec := h.createAgentWithCaps(t, "exec", "mac2:exec")
-	l := h.insertLeaseForToken(t, plainAgent, "mac1", "desktop", "exec")
+	l := h.insertLeaseForToken(t, plainAgent, "mac1", "desktop:agent-desktop", "exec")
 	l2 := h.insertLeaseForToken(t, plainExec, "mac2", "exec")
 
 	callReq := map[string]any{
@@ -188,9 +188,9 @@ func TestAuditParamsUsesDeclaredHMACFields(t *testing.T) {
 	action := proto.ActionDecl{Name: "opaque_script", Capability: "exec"}
 	reflect.ValueOf(&action).Elem().FieldByIndex(field.Index).Set(reflect.ValueOf([]string{"payload"}))
 	h := startGateway(t)
-	h.g.decls = append(h.g.decls, proto.AdapterDecl{Name: "audit-probe", Resource: "browser:*", Actions: []proto.ActionDecl{action}})
-	h.bindResourceAdapter(t, "mac1", "browser:work", "audit-probe")
-	got, err := h.g.auditParams("mac1", "browser:work", "opaque_script", json.RawMessage(`{"payload":"sensitive"}`))
+	h.g.decls = append(h.g.decls, proto.AdapterDecl{Name: "audit-probe", Resource: "browser:webbridge:*", Actions: []proto.ActionDecl{action}})
+	h.bindResourceAdapter(t, "mac1", "browser:webbridge:work", "audit-probe")
+	got, err := h.g.auditParams("mac1", "browser:webbridge:work", "opaque_script", json.RawMessage(`{"payload":"sensitive"}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -201,31 +201,31 @@ func TestAuditParamsUsesDeclaredHMACFields(t *testing.T) {
 
 func TestEgoAuditStoresOnlyScriptHMAC(t *testing.T) {
 	h := startGateway(t)
-	h.bindResourceAdapter(t, "mac1", "browser:work", "ego")
-	plain := h.createAgentWithCaps(t, "", "mac1:browser:work")
+	h.bindResourceAdapter(t, "mac1", "browser:webbridge:work", "ego")
+	plain := h.createAgentWithCaps(t, "", "mac1:browser:webbridge:work")
 	id, err := h.g.lookupToken(plain)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := h.g.checkCapability(id, "mac1", "browser:work", "run_script"); err == nil || !proto.Is(err, proto.CAPABILITY_DENIED) {
+	if err := h.g.checkCapability(id, "mac1", "browser:webbridge:work", "run_script"); err == nil || !proto.Is(err, proto.CAPABILITY_DENIED) {
 		t.Fatalf("ego run_script without exec capability: %v", err)
 	}
 	id.capabilities = "exec"
-	if err := h.g.checkCapability(id, "mac1", "browser:work", "run_script"); err != nil {
+	if err := h.g.checkCapability(id, "mac1", "browser:webbridge:work", "run_script"); err != nil {
 		t.Fatalf("ego run_script with exec capability: %v", err)
 	}
-	fields, ok := h.g.fileFields("mac1", "browser:work", "run_script")
+	fields, ok := h.g.fileFields("mac1", "browser:webbridge:work", "run_script")
 	if !ok || len(fields.Input) != 1 || fields.Input[0] != "files" || len(fields.Output) != 3 || fields.Output[0] != "output" {
 		t.Fatalf("ego file fields=%+v ok=%v", fields, ok)
 	}
-	if err := h.g.checkFileRefs(id, "mac1", "browser:work", "run_script", json.RawMessage(`{"script":"x","output":"/agent/path"}`)); err == nil || !proto.Is(err, proto.INVALID_FILE_REF) {
+	if err := h.g.checkFileRefs(id, "mac1", "browser:webbridge:work", "run_script", json.RawMessage(`{"script":"x","output":"/agent/path"}`)); err == nil || !proto.Is(err, proto.INVALID_FILE_REF) {
 		t.Fatalf("Agent-supplied ego output path precheck=%v", err)
 	}
-	if err := h.g.checkFileRefs(id, "mac1", "browser:work", "run_script", json.RawMessage(`{"script":"x","files":["/agent/path"]}`)); err == nil || !proto.Is(err, proto.INVALID_FILE_REF) {
+	if err := h.g.checkFileRefs(id, "mac1", "browser:webbridge:work", "run_script", json.RawMessage(`{"script":"x","files":["/agent/path"]}`)); err == nil || !proto.Is(err, proto.INVALID_FILE_REF) {
 		t.Fatalf("literal ego input path precheck=%v", err)
 	}
 	params := json.RawMessage(`{"script":"sensitive browser contents","files":["aru-file:file1"]}`)
-	masked, err := h.g.auditParams("mac1", "browser:work", "run_script", params)
+	masked, err := h.g.auditParams("mac1", "browser:webbridge:work", "run_script", params)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -248,19 +248,19 @@ func TestEgoAuditStoresOnlyScriptHMAC(t *testing.T) {
 func TestWebBridgeEvaluateRequiresRawCapability(t *testing.T) {
 	h := startGateway(t)
 	// 两个令牌同 user：一个只有 ui 场景（无 raw），一个声明 raw；白名单都
-	// 覆盖 browser:default 实例资源。
-	noRaw := h.createAgentWithCaps(t, "", "mac1:browser:default")
-	withRaw := h.createAgentWithCaps(t, "raw", "mac2:browser:default")
-	lNoRaw := h.insertLeaseForToken(t, noRaw, "mac1", "browser:default")
-	lRaw := h.insertLeaseForToken(t, withRaw, "mac2", "browser:default")
-	h.bindResourceAdapter(t, "mac1", "browser:default", "webbridge")
-	h.bindResourceAdapter(t, "mac2", "browser:default", "webbridge")
+	// 覆盖 browser:webbridge:default 实例资源。
+	noRaw := h.createAgentWithCaps(t, "", "mac1:browser:webbridge:default")
+	withRaw := h.createAgentWithCaps(t, "raw", "mac2:browser:webbridge:default")
+	lNoRaw := h.insertLeaseForToken(t, noRaw, "mac1", "browser:webbridge:default")
+	lRaw := h.insertLeaseForToken(t, withRaw, "mac2", "browser:webbridge:default")
+	h.bindResourceAdapter(t, "mac1", "browser:webbridge:default", "webbridge")
+	h.bindResourceAdapter(t, "mac2", "browser:webbridge:default", "webbridge")
 
 	callReq := func(leaseID, callID string) map[string]any {
 		return map[string]any{
 			"call_id":  callID,
 			"lease_id": leaseID,
-			"resource": "browser:default",
+			"resource": "browser:webbridge:default",
 			"tool":     "evaluate",
 			"params":   map[string]any{"expression": "1+1"},
 		}
