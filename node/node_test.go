@@ -124,8 +124,8 @@ func TestCallDoesNotBlockReadLoop(t *testing.T) {
 // 改坏 writeAdapterEvents 的保留/重排或 reportWebBridgeLost 的阻塞会红。
 func TestAdapterEventsRetainedUntilReconnect(t *testing.T) {
 	h := newNodeHarness(t, t.TempDir())
-	h.n.reportWebBridgeLost("browser:work", "L1")
-	h.n.reportWebBridgeLost("browser:work", "L2")
+	h.n.reportWebBridgeLost("browser:webbridge:work", "L1")
+	h.n.reportWebBridgeLost("browser:webbridge:work", "L2")
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -158,7 +158,7 @@ func TestResourceLostReportNeverBlocks(t *testing.T) {
 		defer close(done)
 		// 超过旧 channel 容量（32）：生产者在断连且无人消费时也不得阻塞。
 		for i := 0; i < 40; i++ {
-			h.n.reportWebBridgeLost("browser:work", fmt.Sprintf("L%d", i))
+			h.n.reportWebBridgeLost("browser:webbridge:work", fmt.Sprintf("L%d", i))
 		}
 	}()
 	select {

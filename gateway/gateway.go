@@ -329,10 +329,7 @@ func (g *Gateway) knownAction(device, resource, tool string) bool {
 }
 
 func declarationResourceMatches(declared, resource string) bool {
-	if declared == resource {
-		return true
-	}
-	return declared == "browser:*" && lease.IsBrowser(resource)
+	return lease.DeclarationMatches(declared, resource)
 }
 
 func (g *Gateway) Disconnect(device string) {

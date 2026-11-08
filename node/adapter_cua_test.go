@@ -44,7 +44,7 @@ func TestAttachCuaTakesDesktopCuaWhenConfigured(t *testing.T) {
 	if !ok || declarer.Decl().Name != "cua" || declarer.Decl().Resource != "desktop:cua" {
 		t.Fatalf("decl=%+v", declarer)
 	}
-	if _, ok := n.inv["desktop"]; ok {
+	if _, ok := n.inv["desktop:agent-desktop"]; ok {
 		t.Fatal("cua must not occupy desktop")
 	}
 	if n.cfg.Probe != nil && n.cfg.Probe.DesktopHealth != nil {
@@ -54,14 +54,14 @@ func TestAttachCuaTakesDesktopCuaWhenConfigured(t *testing.T) {
 	if adapters["desktop:cua"] != "cua" {
 		t.Fatalf("resource_adapters=%v", adapters)
 	}
-	if _, ok := adapters["desktop"]; ok {
+	if _, ok := adapters["desktop:agent-desktop"]; ok {
 		t.Fatalf("desktop must stay off hello without agent-desktop: %v", adapters)
 	}
 }
 
 func TestAttachCuaAbsentLeavesDesktopUnmounted(t *testing.T) {
 	n := newCuaNode(t, "")
-	if _, ok := n.inv["desktop"]; ok {
+	if _, ok := n.inv["desktop:agent-desktop"]; ok {
 		t.Fatal("desktop must stay unmounted without cua.json and without agent-desktop binary")
 	}
 	if _, ok := n.inv["desktop:cua"]; ok {
@@ -72,7 +72,7 @@ func TestAttachCuaAbsentLeavesDesktopUnmounted(t *testing.T) {
 		t.Fatalf("hello must not list desktop:cua without cua.json: %v", adapters)
 	}
 	for _, decl := range n.cfg.Decls {
-		if decl.Resource == "desktop" || decl.Resource == "desktop:cua" {
+		if decl.Resource == "desktop:agent-desktop" || decl.Resource == "desktop:cua" {
 			t.Fatalf("desktop decl present: %+v", decl)
 		}
 	}
@@ -133,7 +133,7 @@ func TestAttachCuaAndDesktopCoexist(t *testing.T) {
 		t.Fatal(err)
 	}
 	adapters := resourceAdaptersOf(n.inv)
-	if adapters["desktop"] != "desktop" || adapters["desktop:cua"] != "cua" {
+	if adapters["desktop:agent-desktop"] != "desktop" || adapters["desktop:cua"] != "cua" {
 		t.Fatalf("resource_adapters=%v", adapters)
 	}
 	if n.cfg.Probe == nil || n.cfg.Probe.DesktopHealth == nil {
@@ -159,7 +159,7 @@ func TestDesktopBackendHealthIsIndependent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := n.checkDeviceReady("desktop"); err == nil || !proto.Is(err, proto.TOOL_UNAVAILABLE) {
+	if err := n.checkDeviceReady("desktop:agent-desktop"); err == nil || !proto.Is(err, proto.TOOL_UNAVAILABLE) {
 		t.Fatalf("desktop err=%v", err)
 	}
 	if err := n.checkDeviceReady("desktop:cua"); err != nil {
@@ -174,7 +174,7 @@ func TestDesktopBackendHealthIsIndependent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := n2.checkDeviceReady("desktop"); err != nil {
+	if err := n2.checkDeviceReady("desktop:agent-desktop"); err != nil {
 		t.Fatalf("desktop should stay ready when only cua fails: %v", err)
 	}
 	if err := n2.checkDeviceReady("desktop:cua"); err == nil || !proto.Is(err, proto.TOOL_UNAVAILABLE) {

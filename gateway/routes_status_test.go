@@ -129,10 +129,10 @@ func dialStatusNode(t *testing.T, h *harness, device, token, bootID string, adap
 func TestStatusQuarantineReasonOnBootChange(t *testing.T) {
 	h := startGateway(t)
 	nodeTok := h.addDevice(t, "mac1")
-	n1 := dialStatusNode(t, h, "mac1", nodeTok, "boot_a", map[string]string{"desktop": "desktop"})
-	agent := h.createAgent(t, "mac1:desktop")
+	n1 := dialStatusNode(t, h, "mac1", nodeTok, "boot_a", map[string]string{"desktop:agent-desktop": "desktop"})
+	agent := h.createAgent(t, "mac1:desktop:agent-desktop")
 	leaseID := leaseIDFrom(t, acquireBody(t, h, agent, map[string]any{
-		"device": "mac1", "resources": []string{"desktop"},
+		"device": "mac1", "resources": []string{"desktop:agent-desktop"},
 	}, http.StatusOK))
 	if grant := n1.readFrame(t, "grant"); grant.Type != proto.WSLeaseUpdate {
 		t.Fatalf("frame=%+v want lease_update", grant)
@@ -140,7 +140,7 @@ func TestStatusQuarantineReasonOnBootChange(t *testing.T) {
 	_ = n1.conn.Close(websocket.StatusGoingAway, "reboot")
 	waitStatus(t, h, h.admin, "mac1", proto.DeviceOffline)
 
-	n2 := dialStatusNode(t, h, "mac1", nodeTok, "boot_b", map[string]string{"desktop": "desktop"})
+	n2 := dialStatusNode(t, h, "mac1", nodeTok, "boot_b", map[string]string{"desktop:agent-desktop": "desktop"})
 	var reclaim proto.WSMessage
 	for i := 0; i < 5; i++ {
 		frame := n2.readFrame(t, "after reboot")
@@ -158,11 +158,11 @@ func TestStatusQuarantineReasonOnBootChange(t *testing.T) {
 	})
 	waitFor(t, "desktop quarantined after restart", func() bool {
 		var state string
-		err := h.g.db.QueryRow(`SELECT state FROM resource_states WHERE device=? AND resource=?`, "mac1", "desktop").Scan(&state)
+		err := h.g.db.QueryRow(`SELECT state FROM resource_states WHERE device=? AND resource=?`, "mac1", "desktop:agent-desktop").Scan(&state)
 		return err == nil && state == lease.StateQuarantined
 	})
 	raw := h.do(t, h.admin, "GET", "/v1/status", nil, http.StatusOK)
-	row := statusResourceJSON(t, raw, "mac1", "desktop")
+	row := statusResourceJSON(t, raw, "mac1", "desktop:agent-desktop")
 	if row["state"] != lease.StateQuarantined || row["reason"] != proto.ReclaimRestart {
 		t.Fatalf("status row=%v body=%s", row, raw)
 	}
@@ -174,11 +174,11 @@ func TestStatusQuarantineReasonOnBootChange(t *testing.T) {
 		t.Fatalf("lease_id=%v want %s", row["lease_id"], leaseID)
 	}
 	h.g.clock = lease.Frozen{T: time.Unix(int64(since)+100, 0)}
-	if err := h.g.writeQuarantined("mac1", "desktop", proto.ReclaimRestart, leaseID, "", false); err != nil {
+	if err := h.g.writeQuarantined("mac1", "desktop:agent-desktop", proto.ReclaimRestart, leaseID, "", false); err != nil {
 		t.Fatal(err)
 	}
 	raw = h.do(t, h.admin, "GET", "/v1/status", nil, http.StatusOK)
-	row = statusResourceJSON(t, raw, "mac1", "desktop")
+	row = statusResourceJSON(t, raw, "mac1", "desktop:agent-desktop")
 	if row["since"].(float64) != since {
 		t.Fatalf("since refreshed %v -> %v", since, row["since"])
 	}

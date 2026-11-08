@@ -80,17 +80,20 @@ func TestLoadProfilesSlotsValidation(t *testing.T) {
 	if validName("a#b") {
 		t.Fatal("profile name containing # was accepted")
 	}
+	if validName("a:b") {
+		t.Fatal("profile name containing : was accepted")
+	}
 }
 
 func TestOpenSlotsResourceNames(t *testing.T) {
 	one, _, _ := newSlotsFixture(t, nil)
 	slots := OpenSlots(one)
-	if len(slots) != 1 || slots[0].Resource() != "browser:work" {
+	if len(slots) != 1 || slots[0].Resource() != "browser:ego:work" {
 		t.Fatalf("default slots: %d slots, resource=%s", len(slots), slots[0].Resource())
 	}
 	two, _, _ := newSlotsFixture(t, intp(2))
 	slots = OpenSlots(two)
-	want := []string{"browser:work#1", "browser:work#2"}
+	want := []string{"browser:ego:work#1", "browser:ego:work#2"}
 	if len(slots) != len(want) {
 		t.Fatalf("slots=2 opened %d slots", len(slots))
 	}
@@ -182,7 +185,7 @@ func TestSlotReleaseFinishesOnlyOwnSpaces(t *testing.T) {
 			invokeScript(t, slots[0], "L1", "D-r1", "console.log('run')")
 			invokeScript(t, slots[1], "L2", "D-r2", "console.log('run')")
 			pid := fakeInstancePID(t, dir)
-			err := slots[0].CleanupSession("L1", "browser:work#1")
+			err := slots[0].CleanupSession("L1", "browser:ego:work#1")
 			if tc.cleanFail {
 				if err == nil || !proto.Is(err, proto.TOOL_UNAVAILABLE) {
 					t.Fatalf("cleanup failure error=%v, want TOOL_UNAVAILABLE", err)
@@ -208,7 +211,7 @@ func TestSlotReleaseFinishesOnlyOwnSpaces(t *testing.T) {
 			if !processAlive(pid) {
 				t.Fatal("slot#1 release stopped the shared instance")
 			}
-			if err := slots[1].CleanupSession("L2", "browser:work#2"); err != nil {
+			if err := slots[1].CleanupSession("L2", "browser:ego:work#2"); err != nil {
 				t.Fatal(err)
 			}
 			waitForProcessExit(t, pid)
@@ -252,7 +255,7 @@ func TestSlotTimeoutThenInstanceExitNotifiesHolders(t *testing.T) {
 			t.Fatalf("missing lost notifications, got %v", seen)
 		}
 	}
-	if !seen["browser:work#1:L1"] || !seen["browser:work#2:L2"] {
+	if !seen["browser:ego:work#1:L1"] || !seen["browser:ego:work#2:L2"] {
 		t.Fatalf("lost notifications=%v", seen)
 	}
 }

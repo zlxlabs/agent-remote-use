@@ -22,10 +22,10 @@ func TestResourceAdaptersComeFromAdapterDeclarations(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := resourceAdaptersOf(map[string]Invoker{
-		"echo": &echo.Adapter{}, "exec": exec.New(t.TempDir()), "desktop": desktop.New(desktop.Config{}),
-		"browser:work": browser, "undeclared": undeclaredInvoker{},
+		"echo": &echo.Adapter{}, "exec": exec.New(t.TempDir()), "desktop:agent-desktop": desktop.New(desktop.Config{}),
+		"browser:webbridge:work": browser, "undeclared": undeclaredInvoker{},
 	})
-	want := map[string]string{"echo": "echo", "exec": "exec", "desktop": "desktop", "browser:work": "webbridge"}
+	want := map[string]string{"echo": "echo", "exec": "exec", "desktop:agent-desktop": "desktop", "browser:webbridge:work": "webbridge"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("resourceAdapters=%v, want declaration names %v", got, want)
 	}

@@ -32,6 +32,7 @@ const (
 	defaultPollEvery = 50 * time.Millisecond
 	closeTimeout     = 5 * time.Second
 	cliWaitDelay     = 250 * time.Millisecond
+	resourcePrefix   = "browser:ego:"
 )
 
 type Profile struct {
@@ -198,9 +199,9 @@ func validName(name string) bool {
 
 func (a *Adapter) resourceName(i int) string {
 	if SlotCount(a.cfg.Profile) == 1 {
-		return "browser:" + a.cfg.Profile.Name
+		return resourcePrefix + a.cfg.Profile.Name
 	}
-	return "browser:" + a.cfg.Profile.Name + "#" + strconv.Itoa(i+1)
+	return resourcePrefix + a.cfg.Profile.Name + "#" + strconv.Itoa(i+1)
 }
 
 // grantLease and releaseLease track the holder lease of one slot.
@@ -285,7 +286,7 @@ func (a *Adapter) slotCount() int { return SlotCount(a.cfg.Profile) }
 
 func (a *Adapter) Decl() proto.AdapterDecl {
 	decl := egodecl.Declaration
-	decl.Resource = "browser:" + a.cfg.Profile.Name
+	decl.Resource = a.resourceName(0)
 	decl.Actions = append([]proto.ActionDecl(nil), decl.Actions...)
 	return decl
 }
@@ -569,10 +570,12 @@ func (a *Adapter) stopSpecific(inst *instance) error {
 }
 
 func (a *Adapter) CleanupSession(leaseID, resource string) error {
-	if resource != "browser:"+a.cfg.Profile.Name {
-		return proto.NewError(proto.BAD_REQUEST, "ego cleanup resource does not match profile")
+	for i := 0; i < a.slotCount(); i++ {
+		if resource == a.resourceName(i) {
+			return a.cleanupSlot(i, leaseID)
+		}
 	}
-	return a.cleanupSlot(0, leaseID)
+	return proto.NewError(proto.BAD_REQUEST, "ego cleanup resource does not match profile")
 }
 
 // finishLeaseSpaces ends every task space named aru-<leaseID>… and fails unless none is left.

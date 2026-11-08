@@ -382,7 +382,7 @@ func TestE2EClearCompletesFailedReclaim(t *testing.T) {
 
 func TestE2EReclaimQuarantinesOnlyFailedResource(t *testing.T) {
 	gwURL, admin, _, device := setupE2E(t, 0)
-	agent := mustAgentToken(t, gwURL, admin, "reclaim-e2e", "mac1:desktop,mac1:browser:e2e,mac1:exec", "exec")
+	agent := mustAgentToken(t, gwURL, admin, "reclaim-e2e", "mac1:desktop:agent-desktop,mac1:browser:webbridge:e2e,mac1:exec", "exec")
 	fakeWebBridge := filepath.Join(t.TempDir(), "fake-webbridge")
 	if out, err := exec.Command("go", "build", "-o", fakeWebBridge, "../../testdata/fake_webbridge").CombinedOutput(); err != nil {
 		t.Fatalf("build fake WebBridge: %v\n%s", err, out)
@@ -412,7 +412,7 @@ echo '{"data":[{"id":"w1"}]}'
 		"--device", "mac1", "--data-dir", nodeDir, "--desktop-bin", desktopBin, "--allow-exec")
 	startAndWait(t, node, "connected boot_id=")
 	waitCLIStatus(t, gwURL, admin, "mac1", "online")
-	leaseRaw := runCLI(t, aruBin, "lease", "acquire", "--device", "mac1", "--desktop", "--browser", "e2e", "--resource", "exec",
+	leaseRaw := runCLI(t, aruBin, "lease", "acquire", "--device", "mac1", "--desktop", "--browser", "webbridge:e2e", "--resource", "exec",
 		"--gateway", gwURL, "--token", agent)
 	var leaseOut struct {
 		LeaseID string `json:"lease_id"`
@@ -434,14 +434,14 @@ echo '{"data":[{"id":"w1"}]}'
 	var out []byte
 	for {
 		out = runCLI(t, aruBin, "status", "--gateway", gwURL, "--token", admin)
-		browserState, browserOK := statusResourceState(out, "mac1", "browser:e2e")
-		_, desktopOK := statusResourceState(out, "mac1", "desktop")
+		browserState, browserOK := statusResourceState(out, "mac1", "browser:webbridge:e2e")
+		_, desktopOK := statusResourceState(out, "mac1", "desktop:agent-desktop")
 		_, execOK := statusResourceState(out, "mac1", "exec")
 		if browserOK && browserState == "quarantined" && !desktopOK && !execOK {
 			break
 		}
 		if !time.Now().Before(deadline) {
-			t.Fatalf("resource states after browser cleanup failure=%s, want browser:e2e quarantined only", out)
+			t.Fatalf("resource states after browser cleanup failure=%s, want browser:webbridge:e2e quarantined only", out)
 		}
 		<-poll.C
 	}
@@ -465,11 +465,11 @@ echo '{"data":[{"id":"w1"}]}'
 		t.Fatal(err)
 	}
 	clearRaw := runCLI(t, aruBin, "admin", "device", "clear", "--name", "mac1", "--gateway", gwURL, "--token", admin)
-	if !bytes.Contains(clearRaw, []byte("browser:e2e")) {
+	if !bytes.Contains(clearRaw, []byte("browser:webbridge:e2e")) {
 		t.Fatalf("admin clear did not target only quarantined browser resource: %s", clearRaw)
 	}
 	waitStatusResources(t, gwURL, admin, "mac1")
-	clearedLease := runCLI(t, aruBin, "lease", "acquire", "--device", "mac1", "--desktop", "--browser", "e2e", "--resource", "exec",
+	clearedLease := runCLI(t, aruBin, "lease", "acquire", "--device", "mac1", "--desktop", "--browser", "webbridge:e2e", "--resource", "exec",
 		"--gateway", gwURL, "--token", agent)
 	if !bytes.Contains(clearedLease, []byte("lease_id")) {
 		t.Fatalf("all resources should be acquirable after admin clear: %s", clearedLease)
@@ -479,7 +479,7 @@ echo '{"data":[{"id":"w1"}]}'
 func TestE2ENodeRestartDesktopStaysQuarantinedUntilAdminClear(t *testing.T) {
 	gwURL, admin, _, nodeTok := setupE2E(t, 0)
 	agentRaw := runCLI(t, aruBin, "admin", "token", "create", "--kind", "agent", "--user", "u1",
-		"--resources", "mac1:desktop", "--gateway", gwURL, "--token", admin)
+		"--resources", "mac1:desktop:agent-desktop", "--gateway", gwURL, "--token", admin)
 	var agentOut struct {
 		Token string `json:"token"`
 	}
@@ -512,7 +512,7 @@ esac
 	stopNode, nd := startNode()
 	defer func() { stopNode() }()
 	waitCLIStatus(t, gwURL, admin, "mac1", "online")
-	runCLI(t, aruBin, "lease", "acquire", "--device", "mac1", "--resource", "desktop",
+	runCLI(t, aruBin, "lease", "acquire", "--device", "mac1", "--resource", "desktop:agent-desktop",
 		"--gateway", gwURL, "--token", agentOut.Token)
 	if err := syscall.Kill(-nd.Process.Pid, syscall.SIGKILL); err != nil {
 		t.Fatal(err)
@@ -523,7 +523,7 @@ esac
 
 	quarantined := func() bool {
 		out := runCLI(t, aruBin, "status", "--gateway", gwURL, "--token", admin)
-		state, ok := statusResourceState(out, "mac1", "desktop")
+		state, ok := statusResourceState(out, "mac1", "desktop:agent-desktop")
 		return ok && state == "quarantined"
 	}
 	deadline := time.Now().Add(10 * time.Second)
@@ -541,5 +541,5 @@ esac
 		time.Sleep(100 * time.Millisecond)
 	}
 	runCLI(t, aruBin, "admin", "device", "clear", "--name", "mac1", "--gateway", gwURL, "--token", admin)
-	waitAvailableAgain(t, gwURL, agentOut.Token, "mac1", "desktop")
+	waitAvailableAgain(t, gwURL, agentOut.Token, "mac1", "desktop:agent-desktop")
 }

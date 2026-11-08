@@ -21,7 +21,7 @@ func TestDesktopE2EArgvSession(t *testing.T) {
 	addr := startAndWait(t, gw, "listening on ")
 	gwURL := "http://" + addr
 
-	agentRaw := runCLI(t, aruBin, "admin", "token", "create", "--kind", "agent", "--user", "u1", "--resources", "mac1:desktop", "--gateway", gwURL, "--token", admin)
+	agentRaw := runCLI(t, aruBin, "admin", "token", "create", "--kind", "agent", "--user", "u1", "--resources", "mac1:desktop:agent-desktop", "--gateway", gwURL, "--token", admin)
 	var agentOut struct {
 		Token string `json:"token"`
 	}
@@ -67,7 +67,7 @@ func TestDesktopE2EArgvSession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	leaseRaw := runCLI(t, aruBin, "lease", "acquire", "--device", "mac1", "--resource", "desktop", "--gateway", gwURL, "--token", agentOut.Token)
+	leaseRaw := runCLI(t, aruBin, "lease", "acquire", "--device", "mac1", "--resource", "desktop:agent-desktop", "--gateway", gwURL, "--token", agentOut.Token)
 	var leaseOut struct {
 		LeaseID string `json:"lease_id"`
 	}
@@ -76,7 +76,7 @@ func TestDesktopE2EArgvSession(t *testing.T) {
 	}
 
 	sessionCall := runCLI(t, aruBin, "call",
-		"--lease", leaseOut.LeaseID, "--resource", "desktop", "--tool", "set-value",
+		"--lease", leaseOut.LeaseID, "--resource", "desktop:agent-desktop", "--tool", "set-value",
 		"--params", `{"session":"stolen","value":"x"}`, "--call-id", "c_desktop_session",
 		"--gateway", gwURL, "--token", agentOut.Token)
 	var sessionOut struct {
@@ -91,7 +91,7 @@ func TestDesktopE2EArgvSession(t *testing.T) {
 	}
 
 	callRaw := runCLI(t, aruBin, "call",
-		"--lease", leaseOut.LeaseID, "--resource", "desktop", "--tool", "set-value",
+		"--lease", leaseOut.LeaseID, "--resource", "desktop:agent-desktop", "--tool", "set-value",
 		"--params", string(params), "--call-id", "c_desktop_1",
 		"--gateway", gwURL, "--token", agentOut.Token)
 	var callOut struct {
@@ -107,7 +107,7 @@ func TestDesktopE2EArgvSession(t *testing.T) {
 	}
 
 	screenshotRaw := runCLI(t, aruBin, "call",
-		"--lease", leaseOut.LeaseID, "--resource", "desktop", "--tool", "screenshot",
+		"--lease", leaseOut.LeaseID, "--resource", "desktop:agent-desktop", "--tool", "screenshot",
 		"--params", `{"window-id":"1"}`, "--call-id", "c_desktop_screenshot",
 		"--gateway", gwURL, "--token", agentOut.Token)
 	var screenshotOut struct {
@@ -146,7 +146,7 @@ func TestDesktopE2EArgvSession(t *testing.T) {
 	// 上游非零退出：结构化错误原文（含 stderr 内容）经 aru call 原样返回调用方。
 	// Health 只探 list-windows/screenshot，快照失败不影响节点可用性。
 	failRaw := runCLI(t, aruBin, "call",
-		"--lease", leaseOut.LeaseID, "--resource", "desktop", "--tool", "snapshot",
+		"--lease", leaseOut.LeaseID, "--resource", "desktop:agent-desktop", "--tool", "snapshot",
 		"--params", `{"window-id":"1"}`, "--call-id", "c_desktop_fail",
 		"--gateway", gwURL, "--token", agentOut.Token)
 	var failOut struct {
@@ -178,7 +178,7 @@ func TestDesktopE2EArgvSession(t *testing.T) {
 	}
 
 	traceOut, err := exec.Command(aruBin, "call",
-		"--lease", leaseOut.LeaseID, "--resource", "desktop", "--tool", "set-value",
+		"--lease", leaseOut.LeaseID, "--resource", "desktop:agent-desktop", "--tool", "set-value",
 		"--params", `{"trace":"/tmp/x","value":"z"}`, "--call-id", "c_desktop_trace",
 		"--gateway", gwURL, "--token", agentOut.Token).CombinedOutput()
 	if err != nil {

@@ -49,16 +49,20 @@ func TestProfileFromResourceRejectsHash(t *testing.T) {
 		profileOK      bool
 		slotOK         bool
 	}{
-		{resource: "browser:work", slot: "work", profileOK: true, slotOK: true},
-		{resource: "browser:work#1", slot: "work#1", slotOK: true},
-		{resource: "browser:work#16", slot: "work#16", slotOK: true},
-		{resource: "browser:work#0"},
-		{resource: "browser:work#17"},
-		{resource: "browser:work#01"},
-		{resource: "browser:work#1#2"},
-		{resource: "browser:foo#bar"},
-		{resource: "browser:"},
-		{resource: "desktop"},
+		{resource: "browser:webbridge:work", slot: "work", profileOK: true, slotOK: true},
+		{resource: "browser:webbridge:work#1", slot: "work#1", slotOK: true},
+		{resource: "browser:webbridge:work#16", slot: "work#16", slotOK: true},
+		{resource: "browser:webbridge:work#0"},
+		{resource: "browser:webbridge:work#17"},
+		{resource: "browser:webbridge:work#01"},
+		{resource: "browser:webbridge:work#1#2"},
+		{resource: "browser:webbridge:foo#bar"},
+		{resource: "browser:webbridge:"},
+		{resource: "browser:webbridge"},
+		{resource: "browser:work"},
+		{resource: "browser:ego:work"},
+		{resource: "browser:webbridge:foo:bar"},
+		{resource: "desktop:agent-desktop"},
 	} {
 		_, pok := ProfileFromResource(c.resource)
 		slot, sok := SlotNameFromResource(c.resource)
@@ -75,7 +79,7 @@ func TestOpenSlotsNamesAndBindSession(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := OpenSlots(one)
-	if len(got) != 1 || got[0].Resource() != "browser:work" || got[0].Decl().Resource != "browser:work" {
+	if len(got) != 1 || got[0].Resource() != "browser:webbridge:work" || got[0].Decl().Resource != "browser:webbridge:work" {
 		t.Fatalf("slots=1 resources=%v", slotResources(got))
 	}
 	params, err := BindSession([]byte(`{}`), "L1", "work")
@@ -91,7 +95,7 @@ func TestOpenSlotsNamesAndBindSession(t *testing.T) {
 		t.Fatal(err)
 	}
 	got = OpenSlots(two)
-	if len(got) != 2 || got[0].Resource() != "browser:work#1" || got[1].Resource() != "browser:work#2" {
+	if len(got) != 2 || got[0].Resource() != "browser:webbridge:work#1" || got[1].Resource() != "browser:webbridge:work#2" {
 		t.Fatalf("slots=2 resources=%v", slotResources(got))
 	}
 	params, err = BindSession([]byte(`{}`), "L1", "work#1")
@@ -147,7 +151,7 @@ func TestSlotDaemonLossReportsEachSlotAndCleanupIsIsolated(t *testing.T) {
 	if _, err := slots[0].Invoke("screenshot", params); err != nil {
 		t.Fatal(err)
 	}
-	if err := slots[0].CleanupSession("L1", "browser:work#1"); err != nil {
+	if err := slots[0].CleanupSession("L1", "browser:webbridge:work#1"); err != nil {
 		t.Fatal(err)
 	}
 	body, err := os.ReadFile(capture)
@@ -166,7 +170,7 @@ func TestSlotDaemonLossReportsEachSlotAndCleanupIsIsolated(t *testing.T) {
 	if !stillHeld {
 		t.Fatal("cleanup of slot#1 must not drop slot#2 session")
 	}
-	if err := slots[0].CleanupSession("L1", "browser:work#2"); !proto.Is(err, proto.BAD_REQUEST) {
+	if err := slots[0].CleanupSession("L1", "browser:webbridge:work#2"); !proto.Is(err, proto.BAD_REQUEST) {
 		t.Fatalf("cross-slot cleanup error=%v want BAD_REQUEST", err)
 	}
 	slots[0].LeaseGranted("L1")
@@ -187,8 +191,8 @@ func TestSlotDaemonLossReportsEachSlotAndCleanupIsIsolated(t *testing.T) {
 			t.Fatalf("OnLost per slot got %v", seen)
 		}
 	}
-	if seen["browser:work#1"] != "L1" || seen["browser:work#2"] != "L2" {
-		t.Fatalf("OnLost events=%v want browser:work#1=L1 browser:work#2=L2", seen)
+	if seen["browser:webbridge:work#1"] != "L1" || seen["browser:webbridge:work#2"] != "L2" {
+		t.Fatalf("OnLost events=%v want browser:webbridge:work#1=L1 browser:webbridge:work#2=L2", seen)
 	}
 }
 

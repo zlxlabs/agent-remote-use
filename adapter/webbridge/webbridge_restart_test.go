@@ -70,8 +70,8 @@ func killDaemonAndWaitRestart(t *testing.T, adapter *Adapter, lost <-chan struct
 	}
 	select {
 	case event := <-lost:
-		if event.resource != "browser:work" || event.leaseID != leaseID {
-			t.Fatalf("loss event=(%q,%q) want (browser:work,%s)", event.resource, event.leaseID, leaseID)
+		if event.resource != "browser:webbridge:work" || event.leaseID != leaseID {
+			t.Fatalf("loss event=(%q,%q) want (browser:webbridge:work,%s)", event.resource, event.leaseID, leaseID)
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("daemon loss was not reported")
@@ -110,7 +110,7 @@ func TestClearSessionWaitsForRestartReadyThenClosesSession(t *testing.T) {
 	_ = os.Remove(capture)
 
 	done := make(chan error, 1)
-	go func() { done <- adapter.ClearSession("L-hold", "browser:work") }()
+	go func() { done <- adapter.ClearSession("L-hold", "browser:webbridge:work") }()
 	select {
 	case err := <-done:
 		t.Fatalf("ClearSession returned before status gate opened: %v", err)
@@ -169,7 +169,7 @@ func TestClearSessionKeepsLostWhenRestartHealthFails(t *testing.T) {
 	}
 	killDaemonAndWaitRestart(t, adapter, lost, "L-fail")
 
-	err := adapter.ClearSession("L-fail", "browser:work")
+	err := adapter.ClearSession("L-fail", "browser:webbridge:work")
 	if err == nil {
 		t.Fatal("ClearSession must report restart health failure, got nil")
 	}
