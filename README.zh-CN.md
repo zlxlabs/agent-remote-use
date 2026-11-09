@@ -83,10 +83,10 @@ macOS 与 Windows 机器上实测；每个预发布版本的细节见
 
 | 资源 | 适配器 | 上游 | 部署 | 说明 |
 |---|---|---|---|---|
-| `desktop:agent-desktop` | 内置 | [agent-desktop](https://github.com/vercel-labs/agent-desktop) | [Mac](docs/deploy.md#mac-节点) / [Windows](docs/deploy.md#windows-节点) | 默认桌面后端。与 `desktop:cua` 不能同时被租用。 |
-| `desktop:cua` | 内置 | [cua-driver](https://github.com/trycua/cua) | [cua-driver](docs/deploy.md#cua-driver-桌面后端可选) | 可选的第二套桌面后端，与 agent-desktop 互斥。 |
-| `browser:webbridge:<profile>` | 内置 | [WebBridge](https://www.kimi.com/en/features/webbridge)（闭源） | [WebBridge](docs/deploy.md#webbridge-配置) | 用已登录的 Chrome 加扩展。 |
-| `browser:ego:<profile>` | 内置 | [ego](https://github.com/citrolabs/ego-lite)（ego 本体闭源，仓库里是 skill 和文档） | [ego](docs/deploy.md#ego-浏览器配置) | 每个 profile 有独立数据目录；节点需开 `--allow-exec`，令牌需带 `exec` 能力。 |
+| `desktop:agent-desktop` | 内置 | [agent-desktop](https://github.com/vercel-labs/agent-desktop) | [Mac](docs/deploy.zh-CN.md#mac-节点) / [Windows](docs/deploy.zh-CN.md#windows-节点) | 默认桌面后端。与 `desktop:cua` 不能同时被租用。 |
+| `desktop:cua` | 内置 | [cua-driver](https://github.com/trycua/cua) | [cua-driver](docs/deploy.zh-CN.md#cua-driver-桌面后端可选) | 可选的第二套桌面后端，与 agent-desktop 互斥。 |
+| `browser:webbridge:<profile>` | 内置 | [WebBridge](https://www.kimi.com/en/features/webbridge)（闭源） | [WebBridge](docs/deploy.zh-CN.md#webbridge-配置) | 用已登录的 Chrome 加扩展。 |
+| `browser:ego:<profile>` | 内置 | [ego](https://github.com/citrolabs/ego-lite)（ego 本体闭源，仓库里是 skill 和文档） | [ego](docs/deploy.zh-CN.md#ego-浏览器配置) | 每个 profile 有独立数据目录；节点需开 `--allow-exec`，令牌需带 `exec` 能力。 |
 | `exec` | 内置 | — | — | 进程执行，双端显式开启 |
 | `echo` | 内置 | — | — | 测试替身，自动化测试与下方快速试用都用它 |
 
@@ -167,20 +167,20 @@ Ctrl-C 停掉网关和节点；`rm -rf "$HOME/aru-demo"` 清理现场。令牌�
 `.\install-node.ps1 -Gateway http://<gateway-ip>:8080 -Device win1 -TokenFile <token-file> -AgentDesktopExe <agent-desktop.exe> -AruExe aru_<version>_windows_<arch>.exe`
 （仅当需要 Agent 执行命令时才加 `-AllowExec`）。不能跑命令行的客户端可走 stdio MCP
 （`aru mcp`），配置形状和 `initialize` / `tools/list` 验证见
-[docs/deploy.md](docs/deploy.md#mcp-stdio)。分步指南（含 Windows 与 macOS 的具体事项
-和可选的 `cua-driver` 后端）见 **[docs/deploy.md](docs/deploy.md)**。
+[docs/deploy.zh-CN.md](docs/deploy.zh-CN.md#mcp-stdio)。分步指南（含 Windows 与 macOS 的具体事项
+和可选的 `cua-driver` 后端）见 **[docs/deploy.zh-CN.md](docs/deploy.zh-CN.md)**。
 
 ## 第三方上游组件
 
-版本以 [docs/deploy.md](docs/deploy.md) 当前固定或记载的为准；固定版本是为了能核对
+版本以 [docs/deploy.zh-CN.md](docs/deploy.zh-CN.md) 当前固定或记载的为准；固定版本是为了能核对
 校验和、能回滚。
 
 | 组件 | 用途 | 何时需要 | 固定版本 | 许可证 |
 |---|---|---|---|---|
 | [agent-desktop](https://github.com/vercel-labs/agent-desktop) | `desktop:agent-desktop` 资源 | 桌面操控 | 1.0.2 | see upstream |
 | [cua-driver](https://github.com/trycua/cua) | 可选的第二套桌面后端 | `desktop:cua` | `cua-driver-rs-v0.41.2` | MIT |
-| [WebBridge](https://www.kimi.com/en/features/webbridge) 守护进程 + 浏览器扩展（闭源） | `browser:webbridge:<profile>` | 浏览器操控 | 守护进程 2.0.32，见 docs/deploy.md | 闭源 |
-| [ego](https://github.com/citrolabs/ego-lite)（ego 本体闭源，仓库里是 skill 和文档） | 备选的 `browser:ego:<profile>` 后端 | 浏览器操控 | 未验证，见 docs/deploy.md | 本体闭源 |
+| [WebBridge](https://www.kimi.com/en/features/webbridge) 守护进程 + 浏览器扩展（闭源） | `browser:webbridge:<profile>` | 浏览器操控 | 守护进程 2.0.32，见 docs/deploy.zh-CN.md | 闭源 |
+| [ego](https://github.com/citrolabs/ego-lite)（ego 本体闭源，仓库里是 skill 和文档） | 备选的 `browser:ego:<profile>` 后端 | 浏览器操控 | 未验证，见 docs/deploy.zh-CN.md | 本体闭源 |
 
 ## 开发
 
