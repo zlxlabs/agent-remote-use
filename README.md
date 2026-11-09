@@ -101,10 +101,10 @@ build for linux/darwin/windows on amd64/arm64.
 
 | Resource | Adapter | Upstream | Deploy | Notes |
 |---|---|---|---|---|
-| `desktop:agent-desktop` | built-in | [agent-desktop](https://github.com/vercel-labs/agent-desktop) | [Mac](docs/deploy.md#mac-节点) / [Windows](docs/deploy.md#windows-节点) | Default desktop backend. Mutually exclusive with `desktop:cua` on the same device. |
-| `desktop:cua` | built-in | [cua-driver](https://github.com/trycua/cua) | [cua-driver](docs/deploy.md#cua-driver-桌面后端可选) | Optional second desktop backend. Cannot be leased at the same time as agent-desktop. |
-| `browser:webbridge:<profile>` | built-in | [WebBridge](https://www.kimi.com/en/features/webbridge) (closed-source) | [WebBridge](docs/deploy.md#webbridge-配置) | Uses an already-logged-in Chrome plus a browser extension. |
-| `browser:ego:<profile>` | built-in | [ego](https://github.com/citrolabs/ego-lite) (ego itself is closed-source; the repo is skills and docs) | [ego](docs/deploy.md#ego-浏览器配置) | Each profile has its own data directory. The node needs `--allow-exec`, and the token needs the `exec` capability. |
+| `desktop:agent-desktop` | built-in | [agent-desktop](https://github.com/vercel-labs/agent-desktop) | [Mac](docs/deploy.md#mac-node) / [Windows](docs/deploy.md#windows-node) | Default desktop backend. Mutually exclusive with `desktop:cua` on the same device. |
+| `desktop:cua` | built-in | [cua-driver](https://github.com/trycua/cua) | [cua-driver](docs/deploy.md#cua-driver-desktop-backend-optional) | Optional second desktop backend. Cannot be leased at the same time as agent-desktop. |
+| `browser:webbridge:<profile>` | built-in | [WebBridge](https://www.kimi.com/en/features/webbridge) (closed-source) | [WebBridge](docs/deploy.md#webbridge-configuration) | Uses an already-logged-in Chrome plus a browser extension. |
+| `browser:ego:<profile>` | built-in | [ego](https://github.com/citrolabs/ego-lite) (ego itself is closed-source; the repo is skills and docs) | [ego](docs/deploy.md#ego-browser-configuration) | Each profile has its own data directory. The node needs `--allow-exec`, and the token needs the `exec` capability. |
 | `exec` | built-in | — | — | process execution, opt-in on both ends |
 | `echo` | built-in | — | — | test double used by the test suite and the quick start below |
 
