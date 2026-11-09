@@ -608,7 +608,7 @@ tokens; the admin should revoke the relevant tokens per
   itself is broken.
 - When a desktop input call times out into a quarantine, the upstream daemon may still
   be typing: first confirm on the device that input has stopped, then run
-  `aru admin device clear` (issue #70).
+  `aru admin device clear` (issue [#70](https://github.com/zlxlabs/agent-remote-use/issues/70)).
 - Device unavailable or `TOOL_UNAVAILABLE`: check whether the local upstream service is
   running and listening only on loopback, and whether the profile port and health-check
   path are correct. Keep the error code and relevant status; do not dump whole logs or

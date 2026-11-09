@@ -326,6 +326,6 @@ printf '%s\n' \
 - `version_mismatch`：网关、节点、客户端必须是同一 Release；不要只替换一端。
 - `permission_missing`（Mac）：授权要给当前的 `aru-node` 和 `agent-desktop`。开关显示开着也可能无效——授权绑的是签名身份，ad-hoc 换二进制即失效。`ax_error=-25211` 表示授权对不上当前程序，先签名后授权，或在隐私列表里删除旧项再授权。软链可以（TCC 看真实路径）；SSH 下的检查不能证明 LaunchAgent 有权限。Windows 未签名程序可能被 SmartScreen 阻止。
 - 设备资源被隔离：`aru admin device clear --help` 后执行 `aru admin device clear --name <device>`；设备隔离恢复需此命令。返回 `pending` 表示异步清理尚未完成，之后再查 `aru status`。浏览器资源隔离时桌面也可能暂不可申请（反例 26），不能据此判断桌面本身损坏。
-- 桌面输入调用超时导致隔离时，上游守护进程可能仍在输入，先在设备上确认输入已停止，再执行 `aru admin device clear`（issue #70）。
+- 桌面输入调用超时导致隔离时，上游守护进程可能仍在输入，先在设备上确认输入已停止，再执行 `aru admin device clear`（issue [#70](https://github.com/zlxlabs/agent-remote-use/issues/70)）。
 - 设备不可用或 `TOOL_UNAVAILABLE`：核对本地上游服务是否运行且只监听回环地址、profile 端口和健康检查路径是否正确。保留错误码与相关状态，不要整段公开日志或响应体。
 - `exec` 被拒：默认关闭；Mac 需 LaunchAgent 环境变量 `ARU_ALLOW_EXEC=1`，Windows 安装需 `-AllowExec`，并且 Agent 令牌也要声明 `exec`。
