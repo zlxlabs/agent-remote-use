@@ -120,4 +120,4 @@ AgentsRoom 不能整站划进这一类。它的手机同步页把手机描述成
 - [S21] Codex Remote connections — https://developers.openai.com/codex/remote-connections ；https://learn.chatgpt.com/docs/remote-connections
 - [S22] RustDesk llms.txt — https://rustdesk.com/llms.txt
 
-原始调研报告在本次 deep-research 运行的 scratch `report.md`。正文引用的是该报告里核对后保留的说法。两条被验证排除的过宽表述是：mobilerun「必要时改为键入」（文档回退只是截图加坐标点击）；Phone Harness「除列出设备外的工具都要带 device id」（前两个工具不要该 id，`phone_start_device` 可以不指定设备）。
+原始调研报告是本次 deep-research 运行的原始产物，未随仓库发布。正文引用的是核对后保留的说法。两条被验证排除的过宽表述是：mobilerun「必要时改为键入」（文档回退只是截图加坐标点击）；Phone Harness「除列出设备外的工具都要带 device id」（前两个工具不要该 id，`phone_start_device` 可以不指定设备）。
