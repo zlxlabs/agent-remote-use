@@ -20,7 +20,7 @@ The project is in an alpha, pre-release state; there are no stable releases yet.
   and a hard lifetime cap survives gateway downtime.
 - Lease waiting queues: `aru lease acquire --wait` keeps one queue
   entry across all candidate devices with strict arrival-order
-  fairness within candidates (#45).
+  fairness within candidates ([#45](https://github.com/zlxlabs/agent-remote-use/issues/45)).
 - File channel: SHA-256-verified uploads, `aru-file:<id>` placeholders
   so literal paths never reach upstream tools, result-file retrieval,
   and per-lease evidence export.
@@ -55,7 +55,7 @@ The project is in an alpha, pre-release state; there are no stable releases yet.
   on a mismatched protocol version is rejected and its device shows
   `version_mismatch` instead of serving calls.
 - Adapter declarations are resolved per device, so different devices
-  can serve different resources for the same adapter (#49).
+  can serve different resources for the same adapter ([#49](https://github.com/zlxlabs/agent-remote-use/pull/49)).
 - Audit records an HMAC of tool parameters by default; adapters
   declare the few fields that may be stored in plaintext.
 - External deploy docs and Release attachments are self-contained:
@@ -64,7 +64,7 @@ The project is in an alpha, pre-release state; there are no stable releases yet.
 
 ### Breaking
 
-- Resource names now include the backend (#96). `desktop` is
+- Resource names now include the backend ([#96](https://github.com/zlxlabs/agent-remote-use/issues/96)). `desktop` is
   `desktop:agent-desktop`; WebBridge resources are
   `browser:webbridge:<profile>` (and `#N` slots); ego resources are
   `browser:ego:<profile>`. `desktop:cua` is unchanged. Old names are
@@ -83,18 +83,18 @@ The project is in an alpha, pre-release state; there are no stable releases yet.
 
 - Node token revoke closes the live WebSocket; `aru admin device retoken` rotates an existing device's node token without changing its name or agent grants; duplicate device add no longer leaves an orphan token.
 - The gateway resumes pending reclaims when a device returns online,
-  instead of only when the node reconnects (#80).
+  instead of only when the node reconnects ([#80](https://github.com/zlxlabs/agent-remote-use/issues/80)).
 - The Windows node is supervised by a restart loop in `run-node.ps1`
-  with a fixed 5-second restart delay (#81).
+  with a fixed 5-second restart delay ([#81](https://github.com/zlxlabs/agent-remote-use/issues/81)).
 - `aru admin device clear` finishes the original reclaim of leases
-  the gateway already marked as ended (#35).
+  the gateway already marked as ended ([#35](https://github.com/zlxlabs/agent-remote-use/issues/35)).
 - Call identity for deduplication is a keyed HMAC of the raw
-  parameters and no longer depends on audit masking (#50).
+  parameters and no longer depends on audit masking ([#50](https://github.com/zlxlabs/agent-remote-use/issues/50)).
 - `result_file` references are bound to their call, and all call
   response paths (first response, duplicate submission, `aru call
-  result`) are projected from a single place (#15).
+  result`) are projected from a single place ([#15](https://github.com/zlxlabs/agent-remote-use/issues/15)).
 - `exec` reports `stdio_truncated` when output pipes are force-closed,
-  and process cleanup is owned by a single lease lifecycle (#15, #39).
-- Tokens grant only resources the node actually declared (#17).
+  and process cleanup is owned by a single lease lifecycle ([#15](https://github.com/zlxlabs/agent-remote-use/issues/15), [#39](https://github.com/zlxlabs/agent-remote-use/issues/39)).
+- Tokens grant only resources the node actually declared ([#17](https://github.com/zlxlabs/agent-remote-use/issues/17)).
 - A desktop liveness failure no longer blocks browser resources on
   the same device.
