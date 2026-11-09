@@ -1,33 +1,43 @@
-<!-- PR 正文是主审的 spec（spec_source=live），审查质量直接取决于这里写了什么。
-     2026-08-15 裁决（#365 关闭结论）：影响面上下文用人写的 spec 文本供给，
-     不用机器猜测——#357 实证补一段威胁模型可让 6 轮不收敛的审查当轮通过。 -->
+<!-- The PR description is machine-read by automated review: the five section
+     headings below are parsed, and the quality of the review you get depends
+     directly on what you write here. State the goal, the behavioral contract,
+     the blast radius, how you verified the change, and how to revert it. -->
 
 ## 目标
 
-<!-- 这个 PR 解决什么问题、交付给谁；关联 issue 用 #N 引用 -->
+<!-- What problem does this PR solve, and who is it for? Link issues with #N. -->
 
 ## 行为契约
 
-<!-- 合并后成立的不变式，逐条可验证；评审意见须能溯源到这里的条目 -->
+<!-- Invariants that hold after merge, each one independently checkable;
+     review findings should trace back to these items. -->
 
 ## 威胁模型 / 影响面
 
-<!-- 主审没有仓库 checkout，只看得到 diff 和这段文字。写清楚：
-     - 被改代码的调用方是谁（谁消费这个函数/脚本/artifact）
-     - 被读写的数据/文件由谁产出、给谁消费（producer/consumer）
-     - 实际部署形态（单实例/多副本、以什么身份运行、谁触发）
-     - 已知的非问题（owner 工具产出的可信输入、够不到的理论路径），
-       声明其 ≤P2 的理由——不写，审查会在这些形态上无限降层 -->
+<!-- The automated reviewer has no repository checkout; it only sees the diff
+     and this section. Describe:
+     - who calls the changed code (consumers of this function/script/artifact)
+     - who produces and who consumes the data or files being read/written
+       (producer/consumer)
+     - the real deployment shape (single instance or replicas, run as which
+       identity, who triggers it)
+     - known non-issues (trusted inputs produced by maintainer tooling, paths
+       that cannot be reached) and why they are low severity -- if you do not
+       state them, the review will keep drilling into these shapes. -->
 
 ## 验证
 
-<!-- 跑过的命令与结果原文；概率性改动写明连跑次数；
-     跨发布边界（artifact/envelope/JSON）须有真实 producer fixture 证据 -->
+<!-- Commands you ran and their verbatim results; for probabilistic changes,
+     state how many times you ran them; changes that cross a release boundary
+     (artifact/JSON) need evidence from the real producer (fixture). -->
 
 ## 怎么撤回
 
-<!-- 明确写出撤回本 PR 的动作：
-     - 普通代码或配置：说明是否只需 revert，以及是否要重新部署。
-     - 含数据库迁移、数据写入/转换或外部副作用：列出逆向迁移/补偿步骤和执行顺序；
-       若不能安全回滚，说明恢复方式。
-     - 没有迁移或数据动作时，明确写「普通 revert 即可；无迁移/数据回滚动作」。 -->
+<!-- How to revert this PR:
+     - Ordinary code or config: state whether a plain revert is enough and
+       whether redeployment is needed.
+     - With DB migrations, data writes/transforms, or external side effects:
+       list the reverse migration / compensation steps and their order; if it
+       cannot be rolled back safely, describe the recovery path.
+     - No migration or data action: state "plain revert is enough; no
+       migration/data rollback". -->
