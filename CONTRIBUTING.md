@@ -39,7 +39,13 @@ you intend to be reviewed.
 - Branch names follow `feat/*`, `fix/*`, `docs/*`, `chore/*`.
 - Commit messages use Conventional Commits prefixes
   (`feat:`, `fix:`, `docs:`, `chore:`, `test:`, ...).
-- All CI checks must be green before merge.
+- Before opening a pull request, run `make lint test` locally; both
+  must pass, and this only needs Docker (no credentials).
+- CI on pull requests from forks runs only after a maintainer
+  approves it; the full automated review is then run by maintainers
+  on an in-repo branch, with the results posted back to your pull
+  request.
+- Merging still requires all checks green plus maintainer review.
 - Do not commit `.env*` files, addresses, tokens, or real host and
   device names; documentation examples use placeholders such as
   `mac1`, `win1`, and `<gateway-host>`.
