@@ -562,7 +562,7 @@ Mac 上桌面操作的结论（TextEdit，只代表这一个应用）：
 | 平台与条件 | 实测 | 结论 |
 |---|---|---|
 | Mac，`UserNotificationCenter` 显示隐私授权弹窗 | `desktop:cua` 通过 `list_windows` 指定进程 PID、`get_window_state` 读取 `elements`，对「允许」按钮执行 AXPress，两次均成功；原先阻塞的 `ls ~/Documents`、`ls ~/Downloads` 均返回 rc=0 | 该类弹窗可用 cua 处置，动作结果仍须回读确认；`agent-desktop` 的 `list-windows` 列不出此类窗口 |
-| Mac，sudoers 配置免密 | `sudo -n installer -pkg <pkg> -target /` 可用 | `.pkg` 可无人值守安装，不需要图形安装器的安全密码框 |
+| Mac，sudoers 配置免密 | `sudo -n true` 返回 0（免密已生效）；`sudo -n installer -pkg` 尚未用真实安装包实测 | `.pkg` 预期可无人值守安装，不需要图形安装器的安全密码框；首次真实安装时补测 |
 | Windows，默认 UAC | 确认框在安全桌面，cua 窗口列表看不到、屏幕抓取失败；UAC 挂起期间网关把设备报为 `locked` | Agent 无法处置默认 UAC 提示，需设备上的人应答 |
 | Windows，设置 `ConsentPromptBehaviorAdmin=0` | `Start-Process cmd -Verb RunAs` 返回 exit 0；`whoami /groups` 含高完整性 SID `S-1-16-12288`，`consent.exe` 计数为 0；ego `run_script` 输出 `ego-ok` | 管理员节点账户下可由 Agent 无人值守启动高完整性进程，同时节点本身保持非提权运行 |
 
