@@ -210,6 +210,32 @@ process. The two grant targets are `aru-node` and `agent-desktop`. You can run
 run over SSH do not count. If you need command execution, add `ARU_ALLOW_EXEC`=`1` to
 the plist's `EnvironmentVariables`; it is off by default.
 
+### Unattended elevation
+
+For `.pkg` installs, use a dedicated node account in the macOS `admin` group and configure
+passwordless sudo once. Keep the node itself running as that ordinary logged-in user; do
+not run the node process as root. On the device, open the sudoers drop-in with:
+
+```sh
+sudo visudo -f /etc/sudoers.d/aru
+```
+
+Add this line (replace `<user>` with the node account; narrow the command list if
+possible):
+
+```text
+<user> ALL=(ALL) NOPASSWD: ALL
+```
+
+In an Agent `exec` call, run this to install without an interactive password prompt:
+
+```sh
+sudo -n installer -pkg <pkg> -target /
+```
+
+If `sudo -n` fails, stop and report that passwordless sudo is not configured; never try
+to type a password. This trades security for convenience and is only for devices you own.
+
 ## Windows node
 
 The node must run in the interactive desktop session of the currently logged-in user:
@@ -242,6 +268,27 @@ is no visible window on the desktop (the scheduled task starts with
 closing a window does not stop the supervisor. Stopping the scheduled task ends the
 supervisor loop and nothing restarts it; after stopping, check for and kill any leftover
 `aru.exe` processes before upgrading or uninstalling.
+
+### Unattended elevation
+
+For unattended `.msi` installs, use a node account that belongs to the local
+Administrators group, but keep the node process running at medium integrity (not elevated).
+On the device, run this once in an elevated PowerShell session:
+
+```powershell
+Set-ItemProperty -Path HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System -Name ConsentPromptBehaviorAdmin -Value 0 -Type DWord
+```
+
+In an Agent `exec` call, use `Start-Process -Verb RunAs -Wait` to launch an installer, for
+example:
+
+```powershell
+Start-Process msiexec.exe -ArgumentList '/i "<msi>" /qn /norestart' -Verb RunAs -Wait
+```
+
+With this policy, `RunAs` starts the process silently at high integrity. Disabling the
+administrator consent prompt trades security for convenience; use it only on devices you
+own. Do not run the node itself as administrator/elevated.
 
 ## cua-driver desktop backend (optional)
 
@@ -600,6 +647,17 @@ tokens; the admin should revoke the relevant tokens per
   entry from the privacy lists and grant again. Symlinks are fine (TCC looks at the
   real path); checks run over SSH cannot prove the LaunchAgent has the permission. On
   Windows, unsigned programs may be blocked by SmartScreen.
+- If Mac `exec` appears stuck or times out, suspect a macOS privacy authorization dialog.
+  Use `desktop:cua` (not `desktop:agent-desktop`) to get the `UserNotificationCenter`
+  PID, call `list_windows` with that `pid`, then `get_window_state` with
+  `tree_format: "elements"`. Click the `AXButton` labeled `Allow` with `click` only when
+  this task caused the prompt; the click result may be `effect: unverifiable`. Read the
+  window again to confirm it disappeared and verify the original command returned.
+  `desktop:agent-desktop` `list-windows` does not show these dialogs.
+- If a Windows device suddenly reports `locked` while its desktop session is still
+  active, a UAC prompt may be suspended on the secure desktop. The Agent cannot see or
+  click it (and screen capture may fail); a person must answer it. Configure unattended
+  elevation as described above to avoid future prompts.
 - Device resources quarantined: read `aru admin device clear --help`, then run
   `aru admin device clear --name <device>`; quarantine recovery requires this command.
   A `pending` result means asynchronous cleanup has not finished; check `aru status`
