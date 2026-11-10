@@ -99,6 +99,13 @@ aru call --lease "$ARU_LEASE" --resource desktop:agent-desktop --tool click --pa
 - `type_text` 把文本插在光标处，不是追加到末尾。Windows 真机实测：后台键入常返回 `effect: "unverifiable"`（`route: "synthetic_events"`），必须读回字段确认后再继续，否则可能重复输入。
 - 参数按平台不同（Mac 的 `set_value` 不接受 `delivery_mode`；`get_window_state` 的 `screenshot_format`/`screenshot_quality` 仅 Mac schema 有）；上游拒绝未知参数返回 `BAD_REQUEST`，按返回的 `hint` 修正参数后用新调用 ID 重发。
 
+### 提权与授权弹窗
+
+- Mac 安装 `.pkg` 用 `sudo -n installer -pkg <pkg> -target /`；失败表示节点未配置免密 sudo，停止并报告给人，不要尝试输入密码。
+- Windows 安装 `.msi` 用 `Start-Process -Verb RunAs -Wait`；若卡住或设备变为 `locked`，说明 UAC 未配置静默，停止并报告给人。
+- Mac 隐私弹窗只处理本任务触发的提示：用 `desktop:cua` 对 `UserNotificationCenter` 的 PID 调 `list_windows`，再以 `tree_format: "elements"` 调 `get_window_state`；对 label 为「允许」/`Allow` 的 `AXButton` 执行 `click`。
+- `click` 结果若为 `effect: unverifiable`，回读确认窗口消失且原命令返回；不要点击无关弹窗。`desktop:agent-desktop` 的 `list-windows` 看不到这类弹窗。
+
 ## 操作浏览器
 浏览器资源名带后端：WebBridge 为 `browser:webbridge:<profile>`，ego 为 `browser:ego:<profile>`。同一 profile 配了多个槽（`#1` 起）时，任选一个空闲槽，不要在一个任务里占多个槽。用 `device_call`/`aru call` 时，`--resource` 必须是租约实际持有的该资源。适配器声明的常用动作包括 `navigate`、`click`、`fill`、`send_keys`、`snapshot`、`read_page`、`find`、`list_tabs`、`screenshot`、`upload`。
 

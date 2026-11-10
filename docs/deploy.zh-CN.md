@@ -136,6 +136,28 @@ zsh aru-signing.zsh request
 
 LaunchAgent 必须启动 `aru-node.zsh`，由脚本 `exec aru node`；`exec` 之后 TCC responsible 是 `aru-node`。不要从终端调用 `aru node request-permissions`，终端会变成 responsible。授权对象是 `aru-node` 和 `agent-desktop` 两个。可在同一桌面登录会话运行 `aru node doctor` 辅助诊断，SSH 下的权限检查结果不算。若需要执行命令，在 plist 的 `EnvironmentVariables` 增加 `ARU_ALLOW_EXEC`=`1`；默认关闭。
 
+### 免人工提权
+
+安装 `.pkg` 时，节点账户应属于 macOS `admin` 组；一次性配置 sudoers 免密。节点本身仍以已登录的普通用户运行，不要以 root 启动节点。在设备上打开 sudoers 独立配置文件：
+
+```sh
+sudo visudo -f /etc/sudoers.d/aru
+```
+
+写入以下行（将 `<user>` 替换为节点账户；可按需收窄到具体命令）：
+
+```text
+<user> ALL=(ALL) NOPASSWD: ALL
+```
+
+之后 Agent 可在 `exec` 调用中非交互安装：
+
+```sh
+sudo -n installer -pkg <pkg> -target /
+```
+
+若 `sudo -n` 失败，立即停止并报告节点未配置免密 sudo；不要尝试输入密码。这是以便利换安全，只用于自有设备。
+
 ## Windows 节点
 
 节点必须在当前已登录用户的交互桌面会话运行：用任务计划程序（安装脚本会创建“用户登录时”任务），不要安装为系统服务或运行在容器/Session 0。当前只验证过 x64 节点；Release 虽包含 `aru_<version>_windows_arm64.exe`，ARM64 节点未验证。安装脚本把 `-AgentDesktopExe` 固定复制为 `agent-desktop-win32-x64.exe`；x64 流程使用该架构的上游可执行文件，上游是否提供/支持 ARM64 版 `agent-desktop` 未确认。将设备注册输出中的节点令牌写入仅当前用户可读的文件，并准备上游 x64 可执行文件：
@@ -145,6 +167,22 @@ LaunchAgent 必须启动 `aru-node.zsh`，由脚本 `exec aru node`；`exec` 之
 ```
 
 需要 `exec` 时才加 `-AllowExec`，并同时给 Agent 令牌声明 `exec`。安装脚本首次启动会读取并删除明文令牌文件，随后用当前用户 DPAPI 保护令牌；安装和节点运行应使用同一 Windows 用户。未签名二进制可能被 SmartScreen 拦截；按组织策略核实来源与校验和后再放行。生成的 `run-node.ps1` 以守护循环运行 `aru node run`：节点退出后固定等 5 秒自动重启（与 Mac LaunchAgent 的 KeepAlive 对齐），不设次数上限，每次重启在 `node.log` 追加一行 `aru-node-supervisor:` 开头、含退出码的记录。计划任务的失败重启（`RestartCount`）不覆盖动作进程自行退出，自愈只靠这个循环。节点运行时桌面上没有可见窗口（计划任务以 `-WindowStyle Hidden` 启动）；停止节点用 `Stop-ScheduledTask -TaskName aru-node`，关掉窗口不会让守护自愈。停止计划任务即结束守护循环、不再拉起；停止后确认并结束可能残留的 `aru.exe` 进程再做升级或卸载。
+
+### 免人工提权
+
+无人值守安装 `.msi` 时，节点账户应属于本机 Administrators 组，但节点进程仍以中完整性运行，不要提权启动节点。管理员 PowerShell 中一次性执行：
+
+```powershell
+Set-ItemProperty -Path HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System -Name ConsentPromptBehaviorAdmin -Value 0 -Type DWord
+```
+
+之后 Agent 可在 `exec` 调用中用 `Start-Process -Verb RunAs -Wait` 启动安装程序，例如：
+
+```powershell
+Start-Process msiexec.exe -ArgumentList '/i "<msi>" /qn /norestart' -Verb RunAs -Wait
+```
+
+设置此策略后，`RunAs` 会静默以高完整性启动进程。关闭管理员同意提示是以便利换安全，只用于自有设备；节点本身仍不得以管理员/提权方式运行。
 
 ## cua-driver 桌面后端（可选）
 
@@ -325,6 +363,8 @@ printf '%s\n' \
 - 设备为 `offline`：确认用户桌面已登录、节点进程仍运行、网关地址可达；节点不要放进 Session 0。macOS 必须从 LaunchAgent 链路检查权限。
 - `version_mismatch`：网关、节点、客户端必须是同一 Release；不要只替换一端。
 - `permission_missing`（Mac）：授权要给当前的 `aru-node` 和 `agent-desktop`。开关显示开着也可能无效——授权绑的是签名身份，ad-hoc 换二进制即失效。`ax_error=-25211` 表示授权对不上当前程序，先签名后授权，或在隐私列表里删除旧项再授权。软链可以（TCC 看真实路径）；SSH 下的检查不能证明 LaunchAgent 有权限。Windows 未签名程序可能被 SmartScreen 阻止。
+- Mac 上 `exec` 卡住或超时：可能是 macOS 隐私授权弹窗。用 `desktop:cua`（不是 `desktop:agent-desktop`）取得 `UserNotificationCenter` 的 PID，向 `list_windows` 传 `pid`，再调用 `get_window_state` 并传 `tree_format: "elements"`。仅当弹窗由本任务触发时，点击 label 为「允许」或 `Allow` 的 `AXButton`；点击结果可能是 `effect: unverifiable`，需重新读取并确认窗口消失、原命令已返回。`desktop:agent-desktop` 的 `list-windows` 列不出这类弹窗。
+- Windows 设备会话仍正常但突然报 `locked`：可能是 UAC 提示挂在安全桌面上。Agent 看不到也点不到，屏幕抓取也可能失败；需要人到设备上应答。按上文配置免人工提权可避免后续提示。
 - 设备资源被隔离：`aru admin device clear --help` 后执行 `aru admin device clear --name <device>`；设备隔离恢复需此命令。返回 `pending` 表示异步清理尚未完成，之后再查 `aru status`。浏览器资源隔离时桌面也可能暂不可申请（反例 26），不能据此判断桌面本身损坏。
 - 桌面输入调用超时导致隔离时，上游守护进程可能仍在输入，先在设备上确认输入已停止，再执行 `aru admin device clear`（issue [#70](https://github.com/zlxlabs/agent-remote-use/issues/70)）。
 - 设备不可用或 `TOOL_UNAVAILABLE`：核对本地上游服务是否运行且只监听回环地址、profile 端口和健康检查路径是否正确。保留错误码与相关状态，不要整段公开日志或响应体。
