@@ -300,7 +300,7 @@ Docker 约束：
 
 ### 安装方式
 
-第一版只保证不需要提权的产物：按用户安装、便携版、压缩包、`.app`。节点以普通用户运行，UAC 弹窗在安全桌面上，agent-desktop 不支持。需要提权的安装列入开放问题。
+支持安装需要提权的 `.msi` 与 `.pkg`。Windows 节点账户属于管理员组、节点仍以中完整性运行；部署时一次性设置 `ConsentPromptBehaviorAdmin=0`，Agent 通过 `exec` 使用 `Start-Process -Verb RunAs -Wait` 静默启动安装程序。Mac 节点账户属于 `admin` 组并配置 sudoers `NOPASSWD`，Agent 用 `sudo -n installer -pkg <pkg> -target /` 安装，不使用图形安装器。禁用 UAC 管理员同意提示和免密 sudo 都是以便利换安全，只用于自有设备。部署时仍需人工一次性授予辅助功能/屏幕录制权限，并设置 Windows UAC 策略或 Mac sudoers。
 
 ## 不在第一版
 
@@ -312,10 +312,12 @@ OIDC、Web 控制台、实时画面与人工接管、手机、网关高可用、
 2. **Windows：** 任务计划启动的节点能否在断开远程桌面后继续工作？社区报告断开后界面会被拆掉、截图全黑。需要实测虚拟机控制台会话与 RDP 两种情况。
 3. **WebBridge 多 profile：** 已实测解决，见下方实测记录。
 4. **agent-desktop headless 与 headed（部分有解，见内部 IM 桌面应用实测）：** 读取、导航、截图够用；该应用搜索框的文本输入 headless 和 headed 都失败。Windows 下 `type`、`right-click` 等 headless 被拒。用户决定以该应用验证后收口，文本输入遇到实际场景再处理。
-5. **需要提权的安装：** `.msi`、`.pkg` 通常要提权。是否支持节点账户预配置免提权，要看实测和安全影响。第一版不支持。
+5. **需要提权的安装（已解决）：** 支持 `.msi`、`.pkg`。Windows 节点账户加入管理员组但节点保持中完整性，部署时一次性设 `ConsentPromptBehaviorAdmin=0`，Agent 用 `Start-Process -Verb RunAs -Wait`；Mac 节点用户属于 `admin` 组并设置 sudoers `NOPASSWD`，Agent 用 `sudo -n installer -pkg <pkg> -target /`。系统授权和提权策略仍需部署时人工一次性配置，具体命令见部署文档。
 6. **Windows 上的 WebBridge：** skill 文档有 Windows 用法，需实测守护进程和扩展能否在虚拟机上稳定工作。不可用时，Windows 成功标准的浏览器部分降级，并另选适配器。
 7. **锁屏检测（已解决）：** 真机验证结论见「锁屏与在途输入（rc.8 / rc.9）」。WebBridge 的 `close_session` 已实测，结论见 E2。
 8. **开源时的 TLS：** 默认绑 tailnet IP，靠 WireGuard 加密。无 Tailscale 的用户需要反向代理，文档说明即可，还是内置？
+9. **macOS 隐私授权弹窗：** 待测系统设置中的隐私开关（如辅助功能）能否由 `desktop:cua` 自动拨动；另待测 macOS 15+ 屏幕录制周期性重新确认弹窗能否用同样方式处置。只处理由当前任务触发的弹窗。
+10. **UAC 挂起时的设备状态：** 后续改进应让设备状态给出明确原因，区分 UAC 安全桌面上的挂起与普通锁屏。
 
 ### 实测记录（2026-11-05，agent-desktop 1.0.2）
 
@@ -554,6 +556,17 @@ Mac 上桌面操作的结论（TextEdit，只代表这一个应用）：
 **在途调用超过 60 秒的超时路径（issue [#70](https://github.com/zlxlabs/agent-remote-use/issues/70)）：** 资源进入 `quarantined`，调用结果 `RESULT_UNKNOWN`，但 cua 守护进程（cua-driver 预启动的本机守护进程）会继续把字打完。解除隔离前须先在设备上确认输入已结束。
 
 **`delay_ms` 上限：** cua `type_text` 的 `delay_ms` 上限 200，只在逐键兜底路径生效；后台投递模式瞬间完成。
+
+### 提权与系统授权弹窗（2026-11-10）
+
+| 平台与条件 | 实测 | 结论 |
+|---|---|---|
+| Mac，`UserNotificationCenter` 显示隐私授权弹窗 | `desktop:cua` 通过 `list_windows` 指定进程 PID、`get_window_state` 读取 `elements`，对「允许」按钮执行 AXPress，两次均成功；原先阻塞的 `ls ~/Documents`、`ls ~/Downloads` 均返回 rc=0 | 该类弹窗可用 cua 处置，动作结果仍须回读确认；`agent-desktop` 的 `list-windows` 列不出此类窗口 |
+| Mac，sudoers 配置免密 | `sudo -n installer -pkg <pkg> -target /` 可用 | `.pkg` 可无人值守安装，不需要图形安装器的安全密码框 |
+| Windows，默认 UAC | 确认框在安全桌面，cua 窗口列表看不到、屏幕抓取失败；UAC 挂起期间网关把设备报为 `locked` | Agent 无法处置默认 UAC 提示，需设备上的人应答 |
+| Windows，设置 `ConsentPromptBehaviorAdmin=0` | `Start-Process cmd -Verb RunAs` 返回 exit 0；`whoami /groups` 含高完整性 SID `S-1-16-12288`，`consent.exe` 计数为 0；ego `run_script` 输出 `ego-ok` | 管理员节点账户下可由 Agent 无人值守启动高完整性进程，同时节点本身保持非提权运行 |
+
+系统设置中的隐私开关和 macOS 15+ 屏幕录制周期性重新确认尚未验证；UAC 挂起时设备状态给出明确原因列为后续改进。
 
 ## Success Criteria
 
