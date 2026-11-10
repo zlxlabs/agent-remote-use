@@ -49,8 +49,7 @@ cua-driver, WebBridge, ego), plugged in as adapters.
   unavailable.
 - OIDC/SSO, a web console, live screen viewing or human takeover, phones, gateway
   high-availability, VM snapshot rollback, session handover, fine-grained policy
-  engines, and privileged installers (`.msi` / `.pkg`) are all explicitly out of scope
-  for v1.
+  engines are explicitly out of scope for v1.
 
 ## Architecture
 
