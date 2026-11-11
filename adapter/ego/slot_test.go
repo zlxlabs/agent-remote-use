@@ -167,18 +167,24 @@ func TestSlotCallsSerializePerSlotAndInjectSpace(t *testing.T) {
 func TestSlotReleaseFinishesOnlyOwnSpaces(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
-		cleanFail bool
+		env       map[string]string
+		wantErr   string
+		wantUser  string
+		releaseL2 bool
 	}{
-		{name: "finishes only own spaces"},
-		{name: "finish failure isolates slot", cleanFail: true},
+		{name: "closes hosted pages then finish removes own space", releaseL2: true},
+		{name: "finish without closing pages leaves user space", env: map[string]string{"EGO_SKIP_PAGE_CLOSE": "1"}, wantErr: "still exists", wantUser: "aru-L1"},
+		{name: "close failure isolates slot", env: map[string]string{"EGO_CLOSE_FAIL": "1"}, wantErr: "close failed"},
+		{name: "finish failure isolates slot", env: map[string]string{"EGO_CLEAN_FAIL": "1"}, wantErr: "finish failed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a, dir, paths := newSlotsFixture(t, intp(2))
 			spaces := filepath.Join(dir, "spaces")
 			t.Setenv("EGO_FAKE_SPACES", spaces)
-			if tc.cleanFail {
-				t.Setenv("EGO_CLEAN_FAIL", "1")
+			for k, v := range tc.env {
+				t.Setenv(k, v)
 			}
+			seedUnrelatedUserSpace(t, spaces)
 			slots := OpenSlots(a)
 			slots[0].LeaseGranted("L1")
 			slots[1].LeaseGranted("L2")
@@ -186,30 +192,40 @@ func TestSlotReleaseFinishesOnlyOwnSpaces(t *testing.T) {
 			invokeScript(t, slots[1], "L2", "D-r2", "console.log('run')")
 			pid := fakeInstancePID(t, dir)
 			err := slots[0].CleanupSession("L1", "browser:ego:work#1")
-			if tc.cleanFail {
-				if err == nil || !proto.Is(err, proto.TOOL_UNAVAILABLE) {
-					t.Fatalf("cleanup failure error=%v, want TOOL_UNAVAILABLE", err)
+			got := readSpacesJSON(t, spaces)
+			if tc.wantErr != "" {
+				if err == nil || !proto.Is(err, proto.TOOL_UNAVAILABLE) || !contains(err.Error(), tc.wantErr) {
+					t.Fatalf("cleanup error=%v, want TOOL_UNAVAILABLE containing %q", err, tc.wantErr)
 				}
 				if a.current == nil {
 					t.Fatal("failed cleanup discarded the shared instance")
+				}
+				if spaceByName(got, "aru-L1") == nil || spaceByName(got, "aru-L2") == nil || spaceByName(got, "") == nil {
+					t.Fatalf("failed cleanup spaces=%v, want aru-L1, aru-L2, and empty-name user space", got)
+				}
+				if tc.wantUser != "" {
+					left := spaceByName(got, tc.wantUser)
+					if left == nil || left["ownership"] != "user" {
+						t.Fatalf("contrast C leftover=%v, want ownership=user", left)
+					}
 				}
 				return
 			}
 			if err != nil {
 				t.Fatal(err)
 			}
-			left := readTestFile(t, spaces)
-			if contains(left, "aru-L1") || !contains(left, "aru-L2") {
-				t.Fatalf("spaces after slot#1 release=%q", left)
+			if spaceByName(got, "aru-L1") != nil || spaceByName(got, "aru-L2") == nil || spaceByName(got, "") == nil {
+				t.Fatalf("spaces after slot#1 release=%v", got)
 			}
 			stdin := readTestFile(t, paths.cliStdin)
-			// 上游 ego-browser skill v2.2.0：finish() 必须 await 到 resolve 才算结束，
-			// 清理脚本必须是被 await 的结束调用。
-			if !contains(stdin, "listTaskSpaces()") || !contains(stdin, "await (await taskSpace(") || !contains(stdin, ".finish(") || !contains(stdin, "aru-L1") || contains(stdin, "aru-L2") {
+			if !contains(stdin, "listTaskSpaces()") || !contains(stdin, "space.pages()") || !contains(stdin, "p.close()") || !contains(stdin, "space.finish({ keep: [] })") || !contains(stdin, "aru-L1") || contains(stdin, "aru-L2") {
 				t.Fatalf("cleanup script stdin=%q", stdin)
 			}
 			if !processAlive(pid) {
 				t.Fatal("slot#1 release stopped the shared instance")
+			}
+			if !tc.releaseL2 {
+				return
 			}
 			if err := slots[1].CleanupSession("L2", "browser:ego:work#2"); err != nil {
 				t.Fatal(err)
@@ -217,6 +233,10 @@ func TestSlotReleaseFinishesOnlyOwnSpaces(t *testing.T) {
 			waitForProcessExit(t, pid)
 			if a.current != nil {
 				t.Fatal("final release left the instance registered")
+			}
+			got = readSpacesJSON(t, spaces)
+			if spaceByName(got, "aru-L2") != nil || spaceByName(got, "") == nil {
+				t.Fatalf("spaces after both releases=%v, want only empty-name user space", got)
 			}
 		})
 	}
@@ -276,6 +296,49 @@ func fakeInstancePID(t *testing.T, dir string) int {
 }
 
 func processAlive(pid int) bool { return syscall.Kill(pid, 0) == nil }
+
+func testdataJSON(t *testing.T, name string, dest any) {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join("testdata", name))
+	must(t, err)
+	must(t, json.Unmarshal(b, dest))
+}
+
+func seedUnrelatedUserSpace(t *testing.T, path string) {
+	t.Helper()
+	var recorded []map[string]any
+	testdataJSON(t, "list_task_spaces_recorded.json", &recorded)
+	var user map[string]any
+	for _, row := range recorded {
+		name, _ := row["name"].(string)
+		if name == "" {
+			user = row
+			break
+		}
+	}
+	if user == nil {
+		t.Fatal("recorded listTaskSpaces fixture missing empty-name user space")
+	}
+	b, err := json.Marshal([]map[string]any{user})
+	must(t, err)
+	must(t, os.WriteFile(path, append(b, '\n'), 0o600))
+}
+
+func readSpacesJSON(t *testing.T, path string) []map[string]any {
+	t.Helper()
+	var spaces []map[string]any
+	must(t, json.Unmarshal([]byte(readTestFile(t, path)), &spaces))
+	return spaces
+}
+
+func spaceByName(spaces []map[string]any, name string) map[string]any {
+	for _, s := range spaces {
+		if s["name"] == name {
+			return s
+		}
+	}
+	return nil
+}
 
 func waitForProcessExit(t *testing.T, pid int) {
 	t.Helper()
