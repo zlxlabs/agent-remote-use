@@ -1,10 +1,13 @@
 package gateway
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
+	"log"
 	"net/http"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -48,6 +51,43 @@ func TestRevalidateSkipsResourceWithPendingReclaimLease(t *testing.T) {
 		t.Fatal("automatic revalidation dispatched a resource with a pending reclaim lease")
 	default:
 	}
+}
+
+func TestReclaimOKFailedResourcesLogsFailure(t *testing.T) {
+	h := startGateway(t)
+	h.addDevice(t, "mac1")
+	setOnline(t, h, "mac1")
+	h.declareResources(t, "mac1", "browser:ego:work#1")
+	a := h.createAgent(t, "mac1:browser:ego:work#1")
+	leaseID := leaseIDFrom(t, acquireBody(t, h, a, map[string]any{
+		"device": "mac1", "resource": "browser:ego:work#1",
+	}, http.StatusOK))
+	if _, err := h.g.db.Exec(`UPDATE leases SET released_at = ?, reclaim_pending_at = ?, reclaim_reason = ? WHERE id = ?`,
+		h.g.clock.Now().Unix(), h.g.clock.Now().Unix(), proto.ReclaimRelease, leaseID); err != nil {
+		t.Fatal(err)
+	}
+	seedReclaimID(t, h, "mac1", "rcl_fail_log", "browser:ego:work#1")
+	var buf bytes.Buffer
+	log.SetOutput(&buf)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	failErr := "TOOL_UNAVAILABLE: ego task space cleanup failed: Error: task space aru-L1 still exists"
+	h.g.applyReclaimResult(proto.WSMessage{
+		Type: proto.WSReclaimResult, Op: proto.ReclaimRelease, LeaseID: leaseID,
+		Device: "mac1", Resources: []string{"browser:ego:work#1"},
+		FailedResources: []string{"browser:ego:work#1"},
+		Status:          proto.ReclaimOK, ReclaimID: "rcl_fail_log", Error: failErr,
+	})
+	got := buf.String()
+	if !strings.Contains(got, "reclaim failed resource=browser:ego:work#1") {
+		t.Fatalf("log=%q want failed resource name", got)
+	}
+	if !strings.Contains(got, "task space aru-L1 still exists") {
+		t.Fatalf("log=%q want cleanup error", got)
+	}
+	if strings.Contains(got, "reclaim ok reason="+proto.ReclaimRelease+"\n") {
+		t.Fatalf("log=%q still ends at reclaim ok without failed resources", got)
+	}
+	assertResourceQuarantined(t, h, "mac1", "browser:ego:work#1")
 }
 
 func TestReclaimClearAndRevalidateHonorFailedResources(t *testing.T) {
