@@ -2,11 +2,11 @@
 
 [English](deploy.md) · 简体中文
 
-aru 由常开网关、每台设备一个节点、Agent 侧客户端组成：网关负责认证、租约、转发、文件和审计；节点从已登录的桌面会话主动连网关，并调用本机的桌面工具或 WebBridge。
+aru 由网关、每台设备一个节点、Agent 侧客户端组成：网关负责认证、租约、转发、文件和审计；节点从已登录的桌面会话主动连网关，并调用本机的桌面工具或 WebBridge。典型路径是 Mac 上的 Agent 去远控 Windows 或另一台 Mac。24 小时常开仍用 Linux systemd。
 
 ## 前置条件
 
-- 一台持续在线的 Linux 网关主机，以及节点、Agent 都能到达的网络。推荐私有 overlay（如 Tailscale）：先配 ACL，只放行预期客户端访问网关端口，网关只听 overlay IP。没有 overlay 时必须在网关前面放 TLS 反向代理，且网关不能直接监听公网地址（见「网关」小节）。
+- 节点和 Agent 都能到达的网络。推荐私有 overlay（如 Tailscale）：先配 ACL，只放行预期客户端访问网关端口，网关只听 overlay IP。没有 overlay 时必须在网关前面放 TLS 反向代理，且网关不能直接监听公网地址。24 小时常开用一台持续在线的 Linux 主机（见「网关」）。交互式两机用跑 Agent 的那台 Mac 前台跑网关（见「短路径」）。
 - 待用设备已安装上游 `agent-desktop`（以及需要时的 WebBridge），并能保持登录桌面会话；节点不能作为系统服务或容器运行。Windows、macOS、Linux 都是受支持的节点平台；Linux 节点不探测锁屏和非交互会话，需保持图形会话登录且不锁屏。
 - 网关、节点、客户端使用同一 GitHub Release，成组升级；版本错配不受支持。到 [Releases](https://github.com/zlxlabs/agent-remote-use/releases) 取最新 pre-release，把下文 `<version>` 换成该版本号。
 - 从该 Release 下载单文件与附件。资产名为 `aru_<version>_<linux|darwin|windows>_<amd64|arm64>`（Windows 带 `.exe`），共六种，另有 `SHA256SUMS`。`aru version` 输出单行 `aru <version> protocol <ProtocolVersion>`，未注入时为 `aru dev protocol <ProtocolVersion>`。
@@ -35,7 +35,7 @@ packaging/linux/aru-gateway.service
 
 ## 网关：常开 Linux 单文件 + systemd
 
-以下为唯一的网关部署流程。数据目录用本地磁盘（SQLite WAL 不支持网络文件系统）。systemd 模板是 Release 附件 `aru-gateway.service`。先用 SHA256SUMS 校验所选单文件，再安装：
+以下是 24 小时常开的推荐网关部署。Mac 前台短路径见 [短路径：Mac 控 Windows 或另一台 Mac](#短路径mac-控-windows-或另一台-mac)。数据目录用本地磁盘（SQLite WAL 不支持网络文件系统）。systemd 模板是 Release 附件 `aru-gateway.service`。先用 SHA256SUMS 校验所选单文件，再安装：
 
 ```bash
 set -o pipefail
@@ -88,6 +88,46 @@ server {
 Caddy 对 WebSocket 默认升级，等价写法：`aru.example.com { reverse_proxy 127.0.0.1:8080 }`。
 
 Docker 仅支持 Linux 宿主且只绑定 overlay 或回环地址；示例见 [`deploy/docker-compose.example.yml`](../deploy/docker-compose.example.yml)。
+
+## 短路径：Mac 控 Windows 或另一台 Mac
+
+在跑 Agent 的那台 Mac 上前台执行 `gateway run`，即可远控 Windows 或另一台 Mac。没有 `aru gateway install`。保持终端开着；合盖挂起不会走启动时停机顺延，跨过到期的租约会丢。不要把 `127.0.0.1` 交给远程节点当网关地址。Agent 令牌留在 Mac。在同一台 Mac 上借本机桌面允许，但不作为推荐默认：重启、合盖或 Agent 操作都会让网关和节点一起停。
+
+在 Mac 上，于 Release 下载目录执行：
+
+```bash
+VERSION=<version>; ARCH=arm64 # Intel 改为 amd64
+ASSET="aru_${VERSION}_darwin_${ARCH}"
+grep -F "  ${ASSET}" SHA256SUMS | shasum -a 256 --check -
+chmod +x "$ASSET"
+DATA="$HOME/Library/Application Support/aru/gateway"
+mkdir -p "$DATA"
+./"$ASSET" gateway init --data-dir "$DATA"
+# 打印一次管理员令牌，并写入 "$DATA/admin.token"（权限 0600）
+./"$ASSET" gateway run --listen '<mac-overlay-ip>:8080' --data-dir "$DATA"
+```
+
+在 Mac 的另一个终端、同一下载目录里注册远程设备，Agent 令牌留在本机：
+
+```bash
+VERSION=<version>; ARCH=arm64 # Intel 改为 amd64
+ASSET="aru_${VERSION}_darwin_${ARCH}"
+export ARU_GATEWAY='http://<mac-overlay-ip>:8080'
+export ARU_TOKEN="$(< "$HOME/Library/Application Support/aru/gateway/admin.token")"
+umask 077
+mkdir -p "$HOME/.config/aru"
+./"$ASSET" admin device add --name win1 --platform windows > "$HOME/.config/aru/win1-node.json"
+./"$ASSET" admin token create --kind agent --user agent-a \
+  --resources win1:desktop:agent-desktop > "$HOME/.config/aru/win1-agent.json"
+```
+
+只把节点令牌交给 Windows（不要交 Agent 令牌）。然后在 Windows 上用 Release 附件 `install-node.ps1`：
+
+```powershell
+.\install-node.ps1 -Gateway 'http://<mac-overlay-ip>:8080' -Device win1 -TokenFile 'C:\secure\node-token.txt' -AgentDesktopExe 'C:\tools\agent-desktop-win32-x64.exe' -AruExe aru_<version>_windows_<arch>.exe
+```
+
+另一台 Mac 做节点时，注册 `--platform darwin`，按 [Mac 节点](#mac-节点) 操作，网关 URL 写成 `http://<mac-overlay-ip>:8080`。24 小时常开仍走 [Linux systemd](#网关常开-linux-单文件--systemd)。
 
 ## 建设备和令牌
 
