@@ -3,10 +3,10 @@
 **Status:** alpha / pre-release · **License:** [Apache-2.0](LICENSE) · **[中文说明](README.zh-CN.md)**
 
 `aru` is a thin gateway that lets several AI agents share a few real Windows, macOS,
-and Linux machines safely. Agents borrow a device through a lease, drive its desktop or logged-in
-browser profiles, exchange files, and return it — and every step is authenticated and
-auditable. "Verified on a real Windows box" stops being a verbal claim and becomes
-evidence you can check.
+and Linux machines safely. Agents borrow a device through a lease, drive its desktop
+or logged-in browser profiles, exchange files, and return it — and every step is
+authenticated and auditable. "Verified on a real Windows box" stops being a verbal
+claim and becomes evidence you can check.
 
 ## Why
 
@@ -45,8 +45,9 @@ cua-driver, WebBridge, ego), plugged in as adapters.
 
 - Public-internet exposure.
 - Headless machines: nodes must run inside a logged-in, unlocked desktop session.
-  On Windows/macOS a locked screen reports the device unavailable. The Linux node does
-  not detect lock/non-interactive sessions, so keep Linux devices logged in and unlocked.
+  Devices need auto-login and must not auto-lock; on Windows/macOS a locked screen
+  reports the device unavailable, while the Linux node does not detect
+  lock/non-interactive sessions.
 - OIDC/SSO, a web console, live screen viewing or human takeover, phones, gateway
   high-availability, VM snapshot rollback, session handover, fine-grained policy
   engines are explicitly out of scope for v1.
@@ -180,11 +181,10 @@ shown once — save them before moving on.
 
 A real setup adds an always-on Linux gateway (systemd), one node per device inside the
 logged-in desktop session (macOS LaunchAgent / Windows Task Scheduler; on Linux, the
-logged-in graphical session), signed macOS
-binaries, upstream tools per device, and per-agent tokens with narrow resource
-whitelists. Gateway, node, and client must use the same Release and are upgraded as a
-group; mismatched versions are unsupported. Windows nodes are installed by a PowerShell
-script into the logged-in user's scheduled task:
+logged-in graphical session), signed macOS binaries, upstream tools per device, and
+per-agent tokens with narrow resource whitelists. Gateway, node, and client must use the
+same Release and are upgraded as a group; mismatched versions are unsupported. Windows
+nodes are installed by a PowerShell script into the logged-in user's scheduled task:
 `.\install-node.ps1 -Gateway http://<gateway-ip>:8080 -Device win1 -TokenFile <token-file> -AgentDesktopExe <agent-desktop.exe> -AruExe aru_<version>_windows_<arch>.exe`
 (add `-AllowExec` only if agents should run commands). Clients that cannot run a CLI
 can attach via stdio MCP (`aru mcp`); see
