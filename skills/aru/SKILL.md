@@ -1,6 +1,6 @@
 ---
 name: aru
-description: 只在任务必须用到真实设备时使用 aru CLI：设备上的桌面应用、设备上才有的登录态或文件、在真实 Windows/Mac 上安装并验证程序。能用官方 CLI、API、curl 或本机工具完成时不要用 aru。
+description: 只在任务必须用到真实设备时使用 aru CLI：设备上的桌面应用、设备上才有的登录态或文件、在真实 Windows/Mac/Linux 上安装并验证程序。能用官方 CLI、API、curl 或本机工具完成时不要用 aru。
 ---
 
 # aru Agent 使用说明

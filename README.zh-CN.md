@@ -2,7 +2,7 @@
 
 **状态：** alpha / 预发布 · **许可证：** [Apache-2.0](LICENSE) · **[English](README.md)**
 
-`aru` 是一个薄网关，让多个 AI Agent 安全共用少量真实的 Windows 和 macOS 设备。
+`aru` 是一个薄网关，让多个 AI Agent 安全共用少量真实的 Windows、macOS 和 Linux 设备。
 Agent 通过租约借用设备，操作它的桌面或已登录的浏览器 profile，传输文件，然后归还——
 每一步都有认证、可审计。「在真实 Windows 上验证过」从一句口头话变成一份能核查的证据。
 
@@ -28,7 +28,7 @@ computer use 与 browser use 上游工具出于安全考虑只听 `127.0.0.1`，
 
 **适合：**
 
-- 你的 Agent（CLI 或 MCP 客户端）需要真实的 Windows/macOS 桌面和已登录浏览器
+- 你的 Agent（CLI 或 MCP 客户端）需要真实的 Windows/macOS/Linux 桌面和已登录浏览器
   profile，而且多个 Agent 共用少量机器。
 - 全部流量都在 Tailscale 这类私有overlay网络内。网关只讲明文 HTTP、不内置 TLS，
   定位是放在有 ACL 约束的可信网络里，不面向公网。
@@ -36,8 +36,8 @@ computer use 与 browser use 上游工具出于安全考虑只听 `127.0.0.1`，
 **不适合（第一版）：**
 
 - 面向公网暴露。
-- 无头机器：节点必须跑在已登录、未锁屏的桌面会话里。设备要保持自动登录、
-  不自动锁屏；锁屏会把设备报为不可用。
+- 无头机器：节点必须跑在已登录、未锁屏的桌面会话里。设备要保持自动登录、不自动锁屏；
+  Windows/macOS 锁屏会把设备报为不可用，而 Linux 节点不探测锁屏和非交互会话。
 - OIDC/SSO、Web 控制台、实时画面与人工接管、手机、网关高可用、虚拟机快照回滚、
   现场交接、细粒度策略引擎都明确不在第一版范围。
 
@@ -93,8 +93,8 @@ macOS 与 Windows 机器上实测；每个预发布版本的细节见
 ## 快速试用：不需要真实设备
 
 用内置回显适配器，在一台机器上跑通完整闭环——申请、调用、归还。
-全程不涉及桌面、浏览器或任何上游工具。下面的 `--platform linux` 节点只用于
-echo 演示，Linux 不是受支持的桌面节点。
+全程不涉及桌面、浏览器或任何上游工具。下面的 `--platform linux` 节点只是
+echo 演示用的标签，不涉及真实桌面节点。
 
 构建当前宿主平台的二进制（宿主机不需要 Go 工具链）。Docker 里传入宿主的
 `GOOS`/`GOARCH`；本机已有 Go 1.25 时直接
@@ -161,7 +161,8 @@ Ctrl-C 停掉网关和节点；`rm -rf "$HOME/aru-demo"` 清理现场。令牌�
 ## 真实部署
 
 真实环境要加一台常开的 Linux 网关（systemd）、每台设备一个跑在已登录桌面会话里的
-节点（macOS LaunchAgent / Windows 任务计划）、macOS 二进制签名、设备本地的上游工具，
+节点（macOS LaunchAgent / Windows 任务计划；Linux 跑在已登录图形会话里）、macOS 二进制签名、
+设备本地的上游工具，
 以及按资源白名单精确限权的 Agent 令牌。网关、节点、客户端使用同一 Release，成组升级；
 版本错配不受支持。Windows 节点由 PowerShell 脚本装入当前登录用户的计划任务：
 `.\install-node.ps1 -Gateway http://<gateway-ip>:8080 -Device win1 -TokenFile <token-file> -AgentDesktopExe <agent-desktop.exe> -AruExe aru_<version>_windows_<arch>.exe`
