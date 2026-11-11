@@ -18,6 +18,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	egodecl "github.com/zlxlabs/agent-remote-use/adapter/ego/decl"
 	exectree "github.com/zlxlabs/agent-remote-use/adapter/exec"
@@ -33,6 +34,7 @@ const (
 	closeTimeout     = 5 * time.Second
 	cliWaitDelay     = 250 * time.Millisecond
 	resourcePrefix   = "browser:ego:"
+	cleanupStderrMax = 512
 )
 
 type Profile struct {
@@ -578,22 +580,50 @@ func (a *Adapter) CleanupSession(leaseID, resource string) error {
 	return proto.NewError(proto.BAD_REQUEST, "ego cleanup resource does not match profile")
 }
 
-// finishLeaseSpaces ends every task space named aru-<leaseID>… and fails unless none is left.
+// finishLeaseSpaces closes hosted pages of every task space named aru-<leaseID>,
+// then finish({keep:[]}), and fails unless the name is gone from the list.
 func (a *Adapter) finishLeaseSpaces(leaseID string) error {
 	script := "const prefix = " + strconvQuote("aru-"+leaseID) + ";\n" +
-		"for (const s of await listTaskSpaces()) { const n = (s && typeof s === 'object') ? s.name : s;\n" +
-		"  if (typeof n === 'string' && n.startsWith(prefix)) { await (await taskSpace(n)).finish({ keep: [] }); } }\n" +
-		"for (const s of await listTaskSpaces()) { const n = (s && typeof s === 'object') ? s.name : s;\n" +
-		"  if (typeof n === 'string' && n.startsWith(prefix)) { throw new Error('task space ' + n + ' still exists'); } }\n"
+		"for (const s of await listTaskSpaces()) {\n" +
+		"  const n = (s && typeof s === 'object') ? s.name : s;\n" +
+		"  if (typeof n === 'string' && n.startsWith(prefix)) {\n" +
+		"    const space = await taskSpace(n);\n" +
+		"    for (const p of await space.pages()) { await p.close(); }\n" +
+		"    await space.finish({ keep: [] });\n" +
+		"  }\n" +
+		"}\n" +
+		"for (const s of await listTaskSpaces()) {\n" +
+		"  const n = (s && typeof s === 'object') ? s.name : s;\n" +
+		"  if (typeof n === 'string' && n.startsWith(prefix)) {\n" +
+		"    throw new Error('task space ' + n + ' still exists');\n" +
+		"  }\n" +
+		"}\n"
 	ctx, cancel := context.WithTimeout(context.Background(), closeTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, a.cfg.Profile.CLI, "--ego-server-name=aru-"+a.cfg.Profile.Name, "nodejs")
 	cmd.WaitDelay = cliWaitDelay
 	cmd.Stdin = strings.NewReader(script)
+	var stdout, stderr boundedBuffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	if err := cmd.Run(); err != nil {
-		return proto.NewError(proto.TOOL_UNAVAILABLE, "ego task space cleanup failed")
+		return proto.NewError(proto.TOOL_UNAVAILABLE, cleanupFailedMessage(stderr.String()))
 	}
 	return nil
+}
+
+func cleanupFailedMessage(stderr string) string {
+	msg := "ego task space cleanup failed"
+	s := strings.TrimSpace(stderr)
+	if s == "" {
+		return msg
+	}
+	if len(s) > cleanupStderrMax {
+		s = s[:cleanupStderrMax]
+		for len(s) > 0 && !utf8.ValidString(s) {
+			s = s[:len(s)-1]
+		}
+	}
+	return msg + ": " + s
 }
 
 func (a *Adapter) cleanupSlot(i int, leaseID string) error {
