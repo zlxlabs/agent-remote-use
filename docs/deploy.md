@@ -39,6 +39,7 @@ dist/*
 packaging/windows/install-node.ps1
 packaging/macos/aru-node.zsh
 packaging/macos/com.zlxlabs.aru-node.plist
+packaging/macos/com.zlxlabs.aru-gateway.plist
 packaging/macos/aru-signing.zsh
 packaging/linux/aru-gateway.service
 ```
@@ -138,9 +139,10 @@ example.
 ## Short path: Mac controlling Windows or another Mac
 
 Foreground `gateway run` on the Mac that hosts the Agent is enough to drive a Windows
-PC or another Mac. There is no `aru gateway install`. Keep the terminal open; closing
-the lid suspends the process without the startup downtime extension, so leases that
-pass their expiry during sleep are lost. Do not give the remote node `127.0.0.1` as
+PC or another Mac. There is no `aru gateway install`. Keep the terminal open, or load
+the [user-level LaunchAgent](#mac-gateway-user-level-launchagent) so the gateway
+survives closing the terminal. Closing the lid still suspends the process without the
+startup downtime extension, so leases that pass their expiry during sleep are lost. Do not give the remote node `127.0.0.1` as
 the gateway address. Agent tokens stay on the Mac. Borrowing this Mac's own desktop is
 allowed but not the recommended default: a reboot, a closed lid, or an Agent action
 on that machine takes the gateway and the node down together.
@@ -184,6 +186,47 @@ Release attachment `install-node.ps1`:
 For another Mac as the node, register `--platform darwin` and follow [Mac node](#mac-node),
 setting the gateway URL to `http://<mac-overlay-ip>:8080`. 24-hour always-on still
 uses [Linux systemd](#gateway-always-on-linux-single-binary-with-systemd).
+
+## Mac gateway: user-level LaunchAgent
+
+A user-level LaunchAgent keeps the gateway running after you close the terminal.
+There is no `aru gateway install`; replace the placeholders by hand and load with
+`launchctl bootstrap`. Closing the lid still suspends the process without the
+startup downtime extension, so leases that pass their expiry during sleep are
+lost. 24-hour always-on still uses
+[Linux systemd](#gateway-always-on-linux-single-binary-with-systemd).
+
+The template is the Release attachment `com.zlxlabs.aru-gateway.plist`. It starts
+`aru gateway run` directly (no zsh wrapper; the gateway has no TCC) and contains
+no tokens. Put the binary and the data directory under
+`$HOME/Library/Application Support/aru/`, not Desktop or Documents.
+
+On the Mac, from the Release download directory:
+
+```bash
+VERSION=<version>; ARCH=arm64 # Intel: amd64
+ASSET="aru_${VERSION}_darwin_${ARCH}"
+grep -F "  ${ASSET}" SHA256SUMS | shasum -a 256 --check -
+DATA="$HOME/Library/Application Support/aru/gateway"
+BIN="$HOME/Library/Application Support/aru/bin"
+mkdir -p "$DATA" "$BIN" "$HOME/Library/LaunchAgents"
+install -m 0755 "$ASSET" "$BIN/aru"
+"$BIN/aru" gateway init --data-dir "$DATA"
+# prints the admin token once and writes "$DATA/admin.token" (0600)
+install -m 0600 com.zlxlabs.aru-gateway.plist "$HOME/Library/LaunchAgents/com.zlxlabs.aru-gateway.plist"
+```
+
+In the plist, replace `__ARU_BIN__` with `$BIN/aru`, `__ARU_LISTEN__` with the
+overlay listen address (`<mac-overlay-ip>:8080`, or `127.0.0.1:8080` behind a
+TLS reverse proxy), and `__ARU_DATA_DIR__` with `$DATA`. Keep the plist readable
+by the current user only. Load it in the current user's logged-in desktop
+session:
+
+```sh
+launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.zlxlabs.aru-gateway.plist"
+```
+
+To stop: `launchctl bootout "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.zlxlabs.aru-gateway.plist"`.
 
 ## Devices and tokens
 

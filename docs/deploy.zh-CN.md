@@ -18,6 +18,7 @@ dist/*
 packaging/windows/install-node.ps1
 packaging/macos/aru-node.zsh
 packaging/macos/com.zlxlabs.aru-node.plist
+packaging/macos/com.zlxlabs.aru-gateway.plist
 packaging/macos/aru-signing.zsh
 packaging/linux/aru-gateway.service
 ```
@@ -91,7 +92,7 @@ Docker 仅支持 Linux 宿主且只绑定 overlay 或回环地址；示例见 [`
 
 ## 短路径：Mac 控 Windows 或另一台 Mac
 
-在跑 Agent 的那台 Mac 上前台执行 `gateway run`，即可远控 Windows 或另一台 Mac。没有 `aru gateway install`。保持终端开着；合盖挂起不会走启动时停机顺延，跨过到期的租约会丢。不要把 `127.0.0.1` 交给远程节点当网关地址。Agent 令牌留在 Mac。在同一台 Mac 上借本机桌面允许，但不作为推荐默认：重启、合盖或 Agent 操作都会让网关和节点一起停。
+在跑 Agent 的那台 Mac 上前台执行 `gateway run`，即可远控 Windows 或另一台 Mac。没有 `aru gateway install`。保持终端开着，或按 [Mac 网关用户级常驻](#mac-网关用户级常驻) 加载 LaunchAgent，关终端后网关仍在。合盖挂起不会走启动时停机顺延，跨过到期的租约会丢。不要把 `127.0.0.1` 交给远程节点当网关地址。Agent 令牌留在 Mac。在同一台 Mac 上借本机桌面允许，但不作为推荐默认：重启、合盖或 Agent 操作都会让网关和节点一起停。
 
 在 Mac 上，于 Release 下载目录执行：
 
@@ -128,6 +129,35 @@ mkdir -p "$HOME/.config/aru"
 ```
 
 另一台 Mac 做节点时，注册 `--platform darwin`，按 [Mac 节点](#mac-节点) 操作，网关 URL 写成 `http://<mac-overlay-ip>:8080`。24 小时常开仍走 [Linux systemd](#网关常开-linux-单文件--systemd)。
+
+## Mac 网关用户级常驻
+
+用户级 LaunchAgent 让网关在关掉终端后继续跑。没有 `aru gateway install`；手工替换占位符后用 `launchctl bootstrap` 加载。合盖挂起不会走启动时停机顺延，跨过到期的租约会丢。24 小时常开仍走 [Linux systemd](#网关常开-linux-单文件--systemd)。
+
+模板是 Release 附件 `com.zlxlabs.aru-gateway.plist`。它直接启动 `aru gateway run`（不经 zsh；网关无 TCC），且不含令牌。二进制和数据目录放在 `$HOME/Library/Application Support/aru/` 下，不要放 Desktop 或 Documents。
+
+在 Mac 上，于 Release 下载目录执行：
+
+```bash
+VERSION=<version>; ARCH=arm64 # Intel 改为 amd64
+ASSET="aru_${VERSION}_darwin_${ARCH}"
+grep -F "  ${ASSET}" SHA256SUMS | shasum -a 256 --check -
+DATA="$HOME/Library/Application Support/aru/gateway"
+BIN="$HOME/Library/Application Support/aru/bin"
+mkdir -p "$DATA" "$BIN" "$HOME/Library/LaunchAgents"
+install -m 0755 "$ASSET" "$BIN/aru"
+"$BIN/aru" gateway init --data-dir "$DATA"
+# 打印一次管理员令牌，并写入 "$DATA/admin.token"（权限 0600）
+install -m 0600 com.zlxlabs.aru-gateway.plist "$HOME/Library/LaunchAgents/com.zlxlabs.aru-gateway.plist"
+```
+
+在 plist 中把 `__ARU_BIN__` 换成 `$BIN/aru`，把 `__ARU_LISTEN__` 换成 overlay 监听地址（`<mac-overlay-ip>:8080`，走 TLS 反代时写成 `127.0.0.1:8080`），把 `__ARU_DATA_DIR__` 换成 `$DATA`，并限制 plist 仅当前用户可读。当前登录用户的桌面会话加载 LaunchAgent：
+
+```sh
+launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.zlxlabs.aru-gateway.plist"
+```
+
+停止：`launchctl bootout "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.zlxlabs.aru-gateway.plist"`。
 
 ## 建设备和令牌
 
