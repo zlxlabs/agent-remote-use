@@ -2,19 +2,21 @@
 
 English · [简体中文](deploy.zh-CN.md)
 
-`aru` consists of an always-on gateway, one node per device, and a client on the agent
-side: the gateway handles authentication, leases, forwarding, files, and audit; nodes
-dial out to the gateway from a logged-in desktop session and drive the desktop tool or
-WebBridge on their machine.
+`aru` consists of a gateway, one node per device, and a client on the agent side: the
+gateway handles authentication, leases, forwarding, files, and audit; nodes dial out
+to the gateway from a logged-in desktop session and drive the desktop tool or
+WebBridge on their machine. Typical path: Agent on a Mac, node on Windows or another
+Mac. 24-hour always-on still uses Linux systemd.
 
 ## Prerequisites
 
-- One always-on Linux gateway host, on a network reachable by both nodes and agents. A
-  private overlay (such as Tailscale) is recommended: configure the ACL first so only
-  expected clients can reach the gateway port, and have the gateway listen on the
-  overlay IP only. Without an overlay you must put a TLS reverse proxy in front of the
-  gateway, and the gateway must not bind a public address directly (see the "Gateway"
-  section below).
+- A network reachable by both nodes and agents. A private overlay (such as Tailscale)
+  is recommended: configure the ACL first so only expected clients can reach the
+  gateway port, and have the gateway listen on the overlay IP only. Without an overlay
+  you must put a TLS reverse proxy in front of the gateway, and the gateway must not
+  bind a public address directly. 24-hour use: one always-on Linux host (see
+  "Gateway"). Interactive two-machine use: the Mac that hosts the Agent can run the
+  gateway in the foreground (see "Short path").
 - Devices to be used have the upstream `agent-desktop` installed (plus WebBridge when
   needed) and stay logged into a desktop session; a node cannot run as a system service
   or in a container. Windows, macOS, and Linux are all supported node platforms; the
@@ -57,10 +59,11 @@ source-tree paths.
 
 ## Gateway: always-on Linux single binary with systemd
 
-The following is the only supported gateway deployment. Keep the data directory on
-local disk (SQLite WAL does not work on network file systems). The systemd template is
-the Release attachment `aru-gateway.service`. Verify the chosen single binary against
-`SHA256SUMS` before installing:
+The following is the recommended 24-hour gateway deployment. A Mac foreground short
+path is documented in [Short path: Mac controlling Windows or another Mac](#short-path-mac-controlling-windows-or-another-mac).
+Keep the data directory on local disk (SQLite WAL does not work on network file
+systems). The systemd template is the Release attachment `aru-gateway.service`. Verify
+the chosen single binary against `SHA256SUMS` before installing:
 
 ```bash
 set -o pipefail
@@ -131,6 +134,56 @@ Caddy upgrades WebSockets by default; the equivalent config is
 Docker is supported on Linux hosts only and binds only overlay or loopback addresses;
 see [`deploy/docker-compose.example.yml`](../deploy/docker-compose.example.yml) for an
 example.
+
+## Short path: Mac controlling Windows or another Mac
+
+Foreground `gateway run` on the Mac that hosts the Agent is enough to drive a Windows
+PC or another Mac. There is no `aru gateway install`. Keep the terminal open; closing
+the lid suspends the process without the startup downtime extension, so leases that
+pass their expiry during sleep are lost. Do not give the remote node `127.0.0.1` as
+the gateway address. Agent tokens stay on the Mac. Borrowing this Mac's own desktop is
+allowed but not the recommended default: a reboot, a closed lid, or an Agent action
+on that machine takes the gateway and the node down together.
+
+On the Mac, from the Release download directory:
+
+```bash
+VERSION=<version>; ARCH=arm64 # Intel: amd64
+ASSET="aru_${VERSION}_darwin_${ARCH}"
+grep -F "  ${ASSET}" SHA256SUMS | shasum -a 256 --check -
+chmod +x "$ASSET"
+DATA="$HOME/Library/Application Support/aru/gateway"
+mkdir -p "$DATA"
+./"$ASSET" gateway init --data-dir "$DATA"
+# prints the admin token once and writes "$DATA/admin.token" (0600)
+./"$ASSET" gateway run --listen '<mac-overlay-ip>:8080' --data-dir "$DATA"
+```
+
+In another Mac terminal, from the same download directory, register the remote
+device and keep the agent token here:
+
+```bash
+VERSION=<version>; ARCH=arm64 # Intel: amd64
+ASSET="aru_${VERSION}_darwin_${ARCH}"
+export ARU_GATEWAY='http://<mac-overlay-ip>:8080'
+export ARU_TOKEN="$(< "$HOME/Library/Application Support/aru/gateway/admin.token")"
+umask 077
+mkdir -p "$HOME/.config/aru"
+./"$ASSET" admin device add --name win1 --platform windows > "$HOME/.config/aru/win1-node.json"
+./"$ASSET" admin token create --kind agent --user agent-a \
+  --resources win1:desktop:agent-desktop > "$HOME/.config/aru/win1-agent.json"
+```
+
+Hand only the node token to Windows (not the agent token). Then on Windows, with the
+Release attachment `install-node.ps1`:
+
+```powershell
+.\install-node.ps1 -Gateway 'http://<mac-overlay-ip>:8080' -Device win1 -TokenFile 'C:\secure\node-token.txt' -AgentDesktopExe 'C:\tools\agent-desktop-win32-x64.exe' -AruExe aru_<version>_windows_<arch>.exe
+```
+
+For another Mac as the node, register `--platform darwin` and follow [Mac node](#mac-node),
+setting the gateway URL to `http://<mac-overlay-ip>:8080`. 24-hour always-on still
+uses [Linux systemd](#gateway-always-on-linux-single-binary-with-systemd).
 
 ## Devices and tokens
 
