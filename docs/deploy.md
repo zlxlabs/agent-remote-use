@@ -17,7 +17,9 @@ WebBridge on their machine.
   section below).
 - Devices to be used have the upstream `agent-desktop` installed (plus WebBridge when
   needed) and stay logged into a desktop session; a node cannot run as a system service
-  or in a container. Linux is not a supported desktop node.
+  or in a container. Windows, macOS, and Linux are all supported node platforms; the
+  Linux node does not detect lock/non-interactive sessions, so keep Linux devices
+  logged into the graphical session.
 - Gateway, nodes, and clients use the same GitHub Release and upgrade as a group;
   version mismatch is unsupported. Grab the latest pre-release from
   [Releases](https://github.com/zlxlabs/agent-remote-use/releases) and replace

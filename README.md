@@ -2,8 +2,8 @@
 
 **Status:** alpha / pre-release · **License:** [Apache-2.0](LICENSE) · **[中文说明](README.zh-CN.md)**
 
-`aru` is a thin gateway that lets several AI agents share a few real Windows and macOS
-machines safely. Agents borrow a device through a lease, drive its desktop or logged-in
+`aru` is a thin gateway that lets several AI agents share a few real Windows, macOS,
+and Linux machines safely. Agents borrow a device through a lease, drive its desktop or logged-in
 browser profiles, exchange files, and return it — and every step is authenticated and
 auditable. "Verified on a real Windows box" stops being a verbal claim and becomes
 evidence you can check.
@@ -35,7 +35,7 @@ cua-driver, WebBridge, ego), plugged in as adapters.
 
 **Fits:**
 
-- Your agents (CLI or MCP clients) need real Windows/macOS desktops and logged-in
+- Your agents (CLI or MCP clients) need real Windows/macOS/Linux desktops and logged-in
   browser profiles, and several of them share a handful of machines.
 - Everything lives in a private overlay network such as Tailscale. The gateway speaks
   plain HTTP and has no built-in TLS; it is meant to sit inside a trusted network with
@@ -45,8 +45,8 @@ cua-driver, WebBridge, ego), plugged in as adapters.
 
 - Public-internet exposure.
 - Headless machines: nodes must run inside a logged-in, unlocked desktop session.
-  Devices need auto-login and must not auto-lock; a locked screen reports the device
-  unavailable.
+  On Windows/macOS a locked screen reports the device unavailable. The Linux node does
+  not detect lock/non-interactive sessions, so keep Linux devices logged in and unlocked.
 - OIDC/SSO, a web console, live screen viewing or human takeover, phones, gateway
   high-availability, VM snapshot rollback, session handover, fine-grained policy
   engines are explicitly out of scope for v1.
@@ -111,8 +111,8 @@ build for linux/darwin/windows on amd64/arm64.
 
 You can run the whole loop — lease, call, release — on one machine with the
 built-in echo adapter. No desktop, browser, or upstream tool involved.
-The `--platform linux` device below is for this echo demo only; Linux is not a
-supported desktop node.
+The `--platform linux` device below is just a label for this echo demo; no real desktop
+node is involved.
 
 Build a binary for the current host (no local Go needed). Pass the host OS/arch
 into Docker; if the host already has Go 1.25, run `CGO_ENABLED=0 go build -o aru ./cmd/aru`
@@ -179,7 +179,8 @@ shown once — save them before moving on.
 ## Real deployment
 
 A real setup adds an always-on Linux gateway (systemd), one node per device inside the
-logged-in desktop session (macOS LaunchAgent / Windows Task Scheduler), signed macOS
+logged-in desktop session (macOS LaunchAgent / Windows Task Scheduler; on Linux, the
+logged-in graphical session), signed macOS
 binaries, upstream tools per device, and per-agent tokens with narrow resource
 whitelists. Gateway, node, and client must use the same Release and are upgraded as a
 group; mismatched versions are unsupported. Windows nodes are installed by a PowerShell

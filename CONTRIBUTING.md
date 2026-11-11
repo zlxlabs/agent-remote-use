@@ -6,7 +6,7 @@ tooling, process, and conventions used in this repository.
 ## Project overview
 
 `aru` is a thin gateway that lets multiple agents safely share real
-Windows and macOS devices over a private network. One Go binary
+Windows, macOS, and Linux devices over a private network. One Go binary
 (`cmd/aru`) provides three run modes: `gateway`, `node`, and `client`
 commands. It handles authentication, leases, forwarding, file
 transfer, and audit only; desktop and browser actions are performed by
