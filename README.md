@@ -35,6 +35,8 @@ cua-driver, WebBridge, ego), plugged in as adapters.
 
 **Fits:**
 
+- Typical path: the Agent runs on a Mac and remotely drives a Windows PC or another
+  Mac. You do not install `aru` on a computer that is only used locally.
 - Your agents (CLI or MCP clients) need real Windows/macOS/Linux desktops and logged-in
   browser profiles, and several of them share a handful of machines.
 - Everything lives in a private overlay network such as Tailscale. The gateway speaks
@@ -43,6 +45,8 @@ cua-driver, WebBridge, ego), plugged in as adapters.
 
 **Does not fit (first version):**
 
+- A single local computer: the Agent and the desktop already share loopback; do not
+  install `aru`.
 - Public-internet exposure.
 - Headless machines: nodes must run inside a logged-in, unlocked desktop session.
   Devices need auto-login and must not auto-lock; on Windows/macOS a locked screen
@@ -179,18 +183,26 @@ shown once — save them before moving on.
 
 ## Real deployment
 
-A real setup adds an always-on Linux gateway (systemd), one node per device inside the
-logged-in desktop session (macOS LaunchAgent / Windows Task Scheduler; on Linux, the
-logged-in graphical session), signed macOS binaries, upstream tools per device, and
-per-agent tokens with narrow resource whitelists. Gateway, node, and client must use the
-same Release and are upgraded as a group; mismatched versions are unsupported. Windows
-nodes are installed by a PowerShell script into the logged-in user's scheduled task:
-`.\install-node.ps1 -Gateway http://<gateway-ip>:8080 -Device win1 -TokenFile <token-file> -AgentDesktopExe <agent-desktop.exe> -AruExe aru_<version>_windows_<arch>.exe`
+Typical two-machine path: run the gateway in the foreground on the Mac that hosts the
+Agent (`aru gateway init` / `gateway run`), and put the node on Windows
+(`install-node.ps1`) or another Mac. The gateway listens on the overlay address — never
+give the remote node `127.0.0.1`. Agent tokens stay on the Mac. Closing the Mac lid
+suspends the gateway without the startup downtime extension, so leases that pass their
+expiry during sleep are lost. Borrowing the local desktop on that same Mac is allowed
+but not the recommended default: a reboot, a closed lid, or an Agent action on that
+machine takes the gateway and the node down together.
+
+24-hour always-on still uses a Linux gateway with systemd. Gateway, node, and client
+must use the same Release and are upgraded as a group; mismatched versions are
+unsupported. Windows nodes:
+`.\install-node.ps1 -Gateway http://<mac-overlay-ip>:8080 -Device win1 -TokenFile <token-file> -AgentDesktopExe <agent-desktop.exe> -AruExe aru_<version>_windows_<arch>.exe`
 (add `-AllowExec` only if agents should run commands). Clients that cannot run a CLI
 can attach via stdio MCP (`aru mcp`); see
 [docs/deploy.md](docs/deploy.md#mcp-stdio) for the config shape and `initialize` /
-`tools/list` check. The step-by-step guide, including Windows and macOS specifics and
-the optional `cua-driver` backend, is in **[docs/deploy.md](docs/deploy.md)**.
+`tools/list` check. Short path:
+**[docs/deploy.md](docs/deploy.md#short-path-mac-controlling-windows-or-another-mac)**.
+24-hour Linux:
+**[docs/deploy.md](docs/deploy.md#gateway-always-on-linux-single-binary-with-systemd)**.
 
 ## Third-party upstream components
 

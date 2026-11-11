@@ -28,6 +28,8 @@ computer use 与 browser use 上游工具出于安全考虑只听 `127.0.0.1`，
 
 **适合：**
 
+- 典型路径：Agent 跑在 Mac 上，去远控 Windows 或另一台 Mac。只在本机用的那台电脑
+  不必装 `aru`。
 - 你的 Agent（CLI 或 MCP 客户端）需要真实的 Windows/macOS/Linux 桌面和已登录浏览器
   profile，而且多个 Agent 共用少量机器。
 - 全部流量都在 Tailscale 这类私有overlay网络内。网关只讲明文 HTTP、不内置 TLS，
@@ -35,6 +37,7 @@ computer use 与 browser use 上游工具出于安全考虑只听 `127.0.0.1`，
 
 **不适合（第一版）：**
 
+- 只有一台本机：Agent 和桌面已经共用回环地址，不必装 `aru`。
 - 面向公网暴露。
 - 无头机器：节点必须跑在已登录、未锁屏的桌面会话里。设备要保持自动登录、不自动锁屏；
   Windows/macOS 锁屏会把设备报为不可用，而 Linux 节点不探测锁屏和非交互会话。
@@ -160,16 +163,21 @@ Ctrl-C 停掉网关和节点；`rm -rf "$HOME/aru-demo"` 清理现场。令牌�
 
 ## 真实部署
 
-真实环境要加一台常开的 Linux 网关（systemd）、每台设备一个跑在已登录桌面会话里的
-节点（macOS LaunchAgent / Windows 任务计划；Linux 跑在已登录图形会话里）、macOS 二进制签名、
-设备本地的上游工具，
-以及按资源白名单精确限权的 Agent 令牌。网关、节点、客户端使用同一 Release，成组升级；
-版本错配不受支持。Windows 节点由 PowerShell 脚本装入当前登录用户的计划任务：
-`.\install-node.ps1 -Gateway http://<gateway-ip>:8080 -Device win1 -TokenFile <token-file> -AgentDesktopExe <agent-desktop.exe> -AruExe aru_<version>_windows_<arch>.exe`
+典型两机路径：在跑 Agent 的那台 Mac 上前台跑网关（`aru gateway init` / `gateway run`），
+节点装在 Windows（`install-node.ps1`）或另一台 Mac。网关听 overlay 地址——不要把
+`127.0.0.1` 交给远程节点。Agent 令牌留在 Mac。合盖挂起不会走启动时停机顺延，
+跨过到期的租约会丢。在同一台 Mac 上借本机桌面允许，但不作为推荐默认：重启、合盖
+或 Agent 操作都会让网关和节点一起停。
+
+24 小时常开仍用 Linux 网关 + systemd。网关、节点、客户端使用同一 Release，成组升级；
+版本错配不受支持。Windows 节点：
+`.\install-node.ps1 -Gateway http://<mac-overlay-ip>:8080 -Device win1 -TokenFile <token-file> -AgentDesktopExe <agent-desktop.exe> -AruExe aru_<version>_windows_<arch>.exe`
 （仅当需要 Agent 执行命令时才加 `-AllowExec`）。不能跑命令行的客户端可走 stdio MCP
 （`aru mcp`），配置形状和 `initialize` / `tools/list` 验证见
-[docs/deploy.zh-CN.md](docs/deploy.zh-CN.md#mcp-stdio)。分步指南（含 Windows 与 macOS 的具体事项
-和可选的 `cua-driver` 后端）见 **[docs/deploy.zh-CN.md](docs/deploy.zh-CN.md)**。
+[docs/deploy.zh-CN.md](docs/deploy.zh-CN.md#mcp-stdio)。短路径见
+**[docs/deploy.zh-CN.md](docs/deploy.zh-CN.md#短路径mac-控-windows-或另一台-mac)**；
+24 小时 Linux 见
+**[docs/deploy.zh-CN.md](docs/deploy.zh-CN.md#网关常开-linux-单文件--systemd)**。
 
 ## 第三方上游组件
 
