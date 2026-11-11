@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"strconv"
+	"strings"
 	"unicode/utf8"
 
 	"github.com/zlxlabs/agent-remote-use/lease"
@@ -460,6 +461,7 @@ func (g *Gateway) applyReclaimResult(msg proto.WSMessage) {
 	case proto.ReclaimOK:
 		for _, r := range resources {
 			if _, failed := failedResources[r]; failed {
+				proto.Log("-", l.ID, l.Device, "reclaim failed resource="+r+" error="+msg.Error)
 				_ = g.writeQuarantined(l.Device, r, quarantineReclaimFailed, l.ID, msg.Error, false)
 				continue
 			}
@@ -473,7 +475,11 @@ func (g *Gateway) applyReclaimResult(msg proto.WSMessage) {
 				proto.Log("-", l.ID, l.Device, "reclaim restore: "+err.Error())
 			}
 		}
-		proto.Log("-", l.ID, l.Device, "reclaim ok reason="+reason)
+		if len(msg.FailedResources) == 0 {
+			proto.Log("-", l.ID, l.Device, "reclaim ok reason="+reason)
+		} else {
+			proto.Log("-", l.ID, l.Device, "reclaim ok reason="+reason+" failed_resources="+strings.Join(msg.FailedResources, ",")+" error="+msg.Error)
+		}
 		g.mu.Lock()
 		granted, err := g.pumpLocked(g.clock.Now().UTC(), l.Device)
 		g.mu.Unlock()

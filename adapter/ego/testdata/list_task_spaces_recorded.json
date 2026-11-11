@@ -1,0 +1,22 @@
+[
+  {
+    "createdBy": "user",
+    "id": 0,
+    "name": "",
+    "ownership": "user",
+    "profileId": "ego-a",
+    "profileName": "ego-a",
+    "recentTabTitles": [],
+    "taskId": ""
+  },
+  {
+    "createdBy": "agent",
+    "id": 3,
+    "name": "aru-LEASE",
+    "ownership": "agent",
+    "profileId": "ego-a",
+    "profileName": "ego-a",
+    "recentTabTitles": ["Welcome to Suno|Suno", "新标签页"],
+    "taskId": "task-aru-LEASE"
+  }
+]
