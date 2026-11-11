@@ -168,7 +168,7 @@ func (n *Node) Run(ctx context.Context) (runErr error) {
 		if proto.Is(err, proto.VERSION_MISMATCH) {
 			return err
 		}
-		proto.Log("-", "-", n.cfg.Device, "session ended")
+		proto.Log("-", "-", n.cfg.Device, "session-ended-with-err session ended "+fmt.Sprint(err))
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
