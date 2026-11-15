@@ -182,7 +182,7 @@ func BindSession(params []byte, leaseID string) ([]byte, error) {
 		return nil, err
 	}
 	if _, ok := raw["session"]; ok {
-		return nil, proto.NewError(proto.BAD_REQUEST, "session is filled by node")
+		return nil, proto.NewError(proto.BAD_REQUEST, "parameter not allowed: session is filled by the node with the lease id; use device_tools to list allowed parameters")
 	}
 	b, err := json.Marshal(sessionPrefix + leaseID)
 	if err != nil {
@@ -231,7 +231,7 @@ func (a *Adapter) BuildCall(tool string, params []byte) (*Call, error) {
 		return nil, proto.NewError(proto.BAD_REQUEST, "session is filled by node")
 	}
 	delete(raw, "session")
-	clean, err := validateParams(spec, raw)
+	clean, err := validateParams(tool, spec, raw)
 	if err != nil {
 		return nil, err
 	}
@@ -297,12 +297,12 @@ func capturePath(dataDir, leaseID string) (string, error) {
 	return filepath.Join(dir, "capture-"+hex.EncodeToString(b[:])+".png"), nil
 }
 
-func validateParams(spec actionSpec, raw map[string]json.RawMessage) (map[string]json.RawMessage, error) {
+func validateParams(tool string, spec actionSpec, raw map[string]json.RawMessage) (map[string]json.RawMessage, error) {
 	clean := make(map[string]json.RawMessage, len(raw))
 	for k, v := range raw {
 		ps, ok := spec.params[k]
 		if !ok {
-			return nil, proto.NewError(proto.BAD_REQUEST, "parameter not allowed: "+k)
+			return nil, proto.NewError(proto.BAD_REQUEST, "parameter not allowed: "+k+" is not declared for action "+tool+"; use device_tools to list available actions and parameters")
 		}
 		if err := checkValue(k, ps, v); err != nil {
 			return nil, err
