@@ -1,0 +1,8 @@
+[
+  "<HOME>/.aru-agentdevice-probe/pkg/node_modules/.bin/agent-device",
+  "daemon",
+  "stop",
+  "--state-dir",
+  "<HOME>/.aru-agentdevice-probe/state",
+  "--json"
+]

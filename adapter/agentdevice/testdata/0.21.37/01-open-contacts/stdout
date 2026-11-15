@@ -1,0 +1,32 @@
+{
+  "success": true,
+  "data": {
+    "session": "aru-probe-1",
+    "sessionStateDir": "<HOME>/.aru-agentdevice-probe/state/sessions/aru-probe-1",
+    "runnerLogPath": "<HOME>/.aru-agentdevice-probe/state/sessions/aru-probe-1/runner.log",
+    "requestLogPath": "<HOME>/.aru-agentdevice-probe/state/sessions/aru-probe-1/requests/50c22e91e1ee13cf.ndjson",
+    "eventLogPath": "<HOME>/.aru-agentdevice-probe/state/sessions/aru-probe-1/events.ndjson",
+    "appName": "com.apple.MobileAddressBook",
+    "appBundleId": "com.apple.MobileAddressBook",
+    "selection": {
+      "reason": "explicit-selector",
+      "source": "local",
+      "candidateCount": 1,
+      "bootOccurred": false
+    },
+    "startup": {
+      "durationMs": 2901,
+      "measuredAt": "2026-11-15T15:38:59.847Z",
+      "method": "open-command-roundtrip",
+      "appTarget": "com.apple.MobileAddressBook",
+      "appBundleId": "com.apple.MobileAddressBook"
+    },
+    "platform": "ios",
+    "target": "mobile",
+    "device": "aru-ad-probe",
+    "id": "<UDID>",
+    "device_udid": "<UDID>",
+    "ios_simulator_device_set": null,
+    "message": "Opened: com.apple.MobileAddressBook"
+  }
+}

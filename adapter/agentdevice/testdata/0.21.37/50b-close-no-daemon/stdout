@@ -1,0 +1,17 @@
+{
+  "success": false,
+  "error": {
+    "code": "COMMAND_FAILED",
+    "message": "Daemon registration ownership could not be verified.",
+    "hint": "Daemon startup did not establish a reachable owner. Read daemon.log in the state directory. Before upgrading, stop all older clients and daemons with their original CLI and prevent them from returning to this state directory. Unverified lock state requires confirming every user stopped before manual recovery; deleting metadata alone is not a safe reset.",
+    "diagnosticId": "mwi0d3db-4ec7f3f2",
+    "details": {
+      "reason": "daemon_registration_unproven",
+      "inspection": {
+        "state": "unproven",
+        "reason": "owner-unreadable"
+      },
+      "stateDir": "<HOME>/.aru-agentdevice-probe/state-blocker/sub"
+    }
+  }
+}

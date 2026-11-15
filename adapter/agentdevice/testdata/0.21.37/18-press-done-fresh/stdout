@@ -1,0 +1,33 @@
+{
+  "success": false,
+  "error": {
+    "code": "COMMAND_FAILED",
+    "message": "The iOS runner is still finishing a previous command that exceeded its execution watchdog (usually an accessibility capture on a heavy or animating screen).",
+    "hint": "Wait a few seconds and retry. If snapshots keep failing on this screen, use screenshot as visual truth and interact by coordinates, or navigate to another screen.",
+    "diagnosticId": "mwi06vgt-4b41df09",
+    "logPath": "<HOME>/.aru-agentdevice-probe/state/sessions/aru-probe-1/runner.log",
+    "diagnosticsRecord": {
+      "session": "aru-probe-1",
+      "requestId": "685398d0a06a83b3"
+    },
+    "retriable": true,
+    "details": {
+      "runner": {
+        "ok": false,
+        "error": {
+          "code": "RUNNER_BUSY",
+          "hint": "Wait a few seconds and retry. If snapshots keep failing on this screen, use screenshot as visual truth and interact by coordinates, or navigate to another screen.",
+          "message": "The iOS runner is still finishing a previous command that exceeded its execution watchdog (usually an accessibility capture on a heavy or animating screen)."
+        }
+      },
+      "runnerErrorCode": "RUNNER_BUSY",
+      "reason": "runner_busy",
+      "dispatched": "no",
+      "xcodebuild": {
+        "exitCode": 1,
+        "stdout": "",
+        "stderr": ""
+      }
+    }
+  }
+}

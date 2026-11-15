@@ -1,0 +1,21 @@
+{
+  "success": false,
+  "error": {
+    "code": "COMMAND_FAILED",
+    "message": "Ref @e5 belongs to an expired ref frame — a device action since the snapshot invalidated it",
+    "hint": "The UI may have changed since these refs were issued, so they no longer represent current device state. Take a new snapshot before relying on or interacting with them.",
+    "diagnosticId": "mwi05lrw-8feb4cdc",
+    "logPath": "<HOME>/.aru-agentdevice-probe/state/sessions/aru-probe-1/requests/9d4a708a106207ee.ndjson",
+    "diagnosticsRecord": {
+      "session": "aru-probe-1",
+      "requestId": "9d4a708a106207ee"
+    },
+    "details": {
+      "reason": "ref_frame_expired",
+      "ref": "@e5",
+      "currentGeneration": 194099,
+      "scope": "all",
+      "dispatched": "no"
+    }
+  }
+}
