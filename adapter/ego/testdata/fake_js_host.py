@@ -103,7 +103,9 @@ class Host:
     def listTaskSpaces(self):
         return [Box({k: rec.get(k) for k in PUBLIC}) for rec in self.spaces]
 
-    def taskSpace(self, name):
+    def taskSpace(self, name, *args):
+        if args:
+            print("taskSpace-extra:" + json.dumps(list(args), ensure_ascii=False))
         for rec in self.spaces:
             if rec.get("name") == name:
                 return TaskSpace(rec, self.spaces)
@@ -206,6 +208,7 @@ def js_to_py(src):
     src = _rewrite_for(src)
     src = _rewrite_if(src)
     src = re.sub(r"\bconst\s+", "", src)
+    src = re.sub(r"\.\.\.(\w+)", r"*\1", src)
     src = re.sub(r"\bfunction\s+(\w+)\s*\(([^)]*)\)\s*", r"def \1(\2)", src)
     out, indent, i, buf = [], 0, 0, []
 

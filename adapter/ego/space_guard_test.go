@@ -71,6 +71,34 @@ func TestRunScriptAllowsAruSpace(t *testing.T) {
 	}
 }
 
+func TestRunScriptForwardsTaskSpaceExtraArgs(t *testing.T) {
+	a, _, paths := newExecutingAdapter(t)
+	t.Cleanup(func() { _ = a.Close() })
+	a.LeaseGranted("L1")
+	script := `await taskSpace(aru.space, "keep-me"); console.log("ready")`
+	params, _ := json.Marshal(Params{Script: script})
+	internal, _ := json.Marshal(Internal{Params: params, LeaseID: "L1", DispatchID: "D1"})
+	got, err := a.Invoke("run_script", internal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var result Result
+	if err := json.Unmarshal(got, &result); err != nil {
+		t.Fatal(err)
+	}
+	if result.ExitCode != 0 || !strings.Contains(result.Stdout, `taskSpace-extra:["keep-me"]`) || !strings.Contains(result.Stdout, "ready") {
+		t.Fatalf("result=%+v, want host taskSpace to receive extra arg keep-me", result)
+	}
+	stdin := readTestFile(t, paths.cliStdin)
+	want := "const aru = Object.freeze({\"files\":[],\"output\":\"\",\"space\":\"aru-L1\"});\n" + taskSpaceGuardJS + script
+	if stdin != want {
+		t.Fatalf("stdin=%q, want %q", stdin, want)
+	}
+	if !strings.Contains(stdin, "...rest") {
+		t.Fatalf("stdin missing rest-parameter forward: %q", stdin)
+	}
+}
+
 func newExecutingAdapter(t *testing.T) (*Adapter, string, fixturePaths) {
 	t.Helper()
 	if runtime.GOOS == "windows" {
