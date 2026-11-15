@@ -1,0 +1,26 @@
+{
+  "success": true,
+  "data": {
+    "x": 197,
+    "y": 438,
+    "text": "Aru Probe",
+    "message": "Filled 9 chars",
+    "delayMs": 0,
+    "referenceWidth": 393,
+    "referenceHeight": 852,
+    "targetKind": "ref",
+    "ref": "e13",
+    "refLabel": "名字",
+    "selectorChain": [
+      "id=\"名字\"",
+      "role=\"textfield\" label=\"名字\" editable=true",
+      "label=\"名字\" editable=true",
+      "value=\"名字\" editable=true"
+    ],
+    "resolution": {
+      "source": "ref",
+      "phase": "pre-action",
+      "kind": "exact"
+    }
+  }
+}

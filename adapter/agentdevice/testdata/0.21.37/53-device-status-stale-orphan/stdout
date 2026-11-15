@@ -1,0 +1,26 @@
+{
+  "success": true,
+  "data": {
+    "claims": [
+      {
+        "deviceKey": "local:apple:ios:<UDID>",
+        "classification": "owner-process-dead",
+        "device": {
+          "id": "<UDID>",
+          "appleOs": "ios",
+          "kind": "simulator",
+          "target": "mobile",
+          "name": "aru-ad-probe",
+          "platform": "ios"
+        },
+        "owner": {
+          "session": "aru-probe-4",
+          "workspace": "<HOME>/.aru-agentdevice-probe/work",
+          "stateDir": "<HOME>/.aru-agentdevice-probe/state",
+          "pid": 39046,
+          "startTime": "Sun Nov 15 23:47:26 2026"
+        }
+      }
+    ]
+  }
+}

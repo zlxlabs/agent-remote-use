@@ -1,0 +1,18 @@
+{
+  "success": false,
+  "error": {
+    "code": "UNSUPPORTED_OPERATION",
+    "message": "hardware-button is not supported on this device",
+    "hint": "hardware-button volume is supported on physical iPhone and iPad; iOS Simulators refuse because XCUIDevice exposes no volume press there.",
+    "diagnosticId": "mwi0b95x-aef407ff",
+    "logPath": "<HOME>/.aru-agentdevice-probe/state/sessions/aru-probe-2/requests/a87444ed0094f5f1.ndjson",
+    "diagnosticsRecord": {
+      "session": "aru-probe-2",
+      "requestId": "a87444ed0094f5f1"
+    },
+    "details": {
+      "reason": "unsupported-device-kind",
+      "dispatched": "no"
+    }
+  }
+}

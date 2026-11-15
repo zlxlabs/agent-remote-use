@@ -1,0 +1,248 @@
+{
+  "success": true,
+  "data": {
+    "x": 364,
+    "y": 76,
+    "message": "Tapped @e4 (364, 76)",
+    "runnerMainThreadBusy": false,
+    "referenceWidth": 393,
+    "referenceHeight": 852,
+    "targetKind": "ref",
+    "ref": "e4",
+    "refLabel": "添加",
+    "selectorChain": [
+      "role=\"button\" label=\"添加\"",
+      "label=\"添加\""
+    ],
+    "settle": {
+      "settled": true,
+      "waitedMs": 1985,
+      "captures": 4,
+      "quietMs": 300,
+      "timeoutMs": 10000,
+      "diff": {
+        "summary": {
+          "additions": 35,
+          "removals": 30,
+          "unchanged": 2
+        },
+        "lines": [
+          {
+            "kind": "removed",
+            "text": "@e2 [navigation-bar] \"通讯录\""
+          },
+          {
+            "kind": "removed",
+            "text": "@e3 [button] \"列表\""
+          },
+          {
+            "kind": "removed",
+            "text": "@e4 [button] \"添加\""
+          },
+          {
+            "kind": "removed",
+            "text": "@e5 [search] \"搜索\""
+          },
+          {
+            "kind": "removed",
+            "text": "@e6 [other] \"ContactsListView\""
+          },
+          {
+            "kind": "removed",
+            "text": "@e7 [collection]"
+          },
+          {
+            "kind": "removed",
+            "text": "@e8 [other] \"节索引\""
+          },
+          {
+            "kind": "removed",
+            "text": "@e9 [cell] \"A\""
+          },
+          {
+            "kind": "added",
+            "text": "@e2 [navigation-bar] \"新建联系人\"",
+            "ref": "e2"
+          },
+          {
+            "kind": "added",
+            "text": "@e3 [button] \"取消\"",
+            "ref": "e3"
+          },
+          {
+            "kind": "added",
+            "text": "@e4 [text] \"新建联系人\"",
+            "ref": "e4"
+          },
+          {
+            "kind": "added",
+            "text": "@e5 [button] \"完成\" [disabled]",
+            "ref": "e5"
+          },
+          {
+            "kind": "added",
+            "text": "@e6 [table]",
+            "ref": "e6"
+          },
+          {
+            "kind": "added",
+            "text": "@e7 [button] \"添加照片\"",
+            "ref": "e7"
+          },
+          {
+            "kind": "added",
+            "text": "@e8 [button] \"添加照片\"",
+            "ref": "e8"
+          },
+          {
+            "kind": "added",
+            "text": "@e9 [image] \"海报\"",
+            "ref": "e9"
+          },
+          {
+            "kind": "added",
+            "text": "@e11 [text-field] \"姓氏\"",
+            "ref": "e11"
+          },
+          {
+            "kind": "added",
+            "text": "@e12 [cell]",
+            "ref": "e12"
+          },
+          {
+            "kind": "added",
+            "text": "@e13 [text-field] \"名字\"",
+            "ref": "e13"
+          },
+          {
+            "kind": "added",
+            "text": "@e14 [cell]",
+            "ref": "e14"
+          },
+          {
+            "kind": "added",
+            "text": "@e15 [text-field] \"公司\"",
+            "ref": "e15"
+          },
+          {
+            "kind": "added",
+            "text": "@e16 [cell] \"添加电话\"",
+            "ref": "e16"
+          },
+          {
+            "kind": "added",
+            "text": "@e17 [button] \"插入“添加电话”\"",
+            "ref": "e17"
+          },
+          {
+            "kind": "added",
+            "text": "@e18 [text] \"添加电话\"",
+            "ref": "e18"
+          },
+          {
+            "kind": "added",
+            "text": "@e19 [cell] \"添加电子邮件\"",
+            "ref": "e19"
+          },
+          {
+            "kind": "added",
+            "text": "@e20 [button] \"插入“添加电子邮件”\"",
+            "ref": "e20"
+          },
+          {
+            "kind": "added",
+            "text": "@e21 [text] \"添加电子邮件\"",
+            "ref": "e21"
+          },
+          {
+            "kind": "added",
+            "text": "@e22 [cell] \"添加称呼代词\"",
+            "ref": "e22"
+          },
+          {
+            "kind": "added",
+            "text": "@e23 [button] \"插入“添加称呼代词”\"",
+            "ref": "e23"
+          },
+          {
+            "kind": "added",
+            "text": "@e24 [text] \"添加称呼代词\"",
+            "ref": "e24"
+          },
+          {
+            "kind": "added",
+            "text": "@e25 [cell] \"电话铃声\"",
+            "ref": "e25"
+          },
+          {
+            "kind": "added",
+            "text": "@e26 [text] \"电话铃声\"",
+            "ref": "e26"
+          },
+          {
+            "kind": "added",
+            "text": "@e27 [text] \"默认\"",
+            "ref": "e27"
+          },
+          {
+            "kind": "added",
+            "text": "@e28 [image] \"前进\"",
+            "ref": "e28"
+          },
+          {
+            "kind": "added",
+            "text": "@e29 [text] \"添加照片\"",
+            "ref": "e29"
+          },
+          {
+            "kind": "added",
+            "text": "@e32 [scroll-area]",
+            "ref": "e32"
+          },
+          {
+            "kind": "added",
+            "text": "@e33 [collection]",
+            "ref": "e33"
+          },
+          {
+            "kind": "added",
+            "text": "@e34 [other] \"垂直滚动条, 1页\"",
+            "ref": "e34"
+          },
+          {
+            "kind": "added",
+            "text": "@e35 [other] \"UIContinuousPathIntroductionView\"",
+            "ref": "e35"
+          },
+          {
+            "kind": "added",
+            "text": "@e36 [scroll-area]",
+            "ref": "e36"
+          },
+          {
+            "kind": "added",
+            "text": "@e37 [text] \"Speed up your typing by sliding your finger across the letters to compose a word.\"",
+            "ref": "e37"
+          },
+          {
+            "kind": "added",
+            "text": "@e38 [button] \"Continue\"",
+            "ref": "e38"
+          },
+          {
+            "kind": "added",
+            "text": "@e39 [keyboard]",
+            "ref": "e39"
+          }
+        ],
+        "truncated": true
+      },
+      "refsGeneration": 194098
+    },
+    "resolution": {
+      "source": "ref",
+      "phase": "pre-action",
+      "kind": "exact"
+    }
+  }
+}

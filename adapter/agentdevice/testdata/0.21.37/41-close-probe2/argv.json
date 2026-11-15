@@ -1,0 +1,13 @@
+[
+  "<HOME>/.aru-agentdevice-probe/pkg/node_modules/.bin/agent-device",
+  "close",
+  "--session",
+  "aru-probe-2",
+  "--udid",
+  "<UDID>",
+  "--json",
+  "--daemon-transport",
+  "socket",
+  "--state-dir",
+  "<HOME>/.aru-agentdevice-probe/state"
+]

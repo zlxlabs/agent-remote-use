@@ -1,0 +1,12 @@
+{
+  "success": true,
+  "data": {
+    "path": "<HOME>/.aru-agentdevice-probe/artifacts/aru-shot-blank.png",
+    "width": 393,
+    "height": 852,
+    "logicalWidth": 393,
+    "logicalHeight": 852,
+    "pixelDensity": 1,
+    "displayRotation": "portrait"
+  }
+}

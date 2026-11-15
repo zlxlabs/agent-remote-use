@@ -1,0 +1,9 @@
+{
+  "success": true,
+  "data": {
+    "textEntryRoute": "synthesized-first-responder",
+    "text": " Contract",
+    "delayMs": 0,
+    "message": "Typed 9 chars"
+  }
+}

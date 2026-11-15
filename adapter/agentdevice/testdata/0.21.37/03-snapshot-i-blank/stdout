@@ -1,0 +1,675 @@
+{
+  "success": true,
+  "data": {
+    "nodes": [
+      {
+        "index": 0,
+        "type": "Other",
+        "role": "CNApplication",
+        "subrole": "UIApplication",
+        "label": "通讯录",
+        "rect": {
+          "x": 0,
+          "y": 0,
+          "width": 393,
+          "height": 852
+        },
+        "enabled": true,
+        "depth": 0,
+        "pid": 34383,
+        "hittable": false,
+        "ref": "e1",
+        "kind": "other"
+      },
+      {
+        "index": 1,
+        "parentIndex": 0,
+        "type": "NavigationBar",
+        "role": "UINavigationBar",
+        "identifier": "通讯录",
+        "rect": {
+          "x": 0,
+          "y": 53.66666666666666,
+          "width": 393,
+          "height": 148
+        },
+        "enabled": true,
+        "depth": 1,
+        "pid": 34383,
+        "hittable": true,
+        "ref": "e2",
+        "kind": "navigation-bar"
+      },
+      {
+        "index": 2,
+        "parentIndex": 1,
+        "type": "Button",
+        "role": "UIAccessibilityBackButtonElement",
+        "subrole": "UIAccessibilityElement",
+        "label": "列表",
+        "rect": {
+          "x": 0,
+          "y": 53.66666666666666,
+          "width": 65,
+          "height": 44
+        },
+        "enabled": true,
+        "depth": 2,
+        "pid": 34383,
+        "hittable": true,
+        "ref": "e3",
+        "kind": "button"
+      },
+      {
+        "index": 3,
+        "parentIndex": 1,
+        "type": "Button",
+        "role": "_UIButtonBarButton",
+        "label": "添加",
+        "rect": {
+          "x": 343,
+          "y": 53.66666666666666,
+          "width": 42,
+          "height": 44
+        },
+        "enabled": true,
+        "depth": 2,
+        "pid": 34383,
+        "hittable": true,
+        "ref": "e4",
+        "kind": "button"
+      },
+      {
+        "index": 4,
+        "parentIndex": 1,
+        "type": "SearchField",
+        "role": "UISearchBarTextField",
+        "label": "搜索",
+        "value": "搜索",
+        "placeholder": "搜索",
+        "rect": {
+          "x": 16,
+          "y": 150.66666666666666,
+          "width": 361,
+          "height": 36
+        },
+        "enabled": true,
+        "depth": 2,
+        "password": false,
+        "editable": true,
+        "pid": 34383,
+        "hittable": true,
+        "ref": "e5",
+        "kind": "search"
+      },
+      {
+        "index": 5,
+        "parentIndex": 0,
+        "type": "Other",
+        "role": "UICollectionViewControllerWrapperView",
+        "identifier": "ContactsListView",
+        "rect": {
+          "x": 0,
+          "y": 0,
+          "width": 393,
+          "height": 852
+        },
+        "enabled": true,
+        "depth": 1,
+        "pid": 34383,
+        "hittable": true,
+        "ref": "e6",
+        "kind": "other"
+      },
+      {
+        "index": 6,
+        "parentIndex": 5,
+        "type": "CollectionView",
+        "role": "CNContactListCollectionView",
+        "subrole": "UICollectionView",
+        "rect": {
+          "x": 0,
+          "y": 0,
+          "width": 393,
+          "height": 852
+        },
+        "enabled": true,
+        "depth": 2,
+        "pid": 34383,
+        "hittable": true,
+        "ref": "e7",
+        "kind": "collection"
+      },
+      {
+        "index": 7,
+        "parentIndex": 6,
+        "type": "Other",
+        "role": "UIIndexBarAccessoryView",
+        "label": "节索引",
+        "rect": {
+          "x": 378,
+          "y": 201.66666666666666,
+          "width": 15,
+          "height": 616.3333333333334
+        },
+        "enabled": true,
+        "depth": 3,
+        "pid": 34383,
+        "hittable": true,
+        "ref": "e8",
+        "kind": "other"
+      },
+      {
+        "index": 8,
+        "parentIndex": 6,
+        "type": "Cell",
+        "role": "CNContactListSectionHeaderFooterView",
+        "subrole": "UICollectionViewListCell",
+        "label": "A",
+        "rect": {
+          "x": 0,
+          "y": 223.66666666666666,
+          "width": 393,
+          "height": 26
+        },
+        "enabled": true,
+        "depth": 3,
+        "pid": 34383,
+        "hittable": true,
+        "ref": "e9",
+        "kind": "cell"
+      },
+      {
+        "index": 9,
+        "parentIndex": 8,
+        "type": "StaticText",
+        "role": "UILabel",
+        "label": "A",
+        "rect": {
+          "x": 20,
+          "y": 227.66666666666666,
+          "width": 10.666666666666668,
+          "height": 18
+        },
+        "enabled": true,
+        "depth": 4,
+        "pid": 34383,
+        "hittable": true,
+        "ref": "e10",
+        "kind": "text"
+      },
+      {
+        "index": 10,
+        "parentIndex": 6,
+        "type": "Cell",
+        "role": "CNContactListCollectionViewCell",
+        "subrole": "UICollectionViewListCell",
+        "label": "John Appleseed",
+        "rect": {
+          "x": 0,
+          "y": 249.66666666666666,
+          "width": 393,
+          "height": 43.99999999999997
+        },
+        "enabled": true,
+        "depth": 3,
+        "pid": 34383,
+        "hittable": true,
+        "ref": "e11",
+        "kind": "cell"
+      },
+      {
+        "index": 11,
+        "parentIndex": 10,
+        "type": "StaticText",
+        "role": "UILabel",
+        "label": "John Appleseed",
+        "rect": {
+          "x": 20,
+          "y": 261.66666666666663,
+          "width": 126.66666666666666,
+          "height": 20.333333333333314
+        },
+        "enabled": true,
+        "depth": 4,
+        "pid": 34383,
+        "hittable": true,
+        "ref": "e12",
+        "kind": "text"
+      },
+      {
+        "index": 12,
+        "parentIndex": 6,
+        "type": "Cell",
+        "role": "CNContactListSectionHeaderFooterView",
+        "subrole": "UICollectionViewListCell",
+        "label": "B",
+        "rect": {
+          "x": 0,
+          "y": 315.66666666666663,
+          "width": 393,
+          "height": 26
+        },
+        "enabled": true,
+        "depth": 3,
+        "pid": 34383,
+        "hittable": true,
+        "ref": "e13",
+        "kind": "cell"
+      },
+      {
+        "index": 13,
+        "parentIndex": 12,
+        "type": "StaticText",
+        "role": "UILabel",
+        "label": "B",
+        "rect": {
+          "x": 20,
+          "y": 319.66666666666663,
+          "width": 10,
+          "height": 18
+        },
+        "enabled": true,
+        "depth": 4,
+        "pid": 34383,
+        "hittable": true,
+        "ref": "e14",
+        "kind": "text"
+      },
+      {
+        "index": 14,
+        "parentIndex": 6,
+        "type": "Cell",
+        "role": "CNContactListCollectionViewCell",
+        "subrole": "UICollectionViewListCell",
+        "label": "Kate Bell",
+        "rect": {
+          "x": 0,
+          "y": 341.66666666666663,
+          "width": 393,
+          "height": 44
+        },
+        "enabled": true,
+        "depth": 3,
+        "pid": 34383,
+        "hittable": true,
+        "ref": "e15",
+        "kind": "cell"
+      },
+      {
+        "index": 15,
+        "parentIndex": 14,
+        "type": "StaticText",
+        "role": "UILabel",
+        "label": "Kate Bell",
+        "rect": {
+          "x": 20,
+          "y": 353.66666666666663,
+          "width": 68.33333333333333,
+          "height": 20.333333333333314
+        },
+        "enabled": true,
+        "depth": 4,
+        "pid": 34383,
+        "hittable": true,
+        "ref": "e16",
+        "kind": "text"
+      },
+      {
+        "index": 16,
+        "parentIndex": 6,
+        "type": "Cell",
+        "role": "CNContactListSectionHeaderFooterView",
+        "subrole": "UICollectionViewListCell",
+        "label": "H",
+        "rect": {
+          "x": 0,
+          "y": 407.66666666666663,
+          "width": 393,
+          "height": 26
+        },
+        "enabled": true,
+        "depth": 3,
+        "pid": 34383,
+        "hittable": true,
+        "ref": "e17",
+        "kind": "cell"
+      },
+      {
+        "index": 17,
+        "parentIndex": 16,
+        "type": "StaticText",
+        "role": "UILabel",
+        "label": "H",
+        "rect": {
+          "x": 20,
+          "y": 411.66666666666663,
+          "width": 11.333333333333332,
+          "height": 18
+        },
+        "enabled": true,
+        "depth": 4,
+        "pid": 34383,
+        "hittable": true,
+        "ref": "e18",
+        "kind": "text"
+      },
+      {
+        "index": 18,
+        "parentIndex": 6,
+        "type": "Cell",
+        "role": "CNContactListCollectionViewCell",
+        "subrole": "UICollectionViewListCell",
+        "label": "Anna Haro",
+        "rect": {
+          "x": 0,
+          "y": 433.66666666666663,
+          "width": 393,
+          "height": 44
+        },
+        "enabled": true,
+        "depth": 3,
+        "pid": 34383,
+        "hittable": true,
+        "ref": "e19",
+        "kind": "cell"
+      },
+      {
+        "index": 19,
+        "parentIndex": 18,
+        "type": "StaticText",
+        "role": "UILabel",
+        "label": "Anna Haro",
+        "rect": {
+          "x": 20,
+          "y": 445.66666666666663,
+          "width": 81.66666666666667,
+          "height": 20.333333333333314
+        },
+        "enabled": true,
+        "depth": 4,
+        "pid": 34383,
+        "hittable": true,
+        "ref": "e20",
+        "kind": "text"
+      },
+      {
+        "index": 20,
+        "parentIndex": 6,
+        "type": "Cell",
+        "role": "CNContactListCollectionViewCell",
+        "subrole": "UICollectionViewListCell",
+        "label": "Daniel Higgins Jr.",
+        "rect": {
+          "x": 0,
+          "y": 477.66666666666663,
+          "width": 393,
+          "height": 44
+        },
+        "enabled": true,
+        "depth": 3,
+        "pid": 34383,
+        "hittable": true,
+        "ref": "e21",
+        "kind": "cell"
+      },
+      {
+        "index": 21,
+        "parentIndex": 20,
+        "type": "StaticText",
+        "role": "UILabel",
+        "label": "Daniel Higgins Jr.",
+        "rect": {
+          "x": 20,
+          "y": 489.66666666666663,
+          "width": 135,
+          "height": 20.333333333333314
+        },
+        "enabled": true,
+        "depth": 4,
+        "pid": 34383,
+        "hittable": true,
+        "ref": "e22",
+        "kind": "text"
+      },
+      {
+        "index": 22,
+        "parentIndex": 6,
+        "type": "Cell",
+        "role": "CNContactListSectionHeaderFooterView",
+        "subrole": "UICollectionViewListCell",
+        "label": "T",
+        "rect": {
+          "x": 0,
+          "y": 543.6666666666666,
+          "width": 393,
+          "height": 26
+        },
+        "enabled": true,
+        "depth": 3,
+        "pid": 34383,
+        "hittable": true,
+        "ref": "e23",
+        "kind": "cell"
+      },
+      {
+        "index": 23,
+        "parentIndex": 22,
+        "type": "StaticText",
+        "role": "UILabel",
+        "label": "T",
+        "rect": {
+          "x": 20,
+          "y": 547.6666666666666,
+          "width": 9.666666666666668,
+          "height": 18
+        },
+        "enabled": true,
+        "depth": 4,
+        "pid": 34383,
+        "hittable": true,
+        "ref": "e24",
+        "kind": "text"
+      },
+      {
+        "index": 24,
+        "parentIndex": 6,
+        "type": "Cell",
+        "role": "CNContactListCollectionViewCell",
+        "subrole": "UICollectionViewListCell",
+        "label": "David Taylor",
+        "rect": {
+          "x": 0,
+          "y": 569.6666666666666,
+          "width": 393,
+          "height": 44
+        },
+        "enabled": true,
+        "depth": 3,
+        "pid": 34383,
+        "hittable": true,
+        "ref": "e25",
+        "kind": "cell"
+      },
+      {
+        "index": 25,
+        "parentIndex": 24,
+        "type": "StaticText",
+        "role": "UILabel",
+        "label": "David Taylor",
+        "rect": {
+          "x": 20,
+          "y": 581.6666666666666,
+          "width": 96,
+          "height": 20.33333333333337
+        },
+        "enabled": true,
+        "depth": 4,
+        "pid": 34383,
+        "hittable": true,
+        "ref": "e26",
+        "kind": "text"
+      },
+      {
+        "index": 26,
+        "parentIndex": 6,
+        "type": "Cell",
+        "role": "CNContactListSectionHeaderFooterView",
+        "subrole": "UICollectionViewListCell",
+        "label": "Z",
+        "rect": {
+          "x": 0,
+          "y": 635.6666666666666,
+          "width": 393,
+          "height": 26
+        },
+        "enabled": true,
+        "depth": 3,
+        "pid": 34383,
+        "hittable": true,
+        "ref": "e27",
+        "kind": "cell"
+      },
+      {
+        "index": 27,
+        "parentIndex": 26,
+        "type": "StaticText",
+        "role": "UILabel",
+        "label": "Z",
+        "rect": {
+          "x": 20,
+          "y": 639.6666666666666,
+          "width": 10,
+          "height": 18
+        },
+        "enabled": true,
+        "depth": 4,
+        "pid": 34383,
+        "hittable": true,
+        "ref": "e28",
+        "kind": "text"
+      },
+      {
+        "index": 28,
+        "parentIndex": 6,
+        "type": "Cell",
+        "role": "CNContactListCollectionViewCell",
+        "subrole": "UICollectionViewListCell",
+        "label": "Hank M. Zakroff",
+        "rect": {
+          "x": 0,
+          "y": 661.6666666666666,
+          "width": 393,
+          "height": 44
+        },
+        "enabled": true,
+        "depth": 3,
+        "pid": 34383,
+        "hittable": true,
+        "ref": "e29",
+        "kind": "cell"
+      },
+      {
+        "index": 29,
+        "parentIndex": 28,
+        "type": "StaticText",
+        "role": "UILabel",
+        "label": "Hank M. Zakroff",
+        "rect": {
+          "x": 20,
+          "y": 673.6666666666666,
+          "width": 126,
+          "height": 20.33333333333337
+        },
+        "enabled": true,
+        "depth": 4,
+        "pid": 34383,
+        "hittable": true,
+        "ref": "e30",
+        "kind": "text"
+      },
+      {
+        "index": 30,
+        "parentIndex": 6,
+        "type": "Cell",
+        "role": "CNContactListCountFooterView",
+        "subrole": "UICollectionViewListCell",
+        "rect": {
+          "x": 0,
+          "y": 705.6666666666666,
+          "width": 393,
+          "height": 44
+        },
+        "enabled": true,
+        "depth": 3,
+        "pid": 34383,
+        "hittable": true,
+        "ref": "e31",
+        "kind": "cell"
+      },
+      {
+        "index": 31,
+        "parentIndex": 6,
+        "type": "Other",
+        "role": "_UIScrollViewScrollIndicator",
+        "label": "水平滚动条, 1页",
+        "value": "0%",
+        "rect": {
+          "x": 49.333333333333336,
+          "y": 819,
+          "width": 294.3333333333333,
+          "height": 30
+        },
+        "enabled": true,
+        "depth": 3,
+        "pid": 34383,
+        "hittable": true,
+        "ref": "e32",
+        "kind": "other"
+      }
+    ],
+    "truncated": false,
+    "appName": "com.apple.MobileAddressBook",
+    "appBundleId": "com.apple.MobileAddressBook",
+    "visibility": {
+      "partial": false,
+      "visibleNodeCount": 32,
+      "totalNodeCount": 32,
+      "reasons": []
+    },
+    "keyboard": {
+      "kind": "absent",
+      "treeBound": true
+    },
+    "viewport": {
+      "width": 393,
+      "height": 852
+    },
+    "presentedSurface": "absent",
+    "snapshotQualityNotes": [
+      {
+        "code": "regular-geometry-clipped",
+        "clippedNodeCount": 2,
+        "droppedNodeCount": 0
+      }
+    ],
+    "warnings": [
+      "The surface was still changing after open when this tree was read, so it may not match where the surface comes to rest: an element missing from it is not proof of absence."
+    ],
+    "snapshotDiagnostics": {
+      "stats": {
+        "count": 2,
+        "p50Ms": 106,
+        "p95Ms": 14227,
+        "maxMs": 14227,
+        "slowThresholdMs": 1500,
+        "platform": "ios",
+        "backends": {
+          "apple-runner": 1,
+          "simulator-ax-bridge": 1
+        }
+      }
+    },
+    "refsGeneration": 194093
+  }
+}
