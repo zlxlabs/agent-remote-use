@@ -1,0 +1,36 @@
+{
+  "success": true,
+  "data": {
+    "ref": "e12",
+    "text": "John Appleseed",
+    "node": {
+      "index": 11,
+      "parentIndex": 10,
+      "type": "StaticText",
+      "role": "UILabel",
+      "label": "John Appleseed",
+      "rect": {
+        "x": 20,
+        "y": 261.66666666666663,
+        "width": 126.66666666666666,
+        "height": 20.333333333333314
+      },
+      "enabled": true,
+      "depth": 4,
+      "pid": 34383,
+      "hittable": true,
+      "ref": "e12",
+      "kind": "text"
+    },
+    "warnings": [
+      "The surface was still changing after open when this tree was read, so it may not match where the surface comes to rest: an element missing from it is not proof of absence."
+    ],
+    "postGestureOutcome": {
+      "kind": "unsettled",
+      "gesture": {
+        "action": "open",
+        "positionals": []
+      }
+    }
+  }
+}

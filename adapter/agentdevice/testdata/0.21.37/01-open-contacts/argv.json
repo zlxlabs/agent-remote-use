@@ -1,0 +1,16 @@
+[
+  "<HOME>/.aru-agentdevice-probe/pkg/node_modules/.bin/agent-device",
+  "open",
+  "com.apple.MobileAddressBook",
+  "--session",
+  "aru-probe-1",
+  "--udid",
+  "<UDID>",
+  "--json",
+  "--daemon-transport",
+  "socket",
+  "--state-dir",
+  "<HOME>/.aru-agentdevice-probe/state",
+  "--timeout",
+  "180000"
+]

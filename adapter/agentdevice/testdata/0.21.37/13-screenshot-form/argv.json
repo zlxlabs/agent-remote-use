@@ -1,0 +1,14 @@
+[
+  "<HOME>/.aru-agentdevice-probe/pkg/node_modules/.bin/agent-device",
+  "screenshot",
+  "<HOME>/.aru-agentdevice-probe/artifacts/aru-shot-form.png",
+  "--session",
+  "aru-probe-1",
+  "--udid",
+  "<UDID>",
+  "--json",
+  "--daemon-transport",
+  "socket",
+  "--state-dir",
+  "<HOME>/.aru-agentdevice-probe/state"
+]

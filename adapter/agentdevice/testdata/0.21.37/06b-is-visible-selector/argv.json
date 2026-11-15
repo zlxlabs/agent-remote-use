@@ -1,0 +1,15 @@
+[
+  "<HOME>/.aru-agentdevice-probe/pkg/node_modules/.bin/agent-device",
+  "is",
+  "visible",
+  "label=\"\u6dfb\u52a0\"",
+  "--session",
+  "aru-probe-1",
+  "--udid",
+  "<UDID>",
+  "--json",
+  "--daemon-transport",
+  "socket",
+  "--state-dir",
+  "<HOME>/.aru-agentdevice-probe/state"
+]
