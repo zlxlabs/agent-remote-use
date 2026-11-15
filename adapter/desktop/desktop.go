@@ -43,13 +43,16 @@ var tools = map[string]toolSpec{
 	"click":      {flags: []string{"headed"}, boolFlags: map[string]bool{"headed": true}, positionals: []string{"ref"}},
 }
 
-func forbiddenParam(k string) bool {
+func forbiddenParam(k string) string {
 	switch k {
-	case "trace", "--trace", "debug", "--debug", "screenshot", "--screenshot",
-		"session", "--session", "batch", "--batch", sessionKey, "path", "--path":
-		return true
+	case "session", "--session", sessionKey:
+		return "is filled by the node with the lease id"
+	case "trace", "--trace", "debug", "--debug", "screenshot", "--screenshot", "path", "--path":
+		return "can write an arbitrary path and is not exposed"
+	case "batch", "--batch":
+		return "can wrap arbitrary actions and is not exposed"
 	default:
-		return false
+		return ""
 	}
 }
 
@@ -153,7 +156,7 @@ func BindSession(params []byte, leaseID string) ([]byte, error) {
 	}
 	for _, k := range []string{"session", "--session", sessionKey} {
 		if _, ok := raw[k]; ok {
-			return nil, proto.NewError(proto.BAD_REQUEST, "session is filled by node")
+			return nil, proto.NewError(proto.BAD_REQUEST, "parameter not allowed: "+k+" is filled by the node with the lease id; use device_tools to list allowed parameters")
 		}
 	}
 	b, err := json.Marshal(leaseID)
@@ -185,7 +188,7 @@ func BuildArgv(tool string, params []byte, session, dataDir string) ([]string, e
 
 func buildArgv(goos, tool string, params []byte, session, dataDir string) ([]string, error) {
 	if tool == "batch" {
-		return nil, proto.NewError(proto.BAD_REQUEST, "batch is not declared")
+		return nil, proto.NewError(proto.BAD_REQUEST, "batch is not declared: batch can wrap arbitrary actions and is not exposed; use device_tools to list available actions and parameters")
 	}
 	spec, ok := tools[tool]
 	if !ok {
@@ -199,11 +202,11 @@ func buildArgv(goos, tool string, params []byte, session, dataDir string) ([]str
 		return nil, err
 	}
 	for k := range raw {
-		if forbiddenParam(k) {
-			return nil, proto.NewError(proto.BAD_REQUEST, "parameter not allowed: "+k)
+		if reason := forbiddenParam(k); reason != "" {
+			return nil, proto.NewError(proto.BAD_REQUEST, "parameter not allowed: "+k+" "+reason+"; use device_tools to list allowed parameters")
 		}
 		if !spec.allows(k) {
-			return nil, proto.NewError(proto.BAD_REQUEST, "parameter not allowed: "+k)
+			return nil, proto.NewError(proto.BAD_REQUEST, "parameter not allowed: "+k+" is not declared for action "+tool+"; use device_tools to list available actions and parameters")
 		}
 	}
 	argv := []string{tool}

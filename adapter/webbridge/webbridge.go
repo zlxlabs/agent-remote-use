@@ -193,7 +193,7 @@ func BindSession(params []byte, leaseID, profile string) ([]byte, error) {
 		return nil, proto.NewError(proto.BAD_REQUEST, "WebBridge params must be a JSON object")
 	}
 	if _, ok := values[sessionField]; ok {
-		return nil, proto.NewError(proto.BAD_REQUEST, "session is filled by node")
+		return nil, proto.NewError(proto.BAD_REQUEST, "parameter not allowed: "+sessionField+" is filled by the node with the lease and profile; use device_tools to list allowed parameters")
 	}
 	session, err := json.Marshal(leaseID + ":" + profile)
 	if err != nil {
@@ -671,7 +671,7 @@ func (a *Adapter) Health() error {
 
 func (a *Adapter) Invoke(tool string, params []byte) ([]byte, error) {
 	if _, ok := declaredAction(tool); !ok {
-		return nil, proto.NewError(proto.BAD_REQUEST, "WebBridge action is not declared")
+		return nil, proto.NewError(proto.BAD_REQUEST, "WebBridge action is not declared: "+tool+" is not in the adapter declaration; use device_tools to list available actions and parameters")
 	}
 	var values map[string]json.RawMessage
 	if err := json.Unmarshal(params, &values); err != nil || values == nil {
