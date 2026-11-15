@@ -92,7 +92,7 @@ func (g *Gateway) dispatchCall(ctx context.Context, id *identity, waitResult boo
 	}
 	device := leaseAtStart.Device
 	if !g.knownAction(device, resource, tool) {
-		return nil, proto.NewError(proto.BAD_REQUEST, "unknown tool")
+		return nil, proto.NewError(proto.BAD_REQUEST, "unknown tool: "+tool+" is not declared for resource "+resource+"; use device_tools to list available actions and parameters")
 	}
 	if err := g.checkCapability(id, device, resource, tool); err != nil {
 		return nil, err
