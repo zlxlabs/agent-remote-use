@@ -12,6 +12,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/zlxlabs/agent-remote-use/proto"
@@ -79,6 +80,53 @@ type rpcError struct {
 	Data    *proto.Error `json:"data,omitempty"`
 }
 
+// mcpLeaseMemory 是 MCP 进程内记住的当前租约：只活在 ServeMCP 这一次
+// stdio 会话里，不落盘、不跨进程。ServeMCP 串行读 stdin，device_exec 续租
+// 在别的 goroutine，读写都走这把锁。
+type mcpLeaseMemory struct {
+	mu sync.Mutex
+	id string
+}
+
+func (m *mcpLeaseMemory) get() string {
+	if m == nil {
+		return ""
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.id
+}
+
+func (m *mcpLeaseMemory) set(id string) {
+	if m == nil || id == "" {
+		return
+	}
+	m.mu.Lock()
+	m.id = id
+	m.mu.Unlock()
+}
+
+func (m *mcpLeaseMemory) clearIf(id string) {
+	if m == nil || id == "" {
+		return
+	}
+	m.mu.Lock()
+	if m.id == id {
+		m.id = ""
+	}
+	m.mu.Unlock()
+}
+
+func leaseIDFromAcquireJSON(text string) string {
+	var out struct {
+		LeaseID string `json:"lease_id"`
+	}
+	if err := json.Unmarshal([]byte(text), &out); err != nil {
+		return ""
+	}
+	return out.LeaseID
+}
+
 func isMCPAgentTool(name string) bool {
 	for _, n := range mcpAgentTools {
 		if n == name {
@@ -136,7 +184,7 @@ func mcpInputSchema(op Op) map[string]any {
 			schema["description"] = p.Help
 		}
 		props[p.Name] = schema
-		if p.Required {
+		if p.Required && p.Name != "lease" {
 			required = append(required, p.Name)
 		}
 	}
@@ -146,7 +194,7 @@ func mcpInputSchema(op Op) map[string]any {
 			schema["description"] = op.PositionalHelp
 		}
 		props[op.Positional] = schema
-		if !(op.Positional == "lease" && os.Getenv("ARU_LEASE") != "") {
+		if op.Positional != "lease" {
 			required = append(required, op.Positional)
 		}
 	}
@@ -228,6 +276,10 @@ func coerceParam(p Param, raw json.RawMessage) (string, *rpcError) {
 }
 
 func coerceArgs(op Op, raw json.RawMessage) (map[string]string, *rpcError) {
+	return coerceArgsWithMem(op, raw, nil)
+}
+
+func coerceArgsWithMem(op Op, raw json.RawMessage, mem *mcpLeaseMemory) (map[string]string, *rpcError) {
 	if len(raw) == 0 || bytes.Equal(raw, []byte("null")) {
 		raw = []byte("{}")
 	}
@@ -260,10 +312,14 @@ func coerceArgs(op Op, raw json.RawMessage) (map[string]string, *rpcError) {
 		out[k] = s
 	}
 	fillEnvDefaults(out)
-	// 省略键语义适配：op 声明了 lease 且未传时也填 ARU_LEASE（RunCLI 路径
-	// 键恒存在；MCP 路径省略时键缺失）。
+	// 省略键语义适配：op 声明了 lease 且未传时，按「显式 > 进程内记住的
+	// 租约 > ARU_LEASE」填（RunCLI 路径键恒存在；MCP 路径省略时键缺失）。
 	if _, declared := known["lease"]; declared && out["lease"] == "" {
-		out["lease"] = os.Getenv("ARU_LEASE")
+		if id := mem.get(); id != "" {
+			out["lease"] = id
+		} else {
+			out["lease"] = os.Getenv("ARU_LEASE")
+		}
 	}
 	for _, p := range op.Params {
 		if !mcpHasInput(op, p) {
@@ -294,7 +350,7 @@ func writeRPC(enc *json.Encoder, id json.RawMessage, result any, re *rpcError) e
 	return enc.Encode(resp)
 }
 
-func callTool(env *Env, params json.RawMessage) (mcpToolResult, *rpcError) {
+func callTool(env *Env, params json.RawMessage, mem *mcpLeaseMemory) (mcpToolResult, *rpcError) {
 	var p struct {
 		Name      string          `json:"name"`
 		Arguments json.RawMessage `json:"arguments"`
@@ -316,7 +372,7 @@ func callTool(env *Env, params json.RawMessage) (mcpToolResult, *rpcError) {
 	if !found {
 		return mcpToolResult{}, invalidParams("unknown tool " + p.Name)
 	}
-	args, re := coerceArgs(op, p.Arguments)
+	args, re := coerceArgsWithMem(op, p.Arguments, mem)
 	if re != nil {
 		return mcpToolResult{}, re
 	}
@@ -333,8 +389,17 @@ func callTool(env *Env, params json.RawMessage) (mcpToolResult, *rpcError) {
 	if err := op.Run(runEnv, args); err != nil {
 		return mcpToolError(err), nil
 	}
+	text := strings.TrimRight(buf.String(), "\n")
+	switch p.Name {
+	case "lease_acquire":
+		mem.set(leaseIDFromAcquireJSON(text))
+	case "lease_release":
+		if args["resource"] == "" {
+			mem.clearIf(args["lease"])
+		}
+	}
 	return mcpToolResult{
-		Content: []mcpContent{{Type: "text", Text: strings.TrimRight(buf.String(), "\n")}},
+		Content: []mcpContent{{Type: "text", Text: text}},
 	}, nil
 }
 
@@ -495,7 +560,7 @@ func renewLoopWith(env *Env, leaseID, callID string, interval time.Duration) {
 	}
 }
 
-func serveOne(enc *json.Encoder, raw json.RawMessage, env *Env, initialized *bool) error {
+func serveOne(enc *json.Encoder, raw json.RawMessage, env *Env, initialized *bool, mem *mcpLeaseMemory) error {
 	if len(raw) > 0 && raw[0] == '[' {
 		return proto.NewError(proto.BAD_REQUEST, "batch JSON-RPC not supported")
 	}
@@ -531,7 +596,7 @@ func serveOne(enc *json.Encoder, raw json.RawMessage, env *Env, initialized *boo
 	case "tools/list":
 		return writeRPC(enc, req.ID, map[string]any{"tools": mcpTools()}, nil)
 	case "tools/call":
-		result, re := callTool(env, req.Params)
+		result, re := callTool(env, req.Params, mem)
 		if re != nil {
 			return writeRPC(enc, req.ID, nil, re)
 		}
@@ -549,6 +614,7 @@ func ServeMCP(in io.Reader, out io.Writer, env *Env) error {
 	enc := json.NewEncoder(out)
 	enc.SetEscapeHTML(false)
 	initialized := false
+	mem := &mcpLeaseMemory{}
 	for {
 		var raw json.RawMessage
 		if err := dec.Decode(&raw); err != nil {
@@ -557,7 +623,7 @@ func ServeMCP(in io.Reader, out io.Writer, env *Env) error {
 			}
 			return err
 		}
-		if err := serveOne(enc, raw, env, &initialized); err != nil {
+		if err := serveOne(enc, raw, env, &initialized, mem); err != nil {
 			return err
 		}
 	}
