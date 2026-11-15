@@ -3,9 +3,11 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"io"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -13,6 +15,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	_ "modernc.org/sqlite"
 )
 
 type mcpClient struct {
@@ -400,5 +404,155 @@ func TestE2EMCPDeviceExecLongCall(t *testing.T) {
 			t.Fatalf("call_result never terminal: %s", res)
 		}
 		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+func startEchoMCP(t *testing.T) (*mcpClient, string) {
+	t.Helper()
+	dir := t.TempDir()
+	admin := strings.TrimSpace(string(runCLI(t, aruBin, "gateway", "init", "--data-dir", dir)))
+	if admin == "" {
+		t.Fatal("empty admin token")
+	}
+	gw := exec.Command(aruBin, "gateway", "run", "--listen", "127.0.0.1:0", "--data-dir", dir)
+	addr := startAndWait(t, gw, "listening on ")
+	gwURL := "http://" + addr
+
+	agentRaw := runCLI(t, aruBin, "admin", "token", "create", "--kind", "agent", "--user", "u1", "--resources", "mac1:echo", "--gateway", gwURL, "--token", admin)
+	var agentOut struct {
+		Token string `json:"token"`
+	}
+	if err := json.Unmarshal(agentRaw, &agentOut); err != nil {
+		t.Fatal(err, string(agentRaw))
+	}
+	devRaw := runCLI(t, aruBin, "admin", "device", "add", "--name", "mac1", "--gateway", gwURL, "--token", admin)
+	var devOut struct {
+		Token string `json:"token"`
+	}
+	if err := json.Unmarshal(devRaw, &devOut); err != nil {
+		t.Fatal(err, string(devRaw))
+	}
+	nd := exec.Command(aruBin, "node", "run",
+		"--gateway", gwURL, "--token", devOut.Token, "--device", "mac1",
+		"--data-dir", t.TempDir(), "--enable-echo")
+	startAndWait(t, nd, "connected boot_id=")
+	waitCLIStatus(t, gwURL, admin, "mac1", "online")
+
+	mcp := startMCP(t, gwURL, agentOut.Token)
+	mcp.send(t, "initialize", map[string]any{
+		"protocolVersion": "2024-11-05",
+		"capabilities":    map[string]any{},
+		"clientInfo":      map[string]any{"name": "aru-e2e", "version": "0"},
+	})
+	mcp.notify(t, "notifications/initialized")
+	return mcp, dir
+}
+
+func mcpAcquireLease(t *testing.T, mcp *mcpClient) string {
+	t.Helper()
+	leaseText := mcp.callTool(t, "lease_acquire", map[string]any{"device": "mac1", "resource": "echo"})
+	var leaseOut struct {
+		LeaseID string `json:"lease_id"`
+	}
+	if err := json.Unmarshal([]byte(leaseText), &leaseOut); err != nil || leaseOut.LeaseID == "" {
+		t.Fatalf("lease_acquire response=%s decode=%v", leaseText, err)
+	}
+	return leaseOut.LeaseID
+}
+
+func sqliteCallLeaseID(t *testing.T, dataDir, callID string) string {
+	t.Helper()
+	abs, err := filepath.Abs(filepath.Join(dataDir, "aru.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.ToSlash(abs)
+	if !strings.HasPrefix(p, "/") {
+		p = "/" + p
+	}
+	dsn := (&url.URL{Scheme: "file", Path: p, RawQuery: "mode=ro&_pragma=busy_timeout(5000)"}).String()
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var leaseID string
+	if err := db.QueryRow(`SELECT lease_id FROM calls WHERE call_id = ?`, callID).Scan(&leaseID); err != nil {
+		t.Fatal(err)
+	}
+	return leaseID
+}
+
+func TestE2EMCPRemembersLease(t *testing.T) {
+	mcp, dataDir := startEchoMCP(t)
+	leaseID := mcpAcquireLease(t, mcp)
+	params := `{"message":"remember-lease"}`
+	callText, callRaw := mcp.callToolWithBytes(t, "device_call", map[string]any{
+		"resource": "echo",
+		"tool":     "echo",
+		"params":   json.RawMessage(params),
+		"call_id":  "c_mcp_remembered",
+	})
+	if !bytes.Contains(callRaw, []byte(`"jsonrpc":"2.0"`)) || !strings.Contains(callText, `"status":"SUCCEEDED"`) {
+		t.Fatalf("omitted-lease device_call JSON-RPC=%s text=%s", callRaw, callText)
+	}
+	if got := sqliteCallLeaseID(t, dataDir, "c_mcp_remembered"); got != leaseID {
+		t.Fatalf("gateway call lease_id=%s want acquire %s", got, leaseID)
+	}
+
+	releaseRaw := mcp.callToolBytes(t, "lease_release", map[string]any{})
+	if !bytes.Contains(releaseRaw, []byte(`"jsonrpc":"2.0"`)) {
+		t.Fatalf("lease_release JSON-RPC=%s", releaseRaw)
+	}
+	var releaseResp map[string]json.RawMessage
+	if err := json.Unmarshal(releaseRaw, &releaseResp); err != nil {
+		t.Fatal(err, string(releaseRaw))
+	}
+	if body, ok := releaseResp["error"]; ok && len(body) > 0 && string(body) != "null" {
+		t.Fatalf("lease_release rpc error: %s", releaseRaw)
+	}
+
+	missing := mcp.callToolBytes(t, "device_call", map[string]any{
+		"resource": "echo",
+		"tool":     "echo",
+		"params":   json.RawMessage(params),
+		"call_id":  "c_mcp_after_release",
+	})
+	if !bytes.Contains(missing, []byte(`"jsonrpc":"2.0"`)) || !bytes.Contains(missing, []byte("missing lease")) {
+		t.Fatalf("after full release omitted lease JSON-RPC=%s", missing)
+	}
+}
+
+func TestE2EMCPExplicitLeaseWins(t *testing.T) {
+	mcp, dataDir := startEchoMCP(t)
+	leaseID := mcpAcquireLease(t, mcp)
+	rememberedText, rememberedRaw := mcp.callToolWithBytes(t, "device_call", map[string]any{
+		"resource": "echo",
+		"tool":     "echo",
+		"params":   json.RawMessage(`{"message":"from-memory"}`),
+		"call_id":  "c_mcp_explicit_mem",
+	})
+	if !bytes.Contains(rememberedRaw, []byte(`"jsonrpc":"2.0"`)) || !strings.Contains(rememberedText, `"status":"SUCCEEDED"`) {
+		t.Fatalf("remembered device_call JSON-RPC=%s text=%s", rememberedRaw, rememberedText)
+	}
+	if got := sqliteCallLeaseID(t, dataDir, "c_mcp_explicit_mem"); got != leaseID {
+		t.Fatalf("remembered gateway lease_id=%s want %s", got, leaseID)
+	}
+
+	explicit := mcp.callToolBytes(t, "device_call", map[string]any{
+		"lease":    "l_explicit_other",
+		"resource": "echo",
+		"tool":     "echo",
+		"params":   json.RawMessage(`{"message":"from-explicit"}`),
+		"call_id":  "c_mcp_explicit_other",
+	})
+	if !bytes.Contains(explicit, []byte(`"jsonrpc":"2.0"`)) {
+		t.Fatalf("explicit device_call JSON-RPC=%s", explicit)
+	}
+	if bytes.Contains(explicit, []byte(`"status":"SUCCEEDED"`)) || bytes.Contains(explicit, []byte(`\"status\":\"SUCCEEDED\"`)) {
+		t.Fatalf("explicit other lease must not use remembered lease: %s", explicit)
+	}
+	if !bytes.Contains(explicit, []byte(`"isError":true`)) && !bytes.Contains(explicit, []byte(`"error"`)) {
+		t.Fatalf("explicit other lease want error, got %s", explicit)
 	}
 }
