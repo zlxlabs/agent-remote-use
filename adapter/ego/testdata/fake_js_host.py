@@ -110,6 +110,16 @@ class Host:
         raise JSError("task space not found")
 
 
+def object_freeze(v):
+    if isinstance(v, dict):
+        return Box(v)
+    return v
+
+
+def console_log(*args):
+    print(*args)
+
+
 def js_typeof(v):
     if v is None:
         return "object"
@@ -166,16 +176,37 @@ def _rewrite_if(src):
         i = nxt
 
 
+def _rewrite_freeze(src):
+    prefix, i, out = "Object.freeze(", 0, []
+    while True:
+        j = src.find(prefix, i)
+        if j < 0:
+            out.append(src[i:])
+            return "".join(out)
+        out.append(src[i:j])
+        obj, end = json.JSONDecoder().raw_decode(src, j + len(prefix))
+        if end < len(src) and src[end] == ")":
+            end += 1
+        if not isinstance(obj, dict):
+            raise JSError("Object.freeze argument must be an object")
+        items = ", ".join("%s=%s" % (k, repr(v)) for k, v in obj.items())
+        out.append("object_freeze(dict(%s))" % items)
+        i = end
+
+
 def js_to_py(src):
     src = src.replace("{ keep: [] }", "dict(keep=[])").replace("{keep:[]}", "dict(keep=[])")
+    src = _rewrite_freeze(src)
     src = re.sub(r"\bawait\s+", "", src)
-    src = src.replace("===", "==").replace("&&", " and ").replace(".startsWith", ".startswith")
+    src = re.sub(r"\basync\s+", "", src)
+    src = src.replace("!==", "!=").replace("===", "==").replace("&&", " and ").replace(".startsWith", ".startswith")
     src = re.sub(r"\(([^()]+)\) \? ([^:?]+) : ([^;]+)", r"(\2 if (\1) else \3)", src)
     src = re.sub(r"\btypeof\s+(\w+)", r"js_typeof(\1)", src)
     src = re.sub(r"\bthrow new Error\((.*)\)\s*;?", r"raise JSError(\1)", src)
     src = _rewrite_for(src)
     src = _rewrite_if(src)
     src = re.sub(r"\bconst\s+", "", src)
+    src = re.sub(r"\bfunction\s+(\w+)\s*\(([^)]*)\)\s*", r"def \1(\2)", src)
     out, indent, i, buf = [], 0, 0, []
 
     def flush(suffix=""):
@@ -235,6 +266,8 @@ def exec_script(script):
             "taskSpace": host.taskSpace,
             "js_typeof": js_typeof,
             "JSError": JSError,
+            "object_freeze": object_freeze,
+            "console": Box({"log": console_log}),
         }
         try:
             exec(compile(js_to_py(script), "<ego-cleanup>", "exec"), env, env)
