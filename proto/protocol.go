@@ -32,7 +32,11 @@ type AdapterDecl struct {
 }
 
 type ActionDecl struct {
-	Name        string
+	Name string
+	// Description 面向调用方（Agent），经 device_tools 下发：一句话说明动作
+	// 做什么，以及在 ARU 下与上游原生用法的差异（节点注入的字段、文件引用
+	// 格式、必须回读确认等）。只影响展示，不参与放行与执行判定。
+	Description string `json:"description,omitempty"`
 	Capability  string
 	InputSchema map[string]any
 	// Abortable 声明回收时可通过 close_session 中止且不再产生副作用的动作

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/url"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -11,6 +12,8 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	echodecl "github.com/zlxlabs/agent-remote-use/adapter/echo/decl"
+	webbridgedecl "github.com/zlxlabs/agent-remote-use/adapter/webbridge/decl"
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
 
@@ -122,6 +125,117 @@ func TestDeviceToolsAndCallsUsePerDeviceDeclarations(t *testing.T) {
 	var deviceBSecret string
 	if err := json.Unmarshal(deviceBFields["secrets"], &deviceBSecret); err != nil || !strings.HasPrefix(deviceBSecret, "hmac:") {
 		t.Fatalf("device-b non-whitelisted secrets audit value=%q err=%v, want HMAC", deviceBSecret, err)
+	}
+}
+
+// declaredToolDescriptions 经 JSON 提取 decl 中每个动作的 description：
+// 响应体是序列化边界，字面值比较必须用同一编码两侧的值。
+func declaredToolDescriptions(t *testing.T, d proto.AdapterDecl) map[string]string {
+	t.Helper()
+	raw, err := json.Marshal(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded struct {
+		Actions []struct {
+			Name        string `json:"name"`
+			Description string `json:"description"`
+		} `json:"Actions"`
+	}
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	out := make(map[string]string, len(decoded.Actions))
+	for _, action := range decoded.Actions {
+		out[action.Name] = action.Description
+	}
+	return out
+}
+
+// deviceToolsDescriptions 是 device_tools 的下发契约：HTTP 响应体里每个
+// tool 必须带非空 description，且与 decl 中的字面值相等；upload 的 schema
+// 必须下发给 selector/files 的形状。改坏 routes_tools.go 的 description
+// 输出或漏填某个动作的 decl.Description 都会红。
+func TestDeviceToolsDescriptionsPassThroughHTTP(t *testing.T) {
+	h := startGateway(t)
+	h.declareResources(t, "d1", "echo", "browser:webbridge:work")
+	agent := h.createAgent(t, "d1:echo", "d1:browser:webbridge:work")
+
+	for _, tc := range []struct {
+		resource  string
+		decl      proto.AdapterDecl
+		checkName string
+	}{
+		{resource: "echo", decl: echodecl.Declaration, checkName: "echo"},
+		{resource: "browser:webbridge:work", decl: webbridgedecl.Declaration, checkName: "upload"},
+	} {
+		raw := h.do(t, agent, http.MethodGet, "/v1/tools?device=d1&resource="+url.QueryEscape(tc.resource), nil, http.StatusOK)
+		var listed struct {
+			Tools []struct {
+				Name        string         `json:"name"`
+				Description string         `json:"description"`
+				InputSchema map[string]any `json:"input_schema"`
+			} `json:"tools"`
+		}
+		if err := json.Unmarshal(raw, &listed); err != nil {
+			t.Fatalf("device tools %s response %s: %v", tc.resource, raw, err)
+		}
+		declared := declaredToolDescriptions(t, tc.decl)
+		if len(listed.Tools) != len(declared) {
+			t.Fatalf("%s tools=%d want %d (response=%s)", tc.resource, len(listed.Tools), len(declared), raw)
+		}
+		seen := make(map[string]bool, len(declared))
+		for _, tool := range listed.Tools {
+			want, ok := declared[tool.Name]
+			if !ok {
+				t.Fatalf("%s: undeclared tool %q in response %s", tc.resource, tool.Name, raw)
+			}
+			seen[tool.Name] = true
+			if tool.Description == "" || tool.Description != want {
+				t.Fatalf("%s/%s description=%q want decl %q", tc.resource, tool.Name, tool.Description, want)
+			}
+		}
+		for name := range declared {
+			if !seen[name] {
+				t.Fatalf("%s: declared tool %q missing from response %s", tc.resource, name, raw)
+			}
+		}
+		check, ok := declared[tc.checkName]
+		if !ok || check == "" {
+			t.Fatalf("%s: action %q must have a non-empty declared description, got %q", tc.resource, tc.checkName, check)
+		}
+	}
+
+	// upload 的参数 schema 经真实 HTTP 响应下发：selector 与 files 都必填。
+	raw := h.do(t, agent, http.MethodGet, "/v1/tools?device=d1&resource="+url.QueryEscape("browser:webbridge:work"), nil, http.StatusOK)
+	var listed struct {
+		Tools []struct {
+			Name        string `json:"name"`
+			InputSchema struct {
+				Required []string `json:"required"`
+			} `json:"input_schema"`
+		} `json:"tools"`
+	}
+	if err := json.Unmarshal(raw, &listed); err != nil {
+		t.Fatalf("device tools response %s: %v", raw, err)
+	}
+	for _, tool := range listed.Tools {
+		if tool.Name != "upload" {
+			continue
+		}
+		if len(tool.InputSchema.Required) != 2 || tool.InputSchema.Required[0] != "selector" || tool.InputSchema.Required[1] != "files" {
+			t.Fatalf("upload input_schema.required=%v want [selector files] (response=%s)", tool.InputSchema.Required, raw)
+		}
+		break
+	}
+
+	// 全量：每个已注册声明的动作都必须填 description（漏填即红）。
+	for _, d := range declRegistry {
+		for name, description := range declaredToolDescriptions(t, d) {
+			if strings.TrimSpace(description) == "" {
+				t.Errorf("adapter %s action %s has empty description", d.Name, name)
+			}
+		}
 	}
 }
 
