@@ -281,9 +281,9 @@ func TestRunScriptUsesExactArgvStdinAndCopiesTemplate(t *testing.T) {
 		t.Fatalf("CLI argv bytes=%q, want %q", got, wantCLIArgs)
 	}
 	stdin := readTestFile(t, paths.cliStdin)
-	prefix := "const aru = Object.freeze({\"files\":[" + mustJSON(input) + "],\"output\":" + mustJSON(output) + ",\"space\":\"aru-L1\"});\n"
-	if !strings.HasPrefix(stdin, prefix) || !strings.HasSuffix(stdin, `console.log("hello")`) {
-		t.Fatalf("actual CLI stdin=%q, want prefix %q and script suffix", stdin, prefix)
+	prefix := "const aru = Object.freeze({\"files\":[" + mustJSON(input) + "],\"output\":" + mustJSON(output) + ",\"space\":\"aru-L1\"});\n" + taskSpaceGuardJS
+	if stdin != prefix+`console.log("hello")` {
+		t.Fatalf("actual CLI stdin=%q, want %q", stdin, prefix+`console.log("hello")`)
 	}
 	if _, err := os.Stat(filepath.Join(profileDir, "nested", "state")); err != nil {
 		t.Fatalf("complete template not copied: %v", err)
