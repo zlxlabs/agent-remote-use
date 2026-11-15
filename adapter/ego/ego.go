@@ -343,7 +343,7 @@ func (a *Adapter) runCLI(ctx context.Context, in Internal, p Params) (Result, er
 	if err != nil {
 		return Result{}, err
 	}
-	script := "const aru = Object.freeze(" + string(wrapper) + ");\n" + p.Script
+	script := wrapRunScript(string(wrapper), p.Script)
 	cmd := exec.CommandContext(ctx, a.cfg.Profile.CLI, "--ego-server-name=aru-"+a.cfg.Profile.Name, "nodejs")
 	cmd.WaitDelay = cliWaitDelay
 	cmd.Stdin = strings.NewReader(script)
