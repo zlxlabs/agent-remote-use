@@ -8,8 +8,10 @@ import "github.com/zlxlabs/agent-remote-use/proto"
 var Declaration = proto.AdapterDecl{
 	Name: "exec", Resource: "exec",
 	Actions: []proto.ActionDecl{{
-		Name:       "exec",
-		Capability: "exec",
+		// Description 面向 Agent：动作用途加 ARU 与上游的差异，经 device_tools 下发。
+		Description: "在设备上以 argv 直接执行程序（不经 shell）。ARU 差异：需令牌与节点都允许 exec，且租约须同时持有桌面类资源；argv 数组元素可用 aru-file:<文件ID> 引用上传文件，节点换成设备本机路径；secrets 为 argv 中 aru-secret:<名称> 占位符提供真值，审计只存 HMAC；stdout/stderr 超出内联上限的部分写入溢出文件，结果的 stdout_overflow/stderr_overflow 是 ARU 文件 ID，用 aru file get 取回；超时进程被终止且结果 timeout 为 true，stdio_truncated 为 true 表示输出不完整。",
+		Name:        "exec",
+		Capability:  "exec",
 		InputSchema: proto.ObjectSchema(map[string]any{
 			"argv":            map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
 			"timeout_seconds": map[string]any{"type": "integer"},
