@@ -33,7 +33,11 @@ func handleDeviceTools(g *Gateway, id *identity, w http.ResponseWriter, r *http.
 	}
 	tools := make([]map[string]any, 0, len(decl.Actions))
 	for _, action := range decl.Actions {
-		tools = append(tools, map[string]any{"name": action.Name, "input_schema": action.InputSchema})
+		tools = append(tools, map[string]any{
+			"name":         action.Name,
+			"description":  action.Description,
+			"input_schema": action.InputSchema,
+		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"device": device, "resource": resource, "adapter": decl.Name, "tools": tools})
 }
