@@ -1,0 +1,20 @@
+{
+  "success": true,
+  "data": {
+    "sessions": [
+      {
+        "name": "aru-probe-1",
+        "address": "aru-probe-1",
+        "sessionStateDir": "<HOME>/.aru-agentdevice-probe/state/sessions/aru-probe-1",
+        "runnerLogPath": "<HOME>/.aru-agentdevice-probe/state/sessions/aru-probe-1/runner.log",
+        "platform": "ios",
+        "target": "mobile",
+        "device": "aru-ad-probe",
+        "id": "<UDID>",
+        "device_udid": "<UDID>",
+        "ios_simulator_device_set": null,
+        "createdAt": 1794757139847
+      }
+    ]
+  }
+}

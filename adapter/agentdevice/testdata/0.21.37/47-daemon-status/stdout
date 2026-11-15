@@ -1,0 +1,34 @@
+{
+  "success": true,
+  "data": {
+    "state": "running",
+    "stateDir": "<HOME>/.aru-agentdevice-probe/state",
+    "pid": 34342,
+    "ownership": "detached",
+    "version": "0.21.37",
+    "transport": "socket",
+    "plugins": [
+      {
+        "provider": "browserstack",
+        "source": "builtin",
+        "credentials": {
+          "variables": [
+            "BROWSERSTACK_USERNAME",
+            "BROWSERSTACK_ACCESS_KEY"
+          ],
+          "byBackend": {}
+        },
+        "state": "active"
+      },
+      {
+        "provider": "aws-device-farm",
+        "source": "builtin",
+        "credentials": {
+          "variables": [],
+          "byBackend": {}
+        },
+        "state": "active"
+      }
+    ]
+  }
+}

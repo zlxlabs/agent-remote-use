@@ -1,0 +1,27 @@
+{
+  "success": true,
+  "data": {
+    "released": [
+      {
+        "fileName": "d5cc5bb641a675a31a3f7b88f9173fde4115f69e2b41e5459bc5afc552089150.json",
+        "classification": "owner-process-dead",
+        "deviceKey": "local:apple:ios:<UDID>",
+        "session": "aru-probe-4",
+        "workspace": "<HOME>/.aru-agentdevice-probe/work",
+        "stateDir": "<HOME>/.aru-agentdevice-probe/state",
+        "status": "released",
+        "device": {
+          "id": "<UDID>",
+          "appleOs": "ios",
+          "kind": "simulator",
+          "target": "mobile",
+          "name": "aru-ad-probe",
+          "platform": "ios"
+        }
+      }
+    ],
+    "retained": [],
+    "refused": [],
+    "changed": []
+  }
+}

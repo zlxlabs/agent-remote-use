@@ -1,0 +1,19 @@
+{
+  "success": true,
+  "data": {
+    "direction": "down",
+    "amount": 0.4,
+    "x1": 197,
+    "y1": 385,
+    "x2": 197,
+    "y2": 165,
+    "referenceWidth": 393,
+    "referenceHeight": 549,
+    "keyboardAvoided": true,
+    "keyboardMinY": 561,
+    "pixels": 220,
+    "durationMs": 400,
+    "movement": "unobserved",
+    "message": "Scrolled down by 0.4 of the viewport (220px)"
+  }
+}

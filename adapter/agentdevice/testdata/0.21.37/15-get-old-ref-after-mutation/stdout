@@ -1,0 +1,33 @@
+{
+  "success": false,
+  "error": {
+    "code": "COMMAND_FAILED",
+    "message": "main thread execution timed out",
+    "hint": "The runner abandoned this command's main-thread work past its execution watchdog and it is still draining. Wait and retry, or use a screenshot and interact by coordinates. XCTest timed out waiting for main-thread work on the current iOS screen. The app may still be visually responsive, especially on focused React Native overlays or animating screens. Use screenshot as visual truth, u...<truncated>",
+    "diagnosticId": "mwi05lx1-acd1ab91",
+    "logPath": "<HOME>/.aru-agentdevice-probe/state/sessions/aru-probe-1/requests/b535188373b945c8.ndjson",
+    "diagnosticsRecord": {
+      "session": "aru-probe-1",
+      "requestId": "b535188373b945c8"
+    },
+    "details": {
+      "runner": {
+        "error": {
+          "message": "main thread execution timed out",
+          "hint": "The runner abandoned this command's main-thread work past its execution watchdog and it is still draining. Wait and retry, or use a screenshot and interact by coordinates.",
+          "code": "MAIN_THREAD_TIMEOUT"
+        },
+        "ok": false
+      },
+      "runnerErrorCode": "MAIN_THREAD_TIMEOUT",
+      "reason": "runner_main_thread_timeout",
+      "dispatched": "no",
+      "xcodebuild": {
+        "exitCode": 1,
+        "stdout": "",
+        "stderr": ""
+      },
+      "runnerFailureReason": "runner_main_thread_execution_timeout"
+    }
+  }
+}

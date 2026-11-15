@@ -1,0 +1,9 @@
+{
+  "success": false,
+  "error": {
+    "code": "INVALID_ARGS",
+    "message": "is requires a selector expression",
+    "hint": "Fix the command arguments; run help <command> for usage.",
+    "diagnosticId": "mwi03w7k-2b7b9bc4"
+  }
+}

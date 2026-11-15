@@ -1,0 +1,27 @@
+{
+  "success": true,
+  "data": {
+    "claims": [
+      {
+        "deviceKey": "local:apple:ios:<UDID>",
+        "classification": "live",
+        "device": {
+          "id": "<UDID>",
+          "appleOs": "ios",
+          "kind": "simulator",
+          "target": "mobile",
+          "name": "aru-ad-probe",
+          "platform": "ios"
+        },
+        "owner": {
+          "session": "aru-probe-1",
+          "workspace": "<HOME>/.aru-agentdevice-probe/work",
+          "stateDir": "<HOME>/.aru-agentdevice-probe/state",
+          "pid": 34342,
+          "startTime": "Sun Nov 15 23:38:56 2026"
+        }
+      }
+    ],
+    "hiddenStaleClaims": 0
+  }
+}

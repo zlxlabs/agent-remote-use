@@ -1,0 +1,7 @@
+{
+  "success": true,
+  "data": {
+    "closed": "session",
+    "source": "no-daemon"
+  }
+}
