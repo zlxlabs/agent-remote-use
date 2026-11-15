@@ -93,7 +93,33 @@ func TestMCPToolsMatchOpsTable(t *testing.T) {
 			if len(props) != wantProperties {
 				t.Fatalf("tool %s properties=%d want=%d", name, len(props), wantProperties)
 			}
+			if _, hasLease := props["lease"]; hasLease {
+				for _, req := range requiredStrings(tool.InputSchema["required"]) {
+					if req == "lease" {
+						t.Fatalf("tool %s lists lease as required", name)
+					}
+				}
+			}
 		}
+	}
+}
+
+func requiredStrings(raw any) []string {
+	switch v := raw.(type) {
+	case []string:
+		return v
+	case []any:
+		out := make([]string, 0, len(v))
+		for _, item := range v {
+			s, ok := item.(string)
+			if !ok {
+				continue
+			}
+			out = append(out, s)
+		}
+		return out
+	default:
+		return nil
 	}
 }
 
@@ -145,16 +171,24 @@ func TestMCPPositionalSchemaAndCoercion(t *testing.T) {
 	t.Setenv("ARU_LEASE", "")
 	op := Op{Name: "evidence", Positional: "lease", Params: []Param{{Name: "out", Required: true, Schema: "string"}}}
 	schema := mcpInputSchema(op)
-	props, required := schema["properties"].(map[string]any), schema["required"].([]string)
-	if _, ok := props["lease"]; !ok || len(required) != 2 || required[1] != "lease" {
-		t.Fatalf("positional schema properties=%v required=%v", props, required)
+	props := schema["properties"].(map[string]any)
+	required := requiredStrings(schema["required"])
+	if _, ok := props["lease"]; !ok {
+		t.Fatalf("positional schema missing lease properties=%v", props)
+	}
+	if len(required) != 1 || required[0] != "out" {
+		t.Fatalf("lease must be optional in MCP schema, required=%v", required)
 	}
 	args, re := coerceArgs(op, json.RawMessage(`{"lease":"L-pos","out":"/tmp/evidence"}`))
 	if re != nil || args["lease"] != "L-pos" {
 		t.Fatalf("positional lease args=%v error=%v", args, re)
 	}
+	_, re = coerceArgs(op, json.RawMessage(`{"out":"/tmp/evidence"}`))
+	if re == nil || !strings.Contains(re.Message, "missing lease") {
+		t.Fatalf("missing lease without memory or ARU_LEASE want error, got %+v", re)
+	}
 	t.Setenv("ARU_LEASE", "L-env")
-	required = mcpInputSchema(op)["required"].([]string)
+	required = requiredStrings(mcpInputSchema(op)["required"])
 	if len(required) != 1 || required[0] != "out" {
 		t.Fatalf("ARU_LEASE positional required=%v", required)
 	}
@@ -354,7 +388,7 @@ func TestMCPDeviceExecLongCallRenewsLease(t *testing.T) {
 			"lease": "L9",
 			"argv":  []string{"sh", "-c", "echo hi"},
 		},
-	}))
+	}), nil)
 	if re != nil {
 		t.Fatalf("rpc error: %+v", re)
 	}
@@ -446,7 +480,7 @@ func TestMCPDeviceCallPreservesUploadFilesArray(t *testing.T) {
 	_, rpcErr := callTool(&Env{Gateway: srv.URL, Token: "agent"}, mustJSON(t, map[string]any{
 		"name": "device_call", "arguments": map[string]any{"lease": "L1", "resource": "browser:webbridge:work", "tool": "upload",
 			"params": map[string]any{"selector": "#files", "files": []string{"aru-file:f_one", "aru-file:f_two"}}},
-	}))
+	}), nil)
 	if rpcErr != nil || !bytes.Contains(body, []byte(`"files":["aru-file:f_one","aru-file:f_two"]`)) || !bytes.Contains(body, []byte(`"selector":"#files"`)) {
 		t.Fatalf("MCP actual gateway request=%s error=%v", body, rpcErr)
 	}
@@ -488,5 +522,184 @@ func TestMCPCoerceArgsOmittedParamsNotPrefilled(t *testing.T) {
 	// array schema 拒绝非数组。
 	if _, re := coerceParam(Param{Name: "argv", Schema: "array"}, json.RawMessage(`{"a":1}`)); re == nil {
 		t.Fatal("array schema accepted an object")
+	}
+}
+
+func mcpToolCall(id int, name string, args map[string]any) map[string]any {
+	return map[string]any{
+		"jsonrpc": "2.0",
+		"id":      id,
+		"method":  "tools/call",
+		"params":  map[string]any{"name": name, "arguments": args},
+	}
+}
+
+func mcpCallArgs(callID string, extra map[string]any) map[string]any {
+	args := map[string]any{
+		"resource": "echo",
+		"tool":     "echo",
+		"params":   map[string]any{"message": "hi"},
+		"call_id":  callID,
+	}
+	for k, v := range extra {
+		args[k] = v
+	}
+	return args
+}
+
+func mcpResultText(t *testing.T, resp map[string]json.RawMessage) string {
+	t.Helper()
+	var result struct {
+		Content []struct {
+			Text string `json:"text"`
+		} `json:"content"`
+		IsError bool `json:"isError"`
+	}
+	if err := json.Unmarshal(resp["result"], &result); err != nil {
+		t.Fatalf("result=%s: %v", resp["result"], err)
+	}
+	if result.IsError {
+		t.Fatalf("tool isError text=%v", result.Content)
+	}
+	if len(result.Content) == 0 {
+		t.Fatal("empty tool content")
+	}
+	return result.Content[0].Text
+}
+
+func mcpRPCErrorMessage(t *testing.T, resp map[string]json.RawMessage) string {
+	t.Helper()
+	var parsed struct {
+		Error *struct {
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(mustMarshal(t, resp), &parsed); err != nil {
+		t.Fatal(err)
+	}
+	if parsed.Error == nil {
+		t.Fatalf("expected rpc error, got %s", mustMarshal(t, resp))
+	}
+	return parsed.Error.Message
+}
+
+// 进程内记住最近一次成功 lease_acquire；省略 lease 时按
+// 显式参数 > 记忆 > ARU_LEASE 填。改坏 callTool 的记忆/清除或
+// coerceArgsWithMem 的优先级会红。
+func TestMCPRememberedLeaseBeatsEnv(t *testing.T) {
+	t.Setenv("ARU_LEASE", "env-lease")
+	var gotLease string
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /v1/leases", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"lease_id":"L-mem","resources":["echo"]}`))
+	})
+	mux.HandleFunc("POST /v1/calls", func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		var req struct {
+			LeaseID string `json:"lease_id"`
+		}
+		if err := json.Unmarshal(b, &req); err != nil {
+			t.Errorf("call body=%s: %v", b, err)
+		}
+		gotLease = req.LeaseID
+		_, _ = w.Write([]byte(`{"call_id":"c_env","status":"SUCCEEDED"}`))
+	})
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	serveMsgs(t, &Env{Gateway: srv.URL, Token: "agent", Stderr: io.Discard},
+		initReq(1),
+		map[string]any{"jsonrpc": "2.0", "method": "notifications/initialized"},
+		mcpToolCall(2, "lease_acquire", map[string]any{"device": "mac1", "resource": "echo"}),
+		mcpToolCall(3, "device_call", mcpCallArgs("c_env", nil)),
+	)
+	if gotLease != "L-mem" {
+		t.Fatalf("omitted lease filled %q want remembered L-mem over ARU_LEASE", gotLease)
+	}
+}
+
+func TestMCPRememberedLease(t *testing.T) {
+	var mu sync.Mutex
+	var acquireN int
+	var callLeaseIDs []string
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /v1/leases", func(w http.ResponseWriter, _ *http.Request) {
+		mu.Lock()
+		acquireN++
+		n := acquireN
+		mu.Unlock()
+		if n >= 2 {
+			w.WriteHeader(http.StatusConflict)
+			_, _ = w.Write([]byte(`{"code":"BUSY","message":"busy"}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"lease_id":"L-mem","resources":["echo"]}`))
+	})
+	mux.HandleFunc("POST /v1/leases/release", func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		if !bytes.Contains(b, []byte(`"lease_id":"L-mem"`)) {
+			t.Errorf("release body=%s", b)
+		}
+		_, _ = w.Write([]byte(`{"released":true}`))
+	})
+	mux.HandleFunc("POST /v1/calls", func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		var req struct {
+			LeaseID string `json:"lease_id"`
+			CallID  string `json:"call_id"`
+		}
+		if err := json.Unmarshal(b, &req); err != nil {
+			t.Errorf("call body=%s: %v", b, err)
+		}
+		mu.Lock()
+		callLeaseIDs = append(callLeaseIDs, req.LeaseID)
+		mu.Unlock()
+		_, _ = w.Write([]byte(`{"call_id":"` + req.CallID + `","status":"SUCCEEDED"}`))
+	})
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+
+	env := &Env{Gateway: srv.URL, Token: "agent", Stderr: io.Discard}
+	resps := serveMsgs(t, env,
+		initReq(1),
+		map[string]any{"jsonrpc": "2.0", "method": "notifications/initialized"},
+		mcpToolCall(2, "lease_acquire", map[string]any{"device": "mac1", "resource": "echo"}),
+		mcpToolCall(3, "device_call", mcpCallArgs("c_omit", nil)),
+		mcpToolCall(4, "device_call", mcpCallArgs("c_explicit", map[string]any{"lease": "L-other"})),
+		mcpToolCall(5, "lease_acquire", map[string]any{"device": "mac1", "resource": "echo"}),
+		mcpToolCall(6, "device_call", mcpCallArgs("c_after_fail", nil)),
+		mcpToolCall(7, "lease_release", map[string]any{"resource": "echo"}),
+		mcpToolCall(8, "device_call", mcpCallArgs("c_after_partial", nil)),
+		mcpToolCall(9, "lease_release", map[string]any{}),
+		mcpToolCall(10, "device_call", mcpCallArgs("c_after_full", nil)),
+	)
+	if len(resps) != 10 {
+		t.Fatalf("responses=%d", len(resps))
+	}
+	if got := mcpResultText(t, resps[1]); !strings.Contains(got, `"lease_id":"L-mem"`) {
+		t.Fatalf("acquire=%s", got)
+	}
+	var failAcquire struct {
+		Result struct {
+			IsError bool `json:"isError"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(mustMarshal(t, resps[4]), &failAcquire); err != nil || !failAcquire.Result.IsError {
+		t.Fatalf("second acquire want isError, got %s", mustMarshal(t, resps[4]))
+	}
+	if msg := mcpRPCErrorMessage(t, resps[9]); !strings.Contains(msg, "missing lease") {
+		t.Fatalf("after full release want missing lease, got %s", msg)
+	}
+
+	mu.Lock()
+	got := append([]string(nil), callLeaseIDs...)
+	mu.Unlock()
+	want := []string{"L-mem", "L-other", "L-mem", "L-mem"}
+	if len(got) != len(want) {
+		t.Fatalf("gateway lease_ids=%v want=%v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("gateway lease_ids=%v want=%v", got, want)
+		}
 	}
 }
