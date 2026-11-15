@@ -19,12 +19,13 @@
 
 harness 语义：固定 env（`AGENT_DEVICE_NO_UPDATE_NOTIFIER=1`、`CI=1`、`AGENT_DEVICE_HOME`、`AGENT_DEVICE_CLAIMS_DIR`）、固定 cwd、每条命令独立进程；`--daemon-transport socket` 与 `--state-dir` 显式进入 argv；设备命令始终显式 `--udid`。
 
-脱敏规则（对每个文本文件 `argv.json`/`env.json`/`stdout`/`stderr` 统一执行，仅此两项替换）：
+脱敏规则（对每个文本文件 `argv.json`/`env.json`/`stdout`/`stderr` 统一执行，仅此三项替换）：
 
 - 真实 UDID → `<UDID>`；
-- 节点用户 home 前缀 `/Users/<user>` → `<HOME>`。
+- 节点用户 home 前缀 `/Users/<user>` → `<HOME>`；
+- macOS 每用户临时目录前缀（绝对路径，`var/folders/<两位>/<哈希>/T`，以斜杠开头）→ `<TMPDIR>`（其后的子路径与结尾斜杠保留）。
 
-逐文件脱敏声明：本目录全部 46 个子目录的四个文本文件**均已执行上述替换**；`rc` 为纯数字无需替换；`files/*.png` 为模拟器帧缓冲 PNG 字节，**未做字节替换**（grep 验证不含 UDID/home/主机名串；画面仅含新建模拟器自带沙盒内容：Apple 预置样例联系人与本卡输入的探针文本）。全部文件经扫描确认不含 aru 设备名、主机名、tailnet 地址、IP、令牌。`daemon.json`（含 daemon token）从未读取入库；`daemon status` 输出仅含 provider 凭据的**变量名列表**（值为空），已逐条核对。
+逐文件脱敏声明：本目录全部 46 个子目录的四个文本文件**均已执行上述替换**；`rc` 为纯数字无需替换；`files/*.png` 为模拟器帧缓冲 PNG 字节，**未做字节替换**（grep 验证不含 UDID/home/主机名/临时目录前缀串；画面仅含新建模拟器自带沙盒内容：Apple 预置样例联系人与本卡输入的探针文本）。全部文件经扫描确认不含 aru 设备名、主机名、tailnet 地址、IP、令牌。`daemon.json`（含 daemon token）从未读取入库；`daemon status` 输出仅含 provider 凭据的**变量名列表**（值为空），已逐条核对。
 
 ## envelope 与退出码契约
 
