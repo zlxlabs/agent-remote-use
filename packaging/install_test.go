@@ -1,0 +1,274 @@
+package packaging
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestInstallScriptInstallsLockedAssetsAndIsIdempotent(t *testing.T) {
+	fixture := newInstallFixture(t, false, false)
+	binDir := filepath.Join(fixture.root, "install-bin")
+	home := filepath.Join(fixture.root, "home")
+	for run := 0; run < 2; run++ {
+		output := runInstallScript(t, fixture, binDir, home)
+		lines := strings.Split(strings.TrimSpace(output), "\n")
+		if got := strings.TrimSpace(lines[len(lines)-1]); got != "Next step: aru join" {
+			t.Fatalf("last installer output line = %q, want next-step prompt; full output: %q", got, output)
+		}
+		assertFileBytes(t, filepath.Join(binDir, "aru"), fixture.aruBytes)
+		assertFileBytes(t, filepath.Join(binDir, "agent-desktop"), fixture.desktopBytes)
+		for _, name := range []string{"aru", "agent-desktop"} {
+			info, err := os.Stat(filepath.Join(binDir, name))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if info.Mode().Perm()&0111 == 0 {
+				t.Errorf("%s is not executable: mode %v", name, info.Mode().Perm())
+			}
+		}
+	}
+}
+
+func TestInstallScriptChecksumFailuresPreserveExistingInstall(t *testing.T) {
+	for _, test := range []struct {
+		name       string
+		badSums    bool
+		badLockSum bool
+	}{
+		{name: "release SHA256SUMS mismatch", badSums: true},
+		{name: "locked upstream checksum mismatch", badLockSum: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			fixture := newInstallFixture(t, test.badSums, test.badLockSum)
+			binDir := filepath.Join(fixture.root, "install-bin")
+			home := filepath.Join(fixture.root, "home")
+			if err := os.MkdirAll(binDir, 0755); err != nil {
+				t.Fatal(err)
+			}
+			oldAru := []byte("previous aru installation")
+			oldDesktop := []byte("previous desktop installation")
+			if err := os.WriteFile(filepath.Join(binDir, "aru"), oldAru, 0755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(binDir, "agent-desktop"), oldDesktop, 0755); err != nil {
+				t.Fatal(err)
+			}
+			output, err := runInstallScriptResult(fixture, binDir, home)
+			if err == nil {
+				t.Fatalf("installer succeeded with a bad checksum; output: %q", output)
+			}
+			if !strings.Contains(output, "install-checksum-mismatch") {
+				t.Fatalf("missing checksum failure code in output %q", output)
+			}
+			assertFileBytes(t, filepath.Join(binDir, "aru"), oldAru)
+			assertFileBytes(t, filepath.Join(binDir, "agent-desktop"), oldDesktop)
+		})
+	}
+}
+
+func TestInstallPowerShellContract(t *testing.T) {
+	script, err := os.ReadFile("install.ps1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(script)
+	for _, required := range []string{
+		"Get-FileHash -LiteralPath $Path -Algorithm SHA256",
+		"Join-Path ([System.IO.Path]::GetTempPath())",
+		"Invoke-WebRequest",
+		"[System.IO.File]::Replace($Stage, $Destination, $null)",
+		"[System.IO.File]::Move($Stage, $Destination)",
+		"[Environment]::SetEnvironmentVariable('Path', ($pathEntries -join ';'), 'User')",
+	} {
+		if !strings.Contains(text, required) {
+			t.Errorf("install.ps1 is missing required contract %q", required)
+		}
+	}
+	if strings.Contains(strings.ToLower(text), "token") {
+		t.Error("install.ps1 must not accept, print, or persist a token")
+	}
+	if strings.Contains(text, "'Machine'") || strings.Contains(text, "'Machine\"") {
+		t.Error("install.ps1 must not modify machine PATH")
+	}
+}
+
+func TestRenderFormulaMatchesGolden(t *testing.T) {
+	root := t.TempDir()
+	sums := filepath.Join(root, "SHA256SUMS")
+	arm64 := strings.Repeat("a", 64)
+	amd64 := strings.Repeat("b", 64)
+	contents := fmt.Sprintf("%s  aru_0.4.0_darwin_arm64\n%s  aru_0.4.0_darwin_amd64\n", arm64, amd64)
+	if err := os.WriteFile(sums, []byte(contents), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("sh", "render_formula.sh", "0.4.0", sums)
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("render_formula.sh failed: %v: %s", err, output)
+	}
+	golden := fmt.Sprintf(`class Aru < Formula
+  desc "Thin gateway for safely sharing real devices with agents"
+  homepage "https://github.com/zlxlabs/agent-remote-use"
+  version "0.4.0"
+  license "Apache-2.0"
+
+  on_macos do
+    on_arm do
+      url "https://github.com/zlxlabs/agent-remote-use/releases/download/v#{version}/aru_#{version}_darwin_arm64"
+      sha256 "%s"
+    end
+
+    on_intel do
+      url "https://github.com/zlxlabs/agent-remote-use/releases/download/v#{version}/aru_#{version}_darwin_amd64"
+      sha256 "%s"
+    end
+  end
+
+  def install
+    if Hardware::CPU.arm?
+      bin.install "aru_#{version}_darwin_arm64" => "aru"
+    else
+      bin.install "aru_#{version}_darwin_amd64" => "aru"
+    end
+  end
+end
+`, arm64, amd64)
+	if string(output) != golden {
+		t.Fatalf("rendered formula differs from golden:\n--- got ---\n%s\n--- want ---\n%s", output, golden)
+	}
+}
+
+type installFixture struct {
+	root         string
+	releaseURL   string
+	aruBytes     []byte
+	desktopBytes []byte
+	fakeBin      string
+}
+
+func newInstallFixture(t *testing.T, badSums, badLockSum bool) installFixture {
+	t.Helper()
+	root := t.TempDir()
+	release := filepath.Join(root, "release")
+	if err := os.MkdirAll(release, 0755); err != nil {
+		t.Fatal(err)
+	}
+	aruAsset := "aru_0.4.0_darwin_arm64"
+	aruBytes := []byte("release aru bytes\x00\x01")
+	if err := os.WriteFile(filepath.Join(release, aruAsset), aruBytes, 0755); err != nil {
+		t.Fatal(err)
+	}
+	archiveDir := filepath.Join(root, "archive")
+	if err := os.MkdirAll(archiveDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	desktopBytes := []byte("locked upstream desktop bytes\x00\x02")
+	if err := os.WriteFile(filepath.Join(archiveDir, "agent-desktop"), desktopBytes, 0755); err != nil {
+		t.Fatal(err)
+	}
+	archivePath := filepath.Join(release, "agent-desktop.tar.gz")
+	archiveCmd := exec.Command("tar", "-czf", archivePath, "-C", archiveDir, "agent-desktop")
+	if output, err := archiveCmd.CombinedOutput(); err != nil {
+		t.Fatalf("create local desktop fixture archive: %v: %s", err, output)
+	}
+	archiveBytes, err := os.ReadFile(archivePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	archiveHash := sha256Hex(archiveBytes)
+	if badLockSum {
+		archiveHash = strings.Repeat("0", 64)
+	}
+	archiveURL := "file://" + filepath.ToSlash(archivePath)
+	lock := fmt.Sprintf("{\"version\":\"1.0.2\",\"platforms\":{\"darwin-arm64\":{\"url\":%q,\"sha256\":%q,\"archive\":\"tar.gz\",\"binary\":\"agent-desktop\"}}}\n", archiveURL, archiveHash)
+	if err := os.WriteFile(filepath.Join(release, "upstream.lock.json"), []byte(lock), 0600); err != nil {
+		t.Fatal(err)
+	}
+	aruHash := sha256Hex(aruBytes)
+	if badSums {
+		aruHash = strings.Repeat("0", 64)
+	}
+	if err := os.WriteFile(filepath.Join(release, "SHA256SUMS"), []byte(fmt.Sprintf("%s  %s\n", aruHash, aruAsset)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(release, "aru-signing.zsh"), []byte("fixture signer invocation\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	fakeBin := filepath.Join(root, "fake-bin")
+	if err := os.MkdirAll(fakeBin, 0755); err != nil {
+		t.Fatal(err)
+	}
+	writeExecutable(t, fakeBin, "uname", "#!/bin/sh\ncase \"$1\" in -s) printf '%s\\n' Darwin ;; -m) printf '%s\\n' arm64 ;; *) exit 1 ;; esac\n")
+	writeExecutable(t, fakeBin, "shasum", "#!/bin/sh\n[ \"$1\" = -a ] && [ \"$2\" = 256 ] || exit 2\nexec sha256sum \"$3\"\n")
+	writeExecutable(t, fakeBin, "zsh", "#!/bin/sh\n[ \"$2\" = install ] || exit 2\nmkdir -p \"$HOME/.aru-signing/bin\"\ncp \"$3\" \"$HOME/.aru-signing/bin/aru-node\"\ncp \"$4\" \"$HOME/.aru-signing/bin/agent-desktop\"\n")
+	return installFixture{
+		root: root, releaseURL: "file://" + filepath.ToSlash(release),
+		aruBytes: aruBytes, desktopBytes: desktopBytes, fakeBin: fakeBin,
+	}
+}
+
+func runInstallScript(t *testing.T, fixture installFixture, binDir, home string) string {
+	t.Helper()
+	output, err := runInstallScriptResult(fixture, binDir, home)
+	if err != nil {
+		t.Fatalf("install.sh failed: %v: %s", err, output)
+	}
+	return output
+}
+
+func runInstallScriptResult(fixture installFixture, binDir, home string) (string, error) {
+	path := fixture.fakeBin + string(os.PathListSeparator) + os.Getenv("PATH")
+	cmd := exec.Command("sh", "install.sh")
+	cmd.Dir = "packaging"
+	cmd.Env = withEnv(os.Environ(), map[string]string{
+		"ARU_INSTALL_DIR": binDir,
+		"ARU_RELEASE_URL": fixture.releaseURL,
+		"HOME":            home,
+		"PATH":            path,
+	})
+	output, err := cmd.CombinedOutput()
+	return string(output), err
+}
+
+func withEnv(environment []string, values map[string]string) []string {
+	result := make([]string, 0, len(environment)+len(values))
+	for _, item := range environment {
+		key, _, _ := strings.Cut(item, "=")
+		if _, replaced := values[key]; !replaced {
+			result = append(result, item)
+		}
+	}
+	for key, value := range values {
+		result = append(result, key+"="+value)
+	}
+	return result
+}
+
+func writeExecutable(t *testing.T, directory, name, content string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(directory, name), []byte(content), 0755); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func sha256Hex(data []byte) string {
+	hash := sha256.Sum256(data)
+	return hex.EncodeToString(hash[:])
+}
+
+func assertFileBytes(t *testing.T, path string, want []byte) {
+	t.Helper()
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read installed file %s: %v", path, err)
+	}
+	if string(got) != string(want) {
+		t.Errorf("installed bytes at %s differ: got %q want %q", path, got, want)
+	}
+}
