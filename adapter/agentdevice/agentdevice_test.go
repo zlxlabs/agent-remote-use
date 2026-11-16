@@ -1,15 +1,16 @@
 package agentdevice
 
-// 假上游与测试基础设施：
-//   - 子进程假 CLI = shell 包装脚本 + 本测试二进制的 helper 进程（ARU_TEST_*
-//     环境变量驱动，参照 adapter/webbridge/webbridge_restart_test.go 的模式）。
-//     helper 按场景文件逐步回放 adapter/agentdevice/testdata/0.21.37/ 的原样
-//     字节；收到的 argv 归一化（配置值→录制占位符）后与 argv.json 逐元素比对，
-//     遇到未录制的 argv 形状直接失败（AGENTS.md 测试规约）。
-//   - in-process execer 注入用于 envelope 解析与回收视图故障测试；注入字节
-//     全部来自真实录制，「故障」是录制的最小编辑派生（改一位版本号、截断、
-//     owner.session 换成非字符串），因为 0.21.37 的 device status 只录到过
-//     成功形状，失败/损坏形状在 testdata 里不存在。
+// 假上游与测试基础设施：回放引擎抽在 agentdevicefake 包（消费者为
+// adapter/agentdevice、node、cmd/aru 三处测试），本文件只留 helper 进程
+// 入口与薄封装。子进程假 CLI 按场景文件逐步回放 testdata/0.21.37/ 的原样
+// 字节；收到的 argv 归一化（配置值→录制占位符）后与 argv.json 逐元素比对，
+// 遇到未录制的 argv 形状直接失败并把详情写进 mismatch.log（Start 的
+// t.Cleanup 自检会在测试结束时带出）。
+//
+// in-process execer 注入用于 envelope 解析与回收视图故障测试；注入字节
+// 全部来自真实录制，「故障」是录制的最小编辑派生（agentdevicefake.ApplyFault），
+// 因为 0.21.37 的 device status 只录到过成功形状，失败/损坏形状在 testdata
+// 里不存在。
 //
 // 时序：全部路径至多一次、无重试、无轮询，没有需要注入的时钟/暂停点；
 // 子进程超时经 execer 注入或 context 超时覆盖，测试不真睡。
@@ -17,15 +18,13 @@ package agentdevice
 import (
 	"bytes"
 	"encoding/json"
-	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 
+	"github.com/zlxlabs/agent-remote-use/adapter/agentdevice/agentdevicefake"
 	"github.com/zlxlabs/agent-remote-use/adapter/agentdevice/decl"
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
@@ -34,41 +33,11 @@ const (
 	testdataDir = "testdata/0.21.37"
 	leaseID     = "l1"
 	leaseSess   = "aru-" + leaseID
-
-	fakeEnvMarker   = "ARU_TEST_AGENTDEVICE_FAKE"
-	fakeEnvScenario = "ARU_TEST_AGENTDEVICE_SCENARIO"
-	fakeEnvCapture  = "ARU_TEST_AGENTDEVICE_CAPTURE"
-	fakeEnvStep     = "ARU_TEST_AGENTDEVICE_STEP"
+	fakeUdid    = "UDIDTEST0001"
 )
 
-// fakeStep 是场景文件里的一步：Dir 是 testdata 录制目录；Map 把录制的
-// session 名与本测试的 session 名双向替换（argv 比对用录制名，stdout 回放
-// 换成本测试名）；Subst 把录制里的 token（截图分配路径）映射到收到 argv 的
-// 下标，argv 比对按 token 认同、stdout 回放替换为实际收到的值；WriteFile
-// 让假 CLI 把录制的 PNG 复制到替换后的目标路径（模拟上游写文件）；Fault
-// 是录制的最小编辑派生故障（见 applyFault）。
-type fakeStep struct {
-	Dir       string            `json:"dir"`
-	Map       map[string]string `json:"map,omitempty"`
-	Subst     map[string]int    `json:"subst,omitempty"`
-	WriteFile map[string]string `json:"write_file,omitempty"`
-	// StdoutRaw 为 true 时 subst 只用于 argv 比对，stdout 保留录制 token：
-	// 用于 data.path 与节点分配路径不一致的负例（argv 仍是录制形状，响应里
-	// 的路径是另一个真实录制值的 token）。
-	StdoutRaw bool   `json:"stdout_raw,omitempty"`
-	Fault     string `json:"fault,omitempty"`
-}
-
-type fakeScenario struct {
-	Udid     string     `json:"udid"`
-	StateDir string     `json:"state_dir"`
-	Steps    []fakeStep `json:"steps"`
-}
-
-type fakeCapture struct {
-	Argv []string          `json:"argv"`
-	Env  map[string]string `json:"env"`
-}
+// fakeStep 即假上游场景步骤（类型别名让既有用例写法不动）。
+type fakeStep = agentdevicefake.Step
 
 func mustJSON(t *testing.T, v any) []byte {
 	t.Helper()
@@ -81,73 +50,36 @@ func mustJSON(t *testing.T, v any) []byte {
 
 func recordingBytes(t *testing.T, parts ...string) []byte {
 	t.Helper()
-	b, err := os.ReadFile(filepath.Join(append([]string{testdataDir}, parts...)...))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return b
+	return agentdevicefake.Recording(t, testdataDir, parts...)
 }
 
 // exitErr 造一个携带指定退出码的真实 *exec.ExitError，供注入 execer 用。
-func exitErr(code int) error {
-	return exec.Command("sh", "-c", "exit "+strconv.Itoa(code)).Run()
-}
+func exitErr(code int) error { return agentdevicefake.ExitErr(code) }
 
-// startFake 装好子进程假 CLI（包装脚本 + 场景文件 + 步进计数 + 捕获文件）
-// 并返回接好配置的适配器。
+// startFake 装好子进程假 CLI（helper 进程模式：包装脚本 + 场景文件 + 步进
+// 计数 + 捕获文件）并返回接好配置的适配器。
 func startFake(t *testing.T, steps []fakeStep) *Adapter {
 	t.Helper()
 	dir := t.TempDir()
-	cfg := Config{
-		Bin:       filepath.Join(dir, "agent-device-fake"),
-		Udid:      "UDIDTEST0001",
-		StateDir:  filepath.Join(dir, "state"),
-		ClaimsDir: filepath.Join(dir, "claims"),
-	}
-	script := "#!/bin/sh\nexec \"" + os.Args[0] + "\" -test.run='^TestAgentDeviceFakeCLIProcess$' -- \"$@\"\n"
-	if err := os.WriteFile(cfg.Bin, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	scenarioPath := filepath.Join(dir, "scenario.json")
-	sc := fakeScenario{Udid: cfg.Udid, StateDir: cfg.StateDir, Steps: steps}
-	if err := os.WriteFile(scenarioPath, mustJSON(t, sc), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	capturePath := filepath.Join(dir, "capture.jsonl")
-	stepPath := filepath.Join(dir, "step")
-	if err := os.WriteFile(stepPath, []byte("0"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv(fakeEnvMarker, "1")
-	t.Setenv(fakeEnvScenario, scenarioPath)
-	t.Setenv(fakeEnvCapture, capturePath)
-	t.Setenv(fakeEnvStep, stepPath)
-	t.Cleanup(func() { os.Setenv(fakeEnvMarker, "") })
-	a, err := New(cfg, dir)
+	lk := agentdevicefake.Start(t, agentdevicefake.Opts{
+		Dir:        dir,
+		Recordings: testdataDir,
+		Udid:       fakeUdid,
+		StateDir:   filepath.Join(dir, "state"),
+		Steps:      steps,
+	})
+	a, err := New(Config{Bin: lk.Bin, Udid: lk.Udid, StateDir: lk.StateDir, ClaimsDir: lk.ClaimsDir}, lk.Dir)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return a
 }
 
-func readCapture(t *testing.T, adapter *Adapter) []fakeCapture {
+func readCapture(t *testing.T, adapter *Adapter) []agentdevicefake.Capture {
 	t.Helper()
-	b, err := os.ReadFile(filepath.Join(adapter.DataDir, "capture.jsonl"))
-	if err != nil {
-		t.Fatalf("fake CLI capture missing (child did not run?): %v", err)
-	}
-	var out []fakeCapture
-	for _, line := range strings.Split(strings.TrimSpace(string(b)), "\n") {
-		if line == "" {
-			continue
-		}
-		var c fakeCapture
-		if err := json.Unmarshal([]byte(line), &c); err != nil {
-			t.Fatalf("capture line: %v", err)
-		}
-		out = append(out, c)
-	}
-	return out
+	return agentdevicefake.ReadCaptures(t, agentdevicefake.Layout{
+		CapturePath: filepath.Join(adapter.DataDir, "capture.jsonl"),
+	})
 }
 
 func bindParams(t *testing.T, a *Adapter, params map[string]any) []byte {
@@ -165,197 +97,10 @@ func bindParams(t *testing.T, a *Adapter, params map[string]any) []byte {
 // 标记环境变量为空，直接返回。子进程里 os.Exit 直接结束，避免 testing
 // 框架往 stdout 追加任何字节（回放字节必须原样）。
 func TestAgentDeviceFakeCLIProcess(t *testing.T) {
-	if os.Getenv(fakeEnvMarker) == "" {
+	if os.Getenv(agentdevicefake.EnvMarker) == "" {
 		return
 	}
-	os.Exit(runFakeCLI())
-}
-
-func runFakeCLI() int {
-	scenarioPath := os.Getenv(fakeEnvScenario)
-	capturePath := os.Getenv(fakeEnvCapture)
-	stepPath := os.Getenv(fakeEnvStep)
-	if scenarioPath == "" || capturePath == "" || stepPath == "" {
-		fmt.Fprintln(os.Stderr, "fake CLI: missing ARU_TEST_AGENTDEVICE_* env")
-		return 90
-	}
-	b, err := os.ReadFile(scenarioPath)
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "fake CLI: read scenario:", err)
-		return 90
-	}
-	var sc fakeScenario
-	if json.Unmarshal(b, &sc) != nil {
-		fmt.Fprintln(os.Stderr, "fake CLI: decode scenario:", err)
-		return 90
-	}
-	idxB, err := os.ReadFile(stepPath)
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "fake CLI: read step index:", err)
-		return 90
-	}
-	idx, err := strconv.Atoi(strings.TrimSpace(string(idxB)))
-	if err != nil || idx < 0 {
-		fmt.Fprintln(os.Stderr, "fake CLI: bad step index:", string(idxB))
-		return 90
-	}
-	if idx >= len(sc.Steps) {
-		fmt.Fprintf(os.Stderr, "fake CLI: unexpected invocation #%d (scenario has %d steps)\n", idx, len(sc.Steps))
-		return 91
-	}
-	step := sc.Steps[idx]
-	_ = os.WriteFile(stepPath, []byte(strconv.Itoa(idx+1)), 0o600)
-
-	// 包装脚本传了 "-test.run=... --"，真实 argv 从下标 3 开始。
-	args := os.Args[3:]
-	captureInvocation(capturePath, args)
-
-	want, err := recordedArgv(step.Dir)
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "fake CLI:", err)
-		return 90
-	}
-	got := normalizeArgs(sc, step, args)
-	if !slices.Equal(got, want) {
-		fmt.Fprintf(os.Stderr, "fake CLI argv mismatch (unrecorded shape):\n got %q\nwant %q\n", got, want)
-		return 92
-	}
-
-	recDir := filepath.Join(testdataDir, step.Dir)
-	stdout, err := os.ReadFile(filepath.Join(recDir, "stdout"))
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "fake CLI:", err)
-		return 90
-	}
-	stderr, _ := os.ReadFile(filepath.Join(recDir, "stderr"))
-	rcB, err := os.ReadFile(filepath.Join(recDir, "rc"))
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "fake CLI:", err)
-		return 90
-	}
-	rc, err := strconv.Atoi(strings.TrimSpace(string(rcB)))
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "fake CLI: bad rc:", string(rcB))
-		return 90
-	}
-
-	subst := map[string]string{}
-	for token, argIdx := range step.Subst {
-		if argIdx < 0 || argIdx >= len(args) {
-			fmt.Fprintln(os.Stderr, "fake CLI: subst index out of range")
-			return 90
-		}
-		subst[token] = args[argIdx]
-	}
-	if step.StdoutRaw {
-		subst = nil
-	}
-	stdout = applyFault(applyReplay(stdout, step, subst), step.Fault)
-	for token, src := range step.WriteFile {
-		target, ok := subst[token]
-		if !ok {
-			fmt.Fprintln(os.Stderr, "fake CLI: write_file token without subst:", token)
-			return 90
-		}
-		data, err := os.ReadFile(filepath.Join(recDir, src))
-		if err != nil {
-			fmt.Fprintln(os.Stderr, "fake CLI:", err)
-			return 90
-		}
-		if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
-			fmt.Fprintln(os.Stderr, "fake CLI:", err)
-			return 90
-		}
-		if err := os.WriteFile(target, data, 0o600); err != nil {
-			fmt.Fprintln(os.Stderr, "fake CLI:", err)
-			return 90
-		}
-	}
-	os.Stdout.Write(stdout)
-	os.Stderr.Write(stderr)
-	return rc
-}
-
-func captureInvocation(capturePath string, args []string) {
-	env := map[string]string{}
-	for _, kv := range os.Environ() {
-		k, v, ok := strings.Cut(kv, "=")
-		if !ok {
-			continue
-		}
-		if strings.HasPrefix(k, "AGENT_DEVICE_") || k == "CI" {
-			env[k] = v
-		}
-	}
-	line, err := json.Marshal(fakeCapture{Argv: args, Env: env})
-	if err != nil {
-		return
-	}
-	f, err := os.OpenFile(capturePath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
-	if err != nil {
-		return
-	}
-	defer f.Close()
-	f.Write(append(line, '\n'))
-}
-
-// normalizeArgs 把收到的 argv 归一化成录制占位符形状：配置值换成占位符、
-// 本测试 session 换成录制 session、Subst 命中的下标整体换成录制 token。
-func normalizeArgs(sc fakeScenario, step fakeStep, args []string) []string {
-	substIdx := map[int]string{}
-	for token, idx := range step.Subst {
-		substIdx[idx] = token
-	}
-	// Map 的键是录制 session 名、值是本测试 session 名：argv 比对时把收到的
-	// 本测试名换回录制名。
-	out := make([]string, len(args))
-	for i, a := range args {
-		if tok, ok := substIdx[i]; ok {
-			out[i] = tok
-			continue
-		}
-		a = strings.ReplaceAll(a, sc.Udid, "<UDID>")
-		a = strings.ReplaceAll(a, sc.StateDir, "@STATE@")
-		for rec, ours := range step.Map {
-			a = strings.ReplaceAll(a, ours, rec)
-		}
-		a = strings.ReplaceAll(a, "<HOME>/.aru-agentdevice-probe/state-ceiling", "@STATE@")
-		a = strings.ReplaceAll(a, "<HOME>/.aru-agentdevice-probe/state", "@STATE@")
-		out[i] = a
-	}
-	return out
-}
-
-// recordedArgv 返回录制 argv 去掉 argv[0]（二进制路径）后的形状，state-dir
-// 归一化为 @STATE@（录制 50d 的 state-ceiling 与其余录制的 state 同义）。
-func recordedArgv(dir string) ([]string, error) {
-	var argv []string
-	b, err := os.ReadFile(filepath.Join(testdataDir, dir, "argv.json"))
-	if err != nil {
-		return nil, err
-	}
-	if json.Unmarshal(b, &argv) != nil || len(argv) == 0 {
-		return nil, fmt.Errorf("bad argv.json in %s", dir)
-	}
-	out := make([]string, 0, len(argv)-1)
-	for _, a := range argv[1:] {
-		a = strings.ReplaceAll(a, "<HOME>/.aru-agentdevice-probe/state-ceiling", "@STATE@")
-		a = strings.ReplaceAll(a, "<HOME>/.aru-agentdevice-probe/state", "@STATE@")
-		out = append(out, a)
-	}
-	return out, nil
-}
-
-// applyReplay 对录制 stdout 做 session/路径替换；断言侧与假 CLI 共用同一
-// 份实现，避免期望值与回放行为漂移。
-func applyReplay(stdout []byte, step fakeStep, subst map[string]string) []byte {
-	for rec, ours := range step.Map {
-		stdout = bytes.ReplaceAll(stdout, []byte(rec), []byte(ours))
-	}
-	for token, val := range subst {
-		stdout = bytes.ReplaceAll(stdout, []byte(token), []byte(val))
-	}
-	return stdout
+	os.Exit(agentdevicefake.Run())
 }
 
 // --- 完成条件 9：Start 版本闸 ---------------------------------------------
