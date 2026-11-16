@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -151,6 +152,7 @@ func (c *Call) Argv() []string {
 type Adapter struct {
 	cfg     Config
 	DataDir string
+	goos    string
 	execer  func(bin string, argv []string) ([]byte, error)
 	now     func() time.Time
 	pause   func(time.Duration)
@@ -166,7 +168,7 @@ func New(cfg Config, dataDir string) (*Adapter, error) {
 	if st.IsDir() {
 		return nil, proto.NewError(proto.TOOL_UNAVAILABLE, "cua-driver binary is a directory: "+cfg.Bin)
 	}
-	return &Adapter{cfg: cfg, DataDir: dataDir, now: time.Now, pause: time.Sleep}, nil
+	return &Adapter{cfg: cfg, DataDir: dataDir, goos: runtime.GOOS, now: time.Now, pause: time.Sleep}, nil
 }
 
 func (*Adapter) Decl() proto.AdapterDecl { return cuadecl.Declaration }
@@ -491,7 +493,7 @@ func (a *Adapter) run(bin string, argv []string) ([]byte, error) {
 	cmd.Stderr = &stderr
 	err := cmd.Run()
 	if err != nil {
-		return stdout.Bytes(), exitError(err, stdout.Bytes(), stderr.Len())
+		return stdout.Bytes(), exitError(err, stdout.Bytes(), stderr.Bytes())
 	}
 	return stdout.Bytes(), nil
 }
@@ -512,11 +514,14 @@ func (a *Adapter) run(bin string, argv []string) ([]byte, error) {
 //
 // 返回给调用方的错误信息只带上游 code 和 hint，不带 message 原文；日志只见
 // code。不认识的 JSON 形状按通用映射处理，不重试。
-func exitError(err error, stdout []byte, stderrLen int) error {
+func exitError(err error, stdout, stderr []byte) error {
 	exitCode := -1
 	var exitErr *exec.ExitError
 	if errors.As(err, &exitErr) {
 		exitCode = exitErr.ExitCode()
+	}
+	if exitCode == 1 && len(stdout) == 0 && bytes.HasPrefix(stderr, []byte(daemonNotRunningPrefix)) {
+		return daemonNotRunningFailure()
 	}
 	trimmed := bytes.TrimSpace(stdout)
 	var m map[string]json.RawMessage
@@ -531,7 +536,7 @@ func exitError(err error, stdout []byte, stderrLen int) error {
 			return mapped
 		}
 	}
-	detail := fmt.Sprintf("cua-driver exit=%d stderr_bytes=%d", exitCode, stderrLen)
+	detail := fmt.Sprintf("cua-driver exit=%d stderr_bytes=%d", exitCode, len(stderr))
 	if upstream := upstreamErrorCode(m); upstream != "" {
 		detail += " upstream_code=" + upstream
 	}
@@ -594,20 +599,6 @@ func upstreamFailure(protoCode, upstreamCode string, m map[string]json.RawMessag
 	return proto.NewError(protoCode, msg)
 }
 
-// Health：`--version` 输出与配置版本一致才算健康；bin 缺失或不可执行在
-// run 里按工具不可用报错。版本不一致时只让 desktop:cua 按 TOOL_UNAVAILABLE
-// 拒绝调用，不影响 desktop。
-func (a *Adapter) Health() error {
-	out, err := a.run(a.cfg.Bin, []string{"--version"})
-	if err != nil {
-		return err
-	}
-	if !bytes.Contains(out, []byte(a.cfg.Version)) {
-		return proto.NewError(proto.TOOL_UNAVAILABLE, "cua-driver version mismatch: want "+a.cfg.Version)
-	}
-	return nil
-}
-
 // CleanupSession 实现节点回收序列的适配器清理：租约归还时对上游调
 // end_session（幂等，重复调用只读会话状态，不重发任何动作）清理该会话，
 // 直到退出码 0 且 active:false 才算清理完成。守护进程还有动作未结束时
@@ -616,7 +607,13 @@ func (a *Adapter) Health() error {
 // （issue #65 停止语义实测），在 cleanupConfirmTimeout（默认 10 秒）内按
 // cleanupPollInterval 间隔重新调用确认；超时仍未完成返回错误（只带上游
 // code，不带 hint/message），资源按现有机制隔离。只清理会话，不停止部署方
-// 预启动的共享守护进程。时钟与暂停点可注入，测试不真睡。
+// 预启动的共享守护进程。上游 cua-driver-rs-v0.41.2 把 lifecycle_records
+// 放在进程内 OnceLock<Mutex<HashMap<...>>>（libs/cua-driver/rust/crates/
+// cua-driver-core/src/session.rs:358-361），ended-session 状态也同为进程内
+// OnceLock（同文件:990-1011）；daemon 的 build_driver 在启动时新建 runtime
+// （libs/cua-driver/rust/crates/cua-driver/src/main.rs:323-340），没有从磁盘
+// 恢复旧会话的路径。daemon 消失时其会话与在途 daemon dispatch 不会被重放，
+// 因此匹配 daemon_not_running 可视为该 daemon 会话已清理。时钟与暂停点可注入，测试不真睡。
 func (a *Adapter) CleanupSession(leaseID, resource string) error {
 	if resource != cuadecl.Declaration.Resource {
 		return proto.NewError(proto.BAD_REQUEST, "cua cleanup requires the desktop:cua resource")
@@ -645,6 +642,8 @@ func (a *Adapter) CleanupSession(leaseID, resource string) error {
 			if !*m.Active {
 				return nil
 			}
+		} else if errors.Is(err, errDaemonNotRunning) {
+			return nil
 		} else if !cleanupPending(out) {
 			return err
 		}

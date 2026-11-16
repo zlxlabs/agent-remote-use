@@ -266,6 +266,49 @@ func TestCleanupSession(t *testing.T) {
 			t.Fatalf("err=%v", err)
 		}
 	})
+	t.Run("non-daemon exit one failures remain failures", func(t *testing.T) {
+		for _, tc := range []struct {
+			name     string
+			caseName string
+			wantCode string
+		}{
+			{name: "refusal", caseName: "bad_field", wantCode: proto.BAD_REQUEST},
+			{name: "plain text", caseName: "shot_badpath", wantCode: proto.TOOL_UNAVAILABLE},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				bin := writeScript(t, replayScript(t, tc.caseName))
+				a, err := New(Config{Bin: bin, Version: "0.41.2"}, t.TempDir())
+				if err != nil {
+					t.Fatal(err)
+				}
+				err = a.CleanupSession("l1", "desktop:cua")
+				if !proto.Is(err, tc.wantCode) || strings.Contains(err.Error(), "upstream_code=daemon_not_running") {
+					t.Fatalf("CleanupSession() error=%v want %s without daemon mapping", err, tc.wantCode)
+				}
+			})
+		}
+	})
+	t.Run("daemon prefix alone is insufficient", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			body string
+			code string
+		}{
+			{name: "stdout is not empty", body: "printf 'unexpected stdout'\nprintf 'Cua Driver daemon is not running on /private/path\\n' >&2\nexit 1", code: proto.TOOL_UNAVAILABLE},
+			{name: "exit code is not one", body: "printf 'Cua Driver daemon is not running on /private/path\\n' >&2\nexit 2", code: proto.BAD_REQUEST},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				a, err := New(Config{Bin: writeScript(t, tc.body), Version: "0.41.2"}, t.TempDir())
+				if err != nil {
+					t.Fatal(err)
+				}
+				err = a.CleanupSession("l1", "desktop:cua")
+				if !proto.Is(err, tc.code) || strings.Contains(err.Error(), "upstream_code=daemon_not_running") || strings.Contains(err.Error(), "/private/path") {
+					t.Fatalf("CleanupSession() error=%v want %s, no daemon mapping or stderr leak", err, tc.code)
+				}
+			})
+		}
+	})
 	t.Run("pending twice then confirmed", func(t *testing.T) {
 		var seen [][]string
 		calls := 0

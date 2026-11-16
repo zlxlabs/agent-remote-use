@@ -1,0 +1,3 @@
+Accessibility:    ❓ unknown
+Screen Recording: ❓ unknown
+No CuaDriver daemon is running under the driver's own identity (com.trycua.driver), so its real TCC status can't be read from this process. Run `cua-driver permissions grant` to grant + verify and start the daemon, then re-run this command.
