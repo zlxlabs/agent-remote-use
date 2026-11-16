@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -12,10 +13,12 @@ import (
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
 
-// 测试暂停点：鉴权已过、尚未写入 g.conns。生产路径保持 nil。
+// 测试暂停点：鉴权已过、尚未写入任何设备状态。生产路径保持 nil。
+// Claim 保证并发 hello 只有第一个停住，后续连接（换发后的新节点）不被同一 hold 拦住。
 var (
 	testWSRegisterEntered chan struct{}
 	testWSRegisterHold    chan struct{}
+	testWSRegisterClaim   uint32
 )
 
 type wsSession struct {
@@ -142,8 +145,28 @@ func (g *Gateway) handleWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sess := &wsSession{conn: conn, device: id.device, tokenID: id.tokenID, results: make(map[string]chan proto.WSMessage)}
+	if testWSRegisterHold != nil && atomic.CompareAndSwapUint32(&testWSRegisterClaim, 0, 1) {
+		if testWSRegisterEntered != nil {
+			testWSRegisterEntered <- struct{}{}
+		}
+		<-testWSRegisterHold
+		atomic.StoreUint32(&testWSRegisterClaim, 0)
+	}
+	g.mu.Lock()
+	current, err := g.nodeTokenCurrent(id.tokenID, id.device)
+	if err != nil {
+		g.mu.Unlock()
+		proto.Log("-", "-", id.device, "ws register token check: "+err.Error())
+		return
+	}
+	if !current {
+		g.mu.Unlock()
+		_ = conn.Close(websocket.StatusPolicyViolation, "token revoked")
+		return
+	}
 	if hello.ProtocolVersion != proto.ProtocolVersion {
 		_ = g.setDeviceStatus(id.device, proto.DeviceVersionMismatch, hello.ProtocolVersion, hello.BootID)
+		g.mu.Unlock()
 		reject := proto.WSMessage{
 			Type:           "hello_reject",
 			Reason:         proto.DeviceVersionMismatch,
@@ -156,6 +179,7 @@ func (g *Gateway) handleWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := g.validateResourceAdapters(hello.ResourceAdapters); err != nil {
+		g.mu.Unlock()
 		_ = sess.write(proto.WSMessage{Type: "hello_reject", Reason: err.Error()})
 		proto.Log("-", "-", id.device, "invalid resource adapter declaration: "+err.Error())
 		_ = conn.Close(websocket.StatusPolicyViolation, "invalid resource adapters")
@@ -163,34 +187,16 @@ func (g *Gateway) handleWS(w http.ResponseWriter, r *http.Request) {
 	}
 	// 声明先于 online 发布（授予谓词读声明在 g.mu 内、读设备状态走库）：
 	// 保证 online 可见时声明必然可见，重连换声明的空窗内不会按旧声明授予。
-	g.mu.Lock()
 	g.resourceAdapters[id.device] = hello.ResourceAdapters
-	g.mu.Unlock()
 	// 断连/重启对账以网关记录为准，必须在 setDeviceStatus 覆盖 boot_id 之前：
 	// boot 变更判丢失租约走非正常回收（标待回收），与离线期间标记的待回收
 	// 一起由连接注册后的 resumePendingReclaims 补发。
+	// reconcileOnHello 只走库、不取 g.mu，必须留在本锁内：放锁后再对账
+	// 会让已换发令牌的新 hello 先登记，旧连接仍能按旧 boot_id 标待回收。
 	g.reconcileOnHello(id.device, hello.BootID)
 	if err := g.setDeviceStatus(id.device, proto.DeviceOnline, hello.ProtocolVersion, hello.BootID); err != nil {
+		g.mu.Unlock()
 		proto.Log("-", "-", id.device, "status: "+err.Error())
-		return
-	}
-	if testWSRegisterHold != nil {
-		if testWSRegisterEntered != nil {
-			testWSRegisterEntered <- struct{}{}
-		}
-		<-testWSRegisterHold
-	}
-	g.mu.Lock()
-	current, err := g.nodeTokenCurrent(id.tokenID, id.device)
-	if err != nil {
-		g.mu.Unlock()
-		proto.Log("-", "-", id.device, "ws register token check: "+err.Error())
-		return
-	}
-	if !current {
-		g.mu.Unlock()
-		_ = conn.Close(websocket.StatusPolicyViolation, "token revoked")
-		_ = g.markOffline(id.device)
 		return
 	}
 	old := g.conns[id.device]
