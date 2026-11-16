@@ -192,4 +192,161 @@ func TestNodeWSRegisterRejectsRevokeDuringHandshake(t *testing.T) {
 	if h.g.conns["mac1"] != nil {
 		t.Fatal("revoked handshake session present in conns")
 	}
+	if got := h.g.resourceAdapters["mac1"]; len(got) != 0 {
+		t.Fatalf("revoked handshake wrote resource adapters %#v", got)
+	}
+	dev, err := h.g.getDevice("mac1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dev.BootID != "" {
+		t.Fatalf("revoked handshake wrote boot_id=%s", dev.BootID)
+	}
+}
+
+func TestNodeWSRegisterRejectsRevokedHelloDoesNotMutateOnlineDevice(t *testing.T) {
+	h := startGateway(t)
+	oldTok := h.addDevice(t, "mac1")
+	entered := make(chan struct{}, 1)
+	hold := make(chan struct{})
+	testWSRegisterEntered = entered
+	testWSRegisterHold = hold
+	t.Cleanup(func() {
+		testWSRegisterEntered = nil
+		testWSRegisterHold = nil
+		select {
+		case <-hold:
+		default:
+			close(hold)
+		}
+	})
+
+	errCh := make(chan error, 1)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		header := http.Header{"Authorization": []string{"Bearer " + oldTok}}
+		conn, _, dialErr := websocket.Dial(ctx, "ws://"+h.url[len("http://"):]+"/v1/node/ws", &websocket.DialOptions{HTTPHeader: header})
+		if dialErr != nil {
+			errCh <- dialErr
+			return
+		}
+		defer conn.Close(websocket.StatusNormalClosure, "")
+		hello, marshalErr := json.Marshal(proto.WSMessage{
+			Type: "hello", ProtocolVersion: proto.ProtocolVersion, Device: "mac1",
+			BootID: "boot_stale", ResourceAdapters: map[string]string{"echo": "echo"},
+		})
+		if marshalErr != nil {
+			errCh <- marshalErr
+			return
+		}
+		if writeErr := conn.Write(ctx, websocket.MessageText, hello); writeErr != nil {
+			errCh <- writeErr
+			return
+		}
+		_, _, readErr := conn.Read(ctx)
+		errCh <- readErr
+	}()
+
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("stale connect did not pause after auth before device state writes")
+	}
+
+	raw, err := runAdminOp(t, h, "admin device retoken", map[string]string{"name": "mac1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rotated struct {
+		Token string `json:"token"`
+	}
+	if err := json.Unmarshal(raw, &rotated); err != nil {
+		t.Fatal(err, string(raw))
+	}
+	if rotated.Token == "" || rotated.Token == oldTok {
+		t.Fatalf("retoken did not issue a new node token")
+	}
+
+	_ = dialFakeNode(t, h, "mac1", rotated.Token, map[string]string{"echo": "echo", "exec": "exec"})
+	waitStatus(t, h, h.admin, "mac1", proto.DeviceOnline)
+	agent := h.createAgent(t, "mac1:echo")
+	leaseRaw := h.do(t, agent, "POST", "/v1/leases", map[string]any{"device": "mac1", "resource": "echo"}, http.StatusOK)
+	var acquired struct {
+		ID string `json:"lease_id"`
+	}
+	if err := json.Unmarshal(leaseRaw, &acquired); err != nil {
+		t.Fatal(err)
+	}
+	if acquired.ID == "" {
+		t.Fatal("lease acquire returned empty id")
+	}
+
+	h.g.mu.Lock()
+	liveSess := h.g.conns["mac1"]
+	wantAdapters := map[string]string{}
+	for k, v := range h.g.resourceAdapters["mac1"] {
+		wantAdapters[k] = v
+	}
+	h.g.mu.Unlock()
+	if liveSess == nil {
+		t.Fatal("new token node missing from conns before stale hello resumed")
+	}
+	if wantAdapters["echo"] != "echo" || wantAdapters["exec"] != "exec" {
+		t.Fatalf("new token node adapters=%#v", wantAdapters)
+	}
+	before, err := h.g.getDevice("mac1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if before.Status != proto.DeviceOnline || before.BootID != "boot_inflight" {
+		t.Fatalf("new token node before stale resume status=%s boot_id=%s", before.Status, before.BootID)
+	}
+	held, err := h.g.getLease(acquired.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if held.ReclaimPendingAt != nil {
+		t.Fatalf("lease already pending reclaim before stale resume: %v", held.ReclaimPendingAt)
+	}
+
+	close(hold)
+
+	select {
+	case readErr := <-errCh:
+		if readErr == nil {
+			t.Fatal("stale handshake completed after token rotate")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("stale connect did not finish after rotate")
+	}
+
+	waitStatus(t, h, h.admin, "mac1", proto.DeviceOnline)
+	after, err := h.g.getDevice("mac1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.Status != proto.DeviceOnline {
+		t.Fatalf("stale hello changed device status to %s", after.Status)
+	}
+	if after.BootID != before.BootID {
+		t.Fatalf("stale hello changed boot_id %s -> %s", before.BootID, after.BootID)
+	}
+	h.g.mu.Lock()
+	gotSess := h.g.conns["mac1"]
+	gotAdapters := h.g.resourceAdapters["mac1"]
+	h.g.mu.Unlock()
+	if gotSess != liveSess {
+		t.Fatal("stale hello replaced the live session in conns")
+	}
+	if gotAdapters["echo"] != "echo" || gotAdapters["exec"] != "exec" || len(gotAdapters) != len(wantAdapters) {
+		t.Fatalf("stale hello overwrote resource adapters %#v want %#v", gotAdapters, wantAdapters)
+	}
+	stillHeld, err := h.g.getLease(acquired.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stillHeld.ReclaimPendingAt != nil {
+		t.Fatalf("stale hello marked lease pending reclaim: %v", stillHeld.ReclaimPendingAt)
+	}
 }

@@ -1,0 +1,39 @@
+# main verify —— push 到 main 时自动跑全量 lint+test（issue #109）。
+# 背景：gate.yml 只由 pull_request 触发，并行合并后主干树没有任何测试证据。
+# 本 workflow 给每个 main SHA 自带全量测试收据。不跑模型主审：主审已在 PR
+# 合并前完成。
+#
+# 不抄 gate-hub main-verify 的 host Git mirror 预热：那是 gate 平台的流量优化/
+# 计量设施（依赖 runner 上 git-source-prepare 客户端与 consume.lock 协议），
+# 非正确性依赖。本仓用 actions/checkout（与 fd-satisfaction-survey
+# quality-main.yml 同一理由）。
+name: main verify
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: main-verify-${{ github.sha }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    # 与本仓 gate.yml quality job 同池（run 43846882667 job "gate / quality"
+    # labels=["self-hosted","linux","ci"]）。make lint / make test 经 Makefile
+    # 调 docker run golang:1.25（宿主 PATH 无 go）；该池 quality 已绿，docker 可用。
+    runs-on: [self-hosted, linux, ci]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 1
+      - name: make lint
+        run: make lint
+      - name: make test
+        run: make test
+      - name: emit tested evidence
+        run: echo "MAIN-VERIFY-TESTED-EVIDENCE-V1 sha=${{ github.sha }} suite=make-test"

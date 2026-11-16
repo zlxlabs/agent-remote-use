@@ -349,7 +349,7 @@ EOF
 chmod 0755 "$HOME/.aru-agentdevice/agent-device"   # 下文 agentdevice.json 的 bin 改指此脚本
 ```
 
-### 专用模拟器
+### 专用 iOS 模拟器
 
 为 aru 建一台专用模拟器，不与其他用途共用：
 
@@ -361,6 +361,71 @@ xcrun simctl list devices | grep aru-agentdevice
 ```
 
 记录 UDID（写配置用，不要写进仓库或文档）。模拟器应保持 Booted；宿主重启后需重新 `xcrun simctl boot "$UDID"`（shutdown 态下 open 是否自动 boot 未验证）。
+
+### 安卓模拟器（常驻 LaunchAgent）
+
+建一台专用 AVD（名称建议 `aru-android-emu`），不要和其他用途共用。模拟器二进制必须写绝对路径：用户级 LaunchAgent 的 PATH 极简，`command -v emulator` 会找不到。
+
+用户级 LaunchAgent 示例（label `com.zlxlabs.aru-android-emu`，plist 放 `$HOME/Library/LaunchAgents/`，0600）。plist 是 XML，**不会**展开 `$HOME`：写入前把 `__EMULATOR_BIN__`、`__ANDROID_SDK__`、`__HOME__` 换成绝对路径。
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.zlxlabs.aru-android-emu</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>__EMULATOR_BIN__</string>
+    <string>-avd</string>
+    <string>aru-android-emu</string>
+    <string>-no-window</string>
+    <string>-no-audio</string>
+    <string>-no-boot-anim</string>
+    <string>-no-snapshot-save</string>
+  </array>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>StandardOutPath</key>
+  <string>__HOME__/.aru-agentdevice/logs/aru-android-emu.stdout.log</string>
+  <key>StandardErrorPath</key>
+  <string>__HOME__/.aru-agentdevice/logs/aru-android-emu.stderr.log</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>ANDROID_SDK_ROOT</key>
+    <string>__ANDROID_SDK__</string>
+    <key>ANDROID_HOME</key>
+    <string>__ANDROID_SDK__</string>
+    <key>ANDROID_AVD_HOME</key>
+    <string>__HOME__/.android/avd</string>
+    <key>PATH</key>
+    <string>__ANDROID_SDK__/emulator:__ANDROID_SDK__/platform-tools:/usr/bin:/bin</string>
+  </dict>
+</dict>
+</plist>
+```
+
+先 `mkdir -p -m 0700 "$HOME/.aru-agentdevice/logs"`，再：
+
+```sh
+launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.zlxlabs.aru-android-emu.plist"
+```
+
+等到 `adb shell getprop sys.boot_completed` 为 `1`，把 `adb devices` 里 `emulator-*` 那条 serial 记成 `<EMU_SERIAL>`（写配置用，不进仓库）。已加载后重启用 `launchctl kickstart -k "gui/$(id -u)/com.zlxlabs.aru-android-emu"`。
+
+### 安卓真手机
+
+只接一台 USB 真机，并保持 `adb devices` 为 `device`（不是 `unauthorized`）。需要：
+
+1. 开发者选项与 USB 调试。
+2. **MIUI「USB 调试（安全设置）」**：`press` 走 instrumentation 注入，该开关对应属性 `persist.security.adbinput`。有 root 时 `adb shell su -c "setprop persist.security.adbinput 1"`（persist，重启保留）；无 root 必须在开发者选项手工打开，否则 press 被拒。已是 `1` 时不要改。
+3. **helper 安装**：上游识别已装 helper（`installedSha256` 与包内 APK 一致）后不重装。APK 在 `agent-device` 包内 `android/snapshot-helper/dist/agent-device-android-snapshot-helper-0.21.37.apk` 与 `android/ime-helper/dist/agent-device-android-ime-helper-0.21.37.apk`，装完 `versionName` 须为 `0.21.37`。MIUI 默认禁 USB 安装：无 root 时 `adb install` 返回 `INSTALL_FAILED_USER_RESTRICTED`，须在开发者选项打开「USB 安装」；有 root 时 `adb push` 到 `/data/local/tmp/` 后 `su -c "pm install -r -g <apk>"`，不要改其它系统设置。
+4. 前台不是桌面（launcher）时，视为可能有人在用：不要向该真机发按键，也不要 `open` 抢前台。
+
+记录 serial 为 `<SERIAL>`。`android-phone` 必须配置非空 `allowed_apps`。
 
 ### 写配置并启用
 
@@ -376,11 +441,23 @@ chmod 0600 "$DATA/agentdevice.json"
 
 `android-phone` 的 `allowed_apps` 写成 `["*"]` 表示该真机上任意 App 都允许 Agent 打开，包括已登录账号的 App；这必须是配置里写明的选择，`"*"` 只能单独出现，不能与其它包名混用。
 
-只有 iOS 模拟器的节点可以省略安卓 target。模拟器常驻与真手机准备（开发者选项、USB 调试、厂商安装策略）留给后续启用卡，本节只写配置字段。
+只有 iOS 模拟器的节点可以省略安卓 target。
 
 **先网关后节点**：网关必须先升级到含 agentdevice 声明的版本，否则节点注册被拒 `VERSION_MISMATCH: unknown adapter "agentdevice"`（与 cua 同理）。然后重启节点（Mac 重新 `launchctl bootstrap`，或对已加载的 LaunchAgent 用 `launchctl kickstart -k "gui/$(id -u)/com.zlxlabs.aru-node"`）；节点重启会让该设备所有资源短暂离线，选无租约的窗口操作。启用后 `aru device tools --device <设备名> --resource ios-sim`（以及已配置的 `android-emu` / `android-phone`）的 `adapter` 应显示 `agentdevice`。Agent 令牌需含各资源（`<设备>:ios-sim`；这些资源名不带 `desktop:`/`browser:` 前缀）。
 
-**从 rc.12 单设备配置迁移**：rc.12 的 `agentdevice.json` 顶层有 `udid`、没有 `targets`。新版本拒绝该形状（错误信息指向 `targets`），不做兼容读取。把配置改成上面的多 target 形状，并把令牌白名单里的 `<设备>:agentdevice` 换成 `<设备>:ios-sim`，再重启节点。
+**配置迁移（rc.13 起）**：旧单设备形状（顶层 `udid`、没有 `targets`）会被拒绝，节点启动失败，该设备全部资源离线。升级到 rc.13 之前必须改成 `targets` 结构，不做兼容读取。令牌白名单里的 `<设备>:agentdevice` 换成 `<设备>:ios-sim`（以及实际启用的 `android-emu` / `android-phone`）。
+
+升级前（会被拒）：
+
+```json
+{"bin":"$HOME/.aru-agentdevice/node_modules/.bin/agent-device","state_dir":"$HOME/.aru-agentdevice/state","claims_dir":"$HOME/.aru-agentdevice/claims","udid":"<UDID>"}
+```
+
+升级后：
+
+```json
+{"bin":"$HOME/.aru-agentdevice/node_modules/.bin/agent-device","state_dir":"$HOME/.aru-agentdevice/state","claims_dir":"$HOME/.aru-agentdevice/claims","targets":[{"resource":"ios-sim","platform":"ios","udid":"<UDID>"}]}
+```
 
 **版本闸与回退**：节点启动时执行 `<bin> --version`，输出不逐字等于 `0.21.37`（含找不到 node、二进制缺失、版本不符）时**整个节点启动失败、设备离线**——影响该设备全部资源，不只 agentdevice。回退：删除或改名 `agentdevice.json` 再重启节点，设备恢复（其余资源不受影响）；修好版本问题后再重新启用。升级上游须按钉死版本流程：重录 `adapter/agentdevice/testdata` 后人工改钉，不是改配置字段。
 
