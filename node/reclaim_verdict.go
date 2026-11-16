@@ -1,18 +1,14 @@
 package node
 
 import (
-	"sync"
 	"sync/atomic"
 
 	"github.com/zlxlabs/agent-remote-use/lease"
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
 
-var nodeReadinessSeq sync.Map // *Node -> *int64
-
 func (n *Node) nextReadinessSeq() int64 {
-	v, _ := nodeReadinessSeq.LoadOrStore(n, new(int64))
-	return atomic.AddInt64(v.(*int64), 1)
+	return atomic.AddInt64(&n.readinessSeq, 1)
 }
 
 type verdictAcc struct {

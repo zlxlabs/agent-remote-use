@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"strings"
 	"sync"
 
 	"github.com/zlxlabs/agent-remote-use/lease"
@@ -8,28 +9,44 @@ import (
 )
 
 type readinessGate struct {
-	mu  sync.Mutex
-	seq map[string]int64
-}
-
-var readinessGates sync.Map // *Gateway -> *readinessGate
-
-func bookReadiness(g *Gateway) *readinessGate {
-	v, _ := readinessGates.LoadOrStore(g, &readinessGate{seq: make(map[string]int64)})
-	return v.(*readinessGate)
+	mu   sync.Mutex
+	boot map[string]string
+	seq  map[string]int64
 }
 
 func readinessKey(device, resource string) string {
 	return device + "\x1f" + resource
 }
 
+// resetReadiness 在新的节点启动 ID 连上时清掉该设备的序号。同一次启动内
+// 的重连保留序号。序号只在同一次节点启动内比较。
+func (g *Gateway) resetReadiness(device, bootID string) {
+	b := &g.readiness
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if bootID != "" && b.boot[device] == bootID {
+		return
+	}
+	prefix := device + "\x1f"
+	for k := range b.seq {
+		if strings.HasPrefix(k, prefix) {
+			delete(b.seq, k)
+		}
+	}
+	b.boot[device] = bootID
+}
+
 // noteReadinessSeq 记录并比较代际。seq<=0 只在尚未见过带序号的写入时放行
-// （旧节点）。较新的回收结果挡住迟到的旧就绪帧。
-func (g *Gateway) noteReadinessSeq(device, resource string, seq int64) bool {
-	b := bookReadiness(g)
+// （旧节点）。bootID 与当前启动不一致的帧直接丢弃。较新的回收结果挡住
+// 迟到的旧就绪帧。
+func (g *Gateway) noteReadinessSeq(device, bootID, resource string, seq int64) bool {
+	b := &g.readiness
 	key := readinessKey(device, resource)
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if bootID != "" && b.boot[device] != "" && bootID != b.boot[device] {
+		return false
+	}
 	cur := b.seq[key]
 	if seq <= 0 {
 		return cur == 0
@@ -89,12 +106,12 @@ func (g *Gateway) clearToolUnavailable(device, resource string) error {
 }
 
 // applyResourceReadiness 只在 available 与 tool_unavailable 之间切换。
-func (g *Gateway) applyResourceReadiness(device string, items []proto.ResourceReadiness) {
+func (g *Gateway) applyResourceReadiness(device, bootID string, items []proto.ResourceReadiness) {
 	for _, it := range items {
 		if it.Resource == "" {
 			continue
 		}
-		if !g.noteReadinessSeq(device, it.Resource, it.Seq) {
+		if !g.noteReadinessSeq(device, bootID, it.Resource, it.Seq) {
 			proto.Log("-", "-", device, "stale resource_readiness discarded resource="+it.Resource)
 			continue
 		}
@@ -154,7 +171,7 @@ func (g *Gateway) applyVerdictList(msg proto.WSMessage, resources []string) {
 		if !ok {
 			continue
 		}
-		if !g.noteReadinessSeq(msg.Device, r, v.Seq) {
+		if !g.noteReadinessSeq(msg.Device, msg.BootID, r, v.Seq) {
 			proto.Log("-", msg.LeaseID, msg.Device, "stale reclaim_verdict discarded resource="+r)
 			continue
 		}
