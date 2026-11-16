@@ -16,6 +16,7 @@ Release 附件与 `.github/workflows/release.yml` 的 `gh release create` 逐字
 ```
 dist/*
 packaging/windows/install-node.ps1
+packaging/upstream.lock.json
 packaging/macos/aru-node.zsh
 packaging/macos/com.zlxlabs.aru-node.plist
 packaging/macos/com.zlxlabs.aru-gateway.plist
