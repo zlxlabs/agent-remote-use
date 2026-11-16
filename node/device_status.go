@@ -169,25 +169,57 @@ func (n *Node) desktopBackendHealth(resource string) error {
 	if !otherDesktopBackend(resource) {
 		return nil
 	}
-	inv, ok := n.invoker(resource)
-	if !ok {
-		return nil
+	return n.resourceHealth(resource)
+}
+
+func (n *Node) resourceHealth(resource string) error {
+	if resource == lease.ResourceDesktop && n.cfg.Probe != nil && n.cfg.Probe.DesktopHealth != nil {
+		return n.cfg.Probe.DesktopHealth()
 	}
-	h, ok := inv.(interface{ Health() error })
-	if !ok {
-		return nil
+	if inv, ok := n.invoker(resource); ok {
+		if h, ok := inv.(interface{ Health() error }); ok {
+			return h.Health()
+		}
 	}
-	return h.Health()
+	return nil
+}
+
+func (n *Node) collectReadiness(seq int64, snap StatusSnap) []proto.ResourceReadiness {
+	names := n.invokerNames()
+	out := make([]proto.ResourceReadiness, 0, len(names))
+	for _, resource := range names {
+		item := proto.ResourceReadiness{Resource: resource, Ready: true, Seq: seq}
+		if resource == lease.ResourceDesktop {
+			if snap.DesktopOnly {
+				item.Ready = false
+				item.Reason = snap.Reason
+			}
+			out = append(out, item)
+			continue
+		}
+		if err := n.resourceHealth(resource); err != nil {
+			item.Ready = false
+			if pe, ok := err.(*proto.Error); ok && pe.Message != "" {
+				item.Reason = pe.Message
+			} else {
+				item.Reason = err.Error()
+			}
+		}
+		out = append(out, item)
+	}
+	return out
 }
 
 func (n *Node) statusMessage() proto.WSMessage {
 	r := n.evaluate()
+	seq := n.nextReadinessSeq()
 	return proto.WSMessage{
-		Type:        proto.WSDeviceStatus,
-		Device:      n.cfg.Device,
-		Status:      r.Status,
-		Reason:      r.Reason,
-		DesktopOnly: r.DesktopOnly,
+		Type:              proto.WSDeviceStatus,
+		Device:            n.cfg.Device,
+		Status:            r.Status,
+		Reason:            r.Reason,
+		DesktopOnly:       r.DesktopOnly,
+		ResourceReadiness: n.collectReadiness(seq, r),
 	}
 }
 

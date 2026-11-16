@@ -107,7 +107,13 @@ type WSMessage struct {
 	Resources        []string          `json:"resources,omitempty"`
 	LeaseResources   []string          `json:"lease_resources,omitempty"`
 	FailedResources  []string          `json:"failed_resources,omitempty"`
-	ResultExpired    bool              `json:"result_expired,omitempty"`
+	// ResourceVerdicts 是新节点对每个回收资源的判定（清洁 / 失败步骤 / 就绪）。
+	// 缺省时网关按 FailedResources 一律隔离，兼容旧节点。
+	ResourceVerdicts []ResourceVerdict `json:"resource_verdicts,omitempty"`
+	// ResourceReadiness 是设备状态帧上的逐资源就绪；网关只在 available 与
+	// tool_unavailable 之间切换，不碰 quarantined / draining / leased。
+	ResourceReadiness []ResourceReadiness `json:"resource_readiness,omitempty"`
+	ResultExpired     bool                `json:"result_expired,omitempty"`
 	// AbortedResult 是回收中止分支的调用终态上报（仅 reclaim_result 携带）。
 	AbortedResult *AbortedResult `json:"aborted_result,omitempty"`
 	// ReclaimID 是网关下发的回收操作身份，节点原样回显；不占用 DispatchID。
@@ -141,7 +147,36 @@ const (
 	ReclaimOK         = "ok"
 	ReclaimQuarantine = "quarantined"
 	ReclaimDraining   = "draining"
+
+	CleanProven  = "proven"
+	CleanUnknown = "unknown"
+
+	ReclaimStepInflight       = "inflight"
+	ReclaimStepProcs          = "procs"
+	ReclaimStepAdapterCleanup = "adapter_cleanup"
+	ReclaimStepLeaseDir       = "lease_dir"
+	ReclaimStepHealth         = "health"
 )
+
+// ResourceVerdict 是节点对单个回收资源的判定。Clean 为 proven 或 unknown；
+// FailedStep 为 inflight / procs / adapter_cleanup / lease_dir / health / 空。
+type ResourceVerdict struct {
+	Resource   string `json:"resource"`
+	Clean      string `json:"clean"`
+	FailedStep string `json:"failed_step,omitempty"`
+	Ready      bool   `json:"ready"`
+	Reason     string `json:"reason,omitempty"`
+	Seq        int64  `json:"seq,omitempty"`
+}
+
+// ResourceReadiness 是节点周期上报的单资源就绪。Seq 与回收判定共用代际，
+// 迟到的旧帧不得覆盖较新的回收结果。
+type ResourceReadiness struct {
+	Resource string `json:"resource"`
+	Ready    bool   `json:"ready"`
+	Reason   string `json:"reason,omitempty"`
+	Seq      int64  `json:"seq,omitempty"`
+}
 
 func NewID(prefix string) (string, error) {
 	var b [16]byte

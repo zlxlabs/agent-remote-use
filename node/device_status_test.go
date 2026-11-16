@@ -306,7 +306,7 @@ func TestDesktopOnlyReclaimHealthIsResourceScoped(t *testing.T) {
 		wantFails []string
 	}{
 		{name: "tool unavailable browser", probe: &Probe{DesktopHealth: func() error { return proto.NewError(proto.TOOL_UNAVAILABLE, "surface_read") }}, resources: []string{"browser:webbridge:work"}, wantState: proto.ReclaimOK},
-		{name: "tool unavailable mixed", probe: &Probe{DesktopHealth: func() error { return proto.NewError(proto.TOOL_UNAVAILABLE, "surface_read") }}, resources: []string{"desktop:agent-desktop", "browser:webbridge:work", "exec"}, wantState: proto.ReclaimOK, wantError: "surface_read", wantFails: []string{"desktop:agent-desktop", "exec"}},
+		{name: "tool unavailable mixed", probe: &Probe{DesktopHealth: func() error { return proto.NewError(proto.TOOL_UNAVAILABLE, "surface_read") }}, resources: []string{"desktop:agent-desktop", "browser:webbridge:work", "exec"}, wantState: proto.ReclaimOK, wantError: "surface_read", wantFails: []string{"desktop:agent-desktop"}},
 		{name: "permission missing browser", probe: &Probe{DesktopHealth: func() error { return proto.NewError(proto.PERMISSION_MISSING, "permissions unavailable") }}, resources: []string{"browser:webbridge:work"}, wantState: proto.ReclaimOK},
 		{name: "permission missing mixed", probe: &Probe{DesktopHealth: func() error { return proto.NewError(proto.PERMISSION_MISSING, "permissions unavailable") }}, resources: []string{"desktop:agent-desktop", "browser:webbridge:work", "exec"}, wantState: proto.ReclaimDraining, wantError: "permissions unavailable"},
 		{name: "locked browser", probe: &Probe{Locked: func() (bool, error) { return true, nil }}, resources: []string{"browser:webbridge:work"}, wantState: proto.ReclaimDraining, wantError: "screen locked"},
