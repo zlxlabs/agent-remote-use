@@ -18,7 +18,7 @@ SSH 对照的状态字段相同：`accessibility=denied`、`screen_recording=den
 
 ## 文件与命令对应
 
-每个命令均有 `.out`、`.err`、`.rc` 三个文件，分别对应标准输出、标准错误和进程退出码。
+每个命令均有 `.out`、`.err`、`.rc` 三个文件，分别对应标准输出、标准错误和进程退出码；例外：`permissions_granted_derived` 是派生形状，只有 `.out`。
 
 | 文件前缀 | 命令 | 上下文 |
 | --- | --- | --- |
@@ -26,3 +26,4 @@ SSH 对照的状态字段相同：`accessibility=denied`、`screen_recording=den
 | `permissions_help` | `agent-desktop permissions --help` | 一次性 LaunchAgent，直接 exec；子命令帮助可用，退出码为 0 |
 | `version` | `agent-desktop --version` | 一次性 LaunchAgent，直接 exec |
 | `permissions_ssh` | `agent-desktop permissions` | SSH 会话直接执行，仅作对照 |
+| `permissions_granted_derived` | 派生，非真实录制：来源 `permissions_denied.out`，两项 `denied`→`granted` 并删除 `suggestion` | 待新 Mac 节点子进程上下文真实录制替换，跟踪 #173 |
