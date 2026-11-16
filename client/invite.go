@@ -14,7 +14,7 @@ import (
 const invitePrefix = "aru1:"
 
 // InviteRelease 写入邀请串 / 解码时与本机比对的 aru 版本。
-// 默认与 cmd/aru 未注入 ldflags 时的 "dev" 一致；main.go 不在本卡范围。
+// cmd/aru 在启动分发前用 ldflags 注入的构建版本覆盖默认的 dev。
 var InviteRelease = "dev"
 
 type Invite struct {

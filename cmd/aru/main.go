@@ -29,6 +29,8 @@ func extraHelpOps() []client.Op {
 		{Use: "node request-permissions", Summary: "Request macOS permissions needed by the node."},
 		{Use: "version", Summary: "Print aru and protocol version."},
 		{Use: "join", Summary: "Join a gateway with an invite string read from stdin and write a node config."},
+		{Use: "up", Summary: "Prepare local gateway state; add --run to serve HTTPS in the foreground."},
+		{Use: "pair", Summary: "Create a device invitation and confirm pending pairings."},
 	}
 }
 
@@ -58,6 +60,7 @@ func parseOrHelp(fs *flag.FlagSet, use, summary string, args []string) int {
 }
 
 func run(args []string) int {
+	client.InviteRelease = version
 	if len(args) == 0 || (len(args) == 1 && (args[0] == "--help" || args[0] == "-h" || args[0] == "help")) {
 		client.WriteRootHelp(os.Stdout, extraHelpOps())
 		return 0
@@ -75,6 +78,10 @@ func run(args []string) int {
 		return runNode(args[1:])
 	case "join":
 		return runJoin(args[1:])
+	case "up":
+		return runUp(args[1:])
+	case "pair":
+		return runPair(args[1:])
 	default:
 		return client.RunCLI(args)
 	}
@@ -167,14 +174,15 @@ func runGateway(args []string) int {
 	case "run":
 		{
 			fs := flag.NewFlagSet("gateway run", flag.ContinueOnError)
-			listen := fs.String("listen", "", "listen address, for example 127.0.0.1:0")
+			listen := &stringList{}
+			fs.Var(listen, "listen", "listen address; may be repeated")
 			dataDir := fs.String("data-dir", "", "gateway data directory")
 			storageLimit := fs.Int64("storage-limit", 0, "storage limit in bytes, default 20GiB")
 			tlsEnabled := fs.Bool("tls", false, "serve HTTPS with a self-generated long-lived identity (key and cert under <data-dir>/tls/)")
 			if code := parseOrHelp(fs, "gateway run", extraHelpOps()[1].Summary, args[1:]); code >= 0 {
 				return code
 			}
-			if err := gateway.Run(*listen, *dataDir, *storageLimit, *tlsEnabled); err != nil {
+			if err := gateway.Run(listen.values, *dataDir, *storageLimit, *tlsEnabled); err != nil {
 				fmt.Fprintln(os.Stderr, err.Error())
 				return 1
 			}
@@ -207,6 +215,16 @@ func runGateway(args []string) int {
 		fmt.Fprintln(os.Stderr, "usage: aru gateway <init|run|tls-pin>")
 		return 2
 	}
+}
+
+type stringList struct {
+	values []string
+}
+
+func (s *stringList) String() string { return strings.Join(s.values, ",") }
+func (s *stringList) Set(value string) error {
+	s.values = append(s.values, value)
+	return nil
 }
 
 func resolveNodeToken(flagToken, envToken string) string {
