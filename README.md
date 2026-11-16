@@ -41,9 +41,10 @@ cua-driver, WebBridge, ego), plugged in as adapters.
   browser profiles, and several of them share a handful of machines.
 - Mobile targets: an iOS simulator, an Android emulator, or a USB-connected Android
   phone, hosted by a Mac node and driven through the agent-device adapter.
-- Everything lives in a private overlay network such as Tailscale. The gateway speaks
-  plain HTTP and has no built-in TLS; it is meant to sit inside a trusted network with
-  ACLs, not on the public internet.
+- Everything lives in a private network — a LAN, or an overlay such as Tailscale
+  for cross-network access. The gateway serves HTTPS with a self-generated TLS
+  identity on private addresses only (never the public internet); clients and
+  nodes pin that identity.
 
 **Does not fit (first version):**
 
@@ -70,8 +71,8 @@ flowchart LR
     G["aru gateway<br/>auth / leases / forwarding / files / audit"]
     N["aru node<br/>in the logged-in desktop session"]
     U["upstream tools, loopback only<br/>desktop: agent-desktop, cua-driver<br/>browser: WebBridge, ego<br/>exec: child processes (opt-in)"]
-    AG -- "HTTP + agent token<br/>lease / call / file / evidence" --> G
-    N -- "outbound WebSocket + node token" --> G
+    AG -- "HTTPS + agent token<br/>lease / call / file / evidence" --> G
+    N -- "outbound WSS + node token" --> G
     N -- "127.0.0.1 only" --> U
 ```
 
@@ -83,6 +84,11 @@ dropped connection surfaces as `RESULT_UNKNOWN`, and the agent decides what to d
 
 - Nodes connect out to the gateway; devices expose no ports. Nothing on the device is
   reachable from the network except through the gateway.
+- `aru up --run` and `gateway run --tls` serve HTTPS with a self-generated long-lived
+  TLS identity; clients and nodes pin that identity (SHA-256 of its public key) and
+  refuse to connect on mismatch — no plaintext fallback, no silent acceptance of new
+  certificates. `gateway run` without `--tls` stays plain HTTP behind your own TLS
+  reverse proxy.
 - Upstream tools keep listening on `127.0.0.1`; `aru node doctor` verifies this and
   reports the device unavailable otherwise.
 - Tokens are stored hashed only, shown once at creation, and revocable.
@@ -186,26 +192,109 @@ shown once — save them before moving on.
 
 ## Real deployment
 
-Typical two-machine path: run the gateway in the foreground on the Mac that hosts the
-Agent (`aru gateway init` / `gateway run`), and put the node on Windows
-(`install-node.ps1`) or another Mac. The gateway listens on the overlay address — never
-give the remote node `127.0.0.1`. Agent tokens stay on the Mac. Closing the Mac lid
-suspends the gateway without the startup downtime extension, so leases that pass their
-expiry during sleep are lost. Borrowing the local desktop on that same Mac is allowed
-but not the recommended default: a reboot, a closed lid, or an Agent action on that
-machine takes the gateway and the node down together.
+Two machines, five steps. The **control machine** — a Mac (or Linux box) where your
+agent runs — hosts the gateway; the **target machine** (Windows, macOS, or Linux) is
+the device your agent drives. On the same network, private LAN addresses work;
+for cross-network access install [Tailscale](https://tailscale.com) on both
+machines — `aru up` uses Tailscale addresses automatically when `tailscale` is
+available. The gateway serves HTTPS with a self-generated TLS identity and
+listens only on private addresses (never a public one); every client and node
+connection is pinned to that identity.
 
-24-hour always-on still uses a Linux gateway with systemd. Gateway, node, and client
-must use the same Release and are upgraded as a group; mismatched versions are
-unsupported. Windows nodes:
-`.\install-node.ps1 -Gateway http://<mac-overlay-ip>:8080 -Device win1 -TokenFile <token-file> -AgentDesktopExe <agent-desktop.exe> -AruExe aru_<version>_windows_<arch>.exe`
-(add `-AllowExec` only if agents should run commands). Clients that cannot run a CLI
-can attach via stdio MCP (`aru mcp`); see
+1. **Control machine: install aru and start the gateway** (installs to
+   `~/.local/bin`; add it to `PATH` if needed):
+
+   ```bash
+   curl -fsSL https://github.com/zlxlabs/agent-remote-use/releases/latest/download/install.sh | sh
+   aru up --run
+   ```
+
+   `aru up --run` prepares the gateway data directory (admin token, agent token,
+   TLS identity), prints the `listening on …` lines (default port 8443), and serves
+   HTTPS in the foreground. Keep this terminal open. If the installer reports
+   `run setup first` (first Mac install), fetch `aru-signing.zsh` from the Release
+   attachments and run `zsh aru-signing.zsh setup` once (a system confirm dialog
+   trusts the local self-signed certificate), then rerun the install command.
+   Closing the Mac lid suspends the gateway; leases that pass their expiry during
+   sleep are lost.
+
+2. **Control machine: create the invitation** — in a second terminal:
+
+   ```bash
+   aru pair
+   ```
+
+   It prints one invite string starting with `aru1:` and then waits. Copy the
+   string to the target machine; it is single-use and expires after 10 minutes.
+
+3. **Target machine: install aru and join.**
+
+   Windows (PowerShell; installs to `%LOCALAPPDATA%\aru\bin` and adds it to your
+   user `PATH`; the binaries are not code-signed, so a SmartScreen prompt may
+   appear — the installer verifies every download against `SHA256SUMS` before
+   installing):
+
+   ```powershell
+   irm https://github.com/zlxlabs/agent-remote-use/releases/latest/download/install.ps1 | iex
+   aru join
+   ```
+
+   macOS: run the same `curl … | sh` install command as in step 1, then `aru join`.
+   Paste the invite string and end input with Ctrl-D (Windows: Ctrl-Z then Enter):
+   `aru join` reads it from stdin, so the secret never lands in argv or shell
+   history. Join verifies the gateway certificate fingerprint first, registers the
+   device, and installs a persistent node service (macOS LaunchAgent / Windows
+   scheduled task / Linux systemd user unit). The service definition contains only
+   file paths — no tokens, no gateway address, no pin.
+
+4. **Control machine: approve the device.** `aru pair` shows the device name,
+   platform, and requested resources, and states what granting means: the agent
+   can see the screen, control keyboard and mouse, and uses the logged-in session.
+   Answer `y` to approve, `n` to reject. `exec` is never granted through pairing.
+
+5. **Use the device from your agent.** On the control machine the agent token was
+   created automatically; CLI and MCP read `~/.config/aru/config.json`, so no
+   environment variables or flags are needed:
+
+   ```bash
+   aru lease acquire --device <device-name> --resource desktop:agent-desktop
+   aru call --lease <lease-id> --resource desktop:agent-desktop --tool list-windows --params '{}'
+   aru lease release --lease <lease-id>
+   ```
+
+   For MCP clients, `aru mcp install` registers `aru mcp` as a stdio MCP server
+   (Claude Code; it previews the change before writing any config). macOS only:
+   the first desktop call requires granting Accessibility and Screen Recording to
+   the node and agent-desktop in System Settings — automatic permission guidance
+   is a later release. Run `aru node doctor` on the target machine to see what is
+   missing.
+
+Trust model of this path: the local agent on the control machine is trusted by
+construction (same user, tokens on the same disk); the invite string is single-use;
+node tokens live only in the target machine's node config, and the gateway stores
+hashes only.
+
+### Legacy manual deployment (old scheme)
+
+The manual scheme — hand-registered devices and tokens, `install-node.ps1` on
+Windows, `aru-node.zsh` + LaunchAgent plist on macOS — still works; the full guide
+is [docs/deploy.md](docs/deploy.md). Windows node via the Release attachment:
+
+```powershell
+.\install-node.ps1 -Gateway 'http://<gateway-ip>:8080' -Device win1 -TokenFile 'C:\secure\node-token.txt' -AgentDesktopExe 'C:\tools\agent-desktop-win32-x64.exe' -AruExe aru_<version>_windows_<arch>.exe
+```
+
+Add `-AllowExec` only if agents should run commands. Borrowing the control
+machine's own desktop is allowed but not the recommended default: a reboot, a
+closed lid, or an agent action on that machine takes the gateway and the node
+down together. 24-hour always-on still uses a
+[Linux gateway with systemd](docs/deploy.md#gateway-always-on-linux-single-binary-with-systemd).
+Gateway, node, and client must use the same Release and are upgraded as a group;
+mismatched versions are unsupported. Clients that cannot run a CLI can attach
+via stdio MCP directly (`aru mcp`); see
 [docs/deploy.md](docs/deploy.md#mcp-stdio) for the config shape and `initialize` /
-`tools/list` check. Short path:
-**[docs/deploy.md](docs/deploy.md#short-path-mac-controlling-windows-or-another-mac)**.
-24-hour Linux:
-**[docs/deploy.md](docs/deploy.md#gateway-always-on-linux-single-binary-with-systemd)**.
+`tools/list` check. Foreground gateway and user-level LaunchAgent maintenance:
+[docs/deploy.md](docs/deploy.md#mac-gateway-user-level-launchagent).
 
 ## Third-party upstream components
 
