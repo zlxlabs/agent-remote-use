@@ -1,4 +1,6 @@
-package main
+// Package webbridge 是测试用假 WebBridge 守护进程：形状来自 testdata 录制，
+// 由消费方测试二进制的 TestMain 在 ARU_TEST_FAKE=webbridge 时调用 Main。
+package webbridge
 
 import (
 	"bytes"
@@ -15,12 +17,18 @@ import (
 	"sync"
 )
 
-func main() {
-	capture := flag.String("capture", "", "append received /command bodies here")
-	extensionState := flag.String("extension-state", "", "file containing the current extension connection state")
-	failAction := flag.String("fail-action", "", "action returning an ok:false response")
-	screenshotPath := flag.String("screenshot-path", "", "path returned by successful screenshot action")
-	flag.Parse()
+// Main 跑假 WebBridge HTTP 服务直到进程退出。argv 允许带测试二进制包装前缀
+// （-test.run=^$ --）。
+func Main() {
+	args := unwrapHelperArgs(os.Args[1:])
+	fs := flag.NewFlagSet("fake-webbridge", flag.ExitOnError)
+	capture := fs.String("capture", "", "append received /command bodies here")
+	extensionState := fs.String("extension-state", "", "file containing the current extension connection state")
+	failAction := fs.String("fail-action", "", "action returning an ok:false response")
+	screenshotPath := fs.String("screenshot-path", "", "path returned by successful screenshot action")
+	if err := fs.Parse(args); err != nil {
+		log.Fatal(err)
+	}
 	if *capture == "" {
 		log.Fatal("--capture is required")
 	}
@@ -145,4 +153,13 @@ func main() {
 	if err := http.ListenAndServe("127.0.0.1:"+port, mux); err != nil {
 		log.Fatal(err)
 	}
+}
+
+func unwrapHelperArgs(args []string) []string {
+	for i, a := range args {
+		if a == "--" && (i == 0 || strings.HasPrefix(args[0], "-test.")) {
+			return args[i+1:]
+		}
+	}
+	return args
 }

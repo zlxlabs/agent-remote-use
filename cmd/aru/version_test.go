@@ -1,6 +1,7 @@
 package main
 
 import (
+	"os"
 	"os/exec"
 	"path/filepath"
 	"testing"
@@ -20,6 +21,7 @@ func TestARUVersionUsesInjectedBuildVersion(t *testing.T) {
 	const injectedVersion = "1.2.3"
 	binary := filepath.Join(t.TempDir(), "aru")
 	build := exec.Command("go", "build", "-ldflags=-X=main.version="+injectedVersion, "-o", binary, ".")
+	build.Env = append(os.Environ(), "CGO_ENABLED=0", "GOFLAGS=-buildvcs=false")
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build versioned aru: %v\n%s", err, out)
 	}

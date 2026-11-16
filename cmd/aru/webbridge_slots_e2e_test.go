@@ -19,9 +19,7 @@ func TestWebBridgeSlotsTwoLeasesShareOneDaemon(t *testing.T) {
 	device := mustDeviceToken(t, gwURL, admin, "mac1")
 
 	fake := filepath.Join(t.TempDir(), "fake-webbridge")
-	if out, err := exec.Command("go", "build", "-o", fake, "../../testdata/fake_webbridge").CombinedOutput(); err != nil {
-		t.Fatalf("build fake WebBridge: %v\n%s", err, out)
-	}
+	writeFakeWebBridge(t, fake)
 	nodeDir := t.TempDir()
 	capture := filepath.Join(t.TempDir(), "commands.jsonl")
 	config, err := json.Marshal(map[string]any{"profiles": []any{map[string]any{

@@ -19,9 +19,9 @@ import (
 
 // agentdevice 端到端测试：真实 aru 二进制（gateway + node + client CLI）加
 // 假上游走通 租约→调用→文件→回收/隔离→审计。假上游按场景回放
-// adapter/agentdevice/testdata/0.21.37/ 的原样字节（独立二进制模式，由真实
-// 节点进程 spawn；helper 进程模式在此不可用——本包测试二进制的 TestMain
-// 每次执行都要 go build），未录制的 argv 形状直接失败并把详情写进
+// adapter/agentdevice/testdata/0.21.37/ 的原样字节（helper 进程模式：包装
+// 脚本 exec 本包测试二进制，TestMain 命中 ARU_TEST_AGENTDEVICE_FAKE 后跑
+// 假 CLI 并退出、不构建 aru）。未录制的 argv 形状直接失败并把详情写进
 // mismatch.log，由 agentdevicefake.Start 的 t.Cleanup 自检带出。
 // 断言全部落在跨边界事实上：假 CLI 实际收到的 argv/env（capture.jsonl）、
 // 网关审计落库字节（SQLite calls.params）、文件通道下载字节。
@@ -60,16 +60,7 @@ func agentdeviceAndroidDir(t *testing.T, plat string) string {
 	return abs
 }
 
-func buildFakeAgentDevice(t *testing.T, dest string) {
-	t.Helper()
-	out, err := exec.Command("go", "build", "-o", dest,
-		"../../adapter/agentdevice/agentdevicefake/testdata/fakeagentdevice").CombinedOutput()
-	if err != nil {
-		t.Fatalf("build fake agent-device CLI: %v\n%s", err, out)
-	}
-}
-
-// startAgentDeviceEnv 起真实网关 + 设备 + 节点（agentdevice.json 指向独立
+// startAgentDeviceEnv 起真实网关 + 设备 + 节点（agentdevice.json 指向 helper
 // 模式假 CLI），场景先只含 --version 一步（节点启动消费）；后续步骤由各
 // 测试拿到租约 ID 后用 WriteScenario 补全（步进计数器不归零）。gwDir 是
 // 网关数据目录（SQLite 落库位置）。
@@ -86,14 +77,11 @@ func startAgentDeviceEnv(t *testing.T) (gwURL, admin, agent, nodeDir, gwDir stri
 	devTok := mustDeviceToken(t, gwURL, admin, "mac1")
 
 	nodeDir = t.TempDir()
-	fakeBin := filepath.Join(nodeDir, "agent-device-fake")
-	buildFakeAgentDevice(t, fakeBin)
 	lk = agentdevicefake.Start(t, agentdevicefake.Opts{
 		Dir:        nodeDir,
 		Recordings: agentdeviceRecordingsDir(t),
 		Udid:       agentdeviceFakeUdid,
 		StateDir:   filepath.Join(nodeDir, "state"),
-		Bin:        fakeBin,
 		Steps:      []agentdevicefake.Step{{Dir: "00-version"}},
 	})
 	cfg, err := json.Marshal(map[string]any{
@@ -528,14 +516,11 @@ func startAgentDeviceAndroidEmuEnv(t *testing.T) (gwURL, agent, nodeDir string, 
 	devTok := mustDeviceToken(t, gwURL, admin, "mac1")
 
 	nodeDir = t.TempDir()
-	fakeBin := filepath.Join(nodeDir, "agent-device-fake")
-	buildFakeAgentDevice(t, fakeBin)
 	lk = agentdevicefake.Start(t, agentdevicefake.Opts{
 		Dir:        nodeDir,
 		Recordings: agentdeviceAndroidDir(t, "emu"),
 		Serial:     agentdeviceFakeSerial,
 		StateDir:   filepath.Join(nodeDir, "state"),
-		Bin:        fakeBin,
 		Steps:      []agentdevicefake.Step{{Dir: "00-version"}},
 	})
 	cfg, err := json.Marshal(map[string]any{

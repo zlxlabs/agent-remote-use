@@ -384,9 +384,7 @@ func TestE2EReclaimQuarantinesOnlyFailedResource(t *testing.T) {
 	gwURL, admin, _, device := setupE2E(t, 0)
 	agent := mustAgentToken(t, gwURL, admin, "reclaim-e2e", "mac1:desktop:agent-desktop,mac1:browser:webbridge:e2e,mac1:exec", "exec")
 	fakeWebBridge := filepath.Join(t.TempDir(), "fake-webbridge")
-	if out, err := exec.Command("go", "build", "-o", fakeWebBridge, "../../testdata/fake_webbridge").CombinedOutput(); err != nil {
-		t.Fatalf("build fake WebBridge: %v\n%s", err, out)
-	}
+	writeFakeWebBridge(t, fakeWebBridge)
 	nodeDir := t.TempDir()
 	extensionState := filepath.Join(t.TempDir(), "extension-state")
 	if err := os.WriteFile(extensionState, []byte("false"), 0o600); err != nil {

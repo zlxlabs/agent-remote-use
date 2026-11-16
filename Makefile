@@ -26,6 +26,7 @@ cache-init:
 
 lint: cache-init
 	$(DOCKER) bash -ec 'set -euo pipefail; \
+		bash scripts/lint-test-build.sh; \
 		unformatted=$$(gofmt -l .); \
 		if [ -n "$$unformatted" ]; then echo "gofmt needed:"; echo "$$unformatted"; exit 1; fi; \
 		go vet ./...; \
