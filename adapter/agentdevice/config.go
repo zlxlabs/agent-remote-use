@@ -30,7 +30,7 @@ const (
 // Target 是一份 daemon 下的一台设备：resource 是对外资源名，platform 决定
 // 用 udid 还是 serial。ios 必须有 udid、不得有 serial/allowed_apps；
 // android 必须有 serial、不得有 udid；android-phone 还必须有非空
-// allowed_apps（每项过包名正则）。
+// allowed_apps（每项过包名正则，或唯一元素 "*" 表示全放开）。
 type Target struct {
 	Resource    string   `json:"resource"`
 	Platform    string   `json:"platform"`
