@@ -1,0 +1,19 @@
+[
+  "<HOME>/.aru-agentdevice/node_modules/.bin/agent-device",
+  "open",
+  "com.android.settings",
+  "--test-ime",
+  "--timeout",
+  "180000",
+  "--session",
+  "aru-probe-4",
+  "--serial",
+  "<SERIAL>",
+  "--platform",
+  "android",
+  "--json",
+  "--daemon-transport",
+  "socket",
+  "--state-dir",
+  "<HOME>/.aru-agentdevice-android-probe/state"
+]

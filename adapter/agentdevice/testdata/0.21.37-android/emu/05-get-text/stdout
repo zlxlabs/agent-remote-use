@@ -1,0 +1,30 @@
+{
+  "success": true,
+  "data": {
+    "ref": "e3",
+    "text": "Search Settings",
+    "node": {
+      "index": 2,
+      "type": "android.widget.TextView",
+      "label": "Search Settings",
+      "enabled": true,
+      "selected": false,
+      "editable": false,
+      "password": false,
+      "hintShowing": false,
+      "identifier": "com.android.settings:id/search_bar_title",
+      "bundleId": "com.android.settings",
+      "rect": {
+        "x": 189,
+        "y": 216,
+        "width": 389,
+        "height": 71
+      },
+      "visibleToUser": true,
+      "depth": 2,
+      "parentIndex": 1,
+      "ref": "e3",
+      "kind": "text"
+    }
+  }
+}

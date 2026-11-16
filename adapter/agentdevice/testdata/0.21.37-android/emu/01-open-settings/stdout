@@ -1,0 +1,31 @@
+{
+  "success": true,
+  "data": {
+    "session": "aru-probe-1",
+    "sessionStateDir": "<HOME>/.aru-agentdevice-android-probe/state/sessions/aru-probe-1",
+    "runnerLogPath": "<HOME>/.aru-agentdevice-android-probe/state/sessions/aru-probe-1/runner.log",
+    "requestLogPath": "<HOME>/.aru-agentdevice-android-probe/state/sessions/aru-probe-1/requests/9e2c6abba7b3005e.ndjson",
+    "eventLogPath": "<HOME>/.aru-agentdevice-android-probe/state/sessions/aru-probe-1/events.ndjson",
+    "appName": "com.android.settings",
+    "appBundleId": "com.android.settings",
+    "selection": {
+      "reason": "explicit-selector",
+      "source": "local",
+      "candidateCount": 1,
+      "bootOccurred": false
+    },
+    "startup": {
+      "durationMs": 2720,
+      "measuredAt": "2026-11-16T03:31:43.568Z",
+      "method": "open-command-roundtrip",
+      "appTarget": "com.android.settings",
+      "appBundleId": "com.android.settings"
+    },
+    "platform": "android",
+    "target": "mobile",
+    "device": "aru-android-emu",
+    "id": "<EMU_SERIAL>",
+    "serial": "<EMU_SERIAL>",
+    "message": "Opened: com.android.settings"
+  }
+}

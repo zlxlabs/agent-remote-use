@@ -1,0 +1,28 @@
+{
+  "success": false,
+  "error": {
+    "code": "INVALID_ARGS",
+    "message": "Session \"aru-probe-3\" is already bound to android device \"<PHONE_NAME>\" (<SERIAL>), but snapshot selected --udid=<SERIAL>.",
+    "hint": "To use the selected device, open it with a different --session name. Only if session \"aru-probe-3\" is yours: rerun with --session aru-probe-3 without device selectors, or run agent-device close --session aru-probe-3.",
+    "diagnosticId": "mwipus5o-385f92af",
+    "logPath": "<HOME>/.aru-agentdevice-android-probe/state/sessions/aru-probe-3/requests/29a950e5727c8675.ndjson",
+    "diagnosticsRecord": {
+      "session": "aru-probe-3",
+      "requestId": "29a950e5727c8675"
+    },
+    "details": {
+      "session": "aru-probe-3",
+      "conflicts": [
+        "--udid=<SERIAL>"
+      ],
+      "requestedDevice": {
+        "udid": "<SERIAL>"
+      },
+      "boundDevice": {
+        "platform": "android",
+        "name": "<PHONE_NAME>",
+        "id": "<SERIAL>"
+      }
+    }
+  }
+}
