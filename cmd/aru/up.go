@@ -128,6 +128,7 @@ func runUp(args []string) int {
 		return 0
 	}
 	fmt.Fprintf(os.Stdout, "aru gateway prepared in %s\n", dir)
+	fmt.Fprintf(os.Stdout, "to use aru MCP from Claude Code, run: aru mcp install\n")
 	return 0
 }
 
