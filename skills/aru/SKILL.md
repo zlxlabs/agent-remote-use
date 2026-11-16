@@ -1,6 +1,6 @@
 ---
 name: aru
-description: 只在任务必须用到真实设备时使用 aru CLI：设备上的桌面应用、设备上才有的登录态或文件、在真实 Windows/Mac/Linux 上安装并验证程序。能用官方 CLI、API、curl 或本机工具完成时不要用 aru。
+description: 只在任务必须用到真实设备时使用 aru CLI：设备上的桌面应用、手机或模拟器上的 App、设备上才有的登录态或文件、在真实 Windows/Mac/Linux 上安装并验证程序。能用官方 CLI、API、curl 或本机工具完成时不要用 aru。
 ---
 
 # aru Agent 使用说明
@@ -14,6 +14,7 @@ aru 消耗真实设备和租约，能用更轻的手段就不要用。按从轻�
 3. 本机无头浏览器：需要渲染但不需要真实登录态。
 4. aru `browser:webbridge:<profile>` 或 `browser:ego:<profile>`：必须用设备上真实的登录态或扩展。申请时 CLI 必须写后端，例如 `--browser webbridge:work` 或 `--browser ego:work#2`，不要猜测后端。
 5. aru `desktop:agent-desktop`：目标只有桌面应用、要用 agent-desktop 动作集，或确实没有网页和 API。同一设备若还挂了 `desktop:cua`（cua-driver），二者互斥——同一时刻只有一个持有者能拿到这台设备的桌面。cua 适合后台操作、不抢前台。CLI `--desktop` 只借 `desktop:agent-desktop`；借 cua 用 `--resource desktop:cua`。
+6. aru 手机/模拟器资源：必须在 iOS 模拟器、安卓模拟器或 USB 真机上操作 App（打开、读界面、点按、填表、截图）时使用。资源名以 `aru status` 为准，如 `ios-sim`；安卓形如 `android-emu` / `android-phone`。
 
 反例：读公开网页不要申请租约；能用 API 读的飞书文档不要开浏览器；不要为了「看一眼」占桌面租约。申请租约前先确认前几档确实不行，且失败原因具体（例如「接口没有这个字段」「需要设备上的登录态」），不要凭「可能方便」就占用设备。
 
@@ -79,6 +80,9 @@ Windows 上可用 `cmd /c start "" <程序>` 启动 GUI 程序；该进程可在
 - Windows 上 cua 后台键入（`type_text`）常返回 `effect: unverifiable`，不读回字段确认就继续，可能重复输入。
 - WebBridge 多数动作的 schema 为空：空 `properties` 不代表动作无参数，按动作的实际输入要求填写参数，不要从空 schema 推断可省略。
 - ego 脚本里等待用 `page.waitForTimeout(n)`，不要 `await new Promise(r => setTimeout(r, n))`：Windows 版 ego 实测它不返回，直至调用超时。
+- 手机复用旧租约或旧 snapshot 的 ref 不一定报错：编号在新界面树里恰好存在时会静默绑定到别的元素；每次界面变化后重新 snapshot，ref 只从本租约最新的 snapshot 拿。
+- 手机 `type` 是追加不是替换：想改已有内容却用 `type` 会得到叠加文本且不报错；替换用 `fill`。
+- 手机 `open` 的 stderr 会带提示文本，属正常成功路径的一部分，不要当失败。
 
 ## 操作桌面
 先列窗口，用返回的窗口 ID 与 ref 定位目标，不猜应用名：
@@ -108,6 +112,27 @@ aru call --lease "$ARU_LEASE" --resource "browser:ego:<profile>" --tool run_scri
 ```
 
 必须用 `taskSpace(aru.space)`，写固定空间名会直接报错——多个 Agent 共用同一 ego 实例（profile 配了多个槽）时，固定名会把所有 Agent 带进同一空间。脚本等同在设备本机执行（exec 权限级）。profile 未配多槽时，`run_script` 超时或取消会终止整个 ego 实例，Space 与页面状态不保留，Cookie 可能丢失最近约 30 秒内的写入；配了多槽只终止本次调用进程，正常归还租约保留 Cookie。
+
+## 操作手机/模拟器
+手机类资源名不带冒号：iOS 模拟器如 `ios-sim`，安卓模拟器与真机形如 `android-emu`、`android-phone`，以 `aru status` 返回为准。申请没有专门 flag，用 `--resource` 指明资源名：
+
+```sh
+aru lease acquire --device <设备名> --resource ios-sim --ttl 15m
+```
+
+动作集：`open`（按 bundle id 打开 App）、`snapshot`（读界面元素树，返回 ref）、`get`（读元素文本）、`is`（查元素是否可见，只收 selector 表达式如 `label="添加"`，不收裸 ref）、`press`（点按 ref）、`fill`（向 ref 填文本，替换现有值）、`type`（向焦点元素键入，追加）、`scroll`（方向只有 down，amount 是 0 到 1 的比例）、`back`（应用内返回）、`wait`（毫秒，上限 30000）、`screenshot`。会话与设备由节点按租约注入，传入会被拒绝；各动作的参数以 `device_tools` 返回为准。典型顺序是 open → snapshot → 用返回的 ref press/fill：
+
+```sh
+aru call --lease "$ARU_LEASE" --resource ios-sim --tool open --params '{"bundle_id":"com.apple.MobileAddressBook"}'
+aru call --lease "$ARU_LEASE" --resource ios-sim --tool snapshot --params '{}'
+aru call --lease "$ARU_LEASE" --resource ios-sim --tool press --params '{"ref":"<snapshot返回的ref>"}'
+```
+
+ref 只在本租约最新 snapshot 内有效，原样传入；界面变化后旧 ref 会报过期，重新 snapshot 再取。不要写上游文档里带代数的 pin 形式（如 `@e12~s4`），节点会拒绝，只认 snapshot 返回的 `@e<N>`。`screenshot` 结果里的 path 是 ARU 文件 ID，用 `file get` 取回：
+
+```sh
+aru file get <文件ID> --out <本地输出文件>
+```
 
 ## 取证据并结束
 被测构建必须带界面上可见且唯一的标识（如构建号）。操作后用截图或快照核对界面显示的标识确实与上传的构建相符；文件上传记录或哈希本身不能证明界面运行的就是该构建。
