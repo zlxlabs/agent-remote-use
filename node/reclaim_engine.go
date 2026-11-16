@@ -430,6 +430,7 @@ func (n *Node) runReclaim(msg proto.WSMessage, reply func(proto.WSMessage) error
 	n.opsMu.Unlock()
 
 	verdicts := acc.stamp(n.nextReadinessSeq())
+	n.rememberResourceVerdicts(verdicts)
 	res := proto.WSMessage{
 		Type:             proto.WSReclaimResult,
 		Op:               msg.Reason,
@@ -502,6 +503,7 @@ func (n *Node) runClear(msg proto.WSMessage, reply func(proto.WSMessage) error) 
 		}
 	}
 	verdicts := acc.stamp(n.nextReadinessSeq())
+	n.rememberResourceVerdicts(verdicts)
 	res := proto.WSMessage{
 		Type:             proto.WSReclaimResult,
 		Op:               msg.Op,

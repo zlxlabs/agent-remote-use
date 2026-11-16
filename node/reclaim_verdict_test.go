@@ -1,13 +1,17 @@
 package node
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
+	cuadecl "github.com/zlxlabs/agent-remote-use/adapter/cua/decl"
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
 
@@ -99,4 +103,109 @@ func TestStatusMessageCarriesResourceReadiness(t *testing.T) {
 	if !strings.Contains(string(raw), `"resource_readiness"`) {
 		t.Fatalf("status JSON missing resource_readiness: %s", raw)
 	}
+}
+
+type recoveringHealthInvoker struct {
+	mu  sync.Mutex
+	err error
+}
+
+func (i *recoveringHealthInvoker) Invoke(string, []byte) ([]byte, error) { return []byte(`{}`), nil }
+
+func (i *recoveringHealthInvoker) Health() error {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	return i.err
+}
+
+func (i *recoveringHealthInvoker) setHealthError(err error) {
+	i.mu.Lock()
+	i.err = err
+	i.mu.Unlock()
+}
+
+func TestReclaimedUnreadyResourceRecoversThroughStatusFrame(t *testing.T) {
+	resource := cuadecl.Declaration.Resource
+	inv := &recoveringHealthInvoker{}
+	ticks := make(chan struct{}, 1)
+	n, err := New(Config{
+		GatewayURL: "http://127.0.0.1:1", Token: "t", Device: "mac1",
+		Adapters: map[string]Invoker{resource: inv}, StatusTicks: ticks,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	n.finishInitialReadiness() // 下面验证同一启动内的回收结果如何启用按需探活。
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan struct{})
+	frames := make(chan proto.WSMessage, 4)
+	go func() {
+		defer close(done)
+		n.statusLoop(ctx, func(msg proto.WSMessage) error {
+			frames <- msg
+			return nil
+		})
+	}()
+	select {
+	case frame := <-frames:
+		for _, item := range frame.ResourceReadiness {
+			if item.Resource == resource {
+				t.Fatalf("untracked resource appeared in regular status frame: %+v", item)
+			}
+		}
+	case <-time.After(time.Second):
+		cancel()
+		<-done
+		t.Fatal("status loop did not send its startup frame")
+	}
+	n.applyLease(proto.WSMessage{Type: proto.WSLeaseUpdate, Op: "grant", Lease: &proto.LeaseWire{
+		ID: "L1", Device: "mac1", Resources: []string{resource}, RemainingSeconds: 60, Seq: 1,
+	}})
+	inv.setHealthError(proto.NewError(proto.TOOL_UNAVAILABLE, "surface_read"))
+	var reclaimed proto.WSMessage
+	n.runReclaim(proto.WSMessage{
+		Type: proto.WSReclaim, LeaseID: "L1", Device: "mac1", Resources: []string{resource},
+		LeaseResources: []string{resource}, Reason: proto.ReclaimRelease,
+	}, func(msg proto.WSMessage) error { reclaimed = msg; return nil })
+	if len(reclaimed.ResourceVerdicts) != 1 || reclaimed.ResourceVerdicts[0].Clean != proto.CleanProven || reclaimed.ResourceVerdicts[0].Ready {
+		t.Fatalf("reclaim verdict=%+v, want clean proven and not ready", reclaimed.ResourceVerdicts)
+	}
+	inv.setHealthError(nil)
+	ticks <- struct{}{}
+	select {
+	case frame := <-frames:
+		found := false
+		for _, item := range frame.ResourceReadiness {
+			if item.Resource == resource {
+				found = item.Ready && item.Seq > reclaimed.ResourceVerdicts[0].Seq
+			}
+		}
+		if !found {
+			t.Fatalf("recovery status frame=%+v, want newer ready report for %s", frame.ResourceReadiness, resource)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("status loop did not probe the reclaimed resource")
+	}
+	cancel()
+	<-done
+}
+
+func TestNewNodeStartupFrameProbesPreviouslyUnavailableResource(t *testing.T) {
+	resource := cuadecl.Declaration.Resource
+	in := &recoveringHealthInvoker{}
+	n, err := New(Config{
+		GatewayURL: "http://127.0.0.1:1", Token: "t", Device: "mac1",
+		Adapters: map[string]Invoker{resource: in},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	frame := n.statusMessage()
+	for _, item := range frame.ResourceReadiness {
+		if item.Resource == resource && item.Ready && item.Seq > 0 {
+			return
+		}
+	}
+	t.Fatalf("new node startup frame omitted the recovered resource: %+v", frame.ResourceReadiness)
 }

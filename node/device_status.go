@@ -5,6 +5,7 @@ import (
 	"net"
 	"time"
 
+	cuadecl "github.com/zlxlabs/agent-remote-use/adapter/cua/decl"
 	"github.com/zlxlabs/agent-remote-use/lease"
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
@@ -184,30 +185,111 @@ func (n *Node) resourceHealth(resource string) error {
 	return nil
 }
 
-// periodicReadyResource 报告该资源能否在设备状态周期里调用 Health()。
+// periodicReadyResource 报告该资源是否可在常规设备状态周期里调用 Health()。
 // 桌面由设备级 Probe 管辖；WebBridge Health 会 Start 进程；cua/ego 每次
-// 拉起 --version，周期里都不探，只在回收 healthCheck 时探。
+// 拉起 --version。它们只在启动首帧或此前报告未就绪后探活。
 func periodicReadyResource(resource string) bool {
-	if resource == lease.ResourceDesktop || lease.IsBrowser(resource) || resource == "desktop:cua" {
+	if resource == lease.ResourceDesktop || lease.IsBrowser(resource) || resource == cuadecl.Declaration.Resource {
 		return false
 	}
 	return true
 }
 
-func (n *Node) collectReadiness(seq int64) []proto.ResourceReadiness {
+type resourceReadinessState struct {
+	seq   int64
+	probe bool
+}
+
+func (n *Node) initialReadinessPendingState() bool {
+	n.readinessMu.Lock()
+	defer n.readinessMu.Unlock()
+	return n.initialReadinessPending
+}
+
+func (n *Node) finishInitialReadiness() {
+	n.readinessMu.Lock()
+	n.initialReadinessPending = false
+	n.readinessMu.Unlock()
+}
+
+func (n *Node) shouldProbeReadiness(resource string) bool {
+	n.readinessMu.Lock()
+	defer n.readinessMu.Unlock()
+	return n.readinessStates[resource].probe
+}
+
+func (n *Node) rememberReadiness(resource string, seq int64, probe bool) {
+	n.readinessMu.Lock()
+	defer n.readinessMu.Unlock()
+	if n.readinessStates == nil {
+		n.readinessStates = make(map[string]resourceReadinessState)
+	}
+	if current, ok := n.readinessStates[resource]; ok && seq <= current.seq {
+		return
+	}
+	n.readinessStates[resource] = resourceReadinessState{seq: seq, probe: probe}
+}
+
+func (n *Node) rememberResourceVerdicts(verdicts []proto.ResourceVerdict) {
+	for _, v := range verdicts {
+		n.rememberReadiness(v.Resource, v.Seq, v.Clean == proto.CleanProven && !v.Ready)
+	}
+}
+
+func (n *Node) recordReadinessFrame(items []proto.ResourceReadiness) {
+	for _, item := range items {
+		n.rememberReadiness(item.Resource, item.Seq, !item.Ready)
+	}
+}
+
+func (n *Node) hasReadinessSource() bool {
+	if n.cfg.Probe != nil {
+		return true
+	}
+	for _, inv := range n.inv {
+		if _, ok := inv.(interface{ Health() error }); ok {
+			return true
+		}
+	}
+	return false
+}
+
+func (n *Node) collectReadiness(seq int64, probeAll bool, deviceStatus StatusSnap) []proto.ResourceReadiness {
 	names := n.invokerNames()
 	out := make([]proto.ResourceReadiness, 0, len(names))
 	for _, resource := range names {
-		if !periodicReadyResource(resource) {
+		if !probeAll && !periodicReadyResource(resource) && !n.shouldProbeReadiness(resource) {
+			continue
+		}
+		if deviceStatus.Status == proto.DeviceLocked || deviceStatus.Status == proto.DevicePermissionMissing {
+			n.rememberReadiness(resource, seq, true)
 			continue
 		}
 		item := proto.ResourceReadiness{Resource: resource, Ready: true, Seq: seq}
-		if err := n.resourceHealth(resource); err != nil {
+		var healthErr error
+		include := true
+		if resource == lease.ResourceDesktop && n.cfg.Probe != nil && n.cfg.Probe.DesktopHealth != nil {
+			switch deviceStatus.Status {
+			case "", proto.DeviceOnline:
+				// Evaluate 已调用 DesktopHealth；复用结果，避免再启动一次探活。
+			case proto.DeviceToolUnavailable:
+				healthErr = proto.NewError(proto.TOOL_UNAVAILABLE, deviceStatus.Reason)
+			default:
+				// 锁屏或设备级权限故障不是资源级工具未就绪证据。
+				include = false
+			}
+		} else {
+			healthErr = n.resourceHealth(resource)
+		}
+		if !include {
+			continue
+		}
+		if healthErr != nil {
 			item.Ready = false
-			if pe, ok := err.(*proto.Error); ok && pe.Message != "" {
+			if pe, ok := healthErr.(*proto.Error); ok && pe.Message != "" {
 				item.Reason = pe.Message
 			} else {
-				item.Reason = err.Error()
+				item.Reason = healthErr.Error()
 			}
 		}
 		out = append(out, item)
@@ -218,6 +300,7 @@ func (n *Node) collectReadiness(seq int64) []proto.ResourceReadiness {
 func (n *Node) statusMessage() proto.WSMessage {
 	r := n.evaluate()
 	seq := n.nextReadinessSeq()
+	probeAll := n.initialReadinessPendingState()
 	return proto.WSMessage{
 		Type:              proto.WSDeviceStatus,
 		Device:            n.cfg.Device,
@@ -225,19 +308,25 @@ func (n *Node) statusMessage() proto.WSMessage {
 		Reason:            r.Reason,
 		DesktopOnly:       r.DesktopOnly,
 		BootID:            n.bootID,
-		ResourceReadiness: n.collectReadiness(seq),
+		ResourceReadiness: n.collectReadiness(seq, probeAll, r),
 	}
 }
 
 func (n *Node) statusLoop(ctx context.Context, write func(proto.WSMessage) error) {
 	ticks := n.cfg.StatusTicks
-	if n.cfg.Probe == nil && ticks == nil {
+	if !n.hasReadinessSource() && ticks == nil {
 		return
 	}
 	report := func() bool {
-		if err := write(n.statusMessage()); err != nil {
+		initial := n.initialReadinessPendingState()
+		msg := n.statusMessage()
+		if err := write(msg); err != nil {
 			proto.Log("-", "-", n.cfg.Device, "device_status write: "+err.Error())
 			return false
+		}
+		n.recordReadinessFrame(msg.ResourceReadiness)
+		if initial {
+			n.finishInitialReadiness()
 		}
 		return true
 	}
