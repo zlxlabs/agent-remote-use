@@ -1,0 +1,474 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"io"
+	"net/http"
+	"os/exec"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/zlxlabs/agent-remote-use/client"
+	"github.com/zlxlabs/agent-remote-use/internal/tlspin"
+	"github.com/zlxlabs/agent-remote-use/proto"
+)
+
+func TestE2EPairingHappyPathEcho(t *testing.T) {
+	dir := t.TempDir()
+	admin := strings.TrimSpace(string(runCLI(t, aruBin, "gateway", "init", "--data-dir", dir)))
+	gwURL, pin, _ := startGatewayTLS(t, dir)
+
+	agentRaw := runCLI(t, aruBin, "admin", "token", "create", "--kind", "agent", "--user", "u1",
+		"--gateway", gwURL, "--token", admin, "--gateway-pin", pin)
+	var agent struct {
+		ID    string `json:"id"`
+		Token string `json:"token"`
+	}
+	if err := json.Unmarshal(agentRaw, &agent); err != nil || agent.ID == "" || agent.Token == "" {
+		t.Fatal(err, string(agentRaw))
+	}
+
+	createdRaw := runCLI(t, aruBin, "admin", "pairing", "create", "--grant-token-id", agent.ID,
+		"--gateway", gwURL, "--token", admin, "--gateway-pin", pin)
+	var created struct {
+		PairingID string `json:"pairing_id"`
+		Secret    string `json:"secret"`
+		ExpiresAt int64  `json:"expires_at"`
+	}
+	if err := json.Unmarshal(createdRaw, &created); err != nil || created.PairingID == "" || created.Secret == "" || created.ExpiresAt == 0 {
+		t.Fatalf("create fields: %s err=%v", createdRaw, err)
+	}
+
+	redeemRaw, status := pairPOSTPinned(t, gwURL, pin, "/v1/pair/redeem", map[string]any{
+		"pairing_id": created.PairingID, "secret": created.Secret, "session_key": "sess-e2e",
+		"device_name": "mac1", "platform": "linux", "offered_resources": []string{"echo"},
+	})
+	if status != http.StatusOK || !bytes.Contains(redeemRaw, []byte(`"state":"pending"`)) {
+		t.Fatalf("redeem status=%d body=%s", status, redeemRaw)
+	}
+
+	listRaw := runCLI(t, aruBin, "admin", "pairing", "list", "--gateway", gwURL, "--token", admin, "--gateway-pin", pin)
+	if !bytes.Contains(listRaw, []byte(created.PairingID)) || bytes.Contains(listRaw, []byte(created.Secret)) {
+		t.Fatalf("list: %s", listRaw)
+	}
+
+	approveRaw := runCLI(t, aruBin, "admin", "pairing", "approve",
+		"--pairing-id", created.PairingID, "--resources", "echo",
+		"--gateway", gwURL, "--token", admin, "--gateway-pin", pin)
+	if !bytes.Contains(approveRaw, []byte(`"state":"approved"`)) {
+		t.Fatalf("approve: %s", approveRaw)
+	}
+
+	collectRaw, status := pairPOSTPinned(t, gwURL, pin, "/v1/pair/collect", map[string]any{
+		"pairing_id": created.PairingID, "session_key": "sess-e2e",
+	})
+	if status != http.StatusOK {
+		t.Fatalf("collect status=%d body=%s", status, collectRaw)
+	}
+	var collected struct {
+		State     string `json:"state"`
+		Device    string `json:"device"`
+		NodeToken string `json:"node_token"`
+	}
+	if err := json.Unmarshal(collectRaw, &collected); err != nil || collected.State != "approved" || collected.Device != "mac1" || collected.NodeToken == "" {
+		t.Fatalf("collect fields: %s err=%v", collectRaw, err)
+	}
+
+	nodeDir := t.TempDir()
+	nd := exec.Command(aruBin, "node", "run",
+		"--gateway", gwURL, "--token", collected.NodeToken, "--device", "mac1",
+		"--gateway-pin", pin, "--data-dir", nodeDir, "--enable-echo")
+	startAndWait(t, nd, "connected boot_id=")
+	waitStatusTLS(t, gwURL, admin, pin, "mac1", "online")
+
+	leaseRaw := runCLI(t, aruBin, "lease", "acquire", "--device", "mac1", "--resource", "echo",
+		"--gateway", gwURL, "--token", agent.Token, "--gateway-pin", pin)
+	var leaseOut struct {
+		LeaseID string `json:"lease_id"`
+	}
+	if err := json.Unmarshal(leaseRaw, &leaseOut); err != nil || leaseOut.LeaseID == "" {
+		t.Fatal(err, string(leaseRaw))
+	}
+	callRaw := runCLI(t, aruBin, "call",
+		"--lease", leaseOut.LeaseID, "--resource", "echo", "--tool", "echo",
+		"--params", `{"message":"pairing-e2e"}`, "--call-id", "c_pair_1",
+		"--gateway", gwURL, "--token", agent.Token, "--gateway-pin", pin)
+	var callOut struct {
+		Status string `json:"status"`
+	}
+	if err := json.Unmarshal(callRaw, &callOut); err != nil || callOut.Status != "SUCCEEDED" {
+		t.Fatalf("call: %s err=%v", callRaw, err)
+	}
+	runCLI(t, aruBin, "lease", "release", "--lease", leaseOut.LeaseID,
+		"--gateway", gwURL, "--token", agent.Token, "--gateway-pin", pin)
+
+	again, status := pairPOSTPinned(t, gwURL, pin, "/v1/pair/collect", map[string]any{
+		"pairing_id": created.PairingID, "session_key": "sess-e2e",
+	})
+	if status != http.StatusBadRequest || !bytes.Contains(again, []byte(proto.PAIRING_REJECTED)) {
+		t.Fatalf("consumed collect status=%d body=%s", status, again)
+	}
+}
+
+func TestE2EPairingCollectReplayRevokesOldToken(t *testing.T) {
+	dir := t.TempDir()
+	admin := strings.TrimSpace(string(runCLI(t, aruBin, "gateway", "init", "--data-dir", dir)))
+	gwURL, pin, _ := startGatewayTLS(t, dir)
+	agentID, _ := e2eAgent(t, gwURL, pin, admin)
+	pairingID, _ := e2eCreateRedeemApprove(t, gwURL, pin, admin, agentID, "box1")
+
+	first := e2eCollect(t, gwURL, pin, pairingID, "sess-e2e")
+	second := e2eCollect(t, gwURL, pin, pairingID, "sess-e2e")
+	if first == second {
+		t.Fatal("collect replay returned the same token")
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	oldNode := exec.CommandContext(ctx, aruBin, "node", "run",
+		"--gateway", gwURL, "--token", first, "--device", "box1",
+		"--gateway-pin", pin, "--data-dir", t.TempDir(), "--enable-echo")
+	oldOut, _ := oldNode.CombinedOutput()
+	if bytes.Contains(oldOut, []byte("connected boot_id=")) {
+		t.Fatalf("revoked token connected:\n%s", oldOut)
+	}
+
+	nd := exec.Command(aruBin, "node", "run",
+		"--gateway", gwURL, "--token", second, "--device", "box1",
+		"--gateway-pin", pin, "--data-dir", t.TempDir(), "--enable-echo")
+	startAndWait(t, nd, "connected boot_id=")
+	waitStatusTLS(t, gwURL, admin, pin, "box1", "online")
+
+	st := runCLI(t, aruBin, "status", "--gateway", gwURL, "--token", admin, "--gateway-pin", pin)
+	if !bytes.Contains(st, []byte("box1")) {
+		t.Fatalf("missing device: %s", st)
+	}
+}
+
+func TestE2EPairingRejectPaths(t *testing.T) {
+	dir := t.TempDir()
+	admin := strings.TrimSpace(string(runCLI(t, aruBin, "gateway", "init", "--data-dir", dir)))
+	gwURL, pin, _ := startGatewayTLS(t, dir)
+	agentID, _ := e2eAgent(t, gwURL, pin, admin)
+
+	lockRaw := runCLI(t, aruBin, "admin", "pairing", "create", "--grant-token-id", agentID,
+		"--gateway", gwURL, "--token", admin, "--gateway-pin", pin)
+	var lock struct {
+		PairingID string `json:"pairing_id"`
+		Secret    string `json:"secret"`
+	}
+	if err := json.Unmarshal(lockRaw, &lock); err != nil {
+		t.Fatal(err, string(lockRaw))
+	}
+	for i := 0; i < 5; i++ {
+		raw, status := pairPOSTPinned(t, gwURL, pin, "/v1/pair/redeem", map[string]any{
+			"pairing_id": lock.PairingID, "secret": "wrong", "session_key": "k",
+			"device_name": "d", "platform": "linux", "offered_resources": []string{"echo"},
+		})
+		if status != http.StatusBadRequest || !bytes.Contains(raw, []byte(proto.PAIRING_REJECTED)) {
+			t.Fatalf("wrong secret %d status=%d body=%s", i, status, raw)
+		}
+	}
+	raw, status := pairPOSTPinned(t, gwURL, pin, "/v1/pair/redeem", map[string]any{
+		"pairing_id": lock.PairingID, "secret": lock.Secret, "session_key": "k",
+		"device_name": "d", "platform": "linux", "offered_resources": []string{"echo"},
+	})
+	if status != http.StatusBadRequest || !bytes.Contains(raw, []byte(proto.PAIRING_REJECTED)) {
+		t.Fatalf("lockout correct secret status=%d body=%s", status, raw)
+	}
+
+	expRaw := runCLI(t, aruBin, "admin", "pairing", "create", "--grant-token-id", agentID,
+		"--ttl-seconds", "1", "--gateway", gwURL, "--token", admin, "--gateway-pin", pin)
+	var exp struct {
+		PairingID string `json:"pairing_id"`
+		Secret    string `json:"secret"`
+	}
+	if err := json.Unmarshal(expRaw, &exp); err != nil {
+		t.Fatal(err, string(expRaw))
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		raw, status = pairPOSTPinned(t, gwURL, pin, "/v1/pair/redeem", map[string]any{
+			"pairing_id": exp.PairingID, "secret": exp.Secret, "session_key": "k",
+			"device_name": "d", "platform": "linux", "offered_resources": []string{"echo"},
+		})
+		if status == http.StatusBadRequest && bytes.Contains(raw, []byte(proto.PAIRING_REJECTED)) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("expired redeem never rejected status=%d body=%s", status, raw)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+
+	rejID, _ := e2eCreateAndRedeem(t, gwURL, pin, admin, agentID, "rej1")
+	runCLI(t, aruBin, "admin", "pairing", "reject", "--pairing-id", rejID,
+		"--gateway", gwURL, "--token", admin, "--gateway-pin", pin)
+	raw, status = pairPOSTPinned(t, gwURL, pin, "/v1/pair/collect", map[string]any{
+		"pairing_id": rejID, "session_key": "sess-e2e",
+	})
+	if status != http.StatusBadRequest || !bytes.Contains(raw, []byte(proto.PAIRING_REJECTED)) {
+		t.Fatalf("reject collect status=%d body=%s", status, raw)
+	}
+
+	badID, _ := e2eCreateAndRedeem(t, gwURL, pin, admin, agentID, "bad1")
+	execOut := runExpectFail(t, aruBin, "admin", "pairing", "approve",
+		"--pairing-id", badID, "--resources", "exec",
+		"--gateway", gwURL, "--token", admin, "--gateway-pin", pin)
+	if !bytes.Contains(execOut, []byte(proto.BAD_REQUEST)) {
+		t.Fatalf("exec approve: %s", execOut)
+	}
+	outside := runExpectFail(t, aruBin, "admin", "pairing", "approve",
+		"--pairing-id", badID, "--resources", "not-offered",
+		"--gateway", gwURL, "--token", admin, "--gateway-pin", pin)
+	if !bytes.Contains(outside, []byte(proto.BAD_REQUEST)) {
+		t.Fatalf("subset: %s", outside)
+	}
+
+	runCLI(t, aruBin, "admin", "device", "add", "--name", "dup1",
+		"--gateway", gwURL, "--token", admin, "--gateway-pin", pin)
+	dupID, _ := e2eCreateAndRedeem(t, gwURL, pin, admin, agentID, "dup1")
+	dupOut := runExpectFail(t, aruBin, "admin", "pairing", "approve",
+		"--pairing-id", dupID, "--resources", "echo",
+		"--gateway", gwURL, "--token", admin, "--gateway-pin", pin)
+	if !bytes.Contains(dupOut, []byte(proto.CONFLICT)) {
+		t.Fatalf("conflict: %s", dupOut)
+	}
+	listRaw := runCLI(t, aruBin, "admin", "pairing", "list", "--gateway", gwURL, "--token", admin, "--gateway-pin", pin)
+	if !bytes.Contains(listRaw, []byte(dupID)) || !bytes.Contains(listRaw, []byte(`"state":"pending"`)) {
+		t.Fatalf("dup pairing should stay pending: %s", listRaw)
+	}
+}
+
+func TestE2EPairingFailureBodiesIdentical(t *testing.T) {
+	dir := t.TempDir()
+	admin := strings.TrimSpace(string(runCLI(t, aruBin, "gateway", "init", "--data-dir", dir)))
+	gwURL, pin, _ := startGatewayTLS(t, dir)
+	agentID, _ := e2eAgent(t, gwURL, pin, admin)
+	createdRaw := runCLI(t, aruBin, "admin", "pairing", "create", "--grant-token-id", agentID,
+		"--gateway", gwURL, "--token", admin, "--gateway-pin", pin)
+	var created struct {
+		PairingID string `json:"pairing_id"`
+		Secret    string `json:"secret"`
+	}
+	if err := json.Unmarshal(createdRaw, &created); err != nil {
+		t.Fatal(err, string(createdRaw))
+	}
+	missing, _ := pairPOSTPinned(t, gwURL, pin, "/v1/pair/redeem", map[string]any{
+		"pairing_id": "p_missing", "secret": created.Secret, "session_key": "k",
+		"device_name": "d", "platform": "linux", "offered_resources": []string{"echo"},
+	})
+	wrong, _ := pairPOSTPinned(t, gwURL, pin, "/v1/pair/redeem", map[string]any{
+		"pairing_id": created.PairingID, "secret": "nope", "session_key": "k",
+		"device_name": "d", "platform": "linux", "offered_resources": []string{"echo"},
+	})
+	_, st := pairPOSTPinned(t, gwURL, pin, "/v1/pair/redeem", map[string]any{
+		"pairing_id": created.PairingID, "secret": created.Secret, "session_key": "sess-e2e",
+		"device_name": "d", "platform": "linux", "offered_resources": []string{"echo"},
+	})
+	if st != http.StatusOK {
+		t.Fatalf("setup redeem status=%d", st)
+	}
+	used, _ := pairPOSTPinned(t, gwURL, pin, "/v1/pair/redeem", map[string]any{
+		"pairing_id": created.PairingID, "secret": created.Secret, "session_key": "k",
+		"device_name": "d", "platform": "linux", "offered_resources": []string{"echo"},
+	})
+	if !bytes.Equal(missing, wrong) || !bytes.Equal(wrong, used) {
+		t.Fatalf("bodies differ:\n%s\n%s\n%s", missing, wrong, used)
+	}
+}
+
+func TestE2EAdminTokenGrant(t *testing.T) {
+	dir := t.TempDir()
+	admin := strings.TrimSpace(string(runCLI(t, aruBin, "gateway", "init", "--data-dir", dir)))
+	gwURL, pin, _ := startGatewayTLS(t, dir)
+	agentRaw := runCLI(t, aruBin, "admin", "token", "create", "--kind", "agent", "--user", "u1",
+		"--resources", "mac1:echo", "--gateway", gwURL, "--token", admin, "--gateway-pin", pin)
+	var agent struct {
+		ID    string `json:"id"`
+		Token string `json:"token"`
+	}
+	if err := json.Unmarshal(agentRaw, &agent); err != nil {
+		t.Fatal(err, string(agentRaw))
+	}
+	devRaw := runCLI(t, aruBin, "admin", "device", "add", "--name", "mac1",
+		"--gateway", gwURL, "--token", admin, "--gateway-pin", pin)
+	var dev struct {
+		Token string `json:"token"`
+	}
+	if err := json.Unmarshal(devRaw, &dev); err != nil {
+		t.Fatal(err, string(devRaw))
+	}
+	nd := exec.Command(aruBin, "node", "run",
+		"--gateway", gwURL, "--token", dev.Token, "--device", "mac1",
+		"--gateway-pin", pin, "--data-dir", t.TempDir(), "--enable-echo")
+	startAndWait(t, nd, "connected boot_id=")
+	waitStatusTLS(t, gwURL, admin, pin, "mac1", "online")
+
+	star := runExpectFail(t, aruBin, "admin", "token", "grant", "--id", agent.ID, "--resources", "*:echo",
+		"--gateway", gwURL, "--token", admin, "--gateway-pin", pin)
+	if !bytes.Contains(star, []byte(proto.BAD_REQUEST)) {
+		t.Fatalf("wildcard: %s", star)
+	}
+
+	runCLI(t, aruBin, "admin", "token", "grant", "--id", agent.ID, "--resources", "mac2:echo",
+		"--gateway", gwURL, "--token", admin, "--gateway-pin", pin)
+	dev2Raw := runCLI(t, aruBin, "admin", "device", "add", "--name", "mac2",
+		"--gateway", gwURL, "--token", admin, "--gateway-pin", pin)
+	var dev2 struct {
+		Token string `json:"token"`
+	}
+	if err := json.Unmarshal(dev2Raw, &dev2); err != nil {
+		t.Fatal(err, string(dev2Raw))
+	}
+	nd2 := exec.Command(aruBin, "node", "run",
+		"--gateway", gwURL, "--token", dev2.Token, "--device", "mac2",
+		"--gateway-pin", pin, "--data-dir", t.TempDir(), "--enable-echo")
+	startAndWait(t, nd2, "connected boot_id=")
+	waitStatusTLS(t, gwURL, admin, pin, "mac2", "online")
+	leaseRaw := runCLI(t, aruBin, "lease", "acquire", "--device", "mac2", "--resource", "echo",
+		"--gateway", gwURL, "--token", agent.Token, "--gateway-pin", pin)
+	var leaseOut struct {
+		LeaseID string `json:"lease_id"`
+	}
+	if err := json.Unmarshal(leaseRaw, &leaseOut); err != nil || leaseOut.LeaseID == "" {
+		t.Fatal(err, string(leaseRaw))
+	}
+}
+
+func TestE2EInviteRoundTripAndErrors(t *testing.T) {
+	pin := "sha256:" + strings.Repeat("ab", 32)
+	inv := client.Invite{
+		Addrs:     []string{"https://127.0.0.1:8443"},
+		Pin:       pin,
+		PairingID: "p_e2e",
+		Secret:    "secret",
+	}
+	s, err := client.EncodeInvite(inv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := client.DecodeInvite(s)
+	if err != nil || out.PairingID != inv.PairingID || out.Secret != inv.Secret {
+		t.Fatalf("roundtrip %+v err=%v", out, err)
+	}
+	if _, err := client.DecodeInvite("xx" + s); !proto.Is(err, proto.INVITE_INVALID) {
+		t.Fatalf("prefix: %v", err)
+	}
+	payload := map[string]any{"v": 9, "release": client.InviteRelease, "addrs": inv.Addrs, "pin": pin, "pairing_id": "p", "secret": "s"}
+	if _, err := client.DecodeInvite(inviteEncoded(t, payload)); !proto.Is(err, proto.INVITE_VERSION_MISMATCH) {
+		t.Fatalf("v: %v", err)
+	}
+	payload = map[string]any{"v": 1, "release": client.InviteRelease, "addrs": []string{"http://127.0.0.1:1"}, "pin": pin, "pairing_id": "p", "secret": "s"}
+	if _, err := client.DecodeInvite(inviteEncoded(t, payload)); !proto.Is(err, proto.INVITE_INVALID) {
+		t.Fatalf("http: %v", err)
+	}
+	payload = map[string]any{"v": 1, "release": client.InviteRelease, "addrs": inv.Addrs, "pin": "sha256:nope", "pairing_id": "p", "secret": "s"}
+	if _, err := client.DecodeInvite(inviteEncoded(t, payload)); !proto.Is(err, proto.GATEWAY_PIN_INVALID) {
+		t.Fatalf("pin: %v", err)
+	}
+	payload = map[string]any{"v": 1, "release": "other", "addrs": inv.Addrs, "pin": pin, "pairing_id": "p", "secret": "s"}
+	if _, err := client.DecodeInvite(inviteEncoded(t, payload)); !proto.Is(err, proto.INVITE_VERSION_MISMATCH) {
+		t.Fatalf("release: %v", err)
+	}
+}
+
+func inviteEncoded(t *testing.T, v any) string {
+	t.Helper()
+	b, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return "aru1:" + base64.RawURLEncoding.EncodeToString(b)
+}
+
+func pairPOSTPinned(t *testing.T, gwURL, pin, path string, in any) ([]byte, int) {
+	t.Helper()
+	b, err := json.Marshal(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hc, err := tlspin.PinnedHTTPClient(gwURL, pin, 15*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, err := http.NewRequest(http.MethodPost, gwURL+path, bytes.NewReader(b))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := hc.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw, resp.StatusCode
+}
+
+func e2eAgent(t *testing.T, gwURL, pin, admin string) (id, token string) {
+	t.Helper()
+	raw := runCLI(t, aruBin, "admin", "token", "create", "--kind", "agent", "--user", "u1",
+		"--gateway", gwURL, "--token", admin, "--gateway-pin", pin)
+	var out struct {
+		ID    string `json:"id"`
+		Token string `json:"token"`
+	}
+	if err := json.Unmarshal(raw, &out); err != nil || out.ID == "" {
+		t.Fatal(err, string(raw))
+	}
+	return out.ID, out.Token
+}
+
+func e2eCreateAndRedeem(t *testing.T, gwURL, pin, admin, agentID, device string) (pairingID, secret string) {
+	t.Helper()
+	raw := runCLI(t, aruBin, "admin", "pairing", "create", "--grant-token-id", agentID,
+		"--gateway", gwURL, "--token", admin, "--gateway-pin", pin)
+	var created struct {
+		PairingID string `json:"pairing_id"`
+		Secret    string `json:"secret"`
+	}
+	if err := json.Unmarshal(raw, &created); err != nil {
+		t.Fatal(err, string(raw))
+	}
+	body, status := pairPOSTPinned(t, gwURL, pin, "/v1/pair/redeem", map[string]any{
+		"pairing_id": created.PairingID, "secret": created.Secret, "session_key": "sess-e2e",
+		"device_name": device, "platform": "linux", "offered_resources": []string{"echo"},
+	})
+	if status != http.StatusOK {
+		t.Fatalf("redeem status=%d body=%s", status, body)
+	}
+	return created.PairingID, created.Secret
+}
+
+func e2eCreateRedeemApprove(t *testing.T, gwURL, pin, admin, agentID, device string) (pairingID, secret string) {
+	t.Helper()
+	pairingID, secret = e2eCreateAndRedeem(t, gwURL, pin, admin, agentID, device)
+	runCLI(t, aruBin, "admin", "pairing", "approve", "--pairing-id", pairingID, "--resources", "echo",
+		"--gateway", gwURL, "--token", admin, "--gateway-pin", pin)
+	return pairingID, secret
+}
+
+func e2eCollect(t *testing.T, gwURL, pin, pairingID, session string) string {
+	t.Helper()
+	raw, status := pairPOSTPinned(t, gwURL, pin, "/v1/pair/collect", map[string]any{
+		"pairing_id": pairingID, "session_key": session,
+	})
+	if status != http.StatusOK {
+		t.Fatalf("collect status=%d body=%s", status, raw)
+	}
+	var out struct {
+		NodeToken string `json:"node_token"`
+	}
+	if err := json.Unmarshal(raw, &out); err != nil || out.NodeToken == "" {
+		t.Fatal(err, string(raw))
+	}
+	return out.NodeToken
+}

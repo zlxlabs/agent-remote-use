@@ -186,6 +186,9 @@ func (g *Gateway) findCallForIdentity(callID string, id *identity) (*callRow, er
 }
 
 func (g *Gateway) authenticate(r *http.Request, kinds []string) (*identity, error) {
+	if len(kinds) == 1 && kinds[0] == kindPairPublic {
+		return &identity{kind: kindPairPublic}, nil
+	}
 	h := r.Header.Get("Authorization")
 	const prefix = "Bearer "
 	if !strings.HasPrefix(h, prefix) {

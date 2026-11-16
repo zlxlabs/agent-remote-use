@@ -44,6 +44,27 @@ func init() {
 		},
 	})
 	Register(Op{
+		Name:    "admin.token.grant",
+		Use:     "admin token grant",
+		Summary: "Append exact device:resource grants to an existing agent token.",
+		Params: []Param{
+			{Name: "id", Flag: "id", Required: true, Schema: "string", Help: "agent token id"},
+			{Name: "resources", Flag: "resources", Required: true, Schema: "string", Help: "exact grants, comma-separated device:resource (no wildcards)"},
+		},
+		Run: func(env *Env, args map[string]string) error {
+			var out map[string]any
+			c := &Client{Gateway: env.Gateway, Token: env.Token, Pin: env.Pin}
+			body := map[string]any{
+				"token_id":  args["id"],
+				"resources": splitList(args["resources"]),
+			}
+			if err := c.Do("POST", "/v1/admin/tokens/grant", body, &out); err != nil {
+				return err
+			}
+			return printJSON(env, out)
+		},
+	})
+	Register(Op{
 		Name:    "admin.token.revoke",
 		Use:     "admin token revoke",
 		Summary: "Revoke a token by id.",
