@@ -37,6 +37,7 @@ The Release attachments below match `gh release create` in `.github/workflows/re
 ```
 dist/*
 packaging/windows/install-node.ps1
+packaging/upstream.lock.json
 packaging/macos/aru-node.zsh
 packaging/macos/com.zlxlabs.aru-node.plist
 packaging/macos/com.zlxlabs.aru-gateway.plist
