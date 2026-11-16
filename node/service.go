@@ -1,0 +1,207 @@
+package node
+
+import (
+	"fmt"
+	"path/filepath"
+	"strings"
+)
+
+// 本文件生成三平台常驻服务的定义（LaunchAgent plist / 计划任务 XML /
+// systemd user unit）。生成是纯函数、无构建标签，三平台都能在 Linux CI 上
+// 做字节级测试；安装编排（写盘、调 launchctl/schtasks/systemctl）在
+// service_install.go 与各平台文件里。
+//
+// 锁定决策：启动命令只能是 `<aru 绝对路径> node run --config <node.json 绝对
+// 路径>`。ServiceSpec 只有路径，没有令牌、网关地址与 pin——节点令牌只在
+// node.token（服务定义经 --config 引用 node.json，node.json 再引用
+// node.token），因此生成器在结构上无法把秘密写进服务定义。
+
+// ServiceSpec 是服务定义的全部输入。三个路径都必须是绝对路径：服务由
+// launchd / 计划任务 / systemd 在别的 cwd 下拉起，相对路径不可解析。
+type ServiceSpec struct {
+	ArUPath    string
+	ConfigPath string
+	DataDir    string
+}
+
+const (
+	// nodeServiceLabel 是 launchd label（plist 文件名同源）。
+	nodeServiceLabel = "com.zlxlabs.aru-node"
+	// nodeServiceName 是 Windows 计划任务名与 systemd user unit 基名。
+	nodeServiceName = "aru-node"
+)
+
+// nodeLogPaths 返回节点 stdout / stderr 日志路径，位于数据目录的 logs/ 下，
+// 分隔符按目标平台（生成器是纯函数，构建平台 ≠ 目标平台）。首版不轮转：
+// launchd 与 systemd 都是 append 语义，文件会随节点日志增长；节点日志每行
+// 带 call_id/lease_id/device 且不含工具参数，量级可控，轮转留给后续卡。
+func nodeLogPaths(goos, dataDir string) (outLog, errLog string) {
+	base := strings.TrimRight(dataDir, `/\`)
+	if goos == "windows" {
+		return base + `\logs\node.out.log`, base + `\logs\node.err.log`
+	}
+	return base + "/logs/node.out.log", base + "/logs/node.err.log"
+}
+
+// validateSpec 校验定义内容里的路径（ArUPath/ConfigPath）非空且符合目标
+// 平台语义的绝对路径。DataDir 的落点由安装流程用宿主语义另行校验。
+func validateSpec(goos string, spec ServiceSpec) error {
+	fields := []struct{ name, value string }{
+		{"aru path", spec.ArUPath},
+		{"config path", spec.ConfigPath},
+		{"data dir", spec.DataDir},
+	}
+	for _, f := range fields {
+		if f.value == "" {
+			return fmt.Errorf("service definition requires a non-empty %s", f.name)
+		}
+	}
+	for _, f := range []struct{ name, value string }{
+		{"aru path", spec.ArUPath},
+		{"config path", spec.ConfigPath},
+	} {
+		if !pathIsAbs(goos, f.value) {
+			return fmt.Errorf("service definition requires an absolute %s, got %q", f.name, f.value)
+		}
+	}
+	return nil
+}
+
+// pathIsAbs 判定目标平台语义下的绝对路径：darwin/linux 是 Unix 路径；
+// windows 是盘符（X:\）或 UNC（\\）开头。生成器在任意构建平台都能校验
+// 三平台定义，这是 Linux CI 字节级测试的前提。
+func pathIsAbs(goos, p string) bool {
+	if goos == "windows" {
+		if strings.HasPrefix(p, `\\`) {
+			return true // UNC
+		}
+		return len(p) >= 3 && p[1] == ':' && (p[2] == '\\' || p[2] == '/')
+	}
+	return filepath.IsAbs(p)
+}
+
+// xmlEscape 做 XML/Plist 文本节点转义（& < > 三个必转义字符）；引号只在
+// 属性值里需要转义，本文件的值都走元素文本，引号原样保留（cmd /c 包装、
+// 带空格路径都依赖字面引号）。
+var xmlEscape = strings.NewReplacer(
+	"&", "&amp;", "<", "&lt;", ">", "&gt;",
+)
+
+// LaunchAgentPlist 生成 macOS LaunchAgent 定义（RunAtLoad + KeepAlive：
+// 登录自启、进程退出即被 launchd 拉回）。stdout/stderr 经 StandardOutPath /
+// StandardErrorPath 落到数据目录的 logs/ 下。
+func LaunchAgentPlist(spec ServiceSpec) ([]byte, error) {
+	if err := validateSpec("darwin", spec); err != nil {
+		return nil, err
+	}
+	outLog, errLog := nodeLogPaths("darwin", spec.DataDir)
+	var b strings.Builder
+	fmt.Fprintf(&b, `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>%s</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>%s</string>
+		<string>node</string>
+		<string>run</string>
+		<string>--config</string>
+		<string>%s</string>
+	</array>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<true/>
+	<key>StandardOutPath</key>
+	<string>%s</string>
+	<key>StandardErrorPath</key>
+	<string>%s</string>
+</dict>
+</plist>
+`, xmlEscape.Replace(nodeServiceLabel), xmlEscape.Replace(spec.ArUPath), xmlEscape.Replace(spec.ConfigPath), xmlEscape.Replace(outLog), xmlEscape.Replace(errLog))
+	return []byte(b.String()), nil
+}
+
+// WindowsTaskXML 生成 schtasks /XML 用的任务定义：LogonTrigger（当前用户登录
+// 时触发）+ InteractiveToken（交互会话运行，非 SYSTEM）；ExecutionTimeLimit
+// PT0S 取消默认 72 小时上限（节点是常驻进程）；MultipleInstancesPolicy
+// StopExisting 让 /Run 重启旧实例（join 替换定义后重启即靠它）。
+//
+// stdout/stderr 经 cmd /c 包装重定向到数据目录日志：cmd /c 的参数以重定向等
+// 特殊字符开头判断引号去留，外层再包一对引号是保住内部引号的既定写法
+// （cmd 会剥掉最外层，内部引号原样传给 aru）。
+func WindowsTaskXML(spec ServiceSpec) ([]byte, error) {
+	if err := validateSpec("windows", spec); err != nil {
+		return nil, err
+	}
+	outLog, errLog := nodeLogPaths("windows", spec.DataDir)
+	arguments := fmt.Sprintf(`/c ""%s" node run --config "%s" 1>>"%s" 2>>"%s""`,
+		spec.ArUPath, spec.ConfigPath, outLog, errLog)
+	var b strings.Builder
+	fmt.Fprintf(&b, `<?xml version="1.0" encoding="UTF-8"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo>
+    <Description>aru device node (installed by aru join)</Description>
+  </RegistrationInfo>
+  <Triggers>
+    <LogonTrigger>
+      <Enabled>true</Enabled>
+    </LogonTrigger>
+  </Triggers>
+  <Principals>
+    <Principal id="Author">
+      <LogonType>InteractiveToken</LogonType>
+      <RunLevel>LeastPrivilege</RunLevel>
+    </Principal>
+  </Principals>
+  <Settings>
+    <MultipleInstancesPolicy>StopExisting</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <AllowStartOnDemand>true</AllowStartOnDemand>
+    <Enabled>true</Enabled>
+    <Hidden>false</Hidden>
+    <RunOnlyIfIdle>false</RunOnlyIfIdle>
+    <WakeToRun>false</WakeToRun>
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+    <Priority>7</Priority>
+  </Settings>
+  <Actions Context="Author">
+    <Exec>
+      <Command>cmd.exe</Command>
+      <Arguments>%s</Arguments>
+    </Exec>
+  </Actions>
+</Task>
+`, xmlEscape.Replace(arguments))
+	return []byte(b.String()), nil
+}
+
+// SystemdUnit 生成 systemd user unit：enable --now 即登录自启（user 实例的
+// default.target 随用户会话起）；Restart=always 对应 LaunchAgent 的
+// KeepAlive；stdout/stderr 用 append: 落到数据目录日志。ExecStart 的两个
+// 路径加引号以容忍路径中的空格（append: 路径不支持引号，缺省数据目录不含
+// 空格）。
+func SystemdUnit(spec ServiceSpec) ([]byte, error) {
+	if err := validateSpec("linux", spec); err != nil {
+		return nil, err
+	}
+	outLog, errLog := nodeLogPaths("linux", spec.DataDir)
+	var b strings.Builder
+	fmt.Fprintf(&b, `[Unit]
+Description=aru device node
+
+[Service]
+ExecStart="%s" node run --config "%s"
+Restart=always
+RestartSec=5
+StandardOutput=append:%s
+StandardError=append:%s
+
+[Install]
+WantedBy=default.target
+`, spec.ArUPath, spec.ConfigPath, outLog, errLog)
+	return []byte(b.String()), nil
+}

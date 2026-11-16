@@ -1,0 +1,302 @@
+package node
+
+import (
+	"bytes"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+)
+
+// 服务安装编排：join 写完 node.json 后调用 InstallNodeService，把「启动
+// aru node run --config」装成常驻服务。幂等：定义内容相同不重写不重启，
+// 不同则替换并重启。launchctl/schtasks/systemctl 调用全经 CommandRunner
+// 接口（测试注入 fake 断言 argv，不真装服务）；平台分派用可注入 Goos
+// （默认 runtime.GOOS），darwin/windows 的 argv 序列因此可在 Linux CI 断言。
+
+// CommandRunner 是执行外部命令的唯一出口：非零退出返回带合并输出的错误，
+// 不重试。
+type CommandRunner interface {
+	Run(name string, args ...string) ([]byte, error)
+}
+
+type execCommandRunner struct{}
+
+func (execCommandRunner) Run(name string, args ...string) ([]byte, error) {
+	out, err := exec.Command(name, args...).CombinedOutput()
+	if err != nil {
+		return out, fmt.Errorf("%s: %w\n%s", strings.Join(append([]string{name}, args...), " "),
+			err, strings.TrimSpace(string(out)))
+	}
+	return out, nil
+}
+
+// 服务安装状态。
+const (
+	ServiceInstalled = "installed" // 首次安装并启动
+	ServiceReplaced  = "replaced"  // 定义内容变化，替换并重启
+	ServiceUnchanged = "unchanged" // 定义相同，未写盘、未执行任何命令
+)
+
+// ServiceInstallResult 报告安装结果；Status 是三个 Service* 常量之一。
+type ServiceInstallResult struct {
+	DefinitionPath string
+	Status         string
+}
+
+// ServiceInstallOptions：前三个字段必填（绝对路径）；其余为零值时用运行时
+// 真实值，测试按需注入。
+type ServiceInstallOptions struct {
+	ArUPath    string
+	ConfigPath string
+	DataDir    string
+	// Runner 是外部命令出口；nil 用 os/exec。
+	Runner CommandRunner
+	// Goos 平台分派；空用 runtime.GOOS。
+	Goos string
+	// HomeDir 是用户主目录（darwin plist 与 linux unit 路径的根）；空用
+	// os.UserHomeDir。
+	HomeDir string
+	// UID 用于 darwin 的 gui/<uid> 域；0 用 os.Getuid。
+	UID int
+	// SessionKind 在 darwin 流程里探测当前会话；nil 用平台默认实现
+	// （service_install_darwin.go 注入）。非 Aqua 会话返回带
+	// service-install-requires-gui-session 的错误。
+	SessionKind func(CommandRunner) error
+}
+
+// platformSessionKind 由各平台文件在 init 里赋值。
+var platformSessionKind func(CommandRunner) error
+
+// InstallNodeService 按平台安装常驻服务；幂等语义见文件头注释。
+func InstallNodeService(opts ServiceInstallOptions) (*ServiceInstallResult, error) {
+	goos := opts.Goos
+	if goos == "" {
+		goos = runtime.GOOS
+	}
+	switch goos {
+	case "darwin":
+		return installNodeServiceDarwin(opts)
+	case "windows":
+		return installNodeServiceWindows(opts)
+	default:
+		return installNodeServiceSystemd(opts)
+	}
+}
+
+func (opts ServiceInstallOptions) runner() CommandRunner {
+	if opts.Runner != nil {
+		return opts.Runner
+	}
+	return execCommandRunner{}
+}
+
+func (opts ServiceInstallOptions) homeDir() (string, error) {
+	if opts.HomeDir != "" {
+		return opts.HomeDir, nil
+	}
+	return os.UserHomeDir()
+}
+
+func (opts ServiceInstallOptions) spec() ServiceSpec {
+	return ServiceSpec{ArUPath: opts.ArUPath, ConfigPath: opts.ConfigPath, DataDir: opts.DataDir}
+}
+
+// validateDataDirHost 校验数据目录（安装流程真正建目录、写文件的宿主落点）
+// 用宿主平台语义；定义内容里的目标平台路径校验在各生成器里。
+func validateDataDirHost(dataDir string) error {
+	if dataDir == "" {
+		return fmt.Errorf("service install requires a non-empty data dir")
+	}
+	if !filepath.IsAbs(dataDir) {
+		return fmt.Errorf("service install requires an absolute data dir, got %q", dataDir)
+	}
+	return nil
+}
+
+// serviceDefinitionState 比较已装定义与新生成内容：相同返回 (true, _, nil)；
+// 不同或不存在返回 (false, existed, nil)；读盘的其他错误（如权限）上抛，
+// 不静默当不存在。
+func serviceDefinitionState(path string, def []byte) (unchanged, existed bool, err error) {
+	existing, readErr := os.ReadFile(path)
+	if readErr == nil {
+		return bytes.Equal(existing, def), true, nil
+	}
+	if os.IsNotExist(readErr) {
+		return false, false, nil
+	}
+	return false, false, readErr
+}
+
+// mkdirNodeLogs 建数据目录下的日志目录（0700，与数据目录同权）；定义文件
+// 与服务进程都只在目录存在后才写日志。
+func mkdirNodeLogs(dataDir string) error {
+	if err := os.MkdirAll(filepath.Join(dataDir, "logs"), 0o700); err != nil {
+		return err
+	}
+	return nil
+}
+
+// installResult 统一三种平台流的结果构造：existed=true 是替换，否则首装。
+func installResult(path string, existed bool) *ServiceInstallResult {
+	status := ServiceInstalled
+	if existed {
+		status = ServiceReplaced
+	}
+	return &ServiceInstallResult{DefinitionPath: path, Status: status}
+}
+
+// installNodeServiceDarwin 装 LaunchAgent：~/Library/LaunchAgents/ 下写
+// plist（0644），launchctl bootstrap gui/<uid> 拉起；替换时先 bootout 旧
+// 实例再 bootstrap。Aqua 会话探测在写盘之前——SSH 会话下不产生任何副作用。
+func installNodeServiceDarwin(opts ServiceInstallOptions) (*ServiceInstallResult, error) {
+	if err := validateSpec("darwin", opts.spec()); err != nil {
+		return nil, err
+	}
+	if err := validateDataDirHost(opts.DataDir); err != nil {
+		return nil, err
+	}
+	home, err := opts.homeDir()
+	if err != nil {
+		return nil, err
+	}
+	runner := opts.runner()
+	uid := opts.UID
+	if uid == 0 {
+		uid = os.Getuid()
+	}
+	plistPath := filepath.Join(home, "Library", "LaunchAgents", nodeServiceLabel+".plist")
+	def, err := LaunchAgentPlist(opts.spec())
+	if err != nil {
+		return nil, err
+	}
+	unchanged, existed, err := serviceDefinitionState(plistPath, def)
+	if err != nil {
+		return nil, err
+	}
+	if unchanged {
+		return &ServiceInstallResult{DefinitionPath: plistPath, Status: ServiceUnchanged}, nil
+	}
+	checkSession := opts.SessionKind
+	if checkSession == nil {
+		checkSession = platformSessionKind
+	}
+	if checkSession == nil {
+		return nil, fmt.Errorf("darwin service install requires a session probe; pass SessionKind (test) or run on darwin")
+	}
+	if err := checkSession(runner); err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(filepath.Dir(plistPath), 0o755); err != nil {
+		return nil, err
+	}
+	if err := mkdirNodeLogs(opts.DataDir); err != nil {
+		return nil, err
+	}
+	if err := os.WriteFile(plistPath, def, 0o644); err != nil {
+		return nil, err
+	}
+	if existed {
+		target := fmt.Sprintf("gui/%d/%s", uid, nodeServiceLabel)
+		if _, err := runner.Run("launchctl", "bootout", target); err != nil {
+			return nil, fmt.Errorf("unload existing launchd service before replace: %w", err)
+		}
+	}
+	if _, err := runner.Run("launchctl", "bootstrap", fmt.Sprintf("gui/%d", uid), plistPath); err != nil {
+		return nil, fmt.Errorf("bootstrap launchd service: %w", err)
+	}
+	return installResult(plistPath, existed), nil
+}
+
+// installNodeServiceWindows 装当前用户登录计划任务：任务 XML 写进数据目录，
+// schtasks /Create /F 建或覆盖定义，schtasks /Run 立即启动。Run 配合
+// StopExisting 策略：旧实例在跑就先停再起（替换后重启），没跑就直接起——
+// 避免 schtasks /End 对「未运行」任务报错打断替换流程。
+func installNodeServiceWindows(opts ServiceInstallOptions) (*ServiceInstallResult, error) {
+	if err := validateSpec("windows", opts.spec()); err != nil {
+		return nil, err
+	}
+	if err := validateDataDirHost(opts.DataDir); err != nil {
+		return nil, err
+	}
+	xmlPath := filepath.Join(opts.DataDir, nodeServiceName+".task.xml")
+	def, err := WindowsTaskXML(opts.spec())
+	if err != nil {
+		return nil, err
+	}
+	unchanged, existed, err := serviceDefinitionState(xmlPath, def)
+	if err != nil {
+		return nil, err
+	}
+	if unchanged {
+		return &ServiceInstallResult{DefinitionPath: xmlPath, Status: ServiceUnchanged}, nil
+	}
+	if err := mkdirNodeLogs(opts.DataDir); err != nil {
+		return nil, err
+	}
+	if err := os.WriteFile(xmlPath, def, 0o600); err != nil {
+		return nil, err
+	}
+	runner := opts.runner()
+	if _, err := runner.Run("schtasks", "/Create", "/F", "/TN", nodeServiceName, "/XML", xmlPath); err != nil {
+		return nil, fmt.Errorf("create scheduled task: %w", err)
+	}
+	if _, err := runner.Run("schtasks", "/Run", "/TN", nodeServiceName); err != nil {
+		return nil, fmt.Errorf("start scheduled task: %w", err)
+	}
+	return installResult(xmlPath, existed), nil
+}
+
+// installNodeServiceSystemd 装 systemd user unit：~/.config/systemd/user/ 下
+// 写 unit（0644），daemon-reload 后 enable --now（首次）或 restart（替换；
+// enable 状态在替换时保持，无需重跑）。
+func installNodeServiceSystemd(opts ServiceInstallOptions) (*ServiceInstallResult, error) {
+	if err := validateSpec("linux", opts.spec()); err != nil {
+		return nil, err
+	}
+	if err := validateDataDirHost(opts.DataDir); err != nil {
+		return nil, err
+	}
+	home, err := opts.homeDir()
+	if err != nil {
+		return nil, err
+	}
+	unitPath := filepath.Join(home, ".config", "systemd", "user", nodeServiceName+".service")
+	def, err := SystemdUnit(opts.spec())
+	if err != nil {
+		return nil, err
+	}
+	unchanged, existed, err := serviceDefinitionState(unitPath, def)
+	if err != nil {
+		return nil, err
+	}
+	if unchanged {
+		return &ServiceInstallResult{DefinitionPath: unitPath, Status: ServiceUnchanged}, nil
+	}
+	if err := os.MkdirAll(filepath.Dir(unitPath), 0o755); err != nil {
+		return nil, err
+	}
+	if err := mkdirNodeLogs(opts.DataDir); err != nil {
+		return nil, err
+	}
+	if err := os.WriteFile(unitPath, def, 0o644); err != nil {
+		return nil, err
+	}
+	runner := opts.runner()
+	if _, err := runner.Run("systemctl", "--user", "daemon-reload"); err != nil {
+		return nil, fmt.Errorf("systemctl --user failed (no systemd user session?): %w", err)
+	}
+	unit := nodeServiceName + ".service"
+	if existed {
+		if _, err := runner.Run("systemctl", "--user", "restart", unit); err != nil {
+			return nil, fmt.Errorf("restart systemd user service: %w", err)
+		}
+	} else {
+		if _, err := runner.Run("systemctl", "--user", "enable", "--now", unit); err != nil {
+			return nil, fmt.Errorf("enable systemd user service: %w", err)
+		}
+	}
+	return installResult(unitPath, existed), nil
+}

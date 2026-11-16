@@ -12,10 +12,12 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/zlxlabs/agent-remote-use/internal/tlspin"
+	"github.com/zlxlabs/agent-remote-use/lease"
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
 
@@ -45,6 +47,16 @@ type JoinOptions struct {
 	PollInterval time.Duration
 	PollDeadline time.Duration
 	Out          io.Writer
+	// DesktopBin 是本机 agent-desktop 的绝对路径（cmd 层用 FindDesktopBin
+	// 定位）；与 Offered 里的 desktop 必须同在：申报 desktop 而写不出
+	// desktop_bin 会让节点无适配器可挂，反之则白白挂适配器。
+	DesktopBin string
+	// NoService 跳过常驻服务安装，只打印手工命令（M1 行为）。
+	NoService bool
+	// InstallService 是服务安装的注入点（测试用），签名同
+	// InstallNodeService；nil 时 Join 直接调 InstallNodeService。安装失败时
+	// node.json 已写盘，Join 把它连同错误一起上抛（result 非空）。
+	InstallService func(ServiceInstallOptions) (*ServiceInstallResult, error)
 }
 
 type JoinResult struct {
@@ -57,13 +69,17 @@ type JoinResult struct {
 
 // Join 走 M1 配对契约的设备端流程：自检（redeem 前完成，不消耗 TTL）→
 // 按 addrs 顺序以 pin 尝试 redeem，首个 pin 握手成功的地址为准 → 轮询
-// collect 至 approved/拒绝/截止 → 写 node.json + node.token → 打印
-// `aru node run --config <path>`。不自动重试：每个地址至多一次 redeem，
-// 网关已给出结构化错误时直接失败。
+// collect 至 approved/拒绝/截止 → 写 node.json + node.token → 默认安装并
+// 启动常驻服务（--no-service 跳过，改打手工命令，即 M1 行为）。不自动重试：
+// 每个地址至多一次 redeem，网关已给出结构化错误时直接失败。
 func Join(opts JoinOptions) (*JoinResult, error) {
 	if len(opts.Addrs) == 0 || opts.Pin == "" || opts.PairingID == "" || opts.Secret == "" ||
 		opts.DeviceName == "" || opts.DataDir == "" || len(opts.Offered) == 0 {
 		return nil, fmt.Errorf("join requires addrs, pin, pairing_id, secret, device_name, data_dir and offered")
+	}
+	// desktop 申报与 desktop_bin 必须同起同落（见 JoinOptions.DesktopBin）。
+	if slices.Contains(opts.Offered, lease.ResourceDesktop) != (opts.DesktopBin != "") {
+		return nil, fmt.Errorf("join requires offered desktop to agree with desktop_bin: offered=%v desktop_bin=%q", opts.Offered, opts.DesktopBin)
 	}
 	if opts.Platform == "" {
 		opts.Platform = runtime.GOOS
@@ -98,13 +114,52 @@ func Join(opts JoinOptions) (*JoinResult, error) {
 	if err != nil {
 		return nil, err
 	}
-	cfg := NodeConfigFile{Gateway: addr, GatewayPin: opts.Pin, Device: device, Resources: opts.Offered}
+	cfg := NodeConfigFile{Gateway: addr, GatewayPin: opts.Pin, Device: device, Resources: opts.Offered, DesktopBin: opts.DesktopBin}
 	if err := WriteNodeConfig(opts.DataDir, cfg, token); err != nil {
 		return nil, err
 	}
 	configPath := filepath.Join(opts.DataDir, NodeConfigFilename)
-	joinPrintf(opts.Out, "aru node run --config %s\n", configPath)
-	return &JoinResult{Gateway: addr, GatewayPin: opts.Pin, Device: device, ConfigPath: configPath, TokenPath: cfg.TokenFile}, nil
+	result := &JoinResult{Gateway: addr, GatewayPin: opts.Pin, Device: device, ConfigPath: configPath, TokenPath: cfg.TokenFile}
+	if opts.NoService {
+		joinPrintf(opts.Out, "aru node run --config %s\n", configPath)
+		return result, nil
+	}
+	// 默认装常驻服务：定义只含 aru/node/run/--config 与数据目录日志路径，
+	// 不含令牌、网关地址、pin。失败时配置已落盘，连同手工命令一起上抛。
+	exe, err := os.Executable()
+	if err != nil {
+		return result, fmt.Errorf("node config written to %s, but resolving the aru executable for service install failed: %w", configPath, err)
+	}
+	install := opts.InstallService
+	if install == nil {
+		install = InstallNodeService
+	}
+	res, installErr := install(ServiceInstallOptions{ArUPath: exe, ConfigPath: configPath, DataDir: opts.DataDir})
+	if installErr != nil {
+		return result, fmt.Errorf("node config written to %s, but installing the service failed: %w (run manually: aru node run --config %s)", configPath, installErr, configPath)
+	}
+	switch res.Status {
+	case ServiceUnchanged:
+		joinPrintf(opts.Out, "常驻服务定义未变化，保持现有服务：%s\n", res.DefinitionPath)
+	default:
+		joinPrintf(opts.Out, "常驻服务已安装并启动：%s\n节点日志：%s\n", res.DefinitionPath, filepath.Join(opts.DataDir, "logs", "node.out.log"))
+	}
+	return result, nil
+}
+
+// FindDesktopBin 在 aru 可执行文件同目录找 agent-desktop（Windows 是
+// agent-desktop.exe）：安装脚本把两者放进同一目录。找到返回绝对路径；找不到
+// 返回空串——desktop 不是必需资源，不报错。
+func FindDesktopBin(exePath string) string {
+	name := "agent-desktop"
+	if runtime.GOOS == "windows" {
+		name = "agent-desktop.exe"
+	}
+	path := filepath.Join(filepath.Dir(exePath), name)
+	if fi, err := os.Stat(path); err == nil && !fi.IsDir() {
+		return path
+	}
+	return ""
 }
 
 // checkDataDirWritable 是 join 的最小自检之一：目录可建、可写。探针文件写完
