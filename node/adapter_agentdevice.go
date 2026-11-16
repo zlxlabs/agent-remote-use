@@ -2,6 +2,7 @@ package node
 
 import (
 	"github.com/zlxlabs/agent-remote-use/adapter/agentdevice"
+	"github.com/zlxlabs/agent-remote-use/proto"
 )
 
 func init() {
@@ -11,11 +12,11 @@ func init() {
 	})
 }
 
-// attachAgentDevice 在节点数据目录存在 agentdevice.json 时把 agentdevice
-// 挂到同名资源；没有配置文件时本函数什么都不做（行为与没有本适配器一致），
-// 配置解析失败或二进制缺失 fail fast（照 cua）。Start 的版本闸由适配器的
-// 生命周期方法承担：版本不符时 startAdapters 失败、节点不上线，资源不可用，
-// 不静默挂载为可用。
+// attachAgentDevice 在节点数据目录存在 agentdevice.json 时按 targets 把每个
+// resource 挂到 n.inv[resource]；没有配置文件时本函数什么都不做（行为与没有
+// 本适配器一致），配置解析失败或二进制缺失 fail fast（照 cua）。Start 的版本
+// 闸由适配器的生命周期方法承担：多 target 共享同一份闸，版本不符时
+// startAdapters 失败、节点不上线，资源不可用，不静默挂载为可用。
 func attachAgentDevice(n *Node) error {
 	cfg, err := agentdevice.LoadConfig(n.cfg.DataDir)
 	if err != nil {
@@ -24,14 +25,15 @@ func attachAgentDevice(n *Node) error {
 	if cfg == nil {
 		return nil
 	}
-	a, err := agentdevice.New(*cfg, n.cfg.DataDir)
+	host, err := agentdevice.New(*cfg, n.cfg.DataDir)
 	if err != nil {
 		return err
 	}
-	resource := a.Decl().Resource
-	if _, ok := n.inv[resource]; ok {
-		return nil
+	for _, target := range cfg.Targets {
+		if _, ok := n.inv[target.Resource]; ok {
+			return proto.NewError(proto.BAD_REQUEST, "duplicate resource "+target.Resource)
+		}
+		n.inv[target.Resource] = host.Bind(target.Resource)
 	}
-	n.inv[resource] = a
 	return nil
 }

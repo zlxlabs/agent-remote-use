@@ -9,6 +9,7 @@ package agentdevice
 // execer 注入共用。
 
 import (
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -121,10 +122,10 @@ func TestCleanupSessionFake(t *testing.T) {
 	}
 	t.Run("guards", func(t *testing.T) {
 		calls := 0
-		a := &Adapter{cfg: Config{Bin: "unused"}, execer: func(string, []string, []string) ([]byte, error) {
+		a := newStub(func(string, []string, []string) ([]byte, error) {
 			calls++
 			return nil, nil
-		}}
+		})
 		if err := a.CleanupSession(leaseID, "desktop:cua"); !proto.Is(err, proto.BAD_REQUEST) {
 			t.Fatalf("wrong resource err=%v want BAD_REQUEST", err)
 		}
@@ -148,7 +149,7 @@ func TestCleanupSessionFaults(t *testing.T) {
 	staleOK := recordingBytes(t, "33-device-status-stale", "stdout")
 	adapter := func(closeOut []byte, closeRC int, statusOut, staleOut []byte) (*Adapter, *int) {
 		seen := 0
-		a := &Adapter{cfg: Config{Bin: "unused"}, execer: func(bin string, argv []string, env []string) ([]byte, error) {
+		a := newStub(func(bin string, argv []string, env []string) ([]byte, error) {
 			seen++
 			switch {
 			case argv[0] == "close":
@@ -158,7 +159,7 @@ func TestCleanupSessionFaults(t *testing.T) {
 			default:
 				return statusOut, nil
 			}
-		}}
+		})
 		return a, &seen
 	}
 	t.Run("close output not JSON", func(t *testing.T) {
@@ -204,4 +205,53 @@ func TestCleanupSessionFaults(t *testing.T) {
 			t.Fatalf("err=%v want INTERNAL parsable owner", err)
 		}
 	})
+}
+
+// TestCleanupSessionSelectsTargetUDID：两个 ios target 时回收只核验本
+// target 的 --udid。假 CLI 回放录制原样字节，argv 中 udid 由 Map 换成
+// 本 target 值；场景只有本 target 的三步，另一 target 的 claim 残留不在
+// 回放序列里——若回收误查另一 udid，假 CLI 会因未录制形状失败。改坏
+// CleanupSession 用错 target 或遍历全部 target 会红。
+func TestCleanupSessionSelectsTargetUDID(t *testing.T) {
+	udidA := "UDID-A-MAPPED"
+	udidB := "UDID-B-OTHER"
+	dir := t.TempDir()
+	udidMap := map[string]string{"<UDID>": udidA}
+	lk := agentdevicefake.Start(t, agentdevicefake.Opts{
+		Dir:        dir,
+		Recordings: testdataDir,
+		Udid:       "LAYOUT-UDID-UNUSED",
+		StateDir:   filepath.Join(dir, "state"),
+		Steps: []fakeStep{
+			{Dir: "35-close-success", Map: map[string]string{"aru-probe-1": leaseSess, "<UDID>": udidA}},
+			{Dir: "37-device-status-post-close", Map: udidMap},
+			{Dir: "33-device-status-stale", Map: udidMap},
+		},
+	})
+	host, err := New(Config{
+		Bin: lk.Bin, StateDir: lk.StateDir, ClaimsDir: lk.ClaimsDir,
+		Targets: []Target{
+			{Resource: decl.ResourceIOSSim, Platform: platformIOS, Udid: udidA},
+			{Resource: "ios-sim-b", Platform: platformIOS, Udid: udidB},
+		},
+	}, lk.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := host.Bind(decl.ResourceIOSSim)
+	if err := a.CleanupSession(leaseID, decl.ResourceIOSSim); err != nil {
+		t.Fatalf("CleanupSession: %v", err)
+	}
+	caps := readCapture(t, a)
+	if len(caps) != 3 {
+		t.Fatalf("invocations=%d want 3 (close + two views of this target only)", len(caps))
+	}
+	for i, cap := range caps {
+		if !slices.Contains(cap.Argv, udidA) {
+			t.Fatalf("call %d argv=%q missing this target udid %s", i, cap.Argv, udidA)
+		}
+		if slices.Contains(cap.Argv, udidB) {
+			t.Fatalf("call %d argv=%q consulted other target udid", i, cap.Argv)
+		}
+	}
 }
