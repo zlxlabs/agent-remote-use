@@ -62,13 +62,19 @@ func TestResourceNameIsIOSSim(t *testing.T) {
 	if Declaration.Name != "agentdevice" {
 		t.Fatalf("Declaration.Name=%q want agentdevice", Declaration.Name)
 	}
-	if len(Declarations) != 1 || Declarations[0].Resource != "ios-sim" {
-		t.Fatalf("Declarations=%+v want exactly [ios-sim]", Declarations)
-	}
 	if KnownResource("agentdevice") {
 		t.Fatal("resource name agentdevice must not stay declared")
 	}
-	if !KnownResource("ios-sim") {
-		t.Fatal("ios-sim must be declared")
+	want := []string{"ios-sim", "android-emu", "android-phone"}
+	if len(Declarations) != len(want) {
+		t.Fatalf("Declarations len=%d want %d", len(Declarations), len(want))
+	}
+	for i, name := range want {
+		if Declarations[i].Resource != name {
+			t.Fatalf("Declarations[%d]=%q want %s", i, Declarations[i].Resource, name)
+		}
+		if !KnownResource(name) {
+			t.Fatalf("%s must be declared", name)
+		}
 	}
 }
