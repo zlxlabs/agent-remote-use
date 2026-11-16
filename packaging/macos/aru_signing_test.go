@@ -1,6 +1,7 @@
 package macos_test
 
 import (
+	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
@@ -54,5 +55,246 @@ func TestParseKeychainList(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func packagingDir(t *testing.T) string {
+	t.Helper()
+	_, thisFile, _, ok := runtime.Caller(0)
+	if !ok {
+		t.Fatal("runtime.Caller failed")
+	}
+	return filepath.Dir(thisFile)
+}
+
+func signingScript(t *testing.T) string {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(packagingDir(t), "aru-signing.zsh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+func setupOpenSSLConfig(t *testing.T) string {
+	t.Helper()
+	const marker = "cat > \"$cnf\" <<'EOF'\n"
+	body := signingScript(t)
+	i := strings.Index(body, marker)
+	if i < 0 {
+		t.Fatal("aru-signing.zsh has no openssl.cnf heredoc")
+	}
+	rest := body[i+len(marker):]
+	end := strings.Index(rest, "\nEOF\n")
+	if end < 0 {
+		t.Fatal("openssl.cnf heredoc is not closed")
+	}
+	return rest[:end]
+}
+
+func requireOpenSSL(t *testing.T) string {
+	t.Helper()
+	for _, bin := range []string{"/usr/bin/openssl", "openssl"} {
+		if path, err := exec.LookPath(bin); err == nil {
+			return path
+		}
+		if _, err := os.Stat(bin); err == nil {
+			return bin
+		}
+	}
+	t.Skip("openssl not found")
+	return ""
+}
+
+func requireBash(t *testing.T) {
+	t.Helper()
+	if _, err := exec.LookPath("bash"); err != nil {
+		t.Skip("bash not found")
+	}
+}
+
+func writeExecutable(t *testing.T, path, body string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func makeCert(t *testing.T, openssl, cnf, out string) {
+	t.Helper()
+	key := out + ".key"
+	cmd := exec.Command(openssl, "req", "-new", "-x509", "-days", "1", "-nodes",
+		"-config", cnf, "-keyout", key, "-out", out)
+	if b, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("openssl req: %v\n%s", err, b)
+	}
+}
+
+func extractFunc(t *testing.T, src, name string) string {
+	t.Helper()
+	sig := name + "() {"
+	i := strings.Index(src, sig)
+	if i < 0 {
+		t.Fatalf("function %s not found", name)
+	}
+	depth := 0
+	for j := i; j < len(src); j++ {
+		switch src[j] {
+		case '{':
+			depth++
+		case '}':
+			depth--
+			if depth == 0 {
+				return src[i : j+1]
+			}
+		}
+	}
+	t.Fatalf("function %s is not closed", name)
+	return ""
+}
+
+func runExtracted(t *testing.T, home, extra string, extraEnv, funcs []string) (stdout, stderr string, err error) {
+	t.Helper()
+	requireBash(t)
+	src := signingScript(t)
+	var b strings.Builder
+	b.WriteString("set -euo pipefail\n")
+	b.WriteString("SIGN_DIR=\"$HOME/.aru-signing\"\n")
+	b.WriteString("CERT=\"$SIGN_DIR/cert.pem\"\n")
+	b.WriteString("KEYCHAIN=\"$SIGN_DIR/signing.keychain-db\"\n")
+	b.WriteString("PASSFILE=\"$SIGN_DIR/keychain.pass\"\n")
+	for _, name := range funcs {
+		b.WriteString(extractFunc(t, src, name))
+		b.WriteByte('\n')
+	}
+	b.WriteString(extra)
+	b.WriteByte('\n')
+	harness := filepath.Join(t.TempDir(), "harness.sh")
+	if err := os.WriteFile(harness, []byte(b.String()), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("bash", harness)
+	cmd.Env = append(append([]string{
+		"HOME=" + home,
+		"PATH=" + os.Getenv("PATH"),
+	}, extraEnv...), "TERM=dumb")
+	var outBuf, errBuf strings.Builder
+	cmd.Stdout = &outBuf
+	cmd.Stderr = &errBuf
+	runErr := cmd.Run()
+	return outBuf.String(), errBuf.String(), runErr
+}
+
+func TestSetupOpenSSLConfigHasCodeSigningExtensions(t *testing.T) {
+	cnf := setupOpenSSLConfig(t)
+	for _, line := range []string{
+		"basicConstraints=critical,CA:FALSE",
+		"keyUsage=critical,digitalSignature",
+		"extendedKeyUsage=critical,codeSigning",
+	} {
+		if !strings.Contains(cnf, line) {
+			t.Fatalf("openssl.cnf heredoc missing %q:\n%s", line, cnf)
+		}
+	}
+	openssl := requireOpenSSL(t)
+	dir := t.TempDir()
+	cnfPath := filepath.Join(dir, "openssl.cnf")
+	if err := os.WriteFile(cnfPath, []byte(cnf+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cert := filepath.Join(dir, "cert.pem")
+	makeCert(t, openssl, cnfPath, cert)
+	cmd := exec.Command(openssl, "x509", "-in", cert, "-noout", "-text")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("openssl x509: %v\n%s", err, out)
+	}
+	text := string(out)
+	if !strings.Contains(text, "CA:FALSE") && !strings.Contains(text, "CA: FALSE") {
+		t.Fatalf("generated cert missing basicConstraints CA:FALSE:\n%s", text)
+	}
+	if !strings.Contains(strings.ToLower(text), "digital signature") {
+		t.Fatalf("generated cert missing keyUsage digitalSignature:\n%s", text)
+	}
+	if !strings.Contains(strings.ToLower(text), "code signing") {
+		t.Fatalf("generated cert missing extendedKeyUsage codeSigning:\n%s", text)
+	}
+}
+
+func TestIdentityValidRejectsInvalidKeyUsage(t *testing.T) {
+	requireBash(t)
+	// Shape from docs/sessions/261116-mba-onboard/deploy-deltas.md §1:
+	// find-identity still prints "N valid identities found" plus
+	// "Invalid Key Usage for policy".
+	const prefix = "Policy: Code Signing\n  Matching identities\n  1) 0123456789ABCDEF0123456789ABCDEF01234567 \"aru local code signing\"\n"
+	const found = "     1 valid identities found\n"
+	for _, tc := range []struct {
+		name, stdout string
+		wantErr      bool
+	}{
+		{name: "invalid-key-usage", stdout: prefix + "     Invalid Key Usage for policy: Code Signing\n" + found, wantErr: true},
+		{name: "clean", stdout: prefix + found, wantErr: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			signDir := filepath.Join(home, ".aru-signing")
+			if err := os.MkdirAll(signDir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(signDir, "signing.keychain-db"), []byte("kc"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			bin := filepath.Join(t.TempDir(), "bin")
+			writeExecutable(t, filepath.Join(bin, "security"), "#!/bin/sh\nif [ \"$1\" = find-identity ]; then\ncat <<'EOF'\n"+tc.stdout+"EOF\nexit 0\nfi\necho unexpected >&2\nexit 1\n")
+			_, _, err := runExtracted(t, home, "identity_valid", []string{"PATH=" + bin + string(os.PathListSeparator) + os.Getenv("PATH")}, []string{"identity_valid"})
+			if tc.wantErr && err == nil {
+				t.Fatal("identity_valid must fail when find-identity reports Invalid Key Usage")
+			}
+			if !tc.wantErr && err != nil {
+				t.Fatalf("identity_valid must accept find-identity without Invalid Key Usage: %v", err)
+			}
+		})
+	}
+}
+
+func TestSetupRefusesExistingCertMissingExtensions(t *testing.T) {
+	requireBash(t)
+	openssl := requireOpenSSL(t)
+	home := t.TempDir()
+	signDir := filepath.Join(home, ".aru-signing")
+	if err := os.MkdirAll(signDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cnfPath := filepath.Join(t.TempDir(), "old.cnf")
+	old := "[req]\ndefault_bits = 2048\ndistinguished_name = dn\nx509_extensions = ext\nprompt = no\n[dn]\nCN = aru local code signing\n[ext]\nextendedKeyUsage=critical,codeSigning\n"
+	if err := os.WriteFile(cnfPath, []byte(old), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cert := filepath.Join(signDir, "cert.pem")
+	makeCert(t, openssl, cnfPath, cert)
+	for _, name := range []string{"signing.keychain-db", "keychain.pass"} {
+		if err := os.WriteFile(filepath.Join(signDir, name), []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, stderr, err := runExtracted(t, home, "cmd_setup", nil, []string{
+		"cert_has_code_signing_extensions",
+		"report_existing_cert_missing_extensions",
+		"cmd_setup",
+	})
+	if err == nil {
+		t.Fatalf("cmd_setup must fail for an existing cert missing extensions; stderr=%s", stderr)
+	}
+	for _, want := range []string{
+		"missing basicConstraints=CA:FALSE or keyUsage=digitalSignature",
+		"fix: delete " + signDir,
+		"re-grant Accessibility and Screen Recording",
+	} {
+		if !strings.Contains(stderr, want) {
+			t.Fatalf("cmd_setup stderr missing %q:\n%s", want, stderr)
+		}
 	}
 }
