@@ -111,10 +111,9 @@ func TestE2EEgoSlotsTwoLeasesShareOneInstance(t *testing.T) {
 	must(t, err)
 
 	runCLI(t, aruBin, "lease", "release", "--lease", lease1, "--gateway", gwURL, "--token", agent)
-	waitSpacesWithout(t, spaces, "aru-"+lease1)
-	if left, err := os.ReadFile(spaces); err != nil || !strings.Contains(string(left), "aru-"+lease2) {
-		t.Fatalf("spaces after slot#1 release=%s err=%v", left, err)
-	}
+	waitSpacesReady(t, spaces, func(got []map[string]any) bool {
+		return !spaceNamed(got, "aru-"+lease1) && spaceNamed(got, "aru-"+lease2)
+	})
 	if !processAliveEgo(pid) {
 		t.Fatal("slot#1 release stopped the shared instance")
 	}
@@ -166,17 +165,74 @@ func assertSingleInstanceArgv(t *testing.T, appArgv, profileDir string) {
 }
 func processAliveEgo(pid int) bool { return syscall.Kill(pid, 0) == nil }
 
-func waitSpacesWithout(t *testing.T, path, prefix string) {
+func waitSpacesReady(t *testing.T, path string, ready func([]map[string]any) bool) {
 	t.Helper()
 	deadline := time.Now().Add(15 * time.Second)
+	var lastBody []byte
+	var lastErr error
 	for {
-		if body, err := os.ReadFile(path); err == nil && !strings.Contains(string(body), prefix) {
+		body, err := os.ReadFile(path)
+		lastBody, lastErr = body, err
+		if spacesJSONReady(body, err, ready) {
 			return
 		}
 		if time.Now().After(deadline) {
-			body, _ := os.ReadFile(path)
-			t.Fatalf("spaces still contains %s: %s", prefix, body)
+			t.Fatalf("spaces not ready: body=%s err=%v", lastBody, lastErr)
 		}
 		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+func spacesJSONReady(body []byte, err error, ready func([]map[string]any) bool) bool {
+	if err != nil {
+		return false
+	}
+	var spaces []map[string]any
+	if json.Unmarshal(body, &spaces) != nil {
+		return false
+	}
+	return ready(spaces)
+}
+
+func spaceNamed(spaces []map[string]any, name string) bool {
+	for _, s := range spaces {
+		n, _ := s["name"].(string)
+		if n == name {
+			return true
+		}
+	}
+	return false
+}
+
+func spacesLacksPrefix(body []byte, prefix string) bool {
+	return !strings.Contains(string(body), prefix)
+}
+
+func TestSpacesReadyRejectsEmptyIntermediate(t *testing.T) {
+	gone, stay := "aru-lease1", "aru-lease2"
+	ready := func(got []map[string]any) bool {
+		return !spaceNamed(got, gone) && spaceNamed(got, stay)
+	}
+	empty := []byte("")
+	if !spacesLacksPrefix(empty, gone) {
+		t.Fatal("old prefix check should treat empty file as lease1 gone")
+	}
+	if spacesJSONReady(empty, nil, ready) {
+		t.Fatal("new ready check accepted empty file")
+	}
+	torn := []byte("[")
+	if !spacesLacksPrefix(torn, gone) {
+		t.Fatal("old prefix check should treat truncated JSON as lease1 gone")
+	}
+	if spacesJSONReady(torn, nil, ready) {
+		t.Fatal("new ready check accepted truncated JSON")
+	}
+	target := []byte(`[{"name":"aru-lease2"}]`)
+	if !spacesJSONReady(target, nil, ready) {
+		t.Fatal("new ready check rejected complete target state")
+	}
+	both := []byte(`[{"name":"aru-lease1"},{"name":"aru-lease2"}]`)
+	if spacesJSONReady(both, nil, ready) {
+		t.Fatal("new ready check accepted pre-release state")
 	}
 }
