@@ -450,3 +450,45 @@ func TestReadyFrameDoesNotClearDraining(t *testing.T) {
 		t.Fatalf("state=%q want draining", state)
 	}
 }
+
+// 桌面资源经回收判定进入 tool_unavailable 后，设备恢复 online 时的 ready
+// 帧能把它恢复为 available 并可重新申请；不需要管理员介入。
+func TestDesktopToolUnavailableRecoversOnReadyFrame(t *testing.T) {
+	h := startGateway(t)
+	h.addDevice(t, "mac1")
+	setOnline(t, h, "mac1")
+	h.declareResources(t, "mac1", "desktop:agent-desktop")
+	a := h.createAgent(t, "mac1:desktop:agent-desktop")
+	leaseID := pendingLease(t, h, a, "desktop:agent-desktop", proto.ReclaimRelease, "rcl_desk")
+	// pendingLease 只改 leases 表；真实 release 路径还会释放 lease_resources，
+	// 否则末尾重新申请会撞活跃唯一索引。
+	if _, err := h.g.db.Exec(`UPDATE lease_resources SET released_at = ? WHERE lease_id = ?`,
+		h.g.clock.Now().Unix(), leaseID); err != nil {
+		t.Fatal(err)
+	}
+	h.g.applyReclaimResult(proto.WSMessage{
+		Type: proto.WSReclaimResult, Op: proto.ReclaimRelease, LeaseID: leaseID,
+		Device: "mac1", Resources: []string{"desktop:agent-desktop"}, Status: proto.ReclaimOK,
+		ReclaimID: "rcl_desk",
+		ResourceVerdicts: []proto.ResourceVerdict{{
+			Resource: "desktop:agent-desktop", Clean: proto.CleanProven, Ready: false,
+			FailedStep: proto.ReclaimStepHealth, Reason: "surface_read", Seq: 2,
+		}},
+	})
+	state, _, _ := readResourceRow(t, h, "mac1", "desktop:agent-desktop")
+	if state != lease.StateToolUnavail {
+		t.Fatalf("desktop state=%q want %s", state, lease.StateToolUnavail)
+	}
+	raw := h.do(t, a, "POST", "/v1/leases", map[string]any{"device": "mac1", "resource": "desktop:agent-desktop"}, http.StatusServiceUnavailable)
+	if got := errCode(t, raw); got != proto.DEVICE_UNAVAILABLE {
+		t.Fatalf("blocked acquire error=%s want %s", got, proto.DEVICE_UNAVAILABLE)
+	}
+	h.g.applyResourceReadiness("mac1", "", []proto.ResourceReadiness{{
+		Resource: "desktop:agent-desktop", Ready: true, Seq: 3,
+	}})
+	state, _, _ = readResourceRow(t, h, "mac1", "desktop:agent-desktop")
+	if state != lease.StateAvailable {
+		t.Fatalf("desktop state=%q want available after ready frame", state)
+	}
+	acquireBody(t, h, a, map[string]any{"device": "mac1", "resource": "desktop:agent-desktop"}, http.StatusOK)
+}

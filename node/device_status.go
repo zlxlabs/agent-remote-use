@@ -233,16 +233,21 @@ func (n *Node) hasReadinessSource() bool {
 
 // collectReadiness 只探节点自己上报过未就绪的资源（回收判定 clean=proven
 // 且 ready=false、之后还没恢复）。desktop:agent-desktop 由设备级 Probe
-// 管辖，永远不进资源级就绪通道：既不报 ready，也不报 not ready。
+// 管辖：只有设备状态为 online（Evaluate 的 DesktopHealth 已通过）时才报
+// 一次 ready 解除 tool_unavailable；锁屏、缺权限、设备级 tool_unavailable
+// 一律不发条目——桌面永远不经由就绪通道上报 not ready。
 // 探活成功就发 ready，recordReadinessFrame 随后停止继续探。
 func (n *Node) collectReadiness(seq int64, deviceStatus StatusSnap) []proto.ResourceReadiness {
 	names := n.invokerNames()
 	out := make([]proto.ResourceReadiness, 0, len(names))
 	for _, resource := range names {
-		if resource == lease.ResourceDesktop {
+		if !n.shouldProbeReadiness(resource) {
 			continue
 		}
-		if !n.shouldProbeReadiness(resource) {
+		if resource == lease.ResourceDesktop {
+			if deviceStatus.Status == "" || deviceStatus.Status == proto.DeviceOnline {
+				out = append(out, proto.ResourceReadiness{Resource: resource, Ready: true, Seq: seq})
+			}
 			continue
 		}
 		if deviceStatus.Status == proto.DeviceLocked || deviceStatus.Status == proto.DevicePermissionMissing {
