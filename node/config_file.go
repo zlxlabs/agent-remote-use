@@ -12,12 +12,15 @@ import (
 // NodeConfigFile 是 `aru join` 写出、`aru node run --config` 消费的设备配置
 // （M1 契约 §5）。节点令牌本体不在本文件，而在 TokenFile 指向的独立文件
 // （0600）；Resources 是 join 兑换时上报的资源，--config 模式按它启用适配器。
+// DesktopBin 是 join 在 aru 同目录找到的 agent-desktop 绝对路径（omitempty：
+// 无 desktop 时与 M1 配置字节兼容），--config 模式据此启用 desktop 适配器。
 type NodeConfigFile struct {
 	Gateway    string   `json:"gateway"`
 	GatewayPin string   `json:"gateway_pin"`
 	Device     string   `json:"device"`
 	TokenFile  string   `json:"token_file"`
 	Resources  []string `json:"resources,omitempty"`
+	DesktopBin string   `json:"desktop_bin,omitempty"`
 }
 
 const (
@@ -105,36 +108,45 @@ type NodeRunFlags struct {
 	GatewayPin string
 	Device     string
 	Token      string
+	DesktopBin string
 	Set        map[string]bool
 }
 
 // MergeNodeConfig 把 --config 与显式标志合并成生效值：显式标志与配置同在时
 // 必须值相等，否则报错（不静默覆盖）；标志缺失时用配置值；配置缺 TokenFile
-// 时 token 返回空串，由调用方走原有必填校验。
-func MergeNodeConfig(cfg *NodeConfigFile, flags NodeRunFlags) (gateway, pin, device, token string, err error) {
+// 时 token 返回空串，由调用方走原有必填校验。desktop-bin 例外：配置缺
+// desktop_bin（M1 旧配置）时显式标志放行不冲突——旧配置不阻止手动指定。
+func MergeNodeConfig(cfg *NodeConfigFile, flags NodeRunFlags) (gateway, pin, device, token, desktopBin string, err error) {
 	gateway, pin, device = cfg.Gateway, cfg.GatewayPin, cfg.Device
+	desktopBin = cfg.DesktopBin
 	if cfg.TokenFile != "" {
 		token, err = ReadNodeToken(cfg)
 		if err != nil {
-			return "", "", "", "", err
+			return "", "", "", "", "", err
 		}
 	}
 	conflict := func(flag, given, want string) error {
 		return fmt.Errorf("--%s %q conflicts with --config value %q; pass only one, or make them equal", flag, given, want)
 	}
 	if flags.Set["gateway"] && flags.Gateway != cfg.Gateway {
-		return "", "", "", "", conflict("gateway", flags.Gateway, cfg.Gateway)
+		return "", "", "", "", "", conflict("gateway", flags.Gateway, cfg.Gateway)
 	}
 	if flags.Set["gateway-pin"] && flags.GatewayPin != cfg.GatewayPin {
-		return "", "", "", "", conflict("gateway-pin", flags.GatewayPin, cfg.GatewayPin)
+		return "", "", "", "", "", conflict("gateway-pin", flags.GatewayPin, cfg.GatewayPin)
 	}
 	if flags.Set["device"] && flags.Device != cfg.Device {
-		return "", "", "", "", conflict("device", flags.Device, cfg.Device)
+		return "", "", "", "", "", conflict("device", flags.Device, cfg.Device)
 	}
 	if token != "" && flags.Set["token"] && flags.Token != token {
-		return "", "", "", "", conflict("token", flags.Token, token)
+		return "", "", "", "", "", conflict("token", flags.Token, token)
 	}
-	return gateway, pin, device, token, nil
+	if flags.Set["desktop-bin"] && flags.DesktopBin != "" {
+		if cfg.DesktopBin != "" && flags.DesktopBin != cfg.DesktopBin {
+			return "", "", "", "", "", conflict("desktop-bin", flags.DesktopBin, cfg.DesktopBin)
+		}
+		desktopBin = flags.DesktopBin
+	}
+	return gateway, pin, device, token, desktopBin, nil
 }
 
 // DefaultNodeDataDir 返回设备端节点数据目录缺省值：macOS

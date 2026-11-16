@@ -257,7 +257,7 @@ func TestE2EJoinHappyPathEcho(t *testing.T) {
 	gwURL, pin, admin, _, agentToken, pairingID, secret, logs := setupJoinGateway(t, "join-mac1")
 	invite := mustInvite(t, client.Invite{Addrs: []string{gwURL}, Pin: pin, PairingID: pairingID, Secret: secret})
 	nodeDir := t.TempDir()
-	jp := startJoin(t, invite, "--data-dir", nodeDir, "--device-name", "join-mac1")
+	jp := startJoin(t, invite, "--data-dir", nodeDir, "--device-name", "join-mac1", "--no-service")
 	jp.waitLine(t, "等待控制端批准", 30*time.Second)
 	runCLI(t, aruBin, "admin", "pairing", "approve", "--pairing-id", pairingID, "--resources", "echo",
 		"--gateway", gwURL, "--token", admin, "--gateway-pin", pin)
@@ -404,7 +404,7 @@ func TestE2EJoinFallsBackToSecondAddr(t *testing.T) {
 
 	nodeDir := t.TempDir()
 	invite := mustInvite(t, client.Invite{Addrs: []string{decoyURL, gwURL}, Pin: pin, PairingID: pairingID, Secret: secret})
-	jp := startJoin(t, invite, "--data-dir", nodeDir, "--device-name", "fb-dev")
+	jp := startJoin(t, invite, "--data-dir", nodeDir, "--device-name", "fb-dev", "--no-service")
 	jp.waitLine(t, "等待控制端批准", 30*time.Second)
 	runCLI(t, aruBin, "admin", "pairing", "approve", "--pairing-id", pairingID, "--resources", "echo",
 		"--gateway", gwURL, "--token", admin, "--gateway-pin", pin)
@@ -454,7 +454,7 @@ func TestE2EJoinAdminRejectLeavesNoConfig(t *testing.T) {
 	gwURL, pin, admin, _, _, pairingID, secret, _ := setupJoinGateway(t, "rej-dev")
 	invite := mustInvite(t, client.Invite{Addrs: []string{gwURL}, Pin: pin, PairingID: pairingID, Secret: secret})
 	nodeDir := t.TempDir()
-	jp := startJoin(t, invite, "--data-dir", nodeDir, "--device-name", "rej-dev")
+	jp := startJoin(t, invite, "--data-dir", nodeDir, "--device-name", "rej-dev", "--no-service")
 	jp.waitLine(t, "等待控制端批准", 30*time.Second)
 	runCLI(t, aruBin, "admin", "pairing", "reject", "--pairing-id", pairingID,
 		"--gateway", gwURL, "--token", admin, "--gateway-pin", pin)
@@ -468,6 +468,46 @@ func TestE2EJoinAdminRejectLeavesNoConfig(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(nodeDir, "node.token")); !os.IsNotExist(err) {
 		t.Fatalf("node.token written after reject: %v", err)
+	}
+}
+
+// join 默认（无 --no-service）在写完 node.json 后安装常驻服务；无 systemd
+// user 会话的环境里安装失败必须 fail loud：退出非零、报错附手工命令，
+// node.json / node.token 保留。只在真没有 systemctl 的机器上运行（不真装
+// 服务）；argv 断言由 node/service_install_test.go 的 fake runner 锁。
+func TestE2EJoinDefaultInstallFailsWithoutSystemd(t *testing.T) {
+	if _, err := exec.LookPath("systemctl"); err == nil {
+		t.Skip("systemctl exists on this machine; skip to avoid installing a real service")
+	}
+	gwURL, pin, admin, _, _, pairingID, secret, _ := setupJoinGateway(t, "svc-dev")
+	invite := mustInvite(t, client.Invite{Addrs: []string{gwURL}, Pin: pin, PairingID: pairingID, Secret: secret})
+	nodeDir := t.TempDir()
+	jp := startJoin(t, invite, "--data-dir", nodeDir, "--device-name", "svc-dev")
+	jp.waitLine(t, "等待控制端批准", 30*time.Second)
+	runCLI(t, aruBin, "admin", "pairing", "approve", "--pairing-id", pairingID, "--resources", "echo",
+		"--gateway", gwURL, "--token", admin, "--gateway-pin", pin)
+	exitErr := jp.waitExit(t, 30*time.Second)
+	if exitErr == nil {
+		t.Fatalf("join should fail loudly when service install fails:\n%s", jp.output())
+	}
+	out := jp.output()
+	if !strings.Contains(out, "installing the service failed") {
+		t.Fatalf("output missing install-failure line:\n%s", out)
+	}
+	if !strings.Contains(out, "aru node run --config ") {
+		t.Fatalf("output missing manual command:\n%s", out)
+	}
+	assertNoSecrets(t, out, secret)
+	cfgPath := filepath.Join(nodeDir, "node.json")
+	fi, err := os.Stat(cfgPath)
+	if err != nil {
+		t.Fatalf("node.json must survive install failure: %v", err)
+	}
+	if fi.Mode().Perm() != 0o600 {
+		t.Fatalf("node.json perm = %v, want 0600", fi.Mode().Perm())
+	}
+	if _, err := os.Stat(filepath.Join(nodeDir, "node.token")); err != nil {
+		t.Fatalf("node.token must survive install failure: %v", err)
 	}
 }
 

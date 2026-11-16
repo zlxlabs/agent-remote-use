@@ -121,12 +121,12 @@ func TestMergeNodeConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	gw, pin, dev, tok, err := MergeNodeConfig(loaded, NodeRunFlags{Set: map[string]bool{}})
-	if err != nil || gw != cfg.Gateway || pin != cfg.GatewayPin || dev != cfg.Device || tok != "file-tok" {
-		t.Fatalf("config only: %s %s %s %s err=%v", gw, pin, dev, tok, err)
+	gw, pin, dev, tok, bin, err := MergeNodeConfig(loaded, NodeRunFlags{Set: map[string]bool{}})
+	if err != nil || gw != cfg.Gateway || pin != cfg.GatewayPin || dev != cfg.Device || tok != "file-tok" || bin != "" {
+		t.Fatalf("config only: %s %s %s %s bin=%q err=%v", gw, pin, dev, tok, bin, err)
 	}
 
-	gw, pin, dev, tok, err = MergeNodeConfig(loaded, NodeRunFlags{
+	gw, pin, dev, tok, bin, err = MergeNodeConfig(loaded, NodeRunFlags{
 		Gateway: cfg.Gateway, GatewayPin: cfg.GatewayPin, Device: cfg.Device, Token: "file-tok",
 		Set: map[string]bool{"gateway": true, "gateway-pin": true, "device": true, "token": true},
 	})
@@ -145,10 +145,68 @@ func TestMergeNodeConfig(t *testing.T) {
 		{"token differs", NodeRunFlags{Token: "other-tok", Set: map[string]bool{"token": true}}, "token"},
 	}
 	for _, tc := range cases {
-		_, _, _, _, err := MergeNodeConfig(loaded, tc.flags)
+		_, _, _, _, _, err := MergeNodeConfig(loaded, tc.flags)
 		if err == nil || !strings.Contains(err.Error(), "conflicts with") || !strings.Contains(err.Error(), "--"+tc.flag) {
 			t.Fatalf("%s: err=%v, want conflict naming --%s", tc.name, err, tc.flag)
 		}
+	}
+}
+
+// desktop_bin 往返：join 写入 desktop_bin 时 Read 保真；无 desktop 的配置
+// 不含该字段（与 M1 字节兼容）。改坏字段名或 omitempty，本测试变红。
+func TestNodeConfigDesktopBinRoundTrip(t *testing.T) {
+	dir := t.TempDir()
+	withBin := NodeConfigFile{
+		Gateway: "https://gw:8443", GatewayPin: "sha256:" + strings.Repeat("ab", 32),
+		Device: "box", DesktopBin: "/opt/aru/agent-desktop",
+	}
+	if err := WriteNodeConfig(dir, withBin, "tok"); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := ReadNodeConfig(filepath.Join(dir, NodeConfigFilename))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.DesktopBin != "/opt/aru/agent-desktop" {
+		t.Fatalf("desktop_bin = %q", loaded.DesktopBin)
+	}
+
+	dir2 := t.TempDir()
+	withoutBin := NodeConfigFile{
+		Gateway: "https://gw:8443", GatewayPin: "sha256:" + strings.Repeat("ab", 32), Device: "box",
+	}
+	if err := WriteNodeConfig(dir2, withoutBin, "tok"); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(filepath.Join(dir2, NodeConfigFilename))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "desktop_bin") {
+		t.Fatalf("desktop_bin leaked into echo-only config: %s", raw)
+	}
+
+	// MergeNodeConfig：配置与标志都给 desktop_bin 且同值放行、不同值报错；
+	// 只给标志（旧配置无 desktop_bin）用标志值。
+	loaded2, err := ReadNodeConfig(filepath.Join(dir, NodeConfigFilename))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, _, _, bin, err := MergeNodeConfig(loaded2, NodeRunFlags{
+		DesktopBin: "/opt/aru/agent-desktop", Set: map[string]bool{"desktop-bin": true},
+	})
+	if err != nil || bin != "/opt/aru/agent-desktop" {
+		t.Fatalf("equal desktop-bin: bin=%q err=%v", bin, err)
+	}
+	_, _, _, _, _, err = MergeNodeConfig(loaded2, NodeRunFlags{
+		DesktopBin: "/other/agent-desktop", Set: map[string]bool{"desktop-bin": true},
+	})
+	if err == nil || !strings.Contains(err.Error(), "--desktop-bin") {
+		t.Fatalf("err = %v, want --desktop-bin conflict", err)
+	}
+	_, _, _, _, bin, err = MergeNodeConfig(loaded2, NodeRunFlags{Set: map[string]bool{}})
+	if err != nil || bin != "/opt/aru/agent-desktop" {
+		t.Fatalf("config-only desktop-bin: bin=%q err=%v", bin, err)
 	}
 }
 

@@ -25,7 +25,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/zlxlabs/agent-remote-use/adapter/desktop"
 	"github.com/zlxlabs/agent-remote-use/internal/tlspin"
+	"github.com/zlxlabs/agent-remote-use/lease"
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
 
@@ -148,7 +150,7 @@ func TestJoinRedeemCollectAcrossAddrsWritesFiles(t *testing.T) {
 		PairingID: "p_unit1", Secret: "sec-unit",
 		DeviceName: "u1", Offered: []string{"echo"},
 		DataDir: dir, PollInterval: time.Millisecond, PollDeadline: 10 * time.Second,
-		Out: &out,
+		Out: &out, NoService: true,
 	}
 	res, err := Join(opts)
 	if err != nil {
@@ -355,5 +357,296 @@ func TestNextAddrDecision(t *testing.T) {
 		if got := nextAddr(tc.err); got != tc.want {
 			t.Fatalf("%s: nextAddr = %v, want %v", tc.name, got, tc.want)
 		}
+	}
+}
+
+// newApprovedJoinServer 起一个 redeem 立即 pending、collect 立即 approved 的
+// 假网关，并记录命中，供服务安装与 desktop 申报的 join 单测复用。
+func newApprovedJoinServer(t *testing.T, hits *hitCounter) (urlStr, pin string) {
+	t.Helper()
+	mux := http.NewServeMux()
+	mux.HandleFunc("/v1/pair/redeem", func(w http.ResponseWriter, r *http.Request) {
+		hits.record(r)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"state":"pending"}`))
+	})
+	mux.HandleFunc("/v1/pair/collect", func(w http.ResponseWriter, r *http.Request) {
+		hits.record(r)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"state":"approved","device":"dev-svc","node_token":"tok-svc"}`))
+	})
+	return newSelfSignedServer(t, http.HandlerFunc(mux.ServeHTTP))
+}
+
+// TestJoinInstallsServiceAfterWritingConfig 锁 join 默认行为：写完
+// node.json 之后才调安装器，传给它 aru 绝对路径、config 绝对路径与数据
+// 目录；成功后打印服务状态、不再打手工命令。改坏调用顺序（先装后写）或
+// 装完后仍打手工命令，本测试变红。
+func TestJoinInstallsServiceAfterWritingConfig(t *testing.T) {
+	hits := newHitCounter()
+	urlStr, pin := newApprovedJoinServer(t, hits)
+	dir := t.TempDir()
+	var gotOpts ServiceInstallOptions
+	install := func(so ServiceInstallOptions) (*ServiceInstallResult, error) {
+		gotOpts = so
+		if _, err := os.Stat(filepath.Join(so.DataDir, NodeConfigFilename)); err != nil {
+			t.Errorf("install ran before node.json was written: %v", err)
+		}
+		return &ServiceInstallResult{DefinitionPath: "/Users/u/Library/LaunchAgents/com.zlxlabs.aru-node.plist", Status: ServiceInstalled}, nil
+	}
+	var out strings.Builder
+	res, err := Join(JoinOptions{
+		Addrs: []string{urlStr}, Pin: pin, PairingID: "p_svc", Secret: "s_svc",
+		DeviceName: "svc-dev", Offered: []string{"echo"}, DataDir: dir,
+		PollInterval: time.Millisecond, PollDeadline: time.Second,
+		Out: &out, InstallService: install,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotOpts.ArUPath == "" || !filepath.IsAbs(gotOpts.ArUPath) {
+		t.Fatalf("install ArUPath = %q, want absolute path", gotOpts.ArUPath)
+	}
+	if gotOpts.ConfigPath != filepath.Join(dir, NodeConfigFilename) || gotOpts.DataDir != dir {
+		t.Fatalf("install opts = %+v", gotOpts)
+	}
+	if res.ConfigPath != gotOpts.ConfigPath {
+		t.Fatalf("result config path = %q", res.ConfigPath)
+	}
+	got := out.String()
+	if !strings.Contains(got, "常驻服务已安装并启动") {
+		t.Fatalf("output missing installed line:\n%s", got)
+	}
+	if strings.Contains(got, "aru node run") {
+		t.Fatalf("output must not print the manual command when the service is installed:\n%s", got)
+	}
+}
+
+// TestJoinNoServiceKeepsManualCommand --no-service：不调安装器，最后一行
+// 仍是 M1 的手工命令。
+func TestJoinNoServiceKeepsManualCommand(t *testing.T) {
+	hits := newHitCounter()
+	urlStr, pin := newApprovedJoinServer(t, hits)
+	dir := t.TempDir()
+	installCalled := false
+	var out strings.Builder
+	_, err := Join(JoinOptions{
+		Addrs: []string{urlStr}, Pin: pin, PairingID: "p_ns", Secret: "s_ns",
+		DeviceName: "ns-dev", Offered: []string{"echo"}, DataDir: dir,
+		PollInterval: time.Millisecond, PollDeadline: time.Second,
+		Out: &out, NoService: true,
+		InstallService: func(ServiceInstallOptions) (*ServiceInstallResult, error) {
+			installCalled = true
+			return nil, errors.New("must not install with --no-service")
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if installCalled {
+		t.Fatal("--no-service still invoked the installer")
+	}
+	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+	if last := lines[len(lines)-1]; last != "aru node run --config "+filepath.Join(dir, NodeConfigFilename) {
+		t.Fatalf("last line = %q, want the manual command", last)
+	}
+}
+
+// TestJoinInstallFailurePreservesConfig 安装失败：node.json / node.token
+// 已写盘保留，JoinResult 非空带 ConfigPath，错误点名「配置已写、安装失败」
+// 并附手工命令。吞掉错误或删除配置，本测试变红。
+func TestJoinInstallFailurePreservesConfig(t *testing.T) {
+	hits := newHitCounter()
+	urlStr, pin := newApprovedJoinServer(t, hits)
+	dir := t.TempDir()
+	res, err := Join(JoinOptions{
+		Addrs: []string{urlStr}, Pin: pin, PairingID: "p_fail", Secret: "s_fail",
+		DeviceName: "fail-dev", Offered: []string{"echo"}, DataDir: dir,
+		PollInterval: time.Millisecond, PollDeadline: time.Second,
+		InstallService: func(ServiceInstallOptions) (*ServiceInstallResult, error) {
+			return nil, errors.New("boom from installer")
+		},
+	})
+	if err == nil || !strings.Contains(err.Error(), "node config written to") ||
+		!strings.Contains(err.Error(), "boom from installer") || !strings.Contains(err.Error(), "aru node run --config") {
+		t.Fatalf("err = %v, want config-written + installer failure + manual command", err)
+	}
+	if res == nil || res.ConfigPath != filepath.Join(dir, NodeConfigFilename) {
+		t.Fatalf("res = %+v, want non-nil result with config path", res)
+	}
+	if _, statErr := os.Stat(filepath.Join(dir, NodeConfigFilename)); statErr != nil {
+		t.Fatalf("node.json lost after install failure: %v", statErr)
+	}
+	if _, statErr := os.Stat(filepath.Join(dir, NodeTokenFilename)); statErr != nil {
+		t.Fatalf("node.token lost after install failure: %v", statErr)
+	}
+}
+
+// TestJoinDarwinInstallRequiresGuiSession 行为验收 4：Mac 非 Aqua 会话时经
+// 真实 InstallNodeService（darwin 流程）报
+// service-install-requires-gui-session，node.json 仍保留、错误附手工命令。
+func TestJoinDarwinInstallRequiresGuiSession(t *testing.T) {
+	hits := newHitCounter()
+	urlStr, pin := newApprovedJoinServer(t, hits)
+	dir := t.TempDir()
+	res, err := Join(JoinOptions{
+		Addrs: []string{urlStr}, Pin: pin, PairingID: "p_gui", Secret: "s_gui",
+		DeviceName: "gui-dev", Offered: []string{"echo"}, DataDir: dir,
+		PollInterval: time.Millisecond, PollDeadline: time.Second,
+		InstallService: func(so ServiceInstallOptions) (*ServiceInstallResult, error) {
+			so.Goos = "darwin"
+			so.HomeDir = t.TempDir()
+			so.UID = 501
+			so.Runner = &recordingRunner{}
+			so.SessionKind = func(CommandRunner) error {
+				return errors.New(`service-install-requires-gui-session: launchd manager is "com.apple.systemd", not the Aqua graphical session`)
+			}
+			return InstallNodeService(so)
+		},
+	})
+	if err == nil || !strings.Contains(err.Error(), "service-install-requires-gui-session") ||
+		!strings.Contains(err.Error(), "aru node run --config") {
+		t.Fatalf("err = %v, want gui-session sentinel + manual command", err)
+	}
+	if res == nil || res.ConfigPath == "" {
+		t.Fatalf("res = %+v, want non-nil result", res)
+	}
+	if _, statErr := os.Stat(filepath.Join(dir, NodeConfigFilename)); statErr != nil {
+		t.Fatalf("node.json must survive a gui-session install failure: %v", statErr)
+	}
+}
+
+// TestJoinDeclaresDesktopWhenDesktopBin 行为验收 5（join 侧）：带
+// DesktopBin 时 redeem 申报 [echo desktop]，node.json 写 desktop_bin。
+func TestJoinDeclaresDesktopWhenDesktopBin(t *testing.T) {
+	hits := newHitCounter()
+	urlStr, pin := newApprovedJoinServer(t, hits)
+	dir := t.TempDir()
+	bin := filepath.Join(t.TempDir(), "agent-desktop")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_, err := Join(JoinOptions{
+		Addrs: []string{urlStr}, Pin: pin, PairingID: "p_dt", Secret: "s_dt",
+		DeviceName: "dt-dev", Offered: []string{"echo", lease.ResourceDesktop}, DesktopBin: bin,
+		DataDir: dir, PollInterval: time.Millisecond, PollDeadline: time.Second,
+		InstallService: func(ServiceInstallOptions) (*ServiceInstallResult, error) {
+			return &ServiceInstallResult{DefinitionPath: dir, Status: ServiceUnchanged}, nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var redeem map[string]any
+	if err := json.Unmarshal(hits.body("/v1/pair/redeem", 0), &redeem); err != nil {
+		t.Fatal(err)
+	}
+	wantOffered := fmt.Sprint([]string{"echo", lease.ResourceDesktop})
+	if fmt.Sprint(redeem["offered_resources"]) != wantOffered {
+		t.Fatalf("offered_resources = %v, want %s", redeem["offered_resources"], wantOffered)
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, NodeConfigFilename))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cfg NodeConfigFile
+	if err := json.Unmarshal(raw, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	if cfg.DesktopBin != bin || fmt.Sprint(cfg.Resources) != wantOffered {
+		t.Fatalf("node.json = %s", raw)
+	}
+}
+
+// TestJoinRejectsDesktopOfferBinMismatch desktop 申报与 desktop_bin 必须同
+// 起同落：只申报无 bin、只有 bin 不申报都在兑换前拒绝（redeem 零命中）。
+func TestJoinRejectsDesktopOfferBinMismatch(t *testing.T) {
+	hits := newHitCounter()
+	urlStr, pin := newApprovedJoinServer(t, hits)
+	bin := filepath.Join(t.TempDir(), "agent-desktop")
+	if err := os.WriteFile(bin, []byte("x"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		name       string
+		offered    []string
+		desktopBin string
+	}{
+		{"desktop offered without bin", []string{"echo", lease.ResourceDesktop}, ""},
+		{"bin without desktop offer", []string{"echo"}, bin},
+	}
+	for _, tc := range cases {
+		_, err := Join(JoinOptions{
+			Addrs: []string{urlStr}, Pin: pin, PairingID: "p_mm", Secret: "s_mm",
+			DeviceName: "mm-dev", Offered: tc.offered, DesktopBin: tc.desktopBin,
+			DataDir: t.TempDir(), PollInterval: time.Millisecond, PollDeadline: time.Second,
+		})
+		if err == nil || !strings.Contains(err.Error(), "desktop") {
+			t.Fatalf("%s: err = %v, want desktop agreement error", tc.name, err)
+		}
+	}
+	if hits.count("/v1/pair/redeem") != 0 {
+		t.Fatal("redeem ran before the desktop agreement check")
+	}
+}
+
+// TestFindDesktopBin 行为验收 5（定位规则）：aru 同目录的 agent-desktop 返回
+// 绝对路径；缺失返回空串；同名目录不算。改坏定位路径（比如找 bin/ 子目录）
+// 本测试变红。
+func TestFindDesktopBin(t *testing.T) {
+	dir := t.TempDir()
+	if got := FindDesktopBin(filepath.Join(dir, "aru")); got != "" {
+		t.Fatalf("missing binary: got %q, want empty", got)
+	}
+	bin := filepath.Join(dir, "agent-desktop")
+	if err := os.WriteFile(bin, []byte("x"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got := FindDesktopBin(filepath.Join(dir, "aru")); got != bin {
+		t.Fatalf("got %q, want %q", got, bin)
+	}
+	if err := os.Remove(bin); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got := FindDesktopBin(filepath.Join(dir, "aru")); got != "" {
+		t.Fatalf("directory named agent-desktop: got %q, want empty", got)
+	}
+}
+
+// TestNodeDesktopBinRegistersDesktopAdapter 行为验收 5（node 侧）：
+// --config 模式把 desktop_bin 传给 node.Config 后，desktop 适配器被注册且
+// 参数就是该路径。改坏 main.go 的传递或 attachDesktop 的 DesktopBin 分支，
+// 本测试变红（main.go 的传递由 cmd/aru e2e 的 config 冲突用例覆盖符号，
+// 这里锁适配器注册语义）。
+func TestNodeDesktopBinRegistersDesktopAdapter(t *testing.T) {
+	n, err := New(Config{
+		GatewayURL: "https://gw.example:8443", Token: "tok", Device: "dt-node",
+		DataDir: t.TempDir(), DesktopBin: "/opt/aru/agent-desktop",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	inv, ok := n.inv[lease.ResourceDesktop]
+	if !ok {
+		t.Fatal("desktop adapter not registered from desktop_bin")
+	}
+	a, ok := inv.(*desktop.Adapter)
+	if !ok {
+		t.Fatalf("inv[desktop] is %T, want *desktop.Adapter", inv)
+	}
+	if a.Bin != "/opt/aru/agent-desktop" {
+		t.Fatalf("adapter Bin = %q, want /opt/aru/agent-desktop", a.Bin)
+	}
+	declared := false
+	for _, d := range n.cfg.Decls {
+		if d.Resource == lease.ResourceDesktop {
+			declared = true
+		}
+	}
+	if !declared {
+		t.Fatalf("desktop declaration missing from hello decls: %+v", n.cfg.Decls)
 	}
 }

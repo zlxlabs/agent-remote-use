@@ -1,0 +1,351 @@
+package node
+
+import (
+	"bytes"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+)
+
+// recordingRunner 记录收到的全部 argv；生产里这些调用是真 launchctl /
+// schtasks / systemctl，测试里一律注入 fake，不真装服务。
+type recordingRunner struct {
+	mu    sync.Mutex
+	calls [][]string
+}
+
+func (r *recordingRunner) Run(name string, args ...string) ([]byte, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.calls = append(r.calls, append([]string{name}, args...))
+	return nil, nil
+}
+
+func (r *recordingRunner) recorded() [][]string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([][]string{}, r.calls...)
+}
+
+func assertCalls(t *testing.T, r *recordingRunner, want [][]string) {
+	t.Helper()
+	got := r.recorded()
+	if len(got) != len(want) {
+		t.Fatalf("calls = %v, want %v", got, want)
+	}
+	for i := range want {
+		if strings.Join(got[i], " ") != strings.Join(want[i], " ") {
+			t.Fatalf("call %d = %v, want %v", i, got[i], want[i])
+		}
+	}
+}
+
+func assertFileBytesAndPerm(t *testing.T, path string, want []byte, perm os.FileMode) {
+	t.Helper()
+	fi, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi.Mode().Perm() != perm {
+		t.Fatalf("%s perm = %v, want %v", path, fi.Mode().Perm(), perm)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, want) {
+		t.Fatalf("%s bytes mismatch:\n got:\n%s\nwant:\n%s", path, got, want)
+	}
+}
+
+// hostSpec 构造安装流程用的 spec：ArUPath 用目标平台真实形状（不触盘），
+// ConfigPath/DataDir 落在宿主可写临时目录（安装流程要在里面建目录写文件）。
+// 定义内容的字节形状（含带空格的目标平台路径）由 service_test.go 的 golden
+// 锁；这里断言写盘字节与同 spec 的生成器输出一致。
+func hostSpec(t *testing.T, aruPath, configPath string) (ServiceSpec, string) {
+	t.Helper()
+	dir := t.TempDir()
+	return ServiceSpec{
+		ArUPath:    aruPath,
+		ConfigPath: configPath,
+		DataDir:    dir,
+	}, dir
+}
+
+// darwin 首装：写 plist（0644）后 launchctl bootstrap gui/<uid> <plist>，
+// 没有其他命令。改坏 bootstrap 的 argv 或先跑命令后写盘，本测试变红。
+func TestInstallDarwinFreshBootstraps(t *testing.T) {
+	spec, dir := hostSpec(t, "/usr/local/bin/aru", "/Users/alice/Library/Application Support/aru/node/node.json")
+	runner := &recordingRunner{}
+	sessionChecks := 0
+	home := t.TempDir()
+	res, err := InstallNodeService(ServiceInstallOptions{
+		ArUPath: spec.ArUPath, ConfigPath: spec.ConfigPath,
+		DataDir: dir, HomeDir: home, UID: 501, Goos: "darwin",
+		Runner:      runner,
+		SessionKind: func(CommandRunner) error { sessionChecks++; return nil },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	plistPath := filepath.Join(home, "Library", "LaunchAgents", "com.zlxlabs.aru-node.plist")
+	if res.DefinitionPath != plistPath || res.Status != ServiceInstalled {
+		t.Fatalf("res = %+v", res)
+	}
+	assertCalls(t, runner, [][]string{{"launchctl", "bootstrap", "gui/501", plistPath}})
+	want, err := LaunchAgentPlist(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertFileBytesAndPerm(t, plistPath, want, 0o644)
+	if sessionChecks != 1 {
+		t.Fatalf("session checks = %d, want 1", sessionChecks)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "logs")); err != nil {
+		t.Fatalf("logs dir not created: %v", err)
+	}
+}
+
+// darwin 替换（已有定义但内容不同）：先 bootout 旧实例再 bootstrap 新定义。
+func TestInstallDarwinReplaceBootoutsThenBootstraps(t *testing.T) {
+	spec, dir := hostSpec(t, "/usr/local/bin/aru", "/Users/alice/Library/Application Support/aru/node/node.json")
+	runner := &recordingRunner{}
+	home := t.TempDir()
+	plistPath := filepath.Join(home, "Library", "LaunchAgents", "com.zlxlabs.aru-node.plist")
+	if err := os.MkdirAll(filepath.Dir(plistPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(plistPath, []byte("<plist version=\"1.0\"></plist>\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	res, err := InstallNodeService(ServiceInstallOptions{
+		ArUPath: spec.ArUPath, ConfigPath: spec.ConfigPath,
+		DataDir: dir, HomeDir: home, UID: 501, Goos: "darwin",
+		Runner:      runner,
+		SessionKind: func(CommandRunner) error { return nil },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Status != ServiceReplaced {
+		t.Fatalf("status = %q, want replaced", res.Status)
+	}
+	assertCalls(t, runner, [][]string{
+		{"launchctl", "bootout", "gui/501/com.zlxlabs.aru-node"},
+		{"launchctl", "bootstrap", "gui/501", plistPath},
+	})
+	want, err := LaunchAgentPlist(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertFileBytesAndPerm(t, plistPath, want, 0o644)
+}
+
+// 三平台幂等：已装定义内容相同时不写盘、不执行任何命令（darwin 连会话探测
+// 也不做）。改坏 changed 判定（内容相同也重写/重启），本测试变红。
+func TestInstallUnchangedRunsNothing(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		goos string
+		// prepare 返回已注入宿主路径的安装选项、定义内容与宿主落点。
+		prepare func(t *testing.T) (ServiceInstallOptions, []byte, string)
+	}{
+		{"darwin", "darwin", func(t *testing.T) (ServiceInstallOptions, []byte, string) {
+			spec, dir := hostSpec(t, "/usr/local/bin/aru", "/Users/alice/Library/Application Support/aru/node/node.json")
+			home := t.TempDir()
+			def, err := LaunchAgentPlist(spec)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return ServiceInstallOptions{
+				ArUPath: spec.ArUPath, ConfigPath: spec.ConfigPath, DataDir: dir,
+				HomeDir: home, UID: 501, Goos: "darwin",
+				SessionKind: func(CommandRunner) error { t.Fatal("session must not be probed when unchanged"); return nil },
+			}, def, filepath.Join(home, "Library", "LaunchAgents", "com.zlxlabs.aru-node.plist")
+		}},
+		{"windows", "windows", func(t *testing.T) (ServiceInstallOptions, []byte, string) {
+			spec, dir := hostSpec(t, `C:\Program Files\aru\aru.exe`, `C:\Users\alice\AppData\Local\aru\node\node.json`)
+			def, err := WindowsTaskXML(spec)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return ServiceInstallOptions{ArUPath: spec.ArUPath, ConfigPath: spec.ConfigPath, DataDir: dir, Goos: "windows"},
+				def, filepath.Join(dir, "aru-node.task.xml")
+		}},
+		{"systemd", "", func(t *testing.T) (ServiceInstallOptions, []byte, string) {
+			spec, dir := hostSpec(t, "/usr/local/bin/aru", "/home/alice/.local/share/aru/node/node.json")
+			home := t.TempDir()
+			def, err := SystemdUnit(spec)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return ServiceInstallOptions{ArUPath: spec.ArUPath, ConfigPath: spec.ConfigPath, DataDir: dir, HomeDir: home},
+				def, filepath.Join(home, ".config", "systemd", "user", "aru-node.service")
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			opts, def, defPath := tc.prepare(t)
+			if err := os.MkdirAll(filepath.Dir(defPath), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(defPath, def, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			runner := &recordingRunner{}
+			opts.Runner = runner
+			res, err := InstallNodeService(opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if res.Status != ServiceUnchanged {
+				t.Fatalf("status = %q, want unchanged", res.Status)
+			}
+			assertCalls(t, runner, nil)
+		})
+	}
+}
+
+// darwin 非 Aqua 会话：安装报 service-install-requires-gui-session，不写
+// plist、不执行任何命令。改坏会话探测的调用时机（写盘之后）或吞掉错误，
+// 本测试变红。
+func TestInstallDarwinNonAquaSessionFailsWithoutSideEffects(t *testing.T) {
+	spec, dir := hostSpec(t, "/usr/local/bin/aru", "/Users/alice/Library/Application Support/aru/node/node.json")
+	home := t.TempDir()
+	runner := &recordingRunner{}
+	_, err := InstallNodeService(ServiceInstallOptions{
+		ArUPath: spec.ArUPath, ConfigPath: spec.ConfigPath,
+		DataDir: dir, HomeDir: home, UID: 501, Goos: "darwin",
+		Runner: runner,
+		SessionKind: func(CommandRunner) error {
+			return errors.New(`service-install-requires-gui-session: launchd manager is "com.apple.systemd", not the Aqua graphical session`)
+		},
+	})
+	if err == nil || !strings.Contains(err.Error(), "service-install-requires-gui-session") {
+		t.Fatalf("err = %v, want service-install-requires-gui-session", err)
+	}
+	if _, statErr := os.Stat(filepath.Join(home, "Library", "LaunchAgents")); !os.IsNotExist(statErr) {
+		t.Fatalf("LaunchAgents dir created on failed session check: %v", statErr)
+	}
+	assertCalls(t, runner, nil)
+}
+
+// windows 首装与替换 argv 相同：schtasks /Create /F 覆盖定义、/Run 立即
+// 启动（StopExisting 策略保证替换后重启旧实例）。任务 XML 的宿主落点在
+// 数据目录下；内容里的 windows 路径形状由 golden 锁。
+func TestInstallWindowsCreateThenRun(t *testing.T) {
+	spec, dir := hostSpec(t, `C:\Program Files\aru\aru.exe`, `C:\Users\alice\AppData\Local\aru\node\node.json`)
+	for _, existed := range []bool{false, true} {
+		runner := &recordingRunner{}
+		if existed {
+			if err := os.WriteFile(filepath.Join(dir, "aru-node.task.xml"), []byte("<old/>\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		res, err := InstallNodeService(ServiceInstallOptions{
+			ArUPath: spec.ArUPath, ConfigPath: spec.ConfigPath,
+			DataDir: dir, Goos: "windows", Runner: runner,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		xmlPath := filepath.Join(dir, "aru-node.task.xml")
+		if res.DefinitionPath != xmlPath {
+			t.Fatalf("path = %q", res.DefinitionPath)
+		}
+		wantStatus := ServiceInstalled
+		if existed {
+			wantStatus = ServiceReplaced
+		}
+		if res.Status != wantStatus {
+			t.Fatalf("status = %q, want %q", res.Status, wantStatus)
+		}
+		assertCalls(t, runner, [][]string{
+			{"schtasks", "/Create", "/F", "/TN", "aru-node", "/XML", xmlPath},
+			{"schtasks", "/Run", "/TN", "aru-node"},
+		})
+		want, err := WindowsTaskXML(spec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertFileBytesAndPerm(t, xmlPath, want, 0o600)
+		if _, err := os.Stat(filepath.Join(dir, "logs")); err != nil {
+			t.Fatalf("logs dir not created: %v", err)
+		}
+	}
+}
+
+// windows 幂等并入 TestInstallUnchangedRunsNothing。
+
+// systemd 首装：daemon-reload 后 enable --now；unit 落 ~/.config/systemd/user
+// （0644）。替换：daemon-reload 后 restart（enable 状态保持，无需重跑）。
+func TestInstallSystemdFreshAndReplace(t *testing.T) {
+	for _, tc := range []struct {
+		existed    bool
+		wantStatus string
+		wantCalls  [][]string
+	}{
+		{false, ServiceInstalled, [][]string{
+			{"systemctl", "--user", "daemon-reload"},
+			{"systemctl", "--user", "enable", "--now", "aru-node.service"},
+		}},
+		{true, ServiceReplaced, [][]string{
+			{"systemctl", "--user", "daemon-reload"},
+			{"systemctl", "--user", "restart", "aru-node.service"},
+		}},
+	} {
+		spec, dir := hostSpec(t, "/usr/local/bin/aru", "/home/alice/.local/share/aru/node/node.json")
+		home := t.TempDir()
+		runner := &recordingRunner{}
+		if tc.existed {
+			unitPath := filepath.Join(home, ".config", "systemd", "user", "aru-node.service")
+			if err := os.MkdirAll(filepath.Dir(unitPath), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(unitPath, []byte("[Unit]\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		res, err := InstallNodeService(ServiceInstallOptions{
+			ArUPath: spec.ArUPath, ConfigPath: spec.ConfigPath,
+			DataDir: dir, HomeDir: home, Runner: runner,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		unitPath := filepath.Join(home, ".config", "systemd", "user", "aru-node.service")
+		if res.DefinitionPath != unitPath || res.Status != tc.wantStatus {
+			t.Fatalf("res = %+v, want path %s status %s", res, unitPath, tc.wantStatus)
+		}
+		assertCalls(t, runner, tc.wantCalls)
+		want, err := SystemdUnit(spec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertFileBytesAndPerm(t, unitPath, want, 0o644)
+	}
+}
+
+// systemd 幂等并入 TestInstallUnchangedRunsNothing。
+
+// 相对路径与相对数据目录在写盘与执行命令之前拒绝。
+func TestInstallRejectsRelativePathsBeforeSideEffects(t *testing.T) {
+	runner := &recordingRunner{}
+	_, err := InstallNodeService(ServiceInstallOptions{
+		ArUPath: "relative/aru", ConfigPath: "/x/node.json", DataDir: t.TempDir(),
+		Runner: runner,
+	})
+	if err == nil || !strings.Contains(err.Error(), "absolute") {
+		t.Fatalf("err = %v, want relative-path error", err)
+	}
+	_, err = InstallNodeService(ServiceInstallOptions{
+		ArUPath: "/usr/local/bin/aru", ConfigPath: "/x/node.json", DataDir: "rel/dir",
+		Runner: runner,
+	})
+	if err == nil || !strings.Contains(err.Error(), "data dir") {
+		t.Fatalf("err = %v, want relative data dir error", err)
+	}
+	assertCalls(t, runner, nil)
+}

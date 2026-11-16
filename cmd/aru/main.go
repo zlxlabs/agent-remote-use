@@ -12,6 +12,7 @@ import (
 
 	"github.com/zlxlabs/agent-remote-use/client"
 	"github.com/zlxlabs/agent-remote-use/gateway"
+	"github.com/zlxlabs/agent-remote-use/lease"
 	"github.com/zlxlabs/agent-remote-use/node"
 )
 
@@ -90,11 +91,15 @@ func run(args []string) int {
 // runJoin 是设备端配对入口（M1 契约 §5）：邀请串只从 stdin 读（不接受 argv，
 // 避免进 shell 历史），版本一致性在 DecodeInvite 里与本机 aru 比对；数据目录
 // 可写自检在 node.Join 里、redeem 之前完成。秘密与会话密钥只经内存，不进
-// 日志；stdout 只打印状态与下一步命令。
+// 日志；stdout 只打印状态与下一步命令。默认写完配置后安装常驻服务；
+// --no-service 跳过安装、只打手工命令（M1 行为）。本机 agent-desktop 的
+// 定位规则：aru 可执行文件同目录下的 agent-desktop（Windows agent-desktop.exe），
+// 存在则申报 desktop 并写进 node.json 的 desktop_bin，不存在只申报 echo。
 func runJoin(args []string) int {
 	fs := flag.NewFlagSet("join", flag.ContinueOnError)
 	dataDir := fs.String("data-dir", "", "node data directory (default per-OS)")
 	deviceName := fs.String("device-name", "", "device name to register as (default hostname)")
+	noService := fs.Bool("no-service", false, "skip installing the persistent service; print the manual run command instead")
 	if code := parseOrHelp(fs, "join", extraHelpOps()[7].Summary, args); code >= 0 {
 		return code
 	}
@@ -129,18 +134,36 @@ func runJoin(args []string) int {
 			return 1
 		}
 	}
-	_, err = node.Join(node.JoinOptions{
+	// agent-desktop 定位与申报先于 redeem：offered_resources 进兑换请求。
+	// os.Executable 失败则服务安装与 desktop 定位都无从谈起，fail fast。
+	exe, exeErr := os.Executable()
+	if exeErr != nil {
+		fmt.Fprintln(os.Stderr, exeErr.Error())
+		return 1
+	}
+	desktopBin := node.FindDesktopBin(exe)
+	offered := []string{"echo"}
+	if desktopBin != "" {
+		offered = append(offered, lease.ResourceDesktop)
+	}
+	res, err := node.Join(node.JoinOptions{
 		Addrs:      invite.Addrs,
 		Pin:        invite.Pin,
 		PairingID:  invite.PairingID,
 		Secret:     invite.Secret,
 		DeviceName: name,
-		Offered:    []string{"echo"},
+		Offered:    offered,
 		DataDir:    dir,
+		DesktopBin: desktopBin,
+		NoService:  *noService,
 		Out:        os.Stdout,
 	})
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err.Error())
+		// 配置已写而服务安装失败时，Join 会带出非空 result：补一行手工命令。
+		if res != nil && res.ConfigPath != "" {
+			fmt.Fprintf(os.Stderr, "aru node run --config %s\n", res.ConfigPath)
+		}
 		return 1
 	}
 	return 0
@@ -248,7 +271,7 @@ func runNode(args []string) int {
 		dataDir := fs.String("data-dir", "", "node data directory")
 		config := fs.String("config", "", "node config file written by 'aru join'; explicit flags must agree with it")
 		enableEcho := fs.Bool("enable-echo", false, "enable the echo adapter")
-		desktopBin := fs.String("desktop-bin", "", "path to the agent-desktop binary")
+		desktopBinFlag := fs.String("desktop-bin", "", "path to the agent-desktop binary")
 		allowExec := fs.Bool("allow-exec", false, "allow the exec adapter")
 		gatewayPin := fs.String("gateway-pin", "", "gateway TLS pin, sha256:<64 hex>; refuse to connect without a matching certificate (env ARU_GATEWAY_PIN)")
 		if code := parseOrHelp(fs, "node run", extraHelpOps()[3].Summary, args[1:]); code >= 0 {
@@ -262,6 +285,7 @@ func runNode(args []string) int {
 		gatewayURL := *gw
 		deviceName := *device
 		withEcho := *enableEcho
+		desktopBin := *desktopBinFlag
 		if *config != "" {
 			cfg, err := node.ReadNodeConfig(*config)
 			if err != nil {
@@ -270,14 +294,14 @@ func runNode(args []string) int {
 			}
 			setFlags := map[string]bool{}
 			fs.Visit(func(f *flag.Flag) { setFlags[f.Name] = true })
-			cfgGateway, cfgPin, cfgDevice, cfgToken, mergeErr := node.MergeNodeConfig(cfg, node.NodeRunFlags{
-				Gateway: *gw, GatewayPin: *gatewayPin, Device: *device, Token: *token, Set: setFlags,
+			cfgGateway, cfgPin, cfgDevice, cfgToken, cfgDesktopBin, mergeErr := node.MergeNodeConfig(cfg, node.NodeRunFlags{
+				Gateway: *gw, GatewayPin: *gatewayPin, Device: *device, Token: *token, DesktopBin: *desktopBinFlag, Set: setFlags,
 			})
 			if mergeErr != nil {
 				fmt.Fprintln(os.Stderr, mergeErr.Error())
 				return 1
 			}
-			gatewayURL, pin, deviceName, nodeToken = cfgGateway, cfgPin, cfgDevice, cfgToken
+			gatewayURL, pin, deviceName, nodeToken, desktopBin = cfgGateway, cfgPin, cfgDevice, cfgToken, cfgDesktopBin
 			if slices.Contains(cfg.Resources, "echo") {
 				withEcho = true
 			}
@@ -292,7 +316,7 @@ func runNode(args []string) int {
 			Device:     deviceName,
 			DataDir:    *dataDir,
 			EnableEcho: withEcho,
-			DesktopBin: *desktopBin,
+			DesktopBin: desktopBin,
 			AllowExec:  *allowExec,
 			GatewayPin: pin,
 		})
