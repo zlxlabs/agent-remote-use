@@ -2,4 +2,8 @@ package gateway
 
 import agentdevicedecl "github.com/zlxlabs/agent-remote-use/adapter/agentdevice/decl"
 
-func init() { registerDecl(agentdevicedecl.Declaration) }
+func init() {
+	for _, d := range agentdevicedecl.Declarations {
+		registerDecl(d)
+	}
+}
