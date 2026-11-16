@@ -530,6 +530,7 @@ func TestJoinDeclaresDesktopWhenDesktopBin(t *testing.T) {
 		Addrs: []string{urlStr}, Pin: pin, PairingID: "p_dt", Secret: "s_dt",
 		DeviceName: "dt-dev", Offered: []string{"echo", lease.ResourceDesktop}, DesktopBin: bin,
 		DataDir: dir, PollInterval: time.Millisecond, PollDeadline: time.Second,
+		WaitPermissions: testDurationPtr(0),
 		InstallService: func(ServiceInstallOptions) (*ServiceInstallResult, error) {
 			return &ServiceInstallResult{DefinitionPath: dir, Status: ServiceUnchanged}, nil
 		},
