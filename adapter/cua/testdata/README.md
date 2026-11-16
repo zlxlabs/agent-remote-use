@@ -89,9 +89,15 @@ Mac 真机（cua-driver 0.41.2）在系统设置里撤销 CuaDriver 的辅助功
   （`Source: driver-daemon`），而之后系统设置截图两项均关——status 有
   轮询窗口期滞后，且守护进程随后消失（撤销与设备重启两因素无法区分），
   退出码仍 0。**不能把 `permissions status` 当屏幕录制授权的可靠探针**。
-- 守护进程消失后 `permissions status` 两行均变 `❓ unknown` 并提示
-  daemon 不在（退出码 0），与 SSH 下看到的 unknown 同形，仅凭该输出无法
-  区分「未授权」与「读不到」；该形状未单独入库，字节见 record.md。
+- `permissions_status_nodaemon`：守护进程消失后 `permissions status` 两行均为
+  `❓ unknown` 并提示 daemon 不在，退出码 0；按
+  `docs/sessions/261116-cua-tcc-revoked/record.md` 的完整原文转录入库，home 路径
+  不在这段输出中。与 SSH 下看到的 unknown 同形，仅凭该输出无法区分
+  「未授权」与「读不到」。
+- `permissions_status_help`：从官方 Linux x86_64 v0.41.2 发布二进制执行
+  `permissions status --help` 的真实 stdout，rc 0。帮助仅列 `--json`，无 `--socket`；
+  上游 `cli.rs` 的 `run_permissions_status` 也固定使用默认 socket。因此适配器配置
+  非默认 socket 时，Health 的权限探测仍检查默认 daemon。
 - `version_denied`：`--version` 与授权无关，输出与授权时相同（单行
   `cua-driver 0.41.2`，退出码 0）——适配器 Health 只查版本，授权缺失时
   仍报健康。
