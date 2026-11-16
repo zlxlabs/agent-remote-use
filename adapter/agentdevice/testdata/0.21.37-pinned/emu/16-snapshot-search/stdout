@@ -1,0 +1,179 @@
+{
+  "success": true,
+  "data": {
+    "nodes": [
+      {
+        "index": 0,
+        "type": "android.widget.ImageButton",
+        "label": "Back",
+        "enabled": true,
+        "selected": false,
+        "editable": false,
+        "password": false,
+        "hintShowing": false,
+        "bundleId": "com.google.android.settings.intelligence",
+        "rect": {
+          "x": 0,
+          "y": 136,
+          "width": 126,
+          "height": 189
+        },
+        "visibleToUser": true,
+        "hittable": true,
+        "depth": 0,
+        "ref": "e1",
+        "kind": "button"
+      },
+      {
+        "index": 1,
+        "type": "android.widget.EditText",
+        "label": "Search settings",
+        "value": "",
+        "enabled": true,
+        "selected": false,
+        "editable": true,
+        "password": false,
+        "hintShowing": true,
+        "placeholder": "Search settings",
+        "identifier": "com.google.android.settings.intelligence:id/open_search_view_edit_text",
+        "bundleId": "com.google.android.settings.intelligence",
+        "rect": {
+          "x": 126,
+          "y": 136,
+          "width": 954,
+          "height": 189
+        },
+        "focused": true,
+        "visibleToUser": true,
+        "hittable": true,
+        "depth": 0,
+        "ref": "e2",
+        "kind": "text-field"
+      },
+      {
+        "index": 2,
+        "type": "android.widget.ScrollView",
+        "enabled": true,
+        "selected": false,
+        "editable": false,
+        "password": false,
+        "hintShowing": false,
+        "identifier": "com.google.android.settings.intelligence:id/search_scrollview",
+        "bundleId": "com.google.android.settings.intelligence",
+        "rect": {
+          "x": 0,
+          "y": 328,
+          "width": 1080,
+          "height": 2072
+        },
+        "visibleToUser": true,
+        "hittable": true,
+        "depth": 0,
+        "ref": "e3",
+        "kind": "scroll-area"
+      },
+      {
+        "index": 3,
+        "type": "android.widget.ScrollView",
+        "enabled": true,
+        "selected": false,
+        "editable": false,
+        "password": false,
+        "hintShowing": false,
+        "identifier": "com.google.android.settings.intelligence:id/main_content_scrollable_container",
+        "bundleId": "com.google.android.settings.intelligence",
+        "rect": {
+          "x": 0,
+          "y": 328,
+          "width": 1080,
+          "height": 269
+        },
+        "visibleToUser": true,
+        "hittable": true,
+        "depth": 1,
+        "parentIndex": 2,
+        "ref": "e4",
+        "kind": "scroll-area"
+      },
+      {
+        "index": 4,
+        "type": "android.widget.TextView",
+        "label": "Search settings",
+        "enabled": true,
+        "selected": false,
+        "editable": false,
+        "password": false,
+        "hintShowing": false,
+        "bundleId": "com.google.android.settings.intelligence",
+        "rect": {
+          "x": 0,
+          "y": 517,
+          "width": 1080,
+          "height": 80
+        },
+        "visibleToUser": true,
+        "depth": 2,
+        "parentIndex": 3,
+        "ref": "e5",
+        "kind": "text"
+      }
+    ],
+    "truncated": false,
+    "appName": "com.android.settings",
+    "appBundleId": "com.android.settings",
+    "visibility": {
+      "partial": false,
+      "visibleNodeCount": 5,
+      "totalNodeCount": 5,
+      "reasons": []
+    },
+    "keyboard": {
+      "kind": "absent",
+      "treeBound": true
+    },
+    "viewport": {
+      "width": 1080,
+      "height": 2400
+    },
+    "androidSnapshot": {
+      "backend": "android-helper",
+      "pixelDensity": 2.625,
+      "helperVersion": "0.21.37",
+      "helperApiVersion": "2",
+      "helperTransport": "persistent-session",
+      "helperSessionReused": true,
+      "installReason": "current",
+      "waitForIdleTimeoutMs": 500,
+      "waitForIdleQuietMs": 100,
+      "timeoutMs": 2000,
+      "maxDepth": 128,
+      "maxNodes": 5000,
+      "rootPresent": true,
+      "cacheInvalidated": true,
+      "captureMode": "interactive-windows",
+      "windowCount": 2,
+      "missingRootWindowTypes": [],
+      "nodeCount": 57,
+      "helperTruncated": false,
+      "elapsedMs": 25
+    },
+    "snapshotQuality": {
+      "state": "healthy",
+      "backend": "android-helper"
+    },
+    "snapshotDiagnostics": {
+      "stats": {
+        "count": 23,
+        "p50Ms": 66,
+        "p95Ms": 375,
+        "maxMs": 834,
+        "slowThresholdMs": 1500,
+        "platform": "android",
+        "backends": {
+          "android-uiautomator": 23
+        }
+      }
+    },
+    "refsGeneration": 753126
+  }
+}

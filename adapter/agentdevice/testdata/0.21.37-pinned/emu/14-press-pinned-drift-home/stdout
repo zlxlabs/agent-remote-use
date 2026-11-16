@@ -1,0 +1,21 @@
+{
+  "success": false,
+  "error": {
+    "code": "COMMAND_FAILED",
+    "message": "press @e13 left com.android.settings and foregrounded com.google.android.apps.nexuslauncher. The tap likely escaped the app.",
+    "hint": "Use screenshot as visual truth, then take a fresh snapshot -i before retrying.",
+    "diagnosticId": "mwiv3g12-9a510d1a",
+    "logPath": "<HOME>/.aru-agentdevice-pin-probe/emu/state/sessions/aru-pin-emu-1/requests/9f519b56fc840c70.ndjson",
+    "diagnosticsRecord": {
+      "session": "aru-pin-emu-1",
+      "requestId": "9f519b56fc840c70"
+    },
+    "details": {
+      "expectedPackage": "com.android.settings",
+      "foregroundPackage": "com.google.android.apps.nexuslauncher",
+      "activity": "com.google.android.apps.nexuslauncher.NexusLauncherActivity",
+      "dispatchedSteps": 1,
+      "dispatched": "unknown"
+    }
+  }
+}

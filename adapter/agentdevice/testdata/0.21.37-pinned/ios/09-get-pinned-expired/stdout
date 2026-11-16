@@ -1,0 +1,27 @@
+{
+  "success": true,
+  "data": {
+    "ref": "e7",
+    "text": "5",
+    "node": {
+      "index": 6,
+      "parentIndex": 5,
+      "type": "StaticText",
+      "role": "UITableViewLabel",
+      "label": "5",
+      "rect": {
+        "x": 328.33333333333337,
+        "y": 128.33333269755047,
+        "width": 10.333333333333314,
+        "height": 20.333333333333343
+      },
+      "enabled": true,
+      "depth": 3,
+      "pid": 84332,
+      "hittable": true,
+      "ref": "e7",
+      "kind": "text"
+    },
+    "warning": "Ref @e7 was minted from snapshot s163668 but the session's ref frame is now s163671 — re-run snapshot -i."
+  }
+}

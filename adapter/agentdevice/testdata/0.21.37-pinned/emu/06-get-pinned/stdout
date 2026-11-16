@@ -1,0 +1,30 @@
+{
+  "success": true,
+  "data": {
+    "ref": "e6",
+    "text": "AndroidWifi",
+    "node": {
+      "index": 5,
+      "type": "android.widget.TextView",
+      "label": "AndroidWifi",
+      "enabled": true,
+      "selected": false,
+      "editable": false,
+      "password": false,
+      "hintShowing": false,
+      "identifier": "android:id/summary",
+      "bundleId": "com.android.settings",
+      "rect": {
+        "x": 189,
+        "y": 719,
+        "width": 192,
+        "height": 51
+      },
+      "visibleToUser": true,
+      "depth": 3,
+      "parentIndex": 3,
+      "ref": "e6",
+      "kind": "text"
+    }
+  }
+}
