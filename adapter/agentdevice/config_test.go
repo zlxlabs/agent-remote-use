@@ -47,11 +47,52 @@ func TestLoadConfig(t *testing.T) {
 			t.Fatalf("err=%v want mention of targets", err)
 		}
 	})
-	t.Run("platform android is rejected", func(t *testing.T) {
+	t.Run("platform android on ios-sim is rejected", func(t *testing.T) {
 		write(t, `{"bin":"/opt/agent-device","state_dir":"/var/state","claims_dir":"/var/claims","targets":[{"resource":"ios-sim","platform":"android","serial":"EMU1"}]}`)
 		err := mustBadRequest(t, dir)
-		if !strings.Contains(err.Error(), "android") {
-			t.Fatalf("err=%v want android", err)
+		if !strings.Contains(err.Error(), "ios") {
+			t.Fatalf("err=%v want ios platform pairing", err)
+		}
+	})
+	t.Run("android-emu ok", func(t *testing.T) {
+		write(t, `{"bin":"/opt/agent-device","state_dir":"/var/state","claims_dir":"/var/claims","targets":[{"resource":"android-emu","platform":"android","serial":"EMU1"}]}`)
+		cfg, err := LoadConfig(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(cfg.Targets) != 1 || cfg.Targets[0].Serial != "EMU1" || cfg.Targets[0].Platform != platformAndroid {
+			t.Fatalf("targets=%+v", cfg.Targets)
+		}
+	})
+	t.Run("android-phone requires allowed_apps", func(t *testing.T) {
+		write(t, `{"bin":"/opt/agent-device","state_dir":"/var/state","claims_dir":"/var/claims","targets":[{"resource":"android-phone","platform":"android","serial":"PHONE1"}]}`)
+		err := mustBadRequest(t, dir)
+		if !strings.Contains(err.Error(), "allowed_apps") {
+			t.Fatalf("err=%v want allowed_apps", err)
+		}
+	})
+	t.Run("android target must not have udid", func(t *testing.T) {
+		write(t, `{"bin":"/opt/agent-device","state_dir":"/var/state","claims_dir":"/var/claims","targets":[{"resource":"android-emu","platform":"android","serial":"EMU1","udid":"U"}]}`)
+		err := mustBadRequest(t, dir)
+		if !strings.Contains(err.Error(), "udid") {
+			t.Fatalf("err=%v want udid rejected", err)
+		}
+	})
+	t.Run("android target missing serial", func(t *testing.T) {
+		write(t, `{"bin":"/opt/agent-device","state_dir":"/var/state","claims_dir":"/var/claims","targets":[{"resource":"android-emu","platform":"android"}]}`)
+		err := mustBadRequest(t, dir)
+		if !strings.Contains(err.Error(), "serial") {
+			t.Fatalf("err=%v want serial required", err)
+		}
+	})
+	t.Run("android-phone ok", func(t *testing.T) {
+		write(t, `{"bin":"/opt/agent-device","state_dir":"/var/state","claims_dir":"/var/claims","targets":[{"resource":"android-phone","platform":"android","serial":"PHONE1","allowed_apps":["com.android.settings"]}]}`)
+		cfg, err := LoadConfig(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(cfg.Targets[0].AllowedApps) != 1 || cfg.Targets[0].AllowedApps[0] != "com.android.settings" {
+			t.Fatalf("targets=%+v", cfg.Targets)
 		}
 	})
 	t.Run("duplicate resource", func(t *testing.T) {
@@ -62,9 +103,9 @@ func TestLoadConfig(t *testing.T) {
 		}
 	})
 	t.Run("undeclared resource", func(t *testing.T) {
-		write(t, `{"bin":"/opt/agent-device","state_dir":"/var/state","claims_dir":"/var/claims","targets":[{"resource":"android-emu","platform":"ios","udid":"A"}]}`)
+		write(t, `{"bin":"/opt/agent-device","state_dir":"/var/state","claims_dir":"/var/claims","targets":[{"resource":"not-a-resource","platform":"ios","udid":"A"}]}`)
 		err := mustBadRequest(t, dir)
-		if !strings.Contains(err.Error(), "android-emu") {
+		if !strings.Contains(err.Error(), "not-a-resource") {
 			t.Fatalf("err=%v want undeclared resource name", err)
 		}
 	})

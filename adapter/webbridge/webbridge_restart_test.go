@@ -38,7 +38,7 @@ func startGatedFakeAdapter(t *testing.T, readyTimeout time.Duration, onLost func
 		DataDir:        t.TempDir(),
 		Profile:        Profile{Name: "work", Port: 0, Command: os.Args[0], Args: []string{"-test.run=^TestWebBridgeFakeDaemonProcess$"}},
 		CheckInterval:  10 * time.Millisecond,
-		ReadyTimeout:   readyTimeout,
+		ReadyTimeout:   startupTimeout,
 		ReadyPollEvery: 5 * time.Millisecond,
 		OnLost:         onLost,
 	})
@@ -53,6 +53,10 @@ func startGatedFakeAdapter(t *testing.T, readyTimeout time.Duration, onLost func
 	if err := adapter.Start(); err != nil {
 		t.Fatal(err)
 	}
+	// 首次 Start 不共用调用方的短 ReadyTimeout：慢 runner 上首次探活即使
+	// 暂停点已开也可能超过 50ms。启动成功后再收紧，暂停点关闭时重启
+	// waitReady 仍会失败。
+	adapter.cfg.ReadyTimeout = readyTimeout
 	return adapter
 }
 
@@ -143,7 +147,8 @@ func TestClearSessionWaitsForRestartReadyThenClosesSession(t *testing.T) {
 	}
 }
 
-// 暂停点始终关闭且 ReadyTimeout 很短时，ClearSession 必须把重启探活失败
+// 暂停点在重启阶段保持关闭。首次 Start 走生产默认 ReadyTimeout，启动成功
+// 后再收紧，避免慢 runner 上首次探活超时。ClearSession 必须把重启探活失败
 // 原样上报，lost 记录仍在——防止修复变成吞错误放行。
 func TestClearSessionKeepsLostWhenRestartHealthFails(t *testing.T) {
 	gate := filepath.Join(t.TempDir(), "status.ready")

@@ -65,7 +65,7 @@ func newStub(execer func(string, []string, []string) ([]byte, error)) *Adapter {
 		cfg:      testConfig("unused", fakeUdid, "/s", "/c"),
 		resource: decl.ResourceIOSSim,
 		execer:   execer,
-		life:     &adapterLife{},
+		life:     &adapterLife{frames: map[string]*callerFrame{}},
 	}
 }
 
@@ -226,7 +226,8 @@ func TestInvokeInjectsNodeValues(t *testing.T) {
 // 被拒；未注入 session 的参数在 Invoke 处被拒（fake CLI 一次都不能被调到）。
 func TestBindSessionGuards(t *testing.T) {
 	for _, p := range []map[string]any{
-		{"session": "other"}, {"udid": "evil"}, {"state-dir": "/tmp/evil"},
+		{"session": "other"}, {"udid": "evil"}, {"serial": "evil"},
+		{"platform": "android"}, {"state-dir": "/tmp/evil"},
 	} {
 		if _, err := BindSession(mustJSON(t, p), leaseID); !proto.Is(err, proto.BAD_REQUEST) {
 			t.Fatalf("BindSession(%v) err=%v want BAD_REQUEST", p, err)
@@ -262,7 +263,7 @@ func TestAtMostOnce(t *testing.T) {
 	}{
 		{"rc 137 empty output", recordingBytes(t, "44-wait-killed-cli", "stdout"), exitErr(137), "wait", proto.RESULT_UNKNOWN},
 		{"non-JSON", []byte("not json"), nil, "wait", proto.RESULT_UNKNOWN},
-		{"success false envelope", recordingBytes(t, "14-press-done-settle", "stdout"), exitErr(1), "press", proto.TOOL_UNAVAILABLE},
+		{"success false envelope", recordingBytes(t, "06-is-visible", "stdout"), exitErr(1), "is", proto.BAD_REQUEST},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -275,7 +276,7 @@ func TestAtMostOnce(t *testing.T) {
 			if c.tool == "wait" {
 				params = bindParams(t, a, map[string]any{"ms": 1500})
 			} else {
-				params = bindParams(t, a, map[string]any{"ref": "@e5"})
+				params = bindParams(t, a, map[string]any{"selector": "!!!"})
 			}
 			_, err := a.Invoke(c.tool, params)
 			if !proto.Is(err, c.want) {
@@ -305,15 +306,8 @@ func TestInvokeFailureReplays(t *testing.T) {
 		wantAbsent []string
 	}{
 		{
-			name: "expired ref frame COMMAND_FAILED", dir: "14-press-done-settle",
-			tool: "press", params: map[string]any{"ref": "@e5"},
-			want:       proto.TOOL_UNAVAILABLE,
-			wantSub:    []string{"COMMAND_FAILED", "expired ref frame"},
-			wantAbsent: []string{"logPath", "9d4a708a", "diagnosticId"},
-		},
-		{
 			name: "session not found", dir: "36-close-again-session-not-found",
-			tool: "fill", params: map[string]any{"ref": "@e13", "text": "x"},
+			tool: "type", params: map[string]any{"text": "x"},
 			want:       proto.TOOL_UNAVAILABLE,
 			wantSub:    []string{"SESSION_NOT_FOUND"},
 			wantAbsent: []string{"logPath", "7affe558", "diagnosticId"},

@@ -50,10 +50,13 @@ const helperTestName = "TestAgentDeviceFakeCLIProcess"
 // 录制的 PNG 复制到替换后的目标路径（模拟上游写文件）；Fault 是录制的最小
 // 编辑派生故障（见 ApplyFault）。
 type Step struct {
-	Dir       string            `json:"dir"`
-	Map       map[string]string `json:"map,omitempty"`
-	Subst     map[string]int    `json:"subst,omitempty"`
-	WriteFile map[string]string `json:"write_file,omitempty"`
+	Dir string `json:"dir"`
+	// Recordings 非空时覆盖场景级 testdata 根，用来在同一次假 CLI 会话里
+	// 混回放 0.21.37 / 0.21.37-android / 0.21.37-pinned。
+	Recordings string            `json:"recordings,omitempty"`
+	Map        map[string]string `json:"map,omitempty"`
+	Subst      map[string]int    `json:"subst,omitempty"`
+	WriteFile  map[string]string `json:"write_file,omitempty"`
 	// StdoutRaw 为 true 时 subst 只用于 argv 比对，stdout 保留录制 token：
 	// 用于 data.path 与节点分配路径不一致的负例（argv 仍是录制形状，响应里
 	// 的路径是另一个真实录制值的 token）。
@@ -67,6 +70,7 @@ type Step struct {
 type scenario struct {
 	Recordings string `json:"recordings"`
 	Udid       string `json:"udid"`
+	Serial     string `json:"serial,omitempty"`
 	StateDir   string `json:"state_dir"`
 	Steps      []Step `json:"steps"`
 }
@@ -82,8 +86,9 @@ type Capture struct {
 // 非 Bin 指向预构建的独立假 CLI 二进制。
 type Opts struct {
 	Dir        string
-	Recordings string // testdata/0.21.37 路径，消费方按自己包的 cwd 传入
+	Recordings string // testdata 根路径，消费方按自己包的 cwd 传入
 	Udid       string // 节点将配置的 udid（argv 归一化占位来源）
+	Serial     string // 安卓 serial（与 Udid 一样归一成 @DEVICE@）
 	StateDir   string // 节点将配置的 state_dir（argv 归一化占位来源）
 	Bin        string // 独立模式：预构建的 fakeagentdevice 二进制路径
 	Steps      []Step
@@ -96,6 +101,7 @@ type Layout struct {
 	Dir          string
 	Bin          string
 	Udid         string
+	Serial       string
 	StateDir     string
 	ClaimsDir    string
 	Recordings   string
@@ -126,6 +132,7 @@ func Start(t *testing.T, o Opts) Layout {
 		Dir:          dir,
 		Bin:          bin,
 		Udid:         o.Udid,
+		Serial:       o.Serial,
 		StateDir:     o.StateDir,
 		ClaimsDir:    filepath.Join(dir, "claims"),
 		Recordings:   o.Recordings,
@@ -157,6 +164,7 @@ func WriteScenario(t *testing.T, lk Layout, steps []Step) {
 	b, err := json.Marshal(scenario{
 		Recordings: lk.Recordings,
 		Udid:       lk.Udid,
+		Serial:     lk.Serial,
 		StateDir:   lk.StateDir,
 		Steps:      steps,
 	})
@@ -249,7 +257,8 @@ func Run() int {
 	}
 	captureInvocation(capturePath, args)
 
-	want, err := recordedArgv(sc.Recordings, step.Dir)
+	recRoot := stepRecordings(sc, step)
+	want, err := recordedArgv(recRoot, step.Dir)
 	if err != nil {
 		writeMismatch(capturePath, "read recording: "+err.Error())
 		fmt.Fprintln(os.Stderr, "fake CLI:", err)
@@ -263,7 +272,7 @@ func Run() int {
 		return 92
 	}
 
-	recDir := filepath.Join(sc.Recordings, step.Dir)
+	recDir := filepath.Join(recRoot, step.Dir)
 	stdout, err := os.ReadFile(filepath.Join(recDir, "stdout"))
 	if err != nil {
 		writeMismatch(capturePath, "read recording stdout: "+err.Error())
@@ -382,13 +391,20 @@ func normalizeArgs(sc scenario, step Step, args []string) []string {
 			out[i] = tok
 			continue
 		}
-		a = strings.ReplaceAll(a, sc.Udid, "<UDID>")
+		if sc.Udid != "" {
+			a = strings.ReplaceAll(a, sc.Udid, "@DEVICE@")
+		}
+		if sc.Serial != "" {
+			a = strings.ReplaceAll(a, sc.Serial, "@DEVICE@")
+		}
 		a = strings.ReplaceAll(a, sc.StateDir, "@STATE@")
 		for rec, ours := range step.Map {
 			a = strings.ReplaceAll(a, ours, rec)
 		}
-		a = strings.ReplaceAll(a, "<HOME>/.aru-agentdevice-probe/state-ceiling", "@STATE@")
-		a = strings.ReplaceAll(a, "<HOME>/.aru-agentdevice-probe/state", "@STATE@")
+		for _, tok := range []string{"<UDID>", "<EMU_SERIAL>", "<SERIAL>"} {
+			a = strings.ReplaceAll(a, tok, "@DEVICE@")
+		}
+		a = normalizeStateToken(a)
 		out[i] = a
 	}
 	return out
@@ -407,11 +423,35 @@ func recordedArgv(recordings, dir string) ([]string, error) {
 	}
 	out := make([]string, 0, len(argv)-1)
 	for _, a := range argv[1:] {
-		a = strings.ReplaceAll(a, "<HOME>/.aru-agentdevice-probe/state-ceiling", "@STATE@")
-		a = strings.ReplaceAll(a, "<HOME>/.aru-agentdevice-probe/state", "@STATE@")
+		a = normalizeStateToken(a)
+		for _, tok := range []string{"<UDID>", "<EMU_SERIAL>", "<SERIAL>"} {
+			a = strings.ReplaceAll(a, tok, "@DEVICE@")
+		}
 		out = append(out, a)
 	}
 	return out, nil
+}
+
+func stepRecordings(sc scenario, step Step) string {
+	if step.Recordings != "" {
+		return step.Recordings
+	}
+	return sc.Recordings
+}
+
+func normalizeStateToken(a string) string {
+	repls := []string{
+		"<HOME>/.aru-agentdevice-probe/state-ceiling",
+		"<HOME>/.aru-agentdevice-probe/state",
+		"<HOME>/.aru-agentdevice-android-phone-probe/state",
+		"<HOME>/.aru-agentdevice-android-probe/state",
+		"<HOME>/.aru-agentdevice-pin-probe/emu/state",
+		"<HOME>/.aru-agentdevice-pin-probe/ios/state",
+	}
+	for _, p := range repls {
+		a = strings.ReplaceAll(a, p, "@STATE@")
+	}
+	return a
 }
 
 // Replay 对录制 stdout 做 session/路径替换；断言侧与假 CLI 共用同一份实现，
