@@ -28,8 +28,9 @@ const (
 )
 
 // Target 是一份 daemon 下的一台设备：resource 是对外资源名，platform 决定
-// 用 udid 还是 serial。本卡只接受 platform=ios（必须有 udid，不得有
-// serial/allowed_apps）；android 留给后续卡 C2。
+// 用 udid 还是 serial。ios 必须有 udid、不得有 serial/allowed_apps；
+// android 必须有 serial、不得有 udid；android-phone 还必须有非空
+// allowed_apps（每项过包名正则）。
 type Target struct {
 	Resource    string   `json:"resource"`
 	Platform    string   `json:"platform"`
@@ -53,7 +54,8 @@ type Config struct {
 // LoadConfig 读取并校验节点数据目录下的 agentdevice.json。文件不存在返回
 // (nil, nil)，表示本设备不启用 agentdevice。解析失败、字段未知、非绝对
 // 路径、旧单设备形状（顶层 udid）、空 targets、未声明/重复 resource、
-// 非 ios platform 一律报错（fail fast），不静默降级、不做兼容读取。
+// platform/resource 不配对、android 缺 serial 或带 udid、android-phone
+// 缺 allowed_apps，一律报错（fail fast），不静默降级、不做兼容读取。
 func LoadConfig(dataDir string) (*Config, error) {
 	if dataDir == "" {
 		return nil, nil
@@ -126,12 +128,32 @@ func validateTarget(t Target, keys map[string]json.RawMessage) error {
 	if t.Platform == "" {
 		return proto.NewError(proto.BAD_REQUEST, ConfigFile+" target platform is required")
 	}
-	if t.Platform == platformAndroid {
-		return proto.NewError(proto.BAD_REQUEST, ConfigFile+" platform android is not supported")
+	wantPlat := platformForResource(t.Resource)
+	if wantPlat != "" && t.Platform != wantPlat {
+		return proto.NewError(proto.BAD_REQUEST, ConfigFile+" resource "+t.Resource+" requires platform "+wantPlat)
 	}
-	if t.Platform != platformIOS {
+	switch t.Platform {
+	case platformIOS:
+		return validateIOSTarget(t, keys)
+	case platformAndroid:
+		return validateAndroidTarget(t, keys)
+	default:
 		return proto.NewError(proto.BAD_REQUEST, ConfigFile+" unsupported platform "+t.Platform)
 	}
+}
+
+func platformForResource(resource string) string {
+	switch resource {
+	case decl.ResourceIOSSim:
+		return platformIOS
+	case decl.ResourceAndroidEmu, decl.ResourceAndroidPhone:
+		return platformAndroid
+	default:
+		return ""
+	}
+}
+
+func validateIOSTarget(t Target, keys map[string]json.RawMessage) error {
 	if _, ok := keys["serial"]; ok {
 		return proto.NewError(proto.BAD_REQUEST, ConfigFile+" ios target must not have serial")
 	}

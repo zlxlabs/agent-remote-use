@@ -153,6 +153,7 @@ func ptr(f float64) *float64 { return &f }
 type call struct {
 	argv          []string
 	screenshotOut string
+	session       string
 }
 
 // adapterLife 是多 target 共享的生命周期：节点 startAdapters 会对每个
@@ -161,6 +162,8 @@ type call struct {
 type adapterLife struct {
 	startOnce sync.Once
 	startErr  error
+	framesMu  sync.Mutex
+	frames    map[string]*callerFrame
 }
 
 type Adapter struct {
@@ -182,7 +185,7 @@ func New(cfg Config, dataDir string) (*Adapter, error) {
 	if st.IsDir() {
 		return nil, proto.NewError(proto.TOOL_UNAVAILABLE, "agent-device binary is a directory: "+cfg.Bin)
 	}
-	a := &Adapter{cfg: cfg, DataDir: dataDir, life: &adapterLife{}}
+	a := &Adapter{cfg: cfg, DataDir: dataDir, life: &adapterLife{frames: map[string]*callerFrame{}}}
 	if len(cfg.Targets) == 1 {
 		a.resource = cfg.Targets[0].Resource
 	}
@@ -240,7 +243,7 @@ func BindSession(params []byte, leaseID string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	for _, k := range []string{"session", "udid", "state-dir"} {
+	for _, k := range []string{"session", "udid", "serial", "platform", "state-dir"} {
 		if _, ok := raw[k]; ok {
 			return nil, proto.NewError(proto.BAD_REQUEST, "parameter not allowed: "+k+" is filled by the node with the lease; use device_tools to list allowed parameters")
 		}
@@ -262,7 +265,17 @@ func (a *Adapter) Invoke(tool string, params []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	return a.envelope(c, out)
+	if err := rejectStaleSuccess(tool, out); err != nil {
+		return nil, err
+	}
+	result, err := a.envelope(c, out)
+	if err != nil {
+		return nil, err
+	}
+	if tool == "snapshot" {
+		a.rememberSnapshot(c.session, result)
+	}
+	return result, nil
 }
 
 // buildCall 校验动作与参数白名单并组装 argv：
@@ -271,11 +284,12 @@ func (a *Adapter) Invoke(tool string, params []byte) ([]byte, error) {
 //   - 每个参数只接受声明过的名字与 JSON 类型，未知字段 BAD_REQUEST；
 //   - 位置参数与固定 flag 完全按 testdata/0.21.37 的录制形状
 //     （press 固定 --settle、is 固定 visible、get 固定 text、back 固定
-//     --in-app、snapshot 固定 -i、open 不带 --timeout——录制 01 有而
-//     38/42/51/34 均无，按多数形状）；
+//     --in-app、snapshot 固定 -i；iOS open 不带 --timeout（录制 01 有而
+//     38/42/51/34 均无，按多数形状），安卓 open 固定 --timeout 180000，
+//     位置跟本资源主成功录制）；
 //   - screenshot 由节点生成本次调用专属的落盘路径（调用方不给路径）。
 func (a *Adapter) buildCall(tool string, params []byte) (*call, error) {
-	spec, ok := actions[tool]
+	spec, ok := a.actionTable()[tool]
 	if !ok {
 		return nil, proto.NewError(proto.BAD_REQUEST, "unknown agentdevice action")
 	}
@@ -296,30 +310,25 @@ func (a *Adapter) buildCall(tool string, params []byte) (*call, error) {
 	if err != nil {
 		return nil, err
 	}
-	c := &call{}
+	if tool == "open" {
+		if err := a.guardOpen(mustString(clean["bundle_id"])); err != nil {
+			return nil, err
+		}
+	}
+	if refRaw, ok := clean["ref"]; ok && tool != "snapshot" {
+		pinned, err := a.pinRef(session, params, mustString(refRaw))
+		if err != nil {
+			return nil, err
+		}
+		b, err := json.Marshal(pinned)
+		if err != nil {
+			return nil, err
+		}
+		clean["ref"] = b
+	}
+	c := &call{session: session}
 	argv := []string{tool}
-	switch tool {
-	case "open":
-		argv = append(argv, mustString(clean["bundle_id"]))
-	case "snapshot":
-		argv = append(argv, "-i")
-	case "get":
-		argv = append(argv, "text", mustString(clean["ref"]))
-	case "is":
-		argv = append(argv, "visible", mustString(clean["selector"]))
-	case "press":
-		argv = append(argv, mustString(clean["ref"]), "--settle")
-	case "fill":
-		argv = append(argv, mustString(clean["ref"]), mustString(clean["text"]))
-	case "type":
-		argv = append(argv, mustString(clean["text"]))
-	case "scroll":
-		argv = append(argv, mustString(clean["direction"]), mustNumber(clean["amount"]))
-	case "back":
-		argv = append(argv, "--in-app")
-	case "wait":
-		argv = append(argv, mustNumber(clean["ms"]))
-	case "screenshot":
+	if tool == "screenshot" {
 		leaseID := strings.TrimPrefix(session, sessionPrefix)
 		path, err := capturePath(a.DataDir, leaseID)
 		if err != nil {
@@ -327,13 +336,24 @@ func (a *Adapter) buildCall(tool string, params []byte) (*call, error) {
 		}
 		argv = append(argv, path)
 		c.screenshotOut = path
+	} else {
+		argv, err = a.appendCommandArgs(tool, argv, clean)
+		if err != nil {
+			return nil, err
+		}
 	}
 	target, err := a.targetByResource(a.resource)
 	if err != nil {
 		return nil, err
 	}
-	argv = append(argv, "--session", session, "--udid", target.Udid,
-		"--json", "--daemon-transport", "socket", "--state-dir", a.cfg.StateDir)
+	argv = append(argv, "--session", session)
+	argv = append(argv, target.deviceArgs()...)
+	argv = append(argv, "--json", "--daemon-transport", "socket", "--state-dir", a.cfg.StateDir)
+	// 模拟器 01-open-settings 把 --timeout 放在 --state-dir 之后（与真机
+	// 01 的位置不同，各跟本资源主成功录制）。
+	if tool == "open" && a.resource == decl.ResourceAndroidEmu {
+		argv = append(argv, "--timeout", androidOpenTimeout)
+	}
 	c.argv = argv
 	return c, nil
 }
@@ -547,12 +567,18 @@ func mapFailureEnvelope(m map[string]json.RawMessage) error {
 	var e struct {
 		Code    string `json:"code"`
 		Message string `json:"message"`
+		Details *struct {
+			Reason string `json:"reason"`
+		} `json:"details"`
 	}
 	if json.Unmarshal(m["error"], &e) != nil || e.Code == "" {
 		return nil
 	}
 	code := proto.TOOL_UNAVAILABLE
 	if e.Code == "INVALID_ARGS" {
+		code = proto.BAD_REQUEST
+	}
+	if e.Details != nil && e.Details.Reason == "ref_generation_mismatch" {
 		code = proto.BAD_REQUEST
 	}
 	msg := "agent-device " + e.Code
@@ -629,8 +655,10 @@ func (a *Adapter) CleanupSession(leaseID, resource string) error {
 		return proto.NewError(proto.BAD_REQUEST, "lease id required for agentdevice session cleanup")
 	}
 	session := sessionPrefix + leaseID
-	argv := []string{"close", "--session", session, "--udid", target.Udid,
-		"--json", "--daemon-transport", "socket", "--state-dir", a.cfg.StateDir}
+	a.forgetSession(session)
+	argv := []string{"close", "--session", session}
+	argv = append(argv, target.deviceArgs()...)
+	argv = append(argv, "--json", "--daemon-transport", "socket", "--state-dir", a.cfg.StateDir)
 	out, runErr := a.run(a.cfg.Bin, argv)
 	if runErr != nil {
 		// 被信号杀 / 非 JSON / 未观察过的形状 → RESULT_UNKNOWN，不确定即上抛；
@@ -645,7 +673,7 @@ func (a *Adapter) CleanupSession(leaseID, resource string) error {
 			fmt.Sprintf("agent-device close output is not a parsable envelope (stdout_bytes=%d)", len(out)))
 	}
 	for _, stale := range []bool{false, true} {
-		sessions, err := a.claimSessions(target.Udid, stale)
+		sessions, err := a.claimSessions(target, stale)
 		if err != nil {
 			return err
 		}
@@ -670,12 +698,13 @@ func (a *Adapter) targetByResource(resource string) (Target, error) {
 	return Target{}, proto.NewError(proto.BAD_REQUEST, "unknown agentdevice resource "+resource)
 }
 
-func (a *Adapter) claimSessions(udid string, stale bool) ([]string, error) {
+func (a *Adapter) claimSessions(target Target, stale bool) ([]string, error) {
 	argv := []string{"device", "status"}
 	if stale {
 		argv = append(argv, "--stale")
 	}
-	argv = append(argv, "--udid", udid, "--json")
+	argv = append(argv, target.statusDeviceArgs()...)
+	argv = append(argv, "--json")
 	out, err := a.run(a.cfg.Bin, argv)
 	if err != nil {
 		return nil, err
