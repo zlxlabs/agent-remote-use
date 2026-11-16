@@ -106,12 +106,43 @@ identity_hash() {
 
 identity_valid() {
 	[[ -f $KEYCHAIN ]] || return 1
-	security find-identity -p codesigning -v "$KEYCHAIN" | grep -Eq '[1-9][0-9]* valid identities found' || return 1
+	local out
+	out=$(security find-identity -p codesigning -v "$KEYCHAIN" 2>&1) || return 1
+	# macOS 27 prints "N valid identities found" even when Key Usage is wrong;
+	# codesign then fails with "no identity found". Treat that as not ready.
+	if printf '%s\n' "$out" | grep -Eqi 'Invalid Key Usage'; then
+		return 1
+	fi
+	if ! printf '%s\n' "$out" | grep -Eq '[1-9][0-9]* valid identities found'; then
+		return 1
+	fi
 	return 0
+}
+
+# Existing cert.pem must carry CA:FALSE + digitalSignature. Missing either
+# makes codesign report "no identity found" on macOS 27.
+cert_has_code_signing_extensions() {
+	local path=${1:-$CERT}
+	[[ -f $path ]] || return 1
+	local text
+	text=$(/usr/bin/openssl x509 -in "$path" -noout -text 2>/dev/null) || return 1
+	printf '%s\n' "$text" | grep -Eqi 'CA:[[:space:]]*FALSE' || return 1
+	printf '%s\n' "$text" | grep -Eqi 'Digital Signature' || return 1
+	return 0
+}
+
+report_existing_cert_missing_extensions() {
+	printf '%s\n' "error: existing certificate $CERT is missing basicConstraints=CA:FALSE or keyUsage=digitalSignature; codesign will report no identity found." >&2
+	printf '%s\n' "fix: delete $SIGN_DIR then re-run: zsh aru-signing.zsh setup" >&2
+	printf '%s\n' "after recreating the identity, re-run install and re-grant Accessibility and Screen Recording; TCC follows the signing identity." >&2
 }
 
 cmd_setup() {
 	mkdir -p -m 0700 "$SIGN_DIR"
+	if [[ -f $CERT ]] && ! cert_has_code_signing_extensions; then
+		report_existing_cert_missing_extensions
+		exit 1
+	fi
 	if [[ ! -f $CERT || ! -f $KEYCHAIN || ! -f $PASSFILE ]]; then
 		capture_keychains
 		trap cleanup_setup EXIT
@@ -131,6 +162,8 @@ prompt = no
 [dn]
 CN = aru local code signing
 [ext]
+basicConstraints=critical,CA:FALSE
+keyUsage=critical,digitalSignature
 extendedKeyUsage=critical,codeSigning
 EOF
 		/usr/bin/openssl req -new -x509 -days 3650 -nodes -config "$cnf" -keyout "$key" -out "$CERT"
