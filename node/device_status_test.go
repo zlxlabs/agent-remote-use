@@ -249,6 +249,11 @@ func assertDesktopHealthStatus(t *testing.T, output, wantStatus, wantReason stri
 	if msg.Status != wantStatus || !msg.DesktopOnly || !strings.Contains(msg.Reason, wantReason) {
 		t.Fatalf("node status = %+v, want %s desktop_only=true reason %q", msg, wantStatus, wantReason)
 	}
+	for _, item := range msg.ResourceReadiness {
+		if item.Resource == "desktop:agent-desktop" && !item.Ready {
+			t.Fatalf("device-level desktop status leaked into resource_readiness: %+v", item)
+		}
+	}
 	argv, err := os.ReadFile(argvLog)
 	if err != nil {
 		t.Fatal(err)
@@ -306,7 +311,7 @@ func TestDesktopOnlyReclaimHealthIsResourceScoped(t *testing.T) {
 		wantFails []string
 	}{
 		{name: "tool unavailable browser", probe: &Probe{DesktopHealth: func() error { return proto.NewError(proto.TOOL_UNAVAILABLE, "surface_read") }}, resources: []string{"browser:webbridge:work"}, wantState: proto.ReclaimOK},
-		{name: "tool unavailable mixed", probe: &Probe{DesktopHealth: func() error { return proto.NewError(proto.TOOL_UNAVAILABLE, "surface_read") }}, resources: []string{"desktop:agent-desktop", "browser:webbridge:work", "exec"}, wantState: proto.ReclaimOK, wantError: "surface_read", wantFails: []string{"desktop:agent-desktop", "exec"}},
+		{name: "tool unavailable mixed", probe: &Probe{DesktopHealth: func() error { return proto.NewError(proto.TOOL_UNAVAILABLE, "surface_read") }}, resources: []string{"desktop:agent-desktop", "browser:webbridge:work", "exec"}, wantState: proto.ReclaimOK, wantError: "surface_read", wantFails: []string{"desktop:agent-desktop"}},
 		{name: "permission missing browser", probe: &Probe{DesktopHealth: func() error { return proto.NewError(proto.PERMISSION_MISSING, "permissions unavailable") }}, resources: []string{"browser:webbridge:work"}, wantState: proto.ReclaimOK},
 		{name: "permission missing mixed", probe: &Probe{DesktopHealth: func() error { return proto.NewError(proto.PERMISSION_MISSING, "permissions unavailable") }}, resources: []string{"desktop:agent-desktop", "browser:webbridge:work", "exec"}, wantState: proto.ReclaimDraining, wantError: "permissions unavailable"},
 		{name: "locked browser", probe: &Probe{Locked: func() (bool, error) { return true, nil }}, resources: []string{"browser:webbridge:work"}, wantState: proto.ReclaimDraining, wantError: "screen locked"},
@@ -369,6 +374,30 @@ func TestStatusMessageLocked(t *testing.T) {
 	msg := n.statusMessage()
 	if msg.Type != proto.WSDeviceStatus || msg.Status != proto.DeviceLocked || msg.DesktopOnly {
 		t.Fatalf("msg=%+v", msg)
+	}
+}
+
+func TestLockedStatusDoesNotMarkDesktopUnready(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "agent-desktop")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\nprintf '%s\\n' '{\"ok\":true,\"data\":[]}'\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	n, err := New(Config{
+		GatewayURL: "http://127.0.0.1:1", Token: "t", Device: "mac1",
+		DesktopBin: bin, EnableEcho: true,
+		Probe: &Probe{Locked: func() (bool, error) { return true, nil }},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg := n.statusMessage()
+	if msg.Status != proto.DeviceLocked {
+		t.Fatalf("status=%q want locked", msg.Status)
+	}
+	for _, item := range msg.ResourceReadiness {
+		if item.Resource == "desktop:agent-desktop" && !item.Ready {
+			t.Fatalf("locked desktop leaked into resource_readiness: %+v", item)
+		}
 	}
 }
 

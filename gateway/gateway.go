@@ -98,6 +98,9 @@ type Gateway struct {
 	// （调用语义默认 60 秒，ARU_CALL_TIMEOUT 秒可覆盖，供部署与 e2e 调整）。
 	leaseSeqs   map[string]int64
 	callTimeout time.Duration
+
+	// readiness 记住每设备当前 boot 与资源就绪序号；只在同一次节点启动内比较。
+	readiness readinessGate
 }
 
 func hashToken(token string) string {
@@ -155,6 +158,7 @@ func Open(dataDir string, clock lease.Clock) (*Gateway, error) {
 		decls:            append([]proto.AdapterDecl(nil), declRegistry...),
 		leaseSeqs:        make(map[string]int64),
 		callTimeout:      callTimeout,
+		readiness:        readinessGate{seq: make(map[string]int64), boot: make(map[string]string)},
 	}
 	// 审计密钥必须在服务可用前就绪（第一个调用就可能打码 secret）。
 	if err := g.ensureAuditKey(); err != nil {

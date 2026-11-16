@@ -169,38 +169,131 @@ func (n *Node) desktopBackendHealth(resource string) error {
 	if !otherDesktopBackend(resource) {
 		return nil
 	}
-	inv, ok := n.invoker(resource)
-	if !ok {
-		return nil
+	return n.resourceHealth(resource)
+}
+
+func (n *Node) resourceHealth(resource string) error {
+	if resource == lease.ResourceDesktop && n.cfg.Probe != nil && n.cfg.Probe.DesktopHealth != nil {
+		return n.cfg.Probe.DesktopHealth()
 	}
-	h, ok := inv.(interface{ Health() error })
-	if !ok {
-		return nil
+	if inv, ok := n.invoker(resource); ok {
+		if h, ok := inv.(interface{ Health() error }); ok {
+			return h.Health()
+		}
 	}
-	return h.Health()
+	return nil
+}
+
+type resourceReadinessState struct {
+	seq   int64
+	probe bool
+}
+
+func (n *Node) shouldProbeReadiness(resource string) bool {
+	n.readinessMu.Lock()
+	defer n.readinessMu.Unlock()
+	return n.readinessStates[resource].probe
+}
+
+func (n *Node) rememberReadiness(resource string, seq int64, probe bool) {
+	n.readinessMu.Lock()
+	defer n.readinessMu.Unlock()
+	if n.readinessStates == nil {
+		n.readinessStates = make(map[string]resourceReadinessState)
+	}
+	if current, ok := n.readinessStates[resource]; ok && seq <= current.seq {
+		return
+	}
+	n.readinessStates[resource] = resourceReadinessState{seq: seq, probe: probe}
+}
+
+func (n *Node) rememberResourceVerdicts(verdicts []proto.ResourceVerdict) {
+	for _, v := range verdicts {
+		n.rememberReadiness(v.Resource, v.Seq, v.Clean == proto.CleanProven && !v.Ready)
+	}
+}
+
+func (n *Node) recordReadinessFrame(items []proto.ResourceReadiness) {
+	for _, item := range items {
+		n.rememberReadiness(item.Resource, item.Seq, !item.Ready)
+	}
+}
+
+func (n *Node) hasReadinessSource() bool {
+	if n.cfg.Probe != nil {
+		return true
+	}
+	for _, inv := range n.inv {
+		if _, ok := inv.(interface{ Health() error }); ok {
+			return true
+		}
+	}
+	return false
+}
+
+// collectReadiness 只探节点自己上报过未就绪的资源（回收判定 clean=proven
+// 且 ready=false、之后还没恢复）。desktop:agent-desktop 由设备级 Probe
+// 管辖：只有设备状态为 online（Evaluate 的 DesktopHealth 已通过）时才报
+// 一次 ready 解除 tool_unavailable；锁屏、缺权限、设备级 tool_unavailable
+// 一律不发条目——桌面永远不经由就绪通道上报 not ready。
+// 探活成功就发 ready，recordReadinessFrame 随后停止继续探。
+func (n *Node) collectReadiness(seq int64, deviceStatus StatusSnap) []proto.ResourceReadiness {
+	names := n.invokerNames()
+	out := make([]proto.ResourceReadiness, 0, len(names))
+	for _, resource := range names {
+		if !n.shouldProbeReadiness(resource) {
+			continue
+		}
+		if resource == lease.ResourceDesktop {
+			if deviceStatus.Status == "" || deviceStatus.Status == proto.DeviceOnline {
+				out = append(out, proto.ResourceReadiness{Resource: resource, Ready: true, Seq: seq})
+			}
+			continue
+		}
+		if deviceStatus.Status == proto.DeviceLocked || deviceStatus.Status == proto.DevicePermissionMissing {
+			// 设备级故障不是资源级未就绪证据；保留探活标记，待设备恢复后再探。
+			continue
+		}
+		item := proto.ResourceReadiness{Resource: resource, Ready: true, Seq: seq}
+		if healthErr := n.resourceHealth(resource); healthErr != nil {
+			item.Ready = false
+			if pe, ok := healthErr.(*proto.Error); ok && pe.Message != "" {
+				item.Reason = pe.Message
+			} else {
+				item.Reason = healthErr.Error()
+			}
+		}
+		out = append(out, item)
+	}
+	return out
 }
 
 func (n *Node) statusMessage() proto.WSMessage {
 	r := n.evaluate()
+	seq := n.nextReadinessSeq()
 	return proto.WSMessage{
-		Type:        proto.WSDeviceStatus,
-		Device:      n.cfg.Device,
-		Status:      r.Status,
-		Reason:      r.Reason,
-		DesktopOnly: r.DesktopOnly,
+		Type:              proto.WSDeviceStatus,
+		Device:            n.cfg.Device,
+		Status:            r.Status,
+		Reason:            r.Reason,
+		DesktopOnly:       r.DesktopOnly,
+		BootID:            n.bootID,
+		ResourceReadiness: n.collectReadiness(seq, r),
 	}
 }
 
 func (n *Node) statusLoop(ctx context.Context, write func(proto.WSMessage) error) {
 	ticks := n.cfg.StatusTicks
-	if n.cfg.Probe == nil && ticks == nil {
+	if !n.hasReadinessSource() && ticks == nil {
 		return
 	}
 	report := func() bool {
-		if err := write(n.statusMessage()); err != nil {
+		msg := n.statusMessage()
+		if err := write(msg); err != nil {
 			proto.Log("-", "-", n.cfg.Device, "device_status write: "+err.Error())
 			return false
 		}
+		n.recordReadinessFrame(msg.ResourceReadiness)
 		return true
 	}
 	if !report() {
