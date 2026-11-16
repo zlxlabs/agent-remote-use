@@ -19,7 +19,7 @@ func init() {
 			q.Set("device", args["device"])
 			q.Set("resource", args["resource"])
 			var out map[string]any
-			c := &Client{Gateway: env.Gateway, Token: env.Token}
+			c := &Client{Gateway: env.Gateway, Token: env.Token, Pin: env.Pin}
 			if err := c.Do(http.MethodGet, "/v1/tools?"+q.Encode(), nil, &out); err != nil {
 				return err
 			}

@@ -2,7 +2,6 @@ package client
 
 import (
 	"encoding/json"
-	"net/http"
 	"time"
 
 	"github.com/zlxlabs/agent-remote-use/proto"
@@ -48,7 +47,10 @@ func init() {
 				"params":   json.RawMessage(args["params"]),
 			}
 			var out map[string]any
-			c := &Client{Gateway: env.Gateway, Token: env.Token, HTTP: &http.Client{Timeout: callHTTPTimeout}}
+			c, cerr := envClient(env, callHTTPTimeout)
+			if cerr != nil {
+				return cerr
+			}
 			if err := c.Do("POST", "/v1/calls", body, &out); err != nil {
 				return err
 			}
@@ -64,7 +66,10 @@ func init() {
 		},
 		Run: func(env *Env, args map[string]string) error {
 			var out map[string]any
-			c := &Client{Gateway: env.Gateway, Token: env.Token, HTTP: &http.Client{Timeout: callHTTPTimeout}}
+			c, cerr := envClient(env, callHTTPTimeout)
+			if cerr != nil {
+				return cerr
+			}
 			if err := c.Do("GET", "/v1/calls/"+args["id"], nil, &out); err != nil {
 				return err
 			}

@@ -56,7 +56,7 @@ func init() {
 			if args["executable"] != "" {
 				q.Set("executable", "true")
 			}
-			c := &Client{Gateway: env.Gateway, Token: env.Token}
+			c := &Client{Gateway: env.Gateway, Token: env.Token, Pin: env.Pin}
 			resp, err := c.Stream(http.MethodPost, "/v1/files?"+q.Encode(), f, fi.Size())
 			if err != nil {
 				return err
@@ -87,7 +87,7 @@ func init() {
 			if fi, err := os.Stat(args["out"]); err == nil && fi.IsDir() {
 				return proto.NewError(proto.BAD_REQUEST, "out path "+args["out"]+" is a directory")
 			}
-			c := &Client{Gateway: env.Gateway, Token: env.Token}
+			c := &Client{Gateway: env.Gateway, Token: env.Token, Pin: env.Pin}
 			resp, err := c.Stream(http.MethodGet, "/v1/files/"+url.PathEscape(args["id"]), nil, -1)
 			if err != nil {
 				return err

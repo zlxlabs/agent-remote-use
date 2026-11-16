@@ -8,7 +8,9 @@ import (
 	"os"
 	"sort"
 	"strings"
+	"time"
 
+	"github.com/zlxlabs/agent-remote-use/internal/tlspin"
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
 
@@ -23,8 +25,10 @@ type Param struct {
 type Env struct {
 	Gateway string
 	Token   string
-	Stdout  io.Writer
-	Stderr  io.Writer
+	// Pin 是可选的网关公钥指纹（ARU_GATEWAY_PIN / --gateway-pin）。
+	Pin    string
+	Stdout io.Writer
+	Stderr io.Writer
 }
 
 type Op struct {
@@ -89,14 +93,25 @@ func envParams() []Param {
 	return []Param{
 		{Name: "gateway", Flag: "gateway", Schema: "string", Help: "gateway URL (env ARU_GATEWAY)"},
 		{Name: "token", Flag: "token", Schema: "string", Help: "token (env ARU_TOKEN)"},
+		{Name: "gateway-pin", Flag: "gateway-pin", Schema: "string", Help: "gateway TLS pin, sha256:<64 hex> (env ARU_GATEWAY_PIN)"},
 	}
+}
+
+// envClient 用 CLI/MCP 环境的网关与 pin 构造带超时的客户端，操作表 Run
+// 共用这一个构造点（唯一的例外入口都在 tlspin.PinnedHTTPClient）。
+func envClient(env *Env, timeout time.Duration) (*Client, error) {
+	hc, err := tlspin.PinnedHTTPClient(env.Gateway, env.Pin, timeout)
+	if err != nil {
+		return nil, err
+	}
+	return &Client{Gateway: env.Gateway, Token: env.Token, Pin: env.Pin, HTTP: hc}, nil
 }
 
 func flagTakesValue(op *Op, name string) (known, takes bool) {
 	if name == "h" || name == "help" {
 		return true, false
 	}
-	if name == "gateway" || name == "token" {
+	if name == "gateway" || name == "token" || name == "gateway-pin" {
 		return true, true
 	}
 	for _, p := range op.Params {
@@ -179,6 +194,7 @@ func RunCLI(args []string) int {
 	fs.SetOutput(os.Stderr)
 	fs.Usage = func() {}
 	gateway := fs.String("gateway", "", "")
+	gatewayPin := fs.String("gateway-pin", "", "")
 	token := fs.String("token", "", "")
 	vals := make(map[string]*string)
 	bools := make(map[string]*bool)
@@ -209,6 +225,9 @@ func RunCLI(args []string) int {
 	}
 	if *token == "" {
 		*token = os.Getenv("ARU_TOKEN")
+	}
+	if *gatewayPin == "" {
+		*gatewayPin = os.Getenv("ARU_GATEWAY_PIN")
 	}
 	if op.Positional != "" {
 		switch len(positionals) {
@@ -250,7 +269,7 @@ func RunCLI(args []string) int {
 	if op.Positional != "" {
 		got[op.Positional] = positionals[0]
 	}
-	env := &Env{Gateway: *gateway, Token: *token, Stdout: os.Stdout, Stderr: os.Stderr}
+	env := &Env{Gateway: *gateway, Token: *token, Pin: *gatewayPin, Stdout: os.Stdout, Stderr: os.Stderr}
 	if err := op.Run(env, got); err != nil {
 		fmt.Fprintln(os.Stderr, err.Error())
 		return 1
