@@ -176,6 +176,8 @@ func (n *Node) Run(ctx context.Context) (runErr error) {
 		return err
 	}
 	defer func() { runErr = errors.Join(runErr, n.closeAdapters()) }()
+	// Mac 授权引导（#144 M2c）：每个进程至多一次，与会话重连无关。
+	n.maybeStartPermissionGuide(ctx)
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
