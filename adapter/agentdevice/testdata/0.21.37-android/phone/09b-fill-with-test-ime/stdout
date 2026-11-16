@@ -1,17 +1,26 @@
 {
-  "success": false,
-  "error": {
-    "code": "INVALID_ARGS",
-    "message": "No snapshot in session. Run snapshot first.",
-    "hint": "Fix the command arguments; run help <command> for usage.",
-    "diagnosticId": "mwipuu2j-9bea1527",
-    "logPath": "<HOME>/.aru-agentdevice-android-probe/state/sessions/aru-probe-4/requests/e03e34c579b5e7aa.ndjson",
-    "diagnosticsRecord": {
-      "session": "aru-probe-4",
-      "requestId": "e03e34c579b5e7aa"
+  "success": true,
+  "data": {
+    "x": 667,
+    "y": 557,
+    "text": "Aru Probe",
+    "message": "Filled 9 chars",
+    "delayMs": 0,
+    "referenceWidth": 1200,
+    "referenceHeight": 2670,
+    "targetKind": "ref",
+    "ref": "e2",
+    "refLabel": "搜索系统设置项",
+    "selectorChain": [
+      "id=\"android:id/input\"",
+      "role=\"textview\" label=\"搜索系统设置项\" editable=true",
+      "label=\"搜索系统设置项\" editable=true"
+    ],
+    "resolution": {
+      "source": "ref",
+      "phase": "pre-action",
+      "kind": "exact"
     },
-    "details": {
-      "dispatched": "unknown"
-    }
+    "warning": "fill target @e2 resolved to \"android.widget.TextView\", attempting fill anyway."
   }
 }

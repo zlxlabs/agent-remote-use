@@ -1,26 +1,801 @@
 {
-  "success": false,
-  "error": {
-    "code": "COMMAND_FAILED",
-    "message": "Android snapshot helper failed: Failed to install Android snapshot helper: failed to install <HOME>/.aru-agentdevice/node_modules/agent-device/android/snapshot-helper/dist/agent-device-android-snapshot-helper-0.21.37.apk: Failure [INSTALL_FAILED_USER_RESTRICTED: ...: adb: failed to install <HOME>/.aru-agentdevice/node_modules/agent-device/android/snapshot-helper/dist/agent-device-android-snapshot-helper-0.21.37.apk: Failure [INSTALL_FAILED_USER_RESTRICTED: Install canceled by user]",
-    "hint": "The Android package installer rejected the APK — see the INSTALL_FAILED code in the error output for the exact cause. This is a device-side install failure (adb rejection or OEM policy) — the helper artifact itself is present, this is not a missing/unbuilt build.",
-    "diagnosticId": "mwips64a-62b393a6",
-    "logPath": "<HOME>/.aru-agentdevice-android-probe/state/sessions/aru-probe-3/requests/d08f745767b67d53.ndjson",
-    "diagnosticsRecord": {
-      "session": "aru-probe-3",
-      "requestId": "d08f745767b67d53"
+  "success": true,
+  "data": {
+    "nodes": [
+      {
+        "index": 0,
+        "type": "android.widget.FrameLayout",
+        "enabled": true,
+        "selected": false,
+        "editable": false,
+        "password": false,
+        "hintShowing": false,
+        "identifier": "com.android.settings:id/header_view",
+        "bundleId": "com.android.settings",
+        "rect": {
+          "x": 0,
+          "y": 478,
+          "width": 1200,
+          "height": 171
+        },
+        "focused": true,
+        "visibleToUser": true,
+        "hittable": true,
+        "depth": 0,
+        "ref": "e1",
+        "kind": "group"
+      },
+      {
+        "index": 1,
+        "type": "android.widget.TextView",
+        "label": "搜索系统设置项",
+        "contentDescription": "搜索",
+        "enabled": true,
+        "selected": false,
+        "editable": false,
+        "password": false,
+        "hintShowing": true,
+        "placeholder": "搜索系统设置项",
+        "identifier": "android:id/input",
+        "bundleId": "com.android.settings",
+        "rect": {
+          "x": 170,
+          "y": 490,
+          "width": 994,
+          "height": 134
+        },
+        "visibleToUser": true,
+        "depth": 1,
+        "parentIndex": 0,
+        "ref": "e2",
+        "kind": "text"
+      },
+      {
+        "index": 2,
+        "type": "androidx.recyclerview.widget.RecyclerView",
+        "enabled": true,
+        "selected": false,
+        "editable": false,
+        "password": false,
+        "hintShowing": false,
+        "identifier": "com.android.settings:id/scroll_headers",
+        "bundleId": "com.android.settings",
+        "rect": {
+          "x": 0,
+          "y": 649,
+          "width": 1200,
+          "height": 2021
+        },
+        "visibleToUser": true,
+        "hittable": true,
+        "depth": 0,
+        "hiddenContentBelow": true,
+        "ref": "e3",
+        "kind": "list"
+      },
+      {
+        "index": 3,
+        "type": "android.widget.LinearLayout",
+        "enabled": true,
+        "selected": false,
+        "editable": false,
+        "password": false,
+        "hintShowing": false,
+        "bundleId": "com.android.settings",
+        "rect": {
+          "x": 37,
+          "y": 662,
+          "width": 1126,
+          "height": 214
+        },
+        "visibleToUser": true,
+        "hittable": true,
+        "depth": 1,
+        "parentIndex": 2,
+        "ref": "e4",
+        "kind": "group"
+      },
+      {
+        "index": 4,
+        "type": "android.widget.TextView",
+        "label": "<ACCOUNT_NAME>",
+        "enabled": true,
+        "selected": false,
+        "editable": false,
+        "password": false,
+        "hintShowing": false,
+        "identifier": "android:id/title",
+        "bundleId": "com.android.settings",
+        "rect": {
+          "x": 221,
+          "y": 705,
+          "width": 156,
+          "height": 70
+        },
+        "visibleToUser": true,
+        "depth": 2,
+        "parentIndex": 3,
+        "ref": "e5",
+        "kind": "text"
+      },
+      {
+        "index": 5,
+        "type": "android.widget.TextView",
+        "label": "账号、云服务、会员权益等",
+        "enabled": false,
+        "selected": false,
+        "editable": false,
+        "password": false,
+        "hintShowing": false,
+        "identifier": "android:id/summary",
+        "bundleId": "com.android.settings",
+        "rect": {
+          "x": 221,
+          "y": 775,
+          "width": 516,
+          "height": 58
+        },
+        "visibleToUser": true,
+        "depth": 2,
+        "parentIndex": 3,
+        "ref": "e6",
+        "kind": "text"
+      },
+      {
+        "index": 6,
+        "type": "android.widget.LinearLayout",
+        "enabled": true,
+        "selected": false,
+        "editable": false,
+        "password": false,
+        "hintShowing": false,
+        "bundleId": "com.android.settings",
+        "rect": {
+          "x": 37,
+          "y": 876,
+          "width": 1126,
+          "height": 171
+        },
+        "visibleToUser": true,
+        "hittable": true,
+        "depth": 1,
+        "parentIndex": 2,
+        "ref": "e7",
+        "kind": "group"
+      },
+      {
+        "index": 7,
+        "type": "android.widget.TextView",
+        "label": "我的设备",
+        "enabled": true,
+        "selected": false,
+        "editable": false,
+        "password": false,
+        "hintShowing": false,
+        "identifier": "android:id/title",
+        "bundleId": "com.android.settings",
+        "rect": {
+          "x": 221,
+          "y": 926,
+          "width": 208,
+          "height": 70
+        },
+        "visibleToUser": true,
+        "depth": 2,
+        "parentIndex": 6,
+        "ref": "e8",
+        "kind": "text"
+      },
+      {
+        "index": 8,
+        "type": "android.widget.TextView",
+        "label": "新版本",
+        "enabled": true,
+        "selected": false,
+        "editable": false,
+        "password": false,
+        "hintShowing": false,
+        "identifier": "com.android.settings:id/text_right",
+        "bundleId": "com.android.settings",
+        "rect": {
+          "x": 899,
+          "y": 910,
+          "width": 215,
+          "height": 102
+        },
+        "visibleToUser": true,
+        "hittable": true,
+        "depth": 2,
+        "parentIndex": 6,
+        "ref": "e9",
+        "kind": "text"
+      },
+      {
+        "index": 9,
+        "type": "android.widget.LinearLayout",
+        "enabled": true,
+        "selected": false,
+        "editable": false,
+        "password": false,
+        "hintShowing": false,
+        "bundleId": "com.android.settings",
+        "rect": {
+          "x": 37,
+          "y": 1083,
+          "width": 1126,
+          "height": 171
+        },
+        "visibleToUser": true,
+        "hittable": true,
+        "depth": 1,
+        "parentIndex": 2,
+        "ref": "e10",
+        "kind": "group"
+      },
+      {
+        "index": 10,
+        "type": "android.widget.TextView",
+        "label": "WLAN",
+        "enabled": true,
+        "selected": false,
+        "editable": false,
+        "password": false,
+        "hintShowing": false,
+        "identifier": "android:id/title",
+        "bundleId": "com.android.settings",
+        "rect": {
+          "x": 221,
+          "y": 1133,
+          "width": 156,
+          "height": 70
+        },
+        "visibleToUser": true,
+        "depth": 2,
+        "parentIndex": 9,
+        "ref": "e11",
+        "kind": "text"
+      },
+      {
+        "index": 11,
+        "type": "android.widget.TextView",
+        "label": "<WIFI_NAME>",
+        "enabled": true,
+        "selected": false,
+        "editable": false,
+        "password": false,
+        "hintShowing": false,
+        "identifier": "com.android.settings:id/text_right",
+        "bundleId": "com.android.settings",
+        "rect": {
+          "x": 850,
+          "y": 1139,
+          "width": 209,
+          "height": 58
+        },
+        "visibleToUser": true,
+        "depth": 2,
+        "parentIndex": 9,
+        "ref": "e12",
+        "kind": "text"
+      },
+      {
+        "index": 12,
+        "type": "android.widget.LinearLayout",
+        "enabled": true,
+        "selected": false,
+        "editable": false,
+        "password": false,
+        "hintShowing": false,
+        "bundleId": "com.android.settings",
+        "rect": {
+          "x": 37,
+          "y": 1254,
+          "width": 1126,
+          "height": 171
+        },
+        "visibleToUser": true,
+        "hittable": true,
+        "depth": 1,
+        "parentIndex": 2,
+        "ref": "e13",
+        "kind": "group"
+      },
+      {
+        "index": 13,
+        "type": "android.widget.TextView",
+        "label": "蓝牙",
+        "enabled": true,
+        "selected": false,
+        "editable": false,
+        "password": false,
+        "hintShowing": false,
+        "identifier": "android:id/title",
+        "bundleId": "com.android.settings",
+        "rect": {
+          "x": 221,
+          "y": 1304,
+          "width": 104,
+          "height": 70
+        },
+        "visibleToUser": true,
+        "depth": 2,
+        "parentIndex": 12,
+        "ref": "e14",
+        "kind": "text"
+      },
+      {
+        "index": 14,
+        "type": "android.widget.TextView",
+        "label": "已开启",
+        "enabled": true,
+        "selected": false,
+        "editable": false,
+        "password": false,
+        "hintShowing": false,
+        "identifier": "com.android.settings:id/text_right",
+        "bundleId": "com.android.settings",
+        "rect": {
+          "x": 930,
+          "y": 1310,
+          "width": 129,
+          "height": 58
+        },
+        "visibleToUser": true,
+        "depth": 2,
+        "parentIndex": 12,
+        "ref": "e15",
+        "kind": "text"
+      },
+      {
+        "index": 15,
+        "type": "android.widget.LinearLayout",
+        "enabled": true,
+        "selected": false,
+        "editable": false,
+        "password": false,
+        "hintShowing": false,
+        "bundleId": "com.android.settings",
+        "rect": {
+          "x": 37,
+          "y": 1425,
+          "width": 1126,
+          "height": 171
+        },
+        "visibleToUser": true,
+        "hittable": true,
+        "depth": 1,
+        "parentIndex": 2,
+        "ref": "e16",
+        "kind": "group"
+      },
+      {
+        "index": 16,
+        "type": "android.widget.TextView",
+        "label": "移动网络",
+        "enabled": true,
+        "selected": false,
+        "editable": false,
+        "password": false,
+        "hintShowing": false,
+        "identifier": "android:id/title",
+        "bundleId": "com.android.settings",
+        "rect": {
+          "x": 221,
+          "y": 1475,
+          "width": 208,
+          "height": 70
+        },
+        "visibleToUser": true,
+        "depth": 2,
+        "parentIndex": 15,
+        "ref": "e17",
+        "kind": "text"
+      },
+      {
+        "index": 17,
+        "type": "android.widget.LinearLayout",
+        "enabled": true,
+        "selected": false,
+        "editable": false,
+        "password": false,
+        "hintShowing": false,
+        "bundleId": "com.android.settings",
+        "rect": {
+          "x": 37,
+          "y": 1596,
+          "width": 1126,
+          "height": 171
+        },
+        "visibleToUser": true,
+        "hittable": true,
+        "depth": 1,
+        "parentIndex": 2,
+        "ref": "e18",
+        "kind": "group"
+      },
+      {
+        "index": 18,
+        "type": "android.widget.TextView",
+        "label": "设备互联",
+        "enabled": true,
+        "selected": false,
+        "editable": false,
+        "password": false,
+        "hintShowing": false,
+        "identifier": "android:id/title",
+        "bundleId": "com.android.settings",
+        "rect": {
+          "x": 221,
+          "y": 1646,
+          "width": 208,
+          "height": 70
+        },
+        "visibleToUser": true,
+        "depth": 2,
+        "parentIndex": 17,
+        "ref": "e19",
+        "kind": "text"
+      },
+      {
+        "index": 19,
+        "type": "android.widget.LinearLayout",
+        "enabled": true,
+        "selected": false,
+        "editable": false,
+        "password": false,
+        "hintShowing": false,
+        "bundleId": "com.android.settings",
+        "rect": {
+          "x": 37,
+          "y": 1767,
+          "width": 1126,
+          "height": 171
+        },
+        "visibleToUser": true,
+        "hittable": true,
+        "depth": 1,
+        "parentIndex": 2,
+        "ref": "e20",
+        "kind": "group"
+      },
+      {
+        "index": 20,
+        "type": "android.widget.TextView",
+        "label": "个人热点",
+        "enabled": true,
+        "selected": false,
+        "editable": false,
+        "password": false,
+        "hintShowing": false,
+        "identifier": "android:id/title",
+        "bundleId": "com.android.settings",
+        "rect": {
+          "x": 221,
+          "y": 1817,
+          "width": 208,
+          "height": 70
+        },
+        "visibleToUser": true,
+        "depth": 2,
+        "parentIndex": 19,
+        "ref": "e21",
+        "kind": "text"
+      },
+      {
+        "index": 21,
+        "type": "android.widget.TextView",
+        "label": "已关闭",
+        "enabled": true,
+        "selected": false,
+        "editable": false,
+        "password": false,
+        "hintShowing": false,
+        "identifier": "com.android.settings:id/text_right",
+        "bundleId": "com.android.settings",
+        "rect": {
+          "x": 930,
+          "y": 1823,
+          "width": 129,
+          "height": 58
+        },
+        "visibleToUser": true,
+        "depth": 2,
+        "parentIndex": 19,
+        "ref": "e22",
+        "kind": "text"
+      },
+      {
+        "index": 22,
+        "type": "android.widget.LinearLayout",
+        "enabled": true,
+        "selected": false,
+        "editable": false,
+        "password": false,
+        "hintShowing": false,
+        "bundleId": "com.android.settings",
+        "rect": {
+          "x": 37,
+          "y": 1938,
+          "width": 1126,
+          "height": 171
+        },
+        "visibleToUser": true,
+        "hittable": true,
+        "depth": 1,
+        "parentIndex": 2,
+        "ref": "e23",
+        "kind": "group"
+      },
+      {
+        "index": 23,
+        "type": "android.widget.TextView",
+        "label": "VPN",
+        "enabled": true,
+        "selected": false,
+        "editable": false,
+        "password": false,
+        "hintShowing": false,
+        "identifier": "android:id/title",
+        "bundleId": "com.android.settings",
+        "rect": {
+          "x": 221,
+          "y": 1988,
+          "width": 108,
+          "height": 70
+        },
+        "visibleToUser": true,
+        "depth": 2,
+        "parentIndex": 22,
+        "ref": "e24",
+        "kind": "text"
+      },
+      {
+        "index": 24,
+        "type": "android.widget.LinearLayout",
+        "enabled": true,
+        "selected": false,
+        "editable": false,
+        "password": false,
+        "hintShowing": false,
+        "bundleId": "com.android.settings",
+        "rect": {
+          "x": 37,
+          "y": 2109,
+          "width": 1126,
+          "height": 171
+        },
+        "visibleToUser": true,
+        "hittable": true,
+        "depth": 1,
+        "parentIndex": 2,
+        "ref": "e25",
+        "kind": "group"
+      },
+      {
+        "index": 25,
+        "type": "android.widget.TextView",
+        "label": "更多连接",
+        "enabled": true,
+        "selected": false,
+        "editable": false,
+        "password": false,
+        "hintShowing": false,
+        "identifier": "android:id/title",
+        "bundleId": "com.android.settings",
+        "rect": {
+          "x": 221,
+          "y": 2159,
+          "width": 208,
+          "height": 70
+        },
+        "visibleToUser": true,
+        "depth": 2,
+        "parentIndex": 24,
+        "ref": "e26",
+        "kind": "text"
+      },
+      {
+        "index": 26,
+        "type": "android.widget.LinearLayout",
+        "enabled": true,
+        "selected": false,
+        "editable": false,
+        "password": false,
+        "hintShowing": false,
+        "bundleId": "com.android.settings",
+        "rect": {
+          "x": 37,
+          "y": 2316,
+          "width": 1126,
+          "height": 171
+        },
+        "visibleToUser": true,
+        "hittable": true,
+        "depth": 1,
+        "parentIndex": 2,
+        "ref": "e27",
+        "kind": "group"
+      },
+      {
+        "index": 27,
+        "type": "android.widget.TextView",
+        "label": "小米澎湃AI",
+        "enabled": true,
+        "selected": false,
+        "editable": false,
+        "password": false,
+        "hintShowing": false,
+        "identifier": "android:id/title",
+        "bundleId": "com.android.settings",
+        "rect": {
+          "x": 221,
+          "y": 2366,
+          "width": 262,
+          "height": 70
+        },
+        "visibleToUser": true,
+        "depth": 2,
+        "parentIndex": 26,
+        "ref": "e28",
+        "kind": "text"
+      },
+      {
+        "index": 28,
+        "type": "android.widget.LinearLayout",
+        "enabled": true,
+        "selected": false,
+        "editable": false,
+        "password": false,
+        "hintShowing": false,
+        "bundleId": "com.android.settings",
+        "rect": {
+          "x": 37,
+          "y": 2523,
+          "width": 1126,
+          "height": 147
+        },
+        "visibleToUser": true,
+        "hittable": true,
+        "depth": 1,
+        "parentIndex": 2,
+        "ref": "e29",
+        "kind": "group"
+      },
+      {
+        "index": 29,
+        "type": "android.widget.TextView",
+        "label": "系统个性化",
+        "enabled": true,
+        "selected": false,
+        "editable": false,
+        "password": false,
+        "hintShowing": false,
+        "identifier": "android:id/title",
+        "bundleId": "com.android.settings",
+        "rect": {
+          "x": 221,
+          "y": 2573,
+          "width": 260,
+          "height": 70
+        },
+        "visibleToUser": true,
+        "depth": 2,
+        "parentIndex": 28,
+        "ref": "e30",
+        "kind": "text"
+      },
+      {
+        "index": 30,
+        "type": "android.widget.FrameLayout",
+        "enabled": true,
+        "selected": false,
+        "editable": false,
+        "password": false,
+        "hintShowing": false,
+        "identifier": "com.android.settings:id/action_bar_container",
+        "bundleId": "com.android.settings",
+        "rect": {
+          "x": 0,
+          "y": 134,
+          "width": 1200,
+          "height": 344
+        },
+        "visibleToUser": true,
+        "hittable": true,
+        "depth": 0,
+        "ref": "e31",
+        "kind": "group"
+      },
+      {
+        "index": 31,
+        "type": "android.widget.TextView",
+        "label": "设置",
+        "enabled": true,
+        "selected": false,
+        "editable": false,
+        "password": false,
+        "hintShowing": false,
+        "identifier": "com.android.settings:id/action_bar_title_expand",
+        "bundleId": "com.android.settings",
+        "rect": {
+          "x": 79,
+          "y": 317,
+          "width": 196,
+          "height": 131
+        },
+        "visibleToUser": true,
+        "hittable": true,
+        "depth": 1,
+        "parentIndex": 30,
+        "ref": "e32",
+        "kind": "text"
+      }
+    ],
+    "truncated": false,
+    "appName": "com.android.settings",
+    "appBundleId": "com.android.settings",
+    "visibility": {
+      "partial": true,
+      "visibleNodeCount": 32,
+      "totalNodeCount": 32,
+      "reasons": [
+        "scroll-hidden-below"
+      ]
     },
-    "details": {
-      "stdout": "Performing Streamed Install",
-      "stderr": "adb: failed to install <HOME>/.aru-agentdevice/node_modules/agent-device/android/snapshot-helper/dist/agent-device-android-snapshot-helper-0.21.37.apk: Failure [INSTALL_FAILED_USER_RESTRICTED: Install canceled by user]",
-      "exitCode": 1,
-      "processExitError": true,
-      "packageName": "com.callstack.agentdevice.snapshothelper",
-      "versionCode": 21037,
-      "adbFailure": "install_failed",
-      "androidSnapshotHelperInstallFailure": true,
-      "androidSnapshotHelperFailureReason": "Failed to install Android snapshot helper: failed to install <HOME>/.aru-agentdevice/node_modules/agent-device/android/snapshot-helper/dist/agent-device-android-snapshot-helper-0.21.37.apk: Failure [INSTALL_FAILED_USER_RESTRICTED: ...: adb: failed to install <HOME>/.aru-agentdevice/node_modules/agent-device/android/snapshot-helper/dist/agent-device-android-sna...<truncated>",
-      "dispatched": "no"
-    }
+    "keyboard": {
+      "kind": "absent",
+      "treeBound": true
+    },
+    "viewport": {
+      "width": 1200,
+      "height": 2670
+    },
+    "androidSnapshot": {
+      "backend": "android-helper",
+      "pixelDensity": 3,
+      "helperVersion": "0.21.37",
+      "helperApiVersion": "2",
+      "helperTransport": "persistent-session",
+      "helperSessionReused": false,
+      "installReason": "current",
+      "waitForIdleTimeoutMs": 500,
+      "waitForIdleQuietMs": 100,
+      "timeoutMs": 2000,
+      "maxDepth": 128,
+      "maxNodes": 5000,
+      "rootPresent": true,
+      "cacheInvalidated": true,
+      "captureMode": "interactive-windows",
+      "windowCount": 5,
+      "missingRootWindowTypes": [],
+      "nodeCount": 185,
+      "helperTruncated": false,
+      "elapsedMs": 236
+    },
+    "snapshotQuality": {
+      "state": "healthy",
+      "backend": "android-helper"
+    },
+    "snapshotQualityNotes": [
+      {
+        "code": "regular-geometry-clipped",
+        "clippedNodeCount": 1,
+        "droppedNodeCount": 0
+      }
+    ],
+    "snapshotDiagnostics": {
+      "stats": {
+        "count": 1,
+        "p50Ms": 884,
+        "p95Ms": 884,
+        "maxMs": 884,
+        "slowThresholdMs": 1500,
+        "platform": "android",
+        "backends": {
+          "android-uiautomator": 1
+        }
+      }
+    },
+    "refsGeneration": 638987
   }
 }
