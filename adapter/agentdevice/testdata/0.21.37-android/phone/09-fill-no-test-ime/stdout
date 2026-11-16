@@ -8,19 +8,19 @@
     "delayMs": 0,
     "referenceWidth": 1200,
     "referenceHeight": 2670,
-    "targetKind": "ref",
-    "ref": "e24",
-    "refLabel": "Probe",
+    "targetKind": "selector",
+    "selector": "id=\"android:id/input\" editable=true",
     "selectorChain": [
       "id=\"android:id/input\"",
-      "role=\"edittext\" label=\"Probe\" editable=true",
-      "label=\"Probe\" editable=true",
-      "value=\"Probe\" editable=true"
+      "role=\"edittext\" label=\"Aru Probe\" editable=true",
+      "label=\"Aru Probe\" editable=true",
+      "value=\"Aru Probe\" editable=true"
     ],
+    "refLabel": "Aru Probe",
     "resolution": {
-      "source": "ref",
+      "source": "runtime",
       "phase": "pre-action",
-      "kind": "exact"
+      "kind": "unique"
     }
   }
 }
