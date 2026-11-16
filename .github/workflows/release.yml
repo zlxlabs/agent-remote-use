@@ -30,6 +30,9 @@ jobs:
           fi
           version="${RELEASE_TAG#v}"
           make dist VERSION="$version"
+          packaging/render_formula.sh "$version" dist/SHA256SUMS > dist/aru.rb
+          cp packaging/install.sh dist/install.sh
+          cp packaging/install.ps1 dist/install.ps1
 
       - name: Publish release assets
         env:
@@ -45,6 +48,7 @@ jobs:
           gh release create "$RELEASE_TAG" \
             dist/* \
             packaging/windows/install-node.ps1 \
+            packaging/upstream.lock.json \
             packaging/macos/aru-node.zsh \
             packaging/macos/com.zlxlabs.aru-node.plist \
             packaging/macos/com.zlxlabs.aru-gateway.plist \
