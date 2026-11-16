@@ -107,8 +107,8 @@ func TestReadyFrameDoesNotClearQuarantined(t *testing.T) {
 	if err := h.g.writeQuarantined("mac1", "echo", quarantineReclaimFailed, "lse_q", "boom", false); err != nil {
 		t.Fatal(err)
 	}
-	h.g.noteReadinessSeq("mac1", "echo", 1)
-	h.g.applyResourceReadiness("mac1", []proto.ResourceReadiness{{
+	h.g.noteReadinessSeq("mac1", "", "echo", 1)
+	h.g.applyResourceReadiness("mac1", "", []proto.ResourceReadiness{{
 		Resource: "echo", Ready: true, Seq: 4,
 	}})
 	state, _, _ := readResourceRow(t, h, "mac1", "echo")
@@ -126,12 +126,12 @@ func TestReadyFrameRestoresToolUnavailable(t *testing.T) {
 	if err := h.g.writeToolUnavailable("mac1", "echo", "daemon down"); err != nil {
 		t.Fatal(err)
 	}
-	h.g.noteReadinessSeq("mac1", "echo", 2)
+	h.g.noteReadinessSeq("mac1", "", "echo", 2)
 	raw := h.do(t, a, "POST", "/v1/leases", map[string]any{"device": "mac1", "resource": "echo"}, http.StatusServiceUnavailable)
 	if got := errCode(t, raw); got != proto.DEVICE_UNAVAILABLE {
 		t.Fatalf("blocked acquire error=%s want %s", got, proto.DEVICE_UNAVAILABLE)
 	}
-	h.g.applyResourceReadiness("mac1", []proto.ResourceReadiness{{
+	h.g.applyResourceReadiness("mac1", "", []proto.ResourceReadiness{{
 		Resource: "echo", Ready: true, Seq: 3,
 	}})
 	state, _, _ := readResourceRow(t, h, "mac1", "echo")
@@ -157,7 +157,7 @@ func TestStaleReadinessDoesNotOverrideReclaim(t *testing.T) {
 			FailedStep: proto.ReclaimStepHealth, Reason: "timeout", Seq: 8,
 		}},
 	})
-	h.g.applyResourceReadiness("mac1", []proto.ResourceReadiness{{
+	h.g.applyResourceReadiness("mac1", "", []proto.ResourceReadiness{{
 		Resource: "echo", Ready: true, Seq: 5,
 	}})
 	state, _, _ := readResourceRow(t, h, "mac1", "echo")
@@ -211,7 +211,7 @@ func TestDeviceStatusWSAppliesResourceReadiness(t *testing.T) {
 	if err := h.g.writeToolUnavailable("mac1", "echo", "daemon down"); err != nil {
 		t.Fatal(err)
 	}
-	h.g.noteReadinessSeq("mac1", "echo", 1)
+	h.g.noteReadinessSeq("mac1", "", "echo", 1)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	header := http.Header{"Authorization": []string{"Bearer " + nodeTok}}
@@ -280,13 +280,108 @@ func TestRevalidateProvenUnreadyWritesToolUnavailable(t *testing.T) {
 	}
 }
 
+func TestNewBootReadyFrameRestoresAfterHighSeq(t *testing.T) {
+	h := startGateway(t)
+	nodeTok := h.addDevice(t, "mac1")
+	if err := h.g.writeToolUnavailable("mac1", "echo", "daemon down"); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	header := http.Header{"Authorization": []string{"Bearer " + nodeTok}}
+	wsURL := "ws://" + strings.TrimPrefix(h.url, "http://") + "/v1/node/ws"
+	conn1, _, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{HTTPHeader: header})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hello1, err := json.Marshal(proto.WSMessage{
+		Type: "hello", ProtocolVersion: proto.ProtocolVersion, Device: "mac1", BootID: "boot_old",
+		ResourceAdapters: map[string]string{"echo": "echo"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := conn1.Write(ctx, websocket.MessageText, hello1); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := conn1.Read(ctx); err != nil {
+		t.Fatal(err)
+	}
+	st1, err := json.Marshal(proto.WSMessage{
+		Type: proto.WSDeviceStatus, Status: proto.DeviceOnline,
+		ResourceReadiness: []proto.ResourceReadiness{{Resource: "echo", Ready: false, Seq: 50, Reason: "old"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := conn1.Write(ctx, websocket.MessageText, st1); err != nil {
+		t.Fatal(err)
+	}
+	_ = conn1.Close(websocket.StatusNormalClosure, "")
+	conn2, _, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{HTTPHeader: header})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn2.Close(websocket.StatusNormalClosure, "")
+	hello2, err := json.Marshal(proto.WSMessage{
+		Type: "hello", ProtocolVersion: proto.ProtocolVersion, Device: "mac1", BootID: "boot_new",
+		ResourceAdapters: map[string]string{"echo": "echo"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := conn2.Write(ctx, websocket.MessageText, hello2); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := conn2.Read(ctx); err != nil {
+		t.Fatal(err)
+	}
+	st2, err := json.Marshal(proto.WSMessage{
+		Type: proto.WSDeviceStatus, Status: proto.DeviceOnline,
+		ResourceReadiness: []proto.ResourceReadiness{{Resource: "echo", Ready: true, Seq: 1}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := conn2.Write(ctx, websocket.MessageText, st2); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		state, _, _ := readResourceRow(t, h, "mac1", "echo")
+		if state == lease.StateAvailable {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	state, _, _ := readResourceRow(t, h, "mac1", "echo")
+	t.Fatalf("after new boot seq=1 ready state=%q want available", state)
+}
+
+func TestLockedDeviceDoesNotWriteDesktopToolUnavailable(t *testing.T) {
+	h := startGateway(t)
+	h.addDevice(t, "mac1")
+	setOnline(t, h, "mac1")
+	h.declareResources(t, "mac1", "desktop:agent-desktop")
+	if err := h.g.applyDeviceStatus("mac1", proto.DeviceLocked, "screen locked", false); err != nil {
+		t.Fatal(err)
+	}
+	h.g.applyResourceReadiness("mac1", "boot_lock", []proto.ResourceReadiness{{
+		Resource: "echo", Ready: true, Seq: 1,
+	}})
+	state, _, _ := readResourceRow(t, h, "mac1", "desktop:agent-desktop")
+	if state == lease.StateToolUnavail {
+		t.Fatalf("locked desktop state=%q, must not be tool_unavailable", state)
+	}
+}
+
 func TestReadyFrameDoesNotClearDraining(t *testing.T) {
 	h := startGateway(t)
 	h.addDevice(t, "mac1")
 	if err := h.g.setResourceState("mac1", "echo", lease.StateDraining); err != nil {
 		t.Fatal(err)
 	}
-	h.g.applyResourceReadiness("mac1", []proto.ResourceReadiness{{
+	h.g.applyResourceReadiness("mac1", "", []proto.ResourceReadiness{{
 		Resource: "echo", Ready: true, Seq: 1,
 	}})
 	state, _, _ := readResourceRow(t, h, "mac1", "echo")

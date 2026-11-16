@@ -77,6 +77,9 @@ func TestStatusMessageCarriesResourceReadiness(t *testing.T) {
 	if msg.Type != proto.WSDeviceStatus {
 		t.Fatalf("type=%s", msg.Type)
 	}
+	if msg.BootID == "" {
+		t.Fatal("status missing boot_id")
+	}
 	found := false
 	for _, item := range msg.ResourceReadiness {
 		if item.Resource == "echo" {

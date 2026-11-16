@@ -184,19 +184,24 @@ func (n *Node) resourceHealth(resource string) error {
 	return nil
 }
 
-func (n *Node) collectReadiness(seq int64, snap StatusSnap) []proto.ResourceReadiness {
+// periodicReadyResource 报告该资源能否在设备状态周期里调用 Health()。
+// 桌面由设备级 Probe 管辖；WebBridge Health 会 Start 进程；cua/ego 每次
+// 拉起 --version，周期里都不探，只在回收 healthCheck 时探。
+func periodicReadyResource(resource string) bool {
+	if resource == lease.ResourceDesktop || lease.IsBrowser(resource) || resource == "desktop:cua" {
+		return false
+	}
+	return true
+}
+
+func (n *Node) collectReadiness(seq int64) []proto.ResourceReadiness {
 	names := n.invokerNames()
 	out := make([]proto.ResourceReadiness, 0, len(names))
 	for _, resource := range names {
-		item := proto.ResourceReadiness{Resource: resource, Ready: true, Seq: seq}
-		if resource == lease.ResourceDesktop {
-			if snap.DesktopOnly {
-				item.Ready = false
-				item.Reason = snap.Reason
-			}
-			out = append(out, item)
+		if !periodicReadyResource(resource) {
 			continue
 		}
+		item := proto.ResourceReadiness{Resource: resource, Ready: true, Seq: seq}
 		if err := n.resourceHealth(resource); err != nil {
 			item.Ready = false
 			if pe, ok := err.(*proto.Error); ok && pe.Message != "" {
@@ -219,7 +224,8 @@ func (n *Node) statusMessage() proto.WSMessage {
 		Status:            r.Status,
 		Reason:            r.Reason,
 		DesktopOnly:       r.DesktopOnly,
-		ResourceReadiness: n.collectReadiness(seq, r),
+		BootID:            n.bootID,
+		ResourceReadiness: n.collectReadiness(seq),
 	}
 }
 
