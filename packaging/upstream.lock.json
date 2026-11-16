@@ -1,0 +1,9 @@
+{
+  "version": "1.0.2",
+  "platforms": {
+    "darwin-arm64": {"url": "https://github.com/vercel-labs/agent-desktop/releases/download/v1.0.2/agent-desktop-v1.0.2-aarch64-apple-darwin.tar.gz", "sha256": "7bee385196d7b478de80cf05ca4304aaa38f0eba593b3406ad3c247c1773be19", "archive": "tar.gz", "binary": "agent-desktop"},
+    "darwin-amd64": {"url": "https://github.com/vercel-labs/agent-desktop/releases/download/v1.0.2/agent-desktop-v1.0.2-x86_64-apple-darwin.tar.gz", "sha256": "8edda6df17eafc042395502a823dbb8415bc8ac14835a6731e4d8becc9cb4121", "archive": "tar.gz", "binary": "agent-desktop"},
+    "windows-arm64": {"url": "https://github.com/vercel-labs/agent-desktop/releases/download/v1.0.2/agent-desktop-v1.0.2-aarch64-pc-windows-msvc.tar.gz", "sha256": "a0ecd6e17e60a0bcfbb45533a72f2d3a7a73508769588273ef08b0477d2b9687", "archive": "tar.gz", "binary": "agent-desktop.exe"},
+    "windows-amd64": {"url": "https://github.com/vercel-labs/agent-desktop/releases/download/v1.0.2/agent-desktop-v1.0.2-x86_64-pc-windows-msvc.tar.gz", "sha256": "2186c76e7df197c0e67365e45d36d869f74714c56bb8a73817e2a66f3e18e222", "archive": "tar.gz", "binary": "agent-desktop.exe"}
+  }
+}
