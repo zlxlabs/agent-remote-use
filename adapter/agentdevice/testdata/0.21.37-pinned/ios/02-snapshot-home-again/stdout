@@ -1,0 +1,386 @@
+{
+  "success": true,
+  "data": {
+    "nodes": [
+      {
+        "index": 0,
+        "type": "Other",
+        "role": "PreferencesAppController",
+        "subrole": "UIApplication",
+        "label": "设置",
+        "rect": {
+          "x": 0,
+          "y": 0,
+          "width": 393,
+          "height": 852
+        },
+        "enabled": true,
+        "depth": 0,
+        "pid": 84332,
+        "hittable": false,
+        "ref": "e1",
+        "kind": "other"
+      },
+      {
+        "index": 1,
+        "parentIndex": 0,
+        "type": "NavigationBar",
+        "role": "UINavigationBar",
+        "identifier": "设置",
+        "rect": {
+          "x": 0,
+          "y": 53.66666666666666,
+          "width": 393,
+          "height": 96
+        },
+        "enabled": true,
+        "depth": 1,
+        "pid": 84332,
+        "hittable": true,
+        "ref": "e2",
+        "kind": "navigation-bar"
+      },
+      {
+        "index": 2,
+        "parentIndex": 0,
+        "type": "Table",
+        "role": "UITableView",
+        "rect": {
+          "x": 0,
+          "y": 0,
+          "width": 393,
+          "height": 852
+        },
+        "enabled": true,
+        "depth": 1,
+        "pid": 84332,
+        "hittable": true,
+        "hiddenContentBelow": true,
+        "ref": "e3",
+        "kind": "table"
+      },
+      {
+        "index": 3,
+        "parentIndex": 2,
+        "type": "Cell",
+        "role": "UITableViewCellAccessibilityElement",
+        "subrole": "UIAccessibilityElement",
+        "identifier": "APPLE_ACCOUNT",
+        "rect": {
+          "x": 16,
+          "y": 167.33333269755045,
+          "width": 361,
+          "height": 70.33333587646484
+        },
+        "enabled": true,
+        "depth": 2,
+        "pid": 84332,
+        "hittable": true,
+        "label": "登录iPhone",
+        "ref": "e4",
+        "kind": "cell"
+      },
+      {
+        "index": 4,
+        "parentIndex": 3,
+        "type": "Image",
+        "role": "_UIListContentImageView",
+        "label": "账户",
+        "rect": {
+          "x": 30.666666666666664,
+          "y": 167.33333269755045,
+          "width": 70.66666666666666,
+          "height": 70.33333333333334
+        },
+        "enabled": true,
+        "depth": 3,
+        "pid": 84332,
+        "hittable": true,
+        "ref": "e5",
+        "kind": "image"
+      },
+      {
+        "index": 5,
+        "parentIndex": 3,
+        "type": "StaticText",
+        "role": "UILabel",
+        "label": "设置iCloud、App Store等。",
+        "rect": {
+          "x": 112,
+          "y": 204.9999993642171,
+          "width": 161.33333333333331,
+          "height": 15.666666666666686
+        },
+        "enabled": true,
+        "depth": 3,
+        "pid": 84332,
+        "hittable": true,
+        "ref": "e6",
+        "kind": "text"
+      },
+      {
+        "index": 6,
+        "parentIndex": 2,
+        "type": "Switch",
+        "role": "UISwitch",
+        "label": "VPN",
+        "value": "0",
+        "rect": {
+          "x": 306,
+          "y": 244.6666685740153,
+          "width": 51,
+          "height": 30.99999999999997
+        },
+        "enabled": true,
+        "depth": 3,
+        "checked": false,
+        "pid": 84332,
+        "hittable": true,
+        "ref": "e7",
+        "kind": "switch"
+      },
+      {
+        "index": 7,
+        "parentIndex": 2,
+        "type": "Cell",
+        "role": "UITableViewCellAccessibilityElement",
+        "subrole": "UIAccessibilityElement",
+        "label": "屏幕使用时间",
+        "rect": {
+          "x": 16,
+          "y": 317.6666685740153,
+          "width": 361,
+          "height": 45
+        },
+        "enabled": true,
+        "depth": 2,
+        "pid": 84332,
+        "hittable": true,
+        "ref": "e8",
+        "kind": "cell"
+      },
+      {
+        "index": 8,
+        "parentIndex": 2,
+        "type": "Cell",
+        "role": "UITableViewCellAccessibilityElement",
+        "subrole": "UIAccessibilityElement",
+        "label": "通用",
+        "rect": {
+          "x": 16,
+          "y": 397.6666685740153,
+          "width": 361,
+          "height": 44.99999999999994
+        },
+        "enabled": true,
+        "depth": 2,
+        "pid": 84332,
+        "hittable": true,
+        "ref": "e9",
+        "kind": "cell"
+      },
+      {
+        "index": 9,
+        "parentIndex": 2,
+        "type": "Cell",
+        "role": "UITableViewCellAccessibilityElement",
+        "subrole": "UIAccessibilityElement",
+        "label": "辅助功能",
+        "rect": {
+          "x": 16,
+          "y": 442.66666857401526,
+          "width": 361,
+          "height": 45
+        },
+        "enabled": true,
+        "depth": 2,
+        "pid": 84332,
+        "hittable": true,
+        "ref": "e10",
+        "kind": "cell"
+      },
+      {
+        "index": 10,
+        "parentIndex": 2,
+        "type": "Cell",
+        "role": "UITableViewCellAccessibilityElement",
+        "subrole": "UIAccessibilityElement",
+        "identifier": "Privacy",
+        "rect": {
+          "x": 16,
+          "y": 487.66666857401526,
+          "width": 361,
+          "height": 44.34993362426758
+        },
+        "enabled": true,
+        "depth": 2,
+        "pid": 84332,
+        "hittable": true,
+        "label": "隐私与安全性",
+        "ref": "e11",
+        "kind": "cell"
+      },
+      {
+        "index": 11,
+        "parentIndex": 2,
+        "type": "Cell",
+        "role": "UITableViewCellAccessibilityElement",
+        "subrole": "UIAccessibilityElement",
+        "label": "密码",
+        "rect": {
+          "x": 16,
+          "y": 567.016602198283,
+          "width": 361,
+          "height": 45
+        },
+        "enabled": true,
+        "depth": 2,
+        "pid": 84332,
+        "hittable": true,
+        "ref": "e12",
+        "kind": "cell"
+      },
+      {
+        "index": 12,
+        "parentIndex": 2,
+        "type": "Cell",
+        "role": "UITableViewCellAccessibilityElement",
+        "subrole": "UIAccessibilityElement",
+        "label": "Safari浏览器",
+        "rect": {
+          "x": 16,
+          "y": 647.016602198283,
+          "width": 361,
+          "height": 44.999999999999886
+        },
+        "enabled": true,
+        "depth": 2,
+        "pid": 84332,
+        "hittable": true,
+        "ref": "e13",
+        "kind": "cell"
+      },
+      {
+        "index": 13,
+        "parentIndex": 2,
+        "type": "Cell",
+        "role": "UITableViewCellAccessibilityElement",
+        "subrole": "UIAccessibilityElement",
+        "label": "新闻",
+        "rect": {
+          "x": 16,
+          "y": 692.0166021982828,
+          "width": 361,
+          "height": 45
+        },
+        "enabled": true,
+        "depth": 2,
+        "pid": 84332,
+        "hittable": true,
+        "ref": "e14",
+        "kind": "cell"
+      },
+      {
+        "index": 14,
+        "parentIndex": 2,
+        "type": "Cell",
+        "role": "UITableViewCellAccessibilityElement",
+        "subrole": "UIAccessibilityElement",
+        "label": "翻译",
+        "rect": {
+          "x": 16,
+          "y": 737.0166021982828,
+          "width": 361,
+          "height": 45
+        },
+        "enabled": true,
+        "depth": 2,
+        "pid": 84332,
+        "hittable": true,
+        "ref": "e15",
+        "kind": "cell"
+      },
+      {
+        "index": 15,
+        "parentIndex": 2,
+        "type": "Cell",
+        "role": "UITableViewCellAccessibilityElement",
+        "subrole": "UIAccessibilityElement",
+        "label": "地图",
+        "rect": {
+          "x": 16,
+          "y": 782.0166021982828,
+          "width": 361,
+          "height": 45
+        },
+        "enabled": true,
+        "depth": 2,
+        "pid": 84332,
+        "hittable": true,
+        "ref": "e16",
+        "kind": "cell"
+      },
+      {
+        "index": 16,
+        "parentIndex": 2,
+        "type": "Cell",
+        "role": "UITableViewCellAccessibilityElement",
+        "subrole": "UIAccessibilityElement",
+        "label": "快捷指令",
+        "rect": {
+          "x": 16,
+          "y": 827.0166021982828,
+          "width": 361,
+          "height": 24.98339780171716
+        },
+        "enabled": true,
+        "depth": 2,
+        "pid": 84332,
+        "hittable": true,
+        "ref": "e17",
+        "kind": "cell"
+      }
+    ],
+    "truncated": false,
+    "appName": "com.apple.Preferences",
+    "appBundleId": "com.apple.Preferences",
+    "visibility": {
+      "partial": true,
+      "visibleNodeCount": 17,
+      "totalNodeCount": 17,
+      "reasons": [
+        "scroll-hidden-below"
+      ]
+    },
+    "keyboard": {
+      "kind": "absent",
+      "treeBound": true
+    },
+    "viewport": {
+      "width": 393,
+      "height": 852
+    },
+    "presentedSurface": "absent",
+    "snapshotQualityNotes": [
+      {
+        "code": "regular-geometry-clipped",
+        "clippedNodeCount": 4,
+        "droppedNodeCount": 28
+      }
+    ],
+    "snapshotDiagnostics": {
+      "stats": {
+        "count": 2,
+        "p50Ms": 68,
+        "p95Ms": 86,
+        "maxMs": 86,
+        "slowThresholdMs": 1500,
+        "platform": "ios",
+        "backends": {
+          "simulator-ax-bridge": 2
+        }
+      }
+    },
+    "refsGeneration": 163664
+  }
+}

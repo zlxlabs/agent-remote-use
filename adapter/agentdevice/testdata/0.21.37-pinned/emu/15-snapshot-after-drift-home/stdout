@@ -1,0 +1,418 @@
+{
+  "success": true,
+  "data": {
+    "nodes": [
+      {
+        "index": 0,
+        "type": "android.widget.ScrollView",
+        "enabled": true,
+        "selected": false,
+        "editable": false,
+        "password": false,
+        "hintShowing": false,
+        "identifier": "com.google.android.apps.nexuslauncher:id/workspace",
+        "bundleId": "com.google.android.apps.nexuslauncher",
+        "rect": {
+          "x": 0,
+          "y": 136,
+          "width": 1080,
+          "height": 2264
+        },
+        "visibleToUser": true,
+        "depth": 0,
+        "ref": "e1",
+        "kind": "scroll-area"
+      },
+      {
+        "index": 1,
+        "type": "androidx.viewpager.widget.ViewPager",
+        "label": "At a glance",
+        "enabled": true,
+        "selected": false,
+        "roleDescription": "View",
+        "editable": false,
+        "password": false,
+        "hintShowing": false,
+        "identifier": "com.google.android.apps.nexuslauncher:id/smartspace_card_pager",
+        "bundleId": "com.google.android.apps.nexuslauncher",
+        "rect": {
+          "x": 67,
+          "y": 167,
+          "width": 946,
+          "height": 271
+        },
+        "visibleToUser": true,
+        "hittable": true,
+        "depth": 1,
+        "parentIndex": 0,
+        "ref": "e2",
+        "kind": "viewpager"
+      },
+      {
+        "index": 2,
+        "type": "android.view.ViewGroup",
+        "enabled": true,
+        "selected": false,
+        "roleDescription": " ",
+        "editable": false,
+        "password": false,
+        "hintShowing": false,
+        "identifier": "com.google.android.apps.nexuslauncher:id/base_template_card_with_date",
+        "bundleId": "com.google.android.apps.nexuslauncher",
+        "rect": {
+          "x": 67,
+          "y": 167,
+          "width": 946,
+          "height": 271
+        },
+        "visibleToUser": true,
+        "hittable": true,
+        "depth": 2,
+        "parentIndex": 1,
+        "ref": "e3",
+        "kind": "group"
+      },
+      {
+        "index": 3,
+        "type": "android.widget.TextView",
+        "label": "Mon, Nov 16",
+        "enabled": true,
+        "selected": false,
+        "editable": false,
+        "password": false,
+        "hintShowing": false,
+        "identifier": "com.google.android.apps.nexuslauncher:id/date",
+        "bundleId": "com.google.android.apps.nexuslauncher",
+        "rect": {
+          "x": 83,
+          "y": 272,
+          "width": 293,
+          "height": 62
+        },
+        "visibleToUser": true,
+        "hittable": true,
+        "depth": 3,
+        "parentIndex": 2,
+        "ref": "e4",
+        "kind": "text"
+      },
+      {
+        "index": 4,
+        "type": "android.widget.TextView",
+        "label": "Gmail",
+        "enabled": true,
+        "selected": false,
+        "editable": false,
+        "password": false,
+        "hintShowing": false,
+        "bundleId": "com.google.android.apps.nexuslauncher",
+        "rect": {
+          "x": 314,
+          "y": 1419,
+          "width": 205,
+          "height": 271
+        },
+        "visibleToUser": true,
+        "hittable": true,
+        "depth": 1,
+        "parentIndex": 0,
+        "ref": "e5",
+        "kind": "text"
+      },
+      {
+        "index": 5,
+        "type": "android.widget.TextView",
+        "label": "Photos",
+        "enabled": true,
+        "selected": false,
+        "editable": false,
+        "password": false,
+        "hintShowing": false,
+        "bundleId": "com.google.android.apps.nexuslauncher",
+        "rect": {
+          "x": 561,
+          "y": 1419,
+          "width": 205,
+          "height": 271
+        },
+        "visibleToUser": true,
+        "hittable": true,
+        "depth": 1,
+        "parentIndex": 0,
+        "ref": "e6",
+        "kind": "text"
+      },
+      {
+        "index": 6,
+        "type": "android.widget.TextView",
+        "label": "YouTube",
+        "enabled": true,
+        "selected": false,
+        "editable": false,
+        "password": false,
+        "hintShowing": false,
+        "bundleId": "com.google.android.apps.nexuslauncher",
+        "rect": {
+          "x": 808,
+          "y": 1419,
+          "width": 205,
+          "height": 271
+        },
+        "visibleToUser": true,
+        "hittable": true,
+        "depth": 1,
+        "parentIndex": 0,
+        "ref": "e7",
+        "kind": "text"
+      },
+      {
+        "index": 7,
+        "type": "android.widget.TextView",
+        "label": "Phone",
+        "enabled": true,
+        "selected": false,
+        "editable": false,
+        "password": false,
+        "hintShowing": false,
+        "bundleId": "com.google.android.apps.nexuslauncher",
+        "rect": {
+          "x": 83,
+          "y": 1873,
+          "width": 173,
+          "height": 195
+        },
+        "visibleToUser": true,
+        "hittable": true,
+        "depth": 0,
+        "ref": "e8",
+        "kind": "text"
+      },
+      {
+        "index": 8,
+        "type": "android.widget.TextView",
+        "label": "Messages",
+        "enabled": true,
+        "selected": false,
+        "editable": false,
+        "password": false,
+        "hintShowing": false,
+        "bundleId": "com.google.android.apps.nexuslauncher",
+        "rect": {
+          "x": 330,
+          "y": 1873,
+          "width": 173,
+          "height": 195
+        },
+        "visibleToUser": true,
+        "hittable": true,
+        "depth": 0,
+        "ref": "e9",
+        "kind": "text"
+      },
+      {
+        "index": 9,
+        "type": "android.widget.TextView",
+        "label": "Chrome",
+        "enabled": true,
+        "selected": false,
+        "editable": false,
+        "password": false,
+        "hintShowing": false,
+        "bundleId": "com.google.android.apps.nexuslauncher",
+        "rect": {
+          "x": 577,
+          "y": 1873,
+          "width": 173,
+          "height": 195
+        },
+        "visibleToUser": true,
+        "hittable": true,
+        "depth": 0,
+        "ref": "e10",
+        "kind": "text"
+      },
+      {
+        "index": 10,
+        "type": "android.widget.TextView",
+        "label": "Gmail",
+        "contentDescription": "Predicted app: Gmail",
+        "enabled": true,
+        "selected": false,
+        "editable": false,
+        "password": false,
+        "hintShowing": false,
+        "bundleId": "com.google.android.apps.nexuslauncher",
+        "rect": {
+          "x": 824,
+          "y": 1873,
+          "width": 173,
+          "height": 195
+        },
+        "visibleToUser": true,
+        "hittable": true,
+        "depth": 0,
+        "ref": "e11",
+        "kind": "text"
+      },
+      {
+        "index": 11,
+        "type": "android.widget.FrameLayout",
+        "label": "Google search",
+        "enabled": true,
+        "selected": false,
+        "editable": false,
+        "password": false,
+        "hintShowing": false,
+        "identifier": "com.google.android.apps.nexuslauncher:id/search_container_hotseat",
+        "bundleId": "com.google.android.apps.nexuslauncher",
+        "rect": {
+          "x": 90,
+          "y": 2125,
+          "width": 900,
+          "height": 165
+        },
+        "visibleToUser": true,
+        "hittable": true,
+        "depth": 0,
+        "ref": "e12",
+        "kind": "group"
+      },
+      {
+        "index": 12,
+        "type": "android.widget.ImageView",
+        "label": "Google app",
+        "enabled": true,
+        "selected": false,
+        "editable": false,
+        "password": false,
+        "hintShowing": false,
+        "identifier": "com.google.android.apps.nexuslauncher:id/g_icon",
+        "bundleId": "com.google.android.apps.nexuslauncher",
+        "rect": {
+          "x": 101,
+          "y": 2144,
+          "width": 126,
+          "height": 126
+        },
+        "visibleToUser": true,
+        "hittable": true,
+        "depth": 1,
+        "parentIndex": 11,
+        "ref": "e13",
+        "kind": "image"
+      },
+      {
+        "index": 13,
+        "type": "android.widget.ImageView",
+        "label": "Voice search",
+        "enabled": true,
+        "selected": false,
+        "editable": false,
+        "password": false,
+        "hintShowing": false,
+        "identifier": "com.google.android.apps.nexuslauncher:id/mic_icon",
+        "bundleId": "com.google.android.apps.nexuslauncher",
+        "rect": {
+          "x": 727,
+          "y": 2125,
+          "width": 126,
+          "height": 165
+        },
+        "visibleToUser": true,
+        "hittable": true,
+        "depth": 1,
+        "parentIndex": 11,
+        "ref": "e14",
+        "kind": "image"
+      },
+      {
+        "index": 14,
+        "type": "android.widget.ImageButton",
+        "label": "Google Lens",
+        "enabled": true,
+        "selected": false,
+        "editable": false,
+        "password": false,
+        "hintShowing": false,
+        "identifier": "com.google.android.apps.nexuslauncher:id/lens_icon",
+        "bundleId": "com.google.android.apps.nexuslauncher",
+        "rect": {
+          "x": 853,
+          "y": 2125,
+          "width": 126,
+          "height": 165
+        },
+        "visibleToUser": true,
+        "hittable": true,
+        "depth": 1,
+        "parentIndex": 11,
+        "ref": "e15",
+        "kind": "button"
+      }
+    ],
+    "truncated": false,
+    "appName": "com.android.settings",
+    "appBundleId": "com.android.settings",
+    "visibility": {
+      "partial": false,
+      "visibleNodeCount": 15,
+      "totalNodeCount": 15,
+      "reasons": []
+    },
+    "keyboard": {
+      "kind": "absent",
+      "treeBound": true
+    },
+    "viewport": {
+      "width": 1080,
+      "height": 2400
+    },
+    "androidSnapshot": {
+      "backend": "android-helper",
+      "pixelDensity": 2.625,
+      "helperVersion": "0.21.37",
+      "helperApiVersion": "2",
+      "helperTransport": "persistent-session",
+      "helperSessionReused": true,
+      "installReason": "current",
+      "waitForIdleTimeoutMs": 500,
+      "waitForIdleQuietMs": 100,
+      "timeoutMs": 2000,
+      "maxDepth": 128,
+      "maxNodes": 5000,
+      "rootPresent": true,
+      "cacheInvalidated": true,
+      "captureMode": "interactive-windows",
+      "windowCount": 2,
+      "missingRootWindowTypes": [],
+      "nodeCount": 60,
+      "helperTruncated": false,
+      "elapsedMs": 23
+    },
+    "snapshotQuality": {
+      "state": "healthy",
+      "backend": "android-helper"
+    },
+    "snapshotQualityNotes": [
+      {
+        "code": "regular-geometry-clipped",
+        "clippedNodeCount": 1,
+        "droppedNodeCount": 0
+      }
+    ],
+    "snapshotDiagnostics": {
+      "stats": {
+        "count": 16,
+        "p50Ms": 65,
+        "p95Ms": 834,
+        "maxMs": 834,
+        "slowThresholdMs": 1500,
+        "platform": "android",
+        "backends": {
+          "android-uiautomator": 16
+        }
+      }
+    },
+    "refsGeneration": 753119
+  }
+}

@@ -1,0 +1,22 @@
+{
+  "success": false,
+  "error": {
+    "code": "COMMAND_FAILED",
+    "message": "Ref @e9 was minted from a superseded snapshot generation",
+    "hint": "Ref @e9 was minted from snapshot s163663 but the session's ref frame is now s163664 — re-run snapshot -i.",
+    "diagnosticId": "mwiv7zw8-d0366185",
+    "logPath": "<HOME>/.aru-agentdevice-pin-probe/ios/state/sessions/aru-pin-ios-1/requests/c4c1c782111f0f06.ndjson",
+    "diagnosticsRecord": {
+      "session": "aru-pin-ios-1",
+      "requestId": "c4c1c782111f0f06"
+    },
+    "details": {
+      "reason": "ref_generation_mismatch",
+      "ref": "@e9",
+      "currentGeneration": 163664,
+      "scope": "all",
+      "mintedGeneration": 163663,
+      "dispatched": "no"
+    }
+  }
+}

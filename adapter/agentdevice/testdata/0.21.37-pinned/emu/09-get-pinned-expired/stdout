@@ -1,0 +1,31 @@
+{
+  "success": true,
+  "data": {
+    "ref": "e2",
+    "text": "",
+    "node": {
+      "index": 1,
+      "type": "android.widget.LinearLayout",
+      "enabled": true,
+      "selected": false,
+      "editable": false,
+      "password": false,
+      "hintShowing": false,
+      "identifier": "com.android.settings:id/search_action_bar",
+      "bundleId": "com.android.settings",
+      "rect": {
+        "x": 42,
+        "y": 157,
+        "width": 996,
+        "height": 189
+      },
+      "visibleToUser": true,
+      "hittable": true,
+      "depth": 1,
+      "parentIndex": 0,
+      "ref": "e2",
+      "kind": "group"
+    },
+    "warning": "Ref @e2 was minted from snapshot s753111 but the session's ref frame is now s753116 — re-run snapshot -i."
+  }
+}

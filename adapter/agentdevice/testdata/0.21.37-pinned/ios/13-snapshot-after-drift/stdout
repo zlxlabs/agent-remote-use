@@ -1,0 +1,498 @@
+{
+  "success": true,
+  "data": {
+    "nodes": [
+      {
+        "index": 0,
+        "type": "Other",
+        "role": "PreferencesAppController",
+        "subrole": "UIApplication",
+        "label": "设置",
+        "rect": {
+          "x": 0,
+          "y": 0,
+          "width": 393,
+          "height": 852
+        },
+        "enabled": true,
+        "depth": 0,
+        "pid": 84332,
+        "hittable": false,
+        "ref": "e1",
+        "kind": "other"
+      },
+      {
+        "index": 1,
+        "parentIndex": 0,
+        "type": "NavigationBar",
+        "role": "UINavigationBar",
+        "identifier": "实体键盘",
+        "rect": {
+          "x": 0,
+          "y": 53.66666666666666,
+          "width": 393,
+          "height": 44
+        },
+        "enabled": true,
+        "depth": 1,
+        "pid": 84332,
+        "hittable": true,
+        "ref": "e2",
+        "kind": "navigation-bar"
+      },
+      {
+        "index": 2,
+        "parentIndex": 1,
+        "type": "Button",
+        "role": "UIAccessibilityBackButtonElement",
+        "subrole": "UIAccessibilityElement",
+        "label": "键盘",
+        "rect": {
+          "x": 0,
+          "y": 53.66666666666666,
+          "width": 65,
+          "height": 44
+        },
+        "enabled": true,
+        "depth": 2,
+        "pid": 84332,
+        "hittable": true,
+        "ref": "e3",
+        "kind": "button"
+      },
+      {
+        "index": 3,
+        "parentIndex": 1,
+        "type": "StaticText",
+        "role": "UILabel",
+        "label": "实体键盘",
+        "rect": {
+          "x": 162,
+          "y": 65.33333333333333,
+          "width": 69.33333333333331,
+          "height": 20.33333333333333
+        },
+        "enabled": true,
+        "depth": 2,
+        "pid": 84332,
+        "hittable": true,
+        "ref": "e4",
+        "kind": "text"
+      },
+      {
+        "index": 4,
+        "parentIndex": 0,
+        "type": "Table",
+        "role": "UITableView",
+        "rect": {
+          "x": 0,
+          "y": 0,
+          "width": 393,
+          "height": 852
+        },
+        "enabled": true,
+        "depth": 1,
+        "pid": 84332,
+        "hittable": true,
+        "ref": "e5",
+        "kind": "table"
+      },
+      {
+        "index": 5,
+        "parentIndex": 4,
+        "type": "Cell",
+        "role": "UITableViewCellAccessibilityElement",
+        "subrole": "UIAccessibilityElement",
+        "label": "简体中文 – 拼音",
+        "value": "自动 — ABC",
+        "rect": {
+          "x": 16,
+          "y": 115.33333269755046,
+          "width": 361,
+          "height": 45.000000000000014
+        },
+        "enabled": true,
+        "depth": 2,
+        "pid": 84332,
+        "hittable": true,
+        "ref": "e6",
+        "kind": "cell"
+      },
+      {
+        "index": 6,
+        "parentIndex": 5,
+        "type": "StaticText",
+        "role": "UITableViewLabel",
+        "label": "自动 — ABC",
+        "rect": {
+          "x": 247.3333333333334,
+          "y": 128.33333269755047,
+          "width": 91.33333333333334,
+          "height": 20.333333333333343
+        },
+        "enabled": true,
+        "depth": 3,
+        "pid": 84332,
+        "hittable": true,
+        "ref": "e7",
+        "kind": "text"
+      },
+      {
+        "index": 7,
+        "parentIndex": 4,
+        "type": "Cell",
+        "role": "UITableViewCellAccessibilityElement",
+        "subrole": "UIAccessibilityElement",
+        "label": "英语（美国）",
+        "value": "自动 — 美国",
+        "rect": {
+          "x": 16,
+          "y": 160.33333269755047,
+          "width": 361,
+          "height": 45
+        },
+        "enabled": true,
+        "depth": 2,
+        "pid": 84332,
+        "hittable": true,
+        "ref": "e8",
+        "kind": "cell"
+      },
+      {
+        "index": 8,
+        "parentIndex": 7,
+        "type": "StaticText",
+        "role": "UITableViewLabel",
+        "label": "自动 — 美国",
+        "rect": {
+          "x": 245.99999999999997,
+          "y": 173.33333269755047,
+          "width": 92.66666666666666,
+          "height": 20.333333333333343
+        },
+        "enabled": true,
+        "depth": 3,
+        "pid": 84332,
+        "hittable": true,
+        "ref": "e9",
+        "kind": "text"
+      },
+      {
+        "index": 9,
+        "parentIndex": 4,
+        "type": "Cell",
+        "role": "UITableViewCellAccessibilityElement",
+        "subrole": "UIAccessibilityElement",
+        "label": "简体中文 – 手写",
+        "rect": {
+          "x": 16,
+          "y": 205.33333269755047,
+          "width": 361,
+          "height": 45
+        },
+        "enabled": true,
+        "depth": 2,
+        "pid": 84332,
+        "hittable": true,
+        "ref": "e10",
+        "kind": "cell"
+      },
+      {
+        "index": 10,
+        "parentIndex": 4,
+        "type": "Switch",
+        "role": "UISwitch",
+        "label": "首字母自动大写",
+        "value": "1",
+        "rect": {
+          "x": 306,
+          "y": 292.3333326975505,
+          "width": 51,
+          "height": 31
+        },
+        "enabled": true,
+        "depth": 3,
+        "checked": true,
+        "pid": 84332,
+        "hittable": true,
+        "ref": "e11",
+        "kind": "switch"
+      },
+      {
+        "index": 11,
+        "parentIndex": 4,
+        "type": "Switch",
+        "role": "UISwitch",
+        "label": "自动改正",
+        "value": "1",
+        "rect": {
+          "x": 306,
+          "y": 337.3333326975505,
+          "width": 51,
+          "height": 31
+        },
+        "enabled": true,
+        "depth": 3,
+        "checked": true,
+        "pid": 84332,
+        "hittable": true,
+        "ref": "e12",
+        "kind": "switch"
+      },
+      {
+        "index": 12,
+        "parentIndex": 4,
+        "type": "Switch",
+        "role": "UISwitch",
+        "label": "句号快捷键",
+        "value": "1",
+        "rect": {
+          "x": 306,
+          "y": 382.3333326975505,
+          "width": 51,
+          "height": 31
+        },
+        "enabled": true,
+        "depth": 3,
+        "checked": true,
+        "pid": 84332,
+        "hittable": true,
+        "ref": "e13",
+        "kind": "switch"
+      },
+      {
+        "index": 13,
+        "parentIndex": 4,
+        "type": "Other",
+        "role": "UITableViewSectionElement",
+        "subrole": "UIAccessibilityElement",
+        "identifier": "按两下空格键插入句号（中文键盘）或插入句点与空格（其他键盘）。",
+        "rect": {
+          "x": 0,
+          "y": 420.3333333333334,
+          "width": 393,
+          "height": 46.33333206176758
+        },
+        "enabled": true,
+        "depth": 2,
+        "pid": 84332,
+        "hittable": true,
+        "ref": "e14",
+        "kind": "other"
+      },
+      {
+        "index": 14,
+        "parentIndex": 13,
+        "type": "Other",
+        "role": "UITableViewHeaderFooterView",
+        "subrole": "UIAccessibilityElement",
+        "label": "按两下空格键插入句号（中文键盘）或插入句点与空格（其他键盘）。",
+        "rect": {
+          "x": 0,
+          "y": 420.3333333333334,
+          "width": 393,
+          "height": 46.33333206176758
+        },
+        "enabled": true,
+        "depth": 3,
+        "pid": 84332,
+        "hittable": true,
+        "ref": "e15",
+        "kind": "other"
+      },
+      {
+        "index": 15,
+        "parentIndex": 4,
+        "type": "Switch",
+        "role": "UISwitch",
+        "label": "大写锁定键切换语言",
+        "value": "1",
+        "rect": {
+          "x": 306,
+          "y": 491.3333307902019,
+          "width": 51,
+          "height": 31
+        },
+        "enabled": true,
+        "depth": 3,
+        "checked": true,
+        "pid": 84332,
+        "hittable": true,
+        "ref": "e16",
+        "kind": "switch"
+      },
+      {
+        "index": 16,
+        "parentIndex": 4,
+        "type": "Other",
+        "role": "UITableViewSectionElement",
+        "subrole": "UIAccessibilityElement",
+        "identifier": "使用大写锁定键切换英语（美国）键盘",
+        "rect": {
+          "x": 0,
+          "y": 529.3333314259847,
+          "width": 393,
+          "height": 30.33333396911621
+        },
+        "enabled": true,
+        "depth": 2,
+        "pid": 84332,
+        "hittable": true,
+        "ref": "e17",
+        "kind": "other"
+      },
+      {
+        "index": 17,
+        "parentIndex": 16,
+        "type": "Other",
+        "role": "UITableViewHeaderFooterView",
+        "subrole": "UIAccessibilityElement",
+        "label": "使用大写锁定键切换英语（美国）键盘",
+        "rect": {
+          "x": 0,
+          "y": 529.3333314259847,
+          "width": 393,
+          "height": 30.33333396911621
+        },
+        "enabled": true,
+        "depth": 3,
+        "pid": 84332,
+        "hittable": true,
+        "ref": "e18",
+        "kind": "other"
+      },
+      {
+        "index": 18,
+        "parentIndex": 4,
+        "type": "Cell",
+        "role": "UITableViewCellAccessibilityElement",
+        "subrole": "UIAccessibilityElement",
+        "label": "修饰键",
+        "rect": {
+          "x": 16,
+          "y": 577.3333307902019,
+          "width": 361,
+          "height": 44.999999999999886
+        },
+        "enabled": true,
+        "depth": 2,
+        "pid": 84332,
+        "hittable": true,
+        "ref": "e19",
+        "kind": "cell"
+      },
+      {
+        "index": 19,
+        "parentIndex": 4,
+        "type": "Cell",
+        "role": "UITableViewCellAccessibilityElement",
+        "subrole": "UIAccessibilityElement",
+        "label": "键盘类型",
+        "value": "ANSI",
+        "rect": {
+          "x": 16,
+          "y": 657.3333307902018,
+          "width": 361,
+          "height": 45
+        },
+        "enabled": true,
+        "depth": 2,
+        "pid": 84332,
+        "hittable": true,
+        "ref": "e20",
+        "kind": "cell"
+      },
+      {
+        "index": 20,
+        "parentIndex": 19,
+        "type": "StaticText",
+        "role": "UITableViewLabel",
+        "label": "ANSI",
+        "rect": {
+          "x": 300.6666666666667,
+          "y": 670.3333307902018,
+          "width": 38,
+          "height": 20.33333333333337
+        },
+        "enabled": true,
+        "depth": 3,
+        "pid": 84332,
+        "hittable": true,
+        "ref": "e21",
+        "kind": "text"
+      },
+      {
+        "index": 21,
+        "parentIndex": 4,
+        "type": "Other",
+        "role": "UITableViewSectionElement",
+        "subrole": "UIAccessibilityElement",
+        "identifier": "选取正确的键盘类型，确保所有按键均可正常使用。",
+        "rect": {
+          "x": 0,
+          "y": 702.3333314259846,
+          "width": 393,
+          "height": 30.33333396911621
+        },
+        "enabled": true,
+        "depth": 2,
+        "pid": 84332,
+        "hittable": true,
+        "ref": "e22",
+        "kind": "other"
+      },
+      {
+        "index": 22,
+        "parentIndex": 21,
+        "type": "Other",
+        "role": "UITableViewHeaderFooterView",
+        "subrole": "UIAccessibilityElement",
+        "label": "选取正确的键盘类型，确保所有按键均可正常使用。",
+        "rect": {
+          "x": 0,
+          "y": 702.3333314259846,
+          "width": 393,
+          "height": 30.33333396911621
+        },
+        "enabled": true,
+        "depth": 3,
+        "pid": 84332,
+        "hittable": true,
+        "ref": "e23",
+        "kind": "other"
+      }
+    ],
+    "truncated": false,
+    "appName": "com.apple.Preferences",
+    "appBundleId": "com.apple.Preferences",
+    "visibility": {
+      "partial": false,
+      "visibleNodeCount": 23,
+      "totalNodeCount": 23,
+      "reasons": []
+    },
+    "keyboard": {
+      "kind": "absent",
+      "treeBound": true
+    },
+    "viewport": {
+      "width": 393,
+      "height": 852
+    },
+    "presentedSurface": "absent",
+    "snapshotDiagnostics": {
+      "stats": {
+        "count": 11,
+        "p50Ms": 86,
+        "p95Ms": 211,
+        "maxMs": 211,
+        "slowThresholdMs": 1500,
+        "platform": "ios",
+        "backends": {
+          "simulator-ax-bridge": 11
+        }
+      }
+    },
+    "refsGeneration": 163673
+  }
+}

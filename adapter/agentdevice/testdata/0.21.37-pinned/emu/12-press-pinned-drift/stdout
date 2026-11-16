@@ -1,0 +1,21 @@
+{
+  "success": true,
+  "data": {
+    "x": 540,
+    "y": 739,
+    "message": "Tapped @e11 (540, 739)",
+    "referenceWidth": 1080,
+    "referenceHeight": 2337,
+    "targetKind": "ref",
+    "ref": "e11",
+    "refLabel": "Network & internet",
+    "selectorChain": [
+      "role=\"linearlayout\""
+    ],
+    "resolution": {
+      "source": "ref",
+      "phase": "pre-action",
+      "kind": "exact"
+    }
+  }
+}
