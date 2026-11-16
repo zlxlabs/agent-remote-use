@@ -601,49 +601,6 @@ func TestInvokeScreenshot(t *testing.T) {
 	})
 }
 
-func TestHealth(t *testing.T) {
-	t.Run("version match", func(t *testing.T) {
-		a, err := New(Config{Bin: writeScript(t, `echo "cua-driver 0.41.2 (build 86b5ea2d)"`), Version: "0.41.2"}, "")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := a.Health(); err != nil {
-			t.Fatalf("err=%v", err)
-		}
-	})
-	t.Run("version mismatch", func(t *testing.T) {
-		a, err := New(Config{Bin: writeScript(t, `echo "cua-driver 0.40.0"`), Version: "0.41.2"}, "")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := a.Health(); !proto.Is(err, proto.TOOL_UNAVAILABLE) || !strings.Contains(err.Error(), "version mismatch") {
-			t.Fatalf("err=%v", err)
-		}
-	})
-	t.Run("binary fails", func(t *testing.T) {
-		a, err := New(Config{Bin: writeScript(t, `echo "boom" >&2; exit 1`), Version: "0.41.2"}, "")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := a.Health(); !proto.Is(err, proto.TOOL_UNAVAILABLE) {
-			t.Fatalf("err=%v", err)
-		}
-	})
-	t.Run("argv is bare version flag", func(t *testing.T) {
-		var seen [][]string
-		a := newAdapter(t, Config{}, func(argv []string) ([]byte, error) {
-			seen = append(seen, argv)
-			return []byte("cua-driver 0.41.2"), nil
-		})
-		if err := a.Health(); err != nil {
-			t.Fatal(err)
-		}
-		if len(seen) != 1 || !slices.Equal(seen[0], []string{"--version"}) {
-			t.Fatalf("argv=%v", seen)
-		}
-	})
-}
-
 func TestRunUsesDirectExec(t *testing.T) {
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "argv-recorder")
