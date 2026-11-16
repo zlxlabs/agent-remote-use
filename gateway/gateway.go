@@ -211,7 +211,7 @@ func Init(dataDir string) (string, error) {
 	return plain, nil
 }
 
-func Run(listen, dataDir string, storageLimit int64) error {
+func Run(listen, dataDir string, storageLimit int64, tlsEnabled bool) error {
 	if listen == "" || dataDir == "" {
 		return proto.NewError(proto.BAD_REQUEST, "gateway run requires --listen and --data-dir")
 	}
@@ -227,6 +227,17 @@ func Run(listen, dataDir string, storageLimit int64) error {
 	if err != nil {
 		return err
 	}
+	var pin string
+	if tlsEnabled {
+		var err error
+		ln, pin, err = tlsListener(ln, dataDir)
+		if err != nil {
+			return err
+		}
+		// pin 是公钥指纹非机密，打进启动日志方便复制到客户端 --gateway-pin。
+		proto.Log("-", "-", "-", "tls pin="+pin)
+	}
+	// 日志格式保持 "listening on <addr>"：现有 e2e 以它为就绪信号并截取地址。
 	proto.Log("-", "-", "-", "listening on "+ln.Addr().String())
 	return http.Serve(ln, g.Handler())
 }
