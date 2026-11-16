@@ -26,6 +26,7 @@ type wsSession struct {
 	conn         *websocket.Conn
 	device       string
 	tokenID      string
+	bootID       string
 	results      map[string]chan proto.WSMessage
 	watched      chan string
 	writeEntered chan struct{}
@@ -144,7 +145,7 @@ func (g *Gateway) handleWS(w http.ResponseWriter, r *http.Request) {
 		_ = conn.Close(websocket.StatusPolicyViolation, "device mismatch")
 		return
 	}
-	sess := &wsSession{conn: conn, device: id.device, tokenID: id.tokenID, results: make(map[string]chan proto.WSMessage)}
+	sess := &wsSession{conn: conn, device: id.device, tokenID: id.tokenID, bootID: hello.BootID, results: make(map[string]chan proto.WSMessage)}
 	if testWSRegisterHold != nil && atomic.CompareAndSwapUint32(&testWSRegisterClaim, 0, 1) {
 		if testWSRegisterEntered != nil {
 			testWSRegisterEntered <- struct{}{}
@@ -199,6 +200,12 @@ func (g *Gateway) handleWS(w http.ResponseWriter, r *http.Request) {
 		proto.Log("-", "-", id.device, "status: "+err.Error())
 		return
 	}
+	if err := g.markPairingConsumed(id.tokenID, id.device); err != nil {
+		g.mu.Unlock()
+		proto.Log("-", "-", id.device, "pairing consume: "+err.Error())
+		_ = conn.Close(websocket.StatusInternalError, "pairing consume failed")
+		return
+	}
 	old := g.conns[id.device]
 	if old != nil {
 		sess.gen = old.gen + 1
@@ -211,6 +218,7 @@ func (g *Gateway) handleWS(w http.ResponseWriter, r *http.Request) {
 	delete(g.reclaimInFlight, id.device)
 	g.desktopOnly[id.device] = false
 	g.leaseSeqs[id.device] = 0
+	g.resetReadiness(id.device, hello.BootID)
 	leases, _ := g.loadActiveLeases()
 	g.mu.Unlock()
 	if old != nil && old != sess {
@@ -264,6 +272,7 @@ func (g *Gateway) readLoop(ctx context.Context, sess *wsSession) {
 			if err := g.applyDeviceStatus(sess.device, msg.Status, msg.Reason, msg.DesktopOnly); err != nil {
 				proto.Log("-", "-", sess.device, "device_status: "+err.Error())
 			}
+			g.applyResourceReadiness(sess.device, sess.bootID, msg.ResourceReadiness)
 		}
 	}
 }

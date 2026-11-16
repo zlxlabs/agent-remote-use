@@ -15,7 +15,7 @@ func init() {
 		},
 		Run: func(env *Env, args map[string]string) error {
 			var out map[string]any
-			c := &Client{Gateway: env.Gateway, Token: env.Token}
+			c := &Client{Gateway: env.Gateway, Token: env.Token, Pin: env.Pin}
 			body := map[string]string{
 				"kind":      args["kind"],
 				"user":      args["user"],
@@ -36,8 +36,29 @@ func init() {
 		Summary: "List tokens.",
 		Run: func(env *Env, _ map[string]string) error {
 			var out map[string]any
-			c := &Client{Gateway: env.Gateway, Token: env.Token}
+			c := &Client{Gateway: env.Gateway, Token: env.Token, Pin: env.Pin}
 			if err := c.Do("GET", "/v1/admin/tokens", nil, &out); err != nil {
+				return err
+			}
+			return printJSON(env, out)
+		},
+	})
+	Register(Op{
+		Name:    "admin.token.grant",
+		Use:     "admin token grant",
+		Summary: "Append exact device:resource grants to an existing agent token.",
+		Params: []Param{
+			{Name: "id", Flag: "id", Required: true, Schema: "string", Help: "agent token id"},
+			{Name: "resources", Flag: "resources", Required: true, Schema: "string", Help: "exact grants, comma-separated device:resource (no wildcards)"},
+		},
+		Run: func(env *Env, args map[string]string) error {
+			var out map[string]any
+			c := &Client{Gateway: env.Gateway, Token: env.Token, Pin: env.Pin}
+			body := map[string]any{
+				"token_id":  args["id"],
+				"resources": splitList(args["resources"]),
+			}
+			if err := c.Do("POST", "/v1/admin/tokens/grant", body, &out); err != nil {
 				return err
 			}
 			return printJSON(env, out)
@@ -52,7 +73,7 @@ func init() {
 		},
 		Run: func(env *Env, args map[string]string) error {
 			var out map[string]any
-			c := &Client{Gateway: env.Gateway, Token: env.Token}
+			c := &Client{Gateway: env.Gateway, Token: env.Token, Pin: env.Pin}
 			if err := c.Do("POST", "/v1/admin/tokens/revoke", map[string]string{"id": args["id"]}, &out); err != nil {
 				return err
 			}
@@ -77,7 +98,7 @@ func init() {
 				body["tags"] = tags
 			}
 			var out map[string]any
-			c := &Client{Gateway: env.Gateway, Token: env.Token}
+			c := &Client{Gateway: env.Gateway, Token: env.Token, Pin: env.Pin}
 			if err := c.Do("POST", "/v1/admin/devices", body, &out); err != nil {
 				return err
 			}
@@ -93,7 +114,7 @@ func init() {
 		},
 		Run: func(env *Env, args map[string]string) error {
 			var out map[string]any
-			c := &Client{Gateway: env.Gateway, Token: env.Token}
+			c := &Client{Gateway: env.Gateway, Token: env.Token, Pin: env.Pin}
 			if err := c.Do("POST", "/v1/admin/leases/revoke", map[string]string{"lease_id": args["id"]}, &out); err != nil {
 				return err
 			}
@@ -109,7 +130,7 @@ func init() {
 		},
 		Run: func(env *Env, args map[string]string) error {
 			var out map[string]any
-			c := &Client{Gateway: env.Gateway, Token: env.Token}
+			c := &Client{Gateway: env.Gateway, Token: env.Token, Pin: env.Pin}
 			if err := c.Do("POST", "/v1/admin/devices/retoken", map[string]string{"name": args["name"]}, &out); err != nil {
 				return err
 			}
@@ -130,7 +151,7 @@ func init() {
 				body["all"] = true
 			}
 			var out map[string]any
-			c := &Client{Gateway: env.Gateway, Token: env.Token}
+			c := &Client{Gateway: env.Gateway, Token: env.Token, Pin: env.Pin}
 			if err := c.Do("POST", "/v1/admin/devices/clear", body, &out); err != nil {
 				return err
 			}
@@ -158,7 +179,7 @@ func registerAdminDeviceToggle(action string) {
 				body["all"] = true
 			}
 			var out map[string]any
-			c := &Client{Gateway: env.Gateway, Token: env.Token}
+			c := &Client{Gateway: env.Gateway, Token: env.Token, Pin: env.Pin}
 			if err := c.Do("POST", "/v1/admin/devices/"+action, body, &out); err != nil {
 				return err
 			}

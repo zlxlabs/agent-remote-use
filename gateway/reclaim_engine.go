@@ -321,10 +321,11 @@ func (g *Gateway) resumePendingReclaims(device string) {
 }
 
 // applyReclaimResult 应用节点的回收结果：
-//   - ok：过期/归还恢复可用；节点重启与强制回收时桌面资源即使成功也进隔离（设计）；
-//     浏览器与其他资源恢复。恢复可用后驱动队列。
+//   - 有逐资源判定时：清洁未证明 → quarantined；清洁已证明但未就绪 →
+//     tool_unavailable；清洁已证明且就绪 → 恢复可用。
+//   - 旧节点无判定：FailedResources 一律隔离。
+//   - ok：过期/归还恢复可用；节点重启与强制回收时桌面资源即使成功也进隔离（设计）。
 //   - draining：健康检查因设备级原因失败，保持 draining，设备恢复后重验。
-//   - quarantined：任一步失败，资源进隔离，不放回可用。
 func (g *Gateway) applyReclaimResult(msg proto.WSMessage) {
 	g.mu.Lock()
 	current := g.reclaimResultCurrentLocked(msg)
@@ -364,44 +365,12 @@ func (g *Gateway) applyReclaimResult(msg proto.WSMessage) {
 		failedResources[r] = struct{}{}
 	}
 	if msg.Op == proto.ReclaimRevalidate {
-		for _, r := range msg.Resources {
-			switch msg.Status {
-			case proto.ReclaimOK:
-				if _, failed := failedResources[r]; failed {
-					_ = g.writeQuarantined(msg.Device, r, quarantineReclaimFailed, msg.LeaseID, msg.Error, false)
-					continue
-				}
-				if _, err := g.db.Exec(`DELETE FROM resource_states WHERE device = ? AND resource = ? AND state = ?`,
-					msg.Device, r, lease.StateDraining); err != nil {
-					proto.Log("-", msg.LeaseID, msg.Device, "revalidate restore: "+err.Error())
-				}
-			case proto.ReclaimQuarantine:
-				_ = g.writeQuarantined(msg.Device, r, quarantineReclaimFailed, msg.LeaseID, msg.Error, true)
-			case proto.ReclaimDraining:
-				// 保持 draining，等设备恢复再次重验。
-			}
-		}
+		g.applyReclaimResourceStates(msg, msg.Resources, failedResources)
 		proto.Log("-", msg.LeaseID, msg.Device, "revalidate done status="+msg.Status+" "+msg.Error)
 		return
 	}
 	if msg.Op == "clear" {
-		// clear（管理员确认解除隔离）只作用于资源状态，无租约语义。
-		for _, r := range msg.Resources {
-			switch msg.Status {
-			case proto.ReclaimOK:
-				if _, failed := failedResources[r]; failed {
-					_ = g.writeQuarantined(msg.Device, r, quarantineReclaimFailed, msg.LeaseID, msg.Error, false)
-					continue
-				}
-				if err := g.clearResourceState(msg.Device, r); err != nil {
-					proto.Log("-", "", msg.Device, "clear restore: "+err.Error())
-				}
-			case proto.ReclaimQuarantine:
-				_ = g.writeQuarantined(msg.Device, r, quarantineReclaimFailed, msg.LeaseID, msg.Error, false)
-			case proto.ReclaimDraining:
-				// 保持 draining，等设备恢复再次重验。
-			}
-		}
+		g.applyReclaimResourceStates(msg, msg.Resources, failedResources)
 		proto.Log("-", msg.LeaseID, msg.Device, "clear done status="+msg.Status+" "+msg.Error)
 		return
 	}
@@ -457,24 +426,18 @@ func (g *Gateway) applyReclaimResult(msg proto.WSMessage) {
 			}
 		}
 	}
+	if msg.Op == "" {
+		msg.Op = reason
+	}
+	if msg.Device == "" {
+		msg.Device = l.Device
+	}
+	if msg.LeaseID == "" {
+		msg.LeaseID = l.ID
+	}
+	g.applyReclaimResourceStates(msg, resources, failedResources)
 	switch msg.Status {
 	case proto.ReclaimOK:
-		for _, r := range resources {
-			if _, failed := failedResources[r]; failed {
-				proto.Log("-", l.ID, l.Device, "reclaim failed resource="+r+" error="+msg.Error)
-				_ = g.writeQuarantined(l.Device, r, quarantineReclaimFailed, l.ID, msg.Error, false)
-				continue
-			}
-			if reason == proto.ReclaimRestart || reason == proto.ReclaimRevoke {
-				if lease.IsDesktop(r) {
-					_ = g.writeQuarantined(l.Device, r, reason, l.ID, "", false)
-					continue
-				}
-			}
-			if err := g.clearResourceState(l.Device, r); err != nil {
-				proto.Log("-", l.ID, l.Device, "reclaim restore: "+err.Error())
-			}
-		}
 		if len(msg.FailedResources) == 0 {
 			proto.Log("-", l.ID, l.Device, "reclaim ok reason="+reason)
 		} else {
@@ -503,15 +466,8 @@ func (g *Gateway) applyReclaimResult(msg proto.WSMessage) {
 			}
 		}
 	case proto.ReclaimDraining:
-		// 设备级健康检查失败的资源保持 draining；清理失败的资源独立隔离。
-		for _, r := range msg.FailedResources {
-			_ = g.writeQuarantined(l.Device, r, quarantineReclaimFailed, l.ID, msg.Error, false)
-		}
 		proto.Log("-", l.ID, l.Device, "reclaim draining: "+msg.Error)
 	case proto.ReclaimQuarantine:
-		for _, r := range resources {
-			_ = g.writeQuarantined(l.Device, r, quarantineReclaimFailed, l.ID, msg.Error, false)
-		}
 		proto.Log("-", l.ID, l.Device, "reclaim quarantined: "+msg.Error)
 	default:
 		proto.Log("-", l.ID, l.Device, "reclaim_result unknown status "+msg.Status)

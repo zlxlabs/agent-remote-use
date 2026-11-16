@@ -16,6 +16,7 @@ func adminRoutes() []route {
 		{method: "POST", path: "/v1/admin/tokens", kinds: adminOnly, fn: handleTokenCreate},
 		{method: "GET", path: "/v1/admin/tokens", kinds: adminOnly, fn: handleTokenList},
 		{method: "POST", path: "/v1/admin/tokens/revoke", kinds: adminOnly, fn: handleTokenRevoke},
+		{method: "POST", path: "/v1/admin/tokens/grant", kinds: adminOnly, fn: handleTokenGrant},
 		{method: "POST", path: "/v1/admin/devices", kinds: adminOnly, fn: handleDeviceAdd},
 		{method: "POST", path: "/v1/admin/leases/revoke", kinds: adminOnly, fn: handleLeaseRevoke},
 		{method: "POST", path: "/v1/admin/devices/clear", kinds: adminOnly, fn: handleDeviceClear},
@@ -312,6 +313,27 @@ func handleTokenRevoke(g *Gateway, _ *identity, w http.ResponseWriter, r *http.R
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"revoked": req.ID})
+}
+
+func handleTokenGrant(g *Gateway, _ *identity, w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		TokenID   string   `json:"token_id"`
+		Resources []string `json:"resources"`
+	}
+	if err := readJSON(r, &req); err != nil {
+		writeErr(w, err)
+		return
+	}
+	grants, err := parseExactGrants(req.Resources)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	if err := g.grantExactResources(req.TokenID, grants); err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"token_id": req.TokenID, "resources": req.Resources})
 }
 
 func handleDeviceAdd(g *Gateway, _ *identity, w http.ResponseWriter, r *http.Request) {

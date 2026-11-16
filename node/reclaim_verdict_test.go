@@ -1,0 +1,286 @@
+package node
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	cuadecl "github.com/zlxlabs/agent-remote-use/adapter/cua/decl"
+	"github.com/zlxlabs/agent-remote-use/lease"
+	"github.com/zlxlabs/agent-remote-use/proto"
+)
+
+func TestReclaimVerdictHealthFailIsProvenNotFailed(t *testing.T) {
+	dir := t.TempDir()
+	h := newNodeHarness(t, dir)
+	h.up.healthErr = proto.NewError(proto.TOOL_UNAVAILABLE, "surface_read")
+	h.grant("L1", "echo", 60, 1)
+	if err := os.MkdirAll(filepath.Join(dir, "leases", "L1"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	res := h.runReclaim("L1", nil, proto.ReclaimRelease)
+	if res.Status != proto.ReclaimOK {
+		t.Fatalf("status=%s err=%s want ok", res.Status, res.Error)
+	}
+	if len(res.ResourceVerdicts) != 1 {
+		t.Fatalf("verdicts=%v", res.ResourceVerdicts)
+	}
+	v := res.ResourceVerdicts[0]
+	if v.Resource != "echo" || v.Clean != proto.CleanProven || v.Ready || v.FailedStep != proto.ReclaimStepHealth {
+		t.Fatalf("verdict=%+v want proven/health/not ready", v)
+	}
+	raw, err := json.Marshal(res)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), `"resource_verdicts"`) || !strings.Contains(string(raw), `"clean":"proven"`) {
+		t.Fatalf("producer JSON missing verdicts: %s", raw)
+	}
+	if !strings.Contains(string(raw), `"failed_step":"health"`) {
+		t.Fatalf("producer JSON missing health failed_step: %s", raw)
+	}
+}
+
+func TestReclaimVerdictCleanupFailIsUnknown(t *testing.T) {
+	dir := t.TempDir()
+	h := newNodeHarness(t, dir)
+	h.up.mu.Lock()
+	h.up.cleanupErrors = map[string]error{"echo": errors.New("cleanup failed")}
+	h.up.mu.Unlock()
+	h.grant("L1", "echo", 60, 1)
+	if err := os.MkdirAll(filepath.Join(dir, "leases", "L1"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	res := h.runReclaim("L1", nil, proto.ReclaimRelease)
+	if len(res.ResourceVerdicts) != 1 {
+		t.Fatalf("verdicts=%v", res.ResourceVerdicts)
+	}
+	v := res.ResourceVerdicts[0]
+	if v.Clean != proto.CleanUnknown || v.FailedStep != proto.ReclaimStepAdapterCleanup {
+		t.Fatalf("verdict=%+v want unknown/adapter_cleanup", v)
+	}
+	raw, err := json.Marshal(res)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), `"failed_step":"adapter_cleanup"`) {
+		t.Fatalf("producer JSON missing adapter_cleanup: %s", raw)
+	}
+}
+
+func TestStatusMessageCarriesResourceReadiness(t *testing.T) {
+	dir := t.TempDir()
+	h := newNodeHarness(t, dir)
+	h.up.healthErr = proto.NewError(proto.TOOL_UNAVAILABLE, "daemon down")
+	if msg := h.n.statusMessage(); len(msg.ResourceReadiness) != 0 {
+		t.Fatalf("untracked resource appeared in status frame: %+v", msg.ResourceReadiness)
+	}
+	h.grant("L1", "echo", 60, 1)
+	if err := os.MkdirAll(filepath.Join(dir, "leases", "L1"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	res := h.runReclaim("L1", nil, proto.ReclaimRelease)
+	if len(res.ResourceVerdicts) != 1 || res.ResourceVerdicts[0].Clean != proto.CleanProven || res.ResourceVerdicts[0].Ready {
+		t.Fatalf("reclaim verdict=%+v, want clean proven and not ready", res.ResourceVerdicts)
+	}
+	msg := h.n.statusMessage()
+	if msg.Type != proto.WSDeviceStatus {
+		t.Fatalf("type=%s", msg.Type)
+	}
+	if msg.BootID == "" {
+		t.Fatal("status missing boot_id")
+	}
+	found := false
+	for _, item := range msg.ResourceReadiness {
+		if item.Resource == "echo" {
+			found = true
+			if item.Ready || item.Seq <= res.ResourceVerdicts[0].Seq || !strings.Contains(item.Reason, "daemon down") {
+				t.Fatalf("readiness=%+v want unready with newer seq and reason", item)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("status missing echo readiness: %+v", msg.ResourceReadiness)
+	}
+	raw, err := json.Marshal(msg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), `"resource_readiness"`) {
+		t.Fatalf("status JSON missing resource_readiness: %s", raw)
+	}
+}
+
+type recoveringHealthInvoker struct {
+	mu  sync.Mutex
+	err error
+}
+
+func (i *recoveringHealthInvoker) Invoke(string, []byte) ([]byte, error) { return []byte(`{}`), nil }
+
+func (i *recoveringHealthInvoker) Health() error {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	return i.err
+}
+
+func (i *recoveringHealthInvoker) setHealthError(err error) {
+	i.mu.Lock()
+	i.err = err
+	i.mu.Unlock()
+}
+
+func TestReclaimedUnreadyResourceRecoversThroughStatusFrame(t *testing.T) {
+	resource := cuadecl.Declaration.Resource
+	inv := &recoveringHealthInvoker{}
+	ticks := make(chan struct{}, 1)
+	n, err := New(Config{
+		GatewayURL: "http://127.0.0.1:1", Token: "t", Device: "mac1",
+		Adapters: map[string]Invoker{resource: inv}, StatusTicks: ticks,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 首帧不应包含未被回收判定为未就绪的资源；下面验证同一启动内的
+	// 回收结果如何启用按需探活。
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan struct{})
+	frames := make(chan proto.WSMessage, 4)
+	go func() {
+		defer close(done)
+		n.statusLoop(ctx, func(msg proto.WSMessage) error {
+			frames <- msg
+			return nil
+		})
+	}()
+	select {
+	case frame := <-frames:
+		for _, item := range frame.ResourceReadiness {
+			if item.Resource == resource {
+				t.Fatalf("untracked resource appeared in regular status frame: %+v", item)
+			}
+		}
+	case <-time.After(time.Second):
+		cancel()
+		<-done
+		t.Fatal("status loop did not send its startup frame")
+	}
+	n.applyLease(proto.WSMessage{Type: proto.WSLeaseUpdate, Op: "grant", Lease: &proto.LeaseWire{
+		ID: "L1", Device: "mac1", Resources: []string{resource}, RemainingSeconds: 60, Seq: 1,
+	}})
+	inv.setHealthError(proto.NewError(proto.TOOL_UNAVAILABLE, "surface_read"))
+	var reclaimed proto.WSMessage
+	n.runReclaim(proto.WSMessage{
+		Type: proto.WSReclaim, LeaseID: "L1", Device: "mac1", Resources: []string{resource},
+		LeaseResources: []string{resource}, Reason: proto.ReclaimRelease,
+	}, func(msg proto.WSMessage) error { reclaimed = msg; return nil })
+	if len(reclaimed.ResourceVerdicts) != 1 || reclaimed.ResourceVerdicts[0].Clean != proto.CleanProven || reclaimed.ResourceVerdicts[0].Ready {
+		t.Fatalf("reclaim verdict=%+v, want clean proven and not ready", reclaimed.ResourceVerdicts)
+	}
+	inv.setHealthError(nil)
+	ticks <- struct{}{}
+	select {
+	case frame := <-frames:
+		found := false
+		for _, item := range frame.ResourceReadiness {
+			if item.Resource == resource {
+				found = item.Ready && item.Seq > reclaimed.ResourceVerdicts[0].Seq
+			}
+		}
+		if !found {
+			t.Fatalf("recovery status frame=%+v, want newer ready report for %s", frame.ResourceReadiness, resource)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("status loop did not probe the reclaimed resource")
+	}
+	cancel()
+	<-done
+}
+
+// 回收把 desktop:agent-desktop 判为 proven+unready 后，设备级故障期间就绪
+// 通道绝不发任何桌面条目；设备恢复 online（DesktopHealth 通过）后报一次
+// ready 解除 tool_unavailable，随后停止继续探。
+func TestDesktopUnreadyRecoversOnlyWhenDeviceBackOnline(t *testing.T) {
+	health := &recoveringHealthInvoker{}
+	health.setHealthError(proto.NewError(proto.TOOL_UNAVAILABLE, "surface_read"))
+	n, err := New(Config{
+		GatewayURL: "http://127.0.0.1:1", Token: "t", Device: "mac1",
+		Adapters: map[string]Invoker{lease.ResourceDesktop: health},
+		Probe:    &Probe{DesktopHealth: health.Health},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	n.applyLease(proto.WSMessage{Type: proto.WSLeaseUpdate, Op: "grant", Lease: &proto.LeaseWire{
+		ID: "L1", Device: "mac1", Resources: []string{lease.ResourceDesktop}, RemainingSeconds: 60, Seq: 1,
+	}})
+	var reclaimed proto.WSMessage
+	n.runReclaim(proto.WSMessage{
+		Type: proto.WSReclaim, LeaseID: "L1", Device: "mac1", Resources: []string{lease.ResourceDesktop},
+		LeaseResources: []string{lease.ResourceDesktop}, Reason: proto.ReclaimRelease,
+	}, func(msg proto.WSMessage) error { reclaimed = msg; return nil })
+	if len(reclaimed.ResourceVerdicts) != 1 {
+		t.Fatalf("verdicts=%+v", reclaimed.ResourceVerdicts)
+	}
+	v := reclaimed.ResourceVerdicts[0]
+	if v.Resource != lease.ResourceDesktop || v.Clean != proto.CleanProven || v.Ready || v.FailedStep != proto.ReclaimStepHealth {
+		t.Fatalf("desktop verdict=%+v, want proven/health/not ready", v)
+	}
+	// 设备级 tool_unavailable 期间：桌面绝不以任何形式进就绪通道。
+	failing := n.statusMessage()
+	if failing.Status != proto.DeviceToolUnavailable {
+		t.Fatalf("device status=%q want %q", failing.Status, proto.DeviceToolUnavailable)
+	}
+	for _, item := range failing.ResourceReadiness {
+		if item.Resource == lease.ResourceDesktop {
+			t.Fatalf("desktop leaked into readiness channel while device unhealthy: %+v", item)
+		}
+	}
+	// 设备恢复 online：报一次 ready，序号比回收判定新。
+	health.setHealthError(nil)
+	recovered := n.statusMessage()
+	found := false
+	for _, item := range recovered.ResourceReadiness {
+		if item.Resource == lease.ResourceDesktop {
+			found = item.Ready && item.Seq > v.Seq
+		}
+	}
+	if !found {
+		t.Fatalf("recovered frame=%+v, want newer ready for %s", recovered.ResourceReadiness, lease.ResourceDesktop)
+	}
+	// ready 上报后停止继续探：下一帧不再携带桌面条目。
+	n.recordReadinessFrame(recovered.ResourceReadiness)
+	for _, item := range n.statusMessage().ResourceReadiness {
+		if item.Resource == lease.ResourceDesktop {
+			t.Fatalf("desktop probed again after ready report: %+v", item)
+		}
+	}
+}
+
+// 插件断开（webbridge Health 失败）时，浏览器资源不得因为就绪通道被报成
+// 未就绪：就绪通道只探节点自己上报过 not ready 的资源，未经回收判定的
+// 浏览器资源永远不进 resource_readiness。
+func TestDisconnectedBrowserToolNotReportedUnready(t *testing.T) {
+	inv := &recoveringHealthInvoker{}
+	inv.setHealthError(proto.NewError(proto.TOOL_UNAVAILABLE, "extension disconnected"))
+	n, err := New(Config{
+		GatewayURL: "http://127.0.0.1:1", Token: "t", Device: "mac1",
+		Adapters: map[string]Invoker{"browser:webbridge": inv},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	frame := n.statusMessage()
+	for _, item := range frame.ResourceReadiness {
+		if strings.HasPrefix(item.Resource, "browser:") {
+			t.Fatalf("browser resource entered readiness channel without reclaim verdict: %+v", item)
+		}
+	}
+}

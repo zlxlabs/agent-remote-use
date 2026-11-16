@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/zlxlabs/agent-remote-use/internal/tlspin"
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
 
@@ -16,14 +17,17 @@ const streamTimeout = 10 * time.Minute // 文件流式传输与节点拉取同�
 type Client struct {
 	Gateway string
 	Token   string
-	HTTP    *http.Client
+	// Pin 是可选的网关公钥指纹；非空时所有 HTTP 路径都走 pinned transport
+	// （tlspin.PinnedHTTPClient），构造不一致会在 c.http()/Stream 处报错。
+	Pin  string
+	HTTP *http.Client
 }
 
-func (c *Client) http() *http.Client {
+func (c *Client) http() (*http.Client, error) {
 	if c.HTTP != nil {
-		return c.HTTP
+		return c.HTTP, nil
 	}
-	return &http.Client{Timeout: 60 * time.Second}
+	return tlspin.PinnedHTTPClient(c.Gateway, c.Pin, 60*time.Second)
 }
 
 // Stream 发送原始字节流式请求（文件上传/下载不走 JSON）；错误路径解析网关 JSON 错误。
@@ -41,8 +45,11 @@ func (c *Client) Stream(method, path string, body io.Reader, contentLength int64
 	if contentLength >= 0 {
 		req.ContentLength = contentLength
 	}
-	client := &http.Client{Timeout: streamTimeout}
-	resp, err := client.Do(req)
+	hc, err := tlspin.PinnedHTTPClient(c.Gateway, c.Pin, streamTimeout)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := hc.Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -81,7 +88,11 @@ func (c *Client) Do(method, path string, in, out any) error {
 	if in != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	resp, err := c.http().Do(req)
+	hc, err := c.http()
+	if err != nil {
+		return err
+	}
+	resp, err := hc.Do(req)
 	if err != nil {
 		return err
 	}
