@@ -4,41 +4,19 @@ package agentdevice
 // 用子进程假 CLI 回放真实录制字节；视图/ close 的损坏形状用 in-process
 // execer 注入录制的最小编辑派生故障（0.21.37 的 device status 只录到过
 // 成功形状，失败形状在 testdata 里不存在，见 applyFault）。
-// 假上游基础设施（fakeStep/startFake/applyReplay）在 agentdevice_test.go。
+// 假上游基础设施（fakeStep/startFake）在 agentdevice_test.go，回放引擎在
+// agentdevicefake 包；故障派生 agentdevicefake.ApplyFault 也被 in-process
+// execer 注入共用。
 
 import (
-	"bytes"
-	"fmt"
-	"os"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/zlxlabs/agent-remote-use/adapter/agentdevice/agentdevicefake"
 	"github.com/zlxlabs/agent-remote-use/adapter/agentdevice/decl"
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
-
-// applyFault 是录制的最小编辑派生故障：wrong-version 把 00-version 输出的
-// 版本号改一位；not-json 换成非 JSON 字节；truncate 截断 JSON；owner-
-// session-not-string 把 53 的 owner.session 值改成数字（归属不明形状）。
-// device status 在 0.21.37 里只录到过成功形状，故障形状只能这样派生。
-func applyFault(stdout []byte, fault string) []byte {
-	switch fault {
-	case "wrong-version":
-		return []byte("0.21.36\n")
-	case "not-json":
-		return []byte("not json")
-	case "truncate":
-		return stdout[:len(stdout)/2]
-	case "owner-session-not-string":
-		return bytes.ReplaceAll(stdout, []byte(`"session": "aru-probe-4"`), []byte(`"session": 123`))
-	default:
-		if fault != "" {
-			fmt.Fprintf(os.Stderr, "fake CLI: unknown fault %q\n", fault)
-		}
-		return stdout
-	}
-}
 
 // --- 完成 condition 1-4：CleanupSession -------------------------------------
 
@@ -220,7 +198,7 @@ func TestCleanupSessionFaults(t *testing.T) {
 	})
 	t.Run("owner session not a string is unattributable", func(t *testing.T) {
 		a, _ := adapter(closeOK, 0, recordingBytes(t, "52-device-status-after-daemon-kill", "stdout"),
-			applyFault(recordingBytes(t, "53-device-status-stale-orphan", "stdout"), "owner-session-not-string"))
+			agentdevicefake.ApplyFault(recordingBytes(t, "53-device-status-stale-orphan", "stdout"), "owner-session-not-string"))
 		err := a.CleanupSession(leaseID, decl.Declaration.Resource)
 		if !proto.Is(err, proto.INTERNAL) || !strings.Contains(err.Error(), "parsable owner") {
 			t.Fatalf("err=%v want INTERNAL parsable owner", err)
