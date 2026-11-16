@@ -24,10 +24,7 @@ func TestInvokeReplaysRecordings(t *testing.T) {
 	}{
 		{"open", "38-open-probe2", "aru-probe-2", "open", map[string]any{"bundle_id": "com.apple.MobileAddressBook"}},
 		{"snapshot", "03-snapshot-i-blank", "aru-probe-1", "snapshot", nil},
-		{"get text", "05-get-text", "aru-probe-1", "get", map[string]any{"ref": "@e12"}},
 		{"is selector", "06b-is-visible-selector", "aru-probe-1", "is", map[string]any{"selector": `label="添加"`}},
-		{"press settle", "07-press-add-settle", "aru-probe-1", "press", map[string]any{"ref": "@e4"}},
-		{"fill", "09-fill-firstname", "aru-probe-1", "fill", map[string]any{"ref": "@e13", "text": "Aru Probe"}},
 		{"type", "10-type-append", "aru-probe-1", "type", map[string]any{"text": " Contract"}},
 		{"scroll", "11-scroll-down", "aru-probe-1", "scroll", map[string]any{"direction": "down", "amount": 0.4}},
 		{"wait", "12-wait-1500", "aru-probe-1", "wait", map[string]any{"ms": 1500}},

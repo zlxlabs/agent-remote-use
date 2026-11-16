@@ -318,9 +318,9 @@ Windows 示例：`{"bin":"C:\\\\Users\\\\<你>\\\\cua-driver\\\\cua-driver.exe",
 
 重启节点（Mac 重新 `launchctl bootstrap`，Windows 重跑安装脚本创建的任务），`aru device tools --device <设备名> --resource desktop:cua` 返回的 `adapter` 应显示 `cua`，`--resource desktop:agent-desktop` 仍是 agent-desktop。回退：删除 `cua.json` 并重启节点，`desktop:cua` 消失，`desktop:agent-desktop` 仍是 agent-desktop（需按上文对应平台小节装好 agent-desktop）。
 
-## agentdevice（iOS 模拟器，可选）
+## agentdevice（iOS 模拟器 / 安卓模拟器 / 安卓真手机，可选）
 
-设备的 `ios-sim` 资源由上游 agent-device 适配器提供：节点驱动本机一台**专用 iOS 模拟器**，对它打开 app、读界面、点按、填写、截图，经租约互斥使用。仅支持 macOS 节点；前置条件是 Xcode 与恰好一个可用的 iOS 模拟器 runtime、Node.js ≥ 22.12（agent-device 入口是 `#!/usr/bin/env node` 脚本）。上游版本钉死 `agent-device@0.21.37`；节点在启用时执行 `--version` 并要求输出逐字相等（版本闸），不符时整个节点启动失败（见下文「启用顺序与版本闸」）。节点逐调用 exec 固定绝对路径的 CLI，daemon 只在本机，不开放设备端口。适配器名仍是 `agentdevice`；资源名是无冒号的 `ios-sim`（原 `agentdevice` 资源名已删除，不留别名）。
+设备的 `ios-sim`、`android-emu`、`android-phone` 资源由上游 agent-device 适配器提供：节点驱动本机专用移动设备（一台 iOS 模拟器、一台安卓模拟器、一台 USB 安卓真手机），对它打开 app、读界面、点按、填写、截图，经租约互斥使用。仅支持 macOS 节点；前置条件是 Xcode 与恰好一个可用的 iOS 模拟器 runtime、Node.js ≥ 22.12（agent-device 入口是 `#!/usr/bin/env node` 脚本）。上游版本钉死 `agent-device@0.21.37`；节点在启用时执行 `--version` 并要求输出逐字相等（版本闸），不符时整个节点启动失败（见下文「启用顺序与版本闸」）。节点逐调用 exec 固定绝对路径的 CLI，daemon 只在本机，不开放设备端口。适配器名仍是 `agentdevice`；资源名无冒号（原 `agentdevice` 资源名已删除，不留别名）。
 
 ### 安装 agent-device（固定版本、固定路径）
 
@@ -364,17 +364,19 @@ xcrun simctl list devices | grep aru-agentdevice
 
 ### 写配置并启用
 
-节点数据目录写 `agentdevice.json`（0600）。`bin`/`state_dir`/`claims_dir` 必填绝对路径，`targets` 非空；未知字段拒绝。每项 target 的 `resource` 必须是已声明资源名（本版本只接受 `ios-sim`）、`platform` 只接受 `ios`，且必须有 `udid`、不得有 `serial`/`allowed_apps`。`state_dir` 同时作为上游的 `--state-dir` 与 `AGENT_DEVICE_HOME`，`claims_dir` 是 claim 记录目录（两个目录建议 0700）：
+节点数据目录写 `agentdevice.json`（0600）。`bin`/`state_dir`/`claims_dir` 必填绝对路径，`targets` 非空；未知字段拒绝。每项 target 的 `resource` 必须是已声明资源名（`ios-sim`、`android-emu`、`android-phone`）。`ios` target 必须有 `udid`、不得有 `serial`/`allowed_apps`；`android` target 必须有 `serial`、不得有 `udid`；`android-phone` 还必须有非空 `allowed_apps`（反向域名包名）。`state_dir` 同时作为上游的 `--state-dir` 与 `AGENT_DEVICE_HOME`，`claims_dir` 是 claim 记录目录（两个目录建议 0700）。一份 daemon 服务全部 target：
 
 ```sh
 DATA="$HOME/Library/Application Support/aru/data"
 cat > "$DATA/agentdevice.json" <<EOF
-{"bin":"$HOME/.aru-agentdevice/node_modules/.bin/agent-device","state_dir":"$HOME/.aru-agentdevice/state","claims_dir":"$HOME/.aru-agentdevice/claims","targets":[{"resource":"ios-sim","platform":"ios","udid":"<UDID>"}]}
+{"bin":"$HOME/.aru-agentdevice/node_modules/.bin/agent-device","state_dir":"$HOME/.aru-agentdevice/state","claims_dir":"$HOME/.aru-agentdevice/claims","targets":[{"resource":"ios-sim","platform":"ios","udid":"<UDID>"},{"resource":"android-emu","platform":"android","serial":"<SERIAL>"},{"resource":"android-phone","platform":"android","serial":"<SERIAL>","allowed_apps":["com.android.settings"]}]}
 EOF
 chmod 0600 "$DATA/agentdevice.json"
 ```
 
-**先网关后节点**：网关必须先升级到含 agentdevice 声明的版本，否则节点注册被拒 `VERSION_MISMATCH: unknown adapter "agentdevice"`（与 cua 同理）。然后重启节点（Mac 重新 `launchctl bootstrap`，或对已加载的 LaunchAgent 用 `launchctl kickstart -k "gui/$(id -u)/com.zlxlabs.aru-node"`）；节点重启会让该设备所有资源短暂离线，选无租约的窗口操作。启用后 `aru device tools --device <设备名> --resource ios-sim` 的 `adapter` 应显示 `agentdevice`。Agent 令牌需含该资源（`<设备>:ios-sim`；`ios-sim` 不带 `desktop:`/`browser:` 前缀）。
+只有 iOS 模拟器的节点可以省略安卓 target。模拟器常驻与真手机准备（开发者选项、USB 调试、厂商安装策略）留给后续启用卡，本节只写配置字段。
+
+**先网关后节点**：网关必须先升级到含 agentdevice 声明的版本，否则节点注册被拒 `VERSION_MISMATCH: unknown adapter "agentdevice"`（与 cua 同理）。然后重启节点（Mac 重新 `launchctl bootstrap`，或对已加载的 LaunchAgent 用 `launchctl kickstart -k "gui/$(id -u)/com.zlxlabs.aru-node"`）；节点重启会让该设备所有资源短暂离线，选无租约的窗口操作。启用后 `aru device tools --device <设备名> --resource ios-sim`（以及已配置的 `android-emu` / `android-phone`）的 `adapter` 应显示 `agentdevice`。Agent 令牌需含各资源（`<设备>:ios-sim`；这些资源名不带 `desktop:`/`browser:` 前缀）。
 
 **从 rc.12 单设备配置迁移**：rc.12 的 `agentdevice.json` 顶层有 `udid`、没有 `targets`。新版本拒绝该形状（错误信息指向 `targets`），不做兼容读取。把配置改成上面的多 target 形状，并把令牌白名单里的 `<设备>:agentdevice` 换成 `<设备>:ios-sim`，再重启节点。
 

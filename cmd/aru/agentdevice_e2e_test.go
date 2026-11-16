@@ -27,13 +27,33 @@ import (
 // 网关审计落库字节（SQLite calls.params）、文件通道下载字节。
 
 const (
-	agentdeviceFakeUdid = "UDIDTEST0001"
-	agentShotToken      = "<HOME>/.aru-agentdevice-probe/artifacts/aru-shot-form.png"
+	agentdeviceFakeUdid   = "UDIDTEST0001"
+	agentdeviceFakeSerial = "SERIALTEST0001"
+	agentShotToken        = "<HOME>/.aru-agentdevice-probe/artifacts/aru-shot-form.png"
+	androidShotToken      = "<HOME>/.aru-agentdevice-android-probe/artifacts/emu-settings.png"
 )
 
 func agentdeviceRecordingsDir(t *testing.T) string {
 	t.Helper()
 	abs, err := filepath.Abs("../../adapter/agentdevice/testdata/0.21.37")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return abs
+}
+
+func agentdevicePinnedDir(t *testing.T, plat string) string {
+	t.Helper()
+	abs, err := filepath.Abs("../../adapter/agentdevice/testdata/0.21.37-pinned/" + plat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return abs
+}
+
+func agentdeviceAndroidDir(t *testing.T, plat string) string {
+	t.Helper()
+	abs, err := filepath.Abs("../../adapter/agentdevice/testdata/0.21.37-android/" + plat)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -98,7 +118,12 @@ func startAgentDeviceEnv(t *testing.T) (gwURL, admin, agent, nodeDir, gwDir stri
 
 func acquireAgentDeviceLease(t *testing.T, gwURL, agent string, extra ...string) string {
 	t.Helper()
-	args := append([]string{"lease", "acquire", "--device", "mac1", "--resource", decl.ResourceIOSSim,
+	return acquireAgentDeviceLeaseOn(t, gwURL, agent, decl.ResourceIOSSim, extra...)
+}
+
+func acquireAgentDeviceLeaseOn(t *testing.T, gwURL, agent, resource string, extra ...string) string {
+	t.Helper()
+	args := append([]string{"lease", "acquire", "--device", "mac1", "--resource", resource,
 		"--gateway", gwURL, "--token", agent}, extra...)
 	leaseRaw := runCLI(t, aruBin, args...)
 	var leaseOut struct {
@@ -112,10 +137,19 @@ func acquireAgentDeviceLease(t *testing.T, gwURL, agent string, extra ...string)
 
 func agentdeviceCall(t *testing.T, gwURL, agent, leaseID, tool, callID, params string) []byte {
 	t.Helper()
+	return agentdeviceCallOn(t, gwURL, agent, leaseID, decl.ResourceIOSSim, tool, callID, params)
+}
+
+func agentdeviceCallOn(t *testing.T, gwURL, agent, leaseID, resource, tool, callID, params string) []byte {
+	t.Helper()
 	return runCLI(t, aruBin, "call",
-		"--lease", leaseID, "--resource", decl.ResourceIOSSim, "--tool", tool,
+		"--lease", leaseID, "--resource", resource, "--tool", tool,
 		"--params", params, "--call-id", callID,
 		"--gateway", gwURL, "--token", agent)
+}
+
+func pinStep(recordings, dir, recSession, session string) agentdevicefake.Step {
+	return agentdevicefake.Step{Dir: dir, Recordings: recordings, Map: mapSession(recSession, session)}
 }
 
 // statusQuarantineRow 解析 aru status，返回某资源行的 state 与 detail
@@ -178,12 +212,16 @@ func TestAgentDeviceE2ELeaseCallRelease(t *testing.T) {
 
 	leaseID := acquireAgentDeviceLease(t, gwURL, agent)
 	session := "aru-" + leaseID
+	pinnedIOS := agentdevicePinnedDir(t, "ios")
 	agentdevicefake.WriteScenario(t, lk, []agentdevicefake.Step{
 		{Dir: "00-version"},
 		{Dir: "38-open-probe2", Map: mapSession("aru-probe-2", session)},
-		{Dir: "03-snapshot-i-blank", Map: mapSession("aru-probe-1", session)},
-		{Dir: "07-press-add-settle", Map: mapSession("aru-probe-1", session)},
-		{Dir: "09-fill-firstname", Map: mapSession("aru-probe-1", session)},
+		pinStep(pinnedIOS, "01-snapshot-home", "aru-pin-ios-1", session),
+		pinStep(pinnedIOS, "02-snapshot-home-again", "aru-pin-ios-1", session),
+		pinStep(pinnedIOS, "04-press-pinned-home", "aru-pin-ios-1", session),
+		pinStep(pinnedIOS, "14-snapshot-contacts-search", "aru-pin-ios-1", session),
+		pinStep(pinnedIOS, "14-snapshot-contacts-search", "aru-pin-ios-1", session),
+		pinStep(pinnedIOS, "15-fill-pinned", "aru-pin-ios-1", session),
 		{Dir: "13-screenshot-form", Map: mapSession("aru-probe-1", session),
 			Subst:     map[string]int{agentShotToken: 1},
 			WriteFile: map[string]string{agentShotToken: "files/aru-shot-form.png"}},
@@ -197,6 +235,8 @@ func TestAgentDeviceE2ELeaseCallRelease(t *testing.T) {
 	for i, p := range []string{
 		`{"ref":"@e13","text":"x","session":"stolen"}`,
 		`{"ref":"@e13","text":"x","udid":"evil"}`,
+		`{"ref":"@e13","text":"x","serial":"evil"}`,
+		`{"ref":"@e13","text":"x","platform":"android"}`,
 		`{"ref":"@e13","text":"x","state-dir":"/tmp/evil"}`,
 	} {
 		out := agentdeviceCall(t, gwURL, agent, leaseID, "fill",
@@ -225,9 +265,10 @@ func TestAgentDeviceE2ELeaseCallRelease(t *testing.T) {
 	callOut(agentdeviceCall(t, gwURL, agent, leaseID, "open", "c_agentdevice_open",
 		`{"bundle_id":"com.apple.MobileAddressBook"}`))
 	callOut(agentdeviceCall(t, gwURL, agent, leaseID, "snapshot", "c_agentdevice_snapshot", `{}`))
-	callOut(agentdeviceCall(t, gwURL, agent, leaseID, "press", "c_agentdevice_press", `{"ref":"@e4"}`))
+	callOut(agentdeviceCall(t, gwURL, agent, leaseID, "press", "c_agentdevice_press", `{"ref":"@e9"}`))
+	callOut(agentdeviceCall(t, gwURL, agent, leaseID, "snapshot", "c_agentdevice_snapshot2", `{}`))
 	callOut(agentdeviceCall(t, gwURL, agent, leaseID, "fill", "c_agentdevice_fill",
-		`{"ref":"@e13","text":"Aru Probe"}`))
+		`{"ref":"@e3","text":"Aru Pin"}`))
 
 	// 截图闭环：结果里的 path 已换成文件 ID，经文件通道取回的字节与假上游
 	// 写入（= 录制 PNG）逐字一致（不变式 8）。
@@ -267,7 +308,7 @@ func TestAgentDeviceE2ELeaseCallRelease(t *testing.T) {
 
 	runCLI(t, aruBin, "lease", "release", "--lease", leaseID, "--gateway", gwURL, "--token", agent)
 	waitForCondition(t, "reclaim consumed close + both claim views", func() bool {
-		return len(agentdevicefake.ReadCaptures(t, lk)) >= 9
+		return len(agentdevicefake.ReadCaptures(t, lk)) >= 12
 	})
 
 	// 跨边界断言：假 CLI 实际收到的 argv 是节点注入值（session=aru-<租约ID>、
@@ -280,12 +321,12 @@ func TestAgentDeviceE2ELeaseCallRelease(t *testing.T) {
 	}
 	closeArgv := []string{"close", "--session", session, "--udid", lk.Udid,
 		"--json", "--daemon-transport", "socket", "--state-dir", lk.StateDir}
-	if !equalArgv(caps[6].Argv, closeArgv) {
-		t.Fatalf("close argv=%q want %q", caps[6].Argv, closeArgv)
+	if !equalArgv(caps[9].Argv, closeArgv) {
+		t.Fatalf("close argv=%q want %q", caps[9].Argv, closeArgv)
 	}
 	staleArgv := []string{"device", "status", "--stale", "--udid", lk.Udid, "--json"}
-	if !equalArgv(caps[8].Argv, staleArgv) {
-		t.Fatalf("stale view argv=%q want %q", caps[8].Argv, staleArgv)
+	if !equalArgv(caps[11].Argv, staleArgv) {
+		t.Fatalf("stale view argv=%q want %q", caps[11].Argv, staleArgv)
 	}
 	env := caps[1].Env
 	if env["CI"] != "1" || env["AGENT_DEVICE_NO_UPDATE_NOTIFIER"] != "1" ||
@@ -302,9 +343,12 @@ func TestAgentDeviceE2ELeaseCallRelease(t *testing.T) {
 	agentdevicefake.WriteScenario(t, lk, []agentdevicefake.Step{
 		{Dir: "00-version"},
 		{Dir: "38-open-probe2", Map: mapSession("aru-probe-2", session)},
-		{Dir: "03-snapshot-i-blank", Map: mapSession("aru-probe-1", session)},
-		{Dir: "07-press-add-settle", Map: mapSession("aru-probe-1", session)},
-		{Dir: "09-fill-firstname", Map: mapSession("aru-probe-1", session)},
+		pinStep(pinnedIOS, "01-snapshot-home", "aru-pin-ios-1", session),
+		pinStep(pinnedIOS, "02-snapshot-home-again", "aru-pin-ios-1", session),
+		pinStep(pinnedIOS, "04-press-pinned-home", "aru-pin-ios-1", session),
+		pinStep(pinnedIOS, "14-snapshot-contacts-search", "aru-pin-ios-1", session),
+		pinStep(pinnedIOS, "14-snapshot-contacts-search", "aru-pin-ios-1", session),
+		pinStep(pinnedIOS, "15-fill-pinned", "aru-pin-ios-1", session),
 		{Dir: "13-screenshot-form", Map: mapSession("aru-probe-1", session),
 			Subst:     map[string]int{agentShotToken: 1},
 			WriteFile: map[string]string{agentShotToken: "files/aru-shot-form.png"}},
@@ -317,13 +361,13 @@ func TestAgentDeviceE2ELeaseCallRelease(t *testing.T) {
 	})
 	runCLI(t, aruBin, "lease", "release", "--lease", lease2, "--gateway", gwURL, "--token", agent)
 	waitForCondition(t, "second reclaim consumed close + both claim views", func() bool {
-		return len(agentdevicefake.ReadCaptures(t, lk)) >= 12
+		return len(agentdevicefake.ReadCaptures(t, lk)) >= 15
 	})
 	caps = agentdevicefake.ReadCaptures(t, lk)
 	close2 := []string{"close", "--session", session2, "--udid", lk.Udid,
 		"--json", "--daemon-transport", "socket", "--state-dir", lk.StateDir}
-	if !equalArgv(caps[9].Argv, close2) {
-		t.Fatalf("second close argv=%q want %q", caps[9].Argv, close2)
+	if !equalArgv(caps[12].Argv, close2) {
+		t.Fatalf("second close argv=%q want %q", caps[12].Argv, close2)
 	}
 }
 
@@ -421,20 +465,22 @@ func TestAgentDeviceE2EAuditRedactsFillText(t *testing.T) {
 
 	leaseID := acquireAgentDeviceLease(t, gwURL, agent)
 	session := "aru-" + leaseID
+	pinnedIOS := agentdevicePinnedDir(t, "ios")
 	agentdevicefake.WriteScenario(t, lk, []agentdevicefake.Step{
 		{Dir: "00-version"},
-		{Dir: "09-fill-firstname", Map: map[string]string{
-			"aru-probe-1": session,
-			// 审计测试故意用合成秘密当 text：经 Map 双向替换声明这一处变量，
-			// 其余 argv 仍逐元素比对录制形状。
-			"Aru Probe": syntheticAuditSecret,
+		pinStep(pinnedIOS, "14-snapshot-contacts-search", "aru-pin-ios-1", session),
+		pinStep(pinnedIOS, "14-snapshot-contacts-search", "aru-pin-ios-1", session),
+		{Dir: "15-fill-pinned", Recordings: pinnedIOS, Map: map[string]string{
+			"aru-pin-ios-1": session,
+			"Aru Pin":       syntheticAuditSecret,
 		}},
 		{Dir: "35-close-success", Map: mapSession("aru-probe-1", session)},
 		{Dir: "37-device-status-post-close"},
 		{Dir: "33-device-status-stale"},
 	})
+	agentdeviceCall(t, gwURL, agent, leaseID, "snapshot", "c_agentdevice_snap_audit", `{}`)
 	agentdeviceCall(t, gwURL, agent, leaseID, "fill", "c_agentdevice_fill_audit",
-		`{"ref":"@e13","text":"`+syntheticAuditSecret+`"}`)
+		`{"ref":"@e3","text":"`+syntheticAuditSecret+`"}`)
 
 	stored := sqliteCallParams(t, gwDir, "c_agentdevice_fill_audit")
 	if strings.Contains(stored, syntheticAuditSecret) {
@@ -443,13 +489,13 @@ func TestAgentDeviceE2EAuditRedactsFillText(t *testing.T) {
 	if !strings.Contains(stored, `"hmac:`) {
 		t.Fatalf("fill text must be stored as HMAC: %s", stored)
 	}
-	if !strings.Contains(stored, `"ref":"@e13"`) {
+	if !strings.Contains(stored, `"ref":"@e3"`) {
 		t.Fatalf("ref must stay plaintext per AuditPlainFields: %s", stored)
 	}
 
 	runCLI(t, aruBin, "lease", "release", "--lease", leaseID, "--gateway", gwURL, "--token", agent)
 	waitForCondition(t, "reclaim completed", func() bool {
-		return len(agentdevicefake.ReadCaptures(t, lk)) >= 5
+		return len(agentdevicefake.ReadCaptures(t, lk)) >= 7
 	})
 }
 
@@ -461,4 +507,162 @@ func TestAgentDeviceE2EOldResourceNameRejected(t *testing.T) {
 	runCLIErr(t, "does not provide resource agentdevice",
 		"lease", "acquire", "--device", "mac1", "--resource", "agentdevice",
 		"--gateway", gwURL, "--token", oldTok)
+}
+
+func startAgentDeviceAndroidEmuEnv(t *testing.T) (gwURL, agent, nodeDir string, lk agentdevicefake.Layout) {
+	t.Helper()
+	gwDir := t.TempDir()
+	admin := strings.TrimSpace(string(runCLI(t, aruBin, "gateway", "init", "--data-dir", gwDir)))
+	if admin == "" {
+		t.Fatal("empty admin token")
+	}
+	gw := exec.Command(aruBin, "gateway", "run", "--listen", "127.0.0.1:0", "--data-dir", gwDir)
+	gwURL = "http://" + startAndWait(t, gw, "listening on ")
+	agent = mustAgentToken(t, gwURL, admin, "u1", "mac1:"+decl.ResourceAndroidEmu, "")
+	devTok := mustDeviceToken(t, gwURL, admin, "mac1")
+
+	nodeDir = t.TempDir()
+	fakeBin := filepath.Join(nodeDir, "agent-device-fake")
+	buildFakeAgentDevice(t, fakeBin)
+	lk = agentdevicefake.Start(t, agentdevicefake.Opts{
+		Dir:        nodeDir,
+		Recordings: agentdeviceAndroidDir(t, "emu"),
+		Serial:     agentdeviceFakeSerial,
+		StateDir:   filepath.Join(nodeDir, "state"),
+		Bin:        fakeBin,
+		Steps:      []agentdevicefake.Step{{Dir: "00-version"}},
+	})
+	cfg, err := json.Marshal(map[string]any{
+		"bin": lk.Bin, "state_dir": lk.StateDir, "claims_dir": lk.ClaimsDir,
+		"targets": []map[string]string{{
+			"resource": decl.ResourceAndroidEmu, "platform": "android", "serial": lk.Serial,
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(nodeDir, "agentdevice.json"), cfg, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	nd := exec.Command(aruBin, "node", "run",
+		"--gateway", gwURL, "--token", devTok, "--device", "mac1",
+		"--data-dir", nodeDir)
+	startAndWait(t, nd, "connected boot_id=")
+	waitCLIStatus(t, gwURL, admin, "mac1", "online")
+	return gwURL, agent, nodeDir, lk
+}
+
+// TestAgentDeviceE2EAndroidEmuLeaseCallRelease 经真实入口租 android-emu
+// 走通 open→snapshot→press→snapshot→fill→screenshot→release。press 换屏后
+// 必须再 snapshot 才能 fill（身份复核）。改坏 --serial/--platform android
+// 注入或漏内部 snapshot 会让假 CLI 形状校验红。
+func TestAgentDeviceE2EAndroidEmuLeaseCallRelease(t *testing.T) {
+	gwURL, agent, _, lk := startAgentDeviceAndroidEmuEnv(t)
+	pinnedEmu := agentdevicePinnedDir(t, "emu")
+	leaseID := acquireAgentDeviceLeaseOn(t, gwURL, agent, decl.ResourceAndroidEmu)
+	session := "aru-" + leaseID
+	agentdevicefake.WriteScenario(t, lk, []agentdevicefake.Step{
+		{Dir: "00-version"},
+		{Dir: "01-open-settings", Map: mapSession("aru-probe-1", session)},
+		pinStep(pinnedEmu, "01-snapshot-home", "aru-pin-emu-1", session),
+		pinStep(pinnedEmu, "02-snapshot-home-again", "aru-pin-emu-1", session),
+		pinStep(pinnedEmu, "04-press-pinned-home", "aru-pin-emu-1", session),
+		pinStep(pinnedEmu, "16-snapshot-search", "aru-pin-emu-1", session),
+		pinStep(pinnedEmu, "16-snapshot-search", "aru-pin-emu-1", session),
+		pinStep(pinnedEmu, "17-fill-pinned", "aru-pin-emu-1", session),
+		{Dir: "04-screenshot-settings", Map: mapSession("aru-probe-1", session),
+			Subst:     map[string]int{androidShotToken: 1},
+			WriteFile: map[string]string{androidShotToken: "files/emu-settings.png"}},
+		{Dir: "35-close-success", Map: mapSession("aru-probe-1", session)},
+		{Dir: "37-device-status-post-close"},
+		{Dir: "33-device-status-stale"},
+	})
+
+	callOut := func(raw []byte) {
+		t.Helper()
+		var m struct {
+			Status string `json:"status"`
+			Error  string `json:"error"`
+		}
+		if err := json.Unmarshal(raw, &m); err != nil {
+			t.Fatal(err, string(raw))
+		}
+		if m.Status != "SUCCEEDED" {
+			t.Fatalf("status=%s error=%s body=%s", m.Status, m.Error, raw)
+		}
+	}
+	res := decl.ResourceAndroidEmu
+	callOut(agentdeviceCallOn(t, gwURL, agent, leaseID, res, "open", "c_ad_open",
+		`{"bundle_id":"com.android.settings"}`))
+	callOut(agentdeviceCallOn(t, gwURL, agent, leaseID, res, "snapshot", "c_ad_snap", `{}`))
+	callOut(agentdeviceCallOn(t, gwURL, agent, leaseID, res, "press", "c_ad_press", `{"ref":"@e11"}`))
+	callOut(agentdeviceCallOn(t, gwURL, agent, leaseID, res, "snapshot", "c_ad_snap2", `{}`))
+	callOut(agentdeviceCallOn(t, gwURL, agent, leaseID, res, "fill", "c_ad_fill",
+		`{"ref":"@e2","text":"Aru Pin"}`))
+	shotRaw := agentdeviceCallOn(t, gwURL, agent, leaseID, res, "screenshot", "c_ad_shot", `{}`)
+	var shot struct {
+		Result struct {
+			Data struct {
+				Path string `json:"path"`
+			} `json:"data"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(shotRaw, &shot); err != nil {
+		t.Fatal(err, string(shotRaw))
+	}
+	if shot.Result.Data.Path == "" || strings.HasPrefix(shot.Result.Data.Path, "/") {
+		t.Fatalf("screenshot path must be a file ID, got %q", shot.Result.Data.Path)
+	}
+	dst := filepath.Join(t.TempDir(), "shot.png")
+	getRaw := runCLI(t, aruBin, "file", "get", shot.Result.Data.Path, "--out", dst,
+		"--gateway", gwURL, "--token", agent)
+	var get struct {
+		SHA256 string `json:"sha256"`
+	}
+	if err := json.Unmarshal(getRaw, &get); err != nil {
+		t.Fatal(err)
+	}
+	downloaded, err := os.ReadFile(dst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := agentdevicefake.Recording(t, lk.Recordings, "04-screenshot-settings", "files", "emu-settings.png")
+	sum := sha256.Sum256(want)
+	if !bytes.Equal(downloaded, want) || get.SHA256 != hex.EncodeToString(sum[:]) {
+		t.Fatalf("downloaded screenshot bytes/sha mismatch: len=%d get=%s", len(downloaded), get.SHA256)
+	}
+
+	runCLI(t, aruBin, "lease", "release", "--lease", leaseID, "--gateway", gwURL, "--token", agent)
+	waitForCondition(t, "android-emu reclaim consumed close + both claim views", func() bool {
+		return len(agentdevicefake.ReadCaptures(t, lk)) >= 12
+	})
+	caps := agentdevicefake.ReadCaptures(t, lk)
+	openArgv := []string{"open", "com.android.settings",
+		"--session", session, "--serial", lk.Serial, "--platform", "android",
+		"--json", "--daemon-transport", "socket", "--state-dir", lk.StateDir,
+		"--timeout", "180000"}
+	if !equalArgv(caps[1].Argv, openArgv) {
+		t.Fatalf("open argv=%q want %q", caps[1].Argv, openArgv)
+	}
+	if slicesContainsArgv(caps[1].Argv, "--udid") {
+		t.Fatalf("android open argv has --udid: %q", caps[1].Argv)
+	}
+	closeArgv := []string{"close", "--session", session, "--serial", lk.Serial, "--platform", "android",
+		"--json", "--daemon-transport", "socket", "--state-dir", lk.StateDir}
+	if !equalArgv(caps[9].Argv, closeArgv) {
+		t.Fatalf("close argv=%q want %q", caps[9].Argv, closeArgv)
+	}
+	staleArgv := []string{"device", "status", "--stale", "--serial", lk.Serial, "--json"}
+	if !equalArgv(caps[11].Argv, staleArgv) {
+		t.Fatalf("stale view argv=%q want %q", caps[11].Argv, staleArgv)
+	}
+}
+
+func slicesContainsArgv(argv []string, flag string) bool {
+	for _, a := range argv {
+		if a == flag {
+			return true
+		}
+	}
+	return false
 }
