@@ -73,6 +73,33 @@
   对应构造样例已删除；退出码 0 的 `effect:"refused"` 分支保留（拒绝绝不
   当成功），其测试沿用原构造形状。
 
+### 授权缺失形状（#147 证据，2026-11-16 补录）
+
+Mac 真机（cua-driver 0.41.2）在系统设置里撤销 CuaDriver 的辅助功能与
+屏幕录制授权后录制；命令经一次性 LaunchAgent 在登录桌面会话执行（SSH 下
+`permissions status` 只报 unknown，不入库），bin 取节点 `cua.json`（该
+节点未配 socket，argv 不带 `--socket`）。已脱敏：stderr 中的 home 绝对
+路径统一替换为 `<home>/`。结论细节与时间线见
+`docs/sessions/261116-cua-tcc-revoked/record.md`。
+
+- `permissions_status_granted`：`permissions status`，两项
+  `✅ granted`，另有 Direct Capture `previously verified` 历史行，退出码 0。
+- `permissions_status_denied`：同命令。Accessibility 行
+  `❌ not granted`（实测实时准确）；Screen Recording 行仍 `✅ granted`
+  （`Source: driver-daemon`），而之后系统设置截图两项均关——status 有
+  轮询窗口期滞后，且守护进程随后消失（撤销与设备重启两因素无法区分），
+  退出码仍 0。**不能把 `permissions status` 当屏幕录制授权的可靠探针**。
+- 守护进程消失后 `permissions status` 两行均变 `❓ unknown` 并提示
+  daemon 不在（退出码 0），与 SSH 下看到的 unknown 同形，仅凭该输出无法
+  区分「未授权」与「读不到」；该形状未单独入库，字节见 record.md。
+- `version_denied`：`--version` 与授权无关，输出与授权时相同（单行
+  `cua-driver 0.41.2`，退出码 0）——适配器 Health 只查版本，授权缺失时
+  仍报健康。
+- `list_windows_denied` / `end_session_denied`：守护进程消失后 `call`
+  动作 stdout 为空，stderr 两行 `Cua Driver daemon is not running on
+  <home>/…`（含 serve 启动提示），退出码 1。**不是** #147 现场的
+  exit 75：守护进程存活但 TCC 被拒的形状随进程消失不可复现，未录到。
+
 ## windows-0.41.2/（Windows 真机录制，已入库）
 
 主脑在 Windows 真机（cua-driver 0.41.2 windows-x86_64，守护进程在交互
