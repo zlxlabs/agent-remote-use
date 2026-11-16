@@ -1,0 +1,26 @@
+class Aru < Formula
+  desc "Thin gateway for safely sharing real devices with agents"
+  homepage "https://github.com/zlxlabs/agent-remote-use"
+  version "@VERSION@"
+  license "Apache-2.0"
+
+  on_macos do
+    on_arm do
+      url "https://github.com/zlxlabs/agent-remote-use/releases/download/v#{version}/aru_#{version}_darwin_arm64"
+      sha256 "@DARWIN_ARM64_SHA256@"
+    end
+
+    on_intel do
+      url "https://github.com/zlxlabs/agent-remote-use/releases/download/v#{version}/aru_#{version}_darwin_amd64"
+      sha256 "@DARWIN_AMD64_SHA256@"
+    end
+  end
+
+  def install
+    if Hardware::CPU.arm?
+      bin.install "aru_#{version}_darwin_arm64" => "aru"
+    else
+      bin.install "aru_#{version}_darwin_amd64" => "aru"
+    end
+  end
+end
