@@ -220,15 +220,13 @@ func RunCLI(args []string) int {
 	if leftover := fs.Args(); len(leftover) > 0 {
 		return cliExitError(proto.NewError(proto.BAD_REQUEST, "unexpected argument "+leftover[0]))
 	}
-	if *gateway == "" {
-		*gateway = os.Getenv("ARU_GATEWAY")
+	// 连接三字段的唯一解析点：标志 > 环境变量 > config.json（§4）。
+	// CLI 与 MCP（aru mcp op）都经此处，坏配置 fail fast。
+	gw, tok, pin, err := resolveConn(*gateway, *token, *gatewayPin)
+	if err != nil {
+		return cliExitError(err)
 	}
-	if *token == "" {
-		*token = os.Getenv("ARU_TOKEN")
-	}
-	if *gatewayPin == "" {
-		*gatewayPin = os.Getenv("ARU_GATEWAY_PIN")
-	}
+	*gateway, *token, *gatewayPin = gw, tok, pin
 	if op.Positional != "" {
 		switch len(positionals) {
 		case 0:
