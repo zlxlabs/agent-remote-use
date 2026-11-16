@@ -53,6 +53,11 @@ type JoinOptions struct {
 	DesktopBin string
 	// NoService 跳过常驻服务安装，只打印手工命令（M1 行为）。
 	NoService bool
+	// WaitPermissions 是装完服务后等待桌面授权就绪的截止时长，仅 darwin
+	// 且申报 desktop 时生效：nil 取默认 10 分钟（joinDefaultWaitPermissions），
+	// 0 关闭等待，正值注入测试。命令行标志的接线由后续卡完成。截止后提示
+	// aru node doctor 并正常返回——配对与服务已成功，授权等待不是失败。
+	WaitPermissions *time.Duration
 	// InstallService 是服务安装的注入点（测试用），签名同
 	// InstallNodeService；nil 时 Join 直接调 InstallNodeService。安装失败时
 	// node.json 已写盘，Join 把它连同错误一起上抛（result 非空）。
@@ -144,7 +149,141 @@ func Join(opts JoinOptions) (*JoinResult, error) {
 	default:
 		joinPrintf(opts.Out, "常驻服务已安装并启动：%s\n节点日志：%s\n", res.DefinitionPath, filepath.Join(opts.DataDir, "logs", "node.out.log"))
 	}
+	// 装完服务后只读节点写的 permissions.json 展示授权进度（设计要点 6：
+	// 引导在节点，join 只展示）。--no-service 下没有自动启动的节点在写
+	// 该文件，不等待。
+	waitDesktopPermissions(permissionWaitDeps{
+		out:      opts.Out,
+		dataDir:  opts.DataDir,
+		goos:     runtime.GOOS,
+		desktop:  slices.Contains(opts.Offered, lease.ResourceDesktop),
+		nosvc:    opts.NoService,
+		wait:     opts.WaitPermissions,
+		interval: interval,
+	})
 	return result, nil
+}
+
+// permissionWaitDeps 是授权进度等待的全部外部依赖；now/sleep/read 可注入，
+// 测试不靠真实时长。
+type permissionWaitDeps struct {
+	out      io.Writer
+	dataDir  string
+	goos     string
+	desktop  bool
+	nosvc    bool
+	wait     *time.Duration
+	interval time.Duration
+	now      func() time.Time
+	sleep    func(time.Duration)
+	read     func(path string) ([]byte, error)
+}
+
+// waitDesktopPermissions 读取 <data-dir>/permissions.json 逐项显示授权进度：
+// 状态变化才重印；全部就绪即返回；截止后提示 aru node doctor 并正常返回。
+// 读取失败（文件存在但损坏）时说明状态不可信，打印原因后不再等待。
+func waitDesktopPermissions(d permissionWaitDeps) {
+	if d.out == nil || d.goos != "darwin" || !d.desktop || d.nosvc {
+		return
+	}
+	wait := joinDefaultWaitPermissions
+	if d.wait != nil {
+		if *d.wait <= 0 {
+			return
+		}
+		wait = *d.wait
+	}
+	interval := d.interval
+	if interval <= 0 {
+		interval = joinDefaultPollInterval
+	}
+	now, sleep, read := d.now, d.sleep, d.read
+	if now == nil {
+		now = time.Now
+	}
+	if sleep == nil {
+		sleep = time.Sleep
+	}
+	if read == nil {
+		read = os.ReadFile
+	}
+	deadline := now().Add(wait)
+	path := filepath.Join(d.dataDir, permissionStateFilename)
+	joinPrintf(d.out, "等待桌面授权（最长 %s；就绪后自动继续）……\n", wait)
+	printed := ""
+	for {
+		raw, err := read(path)
+		if err != nil && !os.IsNotExist(err) {
+			joinPrintf(d.out, "读取 %s 失败：%v；不再等待，可稍后运行 aru node doctor 查看授权状态。\n", path, err)
+			return
+		}
+		if raw != nil {
+			var f permissionFile
+			if err := json.Unmarshal(raw, &f); err != nil {
+				joinPrintf(d.out, "解析 %s 失败：%v；不再等待，可稍后运行 aru node doctor 查看授权状态。\n", path, err)
+				return
+			}
+			if render := renderPermissionProgress(f); render != printed {
+				fmt.Fprint(d.out, render)
+				printed = render
+			}
+			if f.Ready {
+				joinPrintf(d.out, "桌面授权已全部就绪。\n")
+				return
+			}
+		}
+		if now().Add(interval).After(deadline) {
+			joinPrintf(d.out, "桌面授权等待截止（%s）。配对与服务已完成，节点在授权未就绪时也照常运行；可稍后运行 aru node doctor 查看授权状态。\n", wait)
+			return
+		}
+		sleep(interval)
+	}
+}
+
+// renderPermissionProgress 把状态文件渲染成逐项进度文本：必授权项标
+// 已授权/待授权，automation 只展示。文件缺某项按 unknown 显示（与
+// fail closed 判定一致）。
+func renderPermissionProgress(f permissionFile) string {
+	var b strings.Builder
+	b.WriteString("桌面授权进度：\n")
+	for _, item := range permissionRequiredItems {
+		b.WriteString("  " + item + ": " + permissionDisplay(f.Items[item]) + "\n")
+	}
+	var others []string
+	for item := range f.Items {
+		if !slices.Contains(permissionRequiredItems, item) {
+			others = append(others, item)
+		}
+	}
+	slices.Sort(others)
+	for _, item := range others {
+		state := f.Items[item]
+		if state == "" {
+			state = "unknown"
+		}
+		b.WriteString("  " + item + ": " + state)
+		if item == "automation" {
+			b.WriteString("（仅展示，不阻塞）")
+		}
+		b.WriteString("\n")
+	}
+	return b.String()
+}
+
+// permissionDisplay 把必授权项的 state 翻成面向用户的注记；未知值与缺字段
+// 一样显示「未知」（state 原文保留在括号外）。
+func permissionDisplay(state string) string {
+	if state == "" {
+		state = "unknown"
+	}
+	note := "未知"
+	switch state {
+	case "granted":
+		note = "已授权"
+	case "denied":
+		note = "待授权"
+	}
+	return state + "（" + note + "）"
 }
 
 // FindDesktopBin 在 aru 可执行文件同目录找 agent-desktop（Windows 是
