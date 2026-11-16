@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Execute ego CLI stdin JS against recorded listTaskSpaces state."""
-import copy, fcntl, json, os, re, sys
+import copy, fcntl, json, os, re, sys, tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PUBLIC = ("createdBy", "id", "name", "ownership", "profileId", "profileName", "recentTabTitles", "taskId")
@@ -40,17 +40,25 @@ def with_spaces(path, fn):
     parent = os.path.dirname(path)
     if parent:
         os.makedirs(parent, exist_ok=True)
-    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
-    with os.fdopen(fd, "r+") as f:
-        fcntl.flock(f, fcntl.LOCK_EX)
-        spaces = parse_spaces(f.read())
+    lock_fd = os.open(path + ".lock", os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(lock_fd, fcntl.LOCK_EX)
+        if os.path.isfile(path):
+            with open(path, encoding="utf-8") as f:
+                raw = f.read()
+        else:
+            raw = ""
+        spaces = parse_spaces(raw)
         fn(spaces)
-        f.seek(0)
-        f.truncate()
-        json.dump(spaces, f, ensure_ascii=False)
-        f.write("\n")
-        f.flush()
-        os.fsync(f.fileno())
+        tmp_fd, tmp_path = tempfile.mkstemp(prefix=os.path.basename(path) + ".", dir=parent or ".")
+        with os.fdopen(tmp_fd, "w", encoding="utf-8") as tmp:
+            json.dump(spaces, tmp, ensure_ascii=False)
+            tmp.write("\n")
+            tmp.flush()
+            os.fsync(tmp.fileno())
+        os.replace(tmp_path, path)
+    finally:
+        os.close(lock_fd)
 
 
 class Box:
