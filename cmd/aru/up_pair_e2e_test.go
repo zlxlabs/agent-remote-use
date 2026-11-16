@@ -378,7 +378,7 @@ func testPairTTYDecision(t *testing.T, script string, env []string, dataDir stri
 		}
 		return
 	}
-	if processErr == nil || !strings.Contains(stderr.String(), proto.PAIRING_REJECTED) {
+	if processErr == nil || !strings.Contains(output.String(), proto.PAIRING_REJECTED) {
 		t.Fatalf("TTY n response should expose PAIRING_REJECTED: err=%v stderr=%s stdout=%s", processErr, stderr.String(), output.String())
 	}
 	adminBytes, err := os.ReadFile(filepath.Join(dataDir, "admin.token"))
