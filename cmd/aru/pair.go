@@ -1,0 +1,206 @@
+package main
+
+import (
+	"bufio"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/zlxlabs/agent-remote-use/client"
+	"github.com/zlxlabs/agent-remote-use/gateway"
+	"github.com/zlxlabs/agent-remote-use/proto"
+)
+
+const pairPollInterval = time.Second
+
+type pairingInfo struct {
+	PairingID        string   `json:"pairing_id"`
+	State            string   `json:"state"`
+	DeviceName       string   `json:"device_name"`
+	Platform         string   `json:"platform"`
+	OfferedResources []string `json:"offered_resources"`
+}
+
+type pairingListResponse struct {
+	Pairings []pairingInfo `json:"pairings"`
+}
+
+type pairingCreateResponse struct {
+	PairingID string `json:"pairing_id"`
+	Secret    string `json:"secret"`
+	ExpiresAt int64  `json:"expires_at"`
+}
+
+func runPair(args []string) int {
+	fs := flag.NewFlagSet("pair", flag.ContinueOnError)
+	dataDir := fs.String("data-dir", "", "gateway data directory (default per-OS)")
+	if code := parseOrHelp(fs, "pair", "Create a device invitation and confirm pending pairings.", args); code >= 0 {
+		return code
+	}
+	if runtime.GOOS == "windows" {
+		fmt.Fprintln(os.Stderr, "aru pair is not supported on Windows control hosts")
+		return 2
+	}
+	dir := *dataDir
+	if dir == "" {
+		var err error
+		dir, err = defaultGatewayDataDir()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err.Error())
+			return 1
+		}
+	}
+	configPath, err := controlConfigPath()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err.Error())
+		return 1
+	}
+	config, exists, err := readControlConfig(configPath)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err.Error())
+		return 1
+	}
+	if !exists {
+		fmt.Fprintln(os.Stderr, "run `aru up` before `aru pair`")
+		return 1
+	}
+	listen, err := readControlListenFile(filepath.Join(dir, "listen.json"))
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err.Error())
+		return 1
+	}
+	adminBytes, err := os.ReadFile(filepath.Join(dir, "admin.token"))
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "cannot read admin.token: %v\n", err)
+		return 1
+	}
+	adminToken := strings.TrimSpace(string(adminBytes))
+	tokenPath := resolvedTokenPath(configPath, config.TokenFile)
+	tokenBytes, err := os.ReadFile(tokenPath)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err.Error())
+		return 1
+	}
+	agentToken := strings.TrimSpace(string(tokenBytes))
+	agentTokenID, err := gateway.LocalAgentTokenID(dir, agentToken)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err.Error())
+		return 1
+	}
+	gatewayURL := config.Gateway
+	api := &client.Client{Gateway: gatewayURL, Token: adminToken, Pin: config.GatewayPin}
+	var created pairingCreateResponse
+	if err := api.Do("POST", "/v1/admin/pairings", map[string]any{
+		"grant_token_id": agentTokenID,
+		"ttl_seconds":    600,
+	}, &created); err != nil {
+		fmt.Fprintln(os.Stderr, err.Error())
+		return 1
+	}
+	invite, err := client.EncodeInvite(client.Invite{
+		Addrs: listen.Addrs, Pin: config.GatewayPin,
+		PairingID: created.PairingID, Secret: created.Secret,
+	})
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err.Error())
+		return 1
+	}
+	if _, err := fmt.Fprintln(os.Stdout, invite); err != nil {
+		fmt.Fprintln(os.Stderr, err.Error())
+		return 1
+	}
+
+	terminal := stdinIsTerminal()
+	reader := bufio.NewReader(os.Stdin)
+	expires := time.Unix(created.ExpiresAt, 0)
+	for time.Now().Before(expires) {
+		var listed pairingListResponse
+		if err := api.Do("GET", "/v1/admin/pairings", nil, &listed); err != nil {
+			fmt.Fprintln(os.Stderr, err.Error())
+			return 1
+		}
+		for _, pending := range listed.Pairings {
+			if pending.PairingID != created.PairingID || pending.State != "pending" {
+				continue
+			}
+			return confirmPairing(api, pending, agentTokenID, config, dir, terminal, reader)
+		}
+		time.Sleep(pairPollInterval)
+	}
+	fmt.Fprintln(os.Stderr, "pairing invitation expired before a device requested approval")
+	return 1
+}
+
+func confirmPairing(api *client.Client, pending pairingInfo, agentTokenID string, config controlConfigFile, dataDir string, terminal bool, reader *bufio.Reader) int {
+	resources := make([]string, 0, len(pending.OfferedResources))
+	for _, resource := range pending.OfferedResources {
+		if resource != "exec" && !strings.HasPrefix(resource, "exec:") && !slices.Contains(resources, resource) {
+			resources = append(resources, resource)
+		}
+	}
+	fmt.Fprintf(os.Stdout, "配对请求：设备 %s；平台 %s；请求资源 %s；目标 Agent %s\n",
+		pending.DeviceName, pending.Platform, strings.Join(pending.OfferedResources, ", "), agentTokenID)
+	fmt.Fprintln(os.Stdout, "授权后，该 Agent 可看屏幕、控制键鼠、使用该用户登录态。")
+	if !terminal {
+		fmt.Fprintln(os.Stdout, manualApproveCommand(config, dataDir, pending.PairingID, resources))
+		return 0
+	}
+	if len(resources) == 0 {
+		fmt.Fprintln(os.Stderr, "请求中没有可通过配对授权的资源（exec 不可经配对授权）")
+		return 1
+	}
+	fmt.Fprintf(os.Stdout, "批准请求的非 exec 资源 %s？[y/N]\n", strings.Join(resources, ", "))
+	answer, err := reader.ReadString('\n')
+	if err != nil && !errors.Is(err, io.EOF) {
+		fmt.Fprintln(os.Stderr, err.Error())
+		return 1
+	}
+	if strings.ToLower(strings.TrimSpace(answer)) != "y" {
+		if err := api.Do("POST", "/v1/admin/pairings/reject", map[string]string{"pairing_id": pending.PairingID}, nil); err != nil {
+			fmt.Fprintln(os.Stderr, err.Error())
+			return 1
+		}
+		rejected := proto.NewError(proto.PAIRING_REJECTED, "pairing rejected by local user")
+		fmt.Fprintln(os.Stderr, rejected.Error())
+		return 1
+	}
+	if err := api.Do("POST", "/v1/admin/pairings/approve", map[string]any{
+		"pairing_id": pending.PairingID,
+		"resources":  resources,
+	}, nil); err != nil {
+		fmt.Fprintln(os.Stderr, err.Error())
+		return 1
+	}
+	fmt.Fprintf(os.Stdout, "已批准设备 %s。\n", pending.DeviceName)
+	return 0
+}
+
+func manualApproveCommand(config controlConfigFile, dataDir, pairingID string, resources []string) string {
+	adminPath := filepath.Join(dataDir, "admin.token")
+	return fmt.Sprintf("ARU_GATEWAY=%s ARU_GATEWAY_PIN=%s ARU_TOKEN=\"$(< %s)\" aru admin pairing approve --pairing-id %s --resources %s",
+		shellQuote(config.Gateway), shellQuote(config.GatewayPin), shellQuote(adminPath),
+		shellQuote(pairingID), shellQuote(strings.Join(resources, ",")))
+}
+
+func stdinIsTerminal() bool {
+	if runtime.GOOS == "windows" {
+		return false
+	}
+	cmd := exec.Command("stty", "-g")
+	cmd.Stdin = os.Stdin
+	cmd.Stdout = nil
+	cmd.Stderr = nil
+	return cmd.Run() == nil
+}
+
+func shellQuote(value string) string {
+	return "'" + strings.ReplaceAll(value, "'", "'\\''") + "'"
+}
