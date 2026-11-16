@@ -1,0 +1,17 @@
+{
+  "success": false,
+  "error": {
+    "code": "INVALID_ARGS",
+    "message": "Invalid ref \"@e3~s\" — malformed generation suffix.",
+    "hint": "Refs look like @e12, optionally pinned to the snapshot generation that minted them: @e12~s3 (the ref, then \"~s\" and the refsGeneration reported by the issuing snapshot/find response).",
+    "diagnosticId": "mwivdolv-c3a81e44",
+    "logPath": "<HOME>/.aru-agentdevice-pin-probe/ios/state/sessions/aru-pin-ios-1/requests/d8e24d30f9e1d3dd.ndjson",
+    "diagnosticsRecord": {
+      "session": "aru-pin-ios-1",
+      "requestId": "d8e24d30f9e1d3dd"
+    },
+    "details": {
+      "dispatched": "no"
+    }
+  }
+}

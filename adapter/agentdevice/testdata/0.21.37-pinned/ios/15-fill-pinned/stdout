@@ -1,0 +1,25 @@
+{
+  "success": true,
+  "data": {
+    "x": 174,
+    "y": 80,
+    "text": "Aru Pin",
+    "message": "Filled 7 chars",
+    "delayMs": 0,
+    "referenceWidth": 393,
+    "referenceHeight": 852,
+    "targetKind": "ref",
+    "ref": "e3",
+    "refLabel": "搜索",
+    "selectorChain": [
+      "role=\"searchfield\" label=\"搜索\" editable=true",
+      "label=\"搜索\" editable=true",
+      "value=\"搜索\" editable=true"
+    ],
+    "resolution": {
+      "source": "ref",
+      "phase": "pre-action",
+      "kind": "exact"
+    }
+  }
+}

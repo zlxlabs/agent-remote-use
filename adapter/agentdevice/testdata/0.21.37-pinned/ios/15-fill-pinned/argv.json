@@ -1,0 +1,15 @@
+[
+  "<HOME>/.aru-agentdevice/node_modules/.bin/agent-device",
+  "fill",
+  "@e3~s163680",
+  "Aru Pin",
+  "--session",
+  "aru-pin-ios-1",
+  "--udid",
+  "<UDID>",
+  "--json",
+  "--daemon-transport",
+  "socket",
+  "--state-dir",
+  "<HOME>/.aru-agentdevice-pin-probe/ios/state"
+]

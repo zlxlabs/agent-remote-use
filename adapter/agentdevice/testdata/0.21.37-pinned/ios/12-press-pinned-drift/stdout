@@ -1,0 +1,28 @@
+{
+  "success": true,
+  "data": {
+    "x": 197,
+    "y": 183,
+    "targetActivation": {
+      "priorState": 3,
+      "reason": "stale_target",
+      "otherActiveApplicationPid": 85791
+    },
+    "runnerMainThreadBusy": false,
+    "message": "Tapped @e8 (197, 183)",
+    "referenceWidth": 393,
+    "referenceHeight": 852,
+    "targetKind": "ref",
+    "ref": "e8",
+    "refLabel": "实体键盘",
+    "selectorChain": [
+      "role=\"cell\" label=\"实体键盘\"",
+      "label=\"实体键盘\""
+    ],
+    "resolution": {
+      "source": "ref",
+      "phase": "pre-action",
+      "kind": "exact"
+    }
+  }
+}

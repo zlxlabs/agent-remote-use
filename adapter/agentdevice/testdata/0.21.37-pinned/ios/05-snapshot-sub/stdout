@@ -1,0 +1,294 @@
+{
+  "success": true,
+  "data": {
+    "nodes": [
+      {
+        "index": 0,
+        "type": "Other",
+        "role": "PreferencesAppController",
+        "subrole": "UIApplication",
+        "label": "设置",
+        "rect": {
+          "x": 0,
+          "y": 0,
+          "width": 393,
+          "height": 852
+        },
+        "enabled": true,
+        "depth": 0,
+        "pid": 84332,
+        "hittable": false,
+        "ref": "e1",
+        "kind": "other"
+      },
+      {
+        "index": 1,
+        "parentIndex": 0,
+        "type": "NavigationBar",
+        "role": "UINavigationBar",
+        "identifier": "通用",
+        "rect": {
+          "x": 0,
+          "y": 53.66666666666666,
+          "width": 393,
+          "height": 44
+        },
+        "enabled": true,
+        "depth": 1,
+        "pid": 84332,
+        "hittable": true,
+        "ref": "e2",
+        "kind": "navigation-bar"
+      },
+      {
+        "index": 2,
+        "parentIndex": 1,
+        "type": "Button",
+        "role": "UIAccessibilityBackButtonElement",
+        "subrole": "UIAccessibilityElement",
+        "label": "设置",
+        "rect": {
+          "x": 0,
+          "y": 53.66666666666666,
+          "width": 65,
+          "height": 44
+        },
+        "enabled": true,
+        "depth": 2,
+        "pid": 84332,
+        "hittable": true,
+        "ref": "e3",
+        "kind": "button"
+      },
+      {
+        "index": 3,
+        "parentIndex": 1,
+        "type": "StaticText",
+        "role": "UILabel",
+        "label": "通用",
+        "rect": {
+          "x": 179.33333333333334,
+          "y": 65.33333333333333,
+          "width": 34.66666666666666,
+          "height": 20.33333333333333
+        },
+        "enabled": true,
+        "depth": 2,
+        "pid": 84332,
+        "hittable": true,
+        "ref": "e4",
+        "kind": "text"
+      },
+      {
+        "index": 4,
+        "parentIndex": 0,
+        "type": "Table",
+        "role": "UITableView",
+        "rect": {
+          "x": 0,
+          "y": 0,
+          "width": 393,
+          "height": 852
+        },
+        "enabled": true,
+        "depth": 1,
+        "pid": 84332,
+        "hittable": true,
+        "ref": "e5",
+        "kind": "table"
+      },
+      {
+        "index": 5,
+        "parentIndex": 4,
+        "type": "Cell",
+        "role": "UITableViewCellAccessibilityElement",
+        "subrole": "UIAccessibilityElement",
+        "label": "关于本机",
+        "rect": {
+          "x": 16,
+          "y": 115.33333269755046,
+          "width": 361,
+          "height": 45.000000000000014
+        },
+        "enabled": true,
+        "depth": 2,
+        "pid": 84332,
+        "hittable": true,
+        "ref": "e6",
+        "kind": "cell"
+      },
+      {
+        "index": 6,
+        "parentIndex": 4,
+        "type": "Cell",
+        "role": "UITableViewCellAccessibilityElement",
+        "subrole": "UIAccessibilityElement",
+        "label": "键盘",
+        "rect": {
+          "x": 16,
+          "y": 230.33333269755047,
+          "width": 361,
+          "height": 45
+        },
+        "enabled": true,
+        "depth": 2,
+        "pid": 84332,
+        "hittable": true,
+        "ref": "e7",
+        "kind": "cell"
+      },
+      {
+        "index": 7,
+        "parentIndex": 4,
+        "type": "Cell",
+        "role": "UITableViewCellAccessibilityElement",
+        "subrole": "UIAccessibilityElement",
+        "label": "游戏控制器",
+        "rect": {
+          "x": 16,
+          "y": 275.3333326975505,
+          "width": 361,
+          "height": 45
+        },
+        "enabled": true,
+        "depth": 2,
+        "pid": 84332,
+        "hittable": true,
+        "ref": "e8",
+        "kind": "cell"
+      },
+      {
+        "index": 8,
+        "parentIndex": 4,
+        "type": "Cell",
+        "role": "UITableViewCellAccessibilityElement",
+        "subrole": "UIAccessibilityElement",
+        "label": "字体",
+        "rect": {
+          "x": 16,
+          "y": 320.3333326975505,
+          "width": 361,
+          "height": 45
+        },
+        "enabled": true,
+        "depth": 2,
+        "pid": 84332,
+        "hittable": true,
+        "ref": "e9",
+        "kind": "cell"
+      },
+      {
+        "index": 9,
+        "parentIndex": 4,
+        "type": "Cell",
+        "role": "UITableViewCellAccessibilityElement",
+        "subrole": "UIAccessibilityElement",
+        "label": "语言与地区",
+        "rect": {
+          "x": 16,
+          "y": 365.3333326975505,
+          "width": 361,
+          "height": 45
+        },
+        "enabled": true,
+        "depth": 2,
+        "pid": 84332,
+        "hittable": true,
+        "ref": "e10",
+        "kind": "cell"
+      },
+      {
+        "index": 10,
+        "parentIndex": 4,
+        "type": "Cell",
+        "role": "UITableViewCellAccessibilityElement",
+        "subrole": "UIAccessibilityElement",
+        "label": "词典",
+        "rect": {
+          "x": 16,
+          "y": 410.3333326975505,
+          "width": 361,
+          "height": 45
+        },
+        "enabled": true,
+        "depth": 2,
+        "pid": 84332,
+        "hittable": true,
+        "ref": "e11",
+        "kind": "cell"
+      },
+      {
+        "index": 11,
+        "parentIndex": 4,
+        "type": "Cell",
+        "role": "UITableViewCellAccessibilityElement",
+        "subrole": "UIAccessibilityElement",
+        "label": "VPN与设备管理",
+        "rect": {
+          "x": 16,
+          "y": 490.3333326975505,
+          "width": 361,
+          "height": 44.99999999999994
+        },
+        "enabled": true,
+        "depth": 2,
+        "pid": 84332,
+        "hittable": true,
+        "ref": "e12",
+        "kind": "cell"
+      },
+      {
+        "index": 12,
+        "parentIndex": 4,
+        "type": "Cell",
+        "role": "UITableViewCellAccessibilityElement",
+        "subrole": "UIAccessibilityElement",
+        "label": "传输或还原iPhone",
+        "rect": {
+          "x": 16,
+          "y": 570.3333326975504,
+          "width": 361,
+          "height": 45
+        },
+        "enabled": true,
+        "depth": 2,
+        "pid": 84332,
+        "hittable": true,
+        "ref": "e13",
+        "kind": "cell"
+      }
+    ],
+    "truncated": false,
+    "appName": "com.apple.Preferences",
+    "appBundleId": "com.apple.Preferences",
+    "visibility": {
+      "partial": false,
+      "visibleNodeCount": 13,
+      "totalNodeCount": 13,
+      "reasons": []
+    },
+    "keyboard": {
+      "kind": "absent",
+      "treeBound": true
+    },
+    "viewport": {
+      "width": 393,
+      "height": 852
+    },
+    "presentedSurface": "absent",
+    "snapshotDiagnostics": {
+      "stats": {
+        "count": 6,
+        "p50Ms": 80,
+        "p95Ms": 155,
+        "maxMs": 155,
+        "slowThresholdMs": 1500,
+        "platform": "ios",
+        "backends": {
+          "simulator-ax-bridge": 6
+        }
+      }
+    },
+    "refsGeneration": 163668
+  }
+}

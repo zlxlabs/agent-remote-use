@@ -1,0 +1,25 @@
+{
+  "success": true,
+  "data": {
+    "x": 603,
+    "y": 231,
+    "text": "Aru Pin",
+    "message": "Filled 7 chars",
+    "delayMs": 0,
+    "referenceWidth": 1080,
+    "referenceHeight": 2400,
+    "targetKind": "ref",
+    "ref": "e2",
+    "refLabel": "Search settings",
+    "selectorChain": [
+      "id=\"com.google.android.settings.intelligence:id/open_search_view_edit_text\"",
+      "role=\"edittext\" label=\"Search settings\" editable=true",
+      "label=\"Search settings\" editable=true"
+    ],
+    "resolution": {
+      "source": "ref",
+      "phase": "pre-action",
+      "kind": "exact"
+    }
+  }
+}

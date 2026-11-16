@@ -1,0 +1,187 @@
+{
+  "success": true,
+  "data": {
+    "x": 74,
+    "y": 210,
+    "message": "Tapped @e2 (74, 210)",
+    "referenceWidth": 1080,
+    "referenceHeight": 2337,
+    "targetKind": "ref",
+    "ref": "e2",
+    "refLabel": "Navigate up",
+    "selectorChain": [
+      "role=\"imagebutton\" label=\"Navigate up\"",
+      "label=\"Navigate up\""
+    ],
+    "settle": {
+      "settled": true,
+      "waitedMs": 1734,
+      "captures": 5,
+      "quietMs": 500,
+      "timeoutMs": 10000,
+      "diff": {
+        "summary": {
+          "additions": 23,
+          "removals": 19,
+          "unchanged": 10
+        },
+        "lines": [
+          {
+            "kind": "removed",
+            "text": "@e1 [scroll-area] \"com.android.settings:id/content_parent\""
+          },
+          {
+            "kind": "removed",
+            "text": "@e2 [button] \"Navigate up\""
+          },
+          {
+            "kind": "added",
+            "text": "@e1 [scroll-area] \"com.android.settings:id/settings_homepage_container\"",
+            "ref": "e1"
+          },
+          {
+            "kind": "added",
+            "text": "@e2 [group]",
+            "ref": "e2"
+          },
+          {
+            "kind": "added",
+            "text": "@e3 [text] \"Search Settings\"",
+            "ref": "e3"
+          },
+          {
+            "kind": "added",
+            "text": "@e4 [scroll-area] \"com.android.settings:id/main_content_scrollable_container\"",
+            "ref": "e4"
+          },
+          {
+            "kind": "added",
+            "text": "@e5 [group]",
+            "ref": "e5"
+          },
+          {
+            "kind": "removed",
+            "text": "@e5 [text] \"Internet\""
+          },
+          {
+            "kind": "removed",
+            "text": "@e6 [text] \"AndroidWifi\""
+          },
+          {
+            "kind": "added",
+            "text": "@e8 [text] \"Google\"",
+            "ref": "e8"
+          },
+          {
+            "kind": "added",
+            "text": "@e9 [text] \"Services & preferences\"",
+            "ref": "e9"
+          },
+          {
+            "kind": "removed",
+            "text": "@e8 [text] \"SIMs\""
+          },
+          {
+            "kind": "removed",
+            "text": "@e9 [text] \"T-Mobile\""
+          },
+          {
+            "kind": "added",
+            "text": "@e11 [text] \"Network & internet\"",
+            "ref": "e11"
+          },
+          {
+            "kind": "added",
+            "text": "@e12 [text] \"Mobile, Wi‑Fi, hotspot\"",
+            "ref": "e12"
+          },
+          {
+            "kind": "removed",
+            "text": "@e11 [text] \"Airplane mode\""
+          },
+          {
+            "kind": "added",
+            "text": "@e14 [text] \"Connected devices\"",
+            "ref": "e14"
+          },
+          {
+            "kind": "added",
+            "text": "@e15 [text] \"Bluetooth, pairing\"",
+            "ref": "e15"
+          },
+          {
+            "kind": "removed",
+            "text": "@e13 [text] \"Hotspot & tethering\""
+          },
+          {
+            "kind": "added",
+            "text": "@e17 [text] \"Apps\"",
+            "ref": "e17"
+          },
+          {
+            "kind": "added",
+            "text": "@e18 [text] \"Assistant, recent apps, default apps\"",
+            "ref": "e18"
+          },
+          {
+            "kind": "added",
+            "text": "@e20 [text] \"Notifications\"",
+            "ref": "e20"
+          },
+          {
+            "kind": "added",
+            "text": "@e21 [text] \"Notification history, conversations\"",
+            "ref": "e21"
+          },
+          {
+            "kind": "added",
+            "text": "@e23 [text] \"Sound & vibration\"",
+            "ref": "e23"
+          },
+          {
+            "kind": "added",
+            "text": "@e24 [text] \"Volume and haptics\"",
+            "ref": "e24"
+          },
+          {
+            "kind": "added",
+            "text": "@e26 [text] \"Modes\"",
+            "ref": "e26"
+          },
+          {
+            "kind": "added",
+            "text": "@e27 [text] \"Do Not Disturb, Bedtime\"",
+            "ref": "e27"
+          },
+          {
+            "kind": "added",
+            "text": "@e29 [text] \"Display & touch\"",
+            "ref": "e29"
+          },
+          {
+            "kind": "added",
+            "text": "@e30 [text] \"Dark theme, font size, touch\"",
+            "ref": "e30"
+          },
+          {
+            "kind": "added",
+            "text": "@e32 [text] \"Wallpaper & style\"",
+            "ref": "e32"
+          },
+          {
+            "kind": "added",
+            "text": "@e33 [text] \"Colors, themed icons, app grid\"",
+            "ref": "e33"
+          }
+        ],
+        "truncated": true
+      },
+      "refsGeneration": 753116
+    },
+    "resolution": {
+      "source": "ref",
+      "phase": "pre-action",
+      "kind": "exact"
+    }
+  }
+}

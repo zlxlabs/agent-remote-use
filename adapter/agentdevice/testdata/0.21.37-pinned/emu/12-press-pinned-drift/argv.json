@@ -1,0 +1,16 @@
+[
+  "<HOME>/.aru-agentdevice/node_modules/.bin/agent-device",
+  "press",
+  "@e11~s753117",
+  "--session",
+  "aru-pin-emu-1",
+  "--serial",
+  "<EMU_SERIAL>",
+  "--platform",
+  "android",
+  "--json",
+  "--daemon-transport",
+  "socket",
+  "--state-dir",
+  "<HOME>/.aru-agentdevice-pin-probe/emu/state"
+]

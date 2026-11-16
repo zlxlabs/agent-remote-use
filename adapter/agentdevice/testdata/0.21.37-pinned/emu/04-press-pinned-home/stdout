@@ -1,0 +1,166 @@
+{
+  "success": true,
+  "data": {
+    "x": 540,
+    "y": 739,
+    "message": "Tapped @e11 (540, 739)",
+    "referenceWidth": 1080,
+    "referenceHeight": 2337,
+    "targetKind": "ref",
+    "ref": "e11",
+    "refLabel": "Network & internet",
+    "selectorChain": [
+      "role=\"linearlayout\""
+    ],
+    "settle": {
+      "settled": true,
+      "waitedMs": 2331,
+      "captures": 5,
+      "quietMs": 500,
+      "timeoutMs": 10000,
+      "diff": {
+        "summary": {
+          "additions": 19,
+          "removals": 23,
+          "unchanged": 10
+        },
+        "lines": [
+          {
+            "kind": "removed",
+            "text": "@e1 [scroll-area] \"com.android.settings:id/settings_homepage_container\""
+          },
+          {
+            "kind": "removed",
+            "text": "@e2 [group]"
+          },
+          {
+            "kind": "removed",
+            "text": "@e3 [text] \"Search Settings\""
+          },
+          {
+            "kind": "removed",
+            "text": "@e4 [scroll-area] \"com.android.settings:id/main_content_scrollable_container\""
+          },
+          {
+            "kind": "removed",
+            "text": "@e5 [group]"
+          },
+          {
+            "kind": "added",
+            "text": "@e1 [scroll-area] \"com.android.settings:id/content_parent\"",
+            "ref": "e1"
+          },
+          {
+            "kind": "added",
+            "text": "@e2 [button] \"Navigate up\"",
+            "ref": "e2"
+          },
+          {
+            "kind": "removed",
+            "text": "@e8 [text] \"Google\""
+          },
+          {
+            "kind": "removed",
+            "text": "@e9 [text] \"Services & preferences\""
+          },
+          {
+            "kind": "added",
+            "text": "@e5 [text] \"Internet\"",
+            "ref": "e5"
+          },
+          {
+            "kind": "added",
+            "text": "@e6 [text] \"AndroidWifi\"",
+            "ref": "e6"
+          },
+          {
+            "kind": "removed",
+            "text": "@e11 [text] \"Network & internet\""
+          },
+          {
+            "kind": "added",
+            "text": "@e8 [text] \"SIMs\"",
+            "ref": "e8"
+          },
+          {
+            "kind": "added",
+            "text": "@e9 [text] \"T-Mobile\"",
+            "ref": "e9"
+          },
+          {
+            "kind": "added",
+            "text": "@e11 [text] \"Airplane mode\"",
+            "ref": "e11"
+          },
+          {
+            "kind": "added",
+            "text": "@e13 [text] \"Hotspot & tethering\"",
+            "ref": "e13"
+          },
+          {
+            "kind": "added",
+            "text": "@e14 [text] \"Off\"",
+            "ref": "e14"
+          },
+          {
+            "kind": "added",
+            "text": "@e16 [text] \"Data Saver\"",
+            "ref": "e16"
+          },
+          {
+            "kind": "added",
+            "text": "@e17 [text] \"Off\"",
+            "ref": "e17"
+          },
+          {
+            "kind": "added",
+            "text": "@e19 [text] \"VPN\"",
+            "ref": "e19"
+          },
+          {
+            "kind": "added",
+            "text": "@e20 [text] \"None\"",
+            "ref": "e20"
+          },
+          {
+            "kind": "added",
+            "text": "@e22 [text] \"Private DNS\"",
+            "ref": "e22"
+          },
+          {
+            "kind": "added",
+            "text": "@e23 [text] \"Automatic\"",
+            "ref": "e23"
+          },
+          {
+            "kind": "added",
+            "text": "@e25 [text] \"Adaptive connectivity\"",
+            "ref": "e25"
+          },
+          {
+            "kind": "added",
+            "text": "@e26 [text] \"On\"",
+            "ref": "e26"
+          },
+          {
+            "kind": "added",
+            "text": "@e28 [text] \"Mobile network security\"",
+            "ref": "e28"
+          },
+          {
+            "kind": "added",
+            "text": "@e29 [text] \"Network type, encryption, notification controls\"",
+            "ref": "e29"
+          }
+        ],
+        "truncated": true
+      },
+      "refsGeneration": 753110
+    },
+    "resolution": {
+      "source": "ref",
+      "phase": "pre-action",
+      "kind": "exact"
+    }
+  }
+}
