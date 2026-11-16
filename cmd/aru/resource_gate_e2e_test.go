@@ -21,9 +21,7 @@ func TestDesktopHealthFailureAllowsBrowserOnly(t *testing.T) {
 		"--gateway", gwURL, "--token", admin))
 
 	fakeWebBridge := filepath.Join(t.TempDir(), "fake-webbridge")
-	if out, err := exec.Command("go", "build", "-o", fakeWebBridge, "../../testdata/fake_webbridge").CombinedOutput(); err != nil {
-		t.Fatalf("build fake WebBridge: %v\n%s", err, out)
-	}
+	writeFakeWebBridge(t, fakeWebBridge)
 	nodeDir := t.TempDir()
 	capture := filepath.Join(t.TempDir(), "webbridge.jsonl")
 	webbridgeConfig, err := json.Marshal(struct {

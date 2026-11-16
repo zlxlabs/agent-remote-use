@@ -3,15 +3,11 @@
 // （配置值→录制占位符）后与录制 argv.json 逐元素比对，遇到未录制的 argv
 // 形状直接失败并把失配详情写进 mismatch.log（消费测试的失败信息带出该文件）。
 //
-// 两种启动模式共用同一套回放引擎：
-//   - helper 进程模式（Start，Opts.Bin 为空）：包装脚本 exec 消费方测试
-//     二进制的 TestAgentDeviceFakeCLIProcess（消费者须在测试文件里声明该
-//     测试函数并调 Run），适合与适配器同进程的测试（adapter/agentdevice、
-//     node 包）。
-//   - 独立二进制模式（Start，Opts.Bin 指向预构建的
-//     agentdevicefake/testdata/fakeagentdevice 二进制）：适合 cmd/aru e2e——
-//     那里假 CLI 由独立的 aru 节点进程 spawn，且测试二进制的 TestMain 每次
-//     执行都要 go build，不能当 helper 用。
+// 启动方式：Start 在 Opts.Bin 为空时写包装脚本，exec 消费方测试二进制；
+// 消费方 TestMain 见到 EnvMarker 即跑 Run 并退出。Opts.Bin 非空则直用该
+// 路径（仍靠同一套环境变量接到场景文件）。假 CLI 由真实 aru 节点 spawn
+// 时，节点 childEnv 继承测试进程环境，把 EnvMarker/Scenario/Capture/Step
+// 传给子进程。
 //
 // 仅测试代码可 import 本包（消费者：adapter/agentdevice、node、cmd/aru 三处
 // 测试）；生产代码不得 import。
@@ -38,10 +34,6 @@ const (
 	EnvCapture  = "ARU_TEST_AGENTDEVICE_CAPTURE"
 	EnvStep     = "ARU_TEST_AGENTDEVICE_STEP"
 )
-
-// helperTestName 是 helper 进程模式下消费方测试二进制必须声明的测试函数名
-// （包装脚本 -test.run 精确锚定它）。
-const helperTestName = "TestAgentDeviceFakeCLIProcess"
 
 // Step 是场景文件里的一步：Dir 是 testdata 录制目录；Map 把录制的 session 名
 // 与本测试的 session 名双向替换（argv 比对用录制名，stdout 回放换成本测试
@@ -90,7 +82,7 @@ type Opts struct {
 	Udid       string // 节点将配置的 udid（argv 归一化占位来源）
 	Serial     string // 安卓 serial（与 Udid 一样归一成 @DEVICE@）
 	StateDir   string // 节点将配置的 state_dir（argv 归一化占位来源）
-	Bin        string // 独立模式：预构建的 fakeagentdevice 二进制路径
+	Bin        string // 非空则直用该路径，不再写包装脚本
 	Steps      []Step
 }
 
@@ -122,8 +114,12 @@ func Start(t *testing.T, o Opts) Layout {
 	}
 	bin := o.Bin
 	if bin == "" {
+		self, err := os.Executable()
+		if err != nil {
+			t.Fatal(err)
+		}
 		bin = filepath.Join(dir, "agent-device-fake")
-		script := "#!/bin/sh\nexec \"" + os.Args[0] + "\" -test.run='^" + helperTestName + "$' -- \"$@\"\n"
+		script := "#!/bin/sh\nexec " + strconv.Quote(self) + " -test.run='^$' -- \"$@\"\n"
 		if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -207,9 +203,7 @@ func Recording(t *testing.T, recordings string, parts ...string) []byte {
 	return b
 }
 
-// Run 是假 CLI 进程入口：helper 进程模式由消费方测试函数
-// TestAgentDeviceFakeCLIProcess 在标记环境变量非空时 os.Exit(Run())；
-// 独立二进制模式由 agentdevicefake/testdata/fakeagentdevice 的 main 调用。
+// Run 是假 CLI 进程入口：消费方 TestMain 在标记环境变量非空时 os.Exit(Run())。
 // 返回值是 CLI 退出码：90=基础设施故障（场景/录制不可读）、91=调用次数超出
 // 场景、92=argv 形状与录制不符；三者都先把详情追加进 mismatch.log。
 func Run() int {
@@ -249,12 +243,8 @@ func Run() int {
 	step := sc.Steps[idx]
 	_ = os.WriteFile(stepPath, []byte(strconv.Itoa(idx+1)), 0o600)
 
-	// helper 进程模式的包装脚本传了 "-test.run=... --"，真实 argv 从下标 3
-	// 开始；独立二进制模式没有这段前缀。
-	args := os.Args[1:]
-	if i := slices.Index(args, "--"); i >= 0 && sliceHasPrefix(args, "-test.run=") {
-		args = args[i+1:]
-	}
+	// 包装脚本传了 "-test.run=^$ --"，真实 argv 在 -- 之后；直调 Run 没有这段前缀。
+	args := unwrapHelperArgs(os.Args[1:])
 	captureInvocation(capturePath, args)
 
 	recRoot := stepRecordings(sc, step)
@@ -335,10 +325,13 @@ func Run() int {
 	return rc
 }
 
-// sliceHasPrefix 报告 args 首个元素是否以 prefix 开头（helper 模式包装脚本
-// 的 -test.run= 标志）。
-func sliceHasPrefix(args []string, prefix string) bool {
-	return len(args) > 0 && strings.HasPrefix(args[0], prefix)
+func unwrapHelperArgs(args []string) []string {
+	for i, a := range args {
+		if a == "--" && (i == 0 || strings.HasPrefix(args[0], "-test.")) {
+			return args[i+1:]
+		}
+	}
+	return args
 }
 
 // writeMismatch 把一次失配/基础设施故障追加进 mismatch.log（与 capture 同

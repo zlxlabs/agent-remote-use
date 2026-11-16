@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/url"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -16,6 +17,27 @@ import (
 	webbridgedecl "github.com/zlxlabs/agent-remote-use/adapter/webbridge/decl"
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
+
+var aruTestBin string
+
+func TestMain(m *testing.M) {
+	os.Exit(testMain(m))
+}
+
+func testMain(m *testing.M) int {
+	dir, err := os.MkdirTemp("", "aru-bin-")
+	if err != nil {
+		panic(err)
+	}
+	defer os.RemoveAll(dir)
+	aruTestBin = filepath.Join(dir, "aru")
+	cmd := exec.Command("go", "build", "-o", aruTestBin, "github.com/zlxlabs/agent-remote-use/cmd/aru")
+	cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOFLAGS=-buildvcs=false")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		panic(string(out) + err.Error())
+	}
+	return m.Run()
+}
 
 func TestDeviceToolsAndCallsUsePerDeviceDeclarations(t *testing.T) {
 	h := startGateway(t)
@@ -275,13 +297,10 @@ func startFakeDeclarationNode(t *testing.T, h *harness, device, token string, re
 
 func buildAruForTest(t *testing.T) string {
 	t.Helper()
-	binary := filepath.Join(t.TempDir(), "aru")
-	cmd := exec.Command("go", "build", "-o", binary, "./cmd/aru")
-	cmd.Dir = ".."
-	if output, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("build real aru binary: %v: %s", err, output)
+	if aruTestBin == "" {
+		t.Fatal("aru test binary missing")
 	}
-	return binary
+	return aruTestBin
 }
 
 func runAruForTest(binary string, args ...string) ([]byte, error) {
