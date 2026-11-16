@@ -71,6 +71,10 @@ type Node struct {
 	lastLeaseSeq int64
 	// readinessSeq 是本进程内就绪/回收判定序号，New 时从 0 起。
 	readinessSeq int64
+	// readinessMu 保护每资源最近的就绪观测与新启动首帧全量探活标记。
+	readinessMu             sync.Mutex
+	readinessStates         map[string]resourceReadinessState
+	initialReadinessPending bool
 
 	// adapterEventNotify 通知 writer 队列有新事件（cap 1，非阻塞通知）；
 	// adapterPending 是跨会话保留的资源丢失事件队列：WS 写失败时事件留在
@@ -112,20 +116,22 @@ func New(cfg Config) (*Node, error) {
 		return nil, err
 	}
 	n := &Node{
-		cfg:                cfg,
-		bootID:             boot,
-		pipe:               defaultPipeline(),
-		version:            cfg.ProtocolVersion,
-		leases:             make(map[string]*leaseEntry),
-		inv:                make(map[string]Invoker),
-		inflight:           make(map[string]*inflightCall),
-		reclaiming:         make(map[string]bool),
-		results:            make(map[string]*cachedResult),
-		httpClient:         httpClient,
-		fetchTimeout:       proto.FileFetchTimeout,
-		fetchBuf:           32 << 10,
-		fileCache:          make(map[string]map[string]string),
-		adapterEventNotify: make(chan struct{}, 1),
+		cfg:                     cfg,
+		bootID:                  boot,
+		pipe:                    defaultPipeline(),
+		version:                 cfg.ProtocolVersion,
+		leases:                  make(map[string]*leaseEntry),
+		inv:                     make(map[string]Invoker),
+		inflight:                make(map[string]*inflightCall),
+		reclaiming:              make(map[string]bool),
+		results:                 make(map[string]*cachedResult),
+		httpClient:              httpClient,
+		fetchTimeout:            proto.FileFetchTimeout,
+		fetchBuf:                32 << 10,
+		fileCache:               make(map[string]map[string]string),
+		adapterEventNotify:      make(chan struct{}, 1),
+		readinessStates:         make(map[string]resourceReadinessState),
+		initialReadinessPending: true,
 	}
 	if n.version == "" {
 		n.version = proto.ProtocolVersion
