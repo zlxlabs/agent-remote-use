@@ -485,6 +485,114 @@ agent-desktop. To fall back: delete `cua.json` and restart the node; `desktop:cu
 disappears and `desktop:agent-desktop` still works (agent-desktop must be installed as
 described in the matching platform section above).
 
+## agentdevice (iOS simulator, optional)
+
+A device's `agentdevice` resource is provided by the upstream agent-device: the node
+drives one **dedicated iOS simulator** on the Mac and opens apps, reads the UI, taps,
+fills fields, and takes screenshots in it, with lease-based mutual exclusion. macOS
+nodes only. Prerequisites: Xcode with exactly one available iOS simulator runtime, and
+Node.js ≥ 22.12 (the agent-device entry point is a `#!/usr/bin/env node` script). The
+upstream version is pinned to `agent-device@0.21.37`; on startup the node runs
+`--version` and requires the output to match it verbatim (the version gate) — a
+mismatch takes the whole node down (see "Enable order and the version gate" below).
+The node execs the CLI by absolute path per call; the daemon is local-only and no
+device ports are opened.
+
+### Install agent-device (pinned version, fixed path)
+
+Install under a user-level prefix; do not use global `-g` or latest:
+
+```sh
+mkdir -p -m 0700 "$HOME/.aru-agentdevice"
+npm --prefix "$HOME/.aru-agentdevice" install agent-device@0.21.37
+"$HOME/.aru-agentdevice/node_modules/.bin/agent-device" --version   # must print exactly 0.21.37 in an interactive terminal
+```
+
+**LaunchAgent PATH pitfall**: when the node runs as a LaunchAgent, its PATH is not
+guaranteed to include the Node directory (macOS launchd defaults to
+`/usr/bin:/bin:/usr/sbin:/sbin`). The agent-device entry point is a
+`#!/usr/bin/env node` script; if the node process cannot find `node`, the version
+gate fails immediately. Before enabling, verify inside the LaunchAgent process tree
+(when the node is online, run it via `aru exec` — the same process environment as the
+node):
+
+```sh
+aru exec --lease <lease> -- "$HOME/.aru-agentdevice/node_modules/.bin/agent-device" --version
+# must print exactly 0.21.37; on `env: node: No such file or directory`, wrap as below
+```
+
+If `node` cannot be found, write a fixed-path zsh wrapper script and use it as `bin`
+(absolute paths for both node and the cli.js entry):
+
+```sh
+cat > "$HOME/.aru-agentdevice/agent-device" <<'EOF'
+#!/bin/zsh
+exec /absolute/path/to/node "$HOME/.aru-agentdevice/node_modules/agent-device/bin/agent-device.mjs" "$@"
+EOF
+chmod 0755 "$HOME/.aru-agentdevice/agent-device"   # point bin in agentdevice.json at this script
+```
+
+### Dedicated simulator
+
+Create a simulator dedicated to aru; do not share it with other uses:
+
+```sh
+xcrun simctl list runtimes   # exactly one available iOS runtime is expected (e.g. iOS 17.0)
+UDID=$(xcrun simctl create aru-agentdevice "iPhone 15" "iOS17.0")   # device type and runtime identifier per the list output
+xcrun simctl boot "$UDID"
+xcrun simctl list devices | grep aru-agentdevice
+```
+
+Record the UDID (for the config below; never commit it to the repository or docs).
+Keep the simulator Booted; after a host reboot run `xcrun simctl boot "$UDID"` again
+(whether open auto-boots a shutdown simulator is unverified).
+
+### Write the config and enable
+
+Write `agentdevice.json` into the node data directory (0600). All four fields are
+required and must be absolute paths; unknown fields are rejected. `udid` is the
+simulator created above; `state_dir` serves as both the upstream `--state-dir` and
+`AGENT_DEVICE_HOME`; `claims_dir` holds the claim records (both directories should be
+0700):
+
+```sh
+DATA="$HOME/Library/Application Support/aru/data"
+cat > "$DATA/agentdevice.json" <<EOF
+{"bin":"$HOME/.aru-agentdevice/node_modules/.bin/agent-device","udid":"<UDID>","state_dir":"$HOME/.aru-agentdevice/state","claims_dir":"$HOME/.aru-agentdevice/claims"}
+EOF
+chmod 0600 "$DATA/agentdevice.json"
+```
+
+**Gateway first, then node**: the gateway must already run a version that contains
+the agentdevice declaration, otherwise node registration is rejected with
+`VERSION_MISMATCH: unknown adapter "agentdevice"` (same as cua). Then restart the
+node (re-run `launchctl bootstrap` on Mac, or use `launchctl kickstart -k
+"gui/$(id -u)/com.zlxlabs.aru-node"` on an already loaded LaunchAgent); a node
+restart takes every resource on the device briefly offline, so pick a window with no
+leases. After enabling, `aru device tools --device <device> --resource agentdevice`
+should report `adapter` as `agentdevice`. The agent token must include the resource
+(`<device>:agentdevice`; note `agentdevice` carries no `desktop:`/`browser:` prefix).
+
+**Version gate and rollback**: on node startup the node runs `<bin> --version`; if
+the output is not exactly `0.21.37` (including node not found, binary missing, or a
+version mismatch) **the whole node fails to start and the device goes offline** —
+every resource on the device, not just agentdevice. To roll back: delete or rename
+`agentdevice.json` and restart the node; the device recovers (other resources are
+unaffected). Fix the version problem before re-enabling. Upgrading the upstream
+follows the pinned-version process: re-record `adapter/agentdevice/testdata` and
+change the pin by hand — it is not a config field.
+
+### Upstream fixed paths and disk usage
+
+Even with `state_dir`/claims fully redirected, agent-device 0.21.37 still writes the
+XCTest runner builds, logs, and the snapshot bridge to the fixed prefix
+`~/.agent-device/{apple-runner,logs,snapshot-source}`. One full acceptance pass
+measured about 8.7 MB total (apple-runner ≈8.5 MB, the runner build cache); day-to-day
+growth concentrates there too. Delete the whole `~/.agent-device` directory while no
+agentdevice lease is active (the runner is rebuilt on the next open, making the first
+call slower); `state_dir`/`claims_dir` only hold session metadata and claim records,
+so their size is negligible — clear them to reclaim space.
+
 ## WebBridge configuration
 
 WebBridge is closed-source; project page
