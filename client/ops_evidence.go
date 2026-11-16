@@ -36,7 +36,7 @@ func init() {
 			if args["notes"] != "" {
 				q.Set("notes", args["notes"])
 			}
-			c := &Client{Gateway: env.Gateway, Token: env.Token}
+			c := &Client{Gateway: env.Gateway, Token: env.Token, Pin: env.Pin}
 			resp, err := c.Stream(http.MethodGet, "/v1/leases/"+url.PathEscape(args["lease"])+"/evidence?"+q.Encode(), nil, -1)
 			if err != nil {
 				return err

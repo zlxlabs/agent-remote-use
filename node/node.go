@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/zlxlabs/agent-remote-use/internal/tlspin"
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
 
@@ -32,6 +33,9 @@ type Config struct {
 	Adapters        map[string]Invoker
 	Probe           *Probe
 	StatusTicks     <-chan struct{}
+	// GatewayPin 是可选的网关公钥指纹（sha256:<64 hex>）。非空时 HTTP 与
+	// WebSocket 共用同一个只认该指纹的 transport（tlspin.PinnedHTTPClient）。
+	GatewayPin string
 	// AllowExec 是设备配置允许的 exec 能力（node run --allow-exec）。
 	// 未允许时不注册 exec 适配器，authorize 报 CAPABILITY_DENIED。
 	AllowExec bool
@@ -95,6 +99,12 @@ func New(cfg Config) (*Node, error) {
 	if cfg.GatewayURL == "" || cfg.Token == "" || cfg.Device == "" {
 		return nil, proto.NewError(proto.BAD_REQUEST, "node run requires --gateway, --token and --device")
 	}
+	// HTTP 与 WebSocket 共用同一 transport：pin 非空时只认指纹；pin 与 URL
+	// 不兼容（如 pin + http://）在构造期报错，启动失败，不发任何请求。
+	httpClient, err := tlspin.PinnedHTTPClient(cfg.GatewayURL, cfg.GatewayPin, 0)
+	if err != nil {
+		return nil, err
+	}
 	boot, err := proto.NewID("boot_")
 	if err != nil {
 		return nil, err
@@ -109,7 +119,7 @@ func New(cfg Config) (*Node, error) {
 		inflight:           make(map[string]*inflightCall),
 		reclaiming:         make(map[string]bool),
 		results:            make(map[string]*cachedResult),
-		httpClient:         &http.Client{},
+		httpClient:         httpClient,
 		fetchTimeout:       proto.FileFetchTimeout,
 		fetchBuf:           32 << 10,
 		fileCache:          make(map[string]map[string]string),
@@ -165,7 +175,9 @@ func (n *Node) Run(ctx context.Context) (runErr error) {
 			return err
 		}
 		err := n.session(ctx)
-		if proto.Is(err, proto.VERSION_MISMATCH) {
+		if proto.Is(err, proto.VERSION_MISMATCH) || proto.Is(err, proto.GATEWAY_PIN_MISMATCH) {
+			// 版本不匹配与 pin 不匹配同属配置性错误：重连无益，启动参数
+			// 改对之前直接退出，不进入重试循环。
 			return err
 		}
 		proto.Log("-", "-", n.cfg.Device, "session-ended-with-err session ended "+fmt.Sprint(err))
@@ -185,7 +197,9 @@ func (n *Node) session(ctx context.Context) error {
 	}
 	header := http.Header{}
 	header.Set("Authorization", "Bearer "+n.cfg.Token)
-	conn, _, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{HTTPHeader: header})
+	// WebSocket 拨号复用 n.httpClient（pinned transport）；coder/websocket
+	// 的 dial 走 DialOptions.HTTPClient.Do，pin 校验对 wss 生效。
+	conn, _, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{HTTPHeader: header, HTTPClient: n.httpClient})
 	if err != nil {
 		return err
 	}
