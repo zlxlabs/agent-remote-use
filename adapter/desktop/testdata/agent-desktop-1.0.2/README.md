@@ -12,6 +12,8 @@
 
 LaunchAgent 下 `permissions` 报告：`accessibility=denied`、`screen_recording=denied`、`automation=unknown`。因此状态录制命名为 `permissions_denied`；其中辅助功能和屏幕录制未授权。命令报告的顶层 `ok` 为 `true`，不改变上述各项状态。
 
+注意：一次性 LaunchAgent 直接 exec 时，TCC 的责任进程是 agent-desktop 自身，与节点进程拉起它时（责任进程沿节点链路判定）不一定相同。本录制只证明「未授权」形状，不代表节点上下文的授权状态；「已授权」形状尚未录制（推断，待证：需在节点子进程上下文录）。
+
 SSH 对照的状态字段相同：`accessibility=denied`、`screen_recording=denied`、`automation=unknown`。SSH 录制只用于区分执行上下文，不作为 LaunchAgent 桌面会话状态的替代。
 
 ## 文件与命令对应
