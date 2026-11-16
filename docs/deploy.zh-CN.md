@@ -374,6 +374,8 @@ EOF
 chmod 0600 "$DATA/agentdevice.json"
 ```
 
+`android-phone` 的 `allowed_apps` 写成 `["*"]` 表示该真机上任意 App 都允许 Agent 打开，包括已登录账号的 App；这必须是配置里写明的选择，`"*"` 只能单独出现，不能与其它包名混用。
+
 只有 iOS 模拟器的节点可以省略安卓 target。模拟器常驻与真手机准备（开发者选项、USB 调试、厂商安装策略）留给后续启用卡，本节只写配置字段。
 
 **先网关后节点**：网关必须先升级到含 agentdevice 声明的版本，否则节点注册被拒 `VERSION_MISMATCH: unknown adapter "agentdevice"`（与 cua 同理）。然后重启节点（Mac 重新 `launchctl bootstrap`，或对已加载的 LaunchAgent 用 `launchctl kickstart -k "gui/$(id -u)/com.zlxlabs.aru-node"`）；节点重启会让该设备所有资源短暂离线，选无租约的窗口操作。启用后 `aru device tools --device <设备名> --resource ios-sim`（以及已配置的 `android-emu` / `android-phone`）的 `adapter` 应显示 `agentdevice`。Agent 令牌需含各资源（`<设备>:ios-sim`；这些资源名不带 `desktop:`/`browser:` 前缀）。
