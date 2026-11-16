@@ -1,11 +1,11 @@
 package agentdevice
 
 // 假上游与测试基础设施：回放引擎抽在 agentdevicefake 包（消费者为
-// adapter/agentdevice、node、cmd/aru 三处测试），本文件只留 helper 进程
-// 入口与薄封装。子进程假 CLI 按场景文件逐步回放 testdata/0.21.37/ 的原样
-// 字节；收到的 argv 归一化（配置值→录制占位符）后与 argv.json 逐元素比对，
-// 遇到未录制的 argv 形状直接失败并把详情写进 mismatch.log（Start 的
-// t.Cleanup 自检会在测试结束时带出）。
+// adapter/agentdevice、node、cmd/aru 三处测试），本文件只留薄封装。
+// TestMain 命中标记环境变量后跑假 CLI。子进程假 CLI 按场景文件逐步回放
+// testdata/0.21.37/ 的原样字节；收到的 argv 归一化（配置值→录制占位符）后
+// 与 argv.json 逐元素比对，遇到未录制的 argv 形状直接失败并把详情写进
+// mismatch.log（Start 的 t.Cleanup 自检会在测试结束时带出）。
 //
 // in-process execer 注入用于 envelope 解析与回收视图故障测试；注入字节
 // 全部来自真实录制，「故障」是录制的最小编辑派生（agentdevicefake.ApplyFault），
@@ -26,8 +26,14 @@ import (
 
 	"github.com/zlxlabs/agent-remote-use/adapter/agentdevice/agentdevicefake"
 	"github.com/zlxlabs/agent-remote-use/adapter/agentdevice/decl"
+	"github.com/zlxlabs/agent-remote-use/internal/testfake"
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
+
+func TestMain(m *testing.M) {
+	testfake.ExecHelper()
+	os.Exit(m.Run())
+}
 
 const (
 	testdataDir = "testdata/0.21.37"
@@ -105,18 +111,6 @@ func bindParams(t *testing.T, a *Adapter, params map[string]any) []byte {
 		t.Fatal(err)
 	}
 	return b
-}
-
-// --- helper 进程（假 CLI）本体 -------------------------------------------
-
-// TestAgentDeviceFakeCLIProcess 是 helper 进程入口：正常 go test 运行时
-// 标记环境变量为空，直接返回。子进程里 os.Exit 直接结束，避免 testing
-// 框架往 stdout 追加任何字节（回放字节必须原样）。
-func TestAgentDeviceFakeCLIProcess(t *testing.T) {
-	if os.Getenv(agentdevicefake.EnvMarker) == "" {
-		return
-	}
-	os.Exit(agentdevicefake.Run())
 }
 
 // --- 完成条件 9：Start 版本闸 ---------------------------------------------

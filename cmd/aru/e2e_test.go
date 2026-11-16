@@ -14,6 +14,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/zlxlabs/agent-remote-use/internal/testfake"
 )
 
 var aruBin string
@@ -33,14 +35,19 @@ func fakeDesktopBin(t *testing.T) string {
 	return bin
 }
 
-// writeWebbridgeProfiles 写 webbridge.json（上游为仓内 fake_webbridge），
+func writeFakeWebBridge(t *testing.T, dest string) {
+	t.Helper()
+	if err := testfake.WriteCommand(dest, testfake.KindWebBridge); err != nil {
+		t.Fatalf("write fake WebBridge: %v", err)
+	}
+}
+
+// writeWebbridgeProfiles 写 webbridge.json（上游为测试二进制自执行的假 WebBridge），
 // 让节点 hello 声明 browser:webbridge:<name> 资源（#17 授予谓词消费真实声明）。
 func writeWebbridgeProfiles(t *testing.T, nodeDir string, names ...string) {
 	t.Helper()
 	fake := filepath.Join(t.TempDir(), "fake-webbridge")
-	if out, err := exec.Command("go", "build", "-o", fake, "../../testdata/fake_webbridge").CombinedOutput(); err != nil {
-		t.Fatalf("build fake WebBridge: %v\n%s", err, out)
-	}
+	writeFakeWebBridge(t, fake)
 	type profile struct {
 		Name    string   `json:"name"`
 		Command string   `json:"command"`
@@ -67,6 +74,7 @@ func TestMain(m *testing.M) {
 }
 
 func testMain(m *testing.M) int {
+	testfake.ExecHelper()
 	dir, err := os.MkdirTemp("", "aru-bin-")
 	if err != nil {
 		panic(err)
