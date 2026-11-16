@@ -4,6 +4,6 @@
     "code": "INVALID_ARGS",
     "message": "is requires a selector expression",
     "hint": "Fix the command arguments; run help <command> for usage.",
-    "diagnosticId": "mwipunjn-043a782a"
+    "diagnosticId": "mwiroqdw-4974503e"
   }
 }

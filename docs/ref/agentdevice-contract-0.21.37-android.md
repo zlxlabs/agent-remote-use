@@ -3,7 +3,7 @@
 - producer：已装于节点的 npm 包 `agent-device@0.21.37`，入口 `<HOME>/.aru-agentdevice/node_modules/.bin/agent-device`（未重装、未改生产 `state`/`claims`/`agentdevice.json`）。
 - 宿主：macOS 26.7.2 arm64；OpenJDK 21.0.11（Homebrew `openjdk@21`，`/usr/bin/java` 是无 JRE 的 stub，必须设 `JAVA_HOME`）；adb 1.0.41 / 37.0.0；sdkmanager 20.0；Android SDK 根 `/opt/homebrew/share/android-commandlinetools`。
 - 模拟器：新装 Android Emulator 37.2.13；系统镜像 `system-images;android-36;google_apis;arm64-v8a` rev 7（选 API 36 是为了与真机 Android 16 / API 36 对齐，优先 `google_apis` 非 playstore）；AVD `aru-android-emu` 设备类型 `pixel_7`（1080×2400、abi arm64-v8a、PlayStore.enabled=no）。
-- 真机：USB `device` 状态 1 台、非 `emulator-` 前缀；`ro.build.version.sdk=36`、`ro.product.cpu.abi=arm64-v8a`、Android 16。OEM 为 MIUI；默认输入法在录制前后均为豆包 IME 组件（包名见现场，正文不抄）。
+- 真机：USB `device` 状态 1 台、非 `emulator-` 前缀；`ro.build.version.sdk=36`、`ro.product.cpu.abi=arm64-v8a`、Android 16。OEM 为 MIUI；默认输入法在录制前后均为豆包 IME 组件（包名见现场，正文不抄）。A2b 卡已用 root 装入两个 helper 包（安装方式见「真机动作形状」）；A2b 探针目录 `<HOME>/.aru-agentdevice-android-phone-probe/{state,claims,work,artifacts}`、session `aru-probe-1`/`aru-probe-2`。
 - 所有设备侧命令经 aru 租约 + `exec`（同租约另持 `desktop:cua`，网关要求 exec 必须带桌面类资源）下发；无 SSH。探针专用目录 `<HOME>/.aru-agentdevice-android-probe/{state,claims,work,artifacts}`；`--daemon-transport socket`、`--json`、`AGENT_DEVICE_NO_UPDATE_NOTIFIER=1`、`CI=1`。设备选择一律 `--serial <SERIAL|EMU_SERIAL> --platform android`。
 - 会话名 `aru-probe-1`…`aru-probe-5`。
 
@@ -80,27 +80,38 @@
 
 ## 真机动作形状
 
-open / screenshot / wait / back / session list / device status / close / type 可在无 helper APK 时成功。snapshot / is-selector / press / fill / scroll 依赖 `com.callstack.agentdevice.snapshothelper`，本机 `adb install` 返回 `INSTALL_FAILED_USER_RESTRICTED: Install canceled by user`（MIUI「通过 USB 安装」未开，无对话框可点）。helper **未**装上（`pm list packages` 无 callstack）；还原时无需卸载。
+**A2b root 安装**：MIUI 禁 USB 安装（无 root 时 `adb install` 返回 `INSTALL_FAILED_USER_RESTRICTED: Install canceled by user`，无对话框可点）。root 通道：`adb push` 到 `/data/local/tmp/aru-a2b/` 后 `su -c "pm install -r -g <apk>"`，snapshot/IME 两个 helper 均 `Success`、`versionName=0.21.37`，装后删除推送目录；全程不改 MIUI 任何系统设置。**无 root 的 MIUI 必须在开发者选项打开「USB 安装」才能装 helper。**上游调用时识别已装 helper（`installedSha256` 与包内 APK 一致），**不尝试重装**。helper APK 相对包根路径：`android/snapshot-helper/dist/agent-device-android-snapshot-helper-0.21.37.apk`、`android/ime-helper/dist/agent-device-android-ime-helper-0.21.37.apk`。
+
+helper 装上后的真机形状（A2b 重录，session `aru-probe-1`/`aru-probe-2`）：
 
 | 录制 | rc | 要点 |
 |---|---|---|
-| 00-version | 0 | 同 emu |
-| 01-open-settings | 0 | `device:"<PHONE_NAME>"` `id`/`serial` 均为 `<SERIAL>` |
-| 01b-open-settings-test-ime | 0 | `--test-ime` **open 成功**；默认输入法仍是原 IME（未切换）。open 的 data 键集与不带 flag 相同，无独立 ime 字段 |
-| 03-snapshot-i-settings | 1 | `COMMAND_FAILED`；`details.packageName:"com.callstack.agentdevice.snapshothelper"` `adbFailure:"install_failed"` `androidSnapshotHelperInstallFailure:true` `dispatched:"no"` |
+| 00-version | 0 | 同 emu（A2 原样保留） |
+| 01-open-settings | 0 | `device:"<PHONE_NAME>"` `id`/`serial` 均为 `<SERIAL>`；`startup.durationMs` 真机约 2 s |
+| 01b-open-settings-test-ime | 0 | `--test-ime` open 成功，**helper 装上后真的切了输入法**：`default_input_method` 变为 `com.callstack.agentdevice.imehelper/.TestInputMethodService`（A2 时代 helper 未装，不切） |
+| 03-snapshot-i-settings | **0** | 32 nodes；`androidSnapshot{backend:"android-helper",pixelDensity:3,helperVersion,helperApiVersion:2,helperTransport:"persistent-session",installReason:"current"}`、`visibility`、`viewport{1200,2670}`、`snapshotQuality.state:"healthy"`。快照把豆包 IME 的候选栏/剪贴板工具条节点也收进来（identifier `com.bytedance.android.doubaoime:id/*`），其 label 一律占位（`<IME_CANDIDATE>`/`<IME_CLIPBOARD>`/`<IME_CLIPBOARD_WORD>`） |
 | 04-screenshot-settings | 0 | `path` 等于分配路径；1200×2670 portrait。PNG **不入库**；sha256 见 `files/sha256` |
-| 05-get-text / 07-press / 09-fill / 09b-fill | 1 | snapshot 失败导致无 frame：`INVALID_ARGS` / "No snapshot in session. Run snapshot first." |
-| 06-is-visible | 1 | 同 emu：裸 ref → selector 要求 |
-| 06b-is-visible-selector | 1 | 走 snapshot helper，同 03 的 USER_RESTRICTED |
-| 10 / 10b type | **0** | **不需要 snapshot、不需要 `--test-ime`**：往当前焦点打字，`Typed 9 chars`。真机上这是副作用通道 |
-| 11-scroll-down | 1 | 同 helper 安装失败 |
+| 05-get-text | **0** | 同 emu 结构；`node.type` 为 `android.widget.TextView`，text 为系统 UI 文案 |
+| 06-is-visible | 1 | 同 emu：裸 ref → `INVALID_ARGS` / "is requires a selector expression" |
+| 06b-is-visible-selector | **0** | `predicate:"visible"` `pass:true` `selector` 回显（A2 时 1） |
+| 07-press-settle | 1 | A2 原样保留（helper 安装失败时代的形状，helper 已装后不再复现） |
+| 07b-press-touch-refused | 1 | **新增，真机独有**：helper 已装，tap 走 instrumentation 注入被 MIUI 拒：`COMMAND_FAILED` / "Touch injection was refused"，`details.helper{errorType:"java.lang.IllegalStateException",agentDeviceProtocol:"android-snapshot-helper-v1",helperApiVersion:2}`，`dispatched:"unknown"`。MIUI 需开「USB 调试（安全设置）」才放行 instrumentation 注入；本卡不改系统设置 |
+| 08-snapshot-i-search | 0 | **新增**：搜索页快照；`android.widget.EditText`（`android:id/input`，editable/focused）。真机进入搜索页不靠 press（被拒），靠首页假输入框接收打字（见 10） |
+| 09-fill-no-test-ime | **0** | 搜索页真 EditText：`Filled 9 chars`，`referenceWidth:1200`/`referenceHeight:2670`（A2 时 1） |
+| 09b-fill-with-test-ime | **0** | `--test-ime` 会话对非 editable 的假输入框（TextView）fill：仍 `Filled 9 chars`，带 `warning: fill target @e2 resolved to "android.widget.TextView", attempting fill anyway.`。fill 的文本通道不走 touch 注入，测试 IME 下对假框也「成功」——适配器不能把 fill rc=0 当「文本一定进了真输入框」 |
+| 10 / 10b type | 0 | 不需要 snapshot/ref：往当前焦点打字，`Typed 9 chars`。豆包 IME 下打字会让 MIUI 设置首页假输入框进入搜索页；headless 测试 IME 下同样成功但**不**进搜索页。真机上 type 是副作用通道 |
+| 11-scroll-down | **0** | 同 emu：`helperKind:"swipe"` `helperVersion:"0.21.37"` `installReason:"current"` `helperTransport:"persistent-session"` `pixels:672`（A2 时 1；swipe 注入未被 MIUI 拒，与 press 不一致） |
 | 12-wait-1500 | 0 | 同 emu |
+| 14-press-old-ref | 1 | **新增**：与 emu 同，`ref_frame_expired`、`dispatched:"no"`——ref 有效性检查在 touch 注入之前 |
+| 15-get-old-ref | 0 | **新增**：与 emu 同，get **成功** + `warning`，`text` 仍可读 |
 | 30 / 30b back | 0 | 两者都是 `mode:"in-app"` |
-| 32-device-status | 0 | `device.kind:"device"`（真机，不是 emulator）；`deviceKey:"local:android:none:<SERIAL>"` |
-| 35/36 close | 0/1 | 同 emu |
-| 40-udid-on-android | 1 | 同 emu 的 `--udid` 拒绝，文案带 `<PHONE_NAME>` 与 `<SERIAL>` |
+| 31-session-list | 0 | 同 emu（A2 原样保留） |
+| 32-device-status | 0 | `device.kind:"device"`；`deviceKey:"local:android:none:<SERIAL>"`；claim `owner.workspace` 记录 open 时进程 cwd（录制时 cd 到探针 work 目录） |
+| 33-device-status-stale | 0 | 无 stale 时 `{"claims":[]}`（无 `hiddenStaleClaims` 键） |
+| 35/36 close | 0/1 | 同 emu；`close` **自动把输入法还原**为 open 前的默认输入法（helper 装上后的新行为） |
+| 40-udid-on-android | 1 | 同 emu 的 `--udid` 拒绝，文案带 `<PHONE_NAME>` 与 `<SERIAL>`（A2 原样保留） |
 
-`--test-ime` 结论（待验证前提 3，以实测为准）：在这台未授权 USB 安装的 MIUI 真机上，open 带 `--test-ime` **不会**切换输入法、**不会**让 fill 变得可用；type 本来就不依赖测试输入法。模拟器默认测试 IME，fill/type 均成功。录完已 `ime set` 回原输入法，`settings get secure default_input_method` 与开工前一致。
+`--test-ime` 结论（A2b 实测，替换 A2 的待验证前提 3）：helper APK **装上后**，真机 open `--test-ime` 把默认输入法切到上游测试 IME，`close` 自动还原（`settings get secure default_input_method` 逐时点实测：open 后=测试 IME、fill/type 后=测试 IME、close 后=原输入法）；fill/type 在两种 IME 下都成功。测试 IME 是 headless（无键盘 UI），MIUI 设置首页打字**不触发**进搜索页（豆包 IME 下会）。helper 未装时（A2 时代）`--test-ime` 不切 IME。
 
 ## 崩溃与回收（模拟器）
 
@@ -117,15 +128,15 @@ open / screenshot / wait / back / session list / device status / close / type �
 
 ## go/no-go 结论
 
-**模拟器：go（窄 MVP 可行）。真机 UI 树：no-go，直到设备允许 USB 安装上游 helper APK。**
+**模拟器：go（窄 MVP 可行）。真机：有条件 go —— root 装上 helper 后 snapshot/get/is-selector/fill/type/scroll/screenshot/open/wait/back/close/device status 全部可用且形状稳定；唯 press 的 touch 注入被 MIUI 拒（`Touch injection was refused`，需「USB 调试（安全设置）」，本卡不改设备设置）。无 root 的 MIUI 必须在开发者选项打开「USB 安装」才能装 helper。**
 
 逐项回答卡面验收问题：
 
-1. **每条动作的 JSON 是否稳定可解析、与 iOS 的差异？** 模拟器成功/失败 envelope 稳定。主要差异：`serial` 替代 `device_udid`；`deviceKey` 为 `local:android:none:<serial>`；snapshot 多 `androidSnapshot`；screenshot 无 logical/pixelDensity；type 无 `textEntryRoute`；scroll 走 android-helper；**get 对过期 ref 成功+warning**（press 仍拒绝）；不带 flag 的 `back` 仍是 in-app；`--udid` 在已绑定的安卓 session 上直接 `INVALID_ARGS`。真机 snapshot/press/fill/scroll/is-selector 未得到成功形状，只有 helper 安装失败与 no-snapshot 失败。
+1. **每条动作的 JSON 是否稳定可解析、与 iOS 的差异？** 模拟器成功/失败 envelope 稳定。主要差异：`serial` 替代 `device_udid`；`deviceKey` 为 `local:android:none:<serial>`；snapshot 多 `androidSnapshot`；screenshot 无 logical/pixelDensity；type 无 `textEntryRoute`；scroll 走 android-helper；**get 对过期 ref 成功+warning**（press 仍拒绝）；不带 flag 的 `back` 仍是 in-app；`--udid` 在已绑定的安卓 session 上直接 `INVALID_ARGS`。真机（A2b，helper 已装）：snapshot/get/is-selector/fill/scroll 成功形状稳定可解析；与 emu 的差异是 press 被 MIUI 拒（`Touch injection was refused`，em-同样调用成功）、豆包 IME 的候选栏/剪贴板节点混进 snapshot、fill 对非 editable ref 也返回成功+warning、close 自动还原输入法；14/15（过期 ref）与 emu 同构。
 2. **screenshot `data.path` 是否等于分配路径？** 是。emu 两次、phone 一次，basename 与 argv 一致；emu PNG 1080×2400、phone 1200×2670（仅 sha256 入库）。
 3. **close 成功 / 重复 close / no-daemon？** 成功与重复 close 与 iOS 同。杀 daemon 后 close = iOS 50（`SESSION_NOT_FOUND` + Replaced unreachable daemon），不是 50d 的 rc=0 `source:"no-daemon"`。
 4. **claim 两视图？** live 可解析。daemon 死后 **不会**留下 owner-process-dead（#131）。reused 默认隐藏、stale 可见，且 `release --stale` 拒绝。
-5. **真机文本输入是否需要 `--test-ime`？** 本机未能启用测试输入法。fill 因无 snapshot 失败；type 不需要 `--test-ime` 也会成功打字。适配器在未装 helper 的真机上不得把 type 当「已定位到目标输入框」。
+5. **真机文本输入是否需要 `--test-ime`？** helper 装上后 `--test-ime` 会切到上游测试 IME、close 自动还原；fill/type 在两种 IME 下都成功。type 不需要 `--test-ime` 也会成功打字（焦点副作用：豆包 IME 下打字会让 MIUI 首页进搜索页）。适配器不得把 type/fill 的 rc=0 当「已定位到目标输入框」——真机 fill 对非 editable ref 也返回成功。
 6. **模拟器在 LaunchAgent 下是否稳定与耗时？** 从 LaunchAgent exec 拉起后可稳定跑；冷启动约 54 s；脱离 exec 后 ppid=1。
 7. **安装体积？** 约 5.62 GiB（emulator + API 36 google_apis 镜像 + platform 36）。AVD `aru-android-emu` 已保留给卡 E2。
 
@@ -134,13 +145,15 @@ open / screenshot / wait / back / session list / device status / close / type �
 1. 安卓设备选择只允许 `--serial` + `--platform android`，禁止把 `--udid` 传给安卓 session。
 2. `is` 只收 selector；`get` 在安卓上对过期 ref **不会**失败，适配器要以 `refsGeneration` / 新 snapshot 为准，不能看 get 的 rc。
 3. stale 判空闲必须两视图；reused 不能靠 `device release --stale` 清掉。
-4. 真机 target 在 helper 装不上时，snapshot/press/fill/scroll 不可用；screenshot/open/type/wait/back/close 仍可用。type 有焦点副作用。
+4. 真机 helper 装上后 snapshot/get/fill/scroll 可用，press 可能被 OEM 拒（MIUI touch 注入，`Touch injection was refused`）——适配器把它当设备策略失败，不得自动重试。helper 装不上时 snapshot/press/fill/scroll 不可用；screenshot/open/type/wait/back/close 仍可用。type 有焦点副作用。
 5. `device status` 不要传 `--state-dir` / `--daemon-transport`。
 6. stderr 非空不是失败（open 的 248 字节 Metro；close 替换死 daemon）。
 
 ## 未入库的脚手架
 
 去重未提交：设置首页 snapshot 的 probe-2 再拍、搜索 snapshot 的 03b 副本、重复 open/close、重复 daemon status。真机 settings PNG 不提交。`device status` 误带 `--state-dir` 的失败条只在本文说明，未入库。
+
+A2b 未入库：probe-2 的探索性 type/snapshot/close（explore-*）、重开 probe-1 录 32/33 前后的 open/close、`daemon stop`（形状同 emu 59）、press 被拒后替进搜索页的 type 探针。真机 PNG（1200×2670）不提交，只留 sha256。
 
 模拟器上自动安装且随 AVD 保留（E2 用）：`com.callstack.agentdevice.snapshothelper`、`com.callstack.agentdevice.imehelper`。真机未装。
 
@@ -153,6 +166,8 @@ open / screenshot / wait / back / session list / device status / close / type �
 - 真机：回到 MIUI 桌面、`am force-stop com.android.settings`、输入法与开工前一致、无 callstack helper 包。
 - aru 租约 `released_at` 已落，`reclaim_pending:true`。
 
+A2b（root 安装 + 真机补录）还原证据：`~/.aru-agentdevice-android-phone-probe/` 已删除、daemon stop 已执行、探针相关 pgrep 0 行；真机 `am force-stop com.android.settings`、回桌面、输入法与开工前一致、**保留**两个 callstack helper 包（后续正式启用要用）、`/data/local/tmp` 无 aru-a2b 残留；生产 `~/.aru-agentdevice/{state,claims}` 相对开工基线无变化。
+
 ## testdata 索引
 
-见 `adapter/agentdevice/testdata/0.21.37-android/emu/`（46 条）与 `phone/`（23 条）。模拟器截图 `04`/`13` 含 PNG；真机 `04` 仅 `files/sha256`。
+见 `adapter/agentdevice/testdata/0.21.37-android/emu/`（46 条）与 `phone/`（27 条：A2b 替换 19 条失败形状为成功形状、新增 07b/08/14/15 四条，00/07/31/40 四条保留 A2 原样）。模拟器截图 `04`/`13` 含 PNG；真机 `04` 仅 `files/sha256`。

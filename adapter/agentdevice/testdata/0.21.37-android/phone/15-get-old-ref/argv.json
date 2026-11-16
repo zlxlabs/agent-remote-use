@@ -1,0 +1,17 @@
+[
+  "<HOME>/.aru-agentdevice/node_modules/.bin/agent-device",
+  "get",
+  "text",
+  "@e24",
+  "--session",
+  "aru-probe-1",
+  "--serial",
+  "<SERIAL>",
+  "--platform",
+  "android",
+  "--json",
+  "--daemon-transport",
+  "socket",
+  "--state-dir",
+  "<HOME>/.aru-agentdevice-android-phone-probe/state"
+]

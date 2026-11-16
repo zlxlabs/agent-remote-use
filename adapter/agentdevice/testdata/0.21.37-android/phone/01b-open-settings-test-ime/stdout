@@ -1,11 +1,11 @@
 {
   "success": true,
   "data": {
-    "session": "aru-probe-4",
-    "sessionStateDir": "<HOME>/.aru-agentdevice-android-probe/state/sessions/aru-probe-4",
-    "runnerLogPath": "<HOME>/.aru-agentdevice-android-probe/state/sessions/aru-probe-4/runner.log",
-    "requestLogPath": "<HOME>/.aru-agentdevice-android-probe/state/sessions/aru-probe-4/requests/3f43eb9b8e67e628.ndjson",
-    "eventLogPath": "<HOME>/.aru-agentdevice-android-probe/state/sessions/aru-probe-4/events.ndjson",
+    "session": "aru-probe-2",
+    "sessionStateDir": "<HOME>/.aru-agentdevice-android-phone-probe/state/sessions/aru-probe-2",
+    "runnerLogPath": "<HOME>/.aru-agentdevice-android-phone-probe/state/sessions/aru-probe-2/runner.log",
+    "requestLogPath": "<HOME>/.aru-agentdevice-android-phone-probe/state/sessions/aru-probe-2/requests/936aff2c6d063d91.ndjson",
+    "eventLogPath": "<HOME>/.aru-agentdevice-android-phone-probe/state/sessions/aru-probe-2/events.ndjson",
     "appName": "com.android.settings",
     "appBundleId": "com.android.settings",
     "selection": {
@@ -15,8 +15,8 @@
       "bootOccurred": false
     },
     "startup": {
-      "durationMs": 955,
-      "measuredAt": "2026-11-16T03:41:04.831Z",
+      "durationMs": 1856,
+      "measuredAt": "2026-11-16T04:38:02.928Z",
       "method": "open-command-roundtrip",
       "appTarget": "com.android.settings",
       "appBundleId": "com.android.settings"

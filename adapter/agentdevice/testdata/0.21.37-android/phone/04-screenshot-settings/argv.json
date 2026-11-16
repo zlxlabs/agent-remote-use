@@ -1,9 +1,9 @@
 [
   "<HOME>/.aru-agentdevice/node_modules/.bin/agent-device",
   "screenshot",
-  "<HOME>/.aru-agentdevice-android-probe/artifacts/phone-settings.png",
+  "<HOME>/.aru-agentdevice-android-phone-probe/artifacts/phone-settings.png",
   "--session",
-  "aru-probe-3",
+  "aru-probe-1",
   "--serial",
   "<SERIAL>",
   "--platform",
@@ -12,5 +12,5 @@
   "--daemon-transport",
   "socket",
   "--state-dir",
-  "<HOME>/.aru-agentdevice-android-probe/state"
+  "<HOME>/.aru-agentdevice-android-phone-probe/state"
 ]
