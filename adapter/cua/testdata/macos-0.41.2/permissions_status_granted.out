@@ -1,0 +1,5 @@
+Accessibility:    ✅ granted
+Screen Recording: ✅ granted
+Direct Capture:     ✅ previously verified (permissions_grant, 2026-11-16T09:44:35Z, com.trycua.driver)
+  ℹ️  historical observation; this read-only status did not run a live probe.
+Source: driver-daemon
