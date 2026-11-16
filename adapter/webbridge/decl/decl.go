@@ -40,7 +40,7 @@ var Declaration = proto.AdapterDecl{
 		{Name: "save_as_pdf", Capability: "ui", InputSchema: emptyInputSchema(), FileFields: proto.FileFieldDecl{Output: []string{"path"}},
 			Description: "把页面保存为 PDF。ARU 差异：" + webSessionNote + " 结果里的 path 是 ARU 文件 ID，用 aru file get 取回；其余参数见上游 WebBridge 文档。"},
 		{
-			// selector 与 files 的形状依据：testdata/fake_webbridge/main.go 的 upload
+			// selector 与 files 的形状依据：internal/testfake/webbridge/webbridge.go 的 upload
 			// 校验（selector 非空、files 数组）、cmd/aru/webbridge_e2e_test.go 的
 			// 真实链路断言（selector 为 CSS 选择器、files 元素经文件通道换本机路径）。
 			Name: "upload", Capability: "ui",
