@@ -1,0 +1,35 @@
+{
+  "success": true,
+  "data": {
+    "ref": "e24",
+    "text": "Aru Probe Contract",
+    "node": {
+      "index": 23,
+      "type": "android.widget.EditText",
+      "label": "Probe",
+      "value": "Probe",
+      "enabled": true,
+      "selected": false,
+      "editable": true,
+      "password": false,
+      "hintShowing": false,
+      "selectionStart": 5,
+      "selectionEnd": 5,
+      "identifier": "android:id/input",
+      "bundleId": "com.android.settings",
+      "rect": {
+        "x": 170,
+        "y": 146,
+        "width": 790,
+        "height": 134
+      },
+      "focused": true,
+      "visibleToUser": true,
+      "hittable": true,
+      "depth": 0,
+      "ref": "e24",
+      "kind": "text-field"
+    },
+    "warning": "The UI may have changed since these refs were issued, so they no longer represent current device state. Take a new snapshot before relying on or interacting with them."
+  }
+}

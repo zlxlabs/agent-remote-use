@@ -1,0 +1,27 @@
+{
+  "success": false,
+  "error": {
+    "code": "COMMAND_FAILED",
+    "message": "Touch injection was refused",
+    "hint": "Read the diagnostics log for the failing step.",
+    "diagnosticId": "mwiroqsk-d9768126",
+    "logPath": "<HOME>/.aru-agentdevice-android-phone-probe/state/sessions/aru-probe-1/requests/81393b4d99291735.ndjson",
+    "diagnosticsRecord": {
+      "session": "aru-probe-1",
+      "requestId": "81393b4d99291735"
+    },
+    "details": {
+      "errorType": "java.lang.IllegalStateException",
+      "helper": {
+        "outputFormat": "uiautomator-xml",
+        "agentDeviceProtocol": "android-snapshot-helper-v1",
+        "ok": "false",
+        "helperApiVersion": "2",
+        "errorType": "java.lang.IllegalStateException",
+        "requestId": "input-1794803540152-0823d0f8c85e9",
+        "message": "Touch injection was refused"
+      },
+      "dispatched": "unknown"
+    }
+  }
+}

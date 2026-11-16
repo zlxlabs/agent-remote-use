@@ -1,0 +1,21 @@
+{
+  "success": false,
+  "error": {
+    "code": "COMMAND_FAILED",
+    "message": "Ref @e24 belongs to an expired ref frame — a device action since the snapshot invalidated it",
+    "hint": "The UI may have changed since these refs were issued, so they no longer represent current device state. Take a new snapshot before relying on or interacting with them.",
+    "diagnosticId": "mwirvnc1-fa5211b0",
+    "logPath": "<HOME>/.aru-agentdevice-android-phone-probe/state/sessions/aru-probe-1/requests/b43122b4637fcd5a.ndjson",
+    "diagnosticsRecord": {
+      "session": "aru-probe-1",
+      "requestId": "b43122b4637fcd5a"
+    },
+    "details": {
+      "reason": "ref_frame_expired",
+      "ref": "@e24",
+      "currentGeneration": 638991,
+      "scope": "all",
+      "dispatched": "no"
+    }
+  }
+}

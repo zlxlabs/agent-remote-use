@@ -2,7 +2,7 @@
   "<HOME>/.aru-agentdevice/node_modules/.bin/agent-device",
   "back",
   "--session",
-  "aru-probe-3",
+  "aru-probe-1",
   "--serial",
   "<SERIAL>",
   "--platform",
@@ -11,5 +11,5 @@
   "--daemon-transport",
   "socket",
   "--state-dir",
-  "<HOME>/.aru-agentdevice-android-probe/state"
+  "<HOME>/.aru-agentdevice-android-phone-probe/state"
 ]
