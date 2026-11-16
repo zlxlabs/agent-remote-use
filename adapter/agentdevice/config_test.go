@@ -95,6 +95,47 @@ func TestLoadConfig(t *testing.T) {
 			t.Fatalf("targets=%+v", cfg.Targets)
 		}
 	})
+	t.Run("android-phone allowed_apps star-only ok", func(t *testing.T) {
+		write(t, `{"bin":"/opt/agent-device","state_dir":"/var/state","claims_dir":"/var/claims","targets":[{"resource":"android-phone","platform":"android","serial":"PHONE1","allowed_apps":["*"]}]}`)
+		cfg, err := LoadConfig(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(cfg.Targets[0].AllowedApps) != 1 || cfg.Targets[0].AllowedApps[0] != "*" {
+			t.Fatalf("targets=%+v", cfg.Targets)
+		}
+	})
+	t.Run("android-emu allowed_apps star-only ok", func(t *testing.T) {
+		write(t, `{"bin":"/opt/agent-device","state_dir":"/var/state","claims_dir":"/var/claims","targets":[{"resource":"android-emu","platform":"android","serial":"EMU1","allowed_apps":["*"]}]}`)
+		cfg, err := LoadConfig(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(cfg.Targets[0].AllowedApps) != 1 || cfg.Targets[0].AllowedApps[0] != "*" {
+			t.Fatalf("targets=%+v", cfg.Targets)
+		}
+	})
+	t.Run("android allowed_apps rejected shapes", func(t *testing.T) {
+		prefix := `{"bin":"/opt/agent-device","state_dir":"/var/state","claims_dir":"/var/claims","targets":[{"resource":`
+		suffix := `,"platform":"android","serial":"S","allowed_apps":`
+		cases := []struct {
+			name, resource, apps, want string
+		}{
+			{"phone star mixed", "android-phone", `["*","com.android.settings"]`, `must be the only entry`},
+			{"phone empty string", "android-phone", `[""]`, "package name"},
+			{"phone empty list", "android-phone", `[]`, "allowed_apps"},
+			{"emu star mixed", "android-emu", `["*","com.android.settings"]`, `must be the only entry`},
+		}
+		for _, c := range cases {
+			t.Run(c.name, func(t *testing.T) {
+				write(t, prefix+`"`+c.resource+`"`+suffix+c.apps+`}]}`)
+				err := mustBadRequest(t, dir)
+				if !strings.Contains(err.Error(), c.want) {
+					t.Fatalf("err=%v want %s", err, c.want)
+				}
+			})
+		}
+	})
 	t.Run("duplicate resource", func(t *testing.T) {
 		write(t, `{"bin":"/opt/agent-device","state_dir":"/var/state","claims_dir":"/var/claims","targets":[{"resource":"ios-sim","platform":"ios","udid":"A"},{"resource":"ios-sim","platform":"ios","udid":"B"}]}`)
 		err := mustBadRequest(t, dir)

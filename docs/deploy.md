@@ -570,6 +570,11 @@ EOF
 chmod 0600 "$DATA/agentdevice.json"
 ```
 
+Setting `android-phone` `allowed_apps` to `["*"]` lets the Agent open any app on
+that phone, including apps with logged-in accounts. This must be an explicit
+config choice; `"*"` must be the only list entry and cannot be mixed with
+package names.
+
 A node that only has an iOS simulator can omit the android targets. Android emulator
 residency and physical-phone preparation (developer options, USB debugging, OEM
 install policy) are documented with the later enablement card; this section only

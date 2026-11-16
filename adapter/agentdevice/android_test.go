@@ -125,6 +125,44 @@ func TestAndroidPhoneOpenWhitelist(t *testing.T) {
 			t.Fatalf("invocations=%d want 1", n)
 		}
 	})
+	t.Run("star allows any valid package", func(t *testing.T) {
+		const pkg = "com.android.vending"
+		var got []string
+		a := newStub(func(_ string, argv []string, _ []string) ([]byte, error) {
+			got = append([]string(nil), argv...)
+			return []byte(`{"success":true}`), nil
+		})
+		a.resource = decl.ResourceAndroidPhone
+		a.cfg.Targets = []Target{{
+			Resource: decl.ResourceAndroidPhone, Platform: platformAndroid,
+			Serial: fakeSerial, AllowedApps: []string{"*"},
+		}}
+		if _, err := a.Invoke("open", bindParams(t, a, map[string]any{"bundle_id": pkg})); err != nil {
+			t.Fatalf("Invoke: %v", err)
+		}
+		if !slices.Contains(got, pkg) {
+			t.Fatalf("argv=%q want package %q", got, pkg)
+		}
+	})
+	t.Run("star rejects invalid package with zero calls", func(t *testing.T) {
+		calls := 0
+		a := newStub(func(string, []string, []string) ([]byte, error) {
+			calls++
+			return nil, nil
+		})
+		a.resource = decl.ResourceAndroidPhone
+		a.cfg.Targets = []Target{{
+			Resource: decl.ResourceAndroidPhone, Platform: platformAndroid,
+			Serial: fakeSerial, AllowedApps: []string{"*"},
+		}}
+		_, err := a.Invoke("open", bindParams(t, a, map[string]any{"bundle_id": "not-a-bundle"}))
+		if !proto.Is(err, proto.BAD_REQUEST) {
+			t.Fatalf("err=%v want BAD_REQUEST", err)
+		}
+		if calls != 0 {
+			t.Fatalf("fake CLI invoked %d times, want 0", calls)
+		}
+	})
 }
 
 func TestAndroidGetExpiredRefFails(t *testing.T) {
