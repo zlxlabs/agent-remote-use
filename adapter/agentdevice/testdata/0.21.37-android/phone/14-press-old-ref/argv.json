@@ -1,7 +1,7 @@
 [
   "<HOME>/.aru-agentdevice/node_modules/.bin/agent-device",
   "press",
-  "@e24",
+  "@e1",
   "--settle",
   "--session",
   "aru-probe-1",

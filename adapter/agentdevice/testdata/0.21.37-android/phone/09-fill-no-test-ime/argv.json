@@ -1,7 +1,7 @@
 [
   "<HOME>/.aru-agentdevice/node_modules/.bin/agent-device",
   "fill",
-  "@e24",
+  "id=\\\"android:id/input\\\" editable=true",
   "Aru Probe",
   "--session",
   "aru-probe-1",
