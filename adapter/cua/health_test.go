@@ -34,21 +34,29 @@ func TestHealthPermissions(t *testing.T) {
 	}
 
 	cases := []struct {
-		name       string
-		recording  string
-		status     []byte
-		wantCode   string
-		wantDetail string
-		wantNil    bool
+		name            string
+		recording       string
+		status          []byte
+		goos            string
+		socket          string
+		wantCode        string
+		wantDetail      string
+		wantNil         bool
+		wantVersionOnly bool
 	}{
 		{name: "daemon absent", recording: "permissions_status_nodaemon", wantCode: proto.TOOL_UNAVAILABLE, wantDetail: "upstream_code=daemon_not_running"},
 		{name: "accessibility denied despite screen recording granted", recording: "permissions_status_denied", wantCode: proto.TOOL_UNAVAILABLE, wantDetail: "upstream_code=accessibility_not_granted"},
 		{name: "permissions granted", recording: "permissions_status_granted", wantNil: true},
 		{name: "screen recording denied is ignored", recording: "permissions_status_denied", status: screenRecordingDenied, wantNil: true},
+		{name: "windows only checks version", recording: "permissions_status_nodaemon", goos: "windows", wantNil: true, wantVersionOnly: true},
+		{name: "custom socket skips default-socket permission probe", recording: "permissions_status_nodaemon", socket: "/tmp/custom-cua.sock", wantNil: true, wantVersionOnly: true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			a, argvPath := newHealthReplayAdapter(t, tc.recording, tc.status)
+			a, argvPath := newHealthReplayAdapter(t, tc.recording, tc.status, tc.socket)
+			if tc.goos != "" {
+				a.goos = tc.goos
+			}
 			err := a.Health()
 			if tc.wantNil {
 				if err != nil {
@@ -71,6 +79,9 @@ func TestHealthPermissions(t *testing.T) {
 				t.Fatal(readErr)
 			}
 			wantArgv := []byte("--version\x00permissions\x00status\x00")
+			if tc.wantVersionOnly {
+				wantArgv = []byte("--version\x00")
+			}
 			if !bytes.Equal(argv, wantArgv) {
 				t.Fatalf("actual subprocess argv bytes=%q want %q", argv, wantArgv)
 			}
@@ -86,7 +97,7 @@ func TestHealthPermissions(t *testing.T) {
 	})
 }
 
-func newHealthReplayAdapter(t *testing.T, recording string, statusOverride []byte) (*Adapter, string) {
+func newHealthReplayAdapter(t *testing.T, recording string, statusOverride []byte, socket string) (*Adapter, string) {
 	t.Helper()
 	dir := "testdata/macos-0.41.2"
 	versionPath := filepath.Join(dir, "version.out")
@@ -108,10 +119,11 @@ func newHealthReplayAdapter(t *testing.T, recording string, statusOverride []byt
 		"  exit \"$(cat " + shellQuote(rcPath) + ")\"\n" +
 		"fi\nexit 64\n"
 	bin := writeScript(t, script)
-	a, err := New(Config{Bin: bin, Socket: "/tmp/non-default-cua.sock", Version: "0.41.2"}, t.TempDir())
+	a, err := New(Config{Bin: bin, Socket: socket, Version: "0.41.2"}, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
+	a.goos = "darwin"
 	return a, argvPath
 }
 

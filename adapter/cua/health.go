@@ -29,10 +29,12 @@ func daemonNotRunningFailure() error {
 	)}
 }
 
-// Health checks the configured driver version and the daemon's Accessibility
-// authorization. permissions status has no --socket option in cua-driver
-// v0.41.2, so its own default socket is used (custom sockets cannot be probed).
-// Screen Recording is intentionally ignored: its status can be stale.
+// Health checks the configured driver version and, on Darwin with the default
+// socket, the daemon's Accessibility authorization. permissions status has no
+// --socket option in cua-driver v0.41.2, so a custom socket must skip this probe
+// rather than checking an unrelated daemon. Non-Darwin platforms have no TCC
+// permission status and only use the version check. Screen Recording is ignored
+// because its status can be stale.
 func (a *Adapter) Health() error {
 	out, err := a.run(a.cfg.Bin, []string{"--version"})
 	if err != nil {
@@ -40,6 +42,9 @@ func (a *Adapter) Health() error {
 	}
 	if !bytes.Contains(out, []byte(a.cfg.Version)) {
 		return proto.NewError(proto.TOOL_UNAVAILABLE, "cua-driver version mismatch: want "+a.cfg.Version)
+	}
+	if a.goos != "darwin" || a.cfg.Socket != "" {
+		return nil
 	}
 
 	status, err := a.run(a.cfg.Bin, []string{"permissions", "status"})

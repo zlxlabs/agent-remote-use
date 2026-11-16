@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -151,6 +152,7 @@ func (c *Call) Argv() []string {
 type Adapter struct {
 	cfg     Config
 	DataDir string
+	goos    string
 	execer  func(bin string, argv []string) ([]byte, error)
 	now     func() time.Time
 	pause   func(time.Duration)
@@ -166,7 +168,7 @@ func New(cfg Config, dataDir string) (*Adapter, error) {
 	if st.IsDir() {
 		return nil, proto.NewError(proto.TOOL_UNAVAILABLE, "cua-driver binary is a directory: "+cfg.Bin)
 	}
-	return &Adapter{cfg: cfg, DataDir: dataDir, now: time.Now, pause: time.Sleep}, nil
+	return &Adapter{cfg: cfg, DataDir: dataDir, goos: runtime.GOOS, now: time.Now, pause: time.Sleep}, nil
 }
 
 func (*Adapter) Decl() proto.AdapterDecl { return cuadecl.Declaration }
