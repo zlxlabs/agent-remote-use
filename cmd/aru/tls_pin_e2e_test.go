@@ -81,6 +81,11 @@ func killProc(t *testing.T, cmd *exec.Cmd) {
 	}
 }
 
+// nodeExitDeadline 是节点错误 pin 用例的退出期限：pin 不匹配是配置性
+// 错误，节点应立即退出；期限到仍未退出说明 WS 未走 pinned transport
+// （主脑注入复现的失败模式），测试自己报可读失败。
+const nodeExitDeadline = 30 * time.Second
+
 // countingHandler 是错误身份 TLS 服务端的 handler：统计 TLS 握手成功后真正
 // 到达 HTTP 层的请求数。错误 pin 时必须为 0——令牌（Authorization 头）从未
 // 发出的服务端侧证据，不是客户端错误回显。
@@ -300,11 +305,19 @@ func TestE2ETLSPinMismatchFourChannelsZeroRequests(t *testing.T) {
 	mustContain(t, out, "GATEWAY_PIN_MISMATCH")
 
 	// 4) 节点 WebSocket：pin 不匹配是配置性错误，进程直接失败退出（不进入
-	// 重连循环），stderr 带错误码。
-	nodeOut, err := exec.Command(aruBin, "node", "run", "--gateway", wrongURL,
+	// 重连循环），stderr 带错误码。带期限执行：若节点未在期限内退出（说明
+	// WS 拨号没有走 pinned transport，拿到 x509 错误进入重连循环挂死），
+	// 报出可读失败并附已收集输出，而不是挂满包级 10 分钟超时。
+	nodeCtx, nodeCancel := context.WithTimeout(context.Background(), nodeExitDeadline)
+	defer nodeCancel()
+	nodeCmd := exec.CommandContext(nodeCtx, aruBin, "node", "run", "--gateway", wrongURL,
 		"--token", "tok", "--device", "d1", "--gateway-pin", pin,
-		"--data-dir", t.TempDir(), "--enable-echo").CombinedOutput()
-	if err == nil {
+		"--data-dir", t.TempDir(), "--enable-echo")
+	nodeOut, nerr := nodeCmd.CombinedOutput()
+	if nodeCtx.Err() != nil {
+		t.Fatalf("node did not exit on pin mismatch within %s (websocket dial may not use the pinned transport):\n%s", nodeExitDeadline, nodeOut)
+	}
+	if nerr == nil {
 		t.Fatalf("node run with wrong pin succeeded:\n%s", nodeOut)
 	}
 	mustContain(t, nodeOut, "GATEWAY_PIN_MISMATCH")
