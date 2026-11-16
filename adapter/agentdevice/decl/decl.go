@@ -32,11 +32,14 @@ func enum(values ...string) map[string]any {
 	return map[string]any{"type": "string", "enum": values}
 }
 
+// ResourceIOSSim 是本卡声明的唯一资源名（原 agentdevice 资源，无冒号、无别名）。
+const ResourceIOSSim = "ios-sim"
+
 // agentdeviceNote 是各动作共有的 ARU 差异：会话、设备与状态目录由节点注入。
 const agentdeviceNote = "session、udid 与 state 目录由节点按租约注入、传入被拒；只接受 schema 声明的参数，其余参数节点拒绝（BAD_REQUEST）；ref 只在本租约最新 snapshot 内有效，原样传入，不要编造或复用旧租约的 ref。"
 
 var Declaration = proto.AdapterDecl{
-	Name: "agentdevice", Resource: "agentdevice",
+	Name: "agentdevice", Resource: ResourceIOSSim,
 	Actions: []proto.ActionDecl{
 		{Name: "open", Capability: "ui", InputSchema: proto.ObjectSchema(map[string]any{
 			"bundle_id": map[string]any{"type": "string", "pattern": BundleIDPattern},
@@ -80,4 +83,28 @@ var Declaration = proto.AdapterDecl{
 			FileFields:  proto.FileFieldDecl{Output: []string{"path"}},
 			Description: "截取模拟器屏幕（默认后端不依赖 XCTest runner，界面卡死时仍可用）。ARU 差异：" + agentdeviceNote + " 落盘路径由节点按租约分配；结果里的 path 是 ARU 文件 ID，用 aru file get 取回。"},
 	},
+}
+
+// Declarations 是本适配器当前对外声明的资源闭集。网关 init 遍历本切片
+// 注册；C2 往这里追加 android-emu/android-phone（共享同一份 Actions），
+// 不必再改注册机制。本卡只含 ios-sim。
+var Declarations = []proto.AdapterDecl{Declaration}
+
+// ForResource 返回指定资源名的声明副本（共享 Actions）。节点按 target
+// 挂 invoker 时用它填 Decl().Resource。
+func ForResource(resource string) proto.AdapterDecl {
+	d := Declaration
+	d.Resource = resource
+	return d
+}
+
+// KnownResource 报告 name 是否已在 Declarations 里。LoadConfig 用它拒绝
+// 未声明的 target.resource。
+func KnownResource(name string) bool {
+	for _, d := range Declarations {
+		if d.Resource == name {
+			return true
+		}
+	}
+	return false
 }

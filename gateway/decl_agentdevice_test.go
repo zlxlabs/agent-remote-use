@@ -1,0 +1,50 @@
+package gateway
+
+import (
+	"testing"
+
+	"github.com/zlxlabs/agent-remote-use/adapter/agentdevice/decl"
+	"github.com/zlxlabs/agent-remote-use/proto"
+)
+
+// TestValidateResourceAdaptersSameAdapterMultipleResources：同一适配器名
+// 下多份无冒号资源声明都要通过校验。C2 加 android-emu 时不再改这一处。
+// 改回「按 Name 命中第一条就 break」会让 android-emu 子断言红。
+func TestValidateResourceAdaptersSameAdapterMultipleResources(t *testing.T) {
+	g := &Gateway{decls: []proto.AdapterDecl{
+		{Name: "agentdevice", Resource: "ios-sim", Actions: decl.Declaration.Actions},
+		{Name: "agentdevice", Resource: "android-emu", Actions: decl.Declaration.Actions},
+	}}
+	err := g.validateResourceAdapters(map[string]string{
+		"ios-sim":     "agentdevice",
+		"android-emu": "agentdevice",
+	})
+	if err != nil {
+		t.Fatalf("same adapter two resources: %v", err)
+	}
+	err = g.validateResourceAdapters(map[string]string{"not-declared": "agentdevice"})
+	if err == nil {
+		t.Fatal("undeclared resource must not match adapter agentdevice")
+	}
+}
+
+func TestAgentDeviceDeclarationsAreIOSSimOnly(t *testing.T) {
+	var foundIOS, foundOld bool
+	for _, d := range declRegistry {
+		if d.Name != "agentdevice" {
+			continue
+		}
+		if d.Resource == decl.ResourceIOSSim {
+			foundIOS = true
+		}
+		if d.Resource == "agentdevice" {
+			foundOld = true
+		}
+	}
+	if !foundIOS {
+		t.Fatal("gateway registry missing ios-sim declaration")
+	}
+	if foundOld {
+		t.Fatal("gateway registry still declares resource agentdevice")
+	}
+}

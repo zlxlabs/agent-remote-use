@@ -14,6 +14,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/zlxlabs/agent-remote-use/adapter/agentdevice/decl"
@@ -154,14 +155,25 @@ type call struct {
 	screenshotOut string
 }
 
+// adapterLife 是多 target 共享的生命周期：节点 startAdapters 会对每个
+// resource invoker 调 Start，版本闸仍只执行一次。C2 加 android target 时
+// 同一份 daemon 继续共用这一闸。
+type adapterLife struct {
+	startOnce sync.Once
+	startErr  error
+}
+
 type Adapter struct {
-	cfg     Config
-	DataDir string
-	execer  func(bin string, argv []string, env []string) ([]byte, error)
+	cfg      Config
+	DataDir  string
+	execer   func(bin string, argv []string, env []string) ([]byte, error)
+	resource string
+	life     *adapterLife
 }
 
 // New 校验 bin 存在（LoadConfig 已保证绝对路径）；不存在按工具不可用报错，
-// 由调用方决定 fail fast 还是跳过挂载。
+// 由调用方决定 fail fast 还是跳过挂载。单 target 时绑定该 resource，多
+// target 须再调 Bind。
 func New(cfg Config, dataDir string) (*Adapter, error) {
 	st, err := os.Stat(cfg.Bin)
 	if err != nil {
@@ -170,14 +182,38 @@ func New(cfg Config, dataDir string) (*Adapter, error) {
 	if st.IsDir() {
 		return nil, proto.NewError(proto.TOOL_UNAVAILABLE, "agent-device binary is a directory: "+cfg.Bin)
 	}
-	return &Adapter{cfg: cfg, DataDir: dataDir}, nil
+	a := &Adapter{cfg: cfg, DataDir: dataDir, life: &adapterLife{}}
+	if len(cfg.Targets) == 1 {
+		a.resource = cfg.Targets[0].Resource
+	}
+	return a, nil
 }
 
-func (*Adapter) Decl() proto.AdapterDecl { return decl.Declaration }
+// Bind 返回绑定到指定 resource 的 invoker，与原 Adapter 共享 daemon 配置
+// 与 Start 闸。节点按 target 各挂一份。
+func (a *Adapter) Bind(resource string) *Adapter {
+	cp := *a
+	cp.resource = resource
+	return &cp
+}
+
+func (a *Adapter) Decl() proto.AdapterDecl {
+	if a.resource == "" {
+		return decl.Declaration
+	}
+	return decl.ForResource(a.resource)
+}
 
 // Start 实现节点适配器生命周期（版本闸）：`--version` 输出必须逐字等于
 // PinnedVersion，否则 TOOL_UNAVAILABLE。不在调用路径上自动拉起或修复任何东西。
 func (a *Adapter) Start() error {
+	a.life.startOnce.Do(func() {
+		a.life.startErr = a.startVersion()
+	})
+	return a.life.startErr
+}
+
+func (a *Adapter) startVersion() error {
 	out, err := a.run(a.cfg.Bin, []string{"--version"})
 	if err != nil {
 		return err
@@ -292,7 +328,11 @@ func (a *Adapter) buildCall(tool string, params []byte) (*call, error) {
 		argv = append(argv, path)
 		c.screenshotOut = path
 	}
-	argv = append(argv, "--session", session, "--udid", a.cfg.Udid,
+	target, err := a.targetByResource(a.resource)
+	if err != nil {
+		return nil, err
+	}
+	argv = append(argv, "--session", session, "--udid", target.Udid,
 		"--json", "--daemon-transport", "socket", "--state-dir", a.cfg.StateDir)
 	c.argv = argv
 	return c, nil
@@ -581,14 +621,15 @@ func verifyScreenshot(m map[string]json.RawMessage, want string) error {
 // 本 session claim 残留，一律返回错误，交给回收引擎隔离资源。
 // 不调 daemon stop、不调 release --stale（会把不确定状态洗成已释放）。
 func (a *Adapter) CleanupSession(leaseID, resource string) error {
-	if resource != decl.Declaration.Resource {
-		return proto.NewError(proto.BAD_REQUEST, "agentdevice cleanup requires the agentdevice resource")
+	target, err := a.targetByResource(resource)
+	if err != nil {
+		return err
 	}
 	if leaseID == "" {
 		return proto.NewError(proto.BAD_REQUEST, "lease id required for agentdevice session cleanup")
 	}
 	session := sessionPrefix + leaseID
-	argv := []string{"close", "--session", session, "--udid", a.cfg.Udid,
+	argv := []string{"close", "--session", session, "--udid", target.Udid,
 		"--json", "--daemon-transport", "socket", "--state-dir", a.cfg.StateDir}
 	out, runErr := a.run(a.cfg.Bin, argv)
 	if runErr != nil {
@@ -604,7 +645,7 @@ func (a *Adapter) CleanupSession(leaseID, resource string) error {
 			fmt.Sprintf("agent-device close output is not a parsable envelope (stdout_bytes=%d)", len(out)))
 	}
 	for _, stale := range []bool{false, true} {
-		sessions, err := a.claimSessions(stale)
+		sessions, err := a.claimSessions(target.Udid, stale)
 		if err != nil {
 			return err
 		}
@@ -620,12 +661,21 @@ func (a *Adapter) CleanupSession(leaseID, resource string) error {
 // （非 JSON、success:false、缺 data.claims）或某条 claim 的 owner.session
 // 缺失/非字符串（归属不明）都返回错误——判据必须两态分明，「查不到」与
 // 「值不同」不能混在一起。
-func (a *Adapter) claimSessions(stale bool) ([]string, error) {
+func (a *Adapter) targetByResource(resource string) (Target, error) {
+	for _, t := range a.cfg.Targets {
+		if t.Resource == resource {
+			return t, nil
+		}
+	}
+	return Target{}, proto.NewError(proto.BAD_REQUEST, "unknown agentdevice resource "+resource)
+}
+
+func (a *Adapter) claimSessions(udid string, stale bool) ([]string, error) {
 	argv := []string{"device", "status"}
 	if stale {
 		argv = append(argv, "--stale")
 	}
-	argv = append(argv, "--udid", a.cfg.Udid, "--json")
+	argv = append(argv, "--udid", udid, "--json")
 	out, err := a.run(a.cfg.Bin, argv)
 	if err != nil {
 		return nil, err

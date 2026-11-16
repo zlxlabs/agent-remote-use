@@ -52,3 +52,23 @@ func TestDeclarationShape(t *testing.T) {
 		}
 	}
 }
+
+// TestResourceNameIsIOSSim：资源名是 ios-sim，agentdevice 不再被声明。
+// 改回 Resource:"agentdevice" 或往 Declarations 加别名会红。
+func TestResourceNameIsIOSSim(t *testing.T) {
+	if Declaration.Resource != "ios-sim" {
+		t.Fatalf("Declaration.Resource=%q want ios-sim", Declaration.Resource)
+	}
+	if Declaration.Name != "agentdevice" {
+		t.Fatalf("Declaration.Name=%q want agentdevice", Declaration.Name)
+	}
+	if len(Declarations) != 1 || Declarations[0].Resource != "ios-sim" {
+		t.Fatalf("Declarations=%+v want exactly [ios-sim]", Declarations)
+	}
+	if KnownResource("agentdevice") {
+		t.Fatal("resource name agentdevice must not stay declared")
+	}
+	if !KnownResource("ios-sim") {
+		t.Fatal("ios-sim must be declared")
+	}
+}

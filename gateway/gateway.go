@@ -298,18 +298,22 @@ func (g *Gateway) declarationFor(device, resource string) (proto.AdapterDecl, bo
 func (g *Gateway) validateResourceAdapters(resourceAdapters map[string]string) error {
 	for resource, adapterName := range resourceAdapters {
 		foundName := false
+		matched := false
 		for _, decl := range g.decls {
 			if decl.Name != adapterName {
 				continue
 			}
 			foundName = true
-			if !declarationResourceMatches(decl.Resource, resource) {
-				return fmt.Errorf("resource %q does not match adapter %q", resource, adapterName)
+			if declarationResourceMatches(decl.Resource, resource) {
+				matched = true
+				break
 			}
-			break
 		}
 		if !foundName {
 			return fmt.Errorf("unknown adapter %q", adapterName)
+		}
+		if !matched {
+			return fmt.Errorf("resource %q does not match adapter %q", resource, adapterName)
 		}
 	}
 	return nil
