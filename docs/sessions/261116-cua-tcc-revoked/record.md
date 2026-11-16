@@ -106,4 +106,8 @@ unknown（daemon 消失；与 SSH 下同形）——退出码 0：
   「未授权」与「读不到」，退出码恒 0，不能当失败信号。
 - 授权恢复判据（本卡实践）：`permissions status` 的 Accessibility 行
   granted **加**一次实际 `list_windows` 成功（rc 0）。单靠 status 不够。
-- 恢复验证：（待授权恢复与 admin clear 完成后补）
+- 恢复验证：用户恢复授权（重开两项 + 重启 daemon）后，status 两项
+  granted，桌面会话 `list_windows` rc 0；主脑 admin clear 解除
+  `desktop:cua` 隔离后，重新租约（`l_468502cf6ae98315fe0b6f00277f60d0`）
+  调 `list_windows` 成功（19 个窗口，未回显内容），归还后无隔离——同一
+  归还路径干净，反证回收失败确与授权状态绑定。
