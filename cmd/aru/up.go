@@ -121,6 +121,9 @@ func runUp(args []string) int {
 		}
 	}
 	if *runGateway {
+		// U1：与非前台模式相同的提示行，打印于进入前台网关之前——README
+		// 推荐路径（aru up --run）此前漏掉该提示。
+		fmt.Fprintln(os.Stdout, "to use aru MCP from Claude Code, run: aru mcp install")
 		if err := gateway.Run(listen, dir, 0, true); err != nil {
 			fmt.Fprintln(os.Stderr, err.Error())
 			return 1
