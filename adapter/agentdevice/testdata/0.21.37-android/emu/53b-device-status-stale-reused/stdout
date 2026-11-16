@@ -1,0 +1,25 @@
+{
+  "success": true,
+  "data": {
+    "claims": [
+      {
+        "deviceKey": "local:android:none:<EMU_SERIAL>",
+        "classification": "owner-process-reused",
+        "device": {
+          "id": "<EMU_SERIAL>",
+          "kind": "emulator",
+          "target": "mobile",
+          "name": "aru-android-emu",
+          "platform": "android"
+        },
+        "owner": {
+          "session": "aru-probe-5",
+          "workspace": "<HOME>/.aru-agentdevice-android-probe/work",
+          "stateDir": "<HOME>/.aru-agentdevice-android-probe/state",
+          "pid": 1,
+          "startTime": "Mon Nov 16 11:42:40 2026"
+        }
+      }
+    ]
+  }
+}

@@ -1,0 +1,8 @@
+{
+  "success": true,
+  "data": {
+    "action": "back",
+    "mode": "in-app",
+    "message": "Back"
+  }
+}

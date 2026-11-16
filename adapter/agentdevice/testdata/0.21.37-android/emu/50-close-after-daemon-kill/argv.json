@@ -1,0 +1,15 @@
+[
+  "<HOME>/.aru-agentdevice/node_modules/.bin/agent-device",
+  "close",
+  "--session",
+  "aru-probe-4",
+  "--serial",
+  "<EMU_SERIAL>",
+  "--platform",
+  "android",
+  "--json",
+  "--daemon-transport",
+  "socket",
+  "--state-dir",
+  "<HOME>/.aru-agentdevice-android-probe/state"
+]

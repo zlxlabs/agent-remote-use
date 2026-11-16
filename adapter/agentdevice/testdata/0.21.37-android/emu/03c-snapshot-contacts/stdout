@@ -1,0 +1,442 @@
+{
+  "success": true,
+  "data": {
+    "nodes": [
+      {
+        "index": 0,
+        "type": "android.widget.ScrollView",
+        "enabled": true,
+        "selected": false,
+        "editable": false,
+        "password": false,
+        "hintShowing": false,
+        "identifier": "com.google.android.contacts:id/contact_list",
+        "bundleId": "com.google.android.contacts",
+        "rect": {
+          "x": 0,
+          "y": 136,
+          "width": 1080,
+          "height": 1990
+        },
+        "visibleToUser": true,
+        "depth": 0,
+        "hiddenContentBelow": true,
+        "ref": "e1",
+        "kind": "scroll-area"
+      },
+      {
+        "index": 1,
+        "type": "android.widget.EditText",
+        "label": "Search contacts",
+        "value": "",
+        "enabled": true,
+        "selected": false,
+        "editable": true,
+        "password": false,
+        "hintShowing": true,
+        "placeholder": "Search contacts",
+        "identifier": "com.google.android.contacts:id/open_search_bar",
+        "bundleId": "com.google.android.contacts",
+        "rect": {
+          "x": 42,
+          "y": 157,
+          "width": 996,
+          "height": 126
+        },
+        "visibleToUser": true,
+        "hittable": true,
+        "depth": 1,
+        "parentIndex": 0,
+        "ref": "e2",
+        "kind": "text-field"
+      },
+      {
+        "index": 2,
+        "type": "android.widget.ImageButton",
+        "label": "Search",
+        "enabled": true,
+        "selected": false,
+        "editable": false,
+        "password": false,
+        "hintShowing": false,
+        "bundleId": "com.google.android.contacts",
+        "rect": {
+          "x": 53,
+          "y": 157,
+          "width": 126,
+          "height": 126
+        },
+        "visibleToUser": true,
+        "hittable": true,
+        "depth": 2,
+        "parentIndex": 1,
+        "ref": "e3",
+        "kind": "button"
+      },
+      {
+        "index": 3,
+        "type": "android.widget.TextView",
+        "label": "Search contacts",
+        "enabled": true,
+        "selected": false,
+        "editable": false,
+        "password": false,
+        "hintShowing": true,
+        "placeholder": "Search contacts",
+        "identifier": "com.google.android.contacts:id/open_search_bar_text_view",
+        "bundleId": "com.google.android.contacts",
+        "rect": {
+          "x": 179,
+          "y": 189,
+          "width": 307,
+          "height": 62
+        },
+        "visibleToUser": true,
+        "depth": 2,
+        "parentIndex": 1,
+        "ref": "e4",
+        "kind": "text"
+      },
+      {
+        "index": 4,
+        "type": "android.widget.FrameLayout",
+        "label": "Sign in",
+        "enabled": true,
+        "selected": false,
+        "editable": false,
+        "password": false,
+        "hintShowing": false,
+        "identifier": "com.google.android.contacts:id/selected_account_disc",
+        "bundleId": "com.google.android.contacts",
+        "rect": {
+          "x": 904,
+          "y": 157,
+          "width": 134,
+          "height": 126
+        },
+        "visibleToUser": true,
+        "hittable": true,
+        "depth": 2,
+        "parentIndex": 1,
+        "ref": "e5",
+        "kind": "group"
+      },
+      {
+        "index": 5,
+        "type": "android.widget.Button",
+        "enabled": true,
+        "selected": false,
+        "editable": false,
+        "password": false,
+        "hintShowing": false,
+        "bundleId": "com.google.android.contacts",
+        "rect": {
+          "x": 42,
+          "y": 325,
+          "width": 400,
+          "height": 126
+        },
+        "visibleToUser": true,
+        "hittable": true,
+        "depth": 1,
+        "parentIndex": 0,
+        "ref": "e6",
+        "kind": "button"
+      },
+      {
+        "index": 6,
+        "type": "android.widget.TextView",
+        "label": "All contacts",
+        "enabled": true,
+        "selected": false,
+        "editable": false,
+        "password": false,
+        "hintShowing": false,
+        "bundleId": "com.google.android.contacts",
+        "rect": {
+          "x": 142,
+          "y": 362,
+          "width": 200,
+          "height": 53
+        },
+        "visibleToUser": true,
+        "depth": 2,
+        "parentIndex": 5,
+        "ref": "e7",
+        "kind": "text"
+      },
+      {
+        "index": 7,
+        "type": "android.widget.Button",
+        "enabled": true,
+        "selected": false,
+        "editable": false,
+        "password": false,
+        "hintShowing": false,
+        "bundleId": "com.google.android.contacts",
+        "rect": {
+          "x": 787,
+          "y": 326,
+          "width": 126,
+          "height": 126
+        },
+        "visibleToUser": true,
+        "hittable": true,
+        "depth": 1,
+        "parentIndex": 0,
+        "ref": "e8",
+        "kind": "button"
+      },
+      {
+        "index": 8,
+        "type": "android.view.View",
+        "label": "View labels",
+        "enabled": true,
+        "selected": false,
+        "editable": false,
+        "password": false,
+        "hintShowing": false,
+        "bundleId": "com.google.android.contacts",
+        "rect": {
+          "x": 818,
+          "y": 357,
+          "width": 63,
+          "height": 63
+        },
+        "visibleToUser": true,
+        "depth": 2,
+        "parentIndex": 7,
+        "ref": "e9",
+        "kind": "group"
+      },
+      {
+        "index": 9,
+        "type": "android.widget.CheckBox",
+        "enabled": true,
+        "selected": false,
+        "checked": false,
+        "editable": false,
+        "password": false,
+        "hintShowing": false,
+        "bundleId": "com.google.android.contacts",
+        "rect": {
+          "x": 913,
+          "y": 326,
+          "width": 126,
+          "height": 126
+        },
+        "visibleToUser": true,
+        "hittable": true,
+        "depth": 1,
+        "parentIndex": 0,
+        "ref": "e10",
+        "kind": "checkbox"
+      },
+      {
+        "index": 10,
+        "type": "android.view.View",
+        "label": "Show list filters",
+        "enabled": true,
+        "selected": false,
+        "editable": false,
+        "password": false,
+        "hintShowing": false,
+        "bundleId": "com.google.android.contacts",
+        "rect": {
+          "x": 944,
+          "y": 357,
+          "width": 63,
+          "height": 63
+        },
+        "visibleToUser": true,
+        "depth": 2,
+        "parentIndex": 9,
+        "ref": "e11",
+        "kind": "group"
+      },
+      {
+        "index": 11,
+        "type": "com.google.android.material.floatingactionbutton.FloatingActionButton",
+        "label": "Create contact",
+        "enabled": true,
+        "selected": false,
+        "editable": false,
+        "password": false,
+        "hintShowing": false,
+        "identifier": "com.google.android.contacts:id/floating_action_button",
+        "bundleId": "com.google.android.contacts",
+        "rect": {
+          "x": 870,
+          "y": 1937,
+          "width": 147,
+          "height": 147
+        },
+        "visibleToUser": true,
+        "hittable": true,
+        "depth": 0,
+        "ref": "e12",
+        "kind": "floatingactionbutton"
+      },
+      {
+        "index": 12,
+        "type": "android.widget.FrameLayout",
+        "label": "Contacts",
+        "enabled": true,
+        "selected": true,
+        "roleDescription": "Tab",
+        "editable": false,
+        "password": false,
+        "hintShowing": false,
+        "identifier": "com.google.android.contacts:id/contacts",
+        "bundleId": "com.google.android.contacts",
+        "rect": {
+          "x": 98,
+          "y": 2126,
+          "width": 442,
+          "height": 211
+        },
+        "visibleToUser": true,
+        "hittable": true,
+        "depth": 0,
+        "ref": "e13",
+        "kind": "group"
+      },
+      {
+        "index": 13,
+        "type": "android.widget.TextView",
+        "label": "Contacts",
+        "enabled": true,
+        "selected": true,
+        "editable": false,
+        "password": false,
+        "hintShowing": false,
+        "identifier": "com.google.android.contacts:id/navigation_bar_item_large_label_view",
+        "bundleId": "com.google.android.contacts",
+        "rect": {
+          "x": 250,
+          "y": 2253,
+          "width": 137,
+          "height": 42
+        },
+        "visibleToUser": true,
+        "depth": 1,
+        "parentIndex": 12,
+        "ref": "e14",
+        "kind": "text"
+      },
+      {
+        "index": 14,
+        "type": "android.widget.FrameLayout",
+        "label": "Organize",
+        "enabled": true,
+        "selected": false,
+        "roleDescription": "Tab",
+        "editable": false,
+        "password": false,
+        "hintShowing": false,
+        "identifier": "com.google.android.contacts:id/nav_organize",
+        "bundleId": "com.google.android.contacts",
+        "rect": {
+          "x": 540,
+          "y": 2126,
+          "width": 442,
+          "height": 211
+        },
+        "visibleToUser": true,
+        "hittable": true,
+        "depth": 0,
+        "ref": "e15",
+        "kind": "group"
+      },
+      {
+        "index": 15,
+        "type": "android.widget.TextView",
+        "label": "Organize",
+        "enabled": true,
+        "selected": false,
+        "editable": false,
+        "password": false,
+        "hintShowing": false,
+        "identifier": "com.google.android.contacts:id/navigation_bar_item_small_label_view",
+        "bundleId": "com.google.android.contacts",
+        "rect": {
+          "x": 692,
+          "y": 2253,
+          "width": 137,
+          "height": 42
+        },
+        "visibleToUser": true,
+        "depth": 1,
+        "parentIndex": 14,
+        "ref": "e16",
+        "kind": "text"
+      }
+    ],
+    "truncated": false,
+    "appName": "com.google.android.contacts",
+    "appBundleId": "com.google.android.contacts",
+    "visibility": {
+      "partial": true,
+      "visibleNodeCount": 16,
+      "totalNodeCount": 16,
+      "reasons": [
+        "scroll-hidden-below"
+      ]
+    },
+    "keyboard": {
+      "kind": "absent",
+      "treeBound": true
+    },
+    "viewport": {
+      "width": 1080,
+      "height": 2400
+    },
+    "androidSnapshot": {
+      "backend": "android-helper",
+      "pixelDensity": 2.625,
+      "helperVersion": "0.21.37",
+      "helperApiVersion": "2",
+      "helperTransport": "persistent-session",
+      "helperSessionReused": true,
+      "installReason": "current",
+      "waitForIdleTimeoutMs": 500,
+      "waitForIdleQuietMs": 100,
+      "timeoutMs": 2000,
+      "maxDepth": 128,
+      "maxNodes": 5000,
+      "rootPresent": true,
+      "cacheInvalidated": true,
+      "captureMode": "interactive-windows",
+      "windowCount": 2,
+      "missingRootWindowTypes": [],
+      "nodeCount": 88,
+      "helperTruncated": false,
+      "elapsedMs": 85
+    },
+    "snapshotQuality": {
+      "state": "healthy",
+      "backend": "android-helper"
+    },
+    "snapshotQualityNotes": [
+      {
+        "code": "regular-geometry-clipped",
+        "clippedNodeCount": 1,
+        "droppedNodeCount": 0
+      }
+    ],
+    "snapshotDiagnostics": {
+      "stats": {
+        "count": 10,
+        "p50Ms": 102,
+        "p95Ms": 1223,
+        "maxMs": 1223,
+        "slowThresholdMs": 1500,
+        "platform": "android",
+        "backends": {
+          "android-uiautomator": 10
+        }
+      }
+    },
+    "refsGeneration": 566061
+  }
+}

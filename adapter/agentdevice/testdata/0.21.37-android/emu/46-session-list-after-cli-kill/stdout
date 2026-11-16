@@ -1,0 +1,18 @@
+{
+  "success": true,
+  "data": {
+    "sessions": [
+      {
+        "name": "aru-probe-3",
+        "address": "aru-probe-3",
+        "sessionStateDir": "<HOME>/.aru-agentdevice-android-probe/state/sessions/aru-probe-3",
+        "runnerLogPath": "<HOME>/.aru-agentdevice-android-probe/state/sessions/aru-probe-3/runner.log",
+        "platform": "android",
+        "target": "mobile",
+        "device": "aru-android-emu",
+        "id": "<EMU_SERIAL>",
+        "createdAt": 1794800556440
+      }
+    ]
+  }
+}

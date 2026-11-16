@@ -1,0 +1,34 @@
+{
+  "success": true,
+  "data": {
+    "ref": "e2",
+    "text": "Aru Probe Contract",
+    "node": {
+      "index": 1,
+      "type": "android.widget.EditText",
+      "label": "Search settings",
+      "value": "",
+      "enabled": true,
+      "selected": false,
+      "editable": true,
+      "password": false,
+      "hintShowing": true,
+      "placeholder": "Search settings",
+      "identifier": "com.google.android.settings.intelligence:id/open_search_view_edit_text",
+      "bundleId": "com.google.android.settings.intelligence",
+      "rect": {
+        "x": 126,
+        "y": 136,
+        "width": 954,
+        "height": 189
+      },
+      "focused": true,
+      "visibleToUser": true,
+      "hittable": true,
+      "depth": 0,
+      "ref": "e2",
+      "kind": "text-field"
+    },
+    "warning": "The UI may have changed since these refs were issued, so they no longer represent current device state. Take a new snapshot before relying on or interacting with them."
+  }
+}

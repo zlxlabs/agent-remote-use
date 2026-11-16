@@ -1,0 +1,17 @@
+{
+  "success": false,
+  "error": {
+    "code": "SESSION_NOT_FOUND",
+    "message": "No active session",
+    "hint": "Run open <app> first, or pass an explicit device selector.",
+    "diagnosticId": "mwipusg4-46b3a8d5",
+    "logPath": "<HOME>/.aru-agentdevice-android-probe/state/sessions/aru-probe-3/requests/d220c8559ec93a10.ndjson",
+    "diagnosticsRecord": {
+      "session": "aru-probe-3",
+      "requestId": "d220c8559ec93a10"
+    },
+    "details": {
+      "dispatched": "unknown"
+    }
+  }
+}

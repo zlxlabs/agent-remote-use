@@ -1,0 +1,8 @@
+[
+  "<HOME>/.aru-agentdevice/node_modules/.bin/agent-device",
+  "device",
+  "status",
+  "--serial",
+  "<EMU_SERIAL>",
+  "--json"
+]

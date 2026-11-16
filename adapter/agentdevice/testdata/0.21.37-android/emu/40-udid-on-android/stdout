@@ -1,0 +1,28 @@
+{
+  "success": false,
+  "error": {
+    "code": "INVALID_ARGS",
+    "message": "Session \"aru-probe-1\" is already bound to android device \"aru-android-emu\" (<EMU_SERIAL>), but snapshot selected --udid=<EMU_SERIAL>.",
+    "hint": "To use the selected device, open it with a different --session name. Only if session \"aru-probe-1\" is yours: rerun with --session aru-probe-1 without device selectors, or run agent-device close --session aru-probe-1.",
+    "diagnosticId": "mwippk0h-aa21a416",
+    "logPath": "<HOME>/.aru-agentdevice-android-probe/state/sessions/aru-probe-1/requests/44291163299fc5e3.ndjson",
+    "diagnosticsRecord": {
+      "session": "aru-probe-1",
+      "requestId": "44291163299fc5e3"
+    },
+    "details": {
+      "session": "aru-probe-1",
+      "conflicts": [
+        "--udid=<EMU_SERIAL>"
+      ],
+      "requestedDevice": {
+        "udid": "<EMU_SERIAL>"
+      },
+      "boundDevice": {
+        "platform": "android",
+        "name": "aru-android-emu",
+        "id": "<EMU_SERIAL>"
+      }
+    }
+  }
+}

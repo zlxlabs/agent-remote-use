@@ -1,0 +1,21 @@
+{
+  "success": false,
+  "error": {
+    "code": "DEVICE_IN_USE",
+    "message": "Device is already in use by session \"aru-probe-1\".",
+    "hint": "The holding session may belong to another agent or user. Run agent-device devices and open another device with a device selector. To wait for the device to free up, run the same open with --wait <ms>. Only if that session is yours: reuse --session aru-probe-1, or run agent-device close --session aru-probe-1 first.",
+    "diagnosticId": "mwippjoj-a2d98c4a",
+    "logPath": "<HOME>/.aru-agentdevice-android-probe/state/sessions/aru-probe-2/requests/514a2ea5a3914a9f.ndjson",
+    "diagnosticsRecord": {
+      "session": "aru-probe-2",
+      "requestId": "514a2ea5a3914a9f"
+    },
+    "retriable": true,
+    "details": {
+      "session": "aru-probe-1",
+      "deviceId": "<EMU_SERIAL>",
+      "deviceName": "aru-android-emu",
+      "dispatched": "no"
+    }
+  }
+}
