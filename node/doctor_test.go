@@ -8,8 +8,14 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/zlxlabs/agent-remote-use/internal/testfake"
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
+
+func TestMain(m *testing.M) {
+	testfake.ExecHelper()
+	os.Exit(m.Run())
+}
 
 func TestDoctorRequiresSnapshotAccessibility(t *testing.T) {
 	bin := filepath.Join(t.TempDir(), "agent-desktop")
@@ -403,11 +409,8 @@ func buildDoctorFake(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "agent-desktop")
-	src := filepath.Join("..", "adapter", "desktop", "testdata", "fake.go")
-	cmd := exec.Command("go", "build", "-o", bin, src)
-	cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOFLAGS=-buildvcs=false")
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("build fake: %s %v", out, err)
+	if err := testfake.WriteCommand(bin, testfake.KindDesktop); err != nil {
+		t.Fatalf("write fake agent-desktop: %v", err)
 	}
 	return bin
 }

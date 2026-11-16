@@ -13,19 +13,9 @@ import (
 
 // agentdevice 节点注册的测试：照 adapter_cua_test.go 的写法挂在真实 attacher
 // 注册表上。子进程路径（Start 版本闸）用 agentdevicefake 的 helper 进程模式
-// （包装脚本 exec 本测试二进制的 TestAgentDeviceFakeCLIProcess）。
+// （包装脚本 exec 本测试二进制，TestMain 命中标记环境变量后跑假 CLI）。
 
 const agentdeviceTestdata = "../adapter/agentdevice/testdata/0.21.37"
-
-// TestAgentDeviceFakeCLIProcess 是 helper 进程入口：正常 go test 运行时
-// 标记环境变量为空，直接返回；子进程里 os.Exit 直接结束，避免 testing
-// 框架往 stdout 追加任何字节（回放字节必须原样）。
-func TestAgentDeviceFakeCLIProcess(t *testing.T) {
-	if os.Getenv(agentdevicefake.EnvMarker) == "" {
-		return
-	}
-	os.Exit(agentdevicefake.Run())
-}
 
 func writeAgentDeviceJSON(t *testing.T, dir string, body any) {
 	t.Helper()

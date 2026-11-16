@@ -1,4 +1,6 @@
-package main
+// Package desktop 是测试用假 agent-desktop CLI：按录制形状校验 argv 并回放
+// 固定 stdout。由消费方测试二进制的 TestMain 在 ARU_TEST_FAKE=desktop 时调用 Main。
+package desktop
 
 import (
 	"encoding/binary"
@@ -8,8 +10,11 @@ import (
 	"strings"
 )
 
-func main() {
-	if err := validateArgv(os.Args[1:]); err != nil {
+// Main 按 argv 写 capture 文件并按 ARU_FAKE_MODE 回放 stdout。argv 允许带
+// 测试二进制包装前缀（-test.run=^$ --）。
+func Main() {
+	argv := unwrapHelperArgs(os.Args[1:])
+	if err := validateArgv(argv); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
@@ -21,7 +26,7 @@ func main() {
 	if err != nil {
 		os.Exit(2)
 	}
-	for _, a := range os.Args[1:] {
+	for _, a := range argv {
 		var n [4]byte
 		binary.BigEndian.PutUint32(n[:], uint32(len(a)))
 		_, _ = f.Write(n[:])
@@ -87,4 +92,13 @@ func validateArgv(argv []string) error {
 		}
 	}
 	return nil
+}
+
+func unwrapHelperArgs(args []string) []string {
+	for i, a := range args {
+		if a == "--" && (i == 0 || strings.HasPrefix(args[0], "-test.")) {
+			return args[i+1:]
+		}
+	}
+	return args
 }

@@ -703,6 +703,7 @@ func newFixtureAdapter(t *testing.T, cliMode string) (*Adapter, string, fixtureP
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = a.Close() })
 	return a, dir, paths
 }
 

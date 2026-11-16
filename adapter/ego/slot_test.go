@@ -285,6 +285,7 @@ func newSlotsFixture(t *testing.T, slots *int) (*Adapter, string, fixturePaths) 
 	base, dir, paths := newFixtureAdapter(t, "")
 	a, err := New(Config{DataDir: dir, Profile: Profile{Name: "work", App: base.cfg.Profile.App, CLI: base.cfg.Profile.CLI, Slots: slots}})
 	must(t, err)
+	t.Cleanup(func() { _ = a.Close() })
 	return a, dir, paths
 }
 
