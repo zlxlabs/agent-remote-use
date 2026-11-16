@@ -7,7 +7,6 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/zlxlabs/agent-remote-use/lease"
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
 
@@ -337,6 +336,7 @@ func (n *Node) runReclaim(msg proto.WSMessage, reply func(proto.WSMessage) error
 	}
 	status := proto.ReclaimOK
 	errMsg := ""
+	acc := newVerdictAcc(reclaimResources)
 	if !partial && len(reclaimResources) == 0 {
 		status = proto.ReclaimQuarantine
 		errMsg = "full reclaim missing lease resource list"
@@ -345,7 +345,6 @@ func (n *Node) runReclaim(msg proto.WSMessage, reply func(proto.WSMessage) error
 		n.releaseLeaseObservers(leaseID, reclaimResources)
 	}
 	cleaned := make(map[string]bool)
-	var failedResources []string
 	abortedDispatchID := ""
 	var abortedDispatchIDs []string
 	if !n.drainInflight(pending) {
@@ -353,6 +352,7 @@ func (n *Node) runReclaim(msg proto.WSMessage, reply func(proto.WSMessage) error
 			if status == proto.ReclaimOK {
 				status = proto.ReclaimQuarantine
 				errMsg = "inflight calls did not return during reclaim"
+				acc.failAll(proto.ReclaimStepInflight, errMsg)
 			}
 		} else {
 			// 中止分支已经跑过清理的资源不再重复跑（close_session 幂等，
@@ -370,6 +370,7 @@ func (n *Node) runReclaim(msg proto.WSMessage, reply func(proto.WSMessage) error
 		if err := n.terminateLeaseProcs(leaseID); err != nil {
 			status = proto.ReclaimQuarantine
 			errMsg = err.Error()
+			acc.failAll(proto.ReclaimStepProcs, errMsg)
 		}
 	}
 	if status == proto.ReclaimOK {
@@ -378,7 +379,7 @@ func (n *Node) runReclaim(msg proto.WSMessage, reply func(proto.WSMessage) error
 				continue
 			}
 			if err := n.cleanupResource(leaseID, r); err != nil {
-				failedResources = append(failedResources, r)
+				acc.failOne(r, proto.ReclaimStepAdapterCleanup, err.Error())
 				if errMsg == "" {
 					errMsg = "adapter cleanup: " + err.Error()
 				} else {
@@ -391,17 +392,29 @@ func (n *Node) runReclaim(msg proto.WSMessage, reply func(proto.WSMessage) error
 		if err := n.removeLeaseDir(leaseID); err != nil {
 			status = proto.ReclaimQuarantine
 			errMsg = err.Error()
+			acc.failAll(proto.ReclaimStepLeaseDir, errMsg)
 		}
 	}
 	if status == proto.ReclaimOK {
 		healthStatus, healthErr, healthFailed := n.healthCheck(reclaimResources)
-		status = healthStatus
-		failedResources = append(failedResources, healthFailed...)
-		if healthErr != "" {
-			if errMsg != "" {
-				errMsg += "; "
+		if healthStatus == proto.ReclaimDraining {
+			status = healthStatus
+			if healthErr != "" {
+				if errMsg != "" {
+					errMsg += "; "
+				}
+				errMsg += healthErr
 			}
-			errMsg += healthErr
+		} else {
+			for _, r := range healthFailed {
+				acc.unready(r, healthErr)
+			}
+			if healthErr != "" {
+				if errMsg != "" {
+					errMsg += "; "
+				}
+				errMsg += healthErr
+			}
 		}
 	}
 	if msg.Reason == proto.ReclaimWebBridgeLost {
@@ -409,23 +422,26 @@ func (n *Node) runReclaim(msg proto.WSMessage, reply func(proto.WSMessage) error
 		if errMsg == "" {
 			errMsg = "WebBridge daemon loss invalidated the active session"
 		}
+		acc.failAll(proto.ReclaimStepAdapterCleanup, errMsg)
 	}
 
 	n.opsMu.Lock()
 	delete(n.reclaiming, leaseID)
 	n.opsMu.Unlock()
 
+	verdicts := acc.stamp(n.nextReadinessSeq())
 	res := proto.WSMessage{
-		Type:            proto.WSReclaimResult,
-		Op:              msg.Reason,
-		LeaseID:         leaseID,
-		Device:          n.cfg.Device,
-		Resources:       msg.Resources,
-		FailedResources: failedResources,
-		DispatchID:      abortedDispatchID,
-		ReclaimID:       msg.ReclaimID,
-		Status:          status,
-		Error:           errMsg,
+		Type:             proto.WSReclaimResult,
+		Op:               msg.Reason,
+		LeaseID:          leaseID,
+		Device:           n.cfg.Device,
+		Resources:        msg.Resources,
+		FailedResources:  failedFromVerdicts(verdicts),
+		ResourceVerdicts: verdicts,
+		DispatchID:       abortedDispatchID,
+		ReclaimID:        msg.ReclaimID,
+		Status:           status,
+		Error:            errMsg,
 	}
 	// 中止分支的调用真实以 FAILED 结束（close_session 使上游返回错误），
 	// 走专用字段上报，不占用 Status（那是回收结果）。
@@ -438,57 +454,6 @@ func (n *Node) runReclaim(msg proto.WSMessage, reply func(proto.WSMessage) error
 	}
 }
 
-// healthCheck 把设备探活映射为回收结果：设备级原因（锁屏、权限缺失、禁用）
-// 停在 draining，设备恢复后由网关触发重验；资源级失败（工具不可用）进隔离。
-func (n *Node) healthCheck(resources []string) (string, string, []string) {
-	r := n.evaluate()
-	if r.DesktopOnly {
-		var failed []string
-		for _, resource := range resources {
-			if lease.IsBrowser(resource) {
-				continue
-			}
-			if otherDesktopBackend(resource) {
-				if err := n.desktopBackendHealth(resource); err != nil {
-					failed = append(failed, resource)
-				}
-				continue
-			}
-			failed = append(failed, resource)
-		}
-		if len(failed) > 0 {
-			if r.Status == proto.DevicePermissionMissing {
-				return proto.ReclaimDraining, "health check: " + r.Reason, nil
-			}
-			return proto.ReclaimOK, "health check: " + r.Reason, failed
-		}
-		return proto.ReclaimOK, "", nil
-	}
-	switch r.Status {
-	case proto.DeviceOnline, "":
-		var failed []string
-		errMsg := ""
-		for _, resource := range resources {
-			if err := n.desktopBackendHealth(resource); err != nil {
-				failed = append(failed, resource)
-				if pe, ok := err.(*proto.Error); ok && pe.Message != "" {
-					errMsg = pe.Message
-				} else {
-					errMsg = err.Error()
-				}
-			}
-		}
-		if len(failed) > 0 {
-			return proto.ReclaimOK, "health check: " + errMsg, failed
-		}
-		return proto.ReclaimOK, "", nil
-	case proto.DeviceToolUnavailable:
-		return proto.ReclaimQuarantine, "health check: " + r.Reason, nil
-	default:
-		return proto.ReclaimDraining, "health check: " + r.Reason, nil
-	}
-}
-
 // runClear 重新执行失败的回收步骤（适配器清理）、补完已结束租约的回收
 // （终止归属进程、删除租约目录）与健康检查，逐资源回报。只有网关显式
 // LeaseEnded=true（租约已归还/过期/回收）才补完终局步骤；false 表示租约
@@ -497,38 +462,56 @@ func (n *Node) healthCheck(resources []string) (string, string, []string) {
 func (n *Node) runClear(msg proto.WSMessage, reply func(proto.WSMessage) error) {
 	status := proto.ReclaimOK
 	errMsg := ""
+	acc := newVerdictAcc(msg.Resources)
 	for _, r := range msg.Resources {
 		if msg.LeaseID != "" {
 			if err := n.clearResource(msg.LeaseID, r); err != nil {
-				status = proto.ReclaimQuarantine
-				errMsg = "adapter cleanup: " + err.Error()
-				break
+				acc.failOne(r, proto.ReclaimStepAdapterCleanup, err.Error())
+				if errMsg == "" {
+					errMsg = "adapter cleanup: " + err.Error()
+				} else {
+					errMsg += "; adapter cleanup " + r + ": " + err.Error()
+				}
 			}
 		}
 	}
-	if status == proto.ReclaimOK && msg.LeaseEnded && msg.LeaseID != "" {
+	if msg.LeaseEnded && msg.LeaseID != "" {
 		if err := n.terminateLeaseProcs(msg.LeaseID); err != nil {
 			status = proto.ReclaimQuarantine
 			errMsg = err.Error()
+			acc.failAll(proto.ReclaimStepProcs, errMsg)
 		} else if err := n.removeLeaseDir(msg.LeaseID); err != nil {
 			status = proto.ReclaimQuarantine
 			errMsg = err.Error()
+			acc.failAll(proto.ReclaimStepLeaseDir, errMsg)
 		}
 	}
-	var failedResources []string
 	if status == proto.ReclaimOK {
-		status, errMsg, failedResources = n.healthCheck(msg.Resources)
+		healthStatus, healthErr, healthFailed := n.healthCheck(msg.Resources)
+		if healthStatus == proto.ReclaimDraining {
+			status = healthStatus
+			errMsg = healthErr
+		} else {
+			for _, r := range healthFailed {
+				acc.unready(r, healthErr)
+			}
+			if healthErr != "" {
+				errMsg = healthErr
+			}
+		}
 	}
+	verdicts := acc.stamp(n.nextReadinessSeq())
 	res := proto.WSMessage{
-		Type:            proto.WSReclaimResult,
-		Op:              msg.Op,
-		LeaseID:         msg.LeaseID,
-		Device:          n.cfg.Device,
-		Resources:       msg.Resources,
-		FailedResources: failedResources,
-		ReclaimID:       msg.ReclaimID,
-		Status:          status,
-		Error:           errMsg,
+		Type:             proto.WSReclaimResult,
+		Op:               msg.Op,
+		LeaseID:          msg.LeaseID,
+		Device:           n.cfg.Device,
+		Resources:        msg.Resources,
+		FailedResources:  failedFromVerdicts(verdicts),
+		ResourceVerdicts: verdicts,
+		ReclaimID:        msg.ReclaimID,
+		Status:           status,
+		Error:            errMsg,
 	}
 	proto.Log("-", msg.LeaseID, n.cfg.Device, msg.Op+" done status="+status+" "+errMsg)
 	if err := reply(res); err != nil {

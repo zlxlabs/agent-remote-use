@@ -264,6 +264,7 @@ func (g *Gateway) readLoop(ctx context.Context, sess *wsSession) {
 			if err := g.applyDeviceStatus(sess.device, msg.Status, msg.Reason, msg.DesktopOnly); err != nil {
 				proto.Log("-", "-", sess.device, "device_status: "+err.Error())
 			}
+			g.applyResourceReadiness(sess.device, msg.ResourceReadiness)
 		}
 	}
 }
