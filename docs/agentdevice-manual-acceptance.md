@@ -183,7 +183,7 @@ aru lease release --lease <上面的租约>
 
 ## 安卓真手机验收路径
 
-前台必须是桌面（launcher）。`dumpsys window` 读 `mCurrentFocus`，若不是 launcher：每 15 分钟复查，最多 4 次；仍非桌面则跳过本段，且全程不向该真机发按键、不 `open`。不在真机做 fill。
+前台允许桌面（launcher）或常驻 `app.resound`。`dumpsys window` 读 `mCurrentFocus`：二者都不是则视为可能有人在用，停下且不发按键、不 `open`。不在真机做 fill。
 
 ```sh
 aru lease acquire --device <mac-node> --resource android-phone --ttl 15m
@@ -192,7 +192,8 @@ aru call --lease "$LEASE" --resource android-phone --tool open \
 
 aru call --lease "$LEASE" --resource android-phone --tool snapshot --params '{}'
 # press「我的设备」类导航项：只点进入子页面的导航项，不点清除/删除/开关/确认；
-# press 前核对 snapshot 中目标 label。
+# press 前核对 snapshot 中目标 label。点有 label 的文本 ref，不要点无 label 的父布局
+# （父布局 LinearLayout 会 TOOL_UNAVAILABLE / Touch injection was refused）。
 aru call --lease "$LEASE" --resource android-phone --tool press --params '{"ref":"@e<N>"}'
 
 aru call --lease "$LEASE" --resource android-phone --tool snapshot --params '{}'
@@ -230,7 +231,7 @@ aru lease release --lease "$LEASE"
 
 ## 白名单（android-phone）
 
-仅当前台是桌面时做。`allowed_apps: ["*"]` 时合法但不存在的包名应落到上游「App 不存在」；非法包名由适配器拒绝。
+前台规则同「安卓真手机验收路径」。`allowed_apps: ["*"]` 时合法但不存在的包名应落到上游「App 不存在」；非法包名由适配器拒绝。失败的 `open` 仍可能留下 live claim：release 后若资源 quarantined（`agentdevice-cleanup-claim-remains`），互斥会挡住 `desktop:cua,exec`；按第 6 节先删 claim 文件再 `aru admin device clear`。
 
 ```sh
 aru lease acquire --device <mac-node> --resource android-phone --ttl 10m
@@ -254,10 +255,10 @@ aru lease release --lease "$LEASE"
 | android-emu open/snapshot/press/snapshot/get/screenshot | 通过。open settings SUCCEEDED；snapshot 34 元素 gen 237880；press 导航行 `@e9`（Storage）settled；换屏后 27 元素 gen 237888；get `@e4` text_len=11 无 warning；截图 1080×2400 PNG、126883 字节、SHA256 `5d4b0c956d3713c6ddc0f784f798e937208e2e8b0af46f133e9fc0a60c540bba` 双侧一致 |
 | android-emu release / 两视图 | 通过：无 quarantined；live claims 0、hiddenStaleClaims 0；stale claims 0 |
 | 防错位（swipe 后旧 ref press） | 通过：`BAD_REQUEST: 界面已变化，请重新 snapshot`；随后 snapshot 仍 `com.android.settings`（27→35 元素，common ident 4 个中 3 个 y 已变），无子页导航 |
-| android-phone 验收 / 白名单 | 跳过：四次 15 分钟复查前台均非桌面，未发按键、未 open |
+| android-phone 验收 / 白名单 | E2 跳过（前台当时非桌面）；E3 已按常驻 `app.resound` 可测补完，见下节 |
 | 模拟器 LaunchAgent | 保留：`com.zlxlabs.aru-android-emu` running |
 
-真机前台检查（`mCurrentFocus` 包名，非桌面则不操作）：
+真机前台检查（E2：`mCurrentFocus` 包名，当时规则非桌面则不操作）：
 
 | 次序 | 时间（UTC+8） | 包名 | 是否桌面 |
 |---|---|---|---|
@@ -266,3 +267,17 @@ aru lease release --lease "$LEASE"
 | 3 | 2026-11-16T17:28 | `app.resound` | 否 |
 | 4 | 2026-11-16T17:42 | `app.resound` | 否 |
 | 5 | 2026-11-16T18:11 | `app.resound` | 否 |
+
+## 本次验收结果（2026-11-16，卡 E3，agent-device 0.21.37，节点 rc.13）
+
+| 项 | 结果 |
+|---|---|
+| 前置 | 通过：前台 `app.resound/app.resound.MainActivity`（常驻，按锁定决策可测）；IME `com.bytedance.android.doubaoime/.ImeService`；adb 恰 1 台真机 `device`（另 1 台模拟器 `device`） |
+| android-phone open/snapshot/press/snapshot/get/screenshot | 通过。open settings SUCCEEDED；snapshot 32 元素 gen 888300；press 无 label 父布局 `@e7` 失败 `TOOL_UNAVAILABLE: agent-device COMMAND_FAILED: Touch injection was refused`；press 导航项文本 `@e8` SUCCEEDED、`settle.settled=true`、gen 888306；换屏后 snapshot 25 元素 gen 888307；get `@e4` text_len=4 无 warning；截图 1200×2670 PNG、1820539 字节、SHA256 `775e6f30d93899764be51e9e0be74ee4bc82d845abb73a1f3b494ac9f6ee933e` 双侧一致 |
+| s2 release | 通过：`reclaim_pending`；随后无 quarantined 行 |
+| 防错位（swipe 后旧 ref press） | 通过：`BAD_REQUEST: 界面已变化，请重新 snapshot`；随后 snapshot 仍 `com.android.settings`（32→32 元素，gen 299156→299158，unique ident common 2 个中 1 个 y 已变），无子页导航 |
+| s3 release | 通过：`reclaim_pending`；随后无 quarantined 行 |
+| 白名单 open `com.example.nonexistent` | 通过（上游）：status FAILED，`TOOL_UNAVAILABLE: agent-device APP_NOT_INSTALLED: No package found matching "com.example.nonexistent"`（非白名单 BAD_REQUEST） |
+| 白名单 open `not-a-bundle` | 通过：status FAILED，`BAD_REQUEST: parameter bundle_id must be a reverse-DNS bundle id like com.apple.MobileAddressBook` |
+| s4 release / 两视图 | 失败后已恢复：release 后 `android-phone` `quarantined`，`reason=reclaim_failed`，detail 含 `agentdevice-cleanup-claim-remains`；live 视图 1 条 claim（`classification=live`，session `aru-<s4-lease>`），stale 视图 0、`hiddenStaleClaims=0`。互斥挡住 `desktop:cua,exec`。SSH 删 claim 文件后两视图空；`aru admin device clear --name <mac-node>` pending 后无 quarantined。随后 exec：live claims 0 / `hiddenStaleClaims=0`；stale claims 0 |
+| 还原 | 通过：`am force-stop com.android.settings` 后 `am start -n app.resound/app.resound.MainActivity`；回读包名与组件与开工一致；IME 与开工一致。全部租约已释放 |
