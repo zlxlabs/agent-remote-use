@@ -62,6 +62,9 @@ type JoinOptions struct {
 	// InstallNodeService；nil 时 Join 直接调 InstallNodeService。安装失败时
 	// node.json 已写盘，Join 把它连同错误一起上抛（result 非空）。
 	InstallService func(ServiceInstallOptions) (*ServiceInstallResult, error)
+	// SelfCheckDeps 覆盖兑换前平台自检的外部依赖（测试注入点）；nil 按
+	// 真实运行时构造（GOOS/GOARCH 取 runtime，会话走 currentSessionState）。
+	SelfCheckDeps *joinSelfCheckDeps
 }
 
 type JoinResult struct {
@@ -98,7 +101,14 @@ func Join(opts JoinOptions) (*JoinResult, error) {
 		deadlineDur = joinDefaultPollDeadline
 	}
 	// 自检先于兑换（设计要点 5）：版本一致性由 DecodeInvite 在读入时与本机
-	// aru 比对完成，这里补数据目录可写。
+	// aru 比对完成，这里补平台会话/架构检查与数据目录可写。
+	sc := joinSelfCheckDeps{goos: runtime.GOOS, goarch: runtime.GOARCH}
+	if opts.SelfCheckDeps != nil {
+		sc = *opts.SelfCheckDeps
+	}
+	if err := runJoinSelfChecks(sc, opts.Out); err != nil {
+		return nil, err
+	}
 	if err := checkDataDirWritable(opts.DataDir); err != nil {
 		return nil, err
 	}
