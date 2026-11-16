@@ -1,0 +1,26 @@
+{
+  "success": true,
+  "data": {
+    "claims": [
+      {
+        "deviceKey": "local:android:none:<EMU_SERIAL>",
+        "classification": "live",
+        "device": {
+          "id": "<EMU_SERIAL>",
+          "kind": "emulator",
+          "target": "mobile",
+          "name": "aru-android-emu",
+          "platform": "android"
+        },
+        "owner": {
+          "session": "aru-probe-3",
+          "workspace": "<HOME>/.aru-agentdevice-android-probe/work",
+          "stateDir": "<HOME>/.aru-agentdevice-android-probe/state",
+          "pid": 18262,
+          "startTime": "Mon Nov 16 11:31:40 2026"
+        }
+      }
+    ],
+    "hiddenStaleClaims": 0
+  }
+}

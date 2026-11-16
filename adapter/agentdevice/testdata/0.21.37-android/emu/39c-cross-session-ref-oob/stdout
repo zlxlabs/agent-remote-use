@@ -1,0 +1,19 @@
+{
+  "success": false,
+  "error": {
+    "code": "COMMAND_FAILED",
+    "message": "Ref @e74 not found",
+    "hint": "Snapshot refs expire when the UI changes. Run snapshot -i and retry with a fresh @ref.",
+    "diagnosticId": "mwipqk40-bcef2ac6",
+    "logPath": "<HOME>/.aru-agentdevice-android-probe/state/sessions/aru-probe-2/requests/3db6fd5de2c37fd6.ndjson",
+    "diagnosticsRecord": {
+      "session": "aru-probe-2",
+      "requestId": "3db6fd5de2c37fd6"
+    },
+    "details": {
+      "reason": "ref_not_found",
+      "ref": "e74",
+      "dispatched": "no"
+    }
+  }
+}

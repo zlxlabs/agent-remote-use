@@ -1,0 +1,26 @@
+{
+  "success": false,
+  "error": {
+    "code": "COMMAND_FAILED",
+    "message": "Android snapshot helper failed: Failed to install Android snapshot helper: failed to install <HOME>/.aru-agentdevice/node_modules/agent-device/android/snapshot-helper/dist/agent-device-android-snapshot-helper-0.21.37.apk: Failure [INSTALL_FAILED_USER_RESTRICTED: ...: adb: failed to install <HOME>/.aru-agentdevice/node_modules/agent-device/android/snapshot-helper/dist/agent-device-android-snapshot-helper-0.21.37.apk: Failure [INSTALL_FAILED_USER_RESTRICTED: Install canceled by user]",
+    "hint": "The Android package installer rejected the APK — see the INSTALL_FAILED code in the error output for the exact cause. This is a device-side install failure (adb rejection or OEM policy) — the helper artifact itself is present, this is not a missing/unbuilt build.",
+    "diagnosticId": "mwipunov-504701e7",
+    "logPath": "<HOME>/.aru-agentdevice-android-probe/state/sessions/aru-probe-3/requests/f7dcbb30218b81a8.ndjson",
+    "diagnosticsRecord": {
+      "session": "aru-probe-3",
+      "requestId": "f7dcbb30218b81a8"
+    },
+    "details": {
+      "stdout": "Performing Streamed Install",
+      "stderr": "adb: failed to install <HOME>/.aru-agentdevice/node_modules/agent-device/android/snapshot-helper/dist/agent-device-android-snapshot-helper-0.21.37.apk: Failure [INSTALL_FAILED_USER_RESTRICTED: Install canceled by user]",
+      "exitCode": 1,
+      "processExitError": true,
+      "packageName": "com.callstack.agentdevice.snapshothelper",
+      "versionCode": 21037,
+      "adbFailure": "install_failed",
+      "androidSnapshotHelperInstallFailure": true,
+      "androidSnapshotHelperFailureReason": "Failed to install Android snapshot helper: failed to install <HOME>/.aru-agentdevice/node_modules/agent-device/android/snapshot-helper/dist/agent-device-android-snapshot-helper-0.21.37.apk: Failure [INSTALL_FAILED_USER_RESTRICTED: ...: adb: failed to install <HOME>/.aru-agentdevice/node_modules/agent-device/android/snapshot-helper/dist/agent-device-android-sna...<truncated>",
+      "dispatched": "no"
+    }
+  }
+}

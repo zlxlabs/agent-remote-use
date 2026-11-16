@@ -1,0 +1,97 @@
+{
+  "success": true,
+  "data": {
+    "x": 540,
+    "y": 252,
+    "message": "Tapped @e2 (540, 252)",
+    "referenceWidth": 1080,
+    "referenceHeight": 2400,
+    "targetKind": "ref",
+    "ref": "e2",
+    "refLabel": "com.android.settings:id/search_action_bar",
+    "selectorChain": [
+      "id=\"com.android.settings:id/search_action_bar\"",
+      "text=\"com.android.settings:id/search_action_bar\""
+    ],
+    "settle": {
+      "settled": true,
+      "waitedMs": 1986,
+      "captures": 5,
+      "quietMs": 500,
+      "timeoutMs": 10000,
+      "diff": {
+        "summary": {
+          "additions": 5,
+          "removals": 33,
+          "unchanged": 0
+        },
+        "lines": [
+          {
+            "kind": "removed",
+            "text": "@e1 [scroll-area] \"com.android.settings:id/settings_homepage_container\""
+          },
+          {
+            "kind": "removed",
+            "text": "@e2 [group]"
+          },
+          {
+            "kind": "removed",
+            "text": "@e3 [text] \"Search Settings\""
+          },
+          {
+            "kind": "removed",
+            "text": "@e4 [scroll-area] \"com.android.settings:id/main_content_scrollable_container\""
+          },
+          {
+            "kind": "removed",
+            "text": "@e5 [group]"
+          },
+          {
+            "kind": "removed",
+            "text": "@e6 [list]"
+          },
+          {
+            "kind": "removed",
+            "text": "@e7 [group]"
+          },
+          {
+            "kind": "removed",
+            "text": "@e8 [text] \"Google\""
+          },
+          {
+            "kind": "added",
+            "text": "@e1 [button] \"Back\"",
+            "ref": "e1"
+          },
+          {
+            "kind": "added",
+            "text": "@e2 [text-field] \"Search settings\"",
+            "ref": "e2"
+          },
+          {
+            "kind": "added",
+            "text": "@e3 [scroll-area] \"com.google.android.settings.intelligence:id/search_scrollview\"",
+            "ref": "e3"
+          },
+          {
+            "kind": "added",
+            "text": "@e4 [scroll-area] \"com.google.android.settings.intelligence:id/main_content_scrollable_container\"",
+            "ref": "e4"
+          },
+          {
+            "kind": "added",
+            "text": "@e5 [text] \"Search settings\"",
+            "ref": "e5"
+          }
+        ],
+        "truncated": true
+      },
+      "refsGeneration": 566059
+    },
+    "resolution": {
+      "source": "ref",
+      "phase": "pre-action",
+      "kind": "exact"
+    }
+  }
+}

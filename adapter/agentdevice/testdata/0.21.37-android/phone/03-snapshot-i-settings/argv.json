@@ -1,0 +1,16 @@
+[
+  "<HOME>/.aru-agentdevice/node_modules/.bin/agent-device",
+  "snapshot",
+  "-i",
+  "--session",
+  "aru-probe-3",
+  "--serial",
+  "<SERIAL>",
+  "--platform",
+  "android",
+  "--json",
+  "--daemon-transport",
+  "socket",
+  "--state-dir",
+  "<HOME>/.aru-agentdevice-android-probe/state"
+]

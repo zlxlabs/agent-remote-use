@@ -1,0 +1,17 @@
+{
+  "success": false,
+  "error": {
+    "code": "INVALID_ARGS",
+    "message": "No snapshot in session. Run snapshot first.",
+    "hint": "Fix the command arguments; run help <command> for usage.",
+    "diagnosticId": "mwipuu2j-9bea1527",
+    "logPath": "<HOME>/.aru-agentdevice-android-probe/state/sessions/aru-probe-4/requests/e03e34c579b5e7aa.ndjson",
+    "diagnosticsRecord": {
+      "session": "aru-probe-4",
+      "requestId": "e03e34c579b5e7aa"
+    },
+    "details": {
+      "dispatched": "unknown"
+    }
+  }
+}
