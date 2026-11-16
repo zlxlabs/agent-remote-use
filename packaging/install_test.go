@@ -23,6 +23,7 @@ func TestInstallScriptInstallsLockedAssetsAndIsIdempotent(t *testing.T) {
 		}
 		assertFileBytes(t, filepath.Join(binDir, "aru"), fixture.aruBytes)
 		assertFileBytes(t, filepath.Join(binDir, "agent-desktop"), fixture.desktopBytes)
+		assertFileBytes(t, filepath.Join(home, "signing-argv"), []byte("aru-signing.zsh\ninstall\naru_0.4.0_darwin_arm64\nagent-desktop\n"))
 		for _, name := range []string{"aru", "agent-desktop"} {
 			info, err := os.Stat(filepath.Join(binDir, name))
 			if err != nil {
@@ -95,6 +96,11 @@ func TestInstallPowerShellContract(t *testing.T) {
 	}
 	if strings.Contains(text, "'Machine'") || strings.Contains(text, "'Machine\"") {
 		t.Error("install.ps1 must not modify machine PATH")
+	}
+	checksumCheck := strings.Index(text, "Assert-Checksum -Path $desktopArchive")
+	replacement := strings.Index(text, "Install-AtomicFile -Stage $aruStage")
+	if checksumCheck < 0 || replacement < 0 || checksumCheck > replacement {
+		t.Error("install.ps1 must validate the locked archive before replacing installed binaries")
 	}
 }
 
@@ -206,7 +212,7 @@ func newInstallFixture(t *testing.T, badSums, badLockSum bool) installFixture {
 	}
 	writeExecutable(t, fakeBin, "uname", "#!/bin/sh\ncase \"$1\" in -s) printf '%s\\n' Darwin ;; -m) printf '%s\\n' arm64 ;; *) exit 1 ;; esac\n")
 	writeExecutable(t, fakeBin, "shasum", "#!/bin/sh\n[ \"$1\" = -a ] && [ \"$2\" = 256 ] || exit 2\nexec sha256sum \"$3\"\n")
-	writeExecutable(t, fakeBin, "zsh", "#!/bin/sh\n[ \"$2\" = install ] || exit 2\nmkdir -p \"$HOME/.aru-signing/bin\"\ncp \"$3\" \"$HOME/.aru-signing/bin/aru-node\"\ncp \"$4\" \"$HOME/.aru-signing/bin/agent-desktop\"\n")
+	writeExecutable(t, fakeBin, "zsh", "#!/bin/sh\n[ \"$2\" = install ] && [ \"$(basename \"$1\")\" = aru-signing.zsh ] || exit 2\nprintf '%s\\n' \"$(basename \"$1\")\" \"$2\" \"$(basename \"$3\")\" \"$(basename \"$4\")\" > \"$HOME/signing-argv\"\nmkdir -p \"$HOME/.aru-signing/bin\"\ncp \"$3\" \"$HOME/.aru-signing/bin/aru-node\"\ncp \"$4\" \"$HOME/.aru-signing/bin/agent-desktop\"\n")
 	return installFixture{
 		root: root, releaseURL: "file://" + filepath.ToSlash(release),
 		aruBytes: aruBytes, desktopBytes: desktopBytes, fakeBin: fakeBin,
