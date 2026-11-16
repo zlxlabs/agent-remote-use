@@ -434,6 +434,12 @@ func TestAgentDeviceE2ECleanupClaimRemainsQuarantines(t *testing.T) {
 	waitForCondition(t, "clear consumed the follow-up cleanup sequence", func() bool {
 		return len(agentdevicefake.ReadCaptures(t, lk)) >= 7
 	})
+	// capture 在假 CLI 回放 stdout 之前落盘，早于节点 reclaim_result 与网关
+	// clearResourceState；--wait 只排队 BUSY，quarantined 直接 DEVICE_UNAVAILABLE。
+	waitForCondition(t, "ios-sim left quarantined after admin clear", func() bool {
+		state, _, found := statusQuarantineRow(t, gwURL, admin, decl.ResourceIOSSim)
+		return !found || state != "quarantined"
+	})
 	lease2 := acquireAgentDeviceLease(t, gwURL, agent, "--wait", "30s")
 	if lease2 == leaseID {
 		t.Fatalf("expected a fresh lease after clear, got %s again", lease2)
