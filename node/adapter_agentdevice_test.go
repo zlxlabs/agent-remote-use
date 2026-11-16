@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/zlxlabs/agent-remote-use/adapter/agentdevice/agentdevicefake"
+	"github.com/zlxlabs/agent-remote-use/adapter/agentdevice/decl"
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
 
@@ -26,21 +27,33 @@ func TestAgentDeviceFakeCLIProcess(t *testing.T) {
 	os.Exit(agentdevicefake.Run())
 }
 
+func writeAgentDeviceJSON(t *testing.T, dir string, body any) {
+	t.Helper()
+	cfg, err := json.Marshal(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "agentdevice.json"), cfg, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func iosSimConfig(lk agentdevicefake.Layout) map[string]any {
+	return map[string]any{
+		"bin": lk.Bin, "state_dir": lk.StateDir, "claims_dir": lk.ClaimsDir,
+		"targets": []map[string]string{{
+			"resource": decl.ResourceIOSSim, "platform": "ios", "udid": lk.Udid,
+		}},
+	}
+}
+
 // newAgentDeviceNode 构造一个挂在真实 attacher 注册表上的节点：dataDir 是
 // 临时目录，agentdevice.json 按 opts 写入（nil 表示不写）。
 func newAgentDeviceNode(t *testing.T, lk *agentdevicefake.Layout) *Node {
 	t.Helper()
 	dir := t.TempDir()
 	if lk != nil {
-		cfg, err := json.Marshal(map[string]string{
-			"bin": lk.Bin, "udid": lk.Udid, "state_dir": lk.StateDir, "claims_dir": lk.ClaimsDir,
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(dir, "agentdevice.json"), cfg, 0o600); err != nil {
-			t.Fatal(err)
-		}
+		writeAgentDeviceJSON(t, dir, iosSimConfig(*lk))
 	}
 	n, err := New(Config{GatewayURL: "http://127.0.0.1:1", Token: "t", Device: "mac1", DataDir: dir})
 	if err != nil {
@@ -63,53 +76,71 @@ func startFakeVersion(t *testing.T, fault string) agentdevicefake.Layout {
 func TestAttachAgentDeviceWhenConfigured(t *testing.T) {
 	lk := startFakeVersion(t, "")
 	n := newAgentDeviceNode(t, &lk)
-	inv, ok := n.inv["agentdevice"]
+	inv, ok := n.inv[decl.ResourceIOSSim]
 	if !ok {
-		t.Fatal("agentdevice invoker missing with agentdevice.json")
+		t.Fatal("ios-sim invoker missing with agentdevice.json")
 	}
 	declarer, ok := inv.(declSource)
-	if !ok || declarer.Decl().Name != "agentdevice" || declarer.Decl().Resource != "agentdevice" {
+	if !ok || declarer.Decl().Name != "agentdevice" || declarer.Decl().Resource != decl.ResourceIOSSim {
 		t.Fatalf("decl=%+v", declarer)
 	}
 	adapters := resourceAdaptersOf(n.inv)
-	if adapters["agentdevice"] != "agentdevice" {
+	if adapters[decl.ResourceIOSSim] != "agentdevice" {
 		t.Fatalf("resource_adapters=%v", adapters)
 	}
 	found := false
-	for _, decl := range n.cfg.Decls {
-		if decl.Resource == "agentdevice" {
+	for _, d := range n.cfg.Decls {
+		if d.Resource == decl.ResourceIOSSim {
 			found = true
+		}
+		if d.Resource == "agentdevice" {
+			t.Fatalf("old resource name still declared: %+v", d)
 		}
 	}
 	if !found {
-		t.Fatalf("agentdevice decl missing from node cfg: %+v", n.cfg.Decls)
+		t.Fatalf("ios-sim decl missing from node cfg: %+v", n.cfg.Decls)
 	}
 }
 
 func TestAttachAgentDeviceAbsentStaysUnmounted(t *testing.T) {
 	n := newAgentDeviceNode(t, nil)
+	if _, ok := n.inv[decl.ResourceIOSSim]; ok {
+		t.Fatal("ios-sim must stay unmounted without agentdevice.json")
+	}
 	if _, ok := n.inv["agentdevice"]; ok {
 		t.Fatal("agentdevice must stay unmounted without agentdevice.json")
 	}
 	adapters := resourceAdaptersOf(n.inv)
-	if _, ok := adapters["agentdevice"]; ok {
-		t.Fatalf("hello must not list agentdevice without agentdevice.json: %v", adapters)
+	if _, ok := adapters[decl.ResourceIOSSim]; ok {
+		t.Fatalf("hello must not list ios-sim without agentdevice.json: %v", adapters)
 	}
-	for _, decl := range n.cfg.Decls {
-		if decl.Resource == "agentdevice" {
-			t.Fatalf("agentdevice decl present: %+v", decl)
+	for _, d := range n.cfg.Decls {
+		if d.Resource == decl.ResourceIOSSim || d.Resource == "agentdevice" {
+			t.Fatalf("agentdevice resource present: %+v", d)
 		}
 	}
 }
 
 func TestAttachAgentDeviceFailsFastOnBadConfig(t *testing.T) {
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "agentdevice.json"), []byte(`{"bin":"./relative","udid":"u","state_dir":"/s","claims_dir":"/c"}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	writeAgentDeviceJSON(t, dir, map[string]any{
+		"bin": "./relative", "state_dir": "/s", "claims_dir": "/c",
+		"targets": []map[string]string{{"resource": "ios-sim", "platform": "ios", "udid": "u"}},
+	})
 	_, err := New(Config{GatewayURL: "http://127.0.0.1:1", Token: "t", Device: "mac1", DataDir: dir})
 	if !proto.Is(err, proto.BAD_REQUEST) {
 		t.Fatalf("relative bin err=%v want BAD_REQUEST", err)
+	}
+}
+
+func TestAttachAgentDeviceRejectsOldConfigShape(t *testing.T) {
+	dir := t.TempDir()
+	writeAgentDeviceJSON(t, dir, map[string]string{
+		"bin": "/opt/agent-device", "udid": "u", "state_dir": "/s", "claims_dir": "/c",
+	})
+	_, err := New(Config{GatewayURL: "http://127.0.0.1:1", Token: "t", Device: "mac1", DataDir: dir})
+	if !proto.Is(err, proto.BAD_REQUEST) {
+		t.Fatalf("old shape err=%v want BAD_REQUEST", err)
 	}
 }
 
@@ -143,18 +174,18 @@ func TestAgentDeviceStartVersionGate(t *testing.T) {
 func TestAgentDeviceSessionBinderInjectsLeaseSession(t *testing.T) {
 	lk := startFakeVersion(t, "")
 	n := newAgentDeviceNode(t, &lk)
-	inv, ok := n.inv["agentdevice"]
+	inv, ok := n.inv[decl.ResourceIOSSim]
 	if !ok {
-		t.Fatal("agentdevice invoker missing")
+		t.Fatal("ios-sim invoker missing")
 	}
 	for _, p := range []string{
 		`{"session":"stolen"}`, `{"udid":"evil"}`, `{"state-dir":"/tmp/evil"}`,
 	} {
-		if _, err := bindSession(inv, "agentdevice", []byte(p), "l_9"); !proto.Is(err, proto.BAD_REQUEST) {
+		if _, err := bindSession(inv, decl.ResourceIOSSim, []byte(p), "l_9"); !proto.Is(err, proto.BAD_REQUEST) {
 			t.Fatalf("bindSession(%s) err=%v want BAD_REQUEST", p, err)
 		}
 	}
-	bound, err := bindSession(inv, "agentdevice", []byte(`{"ms":10}`), "l_9")
+	bound, err := bindSession(inv, decl.ResourceIOSSim, []byte(`{"ms":10}`), "l_9")
 	if err != nil {
 		t.Fatal(err)
 	}

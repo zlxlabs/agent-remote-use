@@ -2,30 +2,30 @@
 
 部署完成后（见 [deploy](deploy.zh-CN.md) 的「agentdevice（iOS 模拟器，可选）」），按本清单在真实链路上验收：真实 `aru` CLI → 网关 → Mac 节点（LaunchAgent）→ agent-device 0.21.37 → iOS 模拟器。验收只走 aru CLI 与 `aru exec`，不走 SSH（例外：节点离线时的配置回退）。每条记录：命令、返回码/错误码、计数、SHA256、体积；不要把模拟器画面内容写进任何报告或文档。
 
-约定：`<mac-node>` 是 Mac 节点设备名；`<UDID>` 是专用模拟器的 UDID；`$LEASE` 是当前租约 ID。准备：`export ARU_GATEWAY=... ARU_TOKEN=...`（令牌须含 `<mac-node>:agentdevice`、`<mac-node>:desktop:agent-desktop`、`<mac-node>:exec` 与 exec 能力）。
+约定：`<mac-node>` 是 Mac 节点设备名；`<UDID>` 是专用模拟器的 UDID；`$LEASE` 是当前租约 ID。准备：`export ARU_GATEWAY=... ARU_TOKEN=...`（令牌须含 `<mac-node>:ios-sim`、`<mac-node>:desktop:agent-desktop`、`<mac-node>:exec` 与 exec 能力）。从 rc.12 迁过来时把白名单里的 `<mac-node>:agentdevice` 换成 `<mac-node>:ios-sim`。
 
 ## 5. 验收路径：申请 → open → snapshot → press → fill → screenshot → release
 
 ```sh
-aru lease acquire --device <mac-node> --resource agentdevice --ttl 15m   # 取 lease_id 存入 $LEASE
-aru call --lease "$LEASE" --resource agentdevice --tool open \
+aru lease acquire --device <mac-node> --resource ios-sim --ttl 15m   # 取 lease_id 存入 $LEASE
+aru call --lease "$LEASE" --resource ios-sim --tool open \
   --params '{"bundle_id":"com.apple.MobileAddressBook"}'
 # 判据：status ok；data.session 是节点注入的 aru-<租约ID>；data.device 是专用模拟器名
 
-aru call --lease "$LEASE" --resource agentdevice --tool snapshot --params '{}'
+aru call --lease "$LEASE" --resource ios-sim --tool snapshot --params '{}'
 # 判据：status ok；记下元素计数（data.nodes 长度）与 refsGeneration；ref 只在本租约最新 snapshot 内有效
 
-aru call --lease "$LEASE" --resource agentdevice --tool press --params '{"ref":"@e<N>"}'
+aru call --lease "$LEASE" --resource ios-sim --tool press --params '{"ref":"@e<N>"}'
 # @e<N> 取自本租约最新 snapshot 的一个按钮；判据：status ok，settle.settled true
 
-aru call --lease "$LEASE" --resource agentdevice --tool snapshot --params '{}'
+aru call --lease "$LEASE" --resource ios-sim --tool snapshot --params '{}'
 # 判据：mutation 后新 frame；取一个文本输入字段 ref
 
-aru call --lease "$LEASE" --resource agentdevice --tool fill \
+aru call --lease "$LEASE" --resource ios-sim --tool fill \
   --params '{"ref":"@e<M>","text":"aru-acceptance"}'
 # 判据：status ok，message 形如 Filled N chars
 
-aru call --lease "$LEASE" --resource agentdevice --tool screenshot --params '{}'
+aru call --lease "$LEASE" --resource ios-sim --tool screenshot --params '{}'
 # 判据：status ok；data.path 是 aru-file:<id>；尺寸与模拟器逻辑分辨率一致
 
 aru file get <文件ID> --out /tmp/aru-shot.png
@@ -54,8 +54,8 @@ aru lease release --lease <上面的租约>
 杀 daemon 制造 stale claim 在 agent-device 0.21.37 上**不可复现隔离**：release 时节点的 close 是死 daemon 后第一条 CLI，上游 acquire-reconcile 会把 owner-process-dead 的 claim 直接删除，回收成功、资源不隔离（与录制 50→52 的形状不一致，推测录制时 runner 进程仍存活导致 reconcile 被保留）。可复现的方法是制造 owner-process-reused 形状的 claim（真实 claim 打底只改 ownerPid）：
 
 ```sh
-aru lease acquire --device <mac-node> --resource agentdevice,exec,desktop:agent-desktop --ttl 20m
-aru call --lease "$LEASE" --resource agentdevice --tool open --params '{"bundle_id":"com.apple.MobileAddressBook"}'
+aru lease acquire --device <mac-node> --resource ios-sim,exec,desktop:agent-desktop --ttl 20m
+aru call --lease "$LEASE" --resource ios-sim --tool open --params '{"bundle_id":"com.apple.MobileAddressBook"}'
 
 aru exec --lease "$LEASE" -- /bin/zsh -c '
   pgrep -f "internal/daemon.js" | head -1 | xargs kill -9; sleep 1
@@ -86,7 +86,7 @@ aru lease release --lease "$LEASE"
 rm "$HOME/.aru-agentdevice/claims/"*.json
 # 管理终端（admin 令牌）：
 aru admin device clear --name <mac-node>   # 返回 pending 属异步，稍后再查
-aru status    # 判据：无 quarantined 行；agentdevice 可再次申请
+aru status    # 判据：无 quarantined 行；ios-sim 可再次申请
 ```
 
 ## 7. 待验证前提：mutation（press）在途被杀
@@ -94,17 +94,17 @@ aru status    # 判据：无 quarantined 行；agentdevice 可再次申请
 用设备侧后台轮询在 press 的 CLI 子进程出现的瞬间杀掉它（不杀 daemon）。先 open 并 snapshot 拿一个可点的 ref 与基线元素计数：
 
 ```sh
-aru call --lease "$LEASE" --resource agentdevice --tool snapshot --params '{}'   # 基线计数
+aru call --lease "$LEASE" --resource ios-sim --tool snapshot --params '{}'   # 基线计数
 aru exec --lease "$LEASE" -- /bin/zsh -c 'nohup zsh -c "
   for i in {1..400}; do p=\$(pgrep -f \"\\.aru-agentdevice/node_modules/.bin/agent-device press\" | head -1);
   if [ -n \"\$p\" ]; then kill -9 \$p && echo \"killed \$p\" > /tmp/presskill.log && exit 0; fi; sleep 0.05; done
   echo no-cli-found > /tmp/presskill.log" >/dev/null 2>&1 & echo watcher-started'
 
-aru call --lease "$LEASE" --resource agentdevice --tool press --params '{"ref":"@e<N>"}'
+aru call --lease "$LEASE" --resource ios-sim --tool press --params '{"ref":"@e<N>"}'
 # 判据 1：error RESULT_UNKNOWN（节点对被杀子进程的固定映射，至多一次语义，不重试）
 # 注意 pgrep 模式按实际 bin 路径写：配置里的 bin 是 .bin/agent-device（symlink），argv[0] 就是它
 
-aru call --lease "$LEASE" --resource agentdevice --tool snapshot --params '{}'
+aru call --lease "$LEASE" --resource ios-sim --tool snapshot --params '{}'
 # 判据 2：元素计数与基线一致；隔 10 秒再 snapshot 一次仍一致（无晚到界面变化）
 # 「客户端失败 ≠ 原生输入未发生」仍成立，本判据只记观察结果
 

@@ -487,9 +487,12 @@ described in the matching platform section above).
 
 ## agentdevice (iOS simulator, optional)
 
-A device's `agentdevice` resource is provided by the upstream agent-device: the node
+A device's `ios-sim` resource is provided by the agentdevice adapter wrapping
+upstream agent-device: the node
 drives one **dedicated iOS simulator** on the Mac and opens apps, reads the UI, taps,
-fills fields, and takes screenshots in it, with lease-based mutual exclusion. macOS
+fills fields, and takes screenshots in it, with lease-based mutual exclusion. The
+adapter name remains `agentdevice`; the resource name is colon-free `ios-sim` (the
+old `agentdevice` resource name is removed, with no alias). macOS
 nodes only. Prerequisites: Xcode with exactly one available iOS simulator runtime, and
 Node.js ≥ 22.12 (the agent-device entry point is a `#!/usr/bin/env node` script). The
 upstream version is pinned to `agent-device@0.21.37`; on startup the node runs
@@ -549,16 +552,18 @@ Keep the simulator Booted; after a host reboot run `xcrun simctl boot "$UDID"` a
 
 ### Write the config and enable
 
-Write `agentdevice.json` into the node data directory (0600). All four fields are
-required and must be absolute paths; unknown fields are rejected. `udid` is the
-simulator created above; `state_dir` serves as both the upstream `--state-dir` and
-`AGENT_DEVICE_HOME`; `claims_dir` holds the claim records (both directories should be
-0700):
+Write `agentdevice.json` into the node data directory (0600). `bin`/`state_dir`/
+`claims_dir` are required absolute paths; `targets` must be non-empty; unknown
+fields are rejected. Each target's `resource` must be a declared resource name
+(this release accepts only `ios-sim`), `platform` must be `ios`, and the target
+must have `udid` and must not have `serial`/`allowed_apps`. `state_dir` serves as
+both the upstream `--state-dir` and `AGENT_DEVICE_HOME`; `claims_dir` holds the
+claim records (both directories should be 0700):
 
 ```sh
 DATA="$HOME/Library/Application Support/aru/data"
 cat > "$DATA/agentdevice.json" <<EOF
-{"bin":"$HOME/.aru-agentdevice/node_modules/.bin/agent-device","udid":"<UDID>","state_dir":"$HOME/.aru-agentdevice/state","claims_dir":"$HOME/.aru-agentdevice/claims"}
+{"bin":"$HOME/.aru-agentdevice/node_modules/.bin/agent-device","state_dir":"$HOME/.aru-agentdevice/state","claims_dir":"$HOME/.aru-agentdevice/claims","targets":[{"resource":"ios-sim","platform":"ios","udid":"<UDID>"}]}
 EOF
 chmod 0600 "$DATA/agentdevice.json"
 ```
@@ -569,9 +574,15 @@ the agentdevice declaration, otherwise node registration is rejected with
 node (re-run `launchctl bootstrap` on Mac, or use `launchctl kickstart -k
 "gui/$(id -u)/com.zlxlabs.aru-node"` on an already loaded LaunchAgent); a node
 restart takes every resource on the device briefly offline, so pick a window with no
-leases. After enabling, `aru device tools --device <device> --resource agentdevice`
+leases. After enabling, `aru device tools --device <device> --resource ios-sim`
 should report `adapter` as `agentdevice`. The agent token must include the resource
-(`<device>:agentdevice`; note `agentdevice` carries no `desktop:`/`browser:` prefix).
+(`<device>:ios-sim`; note `ios-sim` carries no `desktop:`/`browser:` prefix).
+
+**Migrating from the rc.12 single-device config**: rc.12 `agentdevice.json` had a
+top-level `udid` and no `targets`. The new version rejects that shape (the error
+mentions `targets`) and does not read it compatibly. Rewrite the file to the
+multi-target shape above, replace `<device>:agentdevice` with `<device>:ios-sim` in
+token allowlists, then restart the node.
 
 **Version gate and rollback**: on node startup the node runs `<bin> --version`; if
 the output is not exactly `0.21.37` (including node not found, binary missing, or a

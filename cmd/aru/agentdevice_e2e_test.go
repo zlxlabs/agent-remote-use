@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/zlxlabs/agent-remote-use/adapter/agentdevice/agentdevicefake"
+	"github.com/zlxlabs/agent-remote-use/adapter/agentdevice/decl"
 )
 
 // agentdevice 端到端测试：真实 aru 二进制（gateway + node + client CLI）加
@@ -61,7 +62,7 @@ func startAgentDeviceEnv(t *testing.T) (gwURL, admin, agent, nodeDir, gwDir stri
 	}
 	gw := exec.Command(aruBin, "gateway", "run", "--listen", "127.0.0.1:0", "--data-dir", gwDir)
 	gwURL = "http://" + startAndWait(t, gw, "listening on ")
-	agent = mustAgentToken(t, gwURL, admin, "u1", "mac1:agentdevice", "")
+	agent = mustAgentToken(t, gwURL, admin, "u1", "mac1:"+decl.ResourceIOSSim, "")
 	devTok := mustDeviceToken(t, gwURL, admin, "mac1")
 
 	nodeDir = t.TempDir()
@@ -75,8 +76,11 @@ func startAgentDeviceEnv(t *testing.T) (gwURL, admin, agent, nodeDir, gwDir stri
 		Bin:        fakeBin,
 		Steps:      []agentdevicefake.Step{{Dir: "00-version"}},
 	})
-	cfg, err := json.Marshal(map[string]string{
-		"bin": lk.Bin, "udid": lk.Udid, "state_dir": lk.StateDir, "claims_dir": lk.ClaimsDir,
+	cfg, err := json.Marshal(map[string]any{
+		"bin": lk.Bin, "state_dir": lk.StateDir, "claims_dir": lk.ClaimsDir,
+		"targets": []map[string]string{{
+			"resource": decl.ResourceIOSSim, "platform": "ios", "udid": lk.Udid,
+		}},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -94,7 +98,7 @@ func startAgentDeviceEnv(t *testing.T) (gwURL, admin, agent, nodeDir, gwDir stri
 
 func acquireAgentDeviceLease(t *testing.T, gwURL, agent string, extra ...string) string {
 	t.Helper()
-	args := append([]string{"lease", "acquire", "--device", "mac1", "--resource", "agentdevice",
+	args := append([]string{"lease", "acquire", "--device", "mac1", "--resource", decl.ResourceIOSSim,
 		"--gateway", gwURL, "--token", agent}, extra...)
 	leaseRaw := runCLI(t, aruBin, args...)
 	var leaseOut struct {
@@ -109,7 +113,7 @@ func acquireAgentDeviceLease(t *testing.T, gwURL, agent string, extra ...string)
 func agentdeviceCall(t *testing.T, gwURL, agent, leaseID, tool, callID, params string) []byte {
 	t.Helper()
 	return runCLI(t, aruBin, "call",
-		"--lease", leaseID, "--resource", "agentdevice", "--tool", tool,
+		"--lease", leaseID, "--resource", decl.ResourceIOSSim, "--tool", tool,
 		"--params", params, "--call-id", callID,
 		"--gateway", gwURL, "--token", agent)
 }
@@ -157,7 +161,7 @@ func mapSession(rec string, session string) map[string]string {
 func TestAgentDeviceE2ELeaseCallRelease(t *testing.T) {
 	gwURL, _, agent, _, _, lk := startAgentDeviceEnv(t)
 
-	toolsRaw := runCLI(t, aruBin, "device", "tools", "--device", "mac1", "--resource", "agentdevice",
+	toolsRaw := runCLI(t, aruBin, "device", "tools", "--device", "mac1", "--resource", decl.ResourceIOSSim,
 		"--gateway", gwURL, "--token", agent)
 	var toolsOut struct {
 		Adapter string `json:"adapter"`
@@ -357,7 +361,7 @@ func TestAgentDeviceE2ECleanupClaimRemainsQuarantines(t *testing.T) {
 
 	deadline := time.Now().Add(45 * time.Second)
 	for {
-		state, detail, found := statusQuarantineRow(t, gwURL, admin, "agentdevice")
+		state, detail, found := statusQuarantineRow(t, gwURL, admin, decl.ResourceIOSSim)
 		if found && state == "quarantined" {
 			if !strings.Contains(detail, "agentdevice-cleanup-claim-remains") {
 				t.Fatalf("quarantine detail=%q want literal agentdevice-cleanup-claim-remains", detail)
@@ -365,8 +369,8 @@ func TestAgentDeviceE2ECleanupClaimRemainsQuarantines(t *testing.T) {
 			break
 		}
 		if time.Now().After(deadline) {
-			state, detail, _ := statusQuarantineRow(t, gwURL, admin, "agentdevice")
-			t.Fatalf("agentdevice not quarantined after stale-claim reclaim (state=%q detail=%q)", state, detail)
+			state, detail, _ := statusQuarantineRow(t, gwURL, admin, decl.ResourceIOSSim)
+			t.Fatalf("ios-sim not quarantined after stale-claim reclaim (state=%q detail=%q)", state, detail)
 		}
 		time.Sleep(300 * time.Millisecond)
 	}
@@ -447,4 +451,14 @@ func TestAgentDeviceE2EAuditRedactsFillText(t *testing.T) {
 	waitForCondition(t, "reclaim completed", func() bool {
 		return len(agentdevicefake.ReadCaptures(t, lk)) >= 5
 	})
+}
+
+// TestAgentDeviceE2EOldResourceNameRejected：资源名 agentdevice 不再被声明，
+// 申请该资源被拒。改回声明 Resource:"agentdevice" 会让本测试不再红。
+func TestAgentDeviceE2EOldResourceNameRejected(t *testing.T) {
+	gwURL, admin, _, _, _, _ := startAgentDeviceEnv(t)
+	oldTok := mustAgentToken(t, gwURL, admin, "u-old", "mac1:agentdevice", "")
+	runCLIErr(t, "does not provide resource agentdevice",
+		"lease", "acquire", "--device", "mac1", "--resource", "agentdevice",
+		"--gateway", gwURL, "--token", oldTok)
 }

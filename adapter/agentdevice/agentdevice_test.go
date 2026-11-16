@@ -53,6 +53,22 @@ func recordingBytes(t *testing.T, parts ...string) []byte {
 	return agentdevicefake.Recording(t, testdataDir, parts...)
 }
 
+func testConfig(bin, udid, stateDir, claimsDir string) Config {
+	return Config{
+		Bin: bin, StateDir: stateDir, ClaimsDir: claimsDir,
+		Targets: []Target{{Resource: decl.ResourceIOSSim, Platform: platformIOS, Udid: udid}},
+	}
+}
+
+func newStub(execer func(string, []string, []string) ([]byte, error)) *Adapter {
+	return &Adapter{
+		cfg:      testConfig("unused", fakeUdid, "/s", "/c"),
+		resource: decl.ResourceIOSSim,
+		execer:   execer,
+		life:     &adapterLife{},
+	}
+}
+
 // exitErr 造一个携带指定退出码的真实 *exec.ExitError，供注入 execer 用。
 func exitErr(code int) error { return agentdevicefake.ExitErr(code) }
 
@@ -68,7 +84,7 @@ func startFake(t *testing.T, steps []fakeStep) *Adapter {
 		StateDir:   filepath.Join(dir, "state"),
 		Steps:      steps,
 	})
-	a, err := New(Config{Bin: lk.Bin, Udid: lk.Udid, StateDir: lk.StateDir, ClaimsDir: lk.ClaimsDir}, lk.Dir)
+	a, err := New(testConfig(lk.Bin, lk.Udid, lk.StateDir, lk.ClaimsDir), lk.Dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -130,9 +146,41 @@ func TestStartVersionPin(t *testing.T) {
 		}
 	})
 	t.Run("missing binary is TOOL_UNAVAILABLE", func(t *testing.T) {
-		_, err := New(Config{Bin: filepath.Join(t.TempDir(), "absent"), Udid: "u", StateDir: "/s", ClaimsDir: "/c"}, "")
+		_, err := New(testConfig(filepath.Join(t.TempDir(), "absent"), "u", "/s", "/c"), "")
 		if !proto.Is(err, proto.TOOL_UNAVAILABLE) {
 			t.Fatalf("err=%v want TOOL_UNAVAILABLE", err)
+		}
+	})
+	t.Run("two targets share one version gate", func(t *testing.T) {
+		dir := t.TempDir()
+		lk := agentdevicefake.Start(t, agentdevicefake.Opts{
+			Dir:        dir,
+			Recordings: testdataDir,
+			Udid:       fakeUdid,
+			StateDir:   filepath.Join(dir, "state"),
+			Steps:      []fakeStep{{Dir: "00-version"}},
+		})
+		host, err := New(Config{
+			Bin: lk.Bin, StateDir: lk.StateDir, ClaimsDir: lk.ClaimsDir,
+			Targets: []Target{
+				{Resource: decl.ResourceIOSSim, Platform: platformIOS, Udid: fakeUdid},
+				{Resource: "ios-sim-b", Platform: platformIOS, Udid: "UDID-B"},
+			},
+		}, lk.Dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		a := host.Bind(decl.ResourceIOSSim)
+		b := host.Bind("ios-sim-b")
+		if err := a.Start(); err != nil {
+			t.Fatalf("Start a: %v", err)
+		}
+		if err := b.Start(); err != nil {
+			t.Fatalf("Start b: %v", err)
+		}
+		caps := readCapture(t, a)
+		if len(caps) != 1 || !slices.Equal(caps[0].Argv, []string{"--version"}) {
+			t.Fatalf("capture=%v want single [--version] for both targets", caps)
 		}
 	})
 }
@@ -154,7 +202,7 @@ func TestInvokeInjectsNodeValues(t *testing.T) {
 	if len(caps) != 1 {
 		t.Fatalf("invocations=%d want 1", len(caps))
 	}
-	wantArgv := []string{"wait", "1500", "--session", leaseSess, "--udid", a.cfg.Udid,
+	wantArgv := []string{"wait", "1500", "--session", leaseSess, "--udid", a.cfg.Targets[0].Udid,
 		"--json", "--daemon-transport", "socket", "--state-dir", a.cfg.StateDir}
 	if !slices.Equal(caps[0].Argv, wantArgv) {
 		t.Fatalf("argv=%q want %q", caps[0].Argv, wantArgv)
@@ -188,10 +236,10 @@ func TestBindSessionGuards(t *testing.T) {
 		t.Fatalf("empty lease id err=%v want BAD_REQUEST", err)
 	}
 	calls := 0
-	a := &Adapter{cfg: Config{Bin: "unused"}, execer: func(string, []string, []string) ([]byte, error) {
+	a := newStub(func(string, []string, []string) ([]byte, error) {
 		calls++
 		return nil, nil
-	}}
+	})
 	if _, err := a.Invoke("wait", []byte(`{"ms":10}`)); !proto.Is(err, proto.BAD_REQUEST) {
 		t.Fatalf("Invoke without BindSession err=%v want BAD_REQUEST", err)
 	}
@@ -219,10 +267,10 @@ func TestAtMostOnce(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			calls := 0
-			a := &Adapter{cfg: Config{Bin: "unused"}, execer: func(string, []string, []string) ([]byte, error) {
+			a := newStub(func(string, []string, []string) ([]byte, error) {
 				calls++
 				return c.out, c.err
-			}}
+			})
 			var params []byte
 			if c.tool == "wait" {
 				params = bindParams(t, a, map[string]any{"ms": 1500})
@@ -286,9 +334,9 @@ func TestInvokeFailureReplays(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			a := &Adapter{cfg: Config{Bin: "unused"}, execer: func(string, []string, []string) ([]byte, error) {
+			a := newStub(func(string, []string, []string) ([]byte, error) {
 				return recordingBytes(t, c.dir, "stdout"), exitErr(1)
-			}}
+			})
 			_, err := a.Invoke(c.tool, bindParams(t, a, c.params))
 			if !proto.Is(err, c.want) {
 				t.Fatalf("err=%v want %s", err, c.want)
@@ -418,9 +466,9 @@ func TestDeclMatchesWhitelist(t *testing.T) {
 // condition 10）；bundle id 反向域名；wait 1..30000；amount (0,1]；未知参数
 // 拒绝。这些规则改松会让对应子测试红。
 func TestValidationRules(t *testing.T) {
-	a := &Adapter{cfg: Config{Bin: "unused"}, execer: func(string, []string, []string) ([]byte, error) {
+	a := newStub(func(string, []string, []string) ([]byte, error) {
 		return []byte(`{"success":true,"data":{}}`), nil
-	}}
+	})
 	invoke := func(tool string, params map[string]any) error {
 		_, err := a.Invoke(tool, bindParams(t, a, params))
 		return err
