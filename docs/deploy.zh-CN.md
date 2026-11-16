@@ -318,6 +318,70 @@ Windows 示例：`{"bin":"C:\\\\Users\\\\<你>\\\\cua-driver\\\\cua-driver.exe",
 
 重启节点（Mac 重新 `launchctl bootstrap`，Windows 重跑安装脚本创建的任务），`aru device tools --device <设备名> --resource desktop:cua` 返回的 `adapter` 应显示 `cua`，`--resource desktop:agent-desktop` 仍是 agent-desktop。回退：删除 `cua.json` 并重启节点，`desktop:cua` 消失，`desktop:agent-desktop` 仍是 agent-desktop（需按上文对应平台小节装好 agent-desktop）。
 
+## agentdevice（iOS 模拟器，可选）
+
+设备的 `agentdevice` 资源由上游 agent-device 提供：节点驱动本机一台**专用 iOS 模拟器**，对它打开 app、读界面、点按、填写、截图，经租约互斥使用。仅支持 macOS 节点；前置条件是 Xcode 与恰好一个可用的 iOS 模拟器 runtime、Node.js ≥ 22.12（agent-device 入口是 `#!/usr/bin/env node` 脚本）。上游版本钉死 `agent-device@0.21.37`；节点在启用时执行 `--version` 并要求输出逐字相等（版本闸），不符时整个节点启动失败（见下文「启用顺序与版本闸」）。节点逐调用 exec 固定绝对路径的 CLI，daemon 只在本机，不开放设备端口。
+
+### 安装 agent-device（固定版本、固定路径）
+
+用户级前缀安装，不用全局 `-g`、不用 latest：
+
+```sh
+mkdir -p -m 0700 "$HOME/.aru-agentdevice"
+npm --prefix "$HOME/.aru-agentdevice" install agent-device@0.21.37
+"$HOME/.aru-agentdevice/node_modules/.bin/agent-device" --version   # 交互终端下应逐字输出 0.21.37
+```
+
+**LaunchAgent PATH 坑**：节点以 LaunchAgent 运行时，其 PATH 不保证包含 Node 所在目录（macOS launchd 默认只有 `/usr/bin:/bin:/usr/sbin:/sbin`）。`agent-device` 是 `#!/usr/bin/env node` 脚本，节点进程找不到 `node` 时版本闸直接失败。启用前必须在 LaunchAgent 进程树里实测（节点在线时经 `aru exec` 执行，即节点同款进程环境）：
+
+```sh
+aru exec --lease <租约> -- "$HOME/.aru-agentdevice/node_modules/.bin/agent-device" --version
+# 必须逐字输出 0.21.37；报 env: node: No such file or directory 时按下述包装
+```
+
+若找不到 `node`，写一个固定路径的 zsh 包装脚本作 `bin`（node 与 cli.js 都用绝对路径）：
+
+```sh
+cat > "$HOME/.aru-agentdevice/agent-device" <<'EOF'
+#!/bin/zsh
+exec /绝对路径/到/node "$HOME/.aru-agentdevice/node_modules/agent-device/bin/agent-device.mjs" "$@"
+EOF
+chmod 0755 "$HOME/.aru-agentdevice/agent-device"   # 下文 agentdevice.json 的 bin 改指此脚本
+```
+
+### 专用模拟器
+
+为 aru 建一台专用模拟器，不与其他用途共用：
+
+```sh
+xcrun simctl list runtimes   # 需要恰好有可用的 iOS runtime（如 iOS 17.0）
+UDID=$(xcrun simctl create aru-agentdevice "iPhone 15" "iOS17.0")   # 设备类型与 runtime 标识按 list 输出写
+xcrun simctl boot "$UDID"
+xcrun simctl list devices | grep aru-agentdevice
+```
+
+记录 UDID（写配置用，不要写进仓库或文档）。模拟器应保持 Booted；宿主重启后需重新 `xcrun simctl boot "$UDID"`（shutdown 态下 open 是否自动 boot 未验证）。
+
+### 写配置并启用
+
+节点数据目录写 `agentdevice.json`（0600）。四个字段全部必填、必须绝对路径、未知字段拒绝；`udid` 是上面创建的模拟器，`state_dir` 同时作为上游的 `--state-dir` 与 `AGENT_DEVICE_HOME`，`claims_dir` 是 claim 记录目录（两个目录建议 0700）：
+
+```sh
+DATA="$HOME/Library/Application Support/aru/data"
+cat > "$DATA/agentdevice.json" <<EOF
+{"bin":"$HOME/.aru-agentdevice/node_modules/.bin/agent-device","udid":"<UDID>","state_dir":"$HOME/.aru-agentdevice/state","claims_dir":"$HOME/.aru-agentdevice/claims"}
+EOF
+chmod 0600 "$DATA/agentdevice.json"
+```
+
+**先网关后节点**：网关必须先升级到含 agentdevice 声明的版本，否则节点注册被拒 `VERSION_MISMATCH: unknown adapter "agentdevice"`（与 cua 同理）。然后重启节点（Mac 重新 `launchctl bootstrap`，或对已加载的 LaunchAgent 用 `launchctl kickstart -k "gui/$(id -u)/com.zlxlabs.aru-node"`）；节点重启会让该设备所有资源短暂离线，选无租约的窗口操作。启用后 `aru device tools --device <设备名> --resource agentdevice` 的 `adapter` 应显示 `agentdevice`。Agent 令牌需含该资源（`<设备>:agentdevice`；`agentdevice` 不带 `desktop:`/`browser:` 前缀）。
+
+**版本闸与回退**：节点启动时执行 `<bin> --version`，输出不逐字等于 `0.21.37`（含找不到 node、二进制缺失、版本不符）时**整个节点启动失败、设备离线**——影响该设备全部资源，不只 agentdevice。回退：删除或改名 `agentdevice.json` 再重启节点，设备恢复（其余资源不受影响）；修好版本问题后再重新启用。升级上游须按钉死版本流程：重录 `adapter/agentdevice/testdata` 后人工改钉，不是改配置字段。
+
+### 上游固定路径与体积
+
+即使 `state_dir`/claims 全部重定向，agent-device 0.21.37 仍把 XCTest runner 构建、日志与快照桥写到固定前缀 `~/.agent-device/{apple-runner,logs,snapshot-source}`。一轮完整验收实测合计约 8.7 MB（apple-runner ≈8.5 MB，是 runner 构建缓存）；日常使用主要增长也在这里。建议在无 agentdevice 租约时整目录删除 `~/.agent-device`（下次 open 重建 runner，首次调用会变慢）；`state_dir`/`claims_dir` 只存会话元数据与 claim 记录，体积可忽略，清空即释放。
+
 ## WebBridge 配置
 
 WebBridge 闭源，项目页 https://www.kimi.com/en/features/webbridge 。已验证守护进程 2.0.32（设计文档实测记录；扩展在不同 profile 上见过 2.0.22 与 2.0.32）。从官方页面获取守护进程和 Chrome 扩展，按上游说明安装。本仓不发布安装包。
