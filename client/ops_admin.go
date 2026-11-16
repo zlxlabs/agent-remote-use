@@ -15,7 +15,7 @@ func init() {
 		},
 		Run: func(env *Env, args map[string]string) error {
 			var out map[string]any
-			c := &Client{Gateway: env.Gateway, Token: env.Token}
+			c := &Client{Gateway: env.Gateway, Token: env.Token, Pin: env.Pin}
 			body := map[string]string{
 				"kind":      args["kind"],
 				"user":      args["user"],
@@ -36,7 +36,7 @@ func init() {
 		Summary: "List tokens.",
 		Run: func(env *Env, _ map[string]string) error {
 			var out map[string]any
-			c := &Client{Gateway: env.Gateway, Token: env.Token}
+			c := &Client{Gateway: env.Gateway, Token: env.Token, Pin: env.Pin}
 			if err := c.Do("GET", "/v1/admin/tokens", nil, &out); err != nil {
 				return err
 			}
@@ -52,7 +52,7 @@ func init() {
 		},
 		Run: func(env *Env, args map[string]string) error {
 			var out map[string]any
-			c := &Client{Gateway: env.Gateway, Token: env.Token}
+			c := &Client{Gateway: env.Gateway, Token: env.Token, Pin: env.Pin}
 			if err := c.Do("POST", "/v1/admin/tokens/revoke", map[string]string{"id": args["id"]}, &out); err != nil {
 				return err
 			}
@@ -77,7 +77,7 @@ func init() {
 				body["tags"] = tags
 			}
 			var out map[string]any
-			c := &Client{Gateway: env.Gateway, Token: env.Token}
+			c := &Client{Gateway: env.Gateway, Token: env.Token, Pin: env.Pin}
 			if err := c.Do("POST", "/v1/admin/devices", body, &out); err != nil {
 				return err
 			}
@@ -93,7 +93,7 @@ func init() {
 		},
 		Run: func(env *Env, args map[string]string) error {
 			var out map[string]any
-			c := &Client{Gateway: env.Gateway, Token: env.Token}
+			c := &Client{Gateway: env.Gateway, Token: env.Token, Pin: env.Pin}
 			if err := c.Do("POST", "/v1/admin/leases/revoke", map[string]string{"lease_id": args["id"]}, &out); err != nil {
 				return err
 			}
@@ -109,7 +109,7 @@ func init() {
 		},
 		Run: func(env *Env, args map[string]string) error {
 			var out map[string]any
-			c := &Client{Gateway: env.Gateway, Token: env.Token}
+			c := &Client{Gateway: env.Gateway, Token: env.Token, Pin: env.Pin}
 			if err := c.Do("POST", "/v1/admin/devices/retoken", map[string]string{"name": args["name"]}, &out); err != nil {
 				return err
 			}
@@ -130,7 +130,7 @@ func init() {
 				body["all"] = true
 			}
 			var out map[string]any
-			c := &Client{Gateway: env.Gateway, Token: env.Token}
+			c := &Client{Gateway: env.Gateway, Token: env.Token, Pin: env.Pin}
 			if err := c.Do("POST", "/v1/admin/devices/clear", body, &out); err != nil {
 				return err
 			}
@@ -158,7 +158,7 @@ func registerAdminDeviceToggle(action string) {
 				body["all"] = true
 			}
 			var out map[string]any
-			c := &Client{Gateway: env.Gateway, Token: env.Token}
+			c := &Client{Gateway: env.Gateway, Token: env.Token, Pin: env.Pin}
 			if err := c.Do("POST", "/v1/admin/devices/"+action, body, &out); err != nil {
 				return err
 			}

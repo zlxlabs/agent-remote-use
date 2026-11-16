@@ -385,7 +385,7 @@ func callTool(env *Env, params json.RawMessage, mem *mcpLeaseMemory) (mcpToolRes
 		return fileGetMCP(env, args["id"])
 	}
 	var buf bytes.Buffer
-	runEnv := &Env{Gateway: env.Gateway, Token: env.Token, Stdout: &buf, Stderr: env.Stderr}
+	runEnv := &Env{Gateway: env.Gateway, Token: env.Token, Pin: env.Pin, Stdout: &buf, Stderr: env.Stderr}
 	if err := op.Run(runEnv, args); err != nil {
 		return mcpToolError(err), nil
 	}
@@ -408,7 +408,7 @@ func mcpToolError(err error) mcpToolResult {
 }
 
 func fileGetMCP(env *Env, id string) (mcpToolResult, *rpcError) {
-	resp, err := (&Client{Gateway: env.Gateway, Token: env.Token}).Stream(http.MethodGet, "/v1/files/"+url.PathEscape(id), nil, -1)
+	resp, err := (&Client{Gateway: env.Gateway, Token: env.Token, Pin: env.Pin}).Stream(http.MethodGet, "/v1/files/"+url.PathEscape(id), nil, -1)
 	if err != nil {
 		return mcpToolError(err), nil
 	}
@@ -500,7 +500,7 @@ func deviceExecMCP(env *Env, op Op, args map[string]string) (mcpToolResult, *rpc
 		CallID string `json:"call_id"`
 		Status string `json:"status"`
 	}
-	c := &Client{Gateway: env.Gateway, Token: env.Token}
+	c := &Client{Gateway: env.Gateway, Token: env.Token, Pin: env.Pin}
 	if err := c.Do("POST", "/v1/calls", body, &out); err != nil {
 		return mcpToolResult{
 			Content: []mcpContent{{Type: "text", Text: err.Error()}},
@@ -533,7 +533,7 @@ func renewLoop(env *Env, leaseID, callID string) {
 // renewLoopWith 是 renewLoop 的可注入间隔版（时序不靠真实 60 秒等待，
 // 测试用短间隔驱动同样的循环逻辑）。
 func renewLoopWith(env *Env, leaseID, callID string, interval time.Duration) {
-	c := &Client{Gateway: env.Gateway, Token: env.Token}
+	c := &Client{Gateway: env.Gateway, Token: env.Token, Pin: env.Pin}
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	deadline := time.Now().Add(renewLoopMax)

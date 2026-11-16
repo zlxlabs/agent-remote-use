@@ -3,6 +3,10 @@ package proto
 import "errors"
 
 const (
+	GATEWAY_PIN_INVALID        = "GATEWAY_PIN_INVALID"        // pin 格式不是 sha256:<64 位小写十六进制>
+	GATEWAY_PIN_MISMATCH       = "GATEWAY_PIN_MISMATCH"       // 网关叶子证书 SPKI 与 pin 不等
+	GATEWAY_PIN_REQUIRES_HTTPS = "GATEWAY_PIN_REQUIRES_HTTPS" // 设了 pin 但网关 URL 不是 https
+
 	BAD_REQUEST        = "BAD_REQUEST"
 	BUSY               = "BUSY"
 	CALL_ID_CONFLICT   = "CALL_ID_CONFLICT"

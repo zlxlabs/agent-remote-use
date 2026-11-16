@@ -1,7 +1,6 @@
 package client
 
 import (
-	"net/http"
 	"strings"
 	"time"
 
@@ -19,10 +18,6 @@ func splitList(s string) []string {
 	}
 	return out
 }
-
-// noTimeoutClient 用于 --wait 排队长连接：排队上限由服务端与旗标约束，
-// 不受默认 60 秒客户端超时影响。
-func noTimeoutClient() *http.Client { return &http.Client{} }
 
 func parseDurationFlag(s string) (time.Duration, error) {
 	if s == "" {
@@ -97,10 +92,15 @@ func init() {
 			if wait > 0 {
 				body["wait_seconds"] = int64(wait / time.Second)
 			}
-			c := &Client{Gateway: env.Gateway, Token: env.Token}
+			timeout := 60 * time.Second
 			if wait > 0 {
-				// 排队是长连接，不受默认 60 秒客户端超时影响。
-				c.HTTP = noTimeoutClient()
+				// 排队是长连接，不受默认 60 秒客户端超时影响（排队上限由
+				// 服务端与旗标约束）。
+				timeout = 0
+			}
+			c, cerr := envClient(env, timeout)
+			if cerr != nil {
+				return cerr
 			}
 			var out map[string]any
 			if err := c.Do("POST", "/v1/leases", body, &out); err != nil {
@@ -127,7 +127,7 @@ func init() {
 				body["ttl_seconds"] = int64(ttl / time.Second)
 			}
 			var out map[string]any
-			c := &Client{Gateway: env.Gateway, Token: env.Token}
+			c := &Client{Gateway: env.Gateway, Token: env.Token, Pin: env.Pin}
 			if err := c.Do("POST", "/v1/leases/renew", body, &out); err != nil {
 				return err
 			}
@@ -157,7 +157,7 @@ func init() {
 				body["ttl_seconds"] = int64(ttl / time.Second)
 			}
 			var out map[string]any
-			c := &Client{Gateway: env.Gateway, Token: env.Token}
+			c := &Client{Gateway: env.Gateway, Token: env.Token, Pin: env.Pin}
 			if err := c.Do("POST", "/v1/leases/extend", body, &out); err != nil {
 				return err
 			}
@@ -178,7 +178,7 @@ func init() {
 				body["resource"] = args["resource"]
 			}
 			var out map[string]any
-			c := &Client{Gateway: env.Gateway, Token: env.Token}
+			c := &Client{Gateway: env.Gateway, Token: env.Token, Pin: env.Pin}
 			if err := c.Do("POST", "/v1/leases/release", body, &out); err != nil {
 				return err
 			}
@@ -194,7 +194,7 @@ func init() {
 		},
 		Run: func(env *Env, args map[string]string) error {
 			var out map[string]any
-			c := &Client{Gateway: env.Gateway, Token: env.Token}
+			c := &Client{Gateway: env.Gateway, Token: env.Token, Pin: env.Pin}
 			if err := c.Do("GET", "/v1/leases/"+args["lease"], nil, &out); err != nil {
 				return err
 			}
