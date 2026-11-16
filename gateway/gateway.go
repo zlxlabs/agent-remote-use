@@ -215,8 +215,8 @@ func Init(dataDir string) (string, error) {
 	return plain, nil
 }
 
-func Run(listen, dataDir string, storageLimit int64, tlsEnabled bool) error {
-	if listen == "" || dataDir == "" {
+func Run(listens []string, dataDir string, storageLimit int64, tlsEnabled bool) error {
+	if len(listens) == 0 || dataDir == "" {
 		return proto.NewError(proto.BAD_REQUEST, "gateway run requires --listen and --data-dir")
 	}
 	g, err := Open(dataDir, lease.SystemClock{})
@@ -227,23 +227,47 @@ func Run(listen, dataDir string, storageLimit int64, tlsEnabled bool) error {
 		g.storageLimit = storageLimit
 	}
 	defer g.Close()
-	ln, err := net.Listen("tcp", listen)
-	if err != nil {
-		return err
+	listeners := make([]net.Listener, 0, len(listens))
+	closeListeners := func() {
+		for _, ln := range listeners {
+			_ = ln.Close()
+		}
 	}
-	var pin string
-	if tlsEnabled {
-		var err error
-		ln, pin, err = tlsListener(ln, dataDir)
+	for _, address := range listens {
+		ln, err := net.Listen("tcp", address)
 		if err != nil {
+			closeListeners()
 			return err
 		}
-		// pin 是公钥指纹非机密，打进启动日志方便复制到客户端 --gateway-pin。
-		proto.Log("-", "-", "-", "tls pin="+pin)
+		if tlsEnabled {
+			rawListener := ln
+			var pin string
+			ln, pin, err = tlsListener(ln, dataDir)
+			if err != nil {
+				_ = rawListener.Close()
+				closeListeners()
+				return err
+			}
+			// pin 是公钥指纹非机密，打进启动日志方便复制到客户端 --gateway-pin。
+			proto.Log("-", "-", "-", "tls pin="+pin)
+		}
+		listeners = append(listeners, ln)
+		// 日志格式保持 "listening on <addr>"：现有 e2e 以它为就绪信号并截取地址。
+		proto.Log("-", "-", "-", "listening on "+ln.Addr().String())
 	}
-	// 日志格式保持 "listening on <addr>"：现有 e2e 以它为就绪信号并截取地址。
-	proto.Log("-", "-", "-", "listening on "+ln.Addr().String())
-	return http.Serve(ln, g.Handler())
+	serveErr := make(chan error, len(listeners))
+	var wg sync.WaitGroup
+	for _, ln := range listeners {
+		wg.Add(1)
+		go func(listener net.Listener) {
+			defer wg.Done()
+			serveErr <- http.Serve(listener, g.Handler())
+		}(ln)
+	}
+	err = <-serveErr
+	closeListeners()
+	wg.Wait()
+	return err
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
