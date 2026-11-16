@@ -5,7 +5,10 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"os"
+	"slices"
+	"strings"
 
 	"github.com/zlxlabs/agent-remote-use/client"
 	"github.com/zlxlabs/agent-remote-use/gateway"
@@ -25,6 +28,7 @@ func extraHelpOps() []client.Op {
 		{Use: "node doctor", Summary: "Check desktop permissions and print a JSON report."},
 		{Use: "node request-permissions", Summary: "Request macOS permissions needed by the node."},
 		{Use: "version", Summary: "Print aru and protocol version."},
+		{Use: "join", Summary: "Join a gateway with an invite string read from stdin and write a node config."},
 	}
 }
 
@@ -69,9 +73,70 @@ func run(args []string) int {
 		return runGateway(args[1:])
 	case "node":
 		return runNode(args[1:])
+	case "join":
+		return runJoin(args[1:])
 	default:
 		return client.RunCLI(args)
 	}
+}
+
+// runJoin 是设备端配对入口（M1 契约 §5）：邀请串只从 stdin 读（不接受 argv，
+// 避免进 shell 历史），版本一致性在 DecodeInvite 里与本机 aru 比对；数据目录
+// 可写自检在 node.Join 里、redeem 之前完成。秘密与会话密钥只经内存，不进
+// 日志；stdout 只打印状态与下一步命令。
+func runJoin(args []string) int {
+	fs := flag.NewFlagSet("join", flag.ContinueOnError)
+	dataDir := fs.String("data-dir", "", "node data directory (default per-OS)")
+	deviceName := fs.String("device-name", "", "device name to register as (default hostname)")
+	if code := parseOrHelp(fs, "join", extraHelpOps()[7].Summary, args); code >= 0 {
+		return code
+	}
+	if fs.NArg() > 0 {
+		fmt.Fprintln(os.Stderr, "join reads the invite string from stdin; it does not accept command-line arguments")
+		return 2
+	}
+	inviteRaw, err := io.ReadAll(os.Stdin)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err.Error())
+		return 1
+	}
+	invite, err := client.DecodeInvite(strings.TrimSpace(string(inviteRaw)))
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err.Error())
+		return 1
+	}
+	name := *deviceName
+	if name == "" {
+		host, hostErr := os.Hostname()
+		if hostErr != nil {
+			fmt.Fprintln(os.Stderr, hostErr.Error())
+			return 1
+		}
+		name = host
+	}
+	dir := *dataDir
+	if dir == "" {
+		dir, err = node.DefaultNodeDataDir()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err.Error())
+			return 1
+		}
+	}
+	_, err = node.Join(node.JoinOptions{
+		Addrs:      invite.Addrs,
+		Pin:        invite.Pin,
+		PairingID:  invite.PairingID,
+		Secret:     invite.Secret,
+		DeviceName: name,
+		Offered:    []string{"echo"},
+		DataDir:    dir,
+		Out:        os.Stdout,
+	})
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err.Error())
+		return 1
+	}
+	return 0
 }
 
 func runGateway(args []string) int {
@@ -163,6 +228,7 @@ func runNode(args []string) int {
 		token := fs.String("token", "", "node token (env ARU_TOKEN)")
 		device := fs.String("device", "", "device name this node registers as")
 		dataDir := fs.String("data-dir", "", "node data directory")
+		config := fs.String("config", "", "node config file written by 'aru join'; explicit flags must agree with it")
 		enableEcho := fs.Bool("enable-echo", false, "enable the echo adapter")
 		desktopBin := fs.String("desktop-bin", "", "path to the agent-desktop binary")
 		allowExec := fs.Bool("allow-exec", false, "allow the exec adapter")
@@ -171,20 +237,43 @@ func runNode(args []string) int {
 			return code
 		}
 		nodeToken := resolveNodeToken(*token, os.Getenv("ARU_TOKEN"))
-		if nodeToken == "" {
-			fmt.Fprintln(os.Stderr, "node run requires --token or ARU_TOKEN")
-			return 2
-		}
 		pin := *gatewayPin
 		if pin == "" {
 			pin = os.Getenv("ARU_GATEWAY_PIN")
 		}
+		gatewayURL := *gw
+		deviceName := *device
+		withEcho := *enableEcho
+		if *config != "" {
+			cfg, err := node.ReadNodeConfig(*config)
+			if err != nil {
+				fmt.Fprintln(os.Stderr, err.Error())
+				return 1
+			}
+			setFlags := map[string]bool{}
+			fs.Visit(func(f *flag.Flag) { setFlags[f.Name] = true })
+			cfgGateway, cfgPin, cfgDevice, cfgToken, mergeErr := node.MergeNodeConfig(cfg, node.NodeRunFlags{
+				Gateway: *gw, GatewayPin: *gatewayPin, Device: *device, Token: *token, Set: setFlags,
+			})
+			if mergeErr != nil {
+				fmt.Fprintln(os.Stderr, mergeErr.Error())
+				return 1
+			}
+			gatewayURL, pin, deviceName, nodeToken = cfgGateway, cfgPin, cfgDevice, cfgToken
+			if slices.Contains(cfg.Resources, "echo") {
+				withEcho = true
+			}
+		}
+		if nodeToken == "" {
+			fmt.Fprintln(os.Stderr, "node run requires --token or ARU_TOKEN")
+			return 2
+		}
 		n, err := node.New(node.Config{
-			GatewayURL: *gw,
+			GatewayURL: gatewayURL,
 			Token:      nodeToken,
-			Device:     *device,
+			Device:     deviceName,
 			DataDir:    *dataDir,
-			EnableEcho: *enableEcho,
+			EnableEcho: withEcho,
 			DesktopBin: *desktopBin,
 			AllowExec:  *allowExec,
 			GatewayPin: pin,

@@ -22,7 +22,7 @@ func mustHelpOutput(t *testing.T, args ...string) []byte {
 }
 
 func TestE2ERootHelpListsEveryCommand(t *testing.T) {
-	extras := []string{"gateway init", "gateway run", "node run", "node doctor", "node request-permissions", "version"}
+	extras := []string{"gateway init", "gateway run", "node run", "node doctor", "node request-permissions", "version", "join"}
 	for _, args := range [][]string{{"--help"}, {"-h"}, {"help"}, {}} {
 		out := mustHelpOutput(t, args...)
 		for _, op := range client.Table() {
