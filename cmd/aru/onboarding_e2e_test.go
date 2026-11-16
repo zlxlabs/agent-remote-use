@@ -86,7 +86,7 @@ func TestE2EOnboardingUpPairJoinNodeRunEcho(t *testing.T) {
 
 	joinCtx, joinCancel := context.WithTimeout(context.Background(), 60*time.Second)
 	t.Cleanup(joinCancel)
-	joinCmd := exec.CommandContext(joinCtx, aruBin, "join", "--data-dir", deviceData, "--device-name", "onboarding-e2e-device")
+	joinCmd := exec.CommandContext(joinCtx, aruBin, "join", "--no-service", "--data-dir", deviceData, "--device-name", "onboarding-e2e-device")
 	joinCmd.Env = deviceEnv
 	joinCmd.Stdin = strings.NewReader(inviteLine + "\n")
 	join := startOnboardingProcess(t, joinCmd)
