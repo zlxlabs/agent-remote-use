@@ -32,6 +32,8 @@ computer use 与 browser use 上游工具出于安全考虑只听 `127.0.0.1`，
   不必装 `aru`。
 - 你的 Agent（CLI 或 MCP 客户端）需要真实的 Windows/macOS/Linux 桌面和已登录浏览器
   profile，而且多个 Agent 共用少量机器。
+- 手机目标：iOS 模拟器、安卓模拟器或 USB 连接的安卓真机，挂在 Mac 节点上，
+  经 agent-device 适配器操控。
 - 全部流量都在 Tailscale 这类私有overlay网络内。网关只讲明文 HTTP、不内置 TLS，
   定位是放在有 ACL 约束的可信网络里，不面向公网。
 
@@ -41,7 +43,7 @@ computer use 与 browser use 上游工具出于安全考虑只听 `127.0.0.1`，
 - 面向公网暴露。
 - 无头机器：节点必须跑在已登录、未锁屏的桌面会话里。设备要保持自动登录、不自动锁屏；
   Windows/macOS 锁屏会把设备报为不可用，而 Linux 节点不探测锁屏和非交互会话。
-- OIDC/SSO、Web 控制台、实时画面与人工接管、手机、网关高可用、虚拟机快照回滚、
+- OIDC/SSO、Web 控制台、实时画面与人工接管、网关高可用、虚拟机快照回滚、
   现场交接、细粒度策略引擎都明确不在第一版范围。
 
 ## 架构
@@ -90,6 +92,7 @@ macOS 与 Windows 机器上实测；每个预发布版本的细节见
 | `desktop:cua` | 内置 | [cua-driver](https://github.com/trycua/cua) | [cua-driver](docs/deploy.zh-CN.md#cua-driver-桌面后端可选) | 可选的第二套桌面后端，与 agent-desktop 互斥。 |
 | `browser:webbridge:<profile>` | 内置 | [WebBridge](https://www.kimi.com/en/features/webbridge)（闭源） | [WebBridge](docs/deploy.zh-CN.md#webbridge-配置) | 用已登录的 Chrome 加扩展。 |
 | `browser:ego:<profile>` | 内置 | [ego](https://github.com/citrolabs/ego-lite)（ego 本体闭源，仓库里是 skill 和文档） | [ego](docs/deploy.zh-CN.md#ego-浏览器配置) | 每个 profile 有独立数据目录；节点需开 `--allow-exec`，令牌需带 `exec` 能力。 |
+| `ios-sim` / `android-emu` / `android-phone` | 内置 | [agent-device](https://github.com/callstack/agent-device) | [agentdevice](docs/deploy.zh-CN.md#agentdeviceios-模拟器--安卓模拟器--安卓真手机可选) | 挂在 Mac 节点上；安卓真机经 USB 连接。 |
 | `exec` | 内置 | — | — | 进程执行，双端显式开启 |
 | `echo` | 内置 | — | — | 测试替身，自动化测试与下方快速试用都用它 |
 
