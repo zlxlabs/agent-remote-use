@@ -32,11 +32,17 @@ func enum(values ...string) map[string]any {
 	return map[string]any{"type": "string", "enum": values}
 }
 
-// ResourceIOSSim 是本卡声明的唯一资源名（原 agentdevice 资源，无冒号、无别名）。
-const ResourceIOSSim = "ios-sim"
+const (
+	// ResourceIOSSim 是 iOS 模拟器资源名（原 agentdevice 资源，无冒号、无别名）。
+	ResourceIOSSim = "ios-sim"
+	// ResourceAndroidEmu 是专用安卓模拟器资源名。
+	ResourceAndroidEmu = "android-emu"
+	// ResourceAndroidPhone 是 USB 安卓真手机资源名；open 受 allowed_apps 约束。
+	ResourceAndroidPhone = "android-phone"
+)
 
 // agentdeviceNote 是各动作共有的 ARU 差异：会话、设备与状态目录由节点注入。
-const agentdeviceNote = "session、udid 与 state 目录由节点按租约注入、传入被拒；只接受 schema 声明的参数，其余参数节点拒绝（BAD_REQUEST）；ref 只在本租约最新 snapshot 内有效，原样传入，不要编造或复用旧租约的 ref。"
+const agentdeviceNote = "session、udid 与 state 目录由节点按租约注入、传入被拒；只接受 schema 声明的参数，其余参数节点拒绝（BAD_REQUEST）；ref 只在本租约最新 snapshot 内有效，原样传入，不要编造或复用旧租约的 ref；不要自带 ~s 代数。"
 
 var Declaration = proto.AdapterDecl{
 	Name: "agentdevice", Resource: ResourceIOSSim,
@@ -85,14 +91,17 @@ var Declaration = proto.AdapterDecl{
 	},
 }
 
-// Declarations 是本适配器当前对外声明的资源闭集。网关 init 遍历本切片
-// 注册；C2 往这里追加 android-emu/android-phone（共享同一份 Actions），
-// 不必再改注册机制。本卡只含 ios-sim。
-var Declarations = []proto.AdapterDecl{Declaration}
+// Declarations 是本适配器当前对外声明的资源闭集。网关 init 遍历本切片注册。
+var Declarations = []proto.AdapterDecl{Declaration, DeclarationAndroidEmu, DeclarationAndroidPhone}
 
-// ForResource 返回指定资源名的声明副本（共享 Actions）。节点按 target
-// 挂 invoker 时用它填 Decl().Resource。
+// ForResource 返回指定资源名的声明。未知名仍返回 ios 声明改 resource，
+// 避免节点 Decl() 在配置已校验后落到空 Actions。
 func ForResource(resource string) proto.AdapterDecl {
+	for _, d := range Declarations {
+		if d.Resource == resource {
+			return d
+		}
+	}
 	d := Declaration
 	d.Resource = resource
 	return d

@@ -179,7 +179,8 @@ func TestAgentDeviceSessionBinderInjectsLeaseSession(t *testing.T) {
 		t.Fatal("ios-sim invoker missing")
 	}
 	for _, p := range []string{
-		`{"session":"stolen"}`, `{"udid":"evil"}`, `{"state-dir":"/tmp/evil"}`,
+		`{"session":"stolen"}`, `{"udid":"evil"}`, `{"serial":"evil"}`,
+		`{"platform":"android"}`, `{"state-dir":"/tmp/evil"}`,
 	} {
 		if _, err := bindSession(inv, decl.ResourceIOSSim, []byte(p), "l_9"); !proto.Is(err, proto.BAD_REQUEST) {
 			t.Fatalf("bindSession(%s) err=%v want BAD_REQUEST", p, err)
