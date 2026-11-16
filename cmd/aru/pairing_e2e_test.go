@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/coder/websocket"
 	"github.com/zlxlabs/agent-remote-use/client"
 	"github.com/zlxlabs/agent-remote-use/internal/tlspin"
 	"github.com/zlxlabs/agent-remote-use/proto"
@@ -108,6 +109,70 @@ func TestE2EPairingHappyPathEcho(t *testing.T) {
 
 	again, status := pairPOSTPinned(t, gwURL, pin, "/v1/pair/collect", map[string]any{
 		"pairing_id": created.PairingID, "session_key": "sess-e2e",
+	})
+	if status != http.StatusBadRequest || !bytes.Contains(again, []byte(proto.PAIRING_REJECTED)) {
+		t.Fatalf("consumed collect status=%d body=%s", status, again)
+	}
+}
+
+func TestE2EPairingHelloRejectDoesNotConsume(t *testing.T) {
+	dir := t.TempDir()
+	admin := strings.TrimSpace(string(runCLI(t, aruBin, "gateway", "init", "--data-dir", dir)))
+	gwURL, pin, _ := startGatewayTLS(t, dir)
+	agentID, _ := e2eAgent(t, gwURL, pin, admin)
+	pairingID, _ := e2eCreateRedeemApprove(t, gwURL, pin, admin, agentID, "rejhello")
+	token := e2eCollect(t, gwURL, pin, pairingID, "sess-e2e")
+
+	hc, err := tlspin.PinnedHTTPClient(gwURL, pin, 15*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	header := http.Header{}
+	header.Set("Authorization", "Bearer "+token)
+	wsURL := "wss://" + strings.TrimPrefix(gwURL, "https://") + "/v1/node/ws"
+	conn, _, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{HTTPHeader: header, HTTPClient: hc})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(websocket.StatusNormalClosure, "")
+	hello, err := json.Marshal(proto.WSMessage{
+		Type: "hello", ProtocolVersion: "3", Device: "rejhello", BootID: "boot_reject",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.Write(ctx, websocket.MessageText, hello); err != nil {
+		t.Fatal(err)
+	}
+	_, data, err := conn.Read(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reply proto.WSMessage
+	if err := json.Unmarshal(data, &reply); err != nil {
+		t.Fatal(err)
+	}
+	if reply.Type != "hello_reject" || reply.Reason != proto.DeviceVersionMismatch {
+		t.Fatalf("hello reply=%+v", reply)
+	}
+	_ = conn.Close(websocket.StatusNormalClosure, "")
+
+	listRaw := runCLI(t, aruBin, "admin", "pairing", "list", "--gateway", gwURL, "--token", admin, "--gateway-pin", pin)
+	if !bytes.Contains(listRaw, []byte(pairingID)) || !bytes.Contains(listRaw, []byte(`"state":"approved"`)) {
+		t.Fatalf("pairing should stay approved after hello_reject: %s", listRaw)
+	}
+
+	token2 := e2eCollect(t, gwURL, pin, pairingID, "sess-e2e")
+	nd := exec.Command(aruBin, "node", "run",
+		"--gateway", gwURL, "--token", token2, "--device", "rejhello",
+		"--gateway-pin", pin, "--data-dir", t.TempDir(), "--enable-echo")
+	startAndWait(t, nd, "connected boot_id=")
+	waitStatusTLS(t, gwURL, admin, pin, "rejhello", "online")
+
+	again, status := pairPOSTPinned(t, gwURL, pin, "/v1/pair/collect", map[string]any{
+		"pairing_id": pairingID, "session_key": "sess-e2e",
 	})
 	if status != http.StatusBadRequest || !bytes.Contains(again, []byte(proto.PAIRING_REJECTED)) {
 		t.Fatalf("consumed collect status=%d body=%s", status, again)
