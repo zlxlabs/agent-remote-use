@@ -535,7 +535,7 @@ EOF
 chmod 0755 "$HOME/.aru-agentdevice/agent-device"   # point bin in agentdevice.json at this script
 ```
 
-### Dedicated simulator
+### Dedicated iOS simulator
 
 Create a simulator dedicated to aru; do not share it with other uses:
 
@@ -549,6 +549,94 @@ xcrun simctl list devices | grep aru-agentdevice
 Record the UDID (for the config below; never commit it to the repository or docs).
 Keep the simulator Booted; after a host reboot run `xcrun simctl boot "$UDID"` again
 (whether open auto-boots a shutdown simulator is unverified).
+
+### Android emulator (resident LaunchAgent)
+
+Create a dedicated AVD (suggested name `aru-android-emu`) and do not share it.
+The emulator binary must be an absolute path: a user LaunchAgent PATH is minimal,
+so `command -v emulator` will not find it.
+
+User-level LaunchAgent example (label `com.zlxlabs.aru-android-emu`, plist in
+`$HOME/Library/LaunchAgents/`, mode 0600). A plist is XML and **does not** expand
+`$HOME`: replace `__EMULATOR_BIN__`, `__ANDROID_SDK__`, and `__HOME__` with
+absolute paths before writing it.
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.zlxlabs.aru-android-emu</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>__EMULATOR_BIN__</string>
+    <string>-avd</string>
+    <string>aru-android-emu</string>
+    <string>-no-window</string>
+    <string>-no-audio</string>
+    <string>-no-boot-anim</string>
+    <string>-no-snapshot-save</string>
+  </array>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>StandardOutPath</key>
+  <string>__HOME__/.aru-agentdevice/logs/aru-android-emu.stdout.log</string>
+  <key>StandardErrorPath</key>
+  <string>__HOME__/.aru-agentdevice/logs/aru-android-emu.stderr.log</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>ANDROID_SDK_ROOT</key>
+    <string>__ANDROID_SDK__</string>
+    <key>ANDROID_HOME</key>
+    <string>__ANDROID_SDK__</string>
+    <key>ANDROID_AVD_HOME</key>
+    <string>__HOME__/.android/avd</string>
+    <key>PATH</key>
+    <string>__ANDROID_SDK__/emulator:__ANDROID_SDK__/platform-tools:/usr/bin:/bin</string>
+  </dict>
+</dict>
+</plist>
+```
+
+Create the log directory first (`mkdir -p -m 0700 "$HOME/.aru-agentdevice/logs"`), then:
+
+```sh
+launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.zlxlabs.aru-android-emu.plist"
+```
+
+Wait until `adb shell getprop sys.boot_completed` is `1`, then record the
+`emulator-*` serial from `adb devices` as `<EMU_SERIAL>` (for the config; do not
+commit it). To restart an already loaded agent:
+`launchctl kickstart -k "gui/$(id -u)/com.zlxlabs.aru-android-emu"`.
+
+### Android phone
+
+Attach exactly one USB phone and keep `adb devices` in `device` state (not
+`unauthorized`). Required:
+
+1. Developer options and USB debugging.
+2. **MIUI "USB debugging (security settings)"**: `press` uses instrumentation
+   injection; the switch maps to `persist.security.adbinput`. With root,
+   `adb shell su -c "setprop persist.security.adbinput 1"` (persist, survives
+   reboot). Without root, turn it on in Developer options or `press` is rejected.
+   If it is already `1`, leave it.
+3. **Helper install**: upstream detects an already-installed helper
+   (`installedSha256` matches the packaged APK) and does not reinstall. APKs live
+   in the `agent-device` package at
+   `android/snapshot-helper/dist/agent-device-android-snapshot-helper-0.21.37.apk`
+   and `android/ime-helper/dist/agent-device-android-ime-helper-0.21.37.apk`;
+   `versionName` must be `0.21.37`. MIUI blocks USB installs by default: without
+   root, `adb install` returns `INSTALL_FAILED_USER_RESTRICTED` and "USB install"
+   must be enabled in Developer options; with root, `adb push` to `/data/local/tmp/`
+   then `su -c "pm install -r -g <apk>"`. Do not change other system settings.
+4. If the foreground app is not the launcher, someone may be using the phone:
+   do not send key events and do not `open` an app over that session.
+
+Record the serial as `<SERIAL>`. `android-phone` requires a non-empty
+`allowed_apps` list.
 
 ### Write the config and enable
 
@@ -575,10 +663,7 @@ that phone, including apps with logged-in accounts. This must be an explicit
 config choice; `"*"` must be the only list entry and cannot be mixed with
 package names.
 
-A node that only has an iOS simulator can omit the android targets. Android emulator
-residency and physical-phone preparation (developer options, USB debugging, OEM
-install policy) are documented with the later enablement card; this section only
-records the config fields.
+A node that only has an iOS simulator can omit the android targets.
 
 **Gateway first, then node**: the gateway must already run a version that contains
 the agentdevice declaration, otherwise node registration is rejected with
@@ -591,11 +676,24 @@ leases. After enabling, `aru device tools --device <device> --resource ios-sim`
 report `adapter` as `agentdevice`. The agent token must include each resource
 (`<device>:ios-sim`; note these names carry no `desktop:`/`browser:` prefix).
 
-**Migrating from the rc.12 single-device config**: rc.12 `agentdevice.json` had a
-top-level `udid` and no `targets`. The new version rejects that shape (the error
-mentions `targets`) and does not read it compatibly. Rewrite the file to the
-multi-target shape above, replace `<device>:agentdevice` with `<device>:ios-sim` in
-token allowlists, then restart the node.
+**Config migration (rc.13 onward)**: the old single-device shape (top-level `udid`,
+no `targets`) is rejected; the node fails to start and every resource on the device
+goes offline. Rewrite to the `targets` structure **before** upgrading to rc.13;
+there is no compatible reader. Replace `<device>:agentdevice` in token allowlists
+with `<device>:ios-sim` (plus `android-emu` / `android-phone` when those targets
+are enabled).
+
+Before the upgrade (rejected):
+
+```json
+{"bin":"$HOME/.aru-agentdevice/node_modules/.bin/agent-device","state_dir":"$HOME/.aru-agentdevice/state","claims_dir":"$HOME/.aru-agentdevice/claims","udid":"<UDID>"}
+```
+
+After:
+
+```json
+{"bin":"$HOME/.aru-agentdevice/node_modules/.bin/agent-device","state_dir":"$HOME/.aru-agentdevice/state","claims_dir":"$HOME/.aru-agentdevice/claims","targets":[{"resource":"ios-sim","platform":"ios","udid":"<UDID>"}]}
+```
 
 **Version gate and rollback**: on node startup the node runs `<bin> --version`; if
 the output is not exactly `0.21.37` (including node not found, binary missing, or a
