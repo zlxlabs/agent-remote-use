@@ -39,6 +39,8 @@ cua-driver, WebBridge, ego), plugged in as adapters.
   Mac. You do not install `aru` on a computer that is only used locally.
 - Your agents (CLI or MCP clients) need real Windows/macOS/Linux desktops and logged-in
   browser profiles, and several of them share a handful of machines.
+- Mobile targets: an iOS simulator, an Android emulator, or a USB-connected Android
+  phone, hosted by a Mac node and driven through the agent-device adapter.
 - Everything lives in a private overlay network such as Tailscale. The gateway speaks
   plain HTTP and has no built-in TLS; it is meant to sit inside a trusted network with
   ACLs, not on the public internet.
@@ -52,7 +54,7 @@ cua-driver, WebBridge, ego), plugged in as adapters.
   Devices need auto-login and must not auto-lock; on Windows/macOS a locked screen
   reports the device unavailable, while the Linux node does not detect
   lock/non-interactive sessions.
-- OIDC/SSO, a web console, live screen viewing or human takeover, phones, gateway
+- OIDC/SSO, a web console, live screen viewing or human takeover, gateway
   high-availability, VM snapshot rollback, session handover, fine-grained policy
   engines are explicitly out of scope for v1.
 
@@ -109,6 +111,7 @@ build for linux/darwin/windows on amd64/arm64.
 | `desktop:cua` | built-in | [cua-driver](https://github.com/trycua/cua) | [cua-driver](docs/deploy.md#cua-driver-desktop-backend-optional) | Optional second desktop backend. Cannot be leased at the same time as agent-desktop. |
 | `browser:webbridge:<profile>` | built-in | [WebBridge](https://www.kimi.com/en/features/webbridge) (closed-source) | [WebBridge](docs/deploy.md#webbridge-configuration) | Uses an already-logged-in Chrome plus a browser extension. |
 | `browser:ego:<profile>` | built-in | [ego](https://github.com/citrolabs/ego-lite) (ego itself is closed-source; the repo is skills and docs) | [ego](docs/deploy.md#ego-browser-configuration) | Each profile has its own data directory. The node needs `--allow-exec`, and the token needs the `exec` capability. |
+| `ios-sim` / `android-emu` / `android-phone` | built-in | [agent-device](https://github.com/callstack/agent-device) | [agentdevice](docs/deploy.md#agentdevice-ios-simulator-android-emulator-android-phone-optional) | Hosted by the Mac node; Android phone over USB. |
 | `exec` | built-in | — | — | process execution, opt-in on both ends |
 | `echo` | built-in | — | — | test double used by the test suite and the quick start below |
 
