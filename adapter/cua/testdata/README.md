@@ -96,11 +96,11 @@ Mac 真机（cua-driver 0.41.2）在系统设置里撤销 CuaDriver 的辅助功
   「未授权」与「读不到」。
 - `permissions_status_help`：从官方 Linux x86_64 v0.41.2 发布二进制执行
   `permissions status --help` 的真实 stdout，rc 0。帮助仅列 `--json`，无 `--socket`；
-  上游 `cli.rs` 的 `run_permissions_status` 也固定使用默认 socket。因此适配器配置
-  非默认 socket 时，Health 的权限探测仍检查默认 daemon。
+  上游 `cli.rs` 的 `run_permissions_status` 也固定使用默认 socket。Health 仅在
+  Darwin 且未配置自定义 socket 时执行权限探测：非 Darwin 没有 TCC，自定义 socket
+  则跳过探测以免误查默认 daemon；这两种情况只查版本。
 - `version_denied`：`--version` 与授权无关，输出与授权时相同（单行
-  `cua-driver 0.41.2`，退出码 0）——适配器 Health 只查版本，授权缺失时
-  仍报健康。
+  `cua-driver 0.41.2`，退出码 0），所以不能单独证明 Darwin 默认 socket 上的授权状态。
 - `list_windows_denied` / `end_session_denied`：守护进程消失后 `call`
   动作 stdout 为空，stderr 两行 `Cua Driver daemon is not running on
   <home>/…`（含 serve 启动提示），退出码 1。**不是** #147 现场的
