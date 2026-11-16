@@ -10,6 +10,8 @@ package agentdevice
 import (
 	"bytes"
 	"testing"
+
+	"github.com/zlxlabs/agent-remote-use/adapter/agentdevice/agentdevicefake"
 )
 
 func TestInvokeReplaysRecordings(t *testing.T) {
@@ -39,7 +41,7 @@ func TestInvokeReplaysRecordings(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Invoke(%s): %v", c.tool, err)
 			}
-			want := applyReplay(recordingBytes(t, c.dir, "stdout"), step, nil)
+			want := agentdevicefake.Replay(recordingBytes(t, c.dir, "stdout"), step, nil)
 			if !bytes.Equal(out, want) {
 				t.Fatalf("out bytes differ from replayed recording:\n got %s\nwant %s", out, want)
 			}
