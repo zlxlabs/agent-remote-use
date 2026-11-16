@@ -1,17 +1,227 @@
 {
-  "success": false,
-  "error": {
-    "code": "INVALID_ARGS",
-    "message": "No snapshot in session. Run snapshot first.",
-    "hint": "Fix the command arguments; run help <command> for usage.",
-    "diagnosticId": "mwipuoc0-078514f9",
-    "logPath": "<HOME>/.aru-agentdevice-android-probe/state/sessions/aru-probe-3/requests/33bc01e18daebe03.ndjson",
-    "diagnosticsRecord": {
-      "session": "aru-probe-3",
-      "requestId": "33bc01e18daebe03"
+  "success": true,
+  "data": {
+    "x": 600,
+    "y": 564,
+    "message": "Tapped @e1 (600, 564)",
+    "referenceWidth": 1200,
+    "referenceHeight": 2670,
+    "targetKind": "ref",
+    "ref": "e1",
+    "refLabel": "com.android.settings:id/header_view",
+    "selectorChain": [
+      "id=\"com.android.settings:id/header_view\"",
+      "text=\"com.android.settings:id/header_view\""
+    ],
+    "settle": {
+      "settled": true,
+      "waitedMs": 1816,
+      "captures": 5,
+      "quietMs": 500,
+      "timeoutMs": 10000,
+      "diff": {
+        "summary": {
+          "additions": 31,
+          "removals": 29,
+          "unchanged": 3
+        },
+        "lines": [
+          {
+            "kind": "removed",
+            "text": "@e2text \"搜索系统设置项\""
+          },
+          {
+            "kind": "removed",
+            "text": "@e5text \"<ACCOUNT_NAME>\""
+          },
+          {
+            "kind": "removed",
+            "text": "@e6text \"账号、云服务、会员权益等\" [disabled]"
+          },
+          {
+            "kind": "removed",
+            "text": "@e7 [group]"
+          },
+          {
+            "kind": "removed",
+            "text": "@e8text \"我的设备\""
+          },
+          {
+            "kind": "removed",
+            "text": "@e9text \"新版本\""
+          },
+          {
+            "kind": "removed",
+            "text": "@e10 [group]"
+          },
+          {
+            "kind": "removed",
+            "text": "@e11text \"WLAN\""
+          },
+          {
+            "kind": "added",
+            "text": "@e4text \"<IME_CLIPBOARD>\"",
+            "ref": "e4"
+          },
+          {
+            "kind": "added",
+            "text": "@e5 [image]",
+            "ref": "e5"
+          },
+          {
+            "kind": "added",
+            "text": "@e6 [image]",
+            "ref": "e6"
+          },
+          {
+            "kind": "added",
+            "text": "@e7 [image]",
+            "ref": "e7"
+          },
+          {
+            "kind": "added",
+            "text": "@e8horizontalscrollview \"com.bytedance.android.doubaoime:id/middle_scroll\"",
+            "ref": "e8"
+          },
+          {
+            "kind": "added",
+            "text": "@e9image \"<IME_CLIPBOARD_WORD>\"",
+            "ref": "e9"
+          },
+          {
+            "kind": "added",
+            "text": "@e10image \"<IME_CLIPBOARD_WORD>\"",
+            "ref": "e10"
+          },
+          {
+            "kind": "added",
+            "text": "@e11image \"<IME_CLIPBOARD_WORD>\"",
+            "ref": "e11"
+          },
+          {
+            "kind": "added",
+            "text": "@e12group \"<IME_CLIPBOARD_WORD>\"",
+            "ref": "e12"
+          },
+          {
+            "kind": "added",
+            "text": "@e13text \"<IME_CLIPBOARD_WORD>\"",
+            "ref": "e13"
+          },
+          {
+            "kind": "added",
+            "text": "@e14 [image]",
+            "ref": "e14"
+          },
+          {
+            "kind": "added",
+            "text": "@e15scroll-area \"com.android.settings:id/search_history\"",
+            "ref": "e15"
+          },
+          {
+            "kind": "added",
+            "text": "@e16text \"搜索记录\"",
+            "ref": "e16"
+          },
+          {
+            "kind": "added",
+            "text": "@e17text \"<SEARCH_HISTORY>\"",
+            "ref": "e17"
+          },
+          {
+            "kind": "added",
+            "text": "@e18text \"<SEARCH_HISTORY>\"",
+            "ref": "e18"
+          },
+          {
+            "kind": "added",
+            "text": "@e19text \"<SEARCH_HISTORY>\"",
+            "ref": "e19"
+          },
+          {
+            "kind": "added",
+            "text": "@e20text \"<SEARCH_HISTORY>\"",
+            "ref": "e20"
+          },
+          {
+            "kind": "added",
+            "text": "@e21text \"<SEARCH_HISTORY>\"",
+            "ref": "e21"
+          },
+          {
+            "kind": "added",
+            "text": "@e22text \"<SEARCH_HISTORY>\"",
+            "ref": "e22"
+          },
+          {
+            "kind": "added",
+            "text": "@e23text \"<SEARCH_HISTORY>\"",
+            "ref": "e23"
+          },
+          {
+            "kind": "added",
+            "text": "@e24text \"<SEARCH_HISTORY>\"",
+            "ref": "e24"
+          },
+          {
+            "kind": "added",
+            "text": "@e25text \"<SEARCH_HISTORY>\"",
+            "ref": "e25"
+          },
+          {
+            "kind": "added",
+            "text": "@e26text \"<SEARCH_HISTORY>\"",
+            "ref": "e26"
+          },
+          {
+            "kind": "added",
+            "text": "@e27text \"<SEARCH_HISTORY>\"",
+            "ref": "e27"
+          },
+          {
+            "kind": "added",
+            "text": "@e28text \"<SEARCH_HISTORY>\"",
+            "ref": "e28"
+          },
+          {
+            "kind": "added",
+            "text": "@e29text \"<SEARCH_HISTORY>\"",
+            "ref": "e29"
+          },
+          {
+            "kind": "added",
+            "text": "@e30text \"<SEARCH_HISTORY>\"",
+            "ref": "e30"
+          },
+          {
+            "kind": "added",
+            "text": "@e31text \"<SEARCH_HISTORY>\"",
+            "ref": "e31"
+          },
+          {
+            "kind": "added",
+            "text": "@e32text \"清除搜索记录\"",
+            "ref": "e32"
+          },
+          {
+            "kind": "added",
+            "text": "@e33text-field \"android:id/input\"",
+            "ref": "e33"
+          },
+          {
+            "kind": "added",
+            "text": "@e34text \"取消\"",
+            "ref": "e34"
+          }
+        ],
+        "truncated": true
+      },
+      "refsGeneration": 530299
     },
-    "details": {
-      "dispatched": "unknown"
+    "resolution": {
+      "source": "ref",
+      "phase": "pre-action",
+      "kind": "exact"
     }
   }
 }
