@@ -12,6 +12,7 @@ import (
 	"time"
 
 	cuadecl "github.com/zlxlabs/agent-remote-use/adapter/cua/decl"
+	"github.com/zlxlabs/agent-remote-use/lease"
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
 
@@ -201,6 +202,66 @@ func TestReclaimedUnreadyResourceRecoversThroughStatusFrame(t *testing.T) {
 	}
 	cancel()
 	<-done
+}
+
+// 回收把 desktop:agent-desktop 判为 proven+unready 后，设备级故障期间就绪
+// 通道绝不发任何桌面条目；设备恢复 online（DesktopHealth 通过）后报一次
+// ready 解除 tool_unavailable，随后停止继续探。
+func TestDesktopUnreadyRecoversOnlyWhenDeviceBackOnline(t *testing.T) {
+	health := &recoveringHealthInvoker{}
+	health.setHealthError(proto.NewError(proto.TOOL_UNAVAILABLE, "surface_read"))
+	n, err := New(Config{
+		GatewayURL: "http://127.0.0.1:1", Token: "t", Device: "mac1",
+		Adapters: map[string]Invoker{lease.ResourceDesktop: health},
+		Probe:    &Probe{DesktopHealth: health.Health},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	n.applyLease(proto.WSMessage{Type: proto.WSLeaseUpdate, Op: "grant", Lease: &proto.LeaseWire{
+		ID: "L1", Device: "mac1", Resources: []string{lease.ResourceDesktop}, RemainingSeconds: 60, Seq: 1,
+	}})
+	var reclaimed proto.WSMessage
+	n.runReclaim(proto.WSMessage{
+		Type: proto.WSReclaim, LeaseID: "L1", Device: "mac1", Resources: []string{lease.ResourceDesktop},
+		LeaseResources: []string{lease.ResourceDesktop}, Reason: proto.ReclaimRelease,
+	}, func(msg proto.WSMessage) error { reclaimed = msg; return nil })
+	if len(reclaimed.ResourceVerdicts) != 1 {
+		t.Fatalf("verdicts=%+v", reclaimed.ResourceVerdicts)
+	}
+	v := reclaimed.ResourceVerdicts[0]
+	if v.Resource != lease.ResourceDesktop || v.Clean != proto.CleanProven || v.Ready || v.FailedStep != proto.ReclaimStepHealth {
+		t.Fatalf("desktop verdict=%+v, want proven/health/not ready", v)
+	}
+	// 设备级 tool_unavailable 期间：桌面绝不以任何形式进就绪通道。
+	failing := n.statusMessage()
+	if failing.Status != proto.DeviceToolUnavailable {
+		t.Fatalf("device status=%q want %q", failing.Status, proto.DeviceToolUnavailable)
+	}
+	for _, item := range failing.ResourceReadiness {
+		if item.Resource == lease.ResourceDesktop {
+			t.Fatalf("desktop leaked into readiness channel while device unhealthy: %+v", item)
+		}
+	}
+	// 设备恢复 online：报一次 ready，序号比回收判定新。
+	health.setHealthError(nil)
+	recovered := n.statusMessage()
+	found := false
+	for _, item := range recovered.ResourceReadiness {
+		if item.Resource == lease.ResourceDesktop {
+			found = item.Ready && item.Seq > v.Seq
+		}
+	}
+	if !found {
+		t.Fatalf("recovered frame=%+v, want newer ready for %s", recovered.ResourceReadiness, lease.ResourceDesktop)
+	}
+	// ready 上报后停止继续探：下一帧不再携带桌面条目。
+	n.recordReadinessFrame(recovered.ResourceReadiness)
+	for _, item := range n.statusMessage().ResourceReadiness {
+		if item.Resource == lease.ResourceDesktop {
+			t.Fatalf("desktop probed again after ready report: %+v", item)
+		}
+	}
 }
 
 // 插件断开（webbridge Health 失败）时，浏览器资源不得因为就绪通道被报成
