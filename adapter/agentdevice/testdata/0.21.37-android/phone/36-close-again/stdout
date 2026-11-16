@@ -4,11 +4,11 @@
     "code": "SESSION_NOT_FOUND",
     "message": "No active session",
     "hint": "Run open <app> first, or pass an explicit device selector.",
-    "diagnosticId": "mwipusg4-46b3a8d5",
-    "logPath": "<HOME>/.aru-agentdevice-android-probe/state/sessions/aru-probe-3/requests/d220c8559ec93a10.ndjson",
+    "diagnosticId": "mwirvpa2-593eccd2",
+    "logPath": "<HOME>/.aru-agentdevice-android-phone-probe/state/sessions/aru-probe-1/requests/3ca512dbec969481.ndjson",
     "diagnosticsRecord": {
-      "session": "aru-probe-3",
-      "requestId": "d220c8559ec93a10"
+      "session": "aru-probe-1",
+      "requestId": "3ca512dbec969481"
     },
     "details": {
       "dispatched": "unknown"

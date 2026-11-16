@@ -6,7 +6,7 @@
   "--timeout",
   "180000",
   "--session",
-  "aru-probe-4",
+  "aru-probe-2",
   "--serial",
   "<SERIAL>",
   "--platform",
@@ -15,5 +15,5 @@
   "--daemon-transport",
   "socket",
   "--state-dir",
-  "<HOME>/.aru-agentdevice-android-probe/state"
+  "<HOME>/.aru-agentdevice-android-phone-probe/state"
 ]

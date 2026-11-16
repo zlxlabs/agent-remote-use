@@ -13,11 +13,11 @@
           "platform": "android"
         },
         "owner": {
-          "session": "aru-probe-3",
-          "workspace": "<HOME>/.aru-agentdevice-android-probe/work",
-          "stateDir": "<HOME>/.aru-agentdevice-android-probe/state",
-          "pid": 18262,
-          "startTime": "Mon Nov 16 11:31:40 2026"
+          "session": "aru-probe-1",
+          "workspace": "<HOME>/.aru-agentdevice-android-phone-probe/work",
+          "stateDir": "<HOME>/.aru-agentdevice-android-phone-probe/state",
+          "pid": 42755,
+          "startTime": "Mon Nov 16 12:31:48 2026"
         }
       }
     ],

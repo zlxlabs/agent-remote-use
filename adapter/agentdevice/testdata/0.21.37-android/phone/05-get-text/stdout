@@ -1,17 +1,32 @@
 {
-  "success": false,
-  "error": {
-    "code": "INVALID_ARGS",
-    "message": "No snapshot in session. Run snapshot first.",
-    "hint": "Fix the command arguments; run help <command> for usage.",
-    "diagnosticId": "mwipunfh-cf2a8094",
-    "logPath": "<HOME>/.aru-agentdevice-android-probe/state/sessions/aru-probe-3/requests/d2c139675aa596ee.ndjson",
-    "diagnosticsRecord": {
-      "session": "aru-probe-3",
-      "requestId": "d2c139675aa596ee"
-    },
-    "details": {
-      "dispatched": "no"
+  "success": true,
+  "data": {
+    "ref": "e2",
+    "text": "搜索系统设置项",
+    "node": {
+      "index": 1,
+      "type": "android.widget.TextView",
+      "label": "搜索系统设置项",
+      "contentDescription": "搜索",
+      "enabled": true,
+      "selected": false,
+      "editable": false,
+      "password": false,
+      "hintShowing": true,
+      "placeholder": "搜索系统设置项",
+      "identifier": "android:id/input",
+      "bundleId": "com.android.settings",
+      "rect": {
+        "x": 170,
+        "y": 490,
+        "width": 994,
+        "height": 134
+      },
+      "visibleToUser": true,
+      "depth": 1,
+      "parentIndex": 0,
+      "ref": "e2",
+      "kind": "text"
     }
   }
 }
