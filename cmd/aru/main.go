@@ -5,7 +5,10 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"os"
+	"slices"
+	"strings"
 
 	"github.com/zlxlabs/agent-remote-use/client"
 	"github.com/zlxlabs/agent-remote-use/gateway"
@@ -20,10 +23,12 @@ func extraHelpOps() []client.Op {
 	return []client.Op{
 		{Use: "gateway init", Summary: "Initialize gateway data and print the admin token."},
 		{Use: "gateway run", Summary: "Run the gateway HTTP server."},
+		{Use: "gateway tls-pin", Summary: "Print the pin of the gateway TLS identity in a data directory."},
 		{Use: "node run", Summary: "Run a device node and connect to the gateway."},
 		{Use: "node doctor", Summary: "Check desktop permissions and print a JSON report."},
 		{Use: "node request-permissions", Summary: "Request macOS permissions needed by the node."},
 		{Use: "version", Summary: "Print aru and protocol version."},
+		{Use: "join", Summary: "Join a gateway with an invite string read from stdin and write a node config."},
 	}
 }
 
@@ -60,7 +65,7 @@ func run(args []string) int {
 	switch args[0] {
 	case "version":
 		if wantsHelp(args[1:]) {
-			client.WriteOpHelp(os.Stdout, extraHelpOps()[5])
+			client.WriteOpHelp(os.Stdout, extraHelpOps()[6])
 			return 0
 		}
 		return runVersion()
@@ -68,14 +73,75 @@ func run(args []string) int {
 		return runGateway(args[1:])
 	case "node":
 		return runNode(args[1:])
+	case "join":
+		return runJoin(args[1:])
 	default:
 		return client.RunCLI(args)
 	}
 }
 
+// runJoin 是设备端配对入口（M1 契约 §5）：邀请串只从 stdin 读（不接受 argv，
+// 避免进 shell 历史），版本一致性在 DecodeInvite 里与本机 aru 比对；数据目录
+// 可写自检在 node.Join 里、redeem 之前完成。秘密与会话密钥只经内存，不进
+// 日志；stdout 只打印状态与下一步命令。
+func runJoin(args []string) int {
+	fs := flag.NewFlagSet("join", flag.ContinueOnError)
+	dataDir := fs.String("data-dir", "", "node data directory (default per-OS)")
+	deviceName := fs.String("device-name", "", "device name to register as (default hostname)")
+	if code := parseOrHelp(fs, "join", extraHelpOps()[7].Summary, args); code >= 0 {
+		return code
+	}
+	if fs.NArg() > 0 {
+		fmt.Fprintln(os.Stderr, "join reads the invite string from stdin; it does not accept command-line arguments")
+		return 2
+	}
+	inviteRaw, err := io.ReadAll(os.Stdin)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err.Error())
+		return 1
+	}
+	invite, err := client.DecodeInvite(strings.TrimSpace(string(inviteRaw)))
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err.Error())
+		return 1
+	}
+	name := *deviceName
+	if name == "" {
+		host, hostErr := os.Hostname()
+		if hostErr != nil {
+			fmt.Fprintln(os.Stderr, hostErr.Error())
+			return 1
+		}
+		name = host
+	}
+	dir := *dataDir
+	if dir == "" {
+		dir, err = node.DefaultNodeDataDir()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err.Error())
+			return 1
+		}
+	}
+	_, err = node.Join(node.JoinOptions{
+		Addrs:      invite.Addrs,
+		Pin:        invite.Pin,
+		PairingID:  invite.PairingID,
+		Secret:     invite.Secret,
+		DeviceName: name,
+		Offered:    []string{"echo"},
+		DataDir:    dir,
+		Out:        os.Stdout,
+	})
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err.Error())
+		return 1
+	}
+	return 0
+}
+
 func runGateway(args []string) int {
 	if len(args) == 0 {
-		fmt.Fprintln(os.Stderr, "usage: aru gateway <init|run>")
+		fmt.Fprintln(os.Stderr, "usage: aru gateway <init|run|tls-pin>")
 		return 2
 	}
 	switch args[0] {
@@ -104,21 +170,41 @@ func runGateway(args []string) int {
 			listen := fs.String("listen", "", "listen address, for example 127.0.0.1:0")
 			dataDir := fs.String("data-dir", "", "gateway data directory")
 			storageLimit := fs.Int64("storage-limit", 0, "storage limit in bytes, default 20GiB")
+			tlsEnabled := fs.Bool("tls", false, "serve HTTPS with a self-generated long-lived identity (key and cert under <data-dir>/tls/)")
 			if code := parseOrHelp(fs, "gateway run", extraHelpOps()[1].Summary, args[1:]); code >= 0 {
 				return code
 			}
-			if err := gateway.Run(*listen, *dataDir, *storageLimit); err != nil {
+			if err := gateway.Run(*listen, *dataDir, *storageLimit, *tlsEnabled); err != nil {
 				fmt.Fprintln(os.Stderr, err.Error())
 				return 1
 			}
 			return 0
 		}
-	default:
-		if args[0] == "--help" || args[0] == "-h" {
-			client.WriteHelpList(os.Stdout, "aru gateway <init|run>", extraHelpOps()[:2])
+	case "tls-pin":
+		{
+			fs := flag.NewFlagSet("gateway tls-pin", flag.ContinueOnError)
+			dataDir := fs.String("data-dir", "", "gateway data directory")
+			if code := parseOrHelp(fs, "gateway tls-pin", extraHelpOps()[2].Summary, args[1:]); code >= 0 {
+				return code
+			}
+			if *dataDir == "" {
+				fmt.Fprintln(os.Stderr, "gateway tls-pin requires --data-dir")
+				return 2
+			}
+			pin, err := gateway.TLSPin(*dataDir)
+			if err != nil {
+				fmt.Fprintln(os.Stderr, err.Error())
+				return 1
+			}
+			fmt.Println(pin)
 			return 0
 		}
-		fmt.Fprintln(os.Stderr, "usage: aru gateway <init|run>")
+	default:
+		if args[0] == "--help" || args[0] == "-h" {
+			client.WriteHelpList(os.Stdout, "aru gateway <init|run|tls-pin>", extraHelpOps()[:3])
+			return 0
+		}
+		fmt.Fprintln(os.Stderr, "usage: aru gateway <init|run|tls-pin>")
 		return 2
 	}
 }
@@ -142,25 +228,55 @@ func runNode(args []string) int {
 		token := fs.String("token", "", "node token (env ARU_TOKEN)")
 		device := fs.String("device", "", "device name this node registers as")
 		dataDir := fs.String("data-dir", "", "node data directory")
+		config := fs.String("config", "", "node config file written by 'aru join'; explicit flags must agree with it")
 		enableEcho := fs.Bool("enable-echo", false, "enable the echo adapter")
 		desktopBin := fs.String("desktop-bin", "", "path to the agent-desktop binary")
 		allowExec := fs.Bool("allow-exec", false, "allow the exec adapter")
-		if code := parseOrHelp(fs, "node run", extraHelpOps()[2].Summary, args[1:]); code >= 0 {
+		gatewayPin := fs.String("gateway-pin", "", "gateway TLS pin, sha256:<64 hex>; refuse to connect without a matching certificate (env ARU_GATEWAY_PIN)")
+		if code := parseOrHelp(fs, "node run", extraHelpOps()[3].Summary, args[1:]); code >= 0 {
 			return code
 		}
 		nodeToken := resolveNodeToken(*token, os.Getenv("ARU_TOKEN"))
+		pin := *gatewayPin
+		if pin == "" {
+			pin = os.Getenv("ARU_GATEWAY_PIN")
+		}
+		gatewayURL := *gw
+		deviceName := *device
+		withEcho := *enableEcho
+		if *config != "" {
+			cfg, err := node.ReadNodeConfig(*config)
+			if err != nil {
+				fmt.Fprintln(os.Stderr, err.Error())
+				return 1
+			}
+			setFlags := map[string]bool{}
+			fs.Visit(func(f *flag.Flag) { setFlags[f.Name] = true })
+			cfgGateway, cfgPin, cfgDevice, cfgToken, mergeErr := node.MergeNodeConfig(cfg, node.NodeRunFlags{
+				Gateway: *gw, GatewayPin: *gatewayPin, Device: *device, Token: *token, Set: setFlags,
+			})
+			if mergeErr != nil {
+				fmt.Fprintln(os.Stderr, mergeErr.Error())
+				return 1
+			}
+			gatewayURL, pin, deviceName, nodeToken = cfgGateway, cfgPin, cfgDevice, cfgToken
+			if slices.Contains(cfg.Resources, "echo") {
+				withEcho = true
+			}
+		}
 		if nodeToken == "" {
 			fmt.Fprintln(os.Stderr, "node run requires --token or ARU_TOKEN")
 			return 2
 		}
 		n, err := node.New(node.Config{
-			GatewayURL: *gw,
+			GatewayURL: gatewayURL,
 			Token:      nodeToken,
-			Device:     *device,
+			Device:     deviceName,
 			DataDir:    *dataDir,
-			EnableEcho: *enableEcho,
+			EnableEcho: withEcho,
 			DesktopBin: *desktopBin,
 			AllowExec:  *allowExec,
+			GatewayPin: pin,
 		})
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err.Error())
@@ -174,7 +290,7 @@ func runNode(args []string) int {
 	case "doctor":
 		fs := flag.NewFlagSet("node doctor", flag.ContinueOnError)
 		bin := fs.String("desktop-bin", "", "path to the agent-desktop binary")
-		if code := parseOrHelp(fs, "node doctor", extraHelpOps()[3].Summary, args[1:]); code >= 0 {
+		if code := parseOrHelp(fs, "node doctor", extraHelpOps()[4].Summary, args[1:]); code >= 0 {
 			return code
 		}
 		rep, err := node.Doctor(*bin)
@@ -195,7 +311,7 @@ func runNode(args []string) int {
 	case "request-permissions":
 		fs := flag.NewFlagSet("node request-permissions", flag.ContinueOnError)
 		dataDir := fs.String("data-dir", "", "node data directory")
-		if code := parseOrHelp(fs, "node request-permissions", extraHelpOps()[4].Summary, args[1:]); code >= 0 {
+		if code := parseOrHelp(fs, "node request-permissions", extraHelpOps()[5].Summary, args[1:]); code >= 0 {
 			return code
 		}
 		if *dataDir == "" {
@@ -205,7 +321,7 @@ func runNode(args []string) int {
 		return node.RequestPermissions(*dataDir)
 	default:
 		if args[0] == "--help" || args[0] == "-h" {
-			client.WriteHelpList(os.Stdout, "aru node <run|doctor|request-permissions>", extraHelpOps()[2:5])
+			client.WriteHelpList(os.Stdout, "aru node <run|doctor|request-permissions>", extraHelpOps()[3:6])
 			return 0
 		}
 		fmt.Fprintln(os.Stderr, "usage: aru node <run|doctor|request-permissions>")

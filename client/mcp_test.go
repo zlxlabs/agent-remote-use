@@ -20,17 +20,22 @@ import (
 )
 
 var mcpCLIOnlyOps = map[string]bool{
-	"mcp":                  true,
-	"lease.get":            true,
-	"admin.token.create":   true,
-	"admin.token.list":     true,
-	"admin.token.revoke":   true,
-	"admin.device.add":     true,
-	"admin.lease.revoke":   true,
-	"admin.device.clear":   true,
-	"admin.device.disable": true,
-	"admin.device.enable":  true,
-	"admin.device.retoken": true,
+	"mcp":                   true,
+	"lease.get":             true,
+	"admin.token.create":    true,
+	"admin.token.list":      true,
+	"admin.token.grant":     true,
+	"admin.token.revoke":    true,
+	"admin.pairing.create":  true,
+	"admin.pairing.list":    true,
+	"admin.pairing.approve": true,
+	"admin.pairing.reject":  true,
+	"admin.device.add":      true,
+	"admin.lease.revoke":    true,
+	"admin.device.clear":    true,
+	"admin.device.disable":  true,
+	"admin.device.enable":   true,
+	"admin.device.retoken":  true,
 }
 
 func TestMCPToolsMatchOpsTable(t *testing.T) {
@@ -701,5 +706,51 @@ func TestMCPRememberedLease(t *testing.T) {
 		if got[i] != want[i] {
 			t.Fatalf("gateway lease_ids=%v want=%v", got, want)
 		}
+	}
+}
+
+// TestMCPEnvFromResolveConnCarriesConfigToken 锁「MCP 入口走同一解析」的
+// 单测一半：MCP 工具调用的 Env 由 resolveConn 产出（CLI 的 RunCLI 与
+// aru mcp op 共用该函数），网关侧收到的 Authorization 是 config.json
+// token_file 里的令牌；端到端形状由 cmd/aru/config_e2e_test.go 补。
+func TestMCPEnvFromResolveConnCarriesConfigToken(t *testing.T) {
+	var auth string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		auth = r.Header.Get("Authorization")
+		w.Write([]byte(`{"devices":[]}`))
+	}))
+	defer srv.Close()
+
+	token := "tok-from-config-mcp"
+	cfgJSON := `{"gateway":"` + srv.URL + `","token_file":"agent.token"}`
+	dir := filepath.Join(t.TempDir(), "aru")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "config.json"), []byte(cfgJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "agent.token"), []byte(token+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("XDG_CONFIG_HOME", filepath.Dir(dir))
+
+	gw, tok, pin, err := resolveConn("", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := &Env{Gateway: gw, Token: tok, Pin: pin, Stdout: io.Discard, Stderr: io.Discard}
+	result, re := callTool(env, mustJSON(t, map[string]any{
+		"name":      "device_status",
+		"arguments": map[string]any{},
+	}), nil)
+	if re != nil {
+		t.Fatalf("rpc error: %+v", re)
+	}
+	if result.IsError {
+		t.Fatalf("device_status isError: %s", result.Content)
+	}
+	if auth != "Bearer "+token {
+		t.Fatalf("gateway saw Authorization %q, want Bearer token from config token_file", auth)
 	}
 }

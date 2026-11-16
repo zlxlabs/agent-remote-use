@@ -20,8 +20,9 @@ const (
 	ReclaimOffline = "release_offline"
 )
 
-// 资源状态（设计「状态分两层」资源层）。网关只消费这些值做互斥延续与可授判定；
-// 产生状态迁移的回收流程归后续卡。
+// 资源状态（设计「状态分两层」资源层）。网关只消费这些值做互斥延续与可授判定。
+// tool_unavailable 由 gateway/resource_readiness.go 在清洁已证明但工具未就绪
+// 时写入，并由就绪帧在 available 与 tool_unavailable 之间切换。
 const (
 	StateAvailable   = "available"
 	StateLeased      = "leased"
