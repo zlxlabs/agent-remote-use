@@ -199,6 +199,12 @@ func (g *Gateway) handleWS(w http.ResponseWriter, r *http.Request) {
 		proto.Log("-", "-", id.device, "status: "+err.Error())
 		return
 	}
+	if err := g.markPairingConsumed(id.tokenID, id.device); err != nil {
+		g.mu.Unlock()
+		proto.Log("-", "-", id.device, "pairing consume: "+err.Error())
+		_ = conn.Close(websocket.StatusInternalError, "pairing consume failed")
+		return
+	}
 	old := g.conns[id.device]
 	if old != nil {
 		sess.gen = old.gen + 1
