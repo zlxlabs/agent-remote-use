@@ -1,0 +1,2 @@
+Cua Driver daemon is not running on <home>/Library/Caches/cua-driver/cua-driver.sock.
+Start it first with: cua-driver serve --socket <home>/Library/Caches/cua-driver/cua-driver.sock
