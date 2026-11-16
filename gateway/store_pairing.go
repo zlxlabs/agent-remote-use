@@ -586,6 +586,7 @@ func (g *Gateway) markPairingConsumed(nodeTokenID, device string) error {
 		`UPDATE pairings SET state = ? WHERE id = ? AND state = ?`,
 		pairingConsumed, pairingID, pairingApproved,
 	); err != nil {
+		proto.Log("-", "-", device, "pairing consume failed pairing_id="+pairingID+" err="+err.Error())
 		return err
 	}
 	proto.Log("-", "-", device, "pairing consumed pairing_id="+pairingID)

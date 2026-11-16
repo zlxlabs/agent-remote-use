@@ -113,10 +113,6 @@ func (g *Gateway) handleWS(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, proto.NewError(proto.UNAUTHORIZED, "token is not the current node token"))
 		return
 	}
-	if err := g.markPairingConsumed(id.tokenID, id.device); err != nil {
-		writeErr(w, err)
-		return
-	}
 	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
 	if err != nil {
 		proto.Log("-", "-", id.device, "ws accept: "+err.Error())
@@ -201,6 +197,12 @@ func (g *Gateway) handleWS(w http.ResponseWriter, r *http.Request) {
 	if err := g.setDeviceStatus(id.device, proto.DeviceOnline, hello.ProtocolVersion, hello.BootID); err != nil {
 		g.mu.Unlock()
 		proto.Log("-", "-", id.device, "status: "+err.Error())
+		return
+	}
+	if err := g.markPairingConsumed(id.tokenID, id.device); err != nil {
+		g.mu.Unlock()
+		proto.Log("-", "-", id.device, "pairing consume: "+err.Error())
+		_ = conn.Close(websocket.StatusInternalError, "pairing consume failed")
 		return
 	}
 	old := g.conns[id.device]
