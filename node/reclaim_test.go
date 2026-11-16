@@ -33,6 +33,7 @@ type fakeUpstream struct {
 	// 返回错误即视为该资源清理失败。
 	cleanupProbe func(leaseID, resource string) error
 	enter        chan struct{}
+	healthErr    error
 }
 
 func (f *fakeUpstream) Invoke(tool string, params []byte) ([]byte, error) {
@@ -81,6 +82,12 @@ func (f *fakeUpstream) CleanupSession(leaseID, resource string) error {
 		f.releaseHold()
 	}
 	return cleanupErr
+}
+
+func (f *fakeUpstream) Health() error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.healthErr
 }
 
 func (f *fakeUpstream) invokedTools() []string {
@@ -253,16 +260,18 @@ func TestReclaimContinuesAfterEachResourceCleanupFailure(t *testing.T) {
 			}
 			wantStatus := proto.ReclaimOK
 			wantCleanups := []string{"L1/echo", "L1/echo2"}
+			wantFailed := tc.wantFailed
 			if tc.terminateFails {
 				wantStatus = proto.ReclaimQuarantine
 				wantCleanups = nil
+				wantFailed = []string{"echo", "echo2"}
 			}
 			res := h.runReclaim("L1", nil, proto.ReclaimRelease)
 			if res.Status != wantStatus {
 				t.Fatalf("reclaim status=%s want=%s error=%s", res.Status, wantStatus, res.Error)
 			}
-			if !slices.Equal(res.FailedResources, tc.wantFailed) {
-				t.Fatalf("failed_resources=%v want=%v", res.FailedResources, tc.wantFailed)
+			if !slices.Equal(res.FailedResources, wantFailed) {
+				t.Fatalf("failed_resources=%v want=%v", res.FailedResources, wantFailed)
 			}
 			if got := h.up.cleanupCalls(); !slices.Equal(got, wantCleanups) {
 				t.Fatalf("cleanup calls=%v want=%v", got, wantCleanups)

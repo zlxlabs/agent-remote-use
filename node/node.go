@@ -69,6 +69,11 @@ type Node struct {
 	// lastLeaseSeq 是本会话已见的最大租约更新序号；旧序号丢弃（grant 与
 	// release 可能因锁外写乱序到达）。resetLeases 在新会话清零。
 	lastLeaseSeq int64
+	// readinessSeq 是本进程内就绪/回收判定序号，New 时从 0 起。
+	readinessSeq int64
+	// readinessMu 保护每资源最近的就绪观测与是否需周期探活的标记。
+	readinessMu     sync.Mutex
+	readinessStates map[string]resourceReadinessState
 
 	// adapterEventNotify 通知 writer 队列有新事件（cap 1，非阻塞通知）；
 	// adapterPending 是跨会话保留的资源丢失事件队列：WS 写失败时事件留在
@@ -124,6 +129,7 @@ func New(cfg Config) (*Node, error) {
 		fetchBuf:           32 << 10,
 		fileCache:          make(map[string]map[string]string),
 		adapterEventNotify: make(chan struct{}, 1),
+		readinessStates:    make(map[string]resourceReadinessState),
 	}
 	if n.version == "" {
 		n.version = proto.ProtocolVersion

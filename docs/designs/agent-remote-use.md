@@ -130,7 +130,7 @@ aru lease acquire --platform windows --tag vm --desktop --wait 10m
 
 等待 30 秒后仍有 HTTP 上游调用未结束时，如果这些调用都是适配器声明为可中止的动作（目前只有实测过的 `evaluate`、`wait`），先执行 `close_session`，再等 5 秒；调用全部返回则继续回收，证据记录被中止的调用，已发到外部服务器的请求无法撤回。其他动作，或 5 秒后仍未返回，都无法确认已停止，资源进入 `quarantined`，不放回可用。HTTP 返回不等于后台操作停止，所以可中止列表只收实测过「回收后不再产生副作用」的动作。
 
-**任一步失败，资源进入 `quarantined`，不放回可用。** 例外是健康检查因设备级原因失败（如锁屏）：资源停在 `draining`，设备恢复后节点自动重跑健康检查。
+**清洁未证明，资源进入 `quarantined`，不放回可用。** 清洁已证明但工具未就绪时进入 `tool_unavailable`，不隔离、不需管理员处理。例外是健康检查因设备级原因失败（如锁屏）：资源停在 `draining`，设备恢复后节点自动重跑健康检查。
 
 **清理的最低保证：** 节点给每个租约建一个目录，最后一个资源回收时删除，这样下一持有者读不到上一持有者留在租约目录内的文件；部分归还不删目录。终止该租约 `exec` 启动的、仍在进程组或 Job 内的进程；WebBridge 执行 `close_session`。脱离进程组的进程、写到租约目录外的文件、安装的软件和打开的应用，节点不回滚。
 
@@ -148,6 +148,8 @@ aru lease acquire --platform windows --tag vm --desktop --wait 10m
 | 资源 | `available`、`leased`、`draining`、`quarantined`、`tool_unavailable` | 只影响这个资源 |
 
 `disabled` 用于人正在用这台机器。隔离只作用于出问题的资源，不打断同设备其他 profile。互斥关系在清理完成前继续有效：桌面处于 `draining` 或 `quarantined` 时，旧进程可能还在操作整个会话，不授予新的浏览器租约；浏览器处于这两种状态时，不授予桌面租约。其他 profile 的现有租约不受影响，浏览器之间也不互相阻挡。这种情况下申请立即返回 `DEVICE_UNAVAILABLE` 和原因。
+
+资源级 `tool_unavailable`：回收时清洁已证明但适配器 `Health()` 失败，或节点周期就绪帧报告未就绪时写入；就绪帧 `ready=true` 时恢复 `available`。节点只对回收判定为未就绪的资源做周期探活，恢复后停止；`desktop:agent-desktop` 由设备级探活管辖，永远不以 not ready 进资源级就绪通道，只在设备恢复 online 后为解除回收判定的 `tool_unavailable` 报一次 ready。新的节点启动 ID 连上时，网关条件删除该设备遗留的 `tool_unavailable` 行（不动 `quarantined` / `draining`）；工具若仍坏，下一次调用返回 `TOOL_UNAVAILABLE`，回收时重新判定。就绪通道只在 `available` 与 `tool_unavailable` 之间切换，绝不覆盖或清除 `quarantined`、`draining`、`leased`。迟到的就绪帧不得覆盖较新的回收结果。`tool_unavailable` 只阻挡该资源本身，不进入互斥延续的隔离集合。
 
 节点每 5 秒检测一次设备状态，并在每次调用前即时检查。各平台的锁屏检测方法列入实测。
 
@@ -957,10 +959,12 @@ Agent ──> aru client(CLI/MCP) ──HTTP/WS──> gateway ──> SQLite、
 available -> leased -> draining -> available
                          |  ^
                          |  └── 设备级健康检查失败：停留 draining，恢复后重跑
-                         v
+                         ├── 清洁未证明 → quarantined
+                         └── 清洁已证明但工具未就绪 → tool_unavailable
                      quarantined -> draining（admin clear）
-available <-> tool_unavailable
+available <-> tool_unavailable（就绪帧；不经过 quarantined）
 禁止：leased -> available（必须经回收）；quarantined -> leased（必须经 clear）
+禁止：就绪帧清除 quarantined / draining / leased
 ```
 
 | 检查项 | 结论 |
@@ -994,7 +998,8 @@ device_call          | 令牌无权或动作未声明      | 拒绝，不下发
                      | 执行中断线                | RESULT_UNKNOWN -> 真实结果或 LOST
 文件拉取             | 过期、哈希不符、磁盘不足   | 明确错误，不下发上游
 产物回传             | 工具成功但回传失败        | PARTIAL
-回收                 | 任一步失败               | quarantined
+回收                 | 清洁未证明               | quarantined
+                     | 清洁已证明但工具未就绪    | tool_unavailable
                      | 设备级健康检查失败        | 停在 draining，恢复后重跑
 节点连接             | 协议版本不符              | version_mismatch
 ```
