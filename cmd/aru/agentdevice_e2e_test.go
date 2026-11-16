@@ -50,15 +50,16 @@ func buildFakeAgentDevice(t *testing.T, dest string) {
 
 // startAgentDeviceEnv 起真实网关 + 设备 + 节点（agentdevice.json 指向独立
 // 模式假 CLI），场景先只含 --version 一步（节点启动消费）；后续步骤由各
-// 测试拿到租约 ID 后用 WriteScenario 补全（步进计数器不归零）。
-func startAgentDeviceEnv(t *testing.T) (gwURL, admin, agent, nodeDir string, lk agentdevicefake.Layout) {
+// 测试拿到租约 ID 后用 WriteScenario 补全（步进计数器不归零）。gwDir 是
+// 网关数据目录（SQLite 落库位置）。
+func startAgentDeviceEnv(t *testing.T) (gwURL, admin, agent, nodeDir, gwDir string, lk agentdevicefake.Layout) {
 	t.Helper()
-	dir := t.TempDir()
-	admin = strings.TrimSpace(string(runCLI(t, aruBin, "gateway", "init", "--data-dir", dir)))
+	gwDir = t.TempDir()
+	admin = strings.TrimSpace(string(runCLI(t, aruBin, "gateway", "init", "--data-dir", gwDir)))
 	if admin == "" {
 		t.Fatal("empty admin token")
 	}
-	gw := exec.Command(aruBin, "gateway", "run", "--listen", "127.0.0.1:0", "--data-dir", dir)
+	gw := exec.Command(aruBin, "gateway", "run", "--listen", "127.0.0.1:0", "--data-dir", gwDir)
 	gwURL = "http://" + startAndWait(t, gw, "listening on ")
 	agent = mustAgentToken(t, gwURL, admin, "u1", "mac1:agentdevice", "")
 	devTok := mustDeviceToken(t, gwURL, admin, "mac1")
@@ -88,7 +89,7 @@ func startAgentDeviceEnv(t *testing.T) (gwURL, admin, agent, nodeDir string, lk 
 		"--data-dir", nodeDir)
 	startAndWait(t, nd, "connected boot_id=")
 	waitCLIStatus(t, gwURL, admin, "mac1", "online")
-	return gwURL, admin, agent, nodeDir, lk
+	return gwURL, admin, agent, nodeDir, gwDir, lk
 }
 
 func acquireAgentDeviceLease(t *testing.T, gwURL, agent string, extra ...string) string {
@@ -154,7 +155,7 @@ func mapSession(rec string, session string) map[string]string {
 // session/udid/state-dir 被拒。改坏节点注入（session/固定 flag）、回收清理
 // 序列或文件回传都会让对应断言红。
 func TestAgentDeviceE2ELeaseCallRelease(t *testing.T) {
-	gwURL, _, agent, _, lk := startAgentDeviceEnv(t)
+	gwURL, _, agent, _, _, lk := startAgentDeviceEnv(t)
 
 	toolsRaw := runCLI(t, aruBin, "device", "tools", "--device", "mac1", "--resource", "agentdevice",
 		"--gateway", gwURL, "--token", agent)
@@ -340,7 +341,7 @@ func equalArgv(got, want []string) bool {
 // aru admin device clear 补完清理、资源恢复可再申请。改坏 CleanupSession 的
 // 两视图判定（比如以 close rc=0 判成功）会让本测试不再红。
 func TestAgentDeviceE2ECleanupClaimRemainsQuarantines(t *testing.T) {
-	gwURL, admin, agent, _, lk := startAgentDeviceEnv(t)
+	gwURL, admin, agent, _, _, lk := startAgentDeviceEnv(t)
 
 	leaseID := acquireAgentDeviceLease(t, gwURL, agent)
 	session := "aru-" + leaseID
@@ -412,37 +413,7 @@ func TestAgentDeviceE2ECleanupClaimRemainsQuarantines(t *testing.T) {
 // text 只出现 HMAC、明文不出现；ref 按声明白名单明文可见（设计不变式 6）。
 // 改坏 fill 的 AuditPlainFields（把 text 也放行）或审计白名单逻辑会红。
 func TestAgentDeviceE2EAuditRedactsFillText(t *testing.T) {
-	gwDir := t.TempDir()
-	admin := strings.TrimSpace(string(runCLI(t, aruBin, "gateway", "init", "--data-dir", gwDir)))
-	gw := exec.Command(aruBin, "gateway", "run", "--listen", "127.0.0.1:0", "--data-dir", gwDir)
-	gwURL := "http://" + startAndWait(t, gw, "listening on ")
-	agent := mustAgentToken(t, gwURL, admin, "u1", "mac1:agentdevice", "")
-	devTok := mustDeviceToken(t, gwURL, admin, "mac1")
-
-	nodeDir := t.TempDir()
-	fakeBin := filepath.Join(nodeDir, "agent-device-fake")
-	buildFakeAgentDevice(t, fakeBin)
-	lk := agentdevicefake.Start(t, agentdevicefake.Opts{
-		Dir:        nodeDir,
-		Recordings: agentdeviceRecordingsDir(t),
-		Udid:       agentdeviceFakeUdid,
-		StateDir:   filepath.Join(nodeDir, "state"),
-		Bin:        fakeBin,
-		Steps:      []agentdevicefake.Step{{Dir: "00-version"}},
-	})
-	cfg, err := json.Marshal(map[string]string{
-		"bin": lk.Bin, "udid": lk.Udid, "state_dir": lk.StateDir, "claims_dir": lk.ClaimsDir,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(nodeDir, "agentdevice.json"), cfg, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	nd := exec.Command(aruBin, "node", "run",
-		"--gateway", gwURL, "--token", devTok, "--device", "mac1", "--data-dir", nodeDir)
-	startAndWait(t, nd, "connected boot_id=")
-	waitCLIStatus(t, gwURL, admin, "mac1", "online")
+	gwURL, _, agent, _, gwDir, lk := startAgentDeviceEnv(t)
 
 	leaseID := acquireAgentDeviceLease(t, gwURL, agent)
 	session := "aru-" + leaseID
