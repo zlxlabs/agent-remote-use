@@ -33,7 +33,13 @@ func validateAndroidTarget(t Target, keys map[string]json.RawMessage) error {
 			return proto.NewError(proto.BAD_REQUEST, ConfigFile+" android-phone target allowed_apps is required and must not be empty")
 		}
 	}
+	if len(t.AllowedApps) == 1 && t.AllowedApps[0] == "*" {
+		return nil
+	}
 	for _, app := range t.AllowedApps {
+		if app == "*" {
+			return proto.NewError(proto.BAD_REQUEST, ConfigFile+` allowed_apps "*" must be the only entry`)
+		}
 		if !bundleIDRe.MatchString(app) {
 			return proto.NewError(proto.BAD_REQUEST, ConfigFile+" allowed_apps entry must be a reverse-DNS package name like com.android.settings")
 		}
@@ -86,6 +92,9 @@ func (a *Adapter) guardOpen(bundleID string) error {
 		return err
 	}
 	if len(target.AllowedApps) == 0 {
+		return nil
+	}
+	if len(target.AllowedApps) == 1 && target.AllowedApps[0] == "*" {
 		return nil
 	}
 	for _, app := range target.AllowedApps {
