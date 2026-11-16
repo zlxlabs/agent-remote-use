@@ -1,0 +1,27 @@
+{
+  "success": true,
+  "data": {
+    "ref": "e6",
+    "text": "关于本机",
+    "node": {
+      "index": 5,
+      "parentIndex": 4,
+      "type": "Cell",
+      "role": "UITableViewCellAccessibilityElement",
+      "subrole": "UIAccessibilityElement",
+      "label": "关于本机",
+      "rect": {
+        "x": 16,
+        "y": 115.33333269755046,
+        "width": 361,
+        "height": 45.000000000000014
+      },
+      "enabled": true,
+      "depth": 2,
+      "pid": 84332,
+      "hittable": true,
+      "ref": "e6",
+      "kind": "cell"
+    }
+  }
+}

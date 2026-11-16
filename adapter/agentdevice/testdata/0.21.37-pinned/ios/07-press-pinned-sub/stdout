@@ -1,0 +1,178 @@
+{
+  "success": true,
+  "data": {
+    "x": 197,
+    "y": 253,
+    "message": "Tapped @e7 (197, 253)",
+    "runnerMainThreadBusy": false,
+    "referenceWidth": 393,
+    "referenceHeight": 852,
+    "targetKind": "ref",
+    "ref": "e7",
+    "refLabel": "键盘",
+    "selectorChain": [
+      "role=\"cell\" label=\"键盘\"",
+      "label=\"键盘\""
+    ],
+    "settle": {
+      "settled": true,
+      "waitedMs": 1121,
+      "captures": 3,
+      "quietMs": 300,
+      "timeoutMs": 10000,
+      "diff": {
+        "summary": {
+          "additions": 21,
+          "removals": 10,
+          "unchanged": 3
+        },
+        "lines": [
+          {
+            "kind": "removed",
+            "text": "@e2 [navigation-bar] \"通用\""
+          },
+          {
+            "kind": "removed",
+            "text": "@e3 [button] \"设置\""
+          },
+          {
+            "kind": "removed",
+            "text": "@e4 [text] \"通用\""
+          },
+          {
+            "kind": "added",
+            "text": "@e2 [navigation-bar] \"键盘\"",
+            "ref": "e2"
+          },
+          {
+            "kind": "added",
+            "text": "@e3 [button] \"通用\"",
+            "ref": "e3"
+          },
+          {
+            "kind": "added",
+            "text": "@e4 [text] \"键盘\"",
+            "ref": "e4"
+          },
+          {
+            "kind": "removed",
+            "text": "@e6 [cell] \"关于本机\""
+          },
+          {
+            "kind": "removed",
+            "text": "@e8 [cell] \"游戏控制器\""
+          },
+          {
+            "kind": "removed",
+            "text": "@e9 [cell] \"字体\""
+          },
+          {
+            "kind": "removed",
+            "text": "@e10 [cell] \"语言与地区\""
+          },
+          {
+            "kind": "removed",
+            "text": "@e11 [cell] \"词典\""
+          },
+          {
+            "kind": "added",
+            "text": "@e7 [text] \"5\"",
+            "ref": "e7"
+          },
+          {
+            "kind": "added",
+            "text": "@e8 [cell] \"实体键盘\"",
+            "ref": "e8"
+          },
+          {
+            "kind": "added",
+            "text": "@e9 [cell] \"自定义短语\"",
+            "ref": "e9"
+          },
+          {
+            "kind": "added",
+            "text": "@e10 [cell] \"单手键盘\"",
+            "ref": "e10"
+          },
+          {
+            "kind": "added",
+            "text": "@e11 [text] \"关\"",
+            "ref": "e11"
+          },
+          {
+            "kind": "added",
+            "text": "@e12 [switch] \"智能标点\" [checked]",
+            "ref": "e12"
+          },
+          {
+            "kind": "added",
+            "text": "@e13 [switch] \"自动改正\" [checked]",
+            "ref": "e13"
+          },
+          {
+            "kind": "added",
+            "text": "@e14 [switch] \"启用大写锁定\" [checked]",
+            "ref": "e14"
+          },
+          {
+            "kind": "added",
+            "text": "@e15 [switch] \"滑行键入\" [checked]",
+            "ref": "e15"
+          },
+          {
+            "kind": "added",
+            "text": "@e16 [switch] \"字符预览\" [checked]",
+            "ref": "e16"
+          },
+          {
+            "kind": "added",
+            "text": "@e17 [switch] \"句号快捷键\" [checked]",
+            "ref": "e17"
+          },
+          {
+            "kind": "added",
+            "text": "@e18 [other] \"轻点两下空格键插入句号（中文键盘）或插入句点与空格（其他键盘）。\"",
+            "ref": "e18"
+          },
+          {
+            "kind": "added",
+            "text": "@e19 [other] \"轻点两下空格键插入句号（中文键盘）或插入句点与空格（其他键盘）。\"",
+            "ref": "e19"
+          },
+          {
+            "kind": "added",
+            "text": "@e20 [switch] \"启用听写\" [checked]",
+            "ref": "e20"
+          },
+          {
+            "kind": "added",
+            "text": "@e21 [switch] \"自动标点符号\" [checked]",
+            "ref": "e21"
+          },
+          {
+            "kind": "added",
+            "text": "@e22 [cell] \"听写语言\"",
+            "ref": "e22"
+          },
+          {
+            "kind": "added",
+            "text": "@e23 [cell] \"听写快捷键\"",
+            "ref": "e23"
+          },
+          {
+            "kind": "added",
+            "text": "@e24 [text] \"⁨￼⁩\tControl\"",
+            "ref": "e24"
+          }
+        ],
+        "truncated": true
+      },
+      "refsGeneration": 163671
+    },
+    "resolution": {
+      "source": "ref",
+      "phase": "pre-action",
+      "kind": "exact"
+    }
+  }
+}

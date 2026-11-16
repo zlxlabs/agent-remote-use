@@ -1,0 +1,128 @@
+{
+  "success": true,
+  "data": {
+    "x": 197,
+    "y": 420,
+    "runnerMainThreadBusy": false,
+    "message": "Tapped @e9 (197, 420)",
+    "referenceWidth": 393,
+    "referenceHeight": 852,
+    "targetKind": "ref",
+    "ref": "e9",
+    "refLabel": "通用",
+    "selectorChain": [
+      "role=\"cell\" label=\"通用\"",
+      "label=\"通用\""
+    ],
+    "settle": {
+      "settled": true,
+      "waitedMs": 958,
+      "captures": 3,
+      "quietMs": 300,
+      "timeoutMs": 10000,
+      "diff": {
+        "summary": {
+          "additions": 11,
+          "removals": 15,
+          "unchanged": 2
+        },
+        "lines": [
+          {
+            "kind": "removed",
+            "text": "@e2 [navigation-bar] \"设置\""
+          },
+          {
+            "kind": "added",
+            "text": "@e2 [navigation-bar] \"通用\"",
+            "ref": "e2"
+          },
+          {
+            "kind": "added",
+            "text": "@e3 [button] \"设置\"",
+            "ref": "e3"
+          },
+          {
+            "kind": "added",
+            "text": "@e4 [text] \"通用\"",
+            "ref": "e4"
+          },
+          {
+            "kind": "removed",
+            "text": "@e4 [cell] \"登录iPhone\""
+          },
+          {
+            "kind": "removed",
+            "text": "@e5 [image] \"账户\""
+          },
+          {
+            "kind": "removed",
+            "text": "@e6 [text] \"设置iCloud、App Store等。\""
+          },
+          {
+            "kind": "removed",
+            "text": "@e7 [switch] \"VPN\" [unchecked]"
+          },
+          {
+            "kind": "removed",
+            "text": "@e8 [cell] \"屏幕使用时间\""
+          },
+          {
+            "kind": "removed",
+            "text": "@e9 [cell] \"通用\""
+          },
+          {
+            "kind": "removed",
+            "text": "@e10 [cell] \"辅助功能\""
+          },
+          {
+            "kind": "added",
+            "text": "@e6 [cell] \"关于本机\"",
+            "ref": "e6"
+          },
+          {
+            "kind": "added",
+            "text": "@e7 [cell] \"键盘\"",
+            "ref": "e7"
+          },
+          {
+            "kind": "added",
+            "text": "@e8 [cell] \"游戏控制器\"",
+            "ref": "e8"
+          },
+          {
+            "kind": "added",
+            "text": "@e9 [cell] \"字体\"",
+            "ref": "e9"
+          },
+          {
+            "kind": "added",
+            "text": "@e10 [cell] \"语言与地区\"",
+            "ref": "e10"
+          },
+          {
+            "kind": "added",
+            "text": "@e11 [cell] \"词典\"",
+            "ref": "e11"
+          },
+          {
+            "kind": "added",
+            "text": "@e12 [cell] \"VPN与设备管理\"",
+            "ref": "e12"
+          },
+          {
+            "kind": "added",
+            "text": "@e13 [cell] \"传输或还原iPhone\"",
+            "ref": "e13"
+          }
+        ],
+        "truncated": true
+      },
+      "refsGeneration": 163667
+    },
+    "resolution": {
+      "source": "ref",
+      "phase": "pre-action",
+      "kind": "exact"
+    }
+  }
+}
