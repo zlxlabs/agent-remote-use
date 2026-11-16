@@ -77,6 +77,17 @@ func TestStatusMessageCarriesResourceReadiness(t *testing.T) {
 	dir := t.TempDir()
 	h := newNodeHarness(t, dir)
 	h.up.healthErr = proto.NewError(proto.TOOL_UNAVAILABLE, "daemon down")
+	if msg := h.n.statusMessage(); len(msg.ResourceReadiness) != 0 {
+		t.Fatalf("untracked resource appeared in status frame: %+v", msg.ResourceReadiness)
+	}
+	h.grant("L1", "echo", 60, 1)
+	if err := os.MkdirAll(filepath.Join(dir, "leases", "L1"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	res := h.runReclaim("L1", nil, proto.ReclaimRelease)
+	if len(res.ResourceVerdicts) != 1 || res.ResourceVerdicts[0].Clean != proto.CleanProven || res.ResourceVerdicts[0].Ready {
+		t.Fatalf("reclaim verdict=%+v, want clean proven and not ready", res.ResourceVerdicts)
+	}
 	msg := h.n.statusMessage()
 	if msg.Type != proto.WSDeviceStatus {
 		t.Fatalf("type=%s", msg.Type)
@@ -88,8 +99,8 @@ func TestStatusMessageCarriesResourceReadiness(t *testing.T) {
 	for _, item := range msg.ResourceReadiness {
 		if item.Resource == "echo" {
 			found = true
-			if item.Ready || item.Seq == 0 || !strings.Contains(item.Reason, "daemon down") {
-				t.Fatalf("readiness=%+v want unready with seq and reason", item)
+			if item.Ready || item.Seq <= res.ResourceVerdicts[0].Seq || !strings.Contains(item.Reason, "daemon down") {
+				t.Fatalf("readiness=%+v want unready with newer seq and reason", item)
 			}
 		}
 	}
@@ -135,7 +146,8 @@ func TestReclaimedUnreadyResourceRecoversThroughStatusFrame(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	n.finishInitialReadiness() // 下面验证同一启动内的回收结果如何启用按需探活。
+	// 首帧不应包含未被回收判定为未就绪的资源；下面验证同一启动内的
+	// 回收结果如何启用按需探活。
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	done := make(chan struct{})
@@ -191,21 +203,23 @@ func TestReclaimedUnreadyResourceRecoversThroughStatusFrame(t *testing.T) {
 	<-done
 }
 
-func TestNewNodeStartupFrameProbesPreviouslyUnavailableResource(t *testing.T) {
-	resource := cuadecl.Declaration.Resource
-	in := &recoveringHealthInvoker{}
+// 插件断开（webbridge Health 失败）时，浏览器资源不得因为就绪通道被报成
+// 未就绪：就绪通道只探节点自己上报过 not ready 的资源，未经回收判定的
+// 浏览器资源永远不进 resource_readiness。
+func TestDisconnectedBrowserToolNotReportedUnready(t *testing.T) {
+	inv := &recoveringHealthInvoker{}
+	inv.setHealthError(proto.NewError(proto.TOOL_UNAVAILABLE, "extension disconnected"))
 	n, err := New(Config{
 		GatewayURL: "http://127.0.0.1:1", Token: "t", Device: "mac1",
-		Adapters: map[string]Invoker{resource: in},
+		Adapters: map[string]Invoker{"browser:webbridge": inv},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	frame := n.statusMessage()
 	for _, item := range frame.ResourceReadiness {
-		if item.Resource == resource && item.Ready && item.Seq > 0 {
-			return
+		if strings.HasPrefix(item.Resource, "browser:") {
+			t.Fatalf("browser resource entered readiness channel without reclaim verdict: %+v", item)
 		}
 	}
-	t.Fatalf("new node startup frame omitted the recovered resource: %+v", frame.ResourceReadiness)
 }

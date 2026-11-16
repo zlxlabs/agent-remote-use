@@ -358,6 +358,67 @@ func TestNewBootReadyFrameRestoresAfterHighSeq(t *testing.T) {
 	t.Fatalf("after new boot seq=1 ready state=%q want available", state)
 }
 
+// 新启动 ID 连上后，网关清掉上一进程遗留的 tool_unavailable，但绝不动
+// quarantined。tool_unavailable 只在清洁已证明时写入，所以清掉它是安全
+// 的；若工具仍然坏着，下一次调用会返回 TOOL_UNAVAILABLE，回收时重新判定。
+func TestNewBootClearsLeftoverToolUnavailable(t *testing.T) {
+	h := startGateway(t)
+	nodeTok := h.addDevice(t, "mac1")
+	if err := h.g.writeQuarantined("mac1", "echo", quarantineReclaimFailed, "lse_q", "boom", false); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	header := http.Header{"Authorization": []string{"Bearer " + nodeTok}}
+	wsURL := "ws://" + strings.TrimPrefix(h.url, "http://") + "/v1/node/ws"
+	hello := func(conn *websocket.Conn, bootID string) {
+		t.Helper()
+		raw, err := json.Marshal(proto.WSMessage{
+			Type: "hello", ProtocolVersion: proto.ProtocolVersion, Device: "mac1", BootID: bootID,
+			ResourceAdapters: map[string]string{"echo": "echo", "desktop:cua": "cua"},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := conn.Write(ctx, websocket.MessageText, raw); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := conn.Read(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	conn1, _, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{HTTPHeader: header})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hello(conn1, "boot_old")
+	// 旧 boot 期间写入 tool_unavailable，模拟上一进程遗留的状态。
+	if err := h.g.writeToolUnavailable("mac1", "desktop:cua", "surface_read"); err != nil {
+		t.Fatal(err)
+	}
+	_ = conn1.Close(websocket.StatusNormalClosure, "")
+	conn2, _, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{HTTPHeader: header})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn2.Close(websocket.StatusNormalClosure, "")
+	hello(conn2, "boot_new")
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		state, _, _ := readResourceRow(t, h, "mac1", "desktop:cua")
+		if state == lease.StateAvailable {
+			qstate, _, _ := readResourceRow(t, h, "mac1", "echo")
+			if qstate != lease.StateQuarantined {
+				t.Fatalf("quarantined echo state=%q, boot reset must not touch it", qstate)
+			}
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	state, _, _ := readResourceRow(t, h, "mac1", "desktop:cua")
+	t.Fatalf("leftover tool_unavailable state=%q, want cleared on new boot", state)
+}
+
 func TestLockedDeviceDoesNotWriteDesktopToolUnavailable(t *testing.T) {
 	h := startGateway(t)
 	h.addDevice(t, "mac1")

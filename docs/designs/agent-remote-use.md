@@ -149,7 +149,7 @@ aru lease acquire --platform windows --tag vm --desktop --wait 10m
 
 `disabled` 用于人正在用这台机器。隔离只作用于出问题的资源，不打断同设备其他 profile。互斥关系在清理完成前继续有效：桌面处于 `draining` 或 `quarantined` 时，旧进程可能还在操作整个会话，不授予新的浏览器租约；浏览器处于这两种状态时，不授予桌面租约。其他 profile 的现有租约不受影响，浏览器之间也不互相阻挡。这种情况下申请立即返回 `DEVICE_UNAVAILABLE` 和原因。
 
-资源级 `tool_unavailable`：回收时清洁已证明但适配器 `Health()` 失败，或节点周期就绪帧报告未就绪时写入；就绪帧 `ready=true` 时恢复 `available`。就绪通道只在 `available` 与 `tool_unavailable` 之间切换，绝不覆盖或清除 `quarantined`、`draining`、`leased`。迟到的就绪帧不得覆盖较新的回收结果。`tool_unavailable` 只阻挡该资源本身，不进入互斥延续的隔离集合。
+资源级 `tool_unavailable`：回收时清洁已证明但适配器 `Health()` 失败，或节点周期就绪帧报告未就绪时写入；就绪帧 `ready=true` 时恢复 `available`。节点只对回收判定为未就绪的资源做周期探活，恢复后停止；`desktop:agent-desktop` 由设备级探活管辖，不进资源级就绪通道。新的节点启动 ID 连上时，网关条件删除该设备遗留的 `tool_unavailable` 行（不动 `quarantined` / `draining`）；工具若仍坏，下一次调用返回 `TOOL_UNAVAILABLE`，回收时重新判定。就绪通道只在 `available` 与 `tool_unavailable` 之间切换，绝不覆盖或清除 `quarantined`、`draining`、`leased`。迟到的就绪帧不得覆盖较新的回收结果。`tool_unavailable` 只阻挡该资源本身，不进入互斥延续的隔离集合。
 
 节点每 5 秒检测一次设备状态，并在每次调用前即时检查。各平台的锁屏检测方法列入实测。
 
