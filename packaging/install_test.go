@@ -225,7 +225,6 @@ func runInstallScript(t *testing.T, fixture installFixture, binDir, home string)
 func runInstallScriptResult(fixture installFixture, binDir, home string) (string, error) {
 	path := fixture.fakeBin + string(os.PathListSeparator) + os.Getenv("PATH")
 	cmd := exec.Command("sh", "install.sh")
-	cmd.Dir = "packaging"
 	cmd.Env = withEnv(os.Environ(), map[string]string{
 		"ARU_INSTALL_DIR": binDir,
 		"ARU_RELEASE_URL": fixture.releaseURL,
