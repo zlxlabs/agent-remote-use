@@ -7,6 +7,8 @@ Always respond in 中文。
 risk-tier: internal
 observability: ci
 verify-remote: gate.yml
+verify-remote-main: main-verify.yml
+verify-remote-evidence: main-verify.yml / verify :: MAIN-VERIFY-TESTED-EVIDENCE-V1 sha=(?P<sha>[0-9a-f]{40}) suite=make-test
 
 - spec 文档目录：`docs/designs/`
 - ADR 目录：`docs/adr/`（首条决策落地时创建）
@@ -29,7 +31,7 @@ agent-remote-use 是 tailnet 内的薄网关，让多个 Agent 安全共用多�
 - `adapter/echo`：回显适配器；声明在 `adapter/echo/decl`，执行代码只给节点用。加适配器只需新增 `adapter/<名>/`（含 `decl` 声明子包）、`gateway/decl_<名>.go`、`node/adapter_<名>.go`（`init` 注册）——节点侧经 `node/adapter_registry.go` 的 `registerAdapterAttacher` 在 `New` 时挂载（适配器生命周期 Start/Close、租约观察者），会话类资源另经 `node/session_binder.go` 的 `registerSessionBinder` 绑定租约会话（如 WebBridge 的 session 字段）；不要改 `gateway.go` / `node.go` 的适配器列表。
 - `docs/designs/`：设计文档。
 - `docs/ref/`：调研材料，只作参考，不是契约。
-- `.github/workflows/`：gate-hub 生成的门禁调用方，不手改，变更走 gate-hub。
+- `gate.yml` 由 gate-hub 生成不手改；`main-verify.yml` 为本仓自有。
 
 `adapter/desktop`（agent-desktop 适配器）、`adapter/webbridge`（浏览器 profile）、`adapter/exec`（进程执行）均已建立。
 
@@ -63,7 +65,7 @@ agent-remote-use 是 tailnet 内的薄网关，让多个 Agent 安全共用多�
 - 每个新测试都要说得出改坏哪处会红。
 - 跨边界测试断言节点实际发给上游的 argv 和 HTTP 请求体，不只测内部结构体。
 - 假上游的请求和响应形状必须来自真实上游的录制或 `--help`，遇到未声明的选项或形状直接失败。新增工具或升级上游版本时先核对真实形状。
-- 并行合并的 PR 互不感知，`gate.yml` 也不跑 main push；合并第二个 PR 后在新主干跑一次 `go test -race -count=1 ./...`。
+- 主干推送由 `main-verify.yml` 全量验证，红了按主干红处理。
 - 时序用可注入时钟和可控暂停点，不靠 sleep。
 - 需要真实桌面的验证走手工清单：macOS 权限必须在 LaunchAgent 下测，SSH 下的结果不算；Windows 必须在交互会话测，Session 0 下列表为空是假成功。
 
