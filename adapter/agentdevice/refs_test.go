@@ -1,6 +1,7 @@
 package agentdevice
 
 import (
+	"encoding/json"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -166,6 +167,49 @@ func TestRefIdentityDriftRejectsWithoutAction(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestRefUnparsableSnapshotDropsCallerFrame(t *testing.T) {
+	home := agentdevicefake.Recording(t, pinnedEmuTestdata, "01-snapshot-home", "stdout")
+	var envelope map[string]json.RawMessage
+	if err := json.Unmarshal(home, &envelope); err != nil {
+		t.Fatal(err)
+	}
+	delete(envelope, "data")
+	unparsable, err := json.Marshal(envelope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	a := newStub(func(_ string, argv []string, _ []string) ([]byte, error) {
+		calls++
+		if argv[0] != "snapshot" {
+			t.Fatalf("unexpected argv %q", argv)
+		}
+		if calls == 1 {
+			return home, nil
+		}
+		return unparsable, nil
+	})
+	a.resource = decl.ResourceAndroidEmu
+	a.cfg.Targets = []Target{{Resource: decl.ResourceAndroidEmu, Platform: platformAndroid, Serial: fakeSerial}}
+	if _, err := a.Invoke("snapshot", bindParams(t, a, nil)); err != nil {
+		t.Fatalf("snapshot A: %v", err)
+	}
+	if _, err := a.Invoke("snapshot", bindParams(t, a, nil)); err != nil {
+		t.Fatalf("unparsable snapshot must still return the CLI envelope: %v", err)
+	}
+	before := calls
+	_, err = a.Invoke("press", bindParams(t, a, map[string]any{"ref": "@e11"}))
+	if !proto.Is(err, proto.BAD_REQUEST) {
+		t.Fatalf("err=%v want BAD_REQUEST", err)
+	}
+	if !strings.Contains(err.Error(), "snapshot") {
+		t.Fatalf("err=%v want snapshot first", err)
+	}
+	if calls != before {
+		t.Fatalf("press invoked fake CLI %d extra times, want 0", calls-before)
 	}
 }
 

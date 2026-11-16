@@ -45,6 +45,11 @@ func (a *Adapter) callerFrame(session string) *callerFrame {
 func (a *Adapter) rememberSnapshot(session string, out []byte) {
 	frame, err := parseSnapshotFrame(out)
 	if err != nil {
+		// 解析失败不能留下一份更早的界面：调用方刚拿到这次 snapshot
+		// 的成功响应，再用新 ref 时应对「请先 snapshot」，而不是拿旧树比对。
+		a.forgetSession(session)
+		proto.Log("-", strings.TrimPrefix(session, sessionPrefix), a.resource,
+			"snapshot tree unparsable; dropped callerFrame")
 		return
 	}
 	a.life.framesMu.Lock()
