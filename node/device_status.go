@@ -5,7 +5,6 @@ import (
 	"net"
 	"time"
 
-	cuadecl "github.com/zlxlabs/agent-remote-use/adapter/cua/decl"
 	"github.com/zlxlabs/agent-remote-use/lease"
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
@@ -185,31 +184,9 @@ func (n *Node) resourceHealth(resource string) error {
 	return nil
 }
 
-// periodicReadyResource 报告该资源是否可在常规设备状态周期里调用 Health()。
-// 桌面由设备级 Probe 管辖；WebBridge Health 会 Start 进程；cua/ego 每次
-// 拉起 --version。它们只在启动首帧或此前报告未就绪后探活。
-func periodicReadyResource(resource string) bool {
-	if resource == lease.ResourceDesktop || lease.IsBrowser(resource) || resource == cuadecl.Declaration.Resource {
-		return false
-	}
-	return true
-}
-
 type resourceReadinessState struct {
 	seq   int64
 	probe bool
-}
-
-func (n *Node) initialReadinessPendingState() bool {
-	n.readinessMu.Lock()
-	defer n.readinessMu.Unlock()
-	return n.initialReadinessPending
-}
-
-func (n *Node) finishInitialReadiness() {
-	n.readinessMu.Lock()
-	n.initialReadinessPending = false
-	n.readinessMu.Unlock()
 }
 
 func (n *Node) shouldProbeReadiness(resource string) bool {
@@ -254,37 +231,26 @@ func (n *Node) hasReadinessSource() bool {
 	return false
 }
 
-func (n *Node) collectReadiness(seq int64, probeAll bool, deviceStatus StatusSnap) []proto.ResourceReadiness {
+// collectReadiness 只探节点自己上报过未就绪的资源（回收判定 clean=proven
+// 且 ready=false、之后还没恢复）。desktop:agent-desktop 由设备级 Probe
+// 管辖，永远不进资源级就绪通道：既不报 ready，也不报 not ready。
+// 探活成功就发 ready，recordReadinessFrame 随后停止继续探。
+func (n *Node) collectReadiness(seq int64, deviceStatus StatusSnap) []proto.ResourceReadiness {
 	names := n.invokerNames()
 	out := make([]proto.ResourceReadiness, 0, len(names))
 	for _, resource := range names {
-		if !probeAll && !periodicReadyResource(resource) && !n.shouldProbeReadiness(resource) {
+		if resource == lease.ResourceDesktop {
+			continue
+		}
+		if !n.shouldProbeReadiness(resource) {
 			continue
 		}
 		if deviceStatus.Status == proto.DeviceLocked || deviceStatus.Status == proto.DevicePermissionMissing {
-			n.rememberReadiness(resource, seq, true)
+			// 设备级故障不是资源级未就绪证据；保留探活标记，待设备恢复后再探。
 			continue
 		}
 		item := proto.ResourceReadiness{Resource: resource, Ready: true, Seq: seq}
-		var healthErr error
-		include := true
-		if resource == lease.ResourceDesktop && n.cfg.Probe != nil && n.cfg.Probe.DesktopHealth != nil {
-			switch deviceStatus.Status {
-			case "", proto.DeviceOnline:
-				// Evaluate 已调用 DesktopHealth；复用结果，避免再启动一次探活。
-			case proto.DeviceToolUnavailable:
-				healthErr = proto.NewError(proto.TOOL_UNAVAILABLE, deviceStatus.Reason)
-			default:
-				// 锁屏或设备级权限故障不是资源级工具未就绪证据。
-				include = false
-			}
-		} else {
-			healthErr = n.resourceHealth(resource)
-		}
-		if !include {
-			continue
-		}
-		if healthErr != nil {
+		if healthErr := n.resourceHealth(resource); healthErr != nil {
 			item.Ready = false
 			if pe, ok := healthErr.(*proto.Error); ok && pe.Message != "" {
 				item.Reason = pe.Message
@@ -300,7 +266,6 @@ func (n *Node) collectReadiness(seq int64, probeAll bool, deviceStatus StatusSna
 func (n *Node) statusMessage() proto.WSMessage {
 	r := n.evaluate()
 	seq := n.nextReadinessSeq()
-	probeAll := n.initialReadinessPendingState()
 	return proto.WSMessage{
 		Type:              proto.WSDeviceStatus,
 		Device:            n.cfg.Device,
@@ -308,7 +273,7 @@ func (n *Node) statusMessage() proto.WSMessage {
 		Reason:            r.Reason,
 		DesktopOnly:       r.DesktopOnly,
 		BootID:            n.bootID,
-		ResourceReadiness: n.collectReadiness(seq, probeAll, r),
+		ResourceReadiness: n.collectReadiness(seq, r),
 	}
 }
 
@@ -318,16 +283,12 @@ func (n *Node) statusLoop(ctx context.Context, write func(proto.WSMessage) error
 		return
 	}
 	report := func() bool {
-		initial := n.initialReadinessPendingState()
 		msg := n.statusMessage()
 		if err := write(msg); err != nil {
 			proto.Log("-", "-", n.cfg.Device, "device_status write: "+err.Error())
 			return false
 		}
 		n.recordReadinessFrame(msg.ResourceReadiness)
-		if initial {
-			n.finishInitialReadiness()
-		}
 		return true
 	}
 	if !report() {

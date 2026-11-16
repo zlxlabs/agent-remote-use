@@ -20,11 +20,15 @@ func readinessKey(device, resource string) string {
 
 // resetReadiness 在新的节点启动 ID 连上时清掉该设备的序号。同一次启动内
 // 的重连保留序号。序号只在同一次节点启动内比较。
+// 跨启动恢复由网关负责：资源级 tool_unavailable 只在清洁已证明时写入，
+// 新启动 ID 连上时条件删除该设备全部 tool_unavailable 行是安全的；绝不
+// 动 quarantined / draining。若工具仍然坏着，下一次调用会返回
+// TOOL_UNAVAILABLE，回收时会重新判定。
 func (g *Gateway) resetReadiness(device, bootID string) {
 	b := &g.readiness
 	b.mu.Lock()
-	defer b.mu.Unlock()
 	if bootID != "" && b.boot[device] == bootID {
+		b.mu.Unlock()
 		return
 	}
 	prefix := device + "\x1f"
@@ -34,6 +38,11 @@ func (g *Gateway) resetReadiness(device, bootID string) {
 		}
 	}
 	b.boot[device] = bootID
+	b.mu.Unlock()
+	if _, err := g.db.Exec(`DELETE FROM resource_states WHERE device = ? AND state = ?`,
+		device, lease.StateToolUnavail); err != nil {
+		proto.Log("-", "-", device, "readiness boot reset: "+err.Error())
+	}
 }
 
 // noteReadinessSeq 记录并比较代际。seq<=0 只在尚未见过带序号的写入时放行
