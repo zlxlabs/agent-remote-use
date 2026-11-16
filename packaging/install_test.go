@@ -186,7 +186,7 @@ func newInstallFixture(t *testing.T, badSums, badLockSum bool) installFixture {
 		archiveHash = strings.Repeat("0", 64)
 	}
 	archiveURL := "file://" + filepath.ToSlash(archivePath)
-	lock := fmt.Sprintf("{\"version\":\"1.0.2\",\"platforms\":{\"darwin-arm64\":{\"url\":%q,\"sha256\":%q,\"archive\":\"tar.gz\",\"binary\":\"agent-desktop\"}}}\n", archiveURL, archiveHash)
+	lock := fmt.Sprintf("{\n  \"version\": \"1.0.2\",\n  \"platforms\": {\n    \"darwin-arm64\": {\"url\": %q, \"sha256\": %q, \"archive\": \"tar.gz\", \"binary\": \"agent-desktop\"}\n  }\n}\n", archiveURL, archiveHash)
 	if err := os.WriteFile(filepath.Join(release, "upstream.lock.json"), []byte(lock), 0600); err != nil {
 		t.Fatal(err)
 	}
