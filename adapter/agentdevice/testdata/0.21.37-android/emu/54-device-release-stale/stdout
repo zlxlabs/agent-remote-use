@@ -1,0 +1,27 @@
+{
+  "success": true,
+  "data": {
+    "released": [],
+    "retained": [],
+    "refused": [
+      {
+        "fileName": "9265a84bb5f9084a506d763bc8c599bbb11709a6c88d0daecff12321102ecc7c.json",
+        "classification": "owner-process-reused",
+        "deviceKey": "local:android:none:<EMU_SERIAL>",
+        "session": "aru-probe-5",
+        "workspace": "<HOME>/.aru-agentdevice-android-probe/work",
+        "stateDir": "<HOME>/.aru-agentdevice-android-probe/state",
+        "status": "refused",
+        "reason": "owner-pid-reused",
+        "device": {
+          "id": "<EMU_SERIAL>",
+          "kind": "emulator",
+          "target": "mobile",
+          "name": "aru-android-emu",
+          "platform": "android"
+        }
+      }
+    ],
+    "changed": []
+  }
+}

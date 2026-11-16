@@ -1,0 +1,24 @@
+{
+  "success": true,
+  "data": {
+    "direction": "down",
+    "amount": 0.4,
+    "x1": 540,
+    "y1": 1680,
+    "x2": 540,
+    "y2": 720,
+    "referenceWidth": 1080,
+    "referenceHeight": 2400,
+    "pixels": 960,
+    "backend": "android-helper",
+    "helperVersion": "0.21.37",
+    "installReason": "current",
+    "helperKind": "swipe",
+    "helperApiVersion": "2",
+    "injectedEvents": 21,
+    "elapsedMs": 662,
+    "helperTransport": "persistent-session",
+    "movement": "unobserved",
+    "message": "Scrolled down by 0.4 of the viewport (960px)"
+  }
+}

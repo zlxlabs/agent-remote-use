@@ -1,0 +1,31 @@
+{
+  "success": true,
+  "data": {
+    "session": "aru-probe-1",
+    "sessionStateDir": "<HOME>/.aru-agentdevice-android-probe/state/sessions/aru-probe-1",
+    "runnerLogPath": "<HOME>/.aru-agentdevice-android-probe/state/sessions/aru-probe-1/runner.log",
+    "requestLogPath": "<HOME>/.aru-agentdevice-android-probe/state/sessions/aru-probe-1/requests/df9dc36ce6d42146.ndjson",
+    "eventLogPath": "<HOME>/.aru-agentdevice-android-probe/state/sessions/aru-probe-1/events.ndjson",
+    "appName": "com.google.android.contacts",
+    "appBundleId": "com.google.android.contacts",
+    "selection": {
+      "reason": "existing-session",
+      "source": "session",
+      "candidateCount": 1,
+      "bootOccurred": false
+    },
+    "startup": {
+      "durationMs": 1813,
+      "measuredAt": "2026-11-16T03:36:56.759Z",
+      "method": "open-command-roundtrip",
+      "appTarget": "com.google.android.contacts",
+      "appBundleId": "com.google.android.contacts"
+    },
+    "platform": "android",
+    "target": "mobile",
+    "device": "aru-android-emu",
+    "id": "<EMU_SERIAL>",
+    "serial": "<EMU_SERIAL>",
+    "message": "Opened: com.google.android.contacts"
+  }
+}
