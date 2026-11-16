@@ -1,0 +1,10 @@
+Report Accessibility and Screen Recording status through a running daemon (read-only, no prompt). The default subcommand.
+
+Usage: cua-driver permissions status [OPTIONS]
+
+Options:
+  --json  Emit machine-readable output.
+
+Examples:
+  # Report the grants as JSON
+  cua-driver permissions status --json
