@@ -485,15 +485,15 @@ agent-desktop. To fall back: delete `cua.json` and restart the node; `desktop:cu
 disappears and `desktop:agent-desktop` still works (agent-desktop must be installed as
 described in the matching platform section above).
 
-## agentdevice (iOS simulator, optional)
+## agentdevice (iOS simulator, Android emulator, Android phone, optional)
 
-A device's `ios-sim` resource is provided by the agentdevice adapter wrapping
-upstream agent-device: the node
-drives one **dedicated iOS simulator** on the Mac and opens apps, reads the UI, taps,
-fills fields, and takes screenshots in it, with lease-based mutual exclusion. The
-adapter name remains `agentdevice`; the resource name is colon-free `ios-sim` (the
-old `agentdevice` resource name is removed, with no alias). macOS
-nodes only. Prerequisites: Xcode with exactly one available iOS simulator runtime, and
+A device's `ios-sim`, `android-emu`, and `android-phone` resources are provided by
+the agentdevice adapter wrapping upstream agent-device: the node drives dedicated
+mobile devices on the Mac (one iOS simulator, one Android emulator, one USB Android
+phone) and opens apps, reads the UI, taps, fills fields, and takes screenshots in
+them, with lease-based mutual exclusion. The adapter name remains `agentdevice`;
+resource names are colon-free (the old `agentdevice` resource name is removed, with
+no alias). macOS nodes only. Prerequisites: Xcode with exactly one available iOS simulator runtime, and
 Node.js ≥ 22.12 (the agent-device entry point is a `#!/usr/bin/env node` script). The
 upstream version is pinned to `agent-device@0.21.37`; on startup the node runs
 `--version` and requires the output to match it verbatim (the version gate) — a
@@ -555,18 +555,25 @@ Keep the simulator Booted; after a host reboot run `xcrun simctl boot "$UDID"` a
 Write `agentdevice.json` into the node data directory (0600). `bin`/`state_dir`/
 `claims_dir` are required absolute paths; `targets` must be non-empty; unknown
 fields are rejected. Each target's `resource` must be a declared resource name
-(this release accepts only `ios-sim`), `platform` must be `ios`, and the target
-must have `udid` and must not have `serial`/`allowed_apps`. `state_dir` serves as
-both the upstream `--state-dir` and `AGENT_DEVICE_HOME`; `claims_dir` holds the
-claim records (both directories should be 0700):
+(`ios-sim`, `android-emu`, `android-phone`). An `ios` target must have `udid` and
+must not have `serial`/`allowed_apps`. An `android` target must have `serial` and
+must not have `udid`; `android-phone` must also have a non-empty `allowed_apps`
+list (reverse-DNS package names). `state_dir` serves as both the upstream
+`--state-dir` and `AGENT_DEVICE_HOME`; `claims_dir` holds the claim records (both
+directories should be 0700). One daemon serves every target:
 
 ```sh
 DATA="$HOME/Library/Application Support/aru/data"
 cat > "$DATA/agentdevice.json" <<EOF
-{"bin":"$HOME/.aru-agentdevice/node_modules/.bin/agent-device","state_dir":"$HOME/.aru-agentdevice/state","claims_dir":"$HOME/.aru-agentdevice/claims","targets":[{"resource":"ios-sim","platform":"ios","udid":"<UDID>"}]}
+{"bin":"$HOME/.aru-agentdevice/node_modules/.bin/agent-device","state_dir":"$HOME/.aru-agentdevice/state","claims_dir":"$HOME/.aru-agentdevice/claims","targets":[{"resource":"ios-sim","platform":"ios","udid":"<UDID>"},{"resource":"android-emu","platform":"android","serial":"<SERIAL>"},{"resource":"android-phone","platform":"android","serial":"<SERIAL>","allowed_apps":["com.android.settings"]}]}
 EOF
 chmod 0600 "$DATA/agentdevice.json"
 ```
+
+A node that only has an iOS simulator can omit the android targets. Android emulator
+residency and physical-phone preparation (developer options, USB debugging, OEM
+install policy) are documented with the later enablement card; this section only
+records the config fields.
 
 **Gateway first, then node**: the gateway must already run a version that contains
 the agentdevice declaration, otherwise node registration is rejected with
@@ -575,8 +582,9 @@ node (re-run `launchctl bootstrap` on Mac, or use `launchctl kickstart -k
 "gui/$(id -u)/com.zlxlabs.aru-node"` on an already loaded LaunchAgent); a node
 restart takes every resource on the device briefly offline, so pick a window with no
 leases. After enabling, `aru device tools --device <device> --resource ios-sim`
-should report `adapter` as `agentdevice`. The agent token must include the resource
-(`<device>:ios-sim`; note `ios-sim` carries no `desktop:`/`browser:` prefix).
+(and `android-emu` / `android-phone` when those targets are configured) should
+report `adapter` as `agentdevice`. The agent token must include each resource
+(`<device>:ios-sim`; note these names carry no `desktop:`/`browser:` prefix).
 
 **Migrating from the rc.12 single-device config**: rc.12 `agentdevice.json` had a
 top-level `udid` and no `targets`. The new version rejects that shape (the error

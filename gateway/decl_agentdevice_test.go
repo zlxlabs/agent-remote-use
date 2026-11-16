@@ -28,23 +28,20 @@ func TestValidateResourceAdaptersSameAdapterMultipleResources(t *testing.T) {
 	}
 }
 
-func TestAgentDeviceDeclarationsAreIOSSimOnly(t *testing.T) {
-	var foundIOS, foundOld bool
+func TestAgentDeviceDeclarationsIncludeAndroidResources(t *testing.T) {
+	found := map[string]bool{}
 	for _, d := range declRegistry {
 		if d.Name != "agentdevice" {
 			continue
 		}
-		if d.Resource == decl.ResourceIOSSim {
-			foundIOS = true
-		}
-		if d.Resource == "agentdevice" {
-			foundOld = true
+		found[d.Resource] = true
+	}
+	for _, name := range []string{decl.ResourceIOSSim, decl.ResourceAndroidEmu, decl.ResourceAndroidPhone} {
+		if !found[name] {
+			t.Fatalf("gateway registry missing %s declaration", name)
 		}
 	}
-	if !foundIOS {
-		t.Fatal("gateway registry missing ios-sim declaration")
-	}
-	if foundOld {
+	if found["agentdevice"] {
 		t.Fatal("gateway registry still declares resource agentdevice")
 	}
 }
