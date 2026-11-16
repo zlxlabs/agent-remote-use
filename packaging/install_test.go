@@ -212,7 +212,7 @@ func newInstallFixture(t *testing.T, badSums, badLockSum bool) installFixture {
 	}
 	writeExecutable(t, fakeBin, "uname", "#!/bin/sh\ncase \"$1\" in -s) printf '%s\\n' Darwin ;; -m) printf '%s\\n' arm64 ;; *) exit 1 ;; esac\n")
 	writeExecutable(t, fakeBin, "shasum", "#!/bin/sh\n[ \"$1\" = -a ] && [ \"$2\" = 256 ] || exit 2\nexec sha256sum \"$3\"\n")
-	writeExecutable(t, fakeBin, "zsh", "#!/bin/sh\n[ \"$2\" = install ] && [ \"$(basename \"$1\")\" = aru-signing.zsh ] || exit 2\nprintf '%s\\n' \"$(basename \"$1\")\" \"$2\" \"$(basename \"$3\")\" \"$(basename \"$4\")\" > \"$HOME/signing-argv\"\nmkdir -p \"$HOME/.aru-signing/bin\"\ncp \"$3\" \"$HOME/.aru-signing/bin/aru-node\"\ncp \"$4\" \"$HOME/.aru-signing/bin/agent-desktop\"\n")
+	writeExecutable(t, fakeBin, "zsh", "#!/bin/sh\n[ \"$2\" = install ] && [ \"$(basename \"$1\")\" = aru-signing.zsh ] || exit 2\nmkdir -p \"$HOME\"\nprintf '%s\\n' \"$(basename \"$1\")\" \"$2\" \"$(basename \"$3\")\" \"$(basename \"$4\")\" > \"$HOME/signing-argv\"\nmkdir -p \"$HOME/.aru-signing/bin\"\ncp \"$3\" \"$HOME/.aru-signing/bin/aru-node\"\ncp \"$4\" \"$HOME/.aru-signing/bin/agent-desktop\"\n")
 	return installFixture{
 		root: root, releaseURL: "file://" + filepath.ToSlash(release),
 		aruBytes: aruBytes, desktopBytes: desktopBytes, fakeBin: fakeBin,
