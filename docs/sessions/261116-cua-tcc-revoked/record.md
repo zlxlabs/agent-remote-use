@@ -1,6 +1,6 @@
 # cua TCC 撮销录制（#147 证据）
 
-设备：mba（macOS 27.2.1 arm64，cua-driver 0.41.2，节点 LaunchAgent）。录制
+设备：一台 Mac 测试节点（macOS 27.2.1 arm64，cua-driver 0.41.2，节点 LaunchAgent）。录制
 经一次性 LaunchAgent 在登录桌面会话执行；SSH 下 `permissions status` 只报
 unknown（deploy-deltas 第 4 条），不入库。本文不写主机名、用户名、home
 绝对路径；引用的字节已把用户 home 路径前缀替换为 `<home>/`。
@@ -86,7 +86,7 @@ unknown（daemon 消失；与 SSH 下同形）——退出码 0：
   （`CleanupSession` → `end_session`），不是健康检查**。对应节点侧
   `node/reclaim_engine.go` 的 cleanupResource 循环把资源加入
   FailedResources；健康检查分支未参与（`--version` 与授权无关，rc 0）。
-- 节点日志无源可用：mba 节点 LaunchAgent 未配 StandardErrorPath，
+- 节点日志无源可用：该节点 LaunchAgent 未配 StandardErrorPath，
   `proto.Log`（stderr）全部进 `/dev/null`，本次链路没有任何节点日志可
   grep。步骤判定依据网关落库的隔离 detail（内容即节点上报的 errMsg）
   加下一行的手工复现。
