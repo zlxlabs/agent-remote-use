@@ -236,8 +236,9 @@ access, install Tailscale on every machine that needs to reach the gateway.
    On Windows, the installer verifies the aru binary against `SHA256SUMS` and the
    agent-desktop archive against its pinned SHA-256; the binaries are unsigned and
    SmartScreen may prompt. On macOS, the node install also installs agent-desktop,
-   verifies its pinned SHA-256, and runs local signing setup once (a system confirmation
-   dialog is shown). Paste the invitation into `aru join`; it reads from stdin, verifies the
+   verifies its pinned SHA-256, and checks local signing setup (a system confirmation
+   dialog appears only if the certificate is not yet trusted). Paste the invitation into
+   `aru join`; it reads from stdin, verifies the
    gateway certificate pin, registers the device, and installs a persistent service.
    On macOS the node LaunchAgent also starts the permission guide: it requests and
    guides Accessibility and Screen Recording once per process start, while `aru join`

@@ -25,12 +25,10 @@ func TestInstallScriptInstallsLockedAssetsAndIsIdempotent(t *testing.T) {
 		}
 		assertFileBytes(t, filepath.Join(binDir, "aru"), fixture.aruBytes)
 		assertFileBytes(t, filepath.Join(binDir, "agent-desktop"), fixture.desktopBytes)
-		// 假 signer 的调用序列即发布边界证据：首装先 setup（恰好一次）再
-		// install；第二次运行只补 install，不重复 setup。
-		wantCalls := make([]string, 0, run+2)
-		wantCalls = append(wantCalls, "setup")
+		// 假 signer 的调用序列即发布边界证据：每次安装都先 setup 再 install。
+		wantCalls := make([]string, 0, (run+1)*2)
 		for i := 0; i <= run; i++ {
-			wantCalls = append(wantCalls, wantInstall)
+			wantCalls = append(wantCalls, "setup", wantInstall)
 		}
 		assertSignerCalls(t, home, wantCalls)
 		wantRequests := make([]string, 0, (run+1)*5)
@@ -209,9 +207,36 @@ func TestInstallScriptSetupFailureKeepsExistingInstall(t *testing.T) {
 	if !strings.Contains(output, "install-signing-setup-failed") {
 		t.Fatalf("missing setup-failure code in output %q", output)
 	}
+	if !strings.Contains(output, "the signing certificate must be trusted from a desktop Terminal session; re-run this installer in Terminal on the Mac and approve the dialog") {
+		t.Fatalf("missing desktop Terminal recovery guidance in output %q", output)
+	}
 	assertFileBytes(t, filepath.Join(binDir, "aru"), oldAru)
 	assertFileBytes(t, filepath.Join(binDir, "agent-desktop"), oldDesktop)
 	assertSignerCalls(t, home, []string{"setup"})
+}
+
+func TestInstallScriptRerunsSetupForExistingSigningFiles(t *testing.T) {
+	fixture := newInstallFixture(t, false, false)
+	binDir := filepath.Join(fixture.root, "install-bin")
+	home := filepath.Join(fixture.root, "home")
+	signingDir := filepath.Join(home, ".aru-signing")
+	if err := os.MkdirAll(signingDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(signingDir, "keychain.pass"), []byte("partial setup passphrase"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(signingDir, "signing.keychain-db"), []byte("partial setup keychain"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	output, err := runInstallScriptResult(fixture, binDir, home)
+	if err != nil {
+		t.Fatalf("installer failed with existing signing files: %v: %s", err, output)
+	}
+	assertSignerCalls(t, home, []string{"setup", "install aru_0.4.0_darwin_arm64 agent-desktop"})
+	assertFileBytes(t, filepath.Join(binDir, "aru"), fixture.aruBytes)
+	assertFileBytes(t, filepath.Join(binDir, "agent-desktop"), fixture.desktopBytes)
 }
 
 // assertCurlRequests 断言假 curl 的完整实际请求序列。
