@@ -1,9 +1,11 @@
 package node
 
 import (
+	"encoding/binary"
 	"fmt"
 	"path/filepath"
 	"strings"
+	"unicode/utf16"
 )
 
 // 本文件生成三平台常驻服务的定义（LaunchAgent plist / 计划任务 XML /
@@ -144,7 +146,7 @@ func WindowsTaskXML(spec ServiceSpec) ([]byte, error) {
 	arguments := fmt.Sprintf(`/c ""%s" node run --config "%s" 1>>"%s" 2>>"%s""`,
 		spec.ArUPath, spec.ConfigPath, outLog, errLog)
 	var b strings.Builder
-	fmt.Fprintf(&b, `<?xml version="1.0" encoding="UTF-8"?>
+	fmt.Fprintf(&b, `<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
   <RegistrationInfo>
     <Description>aru device node (installed by aru join)</Description>
@@ -188,7 +190,13 @@ func WindowsTaskXML(spec ServiceSpec) ([]byte, error) {
   </Actions>
 </Task>
 `, xmlEscape.Replace(arguments))
-	return []byte(b.String()), nil
+	units := utf16.Encode([]rune(b.String()))
+	def := make([]byte, 2+2*len(units))
+	def[0], def[1] = 0xff, 0xfe
+	for i, unit := range units {
+		binary.LittleEndian.PutUint16(def[2+2*i:], unit)
+	}
+	return def, nil
 }
 
 // SystemdUnit 生成 systemd user unit：enable --now 即登录自启（user 实例的

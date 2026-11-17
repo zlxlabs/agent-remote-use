@@ -239,12 +239,37 @@ func installNodeServiceWindows(opts ServiceInstallOptions) (*ServiceInstallResul
 	if err := mkdirNodeLogs(opts.DataDir); err != nil {
 		return nil, err
 	}
-	if err := os.WriteFile(xmlPath, def, 0o600); err != nil {
+	temp, err := os.CreateTemp(opts.DataDir, nodeServiceName+".task-*.xml")
+	if err != nil {
+		return nil, err
+	}
+	tempPath := temp.Name()
+	if _, err := temp.Write(def); err != nil {
+		closeErr := temp.Close()
+		removeErr := os.Remove(tempPath)
+		if closeErr != nil || removeErr != nil {
+			return nil, fmt.Errorf("write temporary task definition: %w (close: %v, remove: %v)", err, closeErr, removeErr)
+		}
+		return nil, err
+	}
+	if err := temp.Close(); err != nil {
+		if removeErr := os.Remove(tempPath); removeErr != nil {
+			return nil, fmt.Errorf("close temporary task definition: %w (remove: %v)", err, removeErr)
+		}
 		return nil, err
 	}
 	runner := opts.runner()
-	if _, err := runner.Run("schtasks", "/Create", "/F", "/TN", nodeServiceName, "/XML", xmlPath); err != nil {
+	if _, err := runner.Run("schtasks", "/Create", "/F", "/TN", nodeServiceName, "/XML", tempPath); err != nil {
+		if removeErr := os.Remove(tempPath); removeErr != nil {
+			return nil, fmt.Errorf("create scheduled task: %w (remove temporary task definition: %v)", err, removeErr)
+		}
 		return nil, fmt.Errorf("create scheduled task: %w", err)
+	}
+	if err := os.Rename(tempPath, xmlPath); err != nil {
+		if removeErr := os.Remove(tempPath); removeErr != nil {
+			return nil, fmt.Errorf("commit scheduled task definition: %w (remove temporary task definition: %v)", err, removeErr)
+		}
+		return nil, fmt.Errorf("commit scheduled task definition: %w", err)
 	}
 	// End 无条件执行：existed 只看数据目录的 XML 文件，说明不了系统里有没有
 	// 同名任务在跑（手工脚本装过同名任务且不写这个 XML）；IgnoreNew 下不
