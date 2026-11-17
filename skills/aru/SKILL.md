@@ -156,7 +156,8 @@ aru evidence "$ARU_LEASE" --out <证据目录>
 | `INVALID_FILE_REF` / `INVALID_FILE_NAME` | 重新用 `file put` 上传并引用 `aru-file:<id>`；文件名不要包含路径分隔符。 |
 | `INVALID_URL` | 改用安全的 `http` 或 `https` 地址；不要尝试回环或链路本地地址。 |
 | `CALL_ID_CONFLICT` | 调用 ID 已绑定另一组参数；为新调用生成新的 ID。 |
-| `RESULT_UNKNOWN` | 不要直接重发；用 `aru call result --id <调用ID>` 查询，并结合设备状态判断。 |
+| `RESULT_UNKNOWN` | 不要直接重发；用 `aru call result --id <调用ID>` 查询，并结合设备状态判断。界面动作（press/fill 等）也可能返回此码：动作可能已派发到设备但结果未确认，先 snapshot 看当前界面再判断。 |
+| `STALE` | 动作肯定没执行：引用的元素 ref 已因界面变化失效；重新 snapshot 拿新 ref 后再决定。 |
 | `TOOL_UNAVAILABLE` / `PERMISSION_MISSING` | 上游工具或设备权限不可用；停止盲目重试，修复环境或联系设备维护者。 |
 | `PARTIAL` | 工具可能已执行但部分产物未送达；先读取返回结果、文件 ID 和证据，再决定如何补取。 |
 

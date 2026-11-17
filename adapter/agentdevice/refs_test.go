@@ -154,8 +154,8 @@ func TestRefIdentityDriftRejectsWithoutAction(t *testing.T) {
 				t.Fatal(err)
 			}
 			_, err := a.Invoke("press", bindParams(t, a, map[string]any{"ref": "@e11"}))
-			if !proto.Is(err, proto.BAD_REQUEST) {
-				t.Fatalf("err=%v want BAD_REQUEST", err)
+			if !proto.Is(err, proto.STALE) {
+				t.Fatalf("err=%v want STALE", err)
 			}
 			if !strings.Contains(err.Error(), "界面已变化") {
 				t.Fatalf("err=%v want 界面已变化", err)
@@ -246,7 +246,7 @@ func TestRefCallerPinSuffixRejected(t *testing.T) {
 	}
 }
 
-func TestRefGenerationMismatchIsBadRequestNoRetry(t *testing.T) {
+func TestRefGenerationMismatchIsStaleNoRetry(t *testing.T) {
 	home := agentdevicefake.Recording(t, pinnedEmuTestdata, "01-snapshot-home", "stdout")
 	again := agentdevicefake.Recording(t, pinnedEmuTestdata, "02-snapshot-home-again", "stdout")
 	mismatch := agentdevicefake.Recording(t, pinnedEmuTestdata, "11-press-pinned-wronggen", "stdout")
@@ -267,11 +267,11 @@ func TestRefGenerationMismatchIsBadRequestNoRetry(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err := a.Invoke("press", bindParams(t, a, map[string]any{"ref": "@e11"}))
-	if !proto.Is(err, proto.BAD_REQUEST) {
-		t.Fatalf("err=%v want BAD_REQUEST", err)
+	if !proto.Is(err, proto.STALE) {
+		t.Fatalf("err=%v want STALE", err)
 	}
-	if !strings.Contains(err.Error(), "ref_generation_mismatch") && !strings.Contains(err.Error(), "COMMAND_FAILED") {
-		t.Fatalf("err=%v want mismatch mapping", err)
+	if !strings.Contains(err.Error(), "COMMAND_FAILED") || !strings.Contains(err.Error(), "界面已变化") {
+		t.Fatalf("err=%v want mismatch mapped to STALE", err)
 	}
 	if calls != 3 {
 		t.Fatalf("calls=%d want 3 (snapshot+internal snapshot+press, no retry)", calls)

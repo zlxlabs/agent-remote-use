@@ -114,9 +114,11 @@ func (a *Adapter) pinRef(session string, params []byte, ref string) (string, err
 	if frame == nil {
 		return "", proto.NewError(proto.BAD_REQUEST, "snapshot the screen before using a ref")
 	}
+	// 漂移（ref 不在最新快照里、身份比对不一致）在本地拒给，动作未派发 →
+	// STALE；与从未 snapshot（BAD_REQUEST）区分开。
 	want, ok := frame.Nodes[id]
 	if !ok {
-		return "", proto.NewError(proto.BAD_REQUEST, "界面已变化，请重新 snapshot")
+		return "", proto.NewError(proto.STALE, "界面已变化，请重新 snapshot")
 	}
 	live, err := a.internalSnapshot(params)
 	if err != nil {
@@ -124,7 +126,7 @@ func (a *Adapter) pinRef(session string, params []byte, ref string) (string, err
 	}
 	got, ok := live.Nodes[id]
 	if !ok || !want.same(got) {
-		return "", proto.NewError(proto.BAD_REQUEST, "界面已变化，请重新 snapshot")
+		return "", proto.NewError(proto.STALE, "界面已变化，请重新 snapshot")
 	}
 	return fmt.Sprintf("@%s~s%d", id, live.Generation), nil
 }
