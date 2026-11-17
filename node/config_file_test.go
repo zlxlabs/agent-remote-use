@@ -121,17 +121,17 @@ func TestMergeNodeConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	gw, pin, dev, tok, bin, err := MergeNodeConfig(loaded, NodeRunFlags{Set: map[string]bool{}})
-	if err != nil || gw != cfg.Gateway || pin != cfg.GatewayPin || dev != cfg.Device || tok != "file-tok" || bin != "" {
-		t.Fatalf("config only: %s %s %s %s bin=%q err=%v", gw, pin, dev, tok, bin, err)
+	gw, pin, dev, tok, bin, allowExec, err := MergeNodeConfig(loaded, NodeRunFlags{Set: map[string]bool{}})
+	if err != nil || gw != cfg.Gateway || pin != cfg.GatewayPin || dev != cfg.Device || tok != "file-tok" || bin != "" || allowExec {
+		t.Fatalf("config only: %s %s %s %s bin=%q allowExec=%t err=%v", gw, pin, dev, tok, bin, allowExec, err)
 	}
 
-	gw, pin, dev, tok, bin, err = MergeNodeConfig(loaded, NodeRunFlags{
+	gw, pin, dev, tok, bin, allowExec, err = MergeNodeConfig(loaded, NodeRunFlags{
 		Gateway: cfg.Gateway, GatewayPin: cfg.GatewayPin, Device: cfg.Device, Token: "file-tok",
 		Set: map[string]bool{"gateway": true, "gateway-pin": true, "device": true, "token": true},
 	})
-	if err != nil || gw != cfg.Gateway || tok != "file-tok" {
-		t.Fatalf("equal flags: %s %s %s %s err=%v", gw, pin, dev, tok, err)
+	if err != nil || gw != cfg.Gateway || tok != "file-tok" || allowExec {
+		t.Fatalf("equal flags: %s %s %s %s allowExec=%t err=%v", gw, pin, dev, tok, allowExec, err)
 	}
 
 	cases := []struct {
@@ -145,10 +145,30 @@ func TestMergeNodeConfig(t *testing.T) {
 		{"token differs", NodeRunFlags{Token: "other-tok", Set: map[string]bool{"token": true}}, "token"},
 	}
 	for _, tc := range cases {
-		_, _, _, _, _, err := MergeNodeConfig(loaded, tc.flags)
+		_, _, _, _, _, _, err := MergeNodeConfig(loaded, tc.flags)
 		if err == nil || !strings.Contains(err.Error(), "conflicts with") || !strings.Contains(err.Error(), "--"+tc.flag) {
 			t.Fatalf("%s: err=%v, want conflict naming --%s", tc.name, err, tc.flag)
 		}
+	}
+}
+
+func TestMergeNodeConfigAllowExec(t *testing.T) {
+	cfg := &NodeConfigFile{Gateway: "https://gw:8443", GatewayPin: "sha256:" + strings.Repeat("ab", 32), Device: "box", AllowExec: true}
+	_, _, _, _, _, allowExec, err := MergeNodeConfig(cfg, NodeRunFlags{Set: map[string]bool{}})
+	if err != nil || !allowExec {
+		t.Fatalf("config allow_exec=true: allowExec=%t err=%v", allowExec, err)
+	}
+	_, _, _, _, _, allowExec, err = MergeNodeConfig(cfg, NodeRunFlags{
+		Set: map[string]bool{"allow-exec": true},
+	})
+	if err == nil || !strings.Contains(err.Error(), "--allow-exec") || !strings.Contains(err.Error(), "conflicts with") {
+		t.Fatalf("explicit false with allow_exec=true: allowExec=%t err=%v, want conflict", allowExec, err)
+	}
+	_, _, _, _, _, allowExec, err = MergeNodeConfig(cfg, NodeRunFlags{
+		AllowExec: true, Set: map[string]bool{"allow-exec": true},
+	})
+	if err != nil || !allowExec {
+		t.Fatalf("equal explicit allow-exec: allowExec=%t err=%v", allowExec, err)
 	}
 }
 
@@ -192,19 +212,19 @@ func TestNodeConfigDesktopBinRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, _, _, _, bin, err := MergeNodeConfig(loaded2, NodeRunFlags{
+	_, _, _, _, bin, _, err := MergeNodeConfig(loaded2, NodeRunFlags{
 		DesktopBin: "/opt/aru/agent-desktop", Set: map[string]bool{"desktop-bin": true},
 	})
 	if err != nil || bin != "/opt/aru/agent-desktop" {
 		t.Fatalf("equal desktop-bin: bin=%q err=%v", bin, err)
 	}
-	_, _, _, _, _, err = MergeNodeConfig(loaded2, NodeRunFlags{
+	_, _, _, _, _, _, err = MergeNodeConfig(loaded2, NodeRunFlags{
 		DesktopBin: "/other/agent-desktop", Set: map[string]bool{"desktop-bin": true},
 	})
 	if err == nil || !strings.Contains(err.Error(), "--desktop-bin") {
 		t.Fatalf("err = %v, want --desktop-bin conflict", err)
 	}
-	_, _, _, _, bin, err = MergeNodeConfig(loaded2, NodeRunFlags{Set: map[string]bool{}})
+	_, _, _, _, bin, _, err = MergeNodeConfig(loaded2, NodeRunFlags{Set: map[string]bool{}})
 	if err != nil || bin != "/opt/aru/agent-desktop" {
 		t.Fatalf("config-only desktop-bin: bin=%q err=%v", bin, err)
 	}
@@ -234,6 +254,21 @@ func TestNodeTokenPlaintextBytesUnchanged(t *testing.T) {
 	}
 	if _, err := ReadNodeToken(&NodeConfigFile{TokenFile: cipherPath}); err == nil || !strings.Contains(err.Error(), "only be read by the Windows user") {
 		t.Fatalf("dpapi payload on non-windows: err = %v, want explicit error", err)
+	}
+}
+
+func TestNodeConfigMissingAllowExecDefaultsFalse(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "node.json")
+	legacy := []byte(`{"gateway":"https://gw:8443","gateway_pin":"sha256:` + strings.Repeat("ab", 32) + `","device":"box","token_file":"node.token"}`)
+	if err := os.WriteFile(path, legacy, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := ReadNodeConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.AllowExec {
+		t.Fatalf("legacy config allow_exec = %t, want false", cfg.AllowExec)
 	}
 }
 

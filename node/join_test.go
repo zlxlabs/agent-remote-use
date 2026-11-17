@@ -150,7 +150,7 @@ func TestJoinRedeemCollectAcrossAddrsWritesFiles(t *testing.T) {
 		PairingID: "p_unit1", Secret: "sec-unit",
 		DeviceName: "u1", Offered: []string{"echo"},
 		DataDir: dir, PollInterval: time.Millisecond, PollDeadline: 10 * time.Second,
-		Out: &out, NoService: true,
+		Out: &out, NoService: true, AllowExec: true,
 	}
 	res, err := Join(opts)
 	if err != nil {
@@ -209,8 +209,11 @@ func TestJoinRedeemCollectAcrossAddrsWritesFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	if cfg.Gateway != realURL || cfg.GatewayPin != realPin || cfg.Device != "dev-9" ||
-		cfg.TokenFile != filepath.Join(dir, NodeTokenFilename) || fmt.Sprint(cfg.Resources) != "[echo]" {
+		cfg.TokenFile != filepath.Join(dir, NodeTokenFilename) || fmt.Sprint(cfg.Resources) != "[echo]" || !cfg.AllowExec {
 		t.Fatalf("node.json = %s", raw)
+	}
+	if !strings.Contains(string(raw), "\"allow_exec\": true") {
+		t.Fatalf("node.json bytes missing allow_exec=true: %s", raw)
 	}
 	tokb, err := os.ReadFile(filepath.Join(dir, NodeTokenFilename))
 	if err != nil || strings.TrimSpace(string(tokb)) != "tok-9" {

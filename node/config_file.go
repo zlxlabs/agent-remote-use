@@ -13,6 +13,7 @@ import (
 // （0600）；Resources 是 join 兑换时上报的资源，--config 模式按它启用适配器。
 // DesktopBin 是 join 在 aru 同目录找到的 agent-desktop 绝对路径（omitempty：
 // 无 desktop 时与 M1 配置字节兼容），--config 模式据此启用 desktop 适配器。
+// AllowExec 是设备端对 exec 适配器的显式同意；旧配置缺少此键时零值为 false。
 type NodeConfigFile struct {
 	Gateway    string   `json:"gateway"`
 	GatewayPin string   `json:"gateway_pin"`
@@ -20,6 +21,7 @@ type NodeConfigFile struct {
 	TokenFile  string   `json:"token_file"`
 	Resources  []string `json:"resources,omitempty"`
 	DesktopBin string   `json:"desktop_bin,omitempty"`
+	AllowExec  bool     `json:"allow_exec,omitempty"`
 }
 
 const (
@@ -118,44 +120,49 @@ type NodeRunFlags struct {
 	Device     string
 	Token      string
 	DesktopBin string
+	AllowExec  bool
 	Set        map[string]bool
 }
 
 // MergeNodeConfig 把 --config 与显式标志合并成生效值：显式标志与配置同在时
 // 必须值相等，否则报错（不静默覆盖）；标志缺失时用配置值；配置缺 TokenFile
 // 时 token 返回空串，由调用方走原有必填校验。desktop-bin 例外：配置缺
-// desktop_bin（M1 旧配置）时显式标志放行不冲突——旧配置不阻止手动指定。
-func MergeNodeConfig(cfg *NodeConfigFile, flags NodeRunFlags) (gateway, pin, device, token, desktopBin string, err error) {
+// desktop_bin（M1 旧配置）时显式标志放行不冲突——旧配置不阻止手动指定；
+// allow_exec 则由配置决定，显式标志与配置值不同时报冲突。
+func MergeNodeConfig(cfg *NodeConfigFile, flags NodeRunFlags) (gateway, pin, device, token, desktopBin string, allowExec bool, err error) {
 	gateway, pin, device = cfg.Gateway, cfg.GatewayPin, cfg.Device
-	desktopBin = cfg.DesktopBin
+	desktopBin, allowExec = cfg.DesktopBin, cfg.AllowExec
 	if cfg.TokenFile != "" {
 		token, err = ReadNodeToken(cfg)
 		if err != nil {
-			return "", "", "", "", "", err
+			return "", "", "", "", "", false, err
 		}
 	}
 	conflict := func(flag, given, want string) error {
 		return fmt.Errorf("--%s %q conflicts with --config value %q; pass only one, or make them equal", flag, given, want)
 	}
 	if flags.Set["gateway"] && flags.Gateway != cfg.Gateway {
-		return "", "", "", "", "", conflict("gateway", flags.Gateway, cfg.Gateway)
+		return "", "", "", "", "", false, conflict("gateway", flags.Gateway, cfg.Gateway)
 	}
 	if flags.Set["gateway-pin"] && flags.GatewayPin != cfg.GatewayPin {
-		return "", "", "", "", "", conflict("gateway-pin", flags.GatewayPin, cfg.GatewayPin)
+		return "", "", "", "", "", false, conflict("gateway-pin", flags.GatewayPin, cfg.GatewayPin)
 	}
 	if flags.Set["device"] && flags.Device != cfg.Device {
-		return "", "", "", "", "", conflict("device", flags.Device, cfg.Device)
+		return "", "", "", "", "", false, conflict("device", flags.Device, cfg.Device)
 	}
 	if token != "" && flags.Set["token"] && flags.Token != token {
-		return "", "", "", "", "", conflict("token", flags.Token, token)
+		return "", "", "", "", "", false, conflict("token", flags.Token, token)
+	}
+	if flags.Set["allow-exec"] && flags.AllowExec != cfg.AllowExec {
+		return "", "", "", "", "", false, conflict("allow-exec", fmt.Sprint(flags.AllowExec), fmt.Sprint(cfg.AllowExec))
 	}
 	if flags.Set["desktop-bin"] && flags.DesktopBin != "" {
 		if cfg.DesktopBin != "" && flags.DesktopBin != cfg.DesktopBin {
-			return "", "", "", "", "", conflict("desktop-bin", flags.DesktopBin, cfg.DesktopBin)
+			return "", "", "", "", "", false, conflict("desktop-bin", flags.DesktopBin, cfg.DesktopBin)
 		}
 		desktopBin = flags.DesktopBin
 	}
-	return gateway, pin, device, token, desktopBin, nil
+	return gateway, pin, device, token, desktopBin, allowExec, nil
 }
 
 // DefaultNodeDataDir 返回设备端节点数据目录缺省值：macOS
