@@ -14,9 +14,13 @@ func init() {
 		Params: []Param{
 			{Name: "grant_token_id", Flag: "grant-token-id", Required: true, Schema: "string", Help: "agent token id that will receive the device grants"},
 			{Name: "ttl_seconds", Flag: "ttl-seconds", Schema: "string", Help: "redeem deadline in seconds, default 600"},
+			{Name: "replace_device", Flag: "replace-device", Schema: "string", Help: "explicitly replace credentials for an existing device"},
 		},
 		Run: func(env *Env, args map[string]string) error {
 			body := map[string]any{"grant_token_id": args["grant_token_id"]}
+			if args["replace_device"] != "" {
+				body["replace_device"] = args["replace_device"]
+			}
 			if args["ttl_seconds"] != "" {
 				n, err := strconv.Atoi(args["ttl_seconds"])
 				if err != nil {
@@ -51,7 +55,7 @@ func init() {
 		Summary: "Approve a pending pairing and grant selected resources.",
 		Params: []Param{
 			{Name: "pairing_id", Flag: "pairing-id", Required: true, Schema: "string", Help: "pairing id"},
-			{Name: "resources", Flag: "resources", Required: true, Schema: "string", Help: "approved resources, comma-separated (subset of offered, no exec)"},
+			{Name: "resources", Flag: "resources", Schema: "string", Help: "approved resources, comma-separated (subset of offered, no exec); empty only for replacement"},
 		},
 		Run: func(env *Env, args map[string]string) error {
 			var out map[string]any

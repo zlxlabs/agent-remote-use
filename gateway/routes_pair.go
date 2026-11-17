@@ -27,8 +27,9 @@ func pairRoutes() []route {
 
 func handlePairingCreate(g *Gateway, _ *identity, w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		GrantTokenID string `json:"grant_token_id"`
-		TTLSeconds   int    `json:"ttl_seconds"`
+		GrantTokenID  string `json:"grant_token_id"`
+		TTLSeconds    int    `json:"ttl_seconds"`
+		ReplaceDevice string `json:"replace_device"`
 	}
 	if err := readJSON(r, &req); err != nil {
 		writeErr(w, err)
@@ -38,7 +39,7 @@ func handlePairingCreate(g *Gateway, _ *identity, w http.ResponseWriter, r *http
 		writeErr(w, proto.NewError(proto.BAD_REQUEST, "grant_token_id required"))
 		return
 	}
-	id, secret, expiresAt, err := g.createPairing(req.GrantTokenID, req.TTLSeconds)
+	id, secret, expiresAt, err := g.createPairingWithReplace(req.GrantTokenID, req.TTLSeconds, req.ReplaceDevice)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -68,12 +69,17 @@ func handlePairingApprove(g *Gateway, _ *identity, w http.ResponseWriter, r *htt
 		writeErr(w, err)
 		return
 	}
-	device, err := g.approvePairing(req.PairingID, req.Resources)
+	device, replaced, diff, err := g.approvePairingDetailed(req.PairingID, req.Resources)
 	if err != nil {
 		writeErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"state": pairingApproved, "device": device})
+	out := map[string]any{"state": pairingApproved, "device": device}
+	if replaced {
+		out["replace"] = true
+		out["grant_diff"] = diff
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 func handlePairingReject(g *Gateway, _ *identity, w http.ResponseWriter, r *http.Request) {
