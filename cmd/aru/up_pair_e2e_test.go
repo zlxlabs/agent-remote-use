@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"testing"
@@ -235,6 +236,9 @@ func TestE2EUpIdempotentAndPairNonTTY(t *testing.T) {
 		t.Fatalf("up config gateway=%q, want HTTPS", config.Gateway)
 	}
 
+	if version != "dev" {
+		t.Fatalf("aru test binary version=%q, want dev", version)
+	}
 	pairCmd := exec.Command(aruBin, "pair", "--data-dir", dataDir)
 	pairCmd.Env = baseEnv
 	pairCmd.Stdin = bytes.NewReader(nil) // subprocess stdin is a pipe, never a TTY.
@@ -275,34 +279,67 @@ func TestE2EUpIdempotentAndPairNonTTY(t *testing.T) {
 	case <-time.After(15 * time.Second):
 		t.Fatal("pair did not print invitation")
 	}
+	if got := pairOutput.String(); got != inviteLine+"\n" {
+		t.Fatalf("pair stdout before a device joins = %q, want exactly the invite line", got)
+	}
+	const devHint = "dev 构建，请按 README 安装同一版本\n"
+	previousInviteRelease := client.InviteRelease
+	t.Cleanup(func() { client.InviteRelease = previousInviteRelease })
 	client.InviteRelease = version
 	invite, err := client.DecodeInvite(inviteLine)
 	if err != nil {
 		t.Fatalf("pair output is not a valid invite: %v", err)
 	}
-	versionOutput, err := exec.Command(aruBin, "version").Output()
-	if err != nil {
-		t.Fatal(err)
-	}
-	wantRelease := strings.Fields(string(versionOutput))[1]
-	if invite.Release != wantRelease {
-		t.Fatalf("invite release=%q, aru version=%q", invite.Release, wantRelease)
+	if invite.Release != "dev" {
+		t.Fatalf("invite release=%q, want dev test-binary version", invite.Release)
 	}
 
 	sessionKey := "session-key-for-pair-e2e"
-	postPinnedJSON(t, config.Gateway, config.GatewayPin, "/v1/pair/redeem", map[string]any{
-		"pairing_id": invite.PairingID, "secret": invite.Secret, "session_key": sessionKey,
-		"device_name": "pair-e2e-device", "platform": "test", "offered_resources": []string{"echo"},
+	nodeDir := filepath.Join(t.TempDir(), "node")
+	joinCmd := exec.Command(aruBin, "join", "--no-service", "--data-dir", nodeDir, "--device-name", "pair-e2e-device")
+	joinCmd.Env = baseEnv
+	joinCmd.Stdin = strings.NewReader(inviteLine + "\n")
+	joinReader, err := joinCmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var joinErr bytes.Buffer
+	joinCmd.Stderr = &joinErr
+	joinCmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := joinCmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if joinCmd.Process != nil {
+			_ = syscall.Kill(-joinCmd.Process.Pid, syscall.SIGKILL)
+			_, _ = joinCmd.Process.Wait()
+		}
 	})
+	joinLines := make(chan string, 16)
+	var joinOutput bytes.Buffer
+	go func() {
+		scanner := bufio.NewScanner(joinReader)
+		for scanner.Scan() {
+			line := scanner.Text()
+			joinOutput.WriteString(line + "\n")
+			joinLines <- line
+		}
+		close(joinLines)
+	}()
+	waitPairOutput(t, joinLines, "兑换成功")
 	for range lines {
 	}
 	if err := pairCmd.Wait(); err != nil {
 		t.Fatalf("pair returned error: %v; stderr=%s; stdout=%s", err, pairErr.String(), pairOutput.String())
 	}
 	allPairOutput := pairOutput.String()
-	if strings.Count(allPairOutput, "aru1:") != 1 || !strings.Contains(allPairOutput, "pair-e2e-device") || !strings.Contains(allPairOutput, "test") ||
-		!strings.Contains(allPairOutput, "echo") || !strings.Contains(allPairOutput, "aru admin pairing approve") || strings.Contains(allPairOutput, agentToken) {
-		t.Fatalf("non-TTY pair must print invite once, pairing details and manual approval command: %s", allPairOutput)
+	if strings.Count(allPairOutput, "aru1:") != 1 || !strings.Contains(allPairOutput, "pair-e2e-device") || !strings.Contains(allPairOutput, "平台 "+runtime.GOOS) ||
+		!strings.Contains(allPairOutput, "echo") || !strings.Contains(allPairOutput, "aru admin pairing approve") || strings.Contains(allPairOutput, agentToken) ||
+		strings.Contains(allPairOutput, "releases/download/") {
+		t.Fatalf("non-TTY pair must print invite once, pairing details and manual approval command without install hints: %s", allPairOutput)
+	}
+	if pairErr.String() != devHint {
+		t.Fatalf("pair stderr changed after invitation redemption: %q, want %q", pairErr.String(), devHint)
 	}
 
 	adminTokenBytes, err := os.ReadFile(filepath.Join(dataDir, "admin.token"))
@@ -315,25 +352,30 @@ func TestE2EUpIdempotentAndPairNonTTY(t *testing.T) {
 	}
 	runARUWithEnv(t, baseEnv, "admin", "pairing", "approve", "--pairing-id", invite.PairingID,
 		"--resources", "echo", "--gateway", config.Gateway, "--gateway-pin", config.GatewayPin, "--token", adminToken)
-	var collected struct {
-		State     string `json:"state"`
-		Device    string `json:"device"`
-		NodeToken string `json:"node_token"`
+	for range joinLines {
 	}
-	postPinnedJSON(t, config.Gateway, config.GatewayPin, "/v1/pair/collect", map[string]string{
-		"pairing_id": invite.PairingID, "session_key": sessionKey,
-	}, &collected)
-	if collected.State != "approved" || collected.Device != "pair-e2e-device" || collected.NodeToken == "" {
-		t.Fatalf("collect result=%+v", collected)
+	if err := joinCmd.Wait(); err != nil {
+		t.Fatalf("aru join failed: %v; stderr=%s; stdout=%s", err, joinErr.String(), joinOutput.String())
+	}
+	if !strings.Contains(joinOutput.String(), "aru node run --config") {
+		t.Fatalf("aru join did not finish in no-service mode: %s", joinOutput.String())
+	}
+	nodeTokenBytes, err := os.ReadFile(filepath.Join(nodeDir, "node.token"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	nodeToken := strings.TrimSpace(string(nodeTokenBytes))
+	if nodeToken == "" {
+		t.Fatal("aru join wrote an empty node token")
 	}
 
 	nodeProc := exec.Command(aruBin, "node", "run", "--gateway", config.Gateway, "--gateway-pin", config.GatewayPin,
-		"--token", collected.NodeToken, "--device", collected.Device, "--enable-echo", "--data-dir", t.TempDir())
+		"--token", nodeToken, "--device", "pair-e2e-device", "--enable-echo", "--data-dir", t.TempDir())
 	nodeProc.Env = baseEnv
 	startAndWait(t, nodeProc, "connected boot_id=")
 	waitDeviceOnlineWithPin(t, config.Gateway, config.GatewayPin, adminToken)
 	agentEnv := cleanARUEnv(baseEnv)
-	leaseRaw := runARUWithEnv(t, agentEnv, "lease", "acquire", "--device", collected.Device, "--resource", "echo")
+	leaseRaw := runARUWithEnv(t, agentEnv, "lease", "acquire", "--device", "pair-e2e-device", "--resource", "echo")
 	var lease struct {
 		LeaseID string `json:"lease_id"`
 	}
