@@ -229,4 +229,3 @@ func (g *Gateway) testAlert(ctx context.Context) error {
 	}
 	return g.sendAlert(ctx, "-", "-", "aru 告警通道测试消息")
 }
-
