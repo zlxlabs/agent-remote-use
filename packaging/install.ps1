@@ -1,4 +1,5 @@
 $ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
 
 if ($args.Count -ne 0) {
     throw 'This installer takes no arguments.'
