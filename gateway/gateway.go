@@ -231,9 +231,12 @@ func Init(dataDir string) (string, error) {
 	return plain, nil
 }
 
-func Run(listens []string, dataDir string, storageLimit int64, tlsEnabled bool) error {
-	if len(listens) == 0 || dataDir == "" {
-		return proto.NewError(proto.BAD_REQUEST, "gateway run requires --listen and --data-dir")
+// Run 起网关并阻塞到第一个 serve 错误返回。listens 是普通监听地址
+// （tlsEnabled 时整体走 --tls 旧行为：全部包 TLS）；tlsListens 是迁移期
+// HTTP/HTTPS 并存用的地址，一律包 TLS，复用同一 <data-dir>/tls/ 身份（#238）。
+func Run(listens, tlsListens []string, dataDir string, storageLimit int64, tlsEnabled bool) error {
+	if len(listens) == 0 && len(tlsListens) == 0 || dataDir == "" {
+		return proto.NewError(proto.BAD_REQUEST, "gateway run requires --listen or --listen-tls, and --data-dir")
 	}
 	g, err := Open(dataDir, lease.SystemClock{})
 	if err != nil {
@@ -249,27 +252,41 @@ func Run(listens []string, dataDir string, storageLimit int64, tlsEnabled bool) 
 			_ = ln.Close()
 		}
 	}
-	for _, address := range listens {
+	start := func(address string, useTLS bool) (net.Listener, error) {
 		ln, err := net.Listen("tcp", address)
 		if err != nil {
-			closeListeners()
-			return err
+			return nil, err
 		}
-		if tlsEnabled {
+		if useTLS {
 			rawListener := ln
 			var pin string
 			ln, pin, err = tlsListener(ln, dataDir)
 			if err != nil {
 				_ = rawListener.Close()
-				closeListeners()
-				return err
+				return nil, err
 			}
 			// pin 是公钥指纹非机密，打进启动日志方便复制到客户端 --gateway-pin。
 			proto.Log("-", "-", "-", "tls pin="+pin)
 		}
-		listeners = append(listeners, ln)
 		// 日志格式保持 "listening on <addr>"：现有 e2e 以它为就绪信号并截取地址。
 		proto.Log("-", "-", "-", "listening on "+ln.Addr().String())
+		return ln, nil
+	}
+	for _, address := range listens {
+		ln, err := start(address, tlsEnabled)
+		if err != nil {
+			closeListeners()
+			return err
+		}
+		listeners = append(listeners, ln)
+	}
+	for _, address := range tlsListens {
+		ln, err := start(address, true)
+		if err != nil {
+			closeListeners()
+			return err
+		}
+		listeners = append(listeners, ln)
 	}
 	if g.alertURL == "" {
 		proto.Log("-", "-", "-", "alert-disabled")
