@@ -34,7 +34,8 @@ The project is in an alpha, pre-release state; there are no stable releases yet.
   default: it requires both the node's `--allow-exec` flag and the
   agent token's `exec` capability.
 - Per-resource reclaim with draining and quarantined states, health
-  checks, and admin recovery via `aru admin device clear`.
+  checks, admin recovery via `aru admin device clear`, and optional
+  Enterprise WeChat alerts for sustained quarantines with `aru admin alert test`.
 - Deployment assets: Linux systemd gateway unit, Docker compose
   example, release binaries for six OS/arch platforms with
   `SHA256SUMS`, Windows and macOS node install scripts, and an agent
