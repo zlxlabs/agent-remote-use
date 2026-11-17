@@ -253,8 +253,11 @@ func startOnboardingProcess(t *testing.T, cmd *exec.Cmd) *onboardingProcess {
 	go func() { defer readers.Done(); p.scanStdout(out) }()
 	go func() { defer readers.Done(); p.copyStderr(errOut) }()
 	go func() {
-		p.err = cmd.Wait()
+		// Read every pipe to EOF before Wait: Wait closes the pipes, and
+		// closing them before the readers finish silently drops output
+		// (#181: empty output after a non-zero exit).
 		readers.Wait()
+		p.err = cmd.Wait()
 		close(p.done)
 	}()
 	t.Cleanup(func() {
