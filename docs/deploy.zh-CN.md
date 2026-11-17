@@ -226,11 +226,11 @@ install -m 0600 com.zlxlabs.aru-node.plist "$HOME/Library/LaunchAgents/com.zlxla
 ```sh
 launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.zlxlabs.aru-node.plist"
 zsh aru-signing.zsh request   # 第一次弹辅助功能
-# 在系统设置里授权 aru-node 和 agent-desktop 后，再运行一次（第二次弹屏幕录制）
+# 在系统设置里给 aru-node 授权后，再运行一次（第二次弹屏幕录制）
 zsh aru-signing.zsh request
 ```
 
-LaunchAgent 必须启动 `aru-node.zsh`，由脚本 `exec aru node`；`exec` 之后 TCC responsible 是 `aru-node`。不要从终端调用 `aru node request-permissions`，终端会变成 responsible。授权对象是 `aru-node` 和 `agent-desktop` 两个。可在同一桌面登录会话运行顶层 `aru doctor` 辅助诊断；`aru node doctor` 仍可直接检查节点。SSH 下的权限检查结果不算。若需要执行命令，在 plist 的 `EnvironmentVariables` 增加 `ARU_ALLOW_EXEC`=`1`；默认关闭。
+LaunchAgent 必须启动 `aru-node.zsh`，由脚本 `exec aru node`；`exec` 之后 TCC responsible 是 `aru-node`。不要从终端调用 `aru node request-permissions`，终端会变成 responsible。授权对象是 `aru-node` 本体（TCC responsible 进程），`agent-desktop` 作为其子进程沿用该授权。可在同一桌面登录会话运行顶层 `aru doctor` 辅助诊断；`aru node doctor` 仍可直接检查节点。SSH 下的权限检查结果不算。若需要执行命令，在 plist 的 `EnvironmentVariables` 增加 `ARU_ALLOW_EXEC`=`1`；默认关闭。
 
 ### 免人工提权
 
@@ -621,7 +621,7 @@ printf '%s\n' \
 
 - 设备为 `offline`：确认用户桌面已登录、节点进程仍运行、网关地址可达；节点不要放进 Session 0。macOS 必须从 LaunchAgent 链路检查权限。
 - `version_mismatch`：网关、节点、客户端必须是同一 Release；不要只替换一端。
-- `permission_missing`（Mac）：授权要给当前的 `aru-node` 和 `agent-desktop`。开关显示开着也可能无效——授权绑的是签名身份，ad-hoc 换二进制即失效。`ax_error=-25211` 表示授权对不上当前程序，先签名后授权，或在隐私列表里删除旧项再授权。软链可以（TCC 看真实路径）；SSH 下的检查不能证明 LaunchAgent 有权限。Windows 未签名程序可能被 SmartScreen 阻止。
+- `permission_missing`（Mac）：授权要给当前的 `aru-node` 本体（`agent-desktop` 作为其子进程沿用该授权）。开关显示开着也可能无效——授权绑的是签名身份，ad-hoc 换二进制即失效。`ax_error=-25211` 表示授权对不上当前程序，先签名后授权，或在隐私列表里删除旧项再授权。软链可以（TCC 看真实路径）；SSH 下的检查不能证明 LaunchAgent 有权限。Windows 未签名程序可能被 SmartScreen 阻止。
 - Mac 上 `exec` 卡住或超时：可能是 macOS 隐私授权弹窗。用 `desktop:cua`（不是 `desktop:agent-desktop`）取得 `UserNotificationCenter` 的 PID，向 `list_windows` 传 `pid`，再调用 `get_window_state` 并传 `tree_format: "elements"`。仅当弹窗由本任务触发时，点击 label 为「允许」或 `Allow` 的 `AXButton`；点击结果可能是 `effect: unverifiable`，需重新读取并确认窗口消失、原命令已返回。`desktop:agent-desktop` 的 `list-windows` 列不出这类弹窗。
 - Windows 设备会话仍正常但突然报 `locked`：可能是 UAC 提示挂在安全桌面上。Agent 看不到也点不到，屏幕抓取也可能失败；需要人到设备上应答。按上文配置免人工提权可避免后续提示。
 - 设备资源被隔离：`aru admin device clear --help` 后执行 `aru admin device clear --name <device>`；设备隔离恢复需此命令。返回 `pending` 表示异步清理尚未完成，之后再查 `aru status`。浏览器资源隔离时桌面也可能暂不可申请（反例 26），不能据此判断桌面本身损坏。
