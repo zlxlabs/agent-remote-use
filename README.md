@@ -211,11 +211,10 @@ connection is pinned to that identity.
 
    `aru up --run` prepares the gateway data directory (admin token, agent token,
    TLS identity), prints the `listening on …` lines (default port 8443), and serves
-   HTTPS in the foreground. Keep this terminal open. If the installer reports
-   `run setup first` (first Mac install), fetch `aru-signing.zsh` from the Release
-   attachments and run `zsh aru-signing.zsh setup` once (a system confirm dialog
-   trusts the local self-signed certificate), then rerun the install command.
-   Closing the Mac lid suspends the gateway; leases that pass their expiry during
+   HTTPS in the foreground. Keep this terminal open. On a Mac, the first install
+   automatically runs the local signing setup once (a system confirm dialog
+   trusts the local self-signed certificate) before installing. Closing the Mac
+   lid suspends the gateway; leases that pass their expiry during
    sleep are lost.
 
 2. **Control machine: create the invitation** — in a second terminal:
@@ -240,9 +239,9 @@ connection is pinned to that identity.
    ```
 
    macOS: run the same `curl … | sh` install command as in step 1, then `aru join`.
-   Paste the invite string and end input with Ctrl-D (Windows: Ctrl-Z then Enter):
-   `aru join` reads it from stdin, so the secret never lands in argv or shell
-   history. Join verifies the gateway certificate fingerprint first, registers the
+   Paste the invite string and press Enter — in a terminal, `aru join` prompts and
+   reads one line (piped input works too), so the secret never lands in argv or
+   shell history. Join verifies the gateway certificate fingerprint first, registers the
    device, and installs a persistent node service (macOS LaunchAgent / Windows
    scheduled task / Linux systemd user unit). The service definition contains only
    file paths — no tokens, no gateway address, no pin.

@@ -82,6 +82,19 @@ if [ "$release_os" = darwin ]; then
 	curl -fsSL "$release_url/aru-signing.zsh" -o "$tmp_dir/aru-signing.zsh"
 fi
 
+if [ "$release_os" = darwin ]; then
+	# Mac 首装自动签名 setup（U1）：以 aru-signing.zsh 自身的判据（keychain.pass
+	# 与 signing.keychain-db 存在）判断是否已 setup；未 setup 时先跑一次 setup
+	#（弹一次系统确认框），setup 失败则整体失败且不动已有安装。
+	if [ ! -f "$HOME/.aru-signing/keychain.pass" ] || [ ! -f "$HOME/.aru-signing/signing.keychain-db" ]; then
+		printf '%s\n' 'Setting up local code signing (a system confirm dialog will appear to trust the self-signed certificate).'
+		zsh "$tmp_dir/aru-signing.zsh" setup || {
+			printf '%s\n' 'install-signing-setup-failed: signing setup failed; existing installation left unchanged' >&2
+			exit 1
+		}
+	fi
+fi
+
 mkdir -p "$install_dir"
 install_stage="$install_dir/.aru-install.$$"
 mkdir "$install_stage"
