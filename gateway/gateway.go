@@ -184,11 +184,6 @@ func Open(dataDir string, clock lease.Clock) (*Gateway, error) {
 	g.recoverLeases()
 	g.startHeartbeat()
 	g.startSweeper()
-	if g.alertURL == "" {
-		proto.Log("-", "-", "-", "alert-disabled")
-	} else {
-		g.startAlertScanner()
-	}
 	return g, nil
 }
 
@@ -275,6 +270,11 @@ func Run(listens []string, dataDir string, storageLimit int64, tlsEnabled bool) 
 		listeners = append(listeners, ln)
 		// 日志格式保持 "listening on <addr>"：现有 e2e 以它为就绪信号并截取地址。
 		proto.Log("-", "-", "-", "listening on "+ln.Addr().String())
+	}
+	if g.alertURL == "" {
+		proto.Log("-", "-", "-", "alert-disabled")
+	} else {
+		g.startAlertScanner()
 	}
 	serveErr := make(chan error, len(listeners))
 	var wg sync.WaitGroup

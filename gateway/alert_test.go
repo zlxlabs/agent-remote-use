@@ -219,8 +219,24 @@ func TestAlertWebhookConfigurationDisabledAndInvalid(t *testing.T) {
 	if g.alertStop != nil || g.alertURL != "" {
 		t.Fatalf("disabled alert scanner state: stop=%v url configured=%t", g.alertStop, g.alertURL != "")
 	}
-	if !strings.Contains(logs.String(), "alert-disabled") {
-		t.Fatalf("missing alert-disabled log: %s", logs.String())
+	if strings.Contains(logs.String(), "alert-disabled") {
+		t.Fatalf("Open-only path logged alert-disabled: %s", logs.String())
+	}
+
+	t.Setenv("ARU_ALERT_WEBHOOK_URL", alertWebhookSentinel)
+	var configuredLogs bytes.Buffer
+	log.SetOutput(&configuredLogs)
+	configured, err := Open(t.TempDir(), nil)
+	log.SetOutput(oldOutput)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer configured.Close()
+	if configured.alertStop != nil || configured.alertURL == "" {
+		t.Fatalf("configured Open-only alert state: stop=%v url configured=%t", configured.alertStop, configured.alertURL != "")
+	}
+	if strings.Contains(configuredLogs.String(), "alert-disabled") {
+		t.Fatalf("configured Open-only path logged alert-disabled: %s", configuredLogs.String())
 	}
 
 	for _, invalid := range []string{"not a url", "http://wecom.example.invalid/hook", "https://user@wecom.example.invalid/hook"} {
