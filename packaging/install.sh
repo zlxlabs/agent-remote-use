@@ -6,6 +6,12 @@ if [ "$#" -ne 0 ]; then
 	exit 2
 fi
 
+role=${ARU_ROLE-node}
+case "$role" in
+	node|control) ;;
+	*) printf 'install-unsupported-role: %s\n' "$role" >&2; exit 2 ;;
+esac
+
 release_url=${ARU_RELEASE_URL:-https://github.com/zlxlabs/agent-remote-use/releases/latest/download}
 release_url=${release_url%/}
 install_dir=${ARU_INSTALL_DIR:-"$HOME/.local/bin"}
@@ -66,7 +72,7 @@ actual=$(checksum "$tmp_dir/$aru_asset")
 	exit 1
 }
 
-if [ "$release_os" = darwin ]; then
+if [ "$release_os" = darwin ] && [ "$role" = node ]; then
 	curl -fsSL "$upstream_url" -o "$tmp_dir/agent-desktop.tar.gz"
 	actual=$(checksum "$tmp_dir/agent-desktop.tar.gz")
 	[ "$actual" = "$upstream_sha" ] || {
@@ -82,7 +88,7 @@ if [ "$release_os" = darwin ]; then
 	curl -fsSL "$release_url/aru-signing.zsh" -o "$tmp_dir/aru-signing.zsh"
 fi
 
-if [ "$release_os" = darwin ]; then
+if [ "$release_os" = darwin ] && [ "$role" = node ]; then
 	# Mac 首装自动签名 setup（U1）：以 aru-signing.zsh 自身的判据（keychain.pass
 	# 与 signing.keychain-db 存在）判断是否已 setup；未 setup 时先跑一次 setup
 	#（弹一次系统确认框），setup 失败则整体失败且不动已有安装。
@@ -98,7 +104,7 @@ fi
 mkdir -p "$install_dir"
 install_stage="$install_dir/.aru-install.$$"
 mkdir "$install_stage"
-if [ "$release_os" = darwin ]; then
+if [ "$release_os" = darwin ] && [ "$role" = node ]; then
 	zsh "$tmp_dir/aru-signing.zsh" install "$tmp_dir/$aru_asset" "$tmp_dir/desktop/$upstream_binary"
 	cp "$HOME/.aru-signing/bin/aru-node" "$install_stage/aru"
 	cp "$HOME/.aru-signing/bin/agent-desktop" "$install_stage/agent-desktop"
@@ -106,7 +112,11 @@ else
 	cp "$tmp_dir/$aru_asset" "$install_stage/aru"
 fi
 chmod 0755 "$install_stage/aru"
-if [ "$release_os" = darwin ]; then chmod 0755 "$install_stage/agent-desktop"; fi
+if [ "$release_os" = darwin ] && [ "$role" = node ]; then chmod 0755 "$install_stage/agent-desktop"; fi
 mv -f "$install_stage/aru" "$install_dir/aru"
-if [ "$release_os" = darwin ]; then mv -f "$install_stage/agent-desktop" "$install_dir/agent-desktop"; fi
-printf '%s\n' 'Next step: aru join'
+if [ "$release_os" = darwin ] && [ "$role" = node ]; then mv -f "$install_stage/agent-desktop" "$install_dir/agent-desktop"; fi
+if [ "$role" = control ]; then
+	printf '%s\n' 'Next step: aru up --install'
+else
+	printf '%s\n' 'Next step: aru join'
+fi
