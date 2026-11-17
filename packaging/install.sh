@@ -45,16 +45,23 @@ trap cleanup EXIT HUP INT TERM
 curl -fsSL "$release_url/upstream.lock.json" -o "$tmp_dir/upstream.lock.json"
 curl -fsSL "$release_url/SHA256SUMS" -o "$tmp_dir/SHA256SUMS"
 platform="$release_os-$arch"
-entry=$(awk -v platform="$platform" '$0 ~ "^[[:space:]]*\"" platform "\"[[:space:]]*:" { print; count++ } END { if (count != 1) exit 1 }' "$tmp_dir/upstream.lock.json")
-upstream_url=$(printf '%s\n' "$entry" | sed -n 's/.*"url"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')
-upstream_sha=$(printf '%s\n' "$entry" | sed -n 's/.*"sha256"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')
-upstream_archive=$(printf '%s\n' "$entry" | sed -n 's/.*"archive"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')
-upstream_binary=$(printf '%s\n' "$entry" | sed -n 's/.*"binary"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')
-[ -n "$upstream_url" ] && [ -n "$upstream_sha" ] && [ -n "$upstream_archive" ] && [ -n "$upstream_binary" ] || {
-	printf '%s\n' 'invalid upstream.lock.json platform entry' >&2
-	exit 1
-}
-[ "$upstream_archive" = tar.gz ] || { printf '%s\n' 'unsupported upstream archive format' >&2; exit 1; }
+if [ "$release_os" = darwin ] && [ "$role" = node ]; then
+	if entry=$(awk -v platform="$platform" '$0 ~ "^[[:space:]]*\"" platform "\"[[:space:]]*:" { print; count++ } END { if (count != 1) exit 1 }' "$tmp_dir/upstream.lock.json"); then
+		:
+	else
+		printf 'invalid-upstream-lock-entry: %s\n' "$platform" >&2
+		exit 1
+	fi
+	upstream_url=$(printf '%s\n' "$entry" | sed -n 's/.*"url"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')
+	upstream_sha=$(printf '%s\n' "$entry" | sed -n 's/.*"sha256"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')
+	upstream_archive=$(printf '%s\n' "$entry" | sed -n 's/.*"archive"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')
+	upstream_binary=$(printf '%s\n' "$entry" | sed -n 's/.*"binary"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')
+	[ -n "$upstream_url" ] && [ -n "$upstream_sha" ] && [ -n "$upstream_archive" ] && [ -n "$upstream_binary" ] || {
+		printf '%s\n' 'invalid upstream.lock.json platform entry' >&2
+		exit 1
+	}
+	[ "$upstream_archive" = tar.gz ] || { printf '%s\n' 'unsupported upstream archive format' >&2; exit 1; }
+fi
 
 aru_asset=$(awk -v os="$release_os" -v arch="$arch" '$2 ~ ("^aru_[^/]+_" os "_" arch "$" ) { print $2; count++ } END { if (count != 1) exit 1 }' "$tmp_dir/SHA256SUMS") || {
 	printf '%s\n' 'release SHA256SUMS has no unique aru binary for this platform' >&2
