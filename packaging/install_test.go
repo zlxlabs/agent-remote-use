@@ -32,6 +32,14 @@ func TestInstallScriptInstallsLockedAssetsAndIsIdempotent(t *testing.T) {
 			wantCalls = append(wantCalls, wantInstall)
 		}
 		assertSignerCalls(t, home, wantCalls)
+		wantRequests := make([]string, 0, (run+1)*5)
+		for i := 0; i <= run; i++ {
+			wantRequests = append(wantRequests, fixture.releaseURL+"/upstream.lock.json", fixture.releaseURL+"/SHA256SUMS",
+				fixture.releaseURL+"/aru_0.4.0_darwin_arm64",
+				"file://"+filepath.ToSlash(filepath.Join(fixture.root, "release", "agent-desktop.tar.gz")),
+				fixture.releaseURL+"/aru-signing.zsh")
+		}
+		assertCurlRequests(t, home, wantRequests)
 		t.Logf("run %d signer calls: %q", run, readSignerCalls(t, home))
 		assertFileBytes(t, filepath.Join(home, ".aru-signing", "bin", "aru-node"), fixture.aruBytes)
 		assertFileBytes(t, filepath.Join(home, ".aru-signing", "bin", "agent-desktop"), fixture.desktopBytes)
@@ -45,6 +53,47 @@ func TestInstallScriptInstallsLockedAssetsAndIsIdempotent(t *testing.T) {
 			}
 		}
 	}
+}
+
+func TestInstallScriptControlRoleSkipsDesktopAndSigningRequests(t *testing.T) {
+	fixture := newInstallFixture(t, false, false)
+	binDir := filepath.Join(fixture.root, "install-bin")
+	home := filepath.Join(fixture.root, "home")
+
+	output, err := runInstallScriptResultEnv(fixture, binDir, home, []string{"ARU_ROLE=control"})
+	if err != nil {
+		t.Fatalf("control installer failed: %v: %s", err, output)
+	}
+	if output != "Next step: aru up --install\n" {
+		t.Fatalf("control next-step output = %q, want %q", output, "Next step: aru up --install\n")
+	}
+	assertFileBytes(t, filepath.Join(binDir, "aru"), fixture.aruBytes)
+	if _, err := os.Stat(filepath.Join(binDir, "agent-desktop")); !os.IsNotExist(err) {
+		t.Fatalf("control install agent-desktop stat error = %v, want not-exist", err)
+	}
+	assertSignerCalls(t, home, nil)
+	assertCurlRequests(t, home, []string{
+		fixture.releaseURL + "/upstream.lock.json",
+		fixture.releaseURL + "/SHA256SUMS",
+		fixture.releaseURL + "/aru_0.4.0_darwin_arm64",
+	})
+}
+
+func TestInstallScriptRejectsUnsupportedRole(t *testing.T) {
+	fixture := newInstallFixture(t, false, false)
+	home := filepath.Join(fixture.root, "home")
+	output, err := runInstallScriptResultEnv(fixture, filepath.Join(fixture.root, "install-bin"), home, []string{"ARU_ROLE=operator"})
+	if err == nil {
+		t.Fatalf("installer accepted unsupported role; output: %q", output)
+	}
+	exitErr, ok := err.(*exec.ExitError)
+	if !ok || exitErr.ExitCode() != 2 {
+		t.Fatalf("unsupported role exit = %v, want exit code 2", err)
+	}
+	if output != "install-unsupported-role: operator\n" {
+		t.Fatalf("unsupported-role output = %q", output)
+	}
+	assertCurlRequests(t, home, nil)
 }
 
 // 首装时签名 setup 失败必须 fail loud：安装脚本以 install-signing-setup-failed
@@ -76,7 +125,33 @@ func TestInstallScriptSetupFailureKeepsExistingInstall(t *testing.T) {
 	assertSignerCalls(t, home, []string{"setup"})
 }
 
-// assertSignerCalls 断言假 signer 的完整调用序列（跨多次运行累积）。
+// assertCurlRequests 断言假 curl 的完整实际请求序列。
+func assertCurlRequests(t *testing.T, home string, want []string) {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(home, "curl-requests.log"))
+	if os.IsNotExist(err) {
+		if len(want) == 0 {
+			return
+		}
+		t.Fatalf("curl request log is missing; want %q", want)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := strings.Split(strings.TrimSuffix(string(data), "\n"), "\n")
+	if len(want) == 0 && len(data) == 0 {
+		got = nil
+	}
+	if len(got) != len(want) {
+		t.Fatalf("installer curl requests = %q, want %q", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("installer curl request %d = %q, want %q (all requests %q)", i, got[i], want[i], got)
+		}
+	}
+}
+
 func assertSignerCalls(t *testing.T, home string, want []string) {
 	t.Helper()
 	got := readSignerCalls(t, home)
@@ -282,6 +357,11 @@ func newInstallFixture(t *testing.T, badSums, badLockSum bool) installFixture {
 	if err := os.MkdirAll(fakeBin, 0755); err != nil {
 		t.Fatal(err)
 	}
+	curlPath, err := exec.LookPath("curl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeExecutable(t, fakeBin, "curl", fmt.Sprintf("#!/bin/sh\nmkdir -p \"$HOME\"\nprintf '%%s\\n' \"$2\" >> \"$HOME/curl-requests.log\"\nexec %q \"$@\"\n", curlPath))
 	writeExecutable(t, fakeBin, "uname", "#!/bin/sh\ncase \"$1\" in -s) printf '%s\\n' Darwin ;; -m) printf '%s\\n' arm64 ;; *) exit 1 ;; esac\n")
 	writeExecutable(t, fakeBin, "shasum", "#!/bin/sh\n[ \"$1\" = -a ] && [ \"$2\" = 256 ] || exit 2\nexec sha256sum \"$3\"\n")
 	writeExecutable(t, fakeBin, "zsh", `#!/bin/sh
@@ -333,7 +413,14 @@ func runInstallScriptResult(fixture installFixture, binDir, home string) (string
 func runInstallScriptResultEnv(fixture installFixture, binDir, home string, extraEnv []string) (string, error) {
 	path := fixture.fakeBin + string(os.PathListSeparator) + os.Getenv("PATH")
 	cmd := exec.Command("sh", "install.sh")
-	cmd.Env = withEnv(os.Environ(), map[string]string{
+	baseEnv := make([]string, 0, len(os.Environ()))
+	for _, item := range os.Environ() {
+		key, _, _ := strings.Cut(item, "=")
+		if key != "ARU_ROLE" {
+			baseEnv = append(baseEnv, item)
+		}
+	}
+	cmd.Env = withEnv(baseEnv, map[string]string{
 		"ARU_INSTALL_DIR": binDir,
 		"ARU_RELEASE_URL": fixture.releaseURL,
 		"HOME":            home,
