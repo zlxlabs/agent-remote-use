@@ -79,6 +79,25 @@ func handleStatus(g *Gateway, id *identity, w http.ResponseWriter, _ *http.Reque
 		}
 		byDevice[h.Device] = append(byDevice[h.Device], row)
 	}
+	g.mu.Lock()
+	for _, d := range devs {
+		if d.Status != proto.DeviceOnline || g.conns[d.Name] == nil {
+			continue
+		}
+		for resource := range g.resourceAdapters[d.Name] {
+			if seen[d.Name][resource] {
+				continue
+			}
+			if _, held := holdByDev[d.Name][resource]; held {
+				continue
+			}
+			byDevice[d.Name] = append(byDevice[d.Name], map[string]any{
+				"resource": resource,
+				"state":    lease.StateAvailable,
+			})
+		}
+	}
+	g.mu.Unlock()
 	for _, res := range byDevice {
 		sort.Slice(res, func(i, j int) bool {
 			return res[i]["resource"].(string) < res[j]["resource"].(string)
