@@ -1,0 +1,232 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+// writeDoctorE2EFakeDesktop 写一个与真实上游同形状的假 agent-desktop：
+// list-windows 返回 1 个窗口；DOCTOR_FAIL_MARKER 文件存在时 list-windows
+// 以非零退出（调用失败路径用），其余命令退出 1。
+func writeDoctorE2EFakeDesktop(t *testing.T, marker string) string {
+	t.Helper()
+	bin := filepath.Join(t.TempDir(), "agent-desktop")
+	script := "#!/bin/sh\n" +
+		"if [ \"$1\" = \"list-windows\" ]; then\n" +
+		"  if [ -f \"$DOCTOR_FAIL_MARKER\" ]; then exit 1; fi\n" +
+		"  echo '{\"command\":\"list-windows\",\"data\":[{\"id\":\"1\",\"title\":\"Synthetic title\",\"app_name\":\"Synthetic app\",\"pid\":1,\"bounds\":{},\"is_focused\":false,\"visible\":true,\"accessible\":true,\"process_instance\":\"synthetic-process\"}],\"ok\":true,\"version\":\"1.0.2\"}'\n" +
+		"  exit 0\n" +
+		"fi\n" +
+		"exit 1\n"
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return bin
+}
+
+// writeDoctorE2EControlConfig 写出与 aru up 同形状的 config.json（https 地址
+// + 真 pin + Agent 令牌文件），返回作为 XDG_CONFIG_HOME 的目录。
+func writeDoctorE2EControlConfig(t *testing.T, gwURL, pin, agentToken string) string {
+	t.Helper()
+	dir := t.TempDir()
+	cfgDir := filepath.Join(dir, "aru")
+	if err := os.MkdirAll(cfgDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	tokenPath := filepath.Join(cfgDir, "agent.token")
+	if err := os.WriteFile(tokenPath, []byte(agentToken+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := `{"gateway":` + quoteJSON(gwURL) + `,"gateway_pin":` + quoteJSON(pin) +
+		`,"token_file":` + quoteJSON(tokenPath) + `}`
+	if err := os.WriteFile(filepath.Join(cfgDir, "config.json"), []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+func quoteJSON(s string) string {
+	raw, err := json.Marshal(s)
+	if err != nil {
+		panic(err)
+	}
+	return string(raw)
+}
+
+// doctorE2EStack 起 TLS 网关 + 带 desktop 的真实节点进程（startAndWait 已注册
+// 进程组清理），返回组装好的连接参数；doctor e2e 的两个用例共用同一条真实链路。
+func doctorE2EStack(t *testing.T, marker string) (gwURL, pin, admin, agent string) {
+	t.Helper()
+	dir := t.TempDir()
+	admin = strings.TrimSpace(string(runCLI(t, aruBin, "gateway", "init", "--data-dir", dir)))
+	gwCmd := exec.Command(aruBin, "gateway", "run", "--listen", "127.0.0.1:0", "--tls", "--data-dir", dir)
+	addr := startAndWait(t, gwCmd, "listening on ")
+	gwURL = "https://" + addr
+	pin = strings.TrimSpace(string(runCLI(t, aruBin, "gateway", "tls-pin", "--data-dir", dir)))
+	agRaw := runCLI(t, aruBin, "admin", "token", "create", "--kind", "agent",
+		"--user", "u1", "--resources", "mac1:desktop:agent-desktop",
+		"--gateway", gwURL, "--gateway-pin", pin, "--token", admin)
+	var agentOut struct {
+		Token string `json:"token"`
+	}
+	if err := json.Unmarshal(agRaw, &agentOut); err != nil || agentOut.Token == "" {
+		t.Fatalf("agent token: %v %s", err, agRaw)
+	}
+	agent = agentOut.Token
+	devRaw := runCLI(t, aruBin, "admin", "device", "add", "--name", "mac1",
+		"--gateway", gwURL, "--gateway-pin", pin, "--token", admin)
+	var devOut struct {
+		Token string `json:"token"`
+	}
+	if err := json.Unmarshal(devRaw, &devOut); err != nil || devOut.Token == "" {
+		t.Fatalf("device token: %v %s", err, devRaw)
+	}
+	nodeDir := t.TempDir()
+	bin := writeDoctorE2EFakeDesktop(t, marker)
+	nd := exec.Command(aruBin, "node", "run",
+		"--gateway", gwURL, "--gateway-pin", pin, "--token", devOut.Token,
+		"--device", "mac1", "--data-dir", nodeDir, "--desktop-bin", bin)
+	nd.Env = append(os.Environ(), "DOCTOR_FAIL_MARKER="+marker)
+	startAndWait(t, nd, "connected boot_id=")
+	doctorE2EWaitDevice(t, gwURL, pin, admin)
+	return gwURL, pin, admin, agent
+}
+
+func doctorE2EWaitDevice(t *testing.T, gwURL, pin, admin string) {
+	t.Helper()
+	deadline := time.Now().Add(15 * time.Second)
+	for time.Now().Before(deadline) {
+		out, err := exec.Command(aruBin, "status", "--gateway", gwURL, "--gateway-pin", pin,
+			"--token", admin).CombinedOutput()
+		if err == nil && bytes.Contains(out, []byte(`"name":"mac1"`)) &&
+			bytes.Contains(out, []byte(`"status":"online"`)) {
+			return
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	t.Fatal("device mac1 never came online")
+}
+
+// doctorE2ERun 以指定 XDG 目录运行顶层 aru doctor --device mac1 --test。
+func doctorE2ERun(t *testing.T, xdgConfig string) ([]byte, error) {
+	t.Helper()
+	cmd := exec.Command(aruBin, "doctor", "--device", "mac1", "--test", "--json")
+	cmd.Env = append(os.Environ(), "XDG_CONFIG_HOME="+xdgConfig, "XDG_DATA_HOME="+t.TempDir())
+	return cmd.CombinedOutput()
+}
+
+type doctorE2EReport struct {
+	Roles  []string `json:"roles"`
+	Checks []struct {
+		Status string `json:"status"`
+		Name   string `json:"name"`
+		Detail string `json:"detail"`
+		Next   string `json:"next"`
+	} `json:"checks"`
+	Test *struct {
+		Device  string `json:"device"`
+		LeaseID string `json:"lease_id"`
+		Stage   string `json:"stage"`
+		OK      bool   `json:"ok"`
+		Windows *int   `json:"windows"`
+		Detail  string `json:"detail"`
+	} `json:"test"`
+	Failed int `json:"failed_count"`
+}
+
+func parseDoctorE2EReport(t *testing.T, out []byte) doctorE2EReport {
+	t.Helper()
+	// stdout 是单行 JSON；失败时 stderr 的 doctor-check-failed 行会混进
+	// CombinedOutput，按首尾花括号截取 JSON 部分再解析。
+	start, end := bytes.IndexByte(out, '{'), bytes.LastIndexByte(out, '}')
+	if start < 0 || end <= start {
+		t.Fatalf("doctor output has no json object:\n%s", out)
+	}
+	var rep doctorE2EReport
+	if err := json.Unmarshal(out[start:end+1], &rep); err != nil {
+		t.Fatalf("doctor output is not json: %v\n%s", err, out)
+	}
+	return rep
+}
+
+// doctorE2ELeaseReleased 用 Agent 令牌向网关查租约：released_at 非空才算归还
+// （release 同步写 ReleasedAt，幂等），这是「网关侧租约最终为已归还」的判据。
+func doctorE2ELeaseReleased(t *testing.T, gwURL, pin, agent, leaseID string) bool {
+	t.Helper()
+	raw := runCLI(t, aruBin, "lease", "get", "--lease", leaseID,
+		"--gateway", gwURL, "--gateway-pin", pin, "--token", agent)
+	var out struct {
+		ReleasedAt *int64 `json:"released_at"`
+	}
+	if err := json.Unmarshal(raw, &out); err != nil {
+		t.Fatalf("lease get: %v\n%s", err, raw)
+	}
+	return out.ReleasedAt != nil
+}
+
+func TestDoctorE2EDeviceTestFirstLoop(t *testing.T) {
+	marker := filepath.Join(t.TempDir(), "fail-marker") // 不创建：健康与调用都成功
+	gwURL, pin, _, agent := doctorE2EStack(t, marker)
+	xdg := writeDoctorE2EControlConfig(t, gwURL, pin, agent)
+
+	out, err := doctorE2ERun(t, xdg)
+	if err != nil {
+		t.Fatalf("doctor exit=%v\n%s", err, out)
+	}
+	rep := parseDoctorE2EReport(t, out)
+	if rep.Test == nil || !rep.Test.OK || rep.Test.Windows == nil || *rep.Test.Windows != 1 {
+		t.Fatalf("test result=%+v, want ok with windows=1\n%s", rep.Test, out)
+	}
+	if rep.Test.LeaseID == "" || rep.Test.Stage != "done" {
+		t.Fatalf("stage=%s lease=%q", rep.Test.Stage, rep.Test.LeaseID)
+	}
+	if rep.Failed != 0 {
+		t.Fatalf("failed=%d\n%s", rep.Failed, out)
+	}
+	if !doctorE2ELeaseReleased(t, gwURL, pin, agent, rep.Test.LeaseID) {
+		t.Fatalf("lease %s not released on gateway after doctor --test", rep.Test.LeaseID)
+	}
+}
+
+func TestDoctorE2EDeviceTestReleasesLeaseOnCallFailure(t *testing.T) {
+	marker := filepath.Join(t.TempDir(), "fail-marker")
+	gwURL, pin, _, agent := doctorE2EStack(t, marker)
+	xdg := writeDoctorE2EControlConfig(t, gwURL, pin, agent)
+
+	// 让假 agent-desktop 从现在起对 list-windows 非零退出，随即跑 doctor：
+	// 租约申请成功后调用失败，租约必须被归还。
+	if err := os.WriteFile(marker, []byte("fail"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, err := doctorE2ERun(t, xdg)
+	if err == nil {
+		t.Fatalf("doctor exit=0, want failure\n%s", out)
+	}
+	if !bytes.Contains(out, []byte("doctor-check-failed count=1")) {
+		t.Fatalf("missing doctor-check-failed count=1\n%s", out)
+	}
+	rep := parseDoctorE2EReport(t, out)
+	if rep.Test == nil || rep.Test.OK {
+		t.Fatalf("test result must fail: %+v\n%s", rep.Test, out)
+	}
+	switch rep.Test.Stage {
+	case "call":
+		if rep.Test.LeaseID == "" {
+			t.Fatalf("stage=call without lease id\n%s", out)
+		}
+		if !doctorE2ELeaseReleased(t, gwURL, pin, agent, rep.Test.LeaseID) {
+			t.Fatalf("lease %s not released after failed call\n%s", rep.Test.LeaseID, out)
+		}
+	case "acquire":
+		// 节点的 5 秒健康探测恰好先翻转设备状态时，租约未授予也如实报告；
+		// 「申请成功后失败必归还」的时序由 doctor_test.go 注入 hooks 锁死。
+	default:
+		t.Fatalf("unexpected stage=%q\n%s", rep.Test.Stage, out)
+	}
+}
