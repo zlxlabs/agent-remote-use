@@ -51,11 +51,11 @@ func TestClearDispatchGroupsTargetsByLease(t *testing.T) {
 	h.do(t, agent, "POST", "/v1/leases/release", map[string]string{"lease_id": leaseA}, http.StatusOK)
 	node.readFrame(t, "lease A release lease_update")
 	reclaim := node.readFrame(t, "lease A reclaim")
-	if reclaim.Type != proto.WSReclaim || reclaim.LeaseID != leaseA {
+	if reclaim.Type != proto.WSReclaim || reclaim.LeaseID != leaseRawID(leaseA) {
 		t.Fatalf("reclaim frame=%+v want reclaim for %s", reclaim, leaseA)
 	}
 	node.send(t, proto.WSMessage{
-		Type: proto.WSReclaimResult, Op: proto.ReclaimRelease, LeaseID: leaseA,
+		Type: proto.WSReclaimResult, Op: proto.ReclaimRelease, LeaseID: leaseRawID(leaseA),
 		Device: "mac1", Status: proto.ReclaimOK, ReclaimID: reclaim.ReclaimID,
 	})
 	waitResourceClean(t, h, "mac1", "browser:webbridge:work")
@@ -112,23 +112,23 @@ func TestClearDispatchGroupsTargetsByLease(t *testing.T) {
 		t.Fatalf("targets must split into 3 lease groups, got %d: %v", len(frames), rawFrames)
 	}
 
-	a, aok := frames[leaseA]
-	b, bok := frames[leaseB]
+	a, aok := frames[leaseRawID(leaseA)]
+	b, bok := frames[leaseRawID(leaseB)]
 	none, nok := frames[""]
 	if !aok || !bok || !nok {
-		t.Fatalf("frames must cover lease A (%s), lease B (%s) and the no-lease group: %v", leaseA, leaseB, rawFrames)
+		t.Fatalf("frames must cover lease A (%s), lease B (%s) and the no-lease group: %v", leaseRawID(leaseA), leaseRawID(leaseB), rawFrames)
 	}
 	if !slices.Equal(a.Resources, []string{"browser:webbridge:work"}) {
-		t.Fatalf("ended-lease group resources=%v, want [browser:webbridge:work] only: %s", a.Resources, rawFrames[leaseA])
+		t.Fatalf("ended-lease group resources=%v, want [browser:webbridge:work] only: %s", a.Resources, rawFrames[leaseRawID(leaseA)])
 	}
-	if !a.LeaseEnded || !bytes.Contains(rawFrames[leaseA], []byte(`"lease_ended":true`)) {
-		t.Fatalf("released lease must be dispatched with lease_ended=true, got %s", rawFrames[leaseA])
+	if !a.LeaseEnded || !bytes.Contains(rawFrames[leaseRawID(leaseA)], []byte(`"lease_ended":true`)) {
+		t.Fatalf("released lease must be dispatched with lease_ended=true, got %s", rawFrames[leaseRawID(leaseA)])
 	}
 	if !slices.Equal(b.Resources, []string{"echo"}) {
-		t.Fatalf("active-lease group resources=%v, want [echo] only: %s", b.Resources, rawFrames[leaseB])
+		t.Fatalf("active-lease group resources=%v, want [echo] only: %s", b.Resources, rawFrames[leaseRawID(leaseB)])
 	}
-	if b.LeaseEnded || bytes.Contains(rawFrames[leaseB], []byte(`"lease_ended":true`)) {
-		t.Fatalf("active lease must not carry lease_ended=true, got %s", rawFrames[leaseB])
+	if b.LeaseEnded || bytes.Contains(rawFrames[leaseRawID(leaseB)], []byte(`"lease_ended":true`)) {
+		t.Fatalf("active lease must not carry lease_ended=true, got %s", rawFrames[leaseRawID(leaseB)])
 	}
 	if !slices.Equal(none.Resources, []string{"desktop:agent-desktop"}) {
 		t.Fatalf("no-lease group resources=%v, want [desktop]: %s", none.Resources, rawFrames[""])
@@ -150,9 +150,9 @@ func TestClearDispatchGroupsTargetsByLease(t *testing.T) {
 
 	// 各组回执互不影响：先回活跃组，再回已结束组，三个资源全部放回。
 	for _, lid := range []string{leaseB, leaseA, ""} {
-		f := frames[lid]
+		f := frames[leaseRawID(lid)]
 		node.send(t, proto.WSMessage{
-			Type: proto.WSReclaimResult, Op: "clear", LeaseID: lid, Device: "mac1",
+			Type: proto.WSReclaimResult, Op: "clear", LeaseID: leaseRawID(lid), Device: "mac1",
 			Resources: f.Resources, Status: proto.ReclaimOK, ReclaimID: f.ReclaimID,
 		})
 	}

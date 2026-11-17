@@ -21,9 +21,9 @@ func TestDeviceDisableBlocksNewUseAndPreservesLease(t *testing.T) {
 	defer stopNode()
 	waitStatus(t, h, h.admin, "mac1", proto.DeviceOnline)
 	agent := h.createAgent(t, "mac1:echo")
-	leaseRaw := h.do(t, agent, "POST", "/v1/leases", map[string]any{"device": "mac1", "resource": "echo"}, http.StatusOK)
+	leaseRaw := h.do(t, agent, "POST", "/v1/leases", map[string]any{"holder": "t", "device": "mac1", "resource": "echo"}, http.StatusOK)
 	var acquired struct {
-		ID string `json:"lease_id"`
+		ID string `json:"lease"`
 	}
 	if err := json.Unmarshal(leaseRaw, &acquired); err != nil {
 		t.Fatal(err)
@@ -57,7 +57,7 @@ func TestDeviceDisableBlocksNewUseAndPreservesLease(t *testing.T) {
 	if completed.Status != proto.CallSucceeded {
 		t.Fatalf("in-flight call status=%q want %q", completed.Status, proto.CallSucceeded)
 	}
-	if got := errCode(t, h.do(t, agent, "POST", "/v1/leases", map[string]any{"device": "mac1", "resource": "echo"}, http.StatusServiceUnavailable)); got != proto.DEVICE_UNAVAILABLE {
+	if got := errCode(t, h.do(t, agent, "POST", "/v1/leases", map[string]any{"holder": "t", "device": "mac1", "resource": "echo"}, http.StatusServiceUnavailable)); got != proto.DEVICE_UNAVAILABLE {
 		t.Fatalf("new lease error=%s want %s", got, proto.DEVICE_UNAVAILABLE)
 	}
 	if got := errCode(t, h.do(t, agent, "POST", "/v1/calls", map[string]any{
@@ -65,7 +65,7 @@ func TestDeviceDisableBlocksNewUseAndPreservesLease(t *testing.T) {
 	}, http.StatusServiceUnavailable)); got != proto.DEVICE_UNAVAILABLE {
 		t.Fatalf("new call error=%s want %s", got, proto.DEVICE_UNAVAILABLE)
 	}
-	l, err := h.g.getLease(acquired.ID)
+	l, err := h.g.getLease(leaseRawID(acquired.ID))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -94,7 +94,7 @@ func TestDeviceDisableBlocksNewUseAndPreservesLease(t *testing.T) {
 
 	h.do(t, h.admin, "POST", "/v1/admin/devices/enable", map[string]any{"name": "mac1"}, http.StatusOK)
 	assertDeviceStatus(t, h.g, "mac1", proto.DeviceOffline)
-	l, err = h.g.getLease(acquired.ID)
+	l, err = h.g.getLease(leaseRawID(acquired.ID))
 	if err != nil {
 		t.Fatal(err)
 	}

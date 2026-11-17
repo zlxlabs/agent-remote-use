@@ -106,15 +106,15 @@ func TestLockedReleaseResumesReclaimOnOnlineWithoutReconnect(t *testing.T) {
 	// 解锁恢复 online（ws 不断开）：待回收自动推进，下发回收帧。
 	node.send(t, proto.WSMessage{Type: proto.WSDeviceStatus, Status: proto.DeviceOnline, Reason: "unlocked"})
 	frame := p.readFrame(t, "resume reclaim after online without reconnect")
-	if frame.Type != proto.WSReclaim || frame.LeaseID != l || frame.ReclaimID == "" ||
+	if frame.Type != proto.WSReclaim || frame.LeaseID != leaseRawID(l) || frame.ReclaimID == "" ||
 		frame.Reason != lease.ReclaimOffline || len(frame.Resources) != 0 ||
 		!slices.Equal(frame.LeaseResources, []string{"echo"}) {
-		t.Fatalf("resume frame=%+v want reclaim lease_id=%s reason=%s lease_resources=[echo]", frame, l, lease.ReclaimOffline)
+		t.Fatalf("resume frame=%+v want reclaim lease_id=%s reason=%s lease_resources=[echo]", frame, leaseRawID(l), lease.ReclaimOffline)
 	}
 
 	// 节点完成回收序列，按真实回执形状回报（Op 回显回收 Reason，ReclaimID 原样）。
 	node.send(t, proto.WSMessage{
-		Type: proto.WSReclaimResult, Op: lease.ReclaimOffline, LeaseID: l, Device: "mac1",
+		Type: proto.WSReclaimResult, Op: lease.ReclaimOffline, LeaseID: leaseRawID(l), Device: "mac1",
 		Status: proto.ReclaimOK, ReclaimID: frame.ReclaimID,
 	})
 
@@ -123,7 +123,7 @@ func TestLockedReleaseResumesReclaimOnOnlineWithoutReconnect(t *testing.T) {
 	waitFor(t, "resource acquirable after resumed reclaim", func() bool {
 		out := postAcquire(t, h.url, b, map[string]any{"device": "mac1", "resource": "echo"})
 		var parsed struct {
-			LeaseID string `json:"lease_id"`
+			LeaseID string `json:"lease"`
 		}
 		return json.Unmarshal(out, &parsed) == nil && parsed.LeaseID != "" && parsed.LeaseID != l
 	})
@@ -156,7 +156,7 @@ func TestResumedReclaimDrainingRevalidatesWithoutSecondReclaim(t *testing.T) {
 	}
 	// 回收健康检查失败（设备级 draining）：回执带 Status 与 Error，无 FailedResources。
 	node.send(t, proto.WSMessage{
-		Type: proto.WSReclaimResult, Op: lease.ReclaimOffline, LeaseID: l, Device: "mac1",
+		Type: proto.WSReclaimResult, Op: lease.ReclaimOffline, LeaseID: leaseRawID(l), Device: "mac1",
 		Status: proto.ReclaimDraining, Error: "health check: upstream unreachable", ReclaimID: frame.ReclaimID,
 	})
 	// 设备仍 online，draining 结果处理完立即补重验：reclaim_clear（op=revalidate）。
@@ -167,7 +167,7 @@ func TestResumedReclaimDrainingRevalidatesWithoutSecondReclaim(t *testing.T) {
 	}
 	// 重验也失败：保持 draining，不自动重发（revalidate 结果不触发再次重验）。
 	node.send(t, proto.WSMessage{
-		Type: proto.WSReclaimResult, Op: proto.ReclaimRevalidate, LeaseID: l, Device: "mac1",
+		Type: proto.WSReclaimResult, Op: proto.ReclaimRevalidate, LeaseID: leaseRawID(l), Device: "mac1",
 		Resources: []string{"echo"}, Status: proto.ReclaimDraining,
 		Error: "health check: still failing", ReclaimID: rev.ReclaimID,
 	})
@@ -205,19 +205,19 @@ func TestOfflineReleaseReclaimStillResumesOnHello(t *testing.T) {
 	// 重连 hello（同 boot）：补发待回收。
 	node2 := dialFakeNode(t, h, "mac1", nodeTok, map[string]string{"echo": "echo"})
 	frame := node2.readFrame(t, "hello resumed reclaim")
-	if frame.Type != proto.WSReclaim || frame.LeaseID != l || frame.ReclaimID == "" ||
+	if frame.Type != proto.WSReclaim || frame.LeaseID != leaseRawID(l) || frame.ReclaimID == "" ||
 		frame.Reason != lease.ReclaimOffline {
 		t.Fatalf("hello frame=%+v want reclaim for %s reason=%s", frame, l, lease.ReclaimOffline)
 	}
 	node2.send(t, proto.WSMessage{
-		Type: proto.WSReclaimResult, Op: lease.ReclaimOffline, LeaseID: l, Device: "mac1",
+		Type: proto.WSReclaimResult, Op: lease.ReclaimOffline, LeaseID: leaseRawID(l), Device: "mac1",
 		Status: proto.ReclaimOK, ReclaimID: frame.ReclaimID,
 	})
 	b := h.createAgent(t, "mac1:echo")
 	waitFor(t, "resource acquirable after hello resumed reclaim", func() bool {
 		out := postAcquire(t, h.url, b, map[string]any{"device": "mac1", "resource": "echo"})
 		var parsed struct {
-			LeaseID string `json:"lease_id"`
+			LeaseID string `json:"lease"`
 		}
 		return json.Unmarshal(out, &parsed) == nil && parsed.LeaseID != "" && parsed.LeaseID != l
 	})

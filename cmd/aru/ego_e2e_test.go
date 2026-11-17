@@ -118,7 +118,7 @@ func TestE2EEgoRunScriptFilesTimeoutAndRelease(t *testing.T) {
 	if err := json.Unmarshal(runCLI(t, aruBin, "file", "put", input, "--resource", "browser:ego:work", "--lease", leaseID, "--gateway", gwURL, "--token", agent), &uploaded); err != nil || uploaded.FileID == "" {
 		t.Fatalf("file put=%s err=%v", uploaded.FileID, err)
 	}
-	outputPath := filepath.Join(nodeDir, "leases", leaseID, "out", "output")
+	outputPath := filepath.Join(nodeDir, "leases", strings.SplitN(leaseID, ".", 2)[0], "out", "output")
 	if err := os.WriteFile(outputPathFile, []byte(outputPath+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -161,12 +161,12 @@ func TestE2EEgoRunScriptFilesTimeoutAndRelease(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	inputPath := filepath.Join(nodeDir, "leases", leaseID, "files", uploaded.FileID, "input.txt")
+	inputPath := filepath.Join(nodeDir, "leases", strings.SplitN(leaseID, ".", 2)[0], "files", uploaded.FileID, "input.txt")
 	if !strings.Contains(string(stdin), inputPath) || !strings.Contains(string(stdin), outputPath) || strings.Contains(string(stdin), `"session"`) || strings.Contains(string(stdin), "--") {
 		t.Fatalf("actual CLI stdin=%q", stdin)
 	}
 	download := filepath.Join(t.TempDir(), "output.bin")
-	runCLI(t, aruBin, "file", "get", result.Output, "--out", download, "--gateway", gwURL, "--token", agent)
+	runCLI(t, aruBin, "file", "get", result.Output, "--out", download, "--lease", leaseID, "--gateway", gwURL, "--token", agent)
 	if got, err := os.ReadFile(download); err != nil || string(got) != "ego-output-bytes" {
 		t.Fatalf("downloaded output=%q err=%v", got, err)
 	}
@@ -220,9 +220,9 @@ func TestE2EEgoRunScriptFilesTimeoutAndRelease(t *testing.T) {
 func acquireEgoLease(t *testing.T, gw, token string) string {
 	t.Helper()
 	var out struct {
-		LeaseID string `json:"lease_id"`
+		LeaseID string `json:"lease"`
 	}
-	if err := json.Unmarshal(runCLI(t, aruBin, "lease", "acquire", "--device", "mac1", "--browser", "ego:work", "--gateway", gw, "--token", token), &out); err != nil || out.LeaseID == "" {
+	if err := json.Unmarshal(runCLI(t, aruBin, "lease", "acquire", "--holder", "aru-test", "--device", "mac1", "--browser", "ego:work", "--gateway", gw, "--token", token), &out); err != nil || out.LeaseID == "" {
 		t.Fatalf("ego lease=%q err=%v", out.LeaseID, err)
 	}
 	return out.LeaseID

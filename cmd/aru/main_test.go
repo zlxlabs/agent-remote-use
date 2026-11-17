@@ -129,11 +129,11 @@ func TestE2ENodeRunConfigAllowExecControlsAdapter(t *testing.T) {
 			cmd := exec.Command(aruBin, cmdArgs...)
 			startAndWait(t, cmd, "connected boot_id=")
 			waitCLIStatus(t, gwURL, admin, tc.device, "online")
-			out, err := captureCLI(t, aruBin, "lease", "acquire", "--device", tc.device, "--desktop", "--resource", "exec",
+			out, err := captureCLI(t, aruBin, "lease", "acquire", "--holder", "aru-test", "--device", tc.device, "--desktop", "--resource", "exec",
 				"--gateway", gwURL, "--token", agent, "--gateway-pin", pin)
 			if tc.allow {
 				var lease struct {
-					LeaseID string `json:"lease_id"`
+					LeaseID string `json:"lease"`
 				}
 				if err != nil || json.Unmarshal(out, &lease) != nil || lease.LeaseID == "" {
 					t.Fatalf("exec adapter not registered from node.json: err=%v output=%s", err, out)

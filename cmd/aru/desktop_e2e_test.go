@@ -67,9 +67,9 @@ func TestDesktopE2EArgvSession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	leaseRaw := runCLI(t, aruBin, "lease", "acquire", "--device", "mac1", "--resource", "desktop:agent-desktop", "--gateway", gwURL, "--token", agentOut.Token)
+	leaseRaw := runCLI(t, aruBin, "lease", "acquire", "--holder", "aru-test", "--device", "mac1", "--resource", "desktop:agent-desktop", "--gateway", gwURL, "--token", agentOut.Token)
 	var leaseOut struct {
-		LeaseID string `json:"lease_id"`
+		LeaseID string `json:"lease"`
 	}
 	if err := json.Unmarshal(leaseRaw, &leaseOut); err != nil {
 		t.Fatal(err, string(leaseRaw))
@@ -134,7 +134,7 @@ func TestDesktopE2EArgvSession(t *testing.T) {
 		t.Fatalf("screenshot data.path = %q, want returned file ID", fileID)
 	}
 	downloadPath := filepath.Join(t.TempDir(), "screenshot.png")
-	runCLI(t, aruBin, "file", "get", fileID, "--out", downloadPath, "--gateway", gwURL, "--token", agentOut.Token)
+	runCLI(t, aruBin, "file", "get", fileID, "--out", downloadPath, "--lease", leaseOut.LeaseID, "--gateway", gwURL, "--token", agentOut.Token)
 	downloaded, err := os.ReadFile(downloadPath)
 	if err != nil {
 		t.Fatal(err)
@@ -170,7 +170,7 @@ func TestDesktopE2EArgvSession(t *testing.T) {
 		t.Fatal(err)
 	}
 	argv := splitNull(raw)
-	if !containsPair(argv, "--session", leaseOut.LeaseID) {
+	if !containsPair(argv, "--session", strings.SplitN(leaseOut.LeaseID, ".", 2)[0]) {
 		t.Fatalf("session argv=%q lease=%s", argv, leaseOut.LeaseID)
 	}
 	if !containsArg(argv, val) {

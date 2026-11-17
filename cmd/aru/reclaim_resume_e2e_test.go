@@ -83,10 +83,10 @@ func TestE2ELockedReleaseResumesAfterUnlockWithoutReconnect(t *testing.T) {
 	gwURL, admin, agent, nodeTok := setupE2E(t, 0)
 	conn := dialFakeNodeE2E(t, gwURL, nodeTok, "mac1")
 
-	leaseRaw := runCLI(t, aruBin, "lease", "acquire", "--device", "mac1", "--resource", "echo",
+	leaseRaw := runCLI(t, aruBin, "lease", "acquire", "--holder", "aru-test", "--device", "mac1", "--resource", "echo",
 		"--gateway", gwURL, "--token", agent)
 	var leaseOut struct {
-		LeaseID string `json:"lease_id"`
+		LeaseID string `json:"lease"`
 	}
 	if err := json.Unmarshal(leaseRaw, &leaseOut); err != nil || leaseOut.LeaseID == "" {
 		t.Fatal(err, string(leaseRaw))
@@ -111,14 +111,14 @@ func TestE2ELockedReleaseResumesAfterUnlockWithoutReconnect(t *testing.T) {
 	// 解锁恢复 online（ws 不断开）：网关下发回收帧。
 	sendE2E(t, conn, proto.WSMessage{Type: proto.WSDeviceStatus, Status: proto.DeviceOnline, Reason: "unlocked"})
 	frame := readE2E(t, conn, "resume reclaim after online without reconnect")
-	if frame.Type != proto.WSReclaim || frame.LeaseID != leaseOut.LeaseID ||
+	if frame.Type != proto.WSReclaim || frame.LeaseID != strings.SplitN(leaseOut.LeaseID, ".", 2)[0] ||
 		frame.ReclaimID == "" || frame.Reason != "release_offline" {
 		t.Fatalf("frame=%+v want reclaim lease_id=%s reason=release_offline with reclaim_id", frame, leaseOut.LeaseID)
 	}
 
 	// 节点完成回收序列，按真实回执形状回报。
 	sendE2E(t, conn, proto.WSMessage{
-		Type: proto.WSReclaimResult, Op: frame.Reason, LeaseID: leaseOut.LeaseID, Device: "mac1",
+		Type: proto.WSReclaimResult, Op: frame.Reason, LeaseID: strings.SplitN(leaseOut.LeaseID, ".", 2)[0], Device: "mac1",
 		Status: proto.ReclaimOK, ReclaimID: frame.ReclaimID,
 	})
 
