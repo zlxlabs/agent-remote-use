@@ -2,10 +2,10 @@
 
 [English](deploy.md) · 简体中文
 
-> **接入新设备请先用 README 的五步新流程**（`aru up` → `aru pair` → 一行安装 +
-> `aru join` → 控制端批准 → 使用）：见[真实部署](../README.zh-CN.md#真实部署)。
-> 本文是手工部署指南（旧方案），仍然可用：覆盖 24 小时 Linux 网关、手工注册
-> 设备与令牌、可选上游组件、升级、卸载与排障。
+> **接入新设备请先用 README 的五步新流程**（`aru up --install` → `aru pair` →
+> 钉版本安装 + `aru join` → 控制端批准 → 验证与使用）：见[真实部署](../README.zh-CN.md#真实部署)。
+> 本文是手工部署指南（旧方案），仍然可用：覆盖 24 小时 Linux 网关、手工注册设备与令牌、
+> 可选上游组件、升级、卸载与排障。
 >
 > 旧手工部署设备运行 `aru join` 会替换已有服务：macOS LaunchAgent
 > `com.zlxlabs.aru-node` 或 Windows 计划任务 `aru-node`；这是迁移路径。旧节点令牌文件不会被删除。
@@ -14,7 +14,7 @@ aru 由网关、每台设备一个节点、Agent 侧客户端组成：网关负�
 
 ## 前置条件
 
-- 节点和 Agent 都能到达的网络。推荐私有 overlay（如 Tailscale）：先配 ACL，只放行预期客户端访问网关端口，网关只听 overlay IP。没有 overlay 时必须在网关前面放 TLS 反向代理，且网关不能直接监听公网地址。24 小时常开用一台持续在线的 Linux 主机（见「网关」）。交互式两机用跑 Agent 的那台 Mac 前台跑网关（见「短路径」）。
+- 节点和 Agent 都能到达的网络。推荐私有 overlay（如 Tailscale）：先配 ACL，只放行预期客户端访问网关端口。`aru up --install` 在私网地址提供带 pin 的 HTTPS。下文旧手工方案中，不带 `--tls` 的 `gateway run` 是明文 HTTP：只放在私有 overlay 内，或在前面放 TLS 反向代理；绝不直接监听公网。24 小时常开用一台持续在线的 Linux 主机（见「网关」）。交互式使用跑 Agent 的 Mac 执行 `aru up --install`（见「Mac 网关」）。
 - 待用设备已安装上游 `agent-desktop`（以及需要时的 WebBridge），并能保持登录桌面会话；节点不能作为系统服务或容器运行。Windows、macOS、Linux 都是受支持的节点平台；Linux 节点不探测锁屏和非交互会话，需保持图形会话登录且不锁屏。
 - 网关、节点、客户端使用同一 GitHub Release，成组升级；版本错配不受支持。到 [Releases](https://github.com/zlxlabs/agent-remote-use/releases) 取最新 pre-release，把下文 `<version>` 换成该版本号。
 - 从该 Release 下载单文件与附件。资产名为 `aru_<version>_<linux|darwin|windows>_<amd64|arm64>`（Windows 带 `.exe`），共六种，另有 `SHA256SUMS`。`aru version` 输出单行 `aru <version> protocol <ProtocolVersion>`，未注入时为 `aru dev protocol <ProtocolVersion>`。
@@ -79,7 +79,7 @@ export ARU_GATEWAY='http://<gateway-ip>:8080'
 export ARU_TOKEN="$(< "$HOME/.config/aru/admin.token")"
 ```
 
-在同一管理终端使用 `ARU_TOKEN` 环境变量而非命令行参数；注册响应也重定向到上述权限保护目录，安全交接其中的节点/Agent 令牌，不写入日志或源码。网关不提供 TLS。走 overlay 时传输只留在 overlay 内并由 ACL 限制。没有私有 overlay 时，必须在前面放 TLS 反向代理，网关只听回环。节点 WebSocket 路径是 `/v1/node/ws`，反代必须转发 Upgrade 头。最小 nginx 示例（证书由运维配置）：
+在同一管理终端使用 `ARU_TOKEN` 环境变量而非命令行参数；注册响应也重定向到上述权限保护目录，安全交接其中的节点/Agent 令牌，不写入日志或源码。网关支持用 `--tls` 提供原生 HTTPS，`aru up --install` 会启用它；本节旧手工命令运行的是明文 HTTP。请只在 ACL 严格的私有 overlay 内使用，或在前面放 TLS 反向代理并让网关只听回环。节点 WebSocket 路径是 `/v1/node/ws`，反代必须转发 Upgrade 头。最小 nginx 示例（证书由运维配置）：
 
 ```nginx
 server {
@@ -101,7 +101,7 @@ Docker 仅支持 Linux 宿主且只绑定 overlay 或回环地址；示例见 [`
 
 ## 短路径：Mac 控 Windows 或另一台 Mac
 
-在跑 Agent 的那台 Mac 上前台执行 `gateway run`，即可远控 Windows 或另一台 Mac。没有 `aru gateway install`。保持终端开着，或按 [Mac 网关用户级常驻](#mac-网关用户级常驻) 加载 LaunchAgent，关终端后网关仍在。合盖挂起不会走启动时停机顺延，跨过到期的租约会丢。不要把 `127.0.0.1` 交给远程节点当网关地址。Agent 令牌留在 Mac。在同一台 Mac 上借本机桌面允许，但不作为推荐默认：重启、合盖或 Agent 操作都会让网关和节点一起停。
+新 Mac 控制端首选 `aru up --install`；仅前台调试时用 `aru up --run`。用户级服务在关掉终端后仍运行，但重启后要求自动登录才会恢复。合盖挂起会暂停 Mac，休眠期间过期的租约会丢。以下命令保留旧手工方案；远程节点不能把 `127.0.0.1` 当网关地址。Agent 令牌留在 Mac。在同一台 Mac 上借本机桌面允许，但不作为推荐默认：重启、合盖或 Agent 操作都会让网关和节点一起停。
 
 在 Mac 上，于 Release 下载目录执行：
 
@@ -141,9 +141,17 @@ mkdir -p "$HOME/.config/aru"
 
 ## Mac 网关用户级常驻
 
-用户级 LaunchAgent 让网关在关掉终端后继续跑。没有 `aru gateway install`；手工替换占位符后用 `launchctl bootstrap` 加载。合盖挂起不会走启动时停机顺延，跨过到期的租约会丢。24 小时常开仍走 [Linux systemd](#网关常开-linux-单文件--systemd)。
+**首选：用 `aru up --install` 安装并启动用户服务。** 它会创建并加载 macOS 用户级
+LaunchAgent，关掉终端后网关仍运行。用户级服务要求重启后自动登录；合盖会暂停 Mac，休眠期间
+过期的租约会丢。24 小时常开仍走 [Linux systemd](#网关常开-linux-单文件--systemd)。
 
-模板是 Release 附件 `com.zlxlabs.aru-gateway.plist`。它直接启动 `aru gateway run`（不经 zsh；网关无 TCC），且不含令牌。二进制和数据目录放在 `$HOME/Library/Application Support/aru/` 下，不要放 Desktop 或 Documents。
+```bash
+aru up --install
+```
+
+**手工 plist 备选：** 仅在需要手动管理服务定义时使用；这是独立方案，不要与 `aru up --install` 混用。
+Release 附件 `com.zlxlabs.aru-gateway.plist` 直接启动 `aru gateway run --tls`（不经 zsh；网关无 TCC），
+且不含令牌。二进制和数据目录放在 `$HOME/Library/Application Support/aru/` 下，不要放 Desktop 或 Documents。
 
 在 Mac 上，于 Release 下载目录执行：
 
@@ -160,7 +168,7 @@ install -m 0755 "$ASSET" "$BIN/aru"
 install -m 0600 com.zlxlabs.aru-gateway.plist "$HOME/Library/LaunchAgents/com.zlxlabs.aru-gateway.plist"
 ```
 
-在 plist 中把 `__ARU_BIN__` 换成 `$BIN/aru`，把 `__ARU_LISTEN__` 换成 overlay 监听地址（`<mac-overlay-ip>:8080`，走 TLS 反代时写成 `127.0.0.1:8080`），把 `__ARU_DATA_DIR__` 换成 `$DATA`，并限制 plist 仅当前用户可读。当前登录用户的桌面会话加载 LaunchAgent：
+在 plist 中把 `__ARU_BIN__` 换成 `$BIN/aru`，把 `__ARU_LISTEN__` 换成 overlay 监听地址（`<mac-overlay-ip>:8080`，走 TLS 反代时写成 `127.0.0.1:8080`），把 `__ARU_DATA_DIR__` 换成 `$DATA`。模板已包含 `--tls`。限制 plist 仅当前用户可读，并在当前登录用户的桌面会话加载 LaunchAgent：
 
 ```sh
 launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.zlxlabs.aru-gateway.plist"
@@ -213,7 +221,7 @@ zsh aru-signing.zsh request   # 第一次弹辅助功能
 zsh aru-signing.zsh request
 ```
 
-LaunchAgent 必须启动 `aru-node.zsh`，由脚本 `exec aru node`；`exec` 之后 TCC responsible 是 `aru-node`。不要从终端调用 `aru node request-permissions`，终端会变成 responsible。授权对象是 `aru-node` 和 `agent-desktop` 两个。可在同一桌面登录会话运行 `aru node doctor` 辅助诊断，SSH 下的权限检查结果不算。若需要执行命令，在 plist 的 `EnvironmentVariables` 增加 `ARU_ALLOW_EXEC`=`1`；默认关闭。
+LaunchAgent 必须启动 `aru-node.zsh`，由脚本 `exec aru node`；`exec` 之后 TCC responsible 是 `aru-node`。不要从终端调用 `aru node request-permissions`，终端会变成 responsible。授权对象是 `aru-node` 和 `agent-desktop` 两个。可在同一桌面登录会话运行顶层 `aru doctor` 辅助诊断；`aru node doctor` 仍可直接检查节点。SSH 下的权限检查结果不算。若需要执行命令，在 plist 的 `EnvironmentVariables` 增加 `ARU_ALLOW_EXEC`=`1`；默认关闭。
 
 ### 免人工提权
 
@@ -588,7 +596,7 @@ printf '%s\n' \
 2. **再完整备份数据目录。** SQLite 处于 WAL 模式，不能在运行中复制。网关备份 `/var/lib/aru`；Mac 备份 `$HOME/Library/Application Support/aru/data`；Windows 备份 `%USERPROFILE%\aru\data`。确认文件存储有足够空间。
 3. **替换二进制。** 下载新 Release，校验所用资产的 SHA-256，原位替换单文件。Mac 再跑 `zsh aru-signing.zsh install <新aru> <新agent-desktop>`，用同一张本地证书覆盖 `$HOME/.aru-signing/bin/`，无需重新授权。
 4. **明确重启仍要跑的进程。** 网关：`sudo systemctl start aru-gateway.service`。Mac：`launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.zlxlabs.aru-node.plist"`，或对已加载的 LaunchAgent 用 `launchctl kickstart -k "gui/$(id -u)/com.zlxlabs.aru-node"`。Windows：`Start-ScheduledTask -TaskName aru-node`。
-5. **核验。** `aru version` 确认三端是同一版本；`aru status` 确认设备在线。Mac 在 LaunchAgent 会话下再跑 `aru node doctor`。Windows 检查 SmartScreen 提示及节点状态。
+5. **核验。** `aru version` 确认三端是同一版本；`aru status` 确认设备在线。Mac 在 LaunchAgent 会话下运行顶层 `aru doctor`；`aru node doctor` 仍可直接检查节点。Windows 检查 SmartScreen 提示及节点状态。
 
 ### 回滚
 
@@ -599,6 +607,8 @@ printf '%s\n' \
 先停止并禁用网关服务（`sudo systemctl disable --now aru-gateway.service`），再删除 `/etc/systemd/system/aru-gateway.service`、`/etc/aru/gateway.env` 和 `/usr/local/bin/aru`；只有确认不再需要数据库、审计与文件时，才单独备份后删除 `/var/lib/aru`。Mac 用 `launchctl bootout "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.zlxlabs.aru-node.plist"` 停止 LaunchAgent，再移除 plist、脚本和 aru；Windows 在任务计划程序停止并删除 `aru-node` 任务，按升级一节的按路径过滤命令结束残留的节点进程，再移除 `%USERPROFILE%\aru`。卸载不吊销已发出的令牌；管理员应按 `aru admin token revoke --help` 吊销相关令牌。
 
 ## 排障
+
+控制端和目标机都可运行 `aru doctor`；加 `--json` 输出结构化结果。查询调用记录请使用命令行 `aru admin audit list`，需要管理员令牌（不提供 MCP 操作）。返回调用、租约、设备、资源、工具标识，状态、创建时间、持有者用户名和参数哈希，不返回参数值或结果原文。
 
 - 设备为 `offline`：确认用户桌面已登录、节点进程仍运行、网关地址可达；节点不要放进 Session 0。macOS 必须从 LaunchAgent 链路检查权限。
 - `version_mismatch`：网关、节点、客户端必须是同一 Release；不要只替换一端。
