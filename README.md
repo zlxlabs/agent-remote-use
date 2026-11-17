@@ -243,7 +243,10 @@ connection is pinned to that identity.
    reads one line (piped input works too), so the secret never lands in argv or
    shell history. Join verifies the gateway certificate fingerprint first, registers the
    device, and installs a persistent node service (macOS LaunchAgent / Windows
-   scheduled task / Linux systemd user unit). The service definition contains only
+   scheduled task / Linux systemd user unit). On a device still using the old manual
+   setup, running `aru join` replaces the existing macOS LaunchAgent
+   `com.zlxlabs.aru-node` or Windows scheduled task `aru-node`—this is the migration
+   path; the old node-token file is not deleted. The service definition contains only
    file paths — no tokens, no gateway address, no pin.
 
 4. **Control machine: approve the device.** `aru pair` shows the device name,
