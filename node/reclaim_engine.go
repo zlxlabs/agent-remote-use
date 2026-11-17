@@ -129,8 +129,10 @@ func (n *Node) abortGrace() time.Duration {
 	return 5 * time.Second
 }
 
-// runningInflight 返回 pending 中已启动且未返回的调用。
-func runningInflight(pending []*inflightCall) []*inflightCall {
+// runningInflight 返回 pending 中已启动且未返回的调用；started 由 opsMu 保护。
+func (n *Node) runningInflight(pending []*inflightCall) []*inflightCall {
+	n.opsMu.Lock()
+	defer n.opsMu.Unlock()
 	var out []*inflightCall
 	for _, ic := range pending {
 		select {
@@ -143,6 +145,26 @@ func runningInflight(pending []*inflightCall) []*inflightCall {
 		}
 	}
 	return out
+}
+
+func (n *Node) waitInflight(pending []*inflightCall, timeout time.Duration) bool {
+	if len(pending) == 0 {
+		return true
+	}
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	for _, ic := range pending {
+		select {
+		case <-ic.done:
+		case <-timer.C:
+			select {
+			case <-ic.done:
+			default:
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // abortable 报告动作是否被适配器声明为可中止。
@@ -164,7 +186,7 @@ func (n *Node) abortable(resource, tool string) bool {
 // 若全部是适配器声明可中止的动作，先执行 close_session（适配器清理）再等
 // abortGrace（生产 5 秒）；全部返回则继续回收，否则无法确认已停止，进隔离。
 func (n *Node) abortPending(leaseID string, pending []*inflightCall) (aborted []*inflightCall, ok bool) {
-	running := runningInflight(pending)
+	running := n.runningInflight(pending)
 	if len(running) == 0 {
 		return nil, true
 	}
@@ -190,14 +212,8 @@ func (n *Node) abortPending(leaseID string, pending []*inflightCall) (aborted []
 			return nil, false
 		}
 	}
-	timer := time.NewTimer(n.abortGrace())
-	defer timer.Stop()
-	for _, ic := range running {
-		select {
-		case <-ic.done:
-		case <-timer.C:
-			return nil, false
-		}
+	if !n.waitInflight(running, n.abortGrace()) {
+		return nil, false
 	}
 	return running, true
 }
@@ -348,7 +364,25 @@ func (n *Node) runReclaim(msg proto.WSMessage, reply func(proto.WSMessage) error
 	abortedDispatchID := ""
 	var abortedDispatchIDs []string
 	if !n.drainInflight(pending) {
-		if aborted, ok := n.abortPending(leaseID, pending); !ok {
+		running := n.runningInflight(pending)
+		execOnly := len(running) > 0
+		for _, ic := range running {
+			if ic.resource != execResource {
+				execOnly = false
+				break
+			}
+		}
+		if execOnly {
+			if err := n.terminateLeaseProcs(leaseID); err != nil {
+				status = proto.ReclaimQuarantine
+				errMsg = err.Error()
+				acc.failAll(proto.ReclaimStepProcs, errMsg)
+			} else if !n.waitInflight(running, n.abortGrace()) {
+				status = proto.ReclaimQuarantine
+				errMsg = "inflight calls did not return during reclaim"
+				acc.failAll(proto.ReclaimStepInflight, errMsg)
+			}
+		} else if aborted, ok := n.abortPending(leaseID, pending); !ok {
 			if status == proto.ReclaimOK {
 				status = proto.ReclaimQuarantine
 				errMsg = "inflight calls did not return during reclaim"
@@ -454,6 +488,16 @@ func (n *Node) runReclaim(msg proto.WSMessage, reply func(proto.WSMessage) error
 	if err := reply(res); err != nil {
 		proto.Log("-", leaseID, n.cfg.Device, "reclaim_result write: "+err.Error())
 	}
+	var healResources []string
+	for _, verdict := range verdicts {
+		if verdict.FailedStep == proto.ReclaimStepInflight {
+			healResources = append(healResources, verdict.Resource)
+		}
+	}
+	if status == proto.ReclaimQuarantine && len(healResources) > 0 {
+		originalReason := proto.ReclaimStepInflight + ": " + errMsg
+		go n.healInflightReclaim(leaseID, pending, healResources, originalReason, reply)
+	}
 }
 
 // runClear 重新执行失败的回收步骤（适配器清理）、补完已结束租约的回收
@@ -462,6 +506,14 @@ func (n *Node) runReclaim(msg proto.WSMessage, reply func(proto.WSMessage) error
 // 仍持有活跃资源（部分归还），绝不删目录、不终止租约进程。补完顺序与
 // runReclaim 尾段一致：适配器清理已在上面跑完，再终止归属进程、删目录。
 func (n *Node) runClear(msg proto.WSMessage, reply func(proto.WSMessage) error) {
+	res := n.clearResult(msg)
+	proto.Log("-", msg.LeaseID, n.cfg.Device, msg.Op+" done status="+res.Status+" "+res.Error)
+	if err := reply(res); err != nil {
+		proto.Log("-", msg.LeaseID, n.cfg.Device, "reclaim_result write: "+err.Error())
+	}
+}
+
+func (n *Node) clearResult(msg proto.WSMessage) proto.WSMessage {
 	status := proto.ReclaimOK
 	errMsg := ""
 	acc := newVerdictAcc(msg.Resources)
@@ -504,7 +556,7 @@ func (n *Node) runClear(msg proto.WSMessage, reply func(proto.WSMessage) error) 
 	}
 	verdicts := acc.stamp(n.nextReadinessSeq())
 	n.rememberResourceVerdicts(verdicts)
-	res := proto.WSMessage{
+	return proto.WSMessage{
 		Type:             proto.WSReclaimResult,
 		Op:               msg.Op,
 		LeaseID:          msg.LeaseID,
@@ -516,10 +568,6 @@ func (n *Node) runClear(msg proto.WSMessage, reply func(proto.WSMessage) error) 
 		ReclaimID:        msg.ReclaimID,
 		Status:           status,
 		Error:            errMsg,
-	}
-	proto.Log("-", msg.LeaseID, n.cfg.Device, msg.Op+" done status="+status+" "+errMsg)
-	if err := reply(res); err != nil {
-		proto.Log("-", msg.LeaseID, n.cfg.Device, "reclaim_result write: "+err.Error())
 	}
 }
 
