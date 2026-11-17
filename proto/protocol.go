@@ -123,6 +123,9 @@ type WSMessage struct {
 	// 目录）。false 时节点绝不删目录——租约可能仍有活跃资源。归属判定在网关，
 	// 节点不凭本地状态猜。与 ReclaimID 同属协议 4，不单独升版本。
 	LeaseEnded bool `json:"lease_ended,omitempty"`
+	// OriginalReason 标记自愈事件所对应的原隔离详情；网关仅接受它与当前
+	// reclaim_failed / inflight 资源隔离详情完全一致的事件。
+	OriginalReason string `json:"original_reason,omitempty"`
 }
 
 const (
@@ -130,6 +133,7 @@ const (
 	WSReclaim       = "reclaim"
 	WSReclaimClear  = "reclaim_clear"
 	WSReclaimResult = "reclaim_result"
+	WSReclaimHealed = "reclaim_healed"
 	WSCallResult    = "call_result"
 	// WSCallCancel 由网关推给节点：终止该 dispatch_id 的调用进程树
 	// （aru call cancel / MCP call_cancel）。不影响租约。（D2）
@@ -143,6 +147,7 @@ const (
 	ReclaimRestart       = "restart"
 	ReclaimWebBridgeLost = "webbridge_lost"
 	ReclaimRevalidate    = "revalidate"
+	ReclaimSelfHeal      = "self_heal"
 
 	ReclaimOK         = "ok"
 	ReclaimQuarantine = "quarantined"
