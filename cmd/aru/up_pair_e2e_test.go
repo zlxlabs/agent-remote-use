@@ -436,16 +436,65 @@ func testPairTTYDecision(t *testing.T, script string, env []string, dataDir stri
 	if err != nil {
 		t.Fatalf("TTY pair invite decode: %v", err)
 	}
-	postPinnedJSON(t, config.Gateway, config.GatewayPin, "/v1/pair/redeem", map[string]any{
-		"pairing_id": invite.PairingID, "secret": invite.Secret, "session_key": sessionKey + "-tty-" + answer,
-		"device_name": "pair-tty-device-" + answer, "platform": "test-tty", "offered_resources": []string{"echo"},
-	})
+	var joinCmd *exec.Cmd
+	var joinLines chan string
+	var joinErr bytes.Buffer
+	var nodeDir string
+	if wantApproved {
+		nodeDir = filepath.Join(t.TempDir(), "node")
+		joinCmd = exec.Command(aruBin, "join", "--no-service", "--data-dir", nodeDir, "--device-name", "pair-tty-device-y")
+		joinCmd.Env = env
+		joinCmd.Stdin = strings.NewReader(inviteLine + "\n")
+		joinStdout, err := joinCmd.StdoutPipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		joinCmd.Stderr = &joinErr
+		joinCmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		if err := joinCmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if joinCmd.Process != nil {
+				_ = syscall.Kill(-joinCmd.Process.Pid, syscall.SIGKILL)
+				_, _ = joinCmd.Process.Wait()
+			}
+		})
+		joinLines = make(chan string, 16)
+		go func() {
+			scanner := bufio.NewScanner(joinStdout)
+			for scanner.Scan() {
+				joinLines <- scanner.Text()
+			}
+			close(joinLines)
+		}()
+		waitPairOutput(t, joinLines, "等待控制端批准")
+	} else {
+		postPinnedJSON(t, config.Gateway, config.GatewayPin, "/v1/pair/redeem", map[string]any{
+			"pairing_id": invite.PairingID, "secret": invite.Secret, "session_key": sessionKey + "-tty-" + answer,
+			"device_name": "pair-tty-device-" + answer, "platform": "test-tty", "offered_resources": []string{"echo"},
+		})
+	}
 	waitPairOutput(t, lines, "批准请求的非 exec 资源")
 	if _, err := stdin.Write([]byte(answer + "\n")); err != nil {
 		t.Fatal(err)
 	}
 	if err := stdin.Close(); err != nil {
 		t.Fatal(err)
+	}
+	if wantApproved {
+		if err := joinCmd.Wait(); err != nil {
+			t.Fatalf("aru join failed: %v; stderr=%s", err, joinErr.String())
+		}
+		nodeTokenBytes, err := os.ReadFile(filepath.Join(nodeDir, "node.token"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		nodeCmd := exec.Command(aruBin, "node", "run", "--gateway", config.Gateway, "--gateway-pin", config.GatewayPin,
+			"--token", strings.TrimSpace(string(nodeTokenBytes)), "--device", "pair-tty-device-y", "--enable-echo", "--data-dir", t.TempDir())
+		nodeCmd.Env = env
+		startAndWait(t, nodeCmd, "connected boot_id=")
+		waitPairOutput(t, lines, "节点已连接：pair-tty-device-y")
 	}
 	for range lines {
 	}
@@ -454,19 +503,13 @@ func testPairTTYDecision(t *testing.T, script string, env []string, dataDir stri
 		if processErr != nil {
 			t.Fatalf("TTY pair process failed: %v; stderr=%s; stdout=%s", processErr, stderr.String(), output.String())
 		}
-		if !strings.Contains(output.String(), "已批准设备 pair-tty-device-y") ||
-			!strings.Contains(output.String(), "可看屏幕、控制键鼠、使用该用户登录态") || !strings.Contains(output.String(), "目标 Agent") ||
-			!strings.Contains(output.String(), "test-tty") || !strings.Contains(output.String(), "echo") {
-			t.Fatalf("TTY confirmation did not show scope and approve pairing: %s", output.String())
-		}
-		var collected struct {
-			State string `json:"state"`
-		}
-		postPinnedJSON(t, config.Gateway, config.GatewayPin, "/v1/pair/collect", map[string]string{
-			"pairing_id": invite.PairingID, "session_key": sessionKey + "-tty-y",
-		}, &collected)
-		if collected.State != "approved" {
-			t.Fatalf("TTY approval collect state=%q, want approved", collected.State)
+		approved := strings.Index(output.String(), "已批准设备 pair-tty-device-y。")
+		connected := strings.Index(output.String(), "节点已连接：pair-tty-device-y（资源 0 个）")
+		next := strings.Index(output.String(), "下一步：aru doctor --device pair-tty-device-y --test")
+		if !strings.Contains(output.String(), "可看屏幕、控制键鼠、使用该用户登录态") || !strings.Contains(output.String(), "目标 Agent") ||
+			!strings.Contains(output.String(), "平台 "+runtime.GOOS) || !strings.Contains(output.String(), "echo") ||
+			approved < 0 || connected <= approved || next <= connected {
+			t.Fatalf("TTY confirmation did not show ordered approval, connection and next step: %s", output.String())
 		}
 		return
 	}
