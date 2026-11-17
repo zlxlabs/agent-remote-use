@@ -1,0 +1,7 @@
+package documentreader
+
+import "os"
+
+func ReadDocument() ([]byte, error) {
+	return os.ReadFile("docs/x.md")
+}

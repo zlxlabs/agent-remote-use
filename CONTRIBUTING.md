@@ -33,6 +33,15 @@ inside the Docker image `golang:1.25` (see the `Makefile`):
 Both `make lint` and `make test` must pass before every commit that
 you intend to be reviewed.
 
+The gate entry `scripts/gate-quality` skips lint and tests only for a
+`pull_request` whose changed paths are all under `docs/` or end in `.md`.
+Paths under `testdata/` and `skills/`, non-document paths, and documents
+read or referenced by tests always select the full suite. When a test or
+`//go:embed` starts reading a document, add its path (or basename pattern
+when the test builds the path from components) to `testedDocumentPaths` in
+`internal/gatequality/quality.go`; the Go test guard scans those consumers
+and fails if a reference is unprotected.
+
 ## Pull requests
 
 - One increment per pull request; keep `main` usable after each merge.

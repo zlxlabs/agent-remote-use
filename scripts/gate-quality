@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$repo_root"
+build_dir="$(mktemp -d "$repo_root/.gate-quality-build.XXXXXX")"
+mkdir -p "$build_dir/cache/go-build" "$build_dir/cache/go-mod" "$build_dir/cache/go-path" "$build_dir/cache/tmp"
+trap 'rm -rf "$build_dir"' EXIT
+
+# The runner intentionally has no Go toolchain; use the repository's pinned
+# Docker toolchain to build the stdlib-only entry, then let it invoke make on
+# the host so make can use Docker for the actual lint and test targets.
+docker run --rm --user "$(id -u):$(id -g)" \
+  -e HOME=/tmp \
+  -e GOCACHE=/cache/go-build \
+  -e GOMODCACHE=/cache/go-mod \
+  -e GOPATH=/cache/go-path \
+  -e GOTMPDIR=/cache/tmp \
+  -e GOFLAGS=-buildvcs=false \
+  -e CGO_ENABLED=0 \
+  -v "$repo_root:/src" \
+  -v "$build_dir:/out" \
+  -v "$build_dir/cache:/cache" \
+  -w /src \
+  golang:1.25 \
+  go build -o /out/gate-quality ./internal/gatequality/entry
+
+# The repository-wide black-list test scans Go sources during make test; remove
+# compiler cache files from the checkout before starting the quality run.
+rm -rf "$build_dir/cache"
+"$build_dir/gate-quality"

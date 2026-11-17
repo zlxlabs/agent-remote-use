@@ -1,0 +1,62 @@
+[
+  {
+    "name": "all documentation paths",
+    "paths": ["docs/designs/agent-remote-use.md", "notes/guide.md"],
+    "mode": "docs-only",
+    "reason": "all_changes_document"
+  },
+  {
+    "name": "documentation tree accepts non-markdown files",
+    "paths": ["docs/reference/catalog.bin"],
+    "mode": "docs-only",
+    "reason": "all_changes_document"
+  },
+  {
+    "name": "root readme is tested",
+    "paths": ["README.md"],
+    "mode": "full",
+    "reason": "tested_document_change"
+  },
+  {
+    "name": "translated readme is tested",
+    "paths": ["README.zh-CN.md"],
+    "mode": "full",
+    "reason": "tested_document_change"
+  },
+  {
+    "name": "deployment guide is tested",
+    "paths": ["docs/deploy.md"],
+    "mode": "full",
+    "reason": "tested_document_change"
+  },
+  {
+    "name": "testdata is excluded",
+    "paths": ["testdata/guide.md"],
+    "mode": "full",
+    "reason": "excluded_document_path"
+  },
+  {
+    "name": "skills are excluded",
+    "paths": ["skills/guide.md"],
+    "mode": "full",
+    "reason": "excluded_document_path"
+  },
+  {
+    "name": "non-document change",
+    "paths": ["Makefile"],
+    "mode": "full",
+    "reason": "non_document_change"
+  },
+  {
+    "name": "mixed documentation and code",
+    "paths": ["docs/guide.md", "node/source.go"],
+    "mode": "full",
+    "reason": "non_document_change"
+  },
+  {
+    "name": "empty diff",
+    "paths": [],
+    "mode": "full",
+    "reason": "empty_changed_files"
+  }
+]

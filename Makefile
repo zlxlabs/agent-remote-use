@@ -5,6 +5,8 @@ GID := $(shell id -g)
 
 export VERSION
 
+QUALITY_ARTIFACT_MOUNT = $(if $(strip $(GATE_ARTIFACT_DIR)),-v "$(GATE_ARTIFACT_DIR):$(GATE_ARTIFACT_DIR)",)
+
 DOCKER := docker run --rm --user $(UID):$(GID) \
 	-e HOME=/tmp \
 	-e GOCACHE=/cache/go-build \
@@ -13,8 +15,12 @@ DOCKER := docker run --rm --user $(UID):$(GID) \
 	-e GOTMPDIR=/tmp \
 	-e GOFLAGS=-buildvcs=false \
 	-e VERSION \
+	-e GATE_ARTIFACT_DIR \
+	-e GATE_QUALITY_JUNIT \
+	-e GATE_QUALITY_FAILED_NODEIDS \
 	-v "$(CURDIR)":/src \
 	-v $(VOL):/cache \
+	$(QUALITY_ARTIFACT_MOUNT) \
 	-w /src \
 	$(IMAGE)
 
@@ -43,7 +49,11 @@ lint: cache-init
 	fi
 
 test: cache-init
-	$(DOCKER) env CGO_ENABLED=1 go test -race ./...
+	@if [ -n "$$GATE_QUALITY_JUNIT" ]; then \
+		$(DOCKER) bash -ec 'set -o pipefail; CGO_ENABLED=1 go test -json -race ./... | go run ./internal/gatequality/junitcmd'; \
+	else \
+		$(DOCKER) env CGO_ENABLED=1 go test -race ./...; \
+	fi
 
 dist: cache-init
 	@test -n "$$VERSION" || { echo "VERSION is required (for example: make dist VERSION=0.1.0)" >&2; exit 1; }
