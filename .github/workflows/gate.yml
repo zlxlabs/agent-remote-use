@@ -20,6 +20,9 @@ jobs:
       runner: self          # self (self-hosted) | hosted (GitHub free minutes)
       has_ui: false
       design_doc: "docs/designs/agent-remote-use.md"        # e.g. docs/DESIGN.md
+      # 纯文档 PR 跳过模型主审/OCR（quality 仍全量跑，见 zlxlabs/gate#423）
+      review_exempt_paths: |
+        docs/**
     secrets:
       # Public repos use a repo SECRET; private repos may use the same-name
       # repo VARIABLE fallback inside gate-v2.yml's notify job.
