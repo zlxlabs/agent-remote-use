@@ -349,10 +349,10 @@ func TestE2EJoinHappyPathEcho(t *testing.T) {
 	startAndWait(t, nd, "connected boot_id=")
 	waitStatusTLS(t, gwURL, admin, pin, "join-mac1", "online")
 
-	leaseRaw := runCLI(t, aruBin, "lease", "acquire", "--device", "join-mac1", "--resource", "echo",
+	leaseRaw := runCLI(t, aruBin, "lease", "acquire", "--holder", "aru-test", "--device", "join-mac1", "--resource", "echo",
 		"--gateway", gwURL, "--token", agentToken, "--gateway-pin", pin)
 	var leaseOut struct {
-		LeaseID string `json:"lease_id"`
+		LeaseID string `json:"lease"`
 	}
 	if err := json.Unmarshal(leaseRaw, &leaseOut); err != nil || leaseOut.LeaseID == "" {
 		t.Fatal(err, string(leaseRaw))

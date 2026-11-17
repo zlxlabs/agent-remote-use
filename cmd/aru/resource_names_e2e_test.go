@@ -27,7 +27,7 @@ func sqliteLeaseResources(t *testing.T, dataDir, leaseID string) []string {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	rows, err := db.Query(`SELECT resource FROM lease_resources WHERE lease_id = ? AND released_at IS NULL ORDER BY resource`, leaseID)
+	rows, err := db.Query(`SELECT resource FROM lease_resources WHERE lease_id = ? AND released_at IS NULL ORDER BY resource`, strings.SplitN(leaseID, ".", 2)[0])
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -74,12 +74,12 @@ func TestE2ECLIResourceNamesAndOldNamesFail(t *testing.T) {
 	}
 	runCLI(t, aruBin, "lease", "release", "--lease", leaseID, "--gateway", gwURL, "--token", agent)
 
-	runCLIErr(t, "UNAUTHORIZED", "lease", "acquire", "--device", "mac1", "--resource", "desktop",
+	runCLIErr(t, "UNAUTHORIZED", "lease", "acquire", "--holder", "aru-test", "--device", "mac1", "--resource", "desktop",
 		"--gateway", gwURL, "--token", agent)
-	runCLIErr(t, "UNAUTHORIZED", "lease", "acquire", "--device", "mac1", "--resource", "browser:work",
+	runCLIErr(t, "UNAUTHORIZED", "lease", "acquire", "--holder", "aru-test", "--device", "mac1", "--resource", "browser:work",
 		"--gateway", gwURL, "--token", agent)
-	runCLIErr(t, "backend", "lease", "acquire", "--device", "mac1", "--browser", "work",
+	runCLIErr(t, "backend", "lease", "acquire", "--holder", "aru-test", "--device", "mac1", "--browser", "work",
 		"--gateway", gwURL, "--token", agent)
-	runCLIErr(t, "UNAUTHORIZED", "lease", "acquire", "--device", "mac1", "--desktop",
+	runCLIErr(t, "UNAUTHORIZED", "lease", "acquire", "--holder", "aru-test", "--device", "mac1", "--desktop",
 		"--gateway", gwURL, "--token", oldTok)
 }

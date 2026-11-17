@@ -21,7 +21,7 @@ func init() {
 		Use:            "evidence",
 		Summary:        "Download the evidence bundle for a lease.",
 		Positional:     "lease",
-		PositionalHelp: "lease id",
+		PositionalHelp: "lease handle",
 		Params: []Param{
 			{Name: "out", Flag: "out", Required: true, Schema: "string", Help: "directory to unpack the evidence tar into"},
 			// Agent 自报（提交号、构建说明），证据里单独标注，不签名。

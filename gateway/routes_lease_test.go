@@ -41,7 +41,7 @@ func TestExtendRenewKeepBaselineTTL(t *testing.T) {
 		t.Fatalf("extend expires_at=%d now=%d want ~30s", afterExt.ExpiresAt, now)
 	}
 	var dbTTL int64
-	if err := h.g.db.QueryRow(`SELECT ttl_seconds FROM leases WHERE id = ?`, lid).Scan(&dbTTL); err != nil {
+	if err := h.g.db.QueryRow(`SELECT ttl_seconds FROM leases WHERE id = ?`, leaseRawID(lid)).Scan(&dbTTL); err != nil {
 		t.Fatal(err)
 	}
 	if dbTTL != 120 {
@@ -88,7 +88,7 @@ func TestExpiredLeaseRenewLEASE_EXPIRED(t *testing.T) {
 	h.declareResources(t, "mac1", "echo")
 	a := h.createAgent(t, "mac1:echo")
 	lid := leaseIDFrom(t, acquireBody(t, h, a, map[string]any{"device": "mac1", "resource": "echo"}, http.StatusOK))
-	if _, err := h.g.db.Exec(`UPDATE leases SET expires_at = ? WHERE id = ?`, h.g.clock.Now().Unix()-10, lid); err != nil {
+	if _, err := h.g.db.Exec(`UPDATE leases SET expires_at = ? WHERE id = ?`, h.g.clock.Now().Unix()-10, leaseRawID(lid)); err != nil {
 		t.Fatal(err)
 	}
 	raw := h.do(t, a, "POST", "/v1/leases/renew", map[string]any{"lease_id": lid}, http.StatusConflict)

@@ -105,7 +105,7 @@ func TestDesktopHealthFailureAllowsBrowserOnly(t *testing.T) {
 		}
 		sent = append(sent, request)
 	}
-	if len(sent) != 1 || sent[0].Action != "snapshot" || sent[0].Session != browserLease+":work" || len(sent[0].Args) != 0 {
+	if len(sent) != 1 || sent[0].Action != "snapshot" || sent[0].Session != bareLeaseID(browserLease)+":work" || len(sent[0].Args) != 0 {
 		t.Fatalf("actual WebBridge request = %+v; want snapshot payload with bound work session", sent)
 	}
 	runCLI(t, aruBin, "lease", "extend", "--lease", browserLease, "--ttl", "1m", "--gateway", gwURL, "--token", agent.Token)
@@ -115,7 +115,7 @@ func TestDesktopHealthFailureAllowsBrowserOnly(t *testing.T) {
 	}
 
 	for _, args := range [][]string{{"--desktop"}, {"--resource", "exec"}, {"--desktop", "--browser", "webbridge:work"}} {
-		acquireArgs := append([]string{"lease", "acquire", "--device", "mac1"}, args...)
+		acquireArgs := append([]string{"lease", "acquire", "--holder", "aru-test", "--device", "mac1"}, args...)
 		acquireArgs = append(acquireArgs, "--gateway", gwURL, "--token", agent.Token)
 		output, err := captureCLI(t, aruBin, acquireArgs...)
 		if err == nil {

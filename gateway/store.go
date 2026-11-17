@@ -138,7 +138,7 @@ func (g *Gateway) listDevices() ([]deviceRow, error) {
 	return out, rows.Err()
 }
 
-const leaseColumns = `id, device, holder_token_id, ttl_seconds, created_at, expires_at, released_at, reclaim_pending_at, reclaim_reason`
+const leaseColumns = `id, device, holder_token_id, ttl_seconds, created_at, expires_at, released_at, reclaim_pending_at, reclaim_reason, holder_key_hash, holder_label`
 
 type rowScanner interface {
 	Scan(dest ...any) error
@@ -149,14 +149,17 @@ func scanLease(s rowScanner) (*lease.Lease, error) {
 		id, device, holder, reclaimReason string
 		ttl, created, expires             int64
 		released, reclaimPending          sql.NullInt64
+		holderKeyHash, holderLabel        sql.NullString
 	)
-	if err := s.Scan(&id, &device, &holder, &ttl, &created, &expires, &released, &reclaimPending, &reclaimReason); err != nil {
+	if err := s.Scan(&id, &device, &holder, &ttl, &created, &expires, &released, &reclaimPending, &reclaimReason, &holderKeyHash, &holderLabel); err != nil {
 		return nil, err
 	}
 	l := &lease.Lease{
 		ID:            id,
 		Device:        device,
 		HolderTokenID: holder,
+		HolderKeyHash: holderKeyHash.String,
+		HolderLabel:   holderLabel.String,
 		TTL:           time.Duration(ttl) * time.Second,
 		CreatedAt:     time.Unix(created, 0).UTC(),
 		ExpiresAt:     time.Unix(expires, 0).UTC(),
@@ -265,7 +268,7 @@ func (g *Gateway) getLease(id string) (*lease.Lease, error) {
 // loadHoldings 汇总互斥判定用的占用：未归还或待回收租约的未归还资源。
 // 待回收租约保留占用是设计要求：清理完成前互斥继续有效。
 func (g *Gateway) loadHoldings() ([]lease.Holding, error) {
-	rows, err := g.db.Query(`SELECT l.id, l.holder_token_id, l.device, r.resource
+	rows, err := g.db.Query(`SELECT l.id, l.holder_token_id, l.device, l.expires_at, IFNULL(l.holder_label, ''), r.resource
 		FROM leases l JOIN lease_resources r ON r.lease_id = l.id
 		WHERE (l.released_at IS NULL OR l.reclaim_pending_at IS NOT NULL) AND r.released_at IS NULL
 		ORDER BY l.created_at, l.id, r.resource`)
@@ -276,12 +279,14 @@ func (g *Gateway) loadHoldings() ([]lease.Holding, error) {
 	var out []lease.Holding
 	var cur *lease.Holding
 	for rows.Next() {
-		var id, holder, device, resource string
-		if err := rows.Scan(&id, &holder, &device, &resource); err != nil {
+		var id, holder, device, resource, holderLabel string
+		var expiresAt int64
+		if err := rows.Scan(&id, &holder, &device, &expiresAt, &holderLabel, &resource); err != nil {
 			return nil, err
 		}
 		if cur == nil || cur.LeaseID != id {
-			out = append(out, lease.Holding{LeaseID: id, Holder: holder, Device: device})
+			out = append(out, lease.Holding{LeaseID: id, Holder: holder, Device: device,
+				HolderLabel: holderLabel, ExpiresAt: time.Unix(expiresAt, 0).UTC()})
 			cur = &out[len(out)-1]
 		}
 		cur.Resources = append(cur.Resources, resource)
@@ -353,8 +358,8 @@ func (g *Gateway) insertLease(l *lease.Lease) error {
 	}
 	defer tx.Rollback()
 	if _, err := tx.Exec(
-		`INSERT INTO leases(id, device, holder_token_id, ttl_seconds, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?)`,
-		l.ID, l.Device, l.HolderTokenID, int64(l.TTL/time.Second), l.CreatedAt.Unix(), l.ExpiresAt.Unix(),
+		`INSERT INTO leases(id, device, holder_token_id, ttl_seconds, created_at, expires_at, holder_key_hash, holder_label) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		l.ID, l.Device, l.HolderTokenID, int64(l.TTL/time.Second), l.CreatedAt.Unix(), l.ExpiresAt.Unix(), l.HolderKeyHash, l.HolderLabel,
 	); err != nil {
 		return err
 	}

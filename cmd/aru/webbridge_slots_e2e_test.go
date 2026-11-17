@@ -73,7 +73,7 @@ func TestWebBridgeSlotsTwoLeasesShareOneDaemon(t *testing.T) {
 	}
 
 	sessions := capturedSessions(t, capture, "screenshot")
-	if sessions[lease1+":work#1"] != 1 || sessions[lease2+":work#2"] != 1 || len(sessions) != 2 {
+	if sessions[bareLeaseID(lease1)+":work#1"] != 1 || sessions[bareLeaseID(lease2)+":work#2"] != 1 || len(sessions) != 2 {
 		t.Fatalf("concurrent screenshot sessions=%v want %s:work#1 and %s:work#2", sessions, lease1, lease2)
 	}
 
@@ -92,7 +92,7 @@ func TestWebBridgeSlotsTwoLeasesShareOneDaemon(t *testing.T) {
 	runCLI(t, aruBin, "lease", "release", "--lease", released, "--gateway", gwURL, "--token", agent)
 	waitWebBridgeResourceState(t, gwURL, admin, "mac1", "browser:webbridge:work#1", "")
 	closes := capturedSessions(t, capture, "close_session")
-	if closes[released+":work#1"] != 1 || closes[lease2+":work#2"] != 0 {
+	if closes[bareLeaseID(released)+":work#1"] != 1 || closes[bareLeaseID(lease2)+":work#2"] != 0 {
 		t.Fatalf("release close_session=%v want only %s:work#1", closes, released)
 	}
 	lease1 = acquireSlotLease(t, gwURL, agent, "webbridge:work#1")
@@ -134,9 +134,9 @@ func TestWebBridgeSlotsTwoLeasesShareOneDaemon(t *testing.T) {
 
 func acquireSlotLease(t *testing.T, gwURL, token, browser string) string {
 	t.Helper()
-	raw := runCLI(t, aruBin, "lease", "acquire", "--device", "mac1", "--browser", browser, "--gateway", gwURL, "--token", token)
+	raw := runCLI(t, aruBin, "lease", "acquire", "--holder", "aru-test", "--device", "mac1", "--browser", browser, "--gateway", gwURL, "--token", token)
 	var lease struct {
-		LeaseID string `json:"lease_id"`
+		LeaseID string `json:"lease"`
 	}
 	if err := json.Unmarshal(raw, &lease); err != nil || lease.LeaseID == "" {
 		t.Fatal(err, string(raw))

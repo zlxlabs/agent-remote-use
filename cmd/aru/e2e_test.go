@@ -122,15 +122,15 @@ func TestE2EAcquireCallRelease(t *testing.T) {
 	startAndWait(t, nd, "connected boot_id=")
 	waitCLIStatus(t, gwURL, admin, "mac1", "online")
 
-	outside, outsideErr := exec.Command(aruBin, "lease", "acquire", "--device", "mac1", "--resource", "desktop:agent-desktop", "--gateway", gwURL, "--token", agentOut.Token).CombinedOutput()
+	outside, outsideErr := exec.Command(aruBin, "lease", "acquire", "--holder", "aru-test", "--device", "mac1", "--resource", "desktop:agent-desktop", "--gateway", gwURL, "--token", agentOut.Token).CombinedOutput()
 	if outsideErr == nil || !bytes.Contains(outside, []byte("UNAUTHORIZED")) {
 		t.Fatalf("outside-whitelist acquire err=%v output=%s", outsideErr, outside)
 	}
 
 	params := `{"message":"hello-aru"}`
-	leaseRaw := runCLI(t, aruBin, "lease", "acquire", "--device", "mac1", "--resource", "echo", "--gateway", gwURL, "--token", agentOut.Token)
+	leaseRaw := runCLI(t, aruBin, "lease", "acquire", "--holder", "aru-test", "--device", "mac1", "--resource", "echo", "--gateway", gwURL, "--token", agentOut.Token)
 	var leaseOut struct {
-		LeaseID string `json:"lease_id"`
+		LeaseID string `json:"lease"`
 	}
 	if err := json.Unmarshal(leaseRaw, &leaseOut); err != nil {
 		t.Fatal(err, string(leaseRaw))
@@ -174,10 +174,10 @@ func TestE2EAcquireCallRelease(t *testing.T) {
 
 	_ = runCLI(t, aruBin, "lease", "release", "--lease", leaseOut.LeaseID, "--gateway", gwURL, "--token", agentOut.Token)
 	// 归还走回收序列，draining 视为暂时被占：--wait 排队，回收完成后授予。
-	again := runCLI(t, aruBin, "lease", "acquire", "--device", "mac1", "--resource", "echo",
+	again := runCLI(t, aruBin, "lease", "acquire", "--holder", "aru-test", "--device", "mac1", "--resource", "echo",
 		"--wait", "30s", "--gateway", gwURL, "--token", agentOut.Token)
 	var againOut struct {
-		LeaseID string `json:"lease_id"`
+		LeaseID string `json:"lease"`
 	}
 	if err := json.Unmarshal(again, &againOut); err != nil {
 		t.Fatal(err, string(again))
@@ -196,9 +196,9 @@ func TestE2EEvidenceMissingArtifact(t *testing.T) {
 	defer stop()
 	waitCLIStatus(t, gwURL, admin, "mac1", "online")
 	var lease struct {
-		LeaseID string `json:"lease_id"`
+		LeaseID string `json:"lease"`
 	}
-	if err := json.Unmarshal(runCLI(t, aruBin, "lease", "acquire", "--device", "mac1", "--resource", "echo", "--gateway", gwURL, "--token", agent), &lease); err != nil {
+	if err := json.Unmarshal(runCLI(t, aruBin, "lease", "acquire", "--holder", "aru-test", "--device", "mac1", "--resource", "echo", "--gateway", gwURL, "--token", agent), &lease); err != nil {
 		t.Fatal(err)
 	}
 	src := filepath.Join(t.TempDir(), "note.txt")
@@ -219,7 +219,7 @@ func TestE2EEvidenceMissingArtifact(t *testing.T) {
 	if err := os.Remove(filepath.Join(dir, "files", put.FileID)); err != nil {
 		t.Fatal(err)
 	}
-	req, err := http.NewRequest(http.MethodGet, gwURL+"/v1/leases/"+lease.LeaseID+"/evidence", nil)
+	req, err := http.NewRequest(http.MethodGet, gwURL+"/v1/leases/"+strings.SplitN(lease.LeaseID, ".", 2)[0]+"/evidence", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

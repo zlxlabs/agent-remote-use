@@ -59,7 +59,7 @@ func TestCuaDesktopCoexistE2E(t *testing.T) {
 	assertAdapter(t, gwURL, agentA, "desktop:agent-desktop", "desktop")
 	assertAdapter(t, gwURL, agentA, "desktop:cua", "cua")
 
-	denied := runCLIErr(t, "UNAUTHORIZED", "lease", "acquire", "--device", "mac1",
+	denied := runCLIErr(t, "UNAUTHORIZED", "lease", "acquire", "--holder", "aru-test", "--device", "mac1",
 		"--resource", "desktop:cua", "--gateway", gwURL, "--token", agentDesktopOnly)
 	if !bytes.Contains(denied, []byte("UNAUTHORIZED")) {
 		t.Fatalf("token without desktop:cua: %s", denied)
@@ -73,12 +73,12 @@ func TestCuaDesktopCoexistE2E(t *testing.T) {
 	runCLI(t, aruBin, "lease", "release", "--lease", execLease, "--gateway", gwURL, "--token", agentA)
 	// desktop:cua 回收中会按桌面类互斥挡住 desktop，等到可再借再测互斥。
 	leaseA := waitAvailableAgain(t, gwURL, agentA, "mac1", "desktop:agent-desktop")
-	busy := runCLIErr(t, "BUSY", "lease", "acquire", "--device", "mac1",
+	busy := runCLIErr(t, "BUSY", "lease", "acquire", "--holder", "aru-test", "--device", "mac1",
 		"--resource", "desktop:cua", "--gateway", gwURL, "--token", agentB)
 	if !bytes.Contains(busy, []byte("BUSY")) {
 		t.Fatalf("desktop vs desktop:cua want BUSY, got %s", busy)
 	}
-	browserBusy := runCLIErr(t, "BUSY", "lease", "acquire", "--device", "mac1",
+	browserBusy := runCLIErr(t, "BUSY", "lease", "acquire", "--holder", "aru-test", "--device", "mac1",
 		"--resource", "browser:webbridge:work", "--gateway", gwURL, "--token", agentB)
 	if !bytes.Contains(browserBusy, []byte("BUSY")) {
 		t.Fatalf("browser vs desktop want BUSY, got %s", browserBusy)
@@ -86,7 +86,7 @@ func TestCuaDesktopCoexistE2E(t *testing.T) {
 
 	waitCh := make(chan []byte, 1)
 	go func() {
-		waitCh <- runCLI(t, aruBin, "lease", "acquire", "--device", "mac1",
+		waitCh <- runCLI(t, aruBin, "lease", "acquire", "--holder", "aru-test", "--device", "mac1",
 			"--resource", "desktop:cua", "--wait", "20s", "--gateway", gwURL, "--token", agentB)
 	}()
 	time.Sleep(500 * time.Millisecond)
@@ -99,7 +99,7 @@ func TestCuaDesktopCoexistE2E(t *testing.T) {
 	}
 	leaseB := leaseIDOf(t, waitRaw)
 
-	busy2 := runCLIErr(t, "BUSY", "lease", "acquire", "--device", "mac1",
+	busy2 := runCLIErr(t, "BUSY", "lease", "acquire", "--holder", "aru-test", "--device", "mac1",
 		"--desktop", "--gateway", gwURL, "--token", agentA)
 	if !bytes.Contains(busy2, []byte("BUSY")) {
 		t.Fatalf("desktop:cua vs desktop want BUSY, got %s", busy2)
@@ -124,7 +124,7 @@ func assertAdapter(t *testing.T, gw, token, resource, want string) {
 
 func acquireResource(t *testing.T, gw, token, resource string) string {
 	t.Helper()
-	raw := runCLI(t, aruBin, "lease", "acquire", "--device", "mac1", "--resource", resource,
+	raw := runCLI(t, aruBin, "lease", "acquire", "--holder", "aru-test", "--device", "mac1", "--resource", resource,
 		"--gateway", gw, "--token", token)
 	return leaseIDOf(t, raw)
 }
@@ -132,7 +132,7 @@ func acquireResource(t *testing.T, gw, token, resource string) string {
 func leaseIDOf(t *testing.T, raw []byte) string {
 	t.Helper()
 	var out struct {
-		LeaseID string `json:"lease_id"`
+		LeaseID string `json:"lease"`
 	}
 	if err := json.Unmarshal(raw, &out); err != nil || out.LeaseID == "" {
 		t.Fatal(err, string(raw))

@@ -37,6 +37,7 @@ func init() {
 		Summary: "Acquire a lease on a device and its resources.",
 		Params: []Param{
 			{Name: "device", Flag: "device", Schema: "string", Help: "device name"},
+			{Name: "holder", Flag: "holder", Required: true, Schema: "string", Help: "holder label, for example session or dispatch id"},
 			{Name: "platform", Flag: "platform", Schema: "string", Help: "device platform selector, for example darwin"},
 			{Name: "tag", Flag: "tag", Schema: "string", Help: "device tag selector, comma-separated"},
 			{Name: "desktop", Flag: "desktop", Schema: "bool", Help: "request the desktop:agent-desktop resource"},
@@ -47,6 +48,9 @@ func init() {
 		},
 		Run: func(env *Env, args map[string]string) error {
 			// 设备选择器：设备名、平台或标签三选一。
+			if args["holder"] == "" {
+				return proto.NewError(proto.BAD_REQUEST, "--holder required")
+			}
 			if args["device"] == "" && args["platform"] == "" && args["tag"] == "" {
 				return proto.NewError(proto.BAD_REQUEST, "one of --device, --platform, --tag required")
 			}
@@ -76,7 +80,7 @@ func init() {
 			if err != nil {
 				return err
 			}
-			body := map[string]any{"resources": resources}
+			body := map[string]any{"resources": resources, "holder": args["holder"]}
 			if args["device"] != "" {
 				body["device"] = args["device"]
 			}
@@ -114,7 +118,7 @@ func init() {
 		Use:     "lease renew",
 		Summary: "Renew a lease, optionally setting a new TTL.",
 		Params: []Param{
-			{Name: "lease", Flag: "lease", Required: true, Schema: "string", Help: "lease id (env ARU_LEASE)"},
+			{Name: "lease", Flag: "lease", Required: true, Schema: "string", Help: "lease handle (env ARU_LEASE)"},
 			{Name: "ttl", Flag: "ttl", Schema: "string", Help: "new TTL duration, for example 30m"},
 		},
 		Run: func(env *Env, args map[string]string) error {
@@ -139,7 +143,7 @@ func init() {
 		Use:     "lease extend",
 		Summary: "Add resources to a lease or refresh its TTL.",
 		Params: []Param{
-			{Name: "lease", Flag: "lease", Required: true, Schema: "string", Help: "lease id (env ARU_LEASE)"},
+			{Name: "lease", Flag: "lease", Required: true, Schema: "string", Help: "lease handle (env ARU_LEASE)"},
 			{Name: "add", Flag: "add", Schema: "string", Help: "resource names to add, comma-separated"},
 			{Name: "ttl", Flag: "ttl", Schema: "string", Help: "new TTL duration, for example 30m"},
 		},
@@ -169,7 +173,7 @@ func init() {
 		Use:     "lease release",
 		Summary: "Release a lease, or one resource on it.",
 		Params: []Param{
-			{Name: "lease", Flag: "lease", Required: true, Schema: "string", Help: "lease id (env ARU_LEASE)"},
+			{Name: "lease", Flag: "lease", Required: true, Schema: "string", Help: "lease handle (env ARU_LEASE)"},
 			{Name: "resource", Flag: "resource", Schema: "string", Help: "release only this resource"},
 		},
 		Run: func(env *Env, args map[string]string) error {
@@ -190,7 +194,7 @@ func init() {
 		Use:     "lease get",
 		Summary: "Show the current state of a lease.",
 		Params: []Param{
-			{Name: "lease", Flag: "lease", Required: true, Schema: "string", Help: "lease id (env ARU_LEASE)"},
+			{Name: "lease", Flag: "lease", Required: true, Schema: "string", Help: "lease handle (env ARU_LEASE)"},
 		},
 		Run: func(env *Env, args map[string]string) error {
 			var out map[string]any

@@ -24,7 +24,7 @@ func init() {
 		Use:     "call",
 		Summary: "Invoke a tool on a leased resource.",
 		Params: []Param{
-			{Name: "lease", Flag: "lease", Required: true, Schema: "string", Help: "lease id (env ARU_LEASE)"},
+			{Name: "lease", Flag: "lease", Required: true, Schema: "string", Help: "lease handle (env ARU_LEASE)"},
 			{Name: "resource", Flag: "resource", Required: true, Schema: "string", Help: "resource that owns the tool"},
 			{Name: "tool", Flag: "tool", Required: true, Schema: "string", Help: "tool name declared by the adapter"},
 			{Name: "params", Flag: "params", Required: true, Schema: "json", Help: "JSON object of tool parameters"},

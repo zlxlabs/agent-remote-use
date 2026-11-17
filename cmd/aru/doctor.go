@@ -142,26 +142,26 @@ func doctorReachGateway(gateway, pin string) error {
 }
 
 func doctorAcquireLease(gateway, pin, token, device string) (string, error) {
-	body := map[string]any{"device": device, "resources": []string{lease.ResourceDesktop}}
+	body := map[string]any{"device": device, "resources": []string{lease.ResourceDesktop}, "holder": "aru-doctor"}
 	var out struct {
-		LeaseID string `json:"lease_id"`
+		Lease string `json:"lease"`
 	}
 	if err := doctorClient(gateway, pin, token).Do(http.MethodPost, "/v1/leases", body, &out); err != nil {
 		return "", err
 	}
-	if out.LeaseID == "" {
-		return "", proto.NewError(proto.INTERNAL, "acquire response missing lease_id")
+	if out.Lease == "" {
+		return "", proto.NewError(proto.INTERNAL, "acquire response missing lease handle")
 	}
-	return out.LeaseID, nil
+	return out.Lease, nil
 }
 
-func doctorCallListWindows(gateway, pin, token, leaseID string) (json.RawMessage, error) {
+func doctorCallListWindows(gateway, pin, token, leaseHandle string) (json.RawMessage, error) {
 	callID, err := proto.NewID("c_")
 	if err != nil {
 		return nil, err
 	}
 	body := map[string]any{
-		"call_id": callID, "lease_id": leaseID, "resource": lease.ResourceDesktop,
+		"call_id": callID, "lease_id": leaseHandle, "resource": lease.ResourceDesktop,
 		"tool": "list-windows", "params": map[string]any{},
 	}
 	var out json.RawMessage
@@ -169,8 +169,8 @@ func doctorCallListWindows(gateway, pin, token, leaseID string) (json.RawMessage
 	return out, err
 }
 
-func doctorReleaseLease(gateway, pin, token, leaseID string) error {
-	body := map[string]any{"lease_id": leaseID}
+func doctorReleaseLease(gateway, pin, token, leaseHandle string) error {
+	body := map[string]any{"lease_id": leaseHandle}
 	var out json.RawMessage
 	return doctorClient(gateway, pin, token).Do(http.MethodPost, "/v1/leases/release", body, &out)
 }

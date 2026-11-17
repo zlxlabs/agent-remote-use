@@ -52,7 +52,7 @@ func init() {
 		Summary:  "Run a command on the leased exec resource.",
 		ArgsName: "argv",
 		Params: []Param{
-			{Name: "lease", Flag: "lease", Required: true, Schema: "string", Help: "lease id (env ARU_LEASE)"},
+			{Name: "lease", Flag: "lease", Required: true, Schema: "string", Help: "lease handle (env ARU_LEASE)"},
 			{Name: "timeout", Flag: "timeout", Schema: "string", Help: "process timeout duration, for example 10m; max 30m"},
 			{Name: "secret_arg", Flag: "secret-arg", Schema: "multi", Help: "repeatable secret name=value passed to the process"},
 			{Name: "call_id", Flag: "call-id", Schema: "string", Help: "caller-chosen call id; generated if omitted"},
@@ -98,11 +98,12 @@ func init() {
 		Summary: "Cancel an in-flight call by id.",
 		Params: []Param{
 			{Name: "id", Flag: "id", Required: true, Schema: "string", Help: "call id"},
+			{Name: "lease", Flag: "lease", Required: true, Schema: "string", Help: "lease handle of the lease the call ran on (env ARU_LEASE)"},
 		},
 		Run: func(env *Env, args map[string]string) error {
 			var out map[string]any
 			c := &Client{Gateway: env.Gateway, Token: env.Token, Pin: env.Pin}
-			if err := c.Do("POST", "/v1/calls/"+args["id"]+"/cancel", map[string]any{}, &out); err != nil {
+			if err := c.Do("POST", "/v1/calls/"+args["id"]+"/cancel", map[string]any{"lease": args["lease"]}, &out); err != nil {
 				return err
 			}
 			return printJSON(env, out)

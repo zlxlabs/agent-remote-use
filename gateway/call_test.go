@@ -55,7 +55,7 @@ func TestCallIDReplayAndConflict(t *testing.T) {
 		GatewayURL: h.url,
 		Token:      nodeTok,
 		Device:     "mac1",
-		Adapters:   map[string]node.Invoker{"echo": ad},
+		Adapters:   testInvokersWithDeclarations(h.g, map[string]node.Invoker{"echo": ad, "echo2": nopInvoker{}}),
 		Connected:  connected,
 	})
 	if err != nil {
@@ -70,9 +70,9 @@ func TestCallIDReplayAndConflict(t *testing.T) {
 		t.Fatal("node did not connect")
 	}
 
-	raw := h.do(t, agent, "POST", "/v1/leases", map[string]string{"device": "mac1", "resource": "echo"}, http.StatusOK)
+	raw := h.do(t, agent, "POST", "/v1/leases", map[string]string{"holder": "t", "device": "mac1", "resource": "echo"}, http.StatusOK)
 	var leaseOut struct {
-		LeaseID string `json:"lease_id"`
+		LeaseID string `json:"lease"`
 	}
 	if err := json.Unmarshal(raw, &leaseOut); err != nil {
 		t.Fatal(err)
@@ -114,12 +114,13 @@ func TestCallIDReplayAndConflict(t *testing.T) {
 		t.Fatalf("replay invoked adapter again: %d", ad.Invokes.Load())
 	}
 
+	other := leaseIDFrom(t, acquireBody(t, h, agent, map[string]any{"device": "mac1", "resource": "echo2"}, http.StatusOK))
 	variants := []struct {
 		name  string
 		field string
 		value any
 	}{
-		{name: "lease", field: "lease_id", value: "l_different"},
+		{name: "lease", field: "lease_id", value: other},
 		{name: "resource", field: "resource", value: "echo2"},
 		{name: "tool", field: "tool", value: "other"},
 		{name: "params", field: "params", value: json.RawMessage(`{"message":"other"}`)},
@@ -176,10 +177,10 @@ func TestCallIDIsolatedAcrossTokens(t *testing.T) {
 	sess.watched = watched
 	sess.mu.Unlock()
 	var o1, o2 struct {
-		ID string `json:"lease_id"`
+		ID string `json:"lease"`
 	}
-	_ = json.Unmarshal(h.do(t, a1, "POST", "/v1/leases", map[string]string{"device": "mac1", "resource": "echo"}, 200), &o1)
-	_ = json.Unmarshal(h.do(t, a2, "POST", "/v1/leases", map[string]string{"device": "mac1", "resource": "echo2"}, 200), &o2)
+	_ = json.Unmarshal(h.do(t, a1, "POST", "/v1/leases", map[string]string{"holder": "t", "device": "mac1", "resource": "echo"}, 200), &o1)
+	_ = json.Unmarshal(h.do(t, a2, "POST", "/v1/leases", map[string]string{"holder": "t", "device": "mac1", "resource": "echo2"}, 200), &o2)
 	id1, _ := h.g.lookupToken(a1)
 	id2, _ := h.g.lookupToken(a2)
 	p1, p2 := json.RawMessage(`{"message":"alpha"}`), json.RawMessage(`{"message":"beta"}`)
@@ -311,9 +312,9 @@ func TestCallCancelTerminatesRunningCall(t *testing.T) {
 	}
 
 	var l struct {
-		LeaseID string `json:"lease_id"`
+		LeaseID string `json:"lease"`
 	}
-	_ = json.Unmarshal(h.do(t, agent, "POST", "/v1/leases", map[string]any{"device": "mac1", "resources": []string{"desktop:agent-desktop", "exec"}}, 200), &l)
+	_ = json.Unmarshal(h.do(t, agent, "POST", "/v1/leases", map[string]any{"holder": "t", "device": "mac1", "resources": []string{"desktop:agent-desktop", "exec"}}, 200), &l)
 
 	type callResp struct {
 		CallID string `json:"call_id"`
@@ -344,7 +345,7 @@ func TestCallCancelTerminatesRunningCall(t *testing.T) {
 		t.Fatal("upstream not entered")
 	}
 
-	raw := h.do(t, agent, "POST", "/v1/calls/c_cancel/cancel", nil, http.StatusOK)
+	raw := h.do(t, agent, "POST", "/v1/calls/c_cancel/cancel", map[string]any{"lease": l.LeaseID}, http.StatusOK)
 	var cancelled callResp
 	if err := json.Unmarshal(raw, &cancelled); err != nil {
 		t.Fatal(err, string(raw))
@@ -365,7 +366,7 @@ func TestCallCancelTerminatesRunningCall(t *testing.T) {
 		t.Fatal("original call did not return after cancel")
 	}
 	// 幂等：再取消一次拿到已落库的终态。
-	raw = h.do(t, agent, "POST", "/v1/calls/c_cancel/cancel", nil, http.StatusOK)
+	raw = h.do(t, agent, "POST", "/v1/calls/c_cancel/cancel", map[string]any{"lease": l.LeaseID}, http.StatusOK)
 	if !bytes.Contains(raw, []byte("CANCELED")) {
 		t.Fatalf("second cancel got %s", raw)
 	}

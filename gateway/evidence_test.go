@@ -19,7 +19,7 @@ func TestEvidenceExportFailsWhenArtifactMissing(t *testing.T) {
 	h := fileFixture(t)
 	content := []byte("evidence-bytes")
 	put := putFileOK(t, h.harness, h.agent, h.lease, "note.txt", content)
-	_, raw := h.doRaw(t, h.agent, "GET", "/v1/leases/"+h.lease+"/evidence", nil, http.StatusOK)
+	_, raw := h.doRaw(t, h.agent, "GET", "/v1/leases/"+h.leaseID+"/evidence", nil, http.StatusOK)
 	members := map[string][]byte{}
 	tr := tar.NewReader(bytes.NewReader(raw))
 	for {
@@ -54,7 +54,7 @@ func TestEvidenceExportFailsWhenArtifactMissing(t *testing.T) {
 	if err := os.Remove(filepath.Join(h.dir, "files", put.FileID)); err != nil {
 		t.Fatal(err)
 	}
-	_, raw = h.doRaw(t, h.agent, "GET", "/v1/leases/"+h.lease+"/evidence", nil, http.StatusBadRequest)
+	_, raw = h.doRaw(t, h.agent, "GET", "/v1/leases/"+h.leaseID+"/evidence", nil, http.StatusBadRequest)
 	if !bytes.Contains(raw, []byte(proto.EVIDENCE_INCOMPLETE)) {
 		t.Fatalf("missing artifact want EVIDENCE_INCOMPLETE, got %s", raw)
 	}
@@ -96,14 +96,14 @@ func TestEvidenceExportIncludesReclaimStuckCalls(t *testing.T) {
 	}
 	if err := h.g.insertCall(callRow{
 		TokenID: tokenID, CallID: "c_stuck", DispatchID: "d_stuck", ParamsHash: "fingerprint",
-		LeaseID: h.lease, Device: "mac1", Resource: "echo", Tool: "hold",
+		LeaseID: h.leaseID, Device: "mac1", Resource: "echo", Tool: "hold",
 		Params: `{"private":"must-not-enter-stuck-call-list"}`, Status: proto.CallSucceeded,
 	}); err != nil {
 		t.Fatal(err)
 	}
 	h.g.registerReclaimInFlight("mac1", "rcl_stuck", []string{"echo"})
 	result := proto.WSMessage{
-		Type: proto.WSReclaimResult, Op: proto.ReclaimRelease, LeaseID: h.lease, Device: "mac1",
+		Type: proto.WSReclaimResult, Op: proto.ReclaimRelease, LeaseID: h.leaseID, Device: "mac1",
 		Resources: []string{"echo"}, Status: proto.ReclaimQuarantine, Error: "inflight calls did not return during reclaim",
 		ReclaimID: "rcl_stuck", ResourceVerdicts: []proto.ResourceVerdict{{
 			Resource: "echo", Clean: proto.CleanUnknown, FailedStep: proto.ReclaimStepInflight,
@@ -122,7 +122,7 @@ func TestEvidenceExportIncludesReclaimStuckCalls(t *testing.T) {
 	}
 	h.g.applyReclaimResult(received)
 
-	_, raw := h.doRaw(t, h.agent, "GET", "/v1/leases/"+h.lease+"/evidence", nil, http.StatusOK)
+	_, raw := h.doRaw(t, h.agent, "GET", "/v1/leases/"+h.leaseID+"/evidence", nil, http.StatusOK)
 	record := evidenceJSONFromTar(t, raw)
 	var stuck []map[string]json.RawMessage
 	if err := json.Unmarshal(record["reclaim_stuck_calls"], &stuck); err != nil {
@@ -162,7 +162,7 @@ func TestEvidenceExportLegacyReclaimResultHasEmptyStuckCalls(t *testing.T) {
 	h := fileFixture(t)
 	const detail = "inflight: inflight calls did not return during reclaim"
 	h.g.registerReclaimInFlight("mac1", "rcl_legacy", []string{"echo"})
-	legacy := []byte(`{"type":"reclaim_result","op":"release","lease_id":"` + h.lease + `","device":"mac1","resources":["echo"],"resource_verdicts":[{"resource":"echo","clean":"unknown","failed_step":"inflight","ready":false,"reason":"inflight calls did not return during reclaim"}],"status":"quarantined","error":"inflight calls did not return during reclaim","reclaim_id":"rcl_legacy"}`)
+	legacy := []byte(`{"type":"reclaim_result","op":"release","lease_id":"` + h.leaseID + `","device":"mac1","resources":["echo"],"resource_verdicts":[{"resource":"echo","clean":"unknown","failed_step":"inflight","ready":false,"reason":"inflight calls did not return during reclaim"}],"status":"quarantined","error":"inflight calls did not return during reclaim","reclaim_id":"rcl_legacy"}`)
 	var msg proto.WSMessage
 	if err := json.Unmarshal(legacy, &msg); err != nil {
 		t.Fatal(err)
@@ -176,11 +176,11 @@ func TestEvidenceExportLegacyReclaimResultHasEmptyStuckCalls(t *testing.T) {
 		Scan(&state, &reason, &leaseID, &gotDetail); err != nil {
 		t.Fatal(err)
 	}
-	if state != "quarantined" || reason != quarantineReclaimFailed || leaseID != h.lease || gotDetail != detail {
+	if state != "quarantined" || reason != quarantineReclaimFailed || leaseID != h.leaseID || gotDetail != detail {
 		t.Fatalf("legacy quarantine=(%s,%s,%s,%s), want unchanged inflight detail %q", state, reason, leaseID, gotDetail, detail)
 	}
 
-	_, raw := h.doRaw(t, h.agent, "GET", "/v1/leases/"+h.lease+"/evidence", nil, http.StatusOK)
+	_, raw := h.doRaw(t, h.agent, "GET", "/v1/leases/"+h.leaseID+"/evidence", nil, http.StatusOK)
 	record := evidenceJSONFromTar(t, raw)
 	var stuck []json.RawMessage
 	if err := json.Unmarshal(record["reclaim_stuck_calls"], &stuck); err != nil {
@@ -190,7 +190,7 @@ func TestEvidenceExportLegacyReclaimResultHasEmptyStuckCalls(t *testing.T) {
 		t.Fatalf("legacy reclaim_stuck_calls=%s, want []", record["reclaim_stuck_calls"])
 	}
 	h.g.applyReclaimHeal("mac1", proto.WSMessage{
-		Device: "mac1", LeaseID: h.lease, Resources: []string{"echo"}, OriginalReason: detail,
+		Device: "mac1", LeaseID: h.leaseID, Resources: []string{"echo"}, OriginalReason: detail,
 	})
 	var remaining int
 	if err := h.g.db.QueryRow(`SELECT COUNT(1) FROM resource_states WHERE device = ? AND resource = ?`, "mac1", "echo").Scan(&remaining); err != nil {

@@ -375,9 +375,9 @@ func TestE2EUpIdempotentAndPairNonTTY(t *testing.T) {
 	startAndWait(t, nodeProc, "connected boot_id=")
 	waitDeviceOnlineWithPin(t, config.Gateway, config.GatewayPin, adminToken)
 	agentEnv := cleanARUEnv(baseEnv)
-	leaseRaw := runARUWithEnv(t, agentEnv, "lease", "acquire", "--device", "pair-e2e-device", "--resource", "echo")
+	leaseRaw := runARUWithEnv(t, agentEnv, "lease", "acquire", "--holder", "aru-test", "--device", "pair-e2e-device", "--resource", "echo")
 	var lease struct {
-		LeaseID string `json:"lease_id"`
+		LeaseID string `json:"lease"`
 	}
 	if err := json.Unmarshal(leaseRaw, &lease); err != nil || lease.LeaseID == "" {
 		t.Fatalf("lease acquire via config.json: %v %s", err, leaseRaw)

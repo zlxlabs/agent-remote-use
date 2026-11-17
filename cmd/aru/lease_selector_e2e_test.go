@@ -25,9 +25,9 @@ func startNodeCLI(t *testing.T, aruBin, gwURL, token, device string) *exec.Cmd {
 // selectorE2ELease 发起 lease acquire 并解析 lease_id 与 device。
 func selectorE2ELease(t *testing.T, gwURL, token string, args ...string) (string, string) {
 	t.Helper()
-	raw := runCLI(t, aruBin, append([]string{"lease", "acquire", "--gateway", gwURL, "--token", token}, args...)...)
+	raw := runCLI(t, aruBin, append([]string{"lease", "acquire", "--holder", "aru-test", "--gateway", gwURL, "--token", token}, args...)...)
 	var out struct {
-		LeaseID string `json:"lease_id"`
+		LeaseID string `json:"lease"`
 		Device  string `json:"device"`
 	}
 	if err := json.Unmarshal(raw, &out); err != nil || out.LeaseID == "" {
@@ -65,13 +65,13 @@ func TestE2ESelectorPlatformTag(t *testing.T) {
 	waitCLIStatus(t, gwURL, admin, "win2", "online")
 
 	// --device 与 --platform 互斥。
-	runCLIErr(t, "BAD_REQUEST", "lease", "acquire", "--device", "win1", "--platform", "windows",
+	runCLIErr(t, "BAD_REQUEST", "lease", "acquire", "--holder", "aru-test", "--device", "win1", "--platform", "windows",
 		"--resource", "echo", "--gateway", gwURL, "--token", agent.Token)
 
 	// 三态之 NO_MATCH：平台或标签无匹配。
-	runCLIErr(t, "NO_MATCH", "lease", "acquire", "--platform", "linux",
+	runCLIErr(t, "NO_MATCH", "lease", "acquire", "--holder", "aru-test", "--platform", "linux",
 		"--resource", "echo", "--gateway", gwURL, "--token", agent.Token)
-	runCLIErr(t, "NO_MATCH", "lease", "acquire", "--tag", "gpu",
+	runCLIErr(t, "NO_MATCH", "lease", "acquire", "--holder", "aru-test", "--tag", "gpu",
 		"--resource", "echo", "--gateway", gwURL, "--token", agent.Token)
 
 	// --platform windows 申请：按名字序选中 win1。
@@ -99,7 +99,7 @@ func TestE2ESelectorPlatformTag(t *testing.T) {
 		t.Fatalf("win1 busy, device=%s want win2", device)
 	}
 	// 两台 desktop 全忙：三态之 BUSY。
-	runCLIErr(t, "BUSY", "lease", "acquire", "--platform", "windows", "--desktop",
+	runCLIErr(t, "BUSY", "lease", "acquire", "--holder", "aru-test", "--platform", "windows", "--desktop",
 		"--gateway", gwURL, "--token", agent.Token)
 	runCLI(t, aruBin, "lease", "release", "--lease", leaseC, "--gateway", gwURL, "--token", agent.Token)
 	runCLI(t, aruBin, "lease", "release", "--lease", leaseB, "--gateway", gwURL, "--token", agentB.Token)
@@ -117,7 +117,7 @@ func TestE2ESelectorPlatformTag(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitCLIStatus(t, gwURL, admin, "win1", "offline")
-	runCLIErr(t, "DEVICE_UNAVAILABLE", "lease", "acquire", "--tag", "vm",
+	runCLIErr(t, "DEVICE_UNAVAILABLE", "lease", "acquire", "--holder", "aru-test", "--tag", "vm",
 		"--resource", "echo", "--gateway", gwURL, "--token", agent.Token)
 }
 
@@ -148,7 +148,7 @@ func TestE2EQueueMultiCandidateSecondFreesFirst(t *testing.T) {
 	leaseB, _ := selectorE2ELease(t, gwURL, agentB.Token, "--device", "win2", "--resource", "echo")
 	done := make(chan []byte, 1)
 	go func() {
-		out, err := exec.Command(aruBin, "lease", "acquire", "--tag", "vm", "--resource", "echo",
+		out, err := exec.Command(aruBin, "lease", "acquire", "--holder", "aru-test", "--tag", "vm", "--resource", "echo",
 			"--wait", "30s", "--gateway", gwURL, "--token", waiter.Token).CombinedOutput()
 		if err != nil {
 			done <- append(out, []byte("\n"+err.Error())...)
@@ -164,7 +164,7 @@ func TestE2EQueueMultiCandidateSecondFreesFirst(t *testing.T) {
 		t.Fatal("waiter CLI did not get a lease after win2 released")
 	}
 	var out struct {
-		LeaseID string `json:"lease_id"`
+		LeaseID string `json:"lease"`
 		Device  string `json:"device"`
 	}
 	if err := json.Unmarshal(raw, &out); err != nil || out.Device != "win2" {

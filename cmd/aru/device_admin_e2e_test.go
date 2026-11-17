@@ -31,7 +31,7 @@ func TestE2EDeviceDisableAndEnable(t *testing.T) {
 		t.Fatalf("disable response did not report disabled: %s", disabled)
 	}
 	waitCLIStatus(t, gwURL, admin, "mac1", "disabled")
-	runCLIErr(t, "DEVICE_UNAVAILABLE", "lease", "acquire", "--device", "mac1", "--resource", "echo",
+	runCLIErr(t, "DEVICE_UNAVAILABLE", "lease", "acquire", "--holder", "aru-test", "--device", "mac1", "--resource", "echo",
 		"--gateway", gwURL, "--token", agent.Token)
 	runCLIErr(t, "DEVICE_UNAVAILABLE", "call", "--lease", leaseID, "--resource", "echo", "--tool", "echo",
 		"--params", `{}`, "--call-id", "disabled-call", "--gateway", gwURL, "--token", agent.Token)
@@ -107,7 +107,7 @@ func TestE2EStatusHolderVisibility(t *testing.T) {
 		t.Fatal(err)
 	}
 	row := e2eStatusResource(t, adminMap, "mac1", "echo")
-	if row["state"] != "held" || row["lease_id"] != leaseID {
+	if row["state"] != "held" || row["lease_id"] != strings.SplitN(leaseID, ".", 2)[0] {
 		t.Fatalf("admin status row=%v body=%s", row, adminRaw)
 	}
 	if _, ok := row["expires_at"]; !ok {
@@ -126,7 +126,7 @@ func TestE2EStatusHolderVisibility(t *testing.T) {
 		t.Fatal(err)
 	}
 	rowB := e2eStatusResource(t, agentMap, "mac1", "echo")
-	if rowB["lease_id"] != leaseID {
+	if rowB["lease_id"] != strings.SplitN(leaseID, ".", 2)[0] {
 		t.Fatalf("agent lease_id=%v body=%s", rowB["lease_id"], agentRaw)
 	}
 	if _, ok := rowB["holder_user"]; ok {

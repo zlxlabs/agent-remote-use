@@ -70,10 +70,10 @@ func mustDeviceToken(t *testing.T, gw, admin, name string) string {
 
 func acquireExecLease(t *testing.T, gw, token string) string {
 	t.Helper()
-	raw := runCLI(t, aruBin, "lease", "acquire", "--device", "mac1",
+	raw := runCLI(t, aruBin, "lease", "acquire", "--holder", "aru-test", "--device", "mac1",
 		"--desktop", "--resource", "exec", "--gateway", gw, "--token", token)
 	var out struct {
-		LeaseID string `json:"lease_id"`
+		LeaseID string `json:"lease"`
 	}
 	if err := json.Unmarshal(raw, &out); err != nil || out.LeaseID == "" {
 		t.Fatal(err, string(raw))
@@ -130,7 +130,7 @@ func TestE2EExecEvidence(t *testing.T) {
 	// 脚本输出三行：标记、pwd（必须是租约目录）、cat 数据文件 + secret
 	// 真值（printf 无换行，拼在第三行尾）。
 	lines := strings.Split(strings.TrimSpace(callOut.Result.Stdout), "\n")
-	leaseDir := filepath.Join(nodeDir, "leases", leaseID)
+	leaseDir := filepath.Join(nodeDir, "leases", strings.SplitN(leaseID, ".", 2)[0])
 	if len(lines) != 3 || lines[0] != "SCRIPT-RAN" || lines[1] != leaseDir || lines[2] != "PAYLOAD-CONTENT-42hunter2" {
 		t.Fatalf("stdout mismatch: cwd=%q lines=%q want lease dir %q", leaseDir, lines, leaseDir)
 	}
@@ -175,7 +175,7 @@ func TestE2EExecEvidence(t *testing.T) {
 	if err := json.Unmarshal(recRaw, &rec); err != nil {
 		t.Fatal(err, string(recRaw))
 	}
-	if rec.Lease.ID != leaseID {
+	if rec.Lease.ID != strings.SplitN(leaseID, ".", 2)[0] {
 		t.Fatalf("evidence lease=%s want %s", rec.Lease.ID, leaseID)
 	}
 	foundExec := false
@@ -291,7 +291,7 @@ func TestE2ECallCancelTerminatesProcess(t *testing.T) {
 		t.Fatalf("child pid %d identity cmdline=%q err=%v", childPID, cmdline, err)
 	}
 	waitCallRunning(t, gwURL, execAgent, "c_cancel_e2e")
-	runCLI(t, aruBin, "call", "cancel", "--id", "c_cancel_e2e", "--gateway", gwURL, "--token", execAgent)
+	runCLI(t, aruBin, "call", "cancel", "--id", "c_cancel_e2e", "--lease", leaseID, "--gateway", gwURL, "--token", execAgent)
 	out := <-done
 	if !bytes.Contains(out, []byte("CANCELED")) {
 		t.Fatalf("expected CANCELED, got %s", out)
@@ -412,14 +412,14 @@ func TestEvidenceTarLayout(t *testing.T) {
 	startAndWait(t, nd, "connected boot_id=")
 
 	// 无节点也能导出（只有租约记录的空证据）。
-	raw := runCLI(t, aruBin, "lease", "acquire", "--device", "mac1", "--resource", "echo", "--gateway", gwURL, "--token", agent)
+	raw := runCLI(t, aruBin, "lease", "acquire", "--holder", "aru-test", "--device", "mac1", "--resource", "echo", "--gateway", gwURL, "--token", agent)
 	var l struct {
-		LeaseID string `json:"lease_id"`
+		LeaseID string `json:"lease"`
 	}
 	if err := json.Unmarshal(raw, &l); err != nil {
 		t.Fatal(err)
 	}
-	req, err := http.NewRequest(http.MethodGet, gwURL+"/v1/leases/"+l.LeaseID+"/evidence", nil)
+	req, err := http.NewRequest(http.MethodGet, gwURL+"/v1/leases/"+strings.SplitN(l.LeaseID, ".", 2)[0]+"/evidence", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

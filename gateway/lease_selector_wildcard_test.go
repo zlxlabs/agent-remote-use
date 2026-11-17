@@ -17,17 +17,17 @@ func TestAcquireRejectsEmptyTagSelector(t *testing.T) {
 	a := h.createAgent(t, "mac1:echo")
 
 	// 空串标签：不得通配成「匹配一切」。
-	raw := h.do(t, a, "POST", "/v1/leases", map[string]any{"tags": []string{""}, "resource": "echo"}, http.StatusBadRequest)
+	raw := h.do(t, a, "POST", "/v1/leases", map[string]any{"holder": "t", "tags": []string{""}, "resource": "echo"}, http.StatusBadRequest)
 	if code := errCode(t, raw); code != proto.BAD_REQUEST {
 		t.Fatalf("empty tag want BAD_REQUEST got %s (%s)", code, raw)
 	}
 	// 空白标签同样拒绝（标签值不含空白）。
-	raw = h.do(t, a, "POST", "/v1/leases", map[string]any{"tags": []string{" "}, "resource": "echo"}, http.StatusBadRequest)
+	raw = h.do(t, a, "POST", "/v1/leases", map[string]any{"holder": "t", "tags": []string{" "}, "resource": "echo"}, http.StatusBadRequest)
 	if code := errCode(t, raw); code != proto.BAD_REQUEST {
 		t.Fatalf("blank tag want BAD_REQUEST got %s (%s)", code, raw)
 	}
 	// 只给空平台：同样 BAD_REQUEST，而不是通配。
-	raw = h.do(t, a, "POST", "/v1/leases", map[string]any{"platform": "", "resource": "echo"}, http.StatusBadRequest)
+	raw = h.do(t, a, "POST", "/v1/leases", map[string]any{"holder": "t", "platform": "", "resource": "echo"}, http.StatusBadRequest)
 	if code := errCode(t, raw); code != proto.BAD_REQUEST {
 		t.Fatalf("empty platform want BAD_REQUEST got %s (%s)", code, raw)
 	}

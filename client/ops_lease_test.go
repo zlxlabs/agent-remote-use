@@ -34,6 +34,7 @@ func TestLeaseAcquireDesktopAndBrowserShorthand(t *testing.T) {
 	op := mustOp(t, "lease.acquire")
 	err := op.Run(&Env{Gateway: server.URL, Token: "t", Stdout: io.Discard}, map[string]string{
 		"device":  "mac1",
+		"holder":  "t",
 		"desktop": "1",
 		"browser": "webbridge:work,ego:work#2",
 	})
@@ -54,6 +55,7 @@ func TestLeaseAcquireBrowserShorthandRequiresBackend(t *testing.T) {
 		}
 		err := op.Run(&Env{Gateway: "http://127.0.0.1:1", Token: "t", Stdout: io.Discard}, map[string]string{
 			"device":  "mac1",
+			"holder":  "t",
 			"browser": browser,
 		})
 		if err == nil || !proto.Is(err, proto.BAD_REQUEST) || !strings.Contains(err.Error(), "backend") {

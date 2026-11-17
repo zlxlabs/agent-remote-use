@@ -126,9 +126,9 @@ func setupReleaseInFlight(t *testing.T, h *harness, token string) (agent, leaseI
 		t.Fatalf("second frame=%+v want grant lease_update, got %+v", grantRel, grantRel)
 	}
 	reclaim := node.readFrame(t, "partial release reclaim")
-	if reclaim.Type != proto.WSReclaim || reclaim.LeaseID != leaseID ||
+	if reclaim.Type != proto.WSReclaim || reclaim.LeaseID != leaseRawID(leaseID) ||
 		!slices.Equal(reclaim.Resources, []string{"browser:webbridge:work"}) {
-		t.Fatalf("third frame=%+v want reclaim [browser:webbridge:work] for %s", reclaim, leaseID)
+		t.Fatalf("third frame=%+v want reclaim [browser:webbridge:work] for %s", reclaim, leaseRawID(leaseID))
 	}
 	node.reclaimID = reclaim.ReclaimID
 	return agent, leaseID, node
@@ -140,7 +140,7 @@ func advanceToRevalidateInFlight(t *testing.T, h *harness, token string) (agent,
 	t.Helper()
 	agent, leaseID, node = setupReleaseInFlight(t, h, token)
 	node.send(t, proto.WSMessage{
-		Type: proto.WSReclaimResult, Op: proto.ReclaimRelease, LeaseID: leaseID,
+		Type: proto.WSReclaimResult, Op: proto.ReclaimRelease, LeaseID: leaseRawID(leaseID),
 		Device: "mac1", Resources: []string{"browser:webbridge:work"},
 		Status: proto.ReclaimDraining, Error: "health check: locked",
 		ReclaimID: node.reclaimID,
@@ -216,7 +216,7 @@ func TestApplyReclaimResultKeepsRegistryUntilProcessingCompletes(t *testing.T) {
 	h.g.mu.Unlock()
 	// 与生产同构：readLoop 用 go 处理 reclaim_result。
 	go h.g.applyReclaimResult(proto.WSMessage{
-		Type: proto.WSReclaimResult, Op: proto.ReclaimRelease, LeaseID: leaseID,
+		Type: proto.WSReclaimResult, Op: proto.ReclaimRelease, LeaseID: leaseRawID(leaseID),
 		Device: "mac1", Resources: []string{"browser:webbridge:work"}, Status: proto.ReclaimOK,
 		ReclaimID: node.reclaimID,
 	})
@@ -267,7 +267,7 @@ func TestApplyReclaimResultKeepsRegistryUntilProcessingCompletes(t *testing.T) {
 func TestReclaimDrainingResultRecoversRegardlessOfReportOrder(t *testing.T) {
 	drainingResult := func(leaseID, reclaimID string) proto.WSMessage {
 		return proto.WSMessage{
-			Type: proto.WSReclaimResult, Op: proto.ReclaimRelease, LeaseID: leaseID,
+			Type: proto.WSReclaimResult, Op: proto.ReclaimRelease, LeaseID: leaseRawID(leaseID),
 			Device: "mac1", Resources: []string{"browser:webbridge:work"},
 			Status: proto.ReclaimDraining, Error: "health check: locked",
 			ReclaimID: reclaimID,
@@ -355,7 +355,7 @@ func TestReclaimInFlightBlocksPrematureRelease(t *testing.T) {
 		agent, leaseID, node := setupReleaseInFlight(t, h, token)
 		// 全量回执不携带资源列表：按租约解除全部在飞登记。
 		node.send(t, proto.WSMessage{
-			Type: proto.WSReclaimResult, Op: proto.ReclaimRelease, LeaseID: leaseID,
+			Type: proto.WSReclaimResult, Op: proto.ReclaimRelease, LeaseID: leaseRawID(leaseID),
 			Device: "mac1", Status: proto.ReclaimOK, ReclaimID: node.reclaimID,
 		})
 		waitResourceClean(t, h, "mac1", "browser:webbridge:work")
@@ -481,7 +481,7 @@ func TestStaleReclaimResultDoesNotRewriteNewRound(t *testing.T) {
 			_, leaseID, node := setupReleaseInFlight(t, h, token)
 			node2, b := reconnectRevalidate(t, h, token, node)
 			h.g.applyReclaimResult(proto.WSMessage{
-				Type: proto.WSReclaimResult, Op: tc.op, LeaseID: leaseID, Device: "mac1",
+				Type: proto.WSReclaimResult, Op: tc.op, LeaseID: leaseRawID(leaseID), Device: "mac1",
 				Resources: []string{"browser:webbridge:work"}, Status: tc.status, ReclaimID: node.reclaimID,
 			})
 			assertResourceState(t, h, "mac1", "browser:webbridge:work", lease.StateDraining)

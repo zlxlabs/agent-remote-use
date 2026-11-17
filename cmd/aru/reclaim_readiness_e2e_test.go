@@ -151,10 +151,10 @@ func TestE2EReclaimResultJSONContainsResourceVerdicts(t *testing.T) {
 	}
 
 	var leaseOut struct {
-		LeaseID string `json:"lease_id"`
+		LeaseID string `json:"lease"`
 	}
 	if err := json.Unmarshal(e2eJSON(t, "POST", gwURL+"/v1/leases", agent, map[string]any{
-		"device": "mac1", "resource": "echo",
+		"device": "mac1", "holder": "aru-test", "resource": "echo",
 	}), &leaseOut); err != nil {
 		t.Fatal(err)
 	}

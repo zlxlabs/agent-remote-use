@@ -39,15 +39,10 @@ func handleFilePut(g *Gateway, id *identity, w http.ResponseWriter, r *http.Requ
 		return
 	}
 	g.mu.Lock()
-	l, err := g.getLease(q.Get("lease"))
+	l, err := g.holderLease(q.Get("lease"), id)
 	if err != nil {
 		g.mu.Unlock()
 		writeErr(w, err)
-		return
-	}
-	if l.HolderTokenID != id.tokenID {
-		g.mu.Unlock()
-		writeErr(w, proto.NewError(proto.UNAUTHORIZED, "lease not held by this token"))
 		return
 	}
 	if err := lease.CheckUsable(g.clock.Now().UTC(), l); err != nil {
@@ -141,7 +136,8 @@ func handleFilePut(g *Gateway, id *identity, w http.ResponseWriter, r *http.Requ
 	})
 }
 
-// handleFileGet 下载文件：校验 User 与资源白名单，管理员除外。
+// handleFileGet 下载文件：agent 必须出示文件所属租约的句柄（#215）；
+// 管理员豁免。校验 User 与资源白名单，管理员除外。
 func handleFileGet(g *Gateway, id *identity, w http.ResponseWriter, r *http.Request) {
 	f, err := g.getFile(r.PathValue("id"))
 	if err != nil {
@@ -153,6 +149,15 @@ func handleFileGet(g *Gateway, id *identity, w http.ResponseWriter, r *http.Requ
 		return
 	}
 	if id.kind != proto.KindAdmin {
+		l, err := g.holderLease(r.URL.Query().Get("lease"), id)
+		if err != nil {
+			writeErr(w, err)
+			return
+		}
+		if f.LeaseID != l.ID {
+			writeErr(w, proto.NewError(proto.UNAUTHORIZED, "file does not belong to this lease"))
+			return
+		}
 		if f.UserID != id.user {
 			writeErr(w, proto.NewError(proto.UNAUTHORIZED, "file belongs to another user"))
 			return
