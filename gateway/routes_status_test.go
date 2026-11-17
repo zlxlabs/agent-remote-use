@@ -95,6 +95,70 @@ func TestStatusHeldFieldsAdminVsAgent(t *testing.T) {
 	}
 }
 
+func TestStatusListsDeclaredResourcesAvailableHeldAndNotOffline(t *testing.T) {
+	h := startGateway(t)
+	nodeToken := h.addDevice(t, "mac1")
+	node := dialStatusNode(t, h, "mac1", nodeToken, "boot_status", map[string]string{
+		"echo": "echo",
+		"exec": "exec",
+	})
+
+	availableRaw := h.do(t, h.admin, "GET", "/v1/status", nil, http.StatusOK)
+	var available struct {
+		Devices []struct {
+			Name      string `json:"name"`
+			Resources []struct {
+				Resource string `json:"resource"`
+				State    string `json:"state"`
+			} `json:"resources"`
+		} `json:"devices"`
+	}
+	if err := json.Unmarshal(availableRaw, &available); err != nil {
+		t.Fatal(err)
+	}
+	if len(available.Devices) != 1 || available.Devices[0].Name != "mac1" {
+		t.Fatalf("online status devices=%+v body=%s", available.Devices, availableRaw)
+	}
+	resources := available.Devices[0].Resources
+	if len(resources) != 2 || resources[0].Resource != "echo" || resources[0].State != lease.StateAvailable ||
+		resources[1].Resource != "exec" || resources[1].State != lease.StateAvailable {
+		t.Fatalf("declared resources=%+v want sorted echo/exec available; body=%s", resources, availableRaw)
+	}
+
+	agent := h.createAgent(t, "mac1:echo")
+	acquireBody(t, h, agent, map[string]any{"device": "mac1", "resource": "echo"}, http.StatusOK)
+	heldRaw := h.do(t, h.admin, "GET", "/v1/status", nil, http.StatusOK)
+	held := statusResourceJSON(t, heldRaw, "mac1", "echo")
+	if held["state"] != statusStateHeld {
+		t.Fatalf("held resource state=%v body=%s", held["state"], heldRaw)
+	}
+
+	_ = node.conn.Close(websocket.StatusGoingAway, "offline")
+	waitStatus(t, h, h.admin, "mac1", proto.DeviceOffline)
+	offlineRaw := h.do(t, h.admin, "GET", "/v1/status", nil, http.StatusOK)
+	if got := statusResourceJSON(t, offlineRaw, "mac1", "echo")["state"]; got != statusStateHeld {
+		t.Fatalf("offline held resource state=%v body=%s", got, offlineRaw)
+	}
+	var offline struct {
+		Devices []struct {
+			Name      string `json:"name"`
+			Resources []struct {
+				Resource string `json:"resource"`
+			} `json:"resources"`
+		} `json:"devices"`
+	}
+	if err := json.Unmarshal(offlineRaw, &offline); err != nil {
+		t.Fatal(err)
+	}
+	for _, device := range offline.Devices {
+		for _, resource := range device.Resources {
+			if device.Name == "mac1" && resource.Resource == "exec" {
+				t.Fatalf("offline declared resource was supplemented: body=%s", offlineRaw)
+			}
+		}
+	}
+}
+
 func dialStatusNode(t *testing.T, h *harness, device, token, bootID string, adapters map[string]string) *fakeNodeConn {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
