@@ -68,11 +68,11 @@ flowchart LR
 ## 安全模型
 
 - 节点主动外连网关；设备不暴露端口。设备上没有任何东西能从网络直达，除非经过网关。
-- `aru up --run` 与 `gateway run --tls` 以自生成的长期 TLS 身份提供 HTTPS；客户端与
-  节点固定（pin）该身份（公钥的 SHA-256），不匹配即拒绝连接——没有明文回退，也不静默
+- `aru up --install`、`aru up --run` 与 `gateway run --tls` 以自生成的长期 TLS 身份提供
+  HTTPS；客户端与节点固定（pin）该身份（公钥的 SHA-256），不匹配即拒绝连接——没有明文回退，也不静默
   接受新证书。`gateway run` 不带 `--tls` 仍是明文 HTTP，放在你自己的 TLS 反代后面。
-- 上游工具继续只听 `127.0.0.1`；`aru node doctor` 会核验这一点，不满足时把设备
-  报为不可用。
+- 上游工具继续只听 `127.0.0.1`；控制端或目标机配置完成后可运行 `aru doctor`，检查服务、
+  连通性和设备状态。
 - 令牌只存哈希，创建时显示一次，可吊销。
 - 审计默认只存工具参数的 HMAC；每个适配器单独声明哪些字段可以明文记录。
 - `raw` 只由令牌能力授权。`exec`（在设备上执行命令）默认关闭，只有节点和
@@ -169,88 +169,97 @@ Ctrl-C 停掉网关和节点；`rm -rf "$HOME/aru-demo"` 清理现场。令牌�
 
 ## 真实部署
 
-两台机器、五步。**控制端**——跑 Agent 的 Mac（或 Linux 主机）——承载网关；**目标机**
-（Windows、macOS 或 Linux）是被控设备。同一网络时私网地址即可直连；跨网络请在两台
-机器都装 [Tailscale](https://tailscale.com)——`tailscale` 可用时 `aru up` 会自动采用
-Tailscale 地址。网关以内置生成的 TLS 身份提供 HTTPS，只监听私网地址（绝不监听公网）；
-所有客户端与节点连接都对该身份做证书固定（pin），不匹配即失败。
+控制端、目标机和客户端按五步接入；配对前先让三台机器安装同一 Release。**控制端**（Mac
+或 Linux）承载网关；**目标机**（Windows、macOS 或 Linux）是 Agent 操作的设备。`aru up`
+在 [Tailscale](https://tailscale.com) 可用时使用其地址，并以内置 TLS 身份提供 HTTPS，只监听私网地址。
+跨网络访问时，在所有需要连接网关的机器上安装 Tailscale。
 
-1. **控制端：安装 aru 并启动网关**（安装到 `~/.local/bin`；不在 `PATH` 时自行补上）：
+1. **控制端：安装 aru 并让网关常驻**（安装到 `~/.local/bin`；不在 `PATH` 时请补上）：
 
    ```bash
-   curl -fsSL https://github.com/zlxlabs/agent-remote-use/releases/latest/download/install.sh | sh
-   aru up --run
+   curl -fsSL https://github.com/zlxlabs/agent-remote-use/releases/latest/download/install.sh | ARU_ROLE=control sh
+   aru up --install
    ```
 
-   `aru up --run` 准备网关数据目录（管理员令牌、Agent 令牌、TLS 身份），打印
-   `listening on …` 各行（默认端口 8443），并在前台提供 HTTPS 服务。保持该终端开着。
-   Mac 首次安装时，安装脚本会自动执行一次本地签名 setup（弹一次系统确认框，信任本机
-   自签名证书），然后继续安装。合盖挂起会暂停网关，跨过到期的租约会丢。
+   控制端安装不会安装 agent-desktop，也不做代码签名。`aru up --install` 会安装并启动
+   macOS 用户级 LaunchAgent 或 Linux systemd 用户服务；关闭终端后仍会运行。用户级服务要求
+   开机自动登录：重启后要等用户登录才会恢复。Mac 合盖挂起会暂停网关，休眠期间过期的租约会丢。
+   `aru up --run` 留作前台调试。
 
-2. **控制端：生成邀请**——另开一个终端：
+2. **控制端：生成邀请。**
 
    ```bash
    aru pair
    ```
 
-   它打印一行 `aru1:` 开头的邀请串然后等待。把串复制到目标机；邀请单次有效，
-   10 分钟过期。
+   `aru pair` 先打印与控制端二进制 Release 版本固定的 macOS、Windows 安装命令，再打印单次
+   有效的 `aru1:` 邀请串并等待。目标机直接执行打印的命令即可保证版本一致；邀请 10 分钟过期。
 
-3. **目标机：安装 aru 并加入。**
+3. **目标机：安装该版本并加入。** 执行第 2 步打印的安装命令，然后运行：
 
-   Windows（PowerShell；装到 `%LOCALAPPDATA%\aru\bin` 并加入用户 `PATH`；二进制未做
-   代码签名，可能出现 SmartScreen 提示——安装器安装前已按 `SHA256SUMS` 核对每个下载）：
-
-   ```powershell
-   irm https://github.com/zlxlabs/agent-remote-use/releases/latest/download/install.ps1 | iex
+   ```bash
    aru join
    ```
 
-   macOS：执行与第 1 步相同的 `curl … | sh` 安装命令，然后 `aru join`。
-   粘贴邀请串后按回车——终端下 `aru join` 会提示并读取一行（管道输入也可用），
-   邀请串从 stdin 读取，秘密不进 argv 与 shell 历史。join 先核对网关证书指纹，注册设备，
-   然后安装常驻节点服务（macOS LaunchAgent / Windows 计划任务 / Linux systemd user）。
-   旧手工部署设备重新运行 `aru join` 会替换现有服务：macOS LaunchAgent
-   `com.zlxlabs.aru-node` 或 Windows 计划任务 `aru-node`；这是迁移路径，旧节点令牌文件不会被删除。
-   服务定义只含文件路径——不含令牌、网关地址与 pin。
+   Windows 安装器按 `SHA256SUMS` 校验 aru 二进制，并按锁定的 SHA-256 校验 agent-desktop 压缩包；
+   二进制未签名，可能出现 SmartScreen 提示。macOS 节点安装也会安装 agent-desktop、校验其锁定 SHA-256，
+   并执行一次本地签名 setup（会出现系统确认框）。
+   将邀请串粘贴到 `aru join`；它从 stdin 读取，核对网关证书 pin、注册设备并安装常驻服务。
+   macOS 节点 LaunchAgent 也会启动授权引导：每次进程启动至多请求一次辅助功能与屏幕录制、
+   打开一次设置引导；`aru join` 最多显示 10 分钟授权进度。请在系统设置完成授权；未就绪时服务
+   仍会运行，可稍后排查。旧手工部署的 Mac/Windows 设备重新运行 `aru join` 会替换原有
+   `com.zlxlabs.aru-node` LaunchAgent 或 `aru-node` 计划任务，旧节点令牌文件不会被删除。
+   服务定义不含令牌、网关地址或 pin。`aru pair` 打印 macOS 和
+   Windows 安装命令；Linux 目标机需先安装相同 Release，再运行 `aru join`。
 
-4. **控制端：批准设备。** `aru pair` 显示设备名、平台与请求资源，并说明授权的含义：
-   该 Agent 可看屏幕、控制键鼠、使用该用户登录态。输入 `y` 批准，`n` 拒绝。
-   `exec` 不经配对授予。
+4. **控制端：批准设备。**`aru pair` 显示设备、平台、请求资源和授权含义：Agent 可看屏幕、控制键鼠、
+   使用当前登录态。输入 `y` 批准（`exec` 不经配对授予）。
+   批准后会等待节点上线，最长 60 秒；成功时打印「节点已连接」和下一步命令。超时不会撤销批准；
+   到目标机运行 `aru doctor` 检查节点服务和网关连通性。
 
-5. **让 Agent 使用设备。** 控制端已自动创建 Agent 令牌；CLI 与 MCP 都读
-   `~/.config/aru/config.json`，无需环境变量或标志：
+5. **验证并使用设备。**跑一次真实桌面调用；测试只报告窗口数量并归还租约：
 
    ```bash
-   aru lease acquire --device <设备名> --resource desktop:agent-desktop
-   aru call --lease <租约ID> --resource desktop:agent-desktop --tool list-windows --params '{}'
-   aru lease release --lease <租约ID>
+   aru doctor --device <device-name> --test
+   aru status
+   aru status --watch
    ```
 
-   MCP 客户端用 `aru mcp install` 把 `aru mcp` 注册为 stdio MCP 服务器（Claude Code；
-   写任何配置前先显示预览）。仅 macOS：首次桌面调用前需在系统设置中为节点与
-   agent-desktop 授予辅助功能与屏幕录制，自动授权引导在后续版本。目标机上跑
-   `aru node doctor` 可看缺什么。
+   终端里的 `aru status` 显示表格，`--watch` 每两秒刷新；输出到管道或加 `--json` 时仍输出 JSON。
+   CLI 租约与调用示例：
 
-本路径的信任模型：控制端本机 Agent 视为受信（同一用户、令牌在同一磁盘）；邀请串单次
-有效；节点令牌只存在目标机的节点配置里，网关只存哈希。
+   ```bash
+   aru lease acquire --device <device-name> --resource desktop:agent-desktop
+   aru call --lease <lease-id> --resource desktop:agent-desktop --tool list-windows --params '{}'
+   aru lease release --lease <lease-id>
+   ```
+
+   MCP 客户端可用 `aru mcp install` 把 `aru mcp` 注册为 stdio MCP 服务器（Claude Code；写配置前会预览）。
+
+### 故障排查与审计
+
+控制端和目标机都可运行 `aru doctor` 检查本机已配置的角色；加 `--json` 输出结构化结果。
+查询近期调用审计记录请在命令行运行 `aru admin audit list`，需要管理员令牌（不提供 MCP 操作）。
+返回调用、租约、设备、资源、工具标识，状态、创建时间、持有者用户名和参数哈希；不返回参数值或结果原文。
+
+本路径的信任模型：控制端本机 Agent 视为受信（同一用户、令牌在同一磁盘）；邀请串单次有效；
+节点令牌只存在目标机的节点配置里，网关只存哈希。
 
 ### 旧方案（手工部署）
 
 手工方案——手工注册设备与令牌、Windows 用 `install-node.ps1`、macOS 用
-`aru-node.zsh` + LaunchAgent plist——仍然可用，完整指南见
+`aru-node.zsh` + LaunchAgent plist——仍然可用，详见
 [docs/deploy.zh-CN.md](docs/deploy.zh-CN.md)。Windows 节点（Release 附件）：
 
 ```powershell
 .\install-node.ps1 -Gateway 'http://<gateway-ip>:8080' -Device win1 -TokenFile 'C:\secure\node-token.txt' -AgentDesktopExe 'C:\tools\agent-desktop-win32-x64.exe' -AruExe aru_<version>_windows_<arch>.exe
 ```
 
-仅在需要 Agent 执行命令时加 `-AllowExec`。在控制端同一台机器上借本机桌面允许，
-但不作为推荐默认：重启、合盖或 Agent 操作都会让网关和节点一起停。24 小时常开仍用
-[Linux systemd 网关](docs/deploy.zh-CN.md#网关常开-linux-单文件--systemd)。
-网关、节点、客户端使用同一 Release，成组升级；版本错配不受支持。不能跑命令行的客户端
-可直接挂 stdio MCP（`aru mcp`），配置形状与 `initialize` / `tools/list` 验证见
-[docs/deploy.zh-CN.md](docs/deploy.zh-CN.md#mcp-stdio)。前台网关与用户级常驻的维护见
+仅在需要 Agent 执行命令时加 `-AllowExec`。在控制端同一台机器上借本机桌面允许，但不作为推荐默认：
+重启、合盖或 Agent 操作都会让网关和节点一起停。24 小时常开仍用
+[Linux systemd 网关](docs/deploy.zh-CN.md#网关常开-linux-单文件--systemd)。网关、节点、客户端使用
+同一 Release，成组升级；版本错配不受支持。不能跑命令行的客户端可直接挂 stdio MCP（`aru mcp`），
+见 [docs/deploy.zh-CN.md](docs/deploy.zh-CN.md#mcp-stdio)。前台网关与用户级常驻的维护见
 [docs/deploy.zh-CN.md](docs/deploy.zh-CN.md#mac-网关用户级常驻)。
 
 ## 第三方上游组件
