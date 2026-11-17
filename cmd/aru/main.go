@@ -1,8 +1,10 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -99,7 +101,9 @@ func run(args []string) int {
 // runJoin 是设备端配对入口（M1 契约 §5）：邀请串只从 stdin 读（不接受 argv，
 // 避免进 shell 历史），版本一致性在 DecodeInvite 里与本机 aru 比对；数据目录
 // 可写自检在 node.Join 里、redeem 之前完成。秘密与会话密钥只经内存，不进
-// 日志；stdout 只打印状态与下一步命令。默认写完配置后安装常驻服务；
+// 日志；stdout 只打印状态与下一步命令。stdin 是终端时向 stderr 打印一行提示
+// 并只读一行（到换行为止，回车即继续，U1）；不是终端时保持 io.ReadAll 原行
+// 为，管道/重定向用例不变。默认写完配置后安装常驻服务；
 // --no-service 跳过安装、只打手工命令（M1 行为）。本机 agent-desktop 的
 // 定位规则：aru 可执行文件同目录下的 agent-desktop（Windows agent-desktop.exe），
 // 存在则申报 desktop 并写进 node.json 的 desktop_bin，不存在只申报 echo。
@@ -115,10 +119,22 @@ func runJoin(args []string) int {
 		fmt.Fprintln(os.Stderr, "join reads the invite string from stdin; it does not accept command-line arguments")
 		return 2
 	}
-	inviteRaw, err := io.ReadAll(os.Stdin)
-	if err != nil {
-		fmt.Fprintln(os.Stderr, err.Error())
-		return 1
+	var inviteRaw []byte
+	if stdinIsTerminal() {
+		fmt.Fprintln(os.Stderr, "粘贴邀请串后按回车继续：")
+		line, readErr := bufio.NewReader(os.Stdin).ReadString('\n')
+		if readErr != nil && !errors.Is(readErr, io.EOF) {
+			fmt.Fprintln(os.Stderr, readErr.Error())
+			return 1
+		}
+		inviteRaw = []byte(line)
+	} else {
+		raw, readErr := io.ReadAll(os.Stdin)
+		if readErr != nil {
+			fmt.Fprintln(os.Stderr, readErr.Error())
+			return 1
+		}
+		inviteRaw = raw
 	}
 	invite, err := client.DecodeInvite(strings.TrimSpace(string(inviteRaw)))
 	if err != nil {

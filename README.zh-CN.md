@@ -184,9 +184,8 @@ Tailscale 地址。网关以内置生成的 TLS 身份提供 HTTPS，只监听�
 
    `aru up --run` 准备网关数据目录（管理员令牌、Agent 令牌、TLS 身份），打印
    `listening on …` 各行（默认端口 8443），并在前台提供 HTTPS 服务。保持该终端开着。
-   安装脚本报 `run setup first` 时（Mac 首次安装），从 Release 附件取 `aru-signing.zsh`
-   执行一次 `zsh aru-signing.zsh setup`（弹一次系统确认框，信任本机自签名证书），再重跑
-   安装命令。合盖挂起会暂停网关，跨过到期的租约会丢。
+   Mac 首次安装时，安装脚本会自动执行一次本地签名 setup（弹一次系统确认框，信任本机
+   自签名证书），然后继续安装。合盖挂起会暂停网关，跨过到期的租约会丢。
 
 2. **控制端：生成邀请**——另开一个终端：
 
@@ -208,8 +207,8 @@ Tailscale 地址。网关以内置生成的 TLS 身份提供 HTTPS，只监听�
    ```
 
    macOS：执行与第 1 步相同的 `curl … | sh` 安装命令，然后 `aru join`。
-   粘贴邀请串后按 Ctrl-D 结束输入（Windows：Ctrl-Z 再回车）——`aru join` 从 stdin
-   读取邀请串，秘密不进 argv 与 shell 历史。join 先核对网关证书指纹，注册设备，
+   粘贴邀请串后按回车——终端下 `aru join` 会提示并读取一行（管道输入也可用），
+   邀请串从 stdin 读取，秘密不进 argv 与 shell 历史。join 先核对网关证书指纹，注册设备，
    然后安装常驻节点服务（macOS LaunchAgent / Windows 计划任务 / Linux systemd user）。
    服务定义只含文件路径——不含令牌、网关地址与 pin。
 

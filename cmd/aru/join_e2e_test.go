@@ -534,6 +534,88 @@ func TestE2ENodeRunConfigFlagConflict(t *testing.T) {
 	}
 }
 
+// 行为验收 6（#144 U1）：PTY 终端下 join 先打印一行提示，粘贴邀请串按回车
+// 即继续——不发 EOF（不写 Ctrl-D、不关输入端）也应完成兑换。断言网关收到
+// redeem 时输入端（pty master）仍处于打开状态：master 在测试全程不关闭，
+// 「等待控制端批准」只在网关 redeem 落库成功后打印（node/join.go）。终端
+// 判定用真 pty（linux；打不开的环境 Skip），不注入假判定。
+func TestE2EJoinPTYEnterCompletesWithoutEOF(t *testing.T) {
+	master, slave := openTestPTY(t)
+	var mu sync.Mutex
+	var out bytes.Buffer
+	go func() {
+		tmp := make([]byte, 1024)
+		for {
+			n, err := master.Read(tmp)
+			if n > 0 {
+				mu.Lock()
+				out.Write(tmp[:n])
+				mu.Unlock()
+			}
+			if err != nil {
+				return
+			}
+		}
+	}()
+	ptyOutput := func() string {
+		mu.Lock()
+		defer mu.Unlock()
+		return out.String()
+	}
+	waitPTY := func(needle string, timeout time.Duration) {
+		t.Helper()
+		deadline := time.Now().Add(timeout)
+		for time.Now().Before(deadline) {
+			if strings.Contains(ptyOutput(), needle) {
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Fatalf("pty output missing %q within %s:\n%s", needle, timeout, ptyOutput())
+	}
+
+	gwURL, pin, admin, _, _, pairingID, secret, logs := setupJoinGateway(t, "pty-dev")
+	invite := mustInvite(t, client.Invite{Addrs: []string{gwURL}, Pin: pin, PairingID: pairingID, Secret: secret})
+	nodeDir := t.TempDir()
+	cmd := exec.Command(aruBin, "join", "--data-dir", nodeDir, "--device-name", "pty-dev", "--no-service")
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = slave, slave, slave
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if cmd.Process != nil {
+			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+			_, _ = cmd.Process.Wait()
+		}
+		// 只关不 join：reader goroutine 阻塞在不可中断的 pty read 上，
+		// Close 不会唤醒它（与 mcp_install_test.go drainPTY 同款处理），
+		// 等它退出会让 cleanup 卡死到测试超时。
+		_ = master.Close()
+	})
+
+	// 真实交互顺序：终端先出现提示，用户才粘贴邀请串加回车；此后不关
+	// master、不写 Ctrl-D，输入端保持打开直到测试结束。
+	waitPTY("粘贴邀请串", 15*time.Second)
+	if _, err := master.WriteString(invite + "\n"); err != nil {
+		t.Fatal(err)
+	}
+	waitPTY("等待控制端批准", 30*time.Second)
+	if got := strings.Count(logs(), "pairing redeemed pairing_id="+pairingID); got != 1 {
+		t.Fatalf("gateway redeem count = %d, want 1 (redeem must happen while stdin is still open)\n%s", got, logs())
+	}
+	runCLI(t, aruBin, "admin", "pairing", "approve", "--pairing-id", pairingID, "--resources", "echo",
+		"--gateway", gwURL, "--token", admin, "--gateway-pin", pin)
+	waitPTY("aru node run --config ", 30*time.Second)
+	if err := cmd.Wait(); err != nil {
+		t.Fatalf("join exit: %v\n%s", err, ptyOutput())
+	}
+	if _, err := os.Stat(filepath.Join(nodeDir, "node.json")); err != nil {
+		t.Fatalf("node.json must be written after a PTY join: %v", err)
+	}
+	t.Logf("pty transcript:\n%s", ptyOutput())
+}
+
 // writeRawNodeConfig 手工组装 node.json + node.token（消费侧形状已在
 // TestE2EJoinHappyPathEcho 对 join 的真实产物做过字节断言）。
 func writeRawNodeConfig(t *testing.T, dir, gwURL, pin, device, token string) error {
