@@ -95,6 +95,29 @@ func TestPairRedeemCollectHappyAndAdminJSON(t *testing.T) {
 	}
 }
 
+func TestPairingApproveConflictReturnsHTTP409(t *testing.T) {
+	h := startGateway(t)
+	agentID, _ := createAgentID(t, h)
+	id, secret, _, err := h.g.createPairing(agentID, 600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.g.redeemPairing(id, secret, "sess", "duplicate", "linux", []string{"echo"}); err != nil {
+		t.Fatal(err)
+	}
+	_ = h.addDevice(t, "duplicate")
+
+	raw := h.do(t, h.admin, "POST", "/v1/admin/pairings/approve", map[string]any{
+		"pairing_id": id, "resources": []string{"echo"},
+	}, http.StatusConflict)
+	var result struct {
+		Code string `json:"error"`
+	}
+	if err := json.Unmarshal(raw, &result); err != nil || result.Code != proto.CONFLICT {
+		t.Fatalf("conflict response=%s code=%q err=%v", raw, result.Code, err)
+	}
+}
+
 func TestTokenGrantRouteAppendsAndRejectsWildcard(t *testing.T) {
 	h := startGateway(t)
 	agentID, _ := createAgentID(t, h)

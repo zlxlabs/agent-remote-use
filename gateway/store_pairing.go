@@ -25,12 +25,13 @@ const (
 var pairingRejectedErr = proto.NewError(proto.PAIRING_REJECTED, "pairing rejected")
 
 type pairingRow struct {
-	ID                string
-	SecretHash        sql.NullString
-	GrantTokenID      string
-	State             string
-	CreatedAt         int64
-	ExpiresAt         int64
+	ID           string
+	SecretHash   sql.NullString
+	GrantTokenID string
+	State        string
+	CreatedAt    int64
+	ExpiresAt    int64
+	// ApproveDeadline is the pending approval deadline, then the approved collect deadline.
 	ApproveDeadline   sql.NullInt64
 	Failures          int
 	SessionKeyHash    sql.NullString
@@ -390,9 +391,14 @@ func (g *Gateway) collectPairing(id, sessionKey string) (state, device, nodeToke
 		return "", "", "", "", err
 	}
 	now := g.clock.Now().Unix()
-	if p.State == pairingPending && p.ApproveDeadline.Valid && now >= p.ApproveDeadline.Int64 {
+	if (p.State == pairingPending || p.State == pairingApproved) && p.ApproveDeadline.Valid && now >= p.ApproveDeadline.Int64 {
 		if _, err := tx.Exec(`UPDATE pairings SET state = ? WHERE id = ?`, pairingExpired, id); err != nil {
 			return "", "", "", "", err
+		}
+		if p.State == pairingApproved && p.NodeTokenID.Valid {
+			if _, err := tx.Exec(`UPDATE tokens SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL`, now, p.NodeTokenID.String); err != nil {
+				return "", "", "", "", err
+			}
 		}
 		if err := tx.Commit(); err != nil {
 			return "", "", "", "", err
@@ -515,9 +521,10 @@ func (g *Gateway) approvePairing(id string, resources []string) (device string, 
 	if err != nil {
 		return "", err
 	}
+	collectDeadline := now + pairingApproveTTL
 	if _, err := tx.Exec(
-		`UPDATE pairings SET state = ?, approved_resources = ?, device = ? WHERE id = ? AND state = ?`,
-		pairingApproved, string(approvedJSON), device, id, pairingPending,
+		`UPDATE pairings SET state = ?, approved_resources = ?, device = ?, approve_deadline = ? WHERE id = ? AND state = ?`,
+		pairingApproved, string(approvedJSON), device, collectDeadline, id, pairingPending,
 	); err != nil {
 		return "", err
 	}
