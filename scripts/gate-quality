@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$repo_root"
+
+build_dir="$(mktemp -d)"
+trap 'rm -rf "$build_dir"' EXIT
+
+# The runner has no Go toolchain on PATH; build the stdlib-only entry with the
+# pinned Docker image. The binary lands in a mktemp directory mounted into the
+# container (never inside the repository or runner.temp) and then runs on the
+# host, where it writes the gate-v2 result file directly and invokes make for
+# lint and tests (make drives Docker itself).
+# The container runs as its default user on purpose: under a rootful daemon
+# root can write the runner-user-owned mktemp bind (artifact lands 0755,
+# executable by everyone), and under a rootless daemon container root maps to
+# the host user. Pinning --user to the runner uid breaks the former; writing
+# into /src would break the locked "no artifacts in the repository" rule.
+docker run --rm \
+  -e HOME=/tmp \
+  -e GOCACHE=/tmp/gate-quality-go-build \
+  -e GOMODCACHE=/tmp/gate-quality-go-mod \
+  -e GOPATH=/tmp/gate-quality-go-path \
+  -e CGO_ENABLED=0 \
+  -e GOFLAGS=-buildvcs=false \
+  -v "$repo_root:/src" \
+  -v "$build_dir:/out" \
+  -w /src \
+  golang:1.25 \
+  go build -o /out/gate-quality-entry ./internal/gatequality/entry
+
+"$build_dir/gate-quality-entry"
