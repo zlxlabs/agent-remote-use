@@ -14,10 +14,9 @@ import (
 	"time"
 )
 
-// agentDesktopPermissionTestdata 指向 PR #172 录制的 agent-desktop 1.0.2
-// 真实输出；假上游输出逐字节取自录制文件，遇到录制 --help 中未列出的选项
-// 直接失败。permissions_granted_derived.out 是派生形状（denied→granted、删
-// suggestion），待新 Mac 走查时以节点子进程上下文的真实录制替换。
+// agentDesktopPermissionTestdata 指向 agent-desktop 1.0.2 的真实录制；假上游
+// 输出逐字节取自录制文件，遇到录制 --help 中未列出的选项直接失败。已授权
+// 形状来自节点子进程上下文的真实录制。
 const agentDesktopPermissionTestdata = "../adapter/desktop/testdata/agent-desktop-1.0.2"
 
 func permissionRecording(t *testing.T, name string) []byte {
@@ -37,7 +36,7 @@ func testDurationPtr(d time.Duration) *time.Duration { return &d }
 // permissionReady（比如把 ok 当就绪、把 unknown 当就绪），本测试变红。
 func TestParsePermissionStatesAndReadiness(t *testing.T) {
 	denied := permissionRecording(t, "permissions_denied.out")
-	granted := permissionRecording(t, "permissions_granted_derived.out")
+	granted := permissionRecording(t, "permissions_granted.out")
 	cases := []struct {
 		name      string
 		in        []byte
@@ -157,7 +156,7 @@ func TestRunPermissionGuideSequenceAndStateFile(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, permissionStateFilename)
 	deniedOut := permissionRecording(t, "permissions_denied.out")
-	grantedOut := permissionRecording(t, "permissions_granted_derived.out")
+	grantedOut := permissionRecording(t, "permissions_granted.out")
 	clock := newGuideTestClock()
 	var calls [][]string
 	var fileAtRequest []byte
@@ -286,7 +285,7 @@ func TestRunPermissionGuideStopsAtDeadline(t *testing.T) {
 // 只检测一次并写 ready 文件。
 func TestRunPermissionGuideAllGrantedSkipsRequest(t *testing.T) {
 	dir := t.TempDir()
-	grantedOut := permissionRecording(t, "permissions_granted_derived.out")
+	grantedOut := permissionRecording(t, "permissions_granted.out")
 	clock := newGuideTestClock()
 	var calls [][]string
 	run := func(argv []string) ([]byte, int, error) {
