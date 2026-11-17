@@ -1,0 +1,29 @@
+{
+  "success": false,
+  "error": {
+    "code": "DEVICE_IN_USE",
+    "message": "android device <SERIAL> is owned by session \"aru-probe-155e-b-holder-20261117T065145Z\" in workspace \"<HOME>\".",
+    "hint": "Inspect the owner with: agent-device device status --platform android --serial <SERIAL>",
+    "diagnosticId": "mwkc41f9-1da153b1",
+    "logPath": "<HOME>/.aru-agentdevice-android-probe/state/sessions/aru-probe-155e-b-contender-20261117T065145Z/requests/4c7639e4cb248397.ndjson",
+    "diagnosticsRecord": {
+      "session": "aru-probe-155e-b-contender-20261117T065145Z",
+      "requestId": "4c7639e4cb248397"
+    },
+    "retriable": false,
+    "details": {
+      "reason": "DEVICE_CLAIM_LIVE_OWNER",
+      "classification": "live",
+      "deviceKey": "local:android:none:<SERIAL>",
+      "owner": {
+        "session": "aru-probe-155e-b-holder-20261117T065145Z",
+        "workspace": "<HOME>",
+        "stateDir": "<HOME>/.aru-agentdevice-android-probe/state-90-foreign-20261117T065145Z"
+      },
+      "recovery": {
+        "command": "agent-device device status --platform android --serial <SERIAL>"
+      },
+      "dispatched": "no"
+    }
+  }
+}

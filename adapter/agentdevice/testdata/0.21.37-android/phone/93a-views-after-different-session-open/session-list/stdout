@@ -1,0 +1,18 @@
+{
+  "success": true,
+  "data": {
+    "sessions": [
+      {
+        "name": "aru-probe-155e-a-new-20261117T065145Z",
+        "address": "aru-probe-155e-a-new-20261117T065145Z",
+        "sessionStateDir": "<HOME>/.aru-agentdevice-android-probe/state/sessions/aru-probe-155e-a-new-20261117T065145Z",
+        "runnerLogPath": "<HOME>/.aru-agentdevice-android-probe/state/sessions/aru-probe-155e-a-new-20261117T065145Z/runner.log",
+        "platform": "android",
+        "target": "mobile",
+        "device": "<PHONE_NAME>",
+        "id": "<SERIAL>",
+        "createdAt": 1794898310173
+      }
+    ]
+  }
+}
