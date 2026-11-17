@@ -3,6 +3,7 @@ package node
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -154,7 +155,6 @@ func (c *guideTestClock) sleepFn(d time.Duration) {
 // 改坏序列（多弹一次、先弹后查、不轮询）或写文件非 0600，本测试变红。
 func TestRunPermissionGuideSequenceAndStateFile(t *testing.T) {
 	dir := t.TempDir()
-	bin := filepath.Join(t.TempDir(), "agent-desktop")
 	path := filepath.Join(dir, permissionStateFilename)
 	deniedOut := permissionRecording(t, "permissions_denied.out")
 	grantedOut := permissionRecording(t, "permissions_granted_derived.out")
@@ -165,17 +165,17 @@ func TestRunPermissionGuideSequenceAndStateFile(t *testing.T) {
 	run := func(argv []string) ([]byte, int, error) {
 		calls = append(calls, argv)
 		switch {
-		case len(argv) == 2 && argv[0] == bin && argv[1] == "permissions":
+		case len(argv) == 1 && argv[0] == "permissions":
 			check := checks
 			checks++
 			if check < 2 {
 				return deniedOut, 0, nil
 			}
 			return grantedOut, 0, nil
-		case len(argv) == 3 && argv[0] == bin && argv[1] == "permissions" && argv[2] == "--request":
+		case len(argv) == 2 && argv[0] == "permissions" && argv[1] == "--request":
 			fileAtRequest, _ = os.ReadFile(path)
 			return nil, 0, nil
-		case len(argv) == 3 && argv[0] == bin && argv[1] == "permissions" && argv[2] == "--guide":
+		case len(argv) == 2 && argv[0] == "permissions" && argv[1] == "--guide":
 			return nil, 0, nil
 		default:
 			t.Fatalf("executor received argv outside the recorded shapes: %v", argv)
@@ -184,7 +184,6 @@ func TestRunPermissionGuideSequenceAndStateFile(t *testing.T) {
 	}
 	var logs []string
 	runPermissionGuide(context.Background(), permissionGuideDeps{
-		bin:      bin,
 		dataDir:  dir,
 		run:      run,
 		now:      clock.nowFn,
@@ -194,11 +193,11 @@ func TestRunPermissionGuideSequenceAndStateFile(t *testing.T) {
 		log:      func(msg string) { logs = append(logs, msg) },
 	})
 	wantArgv := [][]string{
-		{bin, "permissions"},
-		{bin, "permissions", "--request"},
-		{bin, "permissions", "--guide"},
-		{bin, "permissions"},
-		{bin, "permissions"},
+		{"permissions"},
+		{"permissions", "--request"},
+		{"permissions", "--guide"},
+		{"permissions"},
+		{"permissions"},
 	}
 	if !reflect.DeepEqual(calls, wantArgv) {
 		t.Fatalf("argv sequence = %v, want %v", calls, wantArgv)
@@ -238,7 +237,6 @@ func TestRunPermissionGuideSequenceAndStateFile(t *testing.T) {
 // 检测；文件停留在 ready=false。改坏截止（永不停）或重复弹窗，本测试变红。
 func TestRunPermissionGuideStopsAtDeadline(t *testing.T) {
 	dir := t.TempDir()
-	bin := filepath.Join(t.TempDir(), "agent-desktop")
 	path := filepath.Join(dir, permissionStateFilename)
 	deniedOut := permissionRecording(t, "permissions_denied.out")
 	clock := newGuideTestClock()
@@ -247,12 +245,12 @@ func TestRunPermissionGuideStopsAtDeadline(t *testing.T) {
 	run := func(argv []string) ([]byte, int, error) {
 		calls = append(calls, argv)
 		switch {
-		case len(argv) == 2 && argv[1] == "permissions":
+		case len(argv) == 1 && argv[0] == "permissions":
 			checks++
 			return deniedOut, 0, nil
-		case len(argv) == 3 && argv[2] == "--request":
+		case len(argv) == 2 && argv[1] == "--request":
 			return nil, 1, errors.New("exit status 1")
-		case len(argv) == 3 && argv[2] == "--guide":
+		case len(argv) == 2 && argv[1] == "--guide":
 			return nil, 0, nil
 		default:
 			t.Fatalf("unexpected argv %v", argv)
@@ -261,7 +259,6 @@ func TestRunPermissionGuideStopsAtDeadline(t *testing.T) {
 	}
 	var logs []string
 	runPermissionGuide(context.Background(), permissionGuideDeps{
-		bin:      bin,
 		dataDir:  dir,
 		run:      run,
 		now:      clock.nowFn,
@@ -289,19 +286,18 @@ func TestRunPermissionGuideStopsAtDeadline(t *testing.T) {
 // 只检测一次并写 ready 文件。
 func TestRunPermissionGuideAllGrantedSkipsRequest(t *testing.T) {
 	dir := t.TempDir()
-	bin := filepath.Join(t.TempDir(), "agent-desktop")
 	grantedOut := permissionRecording(t, "permissions_granted_derived.out")
 	clock := newGuideTestClock()
 	var calls [][]string
 	run := func(argv []string) ([]byte, int, error) {
 		calls = append(calls, argv)
-		if len(argv) != 2 {
-			t.Fatalf("no request/guide expected when already granted, got %v", argv)
+		if len(argv) != 1 || argv[0] != "permissions" {
+			t.Fatalf("expected only permissions check when already granted, got %v", argv)
 		}
 		return grantedOut, 0, nil
 	}
 	runPermissionGuide(context.Background(), permissionGuideDeps{
-		bin: bin, dataDir: dir, run: run,
+		dataDir: dir, run: run,
 		now: clock.nowFn, sleep: clock.sleepFn,
 		interval: time.Second, deadline: time.Minute,
 		log: func(string) {},
@@ -334,7 +330,6 @@ func TestRunPermissionGuideCheckFailureStops(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
-			bin := filepath.Join(t.TempDir(), "agent-desktop")
 			clock := newGuideTestClock()
 			calls := 0
 			run := func([]string) ([]byte, int, error) {
@@ -342,7 +337,7 @@ func TestRunPermissionGuideCheckFailureStops(t *testing.T) {
 				return tc.out, tc.rc, tc.err
 			}
 			runPermissionGuide(context.Background(), permissionGuideDeps{
-				bin: bin, dataDir: dir, run: run,
+				dataDir: dir, run: run,
 				now: clock.nowFn, sleep: clock.sleepFn,
 				interval: time.Second, deadline: time.Minute,
 				log: func(string) {},
@@ -354,6 +349,81 @@ func TestRunPermissionGuideCheckFailureStops(t *testing.T) {
 				t.Fatalf("state file written on check failure: %v", err)
 			}
 		})
+	}
+}
+
+// TestExecPermissionCmdPassesOnlySubcommandArgv 穿过生产引导与执行器启动假
+// agent-desktop 子进程，断言跨进程收到的 argv 字节逐行仅包含子命令参数，
+// 且输出使用真实 permissions_denied.out 录制；未知参数由假上游非零拒绝。
+// 若引导重复传入 bin、执行器改写参数或上游形状失配，实际 argv 文件断言变红。
+func TestExecPermissionCmdPassesOnlySubcommandArgv(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fake agent-desktop uses a POSIX shell script")
+	}
+	fixture := permissionRecording(t, "permissions_denied.out")
+	fixturePath, err := filepath.Abs(filepath.Join(agentDesktopPermissionTestdata, "permissions_denied.out"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "agent-desktop")
+	argvPath := filepath.Join(dir, "argv.txt")
+	script := fmt.Sprintf(`#!/bin/sh
+case "$#" in
+1)
+  [ "$1" = "permissions" ] || exit 64
+  ;;
+2)
+  [ "$1" = "permissions" ] || exit 64
+  case "$2" in --request|--guide) ;; *) exit 64 ;; esac
+  ;;
+*) exit 64 ;;
+esac
+printf '%%s\n' "$@" >> %q
+cat %q
+`, argvPath, fixturePath)
+	if err := os.WriteFile(bin, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	dataDir := filepath.Join(dir, "data")
+	if err := os.Mkdir(dataDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	now := time.Date(2026, 11, 16, 12, 0, 0, 0, time.UTC)
+	runPermissionGuide(ctx, permissionGuideDeps{
+		dataDir: dataDir,
+		run: func(argv []string) ([]byte, int, error) {
+			out, rc, err := execPermissionCmd(ctx, bin, argv)
+			if err == nil && string(out) != string(fixture) {
+				t.Fatalf("child stdout differs from recorded permission shape: got %q, want %q", out, fixture)
+			}
+			return out, rc, err
+		},
+		now:      func() time.Time { return now },
+		sleep:    func(time.Duration) { t.Fatal("deadline should stop before polling") },
+		interval: time.Second,
+		deadline: 100 * time.Millisecond,
+		log:      func(string) {},
+	})
+	gotArgv, err := os.ReadFile(argvPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantArgv := "permissions\npermissions\n--request\npermissions\n--guide\n"
+	if string(gotArgv) != wantArgv {
+		t.Fatalf("child argv bytes = %q, want %q", gotArgv, wantArgv)
+	}
+	out, rc, err := execPermissionCmd(ctx, bin, []string{"permissions", "--unrecorded"})
+	if err == nil || rc != 64 || len(out) != 0 {
+		t.Fatalf("unrecorded option rc=%d err=%v stdout=%q, want exit 64 and no output", rc, err, out)
+	}
+	gotArgv, err = os.ReadFile(argvPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(gotArgv) != wantArgv {
+		t.Fatalf("fake upstream recorded an undeclared option: %q", gotArgv)
 	}
 }
 

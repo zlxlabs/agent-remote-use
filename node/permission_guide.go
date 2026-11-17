@@ -80,7 +80,6 @@ func shouldRunPermissionGuide(goos, desktopBin, dataDir string, session func() (
 // permissionGuideDeps 是引导循环的全部外部依赖：执行器、时钟与日志都可注入，
 // 测试不靠 sleep，也不碰真实 agent-desktop。
 type permissionGuideDeps struct {
-	bin      string
 	dataDir  string
 	run      func(argv []string) ([]byte, int, error)
 	now      func() time.Time
@@ -99,7 +98,7 @@ func runPermissionGuide(ctx context.Context, d permissionGuideDeps) {
 	deadline := d.now().Add(d.deadline)
 	path := filepath.Join(d.dataDir, permissionStateFilename)
 	for {
-		out, rc, err := d.run([]string{d.bin, "permissions"})
+		out, rc, err := d.run([]string{"permissions"})
 		if err != nil {
 			d.log(fmt.Sprintf("permission-check-failed rc=%d err=%v; permission guide stopped", rc, err))
 			return
@@ -128,12 +127,12 @@ func runPermissionGuide(ctx context.Context, d permissionGuideDeps) {
 		// 各至多一次，失败也继续轮询（轮询本身会暴露工具是否可用）。
 		if !requested {
 			requested = true
-			reqOut, reqRC, reqErr := d.run([]string{d.bin, "permissions", "--request"})
+			reqOut, reqRC, reqErr := d.run([]string{"permissions", "--request"})
 			d.log(fmt.Sprintf("permission-request rc=%d err=%v out=%dB", reqRC, reqErr, len(reqOut)))
 		}
 		if !guided {
 			guided = true
-			_, gRC, gErr := d.run([]string{d.bin, "permissions", "--guide"})
+			_, gRC, gErr := d.run([]string{"permissions", "--guide"})
 			d.log(fmt.Sprintf("permission-guide rc=%d err=%v", gRC, gErr))
 		}
 		if ctx.Err() != nil {
@@ -160,8 +159,9 @@ func writePermissionFile(path string, f permissionFile) error {
 	return os.Rename(tmp, path)
 }
 
-// execPermissionCmd 是生产执行器：跑 agent-desktop 子命令，返回 stdout、
-// 退出码与错误；未启动成功（非 ExitError）时退出码记 -1。
+// execPermissionCmd 是生产执行器：argv 只含 agent-desktop 子命令参数，
+// 执行器以前置 bin 启动进程，返回 stdout、退出码与错误；未启动成功
+// （非 ExitError）时退出码记 -1。
 func execPermissionCmd(ctx context.Context, bin string, argv []string) ([]byte, int, error) {
 	cmd := exec.CommandContext(ctx, bin, argv...)
 	out, err := cmd.Output()

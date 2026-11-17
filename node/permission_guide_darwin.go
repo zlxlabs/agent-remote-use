@@ -23,7 +23,6 @@ func (n *Node) maybeStartPermissionGuide(ctx context.Context) {
 		return
 	}
 	go runPermissionGuide(ctx, permissionGuideDeps{
-		bin:      bin,
 		dataDir:  n.cfg.DataDir,
 		run:      func(argv []string) ([]byte, int, error) { return execPermissionCmd(ctx, bin, argv) },
 		now:      n.now,
