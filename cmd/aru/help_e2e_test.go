@@ -64,9 +64,9 @@ func TestE2EFilePutFlagOrderAndExtraArg(t *testing.T) {
 	stop, _ := startNodeProc(t, gwURL, nodeTok, "mac1", t.TempDir())
 	defer stop()
 	waitCLIStatus(t, gwURL, admin, "mac1", "online")
-	leaseRaw := runCLI(t, aruBin, "lease", "acquire", "--device", "mac1", "--resource", "echo", "--gateway", gwURL, "--token", agent)
+	leaseRaw := runCLI(t, aruBin, "lease", "acquire", "--holder", "aru-test", "--device", "mac1", "--resource", "echo", "--gateway", gwURL, "--token", agent)
 	var leaseOut struct {
-		LeaseID string `json:"lease_id"`
+		LeaseID string `json:"lease"`
 	}
 	if err := json.Unmarshal(leaseRaw, &leaseOut); err != nil || leaseOut.LeaseID == "" {
 		t.Fatal(err, string(leaseRaw))

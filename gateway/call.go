@@ -71,26 +71,36 @@ func (g *Gateway) replayCall(existing *callRow, leaseID, resource, tool string, 
 	return g.projectCallResponse(existing, nil)
 }
 
-// dispatchCall 下发一次调用：先复用已存在的调用 ID，再校验租约持有者和设备声明、
+// dispatchCall 下发一次调用：先校验租约句柄与已存在的调用 ID，再校验设备声明、
 // 能力与文件字段，随后锁内复核租约、写去重行、推租约并下发节点。waitResult=false
 // 时下发后立即返回 RUNNING
 // （MCP device_exec 长调用：Agent 用 call result 轮询，MCP 进程内部续租）。
-func (g *Gateway) dispatchCall(ctx context.Context, id *identity, waitResult bool, callID, leaseID, resource, tool string, params json.RawMessage) (*callResponse, error) {
+func (g *Gateway) dispatchCall(ctx context.Context, id *identity, waitResult bool, callID, leaseHandle, resource, tool string, params json.RawMessage) (*callResponse, error) {
 	if params == nil {
 		params = json.RawMessage("null")
+	}
+	leaseID, secret, err := parseLeaseHandle(leaseHandle)
+	if err != nil {
+		return nil, err
+	}
+	// 重放同样必须出示句柄（句柄是调用租约的持有凭证）；新调用保持主干
+	// 错误优先级：声明与能力闸先于持有者校验。
+	l, err := g.getLease(leaseID)
+	if err != nil {
+		return nil, err
 	}
 	existing, err := g.getCall(id.tokenID, callID)
 	if err != nil {
 		return nil, err
 	}
 	if existing != nil {
+		if err := authorizeLeaseHandle(l, id, secret); err != nil {
+			return nil, err
+		}
+		// 重放返回已存终态，不下发：不重查声明与能力（主干语义）。
 		return g.replayCall(existing, leaseID, resource, tool, params)
 	}
-	leaseAtStart, err := g.getLease(leaseID)
-	if err != nil {
-		return nil, err
-	}
-	device := leaseAtStart.Device
+	device := l.Device
 	if !g.knownAction(device, resource, tool) {
 		return nil, proto.NewError(proto.BAD_REQUEST, "unknown tool: "+tool+" is not declared for resource "+resource+"; use device_tools to list available actions and parameters")
 	}
@@ -107,9 +117,6 @@ func (g *Gateway) dispatchCall(ctx context.Context, id *identity, waitResult boo
 	if err != nil {
 		return nil, err
 	}
-	if leaseAtStart.HolderTokenID != id.tokenID {
-		return nil, proto.NewError(proto.UNAUTHORIZED, "lease not held by this token")
-	}
 	fingerprint := callFingerprint(g.auditSecretKey(), leaseID, resource, tool, params)
 
 	g.mu.Lock()
@@ -123,14 +130,10 @@ func (g *Gateway) dispatchCall(ctx context.Context, id *identity, waitResult boo
 		return g.replayCall(existing, leaseID, resource, tool, params)
 	}
 
-	l, err := g.getLease(leaseID)
-	if err != nil {
+	// 锁内复核租约仍存在且授权仍成立（release/到期与并发调用的窗口）。
+	if err := authorizeLeaseHandle(l, id, secret); err != nil {
 		g.mu.Unlock()
 		return nil, err
-	}
-	if l.HolderTokenID != id.tokenID {
-		g.mu.Unlock()
-		return nil, proto.NewError(proto.UNAUTHORIZED, "lease not held by this token")
 	}
 	now := g.clock.Now().UTC()
 	// 先做租约校验（不落库）：过期/待回收的租约返回 LEASE_EXPIRED，

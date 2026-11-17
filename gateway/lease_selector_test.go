@@ -28,6 +28,9 @@ func addDeviceTags(t *testing.T, h *harness, name, platform string, tags []strin
 // selectorAcquire 发起选择器申请并返回租约响应体。
 func selectorAcquire(t *testing.T, h *harness, token string, body map[string]any, wantStatus int) []byte {
 	t.Helper()
+	if _, ok := body["holder"]; !ok {
+		body["holder"] = "t"
+	}
 	return h.do(t, token, "POST", "/v1/leases", body, wantStatus)
 }
 
@@ -289,7 +292,7 @@ func TestQueueMultiCandidateSecondFreesFirst(t *testing.T) {
 		}
 		return n == 0 && len(activeLeaseIDs(t, h)) == 1
 	})
-	if ids := activeLeaseIDs(t, h); len(ids) != 1 || ids[0] != waiterID {
+	if ids := activeLeaseIDs(t, h); len(ids) != 1 || ids[0] != leaseRawID(waiterID) {
 		t.Fatalf("after win1 freed active=%v want only %s", ids, waiterID)
 	}
 }

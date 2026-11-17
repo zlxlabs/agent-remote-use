@@ -31,7 +31,7 @@ func init() {
 		Positional:     "path",
 		PositionalHelp: "local file to upload",
 		Params: []Param{
-			{Name: "lease", Flag: "lease", Required: true, Schema: "string", Help: "lease id (env ARU_LEASE)"},
+			{Name: "lease", Flag: "lease", Required: true, Schema: "string", Help: "lease handle (env ARU_LEASE)"},
 			{Name: "resource", Flag: "resource", Schema: "string", Help: "target resource on the lease"},
 			{Name: "executable", Flag: "executable", Schema: "bool", Help: "mark the uploaded file executable"},
 		},
@@ -80,6 +80,7 @@ func init() {
 		Positional:     "id",
 		PositionalHelp: "file id returned by file put or a call result",
 		Params: []Param{
+			{Name: "lease", Flag: "lease", Required: true, Schema: "string", Help: "lease handle the file belongs to (env ARU_LEASE)"},
 			{Name: "out", Flag: "out", Required: true, Schema: "string", Help: "destination file path, not a directory"},
 		},
 		Run: func(env *Env, args map[string]string) error {
@@ -88,7 +89,7 @@ func init() {
 				return proto.NewError(proto.BAD_REQUEST, "out path "+args["out"]+" is a directory")
 			}
 			c := &Client{Gateway: env.Gateway, Token: env.Token, Pin: env.Pin}
-			resp, err := c.Stream(http.MethodGet, "/v1/files/"+url.PathEscape(args["id"]), nil, -1)
+			resp, err := c.Stream(http.MethodGet, "/v1/files/"+url.PathEscape(args["id"])+"?lease="+url.QueryEscape(args["lease"]), nil, -1)
 			if err != nil {
 				return err
 			}

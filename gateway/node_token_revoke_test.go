@@ -92,9 +92,9 @@ func TestNodeTokenRevokeDisconnectsLiveSession(t *testing.T) {
 	waitStatus(t, h, h.admin, "mac1", proto.DeviceOnline)
 	closed := watchConnClose(t, n.conn)
 	agent := h.createAgent(t, "mac1:echo")
-	leaseRaw := h.do(t, agent, "POST", "/v1/leases", map[string]any{"device": "mac1", "resource": "echo"}, http.StatusOK)
+	leaseRaw := h.do(t, agent, "POST", "/v1/leases", map[string]any{"holder": "t", "device": "mac1", "resource": "echo"}, http.StatusOK)
 	var acquired struct {
-		ID string `json:"lease_id"`
+		ID string `json:"lease"`
 	}
 	if err := json.Unmarshal(leaseRaw, &acquired); err != nil {
 		t.Fatal(err)
@@ -271,9 +271,9 @@ func TestNodeWSRegisterRejectsRevokedHelloDoesNotMutateOnlineDevice(t *testing.T
 	_ = dialFakeNode(t, h, "mac1", rotated.Token, map[string]string{"echo": "echo", "exec": "exec"})
 	waitStatus(t, h, h.admin, "mac1", proto.DeviceOnline)
 	agent := h.createAgent(t, "mac1:echo")
-	leaseRaw := h.do(t, agent, "POST", "/v1/leases", map[string]any{"device": "mac1", "resource": "echo"}, http.StatusOK)
+	leaseRaw := h.do(t, agent, "POST", "/v1/leases", map[string]any{"holder": "t", "device": "mac1", "resource": "echo"}, http.StatusOK)
 	var acquired struct {
-		ID string `json:"lease_id"`
+		ID string `json:"lease"`
 	}
 	if err := json.Unmarshal(leaseRaw, &acquired); err != nil {
 		t.Fatal(err)
@@ -302,7 +302,7 @@ func TestNodeWSRegisterRejectsRevokedHelloDoesNotMutateOnlineDevice(t *testing.T
 	if before.Status != proto.DeviceOnline || before.BootID != "boot_inflight" {
 		t.Fatalf("new token node before stale resume status=%s boot_id=%s", before.Status, before.BootID)
 	}
-	held, err := h.g.getLease(acquired.ID)
+	held, err := h.g.getLease(leaseRawID(acquired.ID))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -342,7 +342,7 @@ func TestNodeWSRegisterRejectsRevokedHelloDoesNotMutateOnlineDevice(t *testing.T
 	if gotAdapters["echo"] != "echo" || gotAdapters["exec"] != "exec" || len(gotAdapters) != len(wantAdapters) {
 		t.Fatalf("stale hello overwrote resource adapters %#v want %#v", gotAdapters, wantAdapters)
 	}
-	stillHeld, err := h.g.getLease(acquired.ID)
+	stillHeld, err := h.g.getLease(leaseRawID(acquired.ID))
 	if err != nil {
 		t.Fatal(err)
 	}

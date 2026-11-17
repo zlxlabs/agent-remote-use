@@ -99,7 +99,7 @@ func TestE2EARULeaseDefault(t *testing.T) {
 		t.Fatalf("invocation log=%s", logb)
 	}
 
-	runCLIEnvErr(t, []string{"ARU_LEASE=" + leaseID}, "NOT_FOUND", "call",
+	runCLIEnvErr(t, []string{"ARU_LEASE=" + leaseID}, "UNAUTHORIZED", "call",
 		"--lease", "l_not_this", "--resource", "echo", "--tool", "echo",
 		"--params", `{"message":"explicit-wins"}`, "--call-id", "c_aru_lease_2",
 		"--gateway", gwURL, "--token", agent.Token)

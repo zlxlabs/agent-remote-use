@@ -68,8 +68,8 @@ func TestDeviceToolsAndCallsUsePerDeviceDeclarations(t *testing.T) {
 	for _, tc := range []struct {
 		device, token, adapter, own, other, lease string
 	}{
-		{"device-a", agentA, declA.Name, "alpha", "beta", leaseA.ID},
-		{"device-b", agentB, declB.Name, "beta", "alpha", leaseB.ID},
+		{"device-a", agentA, declA.Name, "alpha", "beta", leaseA.ID + ".handle-secret"},
+		{"device-b", agentB, declB.Name, "beta", "alpha", leaseB.ID + ".handle-secret"},
 	} {
 		out, err := runAruForTest(aru, "device", "tools", "--device", tc.device, "--resource", "browser:webbridge:work", "--gateway", h.url, "--token", tc.token)
 		if err != nil {

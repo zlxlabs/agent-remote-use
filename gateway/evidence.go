@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"regexp"
+	"strings"
 	"time"
 
 	"github.com/zlxlabs/agent-remote-use/proto"
@@ -44,9 +45,11 @@ type reclaimStuckCallEvidence struct {
 
 // handleEvidenceExport 导出证据包：记录 + 产物字节一起打包成 tar 流，
 // 证据不受文件 TTL 影响（7 天内导出）。
-// 权限：租约归属 User + 令牌对租约任一活跃资源有白名单，管理员除外。
+// 权限：租约归属 User + 令牌对租约任一活跃资源有白名单，管理员除外；
+// 不校验持有凭证，因此句柄形状的标识在此拆出裸租约号（#215：客户端
+// 手里默认持有句柄，证据按 User 归属校验，不按持有者）。
 func handleEvidenceExport(g *Gateway, id *identity, w http.ResponseWriter, r *http.Request) {
-	leaseID := r.PathValue("id")
+	leaseID, _, _ := strings.Cut(r.PathValue("id"), ".")
 	if leaseID == "" {
 		writeErr(w, proto.NewError(proto.BAD_REQUEST, "lease id required"))
 		return

@@ -44,7 +44,7 @@ func sqliteCallParams(t *testing.T, dataDir, callID string) string {
 
 func evidenceJSONFromHTTPTar(t *testing.T, gwURL, leaseID, token string) []byte {
 	t.Helper()
-	req, err := http.NewRequest(http.MethodGet, gwURL+"/v1/leases/"+url.PathEscape(leaseID)+"/evidence", nil)
+	req, err := http.NewRequest(http.MethodGet, gwURL+"/v1/leases/"+url.PathEscape(strings.SplitN(leaseID, ".", 2)[0])+"/evidence", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -104,9 +104,9 @@ func TestE2EAuditRedactsEchoParams(t *testing.T) {
 	waitCLIStatus(t, gwURL, admin, "mac1", "online")
 
 	var lease struct {
-		LeaseID string `json:"lease_id"`
+		LeaseID string `json:"lease"`
 	}
-	if err := json.Unmarshal(runCLI(t, aruBin, "lease", "acquire", "--device", "mac1", "--resource", "echo", "--gateway", gwURL, "--token", agent), &lease); err != nil {
+	if err := json.Unmarshal(runCLI(t, aruBin, "lease", "acquire", "--holder", "aru-test", "--device", "mac1", "--resource", "echo", "--gateway", gwURL, "--token", agent), &lease); err != nil {
 		t.Fatal(err)
 	}
 	params := `{"message":"` + syntheticAuditSecret + `"}`
@@ -144,9 +144,9 @@ func TestE2EAuditKeepsEchoFileRefForEvidence(t *testing.T) {
 	waitCLIStatus(t, gwURL, admin, "mac1", "online")
 
 	var lease struct {
-		LeaseID string `json:"lease_id"`
+		LeaseID string `json:"lease"`
 	}
-	if err := json.Unmarshal(runCLI(t, aruBin, "lease", "acquire", "--device", "mac1", "--resource", "echo", "--gateway", gwURL, "--token", agent), &lease); err != nil {
+	if err := json.Unmarshal(runCLI(t, aruBin, "lease", "acquire", "--holder", "aru-test", "--device", "mac1", "--resource", "echo", "--gateway", gwURL, "--token", agent), &lease); err != nil {
 		t.Fatal(err)
 	}
 	src := filepath.Join(t.TempDir(), "note.txt")

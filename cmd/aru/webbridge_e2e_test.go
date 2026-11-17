@@ -81,10 +81,10 @@ func TestWebBridgeDaemonLossQuarantinesUntilAdminClear(t *testing.T) {
 
 	leaseIDs := make(map[string]string)
 	for _, profile := range []string{"work", "personal"} {
-		leaseRaw := runCLI(t, aruBin, "lease", "acquire", "--device", "mac1", "--browser", "webbridge:"+profile,
+		leaseRaw := runCLI(t, aruBin, "lease", "acquire", "--holder", "aru-test", "--device", "mac1", "--browser", "webbridge:"+profile,
 			"--gateway", gwURL, "--token", agent.Token)
 		var lease struct {
-			LeaseID string `json:"lease_id"`
+			LeaseID string `json:"lease"`
 		}
 		if err := json.Unmarshal(leaseRaw, &lease); err != nil {
 			t.Fatal(err, string(leaseRaw))
@@ -132,10 +132,10 @@ func TestWebBridgeDaemonLossQuarantinesUntilAdminClear(t *testing.T) {
 		if err := json.Unmarshal([]byte(strings.TrimSpace(string(body))), &received); err != nil {
 			t.Fatalf("profile=%s actual POST /command body %s: %v", profile, body, err)
 		}
-		if received.Action != "upload" || received.Session != lease.LeaseID+":"+profile || received.Args.Selector != "#files" {
+		if received.Action != "upload" || received.Session != bareLeaseID(lease.LeaseID)+":"+profile || received.Args.Selector != "#files" {
 			t.Fatalf("profile=%s producer payload action=%q selector=%q session=%q", profile, received.Action, received.Args.Selector, received.Session)
 		}
-		wantPath := filepath.Join(nodeDir, "leases", lease.LeaseID, "files", put.FileID, "upload.bin")
+		wantPath := filepath.Join(nodeDir, "leases", bareLeaseID(lease.LeaseID), "files", put.FileID, "upload.bin")
 		if len(received.Args.Files) != 1 || received.Args.Files[0] != wantPath || !filepath.IsAbs(received.Args.Files[0]) {
 			t.Fatalf("profile=%s producer upload paths=%q want [%q]", profile, received.Args.Files, wantPath)
 		}
@@ -171,12 +171,12 @@ func TestWebBridgeDaemonLossQuarantinesUntilAdminClear(t *testing.T) {
 			Action  string `json:"action"`
 			Session string `json:"session"`
 		}
-		if json.Unmarshal([]byte(line), &request) == nil && request.Action == "close_session" && request.Session == leaseIDs["personal"]+":personal" {
+		if json.Unmarshal([]byte(line), &request) == nil && request.Action == "close_session" && request.Session == bareLeaseID(leaseIDs["personal"])+":personal" {
 			closedSession = true
 		}
 	}
 	if !closedSession {
-		t.Fatalf("release capture lacks close_session for %s: %s", leaseIDs["personal"], personalCapture)
+		t.Fatalf("release capture lacks close_session for %s: %s", bareLeaseID(leaseIDs["personal"]), personalCapture)
 	}
 	page, err := os.ReadFile(filepath.Join("..", "..", "testdata", "webbridge-upload.html"))
 	if err != nil {
@@ -258,9 +258,9 @@ func TestWebBridgeDisconnectedExtensionDoesNotTakeNodeOffline(t *testing.T) {
 	if badRequest.StatusCode != http.StatusBadRequest {
 		t.Fatalf("fake WebBridge accepted legacy request shape: HTTP %d want 400", badRequest.StatusCode)
 	}
-	leaseRaw := runCLI(t, aruBin, "lease", "acquire", "--device", "mac1", "--browser", "webbridge:work", "--gateway", gwURL, "--token", agent)
+	leaseRaw := runCLI(t, aruBin, "lease", "acquire", "--holder", "aru-test", "--device", "mac1", "--browser", "webbridge:work", "--gateway", gwURL, "--token", agent)
 	var lease struct {
-		LeaseID string `json:"lease_id"`
+		LeaseID string `json:"lease"`
 	}
 	if err := json.Unmarshal(leaseRaw, &lease); err != nil {
 		t.Fatal(err, string(leaseRaw))
@@ -298,7 +298,7 @@ func TestWebBridgeDisconnectedExtensionDoesNotTakeNodeOffline(t *testing.T) {
 		Args    map[string]json.RawMessage `json:"args"`
 		Session string                     `json:"session"`
 	}
-	if err := json.Unmarshal([]byte(strings.TrimSpace(string(body))), &request); err != nil || request.Action != "screenshot" || request.Args == nil || len(request.Args) != 0 || request.Session != lease.LeaseID+":work" {
+	if err := json.Unmarshal([]byte(strings.TrimSpace(string(body))), &request); err != nil || request.Action != "screenshot" || request.Args == nil || len(request.Args) != 0 || request.Session != bareLeaseID(lease.LeaseID)+":work" {
 		t.Fatalf("actual POST /command payload=%s decode=%v", body, err)
 	}
 	var upstreamFailure struct{ Status, Error string }

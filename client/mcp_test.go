@@ -275,7 +275,7 @@ func TestServeMCPInvalidParams(t *testing.T) {
 			"method":  "tools/call",
 			"params": map[string]any{
 				"name":      "lease_acquire",
-				"arguments": map[string]any{},
+				"arguments": map[string]any{"holder": "sess-a"},
 			},
 		},
 		map[string]any{
@@ -438,7 +438,7 @@ func TestMCPFileGetIgnoresUntrustedName(t *testing.T) {
 		w.Write(payload)
 	}))
 	defer srv.Close()
-	result, _ := fileGetMCP(&Env{Gateway: srv.URL, Token: "agent"}, "f_test")
+	result, _ := fileGetMCP(&Env{Gateway: srv.URL, Token: "agent"}, "f_test", "L-1")
 	path := result.Content[0].Text
 	if result.Content[0].Type != "text" || !filepath.IsAbs(path) || filepath.Dir(path) != os.TempDir() {
 		t.Fatalf("unsafe downloaded path: %+v", result)
@@ -467,7 +467,7 @@ func TestMCPFileGetBadBytesHashMismatch(t *testing.T) {
 	resps := serveMsgs(t, &Env{Gateway: srv.URL, Token: "agent", Stderr: io.Discard},
 		initReq(1),
 		map[string]any{"jsonrpc": "2.0", "id": 2, "method": "tools/call",
-			"params": map[string]any{"name": "file_get", "arguments": map[string]any{"id": "f_bad"}}},
+			"params": map[string]any{"name": "file_get", "arguments": map[string]any{"id": "f_bad", "lease": "L-1"}}},
 	)
 	if len(resps) != 2 {
 		t.Fatalf("responses=%d", len(resps))
@@ -606,7 +606,7 @@ func TestMCPRememberedLeaseBeatsEnv(t *testing.T) {
 	var gotLease string
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /v1/leases", func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte(`{"lease_id":"L-mem","resources":["echo"]}`))
+		_, _ = w.Write([]byte(`{"lease_id":"L-mem","lease":"L-mem.s","resources":["echo"]}`))
 	})
 	mux.HandleFunc("POST /v1/calls", func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
@@ -624,11 +624,11 @@ func TestMCPRememberedLeaseBeatsEnv(t *testing.T) {
 	serveMsgs(t, &Env{Gateway: srv.URL, Token: "agent", Stderr: io.Discard},
 		initReq(1),
 		map[string]any{"jsonrpc": "2.0", "method": "notifications/initialized"},
-		mcpToolCall(2, "lease_acquire", map[string]any{"device": "mac1", "resource": "echo"}),
+		mcpToolCall(2, "lease_acquire", map[string]any{"device": "mac1", "holder": "sess-a", "resource": "echo"}),
 		mcpToolCall(3, "device_call", mcpCallArgs("c_env", nil)),
 	)
-	if gotLease != "L-mem" {
-		t.Fatalf("omitted lease filled %q want remembered L-mem over ARU_LEASE", gotLease)
+	if gotLease != "L-mem.s" {
+		t.Fatalf("omitted lease filled %q want remembered L-mem.s over ARU_LEASE", gotLease)
 	}
 }
 
@@ -647,11 +647,11 @@ func TestMCPRememberedLease(t *testing.T) {
 			_, _ = w.Write([]byte(`{"code":"BUSY","message":"busy"}`))
 			return
 		}
-		_, _ = w.Write([]byte(`{"lease_id":"L-mem","resources":["echo"]}`))
+		_, _ = w.Write([]byte(`{"lease_id":"L-mem","lease":"L-mem.s","resources":["echo"]}`))
 	})
 	mux.HandleFunc("POST /v1/leases/release", func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
-		if !bytes.Contains(b, []byte(`"lease_id":"L-mem"`)) {
+		if !bytes.Contains(b, []byte(`"lease_id":"L-mem.s"`)) {
 			t.Errorf("release body=%s", b)
 		}
 		_, _ = w.Write([]byte(`{"released":true}`))
@@ -677,10 +677,10 @@ func TestMCPRememberedLease(t *testing.T) {
 	resps := serveMsgs(t, env,
 		initReq(1),
 		map[string]any{"jsonrpc": "2.0", "method": "notifications/initialized"},
-		mcpToolCall(2, "lease_acquire", map[string]any{"device": "mac1", "resource": "echo"}),
+		mcpToolCall(2, "lease_acquire", map[string]any{"device": "mac1", "holder": "sess-a", "resource": "echo"}),
 		mcpToolCall(3, "device_call", mcpCallArgs("c_omit", nil)),
-		mcpToolCall(4, "device_call", mcpCallArgs("c_explicit", map[string]any{"lease": "L-other"})),
-		mcpToolCall(5, "lease_acquire", map[string]any{"device": "mac1", "resource": "echo"}),
+		mcpToolCall(4, "device_call", mcpCallArgs("c_explicit", map[string]any{"lease": "L-other.s"})),
+		mcpToolCall(5, "lease_acquire", map[string]any{"device": "mac1", "holder": "sess-a", "resource": "echo"}),
 		mcpToolCall(6, "device_call", mcpCallArgs("c_after_fail", nil)),
 		mcpToolCall(7, "lease_release", map[string]any{"resource": "echo"}),
 		mcpToolCall(8, "device_call", mcpCallArgs("c_after_partial", nil)),
@@ -708,7 +708,7 @@ func TestMCPRememberedLease(t *testing.T) {
 	mu.Lock()
 	got := append([]string(nil), callLeaseIDs...)
 	mu.Unlock()
-	want := []string{"L-mem", "L-other", "L-mem", "L-mem"}
+	want := []string{"L-mem.s", "L-other.s", "L-mem.s", "L-mem.s"}
 	if len(got) != len(want) {
 		t.Fatalf("gateway lease_ids=%v want=%v", got, want)
 	}

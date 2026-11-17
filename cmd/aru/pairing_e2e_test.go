@@ -89,10 +89,10 @@ func TestE2EPairingHappyPathEcho(t *testing.T) {
 	startAndWait(t, nd, "connected boot_id=")
 	waitStatusTLS(t, gwURL, admin, pin, "mac1", "online")
 
-	leaseRaw := runCLI(t, aruBin, "lease", "acquire", "--device", "mac1", "--resource", "echo",
+	leaseRaw := runCLI(t, aruBin, "lease", "acquire", "--holder", "aru-test", "--device", "mac1", "--resource", "echo",
 		"--gateway", gwURL, "--token", agent.Token, "--gateway-pin", pin)
 	var leaseOut struct {
-		LeaseID string `json:"lease_id"`
+		LeaseID string `json:"lease"`
 	}
 	if err := json.Unmarshal(leaseRaw, &leaseOut); err != nil || leaseOut.LeaseID == "" {
 		t.Fatal(err, string(leaseRaw))
@@ -598,10 +598,10 @@ func TestE2EAdminTokenGrant(t *testing.T) {
 		"--gateway-pin", pin, "--data-dir", t.TempDir(), "--enable-echo")
 	startAndWait(t, nd2, "connected boot_id=")
 	waitStatusTLS(t, gwURL, admin, pin, "mac2", "online")
-	leaseRaw := runCLI(t, aruBin, "lease", "acquire", "--device", "mac2", "--resource", "echo",
+	leaseRaw := runCLI(t, aruBin, "lease", "acquire", "--holder", "aru-test", "--device", "mac2", "--resource", "echo",
 		"--gateway", gwURL, "--token", agent.Token, "--gateway-pin", pin)
 	var leaseOut struct {
-		LeaseID string `json:"lease_id"`
+		LeaseID string `json:"lease"`
 	}
 	if err := json.Unmarshal(leaseRaw, &leaseOut); err != nil || leaseOut.LeaseID == "" {
 		t.Fatal(err, string(leaseRaw))

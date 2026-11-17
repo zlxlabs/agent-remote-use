@@ -49,9 +49,9 @@ func TestE2EFileChannel(t *testing.T) {
 	startAndWait(t, nd, "connected boot_id=")
 	waitCLIStatus(t, gwURL, admin, "mac1", "online")
 
-	leaseRaw := runCLI(t, aruBin, "lease", "acquire", "--device", "mac1", "--resource", "echo", "--browser", "webbridge:work", "--gateway", gwURL, "--token", agentOut.Token)
+	leaseRaw := runCLI(t, aruBin, "lease", "acquire", "--holder", "aru-test", "--device", "mac1", "--resource", "echo", "--browser", "webbridge:work", "--gateway", gwURL, "--token", agentOut.Token)
 	var leaseOut struct {
-		LeaseID string `json:"lease_id"`
+		LeaseID string `json:"lease"`
 	}
 	if err := json.Unmarshal(leaseRaw, &leaseOut); err != nil {
 		t.Fatal(err, string(leaseRaw))
@@ -165,7 +165,7 @@ func TestE2EFileChannel(t *testing.T) {
 		t.Fatal(err, string(callOut.Result))
 	}
 	// 上游读到的是节点租约目录内的绝对路径（跨边界断言）
-	if !filepath.IsAbs(result.Params.Path) || !strings.Contains(result.Params.Path, filepath.Join("leases", leaseOut.LeaseID, "files", put.FileID)) {
+	if !filepath.IsAbs(result.Params.Path) || !strings.Contains(result.Params.Path, filepath.Join("leases", strings.SplitN(leaseOut.LeaseID, ".", 2)[0], "files", put.FileID)) {
 		t.Fatalf("upstream path=%s", result.Params.Path)
 	}
 	// 返回值里的路径已换成文件 ID
@@ -175,7 +175,7 @@ func TestE2EFileChannel(t *testing.T) {
 
 	// 取回产物，SHA-256 一致
 	dst := filepath.Join(t.TempDir(), "out.bin")
-	getRaw := runCLI(t, aruBin, "file", "get", result.OutPath, "--out", dst, "--gateway", gwURL, "--token", agentOut.Token)
+	getRaw := runCLI(t, aruBin, "file", "get", result.OutPath, "--out", dst, "--lease", leaseOut.LeaseID, "--gateway", gwURL, "--token", agentOut.Token)
 	var get struct {
 		SHA256 string `json:"sha256"`
 	}
@@ -211,7 +211,7 @@ func TestE2EFileChannel(t *testing.T) {
 		t.Fatal(err)
 	}
 	u2dst := filepath.Join(t.TempDir(), "steal.bin")
-	out2 := runExpectFail(t, aruBin, "file", "get", put.FileID, "--out", u2dst, "--gateway", gwURL, "--token", u2Out.Token)
+	out2 := runExpectFail(t, aruBin, "file", "get", put.FileID, "--out", u2dst, "--lease", leaseOut.LeaseID, "--gateway", gwURL, "--token", u2Out.Token)
 	if !bytes.Contains(out2, []byte("UNAUTHORIZED")) {
 		t.Fatalf("cross user: want UNAUTHORIZED, got %s", out2)
 	}
@@ -253,9 +253,9 @@ func TestE2EFileGetPreservesOutOnFailure(t *testing.T) {
 	stopNode, _ := startNodeProc(t, gwURL, devOut.Token, "mac1", t.TempDir())
 	defer stopNode()
 	waitCLIStatus(t, gwURL, admin, "mac1", "online")
-	leaseRaw := runCLI(t, aruBin, "lease", "acquire", "--device", "mac1", "--resource", "echo", "--gateway", gwURL, "--token", agentOut.Token)
+	leaseRaw := runCLI(t, aruBin, "lease", "acquire", "--holder", "aru-test", "--device", "mac1", "--resource", "echo", "--gateway", gwURL, "--token", agentOut.Token)
 	var leaseOut struct {
-		LeaseID string `json:"lease_id"`
+		LeaseID string `json:"lease"`
 	}
 	if err := json.Unmarshal(leaseRaw, &leaseOut); err != nil {
 		t.Fatal(err, string(leaseRaw))
@@ -284,7 +284,7 @@ func TestE2EFileGetPreservesOutOnFailure(t *testing.T) {
 	if err := os.WriteFile(gwFile, []byte("tampered-bytes"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	failed := runExpectFail(t, aruBin, "file", "get", put.FileID, "--out", out, "--gateway", gwURL, "--token", agentOut.Token)
+	failed := runExpectFail(t, aruBin, "file", "get", put.FileID, "--out", out, "--lease", leaseOut.LeaseID, "--gateway", gwURL, "--token", agentOut.Token)
 	if !bytes.Contains(failed, []byte("FILE_HASH_MISMATCH")) {
 		t.Fatalf("tampered download want FILE_HASH_MISMATCH, got %s", failed)
 	}
@@ -306,7 +306,7 @@ func TestE2EFileGetPreservesOutOnFailure(t *testing.T) {
 	if err := os.WriteFile(gwFile, content, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	runCLI(t, aruBin, "file", "get", put.FileID, "--out", out, "--gateway", gwURL, "--token", agentOut.Token)
+	runCLI(t, aruBin, "file", "get", put.FileID, "--out", out, "--lease", leaseOut.LeaseID, "--gateway", gwURL, "--token", agentOut.Token)
 	got, err := os.ReadFile(out)
 	if err != nil {
 		t.Fatal(err)
@@ -320,7 +320,7 @@ func TestE2EFileGetPreservesOutOnFailure(t *testing.T) {
 	if err := os.MkdirAll(dirOut, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	failed = runExpectFail(t, aruBin, "file", "get", put.FileID, "--out", dirOut, "--gateway", gwURL, "--token", agentOut.Token)
+	failed = runExpectFail(t, aruBin, "file", "get", put.FileID, "--out", dirOut, "--lease", leaseOut.LeaseID, "--gateway", gwURL, "--token", agentOut.Token)
 	if !bytes.Contains(failed, []byte("is a directory")) {
 		t.Fatalf("--out directory want explicit error, got %s", failed)
 	}

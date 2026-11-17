@@ -35,7 +35,7 @@ func pendingLease(t *testing.T, h *harness, agent, resource, reason, reclaimID s
 		"device": "mac1", "resource": resource,
 	}, http.StatusOK))
 	if _, err := h.g.db.Exec(`UPDATE leases SET released_at = ?, reclaim_pending_at = ?, reclaim_reason = ? WHERE id = ?`,
-		h.g.clock.Now().Unix(), h.g.clock.Now().Unix(), reason, leaseID); err != nil {
+		h.g.clock.Now().Unix(), h.g.clock.Now().Unix(), reason, leaseRawID(leaseID)); err != nil {
 		t.Fatal(err)
 	}
 	seedReclaimID(t, h, "mac1", reclaimID, resource)
@@ -50,7 +50,7 @@ func TestCleanProvenHealthFailWritesToolUnavailable(t *testing.T) {
 	a := h.createAgent(t, "mac1:desktop:agent-desktop", "mac1:desktop:cua")
 	leaseID := pendingLease(t, h, a, "desktop:cua", proto.ReclaimRelease, "rcl_health")
 	h.g.applyReclaimResult(proto.WSMessage{
-		Type: proto.WSReclaimResult, Op: proto.ReclaimRelease, LeaseID: leaseID,
+		Type: proto.WSReclaimResult, Op: proto.ReclaimRelease, LeaseID: leaseRawID(leaseID),
 		Device: "mac1", Resources: []string{"desktop:cua"}, Status: proto.ReclaimOK,
 		ReclaimID: "rcl_health",
 		ResourceVerdicts: []proto.ResourceVerdict{{
@@ -70,7 +70,7 @@ func TestCleanProvenHealthFailWritesToolUnavailable(t *testing.T) {
 		t.Fatalf("desktop state=%q want available", desk)
 	}
 	acquireBody(t, h, a, map[string]any{"device": "mac1", "resource": "desktop:agent-desktop"}, http.StatusOK)
-	raw := h.do(t, a, "POST", "/v1/leases", map[string]any{"device": "mac1", "resource": "desktop:cua"}, http.StatusServiceUnavailable)
+	raw := h.do(t, a, "POST", "/v1/leases", map[string]any{"holder": "t", "device": "mac1", "resource": "desktop:cua"}, http.StatusServiceUnavailable)
 	if got := errCode(t, raw); got != proto.DEVICE_UNAVAILABLE {
 		t.Fatalf("cua acquire error=%s want %s body=%s", got, proto.DEVICE_UNAVAILABLE, raw)
 	}
@@ -84,7 +84,7 @@ func TestAdapterCleanupFailQuarantinesWithFailedStep(t *testing.T) {
 	a := h.createAgent(t, "mac1:echo")
 	leaseID := pendingLease(t, h, a, "echo", proto.ReclaimRelease, "rcl_cleanup")
 	h.g.applyReclaimResult(proto.WSMessage{
-		Type: proto.WSReclaimResult, Op: proto.ReclaimRelease, LeaseID: leaseID,
+		Type: proto.WSReclaimResult, Op: proto.ReclaimRelease, LeaseID: leaseRawID(leaseID),
 		Device: "mac1", Resources: []string{"echo"}, Status: proto.ReclaimOK,
 		ReclaimID: "rcl_cleanup",
 		ResourceVerdicts: []proto.ResourceVerdict{{
@@ -127,7 +127,7 @@ func TestReadyFrameRestoresToolUnavailable(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.g.noteReadinessSeq("mac1", "", "echo", 2)
-	raw := h.do(t, a, "POST", "/v1/leases", map[string]any{"device": "mac1", "resource": "echo"}, http.StatusServiceUnavailable)
+	raw := h.do(t, a, "POST", "/v1/leases", map[string]any{"holder": "t", "device": "mac1", "resource": "echo"}, http.StatusServiceUnavailable)
 	if got := errCode(t, raw); got != proto.DEVICE_UNAVAILABLE {
 		t.Fatalf("blocked acquire error=%s want %s", got, proto.DEVICE_UNAVAILABLE)
 	}
@@ -149,7 +149,7 @@ func TestStaleReadinessDoesNotOverrideReclaim(t *testing.T) {
 	a := h.createAgent(t, "mac1:echo")
 	leaseID := pendingLease(t, h, a, "echo", proto.ReclaimRelease, "rcl_seq")
 	h.g.applyReclaimResult(proto.WSMessage{
-		Type: proto.WSReclaimResult, Op: proto.ReclaimRelease, LeaseID: leaseID,
+		Type: proto.WSReclaimResult, Op: proto.ReclaimRelease, LeaseID: leaseRawID(leaseID),
 		Device: "mac1", Resources: []string{"echo"}, Status: proto.ReclaimOK,
 		ReclaimID: "rcl_seq",
 		ResourceVerdicts: []proto.ResourceVerdict{{
@@ -174,7 +174,7 @@ func TestRestartDesktopStillQuarantinesWhenClean(t *testing.T) {
 	a := h.createAgent(t, "mac1:desktop:agent-desktop")
 	leaseID := pendingLease(t, h, a, "desktop:agent-desktop", proto.ReclaimRestart, "rcl_restart")
 	h.g.applyReclaimResult(proto.WSMessage{
-		Type: proto.WSReclaimResult, Op: proto.ReclaimRestart, LeaseID: leaseID,
+		Type: proto.WSReclaimResult, Op: proto.ReclaimRestart, LeaseID: leaseRawID(leaseID),
 		Device: "mac1", Resources: []string{"desktop:agent-desktop"}, Status: proto.ReclaimOK,
 		ReclaimID: "rcl_restart",
 		ResourceVerdicts: []proto.ResourceVerdict{{
@@ -195,7 +195,7 @@ func TestLegacyFailedResourcesStillQuarantine(t *testing.T) {
 	a := h.createAgent(t, "mac1:echo")
 	leaseID := pendingLease(t, h, a, "echo", proto.ReclaimRelease, "rcl_legacy")
 	h.g.applyReclaimResult(proto.WSMessage{
-		Type: proto.WSReclaimResult, Op: proto.ReclaimRelease, LeaseID: leaseID,
+		Type: proto.WSReclaimResult, Op: proto.ReclaimRelease, LeaseID: leaseRawID(leaseID),
 		Device: "mac1", Resources: []string{"echo"}, FailedResources: []string{"echo"},
 		Status: proto.ReclaimOK, ReclaimID: "rcl_legacy", Error: "health check: boom",
 	})
@@ -463,11 +463,11 @@ func TestDesktopToolUnavailableRecoversOnReadyFrame(t *testing.T) {
 	// pendingLease 只改 leases 表；真实 release 路径还会释放 lease_resources，
 	// 否则末尾重新申请会撞活跃唯一索引。
 	if _, err := h.g.db.Exec(`UPDATE lease_resources SET released_at = ? WHERE lease_id = ?`,
-		h.g.clock.Now().Unix(), leaseID); err != nil {
+		h.g.clock.Now().Unix(), leaseRawID(leaseID)); err != nil {
 		t.Fatal(err)
 	}
 	h.g.applyReclaimResult(proto.WSMessage{
-		Type: proto.WSReclaimResult, Op: proto.ReclaimRelease, LeaseID: leaseID,
+		Type: proto.WSReclaimResult, Op: proto.ReclaimRelease, LeaseID: leaseRawID(leaseID),
 		Device: "mac1", Resources: []string{"desktop:agent-desktop"}, Status: proto.ReclaimOK,
 		ReclaimID: "rcl_desk",
 		ResourceVerdicts: []proto.ResourceVerdict{{
@@ -479,7 +479,7 @@ func TestDesktopToolUnavailableRecoversOnReadyFrame(t *testing.T) {
 	if state != lease.StateToolUnavail {
 		t.Fatalf("desktop state=%q want %s", state, lease.StateToolUnavail)
 	}
-	raw := h.do(t, a, "POST", "/v1/leases", map[string]any{"device": "mac1", "resource": "desktop:agent-desktop"}, http.StatusServiceUnavailable)
+	raw := h.do(t, a, "POST", "/v1/leases", map[string]any{"holder": "t", "device": "mac1", "resource": "desktop:agent-desktop"}, http.StatusServiceUnavailable)
 	if got := errCode(t, raw); got != proto.DEVICE_UNAVAILABLE {
 		t.Fatalf("blocked acquire error=%s want %s", got, proto.DEVICE_UNAVAILABLE)
 	}

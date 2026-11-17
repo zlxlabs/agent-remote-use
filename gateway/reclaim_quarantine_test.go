@@ -27,7 +27,7 @@ func TestRevalidateSkipsResourceWithPendingReclaimLease(t *testing.T) {
 		"device": "mac1", "resource": "desktop:agent-desktop",
 	}, http.StatusOK))
 	if _, err := h.g.db.Exec(`UPDATE leases SET released_at = ?, reclaim_pending_at = ?, reclaim_reason = ? WHERE id = ?`,
-		h.g.clock.Now().Unix(), h.g.clock.Now().Unix(), proto.ReclaimRestart, leaseID); err != nil {
+		h.g.clock.Now().Unix(), h.g.clock.Now().Unix(), proto.ReclaimRestart, leaseRawID(leaseID)); err != nil {
 		t.Fatal(err)
 	}
 	if err := h.g.setResourceState("mac1", "desktop:agent-desktop", lease.StateDraining); err != nil {
@@ -63,7 +63,7 @@ func TestReclaimOKFailedResourcesLogsFailure(t *testing.T) {
 		"device": "mac1", "resource": "browser:ego:work#1",
 	}, http.StatusOK))
 	if _, err := h.g.db.Exec(`UPDATE leases SET released_at = ?, reclaim_pending_at = ?, reclaim_reason = ? WHERE id = ?`,
-		h.g.clock.Now().Unix(), h.g.clock.Now().Unix(), proto.ReclaimRelease, leaseID); err != nil {
+		h.g.clock.Now().Unix(), h.g.clock.Now().Unix(), proto.ReclaimRelease, leaseRawID(leaseID)); err != nil {
 		t.Fatal(err)
 	}
 	seedReclaimID(t, h, "mac1", "rcl_fail_log", "browser:ego:work#1")
@@ -72,7 +72,7 @@ func TestReclaimOKFailedResourcesLogsFailure(t *testing.T) {
 	t.Cleanup(func() { log.SetOutput(os.Stderr) })
 	failErr := "TOOL_UNAVAILABLE: ego task space cleanup failed: Error: task space aru-L1 still exists"
 	h.g.applyReclaimResult(proto.WSMessage{
-		Type: proto.WSReclaimResult, Op: proto.ReclaimRelease, LeaseID: leaseID,
+		Type: proto.WSReclaimResult, Op: proto.ReclaimRelease, LeaseID: leaseRawID(leaseID),
 		Device: "mac1", Resources: []string{"browser:ego:work#1"},
 		FailedResources: []string{"browser:ego:work#1"},
 		Status:          proto.ReclaimOK, ReclaimID: "rcl_fail_log", Error: failErr,
@@ -203,13 +203,13 @@ func TestRevalidateResultCannotClearQuarantine(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := h.g.db.Exec(`UPDATE leases SET released_at = ?, reclaim_pending_at = ?, reclaim_reason = ? WHERE id = ?`,
-		h.g.clock.Now().Unix(), h.g.clock.Now().Unix(), proto.ReclaimRestart, leaseID); err != nil {
+		h.g.clock.Now().Unix(), h.g.clock.Now().Unix(), proto.ReclaimRestart, leaseRawID(leaseID)); err != nil {
 		t.Fatal(err)
 	}
 	h.g.unregisterReclaimInFlightByID("mac1", request.ReclaimID)
 	seedReclaimID(t, h, "mac1", "rcl_restart", "desktop:agent-desktop")
 	h.g.applyReclaimResult(proto.WSMessage{
-		Type: proto.WSReclaimResult, Op: proto.ReclaimRestart, LeaseID: leaseID,
+		Type: proto.WSReclaimResult, Op: proto.ReclaimRestart, LeaseID: leaseRawID(leaseID),
 		Device: "mac1", Resources: []string{"desktop:agent-desktop"}, Status: proto.ReclaimOK,
 		ReclaimID: "rcl_restart",
 	})
@@ -217,7 +217,7 @@ func TestRevalidateResultCannotClearQuarantine(t *testing.T) {
 
 	// 先发出的重验结果晚到，身份已不是当前操作，不得覆盖回收结果建立的隔离。
 	h.g.applyReclaimResult(proto.WSMessage{
-		Type: proto.WSReclaimResult, Op: proto.ReclaimRevalidate, LeaseID: leaseID,
+		Type: proto.WSReclaimResult, Op: proto.ReclaimRevalidate, LeaseID: leaseRawID(leaseID),
 		Device: "mac1", Resources: []string{"desktop:agent-desktop"}, Status: proto.ReclaimOK,
 		ReclaimID: request.ReclaimID,
 	})
@@ -226,7 +226,7 @@ func TestRevalidateResultCannotClearQuarantine(t *testing.T) {
 	// 只有当前操作的人工 clear 结果才能解除隔离。
 	seedReclaimID(t, h, "mac1", "rcl_clear", "desktop:agent-desktop")
 	h.g.applyReclaimResult(proto.WSMessage{
-		Type: proto.WSReclaimResult, Op: "clear", LeaseID: leaseID,
+		Type: proto.WSReclaimResult, Op: "clear", LeaseID: leaseRawID(leaseID),
 		Device: "mac1", Resources: []string{"desktop:agent-desktop"}, Status: proto.ReclaimOK,
 		ReclaimID: "rcl_clear",
 	})

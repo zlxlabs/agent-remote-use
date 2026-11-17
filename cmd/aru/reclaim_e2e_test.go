@@ -168,11 +168,11 @@ func waitAvailableAgain(t *testing.T, gwURL, agent, device, resource string) str
 	t.Helper()
 	deadline := time.Now().Add(30 * time.Second)
 	for time.Now().Before(deadline) {
-		out, err := exec.Command(aruBin, "lease", "acquire", "--device", device, "--resource", resource,
+		out, err := exec.Command(aruBin, "lease", "acquire", "--holder", "aru-test", "--device", device, "--resource", resource,
 			"--gateway", gwURL, "--token", agent).CombinedOutput()
 		if err == nil {
 			var out2 struct {
-				LeaseID string `json:"lease_id"`
+				LeaseID string `json:"lease"`
 			}
 			if json.Unmarshal(out, &out2) == nil && out2.LeaseID != "" {
 				return out2.LeaseID
@@ -193,10 +193,10 @@ func TestE2ELeaseExpiryReclaim(t *testing.T) {
 	defer stopNode()
 	waitCLIStatus(t, gwURL, admin, "mac1", "online")
 
-	leaseRaw := runCLI(t, aruBin, "lease", "acquire", "--device", "mac1", "--resource", "echo",
+	leaseRaw := runCLI(t, aruBin, "lease", "acquire", "--holder", "aru-test", "--device", "mac1", "--resource", "echo",
 		"--ttl", "1s", "--gateway", gwURL, "--token", agent)
 	var leaseOut struct {
-		LeaseID string `json:"lease_id"`
+		LeaseID string `json:"lease"`
 	}
 	if err := json.Unmarshal(leaseRaw, &leaseOut); err != nil {
 		t.Fatal(err, string(leaseRaw))
@@ -221,10 +221,10 @@ func TestE2EDisconnectResultUnknown(t *testing.T) {
 	defer stopNode()
 	waitCLIStatus(t, gwURL, admin, "mac1", "online")
 
-	leaseRaw := runCLI(t, aruBin, "lease", "acquire", "--device", "mac1", "--resource", "echo",
+	leaseRaw := runCLI(t, aruBin, "lease", "acquire", "--holder", "aru-test", "--device", "mac1", "--resource", "echo",
 		"--ttl", "30m", "--gateway", gwURL, "--token", agent)
 	var leaseOut struct {
-		LeaseID string `json:"lease_id"`
+		LeaseID string `json:"lease"`
 	}
 	if err := json.Unmarshal(leaseRaw, &leaseOut); err != nil {
 		t.Fatal(err, string(leaseRaw))
@@ -311,15 +311,15 @@ func TestE2EAdminRevokeAndClear(t *testing.T) {
 	defer stopNode()
 	waitCLIStatus(t, gwURL, admin, "mac1", "online")
 
-	leaseRaw := runCLI(t, aruBin, "lease", "acquire", "--device", "mac1", "--resource", "echo",
+	leaseRaw := runCLI(t, aruBin, "lease", "acquire", "--holder", "aru-test", "--device", "mac1", "--resource", "echo",
 		"--ttl", "30m", "--gateway", gwURL, "--token", agent)
 	var leaseOut struct {
-		LeaseID string `json:"lease_id"`
+		LeaseID string `json:"lease"`
 	}
 	if err := json.Unmarshal(leaseRaw, &leaseOut); err != nil {
 		t.Fatal(err, string(leaseRaw))
 	}
-	runCLI(t, aruBin, "admin", "lease", "revoke", "--id", leaseOut.LeaseID, "--gateway", gwURL, "--token", admin)
+	runCLI(t, aruBin, "admin", "lease", "revoke", "--id", strings.SplitN(leaseOut.LeaseID, ".", 2)[0], "--gateway", gwURL, "--token", admin)
 
 	// revoke 后资源恢复（echo 资源在回收成功后放回），可重新申请。
 	waitAvailableAgain(t, gwURL, agent, "mac1", "echo")
@@ -345,10 +345,10 @@ func TestE2EClearCompletesFailedReclaim(t *testing.T) {
 	defer stopNode()
 	waitCLIStatus(t, gwURL, admin, "mac1", "online")
 
-	leaseRaw := runCLI(t, aruBin, "lease", "acquire", "--device", "mac1", "--resource", "echo",
+	leaseRaw := runCLI(t, aruBin, "lease", "acquire", "--holder", "aru-test", "--device", "mac1", "--resource", "echo",
 		"--ttl", "30m", "--gateway", gwURL, "--token", agent)
 	var leaseOut struct {
-		LeaseID string `json:"lease_id"`
+		LeaseID string `json:"lease"`
 	}
 	if err := json.Unmarshal(leaseRaw, &leaseOut); err != nil {
 		t.Fatal(err, string(leaseRaw))
@@ -357,7 +357,7 @@ func TestE2EClearCompletesFailedReclaim(t *testing.T) {
 
 	// 注入故障：lease.json 声明测试进程自身的 PID 且启动时间不匹配 →
 	// 归属无法确认，回收终止步骤失败（不误杀测试进程）。
-	leaseDir := filepath.Join(nodeDir, "leases", leaseID)
+	leaseDir := filepath.Join(nodeDir, "leases", bareLeaseID(leaseID))
 	if err := os.MkdirAll(leaseDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -369,7 +369,7 @@ func TestE2EClearCompletesFailedReclaim(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	runCLI(t, aruBin, "admin", "lease", "revoke", "--id", leaseID, "--gateway", gwURL, "--token", admin)
+	runCLI(t, aruBin, "admin", "lease", "revoke", "--id", strings.SplitN(leaseID, ".", 2)[0], "--gateway", gwURL, "--token", admin)
 
 	// 回收失败：资源隔离、目录保留。
 	deadline := time.Now().Add(10 * time.Second)
@@ -441,15 +441,15 @@ echo '{"data":[{"id":"w1"}]}'
 		"--device", "mac1", "--data-dir", nodeDir, "--desktop-bin", desktopBin, "--allow-exec")
 	startAndWait(t, node, "connected boot_id=")
 	waitCLIStatus(t, gwURL, admin, "mac1", "online")
-	leaseRaw := runCLI(t, aruBin, "lease", "acquire", "--device", "mac1", "--desktop", "--browser", "webbridge:e2e", "--resource", "exec",
+	leaseRaw := runCLI(t, aruBin, "lease", "acquire", "--holder", "aru-test", "--device", "mac1", "--desktop", "--browser", "webbridge:e2e", "--resource", "exec",
 		"--gateway", gwURL, "--token", agent)
 	var leaseOut struct {
-		LeaseID string `json:"lease_id"`
+		LeaseID string `json:"lease"`
 	}
 	if err := json.Unmarshal(leaseRaw, &leaseOut); err != nil {
 		t.Fatal(err, string(leaseRaw))
 	}
-	leaseDir := filepath.Join(nodeDir, "leases", leaseOut.LeaseID)
+	leaseDir := filepath.Join(nodeDir, "leases", strings.SplitN(leaseOut.LeaseID, ".", 2)[0])
 	if err := os.MkdirAll(leaseDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -478,13 +478,13 @@ echo '{"data":[{"id":"w1"}]}'
 		t.Fatalf("lease directory must be removed after per-resource cleanup failure, stat err=%v", err)
 	}
 	// 资源级隔离不改桌面/浏览器互斥：浏览器隔离时桌面仍返回 DEVICE_UNAVAILABLE。
-	if out, err := exec.Command(aruBin, "lease", "acquire", "--device", "mac1", "--desktop", "--gateway", gwURL, "--token", agent).CombinedOutput(); err == nil || !bytes.Contains(out, []byte("DEVICE_UNAVAILABLE")) {
+	if out, err := exec.Command(aruBin, "lease", "acquire", "--holder", "aru-test", "--device", "mac1", "--desktop", "--gateway", gwURL, "--token", agent).CombinedOutput(); err == nil || !bytes.Contains(out, []byte("DEVICE_UNAVAILABLE")) {
 		t.Fatalf("desktop acquire with quarantined browser want DEVICE_UNAVAILABLE, err=%v output=%s", err, out)
 	}
 	// 与桌面/浏览器互斥无关的 exec 资源保持可用。
-	execLease := runCLI(t, aruBin, "lease", "acquire", "--device", "mac1", "--resource", "exec", "--gateway", gwURL, "--token", agent)
+	execLease := runCLI(t, aruBin, "lease", "acquire", "--holder", "aru-test", "--device", "mac1", "--resource", "exec", "--gateway", gwURL, "--token", agent)
 	var execOut struct {
-		LeaseID string `json:"lease_id"`
+		LeaseID string `json:"lease"`
 	}
 	if err := json.Unmarshal(execLease, &execOut); err != nil {
 		t.Fatal(err, string(execLease))
@@ -498,7 +498,7 @@ echo '{"data":[{"id":"w1"}]}'
 		t.Fatalf("admin clear did not target only quarantined browser resource: %s", clearRaw)
 	}
 	waitStatusResources(t, gwURL, admin, "mac1")
-	clearedLease := runCLI(t, aruBin, "lease", "acquire", "--device", "mac1", "--desktop", "--browser", "webbridge:e2e", "--resource", "exec",
+	clearedLease := runCLI(t, aruBin, "lease", "acquire", "--holder", "aru-test", "--device", "mac1", "--desktop", "--browser", "webbridge:e2e", "--resource", "exec",
 		"--gateway", gwURL, "--token", agent)
 	if !bytes.Contains(clearedLease, []byte("lease_id")) {
 		t.Fatalf("all resources should be acquirable after admin clear: %s", clearedLease)
@@ -541,7 +541,7 @@ esac
 	stopNode, nd := startNode()
 	defer func() { stopNode() }()
 	waitCLIStatus(t, gwURL, admin, "mac1", "online")
-	runCLI(t, aruBin, "lease", "acquire", "--device", "mac1", "--resource", "desktop:agent-desktop",
+	runCLI(t, aruBin, "lease", "acquire", "--holder", "aru-test", "--device", "mac1", "--resource", "desktop:agent-desktop",
 		"--gateway", gwURL, "--token", agentOut.Token)
 	if err := syscall.Kill(-nd.Process.Pid, syscall.SIGKILL); err != nil {
 		t.Fatal(err)

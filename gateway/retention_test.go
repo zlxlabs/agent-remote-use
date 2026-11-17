@@ -28,7 +28,7 @@ func TestRetentionSweepViaSweeper(t *testing.T) {
 
 	leaseA := acquireEcho(t, h, agent)
 	temp := putFileOK(t, h, agent, leaseA, "temp.txt", []byte("temp-bytes"))
-	nq := leaseQuery(leaseA, "art.bin")
+	nq := leaseQuery(leaseRawID(leaseA), "art.bin")
 	nq.Set("resource", "echo")
 	_, araw := h.doRaw(t, nodeTok, "POST", "/v1/node/files?"+nq.Encode(), []byte("artifact"), http.StatusOK)
 	var art proto.FilePutResponse
@@ -193,7 +193,7 @@ func insertUnreleasedCall(t *testing.T, g *Gateway, now time.Time) string {
 	}
 	if err := g.insertCall(callRow{
 		TokenID: "t_keep", CallID: callID, ParamsHash: "x",
-		LeaseID: leaseID, Device: "mac1", Resource: "echo", Tool: "echo",
+		LeaseID: leaseRawID(leaseID), Device: "mac1", Resource: "echo", Tool: "echo",
 		Params: `{}`, Status: proto.CallSucceeded,
 	}); err != nil {
 		t.Fatal(err)
@@ -203,11 +203,11 @@ func insertUnreleasedCall(t *testing.T, g *Gateway, now time.Time) string {
 
 func acquireEcho(t *testing.T, h *harness, agent string) string {
 	t.Helper()
-	raw := h.do(t, agent, "POST", "/v1/leases", map[string]any{
+	raw := h.do(t, agent, "POST", "/v1/leases", map[string]any{"holder": "t",
 		"device": "mac1", "resource": "echo", "ttl_seconds": 3600,
 	}, http.StatusOK)
 	var lo struct {
-		LeaseID string `json:"lease_id"`
+		LeaseID string `json:"lease"`
 	}
 	if err := json.Unmarshal(raw, &lo); err != nil {
 		t.Fatal(err)

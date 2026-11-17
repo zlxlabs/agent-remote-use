@@ -130,14 +130,16 @@ func (m *mcpLeaseMemory) clearIf(id string) {
 	m.mu.Unlock()
 }
 
+// leaseIDFromAcquireJSON 取 acquire 响应里的 lease 句柄（#215：MCP 记忆
+// 与回填都用句柄）。
 func leaseIDFromAcquireJSON(text string) string {
 	var out struct {
-		LeaseID string `json:"lease_id"`
+		Lease string `json:"lease"`
 	}
 	if err := json.Unmarshal([]byte(text), &out); err != nil {
 		return ""
 	}
-	return out.LeaseID
+	return out.Lease
 }
 
 func isMCPAgentTool(name string) bool {
@@ -405,7 +407,7 @@ func callTool(env *Env, params json.RawMessage, mem *mcpLeaseMemory) (mcpToolRes
 		return deviceCallMCP(env, args)
 	}
 	if p.Name == "file_get" {
-		return fileGetMCP(env, args["id"])
+		return fileGetMCP(env, args["id"], args["lease"])
 	}
 	// lease_acquire 的排队等待截到返回预算内：由网关到点返回 BUSY 并一次性
 	// 出队，不在 MCP 客户端掐断 HTTP（避免「已授予却返回 BUSY」）。
@@ -435,8 +437,9 @@ func mcpToolError(err error) mcpToolResult {
 	return mcpToolResult{Content: []mcpContent{{Type: "text", Text: err.Error()}}, IsError: true}
 }
 
-func fileGetMCP(env *Env, id string) (mcpToolResult, *rpcError) {
-	resp, err := (&Client{Gateway: env.Gateway, Token: env.Token, Pin: env.Pin}).Stream(http.MethodGet, "/v1/files/"+url.PathEscape(id), nil, -1)
+func fileGetMCP(env *Env, id, leaseHandle string) (mcpToolResult, *rpcError) {
+	resp, err := (&Client{Gateway: env.Gateway, Token: env.Token, Pin: env.Pin}).Stream(http.MethodGet,
+		"/v1/files/"+url.PathEscape(id)+"?lease="+url.QueryEscape(leaseHandle), nil, -1)
 	if err != nil {
 		return mcpToolError(err), nil
 	}

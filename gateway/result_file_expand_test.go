@@ -192,9 +192,9 @@ func fakeEchoFixture(t *testing.T, inv *fakeUpstream) (*harness, string, string,
 	agent := h.createAgent(t, "mac1:echo")
 	nodeTok := h.addDevice(t, "mac1")
 	startNodeInvoker(t, h, "mac1", nodeTok, inv)
-	leaseRaw := h.do(t, agent, "POST", "/v1/leases", map[string]string{"device": "mac1", "resource": "echo"}, http.StatusOK)
+	leaseRaw := h.do(t, agent, "POST", "/v1/leases", map[string]string{"holder": "t", "device": "mac1", "resource": "echo"}, http.StatusOK)
 	var lo struct {
-		LeaseID string `json:"lease_id"`
+		LeaseID string `json:"lease"`
 	}
 	if err := json.Unmarshal(leaseRaw, &lo); err != nil {
 		t.Fatal(err)
@@ -298,10 +298,10 @@ func TestForgedResultFileRefNotExpanded(t *testing.T) {
 	if err := h.g.db.QueryRow(`SELECT id FROM tokens WHERE hash = ?`, hashToken(agent)).Scan(&tid); err != nil {
 		t.Fatal(err)
 	}
-	fp := callFingerprint(h.g.auditSecretKey(), leaseID, "echo", "echo", []byte(`{}`))
+	fp := callFingerprint(h.g.auditSecretKey(), leaseRawID(leaseID), "echo", "echo", []byte(`{}`))
 	if err := h.g.insertCall(callRow{
 		TokenID: tid, CallID: "c_callA", ParamsHash: fp,
-		LeaseID: leaseID, Device: "mac1", Resource: "echo", Tool: "echo",
+		LeaseID: leaseRawID(leaseID), Device: "mac1", Resource: "echo", Tool: "echo",
 		Params: `{}`, Status: proto.CallRunning,
 	}); err != nil {
 		t.Fatal(err)
@@ -367,7 +367,7 @@ func TestForgedResultFileRefNotExpanded(t *testing.T) {
 
 	// 2) kind=output 的产物文件（同 User）：不是结果文件，引用原样。
 	fq := url.Values{}
-	fq.Set("lease", leaseID)
+	fq.Set("lease", leaseRawID(leaseID))
 	fq.Set("resource", "echo")
 	fq.Set("name", "art.bin")
 	_, araw := h.doRaw(t, nodeTok, "POST", "/v1/node/files?"+fq.Encode(), []byte("artifact-bytes"), http.StatusOK)

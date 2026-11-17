@@ -1,6 +1,7 @@
 package lease
 
 import (
+	"fmt"
 	"strings"
 	"time"
 
@@ -40,6 +41,10 @@ type Lease struct {
 	ID            string
 	Device        string
 	HolderTokenID string
+	// HolderKeyHash 是持有凭证 secret 的哈希（网关侧 #215）；空表示旧租约，
+	// 持有者操作一律拒绝。HolderLabel 是排查用标签，不参与鉴权。
+	HolderKeyHash string
+	HolderLabel   string
 	TTL           time.Duration
 	CreatedAt     time.Time
 	ExpiresAt     time.Time
@@ -56,6 +61,10 @@ type Holding struct {
 	Holder    string
 	Device    string
 	Resources []string
+	// HolderLabel 与 ExpiresAt 供 BUSY 消息展示持有者标签与到期时间
+	//（#215；标签可能为空——旧租约或未记标签）。
+	HolderLabel string
+	ExpiresAt   time.Time
 }
 
 type ResourceState struct {
@@ -210,7 +219,11 @@ func CheckAcquire(device string, wants []string, holdings []Holding, states []Re
 		for _, hr := range h.Resources {
 			for _, w := range wants {
 				if Conflicts(w, hr) {
-					return proto.NewError(proto.BUSY, "resource "+hr+" held by lease "+h.LeaseID)
+					msg := "resource " + hr + " held by lease " + h.LeaseID
+					if h.HolderLabel != "" {
+						msg += fmt.Sprintf(" (holder=%s, expires_at=%s)", h.HolderLabel, h.ExpiresAt.Format(time.RFC3339))
+					}
+					return proto.NewError(proto.BUSY, msg)
 				}
 			}
 		}
