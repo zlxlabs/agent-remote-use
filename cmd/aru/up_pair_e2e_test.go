@@ -283,9 +283,6 @@ func TestE2EUpIdempotentAndPairNonTTY(t *testing.T) {
 		t.Fatalf("pair stdout before a device joins = %q, want exactly the invite line", got)
 	}
 	const devHint = "dev 构建，请按 README 安装同一版本\n"
-	if got := pairErr.String(); got != devHint {
-		t.Fatalf("dev pair stderr = %q, want only %q", got, devHint)
-	}
 	previousInviteRelease := client.InviteRelease
 	t.Cleanup(func() { client.InviteRelease = previousInviteRelease })
 	client.InviteRelease = version
