@@ -28,6 +28,7 @@ type pairingInfo struct {
 	DeviceName       string   `json:"device_name"`
 	Platform         string   `json:"platform"`
 	OfferedResources []string `json:"offered_resources"`
+	ReplaceDevice    string   `json:"replace_device"`
 }
 
 type pairingListResponse struct {
@@ -43,6 +44,7 @@ type pairingCreateResponse struct {
 func runPair(args []string) int {
 	fs := flag.NewFlagSet("pair", flag.ContinueOnError)
 	dataDir := fs.String("data-dir", "", "gateway data directory (default per-OS)")
+	replaceDevice := fs.String("replace", "", "explicitly replace credentials for an existing device")
 	if code := parseOrHelp(fs, "pair", "Create a device invitation and confirm pending pairings.", args); code >= 0 {
 		return code
 	}
@@ -99,10 +101,14 @@ func runPair(args []string) int {
 	gatewayURL := config.Gateway
 	api := &client.Client{Gateway: gatewayURL, Token: adminToken, Pin: config.GatewayPin}
 	var created pairingCreateResponse
-	if err := api.Do("POST", "/v1/admin/pairings", map[string]any{
+	createBody := map[string]any{
 		"grant_token_id": agentTokenID,
 		"ttl_seconds":    600,
-	}, &created); err != nil {
+	}
+	if *replaceDevice != "" {
+		createBody["replace_device"] = *replaceDevice
+	}
+	if err := api.Do("POST", "/v1/admin/pairings", createBody, &created); err != nil {
 		fmt.Fprintln(os.Stderr, err.Error())
 		return 1
 	}
@@ -155,24 +161,35 @@ func printPairInstallHints(w io.Writer, releaseVersion string) {
 }
 
 func confirmPairing(api *client.Client, pending pairingInfo, agentTokenID string, config controlConfigFile, dataDir string, terminal bool, reader *bufio.Reader) int {
+	replacing := pending.ReplaceDevice != ""
 	resources := make([]string, 0, len(pending.OfferedResources))
-	for _, resource := range pending.OfferedResources {
-		if resource != "exec" && !strings.HasPrefix(resource, "exec:") && !slices.Contains(resources, resource) {
-			resources = append(resources, resource)
+	if !replacing {
+		for _, resource := range pending.OfferedResources {
+			if resource != "exec" && !strings.HasPrefix(resource, "exec:") && !slices.Contains(resources, resource) {
+				resources = append(resources, resource)
+			}
 		}
 	}
 	fmt.Fprintf(os.Stdout, "配对请求：设备 %s；平台 %s；请求资源 %s；目标 Agent %s\n",
 		pending.DeviceName, pending.Platform, strings.Join(pending.OfferedResources, ", "), agentTokenID)
-	fmt.Fprintln(os.Stdout, "授权后，该 Agent 可看屏幕、控制键鼠、使用该用户登录态。")
+	if replacing {
+		fmt.Fprintln(os.Stdout, "替换只更换节点凭据，设备名与现有授权保持不变。")
+	} else {
+		fmt.Fprintln(os.Stdout, "授权后，该 Agent 可看屏幕、控制键鼠、使用该用户登录态。")
+	}
 	if !terminal {
-		fmt.Fprintln(os.Stdout, manualApproveCommand(config, dataDir, pending.PairingID, resources))
+		fmt.Fprintln(os.Stdout, manualApproveCommand(config, dataDir, pending.PairingID, resources, replacing))
 		return 0
 	}
-	if len(resources) == 0 {
+	if !replacing && len(resources) == 0 {
 		fmt.Fprintln(os.Stderr, "请求中没有可通过配对授权的资源（exec 不可经配对授权）")
 		return 1
 	}
-	fmt.Fprintf(os.Stdout, "批准请求的非 exec 资源 %s？[y/N]\n", strings.Join(resources, ", "))
+	if replacing {
+		fmt.Fprintf(os.Stdout, "批准替换设备 %s 的节点凭据并保留现有授权？[y/N]\n", pending.ReplaceDevice)
+	} else {
+		fmt.Fprintf(os.Stdout, "批准请求的非 exec 资源 %s？[y/N]\n", strings.Join(resources, ", "))
+	}
 	answer, err := reader.ReadString('\n')
 	if err != nil && !errors.Is(err, io.EOF) {
 		fmt.Fprintln(os.Stderr, err.Error())
@@ -249,11 +266,14 @@ func (e pairDeviceNotOnlineError) Error() string {
 	return fmt.Sprintf("pair-device-not-online: %s 批准成功，但 60 秒内节点未连上网关\n请到目标机执行 aru doctor 查看节点服务与网关连通性", e.deviceName)
 }
 
-func manualApproveCommand(config controlConfigFile, dataDir, pairingID string, resources []string) string {
+func manualApproveCommand(config controlConfigFile, dataDir, pairingID string, resources []string, replacing bool) string {
 	adminPath := filepath.Join(dataDir, "admin.token")
-	return fmt.Sprintf("ARU_GATEWAY=%s ARU_GATEWAY_PIN=%s ARU_TOKEN=\"$(< %s)\" aru admin pairing approve --pairing-id %s --resources %s",
-		shellQuote(config.Gateway), shellQuote(config.GatewayPin), shellQuote(adminPath),
-		shellQuote(pairingID), shellQuote(strings.Join(resources, ",")))
+	command := fmt.Sprintf("ARU_GATEWAY=%s ARU_GATEWAY_PIN=%s ARU_TOKEN=\"$(< %s)\" aru admin pairing approve --pairing-id %s",
+		shellQuote(config.Gateway), shellQuote(config.GatewayPin), shellQuote(adminPath), shellQuote(pairingID))
+	if !replacing {
+		command += " --resources " + shellQuote(strings.Join(resources, ","))
+	}
+	return command
 }
 
 func shellQuote(value string) string {

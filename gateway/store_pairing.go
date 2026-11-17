@@ -41,15 +41,16 @@ type pairingRow struct {
 	ApprovedResources sql.NullString
 	Device            sql.NullString
 	NodeTokenID       sql.NullString
+	ReplaceDevice     sql.NullString
 }
 
-const pairingColumns = `id, secret_hash, grant_token_id, state, created_at, expires_at, approve_deadline, failures, session_key_hash, device_name, platform, offered_resources, approved_resources, device, node_token_id`
+const pairingColumns = `id, secret_hash, grant_token_id, state, created_at, expires_at, approve_deadline, failures, session_key_hash, device_name, platform, offered_resources, approved_resources, device, node_token_id, replace_device`
 
 func scanPairing(s rowScanner) (*pairingRow, error) {
 	var p pairingRow
 	if err := s.Scan(&p.ID, &p.SecretHash, &p.GrantTokenID, &p.State, &p.CreatedAt, &p.ExpiresAt,
 		&p.ApproveDeadline, &p.Failures, &p.SessionKeyHash, &p.DeviceName, &p.Platform,
-		&p.OfferedResources, &p.ApprovedResources, &p.Device, &p.NodeTokenID); err != nil {
+		&p.OfferedResources, &p.ApprovedResources, &p.Device, &p.NodeTokenID, &p.ReplaceDevice); err != nil {
 		return nil, err
 	}
 	return &p, nil
@@ -203,6 +204,10 @@ func requireAgentTokenTx(tx *sql.Tx, tokenID string) error {
 }
 
 func (g *Gateway) createPairing(grantTokenID string, ttlSeconds int) (id, secret string, expiresAt int64, err error) {
+	return g.createPairingWithReplace(grantTokenID, ttlSeconds, "")
+}
+
+func (g *Gateway) createPairingWithReplace(grantTokenID string, ttlSeconds int, replaceDevice string) (id, secret string, expiresAt int64, err error) {
 	if ttlSeconds == 0 {
 		ttlSeconds = pairingDefaultTTL
 	}
@@ -217,6 +222,14 @@ func (g *Gateway) createPairing(grantTokenID string, ttlSeconds int) (id, secret
 	if err := requireAgentTokenTx(tx, grantTokenID); err != nil {
 		return "", "", 0, err
 	}
+	if replaceDevice != "" {
+		var existing string
+		if err := tx.QueryRow(`SELECT name FROM devices WHERE name = ?`, replaceDevice).Scan(&existing); err == sql.ErrNoRows {
+			return "", "", 0, proto.NewError(proto.BAD_REQUEST, "replace_device not found")
+		} else if err != nil {
+			return "", "", 0, err
+		}
+	}
 	id, err = proto.NewID("p_")
 	if err != nil {
 		return "", "", 0, err
@@ -228,8 +241,8 @@ func (g *Gateway) createPairing(grantTokenID string, ttlSeconds int) (id, secret
 	now := g.clock.Now().Unix()
 	expiresAt = now + int64(ttlSeconds)
 	if _, err := tx.Exec(
-		`INSERT INTO pairings(id, secret_hash, grant_token_id, state, created_at, expires_at, failures) VALUES (?, ?, ?, ?, ?, ?, 0)`,
-		id, hashToken(secret), grantTokenID, pairingOpen, now, expiresAt,
+		`INSERT INTO pairings(id, secret_hash, grant_token_id, state, created_at, expires_at, failures, replace_device) VALUES (?, ?, ?, ?, ?, ?, 0, ?)`,
+		id, hashToken(secret), grantTokenID, pairingOpen, now, expiresAt, nullIfEmpty(replaceDevice),
 	); err != nil {
 		return "", "", 0, err
 	}
@@ -261,6 +274,9 @@ func (g *Gateway) listPairings() ([]map[string]any, error) {
 			"device_name": p.DeviceName.String,
 			"platform":    p.Platform.String,
 			"expires_at":  p.ExpiresAt,
+		}
+		if p.ReplaceDevice.Valid {
+			entry["replace_device"] = p.ReplaceDevice.String
 		}
 		if p.ApproveDeadline.Valid {
 			entry["approve_deadline"] = p.ApproveDeadline.Int64
@@ -328,6 +344,9 @@ func (g *Gateway) redeemPairing(id, secret, sessionKey, deviceName, platform str
 	}
 	if !hashEqual(p.SecretHash.String, secret) {
 		return bumpPairingFailure(tx, p)
+	}
+	if p.ReplaceDevice.Valid && p.ReplaceDevice.String != "" && deviceName != p.ReplaceDevice.String {
+		return proto.NewError(proto.BAD_REQUEST, "device_name must equal replace_device")
 	}
 	offeredJSON, err := json.Marshal(offered)
 	if err != nil {
@@ -421,17 +440,30 @@ func (g *Gateway) collectPairing(id, sessionKey string) (state, device, nodeToke
 	case pairingApproved:
 		device = p.Device.String
 		oldID := p.NodeTokenID.String
-		plain, rec, err := issueNodeTokenInTx(tx, device, oldID, now)
+		replaced := p.ReplaceDevice.Valid && p.ReplaceDevice.String != ""
+		var plain string
+		var newTokenID string
+		if replaced {
+			plain, newTokenID, oldID, err = collectReplacementPairingTx(tx, p, now)
+		} else {
+			var rec tokenRow
+			plain, rec, err = issueNodeTokenInTx(tx, device, oldID, now)
+			newTokenID = rec.id
+		}
 		if err != nil {
 			return "", "", "", "", err
 		}
-		if _, err := tx.Exec(`UPDATE pairings SET node_token_id = ? WHERE id = ?`, rec.id, id); err != nil {
+		if _, err := tx.Exec(`UPDATE pairings SET node_token_id = ? WHERE id = ?`, newTokenID, id); err != nil {
 			return "", "", "", "", err
 		}
 		if err := tx.Commit(); err != nil {
 			return "", "", "", "", err
 		}
-		proto.Log("-", "-", device, "pairing collect pairing_id="+id)
+		if replaced {
+			proto.Log("-", "-", device, "pairing replaced device pairing_id="+id+" old_token_id="+oldID+" new_token_id="+newTokenID)
+		} else {
+			proto.Log("-", "-", device, "pairing collect pairing_id="+id)
+		}
 		return pairingApproved, device, plain, oldID, nil
 	default:
 		return "", "", "", "", pairingRejectedErr
@@ -439,11 +471,16 @@ func (g *Gateway) collectPairing(id, sessionKey string) (state, device, nodeToke
 }
 
 func (g *Gateway) approvePairing(id string, resources []string) (device string, err error) {
+	device, _, _, err = g.approvePairingDetailed(id, resources)
+	return device, err
+}
+
+func (g *Gateway) approvePairingNormal(id string, resources []string) (device string, err error) {
 	if id == "" {
 		return "", proto.NewError(proto.BAD_REQUEST, "pairing_id required")
 	}
 	if len(resources) == 0 {
-		return "", proto.NewError(proto.BAD_REQUEST, "resources required")
+		return "", proto.NewError(proto.BAD_REQUEST, "resources required for a new device")
 	}
 	for _, r := range resources {
 		if r == "exec" || strings.HasPrefix(r, "exec:") {
