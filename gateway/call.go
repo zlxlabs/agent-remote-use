@@ -130,7 +130,14 @@ func (g *Gateway) dispatchCall(ctx context.Context, id *identity, waitResult boo
 		return g.replayCall(existing, leaseID, resource, tool, params)
 	}
 
-	// 锁内复核租约仍存在且授权仍成立（release/到期与并发调用的窗口）。
+	// 锁内复核租约仍存在且授权仍成立（release/到期与并发调用的窗口）：
+	// 持锁后重读租约，句柄校验、Renew、设备禁用检查全部用这次新读到的
+	// 副本；锁外那次读取只用于重放判定与声明/能力闸的 device 取值。
+	l, err = g.getLease(leaseID)
+	if err != nil {
+		g.mu.Unlock()
+		return nil, err
+	}
 	if err := authorizeLeaseHandle(l, id, secret); err != nil {
 		g.mu.Unlock()
 		return nil, err
