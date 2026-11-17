@@ -260,6 +260,83 @@ func TestIdentityValidRejectsInvalidKeyUsage(t *testing.T) {
 	}
 }
 
+func TestIdentityValidLargeOutputPreservesInvalidKeyUsageDecision(t *testing.T) {
+	requireBash(t)
+	for _, tc := range []struct {
+		name, prefix string
+		invalid      bool
+	}{
+		{name: "invalid-key-usage", prefix: "Invalid Key Usage for policy: Code Signing\n     1 valid identities found\n", invalid: true},
+		{name: "clean", prefix: "     1 valid identities found\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			signDir := filepath.Join(home, ".aru-signing")
+			if err := os.MkdirAll(signDir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(signDir, "signing.keychain-db"), []byte("kc"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			bin := filepath.Join(t.TempDir(), "bin")
+			line := ""
+			if tc.invalid {
+				line = "'Invalid Key Usage for policy: Code Signing' "
+			}
+			stub := "#!/bin/sh\nif [ \"$1\" = find-identity ]; then\n{\nprintf '%s\\n' " + line + "'     1 valid identities found'\ni=0\nwhile [ \"$i\" -lt 1024 ]; do\n  printf '%0256d\\n' 0\n  i=$((i + 1))\ndone\n} | tee \"$HOME/security-output\"\nexit 0\nfi\nexit 1\n"
+			writeExecutable(t, filepath.Join(bin, "security"), stub)
+			_, _, err := runExtracted(t, home, "identity_valid", []string{"PATH=" + bin + string(os.PathListSeparator) + os.Getenv("PATH")}, []string{"identity_valid"})
+			if tc.invalid && err == nil {
+				t.Fatal("identity_valid must reject Invalid Key Usage after the producer's large output")
+			}
+			if !tc.invalid && err != nil {
+				t.Fatalf("identity_valid must accept a clean identity after the producer's large output: %v", err)
+			}
+			payload, err := os.ReadFile(filepath.Join(home, "security-output"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			filler := strings.Repeat(strings.Repeat("0", 256)+"\n", 1024)
+			if len(payload) <= 256*1024 || string(payload) != tc.prefix+filler {
+				t.Fatalf("security producer emitted %d bytes, want exact prefix plus 1024 256-byte filler lines", len(payload))
+			}
+		})
+	}
+}
+
+func TestCertHasCodeSigningExtensionsLargeOpenSSLOutput(t *testing.T) {
+	requireBash(t)
+	const openssl = "/usr/bin/openssl"
+	if _, err := os.Stat(openssl); err != nil {
+		t.Skip("/usr/bin/openssl not found; cert_has_code_signing_extensions uses this fixed path")
+	}
+	home := t.TempDir()
+	signDir := filepath.Join(home, ".aru-signing")
+	if err := os.MkdirAll(signDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cnf := setupOpenSSLConfig(t) + "\n1.2.3.4=DER:04:83:04:00:00:" + strings.TrimSuffix(strings.Repeat("00:", 256*1024), ":") + "\n"
+	cnfPath := filepath.Join(t.TempDir(), "large.cnf")
+	if err := os.WriteFile(cnfPath, []byte(cnf), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cert := filepath.Join(signDir, "cert.pem")
+	makeCert(t, openssl, cnfPath, cert)
+	producer := exec.Command(openssl, "x509", "-in", cert, "-noout", "-text")
+	text, err := producer.CombinedOutput()
+	if err != nil {
+		t.Fatalf("openssl x509: %v", err)
+	}
+	ca, digital, padding := strings.Index(string(text), "CA:FALSE"), strings.Index(string(text), "Digital Signature"), strings.Index(string(text), "1.2.3.4")
+	if len(text) <= 256*1024 || ca < 0 || digital < 0 || padding <= digital {
+		t.Fatalf("openssl producer did not emit matching extensions before >256KB trailing output: bytes=%d CA=%d digital=%d padding=%d", len(text), ca, digital, padding)
+	}
+	_, _, err = runExtracted(t, home, "cert_has_code_signing_extensions", nil, []string{"cert_has_code_signing_extensions"})
+	if err != nil {
+		t.Fatalf("cert_has_code_signing_extensions rejected the valid certificate with large OpenSSL output: %v", err)
+	}
+}
+
 func TestSetupRefusesExistingCertMissingExtensions(t *testing.T) {
 	requireBash(t)
 	openssl := requireOpenSSL(t)
