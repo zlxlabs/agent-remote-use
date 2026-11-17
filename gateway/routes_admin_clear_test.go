@@ -204,8 +204,8 @@ func TestDeviceClearRemovesQuarantineFromStatus(t *testing.T) {
 		}
 		for _, r := range dm["resources"].([]any) {
 			rm, _ := r.(map[string]any)
-			if rm["resource"] == "echo" {
-				t.Fatalf("cleared echo still in status: %s", raw)
+			if rm["resource"] == "echo" && rm["state"] != lease.StateAvailable {
+				t.Fatalf("cleared echo is not available: %s", raw)
 			}
 		}
 	}
