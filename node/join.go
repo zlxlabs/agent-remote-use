@@ -51,6 +51,8 @@ type JoinOptions struct {
 	// 定位）；与 Offered 里的 desktop 必须同在：申报 desktop 而写不出
 	// desktop_bin 会让节点无适配器可挂，反之则白白挂适配器。
 	DesktopBin string
+	// AllowExec 是设备端对 exec 适配器的显式同意，写进 node.json。
+	AllowExec bool
 	// NoService 跳过常驻服务安装，只打印手工命令（M1 行为）。
 	NoService bool
 	// WaitPermissions 是装完服务后等待桌面授权就绪的截止时长，仅 darwin
@@ -129,7 +131,10 @@ func Join(opts JoinOptions) (*JoinResult, error) {
 	if err != nil {
 		return nil, err
 	}
-	cfg := NodeConfigFile{Gateway: addr, GatewayPin: opts.Pin, Device: device, Resources: opts.Offered, DesktopBin: opts.DesktopBin}
+	cfg := NodeConfigFile{
+		Gateway: addr, GatewayPin: opts.Pin, Device: device, Resources: opts.Offered,
+		DesktopBin: opts.DesktopBin, AllowExec: opts.AllowExec,
+	}
 	if err := WriteNodeConfig(opts.DataDir, cfg, token); err != nil {
 		return nil, err
 	}

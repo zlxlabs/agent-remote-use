@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -115,6 +116,7 @@ func runJoin(args []string) int {
 	dataDir := fs.String("data-dir", "", "node data directory (default per-OS)")
 	deviceName := fs.String("device-name", "", "device name to register as (default hostname)")
 	noService := fs.Bool("no-service", false, "skip installing the persistent service; print the manual run command instead")
+	allowExec := fs.Bool("allow-exec", false, "allow the exec adapter")
 	if code := parseOrHelp(fs, "join", extraHelpOps()[7].Summary, args); code >= 0 {
 		return code
 	}
@@ -182,6 +184,7 @@ func runJoin(args []string) int {
 		Offered:    offered,
 		DataDir:    dir,
 		DesktopBin: desktopBin,
+		AllowExec:  *allowExec,
 		NoService:  *noService,
 		Out:        os.Stdout,
 	})
@@ -299,7 +302,7 @@ func runNode(args []string) int {
 		config := fs.String("config", "", "node config file written by 'aru join'; explicit flags must agree with it")
 		enableEcho := fs.Bool("enable-echo", false, "enable the echo adapter")
 		desktopBinFlag := fs.String("desktop-bin", "", "path to the agent-desktop binary")
-		allowExec := fs.Bool("allow-exec", false, "allow the exec adapter")
+		allowExecFlag := fs.Bool("allow-exec", false, "allow the exec adapter")
 		gatewayPin := fs.String("gateway-pin", "", "gateway TLS pin, sha256:<64 hex>; refuse to connect without a matching certificate (env ARU_GATEWAY_PIN)")
 		if code := parseOrHelp(fs, "node run", extraHelpOps()[3].Summary, args[1:]); code >= 0 {
 			return code
@@ -313,7 +316,15 @@ func runNode(args []string) int {
 		deviceName := *device
 		withEcho := *enableEcho
 		desktopBin := *desktopBinFlag
+		allowExec := *allowExecFlag
+		nodeDataDir := *dataDir
 		if *config != "" {
+			configPath, err := filepath.Abs(*config)
+			if err != nil {
+				fmt.Fprintln(os.Stderr, err.Error())
+				return 1
+			}
+			configDataDir := filepath.Dir(configPath)
 			cfg, err := node.ReadNodeConfig(*config)
 			if err != nil {
 				fmt.Fprintln(os.Stderr, err.Error())
@@ -321,14 +332,20 @@ func runNode(args []string) int {
 			}
 			setFlags := map[string]bool{}
 			fs.Visit(func(f *flag.Flag) { setFlags[f.Name] = true })
-			cfgGateway, cfgPin, cfgDevice, cfgToken, cfgDesktopBin, mergeErr := node.MergeNodeConfig(cfg, node.NodeRunFlags{
-				Gateway: *gw, GatewayPin: *gatewayPin, Device: *device, Token: *token, DesktopBin: *desktopBinFlag, Set: setFlags,
+			if setFlags["data-dir"] && filepath.Clean(*dataDir) != filepath.Clean(configDataDir) {
+				fmt.Fprintf(os.Stderr, "--data-dir %q conflicts with --config data directory %q; pass only one, or make them equal\n", *dataDir, configDataDir)
+				return 1
+			}
+			nodeDataDir = configDataDir
+			cfgGateway, cfgPin, cfgDevice, cfgToken, cfgDesktopBin, cfgAllowExec, mergeErr := node.MergeNodeConfig(cfg, node.NodeRunFlags{
+				Gateway: *gw, GatewayPin: *gatewayPin, Device: *device, Token: *token, DesktopBin: *desktopBinFlag,
+				AllowExec: *allowExecFlag, Set: setFlags,
 			})
 			if mergeErr != nil {
 				fmt.Fprintln(os.Stderr, mergeErr.Error())
 				return 1
 			}
-			gatewayURL, pin, deviceName, nodeToken, desktopBin = cfgGateway, cfgPin, cfgDevice, cfgToken, cfgDesktopBin
+			gatewayURL, pin, deviceName, nodeToken, desktopBin, allowExec = cfgGateway, cfgPin, cfgDevice, cfgToken, cfgDesktopBin, cfgAllowExec
 			if slices.Contains(cfg.Resources, "echo") {
 				withEcho = true
 			}
@@ -341,10 +358,10 @@ func runNode(args []string) int {
 			GatewayURL: gatewayURL,
 			Token:      nodeToken,
 			Device:     deviceName,
-			DataDir:    *dataDir,
+			DataDir:    nodeDataDir,
 			EnableEcho: withEcho,
 			DesktopBin: desktopBin,
-			AllowExec:  *allowExec,
+			AllowExec:  allowExec,
 			GatewayPin: pin,
 		})
 		if err != nil {
