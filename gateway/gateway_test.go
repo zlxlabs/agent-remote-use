@@ -21,11 +21,11 @@ import (
 )
 
 func TestRunRequiresListenAndDataDir(t *testing.T) {
-	err := Run(nil, t.TempDir(), 0, false)
+	err := Run(nil, nil, t.TempDir(), 0, false)
 	if !proto.Is(err, proto.BAD_REQUEST) {
 		t.Fatalf("missing listen: %v", err)
 	}
-	err = Run([]string{"127.0.0.1:0"}, "", 0, false)
+	err = Run([]string{"127.0.0.1:0"}, nil, "", 0, false)
 	if !proto.Is(err, proto.BAD_REQUEST) {
 		t.Fatalf("missing data-dir: %v", err)
 	}
