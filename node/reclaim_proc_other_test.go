@@ -2,6 +2,9 @@
 
 package node
 
-import "os/exec"
+import (
+	"os/exec"
+	"syscall"
+)
 
-func setPgidAttr(*exec.Cmd) any { return nil }
+func setPgidAttr(*exec.Cmd) *syscall.SysProcAttr { return nil }

@@ -502,7 +502,7 @@ func TestJoinDarwinInstallRequiresGuiSession(t *testing.T) {
 			so.UID = 501
 			so.Runner = &recordingRunner{}
 			so.SessionKind = func(CommandRunner) error {
-				return errors.New(`service-install-requires-gui-session: launchd manager is "com.apple.systemd", not the Aqua graphical session`)
+				return errors.New(`service-install-requires-gui-session: launchd manager is "Background", not the Aqua graphical session`)
 			}
 			return InstallNodeService(so)
 		},
