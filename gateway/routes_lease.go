@@ -3,6 +3,7 @@ package gateway
 import (
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/zlxlabs/agent-remote-use/lease"
@@ -79,6 +80,21 @@ func (g *Gateway) markExpiredLocked(now time.Time, l *lease.Lease) {
 	}
 }
 
+// wantsExecWithoutDesktop 报告 wants 是否含 exec 资源（exec 或 exec: 前缀）
+// 而不含任何桌面资源。exec 调用在节点侧要求同一租约持有桌面资源
+// （node/stage_authorize.go），不带桌面的 exec 租约批出来后调用必然失败，
+// 申请时直接拒绝（#236）；等待排队的申请在入队前同样经过本判定。
+func wantsExecWithoutDesktop(wants []string) bool {
+	hasExec := false
+	for _, w := range wants {
+		if w == "exec" || strings.HasPrefix(w, "exec:") {
+			hasExec = true
+			break
+		}
+	}
+	return hasExec && !lease.WantsDesktop(wants)
+}
+
 func handleLeaseAcquire(g *Gateway, id *identity, w http.ResponseWriter, r *http.Request) {
 	var req acquireRequest
 	if err := readJSON(r, &req); err != nil {
@@ -106,6 +122,10 @@ func handleLeaseAcquire(g *Gateway, id *identity, w http.ResponseWriter, r *http
 	wants := acquireWants(&req)
 	if len(wants) == 0 {
 		writeErr(w, proto.NewError(proto.BAD_REQUEST, "at least one resource required"))
+		return
+	}
+	if wantsExecWithoutDesktop(wants) {
+		writeErr(w, proto.NewError(proto.BAD_REQUEST, "exec requires a desktop resource on the same lease; also request desktop"))
 		return
 	}
 	waitSeconds := req.WaitSeconds
