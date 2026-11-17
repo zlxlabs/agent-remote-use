@@ -4,30 +4,26 @@ set -euo pipefail
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$repo_root"
 
-build_dir="$(mktemp -d)"
-trap 'rm -rf "$build_dir"' EXIT
+entry_binary="$repo_root/.gate-quality-entry-$$"
+trap 'rm -f "$entry_binary"' EXIT
 
 # The runner has no Go toolchain on PATH; build the stdlib-only entry with the
-# pinned Docker image. The binary lands in a mktemp directory mounted into the
-# container (never inside the repository or runner.temp) and then runs on the
-# host, where it writes the gate-v2 result file directly and invokes make for
-# lint and tests (make drives Docker itself).
-# The container runs as its default user on purpose: under a rootful daemon
-# root can write the runner-user-owned mktemp bind (artifact lands 0755,
-# executable by everyone), and under a rootless daemon container root maps to
-# the host user. Pinning --user to the runner uid breaks the former; writing
-# into /src would break the locked "no artifacts in the repository" rule.
-docker run --rm \
+# pinned Docker image. The artifact must be written inside the worktree mount:
+# the runner itself is a container, so mktemp paths and runner.temp are not
+# shared with the host daemon resolving -v sources, while the worktree path is
+# identical on both sides. The binary is removed by the trap right after the
+# host run, which drives make for lint and tests (make uses Docker itself).
+docker run --rm --user "$(id -u):$(id -g)" \
   -e HOME=/tmp \
   -e GOCACHE=/tmp/gate-quality-go-build \
   -e GOMODCACHE=/tmp/gate-quality-go-mod \
   -e GOPATH=/tmp/gate-quality-go-path \
+  -e GOTMPDIR=/tmp \
   -e CGO_ENABLED=0 \
   -e GOFLAGS=-buildvcs=false \
   -v "$repo_root:/src" \
-  -v "$build_dir:/out" \
   -w /src \
   golang:1.25 \
-  go build -o /out/gate-quality-entry ./internal/gatequality/entry
+  go build -o "/src/$(basename "$entry_binary")" ./internal/gatequality/entry
 
-"$build_dir/gate-quality-entry"
+"$entry_binary"
