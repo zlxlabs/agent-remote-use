@@ -18,6 +18,9 @@ func TestPairingApproveConflictLeavesNoHalfState(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = h.addDevice(t, "mac1")
+	if _, err := h.g.db.Exec(`UPDATE devices SET last_seen = ? WHERE name = ?`, h.g.clock.Now().Unix(), "mac1"); err != nil {
+		t.Fatal(err)
+	}
 	_, err = h.g.approvePairing(id, []string{"echo"})
 	if !proto.Is(err, proto.CONFLICT) {
 		t.Fatalf("want CONFLICT got %v", err)
@@ -29,6 +32,119 @@ func TestPairingApproveConflictLeavesNoHalfState(t *testing.T) {
 	n, err := h.g.pairingGrantCount(agentID, "mac1", "echo")
 	if err != nil || n != 0 {
 		t.Fatalf("grant leaked n=%d err=%v", n, err)
+	}
+}
+
+func TestPairingApproveReplacesNeverConnectedDeviceAndRevokesTokens(t *testing.T) {
+	h := startGateway(t)
+	agentID, _ := createAgentID(t, h)
+	firstID, firstSecret, _, err := h.g.createPairing(agentID, 600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.g.redeemPairing(firstID, firstSecret, "sess1", "dev1", "linux", []string{"echo"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.g.approvePairing(firstID, []string{"echo"}); err != nil {
+		t.Fatal(err)
+	}
+	_, _, oldNodeToken, _, err := h.g.collectPairing(firstID, "sess1")
+	if err != nil || oldNodeToken == "" {
+		t.Fatalf("collect original pairing: token=%q err=%v", oldNodeToken, err)
+	}
+	oldIdentity, err := h.g.lookupToken(oldNodeToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	extraToken, extraRecord, err := newToken(proto.KindNode, "", "dev1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.g.insertToken(extraRecord); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.g.grantExactResources(agentID, []resourceGrant{{device: "dev1", resource: "desktop:agent-desktop"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.g.db.Exec(`INSERT INTO resource_states(device, resource, state, updated_at) VALUES (?, ?, ?, ?)`,
+		"dev1", "desktop:agent-desktop", "quarantined", h.g.clock.Now().Unix()); err != nil {
+		t.Fatal(err)
+	}
+
+	secondID, secondSecret, _, err := h.g.createPairing(agentID, 600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.g.redeemPairing(secondID, secondSecret, "sess2", "dev1", "windows", []string{"echo"}); err != nil {
+		t.Fatal(err)
+	}
+	if device, err := h.g.approvePairing(secondID, []string{"echo"}); err != nil || device != "dev1" {
+		t.Fatalf("replacement approve: device=%q err=%v", device, err)
+	}
+	for _, token := range []string{oldNodeToken, extraToken} {
+		if _, err := h.g.lookupToken(token); err == nil {
+			t.Fatalf("old node token %q remains valid", token)
+		}
+	}
+	assertNodeWSUnauthorized(t, h, oldNodeToken)
+	var revokedTokens int
+	if err := h.g.db.QueryRow(`SELECT COUNT(1) FROM tokens WHERE kind = ? AND device = ? AND revoked_at IS NOT NULL`,
+		proto.KindNode, "dev1").Scan(&revokedTokens); err != nil {
+		t.Fatal(err)
+	}
+	if revokedTokens != 2 {
+		t.Fatalf("revoked node tokens=%d want=2", revokedTokens)
+	}
+	oldGrantCount, err := h.g.pairingGrantCount(agentID, "dev1", "desktop:agent-desktop")
+	if err != nil || oldGrantCount != 0 {
+		t.Fatalf("old grant count=%d err=%v", oldGrantCount, err)
+	}
+	newGrantCount, err := h.g.pairingGrantCount(agentID, "dev1", "echo")
+	if err != nil || newGrantCount != 1 {
+		t.Fatalf("new grant count=%d err=%v", newGrantCount, err)
+	}
+	var resourceStates, devices int
+	if err := h.g.db.QueryRow(`SELECT COUNT(1) FROM resource_states WHERE device = ?`, "dev1").Scan(&resourceStates); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.g.db.QueryRow(`SELECT COUNT(1) FROM devices WHERE name = ?`, "dev1").Scan(&devices); err != nil {
+		t.Fatal(err)
+	}
+	if resourceStates != 0 || devices != 1 {
+		t.Fatalf("resource states=%d devices=%d", resourceStates, devices)
+	}
+	var currentNodeTokenID string
+	if err := h.g.db.QueryRow(`SELECT node_token_id FROM devices WHERE name = ?`, "dev1").Scan(&currentNodeTokenID); err != nil {
+		t.Fatal(err)
+	}
+	if currentNodeTokenID == oldIdentity.tokenID {
+		t.Fatal("replacement kept old node token ID")
+	}
+}
+
+func TestPairingApproveConflictWhenDeviceHasLeaseRecord(t *testing.T) {
+	h := startGateway(t)
+	agentID, _ := createAgentID(t, h)
+	id, secret, _, err := h.g.createPairing(agentID, 600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.g.redeemPairing(id, secret, "sess", "leased-device", "linux", []string{"echo"}); err != nil {
+		t.Fatal(err)
+	}
+	_ = h.addDevice(t, "leased-device")
+	if _, err := h.g.db.Exec(`INSERT INTO leases(id, device, holder_token_id, ttl_seconds, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?)`,
+		"lease-history", "leased-device", "holder", 60, 1, 61); err != nil {
+		t.Fatal(err)
+	}
+	_, err = h.g.approvePairing(id, []string{"echo"})
+	const wantConflict = "CONFLICT: device already exists and has connected before; run aru join with --device-name <new-name>"
+	if !proto.Is(err, proto.CONFLICT) || err.Error() != wantConflict {
+		t.Fatalf("want %q for device with lease history, got %v", wantConflict, err)
+	}
+	state, err := h.g.pairingState(id)
+	if err != nil || state != pairingPending {
+		t.Fatalf("state=%s err=%v", state, err)
 	}
 }
 

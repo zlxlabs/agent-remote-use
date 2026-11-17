@@ -106,15 +106,20 @@ func TestPairingApproveConflictReturnsHTTP409(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = h.addDevice(t, "duplicate")
+	if _, err := h.g.db.Exec(`UPDATE devices SET last_seen = ? WHERE name = ?`, h.g.clock.Now().Unix(), "duplicate"); err != nil {
+		t.Fatal(err)
+	}
 
 	raw := h.do(t, h.admin, "POST", "/v1/admin/pairings/approve", map[string]any{
 		"pairing_id": id, "resources": []string{"echo"},
 	}, http.StatusConflict)
 	var result struct {
-		Code string `json:"error"`
+		Code    string `json:"error"`
+		Message string `json:"message"`
 	}
-	if err := json.Unmarshal(raw, &result); err != nil || result.Code != proto.CONFLICT {
-		t.Fatalf("conflict response=%s code=%q err=%v", raw, result.Code, err)
+	const wantMessage = "device already exists and has connected before; run aru join with --device-name <new-name>"
+	if err := json.Unmarshal(raw, &result); err != nil || result.Code != proto.CONFLICT || result.Message != wantMessage {
+		t.Fatalf("conflict response=%s code=%q message=%q err=%v", raw, result.Code, result.Message, err)
 	}
 }
 

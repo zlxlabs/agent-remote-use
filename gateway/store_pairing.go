@@ -491,12 +491,37 @@ func (g *Gateway) approvePairing(id string, resources []string) (device string, 
 	if device == "" {
 		return "", proto.NewError(proto.BAD_REQUEST, "pairing has no device_name")
 	}
-	var existing string
-	err = tx.QueryRow(`SELECT name FROM devices WHERE name = ?`, device).Scan(&existing)
+	var replacedNeverConnected bool
+	var lastSeen sql.NullInt64
+	err = tx.QueryRow(`SELECT last_seen FROM devices WHERE name = ?`, device).Scan(&lastSeen)
 	if err == nil {
-		return "", proto.NewError(proto.CONFLICT, "device already exists")
-	}
-	if err != sql.ErrNoRows {
+		var hasLease bool
+		if err := tx.QueryRow(
+			`SELECT EXISTS(SELECT 1 FROM leases WHERE device = ?) OR EXISTS(SELECT 1 FROM lease_resources WHERE device = ?)`,
+			device, device,
+		).Scan(&hasLease); err != nil {
+			return "", err
+		}
+		if lastSeen.Valid || hasLease {
+			return "", proto.NewError(proto.CONFLICT, "device already exists and has connected before; run aru join with --device-name <new-name>")
+		}
+		if _, err := tx.Exec(
+			`UPDATE tokens SET revoked_at = ? WHERE kind = ? AND device = ? AND revoked_at IS NULL`,
+			now, proto.KindNode, device,
+		); err != nil {
+			return "", err
+		}
+		if _, err := tx.Exec(`DELETE FROM token_resources WHERE device = ?`, device); err != nil {
+			return "", err
+		}
+		if _, err := tx.Exec(`DELETE FROM resource_states WHERE device = ?`, device); err != nil {
+			return "", err
+		}
+		if _, err := tx.Exec(`DELETE FROM devices WHERE name = ?`, device); err != nil {
+			return "", err
+		}
+		replacedNeverConnected = true
+	} else if err != sql.ErrNoRows {
 		return "", err
 	}
 	if err := requireAgentTokenTx(tx, p.GrantTokenID); err != nil {
@@ -530,6 +555,9 @@ func (g *Gateway) approvePairing(id string, resources []string) (device string, 
 	}
 	if err := tx.Commit(); err != nil {
 		return "", err
+	}
+	if replacedNeverConnected {
+		proto.Log("-", "-", device, "pairing replaced never-connected device pairing_id="+id)
 	}
 	proto.Log("-", "-", device, "pairing approved pairing_id="+id)
 	return device, nil
