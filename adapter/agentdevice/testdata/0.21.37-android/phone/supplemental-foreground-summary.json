@@ -1,8 +1,8 @@
 {
-  "foreground_before": "app.resound",
+  "foreground_before": "<FOREGROUND_PACKAGE>",
   "foreground_before_rc": 0,
   "open_rc": 0,
-  "foreground_after": "app.resound",
+  "foreground_after": "<FOREGROUND_PACKAGE>",
   "foreground_after_rc": 0,
   "foreground_unchanged": true,
   "claims_after_open": 1,

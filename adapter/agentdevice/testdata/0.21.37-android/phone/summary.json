@@ -16,7 +16,7 @@
   "foreground_after": "UNRESOLVED (parser failure; not an observation)",
   "foreground_after_rc": 0,
   "foreground_unchanged": null,
-  "foreground_follow_up": "see supplemental-foreground-summary.json; app.resound remained the extracted foreground package before and after app-less open",
+  "foreground_follow_up": "see supplemental-foreground-summary.json; <FOREGROUND_PACKAGE> remained the extracted foreground package before and after app-less open",
   "a_old_session_open_rc": 1,
   "a_different_session_open_rc": 0,
   "a_claim_counts": [

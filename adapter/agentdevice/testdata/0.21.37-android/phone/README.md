@@ -43,7 +43,7 @@
 - **86-plain-close**：同 session 执行 plain `close`，返回码 0。
 - **87-views-after-close**：普通与 stale 两种 `device status` 的 `claims` 均为空，`session list` 也为空。close 已移除 claim，因此此处没有 claim 字节可保存。
 - **88-claims-directory-after-close**：探针 claims 目录文件列表为空。
-- **108-foreground-before-confirmation**、**109-open-no-app-confirmation**、**110-foreground-after-confirmation**、**111-plain-close-confirmation**：针对初次解析器问题，另做一次同设备、同 state 的 app-less open 复核。修正后的查询只输出前台包名：open 前为 `app.resound`，open 返回码 0 后仍为 `app.resound`；没有观察到前台包名变化。close 返回码 0，claim 目录回到空。该复核没有记录屏幕内容。
+- **108-foreground-before-confirmation**、**109-open-no-app-confirmation**、**110-foreground-after-confirmation**、**111-plain-close-confirmation**：针对初次解析器问题，另做一次同设备、同 state 的 app-less open 复核。修正后的查询只输出前台包名：open 前为 `<FOREGROUND_PACKAGE>`，open 返回码 0 后仍为 `<FOREGROUND_PACKAGE>`；没有观察到前台包名变化。close 返回码 0，claim 目录回到空。该复核没有记录屏幕内容。
 
 ### 90 段：反例
 
