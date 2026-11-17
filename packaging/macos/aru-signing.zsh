@@ -110,10 +110,10 @@ identity_valid() {
 	out=$(security find-identity -p codesigning -v "$KEYCHAIN" 2>&1) || return 1
 	# macOS 27 prints "N valid identities found" even when Key Usage is wrong;
 	# codesign then fails with "no identity found". Treat that as not ready.
-	if printf '%s\n' "$out" | grep -Eqi 'Invalid Key Usage'; then
+	if grep -Eqi 'Invalid Key Usage' <<<"$out"; then
 		return 1
 	fi
-	if ! printf '%s\n' "$out" | grep -Eq '[1-9][0-9]* valid identities found'; then
+	if ! grep -Eq '[1-9][0-9]* valid identities found' <<<"$out"; then
 		return 1
 	fi
 	return 0
@@ -126,8 +126,8 @@ cert_has_code_signing_extensions() {
 	[[ -f $path ]] || return 1
 	local text
 	text=$(/usr/bin/openssl x509 -in "$path" -noout -text 2>/dev/null) || return 1
-	printf '%s\n' "$text" | grep -Eqi 'CA:[[:space:]]*FALSE' || return 1
-	printf '%s\n' "$text" | grep -Eqi 'Digital Signature' || return 1
+	grep -Eqi 'CA:[[:space:]]*FALSE' <<<"$text" || return 1
+	grep -Eqi 'Digital Signature' <<<"$text" || return 1
 	return 0
 }
 
