@@ -2,12 +2,11 @@
 
 English · [简体中文](deploy.zh-CN.md)
 
-> **Adding a new device? Use the five-step flow in the README first** (`aru up` →
-> `aru pair` → one-line install + `aru join` → approve on the control machine →
-> use): see [Real deployment](../README.md#real-deployment). This document is the
-> manual / legacy deployment guide — it still works and covers 24-hour Linux
-> gateways, hand-registered devices and tokens, optional upstream components,
-> upgrades, uninstall, and troubleshooting.
+> **Adding a new device? Use the five-step flow in the README first** (`aru up --install`
+> → `aru pair` → version-pinned install + `aru join` → approve → verify and use): see
+> [Real deployment](../README.md#real-deployment). This document is the manual / legacy
+> deployment guide — it still works and covers 24-hour Linux gateways, hand-registered
+> devices and tokens, optional upstream components, upgrades, uninstall, and troubleshooting.
 >
 > On an old manually deployed device, running `aru join` replaces its existing macOS
 > LaunchAgent `com.zlxlabs.aru-node` or Windows scheduled task `aru-node`; this is the
@@ -23,11 +22,11 @@ Mac. 24-hour always-on still uses Linux systemd.
 
 - A network reachable by both nodes and agents. A private overlay (such as Tailscale)
   is recommended: configure the ACL first so only expected clients can reach the
-  gateway port, and have the gateway listen on the overlay IP only. Without an overlay
-  you must put a TLS reverse proxy in front of the gateway, and the gateway must not
-  bind a public address directly. 24-hour use: one always-on Linux host (see
-  "Gateway"). Interactive two-machine use: the Mac that hosts the Agent can run the
-  gateway in the foreground (see "Short path").
+  gateway port. `aru up --install` serves pinned HTTPS on private addresses. In the
+  legacy manual setup below, `gateway run` without `--tls` is plain HTTP: keep it on a
+  private overlay or put a TLS reverse proxy in front, and never bind it publicly.
+  24-hour use: one always-on Linux host (see "Gateway"). Interactive use: the Mac
+  that hosts the Agent can use `aru up --install` (see "Mac gateway").
 - Devices to be used have the upstream `agent-desktop` installed (plus WebBridge when
   needed) and stay logged into a desktop session; a node cannot run as a system service
   or in a container. Windows, macOS, and Linux are all supported node platforms; the
@@ -124,11 +123,12 @@ export ARU_TOKEN="$(< "$HOME/.config/aru/admin.token")"
 In the same admin terminal, use the `ARU_TOKEN` environment variable rather than
 command-line arguments; redirect registration responses into the same
 permission-protected directory and hand over the node/agent tokens they contain
-securely — never into logs or source code. The gateway provides no TLS. On an overlay,
-traffic stays inside the overlay and is restricted by ACLs. Without a private overlay,
-a TLS reverse proxy must sit in front and the gateway must listen on loopback only.
-The node WebSocket path is `/v1/node/ws`; the reverse proxy must forward the Upgrade
-header. Minimal nginx example (certificates are provisioned by your operations):
+securely — never into logs or source code. The gateway supports native HTTPS when
+started with `--tls` (and `aru up --install` uses it); this legacy manual example runs
+plain HTTP. Keep that example inside a private overlay with restrictive ACLs, or put a
+TLS reverse proxy in front and bind the gateway to loopback. The node WebSocket path is
+`/v1/node/ws`; the reverse proxy must forward the Upgrade header. Minimal nginx
+example (certificates are provisioned by your operations):
 
 ```nginx
 server {
@@ -153,14 +153,14 @@ example.
 
 ## Short path: Mac controlling Windows or another Mac
 
-Foreground `gateway run` on the Mac that hosts the Agent is enough to drive a Windows
-PC or another Mac. There is no `aru gateway install`. Keep the terminal open, or load
-the [user-level LaunchAgent](#mac-gateway-user-level-launchagent) so the gateway
-survives closing the terminal. Closing the lid still suspends the process without the
-startup downtime extension, so leases that pass their expiry during sleep are lost. Do not give the remote node `127.0.0.1` as
-the gateway address. Agent tokens stay on the Mac. Borrowing this Mac's own desktop is
-allowed but not the recommended default: a reboot, a closed lid, or an Agent action
-on that machine takes the gateway and the node down together.
+For a new Mac control machine, prefer `aru up --install`; use `aru up --run` only
+for foreground debugging. The user-level service survives closing the terminal, but
+requires automatic login after reboot. Closing the lid suspends the Mac and leases that
+expire during sleep are lost. The following commands document the older manual setup;
+its gateway address must not be `127.0.0.1` for a remote node. Agent tokens stay on the
+Mac. Borrowing this Mac's own desktop is allowed but not the recommended default: a
+reboot, a closed lid, or an Agent action on that machine takes the gateway and node down
+together.
 
 On the Mac, from the Release download directory:
 
@@ -204,16 +204,21 @@ uses [Linux systemd](#gateway-always-on-linux-single-binary-with-systemd).
 
 ## Mac gateway: user-level LaunchAgent
 
-A user-level LaunchAgent keeps the gateway running after you close the terminal.
-There is no `aru gateway install`; replace the placeholders by hand and load with
-`launchctl bootstrap`. Closing the lid still suspends the process without the
-startup downtime extension, so leases that pass their expiry during sleep are
-lost. 24-hour always-on still uses
-[Linux systemd](#gateway-always-on-linux-single-binary-with-systemd).
+**Preferred: install and start the user service with `aru up --install`.** It creates
+and loads the macOS user-level LaunchAgent, which keeps the gateway running after the
+terminal closes. User-level services require automatic login after reboot; closing the
+lid suspends the Mac and leases that expire during sleep are lost. 24-hour always-on
+still uses [Linux systemd](#gateway-always-on-linux-single-binary-with-systemd).
 
-The template is the Release attachment `com.zlxlabs.aru-gateway.plist`. It starts
-`aru gateway run` directly (no zsh wrapper; the gateway has no TCC) and contains
-no tokens. Put the binary and the data directory under
+```bash
+aru up --install
+```
+
+**Manual plist fallback:** use this as a separate setup only when you need to manage
+its service definition by hand; do not combine it with `aru up --install`. The Release
+attachment `com.zlxlabs.aru-gateway.plist` starts
+`aru gateway run --tls` directly (no zsh wrapper; the gateway has no TCC) and contains
+no tokens. Put the binary and data directory under
 `$HOME/Library/Application Support/aru/`, not Desktop or Documents.
 
 On the Mac, from the Release download directory:
@@ -233,9 +238,9 @@ install -m 0600 com.zlxlabs.aru-gateway.plist "$HOME/Library/LaunchAgents/com.zl
 
 In the plist, replace `__ARU_BIN__` with `$BIN/aru`, `__ARU_LISTEN__` with the
 overlay listen address (`<mac-overlay-ip>:8080`, or `127.0.0.1:8080` behind a
-TLS reverse proxy), and `__ARU_DATA_DIR__` with `$DATA`. Keep the plist readable
-by the current user only. Load it in the current user's logged-in desktop
-session:
+TLS reverse proxy), and `__ARU_DATA_DIR__` with `$DATA`. The template includes `--tls`.
+Keep the plist readable by the current user only. Load it in the current user's logged-in
+desktop session:
 
 ```sh
 launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.zlxlabs.aru-gateway.plist"
@@ -319,8 +324,8 @@ The LaunchAgent must start `aru-node.zsh`, and the script `exec`s `aru node`; af
 `exec`, the TCC responsible process is `aru-node`. Do not invoke
 `aru node request-permissions` from a terminal — the terminal becomes the responsible
 process. The two grant targets are `aru-node` and `agent-desktop`. You can run
-`aru node doctor` in the same desktop login session to help diagnose; permission checks
-run over SSH do not count. If you need command execution, add `ARU_ALLOW_EXEC`=`1` to
+`aru doctor` in the same desktop login session to help diagnose; `aru node doctor` remains
+available for a direct node check. Permission checks run over SSH do not count. If you need command execution, add `ARU_ALLOW_EXEC`=`1` to
 the plist's `EnvironmentVariables`; it is off by default.
 
 ### Unattended elevation
@@ -961,8 +966,9 @@ Order:
    `launchctl kickstart -k "gui/$(id -u)/com.zlxlabs.aru-node"`. Windows:
    `Start-ScheduledTask -TaskName aru-node`.
 5. **Verify.** `aru version` confirms all three ends run the same version; `aru status`
-   confirms devices are online. On Mac, run `aru node doctor` again under the
-   LaunchAgent session. On Windows, watch for SmartScreen prompts and the node status.
+   confirms devices are online. Run top-level `aru doctor` on the Mac under its LaunchAgent
+   session; `aru node doctor` remains available for a direct node check. On Windows, watch
+   for SmartScreen prompts and node status.
 
 ### Rollback
 
@@ -989,6 +995,11 @@ tokens; the admin should revoke the relevant tokens per
 `aru admin token revoke --help`.
 
 ## Troubleshooting
+
+Run `aru doctor` on either control or target machine; add `--json` for structured output.
+For call history, use the CLI command `aru admin audit list` with an administrator token
+(audit is not an MCP operation). It returns call/lease/device/resource/tool identifiers,
+status, creation time, holder user, and parameter hash, not parameter values or result text.
 
 - Device shows `offline`: confirm the user's desktop is logged in, the node process is
   still running, and the gateway address is reachable; do not put the node in
