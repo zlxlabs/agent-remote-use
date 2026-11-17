@@ -254,12 +254,12 @@ func TestGrantPersistsBackendResourceNames(t *testing.T) {
 		"device": "mac1", "resources": []string{"desktop:agent-desktop", "browser:webbridge:work"},
 	}, http.StatusOK)
 	var granted struct {
-		LeaseID string `json:"lease_id"`
+		LeaseID string `json:"lease"`
 	}
 	if err := json.Unmarshal(raw, &granted); err != nil || granted.LeaseID == "" {
 		t.Fatalf("grant body=%s err=%v", raw, err)
 	}
-	rows, err := h.g.db.Query(`SELECT resource FROM lease_resources WHERE lease_id = ? ORDER BY resource`, granted.LeaseID)
+	rows, err := h.g.db.Query(`SELECT resource FROM lease_resources WHERE lease_id = ? ORDER BY resource`, leaseRawID(granted.LeaseID))
 	if err != nil {
 		t.Fatal(err)
 	}

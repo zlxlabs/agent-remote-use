@@ -102,7 +102,7 @@ func TestE2EEgoSlotsTwoLeasesShareOneInstance(t *testing.T) {
 	body, err := os.ReadFile(stdinLog)
 	must(t, err)
 	for _, leaseID := range []string{lease1, lease2} {
-		if want := `"space":"aru-` + leaseID + `"`; !strings.Contains(string(body), want) {
+		if want := `"space":"aru-` + strings.SplitN(leaseID, ".", 2)[0] + `"`; !strings.Contains(string(body), want) {
 			t.Fatalf("stdin log missing %s:\n%s", want, body)
 		}
 	}
@@ -112,7 +112,7 @@ func TestE2EEgoSlotsTwoLeasesShareOneInstance(t *testing.T) {
 
 	runCLI(t, aruBin, "lease", "release", "--lease", lease1, "--gateway", gwURL, "--token", agent)
 	waitSpacesReady(t, spaces, func(got []map[string]any) bool {
-		return !spaceNamed(got, "aru-"+lease1) && spaceNamed(got, "aru-"+lease2)
+		return !spaceNamed(got, "aru-"+strings.SplitN(lease1, ".", 2)[0]) && spaceNamed(got, "aru-"+strings.SplitN(lease2, ".", 2)[0])
 	})
 	if !processAliveEgo(pid) {
 		t.Fatal("slot#1 release stopped the shared instance")

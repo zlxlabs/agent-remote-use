@@ -123,7 +123,9 @@ type fileHarness struct {
 	*harness
 	agent string // u1 的 agent 令牌
 	node  string // mac1 的节点令牌
-	lease string
+	lease string // acquire 返回的句柄（holder 操作用）
+	// leaseID 是句柄拆出的裸租约号（查库、URL 路径、节点侧传参用）。
+	leaseID string
 }
 
 func fileFixture(t *testing.T) *fileHarness {
@@ -132,14 +134,15 @@ func fileFixture(t *testing.T) *fileHarness {
 	h.agent = h.createAgent(t, "mac1:echo")
 	h.node = h.addDevice(t, "mac1")
 	startFileNode(t, h.harness, "mac1", h.node)
-	leaseRaw := h.do(t, h.agent, "POST", "/v1/leases", map[string]string{"device": "mac1", "resource": "echo"}, http.StatusOK)
+	leaseRaw := h.do(t, h.agent, "POST", "/v1/leases", map[string]string{"holder": "t", "device": "mac1", "resource": "echo"}, http.StatusOK)
 	var lo struct {
-		LeaseID string `json:"lease_id"`
+		LeaseID string `json:"lease"`
 	}
 	if err := json.Unmarshal(leaseRaw, &lo); err != nil {
 		t.Fatal(err)
 	}
 	h.lease = lo.LeaseID
+	h.leaseID = leaseRawID(lo.LeaseID)
 	return h
 }
 
@@ -241,7 +244,7 @@ func TestFilePutGetRoundTrip(t *testing.T) {
 	if !exe.Executable {
 		t.Fatalf("executable flag lost: %+v", exe)
 	}
-	gotHeaders, got := h.doRaw(t, h.agent, "GET", "/v1/files/"+put.FileID, nil, http.StatusOK)
+	gotHeaders, got := h.doRaw(t, h.agent, "GET", "/v1/files/"+put.FileID+"?lease="+url.QueryEscape(h.lease), nil, http.StatusOK)
 	if !bytes.Equal(got, content) {
 		t.Fatalf("round trip mismatch: %q", got)
 	}
@@ -278,13 +281,15 @@ func TestFilePutRequiresHeldLease(t *testing.T) {
 func TestFileGetAccessControl(t *testing.T) {
 	h := fileFixture(t)
 	pr := putFileOK(t, h.harness, h.agent, h.lease, "secret.txt", []byte("topsecret"))
-	// 同 User 但无资源白名单：被拒
-	_, _ = h.doRaw(t, h.createAgent(t, "mac2:echo"), "GET", "/v1/files/"+pr.FileID, nil, http.StatusUnauthorized)
+	// 同 User 但无资源白名单：被拒（出示上传者句柄，但令牌不一致先拒）
+	_, _ = h.doRaw(t, h.createAgent(t, "mac2:echo"), "GET", "/v1/files/"+pr.FileID+"?lease="+url.QueryEscape(h.lease), nil, http.StatusUnauthorized)
 	// 跨 User：被拒
-	_, _ = h.doRaw(t, h.user2Token(t), "GET", "/v1/files/"+pr.FileID, nil, http.StatusUnauthorized)
+	_, _ = h.doRaw(t, h.user2Token(t), "GET", "/v1/files/"+pr.FileID+"?lease="+url.QueryEscape(h.lease), nil, http.StatusUnauthorized)
+	// 无句柄：被拒
+	_, _ = h.doRaw(t, h.agent, "GET", "/v1/files/"+pr.FileID, nil, http.StatusUnauthorized)
 	// 管理员放行；持有者放行
 	_, _ = h.doRaw(t, h.admin, "GET", "/v1/files/"+pr.FileID, nil, http.StatusOK)
-	_, _ = h.doRaw(t, h.agent, "GET", "/v1/files/"+pr.FileID, nil, http.StatusOK)
+	_, _ = h.doRaw(t, h.agent, "GET", "/v1/files/"+pr.FileID+"?lease="+url.QueryEscape(h.lease), nil, http.StatusOK)
 }
 
 func TestMultiresourceFileWhitelistNoBypass(t *testing.T) {
@@ -311,7 +316,7 @@ func TestMultiresourceFileWhitelistNoBypass(t *testing.T) {
 		{
 			name: "read",
 			run: func() []byte {
-				req, err := http.NewRequest(http.MethodGet, h.url+"/v1/files/"+put.FileID, nil)
+				req, err := http.NewRequest(http.MethodGet, h.url+"/v1/files/"+put.FileID+"?lease="+url.QueryEscape(h.lease), nil)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -353,9 +358,9 @@ func TestFilePutMultiResourceRequiresResource(t *testing.T) {
 	h.do(t, h.agent, "POST", "/v1/leases/release", map[string]string{"lease_id": h.lease}, http.StatusOK)
 	waitResourceClean(t, h.harness, "mac1", "echo")
 	h.declareResources(t, "mac1", "browser:webbridge:work")
-	leaseRaw := h.do(t, h.agent, "POST", "/v1/leases", map[string]any{"device": "mac1", "resources": []string{"echo", "browser:webbridge:work"}}, http.StatusOK)
+	leaseRaw := h.do(t, h.agent, "POST", "/v1/leases", map[string]any{"holder": "t", "device": "mac1", "resources": []string{"echo", "browser:webbridge:work"}}, http.StatusOK)
 	var lo struct {
-		LeaseID string `json:"lease_id"`
+		LeaseID string `json:"lease"`
 	}
 	if err := json.Unmarshal(leaseRaw, &lo); err != nil {
 		t.Fatal(err)
@@ -405,9 +410,9 @@ func TestFileExpired(t *testing.T) {
 	agent := h.createAgent(t, "mac1:echo")
 	nodeTok := h.addDevice(t, "mac1")
 	startFileNode(t, h, "mac1", nodeTok)
-	leaseRaw := h.do(t, agent, "POST", "/v1/leases", map[string]string{"device": "mac1", "resource": "echo"}, http.StatusOK)
+	leaseRaw := h.do(t, agent, "POST", "/v1/leases", map[string]string{"holder": "t", "device": "mac1", "resource": "echo"}, http.StatusOK)
 	var lo struct {
-		LeaseID string `json:"lease_id"`
+		LeaseID string `json:"lease"`
 	}
 	if err := json.Unmarshal(leaseRaw, &lo); err != nil {
 		t.Fatal(err)
@@ -415,7 +420,7 @@ func TestFileExpired(t *testing.T) {
 	pr := putFileOK(t, h, agent, lo.LeaseID, "gone.txt", []byte("data"))
 	clock.Add(proto.TempFileRetention + time.Hour)
 	// 读取被拒
-	_, _ = h.doRaw(t, agent, "GET", "/v1/files/"+pr.FileID, nil, http.StatusNotFound)
+	_, _ = h.doRaw(t, agent, "GET", "/v1/files/"+pr.FileID+"?lease="+url.QueryEscape(lo.LeaseID), nil, http.StatusNotFound)
 	// 引用预检拒绝，调用不下发
 	raw := fileTimedCall(t, h.url, agent, lo.LeaseID, `{"path":"aru-file:`+pr.FileID+`"}`)
 	if !bytes.Contains(raw, []byte(proto.NOT_FOUND)) {
@@ -477,9 +482,9 @@ func TestCheckFileRefsViaCall(t *testing.T) {
 	h.do(t, h.agent, "POST", "/v1/leases/release", map[string]string{"lease_id": h.lease}, http.StatusOK)
 	waitResourceClean(t, h.harness, "mac1", "echo")
 	u2 := h.user2Token(t)
-	lease2Raw := h.do(t, u2, "POST", "/v1/leases", map[string]string{"device": "mac1", "resource": "echo"}, http.StatusOK)
+	lease2Raw := h.do(t, u2, "POST", "/v1/leases", map[string]string{"holder": "t", "device": "mac1", "resource": "echo"}, http.StatusOK)
 	var l2 struct {
-		LeaseID string `json:"lease_id"`
+		LeaseID string `json:"lease"`
 	}
 	if err := json.Unmarshal(lease2Raw, &l2); err != nil {
 		t.Fatal(err)
@@ -508,7 +513,7 @@ func TestEvidenceFileRefsCollectArrayReferences(t *testing.T) {
 func TestNodeArtifactRoundTrip(t *testing.T) {
 	h := fileFixture(t)
 	q := url.Values{}
-	q.Set("lease", h.lease)
+	q.Set("lease", leaseRawID(h.lease))
 	q.Set("resource", "echo")
 	q.Set("name", "out.png")
 	_, raw := h.doRaw(t, h.node, "POST", "/v1/node/files?"+q.Encode(), []byte("artifact-bytes"), http.StatusOK)
@@ -517,12 +522,12 @@ func TestNodeArtifactRoundTrip(t *testing.T) {
 		t.Fatal(err, string(raw))
 	}
 	// 产物归属租约所属 User：持有者可读
-	_, got := h.doRaw(t, h.agent, "GET", "/v1/files/"+pr.FileID, nil, http.StatusOK)
+	_, got := h.doRaw(t, h.agent, "GET", "/v1/files/"+pr.FileID+"?lease="+url.QueryEscape(h.lease), nil, http.StatusOK)
 	if !bytes.Equal(got, []byte("artifact-bytes")) {
 		t.Fatalf("artifact content=%q", got)
 	}
 	// 跨 User 被拒
-	_, _ = h.doRaw(t, h.user2Token(t), "GET", "/v1/files/"+pr.FileID, nil, http.StatusUnauthorized)
+	_, _ = h.doRaw(t, h.user2Token(t), "GET", "/v1/files/"+pr.FileID+"?lease="+url.QueryEscape(h.lease), nil, http.StatusUnauthorized)
 	// 跨设备节点回传被拒
 	node2 := h.addDevice(t, "mac2")
 	_, _ = h.doRaw(t, node2, "POST", "/v1/node/files?"+q.Encode(), []byte("x"), http.StatusUnauthorized)
@@ -542,9 +547,9 @@ func TestNodeFileGetRejectsCrossDevice(t *testing.T) {
 	token := h.createAgent(t, "mac1:echo", "mac2:echo")
 	node2 := h.addDevice(t, "mac2")
 	startFileNode(t, h.harness, "mac2", node2)
-	leaseRaw := h.do(t, token, "POST", "/v1/leases", map[string]any{"device": "mac2", "resource": "echo"}, http.StatusOK)
+	leaseRaw := h.do(t, token, "POST", "/v1/leases", map[string]any{"holder": "t", "device": "mac2", "resource": "echo"}, http.StatusOK)
 	var lo struct {
-		LeaseID string `json:"lease_id"`
+		LeaseID string `json:"lease"`
 	}
 	if err := json.Unmarshal(leaseRaw, &lo); err != nil {
 		t.Fatal(err)
@@ -570,10 +575,10 @@ func TestLargeResultRoundTrip(t *testing.T) {
 	if err := h.g.db.QueryRow(`SELECT id FROM tokens WHERE hash = ?`, hashToken(h.agent)).Scan(&tid); err != nil {
 		t.Fatal(err)
 	}
-	fingerprint := callFingerprint(h.g.auditSecretKey(), h.lease, "echo", "echo", []byte(`{}`))
+	fingerprint := callFingerprint(h.g.auditSecretKey(), h.leaseID, "echo", "echo", []byte(`{}`))
 	if err := h.g.insertCall(callRow{
 		TokenID: tid, CallID: "c_big", ParamsHash: fingerprint,
-		LeaseID: h.lease, Device: "mac1", Resource: "echo", Tool: "echo",
+		LeaseID: h.leaseID, Device: "mac1", Resource: "echo", Tool: "echo",
 		Params: `{}`, Status: proto.CallRunning,
 	}); err != nil {
 		t.Fatal(err)
@@ -627,16 +632,16 @@ func TestCleanupExpiredFiles(t *testing.T) {
 	agent := h.createAgent(t, "mac1:echo")
 	nodeTok := h.addDevice(t, "mac1")
 	startFileNode(t, h, "mac1", nodeTok)
-	leaseRaw := h.do(t, agent, "POST", "/v1/leases", map[string]string{"device": "mac1", "resource": "echo"}, http.StatusOK)
+	leaseRaw := h.do(t, agent, "POST", "/v1/leases", map[string]string{"holder": "t", "device": "mac1", "resource": "echo"}, http.StatusOK)
 	var lo struct {
-		LeaseID string `json:"lease_id"`
+		LeaseID string `json:"lease"`
 	}
 	if err := json.Unmarshal(leaseRaw, &lo); err != nil {
 		t.Fatal(err)
 	}
 	young := putFileOK(t, h, agent, lo.LeaseID, "young.txt", []byte("keep"))
 	nq := url.Values{}
-	nq.Set("lease", lo.LeaseID)
+	nq.Set("lease", leaseRawID(lo.LeaseID))
 	nq.Set("resource", "echo")
 	nq.Set("name", "art.bin")
 	_, araw := h.doRaw(t, nodeTok, "POST", "/v1/node/files?"+nq.Encode(), []byte("artifact"), http.StatusOK)
@@ -653,8 +658,8 @@ func TestCleanupExpiredFiles(t *testing.T) {
 	if n != 1 {
 		t.Fatalf("removed=%d want=1", n)
 	}
-	_, _ = h.doRaw(t, agent, "GET", "/v1/files/"+young.FileID, nil, http.StatusNotFound)
-	_, _ = h.doRaw(t, agent, "GET", "/v1/files/"+apr.FileID, nil, http.StatusOK)
+	_, _ = h.doRaw(t, agent, "GET", "/v1/files/"+young.FileID+"?lease="+url.QueryEscape(lo.LeaseID), nil, http.StatusNotFound)
+	_, _ = h.doRaw(t, agent, "GET", "/v1/files/"+apr.FileID+"?lease="+url.QueryEscape(lo.LeaseID), nil, http.StatusOK)
 
 	clock.Add(proto.ArtifactRetention)
 	n, err = h.g.cleanupExpiredFiles(clock.Now())
@@ -664,7 +669,7 @@ func TestCleanupExpiredFiles(t *testing.T) {
 	if n != 1 {
 		t.Fatalf("artifact removed=%d want=1", n)
 	}
-	_, _ = h.doRaw(t, agent, "GET", "/v1/files/"+apr.FileID, nil, http.StatusNotFound)
+	_, _ = h.doRaw(t, agent, "GET", "/v1/files/"+apr.FileID+"?lease="+url.QueryEscape(lo.LeaseID), nil, http.StatusNotFound)
 }
 
 func TestExpiredFilesExcludedFromStorageUsed(t *testing.T) {

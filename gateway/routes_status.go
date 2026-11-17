@@ -25,6 +25,7 @@ type statusHolding struct {
 	ExpiresAt     int64
 	HolderTokenID string
 	HolderUser    string
+	HolderLabel   string
 }
 
 func handleStatus(g *Gateway, id *identity, w http.ResponseWriter, _ *http.Request) {
@@ -68,10 +69,11 @@ func handleStatus(g *Gateway, id *identity, w http.ResponseWriter, _ *http.Reque
 			continue
 		}
 		row := map[string]any{
-			"resource":   h.Resource,
-			"state":      statusStateHeld,
-			"lease_id":   h.LeaseID,
-			"expires_at": h.ExpiresAt,
+			"resource":     h.Resource,
+			"state":        statusStateHeld,
+			"lease_id":     h.LeaseID,
+			"expires_at":   h.ExpiresAt,
+			"holder_label": h.HolderLabel,
 		}
 		if isAdmin {
 			row["holder_user"] = h.HolderUser
@@ -148,12 +150,16 @@ func statusStateRow(s resourceStateRow, holds map[string]statusHolding) map[stri
 		if _, exists := row["lease_id"]; !exists && h.LeaseID != "" {
 			row["lease_id"] = h.LeaseID
 		}
+		if h.LeaseID != "" {
+			// 被持有行对所有可见该行的令牌展示持有者标签（#215）。
+			row["holder_label"] = h.HolderLabel
+		}
 	}
 	return row
 }
 
 func (g *Gateway) loadStatusHoldings() ([]statusHolding, error) {
-	rows, err := g.db.Query(`SELECT l.id, l.device, r.resource, l.expires_at, l.holder_token_id, IFNULL(t.user_id, '')
+	rows, err := g.db.Query(`SELECT l.id, l.device, r.resource, l.expires_at, l.holder_token_id, IFNULL(t.user_id, ''), IFNULL(l.holder_label, '')
 		FROM leases l
 		JOIN lease_resources r ON r.lease_id = l.id
 		LEFT JOIN tokens t ON t.id = l.holder_token_id
@@ -166,7 +172,7 @@ func (g *Gateway) loadStatusHoldings() ([]statusHolding, error) {
 	var out []statusHolding
 	for rows.Next() {
 		var h statusHolding
-		if err := rows.Scan(&h.LeaseID, &h.Device, &h.Resource, &h.ExpiresAt, &h.HolderTokenID, &h.HolderUser); err != nil {
+		if err := rows.Scan(&h.LeaseID, &h.Device, &h.Resource, &h.ExpiresAt, &h.HolderTokenID, &h.HolderUser, &h.HolderLabel); err != nil {
 			return nil, err
 		}
 		out = append(out, h)

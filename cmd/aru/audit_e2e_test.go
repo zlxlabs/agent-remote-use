@@ -12,9 +12,9 @@ func TestE2EAdminAuditListReturnsRedactedCallFromCLI(t *testing.T) {
 	defer stop()
 	waitCLIStatus(t, gwURL, admin, "mac1", "online")
 
-	leaseRaw := runCLI(t, aruBin, "lease", "acquire", "--device", "mac1", "--resource", "echo", "--gateway", gwURL, "--token", agent)
+	leaseRaw := runCLI(t, aruBin, "lease", "acquire", "--holder", "aru-test", "--device", "mac1", "--resource", "echo", "--gateway", gwURL, "--token", agent)
 	var acquired struct {
-		LeaseID string `json:"lease_id"`
+		LeaseID string `json:"lease"`
 	}
 	if err := json.Unmarshal(leaseRaw, &acquired); err != nil {
 		t.Fatal(err, string(leaseRaw))

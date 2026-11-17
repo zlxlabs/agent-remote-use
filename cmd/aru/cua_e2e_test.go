@@ -101,14 +101,14 @@ func TestCuaE2E(t *testing.T) {
 		t.Fatalf("tools=%d body=%s", len(toolsOut.Tools), toolsRaw)
 	}
 
-	leaseRaw := runCLI(t, aruBin, "lease", "acquire", "--device", "mac1", "--resource", "desktop:cua", "--gateway", gwURL, "--token", agentOut.Token)
+	leaseRaw := runCLI(t, aruBin, "lease", "acquire", "--holder", "aru-test", "--device", "mac1", "--resource", "desktop:cua", "--gateway", gwURL, "--token", agentOut.Token)
 	var leaseOut struct {
-		LeaseID string `json:"lease_id"`
+		LeaseID string `json:"lease"`
 	}
 	if err := json.Unmarshal(leaseRaw, &leaseOut); err != nil {
 		t.Fatal(err, string(leaseRaw))
 	}
-	leaseSession := "aru-" + leaseOut.LeaseID
+	leaseSession := "aru-" + strings.SplitN(leaseOut.LeaseID, ".", 2)[0]
 
 	// 未声明的动作网关按声明默认拒绝。
 	dragOut, dragErr := exec.Command(aruBin, "call",
@@ -196,7 +196,7 @@ func TestCuaE2E(t *testing.T) {
 		t.Fatalf("screenshot_file_path = %q, want returned file ID (result=%s)", shotResult.ScreenshotFilePath, shotOut.Result)
 	}
 	downloadPath := filepath.Join(t.TempDir(), "shot.png")
-	runCLI(t, aruBin, "file", "get", shotResult.ScreenshotFilePath, "--out", downloadPath, "--gateway", gwURL, "--token", agentOut.Token)
+	runCLI(t, aruBin, "file", "get", shotResult.ScreenshotFilePath, "--out", downloadPath, "--lease", leaseOut.LeaseID, "--gateway", gwURL, "--token", agentOut.Token)
 	downloaded, err := os.ReadFile(downloadPath)
 	if err != nil {
 		t.Fatal(err)
@@ -231,8 +231,8 @@ func TestCuaE2E(t *testing.T) {
 	if shotParams.Session != leaseSession {
 		t.Fatalf("screenshot session=%q want %q", shotParams.Session, leaseSession)
 	}
-	if !strings.HasPrefix(shotParams.ScreenshotOutFile, filepath.Join(nodeDir, "leases", leaseOut.LeaseID)+string(filepath.Separator)+"capture-") {
-		t.Fatalf("screenshot path=%q want under lease dir %s", shotParams.ScreenshotOutFile, filepath.Join(nodeDir, "leases", leaseOut.LeaseID))
+	if !strings.HasPrefix(shotParams.ScreenshotOutFile, filepath.Join(nodeDir, "leases", strings.SplitN(leaseOut.LeaseID, ".", 2)[0])+string(filepath.Separator)+"capture-") {
+		t.Fatalf("screenshot path=%q want under lease dir %s", shotParams.ScreenshotOutFile, filepath.Join(nodeDir, "leases", strings.SplitN(leaseOut.LeaseID, ".", 2)[0]))
 	}
 	if _, err := os.Stat(shotParams.ScreenshotOutFile); err != nil {
 		t.Fatalf("daemon-written screenshot missing: %v", err)
@@ -395,9 +395,9 @@ func startCuaCleanupEnv(t *testing.T, endSessionSnippet string) (gwURL, admin, a
 
 func acquireDesktopLease(t *testing.T, gwURL, agent string) string {
 	t.Helper()
-	leaseRaw := runCLI(t, aruBin, "lease", "acquire", "--device", "mac1", "--resource", "desktop:cua", "--gateway", gwURL, "--token", agent)
+	leaseRaw := runCLI(t, aruBin, "lease", "acquire", "--holder", "aru-test", "--device", "mac1", "--resource", "desktop:cua", "--gateway", gwURL, "--token", agent)
 	var leaseOut struct {
-		LeaseID string `json:"lease_id"`
+		LeaseID string `json:"lease"`
 	}
 	if err := json.Unmarshal([]byte(leaseRaw), &leaseOut); err != nil || leaseOut.LeaseID == "" {
 		t.Fatal(err, string(leaseRaw))
@@ -412,7 +412,7 @@ func TestCuaE2ECleanupPendingThenConfirmed(t *testing.T) {
 	gwURL, admin, agent, _, argvFile, countFile := startCuaCleanupEnv(t,
 		`if [ "$c" -le 2 ]; then echo '`+cuaPendingJSON+`'; exit 1; fi; echo '{"session":"aru-end","active":false}'; exit 0`)
 	leaseID := acquireDesktopLease(t, gwURL, agent)
-	leaseSession := "aru-" + leaseID
+	leaseSession := "aru-" + strings.SplitN(leaseID, ".", 2)[0]
 
 	runCLI(t, aruBin, "lease", "release", "--lease", leaseID, "--gateway", gwURL, "--token", agent)
 

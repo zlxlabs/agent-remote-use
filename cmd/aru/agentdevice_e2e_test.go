@@ -111,11 +111,11 @@ func acquireAgentDeviceLease(t *testing.T, gwURL, agent string, extra ...string)
 
 func acquireAgentDeviceLeaseOn(t *testing.T, gwURL, agent, resource string, extra ...string) string {
 	t.Helper()
-	args := append([]string{"lease", "acquire", "--device", "mac1", "--resource", resource,
+	args := append([]string{"lease", "acquire", "--holder", "aru-test", "--device", "mac1", "--resource", resource,
 		"--gateway", gwURL, "--token", agent}, extra...)
 	leaseRaw := runCLI(t, aruBin, args...)
 	var leaseOut struct {
-		LeaseID string `json:"lease_id"`
+		LeaseID string `json:"lease"`
 	}
 	if err := json.Unmarshal(leaseRaw, &leaseOut); err != nil || leaseOut.LeaseID == "" {
 		t.Fatal(err, string(leaseRaw))
@@ -199,7 +199,7 @@ func TestAgentDeviceE2ELeaseCallRelease(t *testing.T) {
 	}
 
 	leaseID := acquireAgentDeviceLease(t, gwURL, agent)
-	session := "aru-" + leaseID
+	session := "aru-" + strings.SplitN(leaseID, ".", 2)[0]
 	pinnedIOS := agentdevicePinnedDir(t, "ios")
 	agentdevicefake.WriteScenario(t, lk, []agentdevicefake.Step{
 		{Dir: "00-version"},
@@ -276,7 +276,7 @@ func TestAgentDeviceE2ELeaseCallRelease(t *testing.T) {
 	}
 	dst := filepath.Join(t.TempDir(), "shot.png")
 	getRaw := runCLI(t, aruBin, "file", "get", shot.Result.Data.Path, "--out", dst,
-		"--gateway", gwURL, "--token", agent)
+		"--lease", leaseID, "--gateway", gwURL, "--token", agent)
 	var get struct {
 		SHA256 string `json:"sha256"`
 	}
@@ -327,7 +327,7 @@ func TestAgentDeviceE2ELeaseCallRelease(t *testing.T) {
 	if lease2 == leaseID {
 		t.Fatalf("expected a fresh lease, got %s again", lease2)
 	}
-	session2 := "aru-" + lease2
+	session2 := "aru-" + strings.SplitN(lease2, ".", 2)[0]
 	agentdevicefake.WriteScenario(t, lk, []agentdevicefake.Step{
 		{Dir: "00-version"},
 		{Dir: "38-open-probe2", Map: mapSession("aru-probe-2", session)},
@@ -380,7 +380,7 @@ func TestAgentDeviceE2ECleanupClaimRemainsQuarantines(t *testing.T) {
 	gwURL, admin, agent, _, _, lk := startAgentDeviceEnv(t)
 
 	leaseID := acquireAgentDeviceLease(t, gwURL, agent)
-	session := "aru-" + leaseID
+	session := "aru-" + strings.SplitN(leaseID, ".", 2)[0]
 	// 35 关闭成功只是线索；52 默认视图隐藏 stale claim；53 stale 视图仍有
 	// 本 session 的 claim → 回收必须失败（不变式 2）。
 	agentdevicefake.WriteScenario(t, lk, []agentdevicefake.Step{
@@ -432,7 +432,7 @@ func TestAgentDeviceE2ECleanupClaimRemainsQuarantines(t *testing.T) {
 	if lease2 == leaseID {
 		t.Fatalf("expected a fresh lease after clear, got %s again", lease2)
 	}
-	session2 := "aru-" + lease2
+	session2 := "aru-" + strings.SplitN(lease2, ".", 2)[0]
 	agentdevicefake.WriteScenario(t, lk, []agentdevicefake.Step{
 		{Dir: "00-version"},
 		{Dir: "35-close-success", Map: mapSession("aru-probe-1", session)},
@@ -458,7 +458,7 @@ func TestAgentDeviceE2EAuditRedactsFillText(t *testing.T) {
 	gwURL, _, agent, _, gwDir, lk := startAgentDeviceEnv(t)
 
 	leaseID := acquireAgentDeviceLease(t, gwURL, agent)
-	session := "aru-" + leaseID
+	session := "aru-" + strings.SplitN(leaseID, ".", 2)[0]
 	pinnedIOS := agentdevicePinnedDir(t, "ios")
 	agentdevicefake.WriteScenario(t, lk, []agentdevicefake.Step{
 		{Dir: "00-version"},
@@ -499,7 +499,7 @@ func TestAgentDeviceE2EOldResourceNameRejected(t *testing.T) {
 	gwURL, admin, _, _, _, _ := startAgentDeviceEnv(t)
 	oldTok := mustAgentToken(t, gwURL, admin, "u-old", "mac1:agentdevice", "")
 	runCLIErr(t, "does not provide resource agentdevice",
-		"lease", "acquire", "--device", "mac1", "--resource", "agentdevice",
+		"lease", "acquire", "--holder", "aru-test", "--device", "mac1", "--resource", "agentdevice",
 		"--gateway", gwURL, "--token", oldTok)
 }
 
@@ -551,7 +551,7 @@ func TestAgentDeviceE2EAndroidEmuLeaseCallRelease(t *testing.T) {
 	gwURL, agent, _, lk := startAgentDeviceAndroidEmuEnv(t)
 	pinnedEmu := agentdevicePinnedDir(t, "emu")
 	leaseID := acquireAgentDeviceLeaseOn(t, gwURL, agent, decl.ResourceAndroidEmu)
-	session := "aru-" + leaseID
+	session := "aru-" + strings.SplitN(leaseID, ".", 2)[0]
 	agentdevicefake.WriteScenario(t, lk, []agentdevicefake.Step{
 		{Dir: "00-version"},
 		{Dir: "01-open-settings", Map: mapSession("aru-probe-1", session)},
@@ -606,7 +606,7 @@ func TestAgentDeviceE2EAndroidEmuLeaseCallRelease(t *testing.T) {
 	}
 	dst := filepath.Join(t.TempDir(), "shot.png")
 	getRaw := runCLI(t, aruBin, "file", "get", shot.Result.Data.Path, "--out", dst,
-		"--gateway", gwURL, "--token", agent)
+		"--lease", leaseID, "--gateway", gwURL, "--token", agent)
 	var get struct {
 		SHA256 string `json:"sha256"`
 	}

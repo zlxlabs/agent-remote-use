@@ -154,9 +154,9 @@ func TestCallIdentitySurvivesRestartAndDeclarationChange(t *testing.T) {
 	cancelNode := runNodeAdapters(t, h, nodeTok, map[string]node.Invoker{"exec": execInv, "browser:ego:work": egoInv, "desktop:agent-desktop": nopInvoker{}})
 
 	var lo struct {
-		LeaseID string `json:"lease_id"`
+		LeaseID string `json:"lease"`
 	}
-	_ = json.Unmarshal(h.do(t, agent, "POST", "/v1/leases", map[string]any{"device": "mac1", "resources": []string{"desktop:agent-desktop", "exec", "browser:ego:work"}}, http.StatusOK), &lo)
+	_ = json.Unmarshal(h.do(t, agent, "POST", "/v1/leases", map[string]any{"holder": "t", "device": "mac1", "resources": []string{"desktop:agent-desktop", "exec", "browser:ego:work"}}, http.StatusOK), &lo)
 	execParams := json.RawMessage(`{"argv":["tool","--flag"],"secrets":{"TOKEN":"sekret-exec-plain"}}`)
 	egoParams := json.RawMessage(`{"script":"print('sekret-ego-plain')"}`)
 	execRaw := h.do(t, agent, "POST", "/v1/calls", callBody("c_exec", lo.LeaseID, "exec", "exec", execParams), http.StatusOK)
@@ -226,7 +226,7 @@ func TestCallIdentitySurvivesRestartAndDeclarationChange(t *testing.T) {
 		t.Fatal(err)
 	}
 	mac := hmac.New(sha256.New, key)
-	for _, f := range [][]byte{[]byte(lo.LeaseID), []byte("exec"), []byte("exec"), execParams} {
+	for _, f := range [][]byte{[]byte(leaseRawID(lo.LeaseID)), []byte("exec"), []byte("exec"), execParams} {
 		var l [8]byte
 		binary.BigEndian.PutUint64(l[:], uint64(len(f)))
 		_, _ = mac.Write(l[:])
@@ -266,6 +266,12 @@ func TestCallIdentitySurvivesRestartAndDeclarationChange(t *testing.T) {
 func TestLegacyFingerprintRowReplayConflicts(t *testing.T) {
 	h := startGateway(t)
 	agent := h.createAgent(t, "mac1:browser:ego:work")
+	// 种子行挂在真租约上：句柄校验在重放判定之前（#215）。
+	h.addDevice(t, "mac1")
+	h.declareResources(t, "mac1", "browser:ego:work")
+	setOnline(t, h, "mac1")
+	acquired := leaseIDFrom(t, acquireBody(t, h, agent, map[string]any{"device": "mac1", "resource": "browser:ego:work"}, http.StatusOK))
+	legacyLease := leaseRawID(acquired)
 	tid, err := h.g.lookupToken(agent)
 	if err != nil {
 		t.Fatal(err)
@@ -273,7 +279,7 @@ func TestLegacyFingerprintRowReplayConflicts(t *testing.T) {
 	// 基线形状：ego run_script 的 script 已被打码成 hmac:… 后整体落库。
 	params := `{"script":"` + auditHMAC(h.g.auditSecretKey(), "print('x')") + `"}`
 	sum := sha256.New()
-	for _, f := range [][]byte{[]byte("L_legacy"), []byte("browser:ego:work"), []byte("run_script"), []byte(params)} {
+	for _, f := range [][]byte{[]byte(legacyLease), []byte("browser:ego:work"), []byte("run_script"), []byte(params)} {
 		var l [8]byte
 		binary.BigEndian.PutUint64(l[:], uint64(len(f)))
 		_, _ = sum.Write(l[:])
@@ -282,7 +288,7 @@ func TestLegacyFingerprintRowReplayConflicts(t *testing.T) {
 	if err := h.g.insertCall(callRow{
 		TokenID: tid.tokenID, CallID: "c_legacy", DispatchID: "d_legacy",
 		ParamsHash: hex.EncodeToString(sum.Sum(nil)),
-		LeaseID:    "L_legacy", Device: "mac1", Resource: "browser:ego:work", Tool: "run_script",
+		LeaseID:    legacyLease, Device: "mac1", Resource: "browser:ego:work", Tool: "run_script",
 		Params: params, Status: proto.CallRunning,
 	}); err != nil {
 		t.Fatal(err)
@@ -292,7 +298,7 @@ func TestLegacyFingerprintRowReplayConflicts(t *testing.T) {
 	if err != nil || !updated {
 		t.Fatalf("seed legacy result: updated=%v err=%v", updated, err)
 	}
-	raw := h.do(t, agent, "POST", "/v1/calls", callBody("c_legacy", "L_legacy", "browser:ego:work", "run_script", json.RawMessage(`{"script":"print('x')"}`)), http.StatusConflict)
+	raw := h.do(t, agent, "POST", "/v1/calls", callBody("c_legacy", acquired, "browser:ego:work", "run_script", json.RawMessage(`{"script":"print('x')"}`)), http.StatusConflict)
 	wantConflict(t, raw, true)
 	if out := h.do(t, agent, "GET", "/v1/calls/c_legacy", nil, http.StatusOK); !bytes.Contains(out, []byte(`"done":true`)) {
 		t.Fatalf("legacy row call result unreadable: %s", out)

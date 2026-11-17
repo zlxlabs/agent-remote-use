@@ -34,7 +34,7 @@ func TestCallResultErrorCarriesCallID(t *testing.T) {
 		t.Fatalf("call result auth error must carry call_id, got %s", raw)
 	}
 	// cancel 路径同样补 call_id。
-	raw = h.do(t, agentC, "POST", "/v1/calls/c_auth/cancel", nil, http.StatusUnauthorized)
+	raw = h.do(t, agentC, "POST", "/v1/calls/c_auth/cancel", map[string]any{"lease": "L_a.x"}, http.StatusUnauthorized)
 	if !jsonValid(raw) || !strings.Contains(string(raw), "c_auth") {
 		t.Fatalf("call cancel auth error must carry call_id, got %s", raw)
 	}

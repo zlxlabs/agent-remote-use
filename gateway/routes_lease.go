@@ -48,6 +48,7 @@ type acquireRequest struct {
 	Resources   []string `json:"resources"`
 	TTLSeconds  int64    `json:"ttl_seconds"`
 	WaitSeconds int64    `json:"wait_seconds"`
+	Holder      string   `json:"holder"`
 }
 
 // acquireWants 归一请求资源：resources 列表优先，兼容单资源时期的 resource 字段。
@@ -61,11 +62,12 @@ func acquireWants(req *acquireRequest) []string {
 	return nil
 }
 
-func (g *Gateway) requireHolder(l *lease.Lease, id *identity) error {
-	if id.kind == proto.KindAgent && l.HolderTokenID != id.tokenID {
-		return proto.NewError(proto.UNAUTHORIZED, "lease not held by this token")
-	}
-	return nil
+// respondLeaseGranted 写 acquire 成功响应：leaseJSON 加 lease 句柄字段
+// （<lease_id>.<secret>）；secret 只出现在这个响应里。
+func respondLeaseGranted(w http.ResponseWriter, l *lease.Lease, secret string) {
+	m := leaseJSON(l)
+	m["lease"] = l.ID + "." + secret
+	writeJSON(w, http.StatusOK, m)
 }
 
 // markExpiredLocked 在到期路径上把租约标记为待回收（幂等）。
@@ -90,6 +92,15 @@ func handleLeaseAcquire(g *Gateway, id *identity, w http.ResponseWriter, r *http
 	}
 	if req.Device != "" && (req.Platform != "" || len(req.Tags) > 0) {
 		writeErr(w, proto.NewError(proto.BAD_REQUEST, "device cannot be combined with platform or tags"))
+		return
+	}
+	if !validHolderLabel(req.Holder) {
+		writeErr(w, proto.NewError(proto.BAD_REQUEST, "holder required"))
+		return
+	}
+	secret, secretHash, err := newLeaseSecret()
+	if err != nil {
+		writeErr(w, err)
 		return
 	}
 	wants := acquireWants(&req)
@@ -197,6 +208,8 @@ func handleLeaseAcquire(g *Gateway, id *identity, w http.ResponseWriter, r *http
 				return
 			}
 			l := lease.Acquire(now, lid, dev.Name, id.tokenID, wants, time.Duration(req.TTLSeconds)*time.Second)
+			l.HolderKeyHash = secretHash
+			l.HolderLabel = req.Holder
 			if err := g.insertLease(l); err != nil {
 				g.mu.Unlock()
 				writeErr(w, err)
@@ -207,7 +220,7 @@ func handleLeaseAcquire(g *Gateway, id *identity, w http.ResponseWriter, r *http
 			if sess != nil {
 				g.pushLeaseTo(sess, l, "grant")
 			}
-			writeJSON(w, http.StatusOK, leaseJSON(l))
+			respondLeaseGranted(w, l, secret)
 			return
 		}
 		// 记住每类失败的第一台，全部失败时按类报错（BUSY 保留具体原因）。
@@ -247,13 +260,16 @@ func handleLeaseAcquire(g *Gateway, id *identity, w http.ResponseWriter, r *http
 	}
 	// 一个请求一个条目：候选在入队时按选择器+授权+已上报资源冻结。
 	entry := &queueEntry{
-		devices:  frozen,
-		device:   busyDevs[0].Name,
-		tokenID:  id.tokenID,
-		wants:    wants,
-		ttl:      lease.ClampTTL(time.Duration(req.TTLSeconds) * time.Second),
-		deadline: now.Add(wait),
-		ch:       make(chan queueResult, 1),
+		devices:       frozen,
+		device:        busyDevs[0].Name,
+		tokenID:       id.tokenID,
+		wants:         wants,
+		ttl:           lease.ClampTTL(time.Duration(req.TTLSeconds) * time.Second),
+		deadline:      now.Add(wait),
+		ch:            make(chan queueResult, 1),
+		holderLabel:   req.Holder,
+		holderKeyHash: secretHash,
+		holderSecret:  secret,
 	}
 	g.enqueueLocked(entry)
 	proto.Log("-", "-", req.Device, fmt.Sprintf("lease queued wait_seconds=%d queue_len=%d", waitSeconds, len(g.queue)))
@@ -288,7 +304,7 @@ func waitForQueue(g *Gateway, w http.ResponseWriter, r *http.Request, entry *que
 			writeErr(w, res.err)
 			return
 		}
-		writeJSON(w, http.StatusOK, leaseJSON(res.l))
+		respondLeaseGranted(w, res.l, entry.holderSecret)
 	}
 	select {
 	case res := <-entry.ch:
@@ -323,13 +339,8 @@ func handleLeaseRenew(g *Gateway, id *identity, w http.ResponseWriter, r *http.R
 		return
 	}
 	g.mu.Lock()
-	l, err := g.getLease(req.LeaseID)
+	l, err := g.holderLease(req.LeaseID, id)
 	if err != nil {
-		g.mu.Unlock()
-		writeErr(w, err)
-		return
-	}
-	if err := g.requireHolder(l, id); err != nil {
 		g.mu.Unlock()
 		writeErr(w, err)
 		return
@@ -388,13 +399,8 @@ func handleLeaseExtend(g *Gateway, id *identity, w http.ResponseWriter, r *http.
 		return
 	}
 	g.mu.Lock()
-	l, err := g.getLease(req.LeaseID)
+	l, err := g.holderLease(req.LeaseID, id)
 	if err != nil {
-		g.mu.Unlock()
-		writeErr(w, err)
-		return
-	}
-	if err := g.requireHolder(l, id); err != nil {
 		g.mu.Unlock()
 		writeErr(w, err)
 		return
@@ -515,13 +521,8 @@ func handleLeaseRelease(g *Gateway, id *identity, w http.ResponseWriter, r *http
 		return
 	}
 	g.mu.Lock()
-	l, err := g.getLease(req.LeaseID)
+	l, err := g.holderLease(req.LeaseID, id)
 	if err != nil {
-		g.mu.Unlock()
-		writeErr(w, err)
-		return
-	}
-	if err := g.requireHolder(l, id); err != nil {
 		g.mu.Unlock()
 		writeErr(w, err)
 		return
@@ -619,13 +620,16 @@ func handleLeaseRelease(g *Gateway, id *identity, w http.ResponseWriter, r *http
 	writeJSON(w, http.StatusOK, leaseJSON(out))
 }
 
+// handleLeaseGet 查询单个租约：agent 必须出示句柄；管理员仍用裸租约号。
 func handleLeaseGet(g *Gateway, id *identity, w http.ResponseWriter, r *http.Request) {
-	l, err := g.getLease(r.PathValue("id"))
-	if err != nil {
-		writeErr(w, err)
-		return
+	var l *lease.Lease
+	var err error
+	if id.kind == proto.KindAdmin {
+		l, err = g.getLease(r.PathValue("id"))
+	} else {
+		l, err = g.holderLease(r.PathValue("id"), id)
 	}
-	if err := g.requireHolder(l, id); err != nil {
+	if err != nil {
 		writeErr(w, err)
 		return
 	}

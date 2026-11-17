@@ -39,10 +39,29 @@ func handleCallCancel(g *Gateway, id *identity, w http.ResponseWriter, r *http.R
 		writeErr(w, proto.NewError(proto.BAD_REQUEST, "call id required"))
 		return
 	}
+	var req struct {
+		Lease string `json:"lease"`
+	}
+	if err := readJSON(r, &req); err != nil {
+		writeErr(w, err)
+		return
+	}
 	row, err := g.findCallForIdentity(callID, id)
 	if err != nil {
 		writeErr(w, callLookupErr(callID, err))
 		return
+	}
+	// agent 取消在途调用必须出示调用所属租约的句柄（#215）；管理员豁免。
+	if id.kind != proto.KindAdmin {
+		l, err := g.holderLease(req.Lease, id)
+		if err != nil {
+			writeErr(w, err)
+			return
+		}
+		if l.ID != row.LeaseID {
+			writeErr(w, proto.NewError(proto.UNAUTHORIZED, errLeaseHandleMsg))
+			return
+		}
 	}
 	if row.Status == proto.CallRunning {
 		// 条件更新：只有仍在 RUNNING 时才取消，结果已到（终态落库）后

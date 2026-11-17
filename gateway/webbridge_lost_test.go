@@ -71,7 +71,7 @@ func TestWebBridgeDaemonLossKeepsSiblings(t *testing.T) {
 		}
 	}
 	// 隔离的 browser:webbridge:work 不可申请。
-	raw := h.do(t, agent, "POST", "/v1/leases", map[string]any{"device": "mac1", "resource": "browser:webbridge:work"}, http.StatusServiceUnavailable)
+	raw := h.do(t, agent, "POST", "/v1/leases", map[string]any{"holder": "t", "device": "mac1", "resource": "browser:webbridge:work"}, http.StatusServiceUnavailable)
 	if code := errCode(t, raw); code != proto.DEVICE_UNAVAILABLE {
 		t.Fatalf("quarantined profile want DEVICE_UNAVAILABLE got %s (%s)", code, raw)
 	}
@@ -87,11 +87,11 @@ func TestWebBridgeDaemonLossSiblingProfileAcquirable(t *testing.T) {
 	a := h.createAgent(t, "mac1:browser:webbridge:work", "mac1:browser:webbridge:personal")
 	l := h.insertLeaseForToken(t, a, "mac1", "browser:webbridge:work")
 	h.g.handleWebBridgeLost("mac1", proto.WSMessage{
-		Type: proto.WSResourceLost, Device: "mac1", LeaseID: l.ID, Resource: "browser:webbridge:work",
+		Type: proto.WSResourceLost, Device: "mac1", LeaseID: leaseRawID(l.ID),
 	})
 	seedReclaimID(t, h, "mac1", "rcl_wb", "browser:webbridge:work")
 	h.g.applyReclaimResult(proto.WSMessage{
-		Type: proto.WSReclaimResult, Op: proto.ReclaimWebBridgeLost, LeaseID: l.ID,
+		Type: proto.WSReclaimResult, Op: proto.ReclaimWebBridgeLost, LeaseID: leaseRawID(l.ID),
 		Device: "mac1", Resources: []string{"browser:webbridge:work"}, Status: proto.ReclaimQuarantine,
 		ReclaimID: "rcl_wb",
 	})

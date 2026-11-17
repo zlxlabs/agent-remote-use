@@ -167,9 +167,9 @@ func TestE2EOnboardingUpPairJoinNodeRunEcho(t *testing.T) {
 		t.Fatalf("consumed pairing remains listed: %s", pairings)
 	}
 
-	leaseOut := runOnboardingCommand(t, agentEnv, "lease", "acquire", "--device", nodeConfig.Device, "--resource", "echo")
+	leaseOut := runOnboardingCommand(t, agentEnv, "lease", "acquire", "--holder", "aru-test", "--device", nodeConfig.Device, "--resource", "echo")
 	var lease struct {
-		LeaseID string `json:"lease_id"`
+		LeaseID string `json:"lease"`
 	}
 	if err := json.Unmarshal([]byte(leaseOut), &lease); err != nil || lease.LeaseID == "" {
 		t.Fatalf("agent lease acquire=%s err=%v", leaseOut, err)
@@ -197,7 +197,7 @@ func TestE2EOnboardingUpPairJoinNodeRunEcho(t *testing.T) {
 	if err := os.WriteFile(config.TokenFile, []byte("aru_agent_invalid_token\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	badAgentOutput, badAgentErr := runOnboardingCommandResult(t, agentEnv, "lease", "acquire", "--device", nodeConfig.Device, "--resource", "echo")
+	badAgentOutput, badAgentErr := runOnboardingCommandResult(t, agentEnv, "lease", "acquire", "--holder", "aru-test", "--device", nodeConfig.Device, "--resource", "echo")
 	if badAgentErr == nil || !strings.Contains(badAgentOutput, "UNAUTHORIZED") {
 		t.Fatalf("same config-only Agent operation with replaced token_file must fail UNAUTHORIZED: err=%v output=%s", badAgentErr, badAgentOutput)
 	}

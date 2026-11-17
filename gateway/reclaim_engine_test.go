@@ -92,7 +92,7 @@ func TestReleaseAndExpiryWireReclaimLeaseResources(t *testing.T) {
 			}, http.StatusOK))
 			client := captureWSClient(t, h, "mac1")
 			if expired {
-				if _, err := h.g.db.Exec(`UPDATE leases SET expires_at = ? WHERE id = ?`, h.g.clock.Now().Unix()-1, leaseID); err != nil {
+				if _, err := h.g.db.Exec(`UPDATE leases SET expires_at = ? WHERE id = ?`, h.g.clock.Now().Unix()-1, leaseRawID(leaseID)); err != nil {
 					t.Fatal(err)
 				}
 				h.g.sweepExpiredNow()
@@ -105,7 +105,7 @@ func TestReleaseAndExpiryWireReclaimLeaseResources(t *testing.T) {
 				t.Fatalf("first message=%+v want release lease_update", update)
 			}
 			reclaim := readWSMessage(t, client)
-			if reclaim.Type != proto.WSReclaim || reclaim.LeaseID != leaseID {
+			if reclaim.Type != proto.WSReclaim || reclaim.LeaseID != leaseRawID(leaseID) {
 				t.Fatalf("reclaim message=%+v", reclaim)
 			}
 			assertLeaseResources(t, reclaim.LeaseResources, []string{"echo", "browser:webbridge:work"})
@@ -290,7 +290,7 @@ func TestBootChangeMarksLostAndRecovers(t *testing.T) {
 	waitFor(t, "lease reclaimed after boot change", func() bool {
 		var pending any
 		var reason string
-		if err := h.g.db.QueryRow(`SELECT reclaim_pending_at, reclaim_reason FROM leases WHERE id = ?`, l).Scan(&pending, &reason); err != nil {
+		if err := h.g.db.QueryRow(`SELECT reclaim_pending_at, reclaim_reason FROM leases WHERE id = ?`, leaseRawID(l)).Scan(&pending, &reason); err != nil {
 			return false
 		}
 		// 回收完成后 pending 清空；回收前 reason=restart。
@@ -316,14 +316,14 @@ func TestRevokeForcesReclaim(t *testing.T) {
 	a := h.createAgent(t, "mac1:echo", "mac1:desktop:agent-desktop", "mac1:browser:webbridge:work")
 
 	le := leaseIDFrom(t, acquireBody(t, h, a, map[string]any{"device": "mac1", "resource": "echo", "ttl_seconds": 300}, http.StatusOK))
-	raw := h.do(t, admin, "POST", "/v1/admin/leases/revoke", map[string]string{"lease_id": le}, http.StatusOK)
+	raw := h.do(t, admin, "POST", "/v1/admin/leases/revoke", map[string]string{"lease_id": leaseRawID(le)}, http.StatusOK)
 	if !bytes.Contains(raw, []byte(`"reclaim_pending":true`)) {
 		t.Fatalf("revoke should mark pending reclaim, got %s", raw)
 	}
 	// 回收完成后 pending 清空、资源恢复可用、重新可授。
 	waitFor(t, "revoke reclaim completes", func() bool {
 		var pending any
-		_ = h.g.db.QueryRow(`SELECT reclaim_pending_at FROM leases WHERE id = ?`, le).Scan(&pending)
+		_ = h.g.db.QueryRow(`SELECT reclaim_pending_at FROM leases WHERE id = ?`, leaseRawID(le)).Scan(&pending)
 		return pending == nil
 	})
 	l2 := leaseIDFrom(t, acquireBody(t, h, a, map[string]any{"device": "mac1", "resource": "echo", "ttl_seconds": 300, "wait_seconds": 30}, http.StatusOK))
@@ -332,7 +332,7 @@ func TestRevokeForcesReclaim(t *testing.T) {
 	// 桌面资源：强制回收成功也隔离（l2 归还的 echo 可能仍在 draining，
 	// 桌面与其互斥，--wait 排队等解除）。
 	ld := leaseIDFrom(t, acquireBody(t, h, a, map[string]any{"device": "mac1", "resource": "desktop:agent-desktop", "ttl_seconds": 300, "wait_seconds": 30}, http.StatusOK))
-	h.do(t, admin, "POST", "/v1/admin/leases/revoke", map[string]string{"lease_id": ld}, http.StatusOK)
+	h.do(t, admin, "POST", "/v1/admin/leases/revoke", map[string]string{"lease_id": leaseRawID(ld)}, http.StatusOK)
 	waitFor(t, "desktop quarantined after revoke", func() bool {
 		states, err := h.g.loadResourceStates()
 		if err != nil {
@@ -346,7 +346,7 @@ func TestRevokeForcesReclaim(t *testing.T) {
 		return false
 	})
 	// 桌面隔离延续互斥：浏览器申请立即 DEVICE_UNAVAILABLE（反例 26）。
-	raw = h.do(t, a, "POST", "/v1/leases", map[string]any{"device": "mac1", "resource": "browser:webbridge:work"}, http.StatusServiceUnavailable)
+	raw = h.do(t, a, "POST", "/v1/leases", map[string]any{"holder": "t", "device": "mac1", "resource": "browser:webbridge:work"}, http.StatusServiceUnavailable)
 	if code := errCode(t, raw); code != proto.DEVICE_UNAVAILABLE {
 		t.Fatalf("desktop quarantined -> browser want DEVICE_UNAVAILABLE got %s (%s)", code, raw)
 	}
@@ -448,7 +448,7 @@ func TestPendingReclaimWithoutReasonQuarantines(t *testing.T) {
 	node := dialFakeNode(t, h, "mac1", nodeTok, map[string]string{"echo": "echo"})
 	a := h.createAgent(t, "mac1:echo")
 	leaseID := leaseIDFrom(t, acquireBody(t, h, a, map[string]any{"device": "mac1", "resource": "echo"}, http.StatusOK))
-	if _, err := h.g.db.Exec(`UPDATE leases SET reclaim_pending_at = ?, reclaim_reason = '' WHERE id = ?`, h.g.clock.Now().Unix(), leaseID); err != nil {
+	if _, err := h.g.db.Exec(`UPDATE leases SET reclaim_pending_at = ?, reclaim_reason = '' WHERE id = ?`, h.g.clock.Now().Unix(), leaseRawID(leaseID)); err != nil {
 		t.Fatal(err)
 	}
 
@@ -464,19 +464,19 @@ func TestPendingReclaimWithoutReasonQuarantines(t *testing.T) {
 	assertResourceQuarantined(t, h, "mac1", "echo")
 
 	h.g.applyReclaimResult(proto.WSMessage{
-		Type: proto.WSReclaimResult, LeaseID: leaseID, Device: "mac1",
+		Type: proto.WSReclaimResult, LeaseID: leaseRawID(leaseID), Device: "mac1",
 		Op: proto.ReclaimExpired, Status: proto.ReclaimOK,
 	})
 	assertResourceQuarantined(t, h, "mac1", "echo")
 	var pending any
 	var reason string
-	if err := h.g.db.QueryRow(`SELECT reclaim_pending_at, reclaim_reason FROM leases WHERE id = ?`, leaseID).Scan(&pending, &reason); err != nil {
+	if err := h.g.db.QueryRow(`SELECT reclaim_pending_at, reclaim_reason FROM leases WHERE id = ?`, leaseRawID(leaseID)).Scan(&pending, &reason); err != nil {
 		t.Fatal(err)
 	}
 	if pending == nil || reason != "" {
 		t.Fatalf("missing-reason reclaim must remain pending and unchanged: pending=%v reason=%q", pending, reason)
 	}
-	if _, err := h.g.db.Exec(`UPDATE leases SET reclaim_reason = ? WHERE id = ?`, proto.ReclaimExpired, leaseID); err != nil {
+	if _, err := h.g.db.Exec(`UPDATE leases SET reclaim_reason = ? WHERE id = ?`, proto.ReclaimExpired, leaseRawID(leaseID)); err != nil {
 		t.Fatal(err)
 	}
 	// reason 补上后再重连：hello 补发回收帧，LeaseResources 携带全部资源。
@@ -484,9 +484,9 @@ func TestPendingReclaimWithoutReasonQuarantines(t *testing.T) {
 	waitStatus(t, h, h.admin, "mac1", proto.DeviceOffline)
 	node3 := dialFakeNode(t, h, "mac1", nodeTok, map[string]string{"echo": "echo"})
 	frame := node3.readFrame(t, "hello resumed reclaim")
-	if frame.Type != proto.WSReclaim || frame.LeaseID != leaseID || frame.Reason != proto.ReclaimExpired ||
+	if frame.Type != proto.WSReclaim || frame.LeaseID != leaseRawID(leaseID) || frame.Reason != proto.ReclaimExpired ||
 		len(frame.LeaseResources) != 1 || frame.LeaseResources[0] != "echo" {
-		t.Fatalf("reconciled reclaim=%+v want reclaim for %s reason=%s lease_resources=[echo]", frame, leaseID, proto.ReclaimExpired)
+		t.Fatalf("reconciled reclaim=%+v want reclaim for %s reason=%s lease_resources=[echo]", frame, leaseRawID(leaseID), proto.ReclaimExpired)
 	}
 }
 

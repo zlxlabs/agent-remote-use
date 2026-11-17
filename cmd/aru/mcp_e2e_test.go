@@ -196,9 +196,9 @@ func TestE2EMCPAcquireCallRelease(t *testing.T) {
 	}
 
 	params := `{"message":"hello-aru"}`
-	leaseText := mcp.callTool(t, "lease_acquire", map[string]any{"device": "mac1", "resource": "echo"})
+	leaseText := mcp.callTool(t, "lease_acquire", map[string]any{"device": "mac1", "holder": "sess-a", "resource": "echo"})
 	var leaseOut struct {
-		LeaseID string `json:"lease_id"`
+		LeaseID string `json:"lease"`
 	}
 	if err := json.Unmarshal([]byte(leaseText), &leaseOut); err != nil {
 		t.Fatal(err, leaseText)
@@ -329,10 +329,10 @@ func TestE2EMCPAcquireCallRelease(t *testing.T) {
 	_ = mcp.callTool(t, "lease_release", map[string]any{"lease": leaseOut.LeaseID})
 	// 归还走回收序列，draining 视为暂时被占：--wait 排队，回收完成后授予。
 	againText := mcp.callTool(t, "lease_acquire", map[string]any{
-		"device": "mac1", "resource": "echo", "wait": "60s",
+		"device": "mac1", "holder": "sess-a", "resource": "echo", "wait": "60s",
 	})
 	var againOut struct {
-		LeaseID string `json:"lease_id"`
+		LeaseID string `json:"lease"`
 	}
 	if err := json.Unmarshal([]byte(againText), &againOut); err != nil {
 		t.Fatal(err, againText)
@@ -450,9 +450,9 @@ func startEchoMCP(t *testing.T) (*mcpClient, string) {
 
 func mcpAcquireLease(t *testing.T, mcp *mcpClient) string {
 	t.Helper()
-	leaseText := mcp.callTool(t, "lease_acquire", map[string]any{"device": "mac1", "resource": "echo"})
+	leaseText := mcp.callTool(t, "lease_acquire", map[string]any{"device": "mac1", "holder": "sess-a", "resource": "echo"})
 	var leaseOut struct {
-		LeaseID string `json:"lease_id"`
+		LeaseID string `json:"lease"`
 	}
 	if err := json.Unmarshal([]byte(leaseText), &leaseOut); err != nil || leaseOut.LeaseID == "" {
 		t.Fatalf("lease_acquire response=%s decode=%v", leaseText, err)
@@ -496,7 +496,7 @@ func TestE2EMCPRemembersLease(t *testing.T) {
 	if !bytes.Contains(callRaw, []byte(`"jsonrpc":"2.0"`)) || !strings.Contains(callText, `"status":"SUCCEEDED"`) {
 		t.Fatalf("omitted-lease device_call JSON-RPC=%s text=%s", callRaw, callText)
 	}
-	if got := sqliteCallLeaseID(t, dataDir, "c_mcp_remembered"); got != leaseID {
+	if got := sqliteCallLeaseID(t, dataDir, "c_mcp_remembered"); got != strings.SplitN(leaseID, ".", 2)[0] {
 		t.Fatalf("gateway call lease_id=%s want acquire %s", got, leaseID)
 	}
 
@@ -535,7 +535,7 @@ func TestE2EMCPExplicitLeaseWins(t *testing.T) {
 	if !bytes.Contains(rememberedRaw, []byte(`"jsonrpc":"2.0"`)) || !strings.Contains(rememberedText, `"status":"SUCCEEDED"`) {
 		t.Fatalf("remembered device_call JSON-RPC=%s text=%s", rememberedRaw, rememberedText)
 	}
-	if got := sqliteCallLeaseID(t, dataDir, "c_mcp_explicit_mem"); got != leaseID {
+	if got := sqliteCallLeaseID(t, dataDir, "c_mcp_explicit_mem"); got != strings.SplitN(leaseID, ".", 2)[0] {
 		t.Fatalf("remembered gateway lease_id=%s want %s", got, leaseID)
 	}
 

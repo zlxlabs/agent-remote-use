@@ -34,6 +34,8 @@ func (h *harness) insertLeaseForToken(t *testing.T, plainToken string, device st
 		t.Fatal(err)
 	}
 	l := lease.Acquire(h.g.clock.Now().UTC(), "l_"+id.tokenID, device, id.tokenID, resources, 0)
+	// 模拟网关签发持有凭证（#215）：调用入口要求出示句柄。
+	l.HolderKeyHash = hashToken("handle-secret")
 	if err := h.g.insertLease(l); err != nil {
 		t.Fatal(err)
 	}
@@ -60,7 +62,7 @@ func TestExecCallWithoutCapabilityDenied(t *testing.T) {
 
 	callReq := map[string]any{
 		"call_id":  "c_e5",
-		"lease_id": l.ID,
+		"lease_id": l.ID + ".handle-secret",
 		"resource": "exec",
 		"tool":     decl.Declaration.Actions[0].Name,
 		"params":   map[string]any{"argv": []string{"true"}},
@@ -73,7 +75,7 @@ func TestExecCallWithoutCapabilityDenied(t *testing.T) {
 	// 有能力令牌：能力闸通过，卡在节点不在线（顺序证明闸在真实执行前放行）。
 	callReq = map[string]any{
 		"call_id":  "c_e5b",
-		"lease_id": l2.ID,
+		"lease_id": l2.ID + ".handle-secret",
 		"resource": "exec",
 		"tool":     decl.Declaration.Actions[0].Name,
 		"params":   map[string]any{"argv": []string{"true"}},
@@ -298,11 +300,11 @@ func TestWebBridgeEvaluateRequiresRawCapability(t *testing.T) {
 			"params":   map[string]any{"expression": "1+1"},
 		}
 	}
-	raw := h.do(t, noRaw, "POST", "/v1/calls", callReq(lNoRaw.ID, "c_wb_raw"), http.StatusBadRequest)
+	raw := h.do(t, noRaw, "POST", "/v1/calls", callReq(lNoRaw.ID+".handle-secret", "c_wb_raw"), http.StatusBadRequest)
 	if !strings.Contains(string(raw), proto.CAPABILITY_DENIED) {
 		t.Fatalf("evaluate without raw capability: want CAPABILITY_DENIED, got %s", raw)
 	}
 	// 有 raw 能力的令牌过能力闸（卡在节点不在线的 DEVICE_UNAVAILABLE），
 	// 证明拒绝来自能力缺失而不是动作或资源不合法。
-	h.do(t, withRaw, "POST", "/v1/calls", callReq(lRaw.ID, "c_wb_ok"), http.StatusServiceUnavailable)
+	h.do(t, withRaw, "POST", "/v1/calls", callReq(lRaw.ID+".handle-secret", "c_wb_ok"), http.StatusServiceUnavailable)
 }

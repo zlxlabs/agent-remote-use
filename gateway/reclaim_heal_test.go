@@ -121,7 +121,7 @@ func TestE2EInflightReturnSelfHealsThroughGatewayAndNode(t *testing.T) {
 		err := h.g.db.QueryRow(`SELECT state, reason, lease_id, detail FROM resource_states WHERE device = ? AND resource = ?`,
 			"mac1", "echo").Scan(&state, &reason, &owner, &detail)
 		return err == nil && state == lease.StateQuarantined && reason == quarantineReclaimFailed &&
-			owner == leaseID && detail == inflightQuarantineDetail
+			owner == leaseRawID(leaseID) && detail == inflightQuarantineDetail
 	})
 
 	close(inv.release)
@@ -142,7 +142,7 @@ func TestE2EInflightReturnSelfHealsThroughGatewayAndNode(t *testing.T) {
 			return false
 		}
 		if err := h.g.db.QueryRow(`SELECT COUNT(1) FROM reclaim_self_heal_audit WHERE device = ? AND lease_id = ? AND resource = ?`,
-			"mac1", leaseID, "echo").Scan(&auditCount); err != nil {
+			"mac1", leaseRawID(leaseID), "echo").Scan(&auditCount); err != nil {
 			return false
 		}
 		return stateCount == 0 && auditCount == 1 && inv.cleanups.Load() == 1
@@ -150,7 +150,7 @@ func TestE2EInflightReturnSelfHealsThroughGatewayAndNode(t *testing.T) {
 	var originalReason string
 	var healedAt int64
 	if err := h.g.db.QueryRow(`SELECT original_reason, healed_at FROM reclaim_self_heal_audit WHERE device = ? AND lease_id = ? AND resource = ?`,
-		"mac1", leaseID, "echo").Scan(&originalReason, &healedAt); err != nil {
+		"mac1", leaseRawID(leaseID), "echo").Scan(&originalReason, &healedAt); err != nil {
 		t.Fatal(err)
 	}
 	wantReason := quarantineReclaimFailed + ": " + inflightQuarantineDetail

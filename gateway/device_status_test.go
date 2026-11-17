@@ -128,7 +128,7 @@ func TestDesktopOnlyStatusRevalidatesOnlyBrowserDraining(t *testing.T) {
 	if _, _, err := conn.Read(ctx); err != nil {
 		t.Fatal(err)
 	}
-	l, err := h.g.getLease(leaseID)
+	l, err := h.g.getLease(leaseRawID(leaseID))
 	if err != nil {
 		t.Fatal(err)
 	}

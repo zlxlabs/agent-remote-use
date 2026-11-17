@@ -26,6 +26,11 @@ type queueEntry struct {
 	ttl      time.Duration
 	deadline time.Time
 	ch       chan queueResult
+	// 持有凭证（#215）：排队授予的租约同样签发；secret 明文只在内存
+	// 与 acquire 响应中出现，不落日志。
+	holderLabel   string
+	holderKeyHash string
+	holderSecret  string
 }
 
 func (e *queueEntry) candidates() []string {
@@ -174,6 +179,8 @@ func (g *Gateway) tryGrantLocked(now time.Time, e *queueEntry) (*lease.Lease, er
 			return nil, err
 		}
 		l := lease.Acquire(now, lid, name, e.tokenID, e.wants, e.ttl)
+		l.HolderKeyHash = e.holderKeyHash
+		l.HolderLabel = e.holderLabel
 		if err := g.insertLease(l); err != nil {
 			return nil, err
 		}

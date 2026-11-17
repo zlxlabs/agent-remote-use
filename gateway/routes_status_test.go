@@ -56,7 +56,7 @@ func TestStatusHeldFieldsAdminVsAgent(t *testing.T) {
 	leaseID := leaseIDFrom(t, acquireBody(t, h, agentA, map[string]any{
 		"device": "mac1", "resource": "echo",
 	}, http.StatusOK))
-	l, err := h.g.getLease(leaseID)
+	l, err := h.g.getLease(leaseRawID(leaseID))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -66,7 +66,7 @@ func TestStatusHeldFieldsAdminVsAgent(t *testing.T) {
 	if row["state"] != statusStateHeld {
 		t.Fatalf("admin state=%v want held; body=%s", row["state"], adminRaw)
 	}
-	if row["lease_id"] != leaseID {
+	if row["lease_id"] != leaseRawID(leaseID) {
 		t.Fatalf("admin lease_id=%v want %s", row["lease_id"], leaseID)
 	}
 	if int64(row["expires_at"].(float64)) != l.ExpiresAt.Unix() {
@@ -81,7 +81,7 @@ func TestStatusHeldFieldsAdminVsAgent(t *testing.T) {
 
 	agentRaw := h.do(t, agentB, "GET", "/v1/status", nil, http.StatusOK)
 	rowB := statusResourceJSON(t, agentRaw, "mac1", "echo")
-	if rowB["state"] != statusStateHeld || rowB["lease_id"] != leaseID {
+	if rowB["state"] != statusStateHeld || rowB["lease_id"] != leaseRawID(leaseID) {
 		t.Fatalf("agent row=%v body=%s", rowB, agentRaw)
 	}
 	if _, ok := rowB["expires_at"]; !ok {
@@ -213,11 +213,11 @@ func TestStatusQuarantineReasonOnBootChange(t *testing.T) {
 			break
 		}
 	}
-	if reclaim.Type != proto.WSReclaim || reclaim.LeaseID != leaseID || reclaim.Reason != proto.ReclaimRestart {
+	if reclaim.Type != proto.WSReclaim || reclaim.LeaseID != leaseRawID(leaseID) || reclaim.Reason != proto.ReclaimRestart {
 		t.Fatalf("reclaim=%+v want restart %s", reclaim, leaseID)
 	}
 	n2.send(t, proto.WSMessage{
-		Type: proto.WSReclaimResult, Op: proto.ReclaimRestart, LeaseID: leaseID,
+		Type: proto.WSReclaimResult, Op: proto.ReclaimRestart, LeaseID: leaseRawID(leaseID),
 		Device: "mac1", Status: proto.ReclaimOK, ReclaimID: reclaim.ReclaimID,
 	})
 	waitFor(t, "desktop quarantined after restart", func() bool {
@@ -234,7 +234,7 @@ func TestStatusQuarantineReasonOnBootChange(t *testing.T) {
 	if !ok || since == 0 {
 		t.Fatalf("since=%v", row["since"])
 	}
-	if row["lease_id"] != leaseID {
+	if row["lease_id"] != leaseRawID(leaseID) {
 		t.Fatalf("lease_id=%v want %s", row["lease_id"], leaseID)
 	}
 	h.g.clock = lease.Frozen{T: time.Unix(int64(since)+100, 0)}

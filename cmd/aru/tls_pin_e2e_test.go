@@ -224,10 +224,10 @@ func TestE2EGatewayTLSPinHappyPath(t *testing.T) {
 	waitStatusTLS(t, gwURL, admin, pin2, "mac1", "online")
 
 	// API：申请（HTTPS + pin）。
-	leaseRaw := runCLI(t, aruBin, "lease", "acquire", "--device", "mac1", "--resource", "echo",
+	leaseRaw := runCLI(t, aruBin, "lease", "acquire", "--holder", "aru-test", "--device", "mac1", "--resource", "echo",
 		"--gateway", gwURL, "--token", agentOut.Token, "--gateway-pin", pin2)
 	var leaseOut struct {
-		LeaseID string `json:"lease_id"`
+		LeaseID string `json:"lease"`
 	}
 	if err := json.Unmarshal(leaseRaw, &leaseOut); err != nil || leaseOut.LeaseID == "" {
 		t.Fatal(err, string(leaseRaw))
@@ -264,7 +264,7 @@ func TestE2EGatewayTLSPinHappyPath(t *testing.T) {
 	}
 	dst := filepath.Join(t.TempDir(), "tls-down.bin")
 	runCLI(t, aruBin, "file", "get", putOut.FileID, "--out", dst,
-		"--gateway", gwURL, "--token", agentOut.Token, "--gateway-pin", pin2)
+		"--lease", leaseOut.LeaseID, "--gateway", gwURL, "--token", agentOut.Token, "--gateway-pin", pin2)
 	got, err := os.ReadFile(dst)
 	if err != nil {
 		t.Fatal(err)
@@ -290,7 +290,7 @@ func TestE2ETLSPinMismatchFourChannelsZeroRequests(t *testing.T) {
 	}
 
 	// 1) API。
-	out := runExpectFail(t, aruBin, "lease", "acquire", "--device", "d1", "--resource", "echo",
+	out := runExpectFail(t, aruBin, "lease", "acquire", "--holder", "aru-test", "--device", "d1", "--resource", "echo",
 		"--gateway", wrongURL, "--token", "tok", "--gateway-pin", pin)
 	mustContain(t, out, "GATEWAY_PIN_MISMATCH")
 
@@ -301,7 +301,7 @@ func TestE2ETLSPinMismatchFourChannelsZeroRequests(t *testing.T) {
 
 	// 3) 文件下载。
 	out = runExpectFail(t, aruBin, "file", "get", "fid", "--out", filepath.Join(t.TempDir(), "down.bin"),
-		"--gateway", wrongURL, "--token", "tok", "--gateway-pin", pin)
+		"--lease", "L1", "--gateway", wrongURL, "--token", "tok", "--gateway-pin", pin)
 	mustContain(t, out, "GATEWAY_PIN_MISMATCH")
 
 	// 4) 节点 WebSocket：pin 不匹配是配置性错误，进程直接失败退出（不进入
@@ -349,7 +349,7 @@ func TestE2ETLSPinRequiresHTTPSNoRequest(t *testing.T) {
 	plainURL := "http://" + ln.Addr().String()
 	pin := "sha256:" + strings.Repeat("ab", 32)
 
-	out := runExpectFail(t, aruBin, "lease", "acquire", "--device", "d1", "--resource", "echo",
+	out := runExpectFail(t, aruBin, "lease", "acquire", "--holder", "aru-test", "--device", "d1", "--resource", "echo",
 		"--gateway", plainURL, "--token", "tok", "--gateway-pin", pin)
 	mustContain(t, out, "GATEWAY_PIN_REQUIRES_HTTPS")
 
@@ -368,7 +368,7 @@ func TestE2ETLSPinRequiresHTTPSNoRequest(t *testing.T) {
 
 // TestE2ETLSPinInvalidFormat 非法 pin 在客户端本地即拒绝（GATEWAY_PIN_INVALID）。
 func TestE2ETLSPinInvalidFormat(t *testing.T) {
-	out := runExpectFail(t, aruBin, "lease", "acquire", "--device", "d1", "--resource", "echo",
+	out := runExpectFail(t, aruBin, "lease", "acquire", "--holder", "aru-test", "--device", "d1", "--resource", "echo",
 		"--gateway", "https://127.0.0.1:1", "--token", "tok", "--gateway-pin", "sha256:tooshort")
 	mustContain(t, out, "GATEWAY_PIN_INVALID")
 
