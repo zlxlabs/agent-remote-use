@@ -63,9 +63,14 @@ func startStatusFixtureGateway(t *testing.T) (string, *statusFixture) {
 	if _, err := db.Exec(`INSERT INTO resource_states(device, resource, state, updated_at) VALUES ('mac1','screen','available',?)`, now); err != nil {
 		t.Fatal(err)
 	}
-	// reason 带 <，让 escapeHTML 语义在逐字节对比中真正受检。
+	// reason 带 <，让 escapeHTML 语义在逐字节对比中真正受检；l-old 是
+	// 触发隔离的历史租约，带 holder_label（#236 隔离行 caused_by_holder 展示）。
 	if _, err := db.Exec(`INSERT INTO resource_states(device, resource, state, reason, since, lease_id, detail, updated_at)
 		VALUES ('mac2','desktop:agent-desktop','quarantined','lock <held>',?,'l-old','user session active',?)`, now, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO leases(id, device, holder_token_id, ttl_seconds, created_at, expires_at, holder_label) VALUES
+		('l-old','mac2','tok-agent',300,?,?,'beth-2')`, now-600, now-300); err != nil {
 		t.Fatal(err)
 	}
 	for _, l := range []struct {
@@ -166,12 +171,13 @@ func TestRenderStatusTable(t *testing.T) {
 		lines = append(lines, strings.TrimRight(line, " "))
 	}
 	// 列宽由 tabwriter 展开（fixture 内容固定，对齐形式固定）。
+	// 隔离行展示触发租约与持有者（#236）：caused by l-old holder=beth-2。
 	want := []string{
-		"DEVICE  STATUS            RESOURCE               STATE        HOLDER    LEASE",
-		"mac1    online            echo                   held         alice     4m0s",
+		"DEVICE  STATUS            RESOURCE               STATE                                                     HOLDER    LEASE",
+		"mac1    online            echo                   held                                                      alice     4m0s",
 		"                          screen                 available",
-		"mac2    version_mismatch  desktop:agent-desktop  quarantined",
-		"mac3    offline           gpu                    held         tok-gone  5m0s",
+		"mac2    version_mismatch  desktop:agent-desktop  quarantined (lock <held>, caused by l-old holder=beth-2)",
+		"mac3    offline           gpu                    held                                                      tok-gone  5m0s",
 		"mac4    offline",
 	}
 	if !reflect.DeepEqual(lines, want) {

@@ -481,15 +481,11 @@ echo '{"data":[{"id":"w1"}]}'
 	if out, err := exec.Command(aruBin, "lease", "acquire", "--holder", "aru-test", "--device", "mac1", "--desktop", "--gateway", gwURL, "--token", agent).CombinedOutput(); err == nil || !bytes.Contains(out, []byte("DEVICE_UNAVAILABLE")) {
 		t.Fatalf("desktop acquire with quarantined browser want DEVICE_UNAVAILABLE, err=%v output=%s", err, out)
 	}
-	// 与桌面/浏览器互斥无关的 exec 资源保持可用。
-	execLease := runCLI(t, aruBin, "lease", "acquire", "--holder", "aru-test", "--device", "mac1", "--resource", "exec", "--gateway", gwURL, "--token", agent)
-	var execOut struct {
-		LeaseID string `json:"lease"`
+	// exec 必须与桌面资源一起申请（#236）；浏览器隔离的互斥延续挡住桌面，
+	// exec 因此同样不可得。改坏互斥延续（隔离不再挡桌面）时本申请会成功，红。
+	if out, err := exec.Command(aruBin, "lease", "acquire", "--holder", "aru-test", "--device", "mac1", "--desktop", "--resource", "exec", "--gateway", gwURL, "--token", agent).CombinedOutput(); err == nil || !bytes.Contains(out, []byte("DEVICE_UNAVAILABLE")) {
+		t.Fatalf("exec+desktop acquire with quarantined browser want DEVICE_UNAVAILABLE, err=%v output=%s", err, out)
 	}
-	if err := json.Unmarshal(execLease, &execOut); err != nil {
-		t.Fatal(err, string(execLease))
-	}
-	runCLI(t, aruBin, "lease", "release", "--lease", execOut.LeaseID, "--gateway", gwURL, "--token", agent)
 	if err := os.WriteFile(extensionState, []byte("true"), 0o600); err != nil {
 		t.Fatal(err)
 	}

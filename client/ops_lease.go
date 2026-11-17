@@ -190,6 +190,23 @@ func init() {
 		},
 	})
 	Register(Op{
+		Name:    "lease.clear_quarantine",
+		Use:     "lease clear-quarantine",
+		Summary: "Clear quarantine caused by this lease (restart/expired only; revoked needs admin).",
+		Params: []Param{
+			{Name: "lease", Flag: "lease", Required: true, Schema: "string", Help: "lease handle (env ARU_LEASE)"},
+		},
+		Run: func(env *Env, args map[string]string) error {
+			body := map[string]any{"lease": args["lease"]}
+			var out map[string]any
+			c := &Client{Gateway: env.Gateway, Token: env.Token, Pin: env.Pin}
+			if err := c.Do("POST", "/v1/leases/clear-quarantine", body, &out); err != nil {
+				return err
+			}
+			return printJSON(env, out)
+		},
+	})
+	Register(Op{
 		Name:    "lease.get",
 		Use:     "lease get",
 		Summary: "Show the current state of a lease.",

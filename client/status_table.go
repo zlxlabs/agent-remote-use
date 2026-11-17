@@ -6,6 +6,8 @@ import (
 	"sort"
 	"text/tabwriter"
 	"time"
+
+	"github.com/zlxlabs/agent-remote-use/lease"
 )
 
 // clearScreenANSI 把光标移回左上角并清屏，仅 --watch 重绘用。
@@ -30,9 +32,10 @@ func statusRemaining(now, expires time.Time) string {
 
 // renderStatusTable 把 /v1/status 响应渲染成人可读表格，只在 CLI 且
 // stdout 是终端时调用。字段名以 gateway/routes_status.go 的实际响应为准：
-// devices[].{name,status,resources[].{resource,state,holder_user,
-// holder_token_id,expires_at}}。设备按名称排序；资源保持网关返回顺序
-// （网关已按资源名排序）。holder 优先显示用户名，无用户时回退 token id；
+// devices[].{name,status,resources[].{resource,state,reason,caused_by_lease,
+// caused_by_holder,holder_user,holder_token_id,expires_at}}。设备按名称排序；
+// 资源保持网关返回顺序（网关已按资源名排序）。holder 优先显示用户名，
+// 无用户时回退 token id；隔离行追加触发租约与持有者标签（#236）；
 // expires_at 是 Unix 秒（store.go 以 time.Unix(expires,0) 回读）。
 func renderStatusTable(w io.Writer, status map[string]any, now time.Time) error {
 	devices, _ := status["devices"].([]any)
@@ -58,6 +61,24 @@ func renderStatusTable(w io.Writer, status map[string]any, now time.Time) error 
 			if holder == "" {
 				holder = statusField(res, "holder_token_id")
 			}
+			state := statusField(res, "state")
+			// 隔离行标注触发租约与持有者（#236）：caused_by_lease 是历史租约，
+			// 不是「还有人占着」；旧租约无标签时省略 holder。
+			if state == lease.StateQuarantined {
+				detail := statusField(res, "reason")
+				if cl := statusField(res, "caused_by_lease"); cl != "" {
+					if detail != "" {
+						detail += ", "
+					}
+					detail += "caused by " + cl
+					if h := statusField(res, "caused_by_holder"); h != "" {
+						detail += " holder=" + h
+					}
+				}
+				if detail != "" {
+					state = state + " (" + detail + ")"
+				}
+			}
 			leaseCol := ""
 			if exp, ok := res["expires_at"].(float64); ok {
 				leaseCol = statusRemaining(now, time.Unix(int64(exp), 0))
@@ -68,7 +89,7 @@ func renderStatusTable(w io.Writer, status map[string]any, now time.Time) error 
 				rowName, rowStatus = name, deviceStatus
 			}
 			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", rowName, rowStatus,
-				statusField(res, "resource"), statusField(res, "state"), holder, leaseCol)
+				statusField(res, "resource"), state, holder, leaseCol)
 		}
 	}
 	return tw.Flush()
