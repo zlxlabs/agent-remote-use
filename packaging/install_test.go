@@ -15,6 +15,7 @@ func TestInstallScriptInstallsLockedAssetsAndIsIdempotent(t *testing.T) {
 	fixture := newInstallFixture(t, false, false)
 	binDir := filepath.Join(fixture.root, "install-bin")
 	home := filepath.Join(fixture.root, "home")
+	wantInstall := "install aru_0.4.0_darwin_arm64 agent-desktop"
 	for run := 0; run < 2; run++ {
 		output := runInstallScript(t, fixture, binDir, home)
 		lines := strings.Split(strings.TrimSpace(output), "\n")
@@ -23,7 +24,17 @@ func TestInstallScriptInstallsLockedAssetsAndIsIdempotent(t *testing.T) {
 		}
 		assertFileBytes(t, filepath.Join(binDir, "aru"), fixture.aruBytes)
 		assertFileBytes(t, filepath.Join(binDir, "agent-desktop"), fixture.desktopBytes)
-		assertFileBytes(t, filepath.Join(home, "signing-argv"), []byte("aru-signing.zsh\ninstall\naru_0.4.0_darwin_arm64\nagent-desktop\n"))
+		// 假 signer 的调用序列即发布边界证据：首装先 setup（恰好一次）再
+		// install；第二次运行只补 install，不重复 setup。
+		wantCalls := make([]string, 0, run+2)
+		wantCalls = append(wantCalls, "setup")
+		for i := 0; i <= run; i++ {
+			wantCalls = append(wantCalls, wantInstall)
+		}
+		assertSignerCalls(t, home, wantCalls)
+		t.Logf("run %d signer calls: %q", run, readSignerCalls(t, home))
+		assertFileBytes(t, filepath.Join(home, ".aru-signing", "bin", "aru-node"), fixture.aruBytes)
+		assertFileBytes(t, filepath.Join(home, ".aru-signing", "bin", "agent-desktop"), fixture.desktopBytes)
 		for _, name := range []string{"aru", "agent-desktop"} {
 			info, err := os.Stat(filepath.Join(binDir, name))
 			if err != nil {
@@ -34,6 +45,67 @@ func TestInstallScriptInstallsLockedAssetsAndIsIdempotent(t *testing.T) {
 			}
 		}
 	}
+}
+
+// 首装时签名 setup 失败必须 fail loud：安装脚本以 install-signing-setup-failed
+// 非零退出，install 不被调用，已有安装字节不变。
+func TestInstallScriptSetupFailureKeepsExistingInstall(t *testing.T) {
+	fixture := newInstallFixture(t, false, false)
+	binDir := filepath.Join(fixture.root, "install-bin")
+	home := filepath.Join(fixture.root, "home")
+	if err := os.MkdirAll(binDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	oldAru := []byte("previous aru installation")
+	oldDesktop := []byte("previous desktop installation")
+	if err := os.WriteFile(filepath.Join(binDir, "aru"), oldAru, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(binDir, "agent-desktop"), oldDesktop, 0755); err != nil {
+		t.Fatal(err)
+	}
+	output, err := runInstallScriptResultEnv(fixture, binDir, home, []string{"ARU_FAKE_SIGNER_SETUP_FAIL=1"})
+	if err == nil {
+		t.Fatalf("installer succeeded despite a failed signing setup; output: %q", output)
+	}
+	if !strings.Contains(output, "install-signing-setup-failed") {
+		t.Fatalf("missing setup-failure code in output %q", output)
+	}
+	assertFileBytes(t, filepath.Join(binDir, "aru"), oldAru)
+	assertFileBytes(t, filepath.Join(binDir, "agent-desktop"), oldDesktop)
+	assertSignerCalls(t, home, []string{"setup"})
+}
+
+// assertSignerCalls 断言假 signer 的完整调用序列（跨多次运行累积）。
+func assertSignerCalls(t *testing.T, home string, want []string) {
+	t.Helper()
+	got := readSignerCalls(t, home)
+	if len(got) != len(want) {
+		t.Fatalf("signer calls = %q, want %q", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("signer call %d = %q, want %q (full sequence %q)", i, got[i], want[i], got)
+		}
+	}
+}
+
+func readSignerCalls(t *testing.T, home string) []string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(home, "signing-argv.log"))
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	var calls []string
+	for _, line := range strings.Split(string(data), "\n") {
+		if line != "" {
+			calls = append(calls, line)
+		}
+	}
+	return calls
 }
 
 func TestInstallScriptChecksumFailuresPreserveExistingInstall(t *testing.T) {
@@ -212,7 +284,33 @@ func newInstallFixture(t *testing.T, badSums, badLockSum bool) installFixture {
 	}
 	writeExecutable(t, fakeBin, "uname", "#!/bin/sh\ncase \"$1\" in -s) printf '%s\\n' Darwin ;; -m) printf '%s\\n' arm64 ;; *) exit 1 ;; esac\n")
 	writeExecutable(t, fakeBin, "shasum", "#!/bin/sh\n[ \"$1\" = -a ] && [ \"$2\" = 256 ] || exit 2\nexec sha256sum \"$3\"\n")
-	writeExecutable(t, fakeBin, "zsh", "#!/bin/sh\n[ \"$2\" = install ] && [ \"$(basename \"$1\")\" = aru-signing.zsh ] || exit 2\nmkdir -p \"$HOME\"\nprintf '%s\\n' \"$(basename \"$1\")\" \"$2\" \"$(basename \"$3\")\" \"$(basename \"$4\")\" > \"$HOME/signing-argv\"\nmkdir -p \"$HOME/.aru-signing/bin\"\ncp \"$3\" \"$HOME/.aru-signing/bin/aru-node\"\ncp \"$4\" \"$HOME/.aru-signing/bin/agent-desktop\"\n")
+	writeExecutable(t, fakeBin, "zsh", `#!/bin/sh
+mkdir -p "$HOME"
+log="$HOME/signing-argv.log"
+if [ "$2" = setup ]; then
+  printf '%s\n' "setup" >> "$log"
+  if [ "$ARU_FAKE_SIGNER_SETUP_FAIL" = "1" ]; then
+    printf '%s\n' 'error: fake signing setup failure' >&2
+    exit 1
+  fi
+  mkdir -p "$HOME/.aru-signing"
+  printf 'fixture-pass\n' > "$HOME/.aru-signing/keychain.pass"
+  : > "$HOME/.aru-signing/signing.keychain-db"
+  exit 0
+fi
+if [ "$2" = install ] && [ "$(basename "$1")" = aru-signing.zsh ]; then
+  printf '%s\n' "install $(basename "$3") $(basename "$4")" >> "$log"
+  [ -f "$HOME/.aru-signing/keychain.pass" ] && [ -f "$HOME/.aru-signing/signing.keychain-db" ] || {
+    printf '%s\n' 'error: run setup first' >&2
+    exit 1
+  }
+  mkdir -p "$HOME/.aru-signing/bin"
+  cp "$3" "$HOME/.aru-signing/bin/aru-node"
+  cp "$4" "$HOME/.aru-signing/bin/agent-desktop"
+  exit 0
+fi
+exit 2
+`)
 	return installFixture{
 		root: root, releaseURL: "file://" + filepath.ToSlash(release),
 		aruBytes: aruBytes, desktopBytes: desktopBytes, fakeBin: fakeBin,
@@ -229,6 +327,10 @@ func runInstallScript(t *testing.T, fixture installFixture, binDir, home string)
 }
 
 func runInstallScriptResult(fixture installFixture, binDir, home string) (string, error) {
+	return runInstallScriptResultEnv(fixture, binDir, home, nil)
+}
+
+func runInstallScriptResultEnv(fixture installFixture, binDir, home string, extraEnv []string) (string, error) {
 	path := fixture.fakeBin + string(os.PathListSeparator) + os.Getenv("PATH")
 	cmd := exec.Command("sh", "install.sh")
 	cmd.Env = withEnv(os.Environ(), map[string]string{
@@ -237,6 +339,9 @@ func runInstallScriptResult(fixture installFixture, binDir, home string) (string
 		"HOME":            home,
 		"PATH":            path,
 	})
+	for _, item := range extraEnv {
+		cmd.Env = append(cmd.Env, item)
+	}
 	output, err := cmd.CombinedOutput()
 	return string(output), err
 }
