@@ -316,6 +316,7 @@ func TestInstallPowerShellContract(t *testing.T) {
 	}
 	text := string(script)
 	for _, required := range []string{
+		"$ProgressPreference = 'SilentlyContinue'",
 		"Get-FileHash -LiteralPath $Path -Algorithm SHA256",
 		"Join-Path ([System.IO.Path]::GetTempPath())",
 		"Invoke-WebRequest",
