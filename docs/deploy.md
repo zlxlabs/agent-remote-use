@@ -92,9 +92,12 @@ sudoedit /etc/aru/gateway.env
 `/etc/aru/gateway.env` contains only the values you actually use, no defaults:
 `ARU_DATA_DIR=/var/lib/aru`; on an overlay set `ARU_LISTEN` to `<gateway-ip>:8080`, or
 to `127.0.0.1:8080` behind a TLS reverse proxy. Never let the gateway bind a public
-address directly. Then install the template and initialize the gateway; initialization
-writes `admin.token` (mode `0600`) into the data directory, and the shown-once
-plaintext token must be stored safely:
+address directly. Optionally set `ARU_ALERT_WEBHOOK_URL` to the full HTTPS URL of an
+Enterprise WeChat group bot in this file; treat it as a secret and do not commit it.
+When configured, quarantine alerts start after 15 minutes and repeat hourly; check the
+channel with `aru admin alert test`. Then install the template and initialize the
+gateway; initialization writes `admin.token` (mode `0600`) into the data directory,
+and the shown-once plaintext token must be stored safely:
 
 ```sh
 sudo install -o root -g root -m 0644 aru-gateway.service /etc/systemd/system/aru-gateway.service
