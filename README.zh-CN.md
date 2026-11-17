@@ -210,6 +210,8 @@ Tailscale 地址。网关以内置生成的 TLS 身份提供 HTTPS，只监听�
    粘贴邀请串后按回车——终端下 `aru join` 会提示并读取一行（管道输入也可用），
    邀请串从 stdin 读取，秘密不进 argv 与 shell 历史。join 先核对网关证书指纹，注册设备，
    然后安装常驻节点服务（macOS LaunchAgent / Windows 计划任务 / Linux systemd user）。
+   旧手工部署设备重新运行 `aru join` 会替换现有服务：macOS LaunchAgent
+   `com.zlxlabs.aru-node` 或 Windows 计划任务 `aru-node`；这是迁移路径，旧节点令牌文件不会被删除。
    服务定义只含文件路径——不含令牌、网关地址与 pin。
 
 4. **控制端：批准设备。** `aru pair` 显示设备名、平台与请求资源，并说明授权的含义：
