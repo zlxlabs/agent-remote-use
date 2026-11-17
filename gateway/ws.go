@@ -195,15 +195,15 @@ func (g *Gateway) handleWS(w http.ResponseWriter, r *http.Request) {
 	// reconcileOnHello 只走库、不取 g.mu，必须留在本锁内：放锁后再对账
 	// 会让已换发令牌的新 hello 先登记，旧连接仍能按旧 boot_id 标待回收。
 	g.reconcileOnHello(id.device, hello.BootID)
-	if err := g.setDeviceStatus(id.device, proto.DeviceOnline, hello.ProtocolVersion, hello.BootID); err != nil {
-		g.mu.Unlock()
-		proto.Log("-", "-", id.device, "status: "+err.Error())
-		return
-	}
 	if err := g.markPairingConsumed(id.tokenID, id.device); err != nil {
 		g.mu.Unlock()
 		proto.Log("-", "-", id.device, "pairing consume: "+err.Error())
 		_ = conn.Close(websocket.StatusInternalError, "pairing consume failed")
+		return
+	}
+	if err := g.setDeviceStatus(id.device, proto.DeviceOnline, hello.ProtocolVersion, hello.BootID); err != nil {
+		g.mu.Unlock()
+		proto.Log("-", "-", id.device, "status: "+err.Error())
 		return
 	}
 	old := g.conns[id.device]
