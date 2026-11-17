@@ -118,6 +118,35 @@ func TestPairingApproveConflictReturnsHTTP409(t *testing.T) {
 	}
 }
 
+func TestPairingReplaceCreateAndRedeemValidation(t *testing.T) {
+	h := startGateway(t)
+	agentID, _ := createAgentID(t, h)
+	h.addDevice(t, "replace-target")
+	created := h.do(t, h.admin, http.MethodPost, "/v1/admin/pairings", map[string]any{
+		"grant_token_id": agentID, "replace_device": "replace-target",
+	}, http.StatusOK)
+	var cr struct {
+		PairingID string `json:"pairing_id"`
+		Secret    string `json:"secret"`
+	}
+	if err := json.Unmarshal(created, &cr); err != nil || cr.PairingID == "" || cr.Secret == "" {
+		t.Fatalf("create response=%s err=%v", created, err)
+	}
+	wrong := pairPOSTStatus(t, h, "/v1/pair/redeem", map[string]any{
+		"pairing_id": cr.PairingID, "secret": cr.Secret, "session_key": "replace-session",
+		"device_name": "other-name", "platform": "linux", "offered_resources": []string{"echo"},
+	}, http.StatusBadRequest)
+	if !bytes.Contains(wrong, []byte(proto.BAD_REQUEST)) || !bytes.Contains(wrong, []byte("device_name must equal replace_device")) {
+		t.Fatalf("mismatched redeem=%s", wrong)
+	}
+	missing := h.do(t, h.admin, http.MethodPost, "/v1/admin/pairings", map[string]any{
+		"grant_token_id": agentID, "replace_device": "absent-device",
+	}, http.StatusBadRequest)
+	if !bytes.Contains(missing, []byte(proto.BAD_REQUEST)) || !bytes.Contains(missing, []byte("replace_device not found")) {
+		t.Fatalf("missing replace device=%s", missing)
+	}
+}
+
 func TestTokenGrantRouteAppendsAndRejectsWildcard(t *testing.T) {
 	h := startGateway(t)
 	agentID, _ := createAgentID(t, h)
