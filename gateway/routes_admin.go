@@ -15,6 +15,7 @@ func adminRoutes() []route {
 	return []route{
 		{method: "POST", path: "/v1/admin/tokens", kinds: adminOnly, fn: handleTokenCreate},
 		{method: "GET", path: "/v1/admin/tokens", kinds: adminOnly, fn: handleTokenList},
+		{method: "GET", path: "/v1/admin/calls", kinds: adminOnly, fn: handleAdminCallsList},
 		{method: "POST", path: "/v1/admin/tokens/revoke", kinds: adminOnly, fn: handleTokenRevoke},
 		{method: "POST", path: "/v1/admin/tokens/grant", kinds: adminOnly, fn: handleTokenGrant},
 		{method: "POST", path: "/v1/admin/devices", kinds: adminOnly, fn: handleDeviceAdd},
