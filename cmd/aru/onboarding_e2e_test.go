@@ -95,9 +95,6 @@ func TestE2EOnboardingUpPairJoinNodeRunEcho(t *testing.T) {
 	if _, err := pair.stdinWrite([]byte("y\n")); err != nil {
 		t.Fatalf("send PTY approval: %v", err)
 	}
-	if err := pair.waitDone(20 * time.Second); err != nil {
-		t.Fatalf("pair exited: %v\n%s", err, pair.output())
-	}
 	if err := join.waitDone(30 * time.Second); err != nil {
 		t.Fatalf("join exited: %v\n%s", err, join.output())
 	}
@@ -148,10 +145,21 @@ func TestE2EOnboardingUpPairJoinNodeRunEcho(t *testing.T) {
 	nodeCtx, nodeCancel := context.WithTimeout(context.Background(), 60*time.Second)
 	t.Cleanup(nodeCancel)
 	nodeArgs := append([]string(nil), fields[1:]...)
+	nodeArgs = append(nodeArgs, "--token", nodeToken)
 	nodeCmd := exec.CommandContext(nodeCtx, aruBin, nodeArgs...)
 	nodeCmd.Env = deviceEnv
 	node := startOnboardingProcess(t, nodeCmd)
 	node.waitLine(t, "connected boot_id=", 30*time.Second)
+	if err := pair.waitDone(20 * time.Second); err != nil {
+		t.Fatalf("pair exited: %v\n%s", err, pair.output())
+	}
+	pairOutput := pair.output()
+	approvedAt := strings.Index(pairOutput, "已批准设备 onboarding-e2e-device。")
+	connectedAt := strings.Index(pairOutput, "节点已连接：onboarding-e2e-device")
+	nextAt := strings.Index(pairOutput, "下一步：aru doctor --device onboarding-e2e-device --test")
+	if approvedAt < 0 || connectedAt <= approvedAt || nextAt <= connectedAt {
+		t.Fatalf("pair output must report approval, connection and next step in order:\n%s", pairOutput)
+	}
 
 	pairings := runOnboardingCommand(t, controlEnv, "admin", "pairing", "list", "--gateway", config.Gateway,
 		"--gateway-pin", config.GatewayPin, "--token", strings.TrimSpace(readOnboardingFile(t, filepath.Join(controlData, "admin.token"))))
