@@ -23,12 +23,14 @@ func (n *Node) maybeStartPermissionGuide(ctx context.Context) {
 		return
 	}
 	go runPermissionGuide(ctx, permissionGuideDeps{
-		dataDir:  n.cfg.DataDir,
-		run:      func(argv []string) ([]byte, int, error) { return execPermissionCmd(ctx, bin, argv) },
-		now:      n.now,
-		sleep:    time.Sleep,
-		interval: permissionGuidePollInterval,
-		deadline: permissionGuidePollDeadline,
-		log:      func(msg string) { proto.Log("-", "-", n.cfg.Device, msg) },
+		dataDir:    n.cfg.DataDir,
+		run:        func(argv []string) ([]byte, int, error) { return execPermissionCmd(ctx, bin, argv) },
+		open:       func(argv []string) (int, error) { return execOpenCmd(ctx, argv) },
+		executable: resolveNodeExecutable,
+		now:        n.now,
+		sleep:      time.Sleep,
+		interval:   permissionGuidePollInterval,
+		deadline:   permissionGuidePollDeadline,
+		log:        func(msg string) { proto.Log("-", "-", n.cfg.Device, msg) },
 	})
 }

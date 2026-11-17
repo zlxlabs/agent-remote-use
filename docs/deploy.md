@@ -327,14 +327,15 @@ current user's logged-in desktop session:
 ```sh
 launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.zlxlabs.aru-node.plist"
 zsh aru-signing.zsh request   # first prompt: Accessibility
-# after granting Accessibility and Screen Recording to aru-node and agent-desktop in System Settings, run it again (second prompt: Screen Recording)
+# after granting Accessibility and Screen Recording to aru-node in System Settings, run it again (second prompt: Screen Recording)
 zsh aru-signing.zsh request
 ```
 
 The LaunchAgent must start `aru-node.zsh`, and the script `exec`s `aru node`; after the
 `exec`, the TCC responsible process is `aru-node`. Do not invoke
 `aru node request-permissions` from a terminal — the terminal becomes the responsible
-process. The two grant targets are `aru-node` and `agent-desktop`. You can run
+process. The grant target is `aru-node` itself — the TCC responsible process;
+`agent-desktop` runs as its subprocess and inherits the grant. You can run
 `aru doctor` in the same desktop login session to help diagnose; `aru node doctor` remains
 available for a direct node check. Permission checks run over SSH do not count. If you need command execution, add `ARU_ALLOW_EXEC`=`1` to
 the plist's `EnvironmentVariables`; it is off by default.
@@ -1017,7 +1018,8 @@ status, creation time, holder user, and parameter hash, not parameter values or 
   Session 0. On macOS, permission checks must go through the LaunchAgent path.
 - `version_mismatch`: gateway, nodes, and clients must all be on the same Release;
   never replace just one end.
-- `permission_missing` (Mac): grant to the current `aru-node` and `agent-desktop`.
+- `permission_missing` (Mac): grant to the current `aru-node` (agent-desktop as
+  its subprocess inherits the grant).
   A toggle that shows enabled may still be ineffective — grants are bound to the
   signing identity, and an ad-hoc re-sign invalidates them. `ax_error=-25211` means the
   grant does not match the current program: sign first, then grant, or delete the old
