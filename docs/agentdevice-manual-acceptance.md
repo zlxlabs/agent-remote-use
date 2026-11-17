@@ -51,6 +51,8 @@ aru lease release --lease <上面的租约>
 
 ## 6. 隔离路径：本 session claim 残留 → quarantined → clear 恢复
 
+本节复现使用 `ios-sim`：它没有无 App 接管录制，claim 残留仍应隔离。`android-phone` 在首次 plain close 后两个视图仍见本 session claim 时会按 0.21.37 真机录制尝试一次同 session 无 App `open`、plain close 和复核；接管成功则不隔离，接管失败或复核仍残留才隔离。`android-emu` 同样没有接管录制，保持残留即隔离。
+
 杀 daemon 制造 stale claim 在 agent-device 0.21.37 上**不可复现隔离**：release 时节点的 close 是死 daemon 后第一条 CLI，上游 acquire-reconcile 会把 owner-process-dead 的 claim 直接删除，回收成功、资源不隔离（与录制 50→52 的形状不一致，推测录制时 runner 进程仍存活导致 reconcile 被保留）。可复现的方法是制造 owner-process-reused 形状的 claim（真实 claim 打底只改 ownerPid）：
 
 ```sh
@@ -231,7 +233,7 @@ aru lease release --lease "$LEASE"
 
 ## 白名单（android-phone）
 
-前台规则同「安卓真手机验收路径」。`allowed_apps: ["*"]` 时合法但不存在的包名应落到上游「App 不存在」；非法包名由适配器拒绝。失败的 `open` 仍可能留下 live claim：release 后若资源 quarantined（`agentdevice-cleanup-claim-remains`），互斥会挡住 `desktop:cua,exec`；按第 6 节先删 claim 文件再 `aru admin device clear`。
+前台规则同「安卓真手机验收路径」。`allowed_apps: ["*"]` 时合法但不存在的包名应落到上游「App 不存在」；非法包名由适配器拒绝。失败的 `open` 仍可能留下本 daemon 的 live claim。release 清理先 plain close 并核验两个视图；若 claim 仍在，会按 agent-device 0.21.37 真机录制用同 session 无 App `open` 接管，再 plain close、复核两个视图。接管失败（例如另一 daemon 已持有设备）或复核仍残留时资源仍会 quarantined，互斥可能挡住 `desktop:cua,exec`；此时按第 6 节先清理 claim 再 `aru admin device clear`。ios-sim 与 android-emu 没有无 App 接管录制，残留时仍直接隔离。
 
 ```sh
 aru lease acquire --device <mac-node> --resource android-phone --ttl 10m
