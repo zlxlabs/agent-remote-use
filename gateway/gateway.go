@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"context"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
@@ -93,6 +94,13 @@ type Gateway struct {
 	heartStop chan struct{}
 	sweepStop chan struct{}
 
+	alertStop   chan struct{}
+	alertDone   chan struct{}
+	alertCancel context.CancelFunc
+	alertMu     sync.Mutex
+	alerted     map[alertKey]alertedResource
+	alertURL    string
+
 	// leaseSeqs 是每设备会话内单调递增的租约更新序号（hello 时清零，
 	// 节点新会话 resetLeases 同步清零）；callTimeout 是服务端调用超时
 	// （调用语义默认 60 秒，ARU_CALL_TIMEOUT 秒可覆盖，供部署与 e2e 调整）。
@@ -146,6 +154,11 @@ func Open(dataDir string, clock lease.Clock) (*Gateway, error) {
 		_ = db.Close()
 		return nil, err
 	}
+	alertURL, err := alertWebhookFromEnv()
+	if err != nil {
+		_ = db.Close()
+		return nil, err
+	}
 	g := &Gateway{
 		db:               db,
 		clock:            clock,
@@ -159,6 +172,8 @@ func Open(dataDir string, clock lease.Clock) (*Gateway, error) {
 		leaseSeqs:        make(map[string]int64),
 		callTimeout:      callTimeout,
 		readiness:        readinessGate{seq: make(map[string]int64), boot: make(map[string]string)},
+		alertURL:         alertURL,
+		alerted:          make(map[alertKey]alertedResource),
 	}
 	// 审计密钥必须在服务可用前就绪（第一个调用就可能打码 secret）。
 	if err := g.ensureAuditKey(); err != nil {
@@ -169,10 +184,16 @@ func Open(dataDir string, clock lease.Clock) (*Gateway, error) {
 	g.recoverLeases()
 	g.startHeartbeat()
 	g.startSweeper()
+	if g.alertURL == "" {
+		proto.Log("-", "-", "-", "alert-disabled")
+	} else {
+		g.startAlertScanner()
+	}
 	return g, nil
 }
 
 func (g *Gateway) Close() error {
+	g.stopAlertScanner()
 	g.stopSweeper()
 	g.stopHeartbeat()
 	if g.db == nil {

@@ -15,6 +15,7 @@ import (
 
 func TestOpsTable(t *testing.T) {
 	want := []string{
+		"admin.alert.test",
 		"admin.token.create",
 		"admin.token.list",
 		"admin.token.revoke",
@@ -48,6 +49,28 @@ func TestOpsTable(t *testing.T) {
 		if !got[name] {
 			t.Fatalf("missing op %s", name)
 		}
+	}
+}
+
+func TestAdminAlertTestOperationCallsEndpoint(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/v1/admin/alert/test" {
+			t.Errorf("request=%s %s", r.Method, r.URL.Path)
+		}
+		if got := r.Header.Get("Authorization"); got != "Bearer admin-token" {
+			t.Errorf("authorization=%q", got)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer server.Close()
+	op := mustOp(t, "admin.alert.test")
+	var stdout bytes.Buffer
+	if err := op.Run(&Env{Gateway: server.URL, Token: "admin-token", Stdout: &stdout}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if stdout.String() != "{\"ok\":true}\n" {
+		t.Fatalf("stdout=%q", stdout.String())
 	}
 }
 
