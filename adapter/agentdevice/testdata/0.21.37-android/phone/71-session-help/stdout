@@ -1,0 +1,7 @@
+Usage:
+  agent-device session list | session state-dir | session save-script [path] [--force]
+
+List active sessions, print the effective daemon state directory, or publish an armed open-to-destination script without closing its session
+
+Command flags:
+  --force, --overwrite  Force replacement of existing state (connect: replace an active connection; --save-script: overwrite an existing target instead of refusing)
