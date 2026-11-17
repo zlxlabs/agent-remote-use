@@ -26,6 +26,7 @@ var mcpCLIOnlyOps = map[string]bool{
 	"admin.token.list":      true,
 	"admin.token.grant":     true,
 	"admin.token.revoke":    true,
+	"admin.audit.list":      true,
 	"admin.pairing.create":  true,
 	"admin.pairing.list":    true,
 	"admin.pairing.approve": true,
