@@ -88,7 +88,8 @@ func TestE2ENodeRunConfigAllowExecControlsAdapter(t *testing.T) {
 	const enabledDevice = "config-exec-enabled"
 	const disabledDevice = "config-exec-disabled"
 	agentRaw := runCLI(t, aruBin, "admin", "token", "create", "--kind", "agent", "--user", "u-config",
-		"--resources", enabledDevice+":exec,"+disabledDevice+":exec", "--gateway", gwURL, "--token", admin, "--gateway-pin", pin)
+		"--resources", enabledDevice+":exec,"+disabledDevice+":exec", "--capabilities", "exec",
+		"--gateway", gwURL, "--token", admin, "--gateway-pin", pin)
 	var agentOut struct {
 		Token string `json:"token"`
 	}
