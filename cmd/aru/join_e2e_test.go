@@ -83,10 +83,12 @@ func startGatewayTLSCaptured(t *testing.T, dir string) (gwURL, pin string, logs 
 	}
 }
 
-// joinProc 是在跑的 `aru join` 子进程：stdout/stderr 逐行累积，供等待
-// 进度行与断言秘密不外泄。退出用 close(exited) 广播 + exitErr 字段存值：
-// done channel 只能被收一次，waitLine 与 waitExit 两个观察者会互相抢走
-// 退出通知（实测竞态：waitLine 拿走值后 waitExit 15 秒等不到）。
+// joinProc 是在跑的 `aru join` 子进程：stdout/stderr 由 exec 的拷贝
+// goroutine 直接写入加锁 buffer（cmd.Stdout 设为 writer 时，cmd.Wait 等
+// 拷贝完成后才返回，输出不会因管道早关而残缺，#181）。退出用 close(exited)
+// 广播 + exitErr 字段存值：done channel 只能被收一次，waitLine 与 waitExit
+// 两个观察者会互相抢走退出通知（实测竞态：waitLine 拿走值后 waitExit 15
+// 秒等不到）。
 type joinProc struct {
 	cmd     *exec.Cmd
 	mu      sync.Mutex
@@ -95,33 +97,35 @@ type joinProc struct {
 	exitErr error
 }
 
+// lockedJoinWriter 把子进程输出直接写进 joinProc 的加锁 buffer；exec 的
+// 拷贝 goroutine 是它唯一的调用方。
+type lockedJoinWriter struct{ p *joinProc }
+
+func (w lockedJoinWriter) Write(b []byte) (int, error) {
+	w.p.mu.Lock()
+	defer w.p.mu.Unlock()
+	return w.p.out.Write(b)
+}
+
 func startJoin(t *testing.T, invite string, args ...string) *joinProc {
 	t.Helper()
 	cmd := exec.Command(aruBin, append([]string{"join"}, args...)...)
 	cmd.Stdin = strings.NewReader(invite + "\n")
 	jp := &joinProc{cmd: cmd, exited: make(chan struct{})}
-	r, w := io.Pipe()
+	w := lockedJoinWriter{p: jp}
 	cmd.Stdout = w
 	cmd.Stderr = w
-	go func() {
-		sc := bufio.NewScanner(r)
-		sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
-		for sc.Scan() {
-			jp.mu.Lock()
-			jp.out.WriteString(sc.Text() + "\n")
-			jp.mu.Unlock()
-		}
-	}()
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
 	go func() {
+		// cmd.Wait 等 exec 内部的 stdout/stderr 拷贝完成后才返回：
+		// 返回时输出已全部落进 jp.out，不会丢尾部行（#181）。
 		err := cmd.Wait()
 		jp.mu.Lock()
 		jp.exitErr = err
 		jp.mu.Unlock()
 		close(jp.exited)
-		_ = w.Close()
 	}()
 	t.Cleanup(func() {
 		if jp.cmd.Process != nil {
@@ -313,6 +317,18 @@ func TestE2EJoinHappyPathEcho(t *testing.T) {
 
 	// 网关侧实际收到的请求：恰一次成功 redeem、恰一次签发 collect；
 	// stdout/stderr 不出现邀请串秘密与节点令牌。
+	// join 退出时 collect 行已写入网关 stdout，但拷贝进测试缓冲是异步
+	// 的（#181 曾拿到残缺日志）：轮询等目标行出现再计数，不靠固定 sleep。
+	gwDeadline := time.Now().Add(15 * time.Second)
+	for {
+		if strings.Contains(logs(), "pairing collect pairing_id="+pairingID) {
+			break
+		}
+		if time.Now().After(gwDeadline) {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 	gwLogs := logs()
 	if got := strings.Count(gwLogs, "pairing redeemed pairing_id="+pairingID); got != 1 {
 		t.Fatalf("gateway redeem count = %d, want 1\n%s", got, gwLogs)
