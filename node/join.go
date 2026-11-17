@@ -256,8 +256,9 @@ func waitDesktopPermissions(d permissionWaitDeps) {
 }
 
 // renderPermissionProgress 把状态文件渲染成逐项进度文本：必授权项标
-// 已授权/待授权，automation 只展示。文件缺某项按 unknown 显示（与
-// fail closed 判定一致）。
+// 已授权/待授权，automation 只展示，缺项按 unknown（与 fail closed 一致）。
+// 有必授权项待授权且 grant_target 非空（#237）时追加一行告知授权对象——
+// agent-desktop 是子进程，TCC 归属 aru 本体；就绪或旧文件（空 target）不打印。
 func renderPermissionProgress(f permissionFile) string {
 	var b strings.Builder
 	b.WriteString("桌面授权进度：\n")
@@ -281,6 +282,10 @@ func renderPermissionProgress(f permissionFile) string {
 			b.WriteString("（仅展示，不阻塞）")
 		}
 		b.WriteString("\n")
+	}
+	if !permissionReady(f.Items) && f.GrantTarget != "" {
+		b.WriteString("请在「系统设置 → 隐私与安全性」的对应列表中打开 " + f.GrantTarget +
+			"（授权对象是 aru，不是 agent-desktop）\n")
 	}
 	return b.String()
 }

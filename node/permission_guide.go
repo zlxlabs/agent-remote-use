@@ -11,13 +11,14 @@ import (
 	"time"
 )
 
-// Mac 授权引导（#144 M2c）：LaunchAgent 启动的节点自己检测 agent-desktop
-// 的 TCC 授权状态、发起一次 --request、打开一次 --guide 设置页，然后按间隔
-// 轮询，把逐项状态写入 <data-dir>/permissions.json；aru join 只读该文件展示
-// 进度。判定只认 `permissions` stdout JSON 的 data.<item>.state——顶层 ok
-// 为 true 不代表已授权；某项就绪当且仅当 state == "granted"，denied /
-// unknown / 缺字段 / 未知值一律未就绪（fail closed）。每次进程启动至多一次
-// --request 与一次 --guide，不循环弹窗。
+// Mac 授权引导（#144 M2c；#237 改为以 aru 本体为授权对象）：LaunchAgent 启动
+// 的节点自己检测 agent-desktop 的 TCC 授权状态、发起一次 --request（弹出的
+// 系统框归属 TCC 负责进程 aru），对首次检测未授予的必授权项各打开一次系统
+// 设置页，然后按间隔轮询，把逐项状态与授权对象（grant_target = aru 本体路径）
+// 写入 <data-dir>/permissions.json；aru join 只读该文件展示进度。判定只认
+// `permissions` stdout JSON 的 data.<item>.state——某项就绪当且仅当
+// state == "granted"，其余一律未就绪（fail closed）。至多一次 --request、
+// 每个未授予项至多一次 open，不循环弹窗。
 const (
 	permissionStateFilename     = "permissions.json"
 	permissionGuidePollInterval = 2 * time.Second
@@ -28,13 +29,23 @@ const (
 // permissionRequiredItems 必须全部 granted 才算就绪；automation 只展示不阻塞。
 var permissionRequiredItems = []string{"accessibility", "screen_recording"}
 
-// permissionFile 是 permissions.json 的落盘形状：节点写，join 读。
+// permissionFile 是 permissions.json 的落盘形状：节点写，join 与 doctor 读。
 type permissionFile struct {
-	Items     map[string]string `json:"items"`
-	CheckedAt time.Time         `json:"checked_at"`
-	Requested bool              `json:"requested"`
-	Guided    bool              `json:"guided"`
-	Ready     bool              `json:"ready"`
+	Items       map[string]string `json:"items"`
+	CheckedAt   time.Time         `json:"checked_at"`
+	Requested   bool              `json:"requested"`
+	Guided      bool              `json:"guided"`
+	GrantTarget string            `json:"grant_target"`
+	Ready       bool              `json:"ready"`
+}
+
+// openSettingsBin 与 permissionSettingsURL 是 open 引导的固定形状（#237）：
+// URL 键必须覆盖 permissionRequiredItems 的全部字面量（引导序列测试锁定）。
+const openSettingsBin = "/usr/bin/open"
+
+var permissionSettingsURL = map[string]string{
+	"accessibility":    "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
+	"screen_recording": "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture",
 }
 
 // parsePermissionStates 从 agent-desktop permissions 的 stdout 解析各项状态；
@@ -80,20 +91,29 @@ func shouldRunPermissionGuide(goos, desktopBin, dataDir string, session func() (
 // permissionGuideDeps 是引导循环的全部外部依赖：执行器、时钟与日志都可注入，
 // 测试不靠 sleep，也不碰真实 agent-desktop。
 type permissionGuideDeps struct {
-	dataDir  string
-	run      func(argv []string) ([]byte, int, error)
-	now      func() time.Time
-	sleep    func(time.Duration)
-	interval time.Duration
-	deadline time.Duration
-	log      func(msg string)
+	dataDir string
+	run     func(argv []string) ([]byte, int, error)
+	// open 执行 open 设置页命令（argv[0] = openSettingsBin），executable 解析
+	// 节点本体路径写入 grant_target，失败即停止引导；均与 run 同为注入依赖。
+	open       func(argv []string) (int, error)
+	executable func() (string, error)
+	now        func() time.Time
+	sleep      func(time.Duration)
+	interval   time.Duration
+	deadline   time.Duration
+	log        func(msg string)
 }
 
-// runPermissionGuide 执行引导序列：检测 → 未就绪则一次 --request、一次
-// --guide → 按间隔轮询检测，就绪或截止即停。每次检测后原子重写状态文件。
-// 检测执行失败或输出不可解析时停止引导（记日志，不重试、不上抛——引导是
-// 辅助路径，节点照常上线，doctor 负责把状态报给人）。
+// runPermissionGuide 执行引导序列：解析节点本体路径（失败即停）→ 检测 →
+// 未就绪则一次 --request、对未授予必授权项各打开一次设置页 → 按间隔轮询至
+// 就绪或截止。检测失败或输出不可解析时停止引导（记日志，不重试、不上抛——
+// 引导是辅助路径，节点照常上线，doctor 负责把状态报给人）。
 func runPermissionGuide(ctx context.Context, d permissionGuideDeps) {
+	target, err := d.executable()
+	if err != nil {
+		d.log(fmt.Sprintf("permission-guide-executable-unresolved err=%v; permission guide stopped", err))
+		return
+	}
 	requested, guided := false, false
 	deadline := d.now().Add(d.deadline)
 	path := filepath.Join(d.dataDir, permissionStateFilename)
@@ -110,11 +130,12 @@ func runPermissionGuide(ctx context.Context, d permissionGuideDeps) {
 		}
 		ready := permissionReady(states)
 		if err := writePermissionFile(path, permissionFile{
-			Items:     states,
-			CheckedAt: d.now(),
-			Requested: requested,
-			Guided:    guided,
-			Ready:     ready,
+			Items:       states,
+			CheckedAt:   d.now(),
+			Requested:   requested,
+			Guided:      guided,
+			GrantTarget: target,
+			Ready:       ready,
 		}); err != nil {
 			d.log("permission-state-write-failed " + err.Error())
 			return
@@ -123,8 +144,10 @@ func runPermissionGuide(ctx context.Context, d permissionGuideDeps) {
 			d.log("permission-ready")
 			return
 		}
-		// --request / --guide 的输出与退出码不解析，只记录是否执行与结果；
-		// 各至多一次，失败也继续轮询（轮询本身会暴露工具是否可用）。
+		// --request 的输出与退出码不解析，至多一次，失败也继续轮询。#237：
+		// 不再调用上游 --guide——它引导用户把 agent-desktop 拖进隐私列表，
+		// 而 TCC 按负责进程把授权归给 aru 本体，照做权限永远不就绪；改为对
+		// 首次检测未授予的必授权项各打开一次设置页，退出码只记日志不重试。
 		if !requested {
 			requested = true
 			reqOut, reqRC, reqErr := d.run([]string{"permissions", "--request"})
@@ -132,8 +155,13 @@ func runPermissionGuide(ctx context.Context, d permissionGuideDeps) {
 		}
 		if !guided {
 			guided = true
-			_, gRC, gErr := d.run([]string{"permissions", "--guide"})
-			d.log(fmt.Sprintf("permission-guide rc=%d err=%v", gRC, gErr))
+			for _, item := range permissionRequiredItems {
+				if states[item] == "granted" {
+					continue
+				}
+				rc, openErr := d.open([]string{openSettingsBin, permissionSettingsURL[item]})
+				d.log(fmt.Sprintf("permission-settings-open item=%s rc=%d err=%v", item, rc, openErr))
+			}
 		}
 		if ctx.Err() != nil {
 			return
@@ -179,6 +207,32 @@ func writePermissionFile(path string, f permissionFile) error {
 		return err
 	}
 	return os.Rename(tmp, path)
+}
+
+// resolveNodeExecutable 解析节点进程可执行文件真实路径（软链展开）作为
+// grant_target；失败原样上抛，由引导循环 fail fast。
+func resolveNodeExecutable() (string, error) {
+	exe, err := os.Executable()
+	if err != nil {
+		return "", err
+	}
+	return filepath.EvalSymlinks(exe)
+}
+
+// execOpenCmd 是 open 设置页的生产执行器：argv 原样 exec（边界：引导侧组装
+// 完整 argv，测试在注入点断言）。退出码语义同 execPermissionCmd：启动失败
+// （非 ExitError）记 -1。
+func execOpenCmd(ctx context.Context, argv []string) (int, error) {
+	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	err := cmd.Run()
+	if err == nil {
+		return 0, nil
+	}
+	var ee *exec.ExitError
+	if errors.As(err, &ee) {
+		return ee.ExitCode(), err
+	}
+	return -1, err
 }
 
 // execPermissionCmd 是生产执行器：argv 只含 agent-desktop 子命令参数，
