@@ -38,6 +38,10 @@ type controlListenFile struct {
 }
 
 func runUp(args []string) int {
+	return runUpWith(args, controlCandidateIPv4s)
+}
+
+func runUpWith(args []string, candidateIPv4s func() ([]netip.Addr, error)) int {
 	fs := flag.NewFlagSet("up", flag.ContinueOnError)
 	dataDir := fs.String("data-dir", "", "gateway data directory (default per-OS)")
 	runGateway := fs.Bool("run", false, "run the TLS gateway in the foreground after setup")
@@ -62,7 +66,7 @@ func runUp(args []string) int {
 		fmt.Fprintln(os.Stderr, "--port must be between 1 and 65535")
 		return 2
 	}
-	ips, err := controlCandidateIPv4s()
+	ips, err := candidateIPv4s()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err.Error())
 		return 1
@@ -218,7 +222,25 @@ func writeControlConfig(path string, config controlConfigFile) error {
 	return os.Chmod(path, 0o600)
 }
 
+type controlInterfaceAddresses struct {
+	name      string
+	addresses []string
+}
+
+type controlInterfaceEnumerator func() ([]controlInterfaceAddresses, error)
+
+var virtualBridgeInterfacePrefixes = []string{
+	"docker", "br-", "veth", "virbr", "cni", "flannel", "cali", "vmnet", "vboxnet", "podman", "lxc", "lxd", "bridge",
+}
+
 func controlCandidateIPv4s() ([]netip.Addr, error) {
+	if _, ok := os.LookupEnv(upCandidateEnv); ok {
+		return controlCandidateIPv4sWith(nil, systemControlInterfaceAddresses)
+	}
+	return controlCandidateIPv4sWith(tailscaleIPv4(), systemControlInterfaceAddresses)
+}
+
+func controlCandidateIPv4sWith(tailscale []netip.Addr, enumerate controlInterfaceEnumerator) ([]netip.Addr, error) {
 	if injected, ok := os.LookupEnv(upCandidateEnv); ok {
 		var candidates []netip.Addr
 		for _, raw := range strings.Split(injected, ",") {
@@ -239,21 +261,17 @@ func controlCandidateIPv4s() ([]netip.Addr, error) {
 		return candidates, nil
 	}
 
-	candidates := tailscaleIPv4()
-	interfaces, err := net.Interfaces()
+	interfaces, err := enumerate()
 	if err != nil {
 		return nil, err
 	}
+	candidates := append([]netip.Addr(nil), tailscale...)
 	for _, iface := range interfaces {
-		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
+		if isVirtualBridgeInterface(iface.name) {
 			continue
 		}
-		addrs, err := iface.Addrs()
-		if err != nil {
-			return nil, err
-		}
-		for _, addr := range addrs {
-			prefix, err := netip.ParsePrefix(addr.String())
+		for _, raw := range iface.addresses {
+			prefix, err := netip.ParsePrefix(raw)
 			if err != nil {
 				return nil, err
 			}
@@ -267,6 +285,38 @@ func controlCandidateIPv4s() ([]netip.Addr, error) {
 		return nil, errors.New("no Tailscale or RFC1918 IPv4 address found; connect to a private network or set " + upCandidateEnv)
 	}
 	return candidates, nil
+}
+
+func systemControlInterfaceAddresses() ([]controlInterfaceAddresses, error) {
+	interfaces, err := net.Interfaces()
+	if err != nil {
+		return nil, err
+	}
+	var result []controlInterfaceAddresses
+	for _, iface := range interfaces {
+		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 || isVirtualBridgeInterface(iface.Name) {
+			continue
+		}
+		addrs, err := iface.Addrs()
+		if err != nil {
+			return nil, err
+		}
+		current := controlInterfaceAddresses{name: iface.Name}
+		for _, addr := range addrs {
+			current.addresses = append(current.addresses, addr.String())
+		}
+		result = append(result, current)
+	}
+	return result, nil
+}
+
+func isVirtualBridgeInterface(name string) bool {
+	for _, prefix := range virtualBridgeInterfacePrefixes {
+		if strings.HasPrefix(name, prefix) {
+			return true
+		}
+	}
+	return false
 }
 
 func tailscaleIPv4() []netip.Addr {
