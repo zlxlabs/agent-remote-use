@@ -167,3 +167,5 @@ Windows 窗口截图接近上游 5 秒上限，可能超时。先查调用结果
 在 Agent 宿主的 MCP 配置中，将 aru 作为 **stdio 子进程**启动：`command` 指向 aru 二进制，参数为 `mcp`；通过宿主进程环境提供 `ARU_GATEWAY` 和 `ARU_TOKEN`（也可在 `aru mcp` 后传 `--gateway`、`--token`）。宿主配置文件格式各不相同，敏感令牌由宿主的密钥注入机制提供，不要提交明文令牌。
 
 `lease_acquire` 成功后，后续调用可省略 lease 参数：MCP 进程记住最近一次申请的租约，显式参数优先，全部归还后清除。用 `device_tools` 查看某设备资源支持的动作及每个动作的 `input_schema`。`file_get` 对 5 MB 以内的图片以内联图片返回；其他文件写入 MCP 客户端本机临时文件并返回路径。
+
+每个 MCP 工具调用最多阻塞 45 秒：`lease_acquire` 的排队等待 `wait` 超过 45 秒会被截断为 45 秒，到点未排到则网关返回 `BUSY`；`device_call` 以非阻塞方式发起，45 秒内未完成时返回 `{"call_id","status":"RUNNING"}`，此时用 `call_result`（id=call_id）续查结果，调用本身只发起一次、不要重发。
