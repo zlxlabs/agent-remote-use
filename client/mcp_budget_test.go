@@ -38,7 +38,7 @@ func TestMCPLeaseAcquireWaitClampedToBudget(t *testing.T) {
 		{"no wait stays omitted", nil, nil},
 	}
 	for i, tc := range cases {
-		args := map[string]any{"device": "mac1", "resource": "echo"}
+		args := map[string]any{"device": "mac1", "holder": "budget-t", "resource": "echo"}
 		if tc.wait != nil {
 			args["wait"] = tc.wait
 		}
@@ -66,7 +66,7 @@ func TestMCPLeaseAcquireWaitClampedToBudget(t *testing.T) {
 	result, re := callTool(env, mustJSON(t, map[string]any{
 		"name": "lease_acquire",
 		"arguments": map[string]any{
-			"device": "mac1", "resource": "echo", "wait": "notaduration",
+			"device": "mac1", "holder": "budget-t", "resource": "echo", "wait": "notaduration",
 		},
 	}), nil)
 	if re != nil || !result.IsError || !strings.Contains(result.Content[0].Text, "invalid duration") {
