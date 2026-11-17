@@ -70,6 +70,80 @@ func TestPairingCollectRevokesPreviousNodeToken(t *testing.T) {
 	}
 }
 
+func TestPairingApprovedCollectDeadlineExpiresAndRevokesNodeToken(t *testing.T) {
+	clock := newStepClock()
+	h := startGatewayClock(t, clock)
+	agentID, _ := createAgentID(t, h)
+	id, secret, _, err := h.g.createPairing(agentID, 600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.g.redeemPairing(id, secret, "sess", "dev1", "linux", []string{"echo"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.g.approvePairing(id, []string{"echo"}); err != nil {
+		t.Fatal(err)
+	}
+	_, _, nodeToken, _, err := h.g.collectPairing(id, "sess")
+	if err != nil || nodeToken == "" {
+		t.Fatalf("collect before deadline: token=%q err=%v", nodeToken, err)
+	}
+	if _, err := h.g.lookupToken(nodeToken); err != nil {
+		t.Fatalf("node token invalid before deadline: %v", err)
+	}
+
+	clock.Add(time.Duration(pairingApproveTTL+1) * time.Second)
+	if _, _, _, _, err := h.g.collectPairing(id, "sess"); !proto.Is(err, proto.PAIRING_REJECTED) {
+		t.Fatalf("collect after deadline: %v", err)
+	}
+	state, err := h.g.pairingState(id)
+	if err != nil || state != pairingExpired {
+		t.Fatalf("state=%s err=%v", state, err)
+	}
+	if _, err := h.g.lookupToken(nodeToken); err == nil {
+		t.Fatal("expired pairing node token still authenticates")
+	}
+}
+
+func TestPairingConsumedDoesNotExpireAtCollectDeadline(t *testing.T) {
+	clock := newStepClock()
+	h := startGatewayClock(t, clock)
+	agentID, _ := createAgentID(t, h)
+	id, secret, _, err := h.g.createPairing(agentID, 600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.g.redeemPairing(id, secret, "sess", "dev1", "linux", []string{"echo"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.g.approvePairing(id, []string{"echo"}); err != nil {
+		t.Fatal(err)
+	}
+	_, _, nodeToken, _, err := h.g.collectPairing(id, "sess")
+	if err != nil || nodeToken == "" {
+		t.Fatalf("collect before deadline: token=%q err=%v", nodeToken, err)
+	}
+	identity, err := h.g.lookupToken(nodeToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.g.markPairingConsumed(identity.tokenID, "dev1"); err != nil {
+		t.Fatal(err)
+	}
+
+	clock.Add(time.Duration(pairingApproveTTL+1) * time.Second)
+	if _, _, _, _, err := h.g.collectPairing(id, "sess"); !proto.Is(err, proto.PAIRING_REJECTED) {
+		t.Fatalf("collect consumed pairing: %v", err)
+	}
+	state, err := h.g.pairingState(id)
+	if err != nil || state != pairingConsumed {
+		t.Fatalf("state=%s err=%v", state, err)
+	}
+	if _, err := h.g.lookupToken(nodeToken); err != nil {
+		t.Fatalf("consumed node token expired: %v", err)
+	}
+}
+
 func TestPairingWrongSecretFailsClosed(t *testing.T) {
 	h := startGateway(t)
 	agentID, _ := createAgentID(t, h)
