@@ -114,7 +114,9 @@ func TestDesktopHealthFailureAllowsBrowserOnly(t *testing.T) {
 		t.Fatalf("DesktopOnly browser lease extend --add desktop output=%s error=%v, want DEVICE_UNAVAILABLE", output, err)
 	}
 
-	for _, args := range [][]string{{"--desktop"}, {"--resource", "exec"}, {"--desktop", "--browser", "webbridge:work"}} {
+	// exec 不能单独申请（#236：exec 必须与桌面资源一起），改用
+	// desktop+exec 验证资源门控仍拒绝（DesktopOnly 设备桌面不可用）。
+	for _, args := range [][]string{{"--desktop"}, {"--desktop", "--resource", "exec"}, {"--desktop", "--browser", "webbridge:work"}} {
 		acquireArgs := append([]string{"lease", "acquire", "--holder", "aru-test", "--device", "mac1"}, args...)
 		acquireArgs = append(acquireArgs, "--gateway", gwURL, "--token", agent.Token)
 		output, err := captureCLI(t, aruBin, acquireArgs...)
