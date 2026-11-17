@@ -430,12 +430,12 @@ func TestCuaE2ECleanupPendingThenConfirmed(t *testing.T) {
 	}
 	// 计数到 3 只说明节点确认了清理；资源回可用由网关落库决定（清掉
 	// desktop:cua 的 draining 状态行，无行即可授），负载下两者之间有窗口。
-	// 等网关 status 里 resources 不再出现 desktop:cua 行再申请，避免
+	// 等网关 status 将 desktop:cua 标为 available 或不再列出再申请，避免
 	// 第二次 acquire 撞 BUSY draining。
 	deadline = time.Now().Add(30 * time.Second)
 	for {
 		status := runCLI(t, aruBin, "status", "--gateway", gwURL, "--token", admin)
-		if !bytes.Contains(status, []byte(`"resource":"desktop:cua"`)) {
+		if statusResourceAvailable(status, "mac1", "desktop:cua") {
 			break
 		}
 		if time.Now().After(deadline) {

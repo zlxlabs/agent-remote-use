@@ -504,7 +504,7 @@ func testPairTTYDecision(t *testing.T, script string, env []string, dataDir stri
 			t.Fatalf("TTY pair process failed: %v; stderr=%s; stdout=%s", processErr, stderr.String(), output.String())
 		}
 		approved := strings.Index(output.String(), "已批准设备 pair-tty-device-y。")
-		connected := strings.Index(output.String(), "节点已连接：pair-tty-device-y（资源 0 个）")
+		connected := strings.Index(output.String(), "节点已连接：pair-tty-device-y（资源 1 个）")
 		next := strings.Index(output.String(), "下一步：aru doctor --device pair-tty-device-y --test")
 		if !strings.Contains(output.String(), "可看屏幕、控制键鼠、使用该用户登录态") || !strings.Contains(output.String(), "目标 Agent") ||
 			!strings.Contains(output.String(), "平台 "+runtime.GOOS) || !strings.Contains(output.String(), "echo") ||
