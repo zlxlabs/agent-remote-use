@@ -179,7 +179,7 @@ func TestWindowsDerivedCLIPathUsedByHealthAndInvokeArgv0(t *testing.T) {
 func TestNonWindowsCLIPathRemainsConfiguredValue(t *testing.T) {
 	const configured = "/configured/ego-browser"
 	a, err := New(Config{
-		DataDir:  t.TempDir(),
+		DataDir: t.TempDir(),
 		Profile: Profile{Name: "work", App: "/configured/ego", CLI: configured},
 		GOOS:    func() string { return "linux" },
 	})
