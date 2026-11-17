@@ -146,6 +146,28 @@ func runPermissionGuide(ctx context.Context, d permissionGuideDeps) {
 	}
 }
 
+// PermissionStateFile 是 permissions.json 的导出形状别名：cmd/aru doctor 的
+// 测试用同一结构体经 json.Marshal 生成 fixture 字节（与 writePermissionFile
+// 的序列化同源，形状不可能漂移）；生产读取走 ReadPermissionStateFile。
+type PermissionStateFile = permissionFile
+
+// ReadPermissionStateFile 读节点数据目录下 permissions.json（节点授权引导
+// 循环写出的状态快照），供 cmd/aru doctor 只读展示，不在终端重新探测 TCC。
+// 文件不存在时原样返回包装 os.ErrNotExist 的错误（调用方按「未跑过授权
+// 引导」处理）；JSON 损坏时报带路径的解析错误。
+func ReadPermissionStateFile(dataDir string) (*PermissionStateFile, error) {
+	path := filepath.Join(dataDir, permissionStateFilename)
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var f PermissionStateFile
+	if err := json.Unmarshal(raw, &f); err != nil {
+		return nil, fmt.Errorf("invalid %s: %w", path, err)
+	}
+	return &f, nil
+}
+
 // writePermissionFile 原子写状态文件：临时文件（0600）+ rename。
 func writePermissionFile(path string, f permissionFile) error {
 	b, err := json.Marshal(f)
