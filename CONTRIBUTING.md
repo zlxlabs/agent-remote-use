@@ -87,6 +87,24 @@ you intend to be reviewed.
 - Ports in tests are assigned randomly (port `0`), data directories
   use temporary directories.
 
+## Gate quality shortcut
+
+The CI quality step (`scripts/gate-quality`) runs `make lint` and `make test`
+for every pull request, except when all changed paths are Markdown documents
+that no test reads: they must end in `.md`, lie outside any `testdata/` or
+`skills/` directory (at any depth), and have a basename absent from the
+blacklist in `internal/gatequality/quality.go`. A pull request touching only
+such documents skips the build; anything else — including images under
+`docs/` — runs the full suite.
+
+The blacklist holds `.md` basenames that tests reference as string literals
+or that `go:embed` directives pull in (`README.md`, `README.zh-CN.md`,
+`deploy.md`, `deploy.zh-CN.md`). When a new test starts reading a document,
+add its basename to the blacklist;
+`TestBlacklistCoversReferencedDocuments` fails and names the missing entry.
+Comment mentions do not count — only string literals and embed directives
+are scanned.
+
 ## Adding an adapter
 
 Adapters are compiled into the binary; they are not plugins. Adding or
