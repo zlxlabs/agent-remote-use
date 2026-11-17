@@ -1,6 +1,7 @@
 package packaging
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -76,6 +77,94 @@ func TestInstallScriptControlRoleSkipsDesktopAndSigningRequests(t *testing.T) {
 		fixture.releaseURL + "/upstream.lock.json",
 		fixture.releaseURL + "/SHA256SUMS",
 		fixture.releaseURL + "/aru_0.4.0_darwin_arm64",
+	})
+}
+
+func TestInstallScriptLinuxUsesRepositoryLockForNodeAndControl(t *testing.T) {
+	locked, err := os.ReadFile("upstream.lock.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		name     string
+		extraEnv []string
+		nextStep string
+	}{
+		{
+			name:     "node",
+			extraEnv: []string{"ARU_FAKE_UNAME_OS=Linux", "ARU_FAKE_UNAME_ARCH=x86_64"},
+			nextStep: "Next step: aru join\n",
+		},
+		{
+			name:     "control",
+			extraEnv: []string{"ARU_ROLE=control", "ARU_FAKE_UNAME_OS=Linux", "ARU_FAKE_UNAME_ARCH=x86_64"},
+			nextStep: "Next step: aru up --install\n",
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			fixture := newInstallFixture(t, false, false)
+			lockPath := filepath.Join(fixture.root, "release", "upstream.lock.json")
+			if err := os.WriteFile(lockPath, locked, 0600); err != nil {
+				t.Fatal(err)
+			}
+			publishedLock, err := os.ReadFile(lockPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(publishedLock, locked) {
+				t.Fatal("Linux release fixture does not contain the repository upstream.lock.json bytes")
+			}
+
+			binDir := filepath.Join(fixture.root, "install-bin")
+			home := filepath.Join(fixture.root, "home")
+			output, err := runInstallScriptResultEnv(fixture, binDir, home, test.extraEnv)
+			if err != nil {
+				t.Fatalf("Linux installer failed: %v: %s", err, output)
+			}
+			if output != test.nextStep {
+				t.Fatalf("Linux next-step output = %q, want %q", output, test.nextStep)
+			}
+			assertFileBytes(t, filepath.Join(binDir, "aru"), fixture.linuxBytes)
+			if entries, err := os.ReadDir(binDir); err != nil {
+				t.Fatal(err)
+			} else if len(entries) != 1 || entries[0].Name() != "aru" {
+				t.Fatalf("Linux installed files = %v, want only aru", entries)
+			}
+			assertSignerCalls(t, home, nil)
+			assertCurlRequests(t, home, []string{
+				fixture.releaseURL + "/upstream.lock.json",
+				fixture.releaseURL + "/SHA256SUMS",
+				fixture.releaseURL + "/aru_0.4.0_linux_amd64",
+			})
+		})
+	}
+}
+
+func TestInstallScriptDarwinNodeReportsMissingLockEntry(t *testing.T) {
+	fixture := newInstallFixture(t, false, false)
+	lock := []byte("{\n  \"platforms\": {\n    \"windows-amd64\": {}\n  }\n}\n")
+	if err := os.WriteFile(filepath.Join(fixture.root, "release", "upstream.lock.json"), lock, 0600); err != nil {
+		t.Fatal(err)
+	}
+	binDir := filepath.Join(fixture.root, "install-bin")
+	home := filepath.Join(fixture.root, "home")
+	stdout, stderr, err := runInstallScriptOutputEnv(fixture, binDir, home, nil)
+	if err == nil {
+		t.Fatalf("installer accepted a missing darwin lock entry; stdout=%q stderr=%q", stdout, stderr)
+	}
+	exitErr, ok := err.(*exec.ExitError)
+	if !ok || exitErr.ExitCode() != 1 {
+		t.Fatalf("missing darwin lock entry exit = %v, want exit code 1", err)
+	}
+	if stdout != "" {
+		t.Fatalf("missing-lock stdout = %q, want empty", stdout)
+	}
+	if !strings.Contains(stderr, "invalid-upstream-lock-entry: darwin-arm64") {
+		t.Fatalf("missing-lock stderr = %q, want invalid-upstream-lock-entry for darwin-arm64", stderr)
+	}
+	assertCurlRequests(t, home, []string{
+		fixture.releaseURL + "/upstream.lock.json",
+		fixture.releaseURL + "/SHA256SUMS",
 	})
 }
 
@@ -301,6 +390,7 @@ type installFixture struct {
 	root         string
 	releaseURL   string
 	aruBytes     []byte
+	linuxBytes   []byte
 	desktopBytes []byte
 	fakeBin      string
 }
@@ -315,6 +405,11 @@ func newInstallFixture(t *testing.T, badSums, badLockSum bool) installFixture {
 	aruAsset := "aru_0.4.0_darwin_arm64"
 	aruBytes := []byte("release aru bytes\x00\x01")
 	if err := os.WriteFile(filepath.Join(release, aruAsset), aruBytes, 0755); err != nil {
+		t.Fatal(err)
+	}
+	linuxAsset := "aru_0.4.0_linux_amd64"
+	linuxBytes := []byte("Linux release aru bytes\x00\x03")
+	if err := os.WriteFile(filepath.Join(release, linuxAsset), linuxBytes, 0755); err != nil {
 		t.Fatal(err)
 	}
 	archiveDir := filepath.Join(root, "archive")
@@ -347,7 +442,8 @@ func newInstallFixture(t *testing.T, badSums, badLockSum bool) installFixture {
 	if badSums {
 		aruHash = strings.Repeat("0", 64)
 	}
-	if err := os.WriteFile(filepath.Join(release, "SHA256SUMS"), []byte(fmt.Sprintf("%s  %s\n", aruHash, aruAsset)), 0600); err != nil {
+	linuxHash := sha256Hex(linuxBytes)
+	if err := os.WriteFile(filepath.Join(release, "SHA256SUMS"), []byte(fmt.Sprintf("%s  %s\n%s  %s\n", aruHash, aruAsset, linuxHash, linuxAsset)), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(release, "aru-signing.zsh"), []byte("fixture signer invocation\n"), 0600); err != nil {
@@ -362,7 +458,7 @@ func newInstallFixture(t *testing.T, badSums, badLockSum bool) installFixture {
 		t.Fatal(err)
 	}
 	writeExecutable(t, fakeBin, "curl", fmt.Sprintf("#!/bin/sh\nmkdir -p \"$HOME\"\nprintf '%%s\\n' \"$2\" >> \"$HOME/curl-requests.log\"\nexec %q \"$@\"\n", curlPath))
-	writeExecutable(t, fakeBin, "uname", "#!/bin/sh\ncase \"$1\" in -s) printf '%s\\n' Darwin ;; -m) printf '%s\\n' arm64 ;; *) exit 1 ;; esac\n")
+	writeExecutable(t, fakeBin, "uname", "#!/bin/sh\ncase \"$1\" in -s) printf '%s\\n' \"${ARU_FAKE_UNAME_OS:-Darwin}\" ;; -m) printf '%s\\n' \"${ARU_FAKE_UNAME_ARCH:-arm64}\" ;; *) exit 1 ;; esac\n")
 	writeExecutable(t, fakeBin, "shasum", "#!/bin/sh\n[ \"$1\" = -a ] && [ \"$2\" = 256 ] || exit 2\nexec sha256sum \"$3\"\n")
 	writeExecutable(t, fakeBin, "zsh", `#!/bin/sh
 mkdir -p "$HOME"
@@ -393,7 +489,7 @@ exit 2
 `)
 	return installFixture{
 		root: root, releaseURL: "file://" + filepath.ToSlash(release),
-		aruBytes: aruBytes, desktopBytes: desktopBytes, fakeBin: fakeBin,
+		aruBytes: aruBytes, linuxBytes: linuxBytes, desktopBytes: desktopBytes, fakeBin: fakeBin,
 	}
 }
 
@@ -411,12 +507,17 @@ func runInstallScriptResult(fixture installFixture, binDir, home string) (string
 }
 
 func runInstallScriptResultEnv(fixture installFixture, binDir, home string, extraEnv []string) (string, error) {
+	stdout, stderr, err := runInstallScriptOutputEnv(fixture, binDir, home, extraEnv)
+	return stdout + stderr, err
+}
+
+func runInstallScriptOutputEnv(fixture installFixture, binDir, home string, extraEnv []string) (string, string, error) {
 	path := fixture.fakeBin + string(os.PathListSeparator) + os.Getenv("PATH")
 	cmd := exec.Command("sh", "install.sh")
 	baseEnv := make([]string, 0, len(os.Environ()))
 	for _, item := range os.Environ() {
 		key, _, _ := strings.Cut(item, "=")
-		if key != "ARU_ROLE" {
+		if key != "ARU_ROLE" && key != "ARU_FAKE_UNAME_OS" && key != "ARU_FAKE_UNAME_ARCH" {
 			baseEnv = append(baseEnv, item)
 		}
 	}
@@ -429,8 +530,10 @@ func runInstallScriptResultEnv(fixture installFixture, binDir, home string, extr
 	for _, item := range extraEnv {
 		cmd.Env = append(cmd.Env, item)
 	}
-	output, err := cmd.CombinedOutput()
-	return string(output), err
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	stdout, err := cmd.Output()
+	return string(stdout), stderr.String(), err
 }
 
 func withEnv(environment []string, values map[string]string) []string {
