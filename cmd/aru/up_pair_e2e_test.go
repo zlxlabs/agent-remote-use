@@ -67,6 +67,56 @@ func TestE2EGatewayRunRepeatedListen(t *testing.T) {
 	}
 }
 
+// U1：`aru up --run` 在进入前台网关之前打印与非前台模式相同的
+// `aru mcp install` 提示行（README 推荐路径此前漏掉该提示）。行序断言锁
+// 「打印于 gateway.Run 之前」。
+func TestE2EUpRunPrintsMCPInstallHint(t *testing.T) {
+	ip := firstPrivateIPv4(t)
+	port := reserveTCPPort(t, ip)
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("ARU_UP_CANDIDATE_IPS", ip.String())
+	cmd := exec.Command(aruBin, "up", "--run", "--data-dir", filepath.Join(t.TempDir(), "gateway"), "--port", fmt.Sprint(port))
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if cmd.Process != nil {
+			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+			_, _ = cmd.Process.Wait()
+		}
+	})
+	lines := make(chan string, 32)
+	go func() {
+		sc := bufio.NewScanner(stdout)
+		for sc.Scan() {
+			lines <- sc.Text()
+		}
+		close(lines)
+	}()
+	// 提示行在 stdout（gateway.Run 的 listening 日志走 stderr，另路收集）。
+	for {
+		select {
+		case line, ok := <-lines:
+			if !ok {
+				t.Fatalf("up --run stdout closed before printing the mcp install hint; stderr: %s", stderr.String())
+			}
+			if strings.Contains(line, "aru mcp install") {
+				return
+			}
+		case <-time.After(20 * time.Second):
+			t.Fatalf("up --run did not print the mcp install hint within 20s; stderr: %s", stderr.String())
+		}
+	}
+}
+
 func TestCandidateIPv4Policy(t *testing.T) {
 	for _, tc := range []struct {
 		ip   string
