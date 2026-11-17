@@ -42,12 +42,21 @@ func runUp(args []string) int {
 }
 
 func runUpWith(args []string, candidateIPv4s func() ([]netip.Addr, error)) int {
+	return runUpWithHooks(args, candidateIPv4s, upInstallHooks{})
+}
+
+func runUpWithHooks(args []string, candidateIPv4s func() ([]netip.Addr, error), hooks upInstallHooks) int {
 	fs := flag.NewFlagSet("up", flag.ContinueOnError)
 	dataDir := fs.String("data-dir", "", "gateway data directory (default per-OS)")
 	runGateway := fs.Bool("run", false, "run the TLS gateway in the foreground after setup")
+	installGateway := fs.Bool("install", false, "install and start the TLS gateway as a user service")
 	port := fs.Int("port", upDefaultPort, "HTTPS listener port")
-	if code := parseOrHelp(fs, "up", "Prepare local gateway state; add --run to serve HTTPS in the foreground.", args); code >= 0 {
+	if code := parseOrHelp(fs, "up", "Prepare local gateway state; use --run for foreground service or --install for a user service.", args); code >= 0 {
 		return code
+	}
+	if *runGateway && *installGateway {
+		fmt.Fprintln(os.Stderr, "--install and --run are mutually exclusive")
+		return 2
 	}
 	if runtime.GOOS == "windows" {
 		fmt.Fprintln(os.Stderr, "aru up is not supported on Windows control hosts")
@@ -123,6 +132,22 @@ func runUpWith(args []string, candidateIPv4s func() ([]netip.Addr, error)) int {
 			fmt.Fprintln(os.Stderr, err.Error())
 			return 1
 		}
+	}
+	if *installGateway {
+		logPath, err := installUpGatewayService(dir, hooks)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err.Error())
+			return 1
+		}
+		fmt.Fprintf(os.Stdout, "aru gateway service installed; waiting for %s\n", config.Gateway)
+		readyConfig := config
+		readyConfig.TokenFile = resolvedTokenPath(configPath, config.TokenFile)
+		if err := waitUpGatewayReady(readyConfig, logPath, hooks); err != nil {
+			fmt.Fprintln(os.Stderr, err.Error())
+			return 1
+		}
+		fmt.Fprintf(os.Stdout, "aru gateway service ready at %s\n", config.Gateway)
+		return 0
 	}
 	if *runGateway {
 		// U1：与非前台模式相同的提示行，打印于进入前台网关之前——README
