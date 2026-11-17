@@ -6,6 +6,9 @@
 > `aru join` → 控制端批准 → 使用）：见[真实部署](../README.zh-CN.md#真实部署)。
 > 本文是手工部署指南（旧方案），仍然可用：覆盖 24 小时 Linux 网关、手工注册
 > 设备与令牌、可选上游组件、升级、卸载与排障。
+>
+> 旧手工部署设备运行 `aru join` 会替换已有服务：macOS LaunchAgent
+> `com.zlxlabs.aru-node` 或 Windows 计划任务 `aru-node`；这是迁移路径。旧节点令牌文件不会被删除。
 
 aru 由网关、每台设备一个节点、Agent 侧客户端组成：网关负责认证、租约、转发、文件和审计；节点从已登录的桌面会话主动连网关，并调用本机的桌面工具或 WebBridge。典型路径是 Mac 上的 Agent 去远控 Windows 或另一台 Mac。24 小时常开仍用 Linux systemd。
 
