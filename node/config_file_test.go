@@ -210,6 +210,33 @@ func TestNodeConfigDesktopBinRoundTrip(t *testing.T) {
 	}
 }
 
+// TestNodeTokenPlaintextBytesUnchanged 非 Windows 平台（identityProtector）：
+// 默认写出的令牌文件字节与 M1/M2 完全一致——原明文，无前缀无包装。若
+// DPAPI 接线错误地波及非 Windows 平台，本测试变红。
+func TestNodeTokenPlaintextBytesUnchanged(t *testing.T) {
+	dir := t.TempDir()
+	cfg := NodeConfigFile{Gateway: "https://gw:8443", GatewayPin: "sha256:" + strings.Repeat("ab", 32), Device: "box-b"}
+	if err := WriteNodeConfig(dir, cfg, "tok-plain-bytes"); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, NodeTokenFilename))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(raw) != "tok-plain-bytes" {
+		t.Fatalf("node.token bytes = %q, want the exact plaintext (M1/M2 compat)", raw)
+	}
+	// 非 Windows 上遇到 dpapi1: 密文（从 Windows 拷来的配置）直接报错，
+	// 不猜、不回退。
+	cipherPath := filepath.Join(dir, "cipher.token")
+	if err := os.WriteFile(cipherPath, []byte(dpapiTokenPrefix+"QUJD"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadNodeToken(&NodeConfigFile{TokenFile: cipherPath}); err == nil || !strings.Contains(err.Error(), "only be read by the Windows user") {
+		t.Fatalf("dpapi payload on non-windows: err = %v, want explicit error", err)
+	}
+}
+
 func TestDefaultNodeDataDir(t *testing.T) {
 	dir, err := DefaultNodeDataDir()
 	if err != nil {

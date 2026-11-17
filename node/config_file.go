@@ -6,7 +6,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"strings"
 )
 
 // NodeConfigFile 是 `aru join` 写出、`aru node run --config` 消费的设备配置
@@ -29,7 +28,9 @@ const (
 )
 
 // WriteNodeConfig 把令牌写进 TokenFile、配置写进 <dir>/node.json；目录 0700、
-// 两个文件 0600。TokenFile 为空时按 <dir>/node.token 填充绝对路径。
+// 两个文件 0600。令牌经 tokenProtector 保护后落盘：Windows 是 dpapi1: +
+// base64 密文（当前用户 DPAPI），其他平台明文（与 M1/M2 字节兼容）。
+// TokenFile 为空时按 <dir>/node.token 填充绝对路径。
 func WriteNodeConfig(dir string, cfg NodeConfigFile, token string) error {
 	if cfg.Gateway == "" || cfg.GatewayPin == "" || cfg.Device == "" {
 		return fmt.Errorf("node config requires gateway, gateway_pin and device")
@@ -52,7 +53,11 @@ func WriteNodeConfig(dir string, cfg NodeConfigFile, token string) error {
 	if err != nil {
 		return err
 	}
-	if err := os.WriteFile(absToken, []byte(token), 0o600); err != nil {
+	blob, err := tokenProtector.Encrypt(token)
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(absToken, []byte(blob), 0o600); err != nil {
 		return err
 	}
 	if err := os.Chmod(absToken, 0o600); err != nil {
@@ -87,13 +92,17 @@ func ReadNodeConfig(path string) (*NodeConfigFile, error) {
 	return &cfg, nil
 }
 
-// ReadNodeToken 读配置指向的令牌文件（join 写出，0600）。
+// ReadNodeToken 读配置指向的令牌文件（join 写出，0600）并按前缀解密：
+// dpapi1: 密文解不开直接报错，无前缀旧明文照常返回。
 func ReadNodeToken(cfg *NodeConfigFile) (string, error) {
 	raw, err := os.ReadFile(cfg.TokenFile)
 	if err != nil {
 		return "", err
 	}
-	tok := strings.TrimSpace(string(raw))
+	tok, err := decodeNodeTokenBlob(tokenProtector, raw)
+	if err != nil {
+		return "", fmt.Errorf("node token file %s: %v", cfg.TokenFile, err)
+	}
 	if tok == "" {
 		return "", fmt.Errorf("node token file %s is empty", cfg.TokenFile)
 	}
