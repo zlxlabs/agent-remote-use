@@ -32,7 +32,7 @@ func extraHelpOps() []client.Op {
 		{Use: "node request-permissions", Summary: "Request macOS permissions needed by the node."},
 		{Use: "version", Summary: "Print aru and protocol version."},
 		{Use: "join", Summary: "Join a gateway with an invite string read from stdin and write a node config."},
-		{Use: "up", Summary: "Prepare local gateway state; add --run to serve HTTPS in the foreground."},
+		{Use: "up", Summary: "Prepare local gateway state; use --run for foreground or --install for a user service."},
 		{Use: "pair", Summary: "Create a device invitation and confirm pending pairings."},
 		{Use: "mcp install", Summary: "Register aru as a Claude Code MCP server (preview, then confirm)."},
 	}

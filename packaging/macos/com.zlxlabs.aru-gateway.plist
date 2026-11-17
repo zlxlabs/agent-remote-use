@@ -9,6 +9,7 @@
 		<string>__ARU_BIN__</string>
 		<string>gateway</string>
 		<string>run</string>
+		<string>--tls</string>
 		<string>--listen</string>
 		<string>__ARU_LISTEN__</string>
 		<string>--data-dir</string>
