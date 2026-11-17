@@ -1,6 +1,6 @@
 # agent-remote-use（aru）
 
-**状态：** alpha / 预发布 · **许可证：** [Apache-2.0](LICENSE) · **[English](README.md)**
+**状态：** alpha / 预发布 · **许可证：** [FSL-1.1-MIT](LICENSE) · **[English](README.md)**
 
 `aru` 是一个薄网关，让多个 AI Agent 安全共用少量真实的 Windows、macOS 和 Linux 设备。
 Agent 通过租约借用设备，操作它的桌面或已登录的浏览器 profile，传输文件，然后归还——
@@ -280,5 +280,6 @@ make test   # go test -race ./...
 
 ## 许可证
 
-基于 [Apache-2.0](LICENSE) 授权。安全问题请按 [SECURITY.md](SECURITY.md) 负责任地
+本项目采用 [FSL-1.1-MIT](LICENSE) 许可，允许内部使用、修改及非竞争性用途，但禁止将本软件作为竞争性商业产品或服务提供。
+每个版本在发布两年后自动转为 MIT 许可。安全问题请按 [SECURITY.md](SECURITY.md) 负责任地
 报告，不要开公开 issue。

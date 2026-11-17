@@ -1,6 +1,6 @@
 # agent-remote-use (aru)
 
-**Status:** alpha / pre-release · **License:** [Apache-2.0](LICENSE) · **[中文说明](README.zh-CN.md)**
+**Status:** alpha / pre-release · **License:** [FSL-1.1-MIT](LICENSE) · **[中文说明](README.zh-CN.md)**
 
 `aru` is a thin gateway that lets several AI agents share a few real Windows, macOS,
 and Linux machines safely. Agents borrow a device through a lease, drive its desktop
@@ -327,5 +327,7 @@ acceptance counter-examples, and real-device verification records.
 
 ## License
 
-Licensed under [Apache-2.0](LICENSE). Please report security issues responsibly via
-[SECURITY.md](SECURITY.md) instead of opening a public issue.
+Licensed under [FSL-1.1-MIT](LICENSE). It permits internal use, modification, and non-competing
+purposes, but prohibits offering this software as a competing commercial product or service.
+Each version becomes available under MIT two years after its release. Please report security
+issues responsibly via [SECURITY.md](SECURITY.md) instead of opening a public issue.
