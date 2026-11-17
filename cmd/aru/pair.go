@@ -7,9 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -44,10 +42,6 @@ func runPair(args []string) int {
 	dataDir := fs.String("data-dir", "", "gateway data directory (default per-OS)")
 	if code := parseOrHelp(fs, "pair", "Create a device invitation and confirm pending pairings.", args); code >= 0 {
 		return code
-	}
-	if runtime.GOOS == "windows" {
-		fmt.Fprintln(os.Stderr, "aru pair is not supported on Windows control hosts")
-		return 2
 	}
 	dir := *dataDir
 	if dir == "" {
@@ -188,17 +182,6 @@ func manualApproveCommand(config controlConfigFile, dataDir, pairingID string, r
 	return fmt.Sprintf("ARU_GATEWAY=%s ARU_GATEWAY_PIN=%s ARU_TOKEN=\"$(< %s)\" aru admin pairing approve --pairing-id %s --resources %s",
 		shellQuote(config.Gateway), shellQuote(config.GatewayPin), shellQuote(adminPath),
 		shellQuote(pairingID), shellQuote(strings.Join(resources, ",")))
-}
-
-func stdinIsTerminal() bool {
-	if runtime.GOOS == "windows" {
-		return false
-	}
-	cmd := exec.Command("stty", "-g")
-	cmd.Stdin = os.Stdin
-	cmd.Stdout = nil
-	cmd.Stderr = nil
-	return cmd.Run() == nil
 }
 
 func shellQuote(value string) string {
