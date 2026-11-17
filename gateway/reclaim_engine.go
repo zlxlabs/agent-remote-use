@@ -378,6 +378,12 @@ func (g *Gateway) applyReclaimResult(msg proto.WSMessage) {
 		proto.Log("-", "", msg.Device, "reclaim_result missing lease_id")
 		return
 	}
+	if len(msg.ReclaimStuckCalls) > 0 {
+		if err := g.saveReclaimStuckCalls(msg.LeaseID, msg.ReclaimStuckCalls); err != nil {
+			proto.Log("-", msg.LeaseID, msg.Device, "reclaim stuck calls persist: "+err.Error())
+			return
+		}
+	}
 	l, err := g.getLease(msg.LeaseID)
 	if err != nil {
 		proto.Log("-", msg.LeaseID, msg.Device, "reclaim_result lease: "+err.Error())
