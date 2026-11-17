@@ -158,6 +158,34 @@ func MergeNodeConfig(cfg *NodeConfigFile, flags NodeRunFlags) (gateway, pin, dev
 	return gateway, pin, device, token, desktopBin, nil
 }
 
+// ResolveNodeDataDir 根据 --config、--data-dir 解析节点数据目录。配置文件存在时，
+// 数据目录固定为配置文件所在的绝对路径目录；显式数据目录必须与之相同。无配置时
+// 原样返回显式数据目录，保持不使用 --config 的既有行为。
+func ResolveNodeDataDir(configPath, flagDataDir string, flagSet bool) (string, error) {
+	if configPath == "" {
+		if flagSet {
+			return flagDataDir, nil
+		}
+		return "", nil
+	}
+	absConfigPath, err := filepath.Abs(configPath)
+	if err != nil {
+		return "", err
+	}
+	configDir := filepath.Dir(absConfigPath)
+	if !flagSet {
+		return configDir, nil
+	}
+	absFlagDataDir, err := filepath.Abs(flagDataDir)
+	if err != nil {
+		return "", err
+	}
+	if absFlagDataDir != configDir {
+		return "", fmt.Errorf("node-data-dir-mismatch: --data-dir path %q does not match --config directory %q", absFlagDataDir, configDir)
+	}
+	return configDir, nil
+}
+
 // DefaultNodeDataDir 返回设备端节点数据目录缺省值：macOS
 // ~/Library/Application Support/aru/node，Windows %LOCALAPPDATA%\aru\node，
 // 其余平台 ${XDG_DATA_HOME:-~/.local/share}/aru/node。

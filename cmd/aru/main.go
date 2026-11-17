@@ -313,14 +313,21 @@ func runNode(args []string) int {
 		deviceName := *device
 		withEcho := *enableEcho
 		desktopBin := *desktopBinFlag
+		resolvedDataDir := *dataDir
 		if *config != "" {
+			setFlags := map[string]bool{}
+			fs.Visit(func(f *flag.Flag) { setFlags[f.Name] = true })
+			configDataDir, err := node.ResolveNodeDataDir(*config, *dataDir, setFlags["data-dir"])
+			if err != nil {
+				fmt.Fprintln(os.Stderr, err.Error())
+				return 1
+			}
+			resolvedDataDir = configDataDir
 			cfg, err := node.ReadNodeConfig(*config)
 			if err != nil {
 				fmt.Fprintln(os.Stderr, err.Error())
 				return 1
 			}
-			setFlags := map[string]bool{}
-			fs.Visit(func(f *flag.Flag) { setFlags[f.Name] = true })
 			cfgGateway, cfgPin, cfgDevice, cfgToken, cfgDesktopBin, mergeErr := node.MergeNodeConfig(cfg, node.NodeRunFlags{
 				Gateway: *gw, GatewayPin: *gatewayPin, Device: *device, Token: *token, DesktopBin: *desktopBinFlag, Set: setFlags,
 			})
@@ -341,7 +348,7 @@ func runNode(args []string) int {
 			GatewayURL: gatewayURL,
 			Token:      nodeToken,
 			Device:     deviceName,
-			DataDir:    *dataDir,
+			DataDir:    resolvedDataDir,
 			EnableEcho: withEcho,
 			DesktopBin: desktopBin,
 			AllowExec:  *allowExec,

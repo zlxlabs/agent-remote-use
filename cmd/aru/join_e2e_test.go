@@ -367,6 +367,14 @@ func TestE2EJoinHappyPathEcho(t *testing.T) {
 	if err := json.Unmarshal(callRaw, &callOut); err != nil || callOut.Status != "SUCCEEDED" {
 		t.Fatalf("call: %s err=%v", callRaw, err)
 	}
+	echoLogPath := filepath.Join(nodeDir, "echo-invocations.jsonl")
+	echoLog, err := os.ReadFile(echoLogPath)
+	if err != nil {
+		t.Fatalf("node run did not write its echo artifact under the join data directory %q: %v", nodeDir, err)
+	}
+	if string(echoLog) != "{\"tool\":\"echo\",\"params\":{\"message\":\"join-e2e\"}}\n" {
+		t.Fatalf("echo artifact bytes = %q, want the invocation written under join data directory", echoLog)
+	}
 	runCLI(t, aruBin, "lease", "release", "--lease", leaseOut.LeaseID,
 		"--gateway", gwURL, "--token", agentToken, "--gateway-pin", pin)
 }
@@ -546,6 +554,26 @@ func TestE2ENodeRunConfigFlagConflict(t *testing.T) {
 		out := runExpectFail(t, aruBin, append([]string{"node", "run"}, args...)...)
 		if !strings.Contains(string(out), "conflicts with") {
 			t.Fatalf("case %d output = %s, want conflict error", i, out)
+		}
+	}
+}
+
+func TestE2ENodeRunConfigRejectsMismatchingDataDir(t *testing.T) {
+	configDir := t.TempDir()
+	otherDir := t.TempDir()
+	if err := writeRawNodeConfig(t, configDir, "https://127.0.0.1:1", "sha256:"+strings.Repeat("ab", 32), "mismatch-dev", "file-token"); err != nil {
+		t.Fatal(err)
+	}
+	configPath := filepath.Join(configDir, "node.json")
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, aruBin, "node", "run", "--config", configPath, "--data-dir", otherDir).CombinedOutput()
+	if err == nil {
+		t.Fatalf("node run with mismatching data directory succeeded: %s", out)
+	}
+	for _, want := range []string{"node-data-dir-mismatch", configDir, otherDir} {
+		if !strings.Contains(string(out), want) {
+			t.Fatalf("node run output %q missing %q", out, want)
 		}
 	}
 }

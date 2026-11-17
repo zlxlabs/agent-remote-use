@@ -237,6 +237,57 @@ func TestNodeTokenPlaintextBytesUnchanged(t *testing.T) {
 	}
 }
 
+func TestResolveNodeDataDir(t *testing.T) {
+	configDir := t.TempDir()
+	configPath := filepath.Join(configDir, NodeConfigFilename)
+	absConfigDir, err := filepath.Abs(configDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	differentDir := t.TempDir()
+	absDifferentDir, err := filepath.Abs(differentDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cases := []struct {
+		name        string
+		configPath  string
+		flagDataDir string
+		flagSet     bool
+		want        string
+		wantErr     []string
+	}{
+		{name: "config derives directory", configPath: configPath, want: absConfigDir},
+		{name: "matching explicit directory", configPath: configPath, flagDataDir: configDir, flagSet: true, want: absConfigDir},
+		{
+			name: "mismatching explicit directory", configPath: configPath, flagDataDir: differentDir, flagSet: true,
+			wantErr: []string{"node-data-dir-mismatch", absConfigDir, absDifferentDir},
+		},
+		{name: "no config preserves explicit directory", flagDataDir: "relative-node-data", flagSet: true, want: "relative-node-data"},
+		{name: "no config and no explicit directory", want: ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := ResolveNodeDataDir(tc.configPath, tc.flagDataDir, tc.flagSet)
+			if len(tc.wantErr) > 0 {
+				if err == nil {
+					t.Fatalf("ResolveNodeDataDir() = %q, want error containing %q", got, tc.wantErr)
+				}
+				for _, part := range tc.wantErr {
+					if !strings.Contains(err.Error(), part) {
+						t.Fatalf("error %q missing %q", err, part)
+					}
+				}
+				return
+			}
+			if err != nil || got != tc.want {
+				t.Fatalf("ResolveNodeDataDir() = %q, %v; want %q, nil", got, err, tc.want)
+			}
+		})
+	}
+}
+
 func TestDefaultNodeDataDir(t *testing.T) {
 	dir, err := DefaultNodeDataDir()
 	if err != nil {
