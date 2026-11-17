@@ -207,3 +207,61 @@ func TestWSConsumeFailureDoesNotPublishDeviceOnline(t *testing.T) {
 		t.Fatalf("device remains online after consume failure: status=%s", status)
 	}
 }
+
+func TestWSRejectsPairingTokenAfterCollectDeadline(t *testing.T) {
+	clock := newStepClock()
+	h := startGatewayClock(t, clock)
+	agentID, _ := createAgentID(t, h)
+	pairingID, secret, _, err := h.g.createPairing(agentID, 600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.g.redeemPairing(pairingID, secret, "sess", "late-node", "linux", []string{"echo"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.g.approvePairing(pairingID, []string{"echo"}); err != nil {
+		t.Fatal(err)
+	}
+	_, _, nodeToken, _, err := h.g.collectPairing(pairingID, "sess")
+	if err != nil || nodeToken == "" {
+		t.Fatalf("collect before deadline: token=%q err=%v", nodeToken, err)
+	}
+	clock.Add(time.Duration(pairingApproveTTL+1) * time.Second)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	header := http.Header{"Authorization": []string{"Bearer " + nodeToken}}
+	conn, _, err := websocket.Dial(ctx, "ws://"+h.url[len("http://"):]+"/v1/node/ws", &websocket.DialOptions{HTTPHeader: header})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hello, err := json.Marshal(proto.WSMessage{
+		Type: "hello", ProtocolVersion: proto.ProtocolVersion, Device: "late-node", BootID: "boot_late",
+		ResourceAdapters: map[string]string{"echo": "echo"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.Write(ctx, websocket.MessageText, hello); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := conn.Read(ctx); err == nil || websocket.CloseStatus(err) != websocket.StatusInternalError {
+		t.Fatalf("late pairing handshake close: err=%v close=%d", err, websocket.CloseStatus(err))
+	}
+	_ = conn.Close(websocket.StatusNormalClosure, "")
+
+	state, err := h.g.pairingState(pairingID)
+	if err != nil || state != pairingExpired {
+		t.Fatalf("pairing state=%s err=%v", state, err)
+	}
+	if _, err := h.g.lookupToken(nodeToken); !proto.Is(err, proto.UNAUTHORIZED) {
+		t.Fatalf("expired node token authentication err=%v, want UNAUTHORIZED", err)
+	}
+	var status string
+	if err := h.g.db.QueryRow(`SELECT status FROM devices WHERE name = ?`, "late-node").Scan(&status); err != nil {
+		t.Fatal(err)
+	}
+	if status == proto.DeviceOnline {
+		t.Fatalf("device went online after collect deadline: status=%s", status)
+	}
+}

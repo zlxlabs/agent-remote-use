@@ -578,22 +578,47 @@ func (g *Gateway) rejectPairing(id string) error {
 }
 
 func (g *Gateway) markPairingConsumed(nodeTokenID, device string) error {
+	tx, err := g.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
 	var pairingID string
-	err := g.db.QueryRow(
-		`SELECT id FROM pairings WHERE node_token_id = ? AND state = ?`,
+	var deadline sql.NullInt64
+	err = tx.QueryRow(
+		`SELECT id, approve_deadline FROM pairings WHERE node_token_id = ? AND state = ?`,
 		nodeTokenID, pairingApproved,
-	).Scan(&pairingID)
+	).Scan(&pairingID, &deadline)
 	if err == sql.ErrNoRows {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	if _, err := g.db.Exec(
+	now := g.clock.Now().Unix()
+	if deadline.Valid && now >= deadline.Int64 {
+		if _, err := tx.Exec(`UPDATE pairings SET state = ? WHERE id = ? AND state = ?`,
+			pairingExpired, pairingID, pairingApproved); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`UPDATE tokens SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL`,
+			now, nodeTokenID); err != nil {
+			return err
+		}
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+		proto.Log("-", "-", device, "pairing expired before consume pairing_id="+pairingID)
+		return pairingRejectedErr
+	}
+	if _, err := tx.Exec(
 		`UPDATE pairings SET state = ? WHERE id = ? AND state = ?`,
 		pairingConsumed, pairingID, pairingApproved,
 	); err != nil {
 		proto.Log("-", "-", device, "pairing consume failed pairing_id="+pairingID+" err="+err.Error())
+		return err
+	}
+	if err := tx.Commit(); err != nil {
 		return err
 	}
 	proto.Log("-", "-", device, "pairing consumed pairing_id="+pairingID)
