@@ -208,6 +208,34 @@ func TestInstallUnchangedRunsNothing(t *testing.T) {
 	}
 }
 
+// managername 的真实 stdout 字节是跨发布边界输入；改坏精确 Aqua 判据、
+// TrimSpace，或重新接受旧形状，本测试变红。
+func TestDarwinSessionKindFromManagerName(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		output      []byte
+		wantErrPart string
+	}{
+		{name: "Aqua with trailing newline", output: []byte("Aqua\n")},
+		{name: "SSH Background", output: []byte("Background\n"), wantErrPart: `launchd manager is "Background"`},
+		{name: "legacy com.apple.launchd is rejected", output: []byte("com.apple.launchd\n"), wantErrPart: `launchd manager is "com.apple.launchd"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := darwinSessionKindFromManagerName(tc.output)
+			if tc.wantErrPart == "" {
+				if err != nil {
+					t.Fatalf("error for managername stdout %q = %v, want nil", tc.output, err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), "service-install-requires-gui-session") ||
+				!strings.Contains(err.Error(), tc.wantErrPart) {
+				t.Fatalf("error for managername stdout %q = %v, want %q", tc.output, err, tc.wantErrPart)
+			}
+		})
+	}
+}
+
 // darwin 非 Aqua 会话：安装报 service-install-requires-gui-session，不写
 // plist、不执行任何命令。改坏会话探测的调用时机（写盘之后）或吞掉错误，
 // 本测试变红。
@@ -220,7 +248,7 @@ func TestInstallDarwinNonAquaSessionFailsWithoutSideEffects(t *testing.T) {
 		DataDir: dir, HomeDir: home, UID: 501, Goos: "darwin",
 		Runner: runner,
 		SessionKind: func(CommandRunner) error {
-			return errors.New(`service-install-requires-gui-session: launchd manager is "com.apple.systemd", not the Aqua graphical session`)
+			return errors.New(`service-install-requires-gui-session: launchd manager is "Background", not the Aqua graphical session`)
 		},
 	})
 	if err == nil || !strings.Contains(err.Error(), "service-install-requires-gui-session") {
