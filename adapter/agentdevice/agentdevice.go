@@ -524,7 +524,10 @@ func (a *Adapter) run(bin string, argv []string) ([]byte, error) {
 //   - 被信号杀（ExitCode=-1）或 rc=137（录制 44，SIGKILL）→ RESULT_UNKNOWN；
 //   - rc=1 + {"success":false,"error":{code,message}} → 失败只带上游
 //     code/message（不回传 logPath/diagnosticId/宿主路径，录制 06/14/36）；
-//     INVALID_ARGS 是调用方参数问题 → BAD_REQUEST，其余 → TOOL_UNAVAILABLE；
+//     INVALID_ARGS 是调用方参数问题 → BAD_REQUEST；details.reason=
+//     "ref_generation_mismatch"（上游明确说没派发，录制 11）→ STALE；
+//     COMMAND_FAILED 且 details.dispatched="unknown"（动作已派发但结果未
+//     确认，录制 14/07b）→ RESULT_UNKNOWN；其余 → TOOL_UNAVAILABLE；
 //   - rc=1 + stdout 非 JSON 或 envelope 无可用 code → RESULT_UNKNOWN；
 //   - 其余退出码（0.21.37 只观察到 0/1/137）→ RESULT_UNKNOWN。
 //
@@ -568,22 +571,36 @@ func mapFailureEnvelope(m map[string]json.RawMessage) error {
 		Code    string `json:"code"`
 		Message string `json:"message"`
 		Details *struct {
-			Reason string `json:"reason"`
+			Reason     string `json:"reason"`
+			Dispatched string `json:"dispatched"`
 		} `json:"details"`
 	}
 	if json.Unmarshal(m["error"], &e) != nil || e.Code == "" {
 		return nil
 	}
+	// COMMAND_FAILED + dispatched:"unknown"（录制 14/07b，带 dispatchedSteps）：
+	// 动作可能已派发到设备但结果未确认，调用方不能断言没执行——与被杀进程
+	// 同码同形状。unknown 但 code 不是 COMMAND_FAILED 的真实录制
+	// （SESSION_NOT_FOUND / APP_NOT_INSTALLED / INVALID_ARGS）是确定没执行的
+	// 失败，维持各自原映射；上游明确说没派发（dispatched:"no"，录制 11）不算。
+	if e.Details != nil && e.Details.Dispatched == "unknown" && e.Code == "COMMAND_FAILED" {
+		msg := "agent-device outcome unknown: dispatched=unknown (" + e.Code
+		if e.Message != "" {
+			msg += ": " + e.Message
+		}
+		return proto.NewError(proto.RESULT_UNKNOWN, msg+")")
+	}
 	code := proto.TOOL_UNAVAILABLE
 	if e.Code == "INVALID_ARGS" {
-		code = proto.BAD_REQUEST
-	}
-	if e.Details != nil && e.Details.Reason == "ref_generation_mismatch" {
 		code = proto.BAD_REQUEST
 	}
 	msg := "agent-device " + e.Code
 	if e.Message != "" {
 		msg += ": " + e.Message
+	}
+	if e.Details != nil && e.Details.Reason == "ref_generation_mismatch" {
+		code = proto.STALE
+		msg += "；界面已变化，请重新 snapshot"
 	}
 	return proto.NewError(code, msg)
 }
@@ -659,9 +676,14 @@ func (a *Adapter) CleanupSession(leaseID, resource string) error {
 	out, runErr := a.run(a.cfg.Bin, argv)
 	if runErr != nil {
 		// 被信号杀 / 非 JSON / 未观察过的形状 → RESULT_UNKNOWN，不确定即上抛；
-		// 可解析的失败 envelope（SESSION_NOT_FOUND / COMMAND_FAILED 等）只是线索。
+		// 可解析的失败 envelope（SESSION_NOT_FOUND / COMMAND_FAILED 等）只是线索，
+		// 不经错误码排除：COMMAND_FAILED + dispatched:"unknown"（录制 14 形状）
+		// 虽然也映射 RESULT_UNKNOWN，但信封可解析、仍算线索；能否解析以
+		// mapFailureEnvelope 认不认识为准。
 		var pe *proto.Error
-		if !errors.As(runErr, &pe) || pe.Code == proto.RESULT_UNKNOWN {
+		var m map[string]json.RawMessage
+		_ = json.Unmarshal(bytes.TrimSpace(out), &m)
+		if !errors.As(runErr, &pe) || (pe.Code == proto.RESULT_UNKNOWN && mapFailureEnvelope(m) == nil) {
 			return runErr
 		}
 	} else if !jsonEnvelope(out) {

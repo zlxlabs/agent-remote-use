@@ -300,6 +300,9 @@ func TestInvokeFailureReplays(t *testing.T) {
 		wantAbsent []string
 	}{
 		{
+			// 录制 36 的真实信封带 details.dispatched="unknown"，但 code 是
+			// SESSION_NOT_FOUND（确定没执行）→ 维持 TOOL_UNAVAILABLE；只有
+			// COMMAND_FAILED + unknown（录制 14）才归 RESULT_UNKNOWN。
 			name: "session not found", dir: "36-close-again-session-not-found",
 			tool: "type", params: map[string]any{"text": "x"},
 			want:       proto.TOOL_UNAVAILABLE,
@@ -340,6 +343,47 @@ func TestInvokeFailureReplays(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestPressDispatchUnknownIsResultUnknown：回放真机录制 14（press 已派发但
+// 上游无法确认是否执行，details.dispatched="unknown"）→ RESULT_UNKNOWN，
+// 与被杀进程同码同形状，且至多一次不再派发。改坏 mapFailureEnvelope 对
+// details.dispatched 的识别（回落 TOOL_UNAVAILABLE）会让本测试红。
+func TestPressDispatchUnknownIsResultUnknown(t *testing.T) {
+	home := agentdevicefake.Recording(t, pinnedEmuTestdata, "01-snapshot-home", "stdout")
+	again := agentdevicefake.Recording(t, pinnedEmuTestdata, "02-snapshot-home-again", "stdout")
+	drift := agentdevicefake.Recording(t, pinnedEmuTestdata, "14-press-pinned-drift-home", "stdout")
+	calls := 0
+	a := newStub(func(_ string, argv []string, _ []string) ([]byte, error) {
+		calls++
+		if argv[0] == "snapshot" {
+			if calls == 1 {
+				return home, nil
+			}
+			return again, nil
+		}
+		return drift, exitErr(1)
+	})
+	a.resource = decl.ResourceAndroidEmu
+	a.cfg.Targets = []Target{{Resource: decl.ResourceAndroidEmu, Platform: platformAndroid, Serial: fakeSerial}}
+	if _, err := a.Invoke("snapshot", bindParams(t, a, nil)); err != nil {
+		t.Fatal(err)
+	}
+	_, err := a.Invoke("press", bindParams(t, a, map[string]any{"ref": "@e11"}))
+	if !proto.Is(err, proto.RESULT_UNKNOWN) {
+		t.Fatalf("err=%v want RESULT_UNKNOWN", err)
+	}
+	if !strings.Contains(err.Error(), "outcome unknown") {
+		t.Fatalf("err=%v want outcome unknown shape", err)
+	}
+	for _, absent := range []string{"logPath", "diagnosticId"} {
+		if strings.Contains(err.Error(), absent) {
+			t.Fatalf("err=%v must not contain %q", err, absent)
+		}
+	}
+	if calls != 3 {
+		t.Fatalf("calls=%d want 3 (snapshot+internal snapshot+press, no retry)", calls)
 	}
 }
 
