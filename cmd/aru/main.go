@@ -229,13 +229,15 @@ func runGateway(args []string) int {
 			fs := flag.NewFlagSet("gateway run", flag.ContinueOnError)
 			listen := &stringList{}
 			fs.Var(listen, "listen", "listen address; may be repeated")
+			listenTLS := &stringList{}
+			fs.Var(listenTLS, "listen-tls", "listen address always served over TLS (same identity as --tls); may be repeated; lets HTTP and HTTPS run side by side while migrating to TLS")
 			dataDir := fs.String("data-dir", "", "gateway data directory")
 			storageLimit := fs.Int64("storage-limit", 0, "storage limit in bytes, default 20GiB")
 			tlsEnabled := fs.Bool("tls", false, "serve HTTPS with a self-generated long-lived identity (key and cert under <data-dir>/tls/)")
 			if code := parseOrHelp(fs, "gateway run", extraHelpOps()[1].Summary, args[1:]); code >= 0 {
 				return code
 			}
-			if err := gateway.Run(listen.values, *dataDir, *storageLimit, *tlsEnabled); err != nil {
+			if err := gateway.Run(listen.values, listenTLS.values, *dataDir, *storageLimit, *tlsEnabled); err != nil {
 				fmt.Fprintln(os.Stderr, err.Error())
 				return 1
 			}
