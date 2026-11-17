@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -19,6 +20,7 @@ import (
 )
 
 const pairPollInterval = time.Second
+const pairOnlineTimeout = 60 * time.Second
 
 type pairingInfo struct {
 	PairingID        string   `json:"pairing_id"`
@@ -193,7 +195,58 @@ func confirmPairing(api *client.Client, pending pairingInfo, agentTokenID string
 		return 1
 	}
 	fmt.Fprintf(os.Stdout, "已批准设备 %s。\n", pending.DeviceName)
+	resourceCount, err := waitForApprovedDevice(api, pending.DeviceName, time.Now, time.Sleep)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err.Error())
+		return 1
+	}
+	fmt.Fprintf(os.Stdout, "节点已连接：%s（资源 %d 个）\n", pending.DeviceName, resourceCount)
+	fmt.Fprintf(os.Stdout, "下一步：aru doctor --device %s --test\n", pending.DeviceName)
 	return 0
+}
+
+func waitForApprovedDevice(api *client.Client, deviceName string, now func() time.Time, sleep func(time.Duration)) (int, error) {
+	deadline := now().Add(pairOnlineTimeout)
+	for {
+		if !now().Before(deadline) {
+			return 0, pairDeviceNotOnlineError{deviceName: deviceName}
+		}
+		var status struct {
+			Devices []struct {
+				Name      string            `json:"name"`
+				Status    string            `json:"status"`
+				Resources []json.RawMessage `json:"resources"`
+			} `json:"devices"`
+		}
+		if err := api.Do("GET", "/v1/status", nil, &status); err != nil {
+			return 0, err
+		}
+		if !now().Before(deadline) {
+			return 0, pairDeviceNotOnlineError{deviceName: deviceName}
+		}
+		for _, device := range status.Devices {
+			if device.Name == deviceName && device.Status == "online" {
+				return len(device.Resources), nil
+			}
+		}
+		remaining := deadline.Sub(now())
+		if remaining <= 0 {
+			return 0, pairDeviceNotOnlineError{deviceName: deviceName}
+		}
+		interval := pairPollInterval
+		if remaining < interval {
+			interval = remaining
+		}
+		sleep(interval)
+	}
+}
+
+type pairDeviceNotOnlineError struct {
+	deviceName string
+}
+
+func (e pairDeviceNotOnlineError) Error() string {
+	return fmt.Sprintf("pair-device-not-online: %s 批准成功，但 60 秒内节点未连上网关\n请到目标机执行 aru doctor 查看节点服务与网关连通性", e.deviceName)
 }
 
 func manualApproveCommand(config controlConfigFile, dataDir, pairingID string, resources []string) string {
