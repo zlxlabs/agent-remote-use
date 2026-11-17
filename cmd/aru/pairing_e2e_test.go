@@ -3,11 +3,13 @@ package main
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"io"
 	"net/http"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -16,6 +18,7 @@ import (
 	"github.com/zlxlabs/agent-remote-use/client"
 	"github.com/zlxlabs/agent-remote-use/internal/tlspin"
 	"github.com/zlxlabs/agent-remote-use/proto"
+	_ "modernc.org/sqlite"
 )
 
 func TestE2EPairingHappyPathEcho(t *testing.T) {
@@ -214,6 +217,206 @@ func TestE2EPairingCollectReplayRevokesOldToken(t *testing.T) {
 	}
 }
 
+func TestE2EPairingExplicitReplacementRotatesLiveDeviceCredential(t *testing.T) {
+	dir := t.TempDir()
+	admin := strings.TrimSpace(string(runCLI(t, aruBin, "gateway", "init", "--data-dir", dir)))
+	gwURL, pin, _ := startGatewayTLS(t, dir)
+	agentID, _ := e2eAgent(t, gwURL, pin, admin)
+	const device = "replace-live"
+	deviceRaw := runCLI(t, aruBin, "admin", "device", "add", "--name", device,
+		"--gateway", gwURL, "--token", admin, "--gateway-pin", pin)
+	var deviceOut struct {
+		Token string `json:"token"`
+	}
+	if err := json.Unmarshal(deviceRaw, &deviceOut); err != nil || deviceOut.Token == "" {
+		t.Fatalf("add device=%s err=%v", deviceRaw, err)
+	}
+	runCLI(t, aruBin, "admin", "token", "grant", "--id", agentID, "--resources",
+		device+":echo,"+device+":desktop:agent-desktop", "--gateway", gwURL, "--token", admin, "--gateway-pin", pin)
+	oldID := e2eDeviceTokenID(t, dir, device)
+	before := e2ePairingDeviceGrants(t, dir, device)
+	oldConn := e2ePairingHello(t, gwURL, pin, deviceOut.Token, device, "boot-old")
+	defer oldConn.Close(websocket.StatusNormalClosure, "test done")
+
+	createdRaw := runCLI(t, aruBin, "admin", "pairing", "create", "--grant-token-id", agentID,
+		"--replace-device", device, "--gateway", gwURL, "--token", admin, "--gateway-pin", pin)
+	var created struct {
+		PairingID string `json:"pairing_id"`
+		Secret    string `json:"secret"`
+	}
+	if err := json.Unmarshal(createdRaw, &created); err != nil || created.PairingID == "" || created.Secret == "" {
+		t.Fatalf("create replace pairing=%s err=%v", createdRaw, err)
+	}
+	redeemRaw, status := pairPOSTPinned(t, gwURL, pin, "/v1/pair/redeem", map[string]any{
+		"pairing_id": created.PairingID, "secret": created.Secret, "session_key": "replace-session",
+		"device_name": device, "platform": "linux", "offered_resources": []string{"echo", "browser:work"},
+	})
+	if status != http.StatusOK {
+		t.Fatalf("redeem status=%d body=%s", status, redeemRaw)
+	}
+	approveRaw := runCLI(t, aruBin, "admin", "pairing", "approve", "--pairing-id", created.PairingID,
+		"--gateway", gwURL, "--token", admin, "--gateway-pin", pin)
+	var approval struct {
+		Replace   bool `json:"replace"`
+		GrantDiff struct {
+			OfferedNotGranted []string `json:"offered_not_granted"`
+			GrantedNotOffered []string `json:"granted_not_offered"`
+		} `json:"grant_diff"`
+	}
+	if err := json.Unmarshal(approveRaw, &approval); err != nil || !approval.Replace || !equalPairingE2EStrings(approval.GrantDiff.OfferedNotGranted, []string{"browser:work"}) || !equalPairingE2EStrings(approval.GrantDiff.GrantedNotOffered, []string{"desktop:agent-desktop"}) {
+		t.Fatalf("approval=%s err=%v", approveRaw, err)
+	}
+	collectRaw, status := pairPOSTPinned(t, gwURL, pin, "/v1/pair/collect", map[string]any{
+		"pairing_id": created.PairingID, "session_key": "replace-session",
+	})
+	if status != http.StatusOK {
+		t.Fatalf("collect status=%d body=%s", status, collectRaw)
+	}
+	var collected struct {
+		NodeToken string `json:"node_token"`
+	}
+	if err := json.Unmarshal(collectRaw, &collected); err != nil || collected.NodeToken == "" {
+		t.Fatalf("collect=%s err=%v", collectRaw, err)
+	}
+	after := e2ePairingDeviceGrants(t, dir, device)
+	if !equalPairingE2EStrings(before, after) {
+		t.Fatalf("token_resources changed: before=%q after=%q", before, after)
+	}
+	if got := e2eDeviceTokenID(t, dir, device); got == oldID {
+		t.Fatalf("device still points to old token %s", got)
+	}
+	if !e2eTokenRevoked(t, dir, oldID) {
+		t.Fatalf("old token %s was not revoked", oldID)
+	}
+	readCtx, cancelRead := context.WithTimeout(context.Background(), 5*time.Second)
+	_, _, readErr := oldConn.Read(readCtx)
+	cancelRead()
+	if readErr == nil {
+		t.Fatal("old live WebSocket was not disconnected by replacement")
+	}
+
+	newConn := e2ePairingHello(t, gwURL, pin, collected.NodeToken, device, "boot-new")
+	_ = newConn.Close(websocket.StatusNormalClosure, "test done")
+	oldHTTP, err := tlspin.PinnedHTTPClient(gwURL, pin, 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldCtx, cancelOld := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancelOld()
+	header := http.Header{"Authorization": []string{"Bearer " + deviceOut.Token}}
+	wsURL := "wss://" + strings.TrimPrefix(gwURL, "https://") + "/v1/node/ws"
+	if rejectedConn, _, err := websocket.Dial(oldCtx, wsURL, &websocket.DialOptions{HTTPHeader: header, HTTPClient: oldHTTP}); err == nil {
+		_ = rejectedConn.Close(websocket.StatusNormalClosure, "unexpected")
+		t.Fatal("old node token completed a WebSocket handshake after replacement")
+	}
+}
+
+func e2ePairingHello(t *testing.T, gwURL, pin, token, device, bootID string) *websocket.Conn {
+	t.Helper()
+	hc, err := tlspin.PinnedHTTPClient(gwURL, pin, 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	header := http.Header{"Authorization": []string{"Bearer " + token}}
+	wsURL := "wss://" + strings.TrimPrefix(gwURL, "https://") + "/v1/node/ws"
+	conn, _, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{HTTPHeader: header, HTTPClient: hc})
+	if err != nil {
+		t.Fatalf("WebSocket handshake: %v", err)
+	}
+	hello, err := json.Marshal(proto.WSMessage{
+		Type: "hello", ProtocolVersion: proto.ProtocolVersion, Device: device, BootID: bootID,
+		ResourceAdapters: map[string]string{"echo": "echo"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.Write(ctx, websocket.MessageText, hello); err != nil {
+		_ = conn.Close(websocket.StatusNormalClosure, "test failed")
+		t.Fatal(err)
+	}
+	_, data, err := conn.Read(ctx)
+	if err != nil {
+		_ = conn.Close(websocket.StatusNormalClosure, "test failed")
+		t.Fatal(err)
+	}
+	var reply proto.WSMessage
+	if err := json.Unmarshal(data, &reply); err != nil || reply.Type != "hello_ok" {
+		_ = conn.Close(websocket.StatusNormalClosure, "test failed")
+		t.Fatalf("hello reply=%+v err=%v", reply, err)
+	}
+	return conn
+}
+
+func e2ePairingDB(t *testing.T, dir string) *sql.DB {
+	t.Helper()
+	db, err := sql.Open("sqlite", filepath.Join(dir, "aru.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := db.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	return db
+}
+
+func e2eDeviceTokenID(t *testing.T, dir, device string) string {
+	t.Helper()
+	db := e2ePairingDB(t, dir)
+	var id string
+	if err := db.QueryRow(`SELECT node_token_id FROM devices WHERE name = ?`, device).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+func e2ePairingDeviceGrants(t *testing.T, dir, device string) []string {
+	t.Helper()
+	db := e2ePairingDB(t, dir)
+	rows, err := db.Query(`SELECT token_id, device, resource FROM token_resources WHERE device = ? ORDER BY token_id, device, resource`, device)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var grants []string
+	for rows.Next() {
+		var tokenID, grantDevice, resource string
+		if err := rows.Scan(&tokenID, &grantDevice, &resource); err != nil {
+			t.Fatal(err)
+		}
+		grants = append(grants, tokenID+"|"+grantDevice+"|"+resource)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return grants
+}
+
+func e2eTokenRevoked(t *testing.T, dir, tokenID string) bool {
+	t.Helper()
+	db := e2ePairingDB(t, dir)
+	var revoked sql.NullInt64
+	if err := db.QueryRow(`SELECT revoked_at FROM tokens WHERE id = ?`, tokenID).Scan(&revoked); err != nil {
+		t.Fatal(err)
+	}
+	return revoked.Valid
+}
+
+func equalPairingE2EStrings(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
 func TestE2EPairingRejectPaths(t *testing.T) {
 	dir := t.TempDir()
 	admin := strings.TrimSpace(string(runCLI(t, aruBin, "gateway", "init", "--data-dir", dir)))
@@ -300,8 +503,8 @@ func TestE2EPairingRejectPaths(t *testing.T) {
 	dupOut := runExpectFail(t, aruBin, "admin", "pairing", "approve",
 		"--pairing-id", dupID, "--resources", "echo",
 		"--gateway", gwURL, "--token", admin, "--gateway-pin", pin)
-	if !bytes.Contains(dupOut, []byte(proto.CONFLICT)) {
-		t.Fatalf("conflict: %s", dupOut)
+	if !bytes.Contains(dupOut, []byte(proto.CONFLICT)) || !bytes.Contains(dupOut, []byte("device already exists")) {
+		t.Fatalf("conflict must preserve duplicate-device behavior: %s", dupOut)
 	}
 	listRaw := runCLI(t, aruBin, "admin", "pairing", "list", "--gateway", gwURL, "--token", admin, "--gateway-pin", pin)
 	if !bytes.Contains(listRaw, []byte(dupID)) || !bytes.Contains(listRaw, []byte(`"state":"pending"`)) {
