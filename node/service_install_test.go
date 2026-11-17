@@ -232,49 +232,103 @@ func TestInstallDarwinNonAquaSessionFailsWithoutSideEffects(t *testing.T) {
 	assertCalls(t, runner, nil)
 }
 
-// windows 首装与替换 argv 相同：schtasks /Create /F 覆盖定义、/Run 立即
-// 启动（StopExisting 策略保证替换后重启旧实例）。任务 XML 的宿主落点在
-// 数据目录下；内容里的 windows 路径形状由 golden 锁。
+// windows 首装与替换 argv 都是 Create、End、Run：End 无条件执行——existed
+// 只看数据目录的 XML，说明不了系统里有没有同名任务在跑（手工脚本
+// install-node.ps1 注册的同名任务不写这个 XML，首装也要 End 才能停掉它；
+// IgnoreNew 下不 End，/Run 会被忽略，旧动作一直跑旧代码）。真机实测 #81：
+// End 连同 cmd /c 子进程一起结束，对未运行任务返回 0。任务 XML 的宿主落点
+// 在数据目录下；内容里的 windows 路径形状由 golden 锁。改坏流程顺序
+// （漏 End、End 后仍 Run）本测试变红。
 func TestInstallWindowsCreateThenRun(t *testing.T) {
-	spec, dir := hostSpec(t, `C:\Program Files\aru\aru.exe`, `C:\Users\alice\AppData\Local\aru\node\node.json`)
-	for _, existed := range []bool{false, true} {
-		runner := &recordingRunner{}
-		if existed {
-			if err := os.WriteFile(filepath.Join(dir, "aru-node.task.xml"), []byte("<old/>\n"), 0o600); err != nil {
+	for _, tc := range []struct {
+		name       string
+		existed    bool
+		wantStatus string
+		wantCalls  func(xmlPath string) [][]string
+	}{
+		{"fresh", false, ServiceInstalled, func(xmlPath string) [][]string {
+			return [][]string{
+				{"schtasks", "/Create", "/F", "/TN", "aru-node", "/XML", xmlPath},
+				{"schtasks", "/End", "/TN", "aru-node"},
+				{"schtasks", "/Run", "/TN", "aru-node"},
+			}
+		}},
+		{"replace", true, ServiceReplaced, func(xmlPath string) [][]string {
+			return [][]string{
+				{"schtasks", "/Create", "/F", "/TN", "aru-node", "/XML", xmlPath},
+				{"schtasks", "/End", "/TN", "aru-node"},
+				{"schtasks", "/Run", "/TN", "aru-node"},
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			spec, dir := hostSpec(t, `C:\Program Files\aru\aru.exe`, `C:\Users\alice\AppData\Local\aru\node\node.json`)
+			runner := &recordingRunner{}
+			if tc.existed {
+				if err := os.WriteFile(filepath.Join(dir, "aru-node.task.xml"), []byte("<old/>\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			res, err := InstallNodeService(ServiceInstallOptions{
+				ArUPath: spec.ArUPath, ConfigPath: spec.ConfigPath,
+				DataDir: dir, Goos: "windows", Runner: runner,
+			})
+			if err != nil {
 				t.Fatal(err)
 			}
-		}
-		res, err := InstallNodeService(ServiceInstallOptions{
-			ArUPath: spec.ArUPath, ConfigPath: spec.ConfigPath,
-			DataDir: dir, Goos: "windows", Runner: runner,
+			xmlPath := filepath.Join(dir, "aru-node.task.xml")
+			if res.DefinitionPath != xmlPath || res.Status != tc.wantStatus {
+				t.Fatalf("res = %+v, want path %s status %s", res, xmlPath, tc.wantStatus)
+			}
+			assertCalls(t, runner, tc.wantCalls(xmlPath))
+			want, err := WindowsTaskXML(spec)
+			if err != nil {
+				t.Fatal(err)
+			}
+			assertFileBytesAndPerm(t, xmlPath, want, 0o600)
+			if _, err := os.Stat(filepath.Join(dir, "logs")); err != nil {
+				t.Fatalf("logs dir not created: %v", err)
+			}
 		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		xmlPath := filepath.Join(dir, "aru-node.task.xml")
-		if res.DefinitionPath != xmlPath {
-			t.Fatalf("path = %q", res.DefinitionPath)
-		}
-		wantStatus := ServiceInstalled
-		if existed {
-			wantStatus = ServiceReplaced
-		}
-		if res.Status != wantStatus {
-			t.Fatalf("status = %q, want %q", res.Status, wantStatus)
-		}
-		assertCalls(t, runner, [][]string{
-			{"schtasks", "/Create", "/F", "/TN", "aru-node", "/XML", xmlPath},
-			{"schtasks", "/Run", "/TN", "aru-node"},
-		})
-		want, err := WindowsTaskXML(spec)
-		if err != nil {
-			t.Fatal(err)
-		}
-		assertFileBytesAndPerm(t, xmlPath, want, 0o600)
-		if _, err := os.Stat(filepath.Join(dir, "logs")); err != nil {
-			t.Fatalf("logs dir not created: %v", err)
-		}
 	}
+}
+
+// failingAtRunner 在第 n 次 Run（1-based）返回错误，之前照常记录；断言安装
+// 流程中间一步失败立即上抛、不再执行后续命令。
+type failingAtRunner struct {
+	recordingRunner
+	failAt int
+}
+
+func (r *failingAtRunner) Run(name string, args ...string) ([]byte, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.calls = append(r.calls, append([]string{name}, args...))
+	if len(r.calls) == r.failAt {
+		return nil, errors.New("schtasks: fake end failure")
+	}
+	return nil, nil
+}
+
+// windows 替换流程 End 失败：错误上抛、不执行 Run。改坏处理顺序（End 失败
+// 仍继续 Run）或吞掉 End 错误，本测试变红。
+func TestInstallWindowsReplaceEndFailsStopsBeforeRun(t *testing.T) {
+	spec, dir := hostSpec(t, `C:\Program Files\aru\aru.exe`, `C:\Users\alice\AppData\Local\aru\node\node.json`)
+	if err := os.WriteFile(filepath.Join(dir, "aru-node.task.xml"), []byte("<old/>\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runner := &failingAtRunner{failAt: 2}
+	_, err := InstallNodeService(ServiceInstallOptions{
+		ArUPath: spec.ArUPath, ConfigPath: spec.ConfigPath,
+		DataDir: dir, Goos: "windows", Runner: runner,
+	})
+	if err == nil || !strings.Contains(err.Error(), "stop existing") {
+		t.Fatalf("err = %v, want stop-existing-task error", err)
+	}
+	assertCalls(t, &runner.recordingRunner, [][]string{
+		{"schtasks", "/Create", "/F", "/TN", "aru-node", "/XML", filepath.Join(dir, "aru-node.task.xml")},
+		{"schtasks", "/End", "/TN", "aru-node"},
+	})
 }
 
 // windows 幂等并入 TestInstallUnchangedRunsNothing。
