@@ -72,24 +72,8 @@ func (g *Gateway) approveReplacementPairing(id string, resources []string) (devi
 	if platform != "" && platform != p.Platform.String {
 		return "", nil, proto.NewError(proto.CONFLICT, "replace platform must match existing device platform")
 	}
-	var blocked bool
-	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM leases WHERE device = ? AND released_at IS NULL)`, device).Scan(&blocked); err != nil {
+	if err := checkReplacementDeviceBusyTx(tx, device); err != nil {
 		return "", nil, err
-	}
-	if blocked {
-		return "", nil, proto.NewError(proto.CONFLICT, "replace device has active or pending-reclaim lease")
-	}
-	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM calls WHERE device = ? AND status = ?)`, device, proto.CallRunning).Scan(&blocked); err != nil {
-		return "", nil, err
-	}
-	if blocked {
-		return "", nil, proto.NewError(proto.CONFLICT, "replace device has running call")
-	}
-	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM resource_states WHERE device = ? AND state = ?)`, device, lease.StateQuarantined).Scan(&blocked); err != nil {
-		return "", nil, err
-	}
-	if blocked {
-		return "", nil, proto.NewError(proto.CONFLICT, "replace device has quarantined resource")
 	}
 	if err := requireAgentTokenTx(tx, p.GrantTokenID); err != nil {
 		return "", nil, err
@@ -110,6 +94,29 @@ func (g *Gateway) approveReplacementPairing(id string, resources []string) (devi
 	}
 	proto.Log("-", "-", device, "pairing replacement approved pairing_id="+id)
 	return device, diff, nil
+}
+
+func checkReplacementDeviceBusyTx(tx *sql.Tx, device string) error {
+	var blocked bool
+	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM leases WHERE device = ? AND released_at IS NULL)`, device).Scan(&blocked); err != nil {
+		return err
+	}
+	if blocked {
+		return proto.NewError(proto.CONFLICT, "replace device has active or pending-reclaim lease")
+	}
+	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM calls WHERE device = ? AND status = ?)`, device, proto.CallRunning).Scan(&blocked); err != nil {
+		return err
+	}
+	if blocked {
+		return proto.NewError(proto.CONFLICT, "replace device has running call")
+	}
+	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM resource_states WHERE device = ? AND state = ?)`, device, lease.StateQuarantined).Scan(&blocked); err != nil {
+		return err
+	}
+	if blocked {
+		return proto.NewError(proto.CONFLICT, "replace device has quarantined resource")
+	}
+	return nil
 }
 
 func pairingReplacementGrantDiff(tx *sql.Tx, p *pairingRow) (*pairingGrantDiff, error) {
@@ -160,6 +167,9 @@ func pairingReplacementGrantDiff(tx *sql.Tx, p *pairingRow) (*pairingGrantDiff, 
 
 func collectReplacementPairingTx(tx *sql.Tx, p *pairingRow, now int64) (plain, newTokenID, oldTokenID string, err error) {
 	device := p.Device.String
+	if err := checkReplacementDeviceBusyTx(tx, device); err != nil {
+		return "", "", "", err
+	}
 	if err := tx.QueryRow(`SELECT node_token_id FROM devices WHERE name = ?`, device).Scan(&oldTokenID); err != nil {
 		return "", "", "", err
 	}

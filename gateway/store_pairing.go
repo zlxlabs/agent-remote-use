@@ -480,7 +480,7 @@ func (g *Gateway) approvePairingNormal(id string, resources []string) (device st
 		return "", proto.NewError(proto.BAD_REQUEST, "pairing_id required")
 	}
 	if len(resources) == 0 {
-		return "", proto.NewError(proto.BAD_REQUEST, "resources required")
+		return "", proto.NewError(proto.BAD_REQUEST, "resources required for a new device")
 	}
 	for _, r := range resources {
 		if r == "exec" || strings.HasPrefix(r, "exec:") {

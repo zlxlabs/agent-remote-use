@@ -147,6 +147,83 @@ func TestPairingReplaceCreateAndRedeemValidation(t *testing.T) {
 	}
 }
 
+func TestPairingApproveEmptyResourcesReturnsBadRequest(t *testing.T) {
+	h := startGateway(t)
+	agentID, _ := createAgentID(t, h)
+	created := h.do(t, h.admin, http.MethodPost, "/v1/admin/pairings", map[string]any{
+		"grant_token_id": agentID,
+	}, http.StatusOK)
+	var cr struct {
+		PairingID string `json:"pairing_id"`
+		Secret    string `json:"secret"`
+	}
+	if err := json.Unmarshal(created, &cr); err != nil || cr.PairingID == "" || cr.Secret == "" {
+		t.Fatalf("create response=%s err=%v", created, err)
+	}
+	pairPOSTStatus(t, h, "/v1/pair/redeem", map[string]any{
+		"pairing_id": cr.PairingID, "secret": cr.Secret, "session_key": "new-device-session",
+		"device_name": "new-device", "platform": "linux", "offered_resources": []string{"echo"},
+	}, http.StatusOK)
+	approved := h.do(t, h.admin, http.MethodPost, "/v1/admin/pairings/approve", map[string]any{
+		"pairing_id": cr.PairingID, "resources": []string{},
+	}, http.StatusBadRequest)
+	if !bytes.Contains(approved, []byte(proto.BAD_REQUEST)) || !bytes.Contains(approved, []byte("resources required for a new device")) {
+		t.Fatalf("empty resources approval=%s", approved)
+	}
+}
+
+func TestPairingReplaceCollectRechecksActiveLeaseWithoutRotatingToken(t *testing.T) {
+	h := startGateway(t)
+	agentID, _ := createAgentID(t, h)
+	const device = "collect-busy"
+	oldToken := h.addDevice(t, device)
+	var oldTokenID string
+	if err := h.g.db.QueryRow(`SELECT node_token_id FROM devices WHERE name = ?`, device).Scan(&oldTokenID); err != nil {
+		t.Fatal(err)
+	}
+	created := h.do(t, h.admin, http.MethodPost, "/v1/admin/pairings", map[string]any{
+		"grant_token_id": agentID, "replace_device": device,
+	}, http.StatusOK)
+	var cr struct {
+		PairingID string `json:"pairing_id"`
+		Secret    string `json:"secret"`
+	}
+	if err := json.Unmarshal(created, &cr); err != nil || cr.PairingID == "" || cr.Secret == "" {
+		t.Fatalf("create response=%s err=%v", created, err)
+	}
+	pairPOSTStatus(t, h, "/v1/pair/redeem", map[string]any{
+		"pairing_id": cr.PairingID, "secret": cr.Secret, "session_key": "replace-session",
+		"device_name": device, "platform": "linux", "offered_resources": []string{"echo"},
+	}, http.StatusOK)
+	h.do(t, h.admin, http.MethodPost, "/v1/admin/pairings/approve", map[string]any{
+		"pairing_id": cr.PairingID, "resources": []string{},
+	}, http.StatusOK)
+	if _, err := h.g.db.Exec(`INSERT INTO leases(id, device, holder_token_id, ttl_seconds, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?)`,
+		"collect-busy-lease", device, agentID, 60, 1, 2); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.g.db.Exec(`INSERT INTO lease_resources(lease_id, device, resource) VALUES (?, ?, ?)`, "collect-busy-lease", device, "echo"); err != nil {
+		t.Fatal(err)
+	}
+	collected := pairPOSTStatus(t, h, "/v1/pair/collect", map[string]any{
+		"pairing_id": cr.PairingID, "session_key": "replace-session",
+	}, http.StatusConflict)
+	if !bytes.Contains(collected, []byte(proto.CONFLICT)) || !bytes.Contains(collected, []byte("replace device has active or pending-reclaim lease")) {
+		t.Fatalf("busy collect=%s", collected)
+	}
+	var currentTokenID string
+	if err := h.g.db.QueryRow(`SELECT node_token_id FROM devices WHERE name = ?`, device).Scan(&currentTokenID); err != nil || currentTokenID != oldTokenID {
+		t.Fatalf("device token changed: current=%q original=%q err=%v", currentTokenID, oldTokenID, err)
+	}
+	if _, err := h.g.lookupToken(oldToken); err != nil {
+		t.Fatalf("old token was revoked despite failed collect: %v", err)
+	}
+	state, err := h.g.pairingState(cr.PairingID)
+	if err != nil || state != pairingApproved {
+		t.Fatalf("pairing state=%q err=%v", state, err)
+	}
+}
+
 func TestTokenGrantRouteAppendsAndRejectsWildcard(t *testing.T) {
 	h := startGateway(t)
 	agentID, _ := createAgentID(t, h)
