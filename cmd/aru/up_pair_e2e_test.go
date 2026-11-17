@@ -236,9 +236,10 @@ func TestE2EUpIdempotentAndPairNonTTY(t *testing.T) {
 		t.Fatalf("up config gateway=%q, want HTTPS", config.Gateway)
 	}
 
-	const pairVersion = "0.4.0-rc.17"
-	pairBin := buildPairVersionAru(t, pairVersion)
-	pairCmd := exec.Command(pairBin, "pair", "--data-dir", dataDir)
+	if version != "dev" {
+		t.Fatalf("aru test binary version=%q, want dev", version)
+	}
+	pairCmd := exec.Command(aruBin, "pair", "--data-dir", dataDir)
 	pairCmd.Env = baseEnv
 	pairCmd.Stdin = bytes.NewReader(nil) // subprocess stdin is a pipe, never a TTY.
 	pairReader, err := pairCmd.StdoutPipe()
@@ -278,20 +279,27 @@ func TestE2EUpIdempotentAndPairNonTTY(t *testing.T) {
 	case <-time.After(15 * time.Second):
 		t.Fatal("pair did not print invitation")
 	}
+	if got := pairOutput.String(); got != inviteLine+"\n" {
+		t.Fatalf("pair stdout before a device joins = %q, want exactly the invite line", got)
+	}
+	const devHint = "dev 构建，请按 README 安装同一版本\n"
+	if got := pairErr.String(); got != devHint {
+		t.Fatalf("dev pair stderr = %q, want only %q", got, devHint)
+	}
 	previousInviteRelease := client.InviteRelease
 	t.Cleanup(func() { client.InviteRelease = previousInviteRelease })
-	client.InviteRelease = pairVersion
+	client.InviteRelease = version
 	invite, err := client.DecodeInvite(inviteLine)
 	if err != nil {
 		t.Fatalf("pair output is not a valid invite: %v", err)
 	}
-	if invite.Release != pairVersion {
-		t.Fatalf("invite release=%q, injected aru version=%q", invite.Release, pairVersion)
+	if invite.Release != "dev" {
+		t.Fatalf("invite release=%q, want dev test-binary version", invite.Release)
 	}
 
 	sessionKey := "session-key-for-pair-e2e"
 	nodeDir := filepath.Join(t.TempDir(), "node")
-	joinCmd := exec.Command(pairBin, "join", "--no-service", "--data-dir", nodeDir, "--device-name", "pair-e2e-device")
+	joinCmd := exec.Command(aruBin, "join", "--no-service", "--data-dir", nodeDir, "--device-name", "pair-e2e-device")
 	joinCmd.Env = baseEnv
 	joinCmd.Stdin = strings.NewReader(inviteLine + "\n")
 	joinReader, err := joinCmd.StdoutPipe()
@@ -333,15 +341,8 @@ func TestE2EUpIdempotentAndPairNonTTY(t *testing.T) {
 		strings.Contains(allPairOutput, "releases/download/") {
 		t.Fatalf("non-TTY pair must print invite once, pairing details and manual approval command without install hints: %s", allPairOutput)
 	}
-	installURL := "https://github.com/zlxlabs/agent-remote-use/releases/download/v" + pairVersion
-	for _, hint := range []string{
-		"curl -fsSL " + installURL + "/install.sh | ARU_RELEASE_URL=" + installURL + " sh",
-		"$env:ARU_RELEASE_URL='" + installURL + "'; irm \"$env:ARU_RELEASE_URL/install.ps1\" | iex",
-		"目标机执行 aru join 并粘贴下面的邀请串。",
-	} {
-		if !strings.Contains(pairErr.String(), hint) {
-			t.Errorf("pair stderr missing pinned install hint %q: %s", hint, pairErr.String())
-		}
+	if pairErr.String() != devHint {
+		t.Fatalf("pair stderr changed after invitation redemption: %q, want %q", pairErr.String(), devHint)
 	}
 
 	adminTokenBytes, err := os.ReadFile(filepath.Join(dataDir, "admin.token"))
@@ -665,16 +666,4 @@ func waitDeviceOnlineWithPin(t *testing.T, baseURL, pin, admin string) {
 			}
 		}
 	}
-}
-
-func buildPairVersionAru(t *testing.T, injectedVersion string) string {
-	t.Helper()
-	binary := filepath.Join(t.TempDir(), "aru-pair-"+injectedVersion)
-	cmd := exec.Command("go", "build", "-ldflags=-X=main.version="+injectedVersion, "-o", binary,
-		"github.com/zlxlabs/agent-remote-use/cmd/aru")
-	cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOFLAGS=-buildvcs=false")
-	if output, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("build aru with injected version %q: %v: %s", injectedVersion, err, output)
-	}
-	return binary
 }
