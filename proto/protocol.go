@@ -83,6 +83,15 @@ type AbortedResult struct {
 	Status      string   `json:"status"`
 }
 
+// ReclaimStuckCall identifies a node call still running when reclaim quarantines its resource.
+// Parameters are deliberately excluded from reclaim evidence.
+type ReclaimStuckCall struct {
+	DispatchID string `json:"dispatch_id"`
+	Resource   string `json:"resource"`
+	Tool       string `json:"tool"`
+	StartedAt  int64  `json:"started_at"`
+}
+
 type WSMessage struct {
 	Type             string            `json:"type"`
 	ProtocolVersion  string            `json:"protocol_version,omitempty"`
@@ -116,6 +125,8 @@ type WSMessage struct {
 	ResultExpired     bool                `json:"result_expired,omitempty"`
 	// AbortedResult 是回收中止分支的调用终态上报（仅 reclaim_result 携带）。
 	AbortedResult *AbortedResult `json:"aborted_result,omitempty"`
+	// ReclaimStuckCalls 是回收失败时节点仍在运行的调用身份，不含工具参数。
+	ReclaimStuckCalls []ReclaimStuckCall `json:"reclaim_stuck_calls,omitempty"`
 	// ReclaimID 是网关下发的回收操作身份，节点原样回显；不占用 DispatchID。
 	ReclaimID string `json:"reclaim_id,omitempty"`
 	// LeaseEnded 由网关随 reclaim_clear 声明目标租约已结束（已归还/过期/回收，

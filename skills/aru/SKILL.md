@@ -28,7 +28,7 @@ export ARU_TOKEN="<分配给你的令牌>"
 aru status
 ```
 
-`aru status` 查看设备、资源和状态。设备不可用时不要反复申请抢占；先按错误处理章节判断下一步。
+`aru status` 查看设备、资源和状态。若资源为 `quarantined`，把设备名、资源名和 `reason` 字段报告给人，不要反复申请；在途调用卡住导致的隔离通常会在调用结束后自愈（#180）。
 
 `aru version` 输出一行 `aru <version> protocol <ProtocolVersion>`；版本未注入时 `<version>` 为 `dev`。
 
@@ -149,7 +149,7 @@ aru evidence "$ARU_LEASE" --out <证据目录>
 | aru 错误码 | 建议动作 |
 |---|---|
 | `BUSY` | 资源正被占用；等待或选择已授权的其他设备，不要密集重试。 |
-| `DEVICE_UNAVAILABLE` | 检查 `aru status`；设备离线、禁用或资源隔离时不要反复硬抢，等待恢复或归还租约。 |
+| `DEVICE_UNAVAILABLE` | 检查 `aru status`；资源为 `quarantined` 时报告设备名、资源名和原因字段，不要反复申请；在途调用卡住时通常会在调用结束后自愈（#180）。 |
 | `LEASE_EXPIRED` | 该租约不能继续使用；重新申请租约后再决定是否重做。 |
 | `CAPABILITY_DENIED` | 当前令牌没有该动作能力；停止调用，申请具有正确授权的令牌。 |
 | `UNAUTHORIZED` | 检查令牌是否正确、是否有权访问目标设备/资源；不要输出令牌。 |

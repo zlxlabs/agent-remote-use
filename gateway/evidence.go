@@ -28,8 +28,18 @@ type evidenceRecord struct {
 	// ExecFileUses 从操作参数里推导的「哪次 exec 用了哪个文件」：
 	// call_id -> aru-file:<id> 列表（sha256 在 Files 里按 file_id 对）。
 	ExecFileUses map[string][]string `json:"exec_file_uses"`
+	// ReclaimStuckCalls 是节点回收失败时仍运行的调用身份；不含工具参数。
+	ReclaimStuckCalls []reclaimStuckCallEvidence `json:"reclaim_stuck_calls"`
 	// AgentReported 是 Agent 自报（提交号、构建说明），单独标注、不签名。
 	AgentReported map[string]string `json:"agent_reported"`
+}
+
+type reclaimStuckCallEvidence struct {
+	DispatchID string `json:"dispatch_id"`
+	CallID     string `json:"call_id,omitempty"`
+	Resource   string `json:"resource"`
+	Tool       string `json:"tool"`
+	StartedAt  int64  `json:"started_at"`
 }
 
 // handleEvidenceExport 导出证据包：记录 + 产物字节一起打包成 tar 流，
@@ -85,6 +95,12 @@ func handleEvidenceExport(g *Gateway, id *identity, w http.ResponseWriter, r *ht
 		writeErr(w, err)
 		return
 	}
+	stuckCalls, err := g.listReclaimStuckCallsByLease(leaseID)
+	if err != nil {
+		g.mu.Unlock()
+		writeErr(w, err)
+		return
+	}
 	files, err := g.listFilesByLease(leaseID)
 	if err != nil {
 		g.mu.Unlock()
@@ -134,6 +150,17 @@ func handleEvidenceExport(g *Gateway, id *identity, w http.ResponseWriter, r *ht
 			uses[c.CallID] = append(uses[c.CallID], fid)
 		}
 	}
+	stuckCallList := make([]reclaimStuckCallEvidence, 0, len(stuckCalls))
+	for _, call := range stuckCalls {
+		record := reclaimStuckCallEvidence{
+			DispatchID: call.DispatchID,
+			Resource:   call.Resource, Tool: call.Tool, StartedAt: call.StartedAt,
+		}
+		if call.CallID.Valid {
+			record.CallID = call.CallID.String
+		}
+		stuckCallList = append(stuckCallList, record)
+	}
 	fileList := make([]map[string]any, 0, len(files))
 	for _, f := range files {
 		fileList = append(fileList, map[string]any{
@@ -142,14 +169,15 @@ func handleEvidenceExport(g *Gateway, id *identity, w http.ResponseWriter, r *ht
 		})
 	}
 	rec := evidenceRecord{
-		Lease:         leaseJSON(l),
-		Device:        map[string]any{"name": dev.Name, "status": dev.Status},
-		Agent:         map[string]any{"user": owner, "holder_token_id": l.HolderTokenID},
-		Previous:      prev,
-		Operations:    ops,
-		Files:         fileList,
-		ExecFileUses:  uses,
-		AgentReported: map[string]string{"commit": r.URL.Query().Get("commit"), "notes": r.URL.Query().Get("notes"), "source": "agent-reported, unsigned"},
+		Lease:             leaseJSON(l),
+		Device:            map[string]any{"name": dev.Name, "status": dev.Status},
+		Agent:             map[string]any{"user": owner, "holder_token_id": l.HolderTokenID},
+		Previous:          prev,
+		Operations:        ops,
+		Files:             fileList,
+		ExecFileUses:      uses,
+		ReclaimStuckCalls: stuckCallList,
+		AgentReported:     map[string]string{"commit": r.URL.Query().Get("commit"), "notes": r.URL.Query().Get("notes"), "source": "agent-reported, unsigned"},
 	}
 
 	recJSON, err := json.MarshalIndent(rec, "", "  ")
