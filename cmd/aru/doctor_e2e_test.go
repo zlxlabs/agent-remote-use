@@ -155,19 +155,50 @@ func parseDoctorE2EReport(t *testing.T, out []byte) doctorE2EReport {
 	return rep
 }
 
-// doctorE2ELeaseReleased 用 Agent 令牌向网关查租约：released_at 非空才算归还
-// （release 同步写 ReleasedAt，幂等），这是「网关侧租约最终为已归还」的判据。
+// doctorE2ELeaseStateReleased 判定网关是否已接受归还：最终归还或 release
+// 原因的回收中都算；其他回收原因不代表归还。
+func doctorE2ELeaseStateReleased(releasedAt *int64, reclaimPending bool, reclaimReason string) bool {
+	return releasedAt != nil || reclaimPending && reclaimReason == "release"
+}
+
+// doctorE2ELeaseReleased 用 Agent 令牌向网关查租约，判断网关是否已接受归还。
 func doctorE2ELeaseReleased(t *testing.T, gwURL, pin, agent, leaseID string) bool {
 	t.Helper()
 	raw := runCLI(t, aruBin, "lease", "get", "--lease", leaseID,
 		"--gateway", gwURL, "--gateway-pin", pin, "--token", agent)
 	var out struct {
-		ReleasedAt *int64 `json:"released_at"`
+		ReleasedAt     *int64 `json:"released_at"`
+		ReclaimPending bool   `json:"reclaim_pending"`
+		ReclaimReason  string `json:"reclaim_reason"`
 	}
 	if err := json.Unmarshal(raw, &out); err != nil {
 		t.Fatalf("lease get: %v\n%s", err, raw)
 	}
-	return out.ReleasedAt != nil
+	return doctorE2ELeaseStateReleased(out.ReleasedAt, out.ReclaimPending, out.ReclaimReason)
+}
+
+func TestDoctorE2ELeaseStateReleased(t *testing.T) {
+	releasedAt := int64(1)
+	tests := []struct {
+		name           string
+		releasedAt     *int64
+		reclaimPending bool
+		reclaimReason  string
+		want           bool
+	}{
+		{name: "released", releasedAt: &releasedAt, want: true},
+		{name: "release pending", reclaimPending: true, reclaimReason: "release", want: true},
+		{name: "other reclaim pending", reclaimPending: true, reclaimReason: "expired", want: false},
+		{name: "release not pending", reclaimReason: "release", want: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := doctorE2ELeaseStateReleased(tt.releasedAt, tt.reclaimPending, tt.reclaimReason); got != tt.want {
+				t.Fatalf("doctorE2ELeaseStateReleased(%v, %t, %q) = %t, want %t",
+					tt.releasedAt, tt.reclaimPending, tt.reclaimReason, got, tt.want)
+			}
+		})
+	}
 }
 
 func TestDoctorE2EDeviceTestFirstLoop(t *testing.T) {
