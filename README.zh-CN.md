@@ -203,7 +203,7 @@ Ctrl-C 停掉网关和节点；`rm -rf "$HOME/aru-demo"` 清理现场。令牌�
 
    Windows 安装器按 `SHA256SUMS` 校验 aru 二进制，并按锁定的 SHA-256 校验 agent-desktop 压缩包；
    二进制未签名，可能出现 SmartScreen 提示。macOS 节点安装也会安装 agent-desktop、校验其锁定 SHA-256，
-   并执行一次本地签名 setup（会出现系统确认框）。
+   并检查本地签名 setup（仅当证书尚未受信任时才会出现系统确认框）。
    将邀请串粘贴到 `aru join`；它从 stdin 读取，核对网关证书 pin、注册设备并安装常驻服务。
    macOS 节点 LaunchAgent 也会启动授权引导：每次进程启动至多请求一次辅助功能与屏幕录制、
    打开一次设置引导；`aru join` 最多显示 10 分钟授权进度。请在系统设置完成授权；未就绪时服务

@@ -96,16 +96,13 @@ if [ "$release_os" = darwin ] && [ "$role" = node ]; then
 fi
 
 if [ "$release_os" = darwin ] && [ "$role" = node ]; then
-	# Mac 首装自动签名 setup（U1）：以 aru-signing.zsh 自身的判据（keychain.pass
-	# 与 signing.keychain-db 存在）判断是否已 setup；未 setup 时先跑一次 setup
-	#（弹一次系统确认框），setup 失败则整体失败且不动已有安装。
-	if [ ! -f "$HOME/.aru-signing/keychain.pass" ] || [ ! -f "$HOME/.aru-signing/signing.keychain-db" ]; then
-		printf '%s\n' 'Setting up local code signing (a system confirm dialog will appear to trust the self-signed certificate).'
-		zsh "$tmp_dir/aru-signing.zsh" setup || {
-			printf '%s\n' 'install-signing-setup-failed: signing setup failed; existing installation left unchanged' >&2
-			exit 1
-		}
-	fi
+	# Mac 节点每次安装都运行可重入的本地签名 setup；证书尚未受信任时才会弹系统确认框。
+	printf '%s\n' 'Checking local code signing (a system confirm dialog appears only if the certificate is not yet trusted).'
+	zsh "$tmp_dir/aru-signing.zsh" setup || {
+		printf '%s\n' 'install-signing-setup-failed: signing setup failed; existing installation left unchanged' >&2
+		printf '%s\n' 'the signing certificate must be trusted from a desktop Terminal session; re-run this installer in Terminal on the Mac and approve the dialog' >&2
+		exit 1
+	}
 fi
 
 mkdir -p "$install_dir"
