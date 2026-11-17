@@ -289,10 +289,38 @@ func TestE2EUpIdempotentAndPairNonTTY(t *testing.T) {
 	}
 
 	sessionKey := "session-key-for-pair-e2e"
-	postPinnedJSON(t, config.Gateway, config.GatewayPin, "/v1/pair/redeem", map[string]any{
-		"pairing_id": invite.PairingID, "secret": invite.Secret, "session_key": sessionKey,
-		"device_name": "pair-e2e-device", "platform": "test", "offered_resources": []string{"echo"},
+	nodeDir := filepath.Join(t.TempDir(), "node")
+	joinCmd := exec.Command(pairBin, "join", "--no-service", "--data-dir", nodeDir, "--device-name", "pair-e2e-device")
+	joinCmd.Env = baseEnv
+	joinCmd.Stdin = strings.NewReader(inviteLine + "\n")
+	joinReader, err := joinCmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var joinErr bytes.Buffer
+	joinCmd.Stderr = &joinErr
+	joinCmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := joinCmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if joinCmd.Process != nil {
+			_ = syscall.Kill(-joinCmd.Process.Pid, syscall.SIGKILL)
+			_, _ = joinCmd.Process.Wait()
+		}
 	})
+	joinLines := make(chan string, 16)
+	var joinOutput bytes.Buffer
+	go func() {
+		scanner := bufio.NewScanner(joinReader)
+		for scanner.Scan() {
+			line := scanner.Text()
+			joinOutput.WriteString(line + "\n")
+			joinLines <- line
+		}
+		close(joinLines)
+	}()
+	waitPairOutput(t, joinLines, "兑换成功")
 	for range lines {
 	}
 	if err := pairCmd.Wait(); err != nil {
@@ -325,20 +353,25 @@ func TestE2EUpIdempotentAndPairNonTTY(t *testing.T) {
 	}
 	runARUWithEnv(t, baseEnv, "admin", "pairing", "approve", "--pairing-id", invite.PairingID,
 		"--resources", "echo", "--gateway", config.Gateway, "--gateway-pin", config.GatewayPin, "--token", adminToken)
-	var collected struct {
-		State     string `json:"state"`
-		Device    string `json:"device"`
-		NodeToken string `json:"node_token"`
+	for range joinLines {
 	}
-	postPinnedJSON(t, config.Gateway, config.GatewayPin, "/v1/pair/collect", map[string]string{
-		"pairing_id": invite.PairingID, "session_key": sessionKey,
-	}, &collected)
-	if collected.State != "approved" || collected.Device != "pair-e2e-device" || collected.NodeToken == "" {
-		t.Fatalf("collect result=%+v", collected)
+	if err := joinCmd.Wait(); err != nil {
+		t.Fatalf("aru join failed: %v; stderr=%s; stdout=%s", err, joinErr.String(), joinOutput.String())
+	}
+	if !strings.Contains(joinOutput.String(), "aru node run --config") {
+		t.Fatalf("aru join did not finish in no-service mode: %s", joinOutput.String())
+	}
+	nodeTokenBytes, err := os.ReadFile(filepath.Join(nodeDir, "node.token"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	nodeToken := strings.TrimSpace(string(nodeTokenBytes))
+	if nodeToken == "" {
+		t.Fatal("aru join wrote an empty node token")
 	}
 
 	nodeProc := exec.Command(aruBin, "node", "run", "--gateway", config.Gateway, "--gateway-pin", config.GatewayPin,
-		"--token", collected.NodeToken, "--device", collected.Device, "--enable-echo", "--data-dir", t.TempDir())
+		"--token", nodeToken, "--device", "pair-e2e-device", "--enable-echo", "--data-dir", t.TempDir())
 	nodeProc.Env = baseEnv
 	startAndWait(t, nodeProc, "connected boot_id=")
 	waitDeviceOnlineWithPin(t, config.Gateway, config.GatewayPin, adminToken)
