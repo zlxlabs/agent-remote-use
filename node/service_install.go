@@ -2,6 +2,7 @@ package node
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -130,6 +131,49 @@ func serviceDefinitionState(path string, def []byte) (unchanged, existed bool, e
 	return false, false, readErr
 }
 
+type serviceDefinitionBackup struct {
+	contents []byte
+	mode     os.FileMode
+	existed  bool
+}
+
+func snapshotServiceDefinition(path string, def []byte) (unchanged bool, backup serviceDefinitionBackup, err error) {
+	contents, readErr := os.ReadFile(path)
+	if os.IsNotExist(readErr) {
+		return false, serviceDefinitionBackup{}, nil
+	}
+	if readErr != nil {
+		return false, serviceDefinitionBackup{}, readErr
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return false, serviceDefinitionBackup{}, err
+	}
+	backup = serviceDefinitionBackup{contents: contents, mode: info.Mode().Perm(), existed: true}
+	return bytes.Equal(contents, def), backup, nil
+}
+
+func rollbackServiceDefinition(path string, backup serviceDefinitionBackup) error {
+	if !backup.existed {
+		err := os.Remove(path)
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	if err := os.WriteFile(path, backup.contents, backup.mode); err != nil {
+		return err
+	}
+	return os.Chmod(path, backup.mode)
+}
+
+func rollbackServiceDefinitionAfterFailure(path string, backup serviceDefinitionBackup, loadErr error) error {
+	if rollbackErr := rollbackServiceDefinition(path, backup); rollbackErr != nil {
+		return errors.Join(loadErr, fmt.Errorf("rollback service definition: %w", rollbackErr))
+	}
+	return loadErr
+}
+
 // mkdirNodeLogs 建数据目录下的日志目录（0700，与数据目录同权）；定义文件
 // 与服务进程都只在目录存在后才写日志。
 func mkdirNodeLogs(dataDir string) error {
@@ -172,10 +216,11 @@ func installNodeServiceDarwin(opts ServiceInstallOptions) (*ServiceInstallResult
 	if err != nil {
 		return nil, err
 	}
-	unchanged, existed, err := serviceDefinitionState(plistPath, def)
+	unchanged, backup, err := snapshotServiceDefinition(plistPath, def)
 	if err != nil {
 		return nil, err
 	}
+	existed := backup.existed
 	if unchanged {
 		return &ServiceInstallResult{DefinitionPath: plistPath, Status: ServiceUnchanged}, nil
 	}
@@ -201,11 +246,15 @@ func installNodeServiceDarwin(opts ServiceInstallOptions) (*ServiceInstallResult
 	if existed {
 		target := fmt.Sprintf("gui/%d/%s", uid, nodeServiceLabel)
 		if _, err := runner.Run("launchctl", "bootout", target); err != nil {
-			return nil, fmt.Errorf("unload existing launchd service before replace: %w", err)
+			loadErr := fmt.Errorf("unload existing launchd service before replace: %w", err)
+			return nil, rollbackServiceDefinitionAfterFailure(plistPath, backup, loadErr)
 		}
 	}
 	if _, err := runner.Run("launchctl", "bootstrap", fmt.Sprintf("gui/%d", uid), plistPath); err != nil {
-		return nil, fmt.Errorf("bootstrap launchd service: %w", err)
+		loadErr := fmt.Errorf("bootstrap launchd service: %w", err)
+		// bootout 成功后旧服务已卸载；不恢复旧 plist，否则下次 join 会再次
+		// bootout 一个未加载的服务并永远无法到达 bootstrap。
+		return nil, rollbackServiceDefinitionAfterFailure(plistPath, serviceDefinitionBackup{}, loadErr)
 	}
 	return installResult(plistPath, existed), nil
 }
@@ -302,10 +351,11 @@ func installNodeServiceSystemd(opts ServiceInstallOptions) (*ServiceInstallResul
 	if err != nil {
 		return nil, err
 	}
-	unchanged, existed, err := serviceDefinitionState(unitPath, def)
+	unchanged, backup, err := snapshotServiceDefinition(unitPath, def)
 	if err != nil {
 		return nil, err
 	}
+	existed := backup.existed
 	if unchanged {
 		return &ServiceInstallResult{DefinitionPath: unitPath, Status: ServiceUnchanged}, nil
 	}
@@ -320,16 +370,19 @@ func installNodeServiceSystemd(opts ServiceInstallOptions) (*ServiceInstallResul
 	}
 	runner := opts.runner()
 	if _, err := runner.Run("systemctl", "--user", "daemon-reload"); err != nil {
-		return nil, fmt.Errorf("systemctl --user failed (no systemd user session?): %w", err)
+		loadErr := fmt.Errorf("systemctl --user failed (no systemd user session?): %w", err)
+		return nil, rollbackServiceDefinitionAfterFailure(unitPath, backup, loadErr)
 	}
 	unit := nodeServiceName + ".service"
 	if existed {
 		if _, err := runner.Run("systemctl", "--user", "restart", unit); err != nil {
-			return nil, fmt.Errorf("restart systemd user service: %w", err)
+			loadErr := fmt.Errorf("restart systemd user service: %w", err)
+			return nil, rollbackServiceDefinitionAfterFailure(unitPath, backup, loadErr)
 		}
 	} else {
 		if _, err := runner.Run("systemctl", "--user", "enable", "--now", unit); err != nil {
-			return nil, fmt.Errorf("enable systemd user service: %w", err)
+			loadErr := fmt.Errorf("enable systemd user service: %w", err)
+			return nil, rollbackServiceDefinitionAfterFailure(unitPath, backup, loadErr)
 		}
 	}
 	return installResult(unitPath, existed), nil

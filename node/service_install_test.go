@@ -318,6 +318,40 @@ func (r *failingAtRunner) Run(name string, args ...string) ([]byte, error) {
 	return nil, nil
 }
 
+type serviceDefinitionFailureRunner struct {
+	recordingRunner
+	failAt                    int
+	definitionPath            string
+	payloads                  [][]byte
+	obstructDefinitionOnError bool
+}
+
+func (r *serviceDefinitionFailureRunner) Run(name string, args ...string) ([]byte, error) {
+	if _, err := r.recordingRunner.Run(name, args...); err != nil {
+		return nil, err
+	}
+	definition, err := os.ReadFile(r.definitionPath)
+	if err != nil {
+		return nil, err
+	}
+	r.payloads = append(r.payloads, definition)
+	if len(r.recorded()) == r.failAt {
+		if r.obstructDefinitionOnError {
+			if err := os.Remove(r.definitionPath); err != nil {
+				return nil, err
+			}
+			if err := os.Mkdir(r.definitionPath, 0o755); err != nil {
+				return nil, err
+			}
+			if err := os.WriteFile(filepath.Join(r.definitionPath, "keep"), []byte("block rollback"), 0o600); err != nil {
+				return nil, err
+			}
+		}
+		return nil, errors.New("fake service load failure")
+	}
+	return nil, nil
+}
+
 type windowsXMLRunner struct {
 	recordingRunner
 	failCreates int
@@ -473,6 +507,157 @@ func TestInstallWindowsReplaceEndFailsStopsBeforeRun(t *testing.T) {
 }
 
 // windows 幂等并入 TestInstallUnchangedRunsNothing。
+
+// macOS / Linux 加载命令失败后恢复定义文件；再次安装必须重新执行加载命令。
+// runner 在每次 argv 调用时读取真实定义文件，锁定文件字节先于加载命令发布。
+func TestInstallDarwinAndSystemdLoadFailureRollsBackAndRetries(t *testing.T) {
+	for _, tc := range []struct {
+		name                string
+		goos                string
+		existed             bool
+		failAt              int
+		wantError           string
+		wantOldAfterFailure bool
+		wantStatus          string
+		wantCalls           func(string) [][]string
+	}{
+		{
+			name: "darwin fresh", goos: "darwin", failAt: 1,
+			wantError: "bootstrap launchd service", wantStatus: ServiceInstalled,
+			wantCalls: func(path string) [][]string {
+				bootstrap := []string{"launchctl", "bootstrap", "gui/501", path}
+				return [][]string{bootstrap, bootstrap}
+			},
+		},
+		{
+			name: "darwin replace bootstrap failure", goos: "darwin", existed: true, failAt: 2,
+			wantError: "bootstrap launchd service", wantStatus: ServiceInstalled,
+			wantCalls: func(path string) [][]string {
+				bootout := []string{"launchctl", "bootout", "gui/501/com.zlxlabs.aru-node"}
+				bootstrap := []string{"launchctl", "bootstrap", "gui/501", path}
+				return [][]string{bootout, bootstrap, bootstrap}
+			},
+		},
+		{
+			name: "darwin bootout failure", goos: "darwin", existed: true, failAt: 1,
+			wantError: "unload existing launchd service before replace", wantOldAfterFailure: true, wantStatus: ServiceReplaced,
+			wantCalls: func(path string) [][]string {
+				bootout := []string{"launchctl", "bootout", "gui/501/com.zlxlabs.aru-node"}
+				bootstrap := []string{"launchctl", "bootstrap", "gui/501", path}
+				return [][]string{bootout, bootout, bootstrap}
+			},
+		},
+		{
+			name: "linux fresh", goos: "linux", failAt: 2,
+			wantError: "enable systemd user service", wantStatus: ServiceInstalled,
+			wantCalls: func(string) [][]string {
+				reload := []string{"systemctl", "--user", "daemon-reload"}
+				enable := []string{"systemctl", "--user", "enable", "--now", "aru-node.service"}
+				return [][]string{reload, enable, reload, enable}
+			},
+		},
+		{
+			name: "linux replace", goos: "linux", existed: true, failAt: 2,
+			wantError: "restart systemd user service", wantOldAfterFailure: true, wantStatus: ServiceReplaced,
+			wantCalls: func(string) [][]string {
+				reload := []string{"systemctl", "--user", "daemon-reload"}
+				restart := []string{"systemctl", "--user", "restart", "aru-node.service"}
+				return [][]string{reload, restart, reload, restart}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			spec, dir := hostSpec(t, "/usr/local/bin/aru", "/home/alice/.local/share/aru/node/node.json")
+			home := t.TempDir()
+			definitionPath := filepath.Join(home, "Library", "LaunchAgents", "com.zlxlabs.aru-node.plist")
+			if tc.goos == "linux" {
+				definitionPath = filepath.Join(home, ".config", "systemd", "user", "aru-node.service")
+			}
+			oldDef := []byte("original service definition bytes\n")
+			if tc.existed {
+				if err := os.MkdirAll(filepath.Dir(definitionPath), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(definitionPath, oldDef, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var wantDef []byte
+			var err error
+			if tc.goos == "darwin" {
+				wantDef, err = LaunchAgentPlist(spec)
+			} else {
+				wantDef, err = SystemdUnit(spec)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			runner := &serviceDefinitionFailureRunner{failAt: tc.failAt, definitionPath: definitionPath}
+			opts := ServiceInstallOptions{
+				ArUPath: spec.ArUPath, ConfigPath: spec.ConfigPath, DataDir: dir,
+				HomeDir: home, UID: 501, Goos: tc.goos, Runner: runner,
+				SessionKind: func(CommandRunner) error { return nil },
+			}
+			if _, err := InstallNodeService(opts); err == nil || !strings.Contains(err.Error(), tc.wantError) || !strings.Contains(err.Error(), "fake service load failure") {
+				t.Fatalf("first install err = %v, want %q and fake load failure", err, tc.wantError)
+			}
+			if len(runner.payloads) != tc.failAt {
+				t.Fatalf("first install definition payload count = %d, want %d", len(runner.payloads), tc.failAt)
+			}
+			for i, payload := range runner.payloads {
+				if !bytes.Equal(payload, wantDef) {
+					t.Fatalf("first install payload %d = %d bytes, want generated definition %d bytes", i, len(payload), len(wantDef))
+				}
+			}
+			if tc.wantOldAfterFailure {
+				assertFileBytesAndPerm(t, definitionPath, oldDef, 0o600)
+			} else if _, err := os.Stat(definitionPath); !os.IsNotExist(err) {
+				t.Fatalf("definition after failed load: stat err = %v, want not-exist", err)
+			}
+
+			res, err := InstallNodeService(opts)
+			if err != nil {
+				t.Fatalf("retry install: %v", err)
+			}
+			wantPerm := os.FileMode(0o644)
+			if tc.wantOldAfterFailure {
+				wantPerm = 0o600
+			}
+			if res.DefinitionPath != definitionPath || res.Status != tc.wantStatus {
+				t.Fatalf("retry result = %+v, want path %s status %s", res, definitionPath, tc.wantStatus)
+			}
+			assertFileBytesAndPerm(t, definitionPath, wantDef, wantPerm)
+			assertCalls(t, &runner.recordingRunner, tc.wantCalls(definitionPath))
+			if len(runner.payloads) != len(tc.wantCalls(definitionPath)) {
+				t.Fatalf("total definition payloads = %d, want one per argv call %d", len(runner.payloads), len(tc.wantCalls(definitionPath)))
+			}
+			for i, payload := range runner.payloads {
+				if !bytes.Equal(payload, wantDef) {
+					t.Fatalf("definition payload %d = %d bytes, want generated definition %d bytes", i, len(payload), len(wantDef))
+				}
+			}
+		})
+	}
+}
+
+func TestInstallSystemdReportsLoadAndRollbackFailures(t *testing.T) {
+	spec, dir := hostSpec(t, "/usr/local/bin/aru", "/home/alice/.local/share/aru/node/node.json")
+	home := t.TempDir()
+	definitionPath := filepath.Join(home, ".config", "systemd", "user", "aru-node.service")
+	runner := &serviceDefinitionFailureRunner{
+		failAt: 2, definitionPath: definitionPath, obstructDefinitionOnError: true,
+	}
+	_, err := InstallNodeService(ServiceInstallOptions{
+		ArUPath: spec.ArUPath, ConfigPath: spec.ConfigPath, DataDir: dir,
+		HomeDir: home, Goos: "linux", Runner: runner,
+	})
+	if err == nil || !strings.Contains(err.Error(), "fake service load failure") || !strings.Contains(err.Error(), "rollback service definition:") {
+		t.Fatalf("err = %v, want original load and rollback errors", err)
+	}
+	if _, statErr := os.Stat(definitionPath); statErr != nil {
+		t.Fatalf("runner obstruction missing: %v", statErr)
+	}
+}
 
 // systemd 首装：daemon-reload 后 enable --now；unit 落 ~/.config/systemd/user
 // （0644）。替换：daemon-reload 后 restart（enable 状态保持，无需重跑）。
