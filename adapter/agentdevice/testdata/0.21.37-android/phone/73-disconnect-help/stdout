@@ -1,0 +1,7 @@
+Usage:
+  agent-device disconnect [--shutdown]
+
+Disconnect remote daemon state, stop owned Metro companion, and release lease
+
+Command flags:
+  --shutdown  close: shutdown associated simulator/emulator after ending session

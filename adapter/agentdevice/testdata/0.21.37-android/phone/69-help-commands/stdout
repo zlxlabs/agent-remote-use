@@ -1,0 +1,126 @@
+agent-device 0.21.37 — commands
+
+Full command catalog. Use agent-device help <command> for exact flags and behavior.
+
+Commands:
+  action-button               Press the iPhone or iPad Action Button
+  alert [action] [timeout]    Inspect, accept, or dismiss a platform alert
+  app-switcher                Open the device app switcher
+  apps                        List installed apps or deferred provider app assets
+  appstate                    Show the foreground app and activity
+  artifacts [provider-session-id]  List daemon or cloud provider session artifacts
+  audio                       Probe audio levels
+  auth                        Manage cloud login state
+  back                        Navigate back in the app or system
+  batch --steps <json> | --steps-file <path>  Run multiple commands
+  boot                        Boot target device/simulator
+  capabilities                List supported commands for the selected device
+  cdp                         Inspect CDP targets, JS heap, and leaks
+  click <target>              Click or tap a UI target
+  clipboard read | clipboard write <text>  Read or write device clipboard text
+  close [app]                 Close an app or end the session
+  connect                     Configure remote or provider state
+  connection                  Inspect the saved remote connection
+  daemon stop|status          Stop a local daemon or show the providers it registered
+  debug                       Symbolicate Apple crash artifacts
+  device status               Inspect and recover enforced local device ownership without a daemon
+  devices                     List available devices and simulators
+  diff <kind> [current]       Diff snapshot or screenshot
+  disconnect                  Clear remote connection state and release leases
+  doctor                      Diagnose device, app, dev-server, and RN/Expo readiness
+  events                      Read session event timeline
+  fill <targetOrX> <yOrText> [text]  Replace text in a UI input
+  find <query> [action] [value]  Find an element and act
+  focus <x> <y>               Focus input at screen coordinates
+  fold [pose]                 Fold or unfold a foldable iPhone simulator or Android emulator
+  gesture <pan|fling|swipe|pinch|rotate|transform|tap|drag> ...  Run pan, fling, swipe, pinch, rotate, transform, tap, or drag gestures
+  get <subcommand> <target>   Read element text or attributes
+  hardware-button <button>    Press a phone hardware button once
+  home                        Go to the device home screen
+  hover <targetOrX> [y]       Hover the pointer over a UI target (web only)
+  install <path>              Install an app binary from a path
+  install-from-source         Install app builds from URLs or CI artifacts
+  is <predicate> <selector> [value]  Check a UI predicate on a selector
+  keyboard [action]           Inspect, press, or dismiss the device keyboard
+  logs path|start|stop|clear|doctor|mark [message]  Manage session app logs
+  longpress <targetOrX> [yOrDurationMs] [durationMs]  Hold a UI target to open a context menu
+  mcp                         Start MCP server
+  metro                       Prepare the dev server or reload apps
+  network                     Inspect HTTP(S) traffic from session logs
+  open [appOrUrl] [url]       Open an app, deep link or URL, save replays
+  orientation <orientation>   Set device orientation
+  perf                        Check frames, memory, or native profiles
+  plugins                     Manage installed provider plugins
+  prepare                     Pre-warm platform helpers before automation
+  press <targetOrX> [y]       Short-press a UI target
+  proxy                       Expose a local daemon through an HTTP tunnel
+  push                        Deliver a push notification payload
+  react-devtools              React Native components, props/state/hooks, and render profiling
+  react-native dismiss-overlay  Run React Native automation helpers
+  record start [path] | record stop | record contact-sheet <video>  Start or stop screen recording
+  reinstall <app> <path>      Replace an installed app with a new build
+  replay <path>               Replay a recorded session or Maestro flow
+  screenshot [path]           Capture a screenshot
+  scroll <directionOrEdge> [amount]  Scroll in a direction or to an edge
+  session                     List sessions, show the state dir, or publish a script
+  settings [area] [options]   Change OS settings and app permissions
+  shutdown                    Shutdown target simulator/emulator
+  snapshot                    Capture or diff the accessibility tree
+  swipe <x1> <y1> <x2> <y2>   Fling between coordinates
+  takeover [status|release]   Pause agent interactions while a person controls a device
+  telephony call|accept|cancel|sms <number> [text]  Simulate an incoming call or SMS on an Android emulator over adb
+  test <path-or-glob>...      Run replay test suites
+  trace start [path] | trace stop [path]  Start or stop trace capture
+  trigger-app-event           Invoke an app-defined automation event
+  tv-remote press|longpress <button> [--duration-ms <ms>]  Press a TV remote navigation, media, or hardware button
+  type <text>                 Append text to the focused input
+  uninstall <app>             Remove an installed app
+  viewport <width> <height>   Resize the active web viewport for the current session
+  wait <durationOrSelector> [timeoutMs]  Wait for a duration, text, selector, strict absence, or stable UI
+  web setup|doctor            Manage web automation backend
+
+Device Selection (shared by device commands; help <command> lists each command's flags):
+  --platform apple|android|harmonyos|vega|linux|web|ios|macos  Platform to target (`apple` aliases the Apple automation backend)
+  --device <name>             Device name to target (a UDID belongs in --udid, a serial in --serial)
+  --udid <udid>               Apple device or simulator UDID; the only selector that pins one device when several share a --device name
+  --serial <serial>           Android, HarmonyOS, or Vega VVD serial
+  --session <name>            Named session (implicit default is scoped to this workspace + platform)
+
+Global Flags:
+  --config <path>             Load CLI defaults from a specific config file (required for connection/provider defaults outside user config)
+  --debug, --verbose, -v      Enable debug diagnostics; test --verbose prints per-test step timings without debug logs
+  --cost                      Include per-command wall-clock latency (cost.wallClockMs) in the response
+  --level digest|default|full  Response detail level: digest (token-cheap), default (today), or full. Default keeps the wire shape unchanged.
+  --json                      JSON output
+  --help, -h                  Print help and exit
+  --version, -V               Print version and exit
+
+Configuration:
+  Default config files: ~/.agent-device/config.json (or <AGENT_DEVICE_HOME>/config.json), ./agent-device.json (project-safe defaults only).
+  Use --config <path> or AGENT_DEVICE_CONFIG for explicit connection/provider defaults; project config cannot select endpoints or credentials.
+  Pin device selection with { "devicePin": { "platform": "ios", "device": "iPad Pro" } } in config. Conflicts name the config file. Edit or remove the pin there to target another device.
+
+Environment:
+  AGENT_DEVICE_SESSION        Explicit session name
+  AGENT_DEVICE_PLATFORM       Default platform binding
+  AGENT_DEVICE_SCREENSHOT_SCALE  Default screenshot scale factor
+  AGENT_DEVICE_SESSION_LOCK   Bound-session conflict mode
+  AGENT_DEVICE_DAEMON_BASE_URL  Connect to remote daemon
+  AGENT_DEVICE_DAEMON_AUTH_TOKEN  Remote daemon service/API token
+  AGENT_DEVICE_DAEMON_STARTUP_TIMEOUT_MS  Local daemon startup ceiling (default 120000)
+  AGENT_DEVICE_CLOUD_BASE_URL  Bridge/control-plane API origin for cloud auth and /api-keys
+
+Examples:
+  agent-device open Settings --platform ios
+  agent-device open https://example.com --platform web
+  agent-device snapshot -i
+  agent-device fill @e3 "test@example.com"
+  agent-device replay ./session.ad
+  agent-device wait absent 'label="Loading..."' 3000
+  agent-device test ./suite --platform android
+
+
+Related:
+  agent-device help <command>   command-specific flags
+  agent-device help manual-qa   routine QA loop
+  agent-device help workflow    full automation reference
