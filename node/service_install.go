@@ -252,7 +252,9 @@ func installNodeServiceDarwin(opts ServiceInstallOptions) (*ServiceInstallResult
 	}
 	if _, err := runner.Run("launchctl", "bootstrap", fmt.Sprintf("gui/%d", uid), plistPath); err != nil {
 		loadErr := fmt.Errorf("bootstrap launchd service: %w", err)
-		return nil, rollbackServiceDefinitionAfterFailure(plistPath, backup, loadErr)
+		// bootout 成功后旧服务已卸载；不恢复旧 plist，否则下次 join 会再次
+		// bootout 一个未加载的服务并永远无法到达 bootstrap。
+		return nil, rollbackServiceDefinitionAfterFailure(plistPath, serviceDefinitionBackup{}, loadErr)
 	}
 	return installResult(plistPath, existed), nil
 }

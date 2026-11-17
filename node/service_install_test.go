@@ -512,32 +512,59 @@ func TestInstallWindowsReplaceEndFailsStopsBeforeRun(t *testing.T) {
 // runner 在每次 argv 调用时读取真实定义文件，锁定文件字节先于加载命令发布。
 func TestInstallDarwinAndSystemdLoadFailureRollsBackAndRetries(t *testing.T) {
 	for _, tc := range []struct {
-		name      string
-		goos      string
-		existed   bool
-		failAt    int
-		wantError string
-		wantCalls func(string) [][]string
+		name                string
+		goos                string
+		existed             bool
+		failAt              int
+		wantError           string
+		wantOldAfterFailure bool
+		wantStatus          string
+		wantCalls           func(string) [][]string
 	}{
-		{"darwin fresh", "darwin", false, 1, "bootstrap launchd service", func(path string) [][]string {
-			bootstrap := []string{"launchctl", "bootstrap", "gui/501", path}
-			return [][]string{bootstrap, bootstrap}
-		}},
-		{"darwin replace", "darwin", true, 2, "bootstrap launchd service", func(path string) [][]string {
-			bootout := []string{"launchctl", "bootout", "gui/501/com.zlxlabs.aru-node"}
-			bootstrap := []string{"launchctl", "bootstrap", "gui/501", path}
-			return [][]string{bootout, bootstrap, bootout, bootstrap}
-		}},
-		{"linux fresh", "linux", false, 2, "enable systemd user service", func(string) [][]string {
-			reload := []string{"systemctl", "--user", "daemon-reload"}
-			enable := []string{"systemctl", "--user", "enable", "--now", "aru-node.service"}
-			return [][]string{reload, enable, reload, enable}
-		}},
-		{"linux replace", "linux", true, 2, "restart systemd user service", func(string) [][]string {
-			reload := []string{"systemctl", "--user", "daemon-reload"}
-			restart := []string{"systemctl", "--user", "restart", "aru-node.service"}
-			return [][]string{reload, restart, reload, restart}
-		}},
+		{
+			name: "darwin fresh", goos: "darwin", failAt: 1,
+			wantError: "bootstrap launchd service", wantStatus: ServiceInstalled,
+			wantCalls: func(path string) [][]string {
+				bootstrap := []string{"launchctl", "bootstrap", "gui/501", path}
+				return [][]string{bootstrap, bootstrap}
+			},
+		},
+		{
+			name: "darwin replace bootstrap failure", goos: "darwin", existed: true, failAt: 2,
+			wantError: "bootstrap launchd service", wantStatus: ServiceInstalled,
+			wantCalls: func(path string) [][]string {
+				bootout := []string{"launchctl", "bootout", "gui/501/com.zlxlabs.aru-node"}
+				bootstrap := []string{"launchctl", "bootstrap", "gui/501", path}
+				return [][]string{bootout, bootstrap, bootstrap}
+			},
+		},
+		{
+			name: "darwin bootout failure", goos: "darwin", existed: true, failAt: 1,
+			wantError: "unload existing launchd service before replace", wantOldAfterFailure: true, wantStatus: ServiceReplaced,
+			wantCalls: func(path string) [][]string {
+				bootout := []string{"launchctl", "bootout", "gui/501/com.zlxlabs.aru-node"}
+				bootstrap := []string{"launchctl", "bootstrap", "gui/501", path}
+				return [][]string{bootout, bootout, bootstrap}
+			},
+		},
+		{
+			name: "linux fresh", goos: "linux", failAt: 2,
+			wantError: "enable systemd user service", wantStatus: ServiceInstalled,
+			wantCalls: func(string) [][]string {
+				reload := []string{"systemctl", "--user", "daemon-reload"}
+				enable := []string{"systemctl", "--user", "enable", "--now", "aru-node.service"}
+				return [][]string{reload, enable, reload, enable}
+			},
+		},
+		{
+			name: "linux replace", goos: "linux", existed: true, failAt: 2,
+			wantError: "restart systemd user service", wantOldAfterFailure: true, wantStatus: ServiceReplaced,
+			wantCalls: func(string) [][]string {
+				reload := []string{"systemctl", "--user", "daemon-reload"}
+				restart := []string{"systemctl", "--user", "restart", "aru-node.service"}
+				return [][]string{reload, restart, reload, restart}
+			},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			spec, dir := hostSpec(t, "/usr/local/bin/aru", "/home/alice/.local/share/aru/node/node.json")
@@ -582,24 +609,22 @@ func TestInstallDarwinAndSystemdLoadFailureRollsBackAndRetries(t *testing.T) {
 					t.Fatalf("first install payload %d = %d bytes, want generated definition %d bytes", i, len(payload), len(wantDef))
 				}
 			}
-			if tc.existed {
+			if tc.wantOldAfterFailure {
 				assertFileBytesAndPerm(t, definitionPath, oldDef, 0o600)
 			} else if _, err := os.Stat(definitionPath); !os.IsNotExist(err) {
-				t.Fatalf("definition after failed first install: stat err = %v, want not-exist", err)
+				t.Fatalf("definition after failed load: stat err = %v, want not-exist", err)
 			}
 
 			res, err := InstallNodeService(opts)
 			if err != nil {
 				t.Fatalf("retry install: %v", err)
 			}
-			wantStatus := ServiceInstalled
 			wantPerm := os.FileMode(0o644)
-			if tc.existed {
-				wantStatus = ServiceReplaced
+			if tc.wantOldAfterFailure {
 				wantPerm = 0o600
 			}
-			if res.DefinitionPath != definitionPath || res.Status != wantStatus {
-				t.Fatalf("retry result = %+v, want path %s status %s", res, definitionPath, wantStatus)
+			if res.DefinitionPath != definitionPath || res.Status != tc.wantStatus {
+				t.Fatalf("retry result = %+v, want path %s status %s", res, definitionPath, tc.wantStatus)
 			}
 			assertFileBytesAndPerm(t, definitionPath, wantDef, wantPerm)
 			assertCalls(t, &runner.recordingRunner, tc.wantCalls(definitionPath))
