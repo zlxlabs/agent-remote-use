@@ -1,9 +1,16 @@
 package main
 
 import (
+	"encoding/json"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/zlxlabs/agent-remote-use/client"
+	"github.com/zlxlabs/agent-remote-use/node"
 )
 
 func TestResolveNodeTokenPriority(t *testing.T) {
@@ -46,5 +53,137 @@ func TestRunNodeRequiresExplicitOrEnvironmentToken(t *testing.T) {
 	got := runNode([]string{"run", "--gateway", "http://127.0.0.1:1", "--device", "synthetic-device"})
 	if got != 2 {
 		t.Fatalf("exit code = %d, want 2 for missing token", got)
+	}
+}
+
+func TestE2EJoinAllowExecWritesNodeConfigBytes(t *testing.T) {
+	gwURL, pin, admin, _, _, pairingID, secret, _ := setupJoinGateway(t, "join-exec-device")
+	invite := mustInvite(t, client.Invite{Addrs: []string{gwURL}, Pin: pin, PairingID: pairingID, Secret: secret})
+	nodeDir := t.TempDir()
+	jp := startJoin(t, invite, "--data-dir", nodeDir, "--device-name", "join-exec-device", "--allow-exec", "--no-service")
+	jp.waitLine(t, "等待控制端批准", 30*time.Second)
+	runCLI(t, aruBin, "admin", "pairing", "approve", "--pairing-id", pairingID, "--resources", "echo",
+		"--gateway", gwURL, "--token", admin, "--gateway-pin", pin)
+	if err := jp.waitExit(t, 30*time.Second); err != nil {
+		t.Fatalf("join exit: %v\n%s", err, jp.output())
+	}
+	raw, err := os.ReadFile(filepath.Join(nodeDir, node.NodeConfigFilename))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), "\"allow_exec\": true") {
+		t.Fatalf("join node.json bytes = %s, want allow_exec=true", raw)
+	}
+	var cfg node.NodeConfigFile
+	if err := json.Unmarshal(raw, &cfg); err != nil || !cfg.AllowExec {
+		t.Fatalf("join node config allow_exec=%t err=%v: %s", cfg.AllowExec, err, raw)
+	}
+}
+
+func TestE2ENodeRunConfigAllowExecControlsAdapter(t *testing.T) {
+	dir := t.TempDir()
+	admin := strings.TrimSpace(string(runCLI(t, aruBin, "gateway", "init", "--data-dir", dir)))
+	gwURL, pin, _ := startGatewayTLSCaptured(t, dir)
+	t.Setenv("ARU_GATEWAY_PIN", pin)
+	const enabledDevice = "config-exec-enabled"
+	const disabledDevice = "config-exec-disabled"
+	agentRaw := runCLI(t, aruBin, "admin", "token", "create", "--kind", "agent", "--user", "u-config",
+		"--resources", enabledDevice+":desktop:agent-desktop,"+enabledDevice+":exec,"+
+			disabledDevice+":desktop:agent-desktop,"+disabledDevice+":exec", "--capabilities", "exec",
+		"--gateway", gwURL, "--token", admin, "--gateway-pin", pin)
+	var agentOut struct {
+		Token string `json:"token"`
+	}
+	if err := json.Unmarshal(agentRaw, &agentOut); err != nil || agentOut.Token == "" {
+		t.Fatalf("agent token: %v", err)
+	}
+	agent := agentOut.Token
+	for _, tc := range []struct {
+		device string
+		allow  bool
+	}{
+		{device: enabledDevice, allow: true},
+		{device: disabledDevice, allow: false},
+	} {
+		t.Run(tc.device, func(t *testing.T) {
+			tokenRaw := runCLI(t, aruBin, "admin", "device", "add", "--name", tc.device,
+				"--gateway", gwURL, "--token", admin, "--gateway-pin", pin)
+			var deviceOut struct {
+				Token string `json:"token"`
+			}
+			if err := json.Unmarshal(tokenRaw, &deviceOut); err != nil || deviceOut.Token == "" {
+				t.Fatalf("device token: %v", err)
+			}
+			nodeDir := t.TempDir()
+			if err := node.WriteNodeConfig(nodeDir, node.NodeConfigFile{
+				Gateway: gwURL, GatewayPin: pin, Device: tc.device, AllowExec: tc.allow,
+				DesktopBin: fakeDesktopBin(t),
+			}, deviceOut.Token); err != nil {
+				t.Fatal(err)
+			}
+			cmdArgs := []string{"node", "run", "--config", filepath.Join(nodeDir, node.NodeConfigFilename)}
+			// false 设备显式给出与配置目录相等的 --data-dir，锁定同路径放行。
+			if !tc.allow {
+				cmdArgs = append(cmdArgs, "--data-dir", nodeDir)
+			}
+			cmd := exec.Command(aruBin, cmdArgs...)
+			startAndWait(t, cmd, "connected boot_id=")
+			waitCLIStatus(t, gwURL, admin, tc.device, "online")
+			out, err := captureCLI(t, aruBin, "lease", "acquire", "--device", tc.device, "--desktop", "--resource", "exec",
+				"--gateway", gwURL, "--token", agent, "--gateway-pin", pin)
+			if tc.allow {
+				var lease struct {
+					LeaseID string `json:"lease_id"`
+				}
+				if err != nil || json.Unmarshal(out, &lease) != nil || lease.LeaseID == "" {
+					t.Fatalf("exec adapter not registered from node.json: err=%v output=%s", err, out)
+				}
+				callRaw := runCLI(t, aruBin, "exec", "--lease", lease.LeaseID, "--gateway", gwURL, "--token", agent,
+					"--gateway-pin", pin, "--", "/bin/echo", "node-config-data-dir-ok")
+				var call struct {
+					Status string `json:"status"`
+					Result struct {
+						ExitCode int    `json:"exit_code"`
+						Stdout   string `json:"stdout"`
+					} `json:"result"`
+				}
+				if err := json.Unmarshal(callRaw, &call); err != nil || call.Status != "SUCCEEDED" ||
+					call.Result.ExitCode != 0 || strings.TrimSpace(call.Result.Stdout) != "node-config-data-dir-ok" {
+					t.Fatalf("exec call from node.json data dir: status=%s result=%+v err=%v output=%s", call.Status, call.Result, err, callRaw)
+				}
+				runCLI(t, aruBin, "lease", "release", "--lease", lease.LeaseID, "--gateway", gwURL, "--token", agent, "--gateway-pin", pin)
+				return
+			}
+			if err == nil || !strings.Contains(string(out), "DEVICE_UNAVAILABLE") {
+				t.Fatalf("exec adapter registered despite allow_exec=false: err=%v output=%s", err, out)
+			}
+		})
+	}
+}
+
+func TestE2ENodeRunConfigDataDirConflict(t *testing.T) {
+	nodeDir := t.TempDir()
+	if err := node.WriteNodeConfig(nodeDir, node.NodeConfigFile{
+		Gateway: "http://127.0.0.1:1", GatewayPin: "sha256:" + strings.Repeat("ab", 32), Device: "data-dir-conflict",
+	}, "config-token"); err != nil {
+		t.Fatal(err)
+	}
+	out := runExpectFail(t, aruBin, "node", "run", "--config", filepath.Join(nodeDir, node.NodeConfigFilename),
+		"--data-dir", t.TempDir())
+	if !strings.Contains(string(out), "--data-dir") || !strings.Contains(string(out), "conflicts with --config data directory") {
+		t.Fatalf("output = %s, want data-dir conflict", out)
+	}
+}
+
+func TestE2ENodeRunConfigAllowExecConflict(t *testing.T) {
+	dir := t.TempDir()
+	if err := node.WriteNodeConfig(dir, node.NodeConfigFile{
+		Gateway: "http://127.0.0.1:1", GatewayPin: "sha256:" + strings.Repeat("ab", 32), Device: "conflict-device",
+	}, "config-token"); err != nil {
+		t.Fatal(err)
+	}
+	out := runExpectFail(t, aruBin, "node", "run", "--config", filepath.Join(dir, node.NodeConfigFilename), "--allow-exec")
+	if !strings.Contains(string(out), "--allow-exec") || !strings.Contains(string(out), "conflicts with") {
+		t.Fatalf("output = %s, want allow-exec conflict", out)
 	}
 }

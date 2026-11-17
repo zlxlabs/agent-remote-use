@@ -7,8 +7,17 @@
 > 本文是手工部署指南（旧方案），仍然可用：覆盖 24 小时 Linux 网关、手工注册设备与令牌、
 > 可选上游组件、升级、卸载与排障。
 >
-> 旧手工部署设备运行 `aru join` 会替换已有服务：macOS LaunchAgent
-> `com.zlxlabs.aru-node` 或 Windows 计划任务 `aru-node`；这是迁移路径。旧节点令牌文件不会被删除。
+> **迁移在役的手工部署设备：**
+>
+> 1. 管理员确认设备没有活跃租约、没有处于隔离（quarantined）中的资源。
+> 2. 管理员执行 `aru pair --replace <设备>`。
+> 3. 在设备上执行 `aru join --device-name <原设备名> --data-dir <旧数据目录> [--allow-exec]`。
+>    旧数据目录：Windows 为 `%USERPROFILE%\aru\data`；macOS 为旧脚本中 `ARU_DATA_DIR` 的值。
+>    旧部署带了 `--allow-exec` 的，执行 `aru join` 时也要带 `--allow-exec`。
+> 4. 管理员批准替换请求。替换模式下的批准不会改变设备已有授权。
+>
+> 适配器配置（如 `ego-profiles.json`）留在数据目录里原地生效。旧节点令牌文件不删除，
+> 但其中的令牌已经被网关吊销。
 
 aru 由网关、每台设备一个节点、Agent 侧客户端组成：网关负责认证、租约、转发、文件和审计；节点从已登录的桌面会话主动连网关，并调用本机的桌面工具或 WebBridge。典型路径是 Mac 上的 Agent 去远控 Windows 或另一台 Mac。24 小时常开仍用 Linux systemd。
 
