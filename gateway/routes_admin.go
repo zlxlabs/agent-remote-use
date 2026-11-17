@@ -118,54 +118,75 @@ func handleDeviceClear(g *Gateway, _ *identity, w http.ResponseWriter, r *http.R
 			writeErr(w, err)
 			return
 		}
-		if len(inflight) > 0 {
-			// 回收/重验在飞的资源不得重复下发，等节点回执决定去向。
-			skipped = append(skipped, map[string]any{
-				"device": name, "reason": "reclaim in progress", "resources": inflight,
-			})
+		c, p, s, err := g.clearDeviceResult(name, targets, deferred, inflight, available)
+		if err != nil {
+			writeErr(w, err)
+			return
 		}
-		var dev *deviceRow
-		if len(deferred) > 0 || !available {
-			dev, err = g.getDevice(name)
-			if err != nil {
-				writeErr(w, err)
-				return
-			}
-			if dev.Status == proto.DeviceOffline {
-				// 离线设备保持既有跳过响应，无论其是否有隔离中的资源。
-				skipped = append(skipped, map[string]any{"device": name, "reason": "offline"})
-				continue
-			}
-			if len(deferred) > 0 {
-				skipped = append(skipped, map[string]any{
-					"device": name, "reason": "device " + dev.Status, "resources": deferred,
-				})
-			}
-			if !available {
-				if len(deferred) == 0 {
-					skipped = append(skipped, map[string]any{"device": name, "reason": "device " + dev.Status})
-				}
-				continue
-			}
-		}
-		res := make([]string, len(targets))
-		for i, t := range targets {
-			res[i] = t.resource
-		}
-		if len(targets) == 0 {
-			// 无隔离/draining 资源：无事可验，直接可清。
-			cleared = append(cleared, map[string]any{"device": name, "resources": res})
-			continue
-		}
-		if !g.dispatchClear(name, targets) {
-			// 设备状态 online 但连接已不在（断线竞态）：跳过并报告原因，
-			// 资源保持隔离。
-			skipped = append(skipped, map[string]any{"device": name, "reason": "node offline"})
-			continue
-		}
-		pending = append(pending, map[string]any{"device": name, "resources": res})
+		cleared = append(cleared, c...)
+		pending = append(pending, p...)
+		skipped = append(skipped, s...)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"cleared": cleared, "pending": pending, "skipped": skipped})
+}
+
+// clearDeviceResult 对一台设备执行 clear 下发，返回 cleared/pending/skipped
+// 三桶（#236）。admin clear 与持有者自解除走同一条验证下发路径；targets
+// 由调用方选定（admin 全部隔离/draining 资源、持有者只取本租约触发的隔离），
+// 本函数不扩大目标。响应形状与原 admin 单设备行为逐项一致：在飞资源报
+// skipped、离线或设备级不可用报 skipped、无目标直接 cleared、下发失败报
+// skipped（节点 offline），下发成功报 pending 等节点回执。
+func (g *Gateway) clearDeviceResult(name string, targets []clearTarget, deferred []string, inflight []string, available bool) ([]map[string]any, []map[string]any, []map[string]any, error) {
+	cleared := []map[string]any{}
+	pending := []map[string]any{}
+	skipped := []map[string]any{}
+	if len(inflight) > 0 {
+		// 回收/重验在飞的资源不得重复下发，等节点回执决定去向。
+		skipped = append(skipped, map[string]any{
+			"device": name, "reason": "reclaim in progress", "resources": inflight,
+		})
+	}
+	var dev *deviceRow
+	var err error
+	if len(deferred) > 0 || !available {
+		dev, err = g.getDevice(name)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		if dev.Status == proto.DeviceOffline {
+			// 离线设备保持既有跳过响应，无论其是否有隔离中的资源。
+			skipped = append(skipped, map[string]any{"device": name, "reason": "offline"})
+			return cleared, pending, skipped, nil
+		}
+		if len(deferred) > 0 {
+			skipped = append(skipped, map[string]any{
+				"device": name, "reason": "device " + dev.Status, "resources": deferred,
+			})
+		}
+		if !available {
+			if len(deferred) == 0 {
+				skipped = append(skipped, map[string]any{"device": name, "reason": "device " + dev.Status})
+			}
+			return cleared, pending, skipped, nil
+		}
+	}
+	res := make([]string, len(targets))
+	for i, t := range targets {
+		res[i] = t.resource
+	}
+	if len(targets) == 0 {
+		// 无隔离/draining 资源：无事可验，直接可清。
+		cleared = append(cleared, map[string]any{"device": name, "resources": res})
+		return cleared, pending, skipped, nil
+	}
+	if !g.dispatchClear(name, targets) {
+		// 设备状态 online 但连接已不在（断线竞态）：跳过并报告原因，
+		// 资源保持隔离。
+		skipped = append(skipped, map[string]any{"device": name, "reason": "node offline"})
+		return cleared, pending, skipped, nil
+	}
+	pending = append(pending, map[string]any{"device": name, "resources": res})
+	return cleared, pending, skipped, nil
 }
 
 func handleDeviceDisable(g *Gateway, _ *identity, w http.ResponseWriter, r *http.Request) {

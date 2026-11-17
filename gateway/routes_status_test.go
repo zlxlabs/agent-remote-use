@@ -196,7 +196,7 @@ func TestStatusQuarantineReasonOnBootChange(t *testing.T) {
 	n1 := dialStatusNode(t, h, "mac1", nodeTok, "boot_a", map[string]string{"desktop:agent-desktop": "desktop"})
 	agent := h.createAgent(t, "mac1:desktop:agent-desktop")
 	leaseID := leaseIDFrom(t, acquireBody(t, h, agent, map[string]any{
-		"device": "mac1", "resources": []string{"desktop:agent-desktop"},
+		"device": "mac1", "holder": "aru-test", "resources": []string{"desktop:agent-desktop"},
 	}, http.StatusOK))
 	if grant := n1.readFrame(t, "grant"); grant.Type != proto.WSLeaseUpdate {
 		t.Fatalf("frame=%+v want lease_update", grant)
@@ -234,11 +234,17 @@ func TestStatusQuarantineReasonOnBootChange(t *testing.T) {
 	if !ok || since == 0 {
 		t.Fatalf("since=%v", row["since"])
 	}
-	if row["lease_id"] != leaseRawID(leaseID) {
-		t.Fatalf("lease_id=%v want %s", row["lease_id"], leaseID)
+	if row["caused_by_lease"] != leaseRawID(leaseID) {
+		t.Fatalf("caused_by_lease=%v want %s", row["caused_by_lease"], leaseID)
+	}
+	if row["caused_by_holder"] != "aru-test" {
+		t.Fatalf("caused_by_holder=%v want aru-test", row["caused_by_holder"])
+	}
+	if _, ok := row["lease_id"]; ok {
+		t.Fatalf("quarantined row must not carry bare lease_id: %v", row)
 	}
 	h.g.clock = lease.Frozen{T: time.Unix(int64(since)+100, 0)}
-	if err := h.g.writeQuarantined("mac1", "desktop:agent-desktop", proto.ReclaimRestart, leaseID, "", false); err != nil {
+	if err := h.g.writeQuarantined("mac1", "desktop:agent-desktop", proto.ReclaimRestart, leaseRawID(leaseID), "", false); err != nil {
 		t.Fatal(err)
 	}
 	raw = h.do(t, h.admin, "GET", "/v1/status", nil, http.StatusOK)

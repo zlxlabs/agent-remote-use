@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"database/sql"
 	"net/http"
 	"sort"
 
@@ -44,6 +45,12 @@ func handleStatus(g *Gateway, id *identity, w http.ResponseWriter, _ *http.Reque
 		writeErr(w, err)
 		return
 	}
+	// 隔离行标注触发租约的持有者标签（#236）；旧租约无标签时省略字段。
+	holderLabels, err := g.quarantineHolderLabels(states)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
 	isAdmin := id.kind == proto.KindAdmin
 	holdByDev := make(map[string]map[string]statusHolding)
 	for _, h := range holdings {
@@ -57,7 +64,7 @@ func handleStatus(g *Gateway, id *identity, w http.ResponseWriter, _ *http.Reque
 	byDevice := make(map[string][]map[string]any)
 	seen := make(map[string]map[string]bool)
 	for _, s := range states {
-		row := statusStateRow(s, holdByDev[s.Device])
+		row := statusStateRow(s, holdByDev[s.Device], holderLabels)
 		byDevice[s.Device] = append(byDevice[s.Device], row)
 		if seen[s.Device] == nil {
 			seen[s.Device] = make(map[string]bool)
@@ -130,7 +137,11 @@ func handleStatus(g *Gateway, id *identity, w http.ResponseWriter, _ *http.Reque
 	writeJSON(w, http.StatusOK, map[string]any{"devices": list})
 }
 
-func statusStateRow(s resourceStateRow, holds map[string]statusHolding) map[string]any {
+// statusStateRow 渲染一行资源状态。隔离行把触发租约写成 caused_by_lease /
+// caused_by_holder（#236）：触发隔离的租约通常早已释放，裸 lease_id 会与
+// 被持有行同名，读者无法区分「还有人占着」与「历史租约留下的隔离」。
+// 被持有行（state=leased 等 holds 命中）的 lease_id / holder_label 不变。
+func statusStateRow(s resourceStateRow, holds map[string]statusHolding, holderLabels map[string]string) map[string]any {
 	row := map[string]any{"resource": s.Resource, "state": s.State}
 	if s.State == lease.StateQuarantined {
 		if s.Reason != "" {
@@ -140,22 +151,52 @@ func statusStateRow(s resourceStateRow, holds map[string]statusHolding) map[stri
 			row["since"] = s.Since
 		}
 		if s.LeaseID != "" {
-			row["lease_id"] = s.LeaseID
+			row["caused_by_lease"] = s.LeaseID
+			if label := holderLabels[s.LeaseID]; label != "" {
+				row["caused_by_holder"] = label
+			}
 		}
 		if s.Detail != "" {
 			row["detail"] = s.Detail
 		}
+		// 隔离资源不再被持有（互斥不放行，触发租约已回收）；不合并 holds
+		// 字段，避免把 lease_id / holder_label 又加回隔离行。
+		return row
 	}
 	if h, ok := holds[s.Resource]; ok {
-		if _, exists := row["lease_id"]; !exists && h.LeaseID != "" {
-			row["lease_id"] = h.LeaseID
-		}
 		if h.LeaseID != "" {
+			row["lease_id"] = h.LeaseID
 			// 被持有行对所有可见该行的令牌展示持有者标签（#215）。
 			row["holder_label"] = h.HolderLabel
 		}
 	}
 	return row
+}
+
+// quarantineHolderLabels 批量查隔离行触发租约的持有者标签；标签为空
+// （#215 之前的旧租约）不进 map，展示侧省略 caused_by_holder。
+func (g *Gateway) quarantineHolderLabels(states []resourceStateRow) (map[string]string, error) {
+	var ids []string
+	for _, s := range states {
+		if s.State == lease.StateQuarantined && s.LeaseID != "" {
+			ids = append(ids, s.LeaseID)
+		}
+	}
+	out := make(map[string]string, len(ids))
+	for _, id := range ids {
+		var label string
+		if err := g.db.QueryRow(`SELECT IFNULL(holder_label, '') FROM leases WHERE id = ?`, id).Scan(&label); err != nil {
+			if err == sql.ErrNoRows {
+				// 触发租约行已被保留策略清掉：标签省略，不失败。
+				continue
+			}
+			return nil, err
+		}
+		if label != "" {
+			out[id] = label
+		}
+	}
+	return out, nil
 }
 
 func (g *Gateway) loadStatusHoldings() ([]statusHolding, error) {

@@ -605,11 +605,19 @@ func (g *Gateway) dispatchClearWithOp(device string, targets []clearTarget, op s
 // （清理需要租约 ID 构造会话）；回收/重验在飞的资源单独返回，不得重复下发；
 // 设备离线时返回 false。
 func (g *Gateway) clearTargetsForDevice(device string) ([]clearTarget, []string, []string, bool, error) {
+	return g.clearTargetsForDeviceFiltered(device, nil)
+}
+
+// clearTargetsForDeviceFiltered 是 clear 目标筛选的公共形态（admin clear 与
+// 持有者自解除共用，#236）：keep 为 nil 时放行全部隔离/draining 资源
+// （admin clear 语义）；否则只放行 keep 返回真的资源行（持有者自解除只取
+// 本租约触发的隔离）。返回值语义与 clearTargetsForDevice 一致。
+func (g *Gateway) clearTargetsForDeviceFiltered(device string, keep func(resourceStateRow) bool) ([]clearTarget, []string, []string, bool, error) {
 	dev, err := g.getDevice(device)
 	if err != nil {
 		return nil, nil, nil, false, err
 	}
-	states, err := g.loadResourceStates()
+	states, err := g.loadResourceStateRows()
 	if err != nil {
 		return nil, nil, nil, false, err
 	}
@@ -622,6 +630,9 @@ func (g *Gateway) clearTargetsForDevice(device string) ([]clearTarget, []string,
 			continue
 		}
 		if s.State != lease.StateQuarantined && s.State != lease.StateDraining {
+			continue
+		}
+		if keep != nil && !keep(s) {
 			continue
 		}
 		if !g.deviceAllowsResource(dev, s.Resource) {
