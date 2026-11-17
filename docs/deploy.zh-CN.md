@@ -58,7 +58,7 @@ sudo install -d -o root -g root -m 0755 /etc/aru
 sudoedit /etc/aru/gateway.env
 ```
 
-`/etc/aru/gateway.env` 只写实际值，不留默认值：`ARU_DATA_DIR=/var/lib/aru`；`ARU_LISTEN` 在 overlay 上写成 `<gateway-ip>:8080`，走 TLS 反代时写成 `127.0.0.1:8080`。禁止让网关直接监听公网地址。然后安装模板并初始化网关；初始化会在数据目录写入权限为 `0600` 的 `admin.token`，只显示一次的明文令牌须安全保管：
+`/etc/aru/gateway.env` 只写实际值，不留默认值：`ARU_DATA_DIR=/var/lib/aru`；`ARU_LISTEN` 在 overlay 上写成 `<gateway-ip>:8080`，走 TLS 反代时写成 `127.0.0.1:8080`。禁止让网关直接监听公网地址。可选地在此文件设置 `ARU_ALERT_WEBHOOK_URL` 为企业微信群机器人的完整 HTTPS URL；它属于凭据，不要提交到仓库。配置后，资源隔离满 15 分钟开始告警，之后每小时重发；用 `aru admin alert test` 检查告警通道。然后安装模板并初始化网关；初始化会在数据目录写入权限为 `0600` 的 `admin.token`，只显示一次的明文令牌须安全保管：
 
 ```sh
 sudo install -o root -g root -m 0644 aru-gateway.service /etc/systemd/system/aru-gateway.service
