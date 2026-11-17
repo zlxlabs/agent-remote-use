@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/zlxlabs/agent-remote-use/internal/tlspin"
 	"github.com/zlxlabs/agent-remote-use/node"
@@ -253,12 +254,12 @@ func gatewaySystemdUserUnit(args []string, logPath string) ([]byte, error) {
 		}
 		quoted[i] = value
 	}
-	quotedOutput, err := systemdQuote("append:" + logPath)
-	if err != nil {
-		return nil, err
+	if strings.IndexFunc(logPath, unicode.IsSpace) >= 0 || strings.ContainsRune(logPath, '\x00') {
+		return nil, fmt.Errorf("systemd log path must not contain whitespace or NUL: %q", logPath)
 	}
+	output := "append:" + strings.ReplaceAll(logPath, "%", "%%")
 	definition := "[Unit]\nDescription=aru gateway\n\n[Service]\nExecStart=" + strings.Join(quoted, " ") +
-		"\nStandardOutput=" + quotedOutput + "\nStandardError=" + quotedOutput + "\n\n[Install]\nWantedBy=default.target\n"
+		"\nStandardOutput=" + output + "\nStandardError=" + output + "\n\n[Install]\nWantedBy=default.target\n"
 	return []byte(definition), nil
 }
 

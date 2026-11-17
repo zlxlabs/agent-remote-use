@@ -30,7 +30,7 @@ func (r *upInstallTestRunner) Run(name string, args ...string) ([]byte, error) {
 func TestRunUpInstallE2EUsesTLSServiceAndPinnedReadiness(t *testing.T) {
 	home := t.TempDir()
 	configHome := t.TempDir()
-	dataDir := filepath.Join(t.TempDir(), "gateway data")
+	dataDir := filepath.Join(t.TempDir(), "gateway")
 	port := reserveTCPPort(t, netip.MustParseAddr("127.0.0.1"))
 	listen := netip.MustParseAddr("127.0.0.1")
 	var service *exec.Cmd
@@ -87,6 +87,12 @@ func TestRunUpInstallE2EUsesTLSServiceAndPinnedReadiness(t *testing.T) {
 	}
 	if !bytes.Contains(unit, []byte(systemdQuoteForTest("--data-dir")+" "+systemdQuoteForTest(dataDir))) {
 		t.Fatalf("actual service unit is missing the same data directory %q:\n%s", dataDir, unit)
+	}
+	logPath := filepath.Join(dataDir, "logs", "gateway.log")
+	for _, key := range []string{"StandardOutput", "StandardError"} {
+		if !bytes.Contains(unit, []byte(key+"=append:"+logPath+"\n")) {
+			t.Errorf("actual service unit must contain unquoted %s append path %q:\n%s", key, logPath, unit)
+		}
 	}
 	token, err := os.ReadFile(resolvedTokenPath(filepath.Join(configHome, "aru", "config.json"), config.TokenFile))
 	if err != nil {
@@ -236,6 +242,27 @@ func TestInstallUpSystemdRestartsExistingService(t *testing.T) {
 	}
 	if !bytes.Contains(unit, []byte(`"--tls"`)) || !bytes.Contains(unit, []byte(`"100.64.0.2:8443"`)) {
 		t.Fatalf("replacement unit bytes do not carry TLS/listen contract:\n%s", unit)
+	}
+}
+
+func TestGatewaySystemdUserUnitEscapesSpecifierAndRejectsWhitespaceLogPath(t *testing.T) {
+	args := []string{"/usr/bin/aru", "gateway", "run", "--tls"}
+	logPath := "/tmp/aru%logs/gateway.log"
+	unit, err := gatewaySystemdUserUnit(args, logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"StandardOutput", "StandardError"} {
+		want := key + "=append:/tmp/aru%%logs/gateway.log\n"
+		if !bytes.Contains(unit, []byte(want)) {
+			t.Errorf("unit bytes missing unquoted percent-escaped output directive %q:\n%s", want, unit)
+		}
+	}
+	if !bytes.Contains(unit, []byte(`ExecStart="/usr/bin/aru" "gateway" "run" "--tls"`)) {
+		t.Fatalf("ExecStart argument quoting changed:\n%s", unit)
+	}
+	if _, err := gatewaySystemdUserUnit(args, "/tmp/aru log/gateway.log"); err == nil {
+		t.Fatal("systemd output path with whitespace must fail fast")
 	}
 }
 
