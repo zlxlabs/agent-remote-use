@@ -1,0 +1,9 @@
+Usage:
+  agent-device close [app] [--save-script [path]] [--force, --overwrite] [--shutdown]
+
+Close the named app, or close the active session app when app is omitted. If the session booted a local simulator or emulator, add shutdown when you finish, unless the user asks to keep it running; close alone never stops the device. Android ADB close fails with android-app-close-timeout if the app stays foreground past 2s, a killed process does not exit within 10s, or a new process runs past 2s. It fails with android-process-probe-unavailable when adb pidof cannot list the app processes; if that happens before the force-stop, the app keeps running. If close cannot confirm its cleanup on a session that holds a device claim, the session and its claim stay; run close again with the same options to retry the cleanup, leaving out save-script once the script is published.
+
+Command flags:
+  --force, --overwrite  Force replacement of existing state (connect: replace an active connection; --save-script: overwrite an existing target instead of refusing)
+  --save-script [path]  Arm evidence capture on open, publish the armed recording on close; close --save-script alone (without an armed open) is rejected — start with open --save-script, or use session save-script mid-session. Optional custom output path.
+  --shutdown            close: shutdown associated simulator/emulator after ending session
