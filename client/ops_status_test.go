@@ -72,8 +72,8 @@ func TestStatusOutputMatrix(t *testing.T) {
 				return
 			}
 			// LEASE 列用真实时钟，剩余时长随渲染时刻浮动，只锁到 holder 为止。
-			if !strings.Contains(out, "DEVICE  STATUS            RESOURCE               STATE        HOLDER    LEASE") ||
-				!strings.Contains(out, "mac1    online            echo                   held         alice") {
+			if !strings.Contains(out, "DEVICE  STATUS            RESOURCE               STATE                                                     HOLDER    LEASE") ||
+				!strings.Contains(out, "mac1    online            echo                   held                                                      alice") {
 				t.Fatalf("terminal output is not the status table: %q", out)
 			}
 		})

@@ -28,18 +28,26 @@ export ARU_TOKEN="<分配给你的令牌>"
 aru status
 ```
 
-`aru status` 查看设备、资源和状态。若资源为 `quarantined`，把设备名、资源名和 `reason` 字段报告给人，不要反复申请；在途调用卡住导致的隔离通常会在调用结束后自愈（#180）。
+`aru status` 查看设备、资源和状态。若资源为 `quarantined`，先看 `reason` 和隔离行里的 `caused by`（触发隔离的租约号与持有者标签，那是历史租约，不是「还有人占着」）：
+
+- 在途调用卡住导致的隔离通常在调用结束后自愈，不要反复申请。
+- `restart` 或 `expired`（设备重启、租约过期回收）导致的隔离不会自愈；若触发租约是你的（持有者标签对得上），确认桌面干净后执行 `aru lease clear-quarantine --lease "$ARU_LEASE"` 解除，响应里资源从 `pending` 变为恢复可用。
+- `revoked`（管理员回收）或触发租约不是你的：把设备名、资源名和原因报告给人。
+
+桌面资源隔离期间整台设备申请不到新租约（桌面与所有资源互斥）；受影响的 Agent 应改用其他设备或等待解除。
 
 `aru version` 输出一行 `aru <version> protocol <ProtocolVersion>`；版本未注入时 `<version>` 为 `dev`。
 
 ## 申请、续期、归还
 ```sh
-aru lease acquire --device <设备名> --desktop --ttl 15m
-aru lease acquire --device <设备名> --browser webbridge:<profile> --ttl 15m
-aru lease acquire --device <设备名> --browser ego:<profile> --ttl 15m
+aru lease acquire --device <设备名> --holder <会话标识> --desktop --ttl 15m
+aru lease acquire --device <设备名> --holder <会话标识> --browser webbridge:<profile> --ttl 15m
+aru lease acquire --device <设备名> --holder <会话标识> --browser ego:<profile> --ttl 15m
 ```
 
-也可用 `--platform` 或 `--tag` 选择设备；一次申请可带多个资源（如 `--desktop` 与 `--browser webbridge:<profile>`）。`--browser` 必须带后端，不要写裸 profile。保留返回的租约 ID，可设为 `ARU_LEASE`；支持 `--lease` 的命令会读取它。
+`--holder` 必填：填本次会话或派发 ID，排查时用它认领隔离与占用。也可用 `--platform` 或 `--tag` 选择设备；一次申请可带多个资源（如 `--desktop` 与 `--browser webbridge:<profile>`）。`--browser` 必须带后端，不要写裸 profile。`exec` 不能单独申请：租约必须同时含桌面类资源（`--desktop --resource exec`），只申请 exec 会被网关拒绝。
+
+申请响应的 `lease` 字段是租约句柄（`<租约号>.<随机串>`）。后续所有 `--lease` 参数一律用这个句柄，不要用 `aru status` 里的裸租约号——句柄才能证明持有者身份（续期、解除隔离都靠它）。保留句柄，可设为 `ARU_LEASE`；支持 `--lease` 的命令会读取它。
 
 CLI 没有后台续期：每次工具调用会续期租约。长时间思考、等待或与人确认期间没有工具调用时，主动续期：
 
@@ -63,7 +71,7 @@ aru file get <文件ID> --out <本地输出文件>
 
 需要让上传文件带执行权限时，`file put` 加 `--executable`。
 
-`exec` 将命令及参数作为 argv 传递，不经过 shell。连接参数和租约参数必须放在 `--` 之前；其后才是设备上的命令。令牌需要 `exec` 能力，节点也须允许 `exec`，且租约须同时持有任一桌面类资源：
+`exec` 将命令及参数作为 argv 传递，不经过 shell。连接参数和租约参数必须放在 `--` 之前；其后才是设备上的命令。令牌需要 `exec` 能力，节点也须允许 `exec`，且租约须同时持有任一桌面类资源（申请时就要一起申请）：
 
 ```sh
 aru exec --gateway "$ARU_GATEWAY" --token "$ARU_TOKEN" --lease "$ARU_LEASE" -- <程序及参数>
@@ -149,7 +157,7 @@ aru evidence "$ARU_LEASE" --out <证据目录>
 | aru 错误码 | 建议动作 |
 |---|---|
 | `BUSY` | 资源正被占用；等待或选择已授权的其他设备，不要密集重试。 |
-| `DEVICE_UNAVAILABLE` | 检查 `aru status`；资源为 `quarantined` 时报告设备名、资源名和原因字段，不要反复申请；在途调用卡住时通常会在调用结束后自愈（#180）。 |
+| `DEVICE_UNAVAILABLE` | 检查 `aru status`；资源为 `quarantined` 时按隔离行分类处理：在途调用卡住的自愈；`restart`/`expired` 且触发租约是你的，确认干净后用 `aru lease clear-quarantine --lease "$ARU_LEASE"` 解除；否则报告设备名、资源名和原因，不要反复申请。 |
 | `LEASE_EXPIRED` | 该租约不能继续使用；重新申请租约后再决定是否重做。 |
 | `CAPABILITY_DENIED` | 当前令牌没有该动作能力；停止调用，申请具有正确授权的令牌。 |
 | `UNAUTHORIZED` | 检查令牌是否正确、是否有权访问目标设备/资源；不要输出令牌。 |
