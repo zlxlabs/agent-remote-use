@@ -96,6 +96,14 @@ func TestMCPToolsMatchOpsTable(t *testing.T) {
 			if op.Name == "file.get" {
 				wantProperties-- // MCP file_get uses inline/temporary output, not CLI --out.
 			}
+			if op.Name == "status" {
+				wantProperties -= 2 // --json and --watch are CLI-only presentation flags.
+				for _, name := range []string{"json", "watch"} {
+					if _, ok := props[name]; ok {
+						t.Errorf("device_status exposes CLI-only input %q", name)
+					}
+				}
+			}
 			if len(props) != wantProperties {
 				t.Fatalf("tool %s properties=%d want=%d", name, len(props), wantProperties)
 			}
