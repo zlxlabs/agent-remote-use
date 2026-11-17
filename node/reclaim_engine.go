@@ -17,6 +17,7 @@ type inflightCall struct {
 	leaseID    string
 	resource   string
 	tool       string
+	startedAt  int64
 	started    bool
 	canceled   bool
 	done       chan struct{}
@@ -75,6 +76,7 @@ func (n *Node) markStarted(dispatchID string) error {
 		return proto.NewError(proto.LEASE_EXPIRED, "reclaim canceled call before upstream start")
 	}
 	ic.started = true
+	ic.startedAt = n.now().Unix()
 	return nil
 }
 
@@ -363,6 +365,17 @@ func (n *Node) runReclaim(msg proto.WSMessage, reply func(proto.WSMessage) error
 	cleaned := make(map[string]bool)
 	abortedDispatchID := ""
 	var abortedDispatchIDs []string
+	var stuckCalls []proto.ReclaimStuckCall
+	recordRunningCalls := func(calls []*inflightCall) {
+		for _, ic := range n.runningInflight(calls) {
+			stuckCalls = append(stuckCalls, proto.ReclaimStuckCall{
+				DispatchID: ic.dispatchID,
+				Resource:   ic.resource,
+				Tool:       ic.tool,
+				StartedAt:  ic.startedAt,
+			})
+		}
+	}
 	if !n.drainInflight(pending) {
 		running := n.runningInflight(pending)
 		execOnly := len(running) > 0
@@ -386,10 +399,12 @@ func (n *Node) runReclaim(msg proto.WSMessage, reply func(proto.WSMessage) error
 				status = proto.ReclaimQuarantine
 				errMsg = "exec resource has no session cleaner"
 				acc.failAll(proto.ReclaimStepProcs, errMsg)
+				recordRunningCalls(running)
 			} else if err := cleaner.CleanupSession(leaseID, execResource); err != nil {
 				status = proto.ReclaimQuarantine
 				errMsg = err.Error()
 				acc.failAll(proto.ReclaimStepProcs, errMsg)
+				recordRunningCalls(running)
 			} else {
 				// 适配器已清理 exec 资源，尾段不重复跑适配器清理。
 				for _, ic := range running {
@@ -399,6 +414,7 @@ func (n *Node) runReclaim(msg proto.WSMessage, reply func(proto.WSMessage) error
 					status = proto.ReclaimQuarantine
 					errMsg = "inflight calls did not return during reclaim"
 					acc.failAll(proto.ReclaimStepInflight, errMsg)
+					recordRunningCalls(running)
 				}
 			}
 		} else if aborted, ok := n.abortPending(leaseID, pending); !ok {
@@ -407,6 +423,7 @@ func (n *Node) runReclaim(msg proto.WSMessage, reply func(proto.WSMessage) error
 				errMsg = "inflight calls did not return during reclaim"
 				acc.failAll(proto.ReclaimStepInflight, errMsg)
 			}
+			recordRunningCalls(pending)
 		} else {
 			// 中止分支已经跑过清理的资源不再重复跑（close_session 幂等，
 			// 但对已关闭会话重复调用只会留噪声证据）。
@@ -485,18 +502,19 @@ func (n *Node) runReclaim(msg proto.WSMessage, reply func(proto.WSMessage) error
 	verdicts := acc.stamp(n.nextReadinessSeq())
 	n.rememberResourceVerdicts(verdicts)
 	res := proto.WSMessage{
-		Type:             proto.WSReclaimResult,
-		Op:               msg.Reason,
-		LeaseID:          leaseID,
-		Device:           n.cfg.Device,
-		BootID:           n.bootID,
-		Resources:        msg.Resources,
-		FailedResources:  failedFromVerdicts(verdicts),
-		ResourceVerdicts: verdicts,
-		DispatchID:       abortedDispatchID,
-		ReclaimID:        msg.ReclaimID,
-		Status:           status,
-		Error:            errMsg,
+		Type:              proto.WSReclaimResult,
+		Op:                msg.Reason,
+		LeaseID:           leaseID,
+		Device:            n.cfg.Device,
+		BootID:            n.bootID,
+		Resources:         msg.Resources,
+		FailedResources:   failedFromVerdicts(verdicts),
+		ResourceVerdicts:  verdicts,
+		ReclaimStuckCalls: stuckCalls,
+		DispatchID:        abortedDispatchID,
+		ReclaimID:         msg.ReclaimID,
+		Status:            status,
+		Error:             errMsg,
 	}
 	// 中止分支的调用真实以 FAILED 结束（close_session 使上游返回错误），
 	// 走专用字段上报，不占用 Status（那是回收结果）。
