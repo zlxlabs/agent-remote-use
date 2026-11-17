@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -316,7 +317,14 @@ func runNode(args []string) int {
 		withEcho := *enableEcho
 		desktopBin := *desktopBinFlag
 		allowExec := *allowExecFlag
+		nodeDataDir := *dataDir
 		if *config != "" {
+			configPath, err := filepath.Abs(*config)
+			if err != nil {
+				fmt.Fprintln(os.Stderr, err.Error())
+				return 1
+			}
+			configDataDir := filepath.Dir(configPath)
 			cfg, err := node.ReadNodeConfig(*config)
 			if err != nil {
 				fmt.Fprintln(os.Stderr, err.Error())
@@ -324,6 +332,11 @@ func runNode(args []string) int {
 			}
 			setFlags := map[string]bool{}
 			fs.Visit(func(f *flag.Flag) { setFlags[f.Name] = true })
+			if setFlags["data-dir"] && filepath.Clean(*dataDir) != filepath.Clean(configDataDir) {
+				fmt.Fprintf(os.Stderr, "--data-dir %q conflicts with --config data directory %q; pass only one, or make them equal\n", *dataDir, configDataDir)
+				return 1
+			}
+			nodeDataDir = configDataDir
 			cfgGateway, cfgPin, cfgDevice, cfgToken, cfgDesktopBin, cfgAllowExec, mergeErr := node.MergeNodeConfig(cfg, node.NodeRunFlags{
 				Gateway: *gw, GatewayPin: *gatewayPin, Device: *device, Token: *token, DesktopBin: *desktopBinFlag,
 				AllowExec: *allowExecFlag, Set: setFlags,
@@ -345,7 +358,7 @@ func runNode(args []string) int {
 			GatewayURL: gatewayURL,
 			Token:      nodeToken,
 			Device:     deviceName,
-			DataDir:    *dataDir,
+			DataDir:    nodeDataDir,
 			EnableEcho: withEcho,
 			DesktopBin: desktopBin,
 			AllowExec:  allowExec,
