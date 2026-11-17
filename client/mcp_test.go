@@ -26,6 +26,7 @@ var mcpCLIOnlyOps = map[string]bool{
 	"admin.token.list":      true,
 	"admin.token.grant":     true,
 	"admin.token.revoke":    true,
+	"admin.audit.list":      true,
 	"admin.pairing.create":  true,
 	"admin.pairing.list":    true,
 	"admin.pairing.approve": true,
@@ -36,6 +37,7 @@ var mcpCLIOnlyOps = map[string]bool{
 	"admin.device.disable":  true,
 	"admin.device.enable":   true,
 	"admin.device.retoken":  true,
+	"admin.alert.test":      true,
 }
 
 func TestMCPToolsMatchOpsTable(t *testing.T) {

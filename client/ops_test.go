@@ -15,9 +15,11 @@ import (
 
 func TestOpsTable(t *testing.T) {
 	want := []string{
+		"admin.alert.test",
 		"admin.token.create",
 		"admin.token.list",
 		"admin.token.revoke",
+		"admin.audit.list",
 		"admin.device.add",
 		"admin.device.clear",
 		"admin.device.disable",
@@ -48,6 +50,55 @@ func TestOpsTable(t *testing.T) {
 		if !got[name] {
 			t.Fatalf("missing op %s", name)
 		}
+	}
+}
+
+func TestAdminAuditListSendsEncodedQueryAndPrintsJSON(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/v1/admin/calls" {
+			t.Errorf("request=%s %s", r.Method, r.URL.String())
+		}
+		if got := r.Header.Get("Authorization"); got != "Bearer admin-token" {
+			t.Errorf("authorization=%q", got)
+		}
+		want := map[string]string{"device": "mac 1", "since": "1700000000", "limit": "5"}
+		if got := r.URL.Query(); got.Get("device") != want["device"] || got.Get("since") != want["since"] || got.Get("limit") != want["limit"] || len(got) != len(want) {
+			t.Errorf("query=%v want=%v", got, want)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"calls":[]}`))
+	}))
+	defer server.Close()
+	var stdout bytes.Buffer
+	op := mustOp(t, "admin.audit.list")
+	args := map[string]string{"device": "mac 1", "since": "1700000000", "limit": "5"}
+	if err := op.Run(&Env{Gateway: server.URL, Token: "admin-token", Stdout: &stdout}, args); err != nil {
+		t.Fatal(err)
+	}
+	if stdout.String() != "{\"calls\":[]}\n" {
+		t.Fatalf("stdout=%q", stdout.String())
+	}
+}
+
+func TestAdminAlertTestOperationCallsEndpoint(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/v1/admin/alert/test" {
+			t.Errorf("request=%s %s", r.Method, r.URL.Path)
+		}
+		if got := r.Header.Get("Authorization"); got != "Bearer admin-token" {
+			t.Errorf("authorization=%q", got)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer server.Close()
+	op := mustOp(t, "admin.alert.test")
+	var stdout bytes.Buffer
+	if err := op.Run(&Env{Gateway: server.URL, Token: "admin-token", Stdout: &stdout}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if stdout.String() != "{\"ok\":true}\n" {
+		t.Fatalf("stdout=%q", stdout.String())
 	}
 }
 
