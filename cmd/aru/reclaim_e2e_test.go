@@ -12,6 +12,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/zlxlabs/agent-remote-use/lease"
 )
 
 // startGatewayProc 启动真实网关进程，extraEnv 传给进程（如 ARU_CALL_TIMEOUT）。
@@ -90,6 +92,35 @@ func statusResourceState(raw []byte, device, resource string) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+// statusResourceAvailable 对应状态接口的空闲语义：目标设备必须存在，
+// 资源未列出或显式 state=available 才算可用；无效 JSON 不判为可用。
+func statusResourceAvailable(raw []byte, device, resource string) bool {
+	var parsed struct {
+		Devices []struct {
+			Name      string `json:"name"`
+			Resources []struct {
+				Resource string `json:"resource"`
+				State    string `json:"state"`
+			} `json:"resources"`
+		} `json:"devices"`
+	}
+	if json.Unmarshal(raw, &parsed) != nil {
+		return false
+	}
+	for _, d := range parsed.Devices {
+		if d.Name != device {
+			continue
+		}
+		for _, r := range d.Resources {
+			if r.Resource == resource {
+				return r.State == lease.StateAvailable
+			}
+		}
+		return true
+	}
+	return false
 }
 
 // waitStatusResources 轮询 aru status 直到设备上没有 quarantined/draining 行。
@@ -433,9 +464,9 @@ echo '{"data":[{"id":"w1"}]}'
 	for {
 		out = runCLI(t, aruBin, "status", "--gateway", gwURL, "--token", admin)
 		browserState, browserOK := statusResourceState(out, "mac1", "browser:webbridge:e2e")
-		_, desktopOK := statusResourceState(out, "mac1", "desktop:agent-desktop")
-		_, execOK := statusResourceState(out, "mac1", "exec")
-		if browserOK && browserState == "quarantined" && !desktopOK && !execOK {
+		if browserOK && browserState == "quarantined" &&
+			statusResourceAvailable(out, "mac1", "desktop:agent-desktop") &&
+			statusResourceAvailable(out, "mac1", "exec") {
 			break
 		}
 		if !time.Now().Before(deadline) {
