@@ -52,6 +52,8 @@ type Config struct {
 	ReadyPollEvery time.Duration
 	Now            func() time.Time
 	Wait           func(context.Context, time.Duration) error
+	GOOS           func() string
+	FileVersion    func(string) (string, error)
 }
 
 type Adapter struct {
@@ -114,7 +116,13 @@ func New(cfg Config) (*Adapter, error) {
 	if cfg.DataDir == "" {
 		return nil, proto.NewError(proto.BAD_REQUEST, "ego data-dir required")
 	}
-	if err := validateProfile(cfg.Profile); err != nil {
+	if cfg.GOOS == nil {
+		cfg.GOOS = func() string { return runtime.GOOS }
+	}
+	if cfg.FileVersion == nil {
+		cfg.FileVersion = readFileVersion
+	}
+	if err := validateProfileForOS(cfg.Profile, cfg.GOOS()); err != nil {
 		return nil, err
 	}
 	if cfg.ReadyTimeout == 0 {
@@ -172,19 +180,6 @@ func LoadProfiles(dataDir string) ([]Profile, error) {
 		seen[p.Name] = true
 	}
 	return profiles, nil
-}
-
-func validateProfile(p Profile) error {
-	if !validName(p.Name) {
-		return proto.NewError(proto.BAD_REQUEST, "invalid ego profile name")
-	}
-	if (p.Slots != nil) && (*p.Slots < 1 || *p.Slots > maxEgoSlots) {
-		return proto.NewError(proto.BAD_REQUEST, "invalid ego slots")
-	}
-	if !filepath.IsAbs(p.App) || !filepath.IsAbs(p.CLI) {
-		return proto.NewError(proto.BAD_REQUEST, "ego app and cli must be absolute paths")
-	}
-	return nil
 }
 
 func validName(name string) bool {
@@ -278,6 +273,9 @@ func (a *Adapter) invokeSlot(i int, tool string, raw []byte) ([]byte, error) {
 		result.Canceled = errors.Is(ctxErr, context.Canceled) && !result.Timeout
 	}
 	if runErr != nil && ctxErr == nil {
+		if proto.Is(runErr, proto.TOOL_UNAVAILABLE) {
+			return nil, runErr
+		}
 		return nil, proto.NewError(proto.TOOL_UNAVAILABLE, "ego CLI invocation failed")
 	}
 	b, err := json.Marshal(result)
@@ -298,7 +296,11 @@ func (a *Adapter) Close() error { return a.stopInstance() }
 
 // Health probes configured binaries without starting a browser instance.
 func (a *Adapter) Health() error {
-	for _, path := range []string{a.cfg.Profile.App, a.cfg.Profile.CLI} {
+	cli, err := a.cliPath()
+	if err != nil {
+		return err
+	}
+	for _, path := range []string{a.cfg.Profile.App, cli} {
 		info, err := os.Stat(path)
 		if err != nil || info.IsDir() {
 			return proto.NewError(proto.TOOL_UNAVAILABLE, "ego executable is unavailable")
@@ -306,7 +308,7 @@ func (a *Adapter) Health() error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), closeTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, a.cfg.Profile.CLI, "--version")
+	cmd := exec.CommandContext(ctx, cli, "--version")
 	cmd.WaitDelay = cliWaitDelay
 	if err := cmd.Run(); err != nil {
 		return proto.NewError(proto.TOOL_UNAVAILABLE, "ego CLI version probe failed")
@@ -344,7 +346,11 @@ func (a *Adapter) runCLI(ctx context.Context, in Internal, p Params) (Result, er
 		return Result{}, err
 	}
 	script := wrapRunScript(string(wrapper), p.Script)
-	cmd := exec.CommandContext(ctx, a.cfg.Profile.CLI, "--ego-server-name=aru-"+a.cfg.Profile.Name, "nodejs")
+	cli, err := a.cliPath()
+	if err != nil {
+		return Result{}, err
+	}
+	cmd := exec.CommandContext(ctx, cli, "--ego-server-name=aru-"+a.cfg.Profile.Name, "nodejs")
 	cmd.WaitDelay = cliWaitDelay
 	cmd.Stdin = strings.NewReader(script)
 	res := Result{ExitCode: -1, Output: p.Output}
@@ -434,6 +440,9 @@ func (a *Adapter) ensureReady(ctx context.Context) error {
 		if stopErr := a.stopSpecific(inst); stopErr != nil {
 			return proto.NewError(proto.TOOL_UNAVAILABLE, "ego browser did not become ready; instance termination failed")
 		}
+		if proto.Is(err, proto.TOOL_UNAVAILABLE) {
+			return err
+		}
 		return proto.NewError(proto.TOOL_UNAVAILABLE, "ego browser did not become ready")
 	}
 	a.mu.Lock()
@@ -460,8 +469,12 @@ func (a *Adapter) waitReady(parent context.Context, inst *instance) error {
 		if commandTimeout > 5*time.Second {
 			commandTimeout = 5 * time.Second
 		}
+		cli, err := a.cliPath()
+		if err != nil {
+			return err
+		}
 		ctx, cancel := context.WithTimeout(parent, commandTimeout)
-		cmd := exec.CommandContext(ctx, a.cfg.Profile.CLI, "--ego-server-name=aru-"+a.cfg.Profile.Name, "nodejs")
+		cmd := exec.CommandContext(ctx, cli, "--ego-server-name=aru-"+a.cfg.Profile.Name, "nodejs")
 		cmd.WaitDelay = cliWaitDelay
 		cmd.Stdin = strings.NewReader("console.log(" + strconvQuote(token) + ");\n")
 		var stdout, stderr boundedBuffer
@@ -598,9 +611,13 @@ func (a *Adapter) finishLeaseSpaces(leaseID string) error {
 		"    throw new Error('task space ' + n + ' still exists');\n" +
 		"  }\n" +
 		"}\n"
+	cli, err := a.cliPath()
+	if err != nil {
+		return err
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), closeTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, a.cfg.Profile.CLI, "--ego-server-name=aru-"+a.cfg.Profile.Name, "nodejs")
+	cmd := exec.CommandContext(ctx, cli, "--ego-server-name=aru-"+a.cfg.Profile.Name, "nodejs")
 	cmd.WaitDelay = cliWaitDelay
 	cmd.Stdin = strings.NewReader(script)
 	var stdout, stderr boundedBuffer
@@ -667,8 +684,12 @@ func (a *Adapter) cleanupSlot(i int, leaseID string) error {
 			return nil
 		}
 	}
+	cli, err := a.cliPath()
+	if err != nil {
+		return err
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), closeTimeout)
-	cmd := exec.CommandContext(ctx, a.cfg.Profile.CLI, "--ego-server-name=aru-"+a.cfg.Profile.Name, "nodejs")
+	cmd := exec.CommandContext(ctx, cli, "--ego-server-name=aru-"+a.cfg.Profile.Name, "nodejs")
 	cmd.WaitDelay = cliWaitDelay
 	cmd.Stdin = strings.NewReader("const t=await taskSpace(\"aru-close\");await t.cdp(\"Browser.close\",{})\n")
 	closeErr := cmd.Run()
