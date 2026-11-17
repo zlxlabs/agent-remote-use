@@ -170,7 +170,12 @@ func mcpPropSchema(kind string) map[string]any {
 	}
 }
 
-func mcpHasInput(op Op, p Param) bool { return op.Name != "file.get" || p.Name != "out" }
+func mcpHasInput(op Op, p Param) bool {
+	if op.Name == "file.get" && p.Name == "out" {
+		return false
+	}
+	return op.Name != "status" || p.Name != "json" && p.Name != "watch"
+}
 
 func mcpInputSchema(op Op) map[string]any {
 	props := make(map[string]any, len(op.Params)+1)

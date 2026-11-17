@@ -29,6 +29,10 @@ type Env struct {
 	Pin    string
 	Stdout io.Writer
 	Stderr io.Writer
+	// StdoutTTY 表示 Stdout 连着交互终端，只在 CLI 入口（RunCLI）判定后
+	// 传入；MCP（aru mcp）恒为 false——它的 stdio 是 JSON-RPC 通道，
+	// 不是给人看的输出。操作表 Run 只认这个字段，不自己探测终端。
+	StdoutTTY bool
 }
 
 type Op struct {
@@ -179,6 +183,12 @@ func cliExitError(err error) int {
 	return 2
 }
 
+// stdoutIsTerminal 探测 w 是否交互终端；Stat 失败按非终端处理（走 JSON）。
+func stdoutIsTerminal(w *os.File) bool {
+	fi, err := w.Stat()
+	return err == nil && fi.Mode()&os.ModeCharDevice != 0
+}
+
 func RunCLI(args []string) int {
 	op, rest := match(args)
 	if op == nil {
@@ -267,7 +277,15 @@ func RunCLI(args []string) int {
 	if op.Positional != "" {
 		got[op.Positional] = positionals[0]
 	}
-	env := &Env{Gateway: *gateway, Token: *token, Pin: *gatewayPin, Stdout: os.Stdout, Stderr: os.Stderr}
+	// 终端判定只在 CLI 层完成：单命令按 stdout 是否终端分流；mcp 模式
+	// 即使 stdout 连着终端，也视作 JSON-RPC 通道而非给人看的输出。
+	tty := stdoutIsTerminal(os.Stdout) && op.Name != "mcp"
+	env := &Env{Gateway: *gateway, Token: *token, Pin: *gatewayPin, Stdout: os.Stdout, Stderr: os.Stderr, StdoutTTY: tty}
+	// status --watch 每两秒清屏重绘，只在人看的终端有意义；非终端报
+	// 参数错误（exit 2）。MCP 工具调用不经此处，由 Run 内的非终端分支兜底。
+	if op.Name == "status" && got["watch"] == "1" && !tty {
+		return cliExitError(proto.NewError(proto.BAD_REQUEST, "--watch requires a terminal stdout"))
+	}
 	if err := op.Run(env, got); err != nil {
 		fmt.Fprintln(os.Stderr, err.Error())
 		return 1
