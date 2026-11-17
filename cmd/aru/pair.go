@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -42,6 +43,10 @@ func runPair(args []string) int {
 	dataDir := fs.String("data-dir", "", "gateway data directory (default per-OS)")
 	if code := parseOrHelp(fs, "pair", "Create a device invitation and confirm pending pairings.", args); code >= 0 {
 		return code
+	}
+	if runtime.GOOS == "windows" {
+		fmt.Fprintln(os.Stderr, "aru pair is not supported on Windows control hosts")
+		return 2
 	}
 	dir := *dataDir
 	if dir == "" {
