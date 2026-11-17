@@ -118,7 +118,12 @@ func TestE2ENodeRunConfigAllowExecControlsAdapter(t *testing.T) {
 			}, deviceOut.Token); err != nil {
 				t.Fatal(err)
 			}
-			cmd := exec.Command(aruBin, "node", "run", "--config", filepath.Join(nodeDir, node.NodeConfigFilename))
+			cmdArgs := []string{"node", "run", "--config", filepath.Join(nodeDir, node.NodeConfigFilename)}
+			// false 设备显式给出与配置目录相等的 --data-dir，锁定同路径放行。
+			if !tc.allow {
+				cmdArgs = append(cmdArgs, "--data-dir", nodeDir)
+			}
+			cmd := exec.Command(aruBin, cmdArgs...)
 			startAndWait(t, cmd, "connected boot_id=")
 			waitCLIStatus(t, gwURL, admin, tc.device, "online")
 			out, err := captureCLI(t, aruBin, "lease", "acquire", "--device", tc.device, "--resource", "exec",
@@ -130,6 +135,19 @@ func TestE2ENodeRunConfigAllowExecControlsAdapter(t *testing.T) {
 				if err != nil || json.Unmarshal(out, &lease) != nil || lease.LeaseID == "" {
 					t.Fatalf("exec adapter not registered from node.json: err=%v output=%s", err, out)
 				}
+				callRaw := runCLI(t, aruBin, "exec", "--lease", lease.LeaseID, "--gateway", gwURL, "--token", agent,
+					"--gateway-pin", pin, "--", "/bin/echo", "node-config-data-dir-ok")
+				var call struct {
+					Status string `json:"status"`
+					Result struct {
+						ExitCode int    `json:"exit_code"`
+						Stdout   string `json:"stdout"`
+					} `json:"result"`
+				}
+				if err := json.Unmarshal(callRaw, &call); err != nil || call.Status != "SUCCEEDED" ||
+					call.Result.ExitCode != 0 || strings.TrimSpace(call.Result.Stdout) != "node-config-data-dir-ok" {
+					t.Fatalf("exec call from node.json data dir: status=%s result=%+v err=%v output=%s", call.Status, call.Result, err, callRaw)
+				}
 				runCLI(t, aruBin, "lease", "release", "--lease", lease.LeaseID, "--gateway", gwURL, "--token", agent, "--gateway-pin", pin)
 				return
 			}
@@ -137,6 +155,20 @@ func TestE2ENodeRunConfigAllowExecControlsAdapter(t *testing.T) {
 				t.Fatalf("exec adapter registered despite allow_exec=false: err=%v output=%s", err, out)
 			}
 		})
+	}
+}
+
+func TestE2ENodeRunConfigDataDirConflict(t *testing.T) {
+	nodeDir := t.TempDir()
+	if err := node.WriteNodeConfig(nodeDir, node.NodeConfigFile{
+		Gateway: "http://127.0.0.1:1", GatewayPin: "sha256:" + strings.Repeat("ab", 32), Device: "data-dir-conflict",
+	}, "config-token"); err != nil {
+		t.Fatal(err)
+	}
+	out := runExpectFail(t, aruBin, "node", "run", "--config", filepath.Join(nodeDir, node.NodeConfigFilename),
+		"--data-dir", t.TempDir())
+	if !strings.Contains(string(out), "--data-dir") || !strings.Contains(string(out), "conflicts with --config data directory") {
+		t.Fatalf("output = %s, want data-dir conflict", out)
 	}
 }
 
