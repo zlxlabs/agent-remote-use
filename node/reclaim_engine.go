@@ -373,14 +373,33 @@ func (n *Node) runReclaim(msg proto.WSMessage, reply func(proto.WSMessage) error
 			}
 		}
 		if execOnly {
-			if err := n.terminateLeaseProcs(leaseID); err != nil {
+			// 在途 exec 的终止权在 exec 适配器（内存中的进程树 / Job）：
+			// lease.json 只在 Linux 落盘，macOS / Windows 上不存在，读它判
+			// 在途进程生死是 no-op（#178 第一条）。无清理能力或清理失败
+			// 不放宽，直接隔离。
+			inv, has := n.invoker(execResource)
+			var cleaner SessionCleaner
+			if has {
+				cleaner = cleanerFor(inv)
+			}
+			if cleaner == nil {
+				status = proto.ReclaimQuarantine
+				errMsg = "exec resource has no session cleaner"
+				acc.failAll(proto.ReclaimStepProcs, errMsg)
+			} else if err := cleaner.CleanupSession(leaseID, execResource); err != nil {
 				status = proto.ReclaimQuarantine
 				errMsg = err.Error()
 				acc.failAll(proto.ReclaimStepProcs, errMsg)
-			} else if !n.waitInflight(running, n.abortGrace()) {
-				status = proto.ReclaimQuarantine
-				errMsg = "inflight calls did not return during reclaim"
-				acc.failAll(proto.ReclaimStepInflight, errMsg)
+			} else {
+				// 适配器已清理 exec 资源，尾段不重复跑适配器清理。
+				for _, ic := range running {
+					cleaned[ic.resource] = true
+				}
+				if !n.waitInflight(running, n.abortGrace()) {
+					status = proto.ReclaimQuarantine
+					errMsg = "inflight calls did not return during reclaim"
+					acc.failAll(proto.ReclaimStepInflight, errMsg)
+				}
 			}
 		} else if aborted, ok := n.abortPending(leaseID, pending); !ok {
 			if status == proto.ReclaimOK {
