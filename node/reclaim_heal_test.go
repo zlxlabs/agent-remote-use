@@ -7,15 +7,19 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"sync"
 	"testing"
 	"time"
 
+	execadapter "github.com/zlxlabs/agent-remote-use/adapter/exec"
 	execdecl "github.com/zlxlabs/agent-remote-use/adapter/exec/decl"
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
 
 type blockingExecProcess struct {
 	started chan int
+	mu      sync.Mutex
+	pid     int
 }
 
 func newBlockingExecNode(t *testing.T, dir string, drain, grace time.Duration) (*Node, *blockingExecProcess) {
@@ -64,13 +68,30 @@ func (b *blockingExecProcess) Invoke(_ string, params []byte) ([]byte, error) {
 	if err := os.WriteFile(filepath.Join(call.LeaseDir, "lease.json"), bts, 0o600); err != nil {
 		return nil, err
 	}
+	b.mu.Lock()
+	b.pid = cmd.Process.Pid
+	b.mu.Unlock()
 	b.started <- cmd.Process.Pid
 	_ = cmd.Wait()
 	return []byte(`{"terminated":true}`), nil
 }
 
-// exec 在途回收验收：改坏 runReclaim 的 exec 专用终止与等待分支会隔离资源，
-// 或让 sleep 子进程仍存活；测试真实检查 lease.json 归属的进程组被终止。
+// CleanupSession 模拟 exec 适配器按内存中的进程记录终止本租约进程树，
+// 不读 lease.json；进程未登记时幂等返回。
+func (b *blockingExecProcess) CleanupSession(_, _ string) error {
+	b.mu.Lock()
+	pid := b.pid
+	b.mu.Unlock()
+	if pid <= 0 {
+		return nil
+	}
+	return killProcessGroup(pid)
+}
+
+// exec 在途回收验收：改坏 runReclaim 的 exec 专用分支（先经 exec 适配器
+// CleanupSession 终止进程树、再等在途返回）会隔离资源或让 sleep 子进程
+// 仍存活；fake 适配器写 lease.json（Linux 真实形态），尾段 terminateLeaseProcs
+// 读到已退出进程视为无残留。
 func TestReclaimTerminatesInflightExecBeforeQuarantining(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("lease process start-time ownership is tested on linux")
@@ -213,20 +234,24 @@ func TestCleanInflightReclaimCleanupFailureDoesNotHeal(t *testing.T) {
 	}
 }
 
-// 归属校验启动时间不匹配时，exec 专用分支不得杀进程或清除隔离证据。
-func TestInflightExecOwnershipMismatchKeepsQuarantine(t *testing.T) {
+// 在途 exec 经适配器清理终止后，租约目录残留的过期 lease.json（如上一轮
+// 调用留下的陈旧归属记录）不得把回收拖回隔离：exec 分支以适配器内存记录
+// 为准，lease.json 只服务重启残留路径（进程已退出即无残留）。改坏——
+// exec 分支先查 lease.json 归属、或移除 terminateLeaseProcs 对已退出
+// 进程的短路——会让回收隔离，本测试变红。
+func TestInflightExecStaleLeaseJSONDoesNotBlockReclaim(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("lease process start-time ownership is tested on linux")
 	}
 	dir := t.TempDir()
-	n, inv := newBlockingExecNode(t, dir, 10*time.Millisecond, 20*time.Millisecond)
+	n, inv := newBlockingExecNode(t, dir, 10*time.Millisecond, 2*time.Second)
 	n.applyLease(proto.WSMessage{Type: proto.WSLeaseUpdate, Op: "grant", Lease: &proto.LeaseWire{
-		ID: "L_exec_mismatch", Device: "mac1", Resources: []string{"desktop:agent-desktop", execResource},
+		ID: "L_exec_stale", Device: "mac1", Resources: []string{"desktop:agent-desktop", execResource},
 	}})
 	callDone := make(chan proto.WSMessage, 1)
 	go func() {
 		callDone <- n.handleCall(proto.WSMessage{
-			Type: "call", CallID: "c_exec_mismatch", DispatchID: "d_exec_mismatch", LeaseID: "L_exec_mismatch",
+			Type: "call", CallID: "c_exec_stale", DispatchID: "d_exec_stale", LeaseID: "L_exec_stale",
 			Device: "mac1", Resource: execResource, Tool: "exec",
 			Params: json.RawMessage(`{"argv":["sleep","60"],"timeout_seconds":120}`),
 		})
@@ -242,7 +267,7 @@ func TestInflightExecOwnershipMismatchKeepsQuarantine(t *testing.T) {
 			_ = killProcessGroup(pid)
 		}
 	})
-	leasePath := filepath.Join(dir, "leases", "L_exec_mismatch", "lease.json")
+	leasePath := filepath.Join(dir, "leases", "L_exec_stale", "lease.json")
 	b, err := json.Marshal(leaseProc{PID: pid, StartTime: "mismatched-start-time"})
 	if err != nil {
 		t.Fatal(err)
@@ -252,7 +277,7 @@ func TestInflightExecOwnershipMismatchKeepsQuarantine(t *testing.T) {
 	}
 	result := make(chan proto.WSMessage, 1)
 	go n.runReclaim(proto.WSMessage{
-		Type: proto.WSReclaim, LeaseID: "L_exec_mismatch", Device: "mac1",
+		Type: proto.WSReclaim, LeaseID: "L_exec_stale", Device: "mac1",
 		LeaseResources: []string{"desktop:agent-desktop", execResource}, Reason: proto.ReclaimRelease,
 	}, func(msg proto.WSMessage) error {
 		result <- msg
@@ -260,23 +285,22 @@ func TestInflightExecOwnershipMismatchKeepsQuarantine(t *testing.T) {
 	})
 	select {
 	case got := <-result:
-		if got.Status != proto.ReclaimQuarantine || len(got.ResourceVerdicts) != 2 ||
-			got.ResourceVerdicts[0].FailedStep != proto.ReclaimStepProcs {
-			t.Fatalf("ownership mismatch result=%+v, want procs quarantine", got)
+		if got.Status != proto.ReclaimOK || len(got.FailedResources) != 0 {
+			t.Fatalf("stale lease.json reclaim=%+v, want ok", got)
 		}
 	case <-time.After(10 * time.Second):
-		t.Fatal("reclaim did not return on ownership mismatch")
+		t.Fatal("reclaim did not finish with stale lease.json present")
 	}
-	if _, running, ok := procStartTime(pid); !ok || !running {
-		t.Fatalf("exec pid=%d must remain alive when start time does not match (probe ok=%t)", pid, ok)
-	}
-	if err := killProcessGroup(pid); err != nil {
-		t.Fatal(err)
+	if _, running, ok := procStartTime(pid); !ok || running {
+		t.Fatalf("exec pid=%d still running after reclaim (probe ok=%t)", pid, ok)
 	}
 	select {
-	case <-callDone:
+	case call := <-callDone:
+		if call.Status != proto.CallSucceeded || call.DispatchID != "d_exec_stale" {
+			t.Fatalf("exec call result=%+v, want d_exec_stale success", call)
+		}
 	case <-time.After(10 * time.Second):
-		t.Fatal("exec call did not return after test cleanup killed its process")
+		t.Fatal("exec call did not return after its process group was terminated")
 	}
 }
 
@@ -343,4 +367,143 @@ func TestMixedInflightExecAndNonExecStillQuarantines(t *testing.T) {
 	}
 	close(execDone)
 	close(echoDone)
+}
+
+// exec 清理失败必须隔离且不动在途现场（与改动前 procs 失败一致，不自愈）；
+// 改坏 cleaner 错误传播（吞错继续回收）或未把失败标到 verdict 会红。
+func TestReclaimExecCleanerFailureQuarantines(t *testing.T) {
+	h := newNodeHarness(t, t.TempDir())
+	h.n.cfg.DrainTimeout = 10 * time.Millisecond
+	h.n.cfg.AbortGrace = 10 * time.Millisecond
+	h.n.inv[execResource] = h.up
+	h.grant("L_exec_fail", "echo", 0, 1)
+	h.n.mu.Lock()
+	entry := h.n.leases["L_exec_fail"]
+	entry.wire.Resources = append(entry.wire.Resources, execResource)
+	h.n.mu.Unlock()
+	done := make(chan struct{})
+	h.n.opsMu.Lock()
+	h.n.inflight["d_exec_fail"] = &inflightCall{dispatchID: "d_exec_fail", leaseID: "L_exec_fail", resource: execResource, tool: "exec", started: true, done: done}
+	h.n.opsMu.Unlock()
+	h.up.mu.Lock()
+	h.up.cleanupErrors = map[string]error{execResource: errors.New("cleanup failed")}
+	h.up.mu.Unlock()
+	result := h.runReclaim("L_exec_fail", nil, proto.ReclaimRelease)
+	if result.Status != proto.ReclaimQuarantine {
+		t.Fatalf("exec cleaner failure status=%s error=%s, want quarantine", result.Status, result.Error)
+	}
+	for _, v := range result.ResourceVerdicts {
+		if v.FailedStep != proto.ReclaimStepProcs {
+			t.Fatalf("verdict for %s step=%s, want procs", v.Resource, v.FailedStep)
+		}
+	}
+	// 证明隔离确实来自 cleaner 失败，而不是分支没走到 cleaner 就放弃。
+	if got := h.up.cleanupCalls(); len(got) != 1 || got[0] != "L_exec_fail/exec" {
+		t.Fatalf("exec cleaner calls=%v, want [L_exec_fail/exec]", got)
+	}
+	// 隔离不动在途现场：调用仍挂起，放行后应能正常返回。
+	close(done)
+}
+
+// #178 第一条：租约目录没有 lease.json（macOS / Windows 的真实形态，
+// 非 Linux 平台 exec 适配器不写该文件）时，归还仍在途的 exec 调用必须由
+// exec 适配器自身清理终止进程，回收完成、资源回到空闲、子进程不在。
+// 用真实 exec 适配器与真实 sleep 子进程：先等适配器把 PID 落盘（进程确
+// 已在跑），再删除 lease.json 制造「无文件」形态。改坏本修复（exec 分支
+// 只调 terminateLeaseProcs）时无人终止 sleep，等待超时进隔离，测试变红。
+func TestReclaimExecWithoutLeaseFileCompletes(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("drives a real sleep child and reads /proc to confirm termination")
+	}
+	dir := t.TempDir()
+	n, err := New(Config{
+		GatewayURL:   "http://127.0.0.1:1",
+		Token:        "t",
+		Device:       "mac1",
+		DataDir:      dir,
+		AllowExec:    true,
+		Adapters:     map[string]Invoker{execResource: execadapter.New(dir)},
+		Decls:        []proto.AdapterDecl{execdecl.Declaration},
+		DrainTimeout: 20 * time.Millisecond,
+		AbortGrace:   2 * time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	n.applyLease(proto.WSMessage{Type: proto.WSLeaseUpdate, Op: "grant", Lease: &proto.LeaseWire{
+		ID: "L_exec_nofile", Device: "mac1", Resources: []string{"desktop:agent-desktop", execResource},
+	}})
+	callDone := make(chan proto.WSMessage, 1)
+	go func() {
+		callDone <- n.handleCall(proto.WSMessage{
+			Type: "call", CallID: "c_exec_nofile", DispatchID: "d_exec_nofile", LeaseID: "L_exec_nofile",
+			Device: "mac1", Resource: execResource, Tool: "exec",
+			Params: json.RawMessage(`{"argv":["sleep","60"],"timeout_seconds":120}`),
+		})
+	}()
+	// 可控暂停点：lease.json 出现即证明 sleep 已启动且 PID 已落盘。
+	leasePath := filepath.Join(dir, "leases", "L_exec_nofile", "lease.json")
+	var lp leaseProc
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		b, err := os.ReadFile(leasePath)
+		if err == nil {
+			if err := json.Unmarshal(b, &lp); err != nil {
+				t.Fatal(err)
+			}
+			break
+		}
+		if !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("real exec adapter did not write lease.json; cannot stage the no-file form")
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	if lp.PID <= 0 {
+		t.Fatalf("lease.json pid=%d, want the sleep child pid", lp.PID)
+	}
+	// macOS / Windows 上 exec 适配器根本不写 lease.json，删掉即得同一形态。
+	if err := os.Remove(leasePath); err != nil {
+		t.Fatal(err)
+	}
+
+	reclaimDone := make(chan proto.WSMessage, 1)
+	go n.runReclaim(proto.WSMessage{
+		Type: proto.WSReclaim, LeaseID: "L_exec_nofile", Device: "mac1",
+		LeaseResources: []string{"desktop:agent-desktop", execResource}, Reason: proto.ReclaimRelease,
+	}, func(msg proto.WSMessage) error {
+		reclaimDone <- msg
+		return nil
+	})
+	var result proto.WSMessage
+	select {
+	case result = <-reclaimDone:
+	case <-time.After(10 * time.Second):
+		t.Fatal("reclaim did not finish after adapter cleanup")
+	}
+	// 跨发布边界断言：节点发给网关的回收结果——非隔离、逐资源 verdict 全绿。
+	if result.Status != proto.ReclaimOK {
+		t.Fatalf("reclaim without lease.json status=%s error=%s, want ok", result.Status, result.Error)
+	}
+	if len(result.FailedResources) != 0 {
+		t.Fatalf("failed resources=%v, want none", result.FailedResources)
+	}
+	for _, v := range result.ResourceVerdicts {
+		if v.Clean != proto.CleanProven || !v.Ready {
+			t.Fatalf("verdict for %s=%+v, want clean proven and ready", v.Resource, v)
+		}
+	}
+	select {
+	case call := <-callDone:
+		if call.Status != proto.CallSucceeded || call.DispatchID != "d_exec_nofile" {
+			t.Fatalf("exec call result=%+v, want d_exec_nofile success", call)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("exec call did not return after adapter cleanup terminated the child")
+	}
+	if _, running, ok := procStartTime(lp.PID); !ok || running {
+		t.Fatalf("sleep pid=%d still running after reclaim (probe ok=%t)", lp.PID, ok)
+	}
 }
