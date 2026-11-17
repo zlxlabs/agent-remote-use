@@ -1,0 +1,7 @@
+Usage:
+  agent-device daemon stop [--clean] [--state-dir <path>] | daemon status [--state-dir <path>]
+
+stop stops a local daemon after verifying its PID/start-time identity. Use --clean to remove retained Apple runner processes and leases owned by that daemon. status reads the daemon record without contacting the daemon and lists every provider plugin it registered, built in or installed, with the reason any plugin failed to register. Use --json for structured results.
+
+Command flags:
+  --clean  Daemon stop: remove retained runner processes and leases after stopping

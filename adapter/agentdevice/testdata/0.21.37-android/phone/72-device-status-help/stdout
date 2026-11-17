@@ -1,0 +1,7 @@
+Usage:
+  agent-device device status|release [--platform <platform>] [--udid <udid>] [--serial <serial>] [--stale]
+
+Inspect enforced host-local device ownership claims without starting or contacting a daemon; status --stale only inspects proven-stale claims. release --stale settles a provably dead owner through exact-owner resource reconciliation and clears its claim last — live and uncertain owners always fail closed. Automatic reclamation still occurs during open and daemon startup.
+
+Command flags:
+  --stale  Device status: show only claims with a provably stale owner
