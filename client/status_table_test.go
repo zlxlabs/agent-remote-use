@@ -121,7 +121,34 @@ func startStatusFixtureGateway(t *testing.T) (string, *statusFixture) {
 			break
 		}
 	}
-	return srv.URL, &statusFixture{AdminToken: admin, Raw: raw, ExpiresAt: expires}
+	var status struct {
+		Devices []struct {
+			Name      string `json:"name"`
+			Resources []struct {
+				Resource  string `json:"resource"`
+				LeaseID   string `json:"lease_id"`
+				ExpiresAt int64  `json:"expires_at"`
+			} `json:"resources"`
+		} `json:"devices"`
+	}
+	if err := json.Unmarshal(raw, &status); err != nil {
+		t.Fatal(err)
+	}
+	var fixtureExpires int64
+	for _, device := range status.Devices {
+		if device.Name != "mac1" {
+			continue
+		}
+		for _, resource := range device.Resources {
+			if resource.Resource == "echo" && resource.LeaseID == "l-fix-1" {
+				fixtureExpires = resource.ExpiresAt
+			}
+		}
+	}
+	if fixtureExpires == 0 {
+		t.Fatal("/v1/status missing expires_at for l-fix-1 (mac1/echo)")
+	}
+	return srv.URL, &statusFixture{AdminToken: admin, Raw: raw, ExpiresAt: fixtureExpires}
 }
 
 func TestRenderStatusTable(t *testing.T) {
