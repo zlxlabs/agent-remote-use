@@ -224,7 +224,7 @@ aru exec --lease "$LEASE" -- adb -s <EMU_SERIAL> shell input swipe 540 1600 540 
 # 不要在 swipe 与 press 之间再 snapshot（那会推进代数、掩盖本测）
 
 aru call --lease "$LEASE" --resource android-emu --tool press --params '{"ref":"@e<N>"}'
-# 判据：FAILED，错误码 BAD_REQUEST，消息含「界面已变化」
+# 判据：FAILED，错误码 STALE，消息含「界面已变化」
 
 aru call --lease "$LEASE" --resource android-emu --tool snapshot --params '{}'
 # 判据：仍在 com.android.settings；与滚动后的列表一致（未因 press 进入子页）
