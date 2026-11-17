@@ -638,14 +638,11 @@ func verifyScreenshot(m map[string]json.RawMessage, want string) error {
 	return nil
 }
 
-// CleanupSession 实现节点回收序列的适配器清理：对 aru-<租约ID> 发一次 plain
-// close（至多一次，无重试），随后以 claim store 后置状态定结论——`device
-// status` 与 `device status --stale` 两个视图（录制 32/33/37/52/53）都不存在
-// owner session 为 aru-<租约ID> 的 claim 才算清理完成。close 的 Closed /
-// SESSION_NOT_FOUND / no-daemon（录制 35/36/50d，rc=0 的 no-daemon 是假绿）
-// 都只是线索，不参与判定。close 或任一视图输出不可解析、claim 归属不明、
-// 本 session claim 残留，一律返回错误，交给回收引擎隔离资源。
-// 不调 daemon stop、不调 release --stale（会把不确定状态洗成已释放）。
+// CleanupSession 实现节点回收序列的适配器清理：先对 aru-<租约ID> 发一次 plain
+// close（至多一次，无重试），再核验 device status 与 device status --stale 两个
+// 视图。仅 android-phone 首轮仍见本 session claim 时，按 0.21.37 真机录制接管
+// 一次再 close 并复核；其他 target 残留直接交给回收引擎隔离。close 的结果只是
+// 线索，claim store 后置状态定结论；不调 daemon stop 或 release --stale。
 func (a *Adapter) CleanupSession(leaseID, resource string) error {
 	target, err := a.targetByResource(resource)
 	if err != nil {
@@ -662,8 +659,7 @@ func (a *Adapter) CleanupSession(leaseID, resource string) error {
 	out, runErr := a.run(a.cfg.Bin, argv)
 	if runErr != nil {
 		// 被信号杀 / 非 JSON / 未观察过的形状 → RESULT_UNKNOWN，不确定即上抛；
-		// 可解析的失败 envelope（SESSION_NOT_FOUND / COMMAND_FAILED 等）只是
-		// 线索，继续后置核验，结论只认下面的两个视图。
+		// 可解析的失败 envelope（SESSION_NOT_FOUND / COMMAND_FAILED 等）只是线索。
 		var pe *proto.Error
 		if !errors.As(runErr, &pe) || pe.Code == proto.RESULT_UNKNOWN {
 			return runErr
@@ -672,15 +668,29 @@ func (a *Adapter) CleanupSession(leaseID, resource string) error {
 		return proto.NewError(proto.INTERNAL,
 			fmt.Sprintf("agent-device close output is not a parsable envelope (stdout_bytes=%d)", len(out)))
 	}
-	for _, stale := range []bool{false, true} {
-		sessions, err := a.claimSessions(target, stale)
-		if err != nil {
-			return err
-		}
-		if slicesContains(sessions, session) {
-			return proto.NewError(proto.TOOL_UNAVAILABLE,
-				"agentdevice-cleanup-claim-remains: device status (stale="+strconv.FormatBool(stale)+") still shows a claim owned by session "+session)
-		}
+	remains, detail, err := a.cleanupClaimRemains(target, session)
+	if err != nil {
+		return err
+	}
+	if !remains {
+		return nil
+	}
+	// 只有 android-phone 有 0.21.37 真机无 App open 的录制；ios-sim 与
+	// android-emu 没有该 target 的接管证据，claim 残留仍直接隔离。
+	if target.Resource != decl.ResourceAndroidPhone {
+		return cleanupClaimRemainsError(detail)
+	}
+	claimDetail := detail
+	if err := a.takeoverCleanupClaim(target, session, claimDetail); err != nil {
+		return err
+	}
+	remains, detail, err = a.cleanupClaimRemains(target, session)
+	if err != nil {
+		return fmt.Errorf("agentdevice-cleanup-takeover-failed: verify after takeover: %s: %w", cleanupClaimRemainsMessage(claimDetail), err)
+	}
+	if remains {
+		return proto.NewError(proto.TOOL_UNAVAILABLE,
+			"agentdevice-cleanup-takeover-failed: verify after takeover: "+cleanupClaimRemainsMessage(detail))
 	}
 	return nil
 }
