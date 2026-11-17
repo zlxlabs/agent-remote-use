@@ -316,29 +316,12 @@ func waitWebBridgeResourceState(t *testing.T, gwURL, admin, device, resource, wa
 	for {
 		out, err := exec.Command(aruBin, "status", "--gateway", gwURL, "--token", admin).CombinedOutput()
 		if err == nil {
-			var status struct {
-				Devices []struct {
-					Name      string `json:"name"`
-					Resources []struct {
-						Resource string `json:"resource"`
-						State    string `json:"state"`
-					} `json:"resources"`
-				} `json:"devices"`
+			if want == "" && statusResourceAvailable(out, device, resource) {
+				return
 			}
-			if json.Unmarshal(out, &status) == nil {
-				for _, d := range status.Devices {
-					if d.Name != device {
-						continue
-					}
-					got := ""
-					for _, r := range d.Resources {
-						if r.Resource == resource {
-							got = r.State
-						}
-					}
-					if got == want {
-						return
-					}
+			if want != "" {
+				if state, found := statusResourceState(out, device, resource); found && state == want {
+					return
 				}
 			}
 		}
