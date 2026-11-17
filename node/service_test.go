@@ -1,8 +1,10 @@
 package node
 
 import (
+	"encoding/binary"
 	"strings"
 	"testing"
+	"unicode/utf16"
 )
 
 // golden 测试路径取自三平台真实缺省布局：macOS 数据目录带空格（Application
@@ -80,7 +82,18 @@ func TestGoldenWindowsTaskXML(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := `<?xml version="1.0" encoding="UTF-8"?>
+	if len(def) < 2 || def[0] != 0xff || def[1] != 0xfe {
+		t.Fatalf("task XML does not start with UTF-16LE BOM: % x", def[:min(len(def), 2)])
+	}
+	if (len(def)-2)%2 != 0 {
+		t.Fatalf("task XML has odd UTF-16LE byte length: %d", len(def)-2)
+	}
+	units := make([]uint16, (len(def)-2)/2)
+	for i := range units {
+		units[i] = binary.LittleEndian.Uint16(def[2+2*i:])
+	}
+	got := string(utf16.Decode(units))
+	want := `<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
   <RegistrationInfo>
     <Description>aru device node (installed by aru join)</Description>
@@ -124,10 +137,10 @@ func TestGoldenWindowsTaskXML(t *testing.T) {
   </Actions>
 </Task>
 `
-	if string(def) != want {
-		t.Fatalf("task xml mismatch:\n got:\n%s\nwant:\n%s", def, want)
+	if got != want {
+		t.Fatalf("task xml mismatch:\n got:\n%s\nwant:\n%s", got, want)
 	}
-	assertNoSecretsInDefinition(t, def)
+	assertNoSecretsInDefinition(t, []byte(got))
 }
 
 func TestGoldenSystemdUnit(t *testing.T) {
