@@ -8,9 +8,20 @@ English · [简体中文](deploy.zh-CN.md)
 > deployment guide — it still works and covers 24-hour Linux gateways, hand-registered
 > devices and tokens, optional upstream components, upgrades, uninstall, and troubleshooting.
 >
-> On an old manually deployed device, running `aru join` replaces its existing macOS
-> LaunchAgent `com.zlxlabs.aru-node` or Windows scheduled task `aru-node`; this is the
-> migration path. It does not delete the old node-token file.
+> **Migrate an existing manually deployed device:**
+>
+> 1. The administrator confirms the device has no active leases and no quarantined resources.
+> 2. The administrator runs `aru pair --replace <device>`.
+> 3. On the device, run `aru join --device-name <old-device-name> --data-dir <old-data-dir> [--allow-exec]`.
+>    Reuse the old data directory: `%USERPROFILE%\aru\data` on Windows, or the value of
+>    `ARU_DATA_DIR` from the old macOS script. If the old deployment used `--allow-exec`,
+>    pass `--allow-exec` to `aru join` as well.
+> 4. The administrator approves the replacement request. Approval in replacement mode
+>    does not change the device's existing authorization.
+>
+> Adapter configuration files (for example, `ego-profiles.json`) remain in the data
+> directory and take effect in place. The old node-token file is not deleted, but its
+> token has been revoked by the gateway.
 
 `aru` consists of a gateway, one node per device, and a client on the agent side: the
 gateway handles authentication, leases, forwarding, files, and audit; nodes dial out
