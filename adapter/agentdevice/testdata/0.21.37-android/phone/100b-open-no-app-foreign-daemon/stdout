@@ -1,0 +1,22 @@
+{
+  "success": true,
+  "data": {
+    "session": "aru-probe-155e-b-holder-20261117T065145Z",
+    "sessionStateDir": "<HOME>/.aru-agentdevice-android-probe/state-90-foreign-20261117T065145Z/sessions/aru-probe-155e-b-holder-20261117T065145Z",
+    "runnerLogPath": "<HOME>/.aru-agentdevice-android-probe/state-90-foreign-20261117T065145Z/sessions/aru-probe-155e-b-holder-20261117T065145Z/runner.log",
+    "requestLogPath": "<HOME>/.aru-agentdevice-android-probe/state-90-foreign-20261117T065145Z/sessions/aru-probe-155e-b-holder-20261117T065145Z/requests/2b9b202097607a74.ndjson",
+    "eventLogPath": "<HOME>/.aru-agentdevice-android-probe/state-90-foreign-20261117T065145Z/sessions/aru-probe-155e-b-holder-20261117T065145Z/events.ndjson",
+    "selection": {
+      "reason": "explicit-selector",
+      "source": "local",
+      "candidateCount": 1,
+      "bootOccurred": false
+    },
+    "platform": "android",
+    "target": "mobile",
+    "device": "<PHONE_NAME>",
+    "id": "<SERIAL>",
+    "serial": "<SERIAL>",
+    "message": "Opened: aru-probe-155e-b-holder-20261117T065145Z"
+  }
+}
