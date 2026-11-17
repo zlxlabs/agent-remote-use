@@ -232,11 +232,13 @@ func TestInstallDarwinNonAquaSessionFailsWithoutSideEffects(t *testing.T) {
 	assertCalls(t, runner, nil)
 }
 
-// windows 首装 argv 是 Create、Run；替换是 Create、End、Run：IgnoreNew 不
-// 杀在跑的旧实例，先 End 再 Run（真机实测 #81：End 连同 cmd /c 子进程一起
-// 结束；对未运行任务返回 0）。任务 XML 的宿主落点在数据目录下；内容里的
-// windows 路径形状由 golden 锁。改坏替换流程顺序（漏 End、End 后仍 Run）
-// 或首装多出 End，本测试变红。
+// windows 首装与替换 argv 都是 Create、End、Run：End 无条件执行——existed
+// 只看数据目录的 XML，说明不了系统里有没有同名任务在跑（手工脚本
+// install-node.ps1 注册的同名任务不写这个 XML，首装也要 End 才能停掉它；
+// IgnoreNew 下不 End，/Run 会被忽略，旧动作一直跑旧代码）。真机实测 #81：
+// End 连同 cmd /c 子进程一起结束，对未运行任务返回 0。任务 XML 的宿主落点
+// 在数据目录下；内容里的 windows 路径形状由 golden 锁。改坏流程顺序
+// （漏 End、End 后仍 Run）本测试变红。
 func TestInstallWindowsCreateThenRun(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
@@ -247,6 +249,7 @@ func TestInstallWindowsCreateThenRun(t *testing.T) {
 		{"fresh", false, ServiceInstalled, func(xmlPath string) [][]string {
 			return [][]string{
 				{"schtasks", "/Create", "/F", "/TN", "aru-node", "/XML", xmlPath},
+				{"schtasks", "/End", "/TN", "aru-node"},
 				{"schtasks", "/Run", "/TN", "aru-node"},
 			}
 		}},

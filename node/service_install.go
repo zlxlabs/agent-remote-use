@@ -211,11 +211,12 @@ func installNodeServiceDarwin(opts ServiceInstallOptions) (*ServiceInstallResult
 }
 
 // installNodeServiceWindows 装当前用户登录计划任务：任务 XML 写进数据目录，
-// schtasks /Create /F 建或覆盖定义，schtasks /Run 立即启动。替换安装（定义
-// 变化）在 Create 后先 /End：IgnoreNew 下 Create 只换定义不杀在跑的旧实例，
-// Run 也不会起第二个实例，不 End 旧节点会一直挂着旧代码。真机实测（#81）：
-// End 会连同 cmd /c 的子进程一起结束，不留孤儿双实例；End 对「未运行」的
-// 任务也返回 0。任何一步失败直接上抛，不重试。
+// 依次 schtasks /Create /F（建或覆盖定义）→ /End → /Run。End 无条件执行，
+// 不看定义文件是否存在：existed 只说明数据目录下有没有任务 XML，说明不了
+// 系统里有没有同名任务在跑——手工脚本 install-node.ps1 注册的同名任务就不
+// 写这个 XML，此时 IgnoreNew 会让 /Run 被忽略、旧动作一直跑旧代码。真机
+// 实测（#81）：End 会连同 cmd /c 的子进程一起结束，不留孤儿双实例；对
+// 「未运行」的任务返回 0，所以首装也无副作用。任何一步失败直接上抛，不重试。
 func installNodeServiceWindows(opts ServiceInstallOptions) (*ServiceInstallResult, error) {
 	if err := validateSpec("windows", opts.spec()); err != nil {
 		return nil, err
@@ -245,10 +246,11 @@ func installNodeServiceWindows(opts ServiceInstallOptions) (*ServiceInstallResul
 	if _, err := runner.Run("schtasks", "/Create", "/F", "/TN", nodeServiceName, "/XML", xmlPath); err != nil {
 		return nil, fmt.Errorf("create scheduled task: %w", err)
 	}
-	if existed {
-		if _, err := runner.Run("schtasks", "/End", "/TN", nodeServiceName); err != nil {
-			return nil, fmt.Errorf("stop existing scheduled task before start: %w", err)
-		}
+	// End 无条件执行：existed 只看数据目录的 XML 文件，说明不了系统里有没有
+	// 同名任务在跑（手工脚本装过同名任务且不写这个 XML）；IgnoreNew 下不
+	// End，/Run 会被忽略，旧动作继续跑旧代码。End 对未运行任务返回 0。
+	if _, err := runner.Run("schtasks", "/End", "/TN", nodeServiceName); err != nil {
+		return nil, fmt.Errorf("stop existing scheduled task before start: %w", err)
 	}
 	if _, err := runner.Run("schtasks", "/Run", "/TN", nodeServiceName); err != nil {
 		return nil, fmt.Errorf("start scheduled task: %w", err)
