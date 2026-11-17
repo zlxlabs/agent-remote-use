@@ -784,11 +784,15 @@ Windows install the node with `-AllowExec`. `exec` requires both the node and th
 to enable it; ego scripts run with local execution privileges, so only open this to
 agents you trust.
 
-Configure the profile array in the node's `<data-dir>/ego-profiles.json`. Both `app`
-and `cli` must be absolute paths to local executables; replace the placeholder paths
-per operating system. Resource names carry the backend, so WebBridge and ego can
-define same-named profiles (both called `work`, say), registered as
-`browser:webbridge:work` and `browser:ego:work`:
+Configure the profile array in the node's `<data-dir>/ego-profiles.json`. On macOS
+and Linux, `app` and `cli` must both be absolute paths to local executables. On
+Windows, set the absolute `app` path and omit `cli`; the node reads the app's file
+version on each use and derives
+`<app-directory>\<FileVersion>\ego-browser.exe` (for example, `0.6.3.14`). Resource
+names carry the backend, so WebBridge and ego can define same-named profiles (both
+called `work`, say), registered as `browser:webbridge:work` and `browser:ego:work`:
+
+macOS or Linux:
 
 ```json
 [
@@ -797,6 +801,17 @@ define same-named profiles (both called `work`, say), registered as
     "app": "/absolute/path/to/ego",
     "cli": "/absolute/path/to/ego-browser",
     "slots": 2
+  }
+]
+```
+
+Windows:
+
+```json
+[
+  {
+    "name": "work",
+    "app": "C:\\Program Files\\Citro Labs\\ego lite\\Application\\ego.exe"
   }
 ]
 ```
@@ -830,10 +845,7 @@ agents; a profile also shares one login state, and the risk is yours to take.
 Installing ego on Windows requires administrator privileges. UAC prompts are invisible
 in a disconnected session; you can start the installation from an SSH session holding
 admin credentials. But the node and `ego-browser` must run as a non-administrator,
-otherwise ego refuses to connect with exit code `9`. On Windows, `ego-browser.exe`
-lives inside a version-numbered directory, so automatic updates can invalidate the
-configured path; when starting an instance reports `TOOL_UNAVAILABLE`, check and update
-the `cli` path.
+otherwise ego refuses to connect with exit code `9`.
 
 When desktop liveness fails, `browser:*` still works, but `desktop:agent-desktop`,
 `desktop:cua`, and `exec` do not; when the node's desktop session is unavailable, no
