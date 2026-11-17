@@ -124,10 +124,14 @@ func LaunchAgentPlist(spec ServiceSpec) ([]byte, error) {
 	return []byte(b.String()), nil
 }
 
-// WindowsTaskXML 生成 schtasks /XML 用的任务定义：LogonTrigger（当前用户登录
-// 时触发）+ InteractiveToken（交互会话运行，非 SYSTEM）；ExecutionTimeLimit
-// PT0S 取消默认 72 小时上限（节点是常驻进程）；MultipleInstancesPolicy
-// StopExisting 让 /Run 重启旧实例（join 替换定义后重启即靠它）。
+// WindowsTaskXML 生成 schtasks /XML 用的任务定义：LogonTrigger（登录自启）
+// + TimeTrigger（StartBoundary 固定为过去时刻，每分钟重复）：节点进程因
+// 任何原因退出后，下一分钟由任务计划程序重新拉起——保活由任务计划程序
+// 承担，与 darwin KeepAlive、systemd Restart=always 对等（#81）。任务计划
+// 程序的 RestartOnFailure 对动作自行退出无效（#81 真机实测），所以不用它。
+// MultipleInstancesPolicy=IgnoreNew 保证动作长时间运行时不因重复触发起
+// 第二个实例。InteractiveToken（交互会话运行，非 SYSTEM）；ExecutionTimeLimit
+// PT0S 取消默认 72 小时上限（节点是常驻进程）。
 //
 // stdout/stderr 经 cmd /c 包装重定向到数据目录日志：cmd /c 的参数以重定向等
 // 特殊字符开头判断引号去留，外层再包一对引号是保住内部引号的既定写法
@@ -149,6 +153,14 @@ func WindowsTaskXML(spec ServiceSpec) ([]byte, error) {
     <LogonTrigger>
       <Enabled>true</Enabled>
     </LogonTrigger>
+    <TimeTrigger>
+      <Enabled>true</Enabled>
+      <StartBoundary>2000-01-01T00:00:00</StartBoundary>
+      <Repetition>
+        <Interval>PT1M</Interval>
+        <StopAtDurationEnd>false</StopAtDurationEnd>
+      </Repetition>
+    </TimeTrigger>
   </Triggers>
   <Principals>
     <Principal id="Author">
@@ -157,7 +169,7 @@ func WindowsTaskXML(spec ServiceSpec) ([]byte, error) {
     </Principal>
   </Principals>
   <Settings>
-    <MultipleInstancesPolicy>StopExisting</MultipleInstancesPolicy>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
     <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
     <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
     <AllowStartOnDemand>true</AllowStartOnDemand>

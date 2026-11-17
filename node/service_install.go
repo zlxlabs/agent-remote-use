@@ -211,9 +211,11 @@ func installNodeServiceDarwin(opts ServiceInstallOptions) (*ServiceInstallResult
 }
 
 // installNodeServiceWindows 装当前用户登录计划任务：任务 XML 写进数据目录，
-// schtasks /Create /F 建或覆盖定义，schtasks /Run 立即启动。Run 配合
-// StopExisting 策略：旧实例在跑就先停再起（替换后重启），没跑就直接起——
-// 避免 schtasks /End 对「未运行」任务报错打断替换流程。
+// schtasks /Create /F 建或覆盖定义，schtasks /Run 立即启动。替换安装（定义
+// 变化）在 Create 后先 /End：IgnoreNew 下 Create 只换定义不杀在跑的旧实例，
+// Run 也不会起第二个实例，不 End 旧节点会一直挂着旧代码。真机实测（#81）：
+// End 会连同 cmd /c 的子进程一起结束，不留孤儿双实例；End 对「未运行」的
+// 任务也返回 0。任何一步失败直接上抛，不重试。
 func installNodeServiceWindows(opts ServiceInstallOptions) (*ServiceInstallResult, error) {
 	if err := validateSpec("windows", opts.spec()); err != nil {
 		return nil, err
@@ -242,6 +244,11 @@ func installNodeServiceWindows(opts ServiceInstallOptions) (*ServiceInstallResul
 	runner := opts.runner()
 	if _, err := runner.Run("schtasks", "/Create", "/F", "/TN", nodeServiceName, "/XML", xmlPath); err != nil {
 		return nil, fmt.Errorf("create scheduled task: %w", err)
+	}
+	if existed {
+		if _, err := runner.Run("schtasks", "/End", "/TN", nodeServiceName); err != nil {
+			return nil, fmt.Errorf("stop existing scheduled task before start: %w", err)
+		}
 	}
 	if _, err := runner.Run("schtasks", "/Run", "/TN", nodeServiceName); err != nil {
 		return nil, fmt.Errorf("start scheduled task: %w", err)
