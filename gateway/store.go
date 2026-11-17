@@ -500,6 +500,14 @@ func (g *Gateway) writeAlive(now time.Time) error {
 	return err
 }
 
+type reclaimStuckCallRow struct {
+	DispatchID string
+	Resource   string
+	Tool       string
+	StartedAt  int64
+	CallID     sql.NullString
+}
+
 type callRow struct {
 	TokenID    string
 	CallID     string
@@ -567,6 +575,46 @@ func (g *Gateway) listCallsByLease(leaseID string) ([]*callRow, error) {
 			return nil, err
 		}
 		out = append(out, &c)
+	}
+	return out, rows.Err()
+}
+
+// saveReclaimStuckCalls 持久化节点回收失败时仍在运行的调用身份；不存工具参数。
+func (g *Gateway) saveReclaimStuckCalls(leaseID string, calls []proto.ReclaimStuckCall) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	tx, err := g.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, call := range calls {
+		if _, err := tx.Exec(`INSERT INTO reclaim_stuck_calls(lease_id, dispatch_id, resource, tool, started_at)
+			VALUES (?, ?, ?, ?, ?) ON CONFLICT(lease_id, dispatch_id) DO UPDATE SET
+			resource = excluded.resource, tool = excluded.tool, started_at = excluded.started_at`,
+			leaseID, call.DispatchID, call.Resource, call.Tool, call.StartedAt); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// listReclaimStuckCallsByLease 返回回收失败时记录的在途调用，并按 dispatch_id 对应操作行。
+func (g *Gateway) listReclaimStuckCallsByLease(leaseID string) ([]*reclaimStuckCallRow, error) {
+	rows, err := g.db.Query(`SELECT s.dispatch_id, s.resource, s.tool, s.started_at, c.call_id
+		FROM reclaim_stuck_calls s LEFT JOIN calls c ON c.dispatch_id = s.dispatch_id
+		WHERE s.lease_id = ? ORDER BY s.started_at, s.dispatch_id`, leaseID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*reclaimStuckCallRow
+	for rows.Next() {
+		var call reclaimStuckCallRow
+		if err := rows.Scan(&call.DispatchID, &call.Resource, &call.Tool, &call.StartedAt, &call.CallID); err != nil {
+			return nil, err
+		}
+		out = append(out, &call)
 	}
 	return out, rows.Err()
 }
