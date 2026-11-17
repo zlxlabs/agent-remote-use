@@ -1,0 +1,12 @@
+{
+  "foreground_before": "app.resound",
+  "foreground_before_rc": 0,
+  "open_rc": 0,
+  "foreground_after": "app.resound",
+  "foreground_after_rc": 0,
+  "foreground_unchanged": true,
+  "claims_after_open": 1,
+  "close_rc": 0,
+  "claims_after_close": 0,
+  "claims_final": 0
+}

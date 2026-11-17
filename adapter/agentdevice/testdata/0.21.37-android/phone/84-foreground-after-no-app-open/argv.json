@@ -1,0 +1,9 @@
+[
+  "adb",
+  "-s",
+  "<SERIAL>",
+  "shell",
+  "dumpsys",
+  "activity",
+  "activities"
+]

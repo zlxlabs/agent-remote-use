@@ -1,0 +1,8 @@
+[
+  "<HOME>/.aru-agentdevice/node_modules/.bin/agent-device",
+  "daemon",
+  "stop",
+  "--state-dir",
+  "<HOME>/.aru-agentdevice-android-probe/state-90-foreign-20261117T065145Z",
+  "--json"
+]

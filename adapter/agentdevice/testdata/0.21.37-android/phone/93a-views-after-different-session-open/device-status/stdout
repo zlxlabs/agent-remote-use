@@ -1,0 +1,26 @@
+{
+  "success": true,
+  "data": {
+    "claims": [
+      {
+        "deviceKey": "local:android:none:<SERIAL>",
+        "classification": "live",
+        "device": {
+          "id": "<SERIAL>",
+          "kind": "device",
+          "target": "mobile",
+          "name": "<PHONE_NAME>",
+          "platform": "android"
+        },
+        "owner": {
+          "session": "aru-probe-155e-a-new-20261117T065145Z",
+          "workspace": "<HOME>",
+          "stateDir": "<HOME>/.aru-agentdevice-android-probe/state",
+          "pid": 72157,
+          "startTime": "Tue Nov 17 14:51:45 2026"
+        }
+      }
+    ],
+    "hiddenStaleClaims": 0
+  }
+}

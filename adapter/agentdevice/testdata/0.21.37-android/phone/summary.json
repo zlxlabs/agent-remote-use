@@ -1,0 +1,50 @@
+{
+  "run_id": "20261117T065145Z",
+  "session_main": "aru-probe-155e-20261117T065145Z",
+  "precheck": "passed",
+  "usb_device_count": 1,
+  "claims_after_open_fail": 1,
+  "open_fail_rc": 1,
+  "open_fail_stderr_contains_APP_NOT_INSTALLED": true,
+  "claims_after_no_app_open": 1,
+  "no_app_open_rc": 0,
+  "claims_after_close": 0,
+  "claims_after_close_views": 0,
+  "plain_close_rc": 0,
+  "foreground_before": "UNRESOLVED (parser failure; not an observation)",
+  "foreground_before_rc": 0,
+  "foreground_after": "UNRESOLVED (parser failure; not an observation)",
+  "foreground_after_rc": 0,
+  "foreground_unchanged": null,
+  "foreground_follow_up": "see supplemental-foreground-summary.json; app.resound remained the extracted foreground package before and after app-less open",
+  "a_old_session_open_rc": 1,
+  "a_different_session_open_rc": 0,
+  "a_claim_counts": [
+    1,
+    1
+  ],
+  "a_owner_sessions_after_new_open": [
+    "aru-probe-155e-a-new-20261117T065145Z"
+  ],
+  "a_cleanup_session": "aru-probe-155e-a-new-20261117T065145Z",
+  "a_claims_final": 0,
+  "b_foreign_daemon_open_rc": 0,
+  "b_competing_open_rc": 1,
+  "b_claim_counts": [
+    1,
+    1
+  ],
+  "b_owner_state_dirs_after_competitor": [
+    "<HOME>/.aru-agentdevice-android-probe/state-90-foreign-20261117T065145Z"
+  ],
+  "b_owner_sessions_after_competitor": [
+    "aru-probe-155e-b-holder-20261117T065145Z"
+  ],
+  "b_foreign_close_rc": 0,
+  "b_claims_final": 0,
+  "b_stop_rc": 0,
+  "secondary_state_removed": true,
+  "probe_claims_count_before_manual_cleanup": 0,
+  "probe_claim_files_deleted_after_public_cleanup": 0,
+  "probe_claims_count_final": 0
+}
