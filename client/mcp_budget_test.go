@@ -186,6 +186,60 @@ func TestMCPDeviceCallBudgetReturnsRunningNote(t *testing.T) {
 	}
 }
 
+// MCP device_call 预算到点时保留最后一次实际状态：POST 回 RUNNING、GET
+// 一直回 RESULT_UNKNOWN 后，返回 RESULT_UNKNOWN 且 POST 恰好一次。改坏预算
+// 到期分支把状态固定为 RUNNING 会红。
+func TestMCPDeviceCallBudgetPreservesResultUnknown(t *testing.T) {
+	var mu sync.Mutex
+	var postCount, getCount int
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /v1/calls", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.ReadAll(r.Body)
+		mu.Lock()
+		postCount++
+		mu.Unlock()
+		_, _ = w.Write([]byte(`{"call_id":"c_unknown","status":"RUNNING"}`))
+	})
+	mux.HandleFunc("GET /v1/calls/c_unknown", func(w http.ResponseWriter, _ *http.Request) {
+		mu.Lock()
+		getCount++
+		mu.Unlock()
+		_, _ = w.Write([]byte(`{"call_id":"c_unknown","status":"RESULT_UNKNOWN"}`))
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	env := &Env{Gateway: srv.URL, Token: "agent", Stderr: io.Discard}
+	result, re := deviceCallMCPWith(env, map[string]string{
+		"lease": "L9", "resource": "echo", "tool": "echo",
+		"params": `{}`, "call_id": "c_unknown",
+	}, 100*time.Millisecond, 10*time.Millisecond)
+	if re != nil {
+		t.Fatalf("rpc error: %+v", re)
+	}
+	if result.IsError {
+		t.Fatalf("RESULT_UNKNOWN at budget is a normal result, not isError: %s", result.Content[0].Text)
+	}
+	var out map[string]any
+	if err := json.Unmarshal([]byte(result.Content[0].Text), &out); err != nil {
+		t.Fatalf("result text %q: %v", result.Content[0].Text, err)
+	}
+	note, _ := out["note"].(string)
+	if out["call_id"] != "c_unknown" || out["status"] != "RESULT_UNKNOWN" ||
+		!strings.Contains(note, "MCP_BUDGET_RUNNING") ||
+		!strings.Contains(note, "poll with call_result") {
+		t.Fatalf("budget result must preserve RESULT_UNKNOWN and continuation note: %s", result.Content[0].Text)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if postCount != 1 {
+		t.Fatalf("POST count=%d want exactly 1", postCount)
+	}
+	if getCount == 0 {
+		t.Fatal("no poll GET; expected gateway RESULT_UNKNOWN")
+	}
+}
+
 // MCP device_call 轮询读失败：错误文本带 call_id，让 Agent 用 call_result
 // 续查；调用不重发（POST 恰好一次）。改坏轮询错误路径或重发调用会红。
 func TestMCPDeviceCallPollFailureCarriesCallID(t *testing.T) {

@@ -44,7 +44,7 @@ const mcpPollInterval = 500 * time.Millisecond
 
 // mcpBudgetRunningNote 是 device_call 超预算返回的 note 文案；
 // MCP_BUDGET_RUNNING 是失败可见性标记，需可 grep。
-const mcpBudgetRunningNote = "MCP_BUDGET_RUNNING: still RUNNING at 45s return budget; poll with call_result"
+const mcpBudgetRunningNote = "MCP_BUDGET_RUNNING: return budget reached; last status preserved; poll with call_result"
 
 var mcpAgentTools = []string{
 	"lease_acquire",
@@ -615,7 +615,7 @@ func deviceCallMCPWith(env *Env, args map[string]string, budget, interval time.D
 		if !time.Now().Before(deadline) {
 			text, err := mcpMarshalJSON(map[string]any{
 				"call_id": callID,
-				"status":  proto.CallRunning,
+				"status":  status,
 				"note":    mcpBudgetRunningNote,
 			})
 			if err != nil {
