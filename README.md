@@ -240,11 +240,13 @@ access, install Tailscale on every machine that needs to reach the gateway.
    dialog appears only if the certificate is not yet trusted). Paste the invitation into
    `aru join`; it reads from stdin, verifies the
    gateway certificate pin, registers the device, and installs a persistent service.
-   On macOS the node LaunchAgent also starts the permission guide: it requests and
-   guides Accessibility and Screen Recording once per process start, while `aru join`
-   displays progress for up to 10 minutes. Complete the prompts in System Settings;
-   if permissions remain incomplete, the service still runs and you can diagnose it
-   later. Re-running `aru join` on an old manual Mac/Windows setup replaces its
+   On macOS the node LaunchAgent also starts the permission guide: it sends one
+   permission request per process start and opens the matching System Settings page
+   once for each not-yet-granted item, while `aru join` displays progress for up to
+   10 minutes. In System Settings, grant Accessibility and Screen Recording to the
+   aru binary itself — the TCC responsible process; agent-desktop runs as its
+   subprocess and inherits the grant — not to agent-desktop. If permissions remain
+   incomplete, the service still runs and you can diagnose it later. Re-running `aru join` on an old manual Mac/Windows setup replaces its
    `com.zlxlabs.aru-node` LaunchAgent or `aru-node` scheduled task; the old node-token
    file is not deleted. Service definitions contain no
    tokens, gateway address, or pin. Pair prints install commands for macOS and
