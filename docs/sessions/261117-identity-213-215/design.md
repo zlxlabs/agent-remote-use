@@ -27,7 +27,7 @@
   2. 批准前置条件，任何一条不满足都 fail fast（CONFLICT，并写明是哪一条）：设备存在；平台与现有设备一致；没有活跃或待回收的租约；没有在途调用；没有处于 quarantined 的资源。不做隐式回收，管理员先用 `admin lease revoke` / `admin device clear` 处理。批准时不插设备行，也不改授权。
   3. `collect` 在同一个事务里换证：签发新节点令牌，吊销设备当前令牌（按 `devices.node_token_id`，不只吊销配对自己签发的那张），更新 `devices.node_token_id`。事务提交后调用 `nodeTokenRevokedDisconnect` 断开旧连接。
   4. 授权按设备名保留，不自动增删。批准响应列出申报资源与现有授权的差异，只展示，不执行。
-  5. join 在替换模式下要带走现有节点配置：适配器配置（如 `ego-profiles.json`）和资源申报，不再只申报 echo/desktop（`cmd/aru/main.go:172-175`）。旧手工部署没有 `node.json`，需要明确的配置迁移输入，具体形式在卡 A2 里定。
+  5. 节点配置要能完整表达在役设备（卡 A2）。旧手工部署的启动方式是 `node run --gateway --device --data-dir [--allow-exec]`，适配器配置（如 `ego-profiles.json`）放在数据目录里。join 装的服务执行的是 `node run --config node.json`，而 `node.json` 没有 `allow_exec` 字段（`node/config_file.go:16-22`），所以用 join 装的节点永远开不了 exec 和 ego，这一点对新设备同样成立。修法：`node.json` 增加 `allow_exec` 字段；`aru join --allow-exec` 把它写进去，这是设备端的显式同意；`node run --config` 读取该字段，与命令行的显式参数冲突时报错。迁移时用 `--data-dir` 指向旧数据目录，适配器配置原地保留。替换模式下批准不改授权，所以 join 申报哪些资源不影响迁移。
 - **已否决**：
   - 按名字隐式替换，包括 PR #220 的「从未连接即替换」：名字是节点自报的，按名字推断等于让自报者继承这台设备的全部授权。#220 的场景改走 `--replace` 即可覆盖。
   - 迁移时让用户用 `--device-name` 换名：已有授权全部失效。
