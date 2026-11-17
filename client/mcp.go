@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -32,6 +33,18 @@ func init() {
 const mcpProtocolVersion = "2024-11-05"
 
 const mcpInlineImageLimit = 5 << 20
+
+// mcpReturnBudget 是每个 MCP 工具调用的返回预算（issue #224：Cursor、
+// Claude Desktop 客户端 60 秒硬超时且 Cursor 超时后自动重试同一调用，
+// 预算留 15 秒余量，保证网关先到点返回 BUSY / RUNNING）。
+const mcpReturnBudget = 45 * time.Second
+
+// mcpPollInterval 是 device_call 预算内轮询调用状态的间隔。
+const mcpPollInterval = 500 * time.Millisecond
+
+// mcpBudgetRunningNote 是 device_call 超预算返回的 note 文案；
+// MCP_BUDGET_RUNNING 是失败可见性标记，需可 grep。
+const mcpBudgetRunningNote = "MCP_BUDGET_RUNNING: return budget reached; last status preserved; poll with call_result"
 
 var mcpAgentTools = []string{
 	"lease_acquire",
@@ -386,8 +399,18 @@ func callTool(env *Env, params json.RawMessage, mem *mcpLeaseMemory) (mcpToolRes
 	if p.Name == "device_exec" {
 		return deviceExecMCP(env, op, args)
 	}
+	// device_call 受统一返回预算约束：wait=false 发起（恰好一次）后进程内
+	// 轮询，超预算返回 RUNNING，Agent 用 call_result 续查（issue #224）。
+	if p.Name == "device_call" {
+		return deviceCallMCP(env, args)
+	}
 	if p.Name == "file_get" {
 		return fileGetMCP(env, args["id"])
+	}
+	// lease_acquire 的排队等待截到返回预算内：由网关到点返回 BUSY 并一次性
+	// 出队，不在 MCP 客户端掐断 HTTP（避免「已授予却返回 BUSY」）。
+	if p.Name == "lease_acquire" {
+		clampLeaseWait(args)
 	}
 	var buf bytes.Buffer
 	runEnv := &Env{Gateway: env.Gateway, Token: env.Token, Pin: env.Pin, Stdout: &buf, Stderr: env.Stderr}
@@ -527,6 +550,92 @@ func deviceExecMCP(env *Env, op Op, args map[string]string) (mcpToolResult, *rpc
 	return mcpToolResult{
 		Content: []mcpContent{{Type: "text", Text: string(b)}},
 	}, nil
+}
+
+// mcpMarshalJSON 以 printJSON 同样的编码路径序列化工具结果文本
+// （SetEscapeHTML(false)，去尾换行），保证终态结果与 op.Run 输出逐字段一致。
+func mcpMarshalJSON(v any) (string, error) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
+		return "", err
+	}
+	return strings.TrimRight(buf.String(), "\n"), nil
+}
+
+// clampLeaseWait 把 MCP lease_acquire 的排队等待截到返回预算内（更长的
+// 合法值一律截为 45 秒；不传仍是不排队）。解析失败不拦，交 op.Run 报
+// 同样的错。
+func clampLeaseWait(args map[string]string) {
+	d, err := parseDurationFlag(args["wait"])
+	if err != nil || d <= mcpReturnBudget {
+		return
+	}
+	args["wait"] = mcpReturnBudget.String()
+}
+
+// deviceCallMCP 受统一返回预算约束的 device_call：wait=false 发起（恰好
+// POST 一次），进程内轮询调用状态直到终态（返回与 op.Run 同形状的网关
+// 投影）或预算到点（返回 RUNNING 提示用 call_result 续查；不重发调用）。
+// 不做续租：普通调用默认超时 60 秒、租约默认 15 分钟，无需续租。
+func deviceCallMCP(env *Env, args map[string]string) (mcpToolResult, *rpcError) {
+	return deviceCallMCPWith(env, args, mcpReturnBudget, mcpPollInterval)
+}
+
+// deviceCallMCPWith 是 deviceCallMCP 的可注入预算与间隔版（时序不靠真实
+// 45 秒等待，测试用短预算与短间隔驱动同一循环）。
+func deviceCallMCPWith(env *Env, args map[string]string, budget, interval time.Duration) (mcpToolResult, *rpcError) {
+	callID := args["call_id"]
+	if callID == "" {
+		id, err := proto.NewID("c_")
+		if err != nil {
+			return mcpToolError(err), nil
+		}
+		callID = id
+	}
+	body := map[string]any{
+		"call_id":  callID,
+		"lease_id": args["lease"],
+		"resource": args["resource"],
+		"tool":     args["tool"],
+		"params":   json.RawMessage(args["params"]),
+		"wait":     false,
+	}
+	c := &Client{Gateway: env.Gateway, Token: env.Token, Pin: env.Pin}
+	var out map[string]any
+	if err := c.Do("POST", "/v1/calls", body, &out); err != nil {
+		return mcpToolError(err), nil
+	}
+	status, _ := out["status"].(string)
+	deadline := time.Now().Add(budget)
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for status == proto.CallRunning || status == proto.CallUnknown {
+		if !time.Now().Before(deadline) {
+			text, err := mcpMarshalJSON(map[string]any{
+				"call_id": callID,
+				"status":  status,
+				"note":    mcpBudgetRunningNote,
+			})
+			if err != nil {
+				return mcpToolError(err), nil
+			}
+			return mcpToolResult{Content: []mcpContent{{Type: "text", Text: text}}}, nil
+		}
+		<-ticker.C
+		var poll map[string]any
+		if err := c.Do("GET", "/v1/calls/"+callID, nil, &poll); err != nil {
+			return mcpToolError(fmt.Errorf("call %s: %w", callID, err)), nil
+		}
+		out = poll
+		status, _ = out["status"].(string)
+	}
+	text, err := mcpMarshalJSON(out)
+	if err != nil {
+		return mcpToolError(err), nil
+	}
+	return mcpToolResult{Content: []mcpContent{{Type: "text", Text: text}}}, nil
 }
 
 // renewLoop 每 60 秒查一次调用状态，仍非终态则续租；终态、续期失败或达到
