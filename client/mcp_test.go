@@ -36,6 +36,7 @@ var mcpCLIOnlyOps = map[string]bool{
 	"admin.device.disable":  true,
 	"admin.device.enable":   true,
 	"admin.device.retoken":  true,
+	"admin.alert.test":      true,
 }
 
 func TestMCPToolsMatchOpsTable(t *testing.T) {

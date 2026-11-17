@@ -1,6 +1,19 @@
 package client
 
 func init() {
+	Register(Op{
+		Name:    "admin.alert.test",
+		Use:     "admin alert test",
+		Summary: "Send a test message to the configured alert webhook.",
+		Run: func(env *Env, _ map[string]string) error {
+			var out map[string]any
+			c := &Client{Gateway: env.Gateway, Token: env.Token, Pin: env.Pin}
+			if err := c.Do("POST", "/v1/admin/alert/test", nil, &out); err != nil {
+				return err
+			}
+			return printJSON(env, out)
+		},
+	})
 	registerAdminDeviceToggle("disable")
 	registerAdminDeviceToggle("enable")
 	Register(Op{
