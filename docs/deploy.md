@@ -8,6 +8,10 @@ English · [简体中文](deploy.zh-CN.md)
 > manual / legacy deployment guide — it still works and covers 24-hour Linux
 > gateways, hand-registered devices and tokens, optional upstream components,
 > upgrades, uninstall, and troubleshooting.
+>
+> On an old manually deployed device, running `aru join` replaces its existing macOS
+> LaunchAgent `com.zlxlabs.aru-node` or Windows scheduled task `aru-node`; this is the
+> migration path. It does not delete the old node-token file.
 
 `aru` consists of a gateway, one node per device, and a client on the agent side: the
 gateway handles authentication, leases, forwarding, files, and audit; nodes dial out
