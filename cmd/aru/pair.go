@@ -112,6 +112,7 @@ func runPair(args []string) int {
 		fmt.Fprintln(os.Stderr, err.Error())
 		return 1
 	}
+	printPairInstallHints(os.Stderr, version)
 	if _, err := fmt.Fprintln(os.Stdout, invite); err != nil {
 		fmt.Fprintln(os.Stderr, err.Error())
 		return 1
@@ -136,6 +137,19 @@ func runPair(args []string) int {
 	}
 	fmt.Fprintln(os.Stderr, "pairing invitation expired before a device requested approval")
 	return 1
+}
+
+func printPairInstallHints(w io.Writer, releaseVersion string) {
+	if releaseVersion == "dev" {
+		fmt.Fprintln(w, "dev 构建，请按 README 安装同一版本")
+		return
+	}
+	releaseURL := fmt.Sprintf("https://github.com/zlxlabs/agent-remote-use/releases/download/v%s", releaseVersion)
+	fmt.Fprintln(w, "macOS:")
+	fmt.Fprintf(w, "curl -fsSL %s/install.sh | ARU_RELEASE_URL=%s sh\n", releaseURL, releaseURL)
+	fmt.Fprintln(w, "Windows（PowerShell）:")
+	fmt.Fprintf(w, "$env:ARU_RELEASE_URL='%s'; irm \"$env:ARU_RELEASE_URL/install.ps1\" | iex\n", releaseURL)
+	fmt.Fprintln(w, "目标机执行 aru join 并粘贴下面的邀请串。")
 }
 
 func confirmPairing(api *client.Client, pending pairingInfo, agentTokenID string, config controlConfigFile, dataDir string, terminal bool, reader *bufio.Reader) int {
