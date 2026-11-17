@@ -1,0 +1,18 @@
+{
+  "success": false,
+  "error": {
+    "code": "APP_NOT_INSTALLED",
+    "message": "No package found matching \"com.example.nonexistent\"",
+    "hint": "Run agent-device apps --platform android to discover the installed package name, then retry open with that exact package.",
+    "diagnosticId": "mwkc3woj-8af27366",
+    "logPath": "<HOME>/.aru-agentdevice-android-probe/state/sessions/aru-probe-155e-20261117T065145Z/requests/67288ac98861d832.ndjson",
+    "diagnosticsRecord": {
+      "session": "aru-probe-155e-20261117T065145Z",
+      "requestId": "67288ac98861d832"
+    },
+    "details": {
+      "package": "com.example.nonexistent",
+      "dispatched": "unknown"
+    }
+  }
+}
