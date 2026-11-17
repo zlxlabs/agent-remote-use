@@ -88,7 +88,8 @@ func TestE2ENodeRunConfigAllowExecControlsAdapter(t *testing.T) {
 	const enabledDevice = "config-exec-enabled"
 	const disabledDevice = "config-exec-disabled"
 	agentRaw := runCLI(t, aruBin, "admin", "token", "create", "--kind", "agent", "--user", "u-config",
-		"--resources", enabledDevice+":exec,"+disabledDevice+":exec", "--capabilities", "exec",
+		"--resources", enabledDevice+":desktop:agent-desktop,"+enabledDevice+":exec,"+
+			disabledDevice+":desktop:agent-desktop,"+disabledDevice+":exec", "--capabilities", "exec",
 		"--gateway", gwURL, "--token", admin, "--gateway-pin", pin)
 	var agentOut struct {
 		Token string `json:"token"`
@@ -116,6 +117,7 @@ func TestE2ENodeRunConfigAllowExecControlsAdapter(t *testing.T) {
 			nodeDir := t.TempDir()
 			if err := node.WriteNodeConfig(nodeDir, node.NodeConfigFile{
 				Gateway: gwURL, GatewayPin: pin, Device: tc.device, AllowExec: tc.allow,
+				DesktopBin: fakeDesktopBin(t),
 			}, deviceOut.Token); err != nil {
 				t.Fatal(err)
 			}
@@ -127,7 +129,7 @@ func TestE2ENodeRunConfigAllowExecControlsAdapter(t *testing.T) {
 			cmd := exec.Command(aruBin, cmdArgs...)
 			startAndWait(t, cmd, "connected boot_id=")
 			waitCLIStatus(t, gwURL, admin, tc.device, "online")
-			out, err := captureCLI(t, aruBin, "lease", "acquire", "--device", tc.device, "--resource", "exec",
+			out, err := captureCLI(t, aruBin, "lease", "acquire", "--device", tc.device, "--desktop", "--resource", "exec",
 				"--gateway", gwURL, "--token", agent, "--gateway-pin", pin)
 			if tc.allow {
 				var lease struct {
