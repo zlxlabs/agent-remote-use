@@ -205,9 +205,10 @@ Ctrl-C 停掉网关和节点；`rm -rf "$HOME/aru-demo"` 清理现场。令牌�
    二进制未签名，可能出现 SmartScreen 提示。macOS 节点安装也会安装 agent-desktop、校验其锁定 SHA-256，
    并检查本地签名 setup（仅当证书尚未受信任时才会出现系统确认框）。
    将邀请串粘贴到 `aru join`；它从 stdin 读取，核对网关证书 pin、注册设备并安装常驻服务。
-   macOS 节点 LaunchAgent 也会启动授权引导：每次进程启动至多请求一次辅助功能与屏幕录制、
-   打开一次设置引导；`aru join` 最多显示 10 分钟授权进度。请在系统设置完成授权；未就绪时服务
-   仍会运行，可稍后排查。旧手工部署的 Mac/Windows 设备重新运行 `aru join` 会替换原有
+   macOS 节点 LaunchAgent 也会启动授权引导：每次进程启动至多请求一次授权，并对未就绪的必授权项
+   各打开一次对应系统设置页；`aru join` 最多显示 10 分钟授权进度。请在系统设置里给 aru 本体授权
+   （TCC 负责进程；agent-desktop 作为其子进程沿用该授权），不要把 agent-desktop 拖进列表；未就绪时
+   服务仍会运行，可稍后排查。旧手工部署的 Mac/Windows 设备重新运行 `aru join` 会替换原有
    `com.zlxlabs.aru-node` LaunchAgent 或 `aru-node` 计划任务，旧节点令牌文件不会被删除。
    服务定义不含令牌、网关地址或 pin。`aru pair` 打印 macOS 和
    Windows 安装命令；Linux 目标机需先安装相同 Release，再运行 `aru join`。
