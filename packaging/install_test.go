@@ -269,7 +269,7 @@ func TestRenderFormulaMatchesGolden(t *testing.T) {
   desc "Thin gateway for safely sharing real devices with agents"
   homepage "https://github.com/zlxlabs/agent-remote-use"
   version "0.4.0"
-  license "Apache-2.0"
+  license "FSL-1.1-MIT"
 
   on_macos do
     on_arm do
