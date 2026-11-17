@@ -35,6 +35,7 @@ func extraHelpOps() []client.Op {
 		{Use: "up", Summary: "Prepare local gateway state; use --run for foreground or --install for a user service."},
 		{Use: "pair", Summary: "Create a device invitation and confirm pending pairings."},
 		{Use: "mcp install", Summary: "Register aru as a Claude Code MCP server (preview, then confirm)."},
+		{Use: "doctor", Summary: "Read-only self-check for the local controller or node role; --device <name> --test runs one first closed loop."},
 	}
 }
 
@@ -86,6 +87,8 @@ func run(args []string) int {
 		return runUp(args[1:])
 	case "pair":
 		return runPair(args[1:])
+	case "doctor":
+		return runDoctor(args[1:])
 	case "mcp":
 		// `aru mcp` 本体是 client 操作表里的 stdio MCP 服务入口；只截走
 		// install 子命令，无子命令时行为不变。
