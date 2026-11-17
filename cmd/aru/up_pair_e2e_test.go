@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"testing"
@@ -327,7 +328,7 @@ func TestE2EUpIdempotentAndPairNonTTY(t *testing.T) {
 		t.Fatalf("pair returned error: %v; stderr=%s; stdout=%s", err, pairErr.String(), pairOutput.String())
 	}
 	allPairOutput := pairOutput.String()
-	if strings.Count(allPairOutput, "aru1:") != 1 || !strings.Contains(allPairOutput, "pair-e2e-device") || !strings.Contains(allPairOutput, "test") ||
+	if strings.Count(allPairOutput, "aru1:") != 1 || !strings.Contains(allPairOutput, "pair-e2e-device") || !strings.Contains(allPairOutput, "平台 "+runtime.GOOS) ||
 		!strings.Contains(allPairOutput, "echo") || !strings.Contains(allPairOutput, "aru admin pairing approve") || strings.Contains(allPairOutput, agentToken) ||
 		strings.Contains(allPairOutput, "releases/download/") {
 		t.Fatalf("non-TTY pair must print invite once, pairing details and manual approval command without install hints: %s", allPairOutput)
