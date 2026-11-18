@@ -53,6 +53,9 @@ type JoinOptions struct {
 	DesktopBin string
 	// AllowExec 是设备端对 exec 适配器的显式同意，写进 node.json。
 	AllowExec bool
+	// EnvPath 是显式 --env-path 值；EnvPathSet 区分未传与显式空值。
+	EnvPath    string
+	EnvPathSet bool
 	// NoService 跳过常驻服务安装，只打印手工命令（M1 行为）。
 	NoService bool
 	// WaitPermissions 是装完服务后等待桌面授权就绪的截止时长，仅 darwin
@@ -94,6 +97,26 @@ func Join(opts JoinOptions) (*JoinResult, error) {
 	if opts.Platform == "" {
 		opts.Platform = runtime.GOOS
 	}
+	existingPath := ""
+	if !opts.EnvPathSet {
+		raw, readErr := os.ReadFile(filepath.Join(opts.DataDir, NodeConfigFilename))
+		if readErr != nil && !os.IsNotExist(readErr) {
+			return nil, readErr
+		}
+		if readErr == nil {
+			var existing struct {
+				Path string `json:"path"`
+			}
+			if err := json.Unmarshal(raw, &existing); err != nil {
+				return nil, fmt.Errorf("existing node config is not valid json: %v", err)
+			}
+			existingPath = existing.Path
+		}
+	}
+	envPath, envPathSource, err := resolveNodeEnvPath(opts.Platform, opts.EnvPath, opts.EnvPathSet, existingPath, os.Getenv("PATH"))
+	if err != nil {
+		return nil, err
+	}
 	interval := opts.PollInterval
 	if interval <= 0 {
 		interval = joinDefaultPollInterval
@@ -114,6 +137,11 @@ func Join(opts JoinOptions) (*JoinResult, error) {
 	if err := checkDataDirWritable(opts.DataDir); err != nil {
 		return nil, err
 	}
+	if envPath == "" {
+		joinPrintf(opts.Out, "未记录节点子进程 PATH（%s 继承登录环境）\n", opts.Platform)
+	} else {
+		joinPrintf(opts.Out, "记录节点子进程 PATH（来源：%s）：%s\n", envPathSource, envPath)
+	}
 	sessionKey := opts.SessionKey
 	if sessionKey == "" {
 		b := make([]byte, 32)
@@ -133,7 +161,7 @@ func Join(opts JoinOptions) (*JoinResult, error) {
 	}
 	cfg := NodeConfigFile{
 		Gateway: addr, GatewayPin: opts.Pin, Device: device, Resources: opts.Offered,
-		DesktopBin: opts.DesktopBin, AllowExec: opts.AllowExec,
+		DesktopBin: opts.DesktopBin, AllowExec: opts.AllowExec, Path: envPath,
 	}
 	if err := WriteNodeConfig(opts.DataDir, cfg, token); err != nil {
 		return nil, err
