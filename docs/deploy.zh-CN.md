@@ -264,7 +264,8 @@ TCC 授权对象是 `aru-node`，`agent-desktop` 作为子进程继承授权。�
 先在网关运行 `aru pair --replace <device>` 生成替换邀请。设备上不得有活跃租约、正在
 运行的调用或隔离资源；已有授权保持不变。保持 `aru pair` 等待并批准请求。在 Mac 图形
 会话的终端里，用签名二进制和原数据目录运行 join，以保留 `cua.json`、`ego`、
-`webbridge`、`agentdevice` 等配置：
+`webbridge`、`agentdevice` 等配置。join 会把当前终端 PATH 记入 `node.json`，节点启动时
+用它启动适配器及子进程，因此应在已验证工具可用的图形终端里 join：
 
 ```sh
 DATA="$HOME/Library/Application Support/aru/data" # 改成该节点现有数据目录
@@ -276,8 +277,10 @@ DATA="$HOME/Library/Application Support/aru/data" # 改成该节点现有数据�
 
 **仅能通过 SSH 操作时：** 不要直接在 SSH shell 运行 join。它可能已写入新配置和令牌，
 随后因 `service-install-requires-gui-session` 拒绝安装服务；此时旧令牌已吊销、旧服务
-会断线。改为准备 0600 邀请文件，再让一次性 LaunchAgent 在 GUI 域执行 join。若已在
-SSH 下失败并消耗邀请，先重新运行 `aru pair --replace <device>` 生成新邀请。
+会断线。改为准备 0600 邀请文件，再让一次性 LaunchAgent 在 GUI 域执行 join。该 launchd
+上下文的 PATH 很精简，须显式传 `--env-path`，例如
+`/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin`。若已在 SSH 下失败并消耗邀请，先重新运行
+`aru pair --replace <device>` 生成新邀请。
 
 ```sh
 umask 077
@@ -295,7 +298,7 @@ zsh 命令字符串中的 `$HOME` 保留供运行时展开。把 `<existing-devi
   <key>Label</key><string>com.zlxlabs.aru-join-once</string>
   <key>ProgramArguments</key><array>
     <string>/bin/zsh</string><string>-c</string>
-    <string>exec "$HOME/.aru-signing/bin/aru-node" join --allow-exec --data-dir "$HOME/Library/Application Support/aru/data" --device-name "&lt;existing-device&gt;" &lt; "$HOME/.aru-join-invite"</string>
+    <string>exec "$HOME/.aru-signing/bin/aru-node" join --allow-exec --env-path "/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin" --data-dir "$HOME/Library/Application Support/aru/data" --device-name "&lt;existing-device&gt;" &lt; "$HOME/.aru-join-invite"</string>
   </array>
   <key>RunAtLoad</key><true/>
   <key>StandardOutPath</key><string>$HOME/.aru-join-once.out.log</string>
@@ -312,12 +315,9 @@ launchctl bootout "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.zlxlabs.aru-joi
 rm -f "$HOME/Library/LaunchAgents/com.zlxlabs.aru-join-once.plist" "$HOME/.aru-join-invite"
 ```
 
-**#268 临时处置：** join 生成的 LaunchAgent 不带用户 shell 的 PATH。依赖 Homebrew
-`node` 的上游 CLI（如 agentdevice 的 `agent-device`）会因找不到 `node` 以 rc=127 失败，
-导致节点启动即退出。在 plist 的 `EnvironmentVariables` 中加入含 `/opt/homebrew/bin` 的
-`PATH`（例如
-`/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin`），再对 `com.zlxlabs.aru-node`
-执行 `launchctl bootout` / `bootstrap` 重载。重新 join 会覆盖此改动；修复跟踪 #268。
+之前手工在 plist 的 `EnvironmentVariables` 加过 `PATH` 的节点，重新 join 时带
+`--env-path "/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"`（或实际验证过的值），即可把它记入
+`node.json`，无需修改服务模板。之后重新 join 若不带该参数，会沿用已有 `node.json` 中记录的 PATH。
 
 ### 免人工提权
 
@@ -433,14 +433,14 @@ npm --prefix "$HOME/.aru-agentdevice" install agent-device@0.21.37
 "$HOME/.aru-agentdevice/node_modules/.bin/agent-device" --version   # 交互终端下应逐字输出 0.21.37
 ```
 
-**LaunchAgent PATH 坑**：节点以 LaunchAgent 运行时，其 PATH 不保证包含 Node 所在目录（macOS launchd 默认只有 `/usr/bin:/bin:/usr/sbin:/sbin`）。`agent-device` 是 `#!/usr/bin/env node` 脚本，节点进程找不到 `node` 时版本闸直接失败。join 生成的 LaunchAgent 不带用户 shell 的 PATH；依赖 Homebrew `node` 的上游 CLI 可因找不到 `node` 以 rc=127 失败并导致节点启动即退出。临时在 `EnvironmentVariables` 加含 `/opt/homebrew/bin` 的 `PATH`，再对 `com.zlxlabs.aru-node` 执行 `launchctl bootout` / `bootstrap` 重载；重新 join 会覆盖此改动（#268）。启用前必须在 LaunchAgent 进程树里实测（节点在线时经 `aru exec` 执行，即节点同款进程环境）：
+join 会把图形会话终端的 PATH 写入 `node.json`，节点会在适配器版本探针及子进程启动前应用它。通过 SSH 的一次性 LaunchAgent 执行 join 时，launchd 的 PATH 很精简，默认不含 Homebrew Node；需传已验证的值，例如 `join --env-path "/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"`。启用前应在节点进程树里实测（节点在线时经 `aru exec` 执行，即节点同款进程环境）：
 
 ```sh
 aru exec --lease <租约> -- "$HOME/.aru-agentdevice/node_modules/.bin/agent-device" --version
-# 必须逐字输出 0.21.37；报 env: node: No such file or directory 时按下述包装
+# 必须逐字输出 0.21.37
 ```
 
-若找不到 `node`，写一个固定路径的 zsh 包装脚本作 `bin`（node 与 cli.js 都用绝对路径）：
+以下包装脚本仍可作为有意固定解释器路径时的可选方案；`node.json` 已记录可用 PATH 时并非必需。若选择包装，则将它作为 `bin`（node 与 cli.js 都用绝对路径）：
 
 ```sh
 cat > "$HOME/.aru-agentdevice/agent-device" <<'EOF'

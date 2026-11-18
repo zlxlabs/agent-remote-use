@@ -117,6 +117,7 @@ func runJoin(args []string) int {
 	deviceName := fs.String("device-name", "", "device name to register as (default hostname)")
 	noService := fs.Bool("no-service", false, "skip installing the persistent service; print the manual run command instead")
 	allowExec := fs.Bool("allow-exec", false, "allow the exec adapter")
+	envPath := fs.String("env-path", "", "PATH for node subprocesses (default: existing node.json path or current PATH)")
 	if code := parseOrHelp(fs, "join", extraHelpOps()[7].Summary, args); code >= 0 {
 		return code
 	}
@@ -165,6 +166,8 @@ func runJoin(args []string) int {
 	}
 	// agent-desktop 定位与申报先于 redeem：offered_resources 进兑换请求。
 	// os.Executable 失败则服务安装与 desktop 定位都无从谈起，fail fast。
+	joinFlags := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { joinFlags[f.Name] = true })
 	exe, exeErr := os.Executable()
 	if exeErr != nil {
 		fmt.Fprintln(os.Stderr, exeErr.Error())
@@ -185,6 +188,8 @@ func runJoin(args []string) int {
 		DataDir:    dir,
 		DesktopBin: desktopBin,
 		AllowExec:  *allowExec,
+		EnvPath:    *envPath,
+		EnvPathSet: joinFlags["env-path"],
 		NoService:  *noService,
 		Out:        os.Stdout,
 	})
@@ -289,6 +294,13 @@ func resolveNodeToken(flagToken, envToken string) string {
 	return envToken
 }
 
+func applyNodeConfigPath(cfg *node.NodeConfigFile) error {
+	if cfg == nil || cfg.Path == "" {
+		return nil
+	}
+	return os.Setenv("PATH", cfg.Path)
+}
+
 func runNode(args []string) int {
 	if len(args) == 0 {
 		fmt.Fprintln(os.Stderr, "usage: aru node <run|doctor|request-permissions>")
@@ -320,6 +332,7 @@ func runNode(args []string) int {
 		desktopBin := *desktopBinFlag
 		allowExec := *allowExecFlag
 		nodeDataDir := *dataDir
+		var nodeConfig *node.NodeConfigFile
 		if *config != "" {
 			configPath, err := filepath.Abs(*config)
 			if err != nil {
@@ -332,6 +345,7 @@ func runNode(args []string) int {
 				fmt.Fprintln(os.Stderr, err.Error())
 				return 1
 			}
+			nodeConfig = cfg
 			setFlags := map[string]bool{}
 			fs.Visit(func(f *flag.Flag) { setFlags[f.Name] = true })
 			if setFlags["data-dir"] && filepath.Clean(*dataDir) != filepath.Clean(configDataDir) {
@@ -355,6 +369,10 @@ func runNode(args []string) int {
 		if nodeToken == "" {
 			fmt.Fprintln(os.Stderr, "node run requires --token or ARU_TOKEN")
 			return 2
+		}
+		if err := applyNodeConfigPath(nodeConfig); err != nil {
+			fmt.Fprintln(os.Stderr, err.Error())
+			return 1
 		}
 		n, err := node.New(node.Config{
 			GatewayURL: gatewayURL,

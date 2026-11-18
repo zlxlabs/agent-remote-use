@@ -40,6 +40,9 @@ func TestWriteReadNodeConfigRoundTrip(t *testing.T) {
 			t.Fatalf("node.json missing %s:\n%s", key, raw)
 		}
 	}
+	if strings.Contains(string(raw), `"path"`) {
+		t.Fatalf("legacy node.json bytes changed: optional path was emitted:\n%s", raw)
+	}
 	if strings.Contains(string(raw), "tok-abc") {
 		t.Fatal("node.json must not contain the token")
 	}
@@ -254,6 +257,70 @@ func TestNodeTokenPlaintextBytesUnchanged(t *testing.T) {
 	}
 	if _, err := ReadNodeToken(&NodeConfigFile{TokenFile: cipherPath}); err == nil || !strings.Contains(err.Error(), "only be read by the Windows user") {
 		t.Fatalf("dpapi payload on non-windows: err = %v, want explicit error", err)
+	}
+}
+
+func TestValidateNodeEnvPath(t *testing.T) {
+	abs := t.TempDir()
+	validTwo := abs + string(filepath.ListSeparator) + filepath.Dir(abs)
+	cases := []struct {
+		name    string
+		path    string
+		wantErr bool
+	}{
+		{"one absolute entry", abs, false},
+		{"multiple absolute entries", validTwo, false},
+		{"empty path", "", true},
+		{"relative entry", "relative", true},
+		{"empty entry", abs + string(filepath.ListSeparator) + filepath.Dir(abs) + string(filepath.ListSeparator), true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := validateNodeEnvPath(tc.path)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("ValidateNodeEnvPath(%q) error = %v, wantErr=%t", tc.path, err, tc.wantErr)
+			}
+			if err != nil && !strings.HasPrefix(err.Error(), "node-env-path-invalid") {
+				t.Fatalf("error = %v, want node-env-path-invalid prefix", err)
+			}
+		})
+	}
+}
+
+func TestResolveNodeEnvPathPriorityAndValidation(t *testing.T) {
+	caller := t.TempDir()
+	existing := filepath.Dir(caller)
+	explicit := filepath.Join(existing, "explicit")
+	cases := []struct {
+		name        string
+		explicit    string
+		explicitSet bool
+		existing    string
+		caller      string
+		wantPath    string
+		wantSource  string
+		wantErr     bool
+	}{
+		{"flag wins", explicit, true, existing, caller, explicit, "flag", false},
+		{"existing wins", "", false, existing, caller, existing, "existing", false},
+		{"caller default", "", false, "", caller, caller, "caller", false},
+		{"explicit empty is invalid", "", true, existing, caller, "", "", true},
+		{"empty caller is invalid", "", false, "", "", "", "", true},
+		{"relative selected path is invalid", "relative", true, existing, caller, "", "", true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, source, err := resolveNodeEnvPath(tc.explicit, tc.explicitSet, tc.existing, tc.caller)
+			if tc.wantErr {
+				if err == nil || !strings.HasPrefix(err.Error(), "node-env-path-invalid") {
+					t.Fatalf("resolveNodeEnvPath error = %v, want node-env-path-invalid", err)
+				}
+				return
+			}
+			if err != nil || got != tc.wantPath || source != tc.wantSource {
+				t.Fatalf("resolveNodeEnvPath = (%q, %q, %v), want (%q, %q, nil)", got, source, err, tc.wantPath, tc.wantSource)
+			}
+		})
 	}
 }
 

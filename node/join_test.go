@@ -144,13 +144,14 @@ func TestJoinRedeemCollectAcrossAddrsWritesFiles(t *testing.T) {
 	})
 
 	dir := t.TempDir()
+	joinPath := filepath.Join(t.TempDir(), "bin")
 	var out strings.Builder
 	opts := JoinOptions{
 		Addrs: []string{decoyURL, realURL}, Pin: realPin,
 		PairingID: "p_unit1", Secret: "sec-unit",
 		DeviceName: "u1", Offered: []string{"echo"},
 		DataDir: dir, PollInterval: time.Millisecond, PollDeadline: 10 * time.Second,
-		Out: &out, NoService: true, AllowExec: true,
+		Out: &out, NoService: true, AllowExec: true, EnvPath: joinPath, EnvPathSet: true,
 	}
 	res, err := Join(opts)
 	if err != nil {
@@ -208,12 +209,12 @@ func TestJoinRedeemCollectAcrossAddrsWritesFiles(t *testing.T) {
 	if err := json.Unmarshal(raw, &cfg); err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Gateway != realURL || cfg.GatewayPin != realPin || cfg.Device != "dev-9" ||
+	if cfg.Gateway != realURL || cfg.GatewayPin != realPin || cfg.Device != "dev-9" || cfg.Path != joinPath ||
 		cfg.TokenFile != filepath.Join(dir, NodeTokenFilename) || fmt.Sprint(cfg.Resources) != "[echo]" || !cfg.AllowExec {
 		t.Fatalf("node.json = %s", raw)
 	}
-	if !strings.Contains(string(raw), "\"allow_exec\": true") {
-		t.Fatalf("node.json bytes missing allow_exec=true: %s", raw)
+	if !strings.Contains(string(raw), "\"allow_exec\": true") || !strings.Contains(string(raw), `"path": "`+joinPath+`"`) {
+		t.Fatalf("node.json bytes missing allow_exec=true or path=%q: %s", joinPath, raw)
 	}
 	tokb, err := os.ReadFile(filepath.Join(dir, NodeTokenFilename))
 	if err != nil || strings.TrimSpace(string(tokb)) != "tok-9" {
@@ -222,8 +223,8 @@ func TestJoinRedeemCollectAcrossAddrsWritesFiles(t *testing.T) {
 
 	// stdout：状态与下一步命令；秘密一律不出现。
 	got := out.String()
-	if !strings.Contains(got, "等待控制端批准") {
-		t.Fatalf("output missing waiting line:\n%s", got)
+	if !strings.Contains(got, "等待控制端批准") || !strings.Contains(got, "记录节点子进程 PATH（来源：flag）："+joinPath) {
+		t.Fatalf("output missing waiting or PATH source line:\n%s", got)
 	}
 	lines := strings.Split(strings.TrimSpace(got), "\n")
 	if last := lines[len(lines)-1]; last != "aru node run --config "+cfgPath {
@@ -233,6 +234,38 @@ func TestJoinRedeemCollectAcrossAddrsWritesFiles(t *testing.T) {
 		if strings.Contains(got, secret) {
 			t.Fatalf("output leaks %q:\n%s", secret, got)
 		}
+	}
+}
+
+// TestJoinReusesExistingNodeConfigPath 锁重新 join 不丢弃已记录 PATH，且忽略新的调用环境。
+func TestJoinReusesExistingNodeConfigPath(t *testing.T) {
+	hits := newHitCounter()
+	urlStr, pin := newApprovedJoinServer(t, hits)
+	dir := t.TempDir()
+	existingPath := filepath.Join(t.TempDir(), "existing-bin")
+	if err := WriteNodeConfig(dir, NodeConfigFile{
+		Gateway: "https://old.invalid", GatewayPin: "sha256:" + strings.Repeat("ab", 32),
+		Device: "old-device", Path: existingPath,
+	}, "old-token"); err != nil {
+		t.Fatal(err)
+	}
+	callerPath := t.TempDir()
+	t.Setenv("PATH", callerPath)
+	var out strings.Builder
+	_, err := Join(JoinOptions{
+		Addrs: []string{urlStr}, Pin: pin, PairingID: "p-reuse-path", Secret: "secret",
+		DeviceName: "reuse-path", Offered: []string{"echo"}, DataDir: dir,
+		PollInterval: time.Millisecond, PollDeadline: time.Second, Out: &out, NoService: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := ReadNodeConfig(filepath.Join(dir, NodeConfigFilename))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Path != existingPath || !strings.Contains(out.String(), "记录节点子进程 PATH（来源：existing）："+existingPath) {
+		t.Fatalf("joined path=%q output=%q, want existing path %q", cfg.Path, out.String(), existingPath)
 	}
 }
 
@@ -312,6 +345,28 @@ func TestJoinCollectDeadlineExits(t *testing.T) {
 	}
 	if _, statErr := os.Stat(filepath.Join(dir, NodeConfigFilename)); !os.IsNotExist(statErr) {
 		t.Fatalf("node.json written on timeout: %v", statErr)
+	}
+}
+
+// TestJoinRejectsInvalidEnvPathBeforeRedeem 锁 PATH 校验失败在兑换之前，网关 redeem 零命中。
+func TestJoinRejectsInvalidEnvPathBeforeRedeem(t *testing.T) {
+	redeemCalls := 0
+	urlStr, pin := newTLSServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/pair/redeem" {
+			redeemCalls++
+		}
+		_, _ = w.Write([]byte(`{"state":"pending"}`))
+	})
+	_, err := Join(JoinOptions{
+		Addrs: []string{urlStr}, Pin: pin, PairingID: "p-invalid-path", Secret: "secret",
+		DeviceName: "invalid-path", Offered: []string{"echo"}, DataDir: t.TempDir(),
+		EnvPath: "", EnvPathSet: true, SelfCheckDeps: &joinSelfCheckDeps{goos: "linux", goarch: "amd64"},
+	})
+	if err == nil || !strings.HasPrefix(err.Error(), "node-env-path-invalid") {
+		t.Fatalf("Join error = %v, want node-env-path-invalid", err)
+	}
+	if redeemCalls != 0 {
+		t.Fatalf("redeem calls = %d, want zero for invalid PATH", redeemCalls)
 	}
 }
 
