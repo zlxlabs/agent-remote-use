@@ -499,6 +499,7 @@ func (n *Node) runReclaim(msg proto.WSMessage, reply func(proto.WSMessage) error
 	delete(n.reclaiming, leaseID)
 	n.opsMu.Unlock()
 
+	n.enforceAdapterStartFailures(acc)
 	verdicts := acc.stamp(n.nextReadinessSeq())
 	n.rememberResourceVerdicts(verdicts)
 	res := proto.WSMessage{
@@ -591,6 +592,7 @@ func (n *Node) clearResult(msg proto.WSMessage) proto.WSMessage {
 			}
 		}
 	}
+	n.enforceAdapterStartFailures(acc)
 	verdicts := acc.stamp(n.nextReadinessSeq())
 	n.rememberResourceVerdicts(verdicts)
 	return proto.WSMessage{

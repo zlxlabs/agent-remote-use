@@ -149,7 +149,7 @@ aru lease acquire --platform windows --tag vm --desktop --wait 10m
 
 `disabled` 用于人正在用这台机器。隔离只作用于出问题的资源，不打断同设备其他 profile。互斥关系在清理完成前继续有效：桌面处于 `draining` 或 `quarantined` 时，旧进程可能还在操作整个会话，不授予新的浏览器租约；浏览器处于这两种状态时，不授予桌面租约。其他 profile 的现有租约不受影响，浏览器之间也不互相阻挡。这种情况下申请立即返回 `DEVICE_UNAVAILABLE` 和原因。
 
-资源级 `tool_unavailable`：回收时清洁已证明但适配器 `Health()` 失败，或节点周期就绪帧报告未就绪时写入；就绪帧 `ready=true` 时恢复 `available`。节点只对回收判定为未就绪的资源做周期探活，恢复后停止；`desktop:agent-desktop` 由设备级探活管辖，永远不以 not ready 进资源级就绪通道，只在设备恢复 online 后为解除回收判定的 `tool_unavailable` 报一次 ready。新的节点启动 ID 连上时，网关条件删除该设备遗留的 `tool_unavailable` 行（不动 `quarantined` / `draining`）；工具若仍坏，下一次调用返回 `TOOL_UNAVAILABLE`，回收时重新判定。就绪通道只在 `available` 与 `tool_unavailable` 之间切换，绝不覆盖或清除 `quarantined`、`draining`、`leased`。迟到的就绪帧不得覆盖较新的回收结果。`tool_unavailable` 只阻挡该资源本身，不进入互斥延续的隔离集合。
+资源级 `tool_unavailable`：回收时清洁已证明但适配器 `Health()` 失败、节点周期就绪帧报告未就绪，或适配器 `Start()` 失败时写入；启动失败仅影响该生命周期绑定的资源，节点仍上线，资源调用返回带原因的 `TOOL_UNAVAILABLE`。启动失败原因在本次节点进程中固定，状态帧与回收判定持续报告未就绪；修好依赖后重启节点才重新执行 `Start()`。节点只对回收判定为未就绪的资源做周期探活，恢复后停止；`desktop:agent-desktop` 由设备级探活管辖，永远不以 not ready 进资源级就绪通道，只在设备恢复 online 后为解除回收判定的 `tool_unavailable` 报一次 ready。新的节点启动 ID 连上时，网关先条件删除该设备遗留的 `tool_unavailable` 行（不动 `quarantined` / `draining`），再把本次 hello 携带的初始未就绪资源写入状态，确保设备 online 可见时资源已被阻挡；工具若仍坏，下一次调用返回 `TOOL_UNAVAILABLE`，回收时重新判定。状态查询对 `tool_unavailable` 展示原因。就绪通道只在 `available` 与 `tool_unavailable` 之间切换，绝不覆盖或清除 `quarantined`、`draining`、`leased`。迟到的就绪帧不得覆盖较新的回收结果。`tool_unavailable` 只阻挡该资源本身，不进入互斥延续的隔离集合。
 
 节点每 5 秒检测一次设备状态，并在每次调用前即时检查。各平台的锁屏检测方法列入实测。
 

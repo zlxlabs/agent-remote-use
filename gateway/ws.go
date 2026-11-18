@@ -201,6 +201,15 @@ func (g *Gateway) handleWS(w http.ResponseWriter, r *http.Request) {
 		_ = conn.Close(websocket.StatusInternalError, "pairing consume failed")
 		return
 	}
+	// 新 boot 的 reset 必须先清理旧 tool_unavailable，再写本次 hello 的
+	// 初始故障；这样 readiness 在 online 可见前已落库，且不会被 reset 抹掉。
+	g.resetReadiness(id.device, hello.BootID)
+	if err := g.applyResourceReadiness(id.device, hello.BootID, hello.ResourceReadiness); err != nil {
+		g.mu.Unlock()
+		proto.Log("-", "-", id.device, "hello resource_readiness: "+err.Error())
+		_ = conn.Close(websocket.StatusInternalError, "resource readiness failed")
+		return
+	}
 	if err := g.setDeviceStatus(id.device, proto.DeviceOnline, hello.ProtocolVersion, hello.BootID); err != nil {
 		g.mu.Unlock()
 		proto.Log("-", "-", id.device, "status: "+err.Error())
@@ -218,7 +227,6 @@ func (g *Gateway) handleWS(w http.ResponseWriter, r *http.Request) {
 	delete(g.reclaimInFlight, id.device)
 	g.desktopOnly[id.device] = false
 	g.leaseSeqs[id.device] = 0
-	g.resetReadiness(id.device, hello.BootID)
 	leases, _ := g.loadActiveLeases()
 	g.mu.Unlock()
 	if old != nil && old != sess {
@@ -275,7 +283,9 @@ func (g *Gateway) readLoop(ctx context.Context, sess *wsSession) {
 			if err := g.applyDeviceStatus(sess.device, msg.Status, msg.Reason, msg.DesktopOnly); err != nil {
 				proto.Log("-", "-", sess.device, "device_status: "+err.Error())
 			}
-			g.applyResourceReadiness(sess.device, sess.bootID, msg.ResourceReadiness)
+			if err := g.applyResourceReadiness(sess.device, sess.bootID, msg.ResourceReadiness); err != nil {
+				proto.Log("-", "-", sess.device, "device_status readiness: "+err.Error())
+			}
 		}
 	}
 }

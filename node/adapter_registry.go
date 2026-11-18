@@ -41,18 +41,74 @@ func attachRegisteredAdapters(n *Node) error {
 }
 
 func (n *Node) startAdapters() error {
-	started := make([]adapterLifecycle, 0, len(n.inv))
-	for _, name := range n.invokerNames() {
-		lifecycle, ok := n.inv[name].(adapterLifecycle)
+	for _, resource := range n.invokerNames() {
+		lifecycle, ok := n.inv[resource].(adapterLifecycle)
 		if !ok {
 			continue
 		}
 		if err := lifecycle.Start(); err != nil {
-			return errors.Join(err, closeStartedAdapters(started))
+			reason := err.Error()
+			var pe *proto.Error
+			if errors.As(err, &pe) && pe.Message != "" {
+				reason = pe.Message
+			}
+			n.markAdapterStartFailure(resource, reason)
+			proto.Log("-", "-", n.cfg.Device, "adapter-start-failed resource="+resource+" "+reason)
 		}
-		started = append(started, lifecycle)
 	}
 	return nil
+}
+
+func (n *Node) markAdapterStartFailure(resource, reason string) {
+	n.adapterFailuresMu.Lock()
+	if n.adapterFailures == nil {
+		n.adapterFailures = make(map[string]string)
+	}
+	n.adapterFailures[resource] = reason
+	n.adapterFailuresMu.Unlock()
+}
+
+func (n *Node) adapterStartFailure(resource string) (string, bool) {
+	n.adapterFailuresMu.RLock()
+	reason, failed := n.adapterFailures[resource]
+	n.adapterFailuresMu.RUnlock()
+	return reason, failed
+}
+
+func (n *Node) adapterStartReadiness() []proto.ResourceReadiness {
+	n.adapterFailuresMu.RLock()
+	resources := make([]string, 0, len(n.adapterFailures))
+	for resource := range n.adapterFailures {
+		resources = append(resources, resource)
+	}
+	sort.Strings(resources)
+	items := make([]proto.ResourceReadiness, 0, len(resources))
+	if len(resources) > 0 {
+		seq := n.nextReadinessSeq()
+		for _, resource := range resources {
+			items = append(items, proto.ResourceReadiness{
+				Resource: resource, Ready: false, Reason: n.adapterFailures[resource], Seq: seq,
+			})
+		}
+	}
+	n.adapterFailuresMu.RUnlock()
+	return items
+}
+
+func (n *Node) enforceAdapterStartFailures(acc *verdictAcc) {
+	for _, resource := range acc.order {
+		reason, failed := n.adapterStartFailure(resource)
+		if !failed {
+			continue
+		}
+		v := acc.by[resource]
+		v.Ready = false
+		v.Reason = reason
+		if v.Clean == proto.CleanProven {
+			v.FailedStep = proto.ReclaimStepHealth
+		}
+		acc.by[resource] = v
+	}
 }
 
 func (n *Node) closeAdapters() error {
@@ -62,16 +118,6 @@ func (n *Node) closeAdapters() error {
 			if err := lifecycle.Close(); err != nil {
 				errs = append(errs, err)
 			}
-		}
-	}
-	return errors.Join(errs...)
-}
-
-func closeStartedAdapters(started []adapterLifecycle) error {
-	var errs []error
-	for i := len(started) - 1; i >= 0; i-- {
-		if err := started[i].Close(); err != nil {
-			errs = append(errs, err)
 		}
 	}
 	return errors.Join(errs...)

@@ -63,6 +63,10 @@ func startStatusFixtureGateway(t *testing.T) (string, *statusFixture) {
 	if _, err := db.Exec(`INSERT INTO resource_states(device, resource, state, updated_at) VALUES ('mac1','screen','available',?)`, now); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := db.Exec(`INSERT INTO resource_states(device, resource, state, reason, updated_at)
+		VALUES ('mac1','ios-sim','tool_unavailable','agent-device version mismatch',?)`, now); err != nil {
+		t.Fatal(err)
+	}
 	// reason 带 <，让 escapeHTML 语义在逐字节对比中真正受检；l-old 是
 	// 触发隔离的历史租约，带 holder_label（#236 隔离行 caused_by_holder 展示）。
 	if _, err := db.Exec(`INSERT INTO resource_states(device, resource, state, reason, since, lease_id, detail, updated_at)
@@ -175,6 +179,7 @@ func TestRenderStatusTable(t *testing.T) {
 	want := []string{
 		"DEVICE  STATUS            RESOURCE               STATE                                                     HOLDER    LEASE",
 		"mac1    online            echo                   held                                                      alice     4m0s",
+		"                          ios-sim                tool_unavailable (agent-device version mismatch)",
 		"                          screen                 available",
 		"mac2    version_mismatch  desktop:agent-desktop  quarantined (lock <held>, caused by l-old holder=beth-2)",
 		"mac3    offline           gpu                    held                                                      tok-gone  5m0s",

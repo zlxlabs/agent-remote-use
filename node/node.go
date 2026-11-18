@@ -61,6 +61,9 @@ type Node struct {
 	leases map[string]*leaseEntry
 	inv    map[string]Invoker
 
+	adapterFailuresMu sync.RWMutex
+	adapterFailures   map[string]string
+
 	// opsMu 实现设计要求：节点启动上游与进入回收用同一把锁互斥。
 	opsMu      sync.Mutex
 	inflight   map[string]*inflightCall
@@ -134,6 +137,7 @@ func New(cfg Config) (*Node, error) {
 		fileCache:          make(map[string]map[string]string),
 		adapterEventNotify: make(chan struct{}, 1),
 		readinessStates:    make(map[string]resourceReadinessState),
+		adapterFailures:    make(map[string]string),
 	}
 	n.permissionGuideStartRequest = n.maybeRequestPermissionGuide
 	if n.version == "" {
@@ -220,11 +224,12 @@ func (n *Node) session(ctx context.Context) error {
 	defer conn.Close(websocket.StatusNormalClosure, "")
 
 	hello := proto.WSMessage{
-		Type:             "hello",
-		ProtocolVersion:  n.version,
-		Device:           n.cfg.Device,
-		BootID:           n.bootID,
-		ResourceAdapters: resourceAdaptersOf(n.inv),
+		Type:              "hello",
+		ProtocolVersion:   n.version,
+		Device:            n.cfg.Device,
+		BootID:            n.bootID,
+		ResourceAdapters:  resourceAdaptersOf(n.inv),
+		ResourceReadiness: n.adapterStartReadiness(),
 	}
 	if err := writeWS(conn, hello); err != nil {
 		return err

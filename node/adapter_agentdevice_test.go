@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/zlxlabs/agent-remote-use/adapter/agentdevice/agentdevicefake"
@@ -135,9 +136,8 @@ func TestAttachAgentDeviceRejectsOldConfigShape(t *testing.T) {
 }
 
 // TestAgentDeviceStartVersionGate：节点启动经适配器生命周期跑版本闸——
-// --version 等于钉死版本才通过；不符时 startAdapters 失败（TOOL_UNAVAILABLE），
-// 节点不上线、资源不可用。改坏 attachAgentDevice 的挂载（跳过生命周期）或
-// startAdapters 对 Start 错误的处理会让 mismatch 子测试不再红。
+// --version 等于钉死版本才通过；不符时节点仍可启动，但该资源报 TOOL_UNAVAILABLE。
+// 改坏 attachAgentDevice 的挂载或 startAdapters 对 Start 错误的资源标记会让测试红。
 func TestAgentDeviceStartVersionGate(t *testing.T) {
 	t.Run("pinned version passes", func(t *testing.T) {
 		lk := startFakeVersion(t, "")
@@ -149,12 +149,15 @@ func TestAgentDeviceStartVersionGate(t *testing.T) {
 			t.Fatalf("closeAdapters: %v", err)
 		}
 	})
-	t.Run("version mismatch fails startup", func(t *testing.T) {
+	t.Run("version mismatch limits failure to resource", func(t *testing.T) {
 		lk := startFakeVersion(t, "wrong-version")
 		n := newAgentDeviceNode(t, &lk)
-		err := n.startAdapters()
-		if !proto.Is(err, proto.TOOL_UNAVAILABLE) {
-			t.Fatalf("err=%v want TOOL_UNAVAILABLE", err)
+		if err := n.startAdapters(); err != nil {
+			t.Fatalf("startAdapters: %v", err)
+		}
+		err := n.checkDeviceReady(decl.ResourceIOSSim)
+		if !proto.Is(err, proto.TOOL_UNAVAILABLE) || !strings.Contains(err.Error(), "agent-device version mismatch") {
+			t.Fatalf("resource readiness err=%v want TOOL_UNAVAILABLE with version mismatch", err)
 		}
 	})
 }
