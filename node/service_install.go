@@ -13,8 +13,8 @@ import (
 )
 
 // 服务安装编排：join 写完 node.json 后调用 InstallNodeService，把「启动
-// aru node run --config」装成常驻服务。幂等：定义内容相同不重写不重启，
-// 不同则替换并重启。launchctl/schtasks/systemctl 调用全经 CommandRunner
+// aru node run --config」装成常驻服务。定义内容相同不重写；仅 Restart=true
+// 时重启现有服务。定义不同则替换并沿用各平台原有的重启路径。命令全经 CommandRunner
 // 接口（测试注入 fake 断言 argv，不真装服务）；平台分派用可注入 Goos
 // （默认 runtime.GOOS），darwin/windows 的 argv 序列因此可在 Linux CI 断言。
 
@@ -39,7 +39,7 @@ func (execCommandRunner) Run(name string, args ...string) ([]byte, error) {
 const (
 	ServiceInstalled = "installed" // 首次安装并启动
 	ServiceReplaced  = "replaced"  // 定义内容变化，替换并重启
-	ServiceUnchanged = "unchanged" // 定义相同，未写盘、未执行任何命令
+	ServiceUnchanged = "unchanged" // 定义相同，未写定义文件；是否重启取决于 Restart
 )
 
 // ServiceInstallResult 报告安装结果；Status 是三个 Service* 常量之一。
@@ -60,6 +60,8 @@ type ServiceInstallOptions struct {
 	User string
 	// Runner 是外部命令出口；nil 用 os/exec。
 	Runner CommandRunner
+	// Restart 表示配置文件已更新，定义不变时也必须重启运行中的服务以重读配置。
+	Restart bool
 	// Goos 平台分派；空用 runtime.GOOS。
 	Goos string
 	// HomeDir 是用户主目录（darwin plist 与 linux unit 路径的根）；空用
@@ -238,6 +240,12 @@ func installNodeServiceDarwin(opts ServiceInstallOptions) (*ServiceInstallResult
 	}
 	existed := backup.existed
 	if unchanged {
+		if opts.Restart {
+			target := fmt.Sprintf("gui/%d/%s", uid, nodeServiceLabel)
+			if _, err := runner.Run("launchctl", "kickstart", "-k", target); err != nil {
+				return nil, fmt.Errorf("restart launchd service: %w", err)
+			}
+		}
 		return &ServiceInstallResult{DefinitionPath: plistPath, Status: ServiceUnchanged}, nil
 	}
 	checkSession := opts.SessionKind
@@ -306,6 +314,15 @@ func installNodeServiceWindows(opts ServiceInstallOptions) (*ServiceInstallResul
 		return nil, err
 	}
 	if unchanged {
+		if opts.Restart {
+			runner := opts.runner()
+			if _, err := runner.Run("schtasks", "/End", "/TN", nodeServiceName); err != nil {
+				return nil, fmt.Errorf("stop existing scheduled task before restart: %w", err)
+			}
+			if _, err := runner.Run("schtasks", "/Run", "/TN", nodeServiceName); err != nil {
+				return nil, fmt.Errorf("restart scheduled task: %w", err)
+			}
+		}
 		return &ServiceInstallResult{DefinitionPath: xmlPath, Status: ServiceUnchanged}, nil
 	}
 	if err := mkdirNodeLogs(opts.DataDir); err != nil {
@@ -380,6 +397,11 @@ func installNodeServiceSystemd(opts ServiceInstallOptions) (*ServiceInstallResul
 	}
 	existed := backup.existed
 	if unchanged {
+		if opts.Restart {
+			if _, err := opts.runner().Run("systemctl", "--user", "restart", nodeServiceName+".service"); err != nil {
+				return nil, fmt.Errorf("restart systemd user service: %w", err)
+			}
+		}
 		return &ServiceInstallResult{DefinitionPath: unitPath, Status: ServiceUnchanged}, nil
 	}
 	if err := os.MkdirAll(filepath.Dir(unitPath), 0o755); err != nil {
