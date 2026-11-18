@@ -288,7 +288,9 @@ access, install Tailscale on every machine that needs to reach the gateway.
 ### Troubleshooting and audit
 
 Run `aru doctor` on either control or target machine to check its configured role;
-add `--json` for structured output. For recent call audit records, run
+add `--json` for structured output. The node role locates the actual node.json:
+explicit `--config <path>` first, then the installed node service definition
+(the one `aru join --data-dir` writes), then the default data dir. For recent call audit records, run
 `aru admin audit list` in the CLI with an administrator token (audit is not an MCP
 operation). It returns call/lease/device/resource/tool identifiers, status, creation
 time, holder user, and a parameter hash—not parameter values or result text.
