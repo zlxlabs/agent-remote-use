@@ -121,9 +121,9 @@ func TestPermissionRequestAllowsChangedFingerprint(t *testing.T) {
 }
 
 func TestPermissionRequestWaitsForSuccessfulHandshake(t *testing.T) {
-	urlStr, _ := newSelfSignedServer(t, func(w http.ResponseWriter, r *http.Request) {
+	urlStr, _ := newSelfSignedServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		t.Errorf("pin mismatch must stop before HTTP request")
-	})
+	}))
 	dir := t.TempDir()
 	n, err := New(Config{
 		GatewayURL: urlStr, GatewayPin: "sha256:" + strings.Repeat("00", 32),
