@@ -107,8 +107,14 @@ func init() {
 				return cerr
 			}
 			var out map[string]any
-			if err := c.Do("POST", "/v1/leases", body, &out); err != nil {
-				return err
+			var requestErr error
+			if env.Context != nil {
+				requestErr = c.DoContext(env.Context, "POST", "/v1/leases", body, &out)
+			} else {
+				requestErr = c.Do("POST", "/v1/leases", body, &out)
+			}
+			if requestErr != nil {
+				return requestErr
 			}
 			return printJSON(env, out)
 		},

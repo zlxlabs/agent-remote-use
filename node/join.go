@@ -238,6 +238,13 @@ func waitDesktopPermissions(d permissionWaitDeps) {
 				joinPrintf(d.out, "解析 %s 失败：%v；不再等待，可稍后运行 aru node doctor 查看授权状态。\n", path, err)
 				return
 			}
+			if f.Error != "" {
+				joinPrintf(d.out, "桌面授权检测失败：%s；不再等待，可稍后运行 aru node doctor 查看授权状态。\n", f.Error)
+				if !f.Ready {
+					joinPrintf(d.out, "%s。\n", PermissionDeniedHint)
+				}
+				return
+			}
 			if render := renderPermissionProgress(f); render != printed {
 				fmt.Fprint(d.out, render)
 				printed = render
@@ -283,9 +290,12 @@ func renderPermissionProgress(f permissionFile) string {
 		}
 		b.WriteString("\n")
 	}
-	if !permissionReady(f.Items) && f.GrantTarget != "" {
-		b.WriteString("请在「系统设置 → 隐私与安全性」的对应列表中打开 " + f.GrantTarget +
-			"（授权对象是 aru，不是 agent-desktop）\n")
+	if !permissionReady(f.Items) {
+		if f.GrantTarget != "" {
+			b.WriteString("请在「系统设置 → 隐私与安全性」的对应列表中打开 " + f.GrantTarget +
+				"（授权对象是 aru，不是 agent-desktop）\n")
+		}
+		b.WriteString(PermissionDeniedHint + "。\n")
 	}
 	return b.String()
 }
