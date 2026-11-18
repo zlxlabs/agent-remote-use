@@ -146,8 +146,8 @@ func TestInstallDarwinReplaceBootoutsThenBootstraps(t *testing.T) {
 	assertFileBytesAndPerm(t, plistPath, want, 0o644)
 }
 
-// 三平台幂等：已装定义内容相同时不写盘、不执行任何命令（darwin 连会话探测
-// 也不做）。改坏 changed 判定（内容相同也重写/重启），本测试变红。
+// 三平台幂等且 Restart=false：已装定义内容相同时不写盘、不执行任何命令
+// （darwin 连会话探测也不做）。改坏 changed 判定或默认行为，本测试变红。
 func TestInstallUnchangedRunsNothing(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -198,6 +198,7 @@ func TestInstallUnchangedRunsNothing(t *testing.T) {
 			}
 			runner := &recordingRunner{}
 			opts.Runner = runner
+			opts.Restart = false
 			res, err := InstallNodeService(opts)
 			if err != nil {
 				t.Fatal(err)
