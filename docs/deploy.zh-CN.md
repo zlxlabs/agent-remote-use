@@ -275,12 +275,13 @@ DATA="$HOME/Library/Application Support/aru/data" # 改成该节点现有数据�
 按提示粘贴邀请。join 会替换同名 `com.zlxlabs.aru-node` LaunchAgent；签名二进制路径
 不变，因此原授权继续有效。
 
-**仅能通过 SSH 操作时：** 不要直接在 SSH shell 运行 join。它可能已写入新配置和令牌，
-随后因 `service-install-requires-gui-session` 拒绝安装服务；此时旧令牌已吊销、旧服务
-会断线。改为准备 0600 邀请文件，再让一次性 LaunchAgent 在 GUI 域执行 join。该 launchd
-上下文的 PATH 很精简，须显式传 `--env-path`，例如
-`/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin`。若已在 SSH 下失败并消耗邀请，先重新运行
-`aru pair --replace <device>` 生成新邀请。
+`join` 会在兑换邀请前检查 macOS 服务安装所需的 Aqua 图形会话；若数据目录存在
+`agentdevice.json`，还会用节点将记录的 PATH 执行配置中 agentdevice 的 `<bin> --version`
+版本检查。任一预检失败，旧令牌仍有效，邀请也不会被消耗。**仅能通过 SSH 操作时：**
+不要直接在 SSH shell 运行 join；图形会话预检会在兑换前拒绝它。改为准备 0600 邀请文件，
+再让一次性 LaunchAgent 在 GUI 域执行 join。该 launchd 上下文的 PATH 很精简，须显式传
+`--env-path`，例如 `/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin`。若预检失败，修正
+会话或 agentdevice 的 PATH/版本后，继续使用同一邀请即可。
 
 ```sh
 umask 077
