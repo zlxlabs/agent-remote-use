@@ -122,10 +122,12 @@ identity_valid() {
 # Existing cert.pem must carry CA:FALSE + digitalSignature. Missing either
 # makes codesign report "no identity found" on macOS 27.
 cert_has_code_signing_extensions() {
-	local path=${1:-$CERT}
-	[[ -f $path ]] || return 1
+	# Not `path`: zsh ties lowercase path to PATH; localizing it would leave
+	# grep and every other external command missing inside this function.
+	local cert_path=${1:-$CERT}
+	[[ -f $cert_path ]] || return 1
 	local text
-	text=$(/usr/bin/openssl x509 -in "$path" -noout -text 2>/dev/null) || return 1
+	text=$(/usr/bin/openssl x509 -in "$cert_path" -noout -text 2>/dev/null) || return 1
 	grep -Eqi 'CA:[[:space:]]*FALSE' <<<"$text" || return 1
 	grep -Eqi 'Digital Signature' <<<"$text" || return 1
 	return 0
