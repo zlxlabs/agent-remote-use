@@ -206,53 +206,128 @@ aru admin device retoken --name mac1 > "$HOME/.config/aru/mac1-node.json"
 
 ## Mac 节点
 
-下载匹配架构的 `aru_<version>_darwin_<arch>`、`aru-node.zsh`、`aru-signing.zsh`、plist，以及上游 `agent-desktop`。
+下载匹配架构的 `aru_<version>_darwin_<arch>`、`aru-signing.zsh` 和上游 `agent-desktop`。
 
-**必须先签名后授权。** 已有的 ad-hoc 记录开关不生效；换路径或在隐私列表里删除旧项后再授权。升级只需再跑 `install`。真机验证：`aru-node` 与 `agent-desktop` 都换内容后，截图无需重新授权。
+**必须先签名后授权。** 已有的 ad-hoc 签名会让隐私授权开关失效。先运行 setup，再安装两个二进制；它们会放在 `$HOME/.aru-signing/bin/aru-node` 和同目录的 `agent-desktop`：
+
+```sh
+VERSION=<version>; ARCH=arm64 # Intel Mac 改为 amd64
+zsh aru-signing.zsh setup
+zsh aru-signing.zsh install "aru_${VERSION}_darwin_${ARCH}" /path/to/agent-desktop
+```
+
+在网关侧运行 `aru pair` 为新设备生成邀请并复制邀请串。在 Mac **图形桌面会话**的终端里运行签名目录中的程序，按提示粘贴邀请：
+
+```sh
+"$HOME/.aru-signing/bin/aru-node" join --allow-exec
+```
+
+按需增加 `--data-dir <路径>`、`--device-name <名称>`。`join` 从 stdin 读取邀请，从 `aru-node` 同目录定位 `agent-desktop`，写入含 `desktop_bin` 的 `node.json`，安装 `com.zlxlabs.aru-node` LaunchAgent，并直接启动 `aru-node node run --config <数据目录>/node.json`。join 输出会显示授权进度：节点握手后检查桌面权限、每项权限只请求一次、在 `permissions.json` 记录状态、提示拒绝状态，并在权限就绪后复查。使用 `--allow-exec` 时，Agent 令牌也必须授予 `exec`。
+
+必须用签名目录里的 aru-node 执行 join，因为服务指向的就是这个授权对象；路径和签名身份保持不变，升级重签后无需重新授权。
+
+### 旧方式：手工 LaunchAgent（无授权引导）
+
+此旧方式**不会启用 join 授权引导**，不推荐新装；已有节点请按[迁移步骤](#从手工-mac-节点迁移到-join)迁到 join。除 aru 外，还需下载 `aru-node.zsh`、`aru-signing.zsh`、`com.zlxlabs.aru-node.plist` 和 `agent-desktop`。
 
 ```sh
 VERSION=<version>; ARCH=arm64 # Intel Mac 改为 amd64
 DATA="$HOME/Library/Application Support/aru/data"
 mkdir -p "$DATA/bin" "$HOME/Library/LaunchAgents"
-zsh aru-signing.zsh setup   # 弹系统确认框，把证书信任为 codeSign
+zsh aru-signing.zsh setup
 zsh aru-signing.zsh install "aru_${VERSION}_darwin_${ARCH}" /path/to/agent-desktop
-ln -sf "$HOME/.aru-signing/bin/agent-desktop" "$DATA/bin/agent-desktop"  # 软链可以，TCC 看真实路径
+ln -sf "$HOME/.aru-signing/bin/agent-desktop" "$DATA/bin/agent-desktop"
 install -m 0755 aru-node.zsh "$HOME/Library/Application Support/aru/aru-node.zsh"
 install -m 0600 com.zlxlabs.aru-node.plist "$HOME/Library/LaunchAgents/com.zlxlabs.aru-node.plist"
 ```
 
-在 plist 中把 `__ARU_BIN__` 换成 `$HOME/.aru-signing/bin/aru-node`，把 `__ARU_ZSH_SCRIPT__`、`__ARU_GATEWAY__`、`__ARU_TOKEN__`、`__ARU_DEVICE__`、`__ARU_DATA_DIR__` 换成实际绝对路径、网关、节点令牌、设备名和 `$DATA`，并限制 plist 仅当前用户可读。当前登录用户的桌面会话加载 LaunchAgent：
+在 plist 中把 `__ARU_BIN__` 换成 `$HOME/.aru-signing/bin/aru-node`，把
+`__ARU_ZSH_SCRIPT__`、`__ARU_GATEWAY__`、`__ARU_TOKEN__`、`__ARU_DEVICE__`、
+`__ARU_DATA_DIR__` 换成实际值。限制 plist 仅当前用户可读，并在已登录的桌面会话
+bootstrap。LaunchAgent 必须启动 `aru-node.zsh`，由它 exec `aru node`；改变二进制路径或
+从隐私列表删除旧项后都要重新授权。此路径需要 wrapper 和下方的手工授权请求；不要从终端
+调用 `aru node request-permissions`，否则终端会成为 TCC responsible 进程。
 
 ```sh
 launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.zlxlabs.aru-node.plist"
 zsh aru-signing.zsh request   # 第一次弹辅助功能
-# 在系统设置里给 aru-node 授权后，再运行一次（第二次弹屏幕录制）
+# 在系统设置中给 aru-node 授权辅助功能和屏幕录制后，再请求一次
 zsh aru-signing.zsh request
 ```
 
-LaunchAgent 必须启动 `aru-node.zsh`，由脚本 `exec aru node`；`exec` 之后 TCC responsible 是 `aru-node`。不要从终端调用 `aru node request-permissions`，终端会变成 responsible。授权对象是 `aru-node` 本体（TCC responsible 进程），`agent-desktop` 作为其子进程沿用该授权。可在同一桌面登录会话运行顶层 `aru doctor` 辅助诊断；`aru node doctor` 仍可直接检查节点。SSH 下的权限检查结果不算。若需要执行命令，在 plist 的 `EnvironmentVariables` 增加 `ARU_ALLOW_EXEC`=`1`；默认关闭。
+TCC 授权对象是 `aru-node`，`agent-desktop` 作为子进程继承授权。在同一桌面登录会话
+运行 `aru doctor` 可辅助诊断（`aru node doctor` 也可用）；SSH 下检查权限不算。需要
+`exec` 时，在 plist 的 `EnvironmentVariables` 设置 `ARU_ALLOW_EXEC`=`1`；默认关闭。
+
+### 从手工 Mac 节点迁移到 join
+
+先在网关运行 `aru pair --replace <device>` 生成替换邀请。设备上不得有活跃租约、正在
+运行的调用或隔离资源；已有授权保持不变。保持 `aru pair` 等待并批准请求。在 Mac 图形
+会话的终端里，用签名二进制和原数据目录运行 join，以保留 `cua.json`、`ego`、
+`webbridge`、`agentdevice` 等配置：
+
+```sh
+DATA="$HOME/Library/Application Support/aru/data" # 改成该节点现有数据目录
+"$HOME/.aru-signing/bin/aru-node" join --allow-exec --data-dir "$DATA" --device-name "<existing-device>"
+```
+
+按提示粘贴邀请。join 会替换同名 `com.zlxlabs.aru-node` LaunchAgent；签名二进制路径
+不变，因此原授权继续有效。
+
+**仅能通过 SSH 操作时：** 不要直接在 SSH shell 运行 join。它可能已写入新配置和令牌，
+随后因 `service-install-requires-gui-session` 拒绝安装服务；此时旧令牌已吊销、旧服务
+会断线。改为准备 0600 邀请文件，再让一次性 LaunchAgent 在 GUI 域执行 join。若已在
+SSH 下失败并消耗邀请，先重新运行 `aru pair --replace <device>` 生成新邀请。
+
+```sh
+umask 077
+cat > "$HOME/.aru-join-invite" # 粘贴邀请后按 Ctrl-D
+chmod 0600 "$HOME/.aru-join-invite"
+```
+
+将以下最小 plist 保存为 `$HOME/Library/LaunchAgents/com.zlxlabs.aru-join-once.plist`。
+`StandardOutPath` 和 `StandardErrorPath` 中的 `$HOME` 要替换为绝对路径（launchd 不会展开）；
+zsh 命令字符串中的 `$HOME` 保留供运行时展开。把 `<existing-device>` 和数据目录换成原值。
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+  <key>Label</key><string>com.zlxlabs.aru-join-once</string>
+  <key>ProgramArguments</key><array>
+    <string>/bin/zsh</string><string>-c</string>
+    <string>exec "$HOME/.aru-signing/bin/aru-node" join --allow-exec --data-dir "$HOME/Library/Application Support/aru/data" --device-name "&lt;existing-device&gt;" &lt; "$HOME/.aru-join-invite"</string>
+  </array>
+  <key>RunAtLoad</key><true/>
+  <key>StandardOutPath</key><string>$HOME/.aru-join-once.out.log</string>
+  <key>StandardErrorPath</key><string>$HOME/.aru-join-once.err.log</string>
+</dict></plist>
+```
+
+在 GUI 域 bootstrap；从输出日志确认 join 完成后 bootout 并删除一次性文件：
+
+```sh
+launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.zlxlabs.aru-join-once.plist"
+# join 完成后：
+launchctl bootout "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.zlxlabs.aru-join-once.plist"
+rm -f "$HOME/Library/LaunchAgents/com.zlxlabs.aru-join-once.plist" "$HOME/.aru-join-invite"
+```
+
+**#268 临时处置：** join 生成的 LaunchAgent 不带用户 shell 的 PATH。依赖 Homebrew
+`node` 的上游 CLI（如 agentdevice 的 `agent-device`）会因找不到 `node` 以 rc=127 失败，
+导致节点启动即退出。在 plist 的 `EnvironmentVariables` 中加入含 `/opt/homebrew/bin` 的
+`PATH`（例如
+`/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin`），再对 `com.zlxlabs.aru-node`
+执行 `launchctl bootout` / `bootstrap` 重载。重新 join 会覆盖此改动；修复跟踪 #268。
 
 ### 免人工提权
 
-安装 `.pkg` 时，节点账户应属于 macOS `admin` 组；一次性配置 sudoers 免密。节点本身仍以已登录的普通用户运行，不要以 root 启动节点。在设备上打开 sudoers 独立配置文件：
-
-```sh
-sudo visudo -f /etc/sudoers.d/aru
-```
-
-写入以下行（将 `<user>` 替换为节点账户；可按需收窄到具体命令）：
+安装 `.pkg` 时，节点账户应属于 macOS `admin` 组；一次性配置 sudoers 免密。节点仍以已登录的普通用户运行，不要以 root 运行。执行 `sudo visudo -f /etc/sudoers.d/aru`，写入以下行（可按需收窄命令）：
 
 ```text
 <user> ALL=(ALL) NOPASSWD: ALL
 ```
 
-之后 Agent 可在 `exec` 调用中非交互安装：
-
-```sh
-sudo -n installer -pkg <pkg> -target /
-```
-
-若 `sudo -n` 失败，立即停止并报告节点未配置免密 sudo；不要尝试输入密码。这是以便利换安全，只用于自有设备。
+Agent 可用 `sudo -n installer -pkg <pkg> -target /` 非交互安装。若 `sudo -n` 失败，立即停止；不要尝试输入密码。这是以便利换安全，只用于自有设备。
 
 ## Windows 节点
 
@@ -358,7 +433,7 @@ npm --prefix "$HOME/.aru-agentdevice" install agent-device@0.21.37
 "$HOME/.aru-agentdevice/node_modules/.bin/agent-device" --version   # 交互终端下应逐字输出 0.21.37
 ```
 
-**LaunchAgent PATH 坑**：节点以 LaunchAgent 运行时，其 PATH 不保证包含 Node 所在目录（macOS launchd 默认只有 `/usr/bin:/bin:/usr/sbin:/sbin`）。`agent-device` 是 `#!/usr/bin/env node` 脚本，节点进程找不到 `node` 时版本闸直接失败。启用前必须在 LaunchAgent 进程树里实测（节点在线时经 `aru exec` 执行，即节点同款进程环境）：
+**LaunchAgent PATH 坑**：节点以 LaunchAgent 运行时，其 PATH 不保证包含 Node 所在目录（macOS launchd 默认只有 `/usr/bin:/bin:/usr/sbin:/sbin`）。`agent-device` 是 `#!/usr/bin/env node` 脚本，节点进程找不到 `node` 时版本闸直接失败。join 生成的 LaunchAgent 不带用户 shell 的 PATH；依赖 Homebrew `node` 的上游 CLI 可因找不到 `node` 以 rc=127 失败并导致节点启动即退出。临时在 `EnvironmentVariables` 加含 `/opt/homebrew/bin` 的 `PATH`，再对 `com.zlxlabs.aru-node` 执行 `launchctl bootout` / `bootstrap` 重载；重新 join 会覆盖此改动（#268）。启用前必须在 LaunchAgent 进程树里实测（节点在线时经 `aru exec` 执行，即节点同款进程环境）：
 
 ```sh
 aru exec --lease <租约> -- "$HOME/.aru-agentdevice/node_modules/.bin/agent-device" --version
@@ -601,10 +676,10 @@ printf '%s\n' \
 
 顺序：
 
-1. **先停服务。** 网关：`sudo systemctl stop aru-gateway.service`。Mac 节点：`launchctl bootout "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.zlxlabs.aru-node.plist"`。Windows 节点：`Stop-ScheduledTask -TaskName aru-node`，再按路径结束残留进程（不要按进程名全杀，避免误杀 Agent 侧 CLI）：`Get-Process aru -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq (Join-Path $env:USERPROFILE 'aru\aru.exe') } | Stop-Process -Force`。
+1. **先停服务。** 网关：`sudo systemctl stop aru-gateway.service`。Mac 节点（join 与手工安装共用 `com.zlxlabs.aru-node` 标签）：`launchctl bootout "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.zlxlabs.aru-node.plist"`。Windows 节点：`Stop-ScheduledTask -TaskName aru-node`，再按路径结束残留进程（不要按进程名全杀，避免误杀 Agent 侧 CLI）：`Get-Process aru -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq (Join-Path $env:USERPROFILE 'aru\aru.exe') } | Stop-Process -Force`。
 2. **再完整备份数据目录。** SQLite 处于 WAL 模式，不能在运行中复制。网关备份 `/var/lib/aru`；Mac 备份 `$HOME/Library/Application Support/aru/data`；Windows 备份 `%USERPROFILE%\aru\data`。确认文件存储有足够空间。
 3. **替换二进制。** 下载新 Release，校验所用资产的 SHA-256，原位替换单文件。Mac 再跑 `zsh aru-signing.zsh install <新aru> <新agent-desktop>`，用同一张本地证书覆盖 `$HOME/.aru-signing/bin/`，无需重新授权。
-4. **明确重启仍要跑的进程。** 网关：`sudo systemctl start aru-gateway.service`。Mac：`launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.zlxlabs.aru-node.plist"`，或对已加载的 LaunchAgent 用 `launchctl kickstart -k "gui/$(id -u)/com.zlxlabs.aru-node"`。Windows：`Start-ScheduledTask -TaskName aru-node`。
+4. **明确重启仍要跑的进程。** 网关：`sudo systemctl start aru-gateway.service`。Mac：join 与手工节点都 bootstrap 同一个 plist：`launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.zlxlabs.aru-node.plist"`；重签后用 `launchctl kickstart -k "gui/$(id -u)/com.zlxlabs.aru-node"` 强制重启。Windows：`Start-ScheduledTask -TaskName aru-node`。
 5. **核验。** `aru version` 确认三端是同一版本；`aru status` 确认设备在线。Mac 在 LaunchAgent 会话下运行顶层 `aru doctor`；`aru node doctor` 仍可直接检查节点。Windows 检查 SmartScreen 提示及节点状态。
 
 ### 回滚
