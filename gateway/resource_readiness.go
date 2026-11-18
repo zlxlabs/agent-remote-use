@@ -115,7 +115,7 @@ func (g *Gateway) clearToolUnavailable(device, resource string) error {
 }
 
 // applyResourceReadiness 只在 available 与 tool_unavailable 之间切换。
-func (g *Gateway) applyResourceReadiness(device, bootID string, items []proto.ResourceReadiness) {
+func (g *Gateway) applyResourceReadiness(device, bootID string, items []proto.ResourceReadiness) error {
 	for _, it := range items {
 		if it.Resource == "" {
 			continue
@@ -125,11 +125,16 @@ func (g *Gateway) applyResourceReadiness(device, bootID string, items []proto.Re
 			continue
 		}
 		if it.Ready {
-			_ = g.clearToolUnavailable(device, it.Resource)
+			if err := g.clearToolUnavailable(device, it.Resource); err != nil {
+				return err
+			}
 			continue
 		}
-		_ = g.writeToolUnavailable(device, it.Resource, it.Reason)
+		if err := g.writeToolUnavailable(device, it.Resource, it.Reason); err != nil {
+			return err
+		}
 	}
+	return nil
 }
 
 func (g *Gateway) applyReclaimResourceStates(msg proto.WSMessage, resources []string, failed map[string]struct{}) {

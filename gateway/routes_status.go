@@ -137,7 +137,7 @@ func handleStatus(g *Gateway, id *identity, w http.ResponseWriter, _ *http.Reque
 	writeJSON(w, http.StatusOK, map[string]any{"devices": list})
 }
 
-// statusStateRow 渲染一行资源状态。隔离行把触发租约写成 caused_by_lease /
+// statusStateRow 渲染一行资源状态。tool_unavailable 行展示资源就绪原因；隔离行把触发租约写成 caused_by_lease /
 // caused_by_holder（#236）：触发隔离的租约通常早已释放，裸 lease_id 会与
 // 被持有行同名，读者无法区分「还有人占着」与「历史租约留下的隔离」。
 // 被持有行（state=leased 等 holds 命中）的 lease_id / holder_label 不变。
@@ -162,6 +162,9 @@ func statusStateRow(s resourceStateRow, holds map[string]statusHolding, holderLa
 		// 隔离资源不再被持有（互斥不放行，触发租约已回收）；不合并 holds
 		// 字段，避免把 lease_id / holder_label 又加回隔离行。
 		return row
+	}
+	if s.State == lease.StateToolUnavail && s.Reason != "" {
+		row["reason"] = s.Reason
 	}
 	if h, ok := holds[s.Resource]; ok {
 		if h.LeaseID != "" {
