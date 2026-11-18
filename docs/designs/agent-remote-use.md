@@ -321,7 +321,7 @@ OIDC、Web 控制台、实时画面与人工接管、手机、网关高可用、
 5. **需要提权的安装（已解决）：** 支持 `.msi`、`.pkg`。Windows 节点账户加入管理员组但节点保持中完整性，部署时一次性设 `ConsentPromptBehaviorAdmin=0`，Agent 用 `Start-Process -Verb RunAs -Wait`；Mac 节点用户属于 `admin` 组并设置 sudoers `NOPASSWD`，Agent 用 `sudo -n installer -pkg <pkg> -target /`。系统授权和提权策略仍需部署时人工一次性配置，具体命令见部署文档。
 6. **Windows 上的 WebBridge：** skill 文档有 Windows 用法，需实测守护进程和扩展能否在虚拟机上稳定工作。不可用时，Windows 成功标准的浏览器部分降级，并另选适配器。
 7. **锁屏检测（已解决）：** 真机验证结论见「锁屏与在途输入（rc.8 / rc.9）」。WebBridge 的 `close_session` 已实测，结论见 E2。
-8. **开源时的 TLS：** 默认绑 tailnet IP，靠 WireGuard 加密。无 Tailscale 的用户需要反向代理，文档说明即可，还是内置？
+8. **开源时的 TLS（已决策，#238）：** 已内置，不依赖 Tailscale，无需反向代理。网关以 `--tls` 在数据目录 `tls/` 下生成并长期复用自签 ECDSA P-256 身份；pin 为证书公钥的 SHA-256（`aru gateway tls-pin` 查询，重启不变），客户端与节点以 `--gateway-pin` / `ARU_GATEWAY_PIN` 固定指纹，pin 即信任锚，不校验系统 CA 与主机名。默认部署路径（`aru up`）恒为 pinned HTTPS；迁移期可用 `gateway run --listen-tls` 让 HTTP 与 HTTPS 并存。反向代理只在需要域名与统一证书时作为可选项。
 9. **macOS 隐私授权弹窗：** 待测系统设置中的隐私开关（如辅助功能）能否由 `desktop:cua` 自动拨动；另待测 macOS 15+ 屏幕录制周期性重新确认弹窗能否用同样方式处置。只处理由当前任务触发的弹窗。
 10. **UAC 挂起时的设备状态：** 后续改进应让设备状态给出明确原因，区分 UAC 安全桌面上的挂起与普通锁屏。
 
