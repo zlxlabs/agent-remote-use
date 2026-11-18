@@ -22,6 +22,9 @@ import (
 func Main() {
 	args := unwrapHelperArgs(os.Args[1:])
 	fs := flag.NewFlagSet("fake-webbridge", flag.ExitOnError)
+	// --addr 与真实上游 CLI 对齐（docs/deploy.md：run --addr 127.0.0.1:{port}），
+	// 仅声明接受；监听端口仍由节点的 ARU_WEBBRIDGE_PORT 决定。
+	_ = fs.String("addr", "", "loopback bind address; listening port comes from ARU_WEBBRIDGE_PORT")
 	capture := fs.String("capture", "", "append received /command bodies here")
 	extensionState := fs.String("extension-state", "", "file containing the current extension connection state")
 	failAction := fs.String("fail-action", "", "action returning an ok:false response")
