@@ -84,7 +84,7 @@ func TestJoinSelfCheckNonWindowsSkipsSessionProbe(t *testing.T) {
 		if err := runJoinSelfChecks(joinSelfCheckDeps{
 			goos: goos, goarch: "amd64",
 			windowsBuild: func() uint32 { t.Fatalf("Windows build probe called on %s", goos); return 0 },
-			session: explode,
+			session:      explode,
 		}, nil); err != nil {
 			t.Fatalf("%s: err = %v", goos, err)
 		}
