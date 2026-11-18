@@ -1,0 +1,236 @@
+package node
+
+import (
+	"encoding/binary"
+	"encoding/xml"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"unicode/utf16"
+)
+
+// 从本机已安装的节点服务定义反解实际使用的 node.json 路径。join 是
+// producer：service.go 的三个生成器把 `--config <绝对路径>` 写进定义；
+// doctor（与后续的上游回环检查）是 consumer：本文件把同一个 --config 解出
+// 来。解析输入在测试里一律取生成器真实产出的字节，不手写形状。
+
+// ErrNodeServiceNotFound 表示本机没有已安装的节点服务定义（darwin plist /
+// linux unit 文件不存在；windows 按既有约定，schtasks 查询失败即视为未
+// 安装）。调用方据此回落默认数据目录；定义存在但坏的错误不在本哨兵链上，
+// 必须带定义路径上抛。
+var ErrNodeServiceNotFound = errors.New("node service definition not found")
+
+// ServiceLocator 收拢「从已安装服务定义定位 node.json」的外部依赖：平台、
+// 用户主目录与命令出口都可注入，测试不读真实 ~、不碰真实 schtasks。
+type ServiceLocator struct {
+	// Goos 平台分派；空用 runtime.GOOS。
+	Goos string
+	// HomeDir 是用户主目录（darwin plist 与 linux unit 路径的根）；空用
+	// os.UserHomeDir。
+	HomeDir string
+	// Runner 是外部命令出口（windows 读 schtasks /Query /XML）；nil 用 os/exec。
+	Runner CommandRunner
+}
+
+func (loc ServiceLocator) goos() string {
+	if loc.Goos != "" {
+		return loc.Goos
+	}
+	return runtime.GOOS
+}
+
+func (loc ServiceLocator) homeDir() (string, error) {
+	if loc.HomeDir != "" {
+		return loc.HomeDir, nil
+	}
+	return os.UserHomeDir()
+}
+
+func (loc ServiceLocator) runner() CommandRunner {
+	if loc.Runner != nil {
+		return loc.Runner
+	}
+	return execCommandRunner{}
+}
+
+// InstalledNodeConfigPath 从已安装节点服务定义解析实际使用的 node.json 绝对
+// 路径：darwin 读 LaunchAgent plist 的 ProgramArguments，linux 读 systemd
+// user unit 的 ExecStart，windows 经 `schtasks /Query /TN aru-node /XML` 读
+// 任务动作 Arguments（任务定义文件在数据目录里，反查数据目录是鸡生蛋，故
+// 读系统侧）。三种定义都是 join 写出的 `<aru> node run --config <abs>` 形状。
+//
+// 定义不存在返回 ErrNodeServiceNotFound（errors.Is 判别）；定义存在但解析
+// 不出 --config、或指向的文件不可读时返回带定义路径的错误，调用方不得静默
+// 回落默认目录。windows 的 schtasks 查询失败按定义不存在处理：与 doctor 的
+// 服务探测（Get-ScheduledTask 失败记未加载）同一约定；任务在册但定义损坏
+// 的失败仍走 fail fast。
+func InstalledNodeConfigPath(loc ServiceLocator) (string, error) {
+	goos := loc.goos()
+	var defPath string
+	var read func() ([]byte, error)
+	switch goos {
+	case "darwin":
+		home, err := loc.homeDir()
+		if err != nil {
+			return "", err
+		}
+		defPath = filepath.Join(home, "Library", "LaunchAgents", nodeServiceLabel+".plist")
+		read = func() ([]byte, error) { return os.ReadFile(defPath) }
+	case "linux":
+		home, err := loc.homeDir()
+		if err != nil {
+			return "", err
+		}
+		defPath = filepath.Join(home, ".config", "systemd", "user", nodeServiceName+".service")
+		read = func() ([]byte, error) { return os.ReadFile(defPath) }
+	case "windows":
+		runner := loc.runner()
+		defPath = "scheduled task " + nodeServiceName
+		out, err := runner.Run("schtasks", "/Query", "/TN", nodeServiceName, "/XML")
+		if err != nil {
+			return "", fmt.Errorf("%w: scheduled task %s (%s)", ErrNodeServiceNotFound, nodeServiceName,
+				strings.Join([]string{"schtasks", "/Query", "/TN", nodeServiceName, "/XML"}, " "))
+		}
+		read = func() ([]byte, error) { return out, nil }
+	default:
+		return "", fmt.Errorf("unsupported platform %s", goos)
+	}
+	def, err := read()
+	if err != nil {
+		if os.IsNotExist(err) {
+			return "", fmt.Errorf("%w: %s", ErrNodeServiceNotFound, defPath)
+		}
+		return "", fmt.Errorf("node service definition %s is not readable: %w", defPath, err)
+	}
+	cfgPath, err := parseNodeServiceConfigPath(goos, def)
+	if err != nil {
+		return "", fmt.Errorf("node service definition %s: %w", defPath, err)
+	}
+	if _, err := os.ReadFile(cfgPath); err != nil {
+		return "", fmt.Errorf("node service definition %s points to an unreadable config %s: %w",
+			defPath, cfgPath, err)
+	}
+	return cfgPath, nil
+}
+
+// parseNodeServiceConfigPath 按平台从定义字节解析 --config 的值；三个解析器
+// 都只认生成器写出的形状，其余形状一律报错（fail fast，不猜测）。
+func parseNodeServiceConfigPath(goos string, def []byte) (string, error) {
+	switch goos {
+	case "darwin":
+		return parseLaunchAgentConfigPath(def)
+	case "windows":
+		return parseWindowsTaskConfigPath(def)
+	default:
+		return parseSystemdUnitConfigPath(def)
+	}
+}
+
+// plistNode 是 plist dict 的平铺节点：key/value 是同级兄弟元素，「key 的
+// 下一个节点是值」即 plist 语义；array 节点的直接 string 子元素收进 Strings。
+type plistNode struct {
+	XMLName xml.Name
+	Text    string   `xml:",chardata"`
+	Strings []string `xml:"string"`
+}
+
+type launchAgentDoc struct {
+	Dict struct {
+		Nodes []plistNode `xml:",any"`
+	} `xml:"dict"`
+}
+
+// parseLaunchAgentConfigPath 从 LaunchAgent plist 的 ProgramArguments 取
+// --config 的下一个元素；xml.Unmarshal 同时完成 &amp; 等实体的反转义。
+func parseLaunchAgentConfigPath(def []byte) (string, error) {
+	var doc launchAgentDoc
+	if err := xml.Unmarshal(def, &doc); err != nil {
+		return "", fmt.Errorf("launch agent plist is not valid xml: %w", err)
+	}
+	nodes := doc.Dict.Nodes
+	for i, n := range nodes {
+		if n.XMLName.Local != "key" || n.Text != "ProgramArguments" {
+			continue
+		}
+		if i+1 >= len(nodes) || nodes[i+1].XMLName.Local != "array" {
+			return "", errors.New("plist has no array value after key ProgramArguments")
+		}
+		args := nodes[i+1].Strings
+		for j, a := range args {
+			if a != "--config" {
+				continue
+			}
+			if j+1 >= len(args) {
+				return "", errors.New("plist ProgramArguments has no value after --config")
+			}
+			return args[j+1], nil
+		}
+		return "", errors.New("plist ProgramArguments has no --config argument")
+	}
+	return "", errors.New("plist has no ProgramArguments key")
+}
+
+// parseConfigArgFromAction 取 `--config "<路径>"` 中双引号包裹的值；
+// SystemdUnit 与 WindowsTaskXML 生成器都保证这个形状，缺失或未闭合按坏
+// 定义报错。
+func parseConfigArgFromAction(action string) (string, error) {
+	const marker = `--config "`
+	idx := strings.Index(action, marker)
+	if idx < 0 {
+		return "", fmt.Errorf("service action %q has no %s<absolute path>\"", action, marker)
+	}
+	rest := action[idx+len(marker):]
+	end := strings.IndexByte(rest, '"')
+	if end < 0 {
+		return "", fmt.Errorf("service action %q has an unterminated --config value", action)
+	}
+	return rest[:end], nil
+}
+
+func parseSystemdUnitConfigPath(def []byte) (string, error) {
+	for _, line := range strings.Split(string(def), "\n") {
+		if rest, ok := strings.CutPrefix(line, "ExecStart="); ok {
+			return parseConfigArgFromAction(rest)
+		}
+	}
+	return "", errors.New("unit has no ExecStart line")
+}
+
+type windowsTaskDoc struct {
+	Arguments string `xml:"Actions>Exec>Arguments"`
+}
+
+// parseWindowsTaskConfigPath 从计划任务定义取 Exec 动作 Arguments 里的
+// --config 值；Arguments 在 XML 元素文本里，引号原样保留、实体经 Unmarshal
+// 反转义（与 WindowsTaskXML 的转义互为逆操作）。
+func parseWindowsTaskConfigPath(def []byte) (string, error) {
+	var doc windowsTaskDoc
+	if err := xml.Unmarshal(decodeWindowsTaskXMLText(def), &doc); err != nil {
+		return "", fmt.Errorf("task xml is not valid: %w", err)
+	}
+	if doc.Arguments == "" {
+		return "", errors.New("task xml has no Exec action arguments")
+	}
+	return parseConfigArgFromAction(doc.Arguments)
+}
+
+// decodeWindowsTaskXMLText 把定义字节解回可被 xml.Unmarshal 直接消费的
+// UTF-8 文本：schtasks /Query /XML 的输出与本仓生成器写出的任务文件都带
+// UTF-16LE BOM，先解 UTF-16，再把声明行改成与实际字节一致的 UTF-8（其余
+// 内容逐字保留）。无 BOM 的输入按已是 UTF-8 处理；两条 producer 都不产出
+// UTF-16BE，故不认 BE BOM。
+func decodeWindowsTaskXMLText(def []byte) []byte {
+	if len(def) < 2 || def[0] != 0xff || def[1] != 0xfe {
+		return def
+	}
+	units := make([]uint16, (len(def)-2)/2)
+	for i := range units {
+		units[i] = binary.LittleEndian.Uint16(def[2+2*i:])
+	}
+	text := strings.Replace(string(utf16.Decode(units)),
+		`encoding="UTF-16"`, `encoding="UTF-8"`, 1)
+	return []byte(text)
+}

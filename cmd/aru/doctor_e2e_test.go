@@ -6,9 +6,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/zlxlabs/agent-remote-use/node"
 )
 
 // writeDoctorE2EFakeDesktop 写一个与真实上游同形状的假 agent-desktop：
@@ -259,5 +262,68 @@ func TestDoctorE2EDeviceTestReleasesLeaseOnCallFailure(t *testing.T) {
 		// 「申请成功后失败必归还」的时序由 doctor_test.go 注入 hooks 锁死。
 	default:
 		t.Fatalf("unexpected stage=%q\n%s", rep.Test.Stage, out)
+	}
+}
+
+// TestDoctorE2ECustomConfigFromInstalledService 锁 #266 的端到端行为：join
+// 用 --data-dir 装出自定义目录的 node.json 时，服务定义（生成器真实字节落
+// 盘）指向它，doctor 必须读到它并给出 node 角色，不再输出「本机没有控制端
+// config.json，也没有节点 node.json」。默认数据目录刻意留空，node.json 只
+// 存在于自定义目录，唯一可见途径就是服务定义里的 --config。
+func TestDoctorE2ECustomConfigFromInstalledService(t *testing.T) {
+	home := t.TempDir()
+	xdgData := t.TempDir()
+	nodeDir := filepath.Join(t.TempDir(), "aru node custom")
+	if err := node.WriteNodeConfig(nodeDir, node.NodeConfigFile{
+		Gateway:    "https://10.7.0.1:8443",
+		GatewayPin: "sha256:" + strings.Repeat("ef", 32),
+		Device:     "mac1",
+	}, "aru-node-secret-token"); err != nil {
+		t.Fatal(err)
+	}
+	cfgPath := filepath.Join(nodeDir, node.NodeConfigFilename)
+	spec := node.ServiceSpec{ArUPath: aruBin, ConfigPath: cfgPath, DataDir: nodeDir}
+	var def []byte
+	var defPath string
+	var err error
+	switch runtime.GOOS {
+	case "darwin":
+		defPath = filepath.Join(home, "Library", "LaunchAgents", "com.zlxlabs.aru-node.plist")
+		def, err = node.LaunchAgentPlist(spec)
+	case "linux":
+		defPath = filepath.Join(home, ".config", "systemd", "user", "aru-node.service")
+		def, err = node.SystemdUnit(spec)
+	default:
+		t.Skip("windows 任务定义在任务计划程序里，非 windows 宿主无法落盘；解析已由 node 包单测覆盖")
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(defPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(defPath, def, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(aruBin, "doctor", "--json")
+	cmd.Env = append(os.Environ(),
+		"HOME="+home, "XDG_CONFIG_HOME="+t.TempDir(), "XDG_DATA_HOME="+xdgData)
+	out, _ := cmd.CombinedOutput()
+	rep := parseDoctorE2EReport(t, out)
+	found := false
+	for _, r := range rep.Roles {
+		if r == "node" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("roles=%v, want node; output:\n%s", rep.Roles, out)
+	}
+	if strings.Contains(string(out), "本机没有控制端 config.json") {
+		t.Fatalf("onboarding hint must be gone; output:\n%s", out)
+	}
+	// node-service 检查的下一步命令带解析出的配置路径，证明走的是自定义目录。
+	if !strings.Contains(string(out), cfgPath) {
+		t.Fatalf("resolved config path %q must appear in report; output:\n%s", cfgPath, out)
 	}
 }
