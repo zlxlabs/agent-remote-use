@@ -28,7 +28,7 @@ func ReconcileLocal(dataDir, agentTokenPath string, listen, addrs []string) (str
 	if err := os.Chmod(dataDir, 0o700); err != nil {
 		return "", err
 	}
-	g, err := Open(dataDir, lease.SystemClock{})
+	g, err := openStore(dataDir, lease.SystemClock{})
 	if err != nil {
 		return "", err
 	}
@@ -138,7 +138,7 @@ func writeListenFile(dataDir string, listen, addrs []string) error {
 // LocalAgentTokenID returns the id for an active agent token without exposing
 // token table details to the command package.
 func LocalAgentTokenID(dataDir, plain string) (string, error) {
-	g, err := Open(dataDir, lease.SystemClock{})
+	g, err := openStore(dataDir, lease.SystemClock{})
 	if err != nil {
 		return "", err
 	}
