@@ -130,7 +130,8 @@ func callTimeoutFromEnv() (time.Duration, error) {
 	return 60 * time.Second, nil
 }
 
-func Open(dataDir string, clock lease.Clock) (*Gateway, error) {
+// openStore 打开网关存储并执行迁移，不执行服务进程启动恢复或启动后台任务。
+func openStore(dataDir string, clock lease.Clock) (*Gateway, error) {
 	if dataDir == "" {
 		return nil, proto.NewError(proto.BAD_REQUEST, "data-dir required")
 	}
@@ -175,9 +176,18 @@ func Open(dataDir string, clock lease.Clock) (*Gateway, error) {
 		alertURL:         alertURL,
 		alerted:          make(map[alertKey]alertedResource),
 	}
+	return g, nil
+}
+
+// Open 准备网关服务进程；CLI 只打开存储时必须使用 openStore。
+func Open(dataDir string, clock lease.Clock) (*Gateway, error) {
+	g, err := openStore(dataDir, clock)
+	if err != nil {
+		return nil, err
+	}
 	// 审计密钥必须在服务可用前就绪（第一个调用就可能打码 secret）。
 	if err := g.ensureAuditKey(); err != nil {
-		_ = db.Close()
+		_ = g.db.Close()
 		return nil, err
 	}
 	// 停机顺延必须在服务可用前完成；心跳与过期清扫随后启动。
@@ -205,7 +215,7 @@ func (g *Gateway) Handler() http.Handler {
 }
 
 func Init(dataDir string) (string, error) {
-	g, err := Open(dataDir, lease.SystemClock{})
+	g, err := openStore(dataDir, lease.SystemClock{})
 	if err != nil {
 		return "", err
 	}
