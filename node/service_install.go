@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -53,6 +54,10 @@ type ServiceInstallOptions struct {
 	ArUPath    string
 	ConfigPath string
 	DataDir    string
+	// User 是 windows 计划任务的登录触发账户（DOMAIN\user 形式）；空且
+	// 目标平台是 windows 时在安装入口取当前账户，取不到报错不回退（#249）。
+	// darwin/linux 流程不读。
+	User string
 	// Runner 是外部命令出口；nil 用 os/exec。
 	Runner CommandRunner
 	// Goos 平台分派；空用 runtime.GOOS。
@@ -70,6 +75,17 @@ type ServiceInstallOptions struct {
 
 // platformSessionKind 由各平台文件在 init 里赋值。
 var platformSessionKind func(CommandRunner) error
+
+// currentUser 返回当前账户（Windows 上是 DOMAIN\user 形式，os/user 文档
+// 写明）。包级变量与 platformSessionKind 同款：Linux CI 上无法自然复现
+// 「取不到」，注入失败锁 fail-loud 不回退（#249）。
+var currentUser = func() (string, error) {
+	u, err := user.Current()
+	if err != nil {
+		return "", err
+	}
+	return u.Username, nil
+}
 
 // InstallNodeService 按平台安装常驻服务；幂等语义见文件头注释。
 func InstallNodeService(opts ServiceInstallOptions) (*ServiceInstallResult, error) {
@@ -102,7 +118,7 @@ func (opts ServiceInstallOptions) homeDir() (string, error) {
 }
 
 func (opts ServiceInstallOptions) spec() ServiceSpec {
-	return ServiceSpec{ArUPath: opts.ArUPath, ConfigPath: opts.ConfigPath, DataDir: opts.DataDir}
+	return ServiceSpec{ArUPath: opts.ArUPath, ConfigPath: opts.ConfigPath, DataDir: opts.DataDir, User: opts.User}
 }
 
 // validateDataDirHost 校验数据目录（安装流程真正建目录、写文件的宿主落点）
@@ -267,6 +283,13 @@ func installNodeServiceDarwin(opts ServiceInstallOptions) (*ServiceInstallResult
 // 实测（#81）：End 会连同 cmd /c 的子进程一起结束，不留孤儿双实例；对
 // 「未运行」的任务返回 0，所以首装也无副作用。任何一步失败直接上抛，不重试。
 func installNodeServiceWindows(opts ServiceInstallOptions) (*ServiceInstallResult, error) {
+	if opts.User == "" {
+		account, err := currentUser()
+		if err != nil {
+			return nil, fmt.Errorf("windows service install requires the current account: %w", err)
+		}
+		opts.User = account
+	}
 	if err := validateSpec("windows", opts.spec()); err != nil {
 		return nil, err
 	}
