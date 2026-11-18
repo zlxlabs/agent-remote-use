@@ -22,7 +22,9 @@ func TestJoinSelfCheckWindowsNonInteractiveRejects(t *testing.T) {
 		{"probe error", func() (sessionState, error) { return sessionState{}, errors.New("wts query failed") }},
 	}
 	for _, tc := range cases {
-		err := runJoinSelfChecks(joinSelfCheckDeps{goos: "windows", goarch: "amd64", session: tc.session}, nil)
+		err := runJoinSelfChecks(joinSelfCheckDeps{
+			goos: "windows", goarch: "amd64", windowsBuild: func() uint32 { return 17763 }, session: tc.session,
+		}, nil)
 		if err == nil || !strings.Contains(err.Error(), "join-requires-interactive-session") {
 			t.Fatalf("%s: err = %v, want join-requires-interactive-session", tc.name, err)
 		}
@@ -32,14 +34,42 @@ func TestJoinSelfCheckWindowsNonInteractiveRejects(t *testing.T) {
 // TestJoinSelfCheckWindowsInteractivePasses 交互会话通过且无输出。
 func TestJoinSelfCheckWindowsInteractivePasses(t *testing.T) {
 	var out strings.Builder
-	err := runJoinSelfChecks(joinSelfCheckDeps{goos: "windows", goarch: "amd64", session: func() (sessionState, error) {
-		return sessionState{ID: 3, Interactive: true}, nil
-	}}, &out)
+	err := runJoinSelfChecks(joinSelfCheckDeps{
+		goos: "windows", goarch: "amd64", windowsBuild: func() uint32 { return 17763 },
+		session: func() (sessionState, error) { return sessionState{ID: 3, Interactive: true}, nil },
+	}, &out)
 	if err != nil {
 		t.Fatalf("err = %v", err)
 	}
 	if out.Len() != 0 {
 		t.Fatalf("interactive windows should print nothing, got %q", out.String())
+	}
+}
+
+// TestJoinSelfCheckWindowsBuildMinimum Windows 10 1809 的 build 号是最低边界：
+// 17134 fail fast，17763 通过。改坏比较方向或边界值，本测试变红。
+func TestJoinSelfCheckWindowsBuildMinimum(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		build   uint32
+		wantErr bool
+	}{
+		{name: "below minimum", build: 17134, wantErr: true},
+		{name: "minimum", build: 17763},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := runJoinSelfChecks(joinSelfCheckDeps{
+				goos: "windows", goarch: "amd64", windowsBuild: func() uint32 { return tc.build },
+				session: func() (sessionState, error) { return sessionState{ID: 3, Interactive: true}, nil },
+			}, nil)
+			if tc.wantErr {
+				if err == nil || !strings.Contains(err.Error(), "Windows 10 1809 or higher") {
+					t.Fatalf("err = %v, want minimum-Windows-build error", err)
+				}
+			} else if err != nil {
+				t.Fatalf("build %d should pass: %v", tc.build, err)
+			}
+		})
 	}
 }
 
@@ -51,7 +81,11 @@ func TestJoinSelfCheckNonWindowsSkipsSessionProbe(t *testing.T) {
 		return sessionState{}, errors.New("probe must not be called")
 	}
 	for _, goos := range []string{"darwin", "linux"} {
-		if err := runJoinSelfChecks(joinSelfCheckDeps{goos: goos, goarch: "amd64", session: explode}, nil); err != nil {
+		if err := runJoinSelfChecks(joinSelfCheckDeps{
+			goos: goos, goarch: "amd64",
+			windowsBuild: func() uint32 { t.Fatalf("Windows build probe called on %s", goos); return 0 },
+			session:      explode,
+		}, nil); err != nil {
 			t.Fatalf("%s: err = %v", goos, err)
 		}
 	}
@@ -61,9 +95,10 @@ func TestJoinSelfCheckNonWindowsSkipsSessionProbe(t *testing.T) {
 // 继续。改坏提示内容或重复打印，本测试变红。
 func TestJoinSelfCheckWindowsARM64WarnsOnce(t *testing.T) {
 	var out strings.Builder
-	err := runJoinSelfChecks(joinSelfCheckDeps{goos: "windows", goarch: "arm64", session: func() (sessionState, error) {
-		return sessionState{ID: 2, Interactive: true}, nil
-	}}, &out)
+	err := runJoinSelfChecks(joinSelfCheckDeps{
+		goos: "windows", goarch: "arm64", windowsBuild: func() uint32 { return 17763 },
+		session: func() (sessionState, error) { return sessionState{ID: 2, Interactive: true}, nil },
+	}, &out)
 	if err != nil {
 		t.Fatalf("arm64 warning must not fail join: %v", err)
 	}
@@ -83,9 +118,10 @@ func TestJoinNonInteractiveSessionFailsBeforeRedeem(t *testing.T) {
 		Addrs: []string{urlStr}, Pin: pin, PairingID: "p_s0", Secret: "s_s0",
 		DeviceName: "s0-dev", Offered: []string{"echo"}, DataDir: dir,
 		PollInterval: time.Millisecond, PollDeadline: time.Second,
-		SelfCheckDeps: &joinSelfCheckDeps{goos: "windows", goarch: "amd64", session: func() (sessionState, error) {
-			return sessionState{ID: 0, Interactive: false}, nil
-		}},
+		SelfCheckDeps: &joinSelfCheckDeps{
+			goos: "windows", goarch: "amd64", windowsBuild: func() uint32 { return 17763 },
+			session: func() (sessionState, error) { return sessionState{ID: 0, Interactive: false}, nil },
+		},
 	})
 	if err == nil || !strings.Contains(err.Error(), "join-requires-interactive-session") {
 		t.Fatalf("err = %v, want join-requires-interactive-session", err)
@@ -110,9 +146,10 @@ func TestJoinWindowsARM64WarnsButContinues(t *testing.T) {
 		DeviceName: "arm-dev", Offered: []string{"echo"}, DataDir: dir,
 		PollInterval: time.Millisecond, PollDeadline: time.Second,
 		Out: &out, NoService: true,
-		SelfCheckDeps: &joinSelfCheckDeps{goos: "windows", goarch: "arm64", session: func() (sessionState, error) {
-			return sessionState{ID: 1, Interactive: true}, nil
-		}},
+		SelfCheckDeps: &joinSelfCheckDeps{
+			goos: "windows", goarch: "arm64", windowsBuild: func() uint32 { return 17763 },
+			session: func() (sessionState, error) { return sessionState{ID: 1, Interactive: true}, nil },
+		},
 	})
 	if err != nil {
 		t.Fatal(err)

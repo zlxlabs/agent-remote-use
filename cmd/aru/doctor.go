@@ -498,9 +498,18 @@ func checkNodePermissions(deps doctorDeps, dataDir string) doctorCheck {
 		items = append(items, k+"="+v)
 	}
 	slices.Sort(items)
+	if f.Error != "" {
+		detail := "桌面授权检测失败：" + f.Error
+		if !f.Ready {
+			detail += "；" + node.PermissionDeniedHint
+		}
+		return doctorCheck{Status: "fail", Name: "node-permissions", Detail: detail,
+			Next: "aru node request-permissions"}
+	}
 	if !f.Ready {
 		return doctorCheck{Status: "fail", Name: "node-permissions",
-			Detail: "桌面授权未就绪：" + strings.Join(items, " "), Next: "aru node request-permissions"}
+			Detail: "桌面授权未就绪：" + strings.Join(items, " ") + "；" + node.PermissionDeniedHint,
+			Next:   "aru node request-permissions"}
 	}
 	return doctorCheck{Status: "ok", Name: "node-permissions",
 		Detail: "桌面授权已就绪：" + strings.Join(items, " ")}

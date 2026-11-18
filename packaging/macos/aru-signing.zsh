@@ -119,6 +119,23 @@ identity_valid() {
 	return 0
 }
 
+identity_probe() {
+	local identity=$1
+	(
+		local probe_dir
+		probe_dir=$(mktemp -d) || exit 1
+		trap 'rm -rf "$probe_dir"' EXIT
+		cp /usr/bin/true "$probe_dir/probe" || exit 1
+		codesign --force --sign "$identity" --keychain "$KEYCHAIN" "$probe_dir/probe" || exit 1
+		codesign --verify "$probe_dir/probe"
+	)
+}
+
+report_identity_probe_failure() {
+	print -u2 "error: signing identity unusable: codesign probe failed"
+	print -u2 "fix: remove $SIGN_DIR and run setup again to create a usable signing identity"
+}
+
 # Existing cert.pem must carry CA:FALSE + digitalSignature. Missing either
 # makes codesign report "no identity found" on macOS 27.
 cert_has_code_signing_extensions() {
@@ -178,7 +195,23 @@ EOF
 		security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$pass" "$KEYCHAIN"
 	fi
 	if ! identity_valid; then
+		local manager
+		if [[ -n ${SSH_CONNECTION:-} || -n ${SSH_TTY:-} ]]; then
+			print -u2 "error: setup needs the desktop session (not SSH); run it from Terminal on the Mac"
+			exit 1
+		fi
+		manager=$(launchctl managername)
+		if [[ $manager != Aqua ]]; then
+			print -u2 "error: setup needs the desktop session (not SSH); run it from Terminal on the Mac"
+			exit 1
+		fi
 		security add-trusted-cert -r trustRoot -p codeSign "$CERT"
+	fi
+	local hash
+	hash=$(identity_hash)
+	if ! identity_probe "$hash"; then
+		report_identity_probe_failure
+		exit 1
 	fi
 }
 
@@ -195,11 +228,15 @@ cmd_install() {
 	security unlock-keychain -p "$(<"$PASSFILE")" "$KEYCHAIN"
 	security list-keychains -d user -s "$KEYCHAIN" "${ORIG_KEYCHAINS[@]}"
 	hash=$(identity_hash)
+	if ! identity_probe "$hash"; then
+		report_identity_probe_failure
+		exit 1
+	fi
 	cp "$aru_src" "${BIN_DIR}/aru-node.new"
 	cp "$desktop_src" "${BIN_DIR}/agent-desktop.new"
 	chmod 0755 "${BIN_DIR}/aru-node.new" "${BIN_DIR}/agent-desktop.new"
-	codesign --force --sign "$hash" --identifier "$ARU_ID" --timestamp=none "${BIN_DIR}/aru-node.new"
-	codesign --force --sign "$hash" --identifier "$DESKTOP_ID" --timestamp=none "${BIN_DIR}/agent-desktop.new"
+	codesign --force --sign "$hash" --keychain "$KEYCHAIN" --identifier "$ARU_ID" --timestamp=none "${BIN_DIR}/aru-node.new"
+	codesign --force --sign "$hash" --keychain "$KEYCHAIN" --identifier "$DESKTOP_ID" --timestamp=none "${BIN_DIR}/agent-desktop.new"
 	mv "${BIN_DIR}/aru-node.new" "${BIN_DIR}/aru-node"
 	mv "${BIN_DIR}/agent-desktop.new" "${BIN_DIR}/agent-desktop"
 }

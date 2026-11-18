@@ -86,6 +86,10 @@ type Node struct {
 	resultsMu sync.Mutex
 	results   map[string]*cachedResult
 
+	permissionGuideMu           sync.Mutex
+	permissionGuideRequestOnce  sync.Once
+	permissionGuideStartRequest func(context.Context)
+
 	httpClient   *http.Client
 	fetchTimeout time.Duration
 	fetchBuf     int
@@ -131,6 +135,7 @@ func New(cfg Config) (*Node, error) {
 		adapterEventNotify: make(chan struct{}, 1),
 		readinessStates:    make(map[string]resourceReadinessState),
 	}
+	n.permissionGuideStartRequest = n.maybeRequestPermissionGuide
 	if n.version == "" {
 		n.version = proto.ProtocolVersion
 	}
@@ -176,7 +181,7 @@ func (n *Node) Run(ctx context.Context) (runErr error) {
 		return err
 	}
 	defer func() { runErr = errors.Join(runErr, n.closeAdapters()) }()
-	// Mac 授权引导（#144 M2c）：每个进程至多一次，与会话重连无关。
+	// Mac 授权纯观察可在启动时开始；请求与设置页推迟到首次 hello_ok。
 	n.maybeStartPermissionGuide(ctx)
 	for {
 		if err := ctx.Err(); err != nil {
@@ -230,6 +235,7 @@ func (n *Node) session(ctx context.Context) error {
 	}
 	switch reply.Type {
 	case "hello_ok":
+		n.permissionGuideRequestOnce.Do(func() { n.permissionGuideStartRequest(ctx) })
 		n.resetLeases()
 		write := func(msg proto.WSMessage) error {
 			writeMu.Lock()
