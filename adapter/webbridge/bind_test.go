@@ -23,15 +23,15 @@ func TestCheckLoopbackBindingUsesOnlyExplicitNodeAddress(t *testing.T) {
 		{name: "malformed address", args: []string{"--addr", "127.0.0.1"}, wantErr: "upstream_bind_address_unavailable"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			err := checkLoopbackBinding(tc.args)
+			err := CheckLoopbackBinding(tc.args)
 			if tc.wantErr == "" {
 				if err != nil {
-					t.Fatalf("checkLoopbackBinding(%q)=%v, want success", tc.args, err)
+					t.Fatalf("CheckLoopbackBinding(%q)=%v, want success", tc.args, err)
 				}
 				return
 			}
 			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
-				t.Fatalf("checkLoopbackBinding(%q)=%v, want error containing %q", tc.args, err, tc.wantErr)
+				t.Fatalf("CheckLoopbackBinding(%q)=%v, want error containing %q", tc.args, err, tc.wantErr)
 			}
 			if strings.Contains(err.Error(), "10.0.0.2") || strings.Contains(err.Error(), "0.0.0.0") {
 				t.Fatalf("binding error leaked full address: %v", err)

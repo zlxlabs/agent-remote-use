@@ -256,7 +256,7 @@ func (a *Adapter) Start() error {
 }
 
 func (a *Adapter) startProcess() error {
-	if err := checkLoopbackBinding(a.cfg.Profile.Args); err != nil {
+	if err := CheckLoopbackBinding(a.cfg.Profile.Args); err != nil {
 		return err
 	}
 	port := a.cfg.Profile.Port
@@ -657,7 +657,7 @@ func truncateUpstreamMessage(message string) string {
 }
 
 func (a *Adapter) Health() error {
-	if err := checkLoopbackBinding(a.cfg.Profile.Args); err != nil {
+	if err := CheckLoopbackBinding(a.cfg.Profile.Args); err != nil {
 		return err
 	}
 	if err := a.Start(); err != nil {
