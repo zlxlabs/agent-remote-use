@@ -24,6 +24,10 @@ type ServiceSpec struct {
 	ArUPath    string
 	ConfigPath string
 	DataDir    string
+	// User 是登录触发器绑定的 Windows 账户（DOMAIN\user 形式）：不带
+	// UserId 的 LogonTrigger 是「任何用户登录」触发器，只允许管理员创建
+	// （#249）。只有 WindowsTaskXML 读它，darwin/linux 生成器不读。
+	User string
 }
 
 const (
@@ -46,7 +50,9 @@ func nodeLogPaths(goos, dataDir string) (outLog, errLog string) {
 }
 
 // validateSpec 校验定义内容里的路径（ArUPath/ConfigPath）非空且符合目标
-// 平台语义的绝对路径。DataDir 的落点由安装流程用宿主语义另行校验。
+// 平台语义的绝对路径；windows 另要求 User 非空——缺 UserId 的 LogonTrigger
+// 是「任何用户登录」触发器（#249），宁可拒绝也不生成。DataDir 的落点由
+// 安装流程用宿主语义另行校验。
 func validateSpec(goos string, spec ServiceSpec) error {
 	fields := []struct{ name, value string }{
 		{"aru path", spec.ArUPath},
@@ -57,6 +63,9 @@ func validateSpec(goos string, spec ServiceSpec) error {
 		if f.value == "" {
 			return fmt.Errorf("service definition requires a non-empty %s", f.name)
 		}
+	}
+	if goos == "windows" && spec.User == "" {
+		return fmt.Errorf("service definition requires a non-empty windows logon user")
 	}
 	for _, f := range []struct{ name, value string }{
 		{"aru path", spec.ArUPath},
@@ -133,7 +142,8 @@ func LaunchAgentPlist(spec ServiceSpec) ([]byte, error) {
 // 程序的 RestartOnFailure 对动作自行退出无效（#81 真机实测），所以不用它。
 // MultipleInstancesPolicy=IgnoreNew 保证动作长时间运行时不因重复触发起
 // 第二个实例。InteractiveToken（交互会话运行，非 SYSTEM）；ExecutionTimeLimit
-// PT0S 取消默认 72 小时上限（节点是常驻进程）。
+// PT0S 取消默认 72 小时上限（节点是常驻进程）。LogonTrigger 的 UserId 绑定
+// spec.User：不带 UserId 是「任何用户登录」触发器，普通账户无权创建（#249）。
 //
 // stdout/stderr 经 cmd /c 包装重定向到数据目录日志：cmd /c 的参数以重定向等
 // 特殊字符开头判断引号去留，外层再包一对引号是保住内部引号的既定写法
@@ -154,6 +164,7 @@ func WindowsTaskXML(spec ServiceSpec) ([]byte, error) {
   <Triggers>
     <LogonTrigger>
       <Enabled>true</Enabled>
+      <UserId>%s</UserId>
     </LogonTrigger>
     <TimeTrigger>
       <Enabled>true</Enabled>
@@ -189,7 +200,7 @@ func WindowsTaskXML(spec ServiceSpec) ([]byte, error) {
     </Exec>
   </Actions>
 </Task>
-`, xmlEscape.Replace(arguments))
+`, xmlEscape.Replace(spec.User), xmlEscape.Replace(arguments))
 	units := utf16.Encode([]rune(b.String()))
 	def := make([]byte, 2+2*len(units))
 	def[0], def[1] = 0xff, 0xfe
