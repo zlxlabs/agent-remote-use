@@ -1,7 +1,10 @@
 package node
 
 import (
+	"bytes"
 	"encoding/binary"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"unicode/utf16"
@@ -58,7 +61,8 @@ func assertNoSecretsInDefinition(t *testing.T, def []byte) {
 }
 
 // 三平台各一份字节级 golden：启动命令是 `aru node run --config <abs>`；
-// stdout/stderr 路径都在数据目录内；不含令牌、网关地址、pin。
+// Windows 任务经 conhost --headless 启动 cmd；stdout/stderr 路径都在数据目录内；
+// 不含令牌、网关地址、pin。
 func TestGoldenLaunchAgentPlist(t *testing.T) {
 	def, err := LaunchAgentPlist(goldenDarwinSpec)
 	if err != nil {
@@ -142,8 +146,8 @@ func TestGoldenWindowsTaskXML(t *testing.T) {
   </Settings>
   <Actions Context="Author">
     <Exec>
-      <Command>cmd.exe</Command>
-      <Arguments>/c ""C:\Program Files\aru\aru.exe" node run --config "C:\Users\alice\AppData\Local\aru\node\node.json" 1&gt;&gt;"C:\Users\alice\AppData\Local\aru\node\logs\node.out.log" 2&gt;&gt;"C:\Users\alice\AppData\Local\aru\node\logs\node.err.log""</Arguments>
+      <Command>conhost.exe</Command>
+      <Arguments>--headless cmd.exe /c ""C:\Program Files\aru\aru.exe" node run --config "C:\Users\alice\AppData\Local\aru\node\node.json" 1&gt;&gt;"C:\Users\alice\AppData\Local\aru\node\logs\node.out.log" 2&gt;&gt;"C:\Users\alice\AppData\Local\aru\node\logs\node.err.log""</Arguments>
     </Exec>
   </Actions>
 </Task>
@@ -152,6 +156,39 @@ func TestGoldenWindowsTaskXML(t *testing.T) {
 		t.Fatalf("task xml mismatch:\n got:\n%s\nwant:\n%s", got, want)
 	}
 	assertNoSecretsInDefinition(t, []byte(got))
+}
+
+// TestInstallWindowsPersistsHeadlessTask 跨过安装器写文件并交给 schtasks 的边界：
+// 持久化文件与 schtasks 实际读取的临时 XML 都必须包含 conhost --headless。
+// 改回 cmd.exe Exec 或破坏 XML 文件发布时本测试变红。
+func TestInstallWindowsPersistsHeadlessTask(t *testing.T) {
+	spec, dir := hostSpec(t, `C:\Program Files\aru\aru.exe`, `C:\Users\alice\AppData\Local\aru\node\node.json`)
+	runner := &windowsXMLRunner{}
+	result, err := InstallNodeService(ServiceInstallOptions{
+		ArUPath: spec.ArUPath, ConfigPath: spec.ConfigPath, DataDir: dir,
+		Goos: "windows", User: spec.User, Runner: runner,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if wantPath := filepath.Join(dir, nodeServiceName+".task.xml"); result.DefinitionPath != wantPath {
+		t.Fatalf("definition path = %q, want %q", result.DefinitionPath, wantPath)
+	}
+	written, err := os.ReadFile(result.DefinitionPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(runner.xmlPayloads) != 1 {
+		t.Fatalf("schtasks /XML payload count = %d, want 1", len(runner.xmlPayloads))
+	}
+	if !bytes.Equal(written, runner.xmlPayloads[0]) {
+		t.Fatalf("persisted XML bytes differ from schtasks payload")
+	}
+	decoded := decodeUTF16LE(t, written)
+	if !strings.Contains(decoded, "<Command>conhost.exe</Command>") ||
+		!strings.Contains(decoded, "<Arguments>--headless cmd.exe /c ") {
+		t.Fatalf("installed schtasks XML does not start headlessly:\n%s", decoded)
+	}
 }
 
 func TestGoldenSystemdUnit(t *testing.T) {
