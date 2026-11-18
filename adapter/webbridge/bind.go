@@ -7,10 +7,12 @@ import (
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
 
-// checkLoopbackBinding accepts only the WebBridge --addr value supplied by the
+// CheckLoopbackBinding accepts only the WebBridge --addr value supplied by the
 // node's profile configuration. It deliberately does not infer a bind address
 // from the daemon's health endpoint, which is always reached through loopback.
-func checkLoopbackBinding(args []string) error {
+// 导出供 aru doctor 复用：doctor 对已安装节点的 webbridge.json 必须与节点
+// Start 前置检查做同一判定，不复制逻辑。
+func CheckLoopbackBinding(args []string) error {
 	var address string
 	found := false
 	for i := 0; i < len(args); i++ {
