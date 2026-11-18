@@ -2,6 +2,7 @@ package client
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -69,6 +70,10 @@ func (c *Client) Stream(method, path string, body io.Reader, contentLength int64
 }
 
 func (c *Client) Do(method, path string, in, out any) error {
+	return c.DoContext(context.Background(), method, path, in, out)
+}
+
+func (c *Client) DoContext(ctx context.Context, method, path string, in, out any) error {
 	if c.Gateway == "" || c.Token == "" {
 		return proto.NewError(proto.BAD_REQUEST, "--gateway and --token required")
 	}
@@ -80,7 +85,7 @@ func (c *Client) Do(method, path string, in, out any) error {
 		}
 		body = bytes.NewReader(b)
 	}
-	req, err := http.NewRequest(method, c.Gateway+path, body)
+	req, err := http.NewRequestWithContext(ctx, method, c.Gateway+path, body)
 	if err != nil {
 		return err
 	}
