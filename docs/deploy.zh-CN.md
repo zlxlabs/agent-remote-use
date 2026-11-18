@@ -579,10 +579,10 @@ WebBridge 闭源，项目页 https://www.kimi.com/en/features/webbridge 。已�
 在节点的 `<data-dir>/webbridge.json` 创建配置；格式由 `adapter/webbridge` 与 `node/` 代码定义：顶层 `profiles` 数组，每项含必需 `name`、`command`，可选 `port`、`args`、`health_path`、`slots`。每个 profile 使用独立端口和对应的本机 WebBridge/扩展；`health_path` 默认 `/status`。`slots` 缺省为 1（资源名是 `browser:webbridge:<profile>`）；大于 1 时同一守护进程拆成 `browser:webbridge:<profile>#1` 到 `browser:webbridge:<profile>#N`（N 最大 16，非法值启动失败），不再登记无槽号的 `browser:webbridge:<profile>`。profile 名不能包含 `#`、`/`、`\`、`:`。令牌要逐个授权槽资源，例如 `mac1:browser:webbridge:work#1,mac1:browser:webbridge:work#2`；申请时用 `--browser webbridge:work#1`。槽共用同一份 Chrome 登录态，一个 Agent 登出或改账号会影响所有槽，风险由使用者承担。`find_tab` 带 `active:true` 会借用用户当前标签页。例如：`{"profiles":[{"name":"work","port":10086,"command":"/absolute/path/to/kimi-webbridge","args":["run","--addr","127.0.0.1:{port}"],"health_path":"/status","slots":4}]}`，`args` 里的 `{port}` 由节点替换成该项的 `port`
 
 每个 profile 的 `args` 必须包含回环 `--addr`（如上例所示）：`args` 缺失 `--addr` 或把
-地址绑到非 `127.0.0.1` 时，节点拒绝启动该 WebBridge 进程，健康检查也不通过，该
-profile 的资源持续不可用（`TOOL_UNAVAILABLE`）。旧 `webbridge.json` 若无显式回环
-`--addr`，升级后在 `args` 里补 `--addr 127.0.0.1:{port}` 并重启节点；补之前该资源
-不可用。
+地址绑到非回环地址（任意回环 IP 均可，含 `::1`）时，节点拒绝启动该 WebBridge 进程，
+健康检查也不通过，该 profile 的资源持续不可用（`TOOL_UNAVAILABLE`）。旧
+`webbridge.json` 若无显式回环 `--addr`，升级后在 `args` 里补 `--addr 127.0.0.1:{port}`
+并重启节点；补之前该资源不可用。
 
 `command` 必须是本机 WebBridge 守护进程的绝对可执行路径，`args` 按该上游版本的说明填写；不要照抄示例路径。
 
