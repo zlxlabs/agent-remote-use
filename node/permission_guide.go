@@ -8,35 +8,42 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sync"
 	"time"
 )
 
-// Mac 授权引导（#144 M2c；#237 改为以 aru 本体为授权对象）：LaunchAgent 启动
-// 的节点自己检测 agent-desktop 的 TCC 授权状态、发起一次 --request（弹出的
-// 系统框归属 TCC 负责进程 aru），对首次检测未授予的必授权项各打开一次系统
-// 设置页，然后按间隔轮询，把逐项状态与授权对象（grant_target = aru 本体路径）
-// 写入 <data-dir>/permissions.json；aru join 只读该文件展示进度。判定只认
+// Mac 授权观察（#144 M2c；#237 改为以 aru 本体为授权对象）：节点启动时检测
+// agent-desktop 的 TCC 状态并持续写 <data-dir>/permissions.json；首次 hello_ok
+// 后才至多一次发起 --request、对未授予必授权项打开系统设置页。判定只认
 // `permissions` stdout JSON 的 data.<item>.state——某项就绪当且仅当
-// state == "granted"，其余一律未就绪（fail closed）。至多一次 --request、
-// 每个未授予项至多一次 open，不循环弹窗。
+// state == "granted"，其余一律未就绪（fail closed）。请求标记按授权对象和
+// 节点文件指纹持久化，避免同一程序反复弹窗。
 const (
 	permissionStateFilename     = "permissions.json"
-	permissionGuidePollInterval = 2 * time.Second
-	permissionGuidePollDeadline = 10 * time.Minute
+	permissionGuidePollInterval = 30 * time.Second
 	joinDefaultWaitPermissions  = 10 * time.Minute
 )
+
+const PermissionDeniedHint = "如果列表里已经有 aru 但开关是关着的，直接打开开关；macOS 不会再弹窗"
 
 // permissionRequiredItems 必须全部 granted 才算就绪；automation 只展示不阻塞。
 var permissionRequiredItems = []string{"accessibility", "screen_recording"}
 
 // permissionFile 是 permissions.json 的落盘形状：节点写，join 与 doctor 读。
 type permissionFile struct {
-	Items       map[string]string `json:"items"`
-	CheckedAt   time.Time         `json:"checked_at"`
-	Requested   bool              `json:"requested"`
-	Guided      bool              `json:"guided"`
-	GrantTarget string            `json:"grant_target"`
-	Ready       bool              `json:"ready"`
+	Items        map[string]string       `json:"items"`
+	CheckedAt    time.Time               `json:"checked_at"`
+	Requested    bool                    `json:"requested"`
+	Guided       bool                    `json:"guided"`
+	GrantTarget  string                  `json:"grant_target"`
+	RequestedFor []permissionRequestMark `json:"requested_for,omitempty"`
+	Ready        bool                    `json:"ready"`
+	Error        string                  `json:"error,omitempty"`
+}
+
+type permissionRequestMark struct {
+	GrantTarget string `json:"grant_target"`
+	Fingerprint string `json:"fingerprint"`
 }
 
 // openSettingsBin 与 permissionSettingsURL 是 open 引导的固定形状（#237）：
@@ -88,90 +95,149 @@ func shouldRunPermissionGuide(goos, desktopBin, dataDir string, session func() (
 	return err == nil && ss.Interactive
 }
 
-// permissionGuideDeps 是引导循环的全部外部依赖：执行器、时钟与日志都可注入，
-// 测试不靠 sleep，也不碰真实 agent-desktop。
 type permissionGuideDeps struct {
 	dataDir string
 	run     func(argv []string) ([]byte, int, error)
 	// open 执行 open 设置页命令（argv[0] = openSettingsBin），executable 解析
-	// 节点本体路径写入 grant_target，失败即停止引导；均与 run 同为注入依赖。
-	open       func(argv []string) (int, error)
-	executable func() (string, error)
-	now        func() time.Time
-	sleep      func(time.Duration)
-	interval   time.Duration
-	deadline   time.Duration
-	log        func(msg string)
+	// 节点本体路径写入 grant_target；fingerprint 返回节点文件的 size+mtime。
+	open        func(argv []string) (int, error)
+	executable  func() (string, error)
+	fingerprint func(string) (string, error)
+	stateMu     *sync.Mutex
+	now         func() time.Time
+	sleep       func(time.Duration)
+	interval    time.Duration
+	log         func(msg string)
 }
 
-// runPermissionGuide 执行引导序列：解析节点本体路径（失败即停）→ 检测 →
-// 未就绪则一次 --request、对未授予必授权项各打开一次设置页 → 按间隔轮询至
-// 就绪或截止。检测失败或输出不可解析时停止引导（记日志，不重试、不上抛——
-// 引导是辅助路径，节点照常上线，doctor 负责把状态报给人）。
+// runPermissionGuide 仅做纯观察，ready 后持续复查；请求由 hello_ok 后触发。
 func runPermissionGuide(ctx context.Context, d permissionGuideDeps) {
 	target, err := d.executable()
 	if err != nil {
 		d.log(fmt.Sprintf("permission-guide-executable-unresolved err=%v; permission guide stopped", err))
 		return
 	}
-	requested, guided := false, false
-	deadline := d.now().Add(d.deadline)
 	path := filepath.Join(d.dataDir, permissionStateFilename)
-	for {
-		out, rc, err := d.run([]string{"permissions"})
+	for ctx.Err() == nil {
+		lockGuideState(d.stateMu)
+		previous, err := refreshPermissionState(d, path, target)
+		unlockGuideState(d.stateMu)
 		if err != nil {
-			d.log(fmt.Sprintf("permission-check-failed rc=%d err=%v; permission guide stopped", rc, err))
+			d.log("permission-state-refresh-failed " + err.Error())
 			return
 		}
-		states := parsePermissionStates(out)
-		if states == nil {
-			d.log("permission-check-unparseable; permission guide stopped")
-			return
-		}
-		ready := permissionReady(states)
-		if err := writePermissionFile(path, permissionFile{
-			Items:       states,
-			CheckedAt:   d.now(),
-			Requested:   requested,
-			Guided:      guided,
-			GrantTarget: target,
-			Ready:       ready,
-		}); err != nil {
-			d.log("permission-state-write-failed " + err.Error())
-			return
-		}
-		if ready {
+		if previous.Ready {
 			d.log("permission-ready")
-			return
-		}
-		// --request 的输出与退出码不解析，至多一次，失败也继续轮询。#237：
-		// 不再调用上游 --guide——它引导用户把 agent-desktop 拖进隐私列表，
-		// 而 TCC 按负责进程把授权归给 aru 本体，照做权限永远不就绪；改为对
-		// 首次检测未授予的必授权项各打开一次设置页，退出码只记日志不重试。
-		if !requested {
-			requested = true
-			reqOut, reqRC, reqErr := d.run([]string{"permissions", "--request"})
-			d.log(fmt.Sprintf("permission-request rc=%d err=%v out=%dB", reqRC, reqErr, len(reqOut)))
-		}
-		if !guided {
-			guided = true
-			for _, item := range permissionRequiredItems {
-				if states[item] == "granted" {
-					continue
-				}
-				rc, openErr := d.open([]string{openSettingsBin, permissionSettingsURL[item]})
-				d.log(fmt.Sprintf("permission-settings-open item=%s rc=%d err=%v", item, rc, openErr))
-			}
-		}
-		if ctx.Err() != nil {
-			return
-		}
-		if d.now().Add(d.interval).After(deadline) {
-			d.log("permission-guide-deadline")
-			return
 		}
 		d.sleep(d.interval)
 	}
+}
+
+func runPermissionRequest(ctx context.Context, d permissionGuideDeps) {
+	target, err := d.executable()
+	if err != nil {
+		d.log(fmt.Sprintf("permission-guide-executable-unresolved err=%v; request skipped", err))
+		return
+	}
+	fingerprint, err := d.fingerprint(target)
+	if err != nil {
+		d.log(fmt.Sprintf("permission-guide-fingerprint-failed err=%v; request skipped", err))
+		return
+	}
+	path := filepath.Join(d.dataDir, permissionStateFilename)
+	lockGuideState(d.stateMu)
+	defer unlockGuideState(d.stateMu)
+	previous, err := refreshPermissionState(d, path, target)
+	if err != nil {
+		d.log("permission-state-refresh-failed " + err.Error())
+		return
+	}
+	if previous.Ready {
+		return
+	}
+	for _, mark := range previous.RequestedFor {
+		if mark.GrantTarget == target && mark.Fingerprint == fingerprint {
+			previous.Requested = true
+			if err := writePermissionFile(path, previous); err != nil {
+				d.log("permission-state-write-failed " + err.Error())
+			}
+			return
+		}
+	}
+	previous.RequestedFor = append(previous.RequestedFor, permissionRequestMark{GrantTarget: target, Fingerprint: fingerprint})
+	previous.Requested = true
+	previous.Guided = true
+	if err := writePermissionFile(path, previous); err != nil {
+		d.log("permission-state-write-failed " + err.Error())
+		return
+	}
+	reqOut, reqRC, reqErr := d.run([]string{"permissions", "--request"})
+	d.log(fmt.Sprintf("permission-request rc=%d err=%v out=%dB", reqRC, reqErr, len(reqOut)))
+	for _, item := range permissionRequiredItems {
+		if previous.Items[item] == "granted" {
+			continue
+		}
+		openRC, openErr := d.open([]string{openSettingsBin, permissionSettingsURL[item]})
+		d.log(fmt.Sprintf("permission-settings-open item=%s rc=%d err=%v", item, openRC, openErr))
+	}
+}
+
+func refreshPermissionState(d permissionGuideDeps, path, target string) (permissionFile, error) {
+	var f permissionFile
+	raw, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		err = nil
+	} else if err == nil {
+		err = json.Unmarshal(raw, &f)
+	}
+	if err != nil {
+		return f, err
+	}
+	out, rc, runErr := d.run([]string{"permissions"})
+	var states map[string]string
+	var checkErr error
+	if runErr != nil || rc != 0 {
+		checkErr = fmt.Errorf("permissions exited with rc=%d: %v", rc, runErr)
+	} else {
+		states = parsePermissionStates(out)
+		if states == nil {
+			checkErr = errors.New("permissions output is not valid JSON")
+		}
+	}
+	f.CheckedAt = d.now()
+	f.GrantTarget = target
+	if checkErr != nil {
+		f.Ready = false
+		f.Error = checkErr.Error()
+	} else {
+		f.Items = states
+		f.Ready = permissionReady(states)
+		f.Error = ""
+	}
+	if err := writePermissionFile(path, f); err != nil {
+		return f, err
+	}
+	return f, checkErr
+}
+
+func lockGuideState(mu *sync.Mutex) {
+	if mu != nil {
+		mu.Lock()
+	}
+}
+
+func unlockGuideState(mu *sync.Mutex) {
+	if mu != nil {
+		mu.Unlock()
+	}
+}
+
+func nodeFileFingerprint(path string) (string, error) {
+	fi, err := os.Stat(path)
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("size=%d;mtime=%d", fi.Size(), fi.ModTime().UnixNano()), nil
 }
 
 // PermissionStateFile 是 permissions.json 的导出形状别名：cmd/aru doctor 的
