@@ -348,25 +348,65 @@ func TestJoinCollectDeadlineExits(t *testing.T) {
 	}
 }
 
-// TestJoinRejectsInvalidEnvPathBeforeRedeem 锁 PATH 校验失败在兑换之前，网关 redeem 零命中。
-func TestJoinRejectsInvalidEnvPathBeforeRedeem(t *testing.T) {
-	redeemCalls := 0
-	urlStr, pin := newTLSServer(t, func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/v1/pair/redeem" {
-			redeemCalls++
-		}
-		_, _ = w.Write([]byte(`{"state":"pending"}`))
-	})
-	_, err := Join(JoinOptions{
-		Addrs: []string{urlStr}, Pin: pin, PairingID: "p-invalid-path", Secret: "secret",
-		DeviceName: "invalid-path", Offered: []string{"echo"}, DataDir: t.TempDir(),
-		EnvPath: "", EnvPathSet: true, SelfCheckDeps: &joinSelfCheckDeps{goos: "linux", goarch: "amd64"},
-	})
-	if err == nil || !strings.HasPrefix(err.Error(), "node-env-path-invalid") {
-		t.Fatalf("Join error = %v, want node-env-path-invalid", err)
+// TestJoinPathPolicyBeforeRedeem locks platform-specific caller PATH handling.
+func TestJoinPathPolicyBeforeRedeem(t *testing.T) {
+	callerPath := t.TempDir() + string(filepath.ListSeparator)
+	cases := []struct {
+		name, platform string
+		explicit       bool
+		wantError      bool
+		wantPath       bool
+		wantRedeem     int
+	}{
+		{"windows inherits and omits caller PATH", "windows", false, false, false, 1},
+		{"darwin rejects caller PATH empty entry", "darwin", false, true, false, 0},
+		{"windows rejects explicit empty PATH", "windows", true, true, false, 0},
 	}
-	if redeemCalls != 0 {
-		t.Fatalf("redeem calls = %d, want zero for invalid PATH", redeemCalls)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("PATH", callerPath)
+			redeemCalls := 0
+			urlStr, pin := newTLSServer(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/v1/pair/redeem" {
+					redeemCalls++
+					_, _ = w.Write([]byte(`{"state":"pending"}`))
+					return
+				}
+				_, _ = w.Write([]byte(`{"state":"approved","device":"path-device","node_token":"path-token"}`))
+			})
+			var out strings.Builder
+			dataDir := t.TempDir()
+			result, err := Join(JoinOptions{
+				Addrs: []string{urlStr}, Pin: pin, PairingID: "p-path-policy", Secret: "secret",
+				DeviceName: "path-policy", Offered: []string{"echo"}, DataDir: dataDir,
+				Platform: tc.platform, EnvPathSet: tc.explicit, Out: &out, NoService: true,
+				PollInterval: time.Millisecond, PollDeadline: time.Second,
+				SelfCheckDeps: &joinSelfCheckDeps{goos: "linux", goarch: "amd64"},
+			})
+			if tc.wantError {
+				if err == nil || !strings.HasPrefix(err.Error(), "node-env-path-invalid") {
+					t.Fatalf("Join error = %v, want node-env-path-invalid", err)
+				}
+			} else if err != nil {
+				t.Fatal(err)
+			}
+			if redeemCalls != tc.wantRedeem {
+				t.Fatalf("redeem calls = %d, want %d", redeemCalls, tc.wantRedeem)
+			}
+			if !tc.wantError {
+				raw, err := os.ReadFile(result.ConfigPath)
+				if err != nil {
+					t.Fatal(err)
+				}
+				hasPath := strings.Contains(string(raw), `"path"`)
+				if hasPath != tc.wantPath {
+					t.Fatalf("node.json path presence=%t, want %t: %s", hasPath, tc.wantPath, raw)
+				}
+				if tc.platform == "windows" && !strings.Contains(out.String(), "未记录节点子进程 PATH（windows 继承登录环境）") {
+					t.Fatalf("output = %q, want inherited PATH explanation", out.String())
+				}
+			}
+		})
 	}
 }
 
