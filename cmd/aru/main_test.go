@@ -121,7 +121,7 @@ func TestNodeRunConfigPathFindsShebangInterpreter(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := applyNodeConfigPath(cfg); err != nil {
+			if err := node.ApplyNodeConfigPath(cfg); err != nil {
 				t.Fatal(err)
 			}
 			out, runErr := exec.Command(script).CombinedOutput()

@@ -371,15 +371,17 @@ Paste the invitation when prompted. Join replaces the same-name `com.zlxlabs.aru
 LaunchAgent; the authorization remains valid because the signed binary path is unchanged.
 
 `join` records the current terminal's PATH in `node.json`, and `aru node run --config`
-uses it for adapters and subprocesses. Join from the graphical-session terminal so this
+uses it for adapters and subprocesses. Before redeeming the invitation, join checks that
+macOS service installation is running in the Aqua graphical session and, when
+`agentdevice.json` exists, runs the configured agentdevice `<bin> --version` check using
+the PATH that will be saved for the node. If either preflight fails, the old token remains
+valid and the invitation is not consumed. Join from the graphical-session terminal so this
 is the environment where you verified the tools work. **SSH-only operation:** do not run
-`join` directly in the SSH shell. It can write the new configuration and token, then fail
-service installation with `service-install-requires-gui-session`; the old token is already
-revoked and the old service disconnects. Instead, create a 0600 invitation file and have a
-one-time LaunchAgent run `join` inside the GUI domain. That launchd context starts with a
-minimal PATH, so pass an explicit `--env-path` such as
-`/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin`. If an SSH attempt already failed after
-consuming the invitation, create a fresh `aru pair --replace <device>` invitation first.
+`join` directly in the SSH shell; its graphical-session preflight will reject it before
+redeem. Instead, create a 0600 invitation file and have a one-time LaunchAgent run `join`
+inside the GUI domain. That launchd context starts with a minimal PATH, so pass an explicit
+`--env-path` such as `/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin`. If a preflight
+fails, correct the session or agentdevice PATH/version and reuse the same invitation.
 
 ```sh
 umask 077

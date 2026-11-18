@@ -85,6 +85,12 @@ func TestJoinSelfCheckNonWindowsSkipsSessionProbe(t *testing.T) {
 			goos: goos, goarch: "amd64",
 			windowsBuild: func() uint32 { t.Fatalf("Windows build probe called on %s", goos); return 0 },
 			session:      explode,
+			darwinManagerName: func() ([]byte, error) {
+				if goos != "darwin" {
+					t.Fatalf("darwin manager probe called on %s", goos)
+				}
+				return []byte("Aqua\n"), nil
+			},
 		}, nil); err != nil {
 			t.Fatalf("%s: err = %v", goos, err)
 		}

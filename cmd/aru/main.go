@@ -294,13 +294,6 @@ func resolveNodeToken(flagToken, envToken string) string {
 	return envToken
 }
 
-func applyNodeConfigPath(cfg *node.NodeConfigFile) error {
-	if cfg == nil || cfg.Path == "" {
-		return nil
-	}
-	return os.Setenv("PATH", cfg.Path)
-}
-
 func runNode(args []string) int {
 	if len(args) == 0 {
 		fmt.Fprintln(os.Stderr, "usage: aru node <run|doctor|request-permissions>")
@@ -370,7 +363,7 @@ func runNode(args []string) int {
 			fmt.Fprintln(os.Stderr, "node run requires --token or ARU_TOKEN")
 			return 2
 		}
-		if err := applyNodeConfigPath(nodeConfig); err != nil {
+		if err := node.ApplyNodeConfigPath(nodeConfig); err != nil {
 			fmt.Fprintln(os.Stderr, err.Error())
 			return 1
 		}
