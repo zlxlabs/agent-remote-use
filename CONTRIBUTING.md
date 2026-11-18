@@ -134,6 +134,88 @@ Tests must record request and response shapes from the real upstream
 entry point the way echo does: acquire → call → release through the
 actual gateway/node/client, not only internal structs.
 
+### Test matrix for new adapters
+
+Adding `adapter/<name>/` (including its `decl` package),
+`gateway/decl_<name>.go`, and `node/adapter_<name>.go` requires tests
+in the five areas below. Each item names existing tests that
+demonstrate the pattern; follow the pattern, not just the file name.
+All paths are relative to the repository root.
+
+1. **Declaration (`decl`) consistency.** Lock the declared shape —
+   action set, abortability, file fields, and the audit plain-field
+   whitelist — so that a schema edit is a deliberate, reviewed change:
+   - `adapter/agentdevice/decl/decl_test.go` — exact action set and
+     audit whitelist (`text`/`selector`/`bundle_id` must stay HMAC).
+   - `adapter/ego/decl/decl_test.go` — closed input schema and
+     node-allocated output field.
+   - `gateway/decl_agentdevice_test.go` — gateway-side validation of
+     resource-to-adapter mapping, including one adapter serving
+     several resources.
+
+2. **Node mounting** (`registerAdapterAttacher` /
+   `registerSessionBinder`). Prove that `node.New` mounts the adapter
+   when configured, leaves it unmounted when absent, fails fast on bad
+   config, and binds lease sessions where the adapter has session-like
+   resources:
+   - `node/adapter_registry_test.go` — resources resolve to adapter
+     declaration names; an undeclared invoker is dropped.
+   - `node/adapter_start_test.go` — a Start failure is scoped to the
+     failed adapter's lifecycle resources.
+   - `node/adapter_cua_test.go`, `node/adapter_agentdevice_test.go` —
+     attach when configured / stay unmounted when absent / fail fast
+     on bad config, plus session-binder injection of the lease
+     session.
+   - `node/adapter_ego_test.go` — the session binder follows the
+     actual adapter declaration, and conditional mounting (only when
+     its prerequisites hold).
+
+3. **Cross-boundary payloads.** Assert the actual `argv` or HTTP
+   request body sent to the upstream tool, with fake-upstream shapes
+   recorded from the real upstream or derived from its `--help`;
+   undeclared options must fail:
+   - `adapter/desktop/desktop_test.go` — argv matches the upstream
+     `--help` spec; the fake rejects undeclared options.
+   - `adapter/cua/cua_recordings_test.go` and
+     `adapter/cua/cua_recordings_win_test.go` — replay recorded
+     upstream exchanges for both platforms.
+   - `adapter/agentdevice/agentdevice_replay_test.go` — replay
+     recorded upstream exchanges.
+   - `adapter/webbridge/webbridge_test.go` — the adapter POSTs the
+     actual command payload to the profile daemon; the fake daemon
+     rejects a legacy request shape.
+
+4. **Reclaim post-verification and quarantine.** Exercise cleanup
+   after reclaim, the verdict the node reports, and the quarantine
+   path when cleanup cannot be proven:
+   - `node/reclaim_verdict_test.go` — reclaim verdicts (proven clean,
+     unknown, failed) and recovery through status frames.
+   - `gateway/reclaim_quarantine_test.go` — quarantined resources
+     stay out of revalidation until an admin clears them.
+   - `adapter/agentdevice/cleanup_takeover_test.go` and
+     `adapter/agentdevice/agentdevice_cleanup_test.go` — cleanup and
+     cleanup-takeover behavior on the adapter side.
+   - `node/adapter_ego_test.go` — a cleanup failure quarantines the
+     browser resource.
+   - `node/adapter_webbridge_test.go` — a partial reclaim keeps
+     sibling profile leases alive.
+
+5. **Real-device manual checklist.** Automated tests cannot prove
+   desktop behavior on real machines; the manual checklists in
+   `docs/deploy.md` remain mandatory (macOS permissions under a
+   LaunchAgent in a logged-in session — SSH results do not count;
+   Windows in the interactive session — Session 0 lists are a false
+   success; see "Real-device verification" below). Automated tests pin
+   the failure modes the checklist guards against:
+   - `adapter/desktop/desktop_test.go` — an empty window list means
+     a non-interactive session, and a missing-permission health
+     classification.
+   - `node/permission_guide_test.go` and
+     `node/permission_guide_lifecycle_test.go` — the macOS
+     permission-guide sequence and revocation tracking.
+   - `node/service_install_test.go` — service (LaunchAgent/systemd)
+     installation wiring.
+
 ## Real-device verification
 
 Automated tests cannot prove desktop behavior on real machines.
