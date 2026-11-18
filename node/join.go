@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/zlxlabs/agent-remote-use/adapter/agentdevice"
 	"github.com/zlxlabs/agent-remote-use/internal/tlspin"
 	"github.com/zlxlabs/agent-remote-use/lease"
 	"github.com/zlxlabs/agent-remote-use/proto"
@@ -127,15 +128,33 @@ func Join(opts JoinOptions) (*JoinResult, error) {
 	}
 	// 自检先于兑换（设计要点 5）：版本一致性由 DecodeInvite 在读入时与本机
 	// aru 比对完成，这里补平台会话/架构检查与数据目录可写。
-	sc := joinSelfCheckDeps{goos: runtime.GOOS, goarch: runtime.GOARCH}
+	sc := joinSelfCheckDeps{goos: runtime.GOOS, platform: opts.Platform, goarch: runtime.GOARCH}
 	if opts.SelfCheckDeps != nil {
 		sc = *opts.SelfCheckDeps
+		sc.platform = opts.Platform
 	}
+	sc.noService = opts.NoService
 	if err := runJoinSelfChecks(sc, opts.Out); err != nil {
 		return nil, err
 	}
 	if err := checkDataDirWritable(opts.DataDir); err != nil {
 		return nil, err
+	}
+	agentConfig, err := agentdevice.LoadConfig(opts.DataDir)
+	if err != nil {
+		return nil, fmt.Errorf("join-preflight-failed: agentdevice config: %w", err)
+	}
+	if agentConfig != nil {
+		if err := ApplyNodeConfigPath(&NodeConfigFile{Path: envPath}); err != nil {
+			return nil, err
+		}
+		adapter, err := agentdevice.New(*agentConfig, opts.DataDir)
+		if err != nil {
+			return nil, fmt.Errorf("join-preflight-failed: agentdevice bin %q: %w", agentConfig.Bin, err)
+		}
+		if err := adapter.Start(); err != nil {
+			return nil, fmt.Errorf("join-preflight-failed: agentdevice bin %q: %w", agentConfig.Bin, err)
+		}
 	}
 	if envPath == "" {
 		joinPrintf(opts.Out, "未记录节点子进程 PATH（%s 继承登录环境）\n", opts.Platform)

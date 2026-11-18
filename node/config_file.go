@@ -106,6 +106,16 @@ func ReadNodeConfig(path string) (*NodeConfigFile, error) {
 	return &cfg, nil
 }
 
+// ApplyNodeConfigPath applies the persisted subprocess PATH from node.json. Join
+// and node run share this function so adapter preflight sees the same environment
+// as the installed node process.
+func ApplyNodeConfigPath(cfg *NodeConfigFile) error {
+	if cfg == nil || cfg.Path == "" {
+		return nil
+	}
+	return os.Setenv("PATH", cfg.Path)
+}
+
 // validateNodeEnvPath checks the PATH contract shared by join and node run.
 func validateNodeEnvPath(path string) error {
 	if path == "" {
