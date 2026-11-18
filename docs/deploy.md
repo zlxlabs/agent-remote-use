@@ -866,7 +866,8 @@ the `{port}` in `args` is replaced by the node with that entry's `port`.
 
 Each profile's `args` must contain a loopback `--addr` (as in the example above): the
 node refuses to start or health-check a WebBridge process whose arguments are missing
-`--addr` or bind it off `127.0.0.1`, so that profile's resource stays unavailable with
+`--addr` or bind it to a non-loopback address (any loopback IP, including `::1`, is
+accepted), so that profile's resource stays unavailable with
 `TOOL_UNAVAILABLE`. If an older `webbridge.json` has no explicit loopback `--addr`, add
 `--addr 127.0.0.1:{port}` to the profile's `args` and restart the node after upgrading;
 until then the resource is unavailable.

@@ -98,8 +98,9 @@ dropped connection surfaces as `RESULT_UNKNOWN`, and the agent decides what to d
 - WebBridge's profile arguments must specify a loopback `--addr`; missing or
   non-loopback values make that resource unavailable. The node does not scan
   operating-system sockets, so verify other upstreams' binding behavior during
-  deployment. `aru doctor` can inspect service, connectivity, and device status,
-  but not upstream listener binding.
+  deployment. `aru doctor` applies the same loopback check to the node's
+  `webbridge.json` (check item `node-webbridge-loopback`; the item is omitted
+  when no webbridge.json is configured).
 - Tokens are stored hashed only, shown once at creation, and revocable.
 - Audit stores an HMAC of tool parameters by default; each adapter declares the few
   fields that may be recorded in plaintext.
