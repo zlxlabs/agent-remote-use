@@ -86,6 +86,7 @@ type doctorTestHooks struct {
 type doctorDeps struct {
 	goos           string
 	run            node.CommandRunner
+	home           func() (string, error)
 	uid            func() (string, error)
 	candidateIPv4s func() ([]netip.Addr, error)
 	gatewayStatus  func(gateway, pin, token string) (json.RawMessage, error)
@@ -97,6 +98,7 @@ func newDoctorDeps() doctorDeps {
 	return doctorDeps{
 		goos:           runtime.GOOS,
 		run:            upExecCommandRunner{},
+		home:           os.UserHomeDir,
 		uid:            doctorCurrentUID,
 		candidateIPv4s: controlCandidateIPv4s,
 		gatewayStatus:  doctorFetchStatus,
@@ -178,6 +180,7 @@ func doctorReleaseLease(gateway, pin, token, leaseHandle string) error {
 func runDoctor(args []string) int {
 	fs := flag.NewFlagSet("doctor", flag.ContinueOnError)
 	device := fs.String("device", "", "device name for --test (controller role)")
+	config := fs.String("config", "", "explicit node.json path (default: installed node service, then default data dir)")
 	runTest := fs.Bool("test", false, "one first closed loop: acquire desktop:agent-desktop, call list-windows, release")
 	asJSON := fs.Bool("json", false, "print the structured report as JSON")
 	if code := parseOrHelp(fs, "doctor", extraHelpOps()[len(extraHelpOps())-1].Summary, args); code >= 0 {
@@ -187,7 +190,7 @@ func runDoctor(args []string) int {
 		fmt.Fprintln(os.Stderr, "doctor --test requires --device <name>")
 		return 2
 	}
-	rep, err := runDoctorReport(newDoctorDeps(), doctorOptions{device: *device, test: *runTest})
+	rep, err := runDoctorReport(newDoctorDeps(), doctorOptions{device: *device, test: *runTest, nodeConfig: *config})
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err.Error())
 		return 1
@@ -210,11 +213,48 @@ func runDoctor(args []string) int {
 }
 
 type doctorOptions struct {
-	device string
-	test   bool
+	device     string
+	test       bool
+	nodeConfig string
 }
 
 var errNoTestDevice = errors.New("doctor --test requires the controller config.json; run aru up first")
+
+// doctorLocateNodeConfig 决定 doctor 检查哪个 node.json：显式 --config 优先
+// （不可读直接报错）；否则从已安装节点服务定义解析（join 写入服务定义的
+// 自定义 --config 由此对 doctor 可见）；两者皆无回落默认数据目录。服务定义
+// 存在但解析不出 --config、或指向的文件不可读时 fail fast，错误文本由
+// node.InstalledNodeConfigPath 带出定义路径，不静默回落。
+func doctorLocateNodeConfig(deps doctorDeps, explicit string) (string, error) {
+	if explicit != "" {
+		if _, err := os.ReadFile(explicit); err != nil {
+			return "", fmt.Errorf("doctor --config %s 不可读：%w", explicit, err)
+		}
+		return explicit, nil
+	}
+	home, err := deps.home()
+	if err != nil {
+		return "", err
+	}
+	path, err := node.InstalledNodeConfigPath(node.ServiceLocator{
+		Goos: deps.goos, HomeDir: home, Runner: deps.run,
+	})
+	if err == nil {
+		return path, nil
+	}
+	if errors.Is(err, node.ErrNodeServiceNotFound) {
+		return doctorDefaultNodeConfigPath()
+	}
+	return "", err
+}
+
+func doctorDefaultNodeConfigPath() (string, error) {
+	dir, err := node.DefaultNodeDataDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, node.NodeConfigFilename), nil
+}
 
 // runDoctorReport 按本机配置判角色并跑对应检查组；两者配置都在时两组都跑。
 // 配置文件存在但损坏/权限错时整体报错（fail fast），不降级成检查项。
@@ -231,11 +271,11 @@ func runDoctorReport(deps doctorDeps, opts doctorOptions) (*doctorReport, error)
 	if controlExists {
 		rep.Roles = append(rep.Roles, "controller")
 	}
-	nodeDataDir, err := node.DefaultNodeDataDir()
+	nodeCfgPath, err := doctorLocateNodeConfig(deps, opts.nodeConfig)
 	if err != nil {
 		return nil, err
 	}
-	nodeCfgPath := filepath.Join(nodeDataDir, node.NodeConfigFilename)
+	nodeDataDir := filepath.Dir(nodeCfgPath)
 	nodeCfg, nodeErr := node.ReadNodeConfig(nodeCfgPath)
 	nodeExists := nodeErr == nil
 	if nodeErr != nil && !errors.Is(nodeErr, fs.ErrNotExist) {
