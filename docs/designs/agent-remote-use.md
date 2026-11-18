@@ -217,7 +217,7 @@ aru exec --lease L -- ./app/install.sh
 
 **选 WebBridge 的理由：** 用户此前迁移过 computer use 工具，browser use 一直在用 WebBridge，所以它是首个浏览器适配器。适配器契约不带 WebBridge 特有语义。
 
-**WebBridge 部署：** 守护进程从开发机移到每台设备本机，Windows 和 Mac 相同（其 skill 文档写有 Windows 用法，实际可用性列入实测），只听 127.0.0.1，文件和浏览器在同一台机器上。
+**WebBridge 部署：** 守护进程从开发机移到每台设备本机，Windows 和 Mac 相同（其 skill 文档写有 Windows 用法，实际可用性列入实测），只听 127.0.0.1，文件和浏览器在同一台机器上。节点从 profile 的 `args` 中读取显式 `--addr` 作为可信绑定契约；地址缺失、无法解析或不是回环 IP 时，拒绝启动守护进程并把对应浏览器资源报告为 not ready。该检查不枚举操作系统监听 socket。
 
 **profile 路由：** 节点配置声明 profile 和 WebBridge 地址的对应关系。实测确认一个守护进程只服务一个扩展，所以每个 profile 单开守护进程和端口，由节点负责拉起，并在每 5 秒的检测里确认守护进程和扩展都在：守护进程退出时节点重新拉起，期间资源为 `tool_unavailable`；Chrome 没开时同样报 `tool_unavailable`，节点不替用户启动 Chrome。守护进程退出时这个 profile 有活跃租约的话，旧 session 和标签页的对应关系已经丢失，`close_session` 清理不了：租约判为丢失，走非正常回收，资源进入 `quarantined`，重新探活成功也不算回收完成。
 
@@ -259,7 +259,7 @@ MCP 用固定的一组工具，不依赖动态工具列表，能力和命令行�
 - Windows：任务计划程序，用户登录时启动。
 - macOS：LaunchAgent 在用户登录时启动节点，节点运行在已登录用户的桌面会话中。macOS 的 TCC 授权对象是 aru 本体，而不是其子进程 `agent-desktop`；aru 升级或重签名后，系统可能要求重新授权。
 
-节点启动时自检，把缺失项报到设备状态。`aru node doctor` 给出修复步骤，并检查系统是否会自动休眠或锁屏。上游工具是否只绑回环地址目前未自动检查（见 #261），部署时自行确认。macOS 上由节点进程实跑一次窗口列表和截图，失败报 `permission_missing`：这条启动链依赖 macOS 没有写入文档的行为，系统更新后可能失效，不能只看 `agent-desktop permissions` 的输出，也不能在 SSH 下判断。
+节点启动时自检，把缺失项报到设备状态。`aru node doctor` 给出修复步骤，并检查系统是否会自动休眠或锁屏。#261 增加了 WebBridge 配置契约检查：节点只接受 profile 参数中明确给出的回环 `--addr`，取不到绑定地址或发现外绑都会让该资源 not ready；它不是进程到 socket 的系统级检查。ego、agent-device、cua-driver 与 agent-desktop 的监听行为没有由此检查覆盖，部署仍需单独确认。macOS 上由节点进程实跑一次窗口列表和截图，失败报 `permission_missing`：这条启动链依赖 macOS 没有写入文档的行为，系统更新后可能失效，不能只看 `agent-desktop permissions` 的输出，也不能在 SSH 下判断。
 
 节点连接时上报协议版本，和网关不一致时被拒绝，设备显示 `version_mismatch` 和双方版本，不带病运行。
 

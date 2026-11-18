@@ -117,7 +117,7 @@ func TestSlotDaemonLossReportsEachSlotAndCleanupIsIsolated(t *testing.T) {
 	}, 2)
 	adapter, err := New(Config{
 		DataDir:       t.TempDir(),
-		Profile:       Profile{Name: "work", Port: 0, Command: os.Args[0], Args: []string{"-test.run=^TestWebBridgeFakeDaemonProcess$"}, Slots: slotsOf(2)},
+		Profile:       Profile{Name: "work", Port: 0, Command: os.Args[0], Args: []string{"-test.run=^TestWebBridgeFakeDaemonProcess$", "--", "--addr", "127.0.0.1:{port}"}, Slots: slotsOf(2)},
 		CheckInterval: 10 * time.Millisecond,
 		OnLost: func(resource, leaseID string) {
 			lost <- struct {

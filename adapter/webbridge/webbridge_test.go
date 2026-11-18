@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -170,7 +171,7 @@ func TestDaemonLivenessAndExtensionHealthAreSeparate(t *testing.T) {
 			defer server.Close()
 			port := server.Listener.Addr().(*net.TCPAddr).Port
 			adapter, err := New(Config{
-				DataDir: t.TempDir(), Profile: Profile{Name: "work", Port: port, Command: "unused"}, Client: server.Client(),
+				DataDir: t.TempDir(), Profile: Profile{Name: "work", Port: port, Command: "unused", Args: []string{"--addr", "127.0.0.1:{port}"}}, Client: server.Client(),
 				ReadyTimeout: 5 * time.Millisecond, ReadyPollEvery: time.Millisecond,
 			})
 			if err != nil {
@@ -201,11 +202,13 @@ func TestDaemonLivenessAndExtensionHealthAreSeparate(t *testing.T) {
 
 func TestAdapterPostsActualCommandPayloadToProfileDaemon(t *testing.T) {
 	capture := filepath.Join(t.TempDir(), "request.json")
+	argvCapture := filepath.Join(t.TempDir(), "argv.json")
 	t.Setenv("ARU_TEST_WEBBRIDGE_HELPER", "1")
 	t.Setenv("ARU_TEST_WEBBRIDGE_CAPTURE", capture)
+	t.Setenv("ARU_TEST_WEBBRIDGE_ARGV_CAPTURE", argvCapture)
 	adapter, err := New(Config{
 		DataDir: t.TempDir(),
-		Profile: Profile{Name: "work", Port: 0, Command: os.Args[0], Args: []string{"-test.run=^TestWebBridgeFakeDaemonProcess$"}},
+		Profile: Profile{Name: "work", Port: 0, Command: os.Args[0], Args: webBridgeFakeArgs()},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -217,6 +220,21 @@ func TestAdapterPostsActualCommandPayloadToProfileDaemon(t *testing.T) {
 	})
 	if err := adapter.Start(); err != nil {
 		t.Fatal(err)
+	}
+	argvBytes, err := os.ReadFile(argvCapture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var actualArgv []string
+	if err := json.Unmarshal(argvBytes, &actualArgv); err != nil {
+		t.Fatal(err)
+	}
+	adapter.mu.Lock()
+	port := adapter.port
+	adapter.mu.Unlock()
+	wantArgv := []string{"-test.run=^TestWebBridgeFakeDaemonProcess$", "--", "--addr", fmt.Sprintf("127.0.0.1:%d", port)}
+	if !slices.Equal(actualArgv, wantArgv) {
+		t.Fatalf("actual WebBridge argv=%q want %q", actualArgv, wantArgv)
 	}
 
 	params, err := BindSession([]byte(`{"files":"/lease/L1/file.bin"}`), "L1", "work")
@@ -285,7 +303,7 @@ func TestInvokeFailsOnFalseOrMissingUpstreamOK(t *testing.T) {
 	t.Setenv("ARU_TEST_WEBBRIDGE_FAIL_ACTION", "snapshot")
 	t.Setenv("ARU_TEST_WEBBRIDGE_MISSING_OK_ACTION", "find")
 	t.Setenv("ARU_TEST_WEBBRIDGE_ERROR_MESSAGE", strings.Repeat("x", 512))
-	adapter, err := New(Config{DataDir: t.TempDir(), Profile: Profile{Name: "work", Port: 0, Command: os.Args[0], Args: []string{"-test.run=^TestWebBridgeFakeDaemonProcess$"}}})
+	adapter, err := New(Config{DataDir: t.TempDir(), Profile: Profile{Name: "work", Port: 0, Command: os.Args[0], Args: webBridgeFakeArgs()}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -314,7 +332,7 @@ func TestDaemonCommandEnvUsesProfileHome(t *testing.T) {
 	t.Setenv("USERPROFILE", "parent-userprofile")
 	adapter, err := New(Config{
 		DataDir: t.TempDir(),
-		Profile: Profile{Name: "work", Command: os.Args[0], Args: []string{"-test.run=^TestProfileFromResource$"}},
+		Profile: Profile{Name: "work", Command: os.Args[0], Args: []string{"-test.run=^TestProfileFromResource$", "--", "--addr", "127.0.0.1:{port}"}},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -385,6 +403,15 @@ func TestWebBridgeFakeDaemonProcess(t *testing.T) {
 	if os.Getenv("ARU_TEST_WEBBRIDGE_HELPER") != "1" {
 		return
 	}
+	if path := os.Getenv("ARU_TEST_WEBBRIDGE_ARGV_CAPTURE"); path != "" {
+		argv, err := json.Marshal(os.Args[1:])
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, argv, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	port := os.Getenv("ARU_WEBBRIDGE_PORT")
 	if port == "" {
 		t.Fatal("ARU_WEBBRIDGE_PORT missing")
@@ -452,7 +479,7 @@ func TestDaemonLossReportsLeaseAndRequiresAdminClear(t *testing.T) {
 	}, 1)
 	adapter, err := New(Config{
 		DataDir:       t.TempDir(),
-		Profile:       Profile{Name: "work", Port: 0, Command: os.Args[0], Args: []string{"-test.run=^TestWebBridgeFakeDaemonProcess$"}},
+		Profile:       Profile{Name: "work", Port: 0, Command: os.Args[0], Args: webBridgeFakeArgs()},
 		CheckInterval: 10 * time.Millisecond,
 		OnLost: func(resource, leaseID string) {
 			lost <- struct {
@@ -583,7 +610,7 @@ func TestMonitorSurvivesFailedRestartAndRetries(t *testing.T) {
 	t.Setenv("ARU_TEST_WEBBRIDGE_HELPER", "1")
 	adapter, err := New(Config{
 		DataDir:       dir,
-		Profile:       Profile{Name: "work", Port: 0, Command: "sh", Args: []string{"-c", script, os.Args[0], "-test.run=^TestWebBridgeFakeDaemonProcess$"}},
+		Profile:       Profile{Name: "work", Port: 0, Command: "sh", Args: []string{"-c", script, os.Args[0], "-test.run=^TestWebBridgeFakeDaemonProcess$", "--", "--addr", "127.0.0.1:{port}"}},
 		CheckInterval: 10 * time.Millisecond,
 	})
 	if err != nil {
@@ -639,7 +666,7 @@ func TestClearSessionReportsUpstreamResultAfterDaemonLoss(t *testing.T) {
 	t.Setenv("ARU_TEST_WEBBRIDGE_REJECT_CLOSE", "1")
 	adapter, err := New(Config{
 		DataDir:       t.TempDir(),
-		Profile:       Profile{Name: "work", Port: 0, Command: os.Args[0], Args: []string{"-test.run=^TestWebBridgeFakeDaemonProcess$"}},
+		Profile:       Profile{Name: "work", Port: 0, Command: os.Args[0], Args: webBridgeFakeArgs()},
 		CheckInterval: 10 * time.Millisecond,
 	})
 	if err != nil {
@@ -681,7 +708,7 @@ func TestClearSessionSucceedsWhenDaemonConfirmsClose(t *testing.T) {
 	t.Setenv("ARU_TEST_WEBBRIDGE_CAPTURE", filepath.Join(t.TempDir(), "request.json"))
 	adapter, err := New(Config{
 		DataDir:       t.TempDir(),
-		Profile:       Profile{Name: "work", Port: 0, Command: os.Args[0], Args: []string{"-test.run=^TestWebBridgeFakeDaemonProcess$"}},
+		Profile:       Profile{Name: "work", Port: 0, Command: os.Args[0], Args: webBridgeFakeArgs()},
 		CheckInterval: 10 * time.Millisecond,
 	})
 	if err != nil {

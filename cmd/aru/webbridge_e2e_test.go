@@ -51,8 +51,8 @@ func TestWebBridgeDaemonLossQuarantinesUntilAdminClear(t *testing.T) {
 		Command string   `json:"command"`
 		Args    []string `json:"args"`
 	}{
-		{Name: "work", Command: fake, Args: []string{"--capture", captures["work"]}},
-		{Name: "personal", Command: fake, Args: []string{"--capture", captures["personal"]}},
+		{Name: "work", Command: fake, Args: []string{"--addr", "127.0.0.1:{port}", "--capture", captures["work"]}},
+		{Name: "personal", Command: fake, Args: []string{"--addr", "127.0.0.1:{port}", "--capture", captures["personal"]}},
 	}
 	config, err := json.Marshal(struct {
 		Profiles any `json:"profiles"`
@@ -229,7 +229,7 @@ func TestWebBridgeDisconnectedExtensionDoesNotTakeNodeOffline(t *testing.T) {
 		t.Fatal(err)
 	}
 	config, err := json.Marshal(map[string]any{"profiles": []any{map[string]any{
-		"name": "work", "command": fake, "args": []string{"--capture", capture, "--extension-state", state, "--fail-action", "snapshot", "--screenshot-path", screenshotPath},
+		"name": "work", "command": fake, "args": []string{"--addr", "127.0.0.1:{port}", "--capture", capture, "--extension-state", state, "--fail-action", "snapshot", "--screenshot-path", screenshotPath},
 	}}})
 	if err != nil {
 		t.Fatal(err)
