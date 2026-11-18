@@ -589,9 +589,9 @@ func TestInstallProbeFailurePreservesInstalledBinaries(t *testing.T) {
 func TestSetupRejectsNonDesktopSessionBeforeTrust(t *testing.T) {
 	requireZsh(t)
 	for _, tc := range []struct {
-		name      string
-		env       []string
-		manager   string
+		name    string
+		env     []string
+		manager string
 	}{
 		{name: "ssh", env: []string{"SSH_CONNECTION=client server port port"}, manager: "Aqua"},
 		{name: "non-aqua", manager: "Background"},
