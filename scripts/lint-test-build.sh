@@ -33,7 +33,7 @@ EOF
 		continue
 	fi
 	window=$(sed -n "${lineno},$((lineno + 15))p" "$file")
-	if ! printf '%s\n' "$window" | grep -q 'buildvcs=false'; then
+	if ! grep -q 'buildvcs=false' <<<"$window"; then
 		echo "lint-test-build: $file:$lineno: \"go\", \"build\" missing buildvcs=false in the same call" >&2
 		fail=1
 	fi
