@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 )
 
 // NodeConfigFile 是 `aru join` 写出、`aru node run --config` 消费的设备配置
@@ -22,6 +23,7 @@ type NodeConfigFile struct {
 	Resources  []string `json:"resources,omitempty"`
 	DesktopBin string   `json:"desktop_bin,omitempty"`
 	AllowExec  bool     `json:"allow_exec,omitempty"`
+	Path       string   `json:"path,omitempty"`
 }
 
 const (
@@ -34,6 +36,11 @@ const (
 // base64 密文（当前用户 DPAPI），其他平台明文（与 M1/M2 字节兼容）。
 // TokenFile 为空时按 <dir>/node.token 填充绝对路径。
 func WriteNodeConfig(dir string, cfg NodeConfigFile, token string) error {
+	if cfg.Path != "" {
+		if err := validateNodeEnvPath(cfg.Path); err != nil {
+			return err
+		}
+	}
 	if cfg.Gateway == "" || cfg.GatewayPin == "" || cfg.Device == "" {
 		return fmt.Errorf("node config requires gateway, gateway_pin and device")
 	}
@@ -91,7 +98,47 @@ func ReadNodeConfig(path string) (*NodeConfigFile, error) {
 	if cfg.Gateway == "" || cfg.GatewayPin == "" || cfg.Device == "" || cfg.TokenFile == "" {
 		return nil, fmt.Errorf("node config %s requires gateway, gateway_pin, device and token_file", path)
 	}
+	if cfg.Path != "" {
+		if err := validateNodeEnvPath(cfg.Path); err != nil {
+			return nil, err
+		}
+	}
 	return &cfg, nil
+}
+
+// validateNodeEnvPath checks the PATH contract shared by join and node run.
+func validateNodeEnvPath(path string) error {
+	if path == "" {
+		return fmt.Errorf("node-env-path-invalid: path must not be empty")
+	}
+	for _, entry := range strings.Split(path, string(filepath.ListSeparator)) {
+		if entry == "" {
+			return fmt.Errorf("node-env-path-invalid: path contains an empty entry")
+		}
+		if !filepath.IsAbs(entry) {
+			return fmt.Errorf("node-env-path-invalid: entry %q is not an absolute path", entry)
+		}
+	}
+	return nil
+}
+
+// resolveNodeEnvPath selects and validates the PATH to persist during join.
+// explicitSet distinguishes an omitted flag from an explicitly empty value.
+func resolveNodeEnvPath(platform, explicit string, explicitSet bool, existing, caller string) (path, source string, err error) {
+	switch {
+	case explicitSet:
+		path, source = explicit, "flag"
+	case existing != "":
+		path, source = existing, "existing"
+	case platform == "darwin" || platform == "linux":
+		path, source = caller, "caller"
+	default:
+		return "", "", nil
+	}
+	if err := validateNodeEnvPath(path); err != nil {
+		return "", "", err
+	}
+	return path, source, nil
 }
 
 // ReadNodeToken 读配置指向的令牌文件（join 写出，0600）并按前缀解密：
