@@ -164,7 +164,7 @@ func TestRunPermissionGuideSequenceAndStateFile(t *testing.T) {
 		case len(argv) == 1 && argv[0] == "permissions":
 			check := checks
 			checks++
-			if check < 2 {
+			if check < 1 {
 				return deniedOut, 0, nil
 			}
 			return grantedOut, 0, nil
