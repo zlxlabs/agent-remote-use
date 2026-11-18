@@ -12,23 +12,44 @@ import (
 // 交互桌面会话（isInteractiveWTSSession 只认非 Session 0 的 Active /
 // Disconnected）。
 type joinSelfCheckDeps struct {
-	goos         string
-	goarch       string
-	windowsBuild func() uint32
-	session      func() (sessionState, error)
+	goos              string
+	platform          string
+	goarch            string
+	noService         bool
+	windowsBuild      func() uint32
+	session           func() (sessionState, error)
+	darwinManagerName func() ([]byte, error)
 }
 
 // runJoinSelfChecks 在兑换邀请前执行平台自检（设计要点 5，不消耗 TTL）：
 // Windows 要求 build 17763（Windows 10 1809，conhost --headless 的最低版本）
 // 并必须在交互桌面会话运行——Session 0（服务/计划任务上下文）或无活动桌面
 // 的会话直接报错退出；Windows ARM64 明确提示未验证但不阻止（提示只打一次，
-// 不改变退出码）。其他平台当前没有额外检查。
+// 不改变退出码）。macOS 默认服务安装时还要求 Aqua 图形会话；--no-service 跳过。
 func runJoinSelfChecks(d joinSelfCheckDeps, out io.Writer) error {
 	if d.goos == "" {
 		d.goos = runtime.GOOS
 	}
+	if d.platform == "" {
+		d.platform = d.goos
+	}
 	if d.goarch == "" {
 		d.goarch = runtime.GOARCH
+	}
+	if d.platform == "darwin" && !d.noService {
+		managerName := d.darwinManagerName
+		if managerName == nil {
+			managerName = func() ([]byte, error) {
+				return (execCommandRunner{}).Run("launchctl", "managername")
+			}
+		}
+		out, err := managerName()
+		if err != nil {
+			return fmt.Errorf("service-install-requires-gui-session: launchctl managername failed: %w", err)
+		}
+		if err := darwinSessionKindFromManagerName(out); err != nil {
+			return err
+		}
 	}
 	if d.goos != "windows" {
 		return nil
