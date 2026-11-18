@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -60,7 +61,8 @@ func TestE2EJoinAllowExecWritesNodeConfigBytes(t *testing.T) {
 	gwURL, pin, admin, _, _, pairingID, secret, _ := setupJoinGateway(t, "join-exec-device")
 	invite := mustInvite(t, client.Invite{Addrs: []string{gwURL}, Pin: pin, PairingID: pairingID, Secret: secret})
 	nodeDir := t.TempDir()
-	jp := startJoin(t, invite, "--data-dir", nodeDir, "--device-name", "join-exec-device", "--allow-exec", "--no-service")
+	joinPath := t.TempDir()
+	jp := startJoin(t, invite, "--data-dir", nodeDir, "--device-name", "join-exec-device", "--allow-exec", "--env-path", joinPath, "--no-service")
 	jp.waitLine(t, "等待控制端批准", 30*time.Second)
 	runCLI(t, aruBin, "admin", "pairing", "approve", "--pairing-id", pairingID, "--resources", "echo",
 		"--gateway", gwURL, "--token", admin, "--gateway-pin", pin)
@@ -71,12 +73,77 @@ func TestE2EJoinAllowExecWritesNodeConfigBytes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(raw), "\"allow_exec\": true") {
-		t.Fatalf("join node.json bytes = %s, want allow_exec=true", raw)
+	if !strings.Contains(string(raw), "\"allow_exec\": true") || !strings.Contains(string(raw), `"path": "`+joinPath+`"`) {
+		t.Fatalf("join node.json bytes = %s, want allow_exec=true and path=%q", raw, joinPath)
 	}
 	var cfg node.NodeConfigFile
-	if err := json.Unmarshal(raw, &cfg); err != nil || !cfg.AllowExec {
-		t.Fatalf("join node config allow_exec=%t err=%v: %s", cfg.AllowExec, err, raw)
+	if err := json.Unmarshal(raw, &cfg); err != nil || !cfg.AllowExec || cfg.Path != joinPath {
+		t.Fatalf("join node config allow_exec=%t path=%q err=%v: %s", cfg.AllowExec, cfg.Path, err, raw)
+	}
+	nodeCmd := exec.Command(aruBin, "node", "run", "--config", filepath.Join(nodeDir, node.NodeConfigFilename))
+	startAndWait(t, nodeCmd, "connected boot_id=")
+}
+
+func TestNodeRunConfigPathFindsShebangInterpreter(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("/usr/bin/env shebang lookup is not available on Windows")
+	}
+	interpreterDir := t.TempDir()
+	interpreter := filepath.Join(interpreterDir, "fakeinterp")
+	if err := os.WriteFile(interpreter, []byte("#!/bin/sh\nprintf '%s\\n' shebang-env-path-ok\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	script := filepath.Join(t.TempDir(), "fake-cli")
+	if err := os.WriteFile(script, []byte("#!/usr/bin/env fakeinterp\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		name       string
+		configPath string
+		wantOutput string
+		wantCode   int
+		missing    bool
+	}{
+		{"configured path", interpreterDir, "shebang-env-path-ok", 0, false},
+		{"legacy config inherits missing interpreter", "", "", 127, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("PATH", "")
+			configDir := t.TempDir()
+			if err := node.WriteNodeConfig(configDir, node.NodeConfigFile{
+				Gateway: "https://gateway.invalid", GatewayPin: "sha256:" + strings.Repeat("ab", 32),
+				Device: "path-test", Path: tc.configPath,
+			}, "token"); err != nil {
+				t.Fatal(err)
+			}
+			cfg, err := node.ReadNodeConfig(filepath.Join(configDir, node.NodeConfigFilename))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := applyNodeConfigPath(cfg); err != nil {
+				t.Fatal(err)
+			}
+			out, runErr := exec.Command(script).CombinedOutput()
+			code := 0
+			if runErr != nil {
+				exitErr, ok := runErr.(*exec.ExitError)
+				if !ok {
+					t.Fatalf("run shebang script: %v (%s)", runErr, out)
+				}
+				code = exitErr.ExitCode()
+			}
+			if code != tc.wantCode {
+				t.Fatalf("script exit=%d, want %d (output=%q err=%v)", code, tc.wantCode, out, runErr)
+			}
+			if tc.missing {
+				if !strings.Contains(string(out), "fakeinterp") || strings.Contains(string(out), "shebang-env-path-ok") {
+					t.Fatalf("missing-interpreter output=%q, want fakeinterp lookup failure", out)
+				}
+			} else if strings.TrimSpace(string(out)) != tc.wantOutput {
+				t.Fatalf("script output=%q, want %q", out, tc.wantOutput)
+			}
+		})
 	}
 }
 

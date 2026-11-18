@@ -370,12 +370,16 @@ DATA="$HOME/Library/Application Support/aru/data" # use the node's existing data
 Paste the invitation when prompted. Join replaces the same-name `com.zlxlabs.aru-node`
 LaunchAgent; the authorization remains valid because the signed binary path is unchanged.
 
-**SSH-only operation:** do not run `join` directly in the SSH shell. It can write the new
-configuration and token, then fail service installation with
-`service-install-requires-gui-session`; the old token is already revoked and the old
-service disconnects. Instead, create a 0600 invitation file and have a one-time LaunchAgent
-run `join` inside the GUI domain. If an SSH attempt already failed after consuming the
-invitation, create a fresh `aru pair --replace <device>` invitation first.
+`join` records the current terminal's PATH in `node.json`, and `aru node run --config`
+uses it for adapters and subprocesses. Join from the graphical-session terminal so this
+is the environment where you verified the tools work. **SSH-only operation:** do not run
+`join` directly in the SSH shell. It can write the new configuration and token, then fail
+service installation with `service-install-requires-gui-session`; the old token is already
+revoked and the old service disconnects. Instead, create a 0600 invitation file and have a
+one-time LaunchAgent run `join` inside the GUI domain. That launchd context starts with a
+minimal PATH, so pass an explicit `--env-path` such as
+`/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin`. If an SSH attempt already failed after
+consuming the invitation, create a fresh `aru pair --replace <device>` invitation first.
 
 ```sh
 umask 077
@@ -394,7 +398,7 @@ expansion. Replace `<existing-device>` and the data-directory path with the orig
   <key>Label</key><string>com.zlxlabs.aru-join-once</string>
   <key>ProgramArguments</key><array>
     <string>/bin/zsh</string><string>-c</string>
-    <string>exec "$HOME/.aru-signing/bin/aru-node" join --allow-exec --data-dir "$HOME/Library/Application Support/aru/data" --device-name "&lt;existing-device&gt;" &lt; "$HOME/.aru-join-invite"</string>
+    <string>exec "$HOME/.aru-signing/bin/aru-node" join --allow-exec --env-path "/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin" --data-dir "$HOME/Library/Application Support/aru/data" --device-name "&lt;existing-device&gt;" &lt; "$HOME/.aru-join-invite"</string>
   </array>
   <key>RunAtLoad</key><true/>
   <key>StandardOutPath</key><string>$HOME/.aru-join-once.out.log</string>
@@ -412,13 +416,12 @@ launchctl bootout "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.zlxlabs.aru-joi
 rm -f "$HOME/Library/LaunchAgents/com.zlxlabs.aru-join-once.plist" "$HOME/.aru-join-invite"
 ```
 
-**Temporary #268 workaround:** the join-generated LaunchAgent does not inherit the user
-shell's PATH. Upstream CLIs such as agentdevice's `agent-device` that need Homebrew `node`
-can fail with rc=127 and make the node exit at startup. Add `PATH` (including
-`/opt/homebrew/bin`, for example
-`/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin`) under the plist's `EnvironmentVariables`,
-then `launchctl bootout` and `bootstrap` `com.zlxlabs.aru-node` to reload it. Re-joining
-overwrites this change; the fix is tracked in #268.
+For a node previously repaired by manually adding `EnvironmentVariables: PATH` to its
+plist, re-join with `--env-path` to record that value in `node.json`; the service template
+itself does not need a PATH edit. For example, use
+`--env-path "/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"` when that is the verified
+toolchain path. A later join without the flag keeps the PATH already recorded in the
+existing `node.json`.
 
 ### Unattended elevation
 
@@ -612,25 +615,22 @@ npm --prefix "$HOME/.aru-agentdevice" install agent-device@0.21.37
 "$HOME/.aru-agentdevice/node_modules/.bin/agent-device" --version   # must print exactly 0.21.37 in an interactive terminal
 ```
 
-**LaunchAgent PATH pitfall**: when the node runs as a LaunchAgent, its PATH is not
-guaranteed to include the Node directory (macOS launchd defaults to
-`/usr/bin:/bin:/usr/sbin:/sbin`). The agent-device entry point is a
-`#!/usr/bin/env node` script; if the node process cannot find `node`, the version
-gate fails immediately. Join-generated LaunchAgents do not inherit the user's shell PATH;
-upstream CLIs that depend on Homebrew `node` can fail with rc=127 and make the node exit
-at startup. The temporary #268 workaround is to add `PATH` including `/opt/homebrew/bin`
-under `EnvironmentVariables`, then `launchctl bootout` / `bootstrap`
-`com.zlxlabs.aru-node`; re-joining overwrites this change.
-Before enabling, verify inside the LaunchAgent process tree (when the node is online, run
-it via `aru exec` — the same process environment as the node):
+Join records the graphical terminal's PATH in `node.json`, and the node applies that same
+PATH before adapter version probes and subprocesses. When using a one-time LaunchAgent from
+SSH, launchd's minimal PATH does not include Homebrew Node by default; pass a verified value
+with `join --env-path "/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"`. Verify inside
+the node process tree (when the node is online, run it via `aru exec` — the same process
+environment as the node):
 
 ```sh
 aru exec --lease <lease> -- "$HOME/.aru-agentdevice/node_modules/.bin/agent-device" --version
-# must print exactly 0.21.37; on `env: node: No such file or directory`, wrap as below
+# must print exactly 0.21.37
 ```
 
-If `node` cannot be found, write a fixed-path zsh wrapper script and use it as `bin`
-(absolute paths for both node and the cli.js entry):
+The wrapper below remains an optional alternative for installations that intentionally
+need a fixed interpreter path; it is not required when `node.json` records a working PATH.
+To use it, write a fixed-path zsh wrapper script and set it as `bin` (absolute paths for
+both node and the cli.js entry):
 
 ```sh
 cat > "$HOME/.aru-agentdevice/agent-device" <<'EOF'
