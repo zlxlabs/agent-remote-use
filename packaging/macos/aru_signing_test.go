@@ -449,7 +449,7 @@ list-keychains)
   printf '    "%s"\n' "$HOME/original.keychain-db"
   ;;
 unlock-keychain|set-keychain-settings|import|set-key-partition-list|lock-keychain) exit 0 ;;
-create-keychain) : > "$3" ;;
+create-keychain) : > "$4" ;;
 find-identity)
   if [ -f "$HOME/identity-valid" ]; then
     printf '  1) ` + signingTestIdentity + ` "aru local code signing"\n     1 valid identities found\n'
