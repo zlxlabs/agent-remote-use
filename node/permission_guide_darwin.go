@@ -51,7 +51,6 @@ func (n *Node) permissionGuideDeps(ctx context.Context, bin string) permissionGu
 		stateMu:     &n.permissionGuideMu,
 		now:         n.now,
 		sleep:       time.Sleep,
-		interval:    permissionGuidePollInterval,
 		log:         func(msg string) { proto.Log("-", "-", n.cfg.Device, msg) },
 	}
 }

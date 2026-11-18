@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -20,8 +21,8 @@ func TestRunPermissionGuideTracksRevocation(t *testing.T) {
 	checks := 0
 	granted := permissionRecording(t, "permissions_granted.out")
 	denied := permissionRecording(t, "permissions_denied.out")
-	if permissionGuidePollInterval < 30*time.Second {
-		t.Fatalf("production poll interval = %s, want at least 30s", permissionGuidePollInterval)
+	if permissionGuideReadyPollInterval < 30*time.Second {
+		t.Fatalf("ready poll interval = %s, want at least 30s", permissionGuideReadyPollInterval)
 	}
 	runPermissionGuide(ctx, permissionGuideDeps{
 		dataDir: dir,
@@ -40,8 +41,7 @@ func TestRunPermissionGuideTracksRevocation(t *testing.T) {
 				cancel()
 			}
 		},
-		interval: 30 * time.Second,
-		log:      func(string) {},
+		log: func(string) {},
 	})
 	state, err := ReadPermissionStateFile(dir)
 	if err != nil {
@@ -49,6 +49,9 @@ func TestRunPermissionGuideTracksRevocation(t *testing.T) {
 	}
 	if checks != 2 || state.Ready || permissionReady(state.Items) {
 		t.Fatalf("checks=%d state=%+v, want revoked permissions to clear ready", checks, state)
+	}
+	if want := []time.Duration{30 * time.Second, 2 * time.Second}; !reflect.DeepEqual(clock.sleeps, want) {
+		t.Fatalf("sleeps = %v, want ready 30s then unready 2s", clock.sleeps)
 	}
 }
 
