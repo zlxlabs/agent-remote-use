@@ -211,6 +211,7 @@ func (g *Gateway) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mount(g, mux)
 	mux.HandleFunc("GET /v1/node/ws", g.handleWS)
+	mux.HandleFunc("GET /healthz", handleHealthz)
 	return mux
 }
 
