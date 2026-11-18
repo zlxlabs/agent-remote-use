@@ -11,11 +11,12 @@ claim and becomes evidence you can check.
 ## Why
 
 Teams running AI agents need real desktops and real logged-in browsers for verification
-and day-to-day work. Today the upstream computer-use and browser-use tools listen on
-`127.0.0.1` only, so they are reachable from just one machine; wiring them to a shared
-network usually means unauthenticated endpoints and no mutual exclusion. `aru` keeps the
-upstream tools exactly where they are and adds a thin layer that does five things and
-nothing else:
+and day-to-day work. Configure upstream computer-use and browser-use tools to listen on
+`127.0.0.1` before connecting them to `aru`: the node does not currently check their
+listener addresses automatically, so confirm this during deployment. Exposing an
+unauthenticated endpoint on a shared network risks access without mutual exclusion.
+`aru` keeps the upstream tools where they are and adds a thin layer that does five things
+and nothing else:
 
 1. **Authentication** — three token kinds (`agent`, `node`, `admin`), stored hashed,
    revocable.
@@ -62,18 +63,19 @@ cua-driver, WebBridge, ego), plugged in as adapters.
 ## Architecture
 
 One Go binary, three run modes: `gateway`, `node`, and the client commands. Nodes dial
-*out* to the gateway; devices open no inbound ports, and upstream tools only listen on
-loopback.
+*out* to the gateway; devices open no inbound ports. Configure upstream tools to listen
+on loopback and verify this during deployment; the node does not check their bind
+addresses automatically.
 
 ```mermaid
 flowchart LR
     AG["AI agents<br/>(aru CLI or stdio MCP)"]
     G["aru gateway<br/>auth / leases / forwarding / files / audit"]
     N["aru node<br/>in the logged-in desktop session"]
-    U["upstream tools, loopback only<br/>desktop: agent-desktop, cua-driver<br/>browser: WebBridge, ego<br/>exec: child processes (opt-in)"]
+    U["upstream tools<br/>configure loopback; verify during deployment<br/>desktop: agent-desktop, cua-driver<br/>browser: WebBridge, ego<br/>exec: child processes (opt-in)"]
     AG -- "HTTPS + agent token<br/>lease / call / file / evidence" --> G
     N -- "outbound WSS + node token" --> G
-    N -- "127.0.0.1 only" --> U
+    N -- "upstream connection; bind not auto-checked" --> U
 ```
 
 The gateway keeps leases and audit in SQLite plus a file store on local disk. Every
@@ -90,8 +92,10 @@ dropped connection surfaces as `RESULT_UNKNOWN`, and the agent decides what to d
   refuse to connect on mismatch — no plaintext fallback, no silent acceptance of new
   certificates. `gateway run` without `--tls` stays plain HTTP behind your own TLS
   reverse proxy.
-- Upstream tools keep listening on `127.0.0.1`; run `aru doctor` on a configured
-  control or target machine to inspect service, connectivity, and device status.
+- Configure upstream tools to listen on `127.0.0.1`; the node does not currently
+  check their listener addresses automatically, so verify this during deployment.
+  `aru doctor` can inspect service, connectivity, and device status, but not upstream
+  listener binding.
 - Tokens are stored hashed only, shown once at creation, and revocable.
 - Audit stores an HMAC of tool parameters by default; each adapter declares the few
   fields that may be recorded in plaintext.

@@ -39,10 +39,9 @@ model:
   (`node/node.go`, `websocket.Dial`); no inbound ports are opened on
   devices.
 
-- **Upstream tools listen on loopback only.** Desktop and browser
-  upstreams are local daemons bound to `127.0.0.1`; the node checks
-  this and marks the device unavailable when an upstream is bound to
-  a non-loopback address (`node/device_status.go`, `loopbackOnly`).
+- **Upstream listener binding must be checked during deployment.** The node does
+  not currently automatically check whether upstream daemons listen only on
+  loopback; configure them to bind to `127.0.0.1` and verify this yourself.
 
 - **Tokens are stored hashed.** The gateway stores only the SHA-256
   hash of every token (`gateway/gateway.go`, `hashToken`); plaintext
