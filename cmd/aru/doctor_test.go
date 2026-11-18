@@ -27,13 +27,17 @@ func (f *fakeDoctorRunner) Run(name string, args ...string) ([]byte, error) {
 	return f.out, f.err
 }
 
-func doctorTestEnv(t *testing.T) (configDir, dataDir string) {
+func doctorTestEnv(t *testing.T) (home, configDir, dataDir string) {
 	t.Helper()
+	home = t.TempDir()
 	configDir = t.TempDir()
 	dataDir = t.TempDir()
+	// HOME 同步隔离：已安装服务定义（LaunchAgent plist / systemd unit）从
+	// 主目录定位，不隔离的话开发机真实安装的定义会混进测试。
+	t.Setenv("HOME", home)
 	t.Setenv("XDG_CONFIG_HOME", configDir)
 	t.Setenv("XDG_DATA_HOME", dataDir)
-	return configDir, dataDir
+	return home, configDir, dataDir
 }
 
 func writeDoctorControlFixture(t *testing.T, configDir string) controlConfigFile {
@@ -116,7 +120,7 @@ func TestDoctorGatewayServiceCheckArgvPerPlatform(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.goos, func(t *testing.T) {
-			configDir, _ := doctorTestEnv(t)
+			_, configDir, _ := doctorTestEnv(t)
 			writeDoctorControlFixture(t, configDir)
 			runner := &fakeDoctorRunner{}
 			deps := newDoctorDeps()
@@ -141,7 +145,7 @@ func TestDoctorGatewayServiceCheckArgvPerPlatform(t *testing.T) {
 	}
 	// 服务未加载时记 warn 且附下一步命令，不进 failed_count。
 	t.Run("darwin not loaded", func(t *testing.T) {
-		configDir, _ := doctorTestEnv(t)
+		_, configDir, _ := doctorTestEnv(t)
 		writeDoctorControlFixture(t, configDir)
 		runner := &fakeDoctorRunner{err: errors.New("Could not find service")}
 		deps := newDoctorDeps()
@@ -165,7 +169,7 @@ func TestDoctorGatewayServiceCheckArgvPerPlatform(t *testing.T) {
 	})
 	// windows 控制端没有服务形态：只记 warn 跳过。
 	t.Run("windows skip", func(t *testing.T) {
-		configDir, _ := doctorTestEnv(t)
+		_, configDir, _ := doctorTestEnv(t)
 		writeDoctorControlFixture(t, configDir)
 		deps := newDoctorDeps()
 		deps.goos = "windows"
@@ -192,9 +196,21 @@ func TestDoctorNodeServiceCheckArgvPerPlatform(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.goos, func(t *testing.T) {
-			_, dataDir := doctorTestEnv(t)
+			_, _, dataDir := doctorTestEnv(t)
 			writeDoctorNodeFixture(t, dataDir)
-			runner := &fakeDoctorRunner{out: []byte("Running\n")}
+			probeCall := 0
+			var runner *fakeDoctorSeqRunner
+			if tc.goos == "windows" {
+				// doctor 先经 schtasks /Query /XML 定位 node.json：查询失败按
+				// 未安装处理（回落默认目录），随后才探测任务状态；探测在第 2 次调用。
+				runner = &fakeDoctorSeqRunner{
+					errs: []error{errors.New("ERROR: The specified task does not exist")},
+					outs: [][]byte{nil, []byte("Running\n")},
+				}
+				probeCall = 1
+			} else {
+				runner = &fakeDoctorSeqRunner{outs: [][]byte{[]byte("Running\n")}}
+			}
 			deps := newDoctorDeps()
 			deps.goos = tc.goos
 			deps.run = runner
@@ -204,8 +220,8 @@ func TestDoctorNodeServiceCheckArgvPerPlatform(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !equalStrings(runner.calls[0], tc.wantArg) {
-				t.Fatalf("argv=%v, want %v", runner.calls[0], tc.wantArg)
+			if !equalStrings(runner.calls[probeCall], tc.wantArg) {
+				t.Fatalf("argv=%v, want %v", runner.calls[probeCall], tc.wantArg)
 			}
 			if rep.Checks[0].Name != "node-service" || rep.Checks[0].Status != tc.want {
 				t.Fatalf("check=%+v", rep.Checks[0])
@@ -214,9 +230,12 @@ func TestDoctorNodeServiceCheckArgvPerPlatform(t *testing.T) {
 	}
 	// 计划任务存在但没在 Running（Ready）：记 warn，不把 XML 细节当判据。
 	t.Run("windows ready not running", func(t *testing.T) {
-		_, dataDir := doctorTestEnv(t)
+		_, _, dataDir := doctorTestEnv(t)
 		writeDoctorNodeFixture(t, dataDir)
-		runner := &fakeDoctorRunner{out: []byte("Ready\n")}
+		runner := &fakeDoctorSeqRunner{
+			errs: []error{errors.New("ERROR: The specified task does not exist")},
+			outs: [][]byte{nil, []byte("Ready\n")},
+		}
 		deps := newDoctorDeps()
 		deps.goos = "windows"
 		deps.run = runner
@@ -244,7 +263,7 @@ func equalStrings(got, want []string) bool {
 }
 
 func TestDoctorListenAddrsCheck(t *testing.T) {
-	_, dataDir := doctorTestEnv(t)
+	_, _, dataDir := doctorTestEnv(t)
 	gatewayDir := filepath.Join(dataDir, "aru", "gateway")
 	cand := netip.MustParseAddr("10.7.0.5")
 	cases := []struct {
@@ -404,7 +423,7 @@ func TestDoctorNodeSleepCheckArgvAndValues(t *testing.T) {
 }
 
 func TestDoctorReportJSONShapeAndNoSecrets(t *testing.T) {
-	configDir, _ := doctorTestEnv(t)
+	_, configDir, _ := doctorTestEnv(t)
 	cfg := writeDoctorControlFixture(t, configDir)
 	deps := newDoctorDeps()
 	deps.goos = "linux"
@@ -590,7 +609,7 @@ func TestDoctorTestReleasesLeaseOnEveryFailurePath(t *testing.T) {
 }
 
 func TestDoctorTestRequiresControllerConfig(t *testing.T) {
-	_, dataDir := doctorTestEnv(t)
+	_, _, dataDir := doctorTestEnv(t)
 	writeDoctorNodeFixture(t, dataDir)
 	deps := newDoctorDeps()
 	deps.goos = "linux"
@@ -603,7 +622,7 @@ func TestDoctorTestRequiresControllerConfig(t *testing.T) {
 }
 
 func TestDoctorBothRolesRunBothGroups(t *testing.T) {
-	configDir, dataDir := doctorTestEnv(t)
+	_, configDir, dataDir := doctorTestEnv(t)
 	writeDoctorControlFixture(t, configDir)
 	writeDoctorNodeFixture(t, dataDir)
 	writeDoctorPermissionsFixture(t, dataDir, node.PermissionStateFile{
