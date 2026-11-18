@@ -296,34 +296,35 @@ func (a *Adapter) Invoke(tool string, params []byte) ([]byte, error) {
 }
 
 func (a *Adapter) Health() error {
-	_, err := a.health(false)
-	return err
+	_, out := a.health(false)
+	return out.err
 }
 
 // DoctorHealth 深度探测窗口截图和快照；截图超时作为提示返回并继续探测快照。
 func (a *Adapter) DoctorHealth() (string, error) {
-	return a.health(true)
+	note, out := a.health(true)
+	return note, out.err
 }
 
-func (a *Adapter) health(deepProbe bool) (string, error) {
+func (a *Adapter) health(deepProbe bool) (string, probeOutcome) {
 	bin, err := a.ResolveBin()
 	if err != nil {
 		if proto.Is(err, proto.TOOL_UNAVAILABLE) {
-			return "", err
+			return "", probeOutcome{err: err}
 		}
-		return "", proto.NewError(proto.PERMISSION_MISSING, err.Error())
+		return "", probeOutcome{err: proto.NewError(proto.PERMISSION_MISSING, err.Error())}
 	}
 	out, err := a.run(bin, []string{"list-windows"})
-	if probeErr := healthProbeFailure("list-windows", out, err); probeErr != nil {
-		return "", probeErr
+	if probe := healthProbeFailure("list-windows", out, err); probe.err != nil {
+		return "", probe
 	}
 	windows, err := parseWindows(out)
 	if err != nil {
-		return "", proto.NewError(proto.PERMISSION_MISSING, "list-windows unexpected output: "+err.Error())
+		return "", probeOutcome{err: proto.NewError(proto.PERMISSION_MISSING, "list-windows unexpected output: "+err.Error())}
 	}
 	if len(windows) == 0 {
 		// Session 0 / SSH 假成功的特征是 ok 且列表为空；只有确认交互会话才允许空列表。
-		return "", a.emptyDesktopVerdict()
+		return "", probeOutcome{err: a.emptyDesktopVerdict()}
 	}
 	var note string
 	if deepProbe {
@@ -335,21 +336,21 @@ func (a *Adapter) health(deepProbe bool) (string, error) {
 			}
 		}
 		if probeWindow == nil {
-			return "no accessible window to probe", nil
+			return "no accessible window to probe", probeOutcome{}
 		}
 		out, err = a.run(bin, []string{"screenshot", "--window-id", probeWindow.ID})
-		if probeErr := healthProbeFailure("screenshot", out, err); probeErr != nil {
+		if probe := healthProbeFailure("screenshot", out, err); probe.err != nil {
 			if upstreamErrorCode(out) != "TIMEOUT" {
-				return "", probeErr
+				return "", probe
 			}
 			note = "capture timeout: agent-desktop screenshot exceeded its upstream time limit"
 		}
 		out, err = a.run(bin, []string{"snapshot", "--window-id", probeWindow.ID})
-		if probeErr := healthProbeFailure("snapshot", out, err); probeErr != nil {
-			return note, probeErr
+		if probe := healthProbeFailure("snapshot", out, err); probe.err != nil {
+			return note, probe
 		}
 	}
-	return note, nil
+	return note, probeOutcome{}
 }
 
 // emptyDesktopVerdict：空窗口列表只有在确认交互会话时才判健康；
@@ -370,9 +371,10 @@ func (a *Adapter) emptyDesktopVerdict() error {
 }
 
 // healthProbeFailure 将普通权限拒绝映射为缺权限。
-// surface_read 且 ax_error=-25211 是授权对不上当前程序，开关显示开着也可能无效。
+// surface_read 且 ax_error=-25211 是授权对不上当前程序，开关显示开着也可能无效；
+// 它带 transient 标记，供 ProbeDebounce 去抖（#273），其他失败立即生效。
 // 其他 surface_read 加 retry=safe 以及 TIMEOUT 映射为工具不可用。
-func healthProbeFailure(tool string, out []byte, err error) error {
+func healthProbeFailure(tool string, out []byte, err error) probeOutcome {
 	var response struct {
 		Error struct {
 			Code    string `json:"code"`
@@ -387,26 +389,26 @@ func healthProbeFailure(tool string, out []byte, err error) error {
 	}
 	if json.Unmarshal(out, &response) == nil && response.Error.Code == "PERM_DENIED" {
 		if response.Error.Details.Kind == "surface_read" && response.Error.Details.AXError == -25211 {
-			return proto.NewError(proto.PERMISSION_MISSING, tool+": authorization does not match the current program; the privacy toggle may show enabled while remaining ineffective, see docs/deploy.md")
+			return probeOutcome{err: proto.NewError(proto.PERMISSION_MISSING, tool+": authorization does not match the current program; the privacy toggle may show enabled while remaining ineffective, see docs/deploy.md"), transient: true}
 		}
 		if response.Error.Details.Kind == "surface_read" && response.Error.Disposition.Retry == "safe" {
-			return proto.NewError(proto.TOOL_UNAVAILABLE, tool+": upstream temporary accessibility surface read failure; safe to check again on the next health probe")
+			return probeOutcome{err: proto.NewError(proto.TOOL_UNAVAILABLE, tool+": upstream temporary accessibility surface read failure; safe to check again on the next health probe")}
 		}
-		return proto.NewError(proto.PERMISSION_MISSING, tool+": "+excerpt(out))
+		return probeOutcome{err: proto.NewError(proto.PERMISSION_MISSING, tool+": "+excerpt(out))}
 	}
 	switch upstreamErrorCode(out) {
 	case "PERM_DENIED":
-		return proto.NewError(proto.PERMISSION_MISSING, tool+": "+excerpt(out))
+		return probeOutcome{err: proto.NewError(proto.PERMISSION_MISSING, tool+": "+excerpt(out))}
 	case "TIMEOUT":
-		return proto.NewError(proto.TOOL_UNAVAILABLE, tool+": upstream TIMEOUT")
+		return probeOutcome{err: proto.NewError(proto.TOOL_UNAVAILABLE, tool+": upstream TIMEOUT")}
 	}
 	if bytes.Contains(out, []byte("PERM_DENIED")) {
-		return proto.NewError(proto.PERMISSION_MISSING, tool+": "+excerpt(out))
+		return probeOutcome{err: proto.NewError(proto.PERMISSION_MISSING, tool+": "+excerpt(out))}
 	}
 	if err != nil {
-		return healthProbeError(tool, err)
+		return probeOutcome{err: healthProbeError(tool, err)}
 	}
-	return nil
+	return probeOutcome{}
 }
 
 func upstreamErrorCode(out []byte) string {

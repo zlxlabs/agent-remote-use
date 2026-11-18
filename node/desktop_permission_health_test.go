@@ -1,0 +1,225 @@
+package node
+
+import (
+	"context"
+	"encoding/json"
+	"log"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/zlxlabs/agent-remote-use/proto"
+)
+
+// writePermissionObservation 用与生产 writePermissionFile 同源的结构体生成
+// permissions.json 字节（序列化形状不可能漂移），写入节点数据目录。
+func writePermissionObservation(t *testing.T, dir string, items map[string]string) {
+	t.Helper()
+	f := PermissionStateFile{
+		Items:       items,
+		CheckedAt:   time.Date(2026, 11, 18, 12, 0, 0, 0, time.UTC),
+		GrantTarget: "/usr/local/bin/aru",
+	}
+	if err := writePermissionFile(filepath.Join(dir, permissionStateFilename), f); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func newDesktopProbeNode(t *testing.T, dataDir string) *Node {
+	t.Helper()
+	bin := filepath.Join(t.TempDir(), "agent-desktop")
+	argvLog := filepath.Join(t.TempDir(), "argv.log")
+	script := "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$ARU_ARGV_LOG\"\nprintf '%s\\n' '{\"data\":[{\"id\":\"window-1\",\"accessible\":true}]}'\n"
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ARU_ARGV_LOG", argvLog)
+	n, err := New(Config{
+		GatewayURL: "http://127.0.0.1:1", Token: "t", Device: "mac1",
+		DesktopBin: bin, DataDir: dataDir,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Remove(argvLog) })
+	return n
+}
+
+func argvProbeCalls(t *testing.T) string {
+	t.Helper()
+	raw, err := os.ReadFile(os.Getenv("ARU_ARGV_LOG"))
+	if os.IsNotExist(err) {
+		return ""
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(raw)
+}
+
+// TestPermissionDeniedObservationRejectsDesktopAndAllowsBrowser 穿过真实入口
+// （New 挂载 → statusMessage 帧组装 → checkDeviceReady 资源门）：授权观察
+// screen_recording=denied 时设备帧 permission_missing + desktop_only=true，
+// desktop:agent-desktop 申请被拒而浏览器与 desktop:cua 不受株连；改回
+// granted 后恢复 online。改坏权限门判定或网关分区判据，本测试变红。
+func TestPermissionDeniedObservationRejectsDesktopAndAllowsBrowser(t *testing.T) {
+	dir := t.TempDir()
+	n := newDesktopProbeNode(t, dir)
+	writePermissionObservation(t, dir, map[string]string{"accessibility": "granted", "screen_recording": "denied"})
+
+	msg := n.statusMessage()
+	if msg.Type != proto.WSDeviceStatus || msg.Status != proto.DevicePermissionMissing || !msg.DesktopOnly {
+		t.Fatalf("device status frame = %+v, want permission_missing desktop_only=true", msg)
+	}
+	if !strings.Contains(msg.Reason, "screen_recording") || !strings.Contains(msg.Reason, "denied") {
+		t.Fatalf("reason = %q, want the ungranted item and its observed state", msg.Reason)
+	}
+	// 跨发布边界：device_status 是节点→网关的序列化边界，断言实际发出的帧字段。
+	wire, err := json.Marshal(msg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(wire), `"status":"permission_missing"`) || !strings.Contains(string(wire), `"desktop_only":true`) {
+		t.Fatalf("device_status frame bytes = %s, want status and desktop_only fields", wire)
+	}
+	// 明确 denied 立即生效：授权观察短路在探活命令之前，不上游 exec。
+	if got := argvProbeCalls(t); got != "" {
+		t.Fatalf("denied observation must short-circuit before probe, upstream argv = %q", got)
+	}
+	if err := n.checkDeviceReady("desktop:agent-desktop"); err == nil || !strings.HasPrefix(err.Error(), proto.PERMISSION_MISSING) {
+		t.Fatalf("checkDeviceReady(desktop) = %v, want PERMISSION_MISSING", err)
+	}
+	if err := n.checkDeviceReady("browser:webbridge:work"); err != nil {
+		t.Fatalf("checkDeviceReady(browser) = %v, want nil (desktop-only must not spill over)", err)
+	}
+	if err := n.checkDeviceReady("desktop:cua"); err != nil {
+		t.Fatalf("checkDeviceReady(desktop:cua) = %v, want nil (desktop-only must not spill over)", err)
+	}
+
+	// 重新授权后恢复 online，desktop 可借。
+	writePermissionObservation(t, dir, map[string]string{"accessibility": "granted", "screen_recording": "granted"})
+	msg = n.statusMessage()
+	if msg.Status != proto.DeviceOnline || msg.DesktopOnly {
+		t.Fatalf("status after grant = %+v, want online", msg)
+	}
+	if err := n.checkDeviceReady("desktop:agent-desktop"); err != nil {
+		t.Fatalf("checkDeviceReady(desktop) after grant = %v, want nil", err)
+	}
+	if !strings.Contains(argvProbeCalls(t), "list-windows") {
+		t.Fatalf("granted observation must fall through to the probe, upstream argv = %q", argvProbeCalls(t))
+	}
+}
+
+func TestPermissionObservationAbsentKeepsHealthPath(t *testing.T) {
+	n := newDesktopProbeNode(t, t.TempDir())
+	msg := n.statusMessage()
+	if msg.Status != proto.DeviceOnline || msg.DesktopOnly {
+		t.Fatalf("status without permissions.json = %+v, want online (behavior unchanged)", msg)
+	}
+	if err := n.checkDeviceReady("desktop:agent-desktop"); err != nil {
+		t.Fatalf("checkDeviceReady(desktop) = %v, want nil", err)
+	}
+}
+
+func TestPermissionObservationUnreadableFailsClosed(t *testing.T) {
+	dir := t.TempDir()
+	n := newDesktopProbeNode(t, dir)
+	if err := os.WriteFile(filepath.Join(dir, permissionStateFilename), []byte("{broken"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	msg := n.statusMessage()
+	if msg.Status != proto.DevicePermissionMissing || !msg.DesktopOnly {
+		t.Fatalf("status with unreadable observation = %+v, want permission_missing desktop_only=true", msg)
+	}
+	if !strings.Contains(msg.Reason, "unreadable") {
+		t.Fatalf("reason = %q, want the unreadable-observation cause", msg.Reason)
+	}
+}
+
+func TestPermissionObservationMissingItemFailsClosed(t *testing.T) {
+	dir := t.TempDir()
+	n := newDesktopProbeNode(t, dir)
+	// 缺 screen_recording 键：state 取零值 ""，只认 "granted"，fail closed。
+	writePermissionObservation(t, dir, map[string]string{"accessibility": "granted"})
+	msg := n.statusMessage()
+	if msg.Status != proto.DevicePermissionMissing || !msg.DesktopOnly {
+		t.Fatalf("status with missing item = %+v, want permission_missing", msg)
+	}
+	if !strings.Contains(msg.Reason, `screen_recording=""`) {
+		t.Fatalf("reason = %q, want screen_recording with empty observed state", msg.Reason)
+	}
+}
+
+// TestTransient25211DebounceAcrossStatusTicks 用可注入 StatusTicks 驱动真实
+// statusLoop：上次成功后单次 -25211 不降级（打 desktop_probe_transient 日志），
+// 连续第 2 次降级，恢复成功后计数清零。改坏去抖判定，本测试变红。
+func TestTransient25211DebounceAcrossStatusTicks(t *testing.T) {
+	fixture, err := os.ReadFile(filepath.Join("..", "adapter", "desktop", "testdata", "surface_read_retry_safe.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(t.TempDir(), "agent-desktop")
+	flag := filepath.Join(t.TempDir(), "transient-25211")
+	script := "#!/bin/sh\nif [ -e \"$ARU_25211_FLAG\" ]; then\n  printf '%s\\n' '" + strings.TrimSpace(string(fixture)) + "'\nelse\n  printf '%s\\n' '{\"data\":[{\"id\":\"window-1\",\"accessible\":true}]}'\nfi\n"
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var logBuf strings.Builder
+	oldLog := log.Writer()
+	log.SetOutput(&logBuf)
+	defer log.SetOutput(oldLog)
+
+	n, err := New(Config{
+		GatewayURL: "http://127.0.0.1:1", Token: "t", Device: "mac1",
+		DesktopBin: bin, DataDir: t.TempDir(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ARU_25211_FLAG", flag)
+	// statusLoop 只认 n.cfg.StatusTicks；可注入 tick 替代真实 5 秒 Ticker。
+	ticks := make(chan struct{})
+	n.cfg.StatusTicks = ticks
+	frames := make(chan proto.WSMessage, 16)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go n.statusLoop(ctx, func(m proto.WSMessage) error { frames <- m; return nil })
+
+	expect := func(wantStatus string, wantOnly bool) proto.WSMessage {
+		t.Helper()
+		ticks <- struct{}{}
+		msg := <-frames
+		if msg.Status != wantStatus || msg.DesktopOnly != wantOnly {
+			t.Fatalf("status frame = %+v, want %s desktop_only=%t", msg, wantStatus, wantOnly)
+		}
+		return msg
+	}
+
+	<-frames // 初始帧
+	if msg := expect(proto.DeviceOnline, false); msg.Type != proto.WSDeviceStatus {
+		t.Fatalf("frame type = %q", msg.Type)
+	}
+	if err := os.WriteFile(flag, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	expect(proto.DeviceOnline, false)           // 上次成功后首次 -25211：保留
+	expect(proto.DevicePermissionMissing, true) // 连续第 2 次：降级
+	if !strings.Contains(logBuf.String(), "desktop_probe_transient") || !strings.Contains(logBuf.String(), "device=mac1") {
+		t.Fatalf("held transient log = %q, want desktop_probe_transient with device", logBuf.String())
+	}
+	logBuf.Reset()
+	if err := os.Remove(flag); err != nil {
+		t.Fatal(err)
+	}
+	expect(proto.DeviceOnline, false) // 恢复成功
+	if err := os.WriteFile(flag, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	expect(proto.DeviceOnline, false)           // 计数已清零：单次再次保留
+	expect(proto.DevicePermissionMissing, true) // 再连续一次：降级
+	if !strings.Contains(logBuf.String(), "desktop_probe_transient") {
+		t.Fatalf("held transient log after reset = %q", logBuf.String())
+	}
+}
