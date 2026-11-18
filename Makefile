@@ -1,4 +1,5 @@
 IMAGE ?= golang:1.25
+TEST_IMAGE ?= aru-go-test-zsh:1.25
 VOL ?= aru-go-cache
 UID := $(shell id -u)
 GID := $(shell id -g)
@@ -17,8 +18,9 @@ DOCKER := docker run --rm --user $(UID):$(GID) \
 	-v $(VOL):/cache \
 	-w /src \
 	$(IMAGE)
+TEST_DOCKER := $(subst $(IMAGE),$(TEST_IMAGE),$(DOCKER))
 
-.PHONY: cache-init lint test dist
+.PHONY: cache-init lint test test-macos-signing test-image dist
 
 cache-init:
 	@docker volume create $(VOL) >/dev/null
@@ -42,8 +44,14 @@ lint: cache-init
 		echo "skip zsh -n: zsh not found"; \
 	fi
 
-test: cache-init
-	$(DOCKER) env CGO_ENABLED=1 go test -race ./...
+test-image:
+	printf 'FROM %s\nRUN apt-get update && apt-get install -y --no-install-recommends zsh && rm -rf /var/lib/apt/lists/*\n' '$(IMAGE)' | docker build -t '$(TEST_IMAGE)' -
+
+test-macos-signing: cache-init test-image
+	$(TEST_DOCKER) env CGO_ENABLED=1 go test -race ./packaging/macos
+
+test: cache-init test-image
+	$(TEST_DOCKER) env CGO_ENABLED=1 go test -race ./...
 
 dist: cache-init
 	@test -n "$$VERSION" || { echo "VERSION is required (for example: make dist VERSION=0.1.0)" >&2; exit 1; }
