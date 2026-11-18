@@ -2,7 +2,6 @@ package node
 
 import (
 	"context"
-	"net"
 	"time"
 
 	"github.com/zlxlabs/agent-remote-use/lease"
@@ -31,7 +30,6 @@ type Probe struct {
 	SessionState  func() (sessionState, error)
 	Locked        func() (bool, error)
 	DesktopHealth func() error
-	ListenAddrs   func() ([]string, error)
 }
 
 type StatusSnap struct {
@@ -82,19 +80,6 @@ func (p *Probe) Evaluate() StatusSnap {
 			return snap
 		}
 	}
-	if p.ListenAddrs != nil {
-		addrs, err := p.ListenAddrs()
-		if err != nil {
-			snap.Status = proto.DevicePermissionMissing
-			snap.Reason = "listen addrs: " + err.Error()
-			return snap
-		}
-		if !loopbackOnly(addrs) {
-			snap.Status = proto.DevicePermissionMissing
-			snap.Reason = "upstream bound off loopback"
-			return snap
-		}
-	}
 	if p.DesktopHealth != nil {
 		if err := p.DesktopHealth(); err != nil {
 			snap.Status = proto.DevicePermissionMissing
@@ -111,20 +96,6 @@ func (p *Probe) Evaluate() StatusSnap {
 		}
 	}
 	return snap
-}
-
-func loopbackOnly(addrs []string) bool {
-	for _, a := range addrs {
-		host := a
-		if h, _, err := net.SplitHostPort(a); err == nil {
-			host = h
-		}
-		ip := net.ParseIP(host)
-		if ip == nil || !ip.IsLoopback() {
-			return false
-		}
-	}
-	return true
 }
 
 func (n *Node) evaluate() StatusSnap {

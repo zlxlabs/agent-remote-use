@@ -12,9 +12,11 @@ claim and becomes evidence you can check.
 
 Teams running AI agents need real desktops and real logged-in browsers for verification
 and day-to-day work. Configure upstream computer-use and browser-use tools to listen on
-`127.0.0.1` before connecting them to `aru`: the node does not currently check their
-listener addresses automatically, so confirm this during deployment. Exposing an
-unauthenticated endpoint on a shared network risks access without mutual exclusion.
+`127.0.0.1` before connecting them to `aru`: WebBridge's profile arguments must specify
+a loopback `--addr`, and missing or non-loopback values make that resource unavailable;
+the node does not scan operating-system sockets, so verify other upstreams' binding
+behavior during deployment. Exposing an unauthenticated endpoint on a shared network
+risks access without mutual exclusion.
 `aru` keeps the upstream tools where they are and adds a thin layer that does five things
 and nothing else:
 
@@ -27,7 +29,7 @@ and nothing else:
    does not invent a unified action vocabulary, adapters do the translation.
 4. **Files** — byte-checked upload/download tied to the lease, so builds and
    artifacts reach the device without human copy-run.
-5. **Audit** — every call is recorded with who, what, where, and how long.
+5. **Audit** — every call is recorded with who, what, where, when, and the outcome.
 
 Desktop and browser actions stay with upstream open-source tools (agent-desktop,
 cua-driver, WebBridge, ego), plugged in as adapters.
@@ -63,19 +65,20 @@ cua-driver, WebBridge, ego), plugged in as adapters.
 ## Architecture
 
 One Go binary, three run modes: `gateway`, `node`, and the client commands. Nodes dial
-*out* to the gateway; devices open no inbound ports. Configure upstream tools to listen
-on loopback and verify this during deployment; the node does not check their bind
-addresses automatically.
+*out* to the gateway; devices open no inbound ports. WebBridge's profile arguments must
+specify a loopback `--addr` (missing or non-loopback values make that resource
+unavailable); the node does not scan operating-system sockets, so verify other
+upstreams' binding behavior during deployment.
 
 ```mermaid
 flowchart LR
     AG["AI agents<br/>(aru CLI or stdio MCP)"]
     G["aru gateway<br/>auth / leases / forwarding / files / audit"]
     N["aru node<br/>in the logged-in desktop session"]
-    U["upstream tools<br/>configure loopback; verify during deployment<br/>desktop: agent-desktop, cua-driver<br/>browser: WebBridge, ego<br/>exec: child processes (opt-in)"]
+    U["upstream tools<br/>WebBridge --addr must be loopback; verify other upstreams at deploy<br/>desktop: agent-desktop, cua-driver<br/>browser: WebBridge, ego<br/>exec: child processes (opt-in)"]
     AG -- "HTTPS + agent token<br/>lease / call / file / evidence" --> G
     N -- "outbound WSS + node token" --> G
-    N -- "upstream connection; bind not auto-checked" --> U
+    N -- "upstream connection; WebBridge --addr must be loopback" --> U
 ```
 
 The gateway keeps leases and audit in SQLite plus a file store on local disk. Every
@@ -92,10 +95,11 @@ dropped connection surfaces as `RESULT_UNKNOWN`, and the agent decides what to d
   refuse to connect on mismatch — no plaintext fallback, no silent acceptance of new
   certificates. `gateway run` without `--tls` stays plain HTTP behind your own TLS
   reverse proxy.
-- Configure upstream tools to listen on `127.0.0.1`; the node does not currently
-  check their listener addresses automatically, so verify this during deployment.
-  `aru doctor` can inspect service, connectivity, and device status, but not upstream
-  listener binding.
+- WebBridge's profile arguments must specify a loopback `--addr`; missing or
+  non-loopback values make that resource unavailable. The node does not scan
+  operating-system sockets, so verify other upstreams' binding behavior during
+  deployment. `aru doctor` can inspect service, connectivity, and device status,
+  but not upstream listener binding.
 - Tokens are stored hashed only, shown once at creation, and revocable.
 - Audit stores an HMAC of tool parameters by default; each adapter declares the few
   fields that may be recorded in plaintext.
