@@ -42,6 +42,55 @@ func pendingLease(t *testing.T, h *harness, agent, resource, reason, reclaimID s
 	return leaseID
 }
 
+func TestHelloReadinessIsStoredBeforeOnlineAndSurvivesBootReset(t *testing.T) {
+	h := startGateway(t)
+	nodeToken := h.addDevice(t, "mac1")
+	if err := h.g.writeToolUnavailable("mac1", "echo", "stale prior boot reason"); err != nil {
+		t.Fatal(err)
+	}
+	agent := h.createAgent(t, "mac1:echo")
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	header := http.Header{"Authorization": []string{"Bearer " + nodeToken}}
+	conn, _, err := websocket.Dial(ctx, "ws://"+h.url[len("http://"):]+"/v1/node/ws", &websocket.DialOptions{HTTPHeader: header})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(websocket.StatusNormalClosure, "")
+	hello := proto.WSMessage{
+		Type: "hello", ProtocolVersion: proto.ProtocolVersion, Device: "mac1", BootID: "boot_start_failed",
+		ResourceAdapters: map[string]string{"echo": "echo"},
+		ResourceReadiness: []proto.ResourceReadiness{{
+			Resource: "echo", Ready: false, Reason: "current boot start failure", Seq: 1,
+		}},
+	}
+	payload, err := json.Marshal(hello)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.Write(ctx, websocket.MessageText, payload); err != nil {
+		t.Fatal(err)
+	}
+	_, data, err := conn.Read(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reply proto.WSMessage
+	if err := json.Unmarshal(data, &reply); err != nil || reply.Type != "hello_ok" {
+		t.Fatalf("hello reply=%+v err=%v", reply, err)
+	}
+	state, reason, _ := readResourceRow(t, h, "mac1", "echo")
+	if state != lease.StateToolUnavail || reason != "current boot start failure" {
+		t.Fatalf("hello readiness state=%q reason=%q; want tool_unavailable with current hello reason", state, reason)
+	}
+	acquire := h.do(t, agent, "POST", "/v1/leases", map[string]any{
+		"holder": "t", "device": "mac1", "resource": "echo",
+	}, http.StatusServiceUnavailable)
+	if got := errCode(t, acquire); got != proto.DEVICE_UNAVAILABLE {
+		t.Fatalf("first acquire after online error=%s want %s body=%s", got, proto.DEVICE_UNAVAILABLE, acquire)
+	}
+}
+
 func TestCleanProvenHealthFailWritesToolUnavailable(t *testing.T) {
 	h := startGateway(t)
 	h.addDevice(t, "mac1")

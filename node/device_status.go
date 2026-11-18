@@ -135,6 +135,9 @@ func (n *Node) evaluate() StatusSnap {
 }
 
 func (n *Node) checkDeviceReady(resource string) error {
+	if reason, failed := n.adapterStartFailure(resource); failed {
+		return proto.NewError(proto.TOOL_UNAVAILABLE, reason)
+	}
 	if n.cfg.Probe != nil {
 		r := n.evaluate()
 		skipDesktopOnly := r.DesktopOnly && (lease.IsBrowser(resource) || otherDesktopBackend(resource))
@@ -173,6 +176,9 @@ func (n *Node) desktopBackendHealth(resource string) error {
 }
 
 func (n *Node) resourceHealth(resource string) error {
+	if reason, failed := n.adapterStartFailure(resource); failed {
+		return proto.NewError(proto.TOOL_UNAVAILABLE, reason)
+	}
 	if resource == lease.ResourceDesktop && n.cfg.Probe != nil && n.cfg.Probe.DesktopHealth != nil {
 		return n.cfg.Probe.DesktopHealth()
 	}
@@ -220,7 +226,10 @@ func (n *Node) recordReadinessFrame(items []proto.ResourceReadiness) {
 }
 
 func (n *Node) hasReadinessSource() bool {
-	if n.cfg.Probe != nil {
+	n.adapterFailuresMu.RLock()
+	hasAdapterFailures := len(n.adapterFailures) > 0
+	n.adapterFailuresMu.RUnlock()
+	if hasAdapterFailures || n.cfg.Probe != nil {
 		return true
 	}
 	for _, inv := range n.inv {
@@ -241,6 +250,10 @@ func (n *Node) collectReadiness(seq int64, deviceStatus StatusSnap) []proto.Reso
 	names := n.invokerNames()
 	out := make([]proto.ResourceReadiness, 0, len(names))
 	for _, resource := range names {
+		if reason, failed := n.adapterStartFailure(resource); failed {
+			out = append(out, proto.ResourceReadiness{Resource: resource, Ready: false, Reason: reason, Seq: seq})
+			continue
+		}
 		if !n.shouldProbeReadiness(resource) {
 			continue
 		}

@@ -15,8 +15,8 @@ func init() {
 // attachAgentDevice 在节点数据目录存在 agentdevice.json 时按 targets 把每个
 // resource 挂到 n.inv[resource]；没有配置文件时本函数什么都不做（行为与没有
 // 本适配器一致），配置解析失败或二进制缺失 fail fast（照 cua）。Start 的版本
-// 闸由适配器的生命周期方法承担：多 target 共享同一份闸，版本不符时
-// startAdapters 失败、节点不上线，资源不可用，不静默挂载为可用。
+// 闸由适配器的生命周期方法承担：多 target 共享同一份闸；版本不符时只把
+// 该生命周期绑定的资源标记为 tool_unavailable，其他资源仍可使用。
 func attachAgentDevice(n *Node) error {
 	cfg, err := agentdevice.LoadConfig(n.cfg.DataDir)
 	if err != nil {
