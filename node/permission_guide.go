@@ -19,9 +19,10 @@ import (
 // state == "granted"，其余一律未就绪（fail closed）。请求标记按授权对象和
 // 节点文件指纹持久化，避免同一程序反复弹窗。
 const (
-	permissionStateFilename     = "permissions.json"
-	permissionGuidePollInterval = 30 * time.Second
-	joinDefaultWaitPermissions  = 10 * time.Minute
+	permissionStateFilename          = "permissions.json"
+	permissionGuidePollInterval      = 2 * time.Second
+	permissionGuideReadyPollInterval = 30 * time.Second
+	joinDefaultWaitPermissions       = 10 * time.Minute
 )
 
 const PermissionDeniedHint = "如果列表里已经有 aru 但开关是关着的，直接打开开关；macOS 不会再弹窗"
@@ -106,7 +107,6 @@ type permissionGuideDeps struct {
 	stateMu     *sync.Mutex
 	now         func() time.Time
 	sleep       func(time.Duration)
-	interval    time.Duration
 	log         func(msg string)
 }
 
@@ -126,10 +126,12 @@ func runPermissionGuide(ctx context.Context, d permissionGuideDeps) {
 			d.log("permission-state-refresh-failed " + err.Error())
 			return
 		}
+		interval := permissionGuidePollInterval
 		if previous.Ready {
 			d.log("permission-ready")
+			interval = permissionGuideReadyPollInterval
 		}
-		d.sleep(d.interval)
+		d.sleep(interval)
 	}
 }
 

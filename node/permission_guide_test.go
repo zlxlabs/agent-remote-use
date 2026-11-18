@@ -191,8 +191,7 @@ func TestRunPermissionGuideSequenceAndStateFile(t *testing.T) {
 				cancel()
 			}
 		},
-		interval: time.Second,
-		log:      func(msg string) { logs = append(logs, msg) },
+		log: func(msg string) { logs = append(logs, msg) },
 	})
 	wantArgv := [][]string{{"permissions"}, {"permissions"}}
 	if !reflect.DeepEqual(calls, wantArgv) {
@@ -201,8 +200,8 @@ func TestRunPermissionGuideSequenceAndStateFile(t *testing.T) {
 	if len(opens) != 0 {
 		t.Fatalf("observation opened settings pages: %v", opens)
 	}
-	if !reflect.DeepEqual(clock.sleeps, []time.Duration{time.Second, time.Second}) {
-		t.Fatalf("sleeps = %v, want two 1s intervals", clock.sleeps)
+	if !reflect.DeepEqual(clock.sleeps, []time.Duration{2 * time.Second, 30 * time.Second}) {
+		t.Fatalf("sleeps = %v, want 2s while unready then 30s when ready", clock.sleeps)
 	}
 	if !strings.Contains(strings.Join(logs, "\n"), "permission-ready") {
 		t.Fatalf("logs missing permission-ready: %v", logs)
@@ -211,7 +210,7 @@ func TestRunPermissionGuideSequenceAndStateFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(final) != `{"items":{"accessibility":"granted","automation":"unknown","screen_recording":"granted"},"checked_at":"2026-11-16T12:00:01Z","requested":false,"guided":false,"grant_target":"/opt/aru/bin/aru","ready":true}` {
+	if string(final) != `{"items":{"accessibility":"granted","automation":"unknown","screen_recording":"granted"},"checked_at":"2026-11-16T12:00:02Z","requested":false,"guided":false,"grant_target":"/opt/aru/bin/aru","ready":true}` {
 		t.Fatalf("final file = %s", final)
 	}
 	fi, err := os.Stat(path)
@@ -258,8 +257,7 @@ func TestRunPermissionGuideCheckFailureStops(t *testing.T) {
 				open:       func([]string) (int, error) { t.Fatal("no settings page after a failed check"); return 0, nil },
 				executable: func() (string, error) { return "/opt/aru/bin/aru", nil },
 				now:        clock.nowFn, sleep: func(time.Duration) { t.Fatal("failure must stop polling") },
-				interval: time.Second,
-				log:      func(string) {},
+				log: func(string) {},
 			})
 			if calls != 1 {
 				t.Fatalf("calls = %d, want exactly one failing check", calls)
@@ -397,8 +395,7 @@ func TestRunPermissionGuideExecutableUnresolvedStops(t *testing.T) {
 		open:       func([]string) (int, error) { openCalls++; return 0, nil },
 		executable: func() (string, error) { return "", errors.New("executable path unavailable") },
 		now:        clock.nowFn, sleep: clock.sleepFn,
-		interval: time.Second,
-		log:      func(msg string) { logs = append(logs, msg) },
+		log: func(msg string) { logs = append(logs, msg) },
 	})
 	if runCalls != 0 || openCalls != 0 {
 		t.Fatalf("run = %d open = %d, want none after unresolved executable", runCalls, openCalls)
