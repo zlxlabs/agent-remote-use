@@ -1086,6 +1086,9 @@ tokens; the admin should revoke the relevant tokens per
 ## Troubleshooting
 
 Run `aru doctor` on either control or target machine; add `--json` for structured output.
+The node role locates the actual node.json: explicit `--config <path>` first, then the
+installed node service definition (the one `aru join --data-dir` writes), then the default
+data dir.
 For call history, use the CLI command `aru admin audit list` with an administrator token
 (audit is not an MCP operation). It returns call/lease/device/resource/tool identifiers,
 status, creation time, holder user, and parameter hash, not parameter values or result text.
