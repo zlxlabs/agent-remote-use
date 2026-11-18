@@ -28,6 +28,9 @@ func attachDesktop(n *Node) error {
 	a := desktop.New(desktop.Config{Bin: n.cfg.DesktopBin, DataDir: n.cfg.DataDir})
 	n.inv[lease.ResourceDesktop] = a
 	p := defaultProbe(a)
+	// #265/#273：桌面探活先过授权观察门（permissions.json 明确 denied 立即
+	// 生效，不去抖），再对 surface_read + AX -25211 的瞬时失败去抖。
+	p.DesktopHealth = n.desktopPermissionGate(desktop.NewProbeDebounce(a, n.cfg.Device).Health)
 	if n.cfg.Probe == nil {
 		n.cfg.Probe = p
 	} else if n.cfg.Probe.DesktopHealth == nil {
