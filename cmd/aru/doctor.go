@@ -498,6 +498,9 @@ func runNodeChecks(deps doctorDeps, cfg *node.NodeConfigFile, dataDir string, re
 		"aru node run --config "+cfgPath, "节点服务未加载（服务安装失败或被卸载）")
 	rep.Checks = append(rep.Checks, loaded)
 	rep.Checks = append(rep.Checks, checkNodeGateway(deps, cfg))
+	if ck := checkNodeWebbridgeLoopback(dataDir); ck != nil {
+		rep.Checks = append(rep.Checks, *ck)
+	}
 	if deps.goos == "darwin" {
 		rep.Checks = append(rep.Checks, checkNodePermissions(deps, dataDir))
 		rep.Checks = append(rep.Checks, checkNodeSleep(deps))

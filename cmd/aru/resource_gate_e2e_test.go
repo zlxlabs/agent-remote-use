@@ -33,14 +33,13 @@ func TestDesktopHealthFailureAllowsBrowserOnly(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(nodeDir, "webbridge.json"), webbridgeConfig, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	fixture, err := os.ReadFile(filepath.Join("..", "..", "adapter", "desktop", "testdata", "surface_read_retry_safe.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	// 本测试验证「桌面健康失败只挡 desktop、浏览器照借」，与 -25211 去抖（#273）无关；
+	// 使用普通 PERM_DENIED（形状同 cmd/aru/request_permissions_e2e_test.go），使恢复 online
+	// 后的再次失败在下一次心跳立即降级，不进入需要 2 次心跳的去抖保留期。
 	desktopBin := filepath.Join(t.TempDir(), "agent-desktop")
 	failHealth := filepath.Join(t.TempDir(), "fail-desktop-health")
 	desktopCapture := filepath.Join(t.TempDir(), "desktop-argv.log")
-	script := "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$ARU_DESKTOP_CAPTURE\"\nif [ -e \"$ARU_DESKTOP_HEALTH_FAILURE\" ]; then\n  printf '%s\\n' '" + strings.TrimSpace(string(fixture)) + "'\nelse\n  printf '%s\\n' '{\"data\":[{\"id\":\"window-1\",\"accessible\":true}]}'\nfi\n"
+	script := "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$ARU_DESKTOP_CAPTURE\"\nif [ -e \"$ARU_DESKTOP_HEALTH_FAILURE\" ]; then\n  printf '%s\\n' '{\"ok\":false,\"error\":{\"code\":\"PERM_DENIED\"}}'\n  exit 1\nelse\n  printf '%s\\n' '{\"data\":[{\"id\":\"window-1\",\"accessible\":true}]}'\nfi\n"
 	if err := os.WriteFile(desktopBin, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
