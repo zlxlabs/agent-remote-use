@@ -23,7 +23,7 @@ func TestWebBridgeSlotsTwoLeasesShareOneDaemon(t *testing.T) {
 	nodeDir := t.TempDir()
 	capture := filepath.Join(t.TempDir(), "commands.jsonl")
 	config, err := json.Marshal(map[string]any{"profiles": []any{map[string]any{
-		"name": "work", "command": fake, "slots": 2, "args": []string{"--capture", capture},
+		"name": "work", "command": fake, "slots": 2, "args": []string{"--addr", "127.0.0.1:{port}", "--capture", capture},
 	}}})
 	if err != nil {
 		t.Fatal(err)

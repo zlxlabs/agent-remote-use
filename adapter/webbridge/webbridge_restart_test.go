@@ -36,7 +36,7 @@ func startGatedFakeAdapter(t *testing.T, readyTimeout time.Duration, onLost func
 	t.Helper()
 	adapter, err := New(Config{
 		DataDir:        t.TempDir(),
-		Profile:        Profile{Name: "work", Port: 0, Command: os.Args[0], Args: []string{"-test.run=^TestWebBridgeFakeDaemonProcess$"}},
+		Profile:        Profile{Name: "work", Port: 0, Command: os.Args[0], Args: []string{"-test.run=^TestWebBridgeFakeDaemonProcess$", "--", "--addr", "127.0.0.1:{port}"}},
 		CheckInterval:  10 * time.Millisecond,
 		ReadyTimeout:   startupTimeout,
 		ReadyPollEvery: 5 * time.Millisecond,

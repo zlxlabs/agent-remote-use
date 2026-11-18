@@ -39,9 +39,13 @@ model:
   (`node/node.go`, `websocket.Dial`); no inbound ports are opened on
   devices.
 
-- **Upstream listener binding must be checked during deployment.** The node does
-  not currently automatically check whether upstream daemons listen only on
-  loopback; configure them to bind to `127.0.0.1` and verify this yourself.
+- **Upstream listener binding checks are contract-based, not socket scans.** For
+  WebBridge, the node requires an explicit `--addr` in the node's profile arguments
+  and fails closed unless its host is a loopback IP; an absent or unparseable address
+  makes that resource unavailable. The node does not enumerate operating-system
+  sockets, and this check does not establish the binding of ego, agent-device,
+  cua-driver, or agent-desktop. Verify those upstreams' own binding behavior during
+  deployment; configure listeners to use loopback only.
 
 - **Tokens are stored hashed.** The gateway stores only the SHA-256
   hash of every token (`gateway/gateway.go`, `hashToken`); plaintext

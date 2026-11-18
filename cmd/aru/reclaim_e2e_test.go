@@ -423,7 +423,7 @@ func TestE2EReclaimQuarantinesOnlyFailedResource(t *testing.T) {
 	}
 	capture := filepath.Join(t.TempDir(), "webbridge.jsonl")
 	config, err := json.Marshal(map[string]any{"profiles": []any{map[string]any{
-		"name": "e2e", "command": fakeWebBridge, "args": []string{"--capture", capture, "--extension-state", extensionState},
+		"name": "e2e", "command": fakeWebBridge, "args": []string{"--addr", "127.0.0.1:{port}", "--capture", capture, "--extension-state", extensionState},
 	}}})
 	if err != nil {
 		t.Fatal(err)

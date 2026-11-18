@@ -164,3 +164,61 @@ func TestAdapterStartFailureKeepsHealthyResourceOnline(t *testing.T) {
 		t.Fatalf("restarted node fake argv=%+v, want successful version check", caps)
 	}
 }
+
+// TestWebBridgeExternalBindBlocksLeaseButKeepsEchoOnline proves a real node's
+// serialized startup readiness reaches the real gateway and blocks only the
+// WebBridge resource while the device and sibling echo resource stay available.
+func TestWebBridgeExternalBindBlocksLeaseButKeepsEchoOnline(t *testing.T) {
+	gwDir := t.TempDir()
+	admin := strings.TrimSpace(string(runCLI(t, aruBin, "gateway", "init", "--data-dir", gwDir)))
+	gw := exec.Command(aruBin, "gateway", "run", "--listen", "127.0.0.1:0", "--data-dir", gwDir)
+	gwURL := "http://" + startAndWait(t, gw, "listening on ")
+	const resource = "browser:webbridge:work"
+	agent := mustAgentToken(t, gwURL, admin, "u1", "mac1:"+resource+",mac1:echo", "")
+	deviceToken := mustDeviceToken(t, gwURL, admin, "mac1")
+
+	nodeDir := t.TempDir()
+	config, err := json.Marshal(map[string]any{"profiles": []map[string]any{{
+		"name": "work", "port": 10086, "command": "/not/a/real-webbridge",
+		"args": []string{"run", "--addr", "0.0.0.0:{port}"},
+	}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(nodeDir, "webbridge.json"), config, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	nodeProc := exec.Command(aruBin, "node", "run", "--gateway", gwURL, "--token", deviceToken,
+		"--device", "mac1", "--data-dir", nodeDir, "--enable-echo")
+	startAndWait(t, nodeProc, "connected boot_id=")
+	waitCLIStatus(t, gwURL, admin, "mac1", "online")
+
+	row, _ := adapterStartStatusRow(t, gwURL, admin, resource)
+	reason, _ := row["reason"].(string)
+	if row["state"] != "tool_unavailable" || !strings.Contains(reason, "upstream_bind_off_loopback") {
+		t.Fatalf("gateway resource row=%v; want tool_unavailable with external-bind reason", row)
+	}
+	if strings.Contains(reason, "0.0.0.0") {
+		t.Fatalf("gateway reason leaked full bind address: %v", reason)
+	}
+	runCLIErr(t, "DEVICE_UNAVAILABLE", "lease", "acquire", "--holder", "aru-test", "--device", "mac1",
+		"--resource", resource, "--gateway", gwURL, "--token", agent)
+
+	echoLeaseRaw := runCLI(t, aruBin, "lease", "acquire", "--holder", "aru-test", "--device", "mac1", "--resource", "echo",
+		"--gateway", gwURL, "--token", agent)
+	var echoLease struct {
+		LeaseID string `json:"lease"`
+	}
+	if err := json.Unmarshal(echoLeaseRaw, &echoLease); err != nil || echoLease.LeaseID == "" {
+		t.Fatalf("decode echo lease %s: %v", echoLeaseRaw, err)
+	}
+	echoRaw := runCLI(t, aruBin, "call", "--lease", echoLease.LeaseID, "--resource", "echo", "--tool", "echo",
+		"--params", `{"text":"healthy sibling"}`, "--call-id", "c_webbridge_external_bind_echo",
+		"--gateway", gwURL, "--token", agent)
+	var echoResult struct {
+		Status string `json:"status"`
+	}
+	if err := json.Unmarshal(echoRaw, &echoResult); err != nil || echoResult.Status != "SUCCEEDED" {
+		t.Fatalf("healthy echo call=%s err=%v", echoRaw, err)
+	}
+}
