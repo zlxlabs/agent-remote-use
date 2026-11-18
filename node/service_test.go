@@ -7,6 +7,23 @@ import (
 	"unicode/utf16"
 )
 
+// decodeUTF16LE 把 WindowsTaskXML 的输出（UTF-16LE + BOM）解回文本；
+// golden 与安装流程的跨边界断言共用。缺 BOM 或字节长度为奇数直接失败。
+func decodeUTF16LE(t *testing.T, def []byte) string {
+	t.Helper()
+	if len(def) < 2 || def[0] != 0xff || def[1] != 0xfe {
+		t.Fatalf("task XML does not start with UTF-16LE BOM: % x", def[:min(len(def), 2)])
+	}
+	if (len(def)-2)%2 != 0 {
+		t.Fatalf("task XML has odd UTF-16LE byte length: %d", len(def)-2)
+	}
+	units := make([]uint16, (len(def)-2)/2)
+	for i := range units {
+		units[i] = binary.LittleEndian.Uint16(def[2+2*i:])
+	}
+	return string(utf16.Decode(units))
+}
+
 // golden 测试路径取自三平台真实缺省布局：macOS 数据目录带空格（Application
 // Support），Windows aru 路径带空格（Program Files），Linux 全部无空格。
 var (
@@ -19,6 +36,7 @@ var (
 		ArUPath:    `C:\Program Files\aru\aru.exe`,
 		ConfigPath: `C:\Users\alice\AppData\Local\aru\node\node.json`,
 		DataDir:    `C:\Users\alice\AppData\Local\aru\node`,
+		User:       `ARUNET\alice`,
 	}
 	goldenLinuxSpec = ServiceSpec{
 		ArUPath:    "/usr/local/bin/aru",
@@ -77,22 +95,14 @@ func TestGoldenLaunchAgentPlist(t *testing.T) {
 	assertNoSecretsInDefinition(t, def)
 }
 
+// 三平台 golden 之一：LogonTrigger 带 UserId 绑定 spec.User（去掉 UserId
+// 输出时本测试变红，#249）。
 func TestGoldenWindowsTaskXML(t *testing.T) {
 	def, err := WindowsTaskXML(goldenWindowsSpec)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(def) < 2 || def[0] != 0xff || def[1] != 0xfe {
-		t.Fatalf("task XML does not start with UTF-16LE BOM: % x", def[:min(len(def), 2)])
-	}
-	if (len(def)-2)%2 != 0 {
-		t.Fatalf("task XML has odd UTF-16LE byte length: %d", len(def)-2)
-	}
-	units := make([]uint16, (len(def)-2)/2)
-	for i := range units {
-		units[i] = binary.LittleEndian.Uint16(def[2+2*i:])
-	}
-	got := string(utf16.Decode(units))
+	got := decodeUTF16LE(t, def)
 	want := `<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
   <RegistrationInfo>
@@ -101,6 +111,7 @@ func TestGoldenWindowsTaskXML(t *testing.T) {
   <Triggers>
     <LogonTrigger>
       <Enabled>true</Enabled>
+      <UserId>ARUNET\alice</UserId>
     </LogonTrigger>
     <TimeTrigger>
       <Enabled>true</Enabled>
@@ -165,6 +176,30 @@ WantedBy=default.target
 		t.Fatalf("unit mismatch:\n got:\n%s\nwant:\n%s", def, want)
 	}
 	assertNoSecretsInDefinition(t, def)
+}
+
+// LogonTrigger 的 UserId 与其余值一样过 xmlEscape；改坏为直接拼接时，
+// User 含 XML 特殊字符的输出与转义期望不符，本测试变红。
+func TestWindowsTaskXMLEscapesLogonUser(t *testing.T) {
+	spec := goldenWindowsSpec
+	spec.User = `ARU<&est\alice`
+	def, err := WindowsTaskXML(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := decodeUTF16LE(t, def); !strings.Contains(got, `<UserId>ARU&lt;&amp;est\alice</UserId>`) {
+		t.Fatalf("logon user not XML-escaped:\n%s", got)
+	}
+}
+
+// User 为空的 spec 拒绝生成：不带 UserId 的 LogonTrigger 是「任何用户」
+// 触发器（#249）。改回允许空 User 时本测试变红。
+func TestWindowsTaskXMLRequiresUser(t *testing.T) {
+	spec := goldenWindowsSpec
+	spec.User = ""
+	if _, err := WindowsTaskXML(spec); err == nil || !strings.Contains(err.Error(), "logon user") {
+		t.Fatalf("err = %v, want non-empty logon-user error", err)
+	}
 }
 
 // 相对路径与非空校验：三个生成器共用 validateSpec，抽一个生成器验证。

@@ -63,6 +63,7 @@ func assertFileBytesAndPerm(t *testing.T, path string, want []byte, perm os.File
 
 // hostSpec 构造安装流程用的 spec：ArUPath 用目标平台真实形状（不触盘），
 // ConfigPath/DataDir 落在宿主可写临时目录（安装流程要在里面建目录写文件）。
+// User 是 windows 登录触发账户的真实形状（darwin/linux 生成器不读）。
 // 定义内容的字节形状（含带空格的目标平台路径）由 service_test.go 的 golden
 // 锁；这里断言写盘字节与同 spec 的生成器输出一致。
 func hostSpec(t *testing.T, aruPath, configPath string) (ServiceSpec, string) {
@@ -72,6 +73,7 @@ func hostSpec(t *testing.T, aruPath, configPath string) (ServiceSpec, string) {
 		ArUPath:    aruPath,
 		ConfigPath: configPath,
 		DataDir:    dir,
+		User:       `ARUNET\alice`,
 	}, dir
 }
 
@@ -172,7 +174,7 @@ func TestInstallUnchangedRunsNothing(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			return ServiceInstallOptions{ArUPath: spec.ArUPath, ConfigPath: spec.ConfigPath, DataDir: dir, Goos: "windows"},
+			return ServiceInstallOptions{ArUPath: spec.ArUPath, ConfigPath: spec.ConfigPath, DataDir: dir, Goos: "windows", User: spec.User},
 				def, filepath.Join(dir, "aru-node.task.xml")
 		}},
 		{"systemd", "", func(t *testing.T) (ServiceInstallOptions, []byte, string) {
@@ -299,7 +301,7 @@ func TestInstallWindowsCreateThenRun(t *testing.T) {
 			}
 			res, err := InstallNodeService(ServiceInstallOptions{
 				ArUPath: spec.ArUPath, ConfigPath: spec.ConfigPath,
-				DataDir: dir, Goos: "windows", Runner: runner,
+				DataDir: dir, Goos: "windows", Runner: runner, User: spec.User,
 			})
 			if err != nil {
 				t.Fatal(err)
@@ -430,7 +432,7 @@ func TestInstallWindowsCreateFailureKeepsDefinitionAndRetries(t *testing.T) {
 			runner := &windowsXMLRunner{failCreates: 1}
 			opts := ServiceInstallOptions{
 				ArUPath: spec.ArUPath, ConfigPath: spec.ConfigPath,
-				DataDir: dir, Goos: "windows", Runner: runner,
+				DataDir: dir, Goos: "windows", Runner: runner, User: spec.User,
 			}
 			if _, err := InstallNodeService(opts); err == nil || !strings.Contains(err.Error(), "create scheduled task") {
 				t.Fatalf("first install err = %v, want create-task failure", err)
@@ -515,7 +517,7 @@ func TestInstallWindowsReplaceEndFailsStopsBeforeRun(t *testing.T) {
 	runner := &failingAtRunner{failAt: 2}
 	_, err := InstallNodeService(ServiceInstallOptions{
 		ArUPath: spec.ArUPath, ConfigPath: spec.ConfigPath,
-		DataDir: dir, Goos: "windows", Runner: runner,
+		DataDir: dir, Goos: "windows", Runner: runner, User: spec.User,
 	})
 	if err == nil || !strings.Contains(err.Error(), "stop existing") {
 		t.Fatalf("err = %v, want stop-existing-task error", err)
@@ -535,6 +537,42 @@ func TestInstallWindowsReplaceEndFailsStopsBeforeRun(t *testing.T) {
 }
 
 // windows 幂等并入 TestInstallUnchangedRunsNothing。
+
+// windows 安装流程的 User 边界：注入取不到当前账户时 fail-loud 且一个
+// schtasks 都不调（#249 完成条件 b）；注入 User 时 schtasks /Create 实际
+// 收到的临时文件字节（UTF-16LE 解码后）含 <UserId>（完成条件 c，跨边界
+// 断言真 producer 字节）。改坏 User 透传（spec() 或安装入口）或吞掉取
+// 用户失败的错误，本测试变红。
+func TestInstallWindowsUserPropagation(t *testing.T) {
+	spec, dir := hostSpec(t, `C:\Program Files\aru\aru.exe`, `C:\Users\alice\AppData\Local\aru\node\node.json`)
+	runner := &windowsXMLRunner{}
+	orig := currentUser
+	currentUser = func() (string, error) { return "", errors.New("no current account") }
+	t.Cleanup(func() { currentUser = orig })
+	_, err := InstallNodeService(ServiceInstallOptions{
+		ArUPath: spec.ArUPath, ConfigPath: spec.ConfigPath,
+		DataDir: dir, Goos: "windows", Runner: runner,
+	})
+	if err == nil || !strings.Contains(err.Error(), "current account") {
+		t.Fatalf("err = %v, want current-account error", err)
+	}
+	if calls := runner.recorded(); len(calls) != 0 {
+		t.Fatalf("calls after user lookup failure = %v, want none", calls)
+	}
+	res, err := InstallNodeService(ServiceInstallOptions{
+		ArUPath: spec.ArUPath, ConfigPath: spec.ConfigPath, User: spec.User,
+		DataDir: dir, Goos: "windows", Runner: runner,
+	})
+	if err != nil || res.Status != ServiceInstalled {
+		t.Fatalf("err = %v, res = %+v, want installed", err, res)
+	}
+	if len(runner.xmlPayloads) != 1 {
+		t.Fatalf("/XML payload count = %d, want 1", len(runner.xmlPayloads))
+	}
+	if got := decodeUTF16LE(t, runner.xmlPayloads[0]); !strings.Contains(got, `<UserId>ARUNET\alice</UserId>`) {
+		t.Fatalf("task XML given to schtasks lacks logon user:\n%s", got)
+	}
+}
 
 // macOS / Linux 加载命令失败后恢复定义文件；再次安装必须重新执行加载命令。
 // runner 在每次 argv 调用时读取真实定义文件，锁定文件字节先于加载命令发布。
