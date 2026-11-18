@@ -337,6 +337,59 @@ func TestCertHasCodeSigningExtensionsLargeOpenSSLOutput(t *testing.T) {
 	}
 }
 
+// cert_has_code_signing_extensions used to declare `local path=`, and zsh ties
+// lowercase path to the PATH array, so grep vanished inside the function
+// ("command not found: grep") whenever cert.pem already existed. Regression:
+// load the real script under zsh (bash does not bind path to PATH, so the
+// extracted-function harness cannot catch this) and call the function on an
+// existing cert carrying CA:FALSE + digitalSignature.
+func TestCertHasCodeSigningExtensionsInRealZsh(t *testing.T) {
+	if _, err := exec.LookPath("zsh"); err != nil {
+		t.Skip("zsh not found; skip cert_has_code_signing_extensions regression (CI golang image has no zsh)")
+	}
+	const fixedOpenSSL = "/usr/bin/openssl"
+	if _, err := os.Stat(fixedOpenSSL); err != nil {
+		t.Skip("cert_has_code_signing_extensions invokes /usr/bin/openssl by fixed path; not present here")
+	}
+	dir := packagingDir(t)
+	home := t.TempDir()
+	signDir := filepath.Join(home, ".aru-signing")
+	if err := os.MkdirAll(signDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cnfPath := filepath.Join(t.TempDir(), "openssl.cnf")
+	if err := os.WriteFile(cnfPath, []byte(setupOpenSSLConfig(t)+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cert := filepath.Join(signDir, "cert.pem")
+	makeCert(t, fixedOpenSSL, cnfPath, cert)
+	// Confirm the producer fixture really carries both extensions, so a failure
+	// below cannot be explained by a malformed fixture.
+	text, err := exec.Command(fixedOpenSSL, "x509", "-in", cert, "-noout", "-text").CombinedOutput()
+	if err != nil {
+		t.Fatalf("openssl x509: %v\n%s", err, text)
+	}
+	lower := strings.ToLower(string(text))
+	if !strings.Contains(lower, "ca:false") && !strings.Contains(lower, "ca: false") {
+		t.Fatalf("fixture cert missing basicConstraints CA:FALSE:\n%s", text)
+	}
+	if !strings.Contains(lower, "digital signature") {
+		t.Fatalf("fixture cert missing keyUsage digitalSignature:\n%s", text)
+	}
+	// The exact reproduction path: setup calls this function without arguments
+	// once cert.pem exists; the function must find grep on PATH inside zsh.
+	cmd := exec.Command("zsh", "-c", `source ./aru-signing.zsh && cert_has_code_signing_extensions`)
+	cmd.Dir = dir
+	cmd.Env = []string{"HOME=" + home, "PATH=" + os.Getenv("PATH")}
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("cert_has_code_signing_extensions must accept an existing cert with CA:FALSE + digitalSignature under zsh: %v\n%s", err, out)
+	}
+	if strings.Contains(string(out), "command not found: grep") {
+		t.Fatalf("PATH is clobbered inside cert_has_code_signing_extensions:\n%s", out)
+	}
+}
+
 func TestSetupRefusesExistingCertMissingExtensions(t *testing.T) {
 	requireBash(t)
 	openssl := requireOpenSSL(t)
