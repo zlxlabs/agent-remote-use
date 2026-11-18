@@ -428,3 +428,231 @@ func TestSetupRefusesExistingCertMissingExtensions(t *testing.T) {
 		}
 	}
 }
+
+const signingTestIdentity = "0123456789ABCDEF0123456789ABCDEF01234567"
+
+func requireZsh(t *testing.T) {
+	t.Helper()
+	if _, err := exec.LookPath("zsh"); err != nil {
+		t.Fatal("zsh is required to execute aru-signing.zsh tests")
+	}
+}
+
+func writeSigningCommandStubs(t *testing.T, home string) string {
+	t.Helper()
+	bin := filepath.Join(t.TempDir(), "bin")
+	security := `#!/bin/sh
+printf '%s\n' "$*" >> "$HOME/security.calls"
+case "$1" in
+list-keychains)
+  if [ "$#" -ge 5 ]; then exit 0; fi
+  printf '    "%s"\n' "$HOME/original.keychain-db"
+  ;;
+unlock-keychain|set-keychain-settings|import|set-key-partition-list|lock-keychain) exit 0 ;;
+create-keychain) : > "$4" ;;
+find-identity)
+  if [ -f "$HOME/identity-valid" ]; then
+    printf '  1) ` + signingTestIdentity + ` "aru local code signing"\n     1 valid identities found\n'
+  else
+    printf '     0 valid identities found\n'
+  fi
+  ;;
+add-trusted-cert) touch "$HOME/identity-valid" ;;
+*) echo "unexpected security command: $*" >&2; exit 1 ;;
+esac
+`
+	codesign := `#!/bin/sh
+{
+  printf 'CALL\n'
+  printf '%s\n' "$@"
+} >> "$HOME/codesign.argv"
+if [ -f "$HOME/codesign-fail" ] && [ "$1" = --force ]; then exit 1; fi
+exit 0
+`
+	launchctl := `#!/bin/sh
+if [ "$1" = managername ]; then
+  printf '%s\n' "${LAUNCHCTL_MANAGER:-Aqua}"
+  exit 0
+fi
+echo "unexpected launchctl command: $*" >&2
+exit 1
+`
+	writeExecutable(t, filepath.Join(bin, "security"), security)
+	writeExecutable(t, filepath.Join(bin, "codesign"), codesign)
+	writeExecutable(t, filepath.Join(bin, "launchctl"), launchctl)
+	if err := os.WriteFile(filepath.Join(home, "original.keychain-db"), []byte("original"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return bin
+}
+
+func runSigningScript(t *testing.T, home, bin string, extraEnv []string, args ...string) (string, string, error) {
+	t.Helper()
+	cmdArgs := append([]string{filepath.Join(packagingDir(t), "aru-signing.zsh")}, args...)
+	cmd := exec.Command("zsh", cmdArgs...)
+	cmd.Env = []string{
+		"HOME=" + home,
+		"PATH=" + bin + string(os.PathListSeparator) + os.Getenv("PATH"),
+		"TMPDIR=" + os.TempDir(),
+	}
+	cmd.Env = append(cmd.Env, extraEnv...)
+	var stdout, stderr strings.Builder
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	err := cmd.Run()
+	return stdout.String(), stderr.String(), err
+}
+
+func prepareExistingSigningIdentity(t *testing.T, home string) {
+	t.Helper()
+	signDir := filepath.Join(home, ".aru-signing")
+	if err := os.MkdirAll(signDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cnfPath := filepath.Join(t.TempDir(), "openssl.cnf")
+	if err := os.WriteFile(cnfPath, []byte(setupOpenSSLConfig(t)+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	makeCert(t, requireOpenSSL(t), cnfPath, filepath.Join(signDir, "cert.pem"))
+	for name, data := range map[string]string{
+		"signing.keychain-db": "keychain",
+		"keychain.pass":       "passphrase",
+	} {
+		if err := os.WriteFile(filepath.Join(signDir, name), []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(home, "identity-valid"), []byte("valid"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSetupFailsWhenCodesignProbeRejectsListedIdentity(t *testing.T) {
+	requireZsh(t)
+	home := t.TempDir()
+	prepareExistingSigningIdentity(t, home)
+	bin := writeSigningCommandStubs(t, home)
+	if err := os.WriteFile(filepath.Join(home, "codesign-fail"), []byte("fail"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, stderr, err := runSigningScript(t, home, bin, nil, "setup")
+	if err == nil {
+		t.Fatal("setup succeeded although codesign rejected the find-identity-listed identity")
+	}
+	if !strings.Contains(stderr, "error: signing identity unusable: codesign probe failed") {
+		t.Fatalf("setup stderr missing probe failure: %s", stderr)
+	}
+}
+
+func TestInstallProbeFailurePreservesInstalledBinaries(t *testing.T) {
+	requireZsh(t)
+	home := t.TempDir()
+	prepareExistingSigningIdentity(t, home)
+	bin := writeSigningCommandStubs(t, home)
+	if err := os.WriteFile(filepath.Join(home, "codesign-fail"), []byte("fail"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	signDir := filepath.Join(home, ".aru-signing")
+	installedDir := filepath.Join(signDir, "bin")
+	if err := os.MkdirAll(installedDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for name, data := range map[string]string{"aru-node": "old-node", "agent-desktop": "old-desktop"} {
+		if err := os.WriteFile(filepath.Join(installedDir, name), []byte(data), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	aruSrc, desktopSrc := filepath.Join(home, "new-aru"), filepath.Join(home, "new-desktop")
+	for path, data := range map[string]string{aruSrc: "new-node", desktopSrc: "new-desktop"} {
+		if err := os.WriteFile(path, []byte(data), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, stderr, err := runSigningScript(t, home, bin, nil, "install", aruSrc, desktopSrc)
+	if err == nil {
+		t.Fatal("install succeeded although the identity probe failed")
+	}
+	if !strings.Contains(stderr, "codesign probe failed") {
+		t.Fatalf("install stderr missing probe failure: %s", stderr)
+	}
+	for name, want := range map[string]string{"aru-node": "old-node", "agent-desktop": "old-desktop"} {
+		got, readErr := os.ReadFile(filepath.Join(installedDir, name))
+		if readErr != nil {
+			t.Fatal(readErr)
+		}
+		if string(got) != want {
+			t.Fatalf("install changed %s after probe failure: got %q, want %q", name, got, want)
+		}
+	}
+}
+
+func TestSetupRejectsNonDesktopSessionBeforeTrust(t *testing.T) {
+	requireZsh(t)
+	for _, tc := range []struct {
+		name    string
+		env     []string
+		manager string
+	}{
+		{name: "ssh", env: []string{"SSH_CONNECTION=client server port port"}, manager: "Aqua"},
+		{name: "non-aqua", manager: "Background"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			bin := writeSigningCommandStubs(t, home)
+			env := append([]string(nil), tc.env...)
+			env = append(env, "LAUNCHCTL_MANAGER="+tc.manager)
+			_, stderr, err := runSigningScript(t, home, bin, env, "setup")
+			if err == nil {
+				t.Fatal("setup must reject a non-desktop session before adding certificate trust")
+			}
+			if !strings.Contains(stderr, "error: setup needs the desktop session (not SSH); run it from Terminal on the Mac") {
+				t.Fatalf("setup stderr missing session error: %s", stderr)
+			}
+			calls, readErr := os.ReadFile(filepath.Join(home, "security.calls"))
+			if readErr != nil {
+				t.Fatal(readErr)
+			}
+			if strings.Contains(string(calls), "add-trusted-cert") {
+				t.Fatalf("security received add-trusted-cert before session rejection:\n%s", calls)
+			}
+		})
+	}
+}
+
+func TestInstallProbesAndSignsInSSHSessionWithKeychainIdentity(t *testing.T) {
+	requireZsh(t)
+	home := t.TempDir()
+	prepareExistingSigningIdentity(t, home)
+	bin := writeSigningCommandStubs(t, home)
+	aruSrc, desktopSrc := filepath.Join(home, "source-aru"), filepath.Join(home, "source-desktop")
+	for path, data := range map[string]string{aruSrc: "aru-payload", desktopSrc: "desktop-payload"} {
+		if err := os.WriteFile(path, []byte(data), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, stderr, err := runSigningScript(t, home, bin, []string{"SSH_CONNECTION=client server port port"}, "install", aruSrc, desktopSrc)
+	if err != nil {
+		t.Fatalf("install must sign successfully from SSH when identity is usable: %v\n%s", err, stderr)
+	}
+	argv, err := os.ReadFile(filepath.Join(home, "codesign.argv"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls := string(argv)
+	wantProbe := "CALL\n--force\n--sign\n" + signingTestIdentity + "\n--keychain\n" + filepath.Join(home, ".aru-signing", "signing.keychain-db") + "\n"
+	if !strings.Contains(calls, wantProbe) {
+		t.Fatalf("codesign producer argv missing probe identity/keychain; actual argv:\n%s", calls)
+	}
+	if !strings.Contains(calls, "CALL\n--verify\n") {
+		t.Fatalf("codesign producer argv missing probe verification:\n%s", calls)
+	}
+	for name, want := range map[string]string{"aru-node": "aru-payload", "agent-desktop": "desktop-payload"} {
+		got, readErr := os.ReadFile(filepath.Join(home, ".aru-signing", "bin", name))
+		if readErr != nil {
+			t.Fatal(readErr)
+		}
+		if string(got) != want {
+			t.Fatalf("installed %s payload %q, want %q", name, got, want)
+		}
+	}
+}
