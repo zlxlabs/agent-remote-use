@@ -298,73 +298,142 @@ can reconnect.
 
 ## Mac node
 
-Download the `aru_<version>_darwin_<arch>` binary matching your architecture, plus
-`aru-node.zsh`, `aru-signing.zsh`, the plist, and the upstream `agent-desktop`.
+Download the matching `aru_<version>_darwin_<arch>` binary, `aru-signing.zsh`, and the upstream `agent-desktop`.
 
-**Sign before you grant permission — this order is mandatory.** An existing ad-hoc
-signature makes the privacy toggles ineffective; after changing the binary path, or
-after removing the old entry from the privacy lists, grant again. Upgrades only need
-another `install` run. Verified on a real machine: after replacing the contents of both
-`aru-node` and `agent-desktop`, screenshots still work without re-granting.
+**Sign before you grant permission — this order is mandatory.** An existing ad-hoc signature makes the privacy toggles ineffective. Run setup first, then install both binaries; this creates `$HOME/.aru-signing/bin/aru-node` and its sibling `agent-desktop`:
+
+```sh
+VERSION=<version>; ARCH=arm64 # use amd64 on Intel Macs
+zsh aru-signing.zsh setup
+zsh aru-signing.zsh install "aru_${VERSION}_darwin_${ARCH}" /path/to/agent-desktop
+```
+
+On the gateway, run `aru pair` for a new device and copy its invitation. In a terminal in the Mac's **graphical desktop session**, run the signed binary and paste the invitation when prompted:
+
+```sh
+"$HOME/.aru-signing/bin/aru-node" join --allow-exec
+```
+
+Add `--data-dir <path>` and/or `--device-name <name>` when needed. `join` reads the invitation from stdin, finds `agent-desktop` beside this `aru-node`, writes `node.json` including `desktop_bin`, installs the `com.zlxlabs.aru-node` LaunchAgent, and starts `aru-node node run --config <data>/node.json` directly. The join output shows the permission-guide progress: after the node handshake it checks desktop permissions, requests each permission only once, records status in `permissions.json`, reports denials, and rechecks after permissions become ready. The agent token must also grant `exec` when using `--allow-exec`.
+
+Run `join` from the signed directory because the service runs this exact binary: its path and signing identity remain the TCC authorization target. Re-signing in the same path during upgrades does not require granting permission again.
+
+### Legacy: manual LaunchAgent (no permission guide)
+
+This older setup does **not** enable the join permission guide and is not recommended for new installs. Migrate existing nodes with [Migrate a manual Mac node to join](#migrate-a-manual-mac-node-to-join). Download `aru-node.zsh`, `aru-signing.zsh`, `com.zlxlabs.aru-node.plist`, and `agent-desktop` as well as the `aru` binary.
 
 ```sh
 VERSION=<version>; ARCH=arm64 # use amd64 on Intel Macs
 DATA="$HOME/Library/Application Support/aru/data"
 mkdir -p "$DATA/bin" "$HOME/Library/LaunchAgents"
-zsh aru-signing.zsh setup   # shows a system confirmation dialog and trusts the certificate for code signing
+zsh aru-signing.zsh setup
 zsh aru-signing.zsh install "aru_${VERSION}_darwin_${ARCH}" /path/to/agent-desktop
-ln -sf "$HOME/.aru-signing/bin/agent-desktop" "$DATA/bin/agent-desktop"  # symlinks are fine; TCC looks at the real path
+ln -sf "$HOME/.aru-signing/bin/agent-desktop" "$DATA/bin/agent-desktop"
 install -m 0755 aru-node.zsh "$HOME/Library/Application Support/aru/aru-node.zsh"
 install -m 0600 com.zlxlabs.aru-node.plist "$HOME/Library/LaunchAgents/com.zlxlabs.aru-node.plist"
 ```
 
-In the plist, replace `__ARU_BIN__` with `$HOME/.aru-signing/bin/aru-node`, and replace
+In the plist replace `__ARU_BIN__` with `$HOME/.aru-signing/bin/aru-node`, and replace
 `__ARU_ZSH_SCRIPT__`, `__ARU_GATEWAY__`, `__ARU_TOKEN__`, `__ARU_DEVICE__`, and
-`__ARU_DATA_DIR__` with the real absolute path, gateway, node token, device name, and
-`$DATA`; keep the plist readable by the current user only. Load the LaunchAgent in the
-current user's logged-in desktop session:
+`__ARU_DATA_DIR__` with the real values. Keep it readable only by the current user, then
+bootstrap it in the logged-in desktop session. The LaunchAgent must start `aru-node.zsh`,
+which execs `aru node`; changing the binary path or removing its old privacy-list entry
+requires granting permission again. This path requires the wrapper and the manual
+permission requests below; do not call `aru node request-permissions` from a terminal
+because the terminal becomes the TCC responsible process.
 
 ```sh
 launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.zlxlabs.aru-node.plist"
 zsh aru-signing.zsh request   # first prompt: Accessibility
-# after granting Accessibility and Screen Recording to aru-node in System Settings, run it again (second prompt: Screen Recording)
+# Grant Accessibility and Screen Recording to aru-node in System Settings, then request again.
 zsh aru-signing.zsh request
 ```
 
-The LaunchAgent must start `aru-node.zsh`, and the script `exec`s `aru node`; after the
-`exec`, the TCC responsible process is `aru-node`. Do not invoke
-`aru node request-permissions` from a terminal — the terminal becomes the responsible
-process. The grant target is `aru-node` itself — the TCC responsible process;
-`agent-desktop` runs as its subprocess and inherits the grant. You can run
-`aru doctor` in the same desktop login session to help diagnose; `aru node doctor` remains
-available for a direct node check. Permission checks run over SSH do not count. If you need command execution, add `ARU_ALLOW_EXEC`=`1` to
-the plist's `EnvironmentVariables`; it is off by default.
+The TCC grant target is `aru-node`; `agent-desktop` inherits it as a subprocess. Run
+`aru doctor` in the same desktop login session to diagnose (`aru node doctor` also works);
+SSH permission checks do not count. For `exec`, set `ARU_ALLOW_EXEC`=`1` in the plist's
+`EnvironmentVariables`; it is off by default.
+
+### Migrate a manual Mac node to join
+
+On the gateway, create a replacement invitation with `aru pair --replace <device>`.
+The device must have no active lease, running call, or quarantined resource; its existing
+authorization is unchanged. Leave `aru pair` available to approve the request. In a Mac
+graphical-session terminal, use the signed binary and the original data directory so
+`cua.json`, `ego`, `webbridge`, `agentdevice`, and other settings are preserved:
+
+```sh
+DATA="$HOME/Library/Application Support/aru/data" # use the node's existing data directory
+"$HOME/.aru-signing/bin/aru-node" join --allow-exec --data-dir "$DATA" --device-name "<existing-device>"
+```
+
+Paste the invitation when prompted. Join replaces the same-name `com.zlxlabs.aru-node`
+LaunchAgent; the authorization remains valid because the signed binary path is unchanged.
+
+**SSH-only operation:** do not run `join` directly in the SSH shell. It can write the new
+configuration and token, then fail service installation with
+`service-install-requires-gui-session`; the old token is already revoked and the old
+service disconnects. Instead, create a 0600 invitation file and have a one-time LaunchAgent
+run `join` inside the GUI domain. If an SSH attempt already failed after consuming the
+invitation, create a fresh `aru pair --replace <device>` invitation first.
+
+```sh
+umask 077
+cat > "$HOME/.aru-join-invite" # paste the invitation, then press Ctrl-D
+chmod 0600 "$HOME/.aru-join-invite"
+```
+
+Save this minimal plist as `$HOME/Library/LaunchAgents/com.zlxlabs.aru-join-once.plist`.
+Replace `$HOME` with its absolute value in the `StandardOutPath` and `StandardErrorPath`
+values (launchd does not expand it there); leave `$HOME` in the zsh command for runtime
+expansion. Replace `<existing-device>` and the data-directory path with the originals.
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+  <key>Label</key><string>com.zlxlabs.aru-join-once</string>
+  <key>ProgramArguments</key><array>
+    <string>/bin/zsh</string><string>-c</string>
+    <string>exec "$HOME/.aru-signing/bin/aru-node" join --allow-exec --data-dir "$HOME/Library/Application Support/aru/data" --device-name "&lt;existing-device&gt;" &lt; "$HOME/.aru-join-invite"</string>
+  </array>
+  <key>RunAtLoad</key><true/>
+  <key>StandardOutPath</key><string>$HOME/.aru-join-once.out.log</string>
+  <key>StandardErrorPath</key><string>$HOME/.aru-join-once.err.log</string>
+</dict></plist>
+```
+
+Bootstrap it in the GUI domain, check the output log for join completion, then unload and
+remove the one-time files:
+
+```sh
+launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.zlxlabs.aru-join-once.plist"
+# After join completes:
+launchctl bootout "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.zlxlabs.aru-join-once.plist"
+rm -f "$HOME/Library/LaunchAgents/com.zlxlabs.aru-join-once.plist" "$HOME/.aru-join-invite"
+```
+
+**Temporary #268 workaround:** the join-generated LaunchAgent does not inherit the user
+shell's PATH. Upstream CLIs such as agentdevice's `agent-device` that need Homebrew `node`
+can fail with rc=127 and make the node exit at startup. Add `PATH` (including
+`/opt/homebrew/bin`, for example
+`/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin`) under the plist's `EnvironmentVariables`,
+then `launchctl bootout` and `bootstrap` `com.zlxlabs.aru-node` to reload it. Re-joining
+overwrites this change; the fix is tracked in #268.
 
 ### Unattended elevation
 
 For `.pkg` installs, use a dedicated node account in the macOS `admin` group and configure
-passwordless sudo once. Keep the node itself running as that ordinary logged-in user; do
-not run the node process as root. On the device, open the sudoers drop-in with:
-
-```sh
-sudo visudo -f /etc/sudoers.d/aru
-```
-
-Add this line (replace `<user>` with the node account; narrow the command list if
-possible):
+passwordless sudo once. Keep the node running as that ordinary logged-in user, not root.
+Edit the sudoers drop-in with `sudo visudo -f /etc/sudoers.d/aru` and add (narrow the list
+when possible):
 
 ```text
 <user> ALL=(ALL) NOPASSWD: ALL
 ```
 
-In an Agent `exec` call, run this to install without an interactive password prompt:
-
-```sh
-sudo -n installer -pkg <pkg> -target /
-```
-
-If `sudo -n` fails, stop and report that passwordless sudo is not configured; never try
-to type a password. This trades security for convenience and is only for devices you own.
+An Agent can then run `sudo -n installer -pkg <pkg> -target /`. If `sudo -n` fails, stop;
+never try to type a password. This trades security for convenience and is only for devices
+you own.
 
 ## Windows node
 
@@ -547,9 +616,13 @@ npm --prefix "$HOME/.aru-agentdevice" install agent-device@0.21.37
 guaranteed to include the Node directory (macOS launchd defaults to
 `/usr/bin:/bin:/usr/sbin:/sbin`). The agent-device entry point is a
 `#!/usr/bin/env node` script; if the node process cannot find `node`, the version
-gate fails immediately. Before enabling, verify inside the LaunchAgent process tree
-(when the node is online, run it via `aru exec` — the same process environment as the
-node):
+gate fails immediately. Join-generated LaunchAgents do not inherit the user's shell PATH;
+upstream CLIs that depend on Homebrew `node` can fail with rc=127 and make the node exit
+at startup. The temporary #268 workaround is to add `PATH` including `/opt/homebrew/bin`
+under `EnvironmentVariables`, then `launchctl bootout` / `bootstrap`
+`com.zlxlabs.aru-node`; re-joining overwrites this change.
+Before enabling, verify inside the LaunchAgent process tree (when the node is online, run
+it via `aru exec` — the same process environment as the node):
 
 ```sh
 aru exec --lease <lease> -- "$HOME/.aru-agentdevice/node_modules/.bin/agent-device" --version
@@ -958,7 +1031,8 @@ executed.
 Order:
 
 1. **Stop the services first.** Gateway: `sudo systemctl stop aru-gateway.service`.
-   Mac node: `launchctl bootout "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.zlxlabs.aru-node.plist"`.
+   Mac node (join and manual installs use the same `com.zlxlabs.aru-node` label):
+   `launchctl bootout "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.zlxlabs.aru-node.plist"`.
    Windows node: `Stop-ScheduledTask -TaskName aru-node`, then kill leftover processes
    by path (do not kill by process name across the board — you would take out
    agent-side CLIs):
@@ -972,9 +1046,10 @@ Order:
    `zsh aru-signing.zsh install <new-aru> <new-agent-desktop>` again — it re-signs
    `$HOME/.aru-signing/bin/` with the same local certificate, no re-granting needed.
 4. **Explicitly restart what should keep running.** Gateway:
-   `sudo systemctl start aru-gateway.service`. Mac:
-   `launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.zlxlabs.aru-node.plist"`,
-   or for an already-loaded LaunchAgent use
+   `sudo systemctl start aru-gateway.service`. Mac: bootstrap the same plist for either a
+   join-installed or manual node with
+   `launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.zlxlabs.aru-node.plist"`;
+   after re-signing, force a restart with
    `launchctl kickstart -k "gui/$(id -u)/com.zlxlabs.aru-node"`. Windows:
    `Start-ScheduledTask -TaskName aru-node`.
 5. **Verify.** `aru version` confirms all three ends run the same version; `aru status`
