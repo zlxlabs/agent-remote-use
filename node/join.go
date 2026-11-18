@@ -94,6 +94,9 @@ func Join(opts JoinOptions) (*JoinResult, error) {
 	if slices.Contains(opts.Offered, lease.ResourceDesktop) != (opts.DesktopBin != "") {
 		return nil, fmt.Errorf("join requires offered desktop to agree with desktop_bin: offered=%v desktop_bin=%q", opts.Offered, opts.DesktopBin)
 	}
+	if opts.Platform == "" {
+		opts.Platform = runtime.GOOS
+	}
 	existingPath := ""
 	if !opts.EnvPathSet {
 		raw, readErr := os.ReadFile(filepath.Join(opts.DataDir, NodeConfigFilename))
@@ -110,12 +113,9 @@ func Join(opts JoinOptions) (*JoinResult, error) {
 			existingPath = existing.Path
 		}
 	}
-	envPath, envPathSource, err := resolveNodeEnvPath(opts.EnvPath, opts.EnvPathSet, existingPath, os.Getenv("PATH"))
+	envPath, envPathSource, err := resolveNodeEnvPath(opts.Platform, opts.EnvPath, opts.EnvPathSet, existingPath, os.Getenv("PATH"))
 	if err != nil {
 		return nil, err
-	}
-	if opts.Platform == "" {
-		opts.Platform = runtime.GOOS
 	}
 	interval := opts.PollInterval
 	if interval <= 0 {
@@ -137,7 +137,11 @@ func Join(opts JoinOptions) (*JoinResult, error) {
 	if err := checkDataDirWritable(opts.DataDir); err != nil {
 		return nil, err
 	}
-	joinPrintf(opts.Out, "记录节点子进程 PATH（来源：%s）：%s\n", envPathSource, envPath)
+	if envPath == "" {
+		joinPrintf(opts.Out, "未记录节点子进程 PATH（%s 继承登录环境）\n", opts.Platform)
+	} else {
+		joinPrintf(opts.Out, "记录节点子进程 PATH（来源：%s）：%s\n", envPathSource, envPath)
+	}
 	sessionKey := opts.SessionKey
 	if sessionKey == "" {
 		b := make([]byte, 32)

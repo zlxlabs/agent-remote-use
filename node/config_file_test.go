@@ -293,6 +293,7 @@ func TestResolveNodeEnvPathPriorityAndValidation(t *testing.T) {
 	explicit := filepath.Join(existing, "explicit")
 	cases := []struct {
 		name        string
+		platform    string
 		explicit    string
 		explicitSet bool
 		existing    string
@@ -301,16 +302,19 @@ func TestResolveNodeEnvPathPriorityAndValidation(t *testing.T) {
 		wantSource  string
 		wantErr     bool
 	}{
-		{"flag wins", explicit, true, existing, caller, explicit, "flag", false},
-		{"existing wins", "", false, existing, caller, existing, "existing", false},
-		{"caller default", "", false, "", caller, caller, "caller", false},
-		{"explicit empty is invalid", "", true, existing, caller, "", "", true},
-		{"empty caller is invalid", "", false, "", "", "", "", true},
-		{"relative selected path is invalid", "relative", true, existing, caller, "", "", true},
+		{"flag wins", "linux", explicit, true, existing, caller, explicit, "flag", false},
+		{"Windows explicit still wins", "windows", explicit, true, existing, caller, explicit, "flag", false},
+		{"existing wins", "linux", "", false, existing, caller, existing, "existing", false},
+		{"caller default", "darwin", "", false, "", caller, caller, "caller", false},
+		{"Windows omits caller", "windows", "", false, "", caller + string(filepath.ListSeparator), "", "", false},
+		{"explicit empty is invalid", "windows", "", true, existing, caller, "", "", true},
+		{"empty caller is invalid", "linux", "", false, "", "", "", "", true},
+		{"Darwin empty caller is invalid", "darwin", "", false, "", "", "", "", true},
+		{"relative selected path is invalid", "linux", "relative", true, existing, caller, "", "", true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got, source, err := resolveNodeEnvPath(tc.explicit, tc.explicitSet, tc.existing, tc.caller)
+			got, source, err := resolveNodeEnvPath(tc.platform, tc.explicit, tc.explicitSet, tc.existing, tc.caller)
 			if tc.wantErr {
 				if err == nil || !strings.HasPrefix(err.Error(), "node-env-path-invalid") {
 					t.Fatalf("resolveNodeEnvPath error = %v, want node-env-path-invalid", err)

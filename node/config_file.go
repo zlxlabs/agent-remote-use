@@ -124,14 +124,16 @@ func validateNodeEnvPath(path string) error {
 
 // resolveNodeEnvPath selects and validates the PATH to persist during join.
 // explicitSet distinguishes an omitted flag from an explicitly empty value.
-func resolveNodeEnvPath(explicit string, explicitSet bool, existing, caller string) (path, source string, err error) {
+func resolveNodeEnvPath(platform, explicit string, explicitSet bool, existing, caller string) (path, source string, err error) {
 	switch {
 	case explicitSet:
 		path, source = explicit, "flag"
 	case existing != "":
 		path, source = existing, "existing"
-	default:
+	case platform == "darwin" || platform == "linux":
 		path, source = caller, "caller"
+	default:
+		return "", "", nil
 	}
 	if err := validateNodeEnvPath(path); err != nil {
 		return "", "", err
