@@ -56,7 +56,7 @@ func writeWebbridgeProfiles(t *testing.T, nodeDir string, names ...string) {
 	profiles := make([]profile, 0, len(names))
 	for _, n := range names {
 		profiles = append(profiles, profile{Name: n, Command: fake,
-			Args: []string{"--capture", filepath.Join(t.TempDir(), n+".jsonl")}})
+			Args: []string{"--addr", "127.0.0.1:{port}", "--capture", filepath.Join(t.TempDir(), n+".jsonl")}})
 	}
 	config, err := json.Marshal(struct {
 		Profiles any `json:"profiles"`

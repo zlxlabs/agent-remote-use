@@ -26,7 +26,7 @@ func TestDesktopHealthFailureAllowsBrowserOnly(t *testing.T) {
 	capture := filepath.Join(t.TempDir(), "webbridge.jsonl")
 	webbridgeConfig, err := json.Marshal(struct {
 		Profiles []map[string]any `json:"profiles"`
-	}{Profiles: []map[string]any{{"name": "work", "command": fakeWebBridge, "args": []string{"--capture", capture}}, {"name": "personal", "command": fakeWebBridge, "args": []string{"--capture", capture + ".personal"}}}})
+	}{Profiles: []map[string]any{{"name": "work", "command": fakeWebBridge, "args": []string{"--addr", "127.0.0.1:{port}", "--capture", capture}}, {"name": "personal", "command": fakeWebBridge, "args": []string{"--addr", "127.0.0.1:{port}", "--capture", capture + ".personal"}}}})
 	if err != nil {
 		t.Fatal(err)
 	}
