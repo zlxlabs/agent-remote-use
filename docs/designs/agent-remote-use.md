@@ -257,7 +257,7 @@ MCP 用固定的一组工具，不依赖动态工具列表，能力和命令行�
 ### 节点启动方式
 
 - Windows：任务计划程序，用户登录时启动。
-- macOS：LaunchAgent 启动一个 zsh 脚本，脚本 `exec aru node`，用户登录时启动。不能让 LaunchAgent 直接启动 aru，否则 macOS 把权限算到 aru 头上，`agent-desktop` 的授权不生效（实测全部 `denied`）。授权给 `agent-desktop`，aru 升级不影响权限。
+- macOS：LaunchAgent 在用户登录时启动节点，节点运行在已登录用户的桌面会话中。macOS 的 TCC 授权对象是 aru 本体，而不是其子进程 `agent-desktop`；aru 升级或重签名后，系统可能要求重新授权。
 
 节点启动时自检，把缺失项报到设备状态。`aru node doctor` 给出修复步骤，并检查上游工具是否只绑回环地址、系统是否会自动休眠或锁屏，绑在其他地址时报告设备不可用。macOS 上由节点进程实跑一次窗口列表和截图，失败报 `permission_missing`：这条启动链依赖 macOS 没有写入文档的行为，系统更新后可能失效，不能只看 `agent-desktop permissions` 的输出，也不能在 SSH 下判断。
 

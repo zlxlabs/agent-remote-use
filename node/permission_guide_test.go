@@ -146,12 +146,9 @@ func (c *guideTestClock) sleepFn(d time.Duration) {
 	c.now = c.now.Add(d)
 }
 
-// TestRunPermissionGuideSequenceAndStateFile 行为验收 2：未就绪时依次
-// permissions → permissions --request（一次）→ 对未授予必授权项各打开一次
-// 设置页（不再有 --guide）→ 轮询至就绪；断言注入执行器收到的完整 argv 序列、
-// open runner 收到的完整 open argv 与状态文件字节（0600、原子写、无残留）。
-// 首检未就绪时先落盘（requested=false）再发 --request，时刻被脚本捕获。
-// 改坏序列、复活 --guide、open 多打或写文件非 0600，本测试变红。
+// TestRunPermissionGuideSequenceAndStateFile 锁纯观察时序：启动立即检测，
+// 后续检测到 ready 仍继续复查；只有读权限状态与写 permissions.json，不触发
+// request/open。改坏纯观察边界或原子文件权限，本测试变红。
 func TestRunPermissionGuideSequenceAndStateFile(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, permissionStateFilename)
@@ -160,7 +157,6 @@ func TestRunPermissionGuideSequenceAndStateFile(t *testing.T) {
 	clock := newGuideTestClock()
 	var calls [][]string
 	var opens [][]string
-	var fileAtRequest []byte
 	checks := 0
 	run := func(argv []string) ([]byte, int, error) {
 		calls = append(calls, argv)
@@ -172,16 +168,15 @@ func TestRunPermissionGuideSequenceAndStateFile(t *testing.T) {
 				return deniedOut, 0, nil
 			}
 			return grantedOut, 0, nil
-		case len(argv) == 2 && argv[0] == "permissions" && argv[1] == "--request":
-			fileAtRequest, _ = os.ReadFile(path)
-			return nil, 0, nil
 		default:
 			t.Fatalf("executor received argv outside the recorded shapes: %v", argv)
 			return nil, 0, nil
 		}
 	}
 	var logs []string
-	runPermissionGuide(context.Background(), permissionGuideDeps{
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	runPermissionGuide(ctx, permissionGuideDeps{
 		dataDir: dir,
 		run:     run,
 		open: func(argv []string) (int, error) {
@@ -190,26 +185,21 @@ func TestRunPermissionGuideSequenceAndStateFile(t *testing.T) {
 		},
 		executable: func() (string, error) { return "/opt/aru/bin/aru", nil },
 		now:        clock.nowFn,
-		sleep:      clock.sleepFn,
-		interval:   time.Second,
-		deadline:   10 * time.Minute,
-		log:        func(msg string) { logs = append(logs, msg) },
+		sleep: func(d time.Duration) {
+			clock.sleepFn(d)
+			if len(clock.sleeps) == 2 {
+				cancel()
+			}
+		},
+		interval: time.Second,
+		log:      func(msg string) { logs = append(logs, msg) },
 	})
-	wantArgv := [][]string{
-		{"permissions"},
-		{"permissions", "--request"},
-		{"permissions"},
-		{"permissions"},
-	}
+	wantArgv := [][]string{{"permissions"}, {"permissions"}}
 	if !reflect.DeepEqual(calls, wantArgv) {
 		t.Fatalf("argv sequence = %v, want %v", calls, wantArgv)
 	}
-	wantOpens := [][]string{
-		{openSettingsBin, "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"},
-		{openSettingsBin, "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"},
-	}
-	if !reflect.DeepEqual(opens, wantOpens) {
-		t.Fatalf("opens = %v, want each ungranted item's settings page exactly once", opens)
+	if len(opens) != 0 {
+		t.Fatalf("observation opened settings pages: %v", opens)
 	}
 	if !reflect.DeepEqual(clock.sleeps, []time.Duration{time.Second, time.Second}) {
 		t.Fatalf("sleeps = %v, want two 1s intervals", clock.sleeps)
@@ -217,16 +207,11 @@ func TestRunPermissionGuideSequenceAndStateFile(t *testing.T) {
 	if !strings.Contains(strings.Join(logs, "\n"), "permission-ready") {
 		t.Fatalf("logs missing permission-ready: %v", logs)
 	}
-	// 跨发布边界：--request 时刻的文件字节（首检先写、requested=false、
-	// grant_target 为注入的节点本体路径）。
-	if string(fileAtRequest) != `{"items":{"accessibility":"denied","automation":"unknown","screen_recording":"denied"},"checked_at":"2026-11-16T12:00:00Z","requested":false,"guided":false,"grant_target":"/opt/aru/bin/aru","ready":false}` {
-		t.Fatalf("file at --request = %s", fileAtRequest)
-	}
 	final, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(final) != `{"items":{"accessibility":"granted","automation":"unknown","screen_recording":"granted"},"checked_at":"2026-11-16T12:00:02Z","requested":true,"guided":true,"grant_target":"/opt/aru/bin/aru","ready":true}` {
+	if string(final) != `{"items":{"accessibility":"granted","automation":"unknown","screen_recording":"granted"},"checked_at":"2026-11-16T12:00:01Z","requested":false,"guided":false,"grant_target":"/opt/aru/bin/aru","ready":true}` {
 		t.Fatalf("final file = %s", final)
 	}
 	fi, err := os.Stat(path)
@@ -242,101 +227,7 @@ func TestRunPermissionGuideSequenceAndStateFile(t *testing.T) {
 	}
 }
 
-// TestRunPermissionGuideStopsAtDeadline 一直未就绪时按注入截止停止：恰好
-// 一次 --request、一轮 open（轮询不重复打开），之后只轮询检测；文件停留在
-// ready=false。改坏截止或重复弹窗/重复打开，本测试变红。
-func TestRunPermissionGuideStopsAtDeadline(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, permissionStateFilename)
-	deniedOut := permissionRecording(t, "permissions_denied.out")
-	clock := newGuideTestClock()
-	var calls [][]string
-	var opens [][]string
-	checks := 0
-	run := func(argv []string) ([]byte, int, error) {
-		calls = append(calls, argv)
-		switch {
-		case len(argv) == 1 && argv[0] == "permissions":
-			checks++
-			return deniedOut, 0, nil
-		case len(argv) == 2 && argv[1] == "--request":
-			return nil, 1, errors.New("exit status 1")
-		default:
-			t.Fatalf("unexpected argv %v", argv)
-			return nil, 0, nil
-		}
-	}
-	var logs []string
-	runPermissionGuide(context.Background(), permissionGuideDeps{
-		dataDir: dir,
-		run:     run,
-		open: func(argv []string) (int, error) {
-			opens = append(opens, argv)
-			return 0, nil
-		},
-		executable: func() (string, error) { return "/opt/aru/bin/aru", nil },
-		now:        clock.nowFn,
-		sleep:      clock.sleepFn,
-		interval:   time.Second,
-		deadline:   3 * time.Second,
-		log:        func(msg string) { logs = append(logs, msg) },
-	})
-	if checks != 4 || len(calls) != 5 {
-		t.Fatalf("checks = %d total calls = %d, want 4 checks / 5 calls (check, request, 3 polls)", checks, len(calls))
-	}
-	if len(opens) != 2 {
-		t.Fatalf("opens = %v, want exactly two (one per ungranted item, no repeats across polls)", opens)
-	}
-	if !strings.Contains(strings.Join(logs, "\n"), "permission-guide-deadline") {
-		t.Fatalf("logs missing deadline marker: %v", logs)
-	}
-	final, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(final) != `{"items":{"accessibility":"denied","automation":"unknown","screen_recording":"denied"},"checked_at":"2026-11-16T12:00:03Z","requested":true,"guided":true,"grant_target":"/opt/aru/bin/aru","ready":false}` {
-		t.Fatalf("final file = %s", final)
-	}
-}
-
-// TestRunPermissionGuideAllGrantedSkipsRequest 启动即全部就绪：零弹窗，
-// 只检测一次并写 ready 文件。
-func TestRunPermissionGuideAllGrantedSkipsRequest(t *testing.T) {
-	dir := t.TempDir()
-	grantedOut := permissionRecording(t, "permissions_granted.out")
-	clock := newGuideTestClock()
-	var calls [][]string
-	opens := 0
-	run := func(argv []string) ([]byte, int, error) {
-		calls = append(calls, argv)
-		if len(argv) != 1 || argv[0] != "permissions" {
-			t.Fatalf("expected only permissions check when already granted, got %v", argv)
-		}
-		return grantedOut, 0, nil
-	}
-	runPermissionGuide(context.Background(), permissionGuideDeps{
-		dataDir: dir, run: run,
-		open:       func([]string) (int, error) { opens++; return 0, nil },
-		executable: func() (string, error) { return "/opt/aru/bin/aru", nil },
-		now:        clock.nowFn, sleep: clock.sleepFn,
-		interval: time.Second, deadline: time.Minute,
-		log: func(string) {},
-	})
-	if len(calls) != 1 || opens != 0 {
-		t.Fatalf("calls = %v opens = %d, want a single check and no settings page", calls, opens)
-	}
-	final, err := os.ReadFile(filepath.Join(dir, permissionStateFilename))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(final) != `{"items":{"accessibility":"granted","automation":"unknown","screen_recording":"granted"},"checked_at":"2026-11-16T12:00:00Z","requested":false,"guided":false,"grant_target":"/opt/aru/bin/aru","ready":true}` {
-		t.Fatalf("final file = %s", final)
-	}
-}
-
-// TestRunPermissionGuideCheckFailureStops 检测执行失败或输出不可解析时停止
-// 引导：不写文件、不再发起后续调用。吞错继续轮询会让假上游形状失检，本
-// 测试变红。
+// TestRunPermissionGuideCheckFailureStops 锁定失败落盘并覆盖旧 ready。
 func TestRunPermissionGuideCheckFailureStops(t *testing.T) {
 	cases := []struct {
 		name string
@@ -345,12 +236,18 @@ func TestRunPermissionGuideCheckFailureStops(t *testing.T) {
 		err  error
 	}{
 		{"exec error", nil, -1, errors.New("fork/exec failed")},
+		{"nonzero rc", nil, 7, nil},
 		{"unparseable stdout", []byte("oops"), 0, nil},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
 			clock := newGuideTestClock()
+			if err := writePermissionFile(filepath.Join(dir, permissionStateFilename), permissionFile{
+				Items: map[string]string{"accessibility": "granted", "screen_recording": "granted"}, Ready: true,
+			}); err != nil {
+				t.Fatal(err)
+			}
 			calls := 0
 			run := func([]string) ([]byte, int, error) {
 				calls++
@@ -360,25 +257,29 @@ func TestRunPermissionGuideCheckFailureStops(t *testing.T) {
 				dataDir: dir, run: run,
 				open:       func([]string) (int, error) { t.Fatal("no settings page after a failed check"); return 0, nil },
 				executable: func() (string, error) { return "/opt/aru/bin/aru", nil },
-				now:        clock.nowFn, sleep: clock.sleepFn,
-				interval: time.Second, deadline: time.Minute,
-				log: func(string) {},
+				now:        clock.nowFn, sleep: func(time.Duration) { t.Fatal("failure must stop polling") },
+				interval: time.Second,
+				log:      func(string) {},
 			})
 			if calls != 1 {
 				t.Fatalf("calls = %d, want exactly one failing check", calls)
 			}
-			if _, err := os.Stat(filepath.Join(dir, permissionStateFilename)); !os.IsNotExist(err) {
-				t.Fatalf("state file written on check failure: %v", err)
+			state, err := ReadPermissionStateFile(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if state.Ready || state.Error == "" {
+				t.Fatalf("failed check state = %+v, want error and ready=false", state)
+			}
+			written, err := os.ReadFile(filepath.Join(dir, permissionStateFilename))
+			if err != nil || !strings.Contains(string(written), `"error":`) || strings.Contains(string(written), `"ready":true`) {
+				t.Fatalf("failed state bytes = %s err=%v, want error and ready=false", written, err)
 			}
 		})
 	}
 }
 
-// TestExecPermissionCmdPassesOnlySubcommandArgv 穿过生产引导与执行器启动假
-// agent-desktop 子进程，断言跨进程收到的 argv 字节逐行仅包含子命令参数
-// （不再含 --guide；假上游对未知参数非零拒绝），且输出使用真实
-// permissions_denied.out 录制。若引导重复传入 bin、执行器改写参数、复活
-// --guide 或上游形状失配，实际 argv 文件断言变红。
+// TestExecPermissionCmdPassesOnlySubcommandArgv 锁定真实子进程 argv 与录制输出。
 func TestExecPermissionCmdPassesOnlySubcommandArgv(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("fake agent-desktop uses a POSIX shell script")
@@ -414,7 +315,7 @@ cat %q
 	}
 	ctx := context.Background()
 	now := time.Date(2026, 11, 16, 12, 0, 0, 0, time.UTC)
-	runPermissionGuide(ctx, permissionGuideDeps{
+	runPermissionRequest(ctx, permissionGuideDeps{
 		dataDir: dataDir,
 		run: func(argv []string) ([]byte, int, error) {
 			out, rc, err := execPermissionCmd(ctx, bin, argv)
@@ -423,13 +324,11 @@ cat %q
 			}
 			return out, rc, err
 		},
-		open:       func([]string) (int, error) { return 0, nil },
-		executable: func() (string, error) { return "/opt/aru/bin/aru", nil },
-		now:        func() time.Time { return now },
-		sleep:      func(time.Duration) { t.Fatal("deadline should stop before polling") },
-		interval:   time.Second,
-		deadline:   100 * time.Millisecond,
-		log:        func(string) {},
+		open:        func([]string) (int, error) { return 0, nil },
+		executable:  func() (string, error) { return "/opt/aru/bin/aru", nil },
+		fingerprint: func(string) (string, error) { return "size=10;mtime=20", nil },
+		now:         func() time.Time { return now },
+		log:         func(string) {},
 	})
 	gotArgv, err := os.ReadFile(argvPath)
 	if err != nil {
@@ -452,8 +351,7 @@ cat %q
 	}
 }
 
-// TestRunPermissionGuideOpensOnlyUngrantedItems（#237）：已授予的必授权项
-// 不打开设置页，未授予项恰好一次。已授予项也弹页本测试变红。
+// TestRunPermissionGuideOpensOnlyUngrantedItems 锁定只打开未授予项页面。
 func TestRunPermissionGuideOpensOnlyUngrantedItems(t *testing.T) {
 	dir := t.TempDir()
 	mixedOut := []byte(`{"command":"permissions","data":{"accessibility":{"state":"granted"},"screen_recording":{"state":"denied"}},"ok":true}`)
@@ -461,7 +359,7 @@ func TestRunPermissionGuideOpensOnlyUngrantedItems(t *testing.T) {
 	clock := newGuideTestClock()
 	var opens [][]string
 	checks := 0
-	runPermissionGuide(context.Background(), permissionGuideDeps{
+	runPermissionRequest(context.Background(), permissionGuideDeps{
 		dataDir: dir,
 		run: func(argv []string) ([]byte, int, error) {
 			checks++
@@ -474,10 +372,10 @@ func TestRunPermissionGuideOpensOnlyUngrantedItems(t *testing.T) {
 			opens = append(opens, argv)
 			return 0, nil
 		},
-		executable: func() (string, error) { return "/opt/aru/bin/aru", nil },
-		now:        clock.nowFn, sleep: clock.sleepFn,
-		interval: time.Second, deadline: time.Minute,
-		log: func(string) {},
+		executable:  func() (string, error) { return "/opt/aru/bin/aru", nil },
+		fingerprint: func(string) (string, error) { return "size=10;mtime=20", nil },
+		now:         clock.nowFn,
+		log:         func(string) {},
 	})
 	want := [][]string{{openSettingsBin, "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"}}
 	if !reflect.DeepEqual(opens, want) {
@@ -499,8 +397,8 @@ func TestRunPermissionGuideExecutableUnresolvedStops(t *testing.T) {
 		open:       func([]string) (int, error) { openCalls++; return 0, nil },
 		executable: func() (string, error) { return "", errors.New("executable path unavailable") },
 		now:        clock.nowFn, sleep: clock.sleepFn,
-		interval: time.Second, deadline: time.Minute,
-		log: func(msg string) { logs = append(logs, msg) },
+		interval: time.Second,
+		log:      func(msg string) { logs = append(logs, msg) },
 	})
 	if runCalls != 0 || openCalls != 0 {
 		t.Fatalf("run = %d open = %d, want none after unresolved executable", runCalls, openCalls)
@@ -643,6 +541,7 @@ func TestWaitDesktopPermissionsShowsProgressThenReady(t *testing.T) {
 		"  screen_recording: denied（待授权）\n" +
 		"  automation: unknown（仅展示，不阻塞）\n" +
 		"请在「系统设置 → 隐私与安全性」的对应列表中打开 /opt/aru/bin/aru（授权对象是 aru，不是 agent-desktop）\n" +
+		PermissionDeniedHint + "。\n" +
 		"桌面授权进度：\n" +
 		"  accessibility: granted（已授权）\n" +
 		"  screen_recording: granted（已授权）\n" +
