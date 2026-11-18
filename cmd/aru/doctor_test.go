@@ -344,6 +344,8 @@ func TestDoctorNodePermissionsReadsStateFile(t *testing.T) {
 			"accessibility": "granted", "screen_recording": "granted"}, Ready: true}, "ok", "accessibility=granted"},
 		{"not ready", &node.PermissionStateFile{Items: map[string]string{
 			"accessibility": "denied", "screen_recording": "granted"}, Ready: false}, "fail", "accessibility=denied"},
+		{"error overrides ready", &node.PermissionStateFile{Items: map[string]string{
+			"accessibility": "granted", "screen_recording": "granted"}, Ready: true, Error: "permissions exited with rc=7"}, "fail", "桌面授权检测失败"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -353,6 +355,9 @@ func TestDoctorNodePermissionsReadsStateFile(t *testing.T) {
 			ck := checkNodePermissions(deps, nodeDir)
 			if ck.Status != tc.wantStatus || !strings.Contains(ck.Detail, tc.wantIn) {
 				t.Fatalf("check=%+v, want %s containing %q", ck, tc.wantStatus, tc.wantIn)
+			}
+			if !tc.file.Ready && !strings.Contains(ck.Detail, node.PermissionDeniedHint) {
+				t.Fatalf("not-ready detail=%q, want shared refusal hint %q", ck.Detail, node.PermissionDeniedHint)
 			}
 		})
 	}
