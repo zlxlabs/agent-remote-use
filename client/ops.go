@@ -1,6 +1,7 @@
 package client
 
 import (
+	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -25,6 +26,7 @@ type Param struct {
 type Env struct {
 	Gateway string
 	Token   string
+	Context context.Context
 	// Pin 是可选的网关公钥指纹（ARU_GATEWAY_PIN / --gateway-pin）。
 	Pin    string
 	Stdout io.Writer
