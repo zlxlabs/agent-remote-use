@@ -92,8 +92,8 @@ func pathIsAbs(goos, p string) bool {
 }
 
 // xmlEscape 做 XML/Plist 文本节点转义（& < > 三个必转义字符）；引号只在
-// 属性值里需要转义，本文件的值都走元素文本，引号原样保留（cmd /c 包装、
-// 带空格路径都依赖字面引号）。
+// 属性值里需要转义，本文件的值都走元素文本，引号原样保留（Windows 任务的
+// conhost --headless cmd /c 包装、带空格路径都依赖字面引号）。
 var xmlEscape = strings.NewReplacer(
 	"&", "&amp;", "<", "&lt;", ">", "&gt;",
 )
@@ -145,15 +145,16 @@ func LaunchAgentPlist(spec ServiceSpec) ([]byte, error) {
 // PT0S 取消默认 72 小时上限（节点是常驻进程）。LogonTrigger 的 UserId 绑定
 // spec.User：不带 UserId 是「任何用户登录」触发器，普通账户无权创建（#249）。
 //
-// stdout/stderr 经 cmd /c 包装重定向到数据目录日志：cmd /c 的参数以重定向等
-// 特殊字符开头判断引号去留，外层再包一对引号是保住内部引号的既定写法
-// （cmd 会剥掉最外层，内部引号原样传给 aru）。
+// stdout/stderr 经 conhost --headless 启动 cmd /c 后重定向到数据目录日志，避免
+// 交互会话里出现可见控制台窗口；Windows 10 19044 真机验证普通 cmd.exe 会
+// 新增窗口而 conhost.exe --headless 不会（#256）。参数以重定向等特殊字符开头
+// 判断引号去留，外层再包一对引号保住内部引号（cmd 会剥掉最外层）。
 func WindowsTaskXML(spec ServiceSpec) ([]byte, error) {
 	if err := validateSpec("windows", spec); err != nil {
 		return nil, err
 	}
 	outLog, errLog := nodeLogPaths("windows", spec.DataDir)
-	arguments := fmt.Sprintf(`/c ""%s" node run --config "%s" 1>>"%s" 2>>"%s""`,
+	arguments := fmt.Sprintf(`--headless cmd.exe /c ""%s" node run --config "%s" 1>>"%s" 2>>"%s""`,
 		spec.ArUPath, spec.ConfigPath, outLog, errLog)
 	var b strings.Builder
 	fmt.Fprintf(&b, `<?xml version="1.0" encoding="UTF-16"?>
@@ -195,7 +196,7 @@ func WindowsTaskXML(spec ServiceSpec) ([]byte, error) {
   </Settings>
   <Actions Context="Author">
     <Exec>
-      <Command>cmd.exe</Command>
+      <Command>conhost.exe</Command>
       <Arguments>%s</Arguments>
     </Exec>
   </Actions>
