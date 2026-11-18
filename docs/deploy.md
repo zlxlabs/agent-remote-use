@@ -118,6 +118,10 @@ sudo systemctl enable --now aru-gateway.service
 sudo systemctl is-active aru-gateway.service
 ```
 
+For liveness checks, the gateway serves an unauthenticated `GET /healthz` on the same
+listener as `/v1/...`; it returns `200` with the fixed text `ok` without touching the
+database or node state.
+
 After initialization, `/var/lib/aru/admin.token` on the gateway host is owned by the
 `aru` user with mode `0600`. From an admin terminal, transfer it over SSH into a file
 readable only by the current user, without echoing the token; the remote admin account
@@ -859,6 +863,14 @@ or switches accounts, all slots are affected, and the risk is yours to take.
 `find_tab` with `active:true` borrows the user's current tab. Example:
 `{"profiles":[{"name":"work","port":10086,"command":"/absolute/path/to/kimi-webbridge","args":["run","--addr","127.0.0.1:{port}"],"health_path":"/status","slots":4}]}`;
 the `{port}` in `args` is replaced by the node with that entry's `port`.
+
+Each profile's `args` must contain a loopback `--addr` (as in the example above): the
+node refuses to start or health-check a WebBridge process whose arguments are missing
+`--addr` or bind it to a non-loopback address (any loopback IP, including `::1`, is
+accepted), so that profile's resource stays unavailable with
+`TOOL_UNAVAILABLE`. If an older `webbridge.json` has no explicit loopback `--addr`, add
+`--addr 127.0.0.1:{port}` to the profile's `args` and restart the node after upgrading;
+until then the resource is unavailable.
 
 `command` must be the absolute executable path of the local WebBridge daemon, and
 `args` must follow that upstream version's documentation; do not copy the example

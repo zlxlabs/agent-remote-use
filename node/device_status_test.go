@@ -278,7 +278,6 @@ func TestDesktopOnlyReadinessIsResourceScoped(t *testing.T) {
 		{name: "desktop:cua after desktop failure", probe: &Probe{DesktopHealth: func() error { return proto.NewError(proto.TOOL_UNAVAILABLE, "surface_read") }}, resource: "desktop:cua", wantOnly: true},
 		{name: "browser while locked", probe: &Probe{Locked: func() (bool, error) { return true, nil }}, resource: "browser:webbridge:work", wantError: proto.DEVICE_UNAVAILABLE},
 		{name: "browser without interactive session", probe: &Probe{SessionState: func() (sessionState, error) { return sessionState{ID: 0}, nil }}, resource: "browser:webbridge:work", wantError: proto.DEVICE_UNAVAILABLE},
-		{name: "browser with unsafe listener", probe: &Probe{ListenAddrs: func() ([]string, error) { return []string{"0.0.0.0:10086"}, nil }}, resource: "browser:webbridge:work", wantError: proto.PERMISSION_MISSING},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -351,15 +350,6 @@ func TestHealthFailureStatusClassification(t *testing.T) {
 	timeout := (&Probe{SessionState: func() (sessionState, error) { return sessionState{ID: 1, Interactive: true}, nil }, DesktopHealth: func() error { return proto.NewError(proto.TOOL_UNAVAILABLE, "upstream TIMEOUT") }}).Evaluate()
 	if timeout.Status != proto.DeviceToolUnavailable {
 		t.Fatalf("timeout status = %q, want %q", timeout.Status, proto.DeviceToolUnavailable)
-	}
-}
-
-func TestLoopbackOnly(t *testing.T) {
-	if !loopbackOnly(nil) || !loopbackOnly([]string{"127.0.0.1:10086"}) {
-		t.Fatal("loopback should pass")
-	}
-	if loopbackOnly([]string{"0.0.0.0:10086"}) || loopbackOnly([]string{"10.0.0.2:80"}) {
-		t.Fatal("non-loopback should fail")
 	}
 }
 
