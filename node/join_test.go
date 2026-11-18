@@ -383,8 +383,8 @@ func newApprovedJoinServer(t *testing.T, hits *hitCounter) (urlStr, pin string) 
 
 // TestJoinInstallsServiceAfterWritingConfig 锁 join 默认行为：写完
 // node.json 之后才调安装器，传给它 aru 绝对路径、config 绝对路径与数据
-// 目录；成功后打印服务状态、不再打手工命令。改坏调用顺序（先装后写）或
-// 装完后仍打手工命令，本测试变红。
+// 目录，并要求重启以重读刚写入的凭据；成功后打印服务状态、不再打手工命令。
+// 改坏调用顺序、漏传 Restart 或装完后仍打手工命令，本测试变红。
 func TestJoinInstallsServiceAfterWritingConfig(t *testing.T) {
 	hits := newHitCounter()
 	urlStr, pin := newApprovedJoinServer(t, hits)
@@ -410,8 +410,8 @@ func TestJoinInstallsServiceAfterWritingConfig(t *testing.T) {
 	if gotOpts.ArUPath == "" || !filepath.IsAbs(gotOpts.ArUPath) {
 		t.Fatalf("install ArUPath = %q, want absolute path", gotOpts.ArUPath)
 	}
-	if gotOpts.ConfigPath != filepath.Join(dir, NodeConfigFilename) || gotOpts.DataDir != dir {
-		t.Fatalf("install opts = %+v", gotOpts)
+	if gotOpts.ConfigPath != filepath.Join(dir, NodeConfigFilename) || gotOpts.DataDir != dir || !gotOpts.Restart {
+		t.Fatalf("install opts = %+v, want config/data paths and Restart=true", gotOpts)
 	}
 	if res.ConfigPath != gotOpts.ConfigPath {
 		t.Fatalf("result config path = %q", res.ConfigPath)

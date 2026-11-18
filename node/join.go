@@ -154,13 +154,13 @@ func Join(opts JoinOptions) (*JoinResult, error) {
 	if install == nil {
 		install = InstallNodeService
 	}
-	res, installErr := install(ServiceInstallOptions{ArUPath: exe, ConfigPath: configPath, DataDir: opts.DataDir})
+	res, installErr := install(ServiceInstallOptions{ArUPath: exe, ConfigPath: configPath, DataDir: opts.DataDir, Restart: true})
 	if installErr != nil {
 		return result, fmt.Errorf("node config written to %s, but installing the service failed: %w (run manually: aru node run --config %s)", configPath, installErr, configPath)
 	}
 	switch res.Status {
 	case ServiceUnchanged:
-		joinPrintf(opts.Out, "常驻服务定义未变化，保持现有服务：%s\n", res.DefinitionPath)
+		joinPrintf(opts.Out, "常驻服务定义未变化，已重启以加载新配置：%s\n", res.DefinitionPath)
 	default:
 		joinPrintf(opts.Out, "常驻服务已安装并启动：%s\n节点日志：%s\n", res.DefinitionPath, filepath.Join(opts.DataDir, "logs", "node.out.log"))
 	}
