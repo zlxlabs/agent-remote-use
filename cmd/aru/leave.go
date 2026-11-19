@@ -13,6 +13,7 @@ import (
 
 	"github.com/zlxlabs/agent-remote-use/client"
 	"github.com/zlxlabs/agent-remote-use/node"
+	"github.com/zlxlabs/agent-remote-use/proto"
 )
 
 type leaveDeps struct {
@@ -65,7 +66,10 @@ func runLeaveWithDeps(args []string, deps leaveDeps, stdout, stderr io.Writer) i
 		return 1
 	}
 	removeErr := deps.remove(cfg.Gateway, cfg.GatewayPin, token)
-	if removeErr != nil && !leaveGatewayUnreachable(removeErr) {
+	if proto.Is(removeErr, proto.UNAUTHORIZED) {
+		fmt.Fprintln(stdout, "控制端已吊销该节点令牌，继续本地卸载")
+		removeErr = nil
+	} else if removeErr != nil && !leaveGatewayUnreachable(removeErr) {
 		fmt.Fprintln(stderr, removeErr.Error())
 		return 1
 	}

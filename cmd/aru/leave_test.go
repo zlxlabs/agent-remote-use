@@ -111,6 +111,36 @@ func TestLeaveRemoteRejectionLeavesLocalFilesUntouched(t *testing.T) {
 	}
 }
 
+func TestLeaveUnauthorizedContinuesLocalUninstall(t *testing.T) {
+	dir := t.TempDir()
+	config, tokenPath := prepareLeaveConfig(t, dir, "revoked-token")
+	preserved := filepath.Join(dir, "cua.json")
+	if err := os.WriteFile(preserved, []byte(`{"profiles":[]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	deps := leaveDeps{
+		goos: "linux", home: func() (string, error) { return t.TempDir(), nil }, runner: &leaveTestRunner{},
+		remove: func(string, string, string) error {
+			return proto.NewError(proto.UNAUTHORIZED, "revoked token")
+		},
+	}
+	var stdout, stderr strings.Builder
+	if code := runLeaveWithDeps([]string{"--config", config}, deps, &stdout, &stderr); code != 0 {
+		t.Fatalf("UNAUTHORIZED exit=%d stderr=%q", code, stderr.String())
+	}
+	for _, path := range []string{config, tokenPath} {
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Fatalf("UNAUTHORIZED did not finish local removal of %s: %v", path, err)
+		}
+	}
+	if _, err := os.Stat(preserved); err != nil {
+		t.Fatalf("UNAUTHORIZED removed unrelated data: %v", err)
+	}
+	if !strings.Contains(stdout.String(), "控制端已吊销该节点令牌，继续本地卸载") {
+		t.Fatalf("missing revoked-token continuation notice: %q", stdout.String())
+	}
+}
+
 func TestLeaveUnreachableRemovesLocalFilesAndPrintsAdminCompensation(t *testing.T) {
 	dir := t.TempDir()
 	config, tokenPath := prepareLeaveConfig(t, dir, "offline-token")
