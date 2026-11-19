@@ -30,8 +30,10 @@ TEST_DOCKER := $(subst $(IMAGE),$(TEST_IMAGE),$(DOCKER))
 
 ifneq ($(GATE_HUB_GO_CACHE_DIR),)
 cache-init:
-	@if [ ! -d "$(GATE_HUB_GO_CACHE_DIR)" ]; then echo "cache-init: GATE_HUB_GO_CACHE_DIR directory does not exist: $(GATE_HUB_GO_CACHE_DIR)" >&2; exit 1; fi
-	@if [ ! -w "$(GATE_HUB_GO_CACHE_DIR)" ]; then echo "cache-init: GATE_HUB_GO_CACHE_DIR is not writable by UID $(UID): $(GATE_HUB_GO_CACHE_DIR)" >&2; exit 1; fi
+	@if ! docker run --rm --user $(UID):$(GID) $(CACHE_MOUNT) $(IMAGE) sh -c 'probe=$$(mktemp /cache/.aru-go-cache.XXXXXX) && rm -f "$$probe"'; then \
+		echo "cache-init: GATE_HUB_GO_CACHE_DIR=$(GATE_HUB_GO_CACHE_DIR): 容器内 UID $(UID) 不可写" >&2; \
+		exit 1; \
+	fi
 else
 cache-init:
 	@docker volume create $(VOL) >/dev/null
