@@ -190,6 +190,24 @@ func TestRenderStatusTable(t *testing.T) {
 	}
 }
 
+func TestRenderStatusTableShowsUnavailableReason(t *testing.T) {
+	status := map[string]any{"devices": []any{
+		map[string]any{
+			"name": "mac1", "status": proto.DevicePermissionMissing,
+			"resources": []any{map[string]any{
+				"resource": "desktop:agent-desktop", "state": "unavailable", "reason": proto.DevicePermissionMissing,
+			}},
+		},
+	}}
+	var buf bytes.Buffer
+	if err := renderStatusTable(&buf, status, time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	if got := buf.String(); !strings.Contains(got, "unavailable (permission_missing)") {
+		t.Fatalf("status table=%q, want unavailable state with reason", got)
+	}
+}
+
 func TestStatusWatchRedrawsUntilTicksClosed(t *testing.T) {
 	_, fx := startStatusFixtureGateway(t)
 	var decoded map[string]any
