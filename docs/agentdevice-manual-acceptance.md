@@ -283,3 +283,16 @@ aru lease release --lease "$LEASE"
 | 白名单 open `not-a-bundle` | 通过：status FAILED，`BAD_REQUEST: parameter bundle_id must be a reverse-DNS bundle id like com.apple.MobileAddressBook` |
 | s4 release / 两视图 | 失败后已恢复：release 后 `android-phone` `quarantined`，`reason=reclaim_failed`，detail 含 `agentdevice-cleanup-claim-remains`；live 视图 1 条 claim（`classification=live`，session `aru-<s4-lease>`），stale 视图 0、`hiddenStaleClaims=0`。互斥挡住 `desktop:cua,exec`。SSH 删 claim 文件后两视图空；`aru admin device clear --name <mac-node>` pending 后无 quarantined。随后 exec：live claims 0 / `hiddenStaleClaims=0`；stale claims 0 |
 | 还原 | 通过：`am force-stop com.android.settings` 后 `am start -n app.resound/app.resound.MainActivity`；回读包名与组件与开工一致；IME 与开工一致。全部租约已释放 |
+
+## 升级上游 / 重录 testdata 清单
+
+升级 agent-device 并重录 testdata 时补录以下两种形状：
+
+- daemon 被杀后，`close` 触发上游 reconcile 删除 stale claim 的路径。
+- `owner-process-reused` 视图形状。
+
+录制 `50*→52/53` 的形状依赖时序：runner / execution host 存活时，上游 reconcile 会保留 claim。真机复现隔离时，按第 6 节的 `owner-process-reused` 方式制造该视图形状。
+
+评估是否使用 `owner-process-reused` fixture 增加一条回收隔离测试。
+
+出处：Refs #131。
