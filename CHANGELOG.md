@@ -51,6 +51,8 @@ The project is in an alpha, pre-release state; there are no stable releases yet.
 
 ### Changed
 
+- Removed the legacy manual node-install attachments; use `install.sh` / `install.ps1`
+  and `aru join` instead.
 - Protocol version 4: reclaim and clear receipts carry an operation
   identity. The gateway and node must be upgraded as a pair; a node
   on a mismatched protocol version is rejected and its device shows
