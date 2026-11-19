@@ -259,23 +259,6 @@ Ctrl-C 停掉网关和节点；`rm -rf "$HOME/aru-demo"` 清理现场。令牌�
 本路径的信任模型：控制端本机 Agent 视为受信（同一用户、令牌在同一磁盘）；邀请串单次有效；
 节点令牌只存在目标机的节点配置里，网关只存哈希。
 
-### 旧方案（手工部署）
-
-手工方案——手工注册设备与令牌、Windows 用 `install-node.ps1`、macOS 用
-`aru-node.zsh` + LaunchAgent plist——仍然可用，详见
-[docs/deploy.zh-CN.md](docs/deploy.zh-CN.md)。Windows 节点（Release 附件）：
-
-```powershell
-.\install-node.ps1 -Gateway 'http://<gateway-ip>:8080' -Device win1 -TokenFile 'C:\secure\node-token.txt' -AgentDesktopExe 'C:\tools\agent-desktop-win32-x64.exe' -AruExe aru_<version>_windows_<arch>.exe
-```
-
-仅在需要 Agent 执行命令时加 `-AllowExec`。在控制端同一台机器上借本机桌面允许，但不作为推荐默认：
-重启、合盖或 Agent 操作都会让网关和节点一起停。24 小时常开仍用
-[Linux systemd 网关](docs/deploy.zh-CN.md#网关常开-linux-单文件--systemd)。网关、节点、客户端使用
-同一 Release，成组升级；版本错配不受支持。不能跑命令行的客户端可直接挂 stdio MCP（`aru mcp`），
-见 [docs/deploy.zh-CN.md](docs/deploy.zh-CN.md#mcp-stdio)。前台网关与用户级常驻的维护见
-[docs/deploy.zh-CN.md](docs/deploy.zh-CN.md#mac-网关用户级常驻)。
-
 ## 第三方上游组件
 
 版本以 [docs/deploy.zh-CN.md](docs/deploy.zh-CN.md) 当前固定或记载的为准；固定版本是为了能核对

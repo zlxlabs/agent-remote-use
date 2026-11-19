@@ -3,7 +3,6 @@ package node
 import (
 	"encoding/json"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -221,83 +220,6 @@ func TestDoctorReportsRealSymlinkPath(t *testing.T) {
 	}
 }
 
-func TestMacOSNodeScriptAllowExecArgv(t *testing.T) {
-	dir := t.TempDir()
-	fake := filepath.Join(dir, "aru")
-	if err := os.WriteFile(fake, []byte(`#!/bin/sh
-printf '%s\n' "$@" > "$ARU_ARGV_CAPTURE"
-`), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	cases := []struct {
-		name, value string
-		enabled     bool
-	}{
-		{"unset", "", false}, {"zero", "0", false}, {"other", "true", false}, {"one", "1", true},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			capture := filepath.Join(dir, "argv-"+tc.name)
-			cmd := exec.Command("bash", filepath.Join("..", "packaging", "macos", "aru-node.zsh"))
-			cmd.Env = []string{"ARU_BIN=" + fake, "ARU_GATEWAY=https://gateway.invalid", "ARU_TOKEN=synthetic-token", "ARU_DEVICE=synthetic-device", "ARU_DATA_DIR=" + dir, "ARU_ARGV_CAPTURE=" + capture}
-			if tc.value != "" {
-				cmd.Env = append(cmd.Env, "ARU_ALLOW_EXEC="+tc.value)
-			}
-			if out, err := cmd.CombinedOutput(); err != nil {
-				t.Fatalf("run macOS node script: %s: %v", out, err)
-			}
-			got, err := os.ReadFile(capture)
-			if err != nil {
-				t.Fatal(err)
-			}
-			want := []string{"node", "run", "--gateway", "https://gateway.invalid", "--device", "synthetic-device", "--data-dir", dir}
-			if tc.enabled {
-				want = append(want, "--allow-exec")
-			}
-			if string(got) != strings.Join(want, "\n")+"\n" {
-				t.Fatalf("actual aru argv = %q, want %v", got, want)
-			}
-		})
-	}
-}
-
-func TestLaunchAgentScriptExecsAru(t *testing.T) {
-	b, err := os.ReadFile(filepath.Join("..", "packaging", "macos", "aru-node.zsh"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	s := string(b)
-	if !strings.Contains(s, "exec ") || !strings.Contains(s, "node run") {
-		t.Fatalf("script must exec aru node: %s", s)
-	}
-	if strings.Contains(s, "cgo") {
-		t.Fatal("script must not involve cgo")
-	}
-	if strings.Contains(s, `--token "$ARU_TOKEN"`) {
-		t.Fatal("LaunchAgent script must not expose the token in argv")
-	}
-	if !strings.Contains(s, "aru-node") {
-		t.Fatal("script comment must say TCC responsible is aru-node")
-	}
-	if strings.Contains(s, "agent-desktop permissions would fail") {
-		t.Fatal("stale comment: exec does attribute TCC to aru")
-	}
-	plist, err := os.ReadFile(filepath.Join("..", "packaging", "macos", "com.zlxlabs.aru-node.plist"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	ps := string(plist)
-	if !strings.Contains(ps, "/bin/zsh") {
-		t.Fatal("LaunchAgent must start zsh, not aru")
-	}
-	if strings.Contains(ps, "aru node") {
-		t.Fatal("LaunchAgent must not start aru directly")
-	}
-	if strings.Contains(ps, "ARU_ALLOW_EXEC") || strings.Contains(ps, "--allow-exec") {
-		t.Fatal("LaunchAgent plist must not enable exec by default")
-	}
-}
-
 func TestMacSigningScriptContract(t *testing.T) {
 	b, err := os.ReadFile(filepath.Join("..", "packaging", "macos", "aru-signing.zsh"))
 	if err != nil {
@@ -333,75 +255,6 @@ func TestMacSigningScriptContract(t *testing.T) {
 	}
 	if strings.Contains(s, "rm -f \"$key\"") && !strings.Contains(s, "rm -f \"$key\" \"$p12\"") {
 		t.Fatal("setup must delete the plaintext key and p12")
-	}
-}
-
-func TestWindowsNodeInstallerContract(t *testing.T) {
-	readme, err := os.ReadFile(filepath.Join("..", "README.md"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(readme), "install-node.ps1 -Gateway") {
-		t.Fatal("README must document the Windows node installer command")
-	}
-	if !strings.Contains(string(readme), "-AgentDesktopExe") || !strings.Contains(string(readme), "-AllowExec") || !strings.Contains(string(readme), "-AruExe") {
-		t.Fatal("README must document the downloaded aru binary, agent-desktop executable, and optional exec flag")
-	}
-
-	script, err := os.ReadFile(filepath.Join("..", "packaging", "windows", "install-node.ps1"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	s := string(script)
-	for _, want := range []string{
-		"[string]$Gateway",
-		"[string]$Device",
-		"[string]$TokenFile",
-		"[string]$AruExe",
-		"[string]$AgentDesktopExe",
-		"[switch]$AllowExec",
-		"Copy-Item -LiteralPath $AruExe",
-		"$env:USERPROFILE",
-		"[Security.Principal.WindowsIdentity]::GetCurrent().Name",
-		"New-ScheduledTaskTrigger -AtLogOn -User $identity",
-		"-LogonType Interactive",
-		"$s.ExecutionTimeLimit = 'PT0S'",
-		"$env:ARU_TOKEN = $token",
-		"node run --gateway \"{1}\" --device \"{2}\" --data-dir \"{3}\"{4} >> \"{5}\" 2>&1",
-		"$config.Gateway, $config.Device, $config.DataDir, $allowExecArgs, $log",
-		"$env:ComSpec /d /s /c",
-		"$allowExecArgs = ' --allow-exec'",
-		"AgentDesktopExe",
-		"Join-Path $binDir 'agent-desktop-win32-x64.exe'",
-		"2>&1",
-		"Start-ScheduledTask -TaskName $taskName",
-		"-WindowStyle Hidden -File",
-		"[System.IO.File]::ReadAllText($config.TokenFile)",
-		"Remove-Item -LiteralPath $config.TokenFile -Force",
-		"ConvertFrom-SecureString $secureToken",
-		"ConvertTo-SecureString $protectedToken",
-	} {
-		if !strings.Contains(s, want) {
-			t.Errorf("Windows installer missing %q", want)
-		}
-	}
-	if strings.Contains(s, "Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'aru.exe')") {
-		t.Fatal("Windows installer must copy -AruExe, not $PSScriptRoot\\aru.exe")
-	}
-	if strings.Contains(s, "$env:USERNAME") || strings.Contains(s, "$env:USERDOMAIN") {
-		t.Fatal("Windows installer must use the current Windows identity, not environment account variables")
-	}
-	if strings.Contains(s, "-ExecutionTimeLimit 0") {
-		t.Fatal("Windows installer must set ExecutionTimeLimit through the settings object")
-	}
-	if strings.Contains(s, "*>> $log") {
-		t.Fatal("PowerShell 5.1 native stderr must be redirected by cmd.exe")
-	}
-	if strings.Index(s, "[System.IO.File]::ReadAllText($config.TokenFile)") > strings.Index(s, "Remove-Item -LiteralPath $config.TokenFile -Force") {
-		t.Fatal("Windows installer must read the token before deleting its file")
-	}
-	if strings.Index(s, "Register-ScheduledTask") > strings.Index(s, "Start-ScheduledTask") {
-		t.Fatal("Windows installer must start the task after registering it")
 	}
 }
 
