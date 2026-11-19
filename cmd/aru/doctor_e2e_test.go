@@ -158,26 +158,57 @@ func parseDoctorE2EReport(t *testing.T, out []byte) doctorE2EReport {
 	return rep
 }
 
-// doctorE2ELeaseStateReleased 判定网关是否已接受归还：最终归还或 release
-// 原因的回收中都算；其他回收原因不代表归还。
+// doctorE2ELeaseStateReleased 判定网关是否已接受归还：最终归还、release 或
+// release_offline 待回收都代表归还请求；其他回收原因不代表归还。
 func doctorE2ELeaseStateReleased(releasedAt *int64, reclaimPending bool, reclaimReason string) bool {
-	return releasedAt != nil || reclaimPending && reclaimReason == "release"
+	if reclaimPending {
+		return reclaimReason == "release" || reclaimReason == "release_offline"
+	}
+	return releasedAt != nil
 }
 
-// doctorE2ELeaseReleased 用 Agent 令牌向网关查租约，判断网关是否已接受归还。
-func doctorE2ELeaseReleased(t *testing.T, gwURL, pin, agent, leaseID string) bool {
+type doctorE2ELeaseSnapshot struct {
+	ReleasedAt     *int64 `json:"released_at"`
+	ReclaimPending bool   `json:"reclaim_pending"`
+	ReclaimReason  string `json:"reclaim_reason"`
+}
+
+// doctorE2ELeaseSnapshotGet 用 Agent 令牌读取租约状态。
+func doctorE2ELeaseSnapshotGet(t *testing.T, gwURL, pin, agent, leaseID string) doctorE2ELeaseSnapshot {
 	t.Helper()
 	raw := runCLI(t, aruBin, "lease", "get", "--lease", leaseID,
 		"--gateway", gwURL, "--gateway-pin", pin, "--token", agent)
-	var out struct {
-		ReleasedAt     *int64 `json:"released_at"`
-		ReclaimPending bool   `json:"reclaim_pending"`
-		ReclaimReason  string `json:"reclaim_reason"`
-	}
+	var out doctorE2ELeaseSnapshot
 	if err := json.Unmarshal(raw, &out); err != nil {
 		t.Fatalf("lease get: %v\n%s", err, raw)
 	}
-	return doctorE2ELeaseStateReleased(out.ReleasedAt, out.ReclaimPending, out.ReclaimReason)
+	return out
+}
+
+// doctorE2ELeaseReleased 等待归还状态经过网关的短暂回收转换窗口。
+// applyReclaimResult 先清除 pending 标记、再写 released_at；转换窗口内不接受
+// 空状态，也不把其他回收原因误判为此次 doctor release。
+func doctorE2ELeaseReleased(t *testing.T, gwURL, pin, agent, leaseID string) (bool, doctorE2ELeaseSnapshot) {
+	t.Helper()
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
+	timeout := time.NewTimer(15 * time.Second)
+	defer timeout.Stop()
+	state := doctorE2ELeaseSnapshotGet(t, gwURL, pin, agent, leaseID)
+	for {
+		if doctorE2ELeaseStateReleased(state.ReleasedAt, state.ReclaimPending, state.ReclaimReason) {
+			return true, state
+		}
+		if state.ReclaimPending {
+			return false, state
+		}
+		select {
+		case <-ticker.C:
+			state = doctorE2ELeaseSnapshotGet(t, gwURL, pin, agent, leaseID)
+		case <-timeout.C:
+			return false, state
+		}
+	}
 }
 
 func TestDoctorE2ELeaseStateReleased(t *testing.T) {
@@ -191,7 +222,9 @@ func TestDoctorE2ELeaseStateReleased(t *testing.T) {
 	}{
 		{name: "released", releasedAt: &releasedAt, want: true},
 		{name: "release pending", reclaimPending: true, reclaimReason: "release", want: true},
+		{name: "offline release pending", reclaimPending: true, reclaimReason: "release_offline", want: true},
 		{name: "other reclaim pending", reclaimPending: true, reclaimReason: "expired", want: false},
+		{name: "other reclaim pending with released_at", releasedAt: &releasedAt, reclaimPending: true, reclaimReason: "restart", want: false},
 		{name: "release not pending", reclaimReason: "release", want: false},
 	}
 	for _, tt := range tests {
@@ -223,8 +256,8 @@ func TestDoctorE2EDeviceTestFirstLoop(t *testing.T) {
 	if rep.Failed != 0 {
 		t.Fatalf("failed=%d\n%s", rep.Failed, out)
 	}
-	if !doctorE2ELeaseReleased(t, gwURL, pin, agent, rep.Test.LeaseID) {
-		t.Fatalf("lease %s not released on gateway after doctor --test", rep.Test.LeaseID)
+	if released, state := doctorE2ELeaseReleased(t, gwURL, pin, agent, rep.Test.LeaseID); !released {
+		t.Fatalf("lease %s not released on gateway after doctor --test: %+v", rep.Test.LeaseID, state)
 	}
 }
 
@@ -254,8 +287,8 @@ func TestDoctorE2EDeviceTestReleasesLeaseOnCallFailure(t *testing.T) {
 		if rep.Test.LeaseID == "" {
 			t.Fatalf("stage=call without lease id\n%s", out)
 		}
-		if !doctorE2ELeaseReleased(t, gwURL, pin, agent, rep.Test.LeaseID) {
-			t.Fatalf("lease %s not released after failed call\n%s", rep.Test.LeaseID, out)
+		if released, state := doctorE2ELeaseReleased(t, gwURL, pin, agent, rep.Test.LeaseID); !released {
+			t.Fatalf("lease %s not released after failed call: %+v\n%s", rep.Test.LeaseID, state, out)
 		}
 	case "acquire":
 		// 节点的 5 秒健康探测恰好先翻转设备状态时，租约未授予也如实报告；
