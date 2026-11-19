@@ -66,7 +66,7 @@ func TestDeclarationInputSchemasMatchRecording(t *testing.T) {
 				"text":       {typeName: "string", description: "Text that appears."},
 				"text_gone":  {typeName: "string", description: "Text that disappears."},
 				"selector":   {typeName: "string", description: "Selector that becomes visible."},
-				"frame":      {typeName: "boolean", description: "Wait until an embedded document shows up."},
+				"frame":      {description: "Wait until an embedded document shows up. Type not verified by recording."},
 				"timeout_ms": {typeName: "integer", description: "Timeout in milliseconds; retry with a longer timeout_ms if it expires."},
 			},
 		},
@@ -124,7 +124,11 @@ func TestDeclarationInputSchemasMatchRecording(t *testing.T) {
 				t.Errorf("%s.%s schema=%v want object", name, field, gotProperties[field])
 				continue
 			}
-			if gotProperty["type"] != wantProperty.typeName {
+			if wantProperty.typeName == "" {
+				if _, hasType := gotProperty["type"]; hasType {
+					t.Errorf("%s.%s type=%v want type omitted", name, field, gotProperty["type"])
+				}
+			} else if gotProperty["type"] != wantProperty.typeName {
 				t.Errorf("%s.%s type=%v want %s", name, field, gotProperty["type"], wantProperty.typeName)
 			}
 			if wantProperty.description != "" && gotProperty["description"] != wantProperty.description {

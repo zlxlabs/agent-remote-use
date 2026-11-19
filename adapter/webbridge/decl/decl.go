@@ -73,7 +73,7 @@ var Declaration = proto.AdapterDecl{
 			"text":       map[string]any{"type": "string", "description": "Text that appears."},
 			"text_gone":  map[string]any{"type": "string", "description": "Text that disappears."},
 			"selector":   map[string]any{"type": "string", "description": "Selector that becomes visible."},
-			"frame":      map[string]any{"type": "boolean", "description": "Wait until an embedded document shows up."},
+			"frame":      map[string]any{"description": "Wait until an embedded document shows up. Type not verified by recording."},
 			"timeout_ms": map[string]any{"type": "integer", "description": "Timeout in milliseconds; retry with a longer timeout_ms if it expires."},
 		}, nil), Abortable: true,
 			Description: "等待页面条件满足；至少提供 text（出现）、text_gone（消失）、selector（变为可见）或 frame（内嵌文档出现）之一。timeout_ms 可选，单位毫秒。ARU 差异：" + webSessionNote},
