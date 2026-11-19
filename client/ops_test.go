@@ -25,6 +25,7 @@ func TestOpsTable(t *testing.T) {
 		"admin.device.disable",
 		"admin.device.enable",
 		"admin.device.retoken",
+		"admin.device.remove",
 		"lease.acquire",
 		"lease.release",
 		"lease.get",
@@ -152,6 +153,30 @@ func TestAdminDeviceToggleOperationsSendTargets(t *testing.T) {
 				t.Fatalf("stdout=%q", stdout.String())
 			}
 		})
+	}
+}
+
+func TestAdminDeviceRemoveSendsName(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/v1/admin/devices/remove" {
+			t.Errorf("request=%s %s", r.Method, r.URL.Path)
+		}
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(body) != `{"name":"device-x"}` {
+			t.Errorf("request body=%s want exact device name", body)
+		}
+		_, _ = w.Write([]byte(`{"removed":"device-x"}`))
+	}))
+	defer server.Close()
+	var stdout bytes.Buffer
+	if err := mustOp(t, "admin.device.remove").Run(&Env{Gateway: server.URL, Token: "admin-token", Stdout: &stdout}, map[string]string{"name": "device-x"}); err != nil {
+		t.Fatal(err)
+	}
+	if stdout.String() != "{\"removed\":\"device-x\"}\n" {
+		t.Fatalf("stdout=%q", stdout.String())
 	}
 }
 
