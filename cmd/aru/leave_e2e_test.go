@@ -143,6 +143,45 @@ func joinNodeForLeaveE2E(t *testing.T, invite, nodeDir, device, pairingID, gwURL
 	}
 }
 
+func TestE2ELeaveAfterAdminRemovalCompletesLocalUninstall(t *testing.T) {
+	gwURL, pin, admin, _, _, _, _, _ := setupJoinGateway(t, "leave-admin-removed")
+	deviceRaw := runCLI(t, aruBin, "admin", "device", "add", "--name", "leave-admin-removed",
+		"--gateway", gwURL, "--token", admin, "--gateway-pin", pin)
+	var device struct {
+		Token string `json:"token"`
+	}
+	if err := json.Unmarshal(deviceRaw, &device); err != nil || device.Token == "" {
+		t.Fatalf("device token: %s err=%v", deviceRaw, err)
+	}
+	dir := t.TempDir()
+	configPath := filepath.Join(dir, node.NodeConfigFilename)
+	tokenPath := filepath.Join(dir, node.NodeTokenFilename)
+	preserved := filepath.Join(dir, "ego.json")
+	if err := node.WriteNodeConfig(dir, node.NodeConfigFile{
+		Gateway: gwURL, GatewayPin: pin, Device: "leave-admin-removed",
+	}, device.Token); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(preserved, []byte(`{"profiles":[]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", t.TempDir())
+	runCLI(t, aruBin, "admin", "device", "remove", "--name", "leave-admin-removed",
+		"--gateway", gwURL, "--token", admin, "--gateway-pin", pin)
+	out := runCLI(t, aruBin, "leave", "--config", configPath)
+	if !bytes.Contains(out, []byte("控制端已吊销该节点令牌，继续本地卸载")) {
+		t.Fatalf("missing continuation notice after admin removal: %s", out)
+	}
+	for _, path := range []string{configPath, tokenPath} {
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Fatalf("leave after admin removal kept %s: %v", path, err)
+		}
+	}
+	if _, err := os.Stat(preserved); err != nil {
+		t.Fatalf("leave after admin removal deleted unrelated data: %v", err)
+	}
+}
+
 func TestE2ELeaveUnavailableGatewayAndAdminCompensation(t *testing.T) {
 	gwURL, pin, admin, _, _, _, _, _ := setupJoinGateway(t, "leave-offline")
 	devRaw := runCLI(t, aruBin, "admin", "device", "add", "--name", "leave-offline", "--gateway", gwURL, "--token", admin, "--gateway-pin", pin)
