@@ -77,8 +77,8 @@ source-tree paths.
 |---|---|---|---|---|
 | agent-desktop | https://github.com/vercel-labs/agent-desktop | 1.0.2 | native binary for your platform from GitHub Releases | see upstream repo |
 | cua-driver | https://github.com/trycua/cua | `cua-driver-rs-v0.41.2` | see the "cua-driver" section below (fixed GitHub Releases tag, check `checksums.txt`) | MIT |
-| WebBridge | https://www.kimi.com/en/features/webbridge | daemon 2.0.32 (verified-on-record in the design doc) | closed-source; get the daemon and the browser extension from the official page | closed-source |
-| ego | https://github.com/citrolabs/ego-lite | not verified | the binary is closed-source; obtain ego and `ego-browser` per the official instructions in that repo (the repo itself is skills and docs) | binary closed-source |
+| WebBridge | https://www.kimi.com/en/features/webbridge | daemon 2.0.32 + extension 2.0.22 | closed-source; get the daemon and the browser extension from the official page | closed-source |
+| ego | https://github.com/citrolabs/ego-lite | 0.6.3 (builds 14 and 17 verified in production) | the binary is closed-source; obtain ego and `ego-browser` per the official instructions in that repo (the repo itself is skills and docs) | binary closed-source |
 
 ## Gateway: always-on Linux single binary with systemd
 
@@ -829,11 +829,11 @@ so their size is negligible — clear them to reclaim space.
 ## WebBridge configuration
 
 WebBridge is closed-source; project page
-https://www.kimi.com/en/features/webbridge . The verified daemon version is 2.0.32
-(verified-on-record in the design doc; the extension has been seen at 2.0.22 and 2.0.32
-on different profiles). Get the daemon and the Chrome extension from the official page
-and install them per the upstream instructions. This repository does not publish
-installers.
+https://www.kimi.com/en/features/webbridge . **Verified version:** daemon 2.0.32 + extension 2.0.22. Verified on
+2026-11-19 with aru 0.1.0-rc.27; evidence: [`docs/ref/upstream-evidence-261119/`](ref/upstream-evidence-261119/).
+
+Get the daemon and the Chrome extension from the official page and install them per the
+upstream instructions. This repository does not publish installers.
 
 First connection: start the daemon locally (listening on `127.0.0.1` only), set the
 extension's `local_url` to `ws://127.0.0.1:<port>/ws`, and open the matching Chrome
@@ -880,7 +880,10 @@ paths verbatim.
 
 The ego binary is closed-source. The official channel is
 https://github.com/citrolabs/ego-lite (that repo is skills and docs; obtain ego and
-`ego-browser` per its instructions). Verified version: not verified.
+`ego-browser` per its instructions).
+
+**Verified version:** ego 0.6.3 (builds 14 and 17 both in production). Verified on
+2026-11-19 with aru 0.1.0-rc.27; evidence: [`docs/ref/upstream-evidence-261119/`](ref/upstream-evidence-261119/).
 
 The node must be started with `aru node run --allow-exec`, and the agent token must
 declare the `exec` capability; on Mac set `ARU_ALLOW_EXEC=1` in the LaunchAgent, on
