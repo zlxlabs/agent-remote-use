@@ -17,7 +17,10 @@ func statusRoutes() []route {
 	}
 }
 
-const statusStateHeld = "held"
+const (
+	statusStateHeld        = "held"
+	statusStateUnavailable = "unavailable"
+)
 
 type statusHolding struct {
 	LeaseID       string
@@ -90,7 +93,7 @@ func handleStatus(g *Gateway, id *identity, w http.ResponseWriter, _ *http.Reque
 	}
 	g.mu.Lock()
 	for _, d := range devs {
-		if d.Status != proto.DeviceOnline || g.conns[d.Name] == nil {
+		if g.conns[d.Name] == nil {
 			continue
 		}
 		for resource := range g.resourceAdapters[d.Name] {
@@ -100,10 +103,14 @@ func handleStatus(g *Gateway, id *identity, w http.ResponseWriter, _ *http.Reque
 			if _, held := holdByDev[d.Name][resource]; held {
 				continue
 			}
-			byDevice[d.Name] = append(byDevice[d.Name], map[string]any{
-				"resource": resource,
-				"state":    lease.StateAvailable,
-			})
+			row := map[string]any{"resource": resource}
+			if g.deviceAllowsResource(&d, resource) {
+				row["state"] = lease.StateAvailable
+			} else {
+				row["state"] = statusStateUnavailable
+				row["reason"] = d.Status
+			}
+			byDevice[d.Name] = append(byDevice[d.Name], row)
 		}
 	}
 	g.mu.Unlock()
