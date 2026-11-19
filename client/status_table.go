@@ -64,7 +64,7 @@ func renderStatusTable(w io.Writer, status map[string]any, now time.Time) error 
 			state := statusField(res, "state")
 			// 隔离行标注触发租约与持有者（#236）：caused_by_lease 是历史租约，
 			// 不是「还有人占着」；旧租约无标签时省略 holder。
-			if state == lease.StateToolUnavail {
+			if state == lease.StateToolUnavail || state == "unavailable" {
 				if reason := statusField(res, "reason"); reason != "" {
 					state += " (" + reason + ")"
 				}

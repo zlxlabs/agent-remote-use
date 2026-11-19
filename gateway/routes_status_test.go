@@ -159,6 +159,112 @@ func TestStatusListsDeclaredResourcesAvailableHeldAndNotOffline(t *testing.T) {
 	}
 }
 
+func TestStatusDesktopOnlyMatchesAcquireAvailability(t *testing.T) {
+	resources := map[string]string{
+		"desktop:agent-desktop": "desktop",
+		"desktop:cua":           "cua",
+		"browser:ego:x":         "ego",
+		"exec":                  "exec",
+	}
+	for _, deviceStatus := range []string{proto.DevicePermissionMissing, proto.DeviceToolUnavailable} {
+		t.Run(deviceStatus, func(t *testing.T) {
+			h := startGateway(t)
+			nodeToken := h.addDevice(t, "mac1")
+			dialStatusNode(t, h, "mac1", nodeToken, "boot_desktop_only_"+deviceStatus, resources)
+			waitStatus(t, h, h.admin, "mac1", proto.DeviceOnline)
+			if err := h.g.applyDeviceStatus("mac1", deviceStatus, "surface_read", true); err != nil {
+				t.Fatal(err)
+			}
+
+			agent := h.createAgent(t,
+				"mac1:desktop:agent-desktop", "mac1:desktop:cua", "mac1:browser:ego:x", "mac1:exec")
+			raw := h.do(t, h.admin, http.MethodGet, "/v1/status", nil, http.StatusOK)
+			var response struct {
+				Devices []struct {
+					Name      string `json:"name"`
+					Resources []struct {
+						Resource string `json:"resource"`
+						State    string `json:"state"`
+						Reason   string `json:"reason"`
+					} `json:"resources"`
+				} `json:"devices"`
+			}
+			if err := json.Unmarshal(raw, &response); err != nil {
+				t.Fatal(err)
+			}
+			if len(response.Devices) != 1 || response.Devices[0].Name != "mac1" {
+				t.Fatalf("status devices=%+v body=%s", response.Devices, raw)
+			}
+			gotResources := response.Devices[0].Resources
+			if len(gotResources) != len(resources) {
+				t.Fatalf("status resources=%+v want four declared resources; body=%s", gotResources, raw)
+			}
+			wantAvailable := map[string]bool{
+				"desktop:agent-desktop": false,
+				"desktop:cua":           true,
+				"browser:ego:x":         true,
+				"exec":                  false,
+			}
+			seenResources := make(map[string]bool, len(gotResources))
+			for _, row := range gotResources {
+				wantOK, exists := wantAvailable[row.Resource]
+				if !exists || seenResources[row.Resource] {
+					t.Fatalf("unexpected or duplicate status resource %q; body=%s", row.Resource, raw)
+				}
+				seenResources[row.Resource] = true
+				if wantOK {
+					if row.State != lease.StateAvailable || row.Reason != "" {
+						t.Errorf("status %s={state:%q reason:%q}, want available without reason", row.Resource, row.State, row.Reason)
+					}
+				} else if row.State != statusStateUnavailable || row.Reason != deviceStatus {
+					t.Errorf("status %s={state:%q reason:%q}, want unavailable reason=%q", row.Resource, row.State, row.Reason, deviceStatus)
+				}
+			}
+			for resource := range wantAvailable {
+				if !seenResources[resource] {
+					t.Errorf("status missing declared resource %q; body=%s", resource, raw)
+				}
+			}
+
+			acquireCases := []struct {
+				resource string
+				wants    []string
+				wantOK   bool
+			}{
+				{resource: "desktop:agent-desktop"},
+				{resource: "exec", wants: []string{"exec", "desktop:cua"}},
+				{resource: "desktop:cua", wants: []string{"desktop:cua"}, wantOK: true},
+				{resource: "browser:ego:x", wants: []string{"browser:ego:x"}, wantOK: true},
+			}
+			for _, tc := range acquireCases {
+				wants := tc.wants
+				if wants == nil {
+					wants = []string{tc.resource}
+				}
+				wantStatus := http.StatusServiceUnavailable
+				if tc.wantOK {
+					wantStatus = http.StatusOK
+				}
+				acquire := h.do(t, agent, http.MethodPost, "/v1/leases", map[string]any{
+					"holder": "status-equivalence", "device": "mac1", "resources": wants,
+				}, wantStatus)
+				if tc.wantOK {
+					leaseID := leaseRawID(leaseIDFrom(t, acquire))
+					now := h.g.clock.Now().Unix()
+					if _, err := h.g.db.Exec(`UPDATE lease_resources SET released_at = ? WHERE lease_id = ?`, now, leaseID); err != nil {
+						t.Fatal(err)
+					}
+					if _, err := h.g.db.Exec(`UPDATE leases SET released_at = ? WHERE id = ?`, now, leaseID); err != nil {
+						t.Fatal(err)
+					}
+				} else if code := errCode(t, acquire); code != proto.DEVICE_UNAVAILABLE {
+					t.Errorf("acquire %s error=%s want %s body=%s", tc.resource, code, proto.DEVICE_UNAVAILABLE, acquire)
+				}
+			}
+		})
+	}
+}
+
 func dialStatusNode(t *testing.T, h *harness, device, token, bootID string, adapters map[string]string) *fakeNodeConn {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
