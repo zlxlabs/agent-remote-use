@@ -4,9 +4,9 @@ English · [简体中文](deploy.zh-CN.md)
 
 > **Adding a new device? Use the five-step flow in the README first** (`aru up --install`
 > → `aru pair` → version-pinned install + `aru join` → approve → verify and use): see
-> [Real deployment](../README.md#real-deployment). This document is the manual / legacy
-> deployment guide — it still works and covers 24-hour Linux gateways, hand-registered
-> devices and tokens, optional upstream components, upgrades, uninstall, and troubleshooting.
+> [Real deployment](../README.md#real-deployment). This guide covers gateway deployment,
+> optional upstream components, upgrades, uninstall, and troubleshooting. Device installation
+> uses the `install.sh` / `install.ps1` scripts followed by `aru join`.
 >
 > **Migrate an existing manually deployed device:**
 >
@@ -34,8 +34,8 @@ Mac. 24-hour always-on still uses Linux systemd.
 - A network reachable by both nodes and agents. A private overlay (such as Tailscale)
   is recommended: configure the ACL first so only expected clients can reach the
   gateway port. `aru up --install` serves pinned HTTPS on private addresses. In the
-  legacy manual setup below, `gateway run` without `--tls` is plain HTTP: keep it on a
-  private overlay or put a TLS reverse proxy in front, and never bind it publicly.
+  manually configured gateway setup below, `gateway run` without `--tls` is plain HTTP:
+  keep it on a private overlay or put a TLS reverse proxy in front, and never bind it publicly.
   24-hour use: one always-on Linux host (see "Gateway"). Interactive use: the Mac
   that hosts the Agent can use `aru up --install` (see "Mac gateway").
 - Devices to be used have the upstream `agent-desktop` installed (plus WebBridge when
@@ -57,10 +57,7 @@ The Release attachments below match `gh release create` in `.github/workflows/re
 
 ```
 dist/*
-packaging/windows/install-node.ps1
 packaging/upstream.lock.json
-packaging/macos/aru-node.zsh
-packaging/macos/com.zlxlabs.aru-node.plist
 packaging/macos/com.zlxlabs.aru-gateway.plist
 packaging/macos/aru-signing.zsh
 packaging/linux/aru-gateway.service
@@ -171,11 +168,10 @@ example.
 For a new Mac control machine, prefer `aru up --install`; use `aru up --run` only
 for foreground debugging. The user-level service survives closing the terminal, but
 requires automatic login after reboot. Closing the lid suspends the Mac and leases that
-expire during sleep are lost. The following commands document the older manual setup;
-its gateway address must not be `127.0.0.1` for a remote node. Agent tokens stay on the
-Mac. Borrowing this Mac's own desktop is allowed but not the recommended default: a
-reboot, a closed lid, or an Agent action on that machine takes the gateway and node down
-together.
+expire during sleep are lost. The following commands configure a manually run gateway;
+its address must not be `127.0.0.1` for a remote node. Agent tokens stay on the Mac.
+Borrowing this Mac's own desktop is allowed but not the recommended default: a reboot,
+a closed lid, or an Agent action on that machine takes the gateway and node down together.
 
 On the Mac, from the Release download directory:
 
@@ -191,31 +187,10 @@ mkdir -p "$DATA"
 ./"$ASSET" gateway run --listen '<mac-overlay-ip>:8080' --data-dir "$DATA"
 ```
 
-In another Mac terminal, from the same download directory, register the remote
-device and keep the agent token here:
-
-```bash
-VERSION=<version>; ARCH=arm64 # Intel: amd64
-ASSET="aru_${VERSION}_darwin_${ARCH}"
-export ARU_GATEWAY='http://<mac-overlay-ip>:8080'
-export ARU_TOKEN="$(< "$HOME/Library/Application Support/aru/gateway/admin.token")"
-umask 077
-mkdir -p "$HOME/.config/aru"
-./"$ASSET" admin device add --name win1 --platform windows > "$HOME/.config/aru/win1-node.json"
-./"$ASSET" admin token create --kind agent --user agent-a \
-  --resources win1:desktop:agent-desktop > "$HOME/.config/aru/win1-agent.json"
-```
-
-Hand only the node token to Windows (not the agent token). Then on Windows, with the
-Release attachment `install-node.ps1`:
-
-```powershell
-.\install-node.ps1 -Gateway 'http://<mac-overlay-ip>:8080' -Device win1 -TokenFile 'C:\secure\node-token.txt' -AgentDesktopExe 'C:\tools\agent-desktop-win32-x64.exe' -AruExe aru_<version>_windows_<arch>.exe
-```
-
-For another Mac as the node, register `--platform darwin` and follow [Mac node](#mac-node),
-setting the gateway URL to `http://<mac-overlay-ip>:8080`. 24-hour always-on still
-uses [Linux systemd](#gateway-always-on-linux-single-binary-with-systemd).
+For a new device, run `aru pair` on the gateway and follow the version-pinned install
+command it prints on the target device; the installer runs `aru join` and the control
+machine approves the request. 24-hour always-on still uses
+[Linux systemd](#gateway-always-on-linux-single-binary-with-systemd).
 
 ## Mac gateway: user-level LaunchAgent
 
@@ -294,8 +269,7 @@ aru admin device retoken --name mac1 > "$HOME/.config/aru/mac1-node.json"
 The device name and the agent resource grants already on that device stay unchanged.
 The old node token is invalidated immediately and the gateway closes its established
 node WebSocket; the new token appears only in this command's output. Put the new token
-into the node configuration (`__ARU_TOKEN__` in the Mac LaunchAgent plist, or
-`-TokenFile` for the Windows install script) and restart the node.
+into the node's `node.json` configuration and restart the node.
 `aru admin token revoke --id <node-token-id>` also immediately disconnects live
 connections for that token; after a revoke you must run `retoken` again before the node
 can reconnect.
@@ -321,42 +295,6 @@ On the gateway, run `aru pair` for a new device and copy its invitation. In a te
 Add `--data-dir <path>` and/or `--device-name <name>` when needed. `join` reads the invitation from stdin, finds `agent-desktop` beside this `aru-node`, writes `node.json` including `desktop_bin`, installs the `com.zlxlabs.aru-node` LaunchAgent, and starts `aru-node node run --config <data>/node.json` directly. The join output shows the permission-guide progress: after the node handshake it checks desktop permissions, requests each permission only once, records status in `permissions.json`, reports denials, and rechecks after permissions become ready. The agent token must also grant `exec` when using `--allow-exec`.
 
 Run `join` from the signed directory because the service runs this exact binary: its path and signing identity remain the TCC authorization target. Re-signing in the same path during upgrades does not require granting permission again.
-
-### Legacy: manual LaunchAgent (no permission guide)
-
-This older setup does **not** enable the join permission guide and is not recommended for new installs. Migrate existing nodes with [Migrate a manual Mac node to join](#migrate-a-manual-mac-node-to-join). Download `aru-node.zsh`, `aru-signing.zsh`, `com.zlxlabs.aru-node.plist`, and `agent-desktop` as well as the `aru` binary.
-
-```sh
-VERSION=<version>; ARCH=arm64 # use amd64 on Intel Macs
-DATA="$HOME/Library/Application Support/aru/data"
-mkdir -p "$DATA/bin" "$HOME/Library/LaunchAgents"
-zsh aru-signing.zsh setup
-zsh aru-signing.zsh install "aru_${VERSION}_darwin_${ARCH}" /path/to/agent-desktop
-ln -sf "$HOME/.aru-signing/bin/agent-desktop" "$DATA/bin/agent-desktop"
-install -m 0755 aru-node.zsh "$HOME/Library/Application Support/aru/aru-node.zsh"
-install -m 0600 com.zlxlabs.aru-node.plist "$HOME/Library/LaunchAgents/com.zlxlabs.aru-node.plist"
-```
-
-In the plist replace `__ARU_BIN__` with `$HOME/.aru-signing/bin/aru-node`, and replace
-`__ARU_ZSH_SCRIPT__`, `__ARU_GATEWAY__`, `__ARU_TOKEN__`, `__ARU_DEVICE__`, and
-`__ARU_DATA_DIR__` with the real values. Keep it readable only by the current user, then
-bootstrap it in the logged-in desktop session. The LaunchAgent must start `aru-node.zsh`,
-which execs `aru node`; changing the binary path or removing its old privacy-list entry
-requires granting permission again. This path requires the wrapper and the manual
-permission requests below; do not call `aru node request-permissions` from a terminal
-because the terminal becomes the TCC responsible process.
-
-```sh
-launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.zlxlabs.aru-node.plist"
-zsh aru-signing.zsh request   # first prompt: Accessibility
-# Grant Accessibility and Screen Recording to aru-node in System Settings, then request again.
-zsh aru-signing.zsh request
-```
-
-The TCC grant target is `aru-node`; `agent-desktop` inherits it as a subprocess. Run
-`aru doctor` in the same desktop login session to diagnose (`aru node doctor` also works);
-SSH permission checks do not count. For `exec`, set `ARU_ALLOW_EXEC`=`1` in the plist's
-`EnvironmentVariables`; it is off by default.
 
 ### Migrate a manual Mac node to join
 
@@ -444,60 +382,6 @@ An Agent can then run `sudo -n installer -pkg <pkg> -target /`. If `sudo -n` fai
 never try to type a password. This trades security for convenience and is only for devices
 you own.
 
-## Windows node
-
-The node must run in the interactive desktop session of the currently logged-in user:
-use Task Scheduler (the install script creates a "run at user log on" task); do not
-install it as a system service or run it in a container / Session 0. Only x64 nodes
-have been verified; although the Release contains `aru_<version>_windows_arm64.exe`,
-ARM64 nodes are not verified. The install script always copies `-AgentDesktopExe` to
-`agent-desktop-win32-x64.exe`; the x64 flow uses the upstream x64 executable, and
-whether upstream provides or supports an ARM64 `agent-desktop` is unconfirmed. Write
-the node token from the device-registration output into a file readable only by the
-current user, and prepare the upstream x64 executable:
-
-```powershell
-.\install-node.ps1 -Gateway 'http://<gateway-ip>:8080' -Device win1 -TokenFile 'C:\secure\node-token.txt' -AgentDesktopExe 'C:\tools\agent-desktop-win32-x64.exe' -AruExe aru_<version>_windows_<arch>.exe
-```
-
-Add `-AllowExec` only if you need `exec`, and declare `exec` on the agent token at the
-same time. On first start the install script reads and deletes the plaintext token
-file, then protects the token with the current user's DPAPI; installation and node
-execution should use the same Windows user. Unsigned binaries may be blocked by
-SmartScreen; verify provenance and checksums against your organization policy before
-allowing them. The generated `run-node.ps1` runs `aru node run` in a supervisor loop:
-after the node exits it always waits 5 seconds and restarts automatically (aligned with
-the Mac LaunchAgent's KeepAlive), with no attempt limit, appending one
-`aru-node-supervisor:` line with the exit code to `node.log` on each restart. The
-scheduled task's failure restart (`RestartCount`) does not cover the action process
-exiting on its own; self-healing relies solely on this loop. While the node runs there
-is no visible window on the desktop (the scheduled task starts with
-`-WindowStyle Hidden`); stop the node with `Stop-ScheduledTask -TaskName aru-node` —
-closing a window does not stop the supervisor. Stopping the scheduled task ends the
-supervisor loop and nothing restarts it; after stopping, check for and kill any leftover
-`aru.exe` processes before upgrading or uninstalling.
-
-### Unattended elevation
-
-For unattended `.msi` installs, use a node account that belongs to the local
-Administrators group, but keep the node process running at medium integrity (not elevated).
-On the device, run this once in an elevated PowerShell session:
-
-```powershell
-Set-ItemProperty -Path HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System -Name ConsentPromptBehaviorAdmin -Value 0 -Type DWord
-```
-
-In an Agent `exec` call, use `Start-Process -Verb RunAs -Wait` to launch an installer, for
-example:
-
-```powershell
-Start-Process msiexec.exe -ArgumentList '/i "<msi>" /qn /norestart' -Verb RunAs -Wait
-```
-
-With this policy, `RunAs` starts the process silently at high integrity. Disabling the
-administrator consent prompt trades security for convenience; use it only on devices you
-own. Do not run the node itself as administrator/elevated.
-
 ## cua-driver desktop backend (optional)
 
 A device's `desktop:agent-desktop` resource is provided by the upstream agent-desktop;
@@ -548,8 +432,8 @@ in `cua.json`, only `desktop:cua` rejects calls with `tool_unavailable`, and
 
 ### Windows
 
-First install the aru node as described in "Windows node" above, then install the
-daemon in the **same interactive desktop session** (not Session 0). In an elevated
+First use the README's five-step workflow to install and join the Windows node, then
+install the daemon in the **same interactive desktop session** (not Session 0). In an elevated
 PowerShell:
 
 ```powershell
@@ -1048,7 +932,7 @@ executed.
 Order:
 
 1. **Stop the services first.** Gateway: `sudo systemctl stop aru-gateway.service`.
-   Mac node (join and manual installs use the same `com.zlxlabs.aru-node` label):
+   Mac node:
    `launchctl bootout "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.zlxlabs.aru-node.plist"`.
    Windows node: `Stop-ScheduledTask -TaskName aru-node`, then kill leftover processes
    by path (do not kill by process name across the board — you would take out
@@ -1063,8 +947,7 @@ Order:
    `zsh aru-signing.zsh install <new-aru> <new-agent-desktop>` again — it re-signs
    `$HOME/.aru-signing/bin/` with the same local certificate, no re-granting needed.
 4. **Explicitly restart what should keep running.** Gateway:
-   `sudo systemctl start aru-gateway.service`. Mac: bootstrap the same plist for either a
-   join-installed or manual node with
+   `sudo systemctl start aru-gateway.service`. Mac: bootstrap the same plist with
    `launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.zlxlabs.aru-node.plist"`;
    after re-signing, force a restart with
    `launchctl kickstart -k "gui/$(id -u)/com.zlxlabs.aru-node"`. Windows:
@@ -1087,16 +970,13 @@ must come from a full directory copy taken after the services stopped; a copy mi
 
 For nodes joined with `aru join`, run `aru leave` on the target machine. It first asks the gateway to atomically revoke the node token and remove every agent grant for that device; an active or pending-reclaim lease blocks the operation without changing local files. On success, it stops and removes the LaunchAgent, scheduled task, or systemd user unit and deletes `node.json` and the node-token file, while retaining other data-directory files. If the gateway connection fails, local uninstall still completes and prints “本地已移除，控制端仍待吊销” plus `aru admin device remove --name <device>` for the administrator to run after the gateway is reachable.
 
-For older manually installed nodes, follow the platform-specific manual steps below. First stop and disable the gateway service
-(`sudo systemctl disable --now aru-gateway.service`), then delete
-`/etc/systemd/system/aru-gateway.service`, `/etc/aru/gateway.env`, and
+For a legacy node that has not yet been migrated, first migrate it using the steps at
+the top of this guide; then remove it with `aru leave`. For gateway removal, stop and
+disable the gateway service (`sudo systemctl disable --now aru-gateway.service`), then
+delete `/etc/systemd/system/aru-gateway.service`, `/etc/aru/gateway.env`, and
 `/usr/local/bin/aru`; only after confirming the database, audit records, and files are
-no longer needed, back them up separately and delete `/var/lib/aru`. On Mac, stop the
-LaunchAgent with
-`launchctl bootout "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.zlxlabs.aru-node.plist"`,
-then remove the plist, the script, and aru; on Windows, stop and delete the `aru-node`
-task in Task Scheduler, kill leftover node processes using the by-path filter from the
-Upgrades section, then remove `%USERPROFILE%\aru`. Uninstalling does not revoke issued
+no longer needed, back them up separately and delete `/var/lib/aru`. Uninstalling does
+not revoke issued
 tokens; the admin should revoke the relevant tokens per
 `aru admin token revoke --help`.
 

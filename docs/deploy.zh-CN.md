@@ -4,8 +4,8 @@
 
 > **接入新设备请先用 README 的五步新流程**（`aru up --install` → `aru pair` →
 > 钉版本安装 + `aru join` → 控制端批准 → 验证与使用）：见[真实部署](../README.zh-CN.md#真实部署)。
-> 本文是手工部署指南（旧方案），仍然可用：覆盖 24 小时 Linux 网关、手工注册设备与令牌、
-> 可选上游组件、升级、卸载与排障。
+> 本文覆盖网关部署、可选上游组件、升级、卸载与排障。设备统一用 `install.sh` / `install.ps1`
+> 安装后运行 `aru join` 接入。
 >
 > **迁移在役的手工部署设备：**
 >
@@ -23,7 +23,7 @@ aru 由网关、每台设备一个节点、Agent 侧客户端组成：网关负�
 
 ## 前置条件
 
-- 节点和 Agent 都能到达的网络。推荐私有 overlay（如 Tailscale）：先配 ACL，只放行预期客户端访问网关端口。`aru up --install` 在私网地址提供带 pin 的 HTTPS。下文旧手工方案中，不带 `--tls` 的 `gateway run` 是明文 HTTP：只放在私有 overlay 内，或在前面放 TLS 反向代理；绝不直接监听公网。24 小时常开用一台持续在线的 Linux 主机（见「网关」）。交互式使用跑 Agent 的 Mac 执行 `aru up --install`（见「Mac 网关」）。
+- 节点和 Agent 都能到达的网络。推荐私有 overlay（如 Tailscale）：先配 ACL，只放行预期客户端访问网关端口。`aru up --install` 在私网地址提供带 pin 的 HTTPS。下文手动配置网关时，不带 `--tls` 的 `gateway run` 是明文 HTTP：只放在私有 overlay 内，或在前面放 TLS 反向代理；绝不直接监听公网。24 小时常开用一台持续在线的 Linux 主机（见「网关」）。交互式使用跑 Agent 的 Mac 执行 `aru up --install`（见「Mac 网关」）。
 - 待用设备已安装上游 `agent-desktop`（以及需要时的 WebBridge），并能保持登录桌面会话；节点不能作为系统服务或容器运行。Windows、macOS、Linux 都是受支持的节点平台；Linux 节点不探测锁屏和非交互会话，需保持图形会话登录且不锁屏。
 - 网关、节点、客户端使用同一 GitHub Release，成组升级；版本错配不受支持。到 [Releases](https://github.com/zlxlabs/agent-remote-use/releases) 取最新 pre-release，把下文 `<version>` 换成该版本号。
 - 从该 Release 下载单文件与附件。资产名为 `aru_<version>_<linux|darwin|windows>_<amd64|arm64>`（Windows 带 `.exe`），共六种，另有 `SHA256SUMS`。`aru version` 输出单行 `aru <version> protocol <ProtocolVersion>`，未注入时为 `aru dev protocol <ProtocolVersion>`。
@@ -32,10 +32,7 @@ Release 附件与 `.github/workflows/release.yml` 的 `gh release create` 逐字
 
 ```
 dist/*
-packaging/windows/install-node.ps1
 packaging/upstream.lock.json
-packaging/macos/aru-node.zsh
-packaging/macos/com.zlxlabs.aru-node.plist
 packaging/macos/com.zlxlabs.aru-gateway.plist
 packaging/macos/aru-signing.zsh
 packaging/linux/aru-gateway.service
@@ -113,7 +110,7 @@ Docker 仅支持 Linux 宿主且只绑定 overlay 或回环地址；示例见 [`
 
 ## 短路径：Mac 控 Windows 或另一台 Mac
 
-新 Mac 控制端首选 `aru up --install`；仅前台调试时用 `aru up --run`。用户级服务在关掉终端后仍运行，但重启后要求自动登录才会恢复。合盖挂起会暂停 Mac，休眠期间过期的租约会丢。以下命令保留旧手工方案；远程节点不能把 `127.0.0.1` 当网关地址。Agent 令牌留在 Mac。在同一台 Mac 上借本机桌面允许，但不作为推荐默认：重启、合盖或 Agent 操作都会让网关和节点一起停。
+新 Mac 控制端首选 `aru up --install`；仅前台调试时用 `aru up --run`。用户级服务在关掉终端后仍运行，但重启后要求自动登录才会恢复。合盖挂起会暂停 Mac，休眠期间过期的租约会丢。以下命令配置手动运行的网关；远程节点不能把 `127.0.0.1` 当网关地址。Agent 令牌留在 Mac。在同一台 Mac 上借本机桌面允许，但不作为推荐默认：重启、合盖或 Agent 操作都会让网关和节点一起停。
 
 在 Mac 上，于 Release 下载目录执行：
 
@@ -129,27 +126,7 @@ mkdir -p "$DATA"
 ./"$ASSET" gateway run --listen '<mac-overlay-ip>:8080' --data-dir "$DATA"
 ```
 
-在 Mac 的另一个终端、同一下载目录里注册远程设备，Agent 令牌留在本机：
-
-```bash
-VERSION=<version>; ARCH=arm64 # Intel 改为 amd64
-ASSET="aru_${VERSION}_darwin_${ARCH}"
-export ARU_GATEWAY='http://<mac-overlay-ip>:8080'
-export ARU_TOKEN="$(< "$HOME/Library/Application Support/aru/gateway/admin.token")"
-umask 077
-mkdir -p "$HOME/.config/aru"
-./"$ASSET" admin device add --name win1 --platform windows > "$HOME/.config/aru/win1-node.json"
-./"$ASSET" admin token create --kind agent --user agent-a \
-  --resources win1:desktop:agent-desktop > "$HOME/.config/aru/win1-agent.json"
-```
-
-只把节点令牌交给 Windows（不要交 Agent 令牌）。然后在 Windows 上用 Release 附件 `install-node.ps1`：
-
-```powershell
-.\install-node.ps1 -Gateway 'http://<mac-overlay-ip>:8080' -Device win1 -TokenFile 'C:\secure\node-token.txt' -AgentDesktopExe 'C:\tools\agent-desktop-win32-x64.exe' -AruExe aru_<version>_windows_<arch>.exe
-```
-
-另一台 Mac 做节点时，注册 `--platform darwin`，按 [Mac 节点](#mac-节点) 操作，网关 URL 写成 `http://<mac-overlay-ip>:8080`。24 小时常开仍走 [Linux systemd](#网关常开-linux-单文件--systemd)。
+接入新设备时，在网关运行 `aru pair`，然后在目标设备按它打印的钉版本安装命令操作；安装脚本会运行 `aru join`，再由控制端批准。24 小时常开仍走 [Linux systemd](#网关常开-linux-单文件--systemd)。
 
 ## Mac 网关用户级常驻
 
@@ -205,7 +182,7 @@ umask 077
 aru admin device retoken --name mac1 > "$HOME/.config/aru/mac1-node.json"
 ```
 
-设备名和该设备上已有的 Agent 资源授权不变。旧节点令牌立即失效，已建立的节点 WebSocket 会被网关关掉；新令牌只在这条命令的输出里出现一次。把新令牌写进节点配置（Mac LaunchAgent plist 的 `__ARU_TOKEN__`，或 Windows 安装脚本的 `-TokenFile`）后重启节点。`aru admin token revoke --id <节点令牌id>` 同样会立即断开该令牌的在线连接；吊销后必须再 `retoken` 才能重新建连。
+设备名和该设备上已有的 Agent 资源授权不变。旧节点令牌立即失效，已建立的节点 WebSocket 会被网关关掉；新令牌只在这条命令的输出里出现一次。把新令牌写进节点的 `node.json` 配置后重启节点。`aru admin token revoke --id <节点令牌id>` 同样会立即断开该令牌的在线连接；吊销后必须再 `retoken` 才能重新建连。
 
 ## Mac 节点
 
@@ -228,39 +205,6 @@ zsh aru-signing.zsh install "aru_${VERSION}_darwin_${ARCH}" /path/to/agent-deskt
 按需增加 `--data-dir <路径>`、`--device-name <名称>`。`join` 从 stdin 读取邀请，从 `aru-node` 同目录定位 `agent-desktop`，写入含 `desktop_bin` 的 `node.json`，安装 `com.zlxlabs.aru-node` LaunchAgent，并直接启动 `aru-node node run --config <数据目录>/node.json`。join 输出会显示授权进度：节点握手后检查桌面权限、每项权限只请求一次、在 `permissions.json` 记录状态、提示拒绝状态，并在权限就绪后复查。使用 `--allow-exec` 时，Agent 令牌也必须授予 `exec`。
 
 必须用签名目录里的 aru-node 执行 join，因为服务指向的就是这个授权对象；路径和签名身份保持不变，升级重签后无需重新授权。
-
-### 旧方式：手工 LaunchAgent（无授权引导）
-
-此旧方式**不会启用 join 授权引导**，不推荐新装；已有节点请按[迁移步骤](#从手工-mac-节点迁移到-join)迁到 join。除 aru 外，还需下载 `aru-node.zsh`、`aru-signing.zsh`、`com.zlxlabs.aru-node.plist` 和 `agent-desktop`。
-
-```sh
-VERSION=<version>; ARCH=arm64 # Intel Mac 改为 amd64
-DATA="$HOME/Library/Application Support/aru/data"
-mkdir -p "$DATA/bin" "$HOME/Library/LaunchAgents"
-zsh aru-signing.zsh setup
-zsh aru-signing.zsh install "aru_${VERSION}_darwin_${ARCH}" /path/to/agent-desktop
-ln -sf "$HOME/.aru-signing/bin/agent-desktop" "$DATA/bin/agent-desktop"
-install -m 0755 aru-node.zsh "$HOME/Library/Application Support/aru/aru-node.zsh"
-install -m 0600 com.zlxlabs.aru-node.plist "$HOME/Library/LaunchAgents/com.zlxlabs.aru-node.plist"
-```
-
-在 plist 中把 `__ARU_BIN__` 换成 `$HOME/.aru-signing/bin/aru-node`，把
-`__ARU_ZSH_SCRIPT__`、`__ARU_GATEWAY__`、`__ARU_TOKEN__`、`__ARU_DEVICE__`、
-`__ARU_DATA_DIR__` 换成实际值。限制 plist 仅当前用户可读，并在已登录的桌面会话
-bootstrap。LaunchAgent 必须启动 `aru-node.zsh`，由它 exec `aru node`；改变二进制路径或
-从隐私列表删除旧项后都要重新授权。此路径需要 wrapper 和下方的手工授权请求；不要从终端
-调用 `aru node request-permissions`，否则终端会成为 TCC responsible 进程。
-
-```sh
-launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.zlxlabs.aru-node.plist"
-zsh aru-signing.zsh request   # 第一次弹辅助功能
-# 在系统设置中给 aru-node 授权辅助功能和屏幕录制后，再请求一次
-zsh aru-signing.zsh request
-```
-
-TCC 授权对象是 `aru-node`，`agent-desktop` 作为子进程继承授权。在同一桌面登录会话
-运行 `aru doctor` 可辅助诊断（`aru node doctor` 也可用）；SSH 下检查权限不算。需要
-`exec` 时，在 plist 的 `EnvironmentVariables` 设置 `ARU_ALLOW_EXEC`=`1`；默认关闭。
 
 ### 从手工 Mac 节点迁移到 join
 
@@ -333,32 +277,6 @@ rm -f "$HOME/Library/LaunchAgents/com.zlxlabs.aru-join-once.plist" "$HOME/.aru-j
 
 Agent 可用 `sudo -n installer -pkg <pkg> -target /` 非交互安装。若 `sudo -n` 失败，立即停止；不要尝试输入密码。这是以便利换安全，只用于自有设备。
 
-## Windows 节点
-
-节点必须在当前已登录用户的交互桌面会话运行：用任务计划程序（安装脚本会创建“用户登录时”任务），不要安装为系统服务或运行在容器/Session 0。当前只验证过 x64 节点；Release 虽包含 `aru_<version>_windows_arm64.exe`，ARM64 节点未验证。安装脚本把 `-AgentDesktopExe` 固定复制为 `agent-desktop-win32-x64.exe`；x64 流程使用该架构的上游可执行文件，上游是否提供/支持 ARM64 版 `agent-desktop` 未确认。将设备注册输出中的节点令牌写入仅当前用户可读的文件，并准备上游 x64 可执行文件：
-
-```powershell
-.\install-node.ps1 -Gateway 'http://<gateway-ip>:8080' -Device win1 -TokenFile 'C:\secure\node-token.txt' -AgentDesktopExe 'C:\tools\agent-desktop-win32-x64.exe' -AruExe aru_<version>_windows_<arch>.exe
-```
-
-需要 `exec` 时才加 `-AllowExec`，并同时给 Agent 令牌声明 `exec`。安装脚本首次启动会读取并删除明文令牌文件，随后用当前用户 DPAPI 保护令牌；安装和节点运行应使用同一 Windows 用户。未签名二进制可能被 SmartScreen 拦截；按组织策略核实来源与校验和后再放行。生成的 `run-node.ps1` 以守护循环运行 `aru node run`：节点退出后固定等 5 秒自动重启（与 Mac LaunchAgent 的 KeepAlive 对齐），不设次数上限，每次重启在 `node.log` 追加一行 `aru-node-supervisor:` 开头、含退出码的记录。计划任务的失败重启（`RestartCount`）不覆盖动作进程自行退出，自愈只靠这个循环。节点运行时桌面上没有可见窗口（计划任务以 `-WindowStyle Hidden` 启动）；停止节点用 `Stop-ScheduledTask -TaskName aru-node`，关掉窗口不会让守护自愈。停止计划任务即结束守护循环、不再拉起；停止后确认并结束可能残留的 `aru.exe` 进程再做升级或卸载。
-
-### 免人工提权
-
-无人值守安装 `.msi` 时，节点账户应属于本机 Administrators 组，但节点进程仍以中完整性运行，不要提权启动节点。管理员 PowerShell 中一次性执行：
-
-```powershell
-Set-ItemProperty -Path HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System -Name ConsentPromptBehaviorAdmin -Value 0 -Type DWord
-```
-
-之后 Agent 可在 `exec` 调用中用 `Start-Process -Verb RunAs -Wait` 启动安装程序，例如：
-
-```powershell
-Start-Process msiexec.exe -ArgumentList '/i "<msi>" /qn /norestart' -Verb RunAs -Wait
-```
-
-设置此策略后，`RunAs` 会静默以高完整性启动进程。关闭管理员同意提示是以便利换安全，只用于自有设备；节点本身仍不得以管理员/提权方式运行。
-
 ## cua-driver 桌面后端（可选）
 
 设备的 `desktop:agent-desktop` 资源由上游 agent-desktop 提供；在节点数据目录写 `cua.json` 会**额外**挂上 `desktop:cua`（cua-driver），两套工具并存、租约互斥。没有 cua 失败退回 agent-desktop 的路径：删掉 `cua.json` 即去掉 `desktop:cua`，`desktop:agent-desktop` 不受影响。启用前网关必须先升级到含 cua 声明的版本（否则节点注册被拒 `VERSION_MISMATCH: unknown adapter "cua"`）；令牌需加 `<设备>:desktop:cua`。上游版本固定为 `cua-driver-rs-v0.41.2`（GitHub tag）；不要用上游 README 的 latest 安装脚本，固定版本便于核对校验和与回滚。已实测平台为 macOS 与 Windows（Mac 授权由 `CuaDriver.app` 持有）；守护进程只监听本机端点，节点每次动作执行 `cua-driver call` 短进程连接预启动的守护进程，不开放设备端口。
@@ -389,7 +307,7 @@ ln -sf "/Applications/CuaDriver.app/Contents/MacOS/cua-driver" ~/.local/bin/cua-
 
 ### Windows
 
-先按上文「Windows 节点」装好 aru 节点，再在**同一交互桌面会话**装守护进程（不进 Session 0）。在管理员 PowerShell 里：
+先按 README 的五步流程完成 Windows 节点安装与接入，再在**同一交互桌面会话**装守护进程（不进 Session 0）。在管理员 PowerShell 里：
 
 ```powershell
 $CUA_VERSION = "0.41.2"
@@ -692,10 +610,10 @@ printf '%s\n' \
 
 顺序：
 
-1. **先停服务。** 网关：`sudo systemctl stop aru-gateway.service`。Mac 节点（join 与手工安装共用 `com.zlxlabs.aru-node` 标签）：`launchctl bootout "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.zlxlabs.aru-node.plist"`。Windows 节点：`Stop-ScheduledTask -TaskName aru-node`，再按路径结束残留进程（不要按进程名全杀，避免误杀 Agent 侧 CLI）：`Get-Process aru -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq (Join-Path $env:USERPROFILE 'aru\aru.exe') } | Stop-Process -Force`。
+1. **先停服务。** 网关：`sudo systemctl stop aru-gateway.service`。Mac 节点：`launchctl bootout "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.zlxlabs.aru-node.plist"`。Windows 节点：`Stop-ScheduledTask -TaskName aru-node`，再按路径结束残留进程（不要按进程名全杀，避免误杀 Agent 侧 CLI）：`Get-Process aru -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq (Join-Path $env:USERPROFILE 'aru\aru.exe') } | Stop-Process -Force`。
 2. **再完整备份数据目录。** SQLite 处于 WAL 模式，不能在运行中复制。网关备份 `/var/lib/aru`；Mac 备份 `$HOME/Library/Application Support/aru/data`；Windows 备份 `%USERPROFILE%\aru\data`。确认文件存储有足够空间。
 3. **替换二进制。** 下载新 Release，校验所用资产的 SHA-256，原位替换单文件。Mac 再跑 `zsh aru-signing.zsh install <新aru> <新agent-desktop>`，用同一张本地证书覆盖 `$HOME/.aru-signing/bin/`，无需重新授权。
-4. **明确重启仍要跑的进程。** 网关：`sudo systemctl start aru-gateway.service`。Mac：join 与手工节点都 bootstrap 同一个 plist：`launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.zlxlabs.aru-node.plist"`；重签后用 `launchctl kickstart -k "gui/$(id -u)/com.zlxlabs.aru-node"` 强制重启。Windows：`Start-ScheduledTask -TaskName aru-node`。
+4. **明确重启仍要跑的进程。** 网关：`sudo systemctl start aru-gateway.service`。Mac：bootstrap 同一个 plist：`launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.zlxlabs.aru-node.plist"`；重签后用 `launchctl kickstart -k "gui/$(id -u)/com.zlxlabs.aru-node"` 强制重启。Windows：`Start-ScheduledTask -TaskName aru-node`。
 5. **核验。** `aru version` 确认三端是同一版本；`aru status` 确认设备在线。Mac 在 LaunchAgent 会话下运行顶层 `aru doctor`；`aru node doctor` 仍可直接检查节点。Windows 检查 SmartScreen 提示及节点状态。
 
 ### 回滚
@@ -706,7 +624,7 @@ printf '%s\n' \
 
 使用 `aru join` 接入的节点应在目标机运行 `aru leave`。它会先向网关原子吊销节点令牌并清除所有 Agent 对该设备的授权；存在有效或待回收租约时会拒绝且不改本地文件。成功后停止并删除 LaunchAgent、计划任务或 systemd user unit，删除 `node.json` 与节点令牌文件，但保留数据目录里的其他文件。网关连接失败时也会完成本地卸载，输出「本地已移除，控制端仍待吊销」及 `aru admin device remove --name <设备名>` 补偿命令；网关恢复后由管理员执行该命令。
 
-手工部署的旧节点仍需按对应平台步骤手动卸载。停止并禁用网关服务（`sudo systemctl disable --now aru-gateway.service`），再删除 `/etc/systemd/system/aru-gateway.service`、`/etc/aru/gateway.env` 和 `/usr/local/bin/aru`；只有确认不再需要数据库、审计与文件时，才单独备份后删除 `/var/lib/aru`。Mac 用 `launchctl bootout "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.zlxlabs.aru-node.plist"` 停止 LaunchAgent，再移除 plist、脚本和 aru；Windows 在任务计划程序停止并删除 `aru-node` 任务，按升级一节的按路径过滤命令结束残留的节点进程，再移除 `%USERPROFILE%\aru`。
+尚未迁移的旧节点先按本文开头的步骤迁移，再用 `aru leave` 卸载。卸载网关时，停止并禁用网关服务（`sudo systemctl disable --now aru-gateway.service`），再删除 `/etc/systemd/system/aru-gateway.service`、`/etc/aru/gateway.env` 和 `/usr/local/bin/aru`；只有确认不再需要数据库、审计与文件时，才单独备份后删除 `/var/lib/aru`。
 
 ## 排障
 
@@ -716,7 +634,7 @@ printf '%s\n' \
 - `version_mismatch`：网关、节点、客户端必须是同一 Release；不要只替换一端。
 - `permission_missing`（Mac）：授权要给当前的 `aru-node` 本体（`agent-desktop` 作为其子进程沿用该授权）。开关显示开着也可能无效——授权绑的是签名身份，ad-hoc 换二进制即失效。`ax_error=-25211` 表示授权对不上当前程序，先签名后授权，或在隐私列表里删除旧项再授权。软链可以（TCC 看真实路径）；SSH 下的检查不能证明 LaunchAgent 有权限。Windows 未签名程序可能被 SmartScreen 阻止。
 - Mac 上 `exec` 卡住或超时：可能是 macOS 隐私授权弹窗。用 `desktop:cua`（不是 `desktop:agent-desktop`）取得 `UserNotificationCenter` 的 PID，向 `list_windows` 传 `pid`，再调用 `get_window_state` 并传 `tree_format: "elements"`。仅当弹窗由本任务触发时，点击 label 为「允许」或 `Allow` 的 `AXButton`；点击结果可能是 `effect: unverifiable`，需重新读取并确认窗口消失、原命令已返回。`desktop:agent-desktop` 的 `list-windows` 列不出这类弹窗。
-- Windows 设备会话仍正常但突然报 `locked`：可能是 UAC 提示挂在安全桌面上。Agent 看不到也点不到，屏幕抓取也可能失败；需要人到设备上应答。按上文配置免人工提权可避免后续提示。
+- Windows 设备会话仍正常但突然报 `locked`：可能是 UAC 提示挂在安全桌面上。Agent 看不到也点不到，屏幕抓取也可能失败；需要人到设备上应答。
 - 设备资源被隔离：`aru admin device clear --help` 后执行 `aru admin device clear --name <device>`；设备隔离恢复需此命令。返回 `pending` 表示异步清理尚未完成，之后再查 `aru status`。浏览器资源隔离时桌面也可能暂不可申请（反例 26），不能据此判断桌面本身损坏。
 - 桌面输入调用超时导致隔离时，上游守护进程可能仍在输入，先在设备上确认输入已停止，再执行 `aru admin device clear`（issue [#70](https://github.com/zlxlabs/agent-remote-use/issues/70)）。
 - 设备不可用或 `TOOL_UNAVAILABLE`：核对本地上游服务是否运行且只监听回环地址、profile 端口和健康检查路径是否正确。保留错误码与相关状态，不要整段公开日志或响应体。

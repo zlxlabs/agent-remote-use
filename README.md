@@ -310,26 +310,6 @@ Trust model: the local agent on the control machine is trusted by construction
 (same user, tokens on the same disk); invitations are single-use; node tokens live
 only in the target machine's node config, and the gateway stores hashes only.
 
-### Legacy manual deployment (old scheme)
-
-The manual scheme — hand-registered devices and tokens, `install-node.ps1` on
-Windows, `aru-node.zsh` + LaunchAgent plist on macOS — still works; see
-[docs/deploy.md](docs/deploy.md). Windows node via the Release attachment:
-
-```powershell
-.\install-node.ps1 -Gateway 'http://<gateway-ip>:8080' -Device win1 -TokenFile 'C:\secure\node-token.txt' -AgentDesktopExe 'C:\tools\agent-desktop-win32-x64.exe' -AruExe aru_<version>_windows_<arch>.exe
-```
-
-Add `-AllowExec` only if agents should run commands. Borrowing the control
-machine's own desktop is allowed but not the recommended default: reboot, lid
-sleep, or an agent action can take the gateway and node down together. 24-hour
-always-on still uses a [Linux gateway with systemd](docs/deploy.md#gateway-always-on-linux-single-binary-with-systemd).
-Gateway, node, and client must use the same Release and upgrade as a group;
-mismatched versions are unsupported. Clients that cannot run a CLI can attach via
-stdio MCP directly (`aru mcp`); see [docs/deploy.md](docs/deploy.md#mcp-stdio).
-Foreground gateway and user-level LaunchAgent maintenance:
-[docs/deploy.md](docs/deploy.md#mac-gateway-user-level-launchagent).
-
 ## Third-party upstream components
 
 Versions are the ones [docs/deploy.md](docs/deploy.md) currently pins or documents;
