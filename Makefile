@@ -1,8 +1,14 @@
 IMAGE ?= golang:1.25
 TEST_IMAGE ?= aru-go-test-zsh:1.25
-VOL ?= aru-go-cache
+VOL ?= $(if $(GATE_HUB_GO_CACHE_DIR),$(GATE_HUB_GO_CACHE_DIR),aru-go-cache)
 UID := $(shell id -u)
 GID := $(shell id -g)
+
+ifneq ($(GATE_HUB_GO_CACHE_DIR),)
+CACHE_MOUNT = -v "$(VOL):/cache"
+else
+CACHE_MOUNT = -v $(VOL):/cache
+endif
 
 export VERSION
 
@@ -15,16 +21,24 @@ DOCKER := docker run --rm --user $(UID):$(GID) \
 	-e GOFLAGS=-buildvcs=false \
 	-e VERSION \
 	-v "$(CURDIR)":/src \
-	-v $(VOL):/cache \
+	$(CACHE_MOUNT) \
 	-w /src \
 	$(IMAGE)
 TEST_DOCKER := $(subst $(IMAGE),$(TEST_IMAGE),$(DOCKER))
 
 .PHONY: cache-init lint test test-macos-signing test-image dist
 
+ifneq ($(GATE_HUB_GO_CACHE_DIR),)
+cache-init:
+	@if ! docker run --rm --user $(UID):$(GID) $(CACHE_MOUNT) $(IMAGE) sh -c 'probe=$$(mktemp /cache/.aru-go-cache.XXXXXX) && rm -f "$$probe"'; then \
+		echo "cache-init: GATE_HUB_GO_CACHE_DIR=$(GATE_HUB_GO_CACHE_DIR): 容器内 UID $(UID) 不可写" >&2; \
+		exit 1; \
+	fi
+else
 cache-init:
 	@docker volume create $(VOL) >/dev/null
 	@docker run --rm -v $(VOL):/cache $(IMAGE) chown -R $(UID):$(GID) /cache
+endif
 
 lint: cache-init
 	$(DOCKER) bash -ec 'set -euo pipefail; \
