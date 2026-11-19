@@ -240,7 +240,12 @@ MCP 用固定的一组工具，不依赖动态工具列表，能力和命令行�
 - `aru admin token create|revoke|list`
 - `aru admin device add <name>`：注册设备并生成绑定它的节点令牌
 - `aru admin device disable|enable|clear --name <name>|--all`：摘除、恢复、解除隔离。`clear` 重新执行失败的回收步骤和健康检查，全部通过才放回可用，失败时保持隔离并报告原因；离线设备跳过并列出。`clear --name <name>` 作用于这台设备上全部隔离中的资源。`disable` 后新申请和新调用返回 `DEVICE_UNAVAILABLE`，在途调用跑完，现有租约继续计时，和「持有期间设备不可用」的规则相同。
+- `aru admin device remove --name <name>`：管理员补偿入口，与节点 `leave` 调用同一移除逻辑。
 - `aru admin lease revoke <id>`：强制回收
+
+### 设备退出
+
+目标机执行 `aru leave [--config <node.json>]`，定位顺序为显式配置、已安装服务定义中的 `--config`、默认数据目录。网关可达时，节点令牌身份请求退出；网关在一个事务中拒绝仍有有效或待回收租约的设备（错误包含持有者标签），否则吊销节点令牌、删除所有 Agent 对该设备的资源授权、清除资源状态并删除设备行，提交后断开现有 WebSocket。设备行没有被租约、调用或文件审计表引用的外键，所以删除不破坏历史审计；删除资源状态避免同名重新加入继承旧状态。若网关连接失败，则本地卸载继续并提示管理员执行 `aru admin device remove --name <name>`；网关返回 `UNAUTHORIZED` 表示节点令牌已吊销或不再是当前令牌，视为控制端已移除并继续本地卸载，输出对应提示；其他明确拒绝（如有效租约 `CONFLICT` 或 TLS pin 不匹配）不触碰本地文件。卸载会停止并删除 LaunchAgent、计划任务或 systemd user unit，以及 node.json 和节点令牌文件；保留数据目录中的其他配置。重新配对同名设备会签发新令牌，旧 Agent grant 不恢复。
 
 设备的 profile 和允许的能力写在节点配置文件里，连接时上报。
 

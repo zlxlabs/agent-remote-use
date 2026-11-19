@@ -290,6 +290,12 @@ access, install Tailscale on every machine that needs to reach the gateway.
    For MCP clients, `aru mcp install` registers `aru mcp` as a stdio MCP server
    (Claude Code; it previews changes before writing config).
 
+### Leave a device
+
+Run `aru leave` on the target machine (or pass `--config <node.json>`). When the gateway is reachable, it atomically revokes the node token, removes every agent grant for the device, and disconnects the node. An active or pending-reclaim lease blocks leave without changing local files. On success, aru stops and removes its persistent service, `node.json`, and the node-token file; other data-directory files (such as cua, ego, and WebBridge configuration) are retained and listed in the output.
+
+If the gateway connection fails, `aru leave` still removes the local node and exits nonzero with “本地已移除，控制端仍待吊销” and a compensation command. Once reachable, run `aru admin device remove --name <device>` from the control machine. A device can later rejoin with the same name, but old agent grants are not restored.
+
 ### Troubleshooting and audit
 
 Run `aru doctor` on either control or target machine to check its configured role;
