@@ -49,8 +49,8 @@ packaging/linux/aru-gateway.service
 |---|---|---|---|---|
 | agent-desktop | https://github.com/vercel-labs/agent-desktop | 1.0.2 | GitHub Releases 下载对应平台原生二进制 | 见上游仓库 |
 | cua-driver | https://github.com/trycua/cua | `cua-driver-rs-v0.41.2` | 见下文「cua-driver」小节（GitHub Releases 固定 tag，核 checksums.txt） | MIT |
-| WebBridge | https://www.kimi.com/en/features/webbridge | 守护进程 2.0.32（实测记录见设计文档） | 闭源；从官方页面获取守护进程和浏览器扩展 | 闭源 |
-| ego | https://github.com/citrolabs/ego-lite | 未验证 | 本体闭源；按该仓库官方说明获取 ego 与 `ego-browser`（仓库本身是 skill 和文档） | 本体闭源 |
+| WebBridge | https://www.kimi.com/en/features/webbridge | 守护进程 2.0.32 + 扩展 2.0.22 | 闭源；从官方页面获取守护进程和浏览器扩展 | 闭源 |
+| ego | https://github.com/citrolabs/ego-lite | 0.6.3（build 14 与 17 均在生产运行） | 本体闭源；按该仓库官方说明获取 ego 与 `ego-browser`（仓库本身是 skill 和文档） | 本体闭源 |
 
 ## 网关：常开 Linux 单文件 + systemd
 
@@ -572,7 +572,11 @@ chmod 0600 "$DATA/agentdevice.json"
 
 ## WebBridge 配置
 
-WebBridge 闭源，项目页 https://www.kimi.com/en/features/webbridge 。已验证守护进程 2.0.32（设计文档实测记录；扩展在不同 profile 上见过 2.0.22 与 2.0.32）。从官方页面获取守护进程和 Chrome 扩展，按上游说明安装。本仓不发布安装包。
+WebBridge 闭源，项目页 https://www.kimi.com/en/features/webbridge 。
+
+**已验证版本：** WebBridge 守护进程 2.0.32 + 扩展 2.0.22。验证日期 2026-11-19，aru 版本 0.1.0-rc.27；证据见 [`docs/ref/upstream-evidence-261119/`](ref/upstream-evidence-261119/)。
+
+从官方页面获取守护进程和 Chrome 扩展，按上游说明安装。本仓不发布安装包。
 
 首次连接：在本机启动守护进程（只听 `127.0.0.1`），把扩展的 `local_url` 设为 `ws://127.0.0.1:<port>/ws`，打开对应 Chrome profile。写成 `http://127.0.0.1:<port>` 时握手返回 404，扩展连不上。健康检查路径是 `/status`，扩展连上后应显示 `extension_connected`。Chrome 需打开扩展的「允许访问文件网址」。每个 profile 单独守护进程和端口；一个守护进程只有一个扩展名额。端口不要和设备上已有的 WebBridge 冲突：改 `local_url` 后，原来连着的守护进程会失去扩展。不要复用其他用户正在使用的浏览器 profile。
 
@@ -588,7 +592,9 @@ WebBridge 闭源，项目页 https://www.kimi.com/en/features/webbridge 。已�
 
 ## ego 浏览器配置
 
-ego 本体闭源。官方获取途径是 https://github.com/citrolabs/ego-lite （该仓库是 skill 和文档，按其中说明取得 ego 与 `ego-browser`）。已验证版本：未验证。
+ego 本体闭源。官方获取途径是 https://github.com/citrolabs/ego-lite （该仓库是 skill 和文档，按其中说明取得 ego 与 `ego-browser`）。
+
+**已验证版本：** ego 0.6.3（build 14 与 17 均在生产运行）。验证日期 2026-11-19，aru 版本 0.1.0-rc.27；证据见 [`docs/ref/upstream-evidence-261119/`](ref/upstream-evidence-261119/)。
 
 节点必须以 `aru node run --allow-exec` 启动，且 Agent 令牌必须声明 `exec` 能力；Mac LaunchAgent 设 `ARU_ALLOW_EXEC=1`，Windows 安装节点时加 `-AllowExec`。`exec` 需要节点和令牌两端同时开启；ego 的脚本具有本机执行权限，只有在信任 Agent 的情况下才开放。
 
