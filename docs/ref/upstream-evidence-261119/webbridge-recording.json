@@ -1,0 +1,291 @@
+[
+ {
+  "tool": "list_tabs",
+  "params": {},
+  "phase": "no-tab",
+  "status": "SUCCEEDED",
+  "result_shape": {
+   "data": {
+    "success": true,
+    "tabs": []
+   },
+   "ok": true
+  }
+ },
+ {
+  "tool": "find_tab",
+  "params": {},
+  "phase": "no-tab",
+  "status": "FAILED",
+  "error": "INTERNAL: WebBridge upstream extension_error: find_tab: url is required"
+ },
+ {
+  "tool": "click",
+  "params": {},
+  "phase": "no-tab",
+  "status": "FAILED",
+  "error": "INTERNAL: WebBridge HTTP status 502"
+ },
+ {
+  "tool": "fill",
+  "params": {},
+  "phase": "no-tab",
+  "status": "FAILED",
+  "error": "INTERNAL: WebBridge HTTP status 502"
+ },
+ {
+  "tool": "send_keys",
+  "params": {},
+  "phase": "no-tab",
+  "status": "FAILED",
+  "error": "INTERNAL: WebBridge HTTP status 502"
+ },
+ {
+  "tool": "snapshot",
+  "params": {},
+  "phase": "no-tab",
+  "status": "FAILED",
+  "error": "INTERNAL: WebBridge HTTP status 502"
+ },
+ {
+  "tool": "read_page",
+  "params": {},
+  "phase": "no-tab",
+  "status": "FAILED",
+  "error": "INTERNAL: WebBridge HTTP status 502"
+ },
+ {
+  "tool": "find",
+  "params": {},
+  "phase": "no-tab",
+  "status": "FAILED",
+  "error": "INTERNAL: WebBridge HTTP status 502"
+ },
+ {
+  "tool": "wait",
+  "params": {},
+  "phase": "no-tab",
+  "status": "FAILED",
+  "error": "INTERNAL: WebBridge HTTP status 502"
+ },
+ {
+  "tool": "evaluate",
+  "params": {},
+  "phase": "no-tab",
+  "status": "FAILED",
+  "error": "INTERNAL: WebBridge HTTP status 502"
+ },
+ {
+  "tool": "navigate",
+  "params": {
+   "url": "https://example.com/",
+   "newTab": true
+  },
+  "phase": "example-domain-tab",
+  "status": "SUCCEEDED",
+  "result_shape": {
+   "data": {
+    "success": true,
+    "tabId": "<number>",
+    "url": "<string>"
+   },
+   "ok": true
+  }
+ },
+ {
+  "tool": "list_tabs",
+  "params": {},
+  "phase": "after-navigate",
+  "status": "SUCCEEDED",
+  "result_shape": {
+   "data": {
+    "success": true,
+    "tabs": [
+     {
+      "active": false,
+      "borrowed": false,
+      "groupTitle": "<string>",
+      "tabId": "<number>",
+      "title": "<string>",
+      "url": "<string>"
+     }
+    ]
+   },
+   "ok": true
+  }
+ },
+ {
+  "tool": "find_tab",
+  "params": {},
+  "phase": "after-navigate",
+  "status": "FAILED",
+  "error": "INTERNAL: WebBridge upstream extension_error: find_tab: url is required"
+ },
+ {
+  "tool": "click",
+  "params": {},
+  "phase": "after-navigate",
+  "status": "FAILED",
+  "error": "INTERNAL: WebBridge upstream extension_error: click: selector is required (CSS selector or @e ref)"
+ },
+ {
+  "tool": "fill",
+  "params": {},
+  "phase": "after-navigate",
+  "status": "FAILED",
+  "error": "INTERNAL: WebBridge upstream extension_error: fill: selector is required (CSS selector or @e ref)"
+ },
+ {
+  "tool": "send_keys",
+  "params": {},
+  "phase": "after-navigate",
+  "status": "FAILED",
+  "error": "INTERNAL: WebBridge upstream extension_error: send_keys: keys is required (string), e.g. \"Enter\" or \"Mod+A\" or \"Shift+Tab\" or \"Enter Escape\""
+ },
+ {
+  "tool": "snapshot",
+  "params": {},
+  "phase": "after-navigate",
+  "status": "SUCCEEDED",
+  "result_shape": {
+   "data": {
+    "title": "<string>",
+    "tree": [
+     {
+      "name": "<string>",
+      "role": "<string>"
+     }
+    ],
+    "url": "<string>"
+   },
+   "ok": true
+  }
+ },
+ {
+  "tool": "read_page",
+  "params": {},
+  "phase": "after-navigate",
+  "status": "SUCCEEDED",
+  "result_shape": {
+   "data": {
+    "chars": "<number>",
+    "complete": true,
+    "screens": "<number>",
+    "text": "<string>",
+    "totalChars": "<number>"
+   },
+   "ok": true
+  }
+ },
+ {
+  "tool": "find",
+  "params": {},
+  "phase": "after-navigate",
+  "status": "FAILED",
+  "error": "INTERNAL: WebBridge upstream extension_error: find: query is required"
+ },
+ {
+  "tool": "wait",
+  "params": {},
+  "phase": "after-navigate",
+  "status": "FAILED",
+  "error": "INTERNAL: WebBridge upstream extension_error: wait: provide at least one condition — text (appears), text_gone (disappears), selector (becomes visible), or frame (an embedded document shows up). For plain delays use the condition you are actually waiting for instead."
+ },
+ {
+  "tool": "evaluate",
+  "params": {},
+  "phase": "after-navigate",
+  "status": "FAILED",
+  "error": "INTERNAL: WebBridge upstream extension_error: evaluate: code is required"
+ },
+ {
+  "tool": "fill",
+  "params": {
+   "selector": "#zz-nonexistent"
+  },
+  "phase": "after-navigate",
+  "status": "FAILED",
+  "error": "INTERNAL: WebBridge upstream extension_error: fill: value is required"
+ },
+ {
+  "tool": "click",
+  "params": {
+   "selector": "#zz-nonexistent"
+  },
+  "phase": "after-navigate",
+  "status": "FAILED",
+  "error": "INTERNAL: WebBridge upstream extension_error: click: element not found: #zz-nonexistent"
+ },
+ {
+  "tool": "find",
+  "params": {
+   "query": "zz-nonexistent-thing"
+  },
+  "phase": "after-navigate",
+  "status": "SUCCEEDED",
+  "result_shape": {
+   "data": {
+    "matches": [],
+    "query": "<string>",
+    "title": "<string>",
+    "totalMatches": "<number>",
+    "url": "<string>"
+   },
+   "ok": true
+  }
+ },
+ {
+  "tool": "snapshot",
+  "params": {
+   "bogus_param": 1
+  },
+  "phase": "after-navigate",
+  "status": "SUCCEEDED",
+  "result_shape": {
+   "data": {
+    "title": "<string>",
+    "tree": [
+     {
+      "name": "<string>",
+      "role": "<string>"
+     }
+    ],
+    "url": "<string>"
+   },
+   "ok": true
+  }
+ },
+ {
+  "tool": "wait",
+  "params": {
+   "text": "zz-never",
+   "timeout": 1
+  },
+  "phase": "after-navigate",
+  "status": "SUCCEEDED",
+  "result_shape": {
+   "data": {
+    "note": "<string>",
+    "ok": false,
+    "timedOut": true,
+    "waitedMs": "<number>"
+   },
+   "ok": true
+  }
+ },
+ {
+  "tool": "evaluate",
+  "params": {
+   "code": "1+1"
+  },
+  "phase": "after-navigate",
+  "status": "SUCCEEDED",
+  "result_shape": {
+   "data": {
+    "type": "<string>",
+    "value": "<number>"
+   },
+   "ok": true
+  }
+ }
+]
