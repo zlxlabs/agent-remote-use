@@ -242,6 +242,12 @@ Ctrl-C 停掉网关和节点；`rm -rf "$HOME/aru-demo"` 清理现场。令牌�
 
    MCP 客户端可用 `aru mcp install` 把 `aru mcp` 注册为 stdio MCP 服务器（Claude Code；写配置前会预览）。
 
+### 设备退出
+
+在目标机运行 `aru leave`（可用 `--config <node.json>` 指定配置）。网关可达时会先原子吊销节点令牌、删除所有 Agent 对该设备的授权并断开节点；存在有效或待回收租约时拒绝退出，保留本地配置。退出成功后会停止并删除 aru 常驻服务、`node.json` 和节点令牌文件；数据目录里的其他配置（如 cua、ego、WebBridge）会保留并在输出中列出。
+
+若网关连接失败，`aru leave` 仍会卸载本地节点并以非零退出，提示「本地已移除，控制端仍待吊销」及补偿命令。网关恢复可达后，在控制端执行 `aru admin device remove --name <设备名>`。同名设备之后可重新配对加入，但旧 Agent 授权不会恢复。
+
 ### 故障排查与审计
 
 控制端和目标机都可运行 `aru doctor` 检查本机已配置的角色；加 `--json` 输出结构化结果。

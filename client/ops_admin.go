@@ -137,6 +137,22 @@ func init() {
 		},
 	})
 	Register(Op{
+		Name:    "admin.device.remove",
+		Use:     "admin device remove",
+		Summary: "Remove a device, revoke its node token, and delete its grants.",
+		Params: []Param{
+			{Name: "name", Flag: "name", Required: true, Schema: "string", Help: "device name"},
+		},
+		Run: func(env *Env, args map[string]string) error {
+			var out map[string]any
+			c := &Client{Gateway: env.Gateway, Token: env.Token, Pin: env.Pin}
+			if err := c.Do("POST", "/v1/admin/devices/remove", map[string]string{"name": args["name"]}, &out); err != nil {
+				return err
+			}
+			return printJSON(env, out)
+		},
+	})
+	Register(Op{
 		Name:    "admin.device.retoken",
 		Use:     "admin device retoken",
 		Summary: "Rotate a device node token.",
