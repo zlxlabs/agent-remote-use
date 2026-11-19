@@ -163,6 +163,32 @@ func (p *joinProc) waitLine(t *testing.T, needle string, timeout time.Duration) 
 	}
 }
 
+// waitGatewayLog 等待另一个进程写出的网关日志被捕获；timeout 内未见目标时
+// 带上最后一次读取的完整缓冲，调用方仍须单独断言目标计数的精确语义。
+func waitGatewayLog(t *testing.T, logs func() string, needle string, timeout time.Duration) string {
+	t.Helper()
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+	last := logs()
+	for {
+		if strings.Contains(last, needle) {
+			return last
+		}
+		select {
+		case <-ticker.C:
+			last = logs()
+		case <-timer.C:
+			last = logs()
+			if strings.Contains(last, needle) {
+				return last
+			}
+			t.Fatalf("gateway log missing %q within %s; last logs:\n%s", needle, timeout, last)
+		}
+	}
+}
+
 // exitErrValue 读退出错误；exited 关闭前调用返回 nil（调用方先用 exited 判断）。
 func (p *joinProc) exitErrValue() error {
 	p.mu.Lock()
@@ -318,18 +344,8 @@ func TestE2EJoinHappyPathEcho(t *testing.T) {
 	// 网关侧实际收到的请求：恰一次成功 redeem、恰一次签发 collect；
 	// stdout/stderr 不出现邀请串秘密与节点令牌。
 	// join 退出时 collect 行已写入网关 stdout，但拷贝进测试缓冲是异步
-	// 的（#181 曾拿到残缺日志）：轮询等目标行出现再计数，不靠固定 sleep。
-	gwDeadline := time.Now().Add(15 * time.Second)
-	for {
-		if strings.Contains(logs(), "pairing collect pairing_id="+pairingID) {
-			break
-		}
-		if time.Now().After(gwDeadline) {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	gwLogs := logs()
+	// 的（#181 曾拿到残缺日志）：有界等待目标行被捕获，再断言两类事件恰各一次。
+	gwLogs := waitGatewayLog(t, logs, "pairing collect pairing_id="+pairingID, 15*time.Second)
 	if got := strings.Count(gwLogs, "pairing redeemed pairing_id="+pairingID); got != 1 {
 		t.Fatalf("gateway redeem count = %d, want 1\n%s", got, gwLogs)
 	}
@@ -437,8 +453,9 @@ func TestE2EJoinFallsBackToSecondAddr(t *testing.T) {
 	if err := json.Unmarshal(raw, &cfg); err != nil || cfg.Gateway != gwURL {
 		t.Fatalf("node.json gateway = %s err=%v, want %s", raw, err, gwURL)
 	}
-	if gwLogs := logs(); strings.Count(gwLogs, "pairing redeemed pairing_id="+pairingID) != 1 {
-		t.Fatalf("gateway redeem count != 1\n%s", gwLogs)
+	gwLogs := waitGatewayLog(t, logs, "pairing redeemed pairing_id="+pairingID, 15*time.Second)
+	if got := strings.Count(gwLogs, "pairing redeemed pairing_id="+pairingID); got != 1 {
+		t.Fatalf("gateway redeem count = %d, want 1\n%s", got, gwLogs)
 	}
 
 	// 全部地址 pin 不匹配：邀请串只含诱饵地址。正确网关零请求、配对仍 open。
@@ -617,8 +634,9 @@ func TestE2EJoinPTYEnterCompletesWithoutEOF(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitPTY("等待控制端批准", 30*time.Second)
-	if got := strings.Count(logs(), "pairing redeemed pairing_id="+pairingID); got != 1 {
-		t.Fatalf("gateway redeem count = %d, want 1 (redeem must happen while stdin is still open)\n%s", got, logs())
+	gwLogs := waitGatewayLog(t, logs, "pairing redeemed pairing_id="+pairingID, 15*time.Second)
+	if got := strings.Count(gwLogs, "pairing redeemed pairing_id="+pairingID); got != 1 {
+		t.Fatalf("gateway redeem count = %d, want 1 (redeem must happen while stdin is still open)\n%s", got, gwLogs)
 	}
 	runCLI(t, aruBin, "admin", "pairing", "approve", "--pairing-id", pairingID, "--resources", "echo",
 		"--gateway", gwURL, "--token", admin, "--gateway-pin", pin)
