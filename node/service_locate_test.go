@@ -138,7 +138,11 @@ func TestInstalledNodeConfigPathPerPlatform(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := parseWindowsTaskConfigPath([]byte(decodeWindowsTaskXMLText(def))); err != nil {
+		text, err := decodeWindowsTaskXMLText(def)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := parseWindowsTaskConfigPath(text); err != nil {
 			t.Fatalf("utf-8 variant of generator bytes must parse: %v", err)
 		}
 	})
@@ -220,9 +224,13 @@ func TestInstalledNodeConfigPathFailFast(t *testing.T) {
 					return nil, err
 				}
 				// 摘掉 --config 参数后按生成器同款编码（UTF-16LE+BOM）回填。
-				text := strings.Replace(string(decodeWindowsTaskXMLText(raw)),
+				text, err := decodeWindowsTaskXMLText(raw)
+				if err != nil {
+					return nil, err
+				}
+				mutated := strings.Replace(string(text),
 					`--config "`+goldenWindowsSpec.ConfigPath+`"`, "", 1)
-				return encodeWindowsTaskText(text), nil
+				return encodeWindowsTaskText(mutated), nil
 			}),
 			defPath: func(string) string { return "scheduled task " + nodeServiceName },
 			wantIn:  []string{"--config"},
@@ -307,4 +315,85 @@ func encodeWindowsTaskText(text string) []byte {
 		binary.LittleEndian.PutUint16(def[2+2*i:], unit)
 	}
 	return def
+}
+
+func TestWindowsTaskXMLByteEncoding(t *testing.T) {
+	t.Run("real schtasks fixture follows legacy task without config path", func(t *testing.T) {
+		fixture, err := os.ReadFile(filepath.Join("testdata", "schtasks-query-xml-ascii-utf16decl.bin"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		runner := &locateFakeRunner{out: fixture}
+		_, err = InstalledNodeConfigPath(ServiceLocator{Goos: "windows", Runner: runner})
+		if err == nil || !strings.Contains(err.Error(), "--config") {
+			t.Fatalf("err=%v, want legacy task's missing --config error", err)
+		}
+		if strings.Contains(err.Error(), "task xml is not valid") {
+			t.Fatalf("fixture was rejected as invalid XML instead of reaching the missing --config branch: %v", err)
+		}
+		wantArgv := []string{"schtasks", "/Query", "/TN", nodeServiceName, "/XML"}
+		if strings.Join(runner.argv, "\x00") != strings.Join(wantArgv, "\x00") {
+			t.Fatalf("argv=%v, want %v", runner.argv, wantArgv)
+		}
+	})
+
+	t.Run("join task with UTF-16 declaration in ASCII bytes and real line ending", func(t *testing.T) {
+		generated, err := WindowsTaskXML(goldenWindowsSpec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		text, err := decodeWindowsTaskXMLText(generated)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(text), "encoding=\"UTF-16\"?>\n") {
+			t.Fatal("generated join task has no UTF-16 declaration followed by LF")
+		}
+		asciiXML := strings.Replace(string(text), "?>\n", "?>\r\r\n", 1)
+		for i, b := range []byte(asciiXML) {
+			if b > 0x7f {
+				t.Fatalf("join XML byte %d is not ASCII: 0x%02x", i, b)
+			}
+		}
+		got, err := parseWindowsTaskConfigPath([]byte(asciiXML))
+		if err != nil || got != goldenWindowsSpec.ConfigPath {
+			t.Fatalf("parse got=%q err=%v, want absolute config path %q", got, err, goldenWindowsSpec.ConfigPath)
+		}
+	})
+
+	t.Run("UTF-16LE BOM remains supported", func(t *testing.T) {
+		generated, err := WindowsTaskXML(goldenWindowsSpec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := parseWindowsTaskConfigPath(generated)
+		if err != nil || got != goldenWindowsSpec.ConfigPath {
+			t.Fatalf("parse got=%q err=%v, want %q", got, err, goldenWindowsSpec.ConfigPath)
+		}
+	})
+
+	t.Run("UTF-8 BOM is stripped", func(t *testing.T) {
+		generated, err := WindowsTaskXML(goldenWindowsSpec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		text, err := decodeWindowsTaskXMLText(generated)
+		if err != nil {
+			t.Fatal(err)
+		}
+		input := append([]byte{0xef, 0xbb, 0xbf}, text...)
+		got, err := parseWindowsTaskConfigPath(input)
+		if err != nil || got != goldenWindowsSpec.ConfigPath {
+			t.Fatalf("parse got=%q err=%v, want %q", got, err, goldenWindowsSpec.ConfigPath)
+		}
+	})
+
+	t.Run("invalid UTF-8 fails with config hint", func(t *testing.T) {
+		runner := &locateFakeRunner{out: []byte("<Task>\xff</Task>")}
+		_, err := InstalledNodeConfigPath(ServiceLocator{Goos: "windows", Runner: runner})
+		if err == nil || !strings.Contains(err.Error(), "计划任务 XML 编码无法识别") ||
+			!strings.Contains(err.Error(), "aru doctor --config <node.json>") {
+			t.Fatalf("err=%v, want unknown-encoding error with doctor --config hint", err)
+		}
+	})
 }
