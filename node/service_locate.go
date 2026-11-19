@@ -1,15 +1,18 @@
 package node
 
 import (
+	"bytes"
 	"encoding/binary"
 	"encoding/xml"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"unicode/utf16"
+	"unicode/utf8"
 )
 
 // 从本机已安装的节点服务定义反解实际使用的 node.json 路径。join 是
@@ -207,8 +210,16 @@ type windowsTaskDoc struct {
 // --config 值；Arguments 在 XML 元素文本里，引号原样保留、实体经 Unmarshal
 // 反转义（与 WindowsTaskXML 的转义互为逆操作）。
 func parseWindowsTaskConfigPath(def []byte) (string, error) {
+	text, err := decodeWindowsTaskXMLText(def)
+	if err != nil {
+		return "", err
+	}
+	decoder := xml.NewDecoder(bytes.NewReader(text))
+	decoder.CharsetReader = func(_ string, input io.Reader) (io.Reader, error) {
+		return input, nil
+	}
 	var doc windowsTaskDoc
-	if err := xml.Unmarshal(decodeWindowsTaskXMLText(def), &doc); err != nil {
+	if err := decoder.Decode(&doc); err != nil {
 		return "", fmt.Errorf("task xml is not valid: %w", err)
 	}
 	if doc.Arguments == "" {
@@ -217,20 +228,25 @@ func parseWindowsTaskConfigPath(def []byte) (string, error) {
 	return parseConfigArgFromAction(doc.Arguments)
 }
 
-// decodeWindowsTaskXMLText 把定义字节解回可被 xml.Unmarshal 直接消费的
-// UTF-8 文本：schtasks /Query /XML 的输出与本仓生成器写出的任务文件都带
-// UTF-16LE BOM，先解 UTF-16，再把声明行改成与实际字节一致的 UTF-8（其余
-// 内容逐字保留）。无 BOM 的输入按已是 UTF-8 处理；两条 producer 都不产出
-// UTF-16BE，故不认 BE BOM。
-func decodeWindowsTaskXMLText(def []byte) []byte {
-	if len(def) < 2 || def[0] != 0xff || def[1] != 0xfe {
-		return def
+// decodeWindowsTaskXMLText 按实际字节解码 Windows 任务定义。join 生成的 XML
+// 文件是 UTF-16LE+BOM；真机 schtasks /Query /XML 管道输出则可能是无 BOM 的
+// ASCII 字节，却声明 encoding="UTF-16"，且声明行后为 CR CR LF。除 UTF-16LE
+// BOM 外只接受合法 UTF-8（含 UTF-8 BOM），不猜测控制台代码页；XML 解码器的
+// CharsetReader 忽略声明标签，按已验证的 UTF-8 字节读取。两类 producer 都不
+// 产出 UTF-16BE，故不认 BE BOM。
+func decodeWindowsTaskXMLText(def []byte) ([]byte, error) {
+	if len(def) >= 2 && def[0] == 0xff && def[1] == 0xfe {
+		units := make([]uint16, (len(def)-2)/2)
+		for i := range units {
+			units[i] = binary.LittleEndian.Uint16(def[2+2*i:])
+		}
+		return []byte(string(utf16.Decode(units))), nil
 	}
-	units := make([]uint16, (len(def)-2)/2)
-	for i := range units {
-		units[i] = binary.LittleEndian.Uint16(def[2+2*i:])
+	if bytes.HasPrefix(def, []byte{0xef, 0xbb, 0xbf}) {
+		def = def[3:]
 	}
-	text := strings.Replace(string(utf16.Decode(units)),
-		`encoding="UTF-16"`, `encoding="UTF-8"`, 1)
-	return []byte(text)
+	if !utf8.Valid(def) {
+		return nil, errors.New("计划任务 XML 编码无法识别，请用 `aru doctor --config <node.json>`")
+	}
+	return def, nil
 }
