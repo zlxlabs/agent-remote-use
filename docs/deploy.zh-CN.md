@@ -698,7 +698,9 @@ printf '%s\n' \
 
 ## 卸载
 
-先停止并禁用网关服务（`sudo systemctl disable --now aru-gateway.service`），再删除 `/etc/systemd/system/aru-gateway.service`、`/etc/aru/gateway.env` 和 `/usr/local/bin/aru`；只有确认不再需要数据库、审计与文件时，才单独备份后删除 `/var/lib/aru`。Mac 用 `launchctl bootout "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.zlxlabs.aru-node.plist"` 停止 LaunchAgent，再移除 plist、脚本和 aru；Windows 在任务计划程序停止并删除 `aru-node` 任务，按升级一节的按路径过滤命令结束残留的节点进程，再移除 `%USERPROFILE%\aru`。卸载不吊销已发出的令牌；管理员应按 `aru admin token revoke --help` 吊销相关令牌。
+使用 `aru join` 接入的节点应在目标机运行 `aru leave`。它会先向网关原子吊销节点令牌并清除所有 Agent 对该设备的授权；存在有效或待回收租约时会拒绝且不改本地文件。成功后停止并删除 LaunchAgent、计划任务或 systemd user unit，删除 `node.json` 与节点令牌文件，但保留数据目录里的其他文件。网关连接失败时也会完成本地卸载，输出「本地已移除，控制端仍待吊销」及 `aru admin device remove --name <设备名>` 补偿命令；网关恢复后由管理员执行该命令。
+
+手工部署的旧节点仍需按对应平台步骤手动卸载。停止并禁用网关服务（`sudo systemctl disable --now aru-gateway.service`），再删除 `/etc/systemd/system/aru-gateway.service`、`/etc/aru/gateway.env` 和 `/usr/local/bin/aru`；只有确认不再需要数据库、审计与文件时，才单独备份后删除 `/var/lib/aru`。Mac 用 `launchctl bootout "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.zlxlabs.aru-node.plist"` 停止 LaunchAgent，再移除 plist、脚本和 aru；Windows 在任务计划程序停止并删除 `aru-node` 任务，按升级一节的按路径过滤命令结束残留的节点进程，再移除 `%USERPROFILE%\aru`。
 
 ## 排障
 

@@ -1082,7 +1082,9 @@ must come from a full directory copy taken after the services stopped; a copy mi
 
 ## Uninstall
 
-First stop and disable the gateway service
+For nodes joined with `aru join`, run `aru leave` on the target machine. It first asks the gateway to atomically revoke the node token and remove every agent grant for that device; an active or pending-reclaim lease blocks the operation without changing local files. On success, it stops and removes the LaunchAgent, scheduled task, or systemd user unit and deletes `node.json` and the node-token file, while retaining other data-directory files. If the gateway connection fails, local uninstall still completes and prints “本地已移除，控制端仍待吊销” plus `aru admin device remove --name <device>` for the administrator to run after the gateway is reachable.
+
+For older manually installed nodes, follow the platform-specific manual steps below. First stop and disable the gateway service
 (`sudo systemctl disable --now aru-gateway.service`), then delete
 `/etc/systemd/system/aru-gateway.service`, `/etc/aru/gateway.env`, and
 `/usr/local/bin/aru`; only after confirming the database, audit records, and files are
