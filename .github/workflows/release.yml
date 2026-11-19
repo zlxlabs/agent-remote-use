@@ -47,10 +47,7 @@ jobs:
           fi
           gh release create "$RELEASE_TAG" \
             dist/* \
-            packaging/windows/install-node.ps1 \
             packaging/upstream.lock.json \
-            packaging/macos/aru-node.zsh \
-            packaging/macos/com.zlxlabs.aru-node.plist \
             packaging/macos/com.zlxlabs.aru-gateway.plist \
             packaging/macos/aru-signing.zsh \
             packaging/linux/aru-gateway.service \

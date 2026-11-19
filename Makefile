@@ -52,7 +52,6 @@ lint: cache-init
 		bad=$$(go list -deps -f "{{if not .Standard}}{{.ImportPath}}{{end}}" ./gateway | awk "/\\/adapter\\// && !/\\/decl$$/"); \
 		if [ -n "$$bad" ]; then echo "gateway imported adapter execution packages:"; echo "$$bad"; exit 1; fi'
 	@if command -v zsh >/dev/null 2>&1; then \
-		zsh -n packaging/macos/aru-node.zsh; \
 		zsh -n packaging/macos/aru-signing.zsh; \
 	else \
 		echo "skip zsh -n: zsh not found"; \
