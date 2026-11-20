@@ -90,7 +90,7 @@ restore_keychains() {
 
 cleanup_setup() {
 	rm -f "${SIGN_DIR}/key.pem" "${SIGN_DIR}/signing.p12" "${SIGN_DIR}/openssl.cnf"
-	restore_keychains
+	restore_keychains || exit 1
 }
 
 identity_hash() {
@@ -133,7 +133,8 @@ identity_probe() {
 
 report_identity_probe_failure() {
 	print -u2 "error: signing identity unusable: codesign probe failed"
-	print -u2 "fix: remove $SIGN_DIR and run setup again to create a usable signing identity"
+	print -u2 "check that this desktop session can access and use the signing identity; the probe ran with $KEYCHAIN temporarily in the user search list"
+	print -u2 "keep the existing signing certificate and keychain; do not delete or replace an identity that may still be usable"
 }
 
 # Existing cert.pem must carry CA:FALSE + digitalSignature. Missing either
@@ -162,9 +163,9 @@ cmd_setup() {
 		report_existing_cert_missing_extensions
 		exit 1
 	fi
+	capture_keychains
+	trap cleanup_setup EXIT
 	if [[ ! -f $CERT || ! -f $KEYCHAIN || ! -f $PASSFILE ]]; then
-		capture_keychains
-		trap cleanup_setup EXIT
 		/usr/bin/openssl rand -hex 16 | tr -d '\n' > "$PASSFILE"
 		chmod 0600 "$PASSFILE"
 		local pass key p12 cnf
@@ -194,6 +195,7 @@ EOF
 		security import "$p12" -k "$KEYCHAIN" -P "$pass" -T /usr/bin/codesign -T /usr/bin/security
 		security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$pass" "$KEYCHAIN"
 	fi
+	security list-keychains -d user -s "$KEYCHAIN" "${ORIG_KEYCHAINS[@]}"
 	if ! identity_valid; then
 		local manager
 		if [[ -n ${SSH_CONNECTION:-} || -n ${SSH_TTY:-} ]]; then
@@ -224,7 +226,7 @@ cmd_install() {
 	[[ -f $PASSFILE && -f $KEYCHAIN ]] || { print -u2 "error: run setup first"; exit 1 }
 	mkdir -p "$BIN_DIR"
 	capture_keychains
-	trap restore_keychains EXIT
+	trap 'restore_keychains || exit 1' EXIT
 	security unlock-keychain -p "$(<"$PASSFILE")" "$KEYCHAIN"
 	security list-keychains -d user -s "$KEYCHAIN" "${ORIG_KEYCHAINS[@]}"
 	hash=$(identity_hash)
