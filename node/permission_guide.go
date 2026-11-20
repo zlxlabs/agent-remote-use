@@ -14,7 +14,8 @@ import (
 
 // Mac 授权观察（#144 M2c；#237 改为以 aru 本体为授权对象）：节点启动时检测
 // agent-desktop 的 TCC 状态并持续写 <data-dir>/permissions.json；首次 hello_ok
-// 后才至多一次发起 --request、对未授予必授权项打开系统设置页。判定只认
+// 后才至多一次发起 --request，只打开首个必要未授项，之后仅在真实观察到当前
+// 项 granted 后推进下一页。判定只认
 // `permissions` stdout JSON 的 data.<item>.state——某项就绪当且仅当
 // state == "granted"，其余一律未就绪（fail closed）。请求标记按授权对象和
 // 节点文件指纹持久化，避免同一程序反复弹窗。
@@ -45,6 +46,14 @@ type permissionFile struct {
 type permissionRequestMark struct {
 	GrantTarget string `json:"grant_target"`
 	Fingerprint string `json:"fingerprint"`
+}
+
+// permissionGuideProgress is process-local guidance state. It is shared only by
+// the handshake-triggered request and the existing observation loop; it is not
+// persisted, so a restart never reopens a settings page automatically.
+type permissionGuideProgress struct {
+	active bool
+	item   string
 }
 
 // openSettingsBin 与 permissionSettingsURL 是 open 引导的固定形状（#237）：
@@ -105,12 +114,13 @@ type permissionGuideDeps struct {
 	executable  func() (string, error)
 	fingerprint func(string) (string, error)
 	stateMu     *sync.Mutex
+	progress    *permissionGuideProgress
 	now         func() time.Time
 	sleep       func(time.Duration)
 	log         func(msg string)
 }
 
-// runPermissionGuide 仅做纯观察，ready 后持续复查；请求由 hello_ok 后触发。
+// runPermissionGuide 持续观察；握手请求启动本进程的页面推进，观察失败仍 fail fast。
 func runPermissionGuide(ctx context.Context, d permissionGuideDeps) {
 	target, err := d.executable()
 	if err != nil {
@@ -121,6 +131,9 @@ func runPermissionGuide(ctx context.Context, d permissionGuideDeps) {
 	for ctx.Err() == nil {
 		lockGuideState(d.stateMu)
 		previous, err := refreshPermissionState(d, path, target)
+		if err == nil {
+			advancePermissionGuide(d, previous)
+		}
 		unlockGuideState(d.stateMu)
 		if err != nil {
 			d.log("permission-state-refresh-failed " + err.Error())
@@ -175,13 +188,47 @@ func runPermissionRequest(ctx context.Context, d permissionGuideDeps) {
 	}
 	reqOut, reqRC, reqErr := d.run([]string{"permissions", "--request"})
 	d.log(fmt.Sprintf("permission-request rc=%d err=%v out=%dB", reqRC, reqErr, len(reqOut)))
-	for _, item := range permissionRequiredItems {
-		if previous.Items[item] == "granted" {
-			continue
-		}
-		openRC, openErr := d.open([]string{openSettingsBin, permissionSettingsURL[item]})
-		d.log(fmt.Sprintf("permission-settings-open item=%s rc=%d err=%v", item, openRC, openErr))
+	item := firstPendingPermission(previous.Items)
+	if item == "" {
+		return
 	}
+	if d.progress != nil {
+		d.progress.active = true
+		d.progress.item = item
+	}
+	openPermissionSettings(d, item)
+}
+
+// firstPendingPermission returns the first required item not confirmed granted.
+func firstPendingPermission(states map[string]string) string {
+	for _, item := range permissionRequiredItems {
+		if states[item] != "granted" {
+			return item
+		}
+	}
+	return ""
+}
+
+// advancePermissionGuide opens a later settings page only after the currently
+// guided item is observed granted. Caller holds stateMu to serialize state and
+// settings-page actions with the handshake request.
+func advancePermissionGuide(d permissionGuideDeps, observed permissionFile) {
+	if d.progress == nil || !d.progress.active || observed.Items[d.progress.item] != "granted" {
+		return
+	}
+	next := firstPendingPermission(observed.Items)
+	if next == "" {
+		d.progress.active = false
+		d.progress.item = ""
+		return
+	}
+	d.progress.item = next
+	openPermissionSettings(d, next)
+}
+
+func openPermissionSettings(d permissionGuideDeps, item string) {
+	openRC, openErr := d.open([]string{openSettingsBin, permissionSettingsURL[item]})
+	d.log(fmt.Sprintf("permission-settings-open item=%s rc=%d err=%v", item, openRC, openErr))
 }
 
 func refreshPermissionState(d permissionGuideDeps, path, target string) (permissionFile, error) {

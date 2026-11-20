@@ -49,6 +49,7 @@ func (n *Node) permissionGuideDeps(ctx context.Context, bin string) permissionGu
 		executable:  resolveNodeExecutable,
 		fingerprint: nodeFileFingerprint,
 		stateMu:     &n.permissionGuideMu,
+		progress:    &n.permissionGuideProgress,
 		now:         n.now,
 		sleep:       time.Sleep,
 		log:         func(msg string) { proto.Log("-", "-", n.cfg.Device, msg) },
