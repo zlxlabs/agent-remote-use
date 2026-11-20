@@ -66,12 +66,14 @@ func TestPermissionGuideAdvancesOnlyAfterObservedGrant(t *testing.T) {
 	}
 	dir := t.TempDir()
 	denied := permissionRecording(t, "permissions_denied.out")
-	granted := permissionRecording(t, "permissions_granted.out")
 	accessibilityGranted := bytes.Replace(denied,
 		[]byte(`"accessibility":{"state":"denied"`),
 		[]byte(`"accessibility":{"state":"granted"`), 1)
-	if bytes.Equal(accessibilityGranted, denied) {
-		t.Fatal("partial-grant observation did not derive from the recorded denied shape")
+	screenGrantedAccessibilityDenied := bytes.Replace(denied,
+		[]byte(`"screen_recording":{"state":"denied"`),
+		[]byte(`"screen_recording":{"state":"granted"`), 1)
+	if bytes.Equal(accessibilityGranted, denied) || bytes.Equal(screenGrantedAccessibilityDenied, denied) {
+		t.Fatal("partial-grant observations did not derive from the recorded denied shape")
 	}
 	clock := newGuideTestClock()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -109,7 +111,7 @@ func TestPermissionGuideAdvancesOnlyAfterObservedGrant(t *testing.T) {
 			case 3:
 				return accessibilityGranted, 0, nil
 			case 4:
-				return granted, 0, nil
+				return screenGrantedAccessibilityDenied, 0, nil
 			default:
 				t.Fatalf("unexpected permission observation %d", observations)
 				return nil, 0, nil
@@ -127,8 +129,24 @@ func TestPermissionGuideAdvancesOnlyAfterObservedGrant(t *testing.T) {
 	if want := [][]string{{openSettingsBin, permissionSettingsURL["accessibility"]}}; !reflect.DeepEqual(opens, want) {
 		t.Fatalf("initial opens = %v, want only accessibility before it is observed granted", opens)
 	}
-	var snapshots []permissionFile
 	var sleeps []time.Duration
+	wantOpenArgvs := [][][]string{
+		{{openSettingsBin, permissionSettingsURL["accessibility"]}},
+		{{openSettingsBin, permissionSettingsURL["accessibility"]}, {openSettingsBin, permissionSettingsURL["screen_recording"]}},
+		{{openSettingsBin, permissionSettingsURL["accessibility"]}, {openSettingsBin, permissionSettingsURL["screen_recording"]}},
+	}
+	wantChildArgvs := []string{
+		"x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility\n",
+		"x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility\n" +
+			"x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture\n",
+		"x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility\n" +
+			"x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture\n",
+	}
+	wantStates := []map[string]string{
+		{"accessibility": "denied", "automation": "unknown", "screen_recording": "denied"},
+		{"accessibility": "granted", "automation": "unknown", "screen_recording": "denied"},
+		{"accessibility": "denied", "automation": "unknown", "screen_recording": "granted"},
+	}
 	deps.sleep = func(d time.Duration) {
 		sleeps = append(sleeps, d)
 		clock.sleepFn(d)
@@ -136,46 +154,37 @@ func TestPermissionGuideAdvancesOnlyAfterObservedGrant(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		snapshots = append(snapshots, *state)
+		step := len(sleeps) - 1
+		if !reflect.DeepEqual(opens, wantOpenArgvs[step]) {
+			t.Fatalf("settings argv after observation %d = %v, want %v", step+1, opens, wantOpenArgvs[step])
+		}
+		childArgv, err := os.ReadFile(openArgvPath)
+		if err != nil || string(childArgv) != wantChildArgvs[step] {
+			t.Fatalf("open child argv after observation %d = %q err=%v, want %q", step+1, childArgv, err, wantChildArgvs[step])
+		}
+		if !maps.Equal(state.Items, wantStates[step]) || state.Ready {
+			t.Fatalf("permissions.json after observation %d = %+v, want %v and ready=false", step+1, state, wantStates[step])
+		}
 		if len(sleeps) == 3 {
 			cancel()
 		}
 	}
 	runPermissionGuide(ctx, deps)
-	wantOpens := [][]string{
-		{openSettingsBin, permissionSettingsURL["accessibility"]},
-		{openSettingsBin, permissionSettingsURL["screen_recording"]},
-	}
+	wantOpens := wantOpenArgvs[len(wantOpenArgvs)-1]
 	if !reflect.DeepEqual(opens, wantOpens) {
-		t.Fatalf("settings argv sequence = %v, want accessibility then screen recording only after observed grant", opens)
-	}
-	wantChildArgv := "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility\n" +
-		"x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture\n"
-	gotChildArgv, err := os.ReadFile(openArgvPath)
-	if err != nil || string(gotChildArgv) != wantChildArgv {
-		t.Fatalf("fake open child argv bytes = %q err=%v, want %q", gotChildArgv, err, wantChildArgv)
+		t.Fatalf("settings argv sequence = %v, want no backward reopen after the current page is observed granted", opens)
 	}
 	if want := [][]string{{"permissions"}, {"permissions", "--request"}, {"permissions"}, {"permissions"}, {"permissions"}}; !reflect.DeepEqual(calls, want) {
 		t.Fatalf("agent-desktop argv sequence = %v, want recorded permissions checks and one request", calls)
 	}
-	if len(snapshots) != 3 {
-		t.Fatalf("state snapshots = %d, want unchanged, accessibility granted, both granted", len(snapshots))
-	}
-	wantStates := []map[string]string{
-		{"accessibility": "denied", "automation": "unknown", "screen_recording": "denied"},
-		{"accessibility": "granted", "automation": "unknown", "screen_recording": "denied"},
-		{"accessibility": "granted", "automation": "unknown", "screen_recording": "granted"},
-	}
-	for i, want := range wantStates {
-		if !maps.Equal(snapshots[i].Items, want) {
-			t.Fatalf("permissions.json snapshot %d = %v, want %v", i, snapshots[i].Items, want)
-		}
+	if len(sleeps) != len(wantStates) {
+		t.Fatalf("observation steps = %d, want one per state", len(sleeps))
 	}
 	final, err := os.ReadFile(filepath.Join(dir, permissionStateFilename))
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantFinal := `{"items":{"accessibility":"granted","automation":"unknown","screen_recording":"granted"},"checked_at":"2026-11-16T12:00:04Z","requested":true,"guided":true,"grant_target":"/opt/aru/bin/aru","requested_for":[{"grant_target":"/opt/aru/bin/aru","fingerprint":"size=10;mtime=20"}],"ready":true}`
+	wantFinal := `{"items":{"accessibility":"denied","automation":"unknown","screen_recording":"granted"},"checked_at":"2026-11-16T12:00:04Z","requested":true,"guided":true,"grant_target":"/opt/aru/bin/aru","requested_for":[{"grant_target":"/opt/aru/bin/aru","fingerprint":"size=10;mtime=20"}],"ready":false}`
 	if string(final) != wantFinal {
 		t.Fatalf("final permissions.json bytes = %s, want %s", final, wantFinal)
 	}

@@ -216,7 +216,7 @@ func advancePermissionGuide(d permissionGuideDeps, observed permissionFile) {
 	if d.progress == nil || !d.progress.active || observed.Items[d.progress.item] != "granted" {
 		return
 	}
-	next := firstPendingPermission(observed.Items)
+	next := nextPendingPermission(observed.Items, d.progress.item)
 	if next == "" {
 		d.progress.active = false
 		d.progress.item = ""
@@ -229,6 +229,23 @@ func advancePermissionGuide(d permissionGuideDeps, observed permissionFile) {
 func openPermissionSettings(d permissionGuideDeps, item string) {
 	openRC, openErr := d.open([]string{openSettingsBin, permissionSettingsURL[item]})
 	d.log(fmt.Sprintf("permission-settings-open item=%s rc=%d err=%v", item, openRC, openErr))
+}
+
+// nextPendingPermission scans only after the current item. Earlier items may
+// have been skipped or revoked, but a settings page is never reopened backward.
+func nextPendingPermission(states map[string]string, current string) string {
+	for i, item := range permissionRequiredItems {
+		if item != current {
+			continue
+		}
+		for _, next := range permissionRequiredItems[i+1:] {
+			if states[next] != "granted" {
+				return next
+			}
+		}
+		return ""
+	}
+	return ""
 }
 
 func refreshPermissionState(d permissionGuideDeps, path, target string) (permissionFile, error) {
