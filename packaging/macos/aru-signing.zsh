@@ -48,6 +48,7 @@ resolve_real() {
 }
 
 typeset -a ORIG_KEYCHAINS
+typeset KEYCHAIN_WORK_ACTIVE=0 CLEANUP_SETUP_FILES=0
 
 # Reads `security list-keychains -d user` lines from stdin; prints one path per line.
 parse_keychain_list() {
@@ -91,18 +92,15 @@ restore_keychains() {
 	security lock-keychain "$KEYCHAIN" 2>/dev/null || true
 }
 
-cleanup_setup() {
+cleanup_keychain_work() {
 	local result=$?
 	trap - EXIT
-	restore_keychains || result=$?
-	rm -f "${SIGN_DIR}/key.pem" "${SIGN_DIR}/signing.p12" "${SIGN_DIR}/openssl.cnf" || result=$?
-	exit "$result"
-}
-
-cleanup_install() {
-	local result=$?
-	trap - EXIT
-	restore_keychains || result=$?
+	if (( KEYCHAIN_WORK_ACTIVE )); then
+		restore_keychains || result=$?
+		if (( CLEANUP_SETUP_FILES )); then
+			rm -f "${SIGN_DIR}/key.pem" "${SIGN_DIR}/signing.p12" "${SIGN_DIR}/openssl.cnf" || result=$?
+		fi
+	fi
 	exit "$result"
 }
 
@@ -177,7 +175,8 @@ cmd_setup() {
 		exit 1
 	fi
 	capture_keychains
-	trap cleanup_setup EXIT
+	KEYCHAIN_WORK_ACTIVE=1
+	CLEANUP_SETUP_FILES=1
 	if [[ ! -f $CERT || ! -f $KEYCHAIN || ! -f $PASSFILE ]]; then
 		/usr/bin/openssl rand -hex 16 | tr -d '\n' > "$PASSFILE"
 		chmod 0600 "$PASSFILE"
@@ -239,7 +238,7 @@ cmd_install() {
 	[[ -f $PASSFILE && -f $KEYCHAIN ]] || { print -u2 "error: run setup first"; exit 1 }
 	mkdir -p "$BIN_DIR"
 	capture_keychains
-	trap cleanup_install EXIT
+	KEYCHAIN_WORK_ACTIVE=1
 	security unlock-keychain -p "$(<"$PASSFILE")" "$KEYCHAIN"
 	security list-keychains -d user -s "$KEYCHAIN" "${ORIG_KEYCHAINS[@]}"
 	hash=$(identity_hash)
@@ -341,6 +340,7 @@ EOF
 }
 
 if [[ ${ZSH_EVAL_CONTEXT} == toplevel ]]; then
+	trap cleanup_keychain_work EXIT
 	(( $# >= 1 )) || usage
 	case $1 in
 		setup) shift; cmd_setup "$@" ;;
