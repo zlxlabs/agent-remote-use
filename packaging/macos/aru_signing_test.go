@@ -750,7 +750,7 @@ func TestSetupRejectsNonDesktopSessionBeforeTrust(t *testing.T) {
 			if !strings.Contains(stderr, "error: setup needs the desktop session (not SSH); run it from Terminal on the Mac") {
 				t.Fatalf("setup stderr missing session error: %s", stderr)
 			}
-			calls, readErr := os.ReadFile(filepath.Join(home, "security.calls"))
+			calls, readErr := os.ReadFile(filepath.Join(home, "security.argv"))
 			if readErr != nil {
 				t.Fatal(readErr)
 			}
