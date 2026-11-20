@@ -90,6 +90,7 @@ type Node struct {
 	results   map[string]*cachedResult
 
 	permissionGuideMu           sync.Mutex
+	permissionGuideProgress     permissionGuideProgress
 	permissionGuideRequestOnce  sync.Once
 	permissionGuideStartRequest func(context.Context)
 

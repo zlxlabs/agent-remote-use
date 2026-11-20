@@ -1,12 +1,17 @@
 package node
 
 import (
+	"bytes"
 	"context"
+	"fmt"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -55,6 +60,127 @@ func TestRunPermissionGuideTracksRevocation(t *testing.T) {
 	}
 }
 
+func TestPermissionGuideAdvancesOnlyAfterObservedGrant(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fake open uses a POSIX shell script")
+	}
+	dir := t.TempDir()
+	denied := permissionRecording(t, "permissions_denied.out")
+	granted := permissionRecording(t, "permissions_granted.out")
+	accessibilityGranted := bytes.Replace(denied,
+		[]byte(`"accessibility":{"state":"denied"`),
+		[]byte(`"accessibility":{"state":"granted"`), 1)
+	if bytes.Equal(accessibilityGranted, denied) {
+		t.Fatal("partial-grant observation did not derive from the recorded denied shape")
+	}
+	clock := newGuideTestClock()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	stateMu := &sync.Mutex{}
+	progress := &permissionGuideProgress{}
+	var calls [][]string
+	observations := 0
+	var opens [][]string
+	openArgvPath := filepath.Join(dir, "open-argv.txt")
+	fakeOpen := filepath.Join(dir, "open")
+	if err := os.WriteFile(fakeOpen, []byte(fmt.Sprintf("#!/bin/sh\nprintf '%%s\\n' \"$@\" >> %q\n", openArgvPath)), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	deps := permissionGuideDeps{
+		dataDir:     dir,
+		stateMu:     stateMu,
+		progress:    progress,
+		executable:  func() (string, error) { return "/opt/aru/bin/aru", nil },
+		fingerprint: func(string) (string, error) { return "size=10;mtime=20", nil },
+		now:         clock.nowFn,
+		log:         func(string) {},
+		run: func(argv []string) ([]byte, int, error) {
+			calls = append(calls, append([]string(nil), argv...))
+			if len(argv) == 2 && argv[0] == "permissions" && argv[1] == "--request" {
+				return nil, 0, nil
+			}
+			if len(argv) != 1 || argv[0] != "permissions" {
+				t.Fatalf("unrecorded agent-desktop argv: %v", argv)
+			}
+			observations++
+			switch observations {
+			case 1, 2:
+				return denied, 0, nil
+			case 3:
+				return accessibilityGranted, 0, nil
+			case 4:
+				return granted, 0, nil
+			default:
+				t.Fatalf("unexpected permission observation %d", observations)
+				return nil, 0, nil
+			}
+		},
+		open: func(argv []string) (int, error) {
+			opens = append(opens, append([]string(nil), argv...))
+			if len(argv) != 2 || argv[0] != openSettingsBin {
+				t.Fatalf("settings argv = %v, want open plus one settings URL", argv)
+			}
+			return execOpenCmd(ctx, []string{fakeOpen, argv[1]})
+		},
+	}
+	runPermissionRequest(ctx, deps)
+	if want := [][]string{{openSettingsBin, permissionSettingsURL["accessibility"]}}; !reflect.DeepEqual(opens, want) {
+		t.Fatalf("initial opens = %v, want only accessibility before it is observed granted", opens)
+	}
+	var snapshots []permissionFile
+	var sleeps []time.Duration
+	deps.sleep = func(d time.Duration) {
+		sleeps = append(sleeps, d)
+		clock.sleepFn(d)
+		state, err := ReadPermissionStateFile(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		snapshots = append(snapshots, *state)
+		if len(sleeps) == 3 {
+			cancel()
+		}
+	}
+	runPermissionGuide(ctx, deps)
+	wantOpens := [][]string{
+		{openSettingsBin, permissionSettingsURL["accessibility"]},
+		{openSettingsBin, permissionSettingsURL["screen_recording"]},
+	}
+	if !reflect.DeepEqual(opens, wantOpens) {
+		t.Fatalf("settings argv sequence = %v, want accessibility then screen recording only after observed grant", opens)
+	}
+	wantChildArgv := "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility\n" +
+		"x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture\n"
+	gotChildArgv, err := os.ReadFile(openArgvPath)
+	if err != nil || string(gotChildArgv) != wantChildArgv {
+		t.Fatalf("fake open child argv bytes = %q err=%v, want %q", gotChildArgv, err, wantChildArgv)
+	}
+	if want := [][]string{{"permissions"}, {"permissions", "--request"}, {"permissions"}, {"permissions"}, {"permissions"}}; !reflect.DeepEqual(calls, want) {
+		t.Fatalf("agent-desktop argv sequence = %v, want recorded permissions checks and one request", calls)
+	}
+	if len(snapshots) != 3 {
+		t.Fatalf("state snapshots = %d, want unchanged, accessibility granted, both granted", len(snapshots))
+	}
+	wantStates := []map[string]string{
+		{"accessibility": "denied", "automation": "unknown", "screen_recording": "denied"},
+		{"accessibility": "granted", "automation": "unknown", "screen_recording": "denied"},
+		{"accessibility": "granted", "automation": "unknown", "screen_recording": "granted"},
+	}
+	for i, want := range wantStates {
+		if !maps.Equal(snapshots[i].Items, want) {
+			t.Fatalf("permissions.json snapshot %d = %v, want %v", i, snapshots[i].Items, want)
+		}
+	}
+	final, err := os.ReadFile(filepath.Join(dir, permissionStateFilename))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantFinal := `{"items":{"accessibility":"granted","automation":"unknown","screen_recording":"granted"},"checked_at":"2026-11-16T12:00:04Z","requested":true,"guided":true,"grant_target":"/opt/aru/bin/aru","requested_for":[{"grant_target":"/opt/aru/bin/aru","fingerprint":"size=10;mtime=20"}],"ready":true}`
+	if string(final) != wantFinal {
+		t.Fatalf("final permissions.json bytes = %s, want %s", final, wantFinal)
+	}
+}
+
 func TestPermissionRequestPersistsFingerprintBeforeRequest(t *testing.T) {
 	dir := t.TempDir()
 	var calls [][]string
@@ -77,6 +203,9 @@ func TestPermissionRequestPersistsFingerprintBeforeRequest(t *testing.T) {
 		log:         func(string) {},
 	}
 	runPermissionRequest(context.Background(), deps)
+	// A restarted process has no in-memory page cursor; the persisted mark must
+	// suppress both another request and an automatic settings-page open.
+	deps.progress = &permissionGuideProgress{}
 	runPermissionRequest(context.Background(), deps)
 	requests := 0
 	for _, argv := range calls {
@@ -84,8 +213,8 @@ func TestPermissionRequestPersistsFingerprintBeforeRequest(t *testing.T) {
 			requests++
 		}
 	}
-	if requests != 1 || opens != 2 {
-		t.Fatalf("calls=%v opens=%d, want one request and two opens across same-fingerprint starts", calls, opens)
+	if requests != 1 || opens != 1 {
+		t.Fatalf("calls=%v opens=%d, want one request and one initial settings page across same-fingerprint starts", calls, opens)
 	}
 	wantMarker := `"requested_for":[{"grant_target":"/opt/aru/bin/aru","fingerprint":"size=10;mtime=20"}]`
 	if !strings.Contains(string(fileBeforeRequest), wantMarker) {
