@@ -89,8 +89,18 @@ restore_keychains() {
 }
 
 cleanup_setup() {
-	rm -f "${SIGN_DIR}/key.pem" "${SIGN_DIR}/signing.p12" "${SIGN_DIR}/openssl.cnf"
-	restore_keychains || exit 1
+	local result=$?
+	trap - EXIT
+	restore_keychains || result=$?
+	rm -f "${SIGN_DIR}/key.pem" "${SIGN_DIR}/signing.p12" "${SIGN_DIR}/openssl.cnf" || result=$?
+	exit "$result"
+}
+
+cleanup_install() {
+	local result=$?
+	trap - EXIT
+	restore_keychains || result=$?
+	exit "$result"
 }
 
 identity_hash() {
@@ -226,7 +236,7 @@ cmd_install() {
 	[[ -f $PASSFILE && -f $KEYCHAIN ]] || { print -u2 "error: run setup first"; exit 1 }
 	mkdir -p "$BIN_DIR"
 	capture_keychains
-	trap 'restore_keychains || exit 1' EXIT
+	trap cleanup_install EXIT
 	security unlock-keychain -p "$(<"$PASSFILE")" "$KEYCHAIN"
 	security list-keychains -d user -s "$KEYCHAIN" "${ORIG_KEYCHAINS[@]}"
 	hash=$(identity_hash)
