@@ -2,6 +2,7 @@
 # Fixed local code signing for aru-node and agent-desktop.
 # Private key lives only in signing.keychain-db; disk does not keep key or p12.
 set -euo pipefail
+setopt POSIX_TRAPS
 
 SIGN_DIR="${HOME}/.aru-signing"
 CERT="${SIGN_DIR}/cert.pem"

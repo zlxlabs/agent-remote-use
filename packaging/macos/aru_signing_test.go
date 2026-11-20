@@ -477,7 +477,7 @@ find-identity)
     printf '     0 valid identities found\n'
   fi
   ;;
-add-trusted-cert) touch "$HOME/identity-valid" ;;
+add-trusted-cert) [ "${SECURITY_TRUST_EXIT:-0}" -eq 0 ] || exit "$SECURITY_TRUST_EXIT"; touch "$HOME/identity-valid" ;;
 *) echo "unexpected security command: $*" >&2; exit 1 ;;
 esac
 `
