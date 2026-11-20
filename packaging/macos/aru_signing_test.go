@@ -468,7 +468,7 @@ list-keychains)
   fi
   ;;
 unlock-keychain|set-keychain-settings|set-key-partition-list|lock-keychain) exit 0 ;;
-import) touch "$HOME/identity-valid" ;;
+import) exit 0 ;;
 create-keychain) : > "$4" ;;
 find-identity)
   if [ -f "$HOME/identity-valid" ]; then
