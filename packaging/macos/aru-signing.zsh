@@ -84,7 +84,10 @@ restore_keychains() {
 		security lock-keychain "$KEYCHAIN" 2>/dev/null || true
 		return 1
 	fi
-	security list-keychains -d user -s "${ORIG_KEYCHAINS[@]}"
+	security list-keychains -d user -s "${ORIG_KEYCHAINS[@]}" || {
+		print -u2 "error: failed to restore original user keychain search list"
+		return 1
+	}
 	security lock-keychain "$KEYCHAIN" 2>/dev/null || true
 }
 

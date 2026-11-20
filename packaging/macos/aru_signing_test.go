@@ -641,7 +641,7 @@ func TestSetupProbeFailureRestoresKeychainsAndPreservesInstalledBinary(t *testin
 	}
 	_, stderr, err := runSigningScript(t, home, bin, nil, "setup")
 	if err == nil {
-		t.Fatal("codesign probe failure returned success")
+		t.Fatalf("codesign probe failure returned success; stderr=%q", stderr)
 	}
 	for _, want := range []string{"codesign probe failed", "keep the existing signing certificate and keychain"} {
 		if !strings.Contains(stderr, want) {
@@ -669,9 +669,9 @@ func TestSetupRestoreFailureCannotReportSuccess(t *testing.T) {
 	home := t.TempDir()
 	prepareExistingSigningIdentity(t, home)
 	bin := writeSigningCommandStubs(t, home)
-	_, _, err := runSigningScript(t, home, bin, []string{"SECURITY_RESTORE_FAIL=1"}, "setup")
+	_, stderr, err := runSigningScript(t, home, bin, []string{"SECURITY_RESTORE_FAIL=1"}, "setup")
 	if err == nil {
-		t.Fatal("setup reported success although restoring the original keychain list failed")
+		t.Fatalf("setup reported success although restoring the original keychain list failed; stderr=%q", stderr)
 	}
 	argv, readErr := os.ReadFile(filepath.Join(home, "codesign.argv"))
 	if readErr != nil {
@@ -745,7 +745,7 @@ func TestSetupRejectsNonDesktopSessionBeforeTrust(t *testing.T) {
 			env = append(env, "LAUNCHCTL_MANAGER="+tc.manager)
 			_, stderr, err := runSigningScript(t, home, bin, env, "setup")
 			if err == nil {
-				t.Fatal("setup must reject a non-desktop session before adding certificate trust")
+				t.Fatalf("setup must reject a non-desktop session before adding certificate trust; stderr=%q", stderr)
 			}
 			if !strings.Contains(stderr, "error: setup needs the desktop session (not SSH); run it from Terminal on the Mac") {
 				t.Fatalf("setup stderr missing session error: %s", stderr)
