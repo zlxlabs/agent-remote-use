@@ -441,14 +441,34 @@ func requireZsh(t *testing.T) {
 func writeSigningCommandStubs(t *testing.T, home string) string {
 	t.Helper()
 	bin := filepath.Join(t.TempDir(), "bin")
+	original := filepath.Join(home, "original.keychain-db")
+	if err := os.WriteFile(original, []byte("original"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, "keychain-list"), []byte(original+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	security := `#!/bin/sh
-printf '%s\n' "$*" >> "$HOME/security.calls"
+log_argv() {
+  printf '%s' "$1"
+  shift
+  for arg in "$@"; do printf '\t%s' "$arg"; done
+  printf '\n'
+}
+log_argv "$@" >> "$HOME/security.argv"
 case "$1" in
 list-keychains)
-  if [ "$#" -ge 5 ]; then exit 0; fi
-  printf '    "%s"\n' "$HOME/original.keychain-db"
+  if [ "$#" -eq 3 ]; then
+    while IFS= read -r keychain; do printf '    "%s"\n' "$keychain"; done < "$HOME/keychain-list"
+  else
+    [ "$4" = -s ] || exit 2
+    shift 4
+    if [ "${SECURITY_RESTORE_FAIL:-0}" = 1 ] && [ "$1" != "$HOME/.aru-signing/signing.keychain-db" ]; then exit 1; fi
+    printf '%s\n' "$@" > "$HOME/keychain-list"
+  fi
   ;;
-unlock-keychain|set-keychain-settings|import|set-key-partition-list|lock-keychain) exit 0 ;;
+unlock-keychain|set-keychain-settings|set-key-partition-list|lock-keychain) exit 0 ;;
+import) touch "$HOME/identity-valid" ;;
 create-keychain) : > "$4" ;;
 find-identity)
   if [ -f "$HOME/identity-valid" ]; then
@@ -466,23 +486,29 @@ esac
   printf 'CALL\n'
   printf '%s\n' "$@"
 } >> "$HOME/codesign.argv"
-if [ -f "$HOME/codesign-fail" ] && [ "$1" = --force ]; then exit 1; fi
-exit 0
+if [ "$1" = --force ]; then
+  keychain=
+  for arg in "$@"; do
+    if [ "$previous" = --keychain ]; then keychain=$arg; fi
+    previous=$arg
+  done
+  grep -F -x -q "$keychain" "$HOME/keychain-list" || { echo 'simulated keychain not listed' >&2; exit 1; }
+  if [ -f "$HOME/codesign-fail" ]; then exit 1; fi
+  target=
+  for arg in "$@"; do target=$arg; done
+  : > "$target.signed"
+else
+  [ -f "$2.signed" ] || exit 1
+fi
 `
 	launchctl := `#!/bin/sh
-if [ "$1" = managername ]; then
-  printf '%s\n' "${LAUNCHCTL_MANAGER:-Aqua}"
-  exit 0
-fi
+if [ "$1" = managername ]; then printf '%s\n' "${LAUNCHCTL_MANAGER:-Aqua}"; exit 0; fi
 echo "unexpected launchctl command: $*" >&2
 exit 1
 `
 	writeExecutable(t, filepath.Join(bin, "security"), security)
 	writeExecutable(t, filepath.Join(bin, "codesign"), codesign)
 	writeExecutable(t, filepath.Join(bin, "launchctl"), launchctl)
-	if err := os.WriteFile(filepath.Join(home, "original.keychain-db"), []byte("original"), 0o600); err != nil {
-		t.Fatal(err)
-	}
 	return bin
 }
 
@@ -527,7 +553,78 @@ func prepareExistingSigningIdentity(t *testing.T, home string) {
 	}
 }
 
-func TestSetupFailsWhenCodesignProbeRejectsListedIdentity(t *testing.T) {
+func TestSetupUsesOneSigningKeychainWorkPeriod(t *testing.T) {
+	requireZsh(t)
+	for _, tc := range []struct {
+		name     string
+		existing bool
+		extra    bool
+	}{
+		{name: "new identity and ordered two-item list", extra: true},
+		{name: "existing identity and one-item list", existing: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			if tc.existing {
+				prepareExistingSigningIdentity(t, home)
+			} else if err := os.Mkdir(filepath.Join(home, ".aru-signing"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			bin := writeSigningCommandStubs(t, home)
+			originals := []string{filepath.Join(home, "original.keychain-db")}
+			if tc.extra {
+				second := filepath.Join(home, "second keychain.keychain-db")
+				if err := os.WriteFile(second, []byte("second"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				originals = append(originals, second)
+				if err := os.WriteFile(filepath.Join(home, "keychain-list"), []byte(strings.Join(originals, "\n")+"\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			_, stderr, err := runSigningScript(t, home, bin, nil, "setup")
+			if err != nil {
+				t.Fatalf("setup failed: %v: %s", err, stderr)
+			}
+			keychain := filepath.Join(home, ".aru-signing", "signing.keychain-db")
+			wantCalls := []string{
+				"list-keychains\t-d\tuser",
+				"list-keychains\t-d\tuser\t-s\t" + keychain + "\t" + strings.Join(originals, "\t"),
+				"list-keychains\t-d\tuser\t-s\t" + strings.Join(originals, "\t"),
+			}
+			data, err := os.ReadFile(filepath.Join(home, "security.argv"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var gotCalls []string
+			for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+				if strings.HasPrefix(line, "list-keychains\t") {
+					gotCalls = append(gotCalls, line)
+				}
+			}
+			if strings.Join(gotCalls, "\n") != strings.Join(wantCalls, "\n") {
+				t.Fatalf("actual security list-keychains argv = %q, want %q", gotCalls, wantCalls)
+			}
+			gotList, err := os.ReadFile(filepath.Join(home, "keychain-list"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(gotList) != strings.Join(originals, "\n")+"\n" {
+				t.Fatalf("restored keychain list = %q, want original order %q", gotList, originals)
+			}
+			codesignArgv, err := os.ReadFile(filepath.Join(home, "codesign.argv"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantProbe := "CALL\n--force\n--sign\n" + signingTestIdentity + "\n--keychain\n" + keychain + "\n"
+			if !strings.Contains(string(codesignArgv), wantProbe) || !strings.Contains(string(codesignArgv), "CALL\n--verify\n") {
+				t.Fatalf("actual codesign probe argv lacks sign/keychain/verify arguments: %s", codesignArgv)
+			}
+		})
+	}
+}
+
+func TestSetupProbeFailureRestoresKeychainsAndPreservesInstalledBinary(t *testing.T) {
 	requireZsh(t)
 	home := t.TempDir()
 	prepareExistingSigningIdentity(t, home)
@@ -535,12 +632,57 @@ func TestSetupFailsWhenCodesignProbeRejectsListedIdentity(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(home, "codesign-fail"), []byte("fail"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	installed := filepath.Join(home, ".aru-signing", "bin", "aru-node")
+	if err := os.MkdirAll(filepath.Dir(installed), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(installed, []byte("old binary"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	_, stderr, err := runSigningScript(t, home, bin, nil, "setup")
 	if err == nil {
-		t.Fatal("setup succeeded although codesign rejected the find-identity-listed identity")
+		t.Fatal("codesign probe failure returned success")
 	}
-	if !strings.Contains(stderr, "error: signing identity unusable: codesign probe failed") {
-		t.Fatalf("setup stderr missing probe failure: %s", stderr)
+	for _, want := range []string{"codesign probe failed", "keep the existing signing certificate and keychain"} {
+		if !strings.Contains(stderr, want) {
+			t.Fatalf("setup stderr missing non-destructive failure guidance %q: %s", want, stderr)
+		}
+	}
+	gotBinary, readErr := os.ReadFile(installed)
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	if string(gotBinary) != "old binary" {
+		t.Fatalf("setup changed installed binary after probe failure: %q", gotBinary)
+	}
+	gotList, err := os.ReadFile(filepath.Join(home, "keychain-list"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(gotList) != filepath.Join(home, "original.keychain-db")+"\n" {
+		t.Fatalf("probe failure left altered keychain list: %q", gotList)
+	}
+}
+
+func TestSetupRestoreFailureCannotReportSuccess(t *testing.T) {
+	requireZsh(t)
+	home := t.TempDir()
+	prepareExistingSigningIdentity(t, home)
+	bin := writeSigningCommandStubs(t, home)
+	_, _, err := runSigningScript(t, home, bin, []string{"SECURITY_RESTORE_FAIL=1"}, "setup")
+	if err == nil {
+		t.Fatal("setup reported success although restoring the original keychain list failed")
+	}
+	argv, readErr := os.ReadFile(filepath.Join(home, "codesign.argv"))
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	if !strings.Contains(string(argv), "CALL\n--verify\n") {
+		t.Fatalf("setup did not complete the successful signing probe before restore failure: %s", argv)
+	}
+	list, readErr := os.ReadFile(filepath.Join(home, "keychain-list"))
+	if readErr != nil || !strings.Contains(string(list), filepath.Join(home, ".aru-signing", "signing.keychain-db")) {
+		t.Fatalf("restore-failure fixture did not retain its altered list: %q (%v)", list, readErr)
 	}
 }
 
