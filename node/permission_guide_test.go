@@ -537,7 +537,7 @@ func TestWaitDesktopPermissionsShowsProgressThenReady(t *testing.T) {
 		"  accessibility: denied（待授权）\n" +
 		"  screen_recording: denied（待授权）\n" +
 		"  automation: unknown（仅展示，不阻塞）\n" +
-		"请在「系统设置 → 隐私与安全性」的对应列表中打开 /opt/aru/bin/aru（授权对象是 aru，不是 agent-desktop）\n" +
+		"请在「系统设置 → 隐私与安全性」的对应列表中授权 /opt/aru/bin/aru（这是正在运行的 aru 本体，不是 agent-desktop）；如果列表里没有 aru，请点「＋」添加此路径\n" +
 		PermissionDeniedHint + "。\n" +
 		"桌面授权进度：\n" +
 		"  accessibility: granted（已授权）\n" +

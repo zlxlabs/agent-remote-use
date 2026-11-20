@@ -339,8 +339,8 @@ func renderPermissionProgress(f permissionFile) string {
 	}
 	if !permissionReady(f.Items) {
 		if f.GrantTarget != "" {
-			b.WriteString("请在「系统设置 → 隐私与安全性」的对应列表中打开 " + f.GrantTarget +
-				"（授权对象是 aru，不是 agent-desktop）\n")
+			b.WriteString("请在「系统设置 → 隐私与安全性」的对应列表中授权 " + f.GrantTarget +
+				"（这是正在运行的 aru 本体，不是 agent-desktop）；如果列表里没有 aru，请点「＋」添加此路径\n")
 		}
 		b.WriteString(PermissionDeniedHint + "。\n")
 	}
