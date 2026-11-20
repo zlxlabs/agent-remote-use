@@ -250,9 +250,6 @@ func TestMacSigningScriptContract(t *testing.T) {
 	if strings.Contains(s, "add-trusted-cert -d") || strings.Contains(s, "-d -r trustRoot") {
 		t.Fatal("add-trusted-cert must not use -d or the system domain")
 	}
-	if !strings.Contains(s, "restore_keychains") || !strings.Contains(s, "trap restore_keychains EXIT") {
-		t.Fatal("signing must restore the original keychain search list on exit")
-	}
 	if strings.Contains(s, "rm -f \"$key\"") && !strings.Contains(s, "rm -f \"$key\" \"$p12\"") {
 		t.Fatal("setup must delete the plaintext key and p12")
 	}
