@@ -1,10 +1,8 @@
 package main
 
 import (
-	"bufio"
 	"bytes"
 	"encoding/json"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -74,7 +72,7 @@ func TestE2EJoinLeaveRejectsLeaseAndRejoinDoesNotRestoreOldGrant(t *testing.T) {
 	go func() { waited <- nodeOut.wait() }()
 	select {
 	case waitErr := <-waited:
-		out := nodeOut.flush()
+		out := nodeOut.snapshot()
 		if waitErr == nil {
 			t.Fatalf("original node process exited 0 after leave; want UNAUTHORIZED\n%s", out)
 		}
@@ -147,84 +145,87 @@ func TestE2EJoinLeaveRejectsLeaseAndRejoinDoesNotRestoreOldGrant(t *testing.T) {
 }
 
 type loggedCmd struct {
-	cmd      *exec.Cmd
-	w        *io.PipeWriter
-	scanned  chan struct{}
-	waitOnce sync.Once
-	waitErr  error
-	mu       sync.Mutex
-	buf      bytes.Buffer
+	cmd     *exec.Cmd
+	out     *loggedWriter
+	done    chan struct{}
+	waitErr error
+}
+
+// loggedWriter 是节点 stdout/stderr 共用的内存接收端：保存完整原始输出，
+// 跨多次 Write 拼接匹配上线 needle，没有行长上限，Write 永不阻塞。
+type loggedWriter struct {
+	mu     sync.Mutex
+	buf    bytes.Buffer
+	needle string
+	found  chan struct{}
+}
+
+func (w *loggedWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	tail := w.buf.Len() - len(w.needle) + 1
+	if tail < 0 {
+		tail = 0
+	}
+	w.buf.Write(p)
+	matched := strings.Contains(w.buf.String()[tail:], w.needle)
+	w.mu.Unlock()
+	if matched {
+		select {
+		case w.found <- struct{}{}:
+		default:
+		}
+	}
+	return len(p), nil
 }
 
 func (l *loggedCmd) wait() error {
-	l.waitOnce.Do(func() {
-		if l.cmd.Process != nil {
-			l.waitErr = l.cmd.Wait()
-		}
-	})
+	<-l.done
 	return l.waitErr
 }
 
 func (l *loggedCmd) snapshot() string {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.buf.String()
+	l.out.mu.Lock()
+	defer l.out.mu.Unlock()
+	return l.out.buf.String()
 }
 
-func (l *loggedCmd) flush() string {
-	_ = l.w.Close()
-	select {
-	case <-l.scanned:
-	case <-time.After(time.Second):
-	}
-	return l.snapshot()
-}
-
+// killWait 只对尚未被唯一 Wait 收回的原进程本人 Kill，不用负进程组号
+// （组号回收后可能被复用）；自然退出后 done 已关闭，直接返回。
 func (l *loggedCmd) killWait() {
-	if l.cmd.Process != nil {
-		_ = syscall.Kill(-l.cmd.Process.Pid, syscall.SIGKILL)
+	if l.cmd.Process == nil {
+		return
 	}
-	_ = l.wait()
-	l.flush()
+	select {
+	case <-l.done:
+	default:
+		_ = l.cmd.Process.Kill()
+		<-l.done
+	}
 }
 
 // startLoggedCmd 启动节点并等到上线日志，同时保留完整输出。断言完成前
 // 不杀进程；超时仍存活必须是失败，不能把清理杀掉当成退出。
 func startLoggedCmd(t *testing.T, cmd *exec.Cmd, needle string) *loggedCmd {
 	t.Helper()
-	r, w := io.Pipe()
-	cmd.Stdout = w
-	cmd.Stderr = w
+	out := &loggedWriter{needle: needle, found: make(chan struct{}, 1)}
+	cmd.Stdout = out
+	cmd.Stderr = out
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	out := &loggedCmd{cmd: cmd, w: w, scanned: make(chan struct{})}
-	found := make(chan struct{}, 1)
-	go func() {
-		defer close(out.scanned)
-		sc := bufio.NewScanner(r)
-		sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
-		for sc.Scan() {
-			line := sc.Text()
-			out.mu.Lock()
-			out.buf.WriteString(line + "\n")
-			out.mu.Unlock()
-			if strings.Contains(line, needle) {
-				select {
-				case found <- struct{}{}:
-				default:
-				}
-			}
-		}
-	}()
-	t.Cleanup(out.killWait)
+	l := &loggedCmd{cmd: cmd, out: out, done: make(chan struct{})}
+	t.Cleanup(l.killWait)
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
+	go func() {
+		l.waitErr = cmd.Wait()
+		close(l.done)
+	}()
 	select {
-	case <-found:
-		return out
+	case <-out.found:
+		return l
 	case <-time.After(15 * time.Second):
-		t.Fatalf("timeout waiting for %q\n%s", needle, out.snapshot())
-		return out
+		t.Fatalf("timeout waiting for %q\n%s", needle, l.snapshot())
+		return l
 	}
 }
 
