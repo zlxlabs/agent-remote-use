@@ -48,14 +48,6 @@ func TestE2EJoinLeaveRejectsLeaseAndRejoinDoesNotRestoreOldGrant(t *testing.T) {
 	nd := exec.Command(aruBin, "node", "run", "--gateway", gwURL, "--gateway-pin", pin,
 		"--token", nodeToken, "--device", "leave-e2e", "--data-dir", nodeDir, "--enable-echo")
 	nodeOut := startLoggedCmd(t, nd, "connected boot_id=")
-	defer func() {
-		if nodeOut.isReaped() {
-			return
-		}
-		if nd.Process != nil {
-			_ = syscall.Kill(-nd.Process.Pid, syscall.SIGKILL)
-		}
-	}()
 	waitStatusTLS(t, gwURL, admin, pin, "leave-e2e", "online")
 
 	leaseRaw := runCLI(t, aruBin, "lease", "acquire", "--holder", "leave-holder", "--device", "leave-e2e", "--resource", "echo",
@@ -79,10 +71,9 @@ func TestE2EJoinLeaveRejectsLeaseAndRejoinDoesNotRestoreOldGrant(t *testing.T) {
 	runCLI(t, aruBin, "lease", "release", "--lease", held.Lease, "--gateway", gwURL, "--token", agentToken, "--gateway-pin", pin)
 	leaveRaw := runCLI(t, aruBin, "leave", "--config", configPath)
 	waited := make(chan error, 1)
-	go func() { waited <- nd.Wait() }()
+	go func() { waited <- nodeOut.wait() }()
 	select {
 	case waitErr := <-waited:
-		nodeOut.markReaped()
 		out := nodeOut.flush()
 		if waitErr == nil {
 			t.Fatalf("original node process exited 0 after leave; want UNAUTHORIZED\n%s", out)
@@ -156,23 +147,22 @@ func TestE2EJoinLeaveRejectsLeaseAndRejoinDoesNotRestoreOldGrant(t *testing.T) {
 }
 
 type loggedCmd struct {
-	w       *io.PipeWriter
-	scanned chan struct{}
-	mu      sync.Mutex
-	buf     bytes.Buffer
-	reaped  bool
+	cmd      *exec.Cmd
+	w        *io.PipeWriter
+	scanned  chan struct{}
+	waitOnce sync.Once
+	waitErr  error
+	mu       sync.Mutex
+	buf      bytes.Buffer
 }
 
-func (l *loggedCmd) markReaped() {
-	l.mu.Lock()
-	l.reaped = true
-	l.mu.Unlock()
-}
-
-func (l *loggedCmd) isReaped() bool {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.reaped
+func (l *loggedCmd) wait() error {
+	l.waitOnce.Do(func() {
+		if l.cmd.Process != nil {
+			l.waitErr = l.cmd.Wait()
+		}
+	})
+	return l.waitErr
 }
 
 func (l *loggedCmd) snapshot() string {
@@ -190,6 +180,14 @@ func (l *loggedCmd) flush() string {
 	return l.snapshot()
 }
 
+func (l *loggedCmd) killWait() {
+	if l.cmd.Process != nil {
+		_ = syscall.Kill(-l.cmd.Process.Pid, syscall.SIGKILL)
+	}
+	_ = l.wait()
+	l.flush()
+}
+
 // startLoggedCmd 启动节点并等到上线日志，同时保留完整输出。断言完成前
 // 不杀进程；超时仍存活必须是失败，不能把清理杀掉当成退出。
 func startLoggedCmd(t *testing.T, cmd *exec.Cmd, needle string) *loggedCmd {
@@ -198,7 +196,7 @@ func startLoggedCmd(t *testing.T, cmd *exec.Cmd, needle string) *loggedCmd {
 	cmd.Stdout = w
 	cmd.Stderr = w
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	out := &loggedCmd{w: w, scanned: make(chan struct{})}
+	out := &loggedCmd{cmd: cmd, w: w, scanned: make(chan struct{})}
 	found := make(chan struct{}, 1)
 	go func() {
 		defer close(out.scanned)
@@ -217,16 +215,10 @@ func startLoggedCmd(t *testing.T, cmd *exec.Cmd, needle string) *loggedCmd {
 			}
 		}
 	}()
+	t.Cleanup(out.killWait)
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() {
-		_ = w.Close()
-		if out.isReaped() || cmd.Process == nil {
-			return
-		}
-		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-	})
 	select {
 	case <-found:
 		return out

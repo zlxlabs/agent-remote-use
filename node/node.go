@@ -589,14 +589,11 @@ func websocketAuthenticationRejected(resp *http.Response, dialErr error) error {
 		return dialErr
 	}
 	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return err
+	if err != nil || resp.ContentLength > int64(len(body)) || (len(body) >= 1024 && resp.ContentLength < 0) {
+		return dialErr
 	}
 	var pe proto.Error
-	if err := json.Unmarshal(body, &pe); err != nil {
-		return err
-	}
-	if pe.Code != proto.UNAUTHORIZED {
+	if json.Unmarshal(body, &pe) != nil || pe.Code != proto.UNAUTHORIZED {
 		return dialErr
 	}
 	return &pe
