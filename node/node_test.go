@@ -8,6 +8,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -329,6 +331,7 @@ func TestHandshakeUnknownLengthAtCapKeepsDialErr(t *testing.T) {
 		t.Fatal("unknown-length cap must keep dialErr")
 	}
 }
+
 // 父进程正常退出传入真实 cancel(nil) 后，清理成功只返回 context.Canceled；
 // 适配器清理失败必须与取消错误同时保留。
 func TestRunCancelAfterParentExit(t *testing.T) {
@@ -360,3 +363,136 @@ var errBrokenAdapterClose = errors.New("adapter close failed")
 func (brokenLifecycle) Invoke(string, []byte) ([]byte, error) { return nil, errors.New("unused") }
 func (brokenLifecycle) Start() error                          { return nil }
 func (brokenLifecycle) Close() error                          { return errBrokenAdapterClose }
+
+// windowsJoinOwnedTask 构造动作 --config 指向任意路径的合法任务定义
+// （UTF-16LE+BOM 与生成器同编码）：Windows 生成器校验盘符路径，测试宿主
+// 的 config 不是盘符形状，手工构造供归属核验解析。
+func windowsJoinOwnedTask(configPath string) []byte {
+	escape := strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;")
+	arguments := fmt.Sprintf(`--headless "C:\Windows\System32\conhost.exe" "C:\Program Files\aru\aru.exe" node run --config "%s" %s`,
+		escape.Replace(configPath), TaskRunFlag)
+	xml := fmt.Sprintf(`<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <Actions Context="Author">
+    <Exec>
+      <Command>C:\Windows\System32\conhost.exe</Command>
+      <Arguments>%s</Arguments>
+    </Exec>
+  </Actions>
+</Task>
+`, escape.Replace(arguments))
+	return encodeWindowsTaskText(xml)
+}
+
+// Windows 重 join 的停旧段（#303）：redeem 成功后、写新凭据前，本安装旧
+// 节点必须已被 /End 并经锁等待证明退出，旧 node.token 随即删除——迟到实例
+// 读不到令牌即被准入拒绝。改坏顺序（先写新凭据后停旧）或吞掉停旧错误，
+// 本测试变红。
+func TestJoinWindowsStopsExistingBeforeWritingCredentials(t *testing.T) {
+	hits := newHitCounter()
+	urlStr, pin := newApprovedJoinServer(t, hits)
+	dir := t.TempDir()
+	// 预置旧安装材料：node.json + node.token（旧凭据）。
+	oldTokenPath := filepath.Join(dir, NodeTokenFilename)
+	if err := WriteNodeConfig(dir, NodeConfigFile{
+		Gateway: "https://old-gateway.test", GatewayPin: "sha256:" + strings.Repeat("b", 64), Device: "old-dev",
+	}, "old-node-token"); err != nil {
+		t.Fatal(err)
+	}
+	configPath := filepath.Join(dir, NodeConfigFilename)
+	runner := &windowsXMLRunner{}
+	runner.tasks = map[string][]byte{
+		WindowsNodeTaskName(configPath): windowsJoinOwnedTask(configPath),
+	}
+	lockCalls := 0
+	installRan := false
+	var out strings.Builder
+	res, err := Join(JoinOptions{
+		Addrs: []string{urlStr}, Pin: pin, PairingID: "p_stop", Secret: "s_stop",
+		DeviceName: "stop-dev", Offered: []string{"echo"}, DataDir: dir,
+		Platform: "windows", PollInterval: time.Millisecond, PollDeadline: time.Second,
+		Out: &out, Runner: runner,
+		WaitNodeLockRelease: func(dataDir string, deadline time.Time) error {
+			lockCalls++
+			// 停旧（/End + 锁等待）必须发生在 install 之前、写新凭据之前：
+			// 此刻 node.json 还是旧内容。
+			raw, readErr := os.ReadFile(configPath)
+			if readErr != nil || !strings.Contains(string(raw), "old-gateway.test") {
+				t.Errorf("stop-old ran after new config was written: read=%v", readErr)
+			}
+			return nil
+		},
+		InstallService: func(so ServiceInstallOptions) (*ServiceInstallResult, error) {
+			installRan = true
+			// 旧 token 文件已被删除并重建为新凭据：内容必须是 collect 下发的
+			// 新 token，旧值不得残留。
+			raw, readErr := os.ReadFile(oldTokenPath)
+			if readErr != nil || strings.TrimSpace(string(raw)) != "tok-svc" {
+				t.Errorf("node token at install time = %q (read %v), want fresh tok-svc", raw, readErr)
+			}
+			return &ServiceInstallResult{DefinitionPath: filepath.Join(dir, "task.xml"), Status: ServiceInstalled}, nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !installRan || lockCalls != 1 {
+		t.Fatalf("installRan=%v lockCalls=%d", installRan, lockCalls)
+	}
+	sawEnd := false
+	for _, c := range runner.recorded() {
+		if c[1] == "/End" && c[3] == WindowsNodeTaskName(configPath) {
+			sawEnd = true
+		}
+	}
+	if !sawEnd {
+		t.Fatalf("derived task not /End-ed: %v", runner.recorded())
+	}
+	if raw, readErr := os.ReadFile(oldTokenPath); readErr != nil || strings.TrimSpace(string(raw)) != "tok-svc" {
+		t.Fatalf("node token after join = %q (read %v), want fresh tok-svc", raw, readErr)
+	}
+	// 新凭据已写盘。
+	newCfg, readErr := ReadNodeConfig(configPath)
+	if readErr != nil || newCfg.Device != "dev-svc" || newCfg.Gateway != urlStr {
+		t.Fatalf("new config = %+v read=%v", newCfg, readErr)
+	}
+	_ = res
+}
+
+// 停旧失败（锁等不到，例如同目录手工节点占用）→ join fail loud，旧
+// node.json 与旧 node.token 原样保留；明确失败不双开（轴表）。吞错继续
+// 写新凭据时本测试变红。
+func TestJoinWindowsStopFailureKeepsOldMaterials(t *testing.T) {
+	hits := newHitCounter()
+	urlStr, pin := newApprovedJoinServer(t, hits)
+	dir := t.TempDir()
+	if err := WriteNodeConfig(dir, NodeConfigFile{
+		Gateway: "https://old-gateway.test", GatewayPin: "sha256:" + strings.Repeat("b", 64), Device: "old-dev",
+	}, "old-node-token"); err != nil {
+		t.Fatal(err)
+	}
+	configPath := filepath.Join(dir, NodeConfigFilename)
+	_, err := Join(JoinOptions{
+		Addrs: []string{urlStr}, Pin: pin, PairingID: "p_stopfail", Secret: "s_stopfail",
+		DeviceName: "stop-dev", Offered: []string{"echo"}, DataDir: dir,
+		Platform: "windows", PollInterval: time.Millisecond, PollDeadline: time.Second,
+		Out: nil, Runner: &windowsXMLRunner{},
+		WaitNodeLockRelease: func(dataDir string, deadline time.Time) error {
+			return errors.New("node.lock held by another node process")
+		},
+		InstallService: func(ServiceInstallOptions) (*ServiceInstallResult, error) {
+			t.Error("install must not run after stop-old failure")
+			return nil, errors.New("unreachable")
+		},
+	})
+	if err == nil || !strings.Contains(err.Error(), "node-still-running") {
+		t.Fatalf("err = %v, want node-still-running", err)
+	}
+	raw, readErr := os.ReadFile(configPath)
+	if readErr != nil || !strings.Contains(string(raw), "old-gateway.test") {
+		t.Fatalf("old config damaged after failed join: read=%v", readErr)
+	}
+	if _, statErr := os.Stat(filepath.Join(dir, NodeTokenFilename)); statErr != nil {
+		t.Fatalf("old token lost after failed join: %v", statErr)
+	}
+}

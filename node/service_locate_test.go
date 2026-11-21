@@ -3,6 +3,7 @@ package node
 import (
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -17,13 +18,22 @@ import (
 // happy path 分两层：解析层直取完整路径，集成层断言解析值进入可读性检查。
 
 type locateFakeRunner struct {
-	argv []string
+	argv [][]string
 	out  []byte
 	err  error
+	// tasks 按任务名分流应答（legacy 探测与派生名查询任务名不同）；nil/缺省
+	// 用 out/err 统一应答。
+	tasks map[string][]byte
 }
 
 func (r *locateFakeRunner) Run(name string, args ...string) ([]byte, error) {
-	r.argv = append([]string{name}, args...)
+	r.argv = append(r.argv, append([]string{name}, args...))
+	if r.tasks != nil && len(args) >= 3 && args[0] == "/Query" {
+		if def, ok := r.tasks[args[2]]; ok && def != nil {
+			return def, nil
+		}
+		return nil, fmt.Errorf("schtasks: exit status 1.\nERROR: The scheduled task \"%s\" does not exist.", args[2])
+	}
 	return r.out, r.err
 }
 
@@ -116,19 +126,23 @@ func TestInstalledNodeConfigPathPerPlatform(t *testing.T) {
 		// 集成层：schtasks /Query /XML 的 argv 断言 + 解析值进入可读性检查
 		// （Linux 宿主上盘符路径不存在，错误必须带出解析出的配置路径与任务
 		// 标识，证明前两步都走通）。
-		runner := &locateFakeRunner{out: def}
-		_, err = InstalledNodeConfigPath(ServiceLocator{Goos: "windows", Runner: runner})
+		runner := &locateFakeRunner{tasks: map[string][]byte{goldenWindowsTaskName: def}}
+		_, err = InstalledNodeConfigPath(ServiceLocator{Goos: "windows", Runner: runner, WindowsConfigPath: wantPath})
 		if err == nil ||
 			!strings.Contains(err.Error(), wantPath) ||
-			!strings.Contains(err.Error(), "scheduled task "+nodeServiceName) {
+			!strings.Contains(err.Error(), "scheduled task "+goldenWindowsTaskName) {
 			t.Fatalf("err=%v, want unreadable-config error naming task and parsed path %q", err, wantPath)
 		}
-		want := []string{"schtasks", "/Query", "/TN", nodeServiceName, "/XML"}
+		// 两次查询：先 legacy 固定名（不在册），再派生名（在册并返回定义）。
+		want := [][]string{
+			{"schtasks", "/Query", "/TN", nodeServiceName, "/XML"},
+			{"schtasks", "/Query", "/TN", goldenWindowsTaskName, "/XML"},
+		}
 		if len(runner.argv) != len(want) {
 			t.Fatalf("argv=%v, want %v", runner.argv, want)
 		}
 		for i := range want {
-			if runner.argv[i] != want[i] {
+			if strings.Join(runner.argv[i], " ") != strings.Join(want[i], " ") {
 				t.Fatalf("argv=%v, want %v", runner.argv, want)
 			}
 		}
@@ -161,11 +175,28 @@ func TestInstalledNodeConfigPathNotFound(t *testing.T) {
 			t.Fatalf("err=%v, want ErrNodeServiceNotFound", err)
 		}
 	})
-	t.Run("windows query fails", func(t *testing.T) {
-		runner := &locateFakeRunner{err: errors.New("ERROR: The specified task does not exist")}
-		_, err := InstalledNodeConfigPath(ServiceLocator{Goos: "windows", Runner: runner})
+	t.Run("windows derived task absent", func(t *testing.T) {
+		// 派生名查询失败且错误含任务名 → 不在册（既有约定，回落默认目录）。
+		runner := &locateFakeRunner{err: fmt.Errorf("ERROR: The scheduled task \"%s\" does not exist.", goldenWindowsTaskName)}
+		_, err := InstalledNodeConfigPath(ServiceLocator{Goos: "windows", Runner: runner, WindowsConfigPath: `C:\x\node.json`})
 		if !errors.Is(err, ErrNodeServiceNotFound) {
 			t.Fatalf("err=%v, want ErrNodeServiceNotFound", err)
+		}
+	})
+	t.Run("windows query failure fails loud", func(t *testing.T) {
+		// 查询故障（错误不含任务名，如权限/RPC）是「不碰旧安装」守卫的
+		// fail loud 场景，不当不在册回落。改坏分态判据时本测试变红。
+		runner := &locateFakeRunner{err: errors.New("schtasks: access is denied")}
+		_, err := InstalledNodeConfigPath(ServiceLocator{Goos: "windows", Runner: runner})
+		if err == nil || errors.Is(err, ErrNodeServiceNotFound) {
+			t.Fatalf("err=%v, want loud failure naming the probe, not not-found", err)
+		}
+	})
+	t.Run("windows legacy task fails loud", func(t *testing.T) {
+		runner := &locateFakeRunner{tasks: map[string][]byte{nodeServiceName: []byte("<Task/>")}}
+		_, err := InstalledNodeConfigPath(ServiceLocator{Goos: "windows", Runner: runner, WindowsConfigPath: `C:\x\node.json`})
+		if !errors.Is(err, ErrLegacyWindowsNode) {
+			t.Fatalf("err=%v, want legacy-node-install-detected", err)
 		}
 	})
 }
@@ -271,7 +302,10 @@ func TestInstalledNodeConfigPathFailFast(t *testing.T) {
 			switch tc.goos {
 			case "windows":
 				_, err = InstalledNodeConfigPath(ServiceLocator{Goos: tc.goos,
-					Runner: &locateFakeRunner{out: tc.def}})
+					Runner: &locateFakeRunner{tasks: map[string][]byte{
+						goldenWindowsTaskName: tc.def,
+					}},
+					WindowsConfigPath: goldenWindowsSpec.ConfigPath})
 			default:
 				home := t.TempDir()
 				writeInstalledDefinition(t, tc.goos, home, tc.def)
@@ -331,22 +365,21 @@ func TestWindowsTaskLegacyFixtureStillLocatesConfig(t *testing.T) {
 }
 
 func TestWindowsTaskXMLByteEncoding(t *testing.T) {
-	t.Run("real schtasks fixture follows legacy task without config path", func(t *testing.T) {
+	t.Run("real schtasks fixture is recognized as the legacy task", func(t *testing.T) {
+		// 真机录制的 schtasks /Query /XML 输出（旧 cmd /c 形状）在固定名下
+		// 出现 → legacy fail loud（PR1 不迁移）；字节形状本身可解析的证据由
+		// TestWindowsTaskLegacyFixtureStillLocatesConfig 锁定。
 		fixture, err := os.ReadFile(filepath.Join("testdata", "schtasks-query-xml-ascii-utf16decl.bin"))
 		if err != nil {
 			t.Fatal(err)
 		}
-		runner := &locateFakeRunner{out: fixture}
-		_, err = InstalledNodeConfigPath(ServiceLocator{Goos: "windows", Runner: runner})
-		if err == nil || !strings.Contains(err.Error(), "--config") {
-			t.Fatalf("err=%v, want legacy task's missing --config error", err)
+		runner := &locateFakeRunner{tasks: map[string][]byte{nodeServiceName: fixture}}
+		_, err = InstalledNodeConfigPath(ServiceLocator{Goos: "windows", Runner: runner, WindowsConfigPath: goldenWindowsSpec.ConfigPath})
+		if !errors.Is(err, ErrLegacyWindowsNode) {
+			t.Fatalf("err=%v, want legacy-node-install-detected", err)
 		}
-		if strings.Contains(err.Error(), "task xml is not valid") {
-			t.Fatalf("fixture was rejected as invalid XML instead of reaching the missing --config branch: %v", err)
-		}
-		wantArgv := []string{"schtasks", "/Query", "/TN", nodeServiceName, "/XML"}
-		if strings.Join(runner.argv, "\x00") != strings.Join(wantArgv, "\x00") {
-			t.Fatalf("argv=%v, want %v", runner.argv, wantArgv)
+		if len(runner.argv) != 1 || runner.argv[0][3] != nodeServiceName {
+			t.Fatalf("argv=%v, want only the legacy probe", runner.argv)
 		}
 	})
 
@@ -402,8 +435,8 @@ func TestWindowsTaskXMLByteEncoding(t *testing.T) {
 	})
 
 	t.Run("invalid UTF-8 fails with config hint", func(t *testing.T) {
-		runner := &locateFakeRunner{out: []byte("<Task>\xff</Task>")}
-		_, err := InstalledNodeConfigPath(ServiceLocator{Goos: "windows", Runner: runner})
+		runner := &locateFakeRunner{tasks: map[string][]byte{goldenWindowsTaskName: []byte("<Task>\xff</Task>")}}
+		_, err := InstalledNodeConfigPath(ServiceLocator{Goos: "windows", Runner: runner, WindowsConfigPath: goldenWindowsSpec.ConfigPath})
 		if err == nil || !strings.Contains(err.Error(), "计划任务 XML 编码无法识别") ||
 			!strings.Contains(err.Error(), "aru doctor --config <node.json>") {
 			t.Fatalf("err=%v, want unknown-encoding error with doctor --config hint", err)

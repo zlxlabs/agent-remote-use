@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"time"
 
 	"github.com/zlxlabs/agent-remote-use/client"
 	"github.com/zlxlabs/agent-remote-use/node"
@@ -21,6 +22,8 @@ type leaveDeps struct {
 	home   func() (string, error)
 	runner node.CommandRunner
 	remove func(gateway, pin, token string) error
+	// stopDeadline 压缩 windows 卸载的锁等待窗口（测试注入）；0 用默认 30s。
+	stopDeadline time.Duration
 }
 
 func newLeaveDeps() leaveDeps {
@@ -60,10 +63,40 @@ func runLeaveWithDeps(args []string, deps leaveDeps, stdout, stderr io.Writer) i
 		fmt.Fprintln(stderr, err.Error())
 		return 1
 	}
-	token, err := node.ReadNodeToken(cfg)
-	if err != nil {
-		fmt.Fprintln(stderr, err.Error())
-		return 1
+	var token string
+	sealed := false
+	if deps.goos == "windows" {
+		// 副作用前的两道守卫（#303）：旧版固定任务名在册 → legacy fail loud
+		// （PR1 不迁移）；查询故障也 fail loud（这里是「不碰旧安装」守卫，
+		// 不是退出证明）。守卫之后才允许封存。
+		legacy, err := node.LegacyWindowsNodeTaskPresent(deps.runner)
+		if err != nil {
+			fmt.Fprintln(stderr, err.Error())
+			return 1
+		}
+		if legacy {
+			fmt.Fprintln(stderr, node.ErrLegacyWindowsNode.Error())
+			return 1
+		}
+		token, sealed, err = readLeaveToken(cfg)
+		if err != nil {
+			fmt.Fprintln(stderr, err.Error())
+			return 1
+		}
+		// 封存 = 启动准入撤销（副作用起点）：node.token 改名 .leaving 后，
+		// 任何迟到启动的节点都会被准入拒绝，无法联网。已封存（中断重跑）跳过。
+		if !sealed {
+			if err := os.Rename(cfg.TokenFile, cfg.TokenFile+node.NodeTokenLeavingSuffix); err != nil {
+				fmt.Fprintf(stderr, "seal node token %s: %v\n", cfg.TokenFile, err)
+				return 1
+			}
+		}
+	} else {
+		token, err = node.ReadNodeToken(cfg)
+		if err != nil {
+			fmt.Fprintln(stderr, err.Error())
+			return 1
+		}
 	}
 	removeErr := deps.remove(cfg.Gateway, cfg.GatewayPin, token)
 	if proto.Is(removeErr, proto.UNAUTHORIZED) {
@@ -80,13 +113,33 @@ func runLeaveWithDeps(args []string, deps leaveDeps, stdout, stderr io.Writer) i
 		return 1
 	}
 	dataDir := filepath.Dir(configPath)
-	if err := node.UninstallNodeService(node.ServiceUninstallOptions{
+	uninstallOpts := node.ServiceUninstallOptions{
 		Goos: deps.goos, HomeDir: home, DataDir: dataDir, Runner: deps.runner,
-	}); err != nil {
+	}
+	if deps.goos == "windows" {
+		// Windows 卸载：派生任务名 + 归属核验 + /End，限时取得 node.lock
+		// 才删除派生任务与任务副本；超时 node-still-running fail loud。
+		uninstallOpts.ConfigPath = configPath
+		uninstallOpts.LockAcquire = acquireNodeLockWait
+		uninstallOpts.StopDeadline = deps.stopDeadline
+	}
+	if err := node.UninstallNodeService(uninstallOpts); err != nil {
 		fmt.Fprintln(stderr, err.Error())
 		return 1
 	}
-	if err := os.Remove(cfg.TokenFile); err != nil {
+	if deps.goos == "windows" {
+		// 卸载已在持锁状态下删完派生任务与任务副本；释放锁后清理锁文件、
+		// 封存令牌与 config。顺序：先解除迟到实例的封存拒绝，再删 config——
+		// 中途失败的残留（.leaving）由下次 leave 重跑收敛。
+		if err := os.Remove(filepath.Join(dataDir, nodeLockFilename)); err != nil && !os.IsNotExist(err) {
+			fmt.Fprintf(stderr, "remove %s: %v\n", filepath.Join(dataDir, nodeLockFilename), err)
+			return 1
+		}
+		if err := os.Remove(cfg.TokenFile + node.NodeTokenLeavingSuffix); err != nil && !os.IsNotExist(err) {
+			fmt.Fprintf(stderr, "remove %s: %v\n", cfg.TokenFile+node.NodeTokenLeavingSuffix, err)
+			return 1
+		}
+	} else if err := os.Remove(cfg.TokenFile); err != nil {
 		fmt.Fprintf(stderr, "remove node token file %s: %v\n", cfg.TokenFile, err)
 		return 1
 	}
@@ -103,6 +156,30 @@ func runLeaveWithDeps(args []string, deps leaveDeps, stdout, stderr io.Writer) i
 	}
 	fmt.Fprintf(stdout, "设备 %s 已退出。保留数据目录：%s\n", cfg.Device, joinDirectories(retained))
 	return 0
+}
+
+// readLeaveToken 读待吊销令牌：node.token 优先；中断重跑（上次 leave 已
+// 封存）用 node.token.leaving 兑底。两者皆缺 → 错误（无凭据可吊销，材料
+// 保留）；读到了但解不开/为空 → 原样上抛。
+func readLeaveToken(cfg *node.NodeConfigFile) (token string, sealed bool, err error) {
+	tok, err := node.ReadNodeToken(cfg)
+	if err == nil {
+		return tok, false, nil
+	}
+	if !os.IsNotExist(err) {
+		return "", false, err
+	}
+	leaving := *cfg
+	leaving.TokenFile = cfg.TokenFile + node.NodeTokenLeavingSuffix
+	tok, err = node.ReadNodeToken(&leaving)
+	if err == nil {
+		return tok, true, nil
+	}
+	if !os.IsNotExist(err) {
+		return "", false, err
+	}
+	return "", false, fmt.Errorf("node token %s and its seal %s are both missing; nothing to revoke (finish or clean up this install manually)",
+		cfg.TokenFile, leaving.TokenFile)
 }
 
 func leaveLocateConfig(deps leaveDeps, explicit string) (string, error) {

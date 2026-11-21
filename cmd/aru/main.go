@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 
@@ -213,6 +214,12 @@ func runJoin(args []string) int {
 		EnvPathSet: joinFlags["env-path"],
 		NoService:  *noService,
 		Out:        os.Stdout,
+		// Windows 生命周期注入（#303）：停旧用真实 schtasks 出口与锁探针；
+		// conhost 绝对路径取 %SystemRoot%（非 Windows 为空串，node 用缺省值）。
+		// darwin/linux 流程不读这三个字段。
+		Runner:              upExecCommandRunner{},
+		WaitNodeLockRelease: waitNodeLockRelease,
+		SystemDir:           windowsSystemDir(),
 	})
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err.Error())
@@ -359,20 +366,39 @@ func runNode(args []string) int {
 				fmt.Fprintln(os.Stderr, err.Error())
 				return 1
 			}
+			configDataDir := filepath.Dir(configPath)
 			// 任务模式在读取配置之前接管 stdout/stderr：坏配置也进任务日志。
 			if *taskRun {
-				ctx, err := startTaskRun(filepath.Dir(configPath))
+				ctx, err := startTaskRun(configDataDir)
 				if err != nil {
 					fmt.Fprintln(os.Stderr, err.Error())
 					return 1
 				}
 				runCtx = ctx
 			}
-			configDataDir := filepath.Dir(configPath)
+			// 准入锁：读配置/令牌与任何网络动作之前取得并终身持有（进程退出
+			// 内核释放）。锁被占 = 另一个节点进程活着 → node-admission-denied
+			// 拒绝上线；文件/系统调用故障原样 fail loud，不冒充阴性。
+			if runtime.GOOS == "windows" {
+				releaseLock, err := acquireNodeLock(configDataDir)
+				if err != nil {
+					fmt.Fprintln(os.Stderr, admissionDenial(err).Error())
+					return 1
+				}
+				_ = releaseLock // 终身持有：显式放弃会让迟到实例准入，违反单实例不变式
+			}
 			cfg, err := node.ReadNodeConfig(*config)
 			if err != nil {
 				fmt.Fprintln(os.Stderr, err.Error())
 				return 1
+			}
+			// 令牌封存准入（#303）：见到封存文件即拒绝上线，迟到实例读不到
+			// 有效令牌、不联网（判定与文案在 node_lock.go，跨平台测试锁定）。
+			if runtime.GOOS == "windows" {
+				if err := checkTokenSeal(cfg); err != nil {
+					fmt.Fprintln(os.Stderr, err.Error())
+					return 1
+				}
 			}
 			nodeDataDir = configDataDir
 			nodeConfig = cfg

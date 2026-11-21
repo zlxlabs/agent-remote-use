@@ -34,7 +34,6 @@ import (
 const (
 	doctorNodeServiceLabel = "com.zlxlabs.aru-node"
 	doctorNodeServiceUnit  = "aru-node.service"
-	doctorNodeWindowsTask  = "aru-node"
 	doctorReachTimeout     = 10 * time.Second
 )
 
@@ -493,8 +492,22 @@ func doctorDeviceNote(resources []map[string]any) string {
 
 func runNodeChecks(deps doctorDeps, cfg *node.NodeConfigFile, dataDir string, rep *doctorReport) {
 	cfgPath := filepath.Join(dataDir, node.NodeConfigFilename)
+	if deps.goos == "windows" {
+		// 旧版固定名任务在册 → 显式 fail：新版工具不再认识它，PR1 不迁移；
+		// 探测故障也报 fail（守卫语义，不降级成 warn）。
+		legacy, legacyErr := node.LegacyWindowsNodeTaskPresent(deps.run)
+		switch {
+		case legacyErr != nil:
+			rep.Checks = append(rep.Checks, doctorCheck{Status: "fail", Name: "legacy-node-task",
+				Detail: "旧版任务探测失败：" + legacyErr.Error()})
+		case legacy:
+			rep.Checks = append(rep.Checks, doctorCheck{Status: "fail", Name: "legacy-node-task",
+				Detail: node.ErrLegacyWindowsNode.Error(),
+				Next:   "按提示手工移除旧版安装后重跑 aru doctor"})
+		}
+	}
 	loaded := doctorServiceCheck(deps, "node-service",
-		doctorServiceNames{label: doctorNodeServiceLabel, unit: doctorNodeServiceUnit, windowsTask: doctorNodeWindowsTask},
+		doctorServiceNames{label: doctorNodeServiceLabel, unit: doctorNodeServiceUnit, windowsTask: node.WindowsNodeTaskName(cfgPath)},
 		"aru node run --config "+cfgPath, "节点服务未加载（服务安装失败或被卸载）")
 	rep.Checks = append(rep.Checks, loaded)
 	rep.Checks = append(rep.Checks, checkNodeGateway(deps, cfg))

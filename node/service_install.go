@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
 )
 
 // 服务安装编排：join 写完 node.json 后调用 InstallNodeService，把「启动
@@ -58,6 +59,10 @@ type ServiceInstallOptions struct {
 	// 目标平台是 windows 时在安装入口取当前账户，取不到报错不回退（#249）。
 	// darwin/linux 流程不读。
 	User string
+	// SystemDir 是 windows 任务动作 conhost 的系统目录绝对路径来源（拼
+	// WindowsConhostPath，与节点父身份校验同源）；空用缺省 C:\Windows\System32。
+	// darwin/linux 流程不读。
+	SystemDir string
 	// Runner 是外部命令出口；nil 用 os/exec。
 	Runner CommandRunner
 	// Restart 表示配置文件已更新，定义不变时也必须重启运行中的服务以重读配置。
@@ -120,7 +125,7 @@ func (opts ServiceInstallOptions) homeDir() (string, error) {
 }
 
 func (opts ServiceInstallOptions) spec() ServiceSpec {
-	return ServiceSpec{ArUPath: opts.ArUPath, ConfigPath: opts.ConfigPath, DataDir: opts.DataDir, User: opts.User}
+	return ServiceSpec{ArUPath: opts.ArUPath, ConfigPath: opts.ConfigPath, DataDir: opts.DataDir, User: opts.User, SystemDir: opts.SystemDir}
 }
 
 // validateDataDirHost 校验数据目录（安装流程真正建目录、写文件的宿主落点）
@@ -210,6 +215,130 @@ func installResult(path string, existed bool) *ServiceInstallResult {
 	return &ServiceInstallResult{DefinitionPath: path, Status: status}
 }
 
+// windows 停旧截止：/End 后父退出经节点任务模式传导，锁等待给足余量；
+// 测试经注入的 waitLock 直接控制结果，不依赖真实时长。
+const joinStopDeadline = 30 * time.Second
+
+// windowsTaskQueryMissing 判别 schtasks 查询失败是否「任务不在册」：非零
+// 退出且输出含任务名（本地化错误消息里任务名原样出现；权限/RPC 故障不
+// 含）按不在册；否则按查询故障上抛。误判不在册无阴性风险：退出证明只
+// 依赖锁，不依赖查询结论（#303 设计文档线性格论证）。
+func windowsTaskQueryMissing(taskName string, err error) (bool, error) {
+	if err == nil {
+		return false, nil
+	}
+	if strings.Contains(err.Error(), taskName) {
+		return true, nil
+	}
+	return false, fmt.Errorf("query scheduled task %s: %w", taskName, err)
+}
+
+// queryWindowsTaskDefinition 读系统侧任务 XML：在册返回字节，不在册返回
+// (nil, nil)，查询故障上抛。
+func queryWindowsTaskDefinition(runner CommandRunner, taskName string) ([]byte, error) {
+	out, err := runner.Run("schtasks", "/Query", "/TN", taskName, "/XML")
+	missing, qerr := windowsTaskQueryMissing(taskName, err)
+	if qerr != nil {
+		return nil, qerr
+	}
+	if missing {
+		return nil, nil
+	}
+	return out, nil
+}
+
+// LegacyWindowsNodeTaskPresent 报告旧版固定任务名是否在册（旧安装的 join
+// 用固定名 aru-node 注册，动作经 cmd /c 重定向，退出无法证明——#303 根因）。
+// 这是「不碰旧安装」守卫：查询故障上抛不当不在册，调用方必须在任何副作用
+// 前先问它（PR1 只 fail loud 不迁移）。
+func LegacyWindowsNodeTaskPresent(runner CommandRunner) (bool, error) {
+	if runner == nil {
+		runner = execCommandRunner{}
+	}
+	_, err := runner.Run("schtasks", "/Query", "/TN", nodeServiceName, "/XML")
+	missing, qerr := windowsTaskQueryMissing(nodeServiceName, err)
+	if qerr != nil {
+		return false, qerr
+	}
+	return !missing, nil
+}
+
+// ErrLegacyWindowsNode 是 PR1 遇到旧版安装时的 fail-loud 哨兵错误：
+// 各入口（join/leave/install/uninstall/locator）用 errors.Is 判别并拒绝
+// 产生任何副作用（PR1 不迁移，PR2 开放安全迁移）。
+var ErrLegacyWindowsNode = errors.New("legacy-node-install-detected: scheduled task " + nodeServiceName +
+	" was installed by an older aru and its node cannot be stopped or proven exited by this build" +
+	"; remove that install manually (schtasks /End + /Delete, then remove its data dir), then re-run")
+
+// WindowsTaskOwnership 是派生任务的在册状态与归属核验结论。
+type WindowsTaskOwnership struct {
+	// Exists 表示派生任务在系统侧在册。
+	Exists bool
+	// Definition 是在册时的任务 XML 原始字节（schtasks /Query /XML 输出）。
+	Definition []byte
+}
+
+// VerifyWindowsTaskOwnership 查询 configPath 派生任务并核对动作 --config
+// 归属：不在册返回 Exists=false；在册且归属本安装返回 Exists=true；在册但
+// 定义坏或指向其他安装时返回错误——调用方不得对带错误的结果产生副作用
+// （不 /F 覆盖、不 /End、不 /Delete）。查询故障按不在册处理是结构性安全：
+// 停旧/卸载的退出证明依赖锁而非查询，漏 /End 的后果由锁等待抓出。
+func VerifyWindowsTaskOwnership(runner CommandRunner, configPath string) (*WindowsTaskOwnership, error) {
+	if runner == nil {
+		runner = execCommandRunner{}
+	}
+	taskName := WindowsNodeTaskName(configPath)
+	def, err := queryWindowsTaskDefinition(runner, taskName)
+	if err != nil {
+		return nil, err
+	}
+	if def == nil {
+		return &WindowsTaskOwnership{}, nil
+	}
+	got, perr := parseWindowsTaskConfigPath(def)
+	if perr != nil {
+		return nil, fmt.Errorf("scheduled task %s has an unreadable definition: %w", taskName, perr)
+	}
+	if !strings.EqualFold(normalizeWindowsConfigPath(got), normalizeWindowsConfigPath(configPath)) {
+		return nil, fmt.Errorf("scheduled task %s points at another install (config %q, want %q); refusing to touch it", taskName, got, configPath)
+	}
+	return &WindowsTaskOwnership{Exists: true, Definition: def}, nil
+}
+
+// StopWindowsNodeForJoin 在 join 写新凭据前停掉本安装旧节点并证明退出：
+// 固定名旧任务在册 → legacy fail loud；派生任务在册 → 归属核验后 /End；
+// 然后限时等待 node.lock 空闲。waitLock 为 nil 或等待超时都 fail loud，
+// 旧配置与令牌保持原样；任务停止但节点未退出的窗口由分钟触发自拉收敛，
+// 无副作用残留。
+func StopWindowsNodeForJoin(runner CommandRunner, configPath, dataDir string, waitLock func(dataDir string, deadline time.Time) error) error {
+	if runner == nil {
+		runner = execCommandRunner{}
+	}
+	legacy, err := LegacyWindowsNodeTaskPresent(runner)
+	if err != nil {
+		return err
+	}
+	if legacy {
+		return ErrLegacyWindowsNode
+	}
+	owns, err := VerifyWindowsTaskOwnership(runner, configPath)
+	if err != nil {
+		return err
+	}
+	if owns.Exists {
+		if _, err := runner.Run("schtasks", "/End", "/TN", WindowsNodeTaskName(configPath)); err != nil {
+			return fmt.Errorf("stop existing scheduled task: %w", err)
+		}
+	}
+	if waitLock == nil {
+		return fmt.Errorf("windows join requires a node.lock wait to prove the old node exited")
+	}
+	if err := waitLock(dataDir, time.Now().Add(joinStopDeadline)); err != nil {
+		return fmt.Errorf("node-still-running: %w", err)
+	}
+	return nil
+}
+
 // installNodeServiceDarwin 装 LaunchAgent：~/Library/LaunchAgents/ 下写
 // plist（0644），launchctl bootstrap gui/<uid> 拉起；替换时先 bootout 旧
 // 实例再 bootstrap。Aqua 会话探测在写盘之前——SSH 会话下不产生任何副作用。
@@ -283,13 +412,13 @@ func installNodeServiceDarwin(opts ServiceInstallOptions) (*ServiceInstallResult
 	return installResult(plistPath, existed), nil
 }
 
-// installNodeServiceWindows 装当前用户登录计划任务：任务 XML 写进数据目录，
-// 依次 schtasks /Create /F（建或覆盖定义）→ /End → /Run。End 无条件执行，
-// 不看定义文件是否存在：existed 只说明数据目录下有没有任务 XML，说明不了
-// 系统里有没有同名任务在跑——手工脚本 install-node.ps1 注册的同名任务就不
-// 写这个 XML，此时 IgnoreNew 会让 /Run 被忽略、旧动作一直跑旧代码。真机
-// 实测（#81）：End 会连同 cmd /c 的子进程一起结束，不留孤儿双实例；对
-// 「未运行」的任务返回 0，所以首装也无副作用。任何一步失败直接上抛，不重试。
+// installNodeServiceWindows 装当前用户登录计划任务（任务名按 config 路径
+// 派生，#303）。固定名旧任务在册 → legacy fail loud（不覆盖不停他安装）。
+// 归属核验通过后才写定义：派生任务不在册用 /Create（无 /F：首装不得覆盖
+// 任何同名任务，竞态由 schtasks 自身报错兑住）；在册且归属本安装才 /F
+// 覆盖自己的任务。调用方保证旧节点已停（join 经 StopWindowsNodeForJoin
+// 证明退出）；本函数不 /End——停旧与退出证明是 join 的前置责任，这里的
+// /Run 只启动新定义。任何一步失败直接上抛，不重试。
 func installNodeServiceWindows(opts ServiceInstallOptions) (*ServiceInstallResult, error) {
 	if opts.User == "" {
 		account, err := currentUser()
@@ -304,7 +433,16 @@ func installNodeServiceWindows(opts ServiceInstallOptions) (*ServiceInstallResul
 	if err := validateDataDirHost(opts.DataDir); err != nil {
 		return nil, err
 	}
-	xmlPath := filepath.Join(opts.DataDir, nodeServiceName+".task.xml")
+	runner := opts.runner()
+	legacy, err := LegacyWindowsNodeTaskPresent(runner)
+	if err != nil {
+		return nil, err
+	}
+	if legacy {
+		return nil, ErrLegacyWindowsNode
+	}
+	taskName := WindowsNodeTaskName(opts.ConfigPath)
+	xmlPath := filepath.Join(opts.DataDir, taskName+".task.xml")
 	def, err := WindowsTaskXML(opts.spec())
 	if err != nil {
 		return nil, err
@@ -315,20 +453,20 @@ func installNodeServiceWindows(opts ServiceInstallOptions) (*ServiceInstallResul
 	}
 	if unchanged {
 		if opts.Restart {
-			runner := opts.runner()
-			if _, err := runner.Run("schtasks", "/End", "/TN", nodeServiceName); err != nil {
-				return nil, fmt.Errorf("stop existing scheduled task before restart: %w", err)
-			}
-			if _, err := runner.Run("schtasks", "/Run", "/TN", nodeServiceName); err != nil {
+			if _, err := runner.Run("schtasks", "/Run", "/TN", taskName); err != nil {
 				return nil, fmt.Errorf("restart scheduled task: %w", err)
 			}
 		}
 		return &ServiceInstallResult{DefinitionPath: xmlPath, Status: ServiceUnchanged}, nil
 	}
+	owns, err := VerifyWindowsTaskOwnership(runner, opts.ConfigPath)
+	if err != nil {
+		return nil, err
+	}
 	if err := mkdirNodeLogs(opts.DataDir); err != nil {
 		return nil, err
 	}
-	temp, err := os.CreateTemp(opts.DataDir, nodeServiceName+".task-*.xml")
+	temp, err := os.CreateTemp(opts.DataDir, taskName+".task-*.xml")
 	if err != nil {
 		return nil, err
 	}
@@ -347,8 +485,13 @@ func installNodeServiceWindows(opts ServiceInstallOptions) (*ServiceInstallResul
 		}
 		return nil, err
 	}
-	runner := opts.runner()
-	if _, err := runner.Run("schtasks", "/Create", "/F", "/TN", nodeServiceName, "/XML", tempPath); err != nil {
+	createArgs := []string{"/Create"}
+	if owns.Exists {
+		// 归属核验已通过：只覆盖自己的派生任务。
+		createArgs = append(createArgs, "/F")
+	}
+	createArgs = append(createArgs, "/TN", taskName, "/XML", tempPath)
+	if _, err := runner.Run("schtasks", createArgs...); err != nil {
 		if removeErr := os.Remove(tempPath); removeErr != nil {
 			return nil, fmt.Errorf("create scheduled task: %w (remove temporary task definition: %v)", err, removeErr)
 		}
@@ -360,13 +503,7 @@ func installNodeServiceWindows(opts ServiceInstallOptions) (*ServiceInstallResul
 		}
 		return nil, fmt.Errorf("commit scheduled task definition: %w", err)
 	}
-	// End 无条件执行：existed 只看数据目录的 XML 文件，说明不了系统里有没有
-	// 同名任务在跑（手工脚本装过同名任务且不写这个 XML）；IgnoreNew 下不
-	// End，/Run 会被忽略，旧动作继续跑旧代码。End 对未运行任务返回 0。
-	if _, err := runner.Run("schtasks", "/End", "/TN", nodeServiceName); err != nil {
-		return nil, fmt.Errorf("stop existing scheduled task before start: %w", err)
-	}
-	if _, err := runner.Run("schtasks", "/Run", "/TN", nodeServiceName); err != nil {
+	if _, err := runner.Run("schtasks", "/Run", "/TN", taskName); err != nil {
 		return nil, fmt.Errorf("start scheduled task: %w", err)
 	}
 	return installResult(xmlPath, existed), nil
