@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -165,5 +167,165 @@ func TestResourceLostReportNeverBlocks(t *testing.T) {
 	case <-done:
 	case <-time.After(2 * time.Second):
 		t.Fatal("resource-lost report blocked; events must queue without blocking the producer")
+	}
+}
+
+func TestRunClassifiesWebsocketHandshakeAuthReject(t *testing.T) {
+	cases := []struct {
+		name     string
+		status   int
+		body     string
+		wantAuth bool
+	}{
+		{
+			name:     "401 unauthorized json",
+			status:   http.StatusUnauthorized,
+			body:     mustJSONError(t, proto.NewError(proto.UNAUTHORIZED, "revoked token")),
+			wantAuth: true,
+		},
+		{
+			name:   "bare 401",
+			status: http.StatusUnauthorized,
+		},
+		{
+			name:   "401 non-json",
+			status: http.StatusUnauthorized,
+			body:   "unauthorized",
+		},
+		{
+			name:   "401 other json",
+			status: http.StatusUnauthorized,
+			body:   mustJSONError(t, proto.NewError(proto.INTERNAL, "boom")),
+		},
+		{
+			name:   "500 unauthorized json",
+			status: http.StatusInternalServerError,
+			body:   mustJSONError(t, proto.NewError(proto.UNAUTHORIZED, "revoked token")),
+		},
+		{
+			name:   "401 truncated unauthorized prefix",
+			status: http.StatusUnauthorized,
+			body:   paddedAuthBody(t, 1024, "!"),
+		},
+		{
+			name:     "401 unauthorized json padded 1024",
+			status:   http.StatusUnauthorized,
+			body:     paddedAuthBody(t, 1024, ""),
+			wantAuth: true,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			hit := make(chan struct{}, 8)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/v1/node/ws" {
+					http.NotFound(w, r)
+					return
+				}
+				select {
+				case hit <- struct{}{}:
+				default:
+				}
+				if tc.body != "" {
+					w.Header().Set("Content-Type", "application/json")
+				}
+				w.WriteHeader(tc.status)
+				if tc.body != "" {
+					_, _ = w.Write([]byte(tc.body))
+				}
+			}))
+			t.Cleanup(srv.Close)
+			n, err := New(Config{GatewayURL: srv.URL, Token: "tok", Device: "d1"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			errCh := make(chan error, 1)
+			go func() { errCh <- n.Run(ctx) }()
+			if tc.wantAuth {
+				select {
+				case runErr := <-errCh:
+					if !proto.Is(runErr, proto.UNAUTHORIZED) {
+						t.Fatalf("Run err=%v want UNAUTHORIZED", runErr)
+					}
+				case <-time.After(2 * time.Second):
+					cancel()
+					t.Fatal("Run did not exit on UNAUTHORIZED handshake")
+				}
+				return
+			}
+			for i := 0; i < 2; i++ {
+				select {
+				case <-hit:
+				case runErr := <-errCh:
+					t.Fatalf("Run exited before two handshake attempts: %v", runErr)
+				case <-time.After(2 * time.Second):
+					t.Fatal("gateway did not see handshake attempts")
+				}
+			}
+			cancel()
+			select {
+			case runErr := <-errCh:
+				if proto.Is(runErr, proto.UNAUTHORIZED) {
+					t.Fatalf("non-contract handshake mapped to UNAUTHORIZED: %v", runErr)
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatal("Run did not return after cancel")
+			}
+		})
+	}
+}
+
+func TestRunNetworkDialErrorIsNotUnauthorized(t *testing.T) {
+	n, err := New(Config{GatewayURL: "http://127.0.0.1:1", Token: "tok", Device: "d1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	runErr := n.Run(ctx)
+	if proto.Is(runErr, proto.UNAUTHORIZED) {
+		t.Fatalf("network dial error mapped to UNAUTHORIZED: %v", runErr)
+	}
+}
+
+func mustJSONError(t *testing.T, pe *proto.Error) string {
+	t.Helper()
+	raw, err := json.Marshal(pe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(raw) + "\n"
+}
+
+func paddedAuthBody(t *testing.T, n int, extra string) string {
+	t.Helper()
+	s := mustJSONError(t, proto.NewError(proto.UNAUTHORIZED, "revoked token"))
+	if n < len(s) {
+		t.Fatal(n)
+	}
+	return s + strings.Repeat(" ", n-len(s)) + extra
+}
+
+func TestBareAndNonJSON401KeepDialErr(t *testing.T) {
+	for _, body := range []string{"", "unauthorized"} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(body))
+		}))
+		_, resp, err := websocket.Dial(context.Background(), "ws"+strings.TrimPrefix(srv.URL, "http"), nil)
+		srv.Close()
+		if err == nil || !strings.Contains(err.Error(), "got 401") || websocketAuthenticationRejected(resp, err) != err {
+			t.Fatalf("body=%q err=%v", body, err)
+		}
+	}
+}
+
+func TestHandshakeUnknownLengthAtCapKeepsDialErr(t *testing.T) {
+	d := errors.New("expected handshake response status code 101 but got 401")
+	r := &http.Response{StatusCode: http.StatusUnauthorized, Body: io.NopCloser(strings.NewReader(paddedAuthBody(t, 1024, ""))), ContentLength: -1}
+	if websocketAuthenticationRejected(r, d) != d {
+		t.Fatal("unknown-length cap must keep dialErr")
 	}
 }
