@@ -23,15 +23,20 @@ func main() {
 	os.Exit(run(os.Args[1:]))
 }
 
-// taskRunExitCode 把任务模式 Node.Run 的返回翻译成 (退出码, 可见错误)：
-// 等待异常（cause 非 nil）与复合错误（非单一纯 Canceled）非零可见；只有父
-// 正常退出且清理成功才 0。用精确相等而非 errors.Is（会吞复合错误）。
-func taskRunExitCode(runErr, cause error) (int, error) {
+// taskRunExitCode 只在真实任务 context 的正常父退出与纯 Canceled 同现时返回 0。
+func taskRunExitCode(ctx context.Context, runErr error) (int, error) {
+	cause := context.Cause(ctx)
+	if cause == context.Canceled && runErr == context.Canceled {
+		return 0, nil
+	}
+	if cause == context.Canceled {
+		return 1, runErr
+	}
+	if cause != nil && runErr != nil && runErr != context.Canceled {
+		return 1, errors.Join(cause, runErr)
+	}
 	if cause != nil {
 		return 1, cause
-	}
-	if runErr == context.Canceled {
-		return 0, nil
 	}
 	return 1, runErr
 }
@@ -331,6 +336,10 @@ func runNode(args []string) int {
 		if code := parseOrHelp(fs, "node run", extraHelpOps()[3].Summary, args[1:]); code >= 0 {
 			return code
 		}
+		if *taskRun && *config == "" {
+			fmt.Fprintln(os.Stderr, "--from-task requires --config")
+			return 2
+		}
 		nodeToken := resolveNodeToken(*token, os.Getenv("ARU_TOKEN"))
 		pin := *gatewayPin
 		if pin == "" {
@@ -411,7 +420,7 @@ func runNode(args []string) int {
 		if err := n.Run(runCtx); err != nil {
 			code, fail := 1, err
 			if *taskRun {
-				code, fail = taskRunExitCode(err, context.Cause(runCtx))
+				code, fail = taskRunExitCode(runCtx, err)
 			}
 			if code != 0 {
 				fmt.Fprintln(os.Stderr, fail.Error())

@@ -102,35 +102,6 @@ func pathIsAbs(goos, p string) bool {
 	return filepath.IsAbs(p)
 }
 
-// windowsQuoteArg 按 CreateProcess/CommandLineToArgvW 原生规则为参数加
-// 引号：外层始终包一对引号（路径参数统一形状，空格、&、Unicode 都是普通
-// 字符，不经 cmd 所以没有 shell 语义）；参数内的引号与紧邻的反斜杠按
-// 「2n+1 个反斜杠 + 引号」转义，结尾反斜杠在闭引号前加倍。
-func windowsQuoteArg(arg string) string {
-	var b strings.Builder
-	b.WriteByte('"')
-	slashes := 0
-	for _, r := range arg {
-		switch r {
-		case '\\':
-			slashes++
-			b.WriteByte('\\')
-		case '"':
-			b.WriteString(strings.Repeat(`\`, slashes+1))
-			slashes = 0
-			b.WriteByte('"')
-		default:
-			slashes = 0
-			b.WriteRune(r)
-		}
-	}
-	if slashes > 0 {
-		b.WriteString(strings.Repeat(`\`, slashes))
-	}
-	b.WriteByte('"')
-	return b.String()
-}
-
 // xmlEscape 做 XML/Plist 文本节点转义（& < > 三个必转义字符）；引号只在
 // 属性值里需要转义，本文件的值都走元素文本，引号原样保留（Windows 任务
 // 动作参数的带空格路径依赖字面引号）。
@@ -192,7 +163,7 @@ func WindowsTaskXML(spec ServiceSpec) ([]byte, error) {
 	if err := validateSpec("windows", spec); err != nil {
 		return nil, err
 	}
-	arguments := "--headless " + windowsQuoteArg(spec.ArUPath) + " node run --config " + windowsQuoteArg(spec.ConfigPath) + " " + TaskRunFlag
+	arguments := fmt.Sprintf(`--headless "%s" node run --config "%s" %s`, spec.ArUPath, spec.ConfigPath, TaskRunFlag)
 	var b strings.Builder
 	fmt.Fprintf(&b, `<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">

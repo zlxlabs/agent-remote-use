@@ -167,3 +167,35 @@ func TestResourceLostReportNeverBlocks(t *testing.T) {
 		t.Fatal("resource-lost report blocked; events must queue without blocking the producer")
 	}
 }
+
+// 父进程正常退出传入真实 cancel(nil) 后，清理成功只返回 context.Canceled；
+// 适配器清理失败必须与取消错误同时保留。
+func TestRunCancelAfterParentExit(t *testing.T) {
+	ctx, cancel := context.WithCancelCause(context.Background())
+	cancel(nil)
+	if cause := context.Cause(ctx); cause != context.Canceled {
+		t.Fatalf("cancel(nil) cause = %v, want context.Canceled", cause)
+	}
+	newNode := func(adapters map[string]Invoker) *Node {
+		n, err := New(Config{GatewayURL: "http://127.0.0.1:1", Token: "t", Device: "d", Adapters: adapters})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	if err := newNode(nil).Run(ctx); err != context.Canceled {
+		t.Fatalf("clean adapters: err = %v (%T), want exactly context.Canceled", err, err)
+	}
+	err := newNode(map[string]Invoker{"broken": brokenLifecycle{}}).Run(ctx)
+	if err == context.Canceled || !errors.Is(err, context.Canceled) || !errors.Is(err, errBrokenAdapterClose) {
+		t.Fatalf("failing adapter close: err = %v, want composite of Canceled and adapter close failure", err)
+	}
+}
+
+type brokenLifecycle struct{}
+
+var errBrokenAdapterClose = errors.New("adapter close failed")
+
+func (brokenLifecycle) Invoke(string, []byte) ([]byte, error) { return nil, errors.New("unused") }
+func (brokenLifecycle) Start() error                          { return nil }
+func (brokenLifecycle) Close() error                          { return errBrokenAdapterClose }

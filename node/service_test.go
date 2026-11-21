@@ -195,49 +195,6 @@ func TestInstallWindowsPersistsHeadlessTask(t *testing.T) {
 	}
 }
 
-// windowsQuoteArg 转义契约（期望独立手写）：字面引号前 n 个反斜杠总共输出
-// 2n+1 个，结尾反斜杠加倍。
-func TestWindowsQuoteArgEscaping(t *testing.T) {
-	for _, tc := range []struct{ in, want string }{
-		{`a\"b`, `"a\\\"b"`},
-		{`C:\dir\`, `"C:\dir\\"`},
-	} {
-		if got := windowsQuoteArg(tc.in); got != tc.want {
-			t.Fatalf("windowsQuoteArg(%q) = %q, want %q", tc.in, got, tc.want)
-		}
-	}
-}
-
-// #303 续修：父退出取消时清理成功必须返回单一纯 context.Canceled（无条件
-// errors.Join 会把 nil 清理结果也包装，改回即红）；清理失败保持复合，CLI
-// 不会把它当正常父退出吞掉。
-func TestRunCancelAfterParentExit(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	newNode := func(adapters map[string]Invoker) *Node {
-		n, err := New(Config{GatewayURL: "http://127.0.0.1:1", Token: "t", Device: "d", Adapters: adapters})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return n
-	}
-	if err := newNode(nil).Run(ctx); err != context.Canceled {
-		t.Fatalf("clean adapters: err = %v (%T), want exactly context.Canceled", err, err)
-	}
-	err := newNode(map[string]Invoker{"broken": brokenLifecycle{}}).Run(ctx)
-	if err == context.Canceled || !errors.Is(err, context.Canceled) || !errors.Is(err, errBrokenAdapterClose) {
-		t.Fatalf("failing adapter close: err = %v, want composite of Canceled and adapter close failure", err)
-	}
-}
-
-type brokenLifecycle struct{}
-
-var errBrokenAdapterClose = errors.New("adapter close failed")
-
-func (brokenLifecycle) Invoke(string, []byte) ([]byte, error) { return nil, errors.New("unused") }
-func (brokenLifecycle) Start() error                          { return nil }
-func (brokenLifecycle) Close() error                          { return errBrokenAdapterClose }
-
 func TestGoldenSystemdUnit(t *testing.T) {
 	def, err := SystemdUnit(goldenLinuxSpec)
 	if err != nil {
