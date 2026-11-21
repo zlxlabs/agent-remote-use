@@ -317,6 +317,19 @@ func encodeWindowsTaskText(text string) []byte {
 	return def
 }
 
+// 旧动作（base 的 cmd /c 形状，fixture 由基线生成器字节级产出）改新后必须
+// 仍能默认定位——只定位，不迁移不授权旧版卸载；fixture 丢失即红。
+func TestWindowsTaskLegacyFixtureStillLocatesConfig(t *testing.T) {
+	def, err := os.ReadFile(filepath.Join("testdata", "windows-task-xml-cmd-redir-utf16le.bin"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := parseWindowsTaskConfigPath(def)
+	if err != nil || got != goldenWindowsSpec.ConfigPath {
+		t.Fatalf("parse got=%q err=%v, want %q", got, err, goldenWindowsSpec.ConfigPath)
+	}
+}
+
 func TestWindowsTaskXMLByteEncoding(t *testing.T) {
 	t.Run("real schtasks fixture follows legacy task without config path", func(t *testing.T) {
 		fixture, err := os.ReadFile(filepath.Join("testdata", "schtasks-query-xml-ascii-utf16decl.bin"))
