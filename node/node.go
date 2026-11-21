@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -193,9 +194,8 @@ func (n *Node) Run(ctx context.Context) (runErr error) {
 			return err
 		}
 		err := n.session(ctx)
-		if proto.Is(err, proto.VERSION_MISMATCH) || proto.Is(err, proto.GATEWAY_PIN_MISMATCH) {
-			// 版本不匹配与 pin 不匹配同属配置性错误：重连无益，启动参数
-			// 改对之前直接退出，不进入重试循环。
+		if proto.Is(err, proto.VERSION_MISMATCH) || proto.Is(err, proto.GATEWAY_PIN_MISMATCH) || proto.Is(err, proto.UNAUTHORIZED) {
+			// 版本/pin 不匹配与真实网关认证拒绝：重连无益，直接退出。
 			return err
 		}
 		proto.Log("-", "-", n.cfg.Device, "session-ended-with-err session ended "+fmt.Sprint(err))
@@ -217,9 +217,9 @@ func (n *Node) session(ctx context.Context) error {
 	header.Set("Authorization", "Bearer "+n.cfg.Token)
 	// WebSocket 拨号复用 n.httpClient（pinned transport）；coder/websocket
 	// 的 dial 走 DialOptions.HTTPClient.Do，pin 校验对 wss 生效。
-	conn, _, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{HTTPHeader: header, HTTPClient: n.httpClient})
+	conn, resp, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{HTTPHeader: header, HTTPClient: n.httpClient})
 	if err != nil {
-		return err
+		return websocketAuthenticationRejected(resp, err)
 	}
 	conn.SetReadLimit(proto.MaxWSMessage)
 	defer conn.Close(websocket.StatusNormalClosure, "")
@@ -580,6 +580,26 @@ func readWS(ctx context.Context, conn *websocket.Conn, msg *proto.WSMessage) err
 		return proto.NewError(proto.BAD_REQUEST, "text websocket message required")
 	}
 	return json.Unmarshal(data, msg)
+}
+
+// websocketAuthenticationRejected 只把真实网关的 HTTP 401 + UNAUTHORIZED JSON
+// 提升为终止错误；裸 401、非 JSON、非 UNAUTHORIZED、网络/pin 错误保持原样。
+func websocketAuthenticationRejected(resp *http.Response, dialErr error) error {
+	if dialErr == nil || resp == nil || resp.Body == nil || resp.StatusCode != http.StatusUnauthorized {
+		return dialErr
+	}
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return err
+	}
+	var pe proto.Error
+	if err := json.Unmarshal(body, &pe); err != nil {
+		return err
+	}
+	if pe.Code != proto.UNAUTHORIZED {
+		return dialErr
+	}
+	return &pe
 }
 
 func toWS(httpURL, path string) (string, error) {

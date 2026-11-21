@@ -49,10 +49,12 @@ func TestE2EJoinLeaveRejectsLeaseAndRejoinDoesNotRestoreOldGrant(t *testing.T) {
 		"--token", nodeToken, "--device", "leave-e2e", "--data-dir", nodeDir, "--enable-echo")
 	nodeOut := startLoggedCmd(t, nd, "connected boot_id=")
 	defer func() {
-		if nd.ProcessState != nil {
+		if nodeOut.isReaped() {
 			return
 		}
-		killProc(t, nd)
+		if nd.Process != nil {
+			_ = syscall.Kill(-nd.Process.Pid, syscall.SIGKILL)
+		}
 	}()
 	waitStatusTLS(t, gwURL, admin, pin, "leave-e2e", "online")
 
@@ -80,6 +82,7 @@ func TestE2EJoinLeaveRejectsLeaseAndRejoinDoesNotRestoreOldGrant(t *testing.T) {
 	go func() { waited <- nd.Wait() }()
 	select {
 	case waitErr := <-waited:
+		nodeOut.markReaped()
 		out := nodeOut.flush()
 		if waitErr == nil {
 			t.Fatalf("original node process exited 0 after leave; want UNAUTHORIZED\n%s", out)
@@ -157,6 +160,19 @@ type loggedCmd struct {
 	scanned chan struct{}
 	mu      sync.Mutex
 	buf     bytes.Buffer
+	reaped  bool
+}
+
+func (l *loggedCmd) markReaped() {
+	l.mu.Lock()
+	l.reaped = true
+	l.mu.Unlock()
+}
+
+func (l *loggedCmd) isReaped() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.reaped
 }
 
 func (l *loggedCmd) snapshot() string {
@@ -206,10 +222,10 @@ func startLoggedCmd(t *testing.T, cmd *exec.Cmd, needle string) *loggedCmd {
 	}
 	t.Cleanup(func() {
 		_ = w.Close()
-		if cmd.ProcessState != nil || cmd.Process == nil {
+		if out.isReaped() || cmd.Process == nil {
 			return
 		}
-		killProc(t, cmd)
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 	})
 	select {
 	case <-found:
