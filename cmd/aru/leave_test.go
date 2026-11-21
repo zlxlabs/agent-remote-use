@@ -1,6 +1,9 @@
 package main
 
 import (
+	"encoding/binary"
+	"errors"
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
@@ -8,6 +11,8 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
+	"unicode/utf16"
 
 	"github.com/zlxlabs/agent-remote-use/node"
 	"github.com/zlxlabs/agent-remote-use/proto"
@@ -229,4 +234,221 @@ func TestLeaveConfigLocatorPropagatesInstalledDefinitionFailure(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "ExecStart") {
 		t.Fatalf("malformed service definition err=%v", err)
 	}
+}
+
+// leaveTestTaskRunner 模拟系统侧任务在册表：/Query 按任务名分流（不在册
+// 错误形状对齐真实 schtasks：非零退出且输出含任务名），/End /Delete 记录；
+// obsolete 使固定名 aru-node 在册（旧安装形状）。
+type leaveTestTaskRunner struct {
+	calls    [][]string
+	failAt   int // 1-based；命中后该次调用返回错误
+	obsolete bool
+	owned    []byte // 派生名在册时的任务定义（真实 producer 字节）
+	ownedSet bool
+}
+
+func (r *leaveTestTaskRunner) Run(name string, args ...string) ([]byte, error) {
+	r.calls = append(r.calls, append([]string{name}, args...))
+	if name == "schtasks" && len(args) >= 4 && args[0] == "/Query" {
+		switch {
+		case args[2] == "aru-node" && r.obsolete:
+			return []byte("legacy task definition"), nil
+		case r.ownedSet && args[2] != "aru-node":
+			return r.owned, nil
+		}
+		// 不在册错误必须含被查任务名（windowsTaskQueryMissing 的分态判据）。
+		return nil, fmt.Errorf("schtasks: exit status 1.\nERROR: The scheduled task \"%s\" does not exist.", args[2])
+	}
+	if r.failAt == len(r.calls) {
+		return nil, errors.New("schtasks: fake failure")
+	}
+	return nil, nil
+}
+
+func (r *leaveTestTaskRunner) saw(sub string) bool {
+	for _, c := range r.calls {
+		if strings.Contains(strings.Join(c, " "), sub) {
+			return true
+		}
+	}
+	return false
+}
+
+// Windows leave 编排（#303）：旧版固定名任务在册 → 副作用前 fail loud（连
+// 令牌封存都不发生）；正常路径 = 封存（node.token → .leaving）→ 远端吊销 →
+// /End → 限时持锁 → /Delete → 删副本/锁文件/.leaving/config。改坏顺序、
+// 吞错或先删材料后证明退出，本测试变红（failure-visibility: node-still-running）。
+func TestLeaveWindowsSealsTokenThenStopsProvesAndCleans(t *testing.T) {
+	if errNodeLockHeld == nil {
+		t.Fatal("lock sentinel must exist")
+	}
+	t.Run("legacy install refuses before any side effect", func(t *testing.T) {
+		dir := t.TempDir()
+		config, tokenPath := prepareLeaveConfig(t, dir, "secret-node-token")
+		runner := &leaveTestTaskRunner{obsolete: true}
+		remote := func(gateway, pin, token string) error {
+			t.Fatal("remote revoke must not run after legacy refusal")
+			return nil
+		}
+		deps := leaveDeps{goos: "windows", home: func() (string, error) { return dir, nil },
+			runner: runner, remove: remote, stopDeadline: time.Millisecond}
+		var stderr strings.Builder
+		if code := runLeaveWithDeps([]string{"--config", config}, deps, &strings.Builder{}, &stderr); code != 1 {
+			t.Fatalf("exit=%d stderr=%s", code, stderr.String())
+		}
+		if !strings.Contains(stderr.String(), "legacy-node-install-detected") {
+			t.Fatalf("stderr=%s, want legacy refusal", stderr.String())
+		}
+		for _, path := range []string{config, tokenPath} {
+			if _, err := os.Stat(path); err != nil {
+				t.Fatalf("material touched before refusal: %s: %v", path, err)
+			}
+		}
+		if _, err := os.Stat(tokenPath + node.NodeTokenLeavingSuffix); !os.IsNotExist(err) {
+			t.Fatalf("token sealed before refusal: %v", err)
+		}
+	})
+	t.Run("seals token, stops task, waits lock, then cleans", func(t *testing.T) {
+		dir := t.TempDir()
+		config, tokenPath := prepareLeaveConfig(t, dir, "secret-node-token")
+		// Windows 生成器校验盘符路径，测试宿主（Linux）的 config 不是盘符
+		// 形状；按生成器同款编码（UTF-16LE+BOM）手工构造在册定义，动作
+		// --config 必须指向本安装（归属核验会比对）。
+		ownedDef := utf16TaskForTest(config)
+		runner := &leaveTestTaskRunner{owned: ownedDef, ownedSet: true}
+		// 数据目录任务副本在册（join 写入）：持锁删除的判据。
+		if err := os.WriteFile(filepath.Join(dir, windowsLeaveTaskName(config)+".task.xml"), ownedDef, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		lockAcquires := 0
+		restore := acquireNodeLockWait
+		acquireNodeLockWait = func(dataDir string, deadline time.Time) (func() error, error) {
+			lockAcquires++
+			return func() error { return nil }, nil
+		}
+		t.Cleanup(func() { acquireNodeLockWait = restore })
+		remoteSeesSealed := false
+		deps := leaveDeps{goos: "windows", home: func() (string, error) { return dir, nil },
+			runner: runner,
+			remove: func(gateway, pin, token string) error {
+				if token != "secret-node-token" {
+					t.Fatalf("revoke token=%q, want the pre-seal value", token)
+				}
+				if _, err := os.Stat(tokenPath + node.NodeTokenLeavingSuffix); err != nil {
+					t.Fatalf("remote revoke ran before sealing: %v", err)
+				}
+				remoteSeesSealed = true
+				return nil
+			},
+			stopDeadline: time.Millisecond}
+		var stdout, stderr strings.Builder
+		if code := runLeaveWithDeps([]string{"--config", config}, deps, &stdout, &stderr); code != 0 {
+			t.Fatalf("exit=%d stderr=%s", code, stderr.String())
+		}
+		if !remoteSeesSealed || lockAcquires != 1 {
+			t.Fatalf("remoteSeesSealed=%v lockAcquires=%d", remoteSeesSealed, lockAcquires)
+		}
+		for _, want := range []string{
+			"/End /TN " + windowsLeaveTaskName(config),
+			"/Delete /F /TN " + windowsLeaveTaskName(config),
+		} {
+			if !runner.saw(want) {
+				t.Fatalf("missing %q in %v", want, runner.calls)
+			}
+		}
+		for _, path := range []string{
+			config,
+			tokenPath + node.NodeTokenLeavingSuffix,
+			filepath.Join(filepath.Dir(config), nodeLockFilename),
+			filepath.Join(filepath.Dir(config), windowsLeaveTaskName(config)+".task.xml"),
+		} {
+			if _, err := os.Stat(path); !os.IsNotExist(err) {
+				t.Fatalf("material remains after leave: %s: %v", path, err)
+			}
+		}
+	})
+	t.Run("lock timeout keeps materials and reports node-still-running", func(t *testing.T) {
+		dir := t.TempDir()
+		config, tokenPath := prepareLeaveConfig(t, dir, "secret-node-token")
+		runner := &leaveTestTaskRunner{}
+		restore := acquireNodeLockWait
+		acquireNodeLockWait = func(dataDir string, deadline time.Time) (func() error, error) {
+			return nil, errNodeLockHeld
+		}
+		t.Cleanup(func() { acquireNodeLockWait = restore })
+		deps := leaveDeps{goos: "windows", home: func() (string, error) { return dir, nil },
+			runner: runner, remove: func(string, string, string) error { return nil },
+			stopDeadline: time.Millisecond}
+		var stderr strings.Builder
+		if code := runLeaveWithDeps([]string{"--config", config}, deps, &strings.Builder{}, &stderr); code != 1 {
+			t.Fatalf("exit=%d stderr=%s", code, stderr.String())
+		}
+		if !strings.Contains(stderr.String(), "node-still-running") {
+			t.Fatalf("stderr=%s, want node-still-running", stderr.String())
+		}
+		for _, path := range []string{config, tokenPath + node.NodeTokenLeavingSuffix} {
+			if _, err := os.Stat(path); err != nil {
+				t.Fatalf("recovery material lost after timeout: %s: %v", path, err)
+			}
+		}
+	})
+	t.Run("rerun after interrupted leave reads sealed token", func(t *testing.T) {
+		dir := t.TempDir()
+		config, tokenPath := prepareLeaveConfig(t, dir, "secret-node-token")
+		if err := os.Rename(tokenPath, tokenPath+node.NodeTokenLeavingSuffix); err != nil {
+			t.Fatal(err)
+		}
+		runner := &leaveTestTaskRunner{}
+		restore := acquireNodeLockWait
+		acquireNodeLockWait = func(dataDir string, deadline time.Time) (func() error, error) {
+			return func() error { return nil }, nil
+		}
+		t.Cleanup(func() { acquireNodeLockWait = restore })
+		deps := leaveDeps{goos: "windows", home: func() (string, error) { return dir, nil },
+			runner: runner,
+			remove: func(gateway, pin, token string) error {
+				if token != "secret-node-token" {
+					t.Fatalf("rerun revoke token=%q, want the sealed value", token)
+				}
+				return nil
+			},
+			stopDeadline: time.Millisecond}
+		var stdout, stderr strings.Builder
+		if code := runLeaveWithDeps([]string{"--config", config}, deps, &stdout, &stderr); code != 0 {
+			t.Fatalf("exit=%d stderr=%s", code, stderr.String())
+		}
+	})
+}
+
+// windowsLeaveTaskName 用 node 包的同一派生函数算测试期望，防两处漂移。
+func windowsLeaveTaskName(config string) string { return node.WindowsNodeTaskName(config) }
+
+// utf16TaskForTest 构造动作 --config 指向任意路径的合法任务定义
+// （UTF-16LE+BOM，与 WindowsTaskXML 输出同编码），供归属核验解析。
+func utf16TaskForTest(config string) []byte {
+	arguments := fmt.Sprintf(`--headless "C:\Windows\System32\conhost.exe" "C:\Program Files\aru\aru.exe" node run --config "%s" %s`,
+		config, node.TaskRunFlag)
+	xml := fmt.Sprintf(`<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <Actions Context="Author">
+    <Exec>
+      <Command>C:\Windows\System32\conhost.exe</Command>
+      <Arguments>%s</Arguments>
+    </Exec>
+  </Actions>
+</Task>
+`, xmlEscapeText(arguments))
+	units := utf16.Encode([]rune(xml))
+	def := make([]byte, 2+2*len(units))
+	def[0], def[1] = 0xff, 0xfe
+	for i, unit := range units {
+		binary.LittleEndian.PutUint16(def[2+2*i:], unit)
+	}
+	return def
+}
+
+// xmlEscapeText 是 XML 元素文本的最小转义（& < >），与 node 包生成器同规则。
+func xmlEscapeText(s string) string {
+	r := strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;")
+	return r.Replace(s)
 }

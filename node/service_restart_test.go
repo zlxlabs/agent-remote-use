@@ -33,7 +33,7 @@ func unchangedServiceRestartFixture(t *testing.T, goos string) (ServiceInstallOp
 		definitionPath = filepath.Join(home, "Library", "LaunchAgents", nodeServiceLabel+".plist")
 		definition, err = LaunchAgentPlist(spec)
 	case "windows":
-		definitionPath = filepath.Join(dir, nodeServiceName+".task.xml")
+		definitionPath = filepath.Join(dir, goldenWindowsTaskName+".task.xml")
 		definition, err = WindowsTaskXML(spec)
 	default:
 		definitionPath = filepath.Join(home, ".config", "systemd", "user", nodeServiceName+".service")
@@ -83,15 +83,15 @@ func TestInstallUnchangedRestartRunsPlatformPrimitive(t *testing.T) {
 	}{
 		{"darwin", "darwin", [][]string{{"launchctl", "kickstart", "-k", "gui/501/" + nodeServiceLabel}}},
 		{"windows", "windows", [][]string{
-			{"schtasks", "/End", "/TN", nodeServiceName},
-			{"schtasks", "/Run", "/TN", nodeServiceName},
+			{"schtasks", "/Query", "/TN", nodeServiceName, "/XML"},
+			{"schtasks", "/Run", "/TN", goldenWindowsTaskName},
 		}},
 		{"linux", "linux", [][]string{{"systemctl", "--user", "restart", nodeServiceName + ".service"}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			opts, definitionPath, definition := unchangedServiceRestartFixture(t, tc.goos)
 			fixedMTime := time.Date(2000, time.January, 2, 3, 4, 5, 0, time.UTC)
-			runner := &recordingRunner{}
+			runner := &windowsXMLRunner{}
 			opts.Runner = runner
 			opts.Restart = true
 			res, err := InstallNodeService(opts)
@@ -101,7 +101,7 @@ func TestInstallUnchangedRestartRunsPlatformPrimitive(t *testing.T) {
 			if res.Status != ServiceUnchanged || res.DefinitionPath != definitionPath {
 				t.Fatalf("result = %+v, want unchanged definition at %s", res, definitionPath)
 			}
-			assertCalls(t, runner, tc.wantCalls)
+			assertCalls(t, &runner.recordingRunner, tc.wantCalls)
 			assertDefinitionUnwritten(t, definitionPath, definition, fixedMTime)
 		})
 	}
@@ -116,7 +116,6 @@ func TestInstallUnchangedRestartFailureFailsFast(t *testing.T) {
 		wantCallCount int
 	}{
 		{"darwin kickstart", "darwin", 1, 1},
-		{"windows end", "windows", 1, 1},
 		{"windows run", "windows", 2, 2},
 		{"linux restart", "linux", 1, 1},
 	} {

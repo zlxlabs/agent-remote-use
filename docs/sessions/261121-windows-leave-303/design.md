@@ -1,0 +1,195 @@
+# #303 PR1：Windows 节点生命周期、准入与退出证明
+
+- 卡：#303 PR1（windows-node-lifetime-lock）
+- Base：80b1371625609bff83a6c086ca67cebdc55dbda5
+- 状态：implementing
+
+## 目标
+
+新版 Windows `aru join` / 重新 join / `aru leave` 形成同一条可证明的生命周期：
+
+1. 计划任务动作直启 `conhost --headless <aru> node run --config <cfg> --from-task`，
+   调度器跟踪到 conhost → aru 真实父子链；`/End` 传导到节点进程（移植 #304）。
+2. 节点启动准入：先取得本数据目录 `node.lock` 独占锁并终身持有，再检查令牌
+   封存状态；迟到启动（分钟触发、手工 `/Run`）要么被锁拒绝、要么被封存的令牌拒绝，
+   无法联网。
+3. `leave` 只有在本安装节点真正退出（限时取得锁）且不会迟到重启（先封存令牌、
+   后删派生任务）后才能成功；任何查询/权限/等待/超时错误 fail loud 并保留恢复材料。
+4. 旧版安装（固定任务名 `aru-node`）在副作用前 fail loud，PR1 不迁移（PR2 做迁移）。
+
+## 非目标
+
+- 不自动清理旧 `cmd /c` / 手工 PowerShell 安装的孤儿，不改旧进程强杀逻辑。
+- 不改 Linux/macOS 行为；不改网关协议、适配器动作、公开 API、发布流程。
+- 不引入随机 install ID、PID 登记状态机、任务 XML 授权记录、后台协调进程。
+- 旧版自动迁移属于 PR2；#303 在本卡完成后保持开放。
+
+## 三问（分区/删除/约定）
+
+- **分区**：节点准入（cmd/aru `node run`）、任务生命周期编排（node 包
+  service_install/service_uninstall，经注入的锁原语）、锁实现（cmd/aru，
+  Windows 专属文件）三层。锁实现放 cmd/aru 因为它的三个消费者（run 准入、
+  leave 等待、join 注入）都在 CLI 层；node 包只依赖注入接口，Windows 专属
+  代码不进 node 包（Linux CI 无法编译测试 windows 标签文件，node 包的服务
+  编排测试必须全平台可跑）。
+- **删除**：删除固定任务名 `aru-node` 的盲用（install /Create /F、/End、/Run、
+  uninstall、locate、doctor 全部改派生名）；删除 install windows 分支的
+  无条件 `/End`（停旧挪到 join 写新配置前，由「停旧并证明退出」原语承担）；
+  `NodeLogPaths` 已由 #304 导出，本卡沿用。
+- **约定**：令牌封存文件名固定 `node.token.leaving`（= `cfg.TokenFile` +
+  `.leaving`，TokenFile 自定义路径时跟随）；准入拒绝条件是「封存文件存在即拒」，
+  不区分 node.token 是否存在；等待锁的截止时长 `leaveStopDeadline = 30s`
+  （真机 PT1M 边界内留两倍余量），测试经注入时钟压缩。
+
+## 选定方案
+
+### 1. 派生任务名 `WindowsNodeTaskName(configPath)`
+
+`aru-node-<sha256(规范化路径)前 16 hex>`。规范化是纯字符串、跨平台确定：
+`/`→`\`、去重复前导反斜杠（保留 UNC `\\` 前缀）、丢弃空段与 `.` 段、`..`
+弹栈、整体 `ToLower`。抗大小写/分隔符/`.`/尾斜杠歧义；已知向量：
+
+```
+C:\Users\alice\AppData\Local\aru\node\node.json → aru-node-ea7428d7f0c98103
+\\srv\share\aru\node\node.json                  → aru-node-46a9748674569997
+```
+
+已知不消歧（记录）：8.3 短名（`PROGRA~1`）与 `\\?\` 前缀。join 写盘的
+config 路径是 join 收到的 dataDir 的 Join 产物，leave 经 locator 从任务
+XML 反解同源路径，派生天然一致；手工输入不同写法靠规范化兜底。
+
+### 2. `node.lock`：单实例与退出证明
+
+- 文件：`<dataDir>/node.lock`（0600）。节点在**读配置/令牌与任何网络动作之前**
+  对 0..0 字节区间取 `LockFileEx` 独占 + `LOCKFILE_FAIL_IMMEDIATELY`，句柄
+  终身持有（进程退出内核释放；句柄不可继承，真机矩阵第 5 项验证子进程不继承）。
+- 锁被占：`node-admission-denied: lock held by another node process`，退出码 1。
+- join/leave 用同一文件做限时等待探针（可注入时钟轮询重试）：拿到即证明
+  所有持锁节点已退出；leave 拿到后**持锁**完成 `/Delete` 与任务副本删除，
+  再释放。
+- 查询/加锁的系统调用失败（非占用类错误）与「锁被占」分态：前者 fail loud
+  原样上抛，不当作「无节点」。
+
+### 3. 令牌封存准入
+
+- `leave` 在任何副作用前把 `node.token` 改名 `node.token.leaving`（覆盖已有）；
+  节点准入在读令牌前检查：封存文件存在 → `node-admission-denied: admission
+  token revoked (node.token.leaving present)`，不上线不联网。
+- join 不封存：停旧并证明退出后先删旧 `node.token` 再写新配置，迟到实例读
+  不到令牌即拒绝（`node-admission-denied: admission token missing`）。
+- 重跑：leave 中断后 `node.token` 已封存，重跑读 `.leaving` 的令牌做远端
+  吊销后继续；join 遇到残留 `.leaving` fail loud（上次 leave 未完成）。
+
+### 4. leave 顺序（Windows；darwin/linux 路径不变）
+
+1. 定位 config（显式 `--config`，或 locator 按默认数据目录 config 派生任务名
+   查询）；固定任务名 `aru-node` 存在 → `legacy-node-install-detected` fail loud
+   （副作用前）。
+2. 读 config；读令牌（`node.token` 优先，`.leaving` 兜底）。
+3. 查派生任务：存在 → 核对动作 `--config` 归属（不匹配 = 他安装，fail loud）。
+4. 封存令牌（改名）。
+5. 远端吊销（现有顺序与语义不变：UNAUTHORIZED 容忍、网关不可达容忍）。
+6. `/End`（任务存在才发）；等待/权限/查询失败 fail loud，材料保留。
+7. 限时拿锁；超时 → `node-still-running` fail loud，任务与材料保留。
+8. 持锁 `/Delete` 派生任务 + 删任务 XML 副本；释放锁；删 `node.lock`、
+   `.leaving`、config。rc0 要求以上全部成功。
+
+同目录手工节点（`--config` 手工模式也拿锁）：任务可缺席但锁等不到 →
+第 7 步 fail loud，材料保留；其他数据目录手工节点不受影响。
+
+### 5. join 顺序（Windows）
+
+1. `redeem` 成功后、写新配置前：停旧并证明退出（与 leave 共用原语）：
+   固定名旧任务存在 → fail loud；派生任务存在 → 归属核验 → `/End`；
+   限时拿锁（超时 fail loud，含手工节点占锁场景——明确失败不双开）；释放锁。
+2. 删旧 `node.token`（迟到实例读不到令牌即拒绝）。
+3. `WriteNodeConfig`（新令牌覆盖）。
+4. install（归属核验：派生任务不存在 → `/Create` 不带 `/F`，首装竞态由
+   schtasks 自身报错兜住；存在且归属匹配 → `/Create /F` 只覆盖自己的任务）；
+   `/Run`。install 不再 `/End`（停旧责任已在第 1 步）。
+- 窗口B（写新令牌后、`/Run` 前的分钟触发实例）读到的已是新令牌+新动作，
+  语义等价新节点，与 `/Run` 实例争锁后收敛为单实例；设计接受并记录。
+- darwin/linux 不走第 1/2 步，行为不变。
+
+### 6. conhost 绝对路径（修复 #304 顾问发现）
+
+任务动作 `Command` 写系统目录绝对 conhost（`ServiceSpec.SystemDir`，缺省
+`C:\Windows\System32`，join 在 Windows 上经 `%SystemRoot%` 填充），与节点
+父身份校验比较的路径同源。父校验本身沿用 #304：`os.Getppid` → 受限句柄 →
+映像 == 系统目录 conhost、创建时间更早、同会话，否则
+`task-parent-unavailable` 拒绝上线。
+
+### 7. 定位（locator）与 doctor
+
+- `ServiceLocator` 增加 `WindowsConfigPath`（派生源）：显式 config 场景由
+  调用方传入；无显式 config 时按默认数据目录 config 派生。**限制**：自定义
+  data-dir 安装且无 `--config` 的 leave/doctor 无法自动发现（不再全局枚举
+  schtasks），错误信息引导补 `--config`；PR2 迁移时再评估枚举。
+- doctor 的 Windows 服务检查改用派生名，另把固定名任务存在列为显式 fail 项
+  （提示 PR1 不迁移）。
+
+## 已否决方案
+
+- 日志占用退出证明 / Enabled、State、空实例判干净：已证不成立（主脑预取）。
+- 按进程名全局强杀：伤及他安装与手工节点。
+- 随机 install ID / PID 登记状态机 / 任务 XML 授权记录：卡面禁用。
+- join 后按 PID/句柄校验新节点代次：需要任务句柄 API，超出最小方案；
+  窗口B 收敛语义已满足轴表。
+- join 版封存文件（`.leaving` 复用）：与「准入见封存即拒」冲突，需引入
+  例外规则；改为「删旧 token 挡迟到」，无例外。
+- locator 全局枚举 `schtasks /Query /FO CSV`：输出编码随系统代码页漂移、
+  CSV 解析脆；PR1 用派生名直查 + 显式 --config 兜底。
+- PR1 顺带迁移旧安装：与 PR2 拆分是卡面决策。
+
+## 共享资源清单
+
+| 资源 | 写入方 | 读取方 | 守卫（谁挡谁） | 代码位置 |
+|---|---|---|---|---|
+| `node.lock` | 任何拿锁者（0字节锁区间；文件由首个拿锁者创建 0600） | join/leave 等待探针、节点准入 | LockFileEx 独占+即时失败；占用→`node-admission-denied`，系统错误→fail loud | `cmd/aru/node_lock_windows.go`、`cmd/aru/node_lock_other.go`；消费：`cmd/aru/main.go`（run 准入）、`node/service_install.go`/`node/service_uninstall.go`（注入） |
+| `node.token` | join `WriteNodeConfig`（node/config_file.go）；leave 只改名不删内容；join 停旧后删旧文件 | 节点准入（读令牌前查封存）、leave（吊销凭据） | leave：`.leaving` 存在即拒准入；join：token 缺失即拒准入 | `cmd/aru/leave.go`（封存）、`cmd/aru/main.go`（准入）、`node/join.go`（删旧） |
+| `node.token.leaving` | leave 副作用前改名产生；leave 持锁清理阶段删除 | 节点准入（存在即拒）；leave 重跑读令牌兜底 | 与 node.token 同规则；删除只在持锁后 | `cmd/aru/leave.go`、`cmd/aru/main.go` |
+| 派生任务名 `aru-node-<16hex>` | 纯函数，无状态 | install/uninstall/locate/leave/join/doctor/节点（不用） | 归属核验：任务动作 `--config` 必须 == 派生源，否则 fail loud；固定名 `aru-node` 存在 → `legacy-node-install-detected` | `node/service.go`（WindowsNodeTaskName）、各消费点 |
+| 任务定义副本 `<taskName>.task.xml`（数据目录） | install 原子写（temp+rename） | uninstall/leave 删除前判存在；定位不再读它（读系统侧） | 定义内容不同才重写；首装无 `/F` | `node/service_install.go`、`node/service_uninstall.go` |
+| 系统计划任务（注册表侧） | install `/Create`(/F)；leave/uninstall `/Delete`；stop 原语 `/End` | locate `schtasks /Query /TN <name> /XML`；doctor | `/F` 只在归属核验通过后；`/End`/`/Delete` 只对派生名 | `node/service_install.go`、`node/service_uninstall.go`、`node/service_locate.go` |
+
+## 线性格论证
+
+1. 任一时刻同一 config 路径至多一个节点进程持锁：锁独占 + 准入先于一切
+   网络/配置读取 ⇒ 双实例不可能（除非进程强杀后内核释放，由下一准入收敛）。
+2. leave rc0 ⇒ 探测/`/End`/等锁/删除全部成功 ⇒ 封存已生效且任务已删除 ⇒
+   任何迟到 `/Run`/分钟触发要么无任务可拉、要么实例被封存拒绝 ⇒ 不会产生
+   联网节点（真机矩阵 1/2 验证，至少 3 轮分钟边界）。
+3. join 替换 ⇒ 旧节点退出（锁证明）先于新凭据落盘 ⇒ 旧代读不到新凭据；
+   写新凭据后拉起的实例读新凭据 ⇒ 语义新代；最终单实例持锁。
+4. 旧形状（固定名任务）在任何副作用前被固定名查询发现 ⇒ fail loud，
+   无 `/End`、无 `/Delete`、无材料改动（测试锁定零副作用）。
+5. 查询/权限/等待失败与「任务不存在/已退出」严格分态 ⇒ 阴性证明只来自
+   阳性证据（拿到锁、确认 WAIT_OBJECT_0），任何一类错误不得当成功。
+
+## 「代码在哪、哪个测试锁死」（最终实现落点）
+
+| 不变式 | 代码 | 锁死测试 |
+|---|---|---|
+| 任务动作直启+系统目录绝对 conhost（与父校验同源） | node/service.go WindowsTaskXML/WindowsConhostPath | node/service_test.go TestGoldenWindowsTaskXML + TestInstallWindowsPersistsHeadlessTask |
+| 派生名已知向量+歧义折叠 | node/service.go WindowsNodeTaskName/normalizeWindowsConfigPath | node/service_test.go TestWindowsNodeTaskNameKnownVectors |
+| 查询分态：错误含任务名=不在册；否则 fail loud | node/service_install.go windowsTaskQueryMissing | node/service_locate_test.go windows query failure fails loud + fake 形状约束（全部 schtasks fake 的错误都含任务名） |
+| 锁先于读配置/令牌与网络；终身持有 | cmd/aru/main.go runNode（acquireNodeLock 后 _ = releaseLock） | cmd/aru/node_lock_test.go（准入文案与顺序契约）+ 真机矩阵 5（锁不可继承） |
+| 锁被占/令牌封存分态拒绝（node-admission-denied） | cmd/aru/node_lock.go checkTokenSeal/admissionDenial | cmd/aru/node_lock_test.go TestNodeRunAdmissionTokenSeal |
+| leave 顺序：legacy 守卫→封存→吊销→/End→限时持锁→持锁删除 | cmd/aru/leave.go + node/service_uninstall.go uninstallNodeServiceWindows | cmd/aru/leave_test.go TestLeaveWindows*（含 rerun 读封存令牌） |
+| leave 超时 fail loud 保留材料（node-still-running） | node/service_uninstall.go | cmd/aru/leave_test.go lock timeout 子测试 + node/service_uninstall_test.go TestUninstallWindowsLockTimeoutFailsLoudKeepingMaterials |
+| 卸载持锁才 /Delete；副本判据；查询故障停阶段 fail loud | node/service_uninstall.go | node/service_uninstall_test.go TestUninstallWindows* |
+| join 停旧证明退出后删旧 token；失败保留旧材料 | node/join.go + node/service_install.go StopWindowsNodeForJoin | node/join_test.go TestJoinWindows* |
+| 首装无 /F；他安装任务不覆盖；固定名 fail loud；install 无 /End | node/service_install.go installNodeServiceWindows | node/service_install_test.go TestInstallWindowsCreateThenRun + TestInstallWindowsRejectsForeignAndLegacyTasks |
+| locator 派生名查询+旧形状 fail loud | node/service_locate.go | node/service_locate_test.go（windows task query/absent/failure/legacy 四子测试） |
+| doctor 派生名与 legacy 检查项 | cmd/aru/doctor.go runNodeChecks | cmd/aru/doctor_test.go TestDoctorNodeServiceCheckArgvPerPlatform |
+| 父身份校验/退出码 | cmd/aru/node_task_windows.go（移植 #304） | cmd/aru/node_task_test.go（非 Windows 可测部分） |
+| 旧 fixture 识别为 legacy（真机录制字节） | testdata/schtasks-query-xml-ascii-utf16decl.bin | node/service_locate_test.go real schtasks fixture 子测试 |
+| 真机矩阵 | 隔离 Win10 19044 VM | 仓外证据 /home/zlx/.local/state/aru-303-std-vm/pr1-windows-lifetime/ |
+
+## 验收对照
+
+- Accept-Check 三条命令（git diff --check、窄测试、card_scope_check）。
+- E2E-Assertion 与真机矩阵 1–6 见卡面；证据 SHA 绑定最终候选提交。
+- 失败可见性：`node-still-running`（leave_test.go）、`task-parent-unavailable`
+  （node_task_test.go）、`node-admission-denied`（node_lock_test.go /
+  node_task_test.go）。

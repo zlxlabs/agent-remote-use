@@ -68,6 +68,16 @@ type JoinOptions struct {
 	// InstallNodeService；nil 时 Join 直接调 InstallNodeService。安装失败时
 	// node.json 已写盘，Join 把它连同错误一起上抛（result 非空）。
 	InstallService func(ServiceInstallOptions) (*ServiceInstallResult, error)
+	// Runner 是 Windows 停旧流程（StopWindowsNodeForJoin）的 schtasks 出口；
+	// nil 用 os/exec。仅 windows 安装流程读。
+	Runner CommandRunner
+	// WaitNodeLockRelease 等待 <dataDir>/node.lock 空闲（限时拿锁即放，证明
+	// 没有节点存活）；仅 windows 安装流程读，nil 时停旧流程 fail loud——退出
+	// 证明不可跳过。cmd/aru 注入真实锁实现，测试注入可控 fake。
+	WaitNodeLockRelease func(dataDir string, deadline time.Time) error
+	// SystemDir 是 windows 任务动作 conhost 的系统目录绝对路径来源（空时
+	// Join 用缺省 C:\Windows\System32）；仅 windows 安装流程读。
+	SystemDir string
 	// SelfCheckDeps 覆盖兑换前平台自检的外部依赖（测试注入点）；nil 按
 	// 真实运行时构造（GOOS/GOARCH 取 runtime，会话走 currentSessionState）。
 	SelfCheckDeps *joinSelfCheckDeps
@@ -99,6 +109,7 @@ func Join(opts JoinOptions) (*JoinResult, error) {
 		opts.Platform = runtime.GOOS
 	}
 	existingPath := ""
+	existingTokenFile := ""
 	if !opts.EnvPathSet {
 		raw, readErr := os.ReadFile(filepath.Join(opts.DataDir, NodeConfigFilename))
 		if readErr != nil && !os.IsNotExist(readErr) {
@@ -106,12 +117,14 @@ func Join(opts JoinOptions) (*JoinResult, error) {
 		}
 		if readErr == nil {
 			var existing struct {
-				Path string `json:"path"`
+				Path      string `json:"path"`
+				TokenFile string `json:"token_file"`
 			}
 			if err := json.Unmarshal(raw, &existing); err != nil {
 				return nil, fmt.Errorf("existing node config is not valid json: %v", err)
 			}
 			existingPath = existing.Path
+			existingTokenFile = existing.TokenFile
 		}
 	}
 	envPath, envPathSource, err := resolveNodeEnvPath(opts.Platform, opts.EnvPath, opts.EnvPathSet, existingPath, os.Getenv("PATH"))
@@ -178,6 +191,21 @@ func Join(opts JoinOptions) (*JoinResult, error) {
 	if err != nil {
 		return nil, err
 	}
+	configPath := filepath.Join(opts.DataDir, NodeConfigFilename)
+	// Windows 重 join 在写新凭据前停掉本安装旧节点并证明退出（锁空闲）：
+	// 旧代因此读不到新凭据；随后删旧令牌，迟到实例读不到令牌即被准入拒绝。
+	// 停旧失败 fail loud，旧配置与令牌保持原样（分钟触发自拉，无副作用残留）。
+	// darwin/linux 与 --no-service 不走这段，行为不变。
+	if opts.Platform == "windows" && !opts.NoService {
+		if err := StopWindowsNodeForJoin(opts.Runner, configPath, opts.DataDir, opts.WaitNodeLockRelease); err != nil {
+			return nil, err
+		}
+		if existingTokenFile != "" {
+			if err := os.Remove(existingTokenFile); err != nil && !os.IsNotExist(err) {
+				return nil, fmt.Errorf("remove old node token %s: %w", existingTokenFile, err)
+			}
+		}
+	}
 	cfg := NodeConfigFile{
 		Gateway: addr, GatewayPin: opts.Pin, Device: device, Resources: opts.Offered,
 		DesktopBin: opts.DesktopBin, AllowExec: opts.AllowExec, Path: envPath,
@@ -185,7 +213,6 @@ func Join(opts JoinOptions) (*JoinResult, error) {
 	if err := WriteNodeConfig(opts.DataDir, cfg, token); err != nil {
 		return nil, err
 	}
-	configPath := filepath.Join(opts.DataDir, NodeConfigFilename)
 	result := &JoinResult{Gateway: addr, GatewayPin: opts.Pin, Device: device, ConfigPath: configPath, TokenPath: cfg.TokenFile}
 	if opts.NoService {
 		joinPrintf(opts.Out, "aru node run --config %s\n", configPath)
@@ -201,7 +228,7 @@ func Join(opts JoinOptions) (*JoinResult, error) {
 	if install == nil {
 		install = InstallNodeService
 	}
-	res, installErr := install(ServiceInstallOptions{ArUPath: exe, ConfigPath: configPath, DataDir: opts.DataDir, Restart: true})
+	res, installErr := install(ServiceInstallOptions{ArUPath: exe, ConfigPath: configPath, DataDir: opts.DataDir, SystemDir: opts.SystemDir, Restart: true})
 	if installErr != nil {
 		return result, fmt.Errorf("node config written to %s, but installing the service failed: %w (run manually: aru node run --config %s)", configPath, installErr, configPath)
 	}

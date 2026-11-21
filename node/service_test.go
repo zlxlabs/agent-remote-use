@@ -27,6 +27,34 @@ func decodeUTF16LE(t *testing.T, def []byte) string {
 	return string(utf16.Decode(units))
 }
 
+// goldenWindowsTaskName 是 goldenWindowsSpec.ConfigPath 的派生任务名（已知
+// 向量，独立于实现预计算）。改派生算法必须同步改这里与向量测试，否则固定
+// 名/他安装的判别会漂移（#303）。
+const goldenWindowsTaskName = "aru-node-ea7428d7f0c98103"
+
+// WindowsNodeTaskName 已知向量（独立预计算，见 service.go 注释）：同一物理
+// 路径的大小写/分隔符/.段/尾斜杠写法收敛到同一名字，不同路径名字不同，
+// UNC 保留双反斜杠。改算法或改规范化规则时本测试变红。
+func TestWindowsNodeTaskNameKnownVectors(t *testing.T) {
+	cases := []struct {
+		path string
+		want string
+	}{
+		{`C:\Users\alice\AppData\Local\aru\node\node.json`, "aru-node-ea7428d7f0c98103"},
+		{"C:/Users/alice/AppData/Local/aru/node/node.json", "aru-node-ea7428d7f0c98103"},
+		{`c:\users\ALICE\appdata\local\aru\NODE\node.json`, "aru-node-ea7428d7f0c98103"},
+		{`C:\Users\alice\AppData\Local\aru\node\node.json\`, "aru-node-ea7428d7f0c98103"},
+		{`C:\Users\alice\AppData\Local\aru\node\.\node.json`, "aru-node-ea7428d7f0c98103"},
+		{`C:\Users\alice\AppData\Local\other\node\node.json`, "aru-node-d251fbd4f0e9fb32"},
+		{`\\srv\share\aru\node\node.json`, "aru-node-46a9748674569997"},
+	}
+	for _, tc := range cases {
+		if got := WindowsNodeTaskName(tc.path); got != tc.want {
+			t.Fatalf("WindowsNodeTaskName(%q) = %s, want %s", tc.path, got, tc.want)
+		}
+	}
+}
+
 // golden 测试路径取自三平台真实缺省布局：macOS 数据目录带空格（Application
 // Support），Windows aru 路径带空格（Program Files），Linux 全部无空格。
 var (
@@ -98,7 +126,8 @@ func TestGoldenLaunchAgentPlist(t *testing.T) {
 }
 
 // 三平台 golden 之一：LogonTrigger 带 UserId 绑定 spec.User（去掉 UserId
-// 输出时本测试变红，#249）。
+// 输出时本测试变红，#249）；动作 Command 是系统目录绝对 conhost（与节点
+// 父身份校验同源，#303）；Arguments 带内部开关 --from-task。
 func TestGoldenWindowsTaskXML(t *testing.T) {
 	def, err := WindowsTaskXML(goldenWindowsSpec)
 	if err != nil {
@@ -144,8 +173,8 @@ func TestGoldenWindowsTaskXML(t *testing.T) {
   </Settings>
   <Actions Context="Author">
     <Exec>
-      <Command>conhost.exe</Command>
-      <Arguments>--headless "C:\Program Files\aru\aru.exe" node run --config "C:\Users\alice\AppData\Local\aru\node\node.json" --from-task</Arguments>
+      <Command>C:\Windows\System32\conhost.exe</Command>
+      <Arguments>--headless "C:\Windows\System32\conhost.exe" "C:\Program Files\aru\aru.exe" node run --config "C:\Users\alice\AppData\Local\aru\node\node.json" --from-task</Arguments>
     </Exec>
   </Actions>
 </Task>
@@ -169,7 +198,7 @@ func TestInstallWindowsPersistsHeadlessTask(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if wantPath := filepath.Join(dir, nodeServiceName+".task.xml"); result.DefinitionPath != wantPath {
+	if wantPath := filepath.Join(dir, WindowsNodeTaskName(spec.ConfigPath)+".task.xml"); result.DefinitionPath != wantPath {
 		t.Fatalf("definition path = %q, want %q", result.DefinitionPath, wantPath)
 	}
 	written, err := os.ReadFile(result.DefinitionPath)
@@ -183,8 +212,8 @@ func TestInstallWindowsPersistsHeadlessTask(t *testing.T) {
 		t.Fatalf("persisted XML bytes differ from schtasks payload")
 	}
 	decoded := decodeUTF16LE(t, written)
-	if !strings.Contains(decoded, "<Command>conhost.exe</Command>") ||
-		!strings.Contains(decoded, `<Arguments>--headless "C:\Program Files\aru\aru.exe" node run --config "C:\Users\李雷 &amp; 阿花\AppData\Local\aru\节点\node.json" --from-task</Arguments>`) {
+	if !strings.Contains(decoded, "<Command>C:\\Windows\\System32\\conhost.exe</Command>") ||
+		!strings.Contains(decoded, `<Arguments>--headless "C:\Windows\System32\conhost.exe" "C:\Program Files\aru\aru.exe" node run --config "C:\Users\李雷 &amp; 阿花\AppData\Local\aru\节点\node.json" --from-task</Arguments>`) {
 		t.Fatalf("installed schtasks action diverges from the real launch chain:\n%s", decoded)
 	}
 	// 新形状定位判据：& 经 XML 实体往返后解出原路径。

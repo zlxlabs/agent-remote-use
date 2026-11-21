@@ -1,7 +1,9 @@
 package node
 
 import (
+	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -29,13 +31,25 @@ type ServiceSpec struct {
 	// UserId 的 LogonTrigger 是「任何用户登录」触发器，只允许管理员创建
 	// （#249）。只有 WindowsTaskXML 读它，darwin/linux 生成器不读。
 	User string
+	// SystemDir 是 Windows 系统目录（System32）绝对路径，任务动作的 conhost
+	// 用它拼绝对命令路径——与节点父身份校验比较的系统目录 conhost 同源
+	// （cmd/aru/node_task_windows.go），生产与校验不会各指一个文件。空值用
+	// 缺省 C:\Windows\System32（join 安装链在 Windows 上经 %SystemRoot% 填
+	// 充真实值）。只有 WindowsTaskXML 读它。
+	SystemDir string
 }
 
 const (
 	// nodeServiceLabel 是 launchd label（plist 文件名同源）。
 	nodeServiceLabel = "com.zlxlabs.aru-node"
-	// nodeServiceName 是 Windows 计划任务名与 systemd user unit 基名。
+	// nodeServiceName 是 systemd user unit 基名，也是 Windows 旧版固定任务
+	// 名（#303 起 Windows 任务名改用 WindowsNodeTaskName 派生；检测到本名
+	// 任务在册即旧版安装，PR1 只 fail loud 不迁移）。
 	nodeServiceName = "aru-node"
+	// NodeTokenLeavingSuffix 是 leave 封存令牌的后缀：<TokenFile>+本后缀。
+	// 节点准入见该文件存在即拒绝上线（cmd/aru/main.go），leave 重跑用它
+	// 兜底读取待吊销令牌（cmd/aru/leave.go）。
+	NodeTokenLeavingSuffix = ".leaving"
 )
 
 // TaskRunFlag 是 Windows 计划任务动作附加的内部启动开关（--from-task）。
@@ -44,6 +58,57 @@ const (
 // 只在 Windows 生效——计划任务模式下节点跟随真实父进程退出，并把
 // stdout/stderr 接管进数据目录日志（cmd/aru/node_task_windows.go）。
 const TaskRunFlag = "--from-task"
+
+// WindowsNodeTaskName 从 node.json 绝对路径稳定派生本安装的 Windows 计划
+// 任务名：aru-node-<规范化路径 sha256 前 16 hex>。派生只依赖输入字符串，
+// 跨平台确定（Linux CI 可测试）；规范化按 Windows 路径语义纯字符串处理——
+// `/` 折叠为 `\`、丢弃空段与 `.` 段、`..` 弹栈（弹空则保留）、整体小写——
+// 同一物理路径的大小写/分隔符/`.`/尾斜杠写法收敛到同一名字，避免不同安装
+// 共用固定名 aru-node（#303）。已知不消歧：8.3 短名与 \\?\ 前缀（join 与
+// locator 读到的都是同源长名，正常链路不出现）。已知向量：
+// C:\Users\alice\AppData\Local\aru\node\node.json → aru-node-ea7428d7f0c98103
+// \\srv\share\aru\node\node.json → aru-node-46a9748674569997
+// （独立于生成器实现，改动算法必须同步改向量，见 service_test.go）。
+func WindowsNodeTaskName(configPath string) string {
+	sum := sha256.Sum256([]byte(normalizeWindowsConfigPath(configPath)))
+	return "aru-node-" + hex.EncodeToString(sum[:8])
+}
+
+// normalizeWindowsConfigPath 是 WindowsNodeTaskName 的规范化步骤；规则见上。
+func normalizeWindowsConfigPath(p string) string {
+	p = strings.ReplaceAll(p, "/", `\`)
+	unc := strings.HasPrefix(p, `\\`)
+	var out []string
+	for _, seg := range strings.Split(strings.TrimLeft(p, `\`), `\`) {
+		switch seg {
+		case "", ".":
+		case "..":
+			if len(out) > 0 && out[len(out)-1] != ".." {
+				out = out[:len(out)-1]
+				continue
+			}
+			out = append(out, seg)
+		default:
+			out = append(out, seg)
+		}
+	}
+	joined := strings.Join(out, `\`)
+	if unc {
+		return `\\` + strings.ToLower(joined)
+	}
+	return strings.ToLower(joined)
+}
+
+// WindowsConhostPath 拼任务动作与父身份校验共用的系统目录 conhost 绝对
+// 路径；systemDir 空用缺省 C:\Windows\System32（真机 19044 已验证形状）。
+// 不用 filepath.Join：生成器在任意构建平台运行，拼接必须恒用 Windows
+// 分隔符（纯函数，Linux CI 字节级测试的前提）。
+func WindowsConhostPath(systemDir string) string {
+	if systemDir == "" {
+		systemDir = `C:\Windows\System32`
+	}
+	return strings.TrimRight(systemDir, `\`) + `\conhost.exe`
+}
 
 // NodeLogPaths 返回节点 stdout / stderr 日志路径，位于数据目录的 logs/ 下，
 // 分隔符按目标平台（生成器是纯函数，构建平台 ≠ 目标平台）。首版不轮转：
@@ -156,14 +221,18 @@ func LaunchAgentPlist(spec ServiceSpec) ([]byte, error) {
 // PT0S 取消默认 72 小时上限（节点是常驻进程）。LogonTrigger 的 UserId 绑定
 // spec.User：不带 UserId 是「任何用户登录」触发器，普通账户无权创建（#249）。
 //
-// 任务动作是真启动链 `conhost.exe --headless <aru> node run --config <cfg>
-// --from-task`（#303）：conhost 保留（#256 不弹窗口），cmd /c 与 shell 重定
-// 向移除，调度器跟踪到 conhost → aru 父子链；日志由节点接管。
+// 任务动作是真启动链 `<系统目录绝对 conhost> --headless <aru> node run
+// --config <cfg> --from-task`（#303）：conhost 保留（#256 不弹窗口），cmd /c
+// 与 shell 重定向移除，调度器跟踪到 conhost → aru 父子链；日志由节点接管。
+// conhost 写系统目录绝对路径（WindowsConhostPath）：与节点父身份校验比较的
+// 路径同源（#304 顾问发现——相对 conhost.exe 在生产与校验两侧可能解析到
+// 不同文件）。
 func WindowsTaskXML(spec ServiceSpec) ([]byte, error) {
 	if err := validateSpec("windows", spec); err != nil {
 		return nil, err
 	}
-	arguments := fmt.Sprintf(`--headless "%s" node run --config "%s" %s`, spec.ArUPath, spec.ConfigPath, TaskRunFlag)
+	arguments := fmt.Sprintf(`--headless "%s" "%s" node run --config "%s" %s`,
+		WindowsConhostPath(spec.SystemDir), spec.ArUPath, spec.ConfigPath, TaskRunFlag)
 	var b strings.Builder
 	fmt.Fprintf(&b, `<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
@@ -204,12 +273,12 @@ func WindowsTaskXML(spec ServiceSpec) ([]byte, error) {
   </Settings>
   <Actions Context="Author">
     <Exec>
-      <Command>conhost.exe</Command>
+      <Command>%s</Command>
       <Arguments>%s</Arguments>
     </Exec>
   </Actions>
 </Task>
-`, xmlEscape.Replace(spec.User), xmlEscape.Replace(arguments))
+`, xmlEscape.Replace(spec.User), xmlEscape.Replace(WindowsConhostPath(spec.SystemDir)), xmlEscape.Replace(arguments))
 	units := utf16.Encode([]rune(b.String()))
 	def := make([]byte, 2+2*len(units))
 	def[0], def[1] = 0xff, 0xfe

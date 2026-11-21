@@ -36,6 +36,11 @@ type ServiceLocator struct {
 	HomeDir string
 	// Runner 是外部命令出口（windows 读 schtasks /Query /XML）；nil 用 os/exec。
 	Runner CommandRunner
+	// WindowsConfigPath 是派生任务名的来源路径（windows 分支读）：显式
+	// config 场景由调用方传入；空用默认数据目录的 node.json（限制：自定义
+	// data-dir 安装且无显式 config 时无法自动发现，错误信息引导补 --config，
+	// #303 设计文档）。darwin/linux 不读。
+	WindowsConfigPath string
 }
 
 func (loc ServiceLocator) goos() string {
@@ -61,15 +66,15 @@ func (loc ServiceLocator) runner() CommandRunner {
 
 // InstalledNodeConfigPath 从已安装节点服务定义解析实际使用的 node.json 绝对
 // 路径：darwin 读 LaunchAgent plist 的 ProgramArguments，linux 读 systemd
-// user unit 的 ExecStart，windows 经 `schtasks /Query /TN aru-node /XML` 读
-// 任务动作 Arguments（任务定义文件在数据目录里，反查数据目录是鸡生蛋，故
-// 读系统侧）。三种定义都是 join 写出的 `<aru> node run --config <abs>` 形状。
+// user unit 的 ExecStart，windows 经 `schtasks /Query /TN <派生名> /XML` 读
+// 任务动作 Arguments。三种定义都是 join 写出的 `<aru> node run --config
+// <abs>` 形状。
 //
-// 定义不存在返回 ErrNodeServiceNotFound（errors.Is 判别）；定义存在但解析
-// 不出 --config、或指向的文件不可读时返回带定义路径的错误，调用方不得静默
-// 回落默认目录。windows 的 schtasks 查询失败按定义不存在处理：与 doctor 的
-// 服务探测（Get-ScheduledTask 失败记未加载）同一约定；任务在册但定义损坏
-// 的失败仍走 fail fast。
+// windows 分支先探测旧版固定任务名：在册 → legacy fail loud（PR1 不迁移，
+// 调用方不得回落默认目录）；查询故障也 fail loud（这里是「不碰旧安装」守卫，
+// 与退出证明无关）。随后按 WindowsConfigPath 派生名查询：任务不在册返回
+// ErrNodeServiceNotFound（errors.Is 判别，调用方回落默认数据目录）；定义存在
+// 但解析不出 --config、或指向的文件不可读时返回带定义路径的错误。
 func InstalledNodeConfigPath(loc ServiceLocator) (string, error) {
 	goos := loc.goos()
 	var defPath string
@@ -91,11 +96,27 @@ func InstalledNodeConfigPath(loc ServiceLocator) (string, error) {
 		read = func() ([]byte, error) { return os.ReadFile(defPath) }
 	case "windows":
 		runner := loc.runner()
-		defPath = "scheduled task " + nodeServiceName
-		out, err := runner.Run("schtasks", "/Query", "/TN", nodeServiceName, "/XML")
+		legacy, err := LegacyWindowsNodeTaskPresent(runner)
 		if err != nil {
-			return "", fmt.Errorf("%w: scheduled task %s (%s)", ErrNodeServiceNotFound, nodeServiceName,
-				strings.Join([]string{"schtasks", "/Query", "/TN", nodeServiceName, "/XML"}, " "))
+			return "", err
+		}
+		if legacy {
+			return "", ErrLegacyWindowsNode
+		}
+		source := loc.WindowsConfigPath
+		if source == "" {
+			defaultDir, derr := DefaultNodeDataDir()
+			if derr != nil {
+				return "", derr
+			}
+			source = filepath.Join(defaultDir, NodeConfigFilename)
+		}
+		taskName := WindowsNodeTaskName(source)
+		defPath = "scheduled task " + taskName
+		out, err := runner.Run("schtasks", "/Query", "/TN", taskName, "/XML")
+		if err != nil {
+			return "", fmt.Errorf("%w: scheduled task %s (%s)", ErrNodeServiceNotFound, taskName,
+				strings.Join([]string{"schtasks", "/Query", "/TN", taskName, "/XML"}, " "))
 		}
 		read = func() ([]byte, error) { return out, nil }
 	default:
