@@ -128,12 +128,48 @@ func startJoin(t *testing.T, invite string, args ...string) *joinProc {
 		close(jp.exited)
 	}()
 	t.Cleanup(func() {
-		if jp.cmd.Process != nil {
-			_ = syscall.Kill(-jp.cmd.Process.Pid, syscall.SIGKILL)
-			_, _ = jp.cmd.Process.Wait()
+		if jp.cmd.Process == nil {
+			return
 		}
+		select {
+		case <-jp.exited:
+			return
+		default:
+		}
+		_ = jp.cmd.Process.Kill()
+		<-jp.exited
 	})
 	return jp
+}
+
+func TestStartJoinCleanupKillsWaitingProcess(t *testing.T) {
+	gwURL, pin, _, _, _, pairingID, secret, _ := setupJoinGateway(t, "join-cleanup-abort")
+	invite := mustInvite(t, client.Invite{Addrs: []string{gwURL}, Pin: pin, PairingID: pairingID, Secret: secret})
+	var jp *joinProc
+	var pid int
+	if !t.Run("cleanup while waiting", func(t *testing.T) {
+		jp = startJoin(t, invite, "--data-dir", t.TempDir(), "--device-name", "join-cleanup-abort", "--no-service")
+		pid = jp.cmd.Process.Pid
+		jp.waitLine(t, "等待控制端批准", 30*time.Second)
+	}) {
+		return
+	}
+	select {
+	case <-jp.exited:
+	default:
+		t.Fatal("join cleanup returned before the sole cmd.Wait completed")
+	}
+	if jp.exitErrValue() == nil {
+		t.Fatal("join waiting for approval exited without a kill")
+	}
+	if !strings.Contains(jp.output(), "等待控制端批准") {
+		t.Fatalf("join output was not retained after cleanup:\n%s", jp.output())
+	}
+	if _, err := os.Stat("/proc/self"); err == nil {
+		if _, err := os.Stat(fmt.Sprintf("/proc/%d", pid)); !os.IsNotExist(err) {
+			t.Fatalf("join process %d still exists after cleanup: %v", pid, err)
+		}
+	}
 }
 
 func (p *joinProc) output() string {
