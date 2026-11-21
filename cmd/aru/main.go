@@ -200,6 +200,13 @@ func runJoin(args []string) int {
 	if desktopBin != "" {
 		offered = append(offered, lease.ResourceDesktop)
 	}
+	// conhost 绝对路径与节点父身份校验同源（GetSystemDirectory，#303 独立审
+	// 查 F4）；非 Windows 为空串，node 用缺省值。解析失败 fail loud。
+	systemDir, systemDirErr := windowsSystemDir()
+	if systemDirErr != nil {
+		fmt.Fprintln(os.Stderr, systemDirErr.Error())
+		return 1
+	}
 	res, err := node.Join(node.JoinOptions{
 		Addrs:      invite.Addrs,
 		Pin:        invite.Pin,
@@ -215,11 +222,11 @@ func runJoin(args []string) int {
 		NoService:  *noService,
 		Out:        os.Stdout,
 		// Windows 生命周期注入（#303）：停旧用真实 schtasks 出口与锁探针；
-		// conhost 绝对路径取 %SystemRoot%（非 Windows 为空串，node 用缺省值）。
-		// darwin/linux 流程不读这三个字段。
+		// conhost 绝对路径取 GetSystemDirectory（#303 独立审查 F4，与父校验
+		// 同源）。darwin/linux 流程不读这三个字段。
 		Runner:              upExecCommandRunner{},
 		WaitNodeLockRelease: waitNodeLockRelease,
-		SystemDir:           windowsSystemDir(),
+		SystemDir:           systemDir,
 	})
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err.Error())
@@ -379,13 +386,21 @@ func runNode(args []string) int {
 			// 准入锁：读配置/令牌与任何网络动作之前取得并终身持有（进程退出
 			// 内核释放）。锁被占 = 另一个节点进程活着 → node-admission-denied
 			// 拒绝上线；文件/系统调用故障原样 fail loud，不冒充阴性。
+			// defer 到 runNode 返回：release 闭包持有锁文件 *os.File，保持可达
+			// 才能阻止 GC 终结器在节点存活期间关句柄解锁（#303 独立审查 F5——
+			// 丢弃闭包会让第二实例/leave 把活进程当成已退出）。release 失败
+			// 记录到 stderr，不改变原退出码语义。
 			if runtime.GOOS == "windows" {
 				releaseLock, err := acquireNodeLock(configDataDir)
 				if err != nil {
 					fmt.Fprintln(os.Stderr, admissionDenial(err).Error())
 					return 1
 				}
-				_ = releaseLock // 终身持有：显式放弃会让迟到实例准入，违反单实例不变式
+				defer func() {
+					if err := releaseLock(); err != nil {
+						fmt.Fprintln(os.Stderr, err.Error())
+					}
+				}()
 			}
 			cfg, err := node.ReadNodeConfig(*config)
 			if err != nil {

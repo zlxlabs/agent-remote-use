@@ -442,7 +442,9 @@ func TestWindowsNodeTaskNameKnownVectors(t *testing.T) {
 
 // 三平台 golden 之一：LogonTrigger 带 UserId 绑定 spec.User（去掉 UserId
 // 输出时本测试变红，#249）；动作 Command 是系统目录绝对 conhost（与节点
-// 父身份校验同源，#303）；Arguments 带内部开关 --from-task。
+// 父身份校验同源，#303）；Arguments 以 --headless "<aru>" 开始、conhost
+// 只出现在 Command（#303 独立审查 F4——实机取证实际 /XML 子命令多一层
+// conhost，外层会把第二个 conhost 当客户命令）。
 func TestGoldenWindowsTaskXML(t *testing.T) {
 	def, err := WindowsTaskXML(goldenWindowsSpec)
 	if err != nil {
@@ -489,7 +491,7 @@ func TestGoldenWindowsTaskXML(t *testing.T) {
   <Actions Context="Author">
     <Exec>
       <Command>C:\Windows\System32\conhost.exe</Command>
-      <Arguments>--headless "C:\Windows\System32\conhost.exe" "C:\Program Files\aru\aru.exe" node run --config "C:\Users\alice\AppData\Local\aru\node\node.json" --from-task</Arguments>
+      <Arguments>--headless "C:\Program Files\aru\aru.exe" node run --config "C:\Users\alice\AppData\Local\aru\node\node.json" --from-task</Arguments>
     </Exec>
   </Actions>
 </Task>
@@ -527,8 +529,14 @@ func TestInstallWindowsPersistsHeadlessTask(t *testing.T) {
 		t.Fatalf("persisted XML bytes differ from schtasks payload")
 	}
 	decoded := decodeUTF16LE(t, written)
+	// single-conhost-xml（#303 独立审查 F4）：conhost 只在外层 Command 出现
+	// 一次，Arguments 直接以 --headless "<aru>" node run 开始——第二个
+	// conhost 会让外层把它当客户命令，aru 沦为它的参数。
+	if got := strings.Count(decoded, "conhost.exe"); got != 1 {
+		t.Fatalf("schtasks /Create payload contains conhost.exe %d times, want exactly once (outer Command):\n%s", got, decoded)
+	}
 	if !strings.Contains(decoded, "<Command>C:\\Windows\\System32\\conhost.exe</Command>") ||
-		!strings.Contains(decoded, `<Arguments>--headless "C:\Windows\System32\conhost.exe" "C:\Program Files\aru\aru.exe" node run --config "C:\Users\李雷 &amp; 阿花\AppData\Local\aru\节点\node.json" --from-task</Arguments>`) {
+		!strings.Contains(decoded, `<Arguments>--headless "C:\Program Files\aru\aru.exe" node run --config "C:\Users\李雷 &amp; 阿花\AppData\Local\aru\节点\node.json" --from-task</Arguments>`) {
 		t.Fatalf("installed schtasks action diverges from the real launch chain:\n%s", decoded)
 	}
 	// 新形状定位判据：& 经 XML 实体往返后解出原路径。

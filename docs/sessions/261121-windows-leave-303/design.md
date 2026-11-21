@@ -63,6 +63,10 @@ XML 反解同源路径，派生天然一致；手工输入不同写法靠规范�
 - 文件：`<dataDir>/node.lock`（0600）。节点在**读配置/令牌与任何网络动作之前**
   对 0..0 字节区间取 `LockFileEx` 独占 + `LOCKFILE_FAIL_IMMEDIATELY`，句柄
   终身持有（进程退出内核释放；句柄不可继承，真机矩阵第 5 项验证子进程不继承）。
+  release 闭包由 runNode `defer` 持有到返回（#303 独立审查 F5：丢弃闭包会让
+  锁文件 `*os.File` 失去最后一个引用，Go 终结器在 GC 时关句柄、Windows
+  随即解锁，活进程被当成已退出）；真实进程互斥与加压 GC 回收由真机矩阵
+  （后续 C 卡）验证。
 - 锁被占：`node-admission-denied: lock held by another node process`，退出码 1。
 - join/leave 用同一文件做限时等待探针（可注入时钟轮询重试）：拿到即证明
   所有持锁节点已退出；leave 拿到后**持锁**完成 `/Delete` 与任务副本删除，
@@ -114,10 +118,16 @@ XML 反解同源路径，派生天然一致；手工输入不同写法靠规范�
 ### 6. conhost 绝对路径（修复 #304 顾问发现）
 
 任务动作 `Command` 写系统目录绝对 conhost（`ServiceSpec.SystemDir`，缺省
-`C:\Windows\System32`，join 在 Windows 上经 `%SystemRoot%` 填充），与节点
+`C:\Windows\System32`，join 在 Windows 上经 GetSystemDirectory 填充，与
+父校验同源，#303 独立审查 F4：不再从 `%SystemRoot%` 拼接），与节点
 父身份校验比较的路径同源。父校验本身沿用 #304：`os.Getppid` → 受限句柄 →
 映像 == 系统目录 conhost、创建时间更早、同会话，否则
-`task-parent-unavailable` 拒绝上线。
+`task-parent-unavailable` 拒绝上线。动作是单层 `conhost --headless <aru>
+node run --config <cfg> --from-task`：conhost 只出现在 Command，Arguments
+直接以 `--headless "<aru>"` 开始——实际 /XML 字节曾解出第二个 conhost
+开头（F4 取证），外层会把它当客户命令，由
+TestInstallWindowsPersistsHeadlessTask 的 single-conhost-xml 计数与
+TestGoldenWindowsTaskXML 字节锁死。
 
 ### 7. 定位（locator）与 doctor
 
@@ -170,14 +180,14 @@ XML 反解同源路径，派生天然一致；手工输入不同写法靠规范�
 
 | 不变式 | 代码 | 锁死测试 |
 |---|---|---|
-| 任务动作直启+系统目录绝对 conhost（与父校验同源） | node/service.go WindowsTaskXML/WindowsConhostPath | node/service_test.go TestGoldenWindowsTaskXML + TestInstallWindowsPersistsHeadlessTask |
+| 任务动作直启+系统目录绝对 conhost（与父校验同源，单层 conhost） | node/service.go WindowsTaskXML/WindowsConhostPath | node/service_install_win_test.go TestGoldenWindowsTaskXML + TestInstallWindowsPersistsHeadlessTask（single-conhost-xml 计数） |
 | 派生名已知向量+歧义折叠 | node/service.go WindowsNodeTaskName/normalizeWindowsConfigPath | node/service_test.go TestWindowsNodeTaskNameKnownVectors |
 | 查询分态：错误含任务名=不在册；否则 fail loud | node/service_install.go windowsTaskQueryMissing | node/service_locate_test.go windows query failure fails loud + fake 形状约束（全部 schtasks fake 的错误都含任务名） |
-| 锁先于读配置/令牌与网络；终身持有 | cmd/aru/main.go runNode（acquireNodeLock 后 _ = releaseLock） | cmd/aru/node_lock_test.go（准入文案与顺序契约）+ 真机矩阵 5（锁不可继承） |
+| 锁先于读配置/令牌与网络；终身持有（release 闭包 defer 可达，F5） | cmd/aru/main.go runNode（acquireNodeLock 后 defer releaseLock） | 真机矩阵（后续 C 卡验证真实进程互斥与 GC 回收；准入文案与顺序契约见 cmd/aru/node_lock_test.go TestNodeRunAdmissionTokenSeal） |
 | 锁被占/令牌封存分态拒绝（node-admission-denied） | cmd/aru/node_lock.go checkTokenSeal/admissionDenial | cmd/aru/node_lock_test.go TestNodeRunAdmissionTokenSeal |
 | leave 顺序：legacy 守卫→封存→吊销→/End→限时持锁→持锁删除 | cmd/aru/leave.go + node/service_uninstall.go uninstallNodeServiceWindows | cmd/aru/leave_test.go TestLeaveWindows*（含 rerun 读封存令牌） |
 | leave 超时 fail loud 保留材料（node-still-running） | node/service_uninstall.go | cmd/aru/leave_test.go lock timeout 子测试 + node/service_uninstall_test.go TestUninstallWindowsLockTimeoutFailsLoudKeepingMaterials |
-| 卸载持锁才 /Delete；副本判据；查询故障停阶段 fail loud | node/service_uninstall.go | node/service_uninstall_test.go TestUninstallWindows* |
+| 卸载持锁才 /Delete（时间线锁死 acquire→Delete→release）；副本判据；查询故障停阶段 fail loud；linux 卸载 argv 与文件删除 | node/service_uninstall.go | node/service_uninstall_test.go TestUninstallWindows* + TestUninstallNodeServiceRunsPlatformCommandsAndRemovesDefinition |
 | join 停旧证明退出后删旧 token；失败保留旧材料 | node/join.go + node/service_install.go StopWindowsNodeForJoin | node/join_test.go TestJoinWindows* |
 | 首装无 /F；他安装任务不覆盖；固定名 fail loud；install 无 /End | node/service_install.go installNodeServiceWindows | node/service_install_test.go TestInstallWindowsCreateThenRun + TestInstallWindowsRejectsForeignAndLegacyTasks |
 | locator 派生名查询+旧形状 fail loud | node/service_locate.go | node/service_locate_test.go（windows task query/absent/failure/legacy 四子测试） |

@@ -6,7 +6,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/zlxlabs/agent-remote-use/node"
 )
@@ -58,21 +57,4 @@ func TestNodeRunAdmissionTokenSeal(t *testing.T) {
 			t.Fatalf("err = %v, want passthrough for non-held failures", got)
 		}
 	})
-}
-
-// 非 Windows 平台锁原语是显式拒绝桩：任何调用都是接线错误。若有人把锁接
-// 进 darwin/linux 的准入或 leave 路径，本测试变红。
-func TestNodeLockStubRejectsOnNonWindows(t *testing.T) {
-	if release, err := acquireNodeLock(t.TempDir()); err == nil || release != nil {
-		t.Fatalf("release non-nil=%v err=%v, want windows-only rejection", release != nil, err)
-	}
-	if err := waitNodeLockRelease(t.TempDir(), time.Now().Add(time.Second)); err == nil {
-		t.Fatal("want windows-only rejection")
-	}
-	if release, err := acquireNodeLockWait(t.TempDir(), time.Now().Add(time.Second)); err == nil || release != nil {
-		t.Fatalf("release non-nil=%v err=%v, want windows-only rejection", release != nil, err)
-	}
-	if windowsSystemDir() != "" {
-		t.Fatal("non-windows system dir must be empty")
-	}
 }

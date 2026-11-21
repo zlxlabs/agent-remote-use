@@ -19,6 +19,9 @@ type uninstallCommand struct {
 type uninstallRunner struct {
 	calls []uninstallCommand
 	fail  int
+	// events 与锁 fake 共享的调用时间线（nil = 不记录）：把 schtasks 调用
+	// 与 acquire/release 交错排成单列，持锁窗口断言用。
+	events *[]string
 	// tasks 模拟系统侧任务在册表：任务名 → 定义 XML；nil/缺省 = 不在册
 	//（不在册错误形状对齐真实 schtasks：非零退出且输出含任务名）。
 	tasks map[string][]byte
@@ -26,6 +29,9 @@ type uninstallRunner struct {
 
 func (r *uninstallRunner) Run(name string, args ...string) ([]byte, error) {
 	r.calls = append(r.calls, uninstallCommand{name: name, args: append([]string(nil), args...)})
+	if r.events != nil {
+		*r.events = append(*r.events, args[0])
+	}
 	if name == "schtasks" && len(args) >= 3 && args[0] == "/Query" && args[1] == "/TN" {
 		if def, ok := r.tasks[args[2]]; ok && def != nil {
 			return def, nil
@@ -39,11 +45,14 @@ func (r *uninstallRunner) Run(name string, args ...string) ([]byte, error) {
 }
 
 // unlockWaitLock 是测试注入的锁原语：记录调用与截止时间，立即成功并返回
-// 立即解锁的 release；holdVersion 非空时模拟锁被占（超时 fail loud 路径）。
+// 立即解锁的 release；held 为真时模拟锁被占（超时 fail loud 路径）。
+// events 与 runner 共享时间线：acquire 成功记 lock-acquire，release 记
+// lock-release——schtasks /Delete 必须落在两者之间（持锁删除）。
 type unlockWaitLock struct {
 	calls    int
 	deadline time.Time
 	held     bool
+	events   *[]string
 }
 
 func (w *unlockWaitLock) acquire(dataDir string, deadline time.Time) (func() error, error) {
@@ -52,7 +61,15 @@ func (w *unlockWaitLock) acquire(dataDir string, deadline time.Time) (func() err
 	if w.held {
 		return nil, fmt.Errorf("acquire %s: %w", filepath.Join(dataDir, "node.lock"), errNodeLockHeldForTest)
 	}
-	return func() error { return nil }, nil
+	if w.events != nil {
+		*w.events = append(*w.events, "lock-acquire")
+	}
+	return func() error {
+		if w.events != nil {
+			*w.events = append(*w.events, "lock-release")
+		}
+		return nil
+	}, nil
 }
 
 // errNodeLockHeldForTest 模拟 cmd/aru 锁实现的占用哨兵（node 包不 import
@@ -60,17 +77,6 @@ func (w *unlockWaitLock) acquire(dataDir string, deadline time.Time) (func() err
 var errNodeLockHeldForTest = errors.New("node.lock held by another node process")
 
 func TestUninstallNodeServiceRunsPlatformCommandsAndRemovesDefinition(t *testing.T) {
-	for _, tc := range []struct {
-		goos string
-		want []uninstallCommand
-	}{
-		{goos: "darwin", want: []uninstallCommand{{name: "launchctl", args: []string{"bootout", "gui/501"}}}},
-		{goos: "linux", want: []uninstallCommand{
-			{name: "systemctl", args: []string{"/--user placeholder"}},
-		}},
-	} {
-		_ = tc
-	}
 	// darwin 与 linux 保持原断言（windows 分支语义变化见下方专属测试）。
 	t.Run("darwin", func(t *testing.T) {
 		home, dataDir := t.TempDir(), t.TempDir()
@@ -93,6 +99,30 @@ func TestUninstallNodeServiceRunsPlatformCommandsAndRemovesDefinition(t *testing
 			t.Fatalf("service definition still exists: %v", err)
 		}
 	})
+	t.Run("linux", func(t *testing.T) {
+		home := t.TempDir()
+		definition := filepath.Join(home, ".config", "systemd", "user", nodeServiceName+".service")
+		if err := os.MkdirAll(filepath.Dir(definition), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(definition, []byte("definition"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		runner := &uninstallRunner{}
+		if err := UninstallNodeService(ServiceUninstallOptions{Goos: "linux", HomeDir: home, Runner: runner}); err != nil {
+			t.Fatal(err)
+		}
+		want := []uninstallCommand{
+			{name: "systemctl", args: []string{"--user", "disable", "--now", nodeServiceName + ".service"}},
+			{name: "systemctl", args: []string{"--user", "daemon-reload"}},
+		}
+		if !reflect.DeepEqual(runner.calls, want) {
+			t.Fatalf("argv=%+v want=%+v", runner.calls, want)
+		}
+		if _, err := os.Stat(definition); !os.IsNotExist(err) {
+			t.Fatalf("service unit still exists: %v", err)
+		}
+	})
 }
 
 // windows 卸载三段：归属核验 → /End → 限时持锁 → 持锁 /Delete + 删派生名
@@ -112,7 +142,9 @@ func TestUninstallWindowsStopsThenDeletesUnderLock(t *testing.T) {
 		t.Fatal(err)
 	}
 	runner := &uninstallRunner{tasks: map[string][]byte{goldenWindowsTaskName: ownedDef}}
-	lock := &unlockWaitLock{}
+	var timeline []string
+	runner.events = &timeline
+	lock := &unlockWaitLock{events: &timeline}
 	if err := UninstallNodeService(ServiceUninstallOptions{
 		Goos: "windows", DataDir: dataDir, Runner: runner,
 		ConfigPath: configPath, LockAcquire: lock.acquire, StopDeadline: 20 * time.Millisecond,
@@ -130,6 +162,13 @@ func TestUninstallWindowsStopsThenDeletesUnderLock(t *testing.T) {
 	}
 	if lock.calls != 1 || lock.deadline.IsZero() {
 		t.Fatalf("lock acquire calls=%d deadline=%v, want exactly one bounded acquire", lock.calls, lock.deadline)
+	}
+	// 持锁窗口：/Delete 必须落在 acquire 与 release 之间——fake release 为
+	// 空函数时这条顺序无法证明（#303 独立审查 F9）。改坏为拿锁前 /Delete
+	// 或提前 release，时间线与期望不符变红。
+	wantTimeline := []string{"/Query", "/Query", "/End", "lock-acquire", "/Delete", "lock-release"}
+	if !reflect.DeepEqual(timeline, wantTimeline) {
+		t.Fatalf("timeline=%+v want=%+v", timeline, wantTimeline)
 	}
 	if _, err := os.Stat(xmlPath); !os.IsNotExist(err) {
 		t.Fatalf("task copy still exists: %v", err)
