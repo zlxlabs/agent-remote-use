@@ -99,12 +99,11 @@ var acquireNodeLockWait = func(dataDir string, deadline time.Time) (func() error
 	}
 }
 
-// windowsSystemDir 返回任务动作 conhost 的系统目录来源（%SystemRoot%）；
-// 未设时返回空串，node 侧用缺省 C:\Windows\System32。
-func windowsSystemDir() string {
-	root := os.Getenv("SystemRoot")
-	if root == "" {
-		return ""
-	}
-	return filepath.Join(root, "System32")
+// windowsSystemDir 返回任务动作 conhost 的系统目录来源，与节点父身份校验
+// 同源走 Win32 GetSystemDirectory（#303 独立审查 F4：不再从 %SystemRoot%
+// 拼接，环境变量与真实系统目录可能不一致）；API 故障原样上抛（fail loud，
+// 不静默回退到猜测值），由调用方报告退出。非 Windows 的桩返回空串，node
+// 侧用缺省 C:\Windows\System32。
+func windowsSystemDir() (string, error) {
+	return windows.GetSystemDirectory()
 }

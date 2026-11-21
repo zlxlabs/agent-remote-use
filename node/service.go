@@ -34,8 +34,9 @@ type ServiceSpec struct {
 	// SystemDir 是 Windows 系统目录（System32）绝对路径，任务动作的 conhost
 	// 用它拼绝对命令路径——与节点父身份校验比较的系统目录 conhost 同源
 	// （cmd/aru/node_task_windows.go），生产与校验不会各指一个文件。空值用
-	// 缺省 C:\Windows\System32（join 安装链在 Windows 上经 %SystemRoot% 填
-	// 充真实值）。只有 WindowsTaskXML 读它。
+	// 缺省 C:\Windows\System32（join 安装链在 Windows 上经 GetSystemDirectory
+	// 填充真实值，#303 独立审查 F4——不再从 %SystemRoot% 拼接，环境变量与
+	// 真实系统目录可能不一致）。只有 WindowsTaskXML 读它。
 	SystemDir string
 }
 
@@ -226,13 +227,15 @@ func LaunchAgentPlist(spec ServiceSpec) ([]byte, error) {
 // 与 shell 重定向移除，调度器跟踪到 conhost → aru 父子链；日志由节点接管。
 // conhost 写系统目录绝对路径（WindowsConhostPath）：与节点父身份校验比较的
 // 路径同源（#304 顾问发现——相对 conhost.exe 在生产与校验两侧可能解析到
-// 不同文件）。
+// 不同文件）。conhost 只出现在 Command（外层）；Arguments 直接以
+// --headless "<aru>" 开始——再写一个 conhost 会让外层把它当客户命令启动
+// （#303 独立审查 F4，实际 /XML 字节取证）。
 func WindowsTaskXML(spec ServiceSpec) ([]byte, error) {
 	if err := validateSpec("windows", spec); err != nil {
 		return nil, err
 	}
-	arguments := fmt.Sprintf(`--headless "%s" "%s" node run --config "%s" %s`,
-		WindowsConhostPath(spec.SystemDir), spec.ArUPath, spec.ConfigPath, TaskRunFlag)
+	arguments := fmt.Sprintf(`--headless "%s" node run --config "%s" %s`,
+		spec.ArUPath, spec.ConfigPath, TaskRunFlag)
 	var b strings.Builder
 	fmt.Fprintf(&b, `<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">

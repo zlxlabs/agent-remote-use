@@ -29,4 +29,4 @@ var acquireNodeLockWait = func(dataDir string, deadline time.Time) (func() error
 	return nil, errors.New("node.lock is a windows-only mechanism (called on " + dataDir + ")")
 }
 
-func windowsSystemDir() string { return "" }
+func windowsSystemDir() (string, error) { return "", nil }
