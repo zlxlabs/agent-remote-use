@@ -23,6 +23,24 @@ func main() {
 	os.Exit(run(os.Args[1:]))
 }
 
+// taskRunExitCode 只在真实任务 context 的正常父退出与纯 Canceled 同现时返回 0。
+func taskRunExitCode(ctx context.Context, runErr error) (int, error) {
+	cause := context.Cause(ctx)
+	if cause == context.Canceled && runErr == context.Canceled {
+		return 0, nil
+	}
+	if cause == context.Canceled {
+		return 1, runErr
+	}
+	if cause != nil && runErr != nil && runErr != context.Canceled {
+		return 1, errors.Join(cause, runErr)
+	}
+	if cause != nil {
+		return 1, cause
+	}
+	return 1, runErr
+}
+
 func extraHelpOps() []client.Op {
 	return []client.Op{
 		{Use: "gateway init", Summary: "Initialize gateway data and print the admin token."},
@@ -314,8 +332,13 @@ func runNode(args []string) int {
 		desktopBinFlag := fs.String("desktop-bin", "", "path to the agent-desktop binary")
 		allowExecFlag := fs.Bool("allow-exec", false, "allow the exec adapter")
 		gatewayPin := fs.String("gateway-pin", "", "gateway TLS pin, sha256:<64 hex>; refuse to connect without a matching certificate (env ARU_GATEWAY_PIN)")
+		taskRun := fs.Bool(strings.TrimPrefix(node.TaskRunFlag, "--"), false, "internal: launched by the Windows scheduled task (follow parent process, log into the data dir)")
 		if code := parseOrHelp(fs, "node run", extraHelpOps()[3].Summary, args[1:]); code >= 0 {
 			return code
+		}
+		if *taskRun && *config == "" {
+			fmt.Fprintln(os.Stderr, "--from-task requires --config")
+			return 2
 		}
 		nodeToken := resolveNodeToken(*token, os.Getenv("ARU_TOKEN"))
 		pin := *gatewayPin
@@ -328,6 +351,7 @@ func runNode(args []string) int {
 		desktopBin := *desktopBinFlag
 		allowExec := *allowExecFlag
 		nodeDataDir := *dataDir
+		runCtx := context.Background()
 		var nodeConfig *node.NodeConfigFile
 		if *config != "" {
 			configPath, err := filepath.Abs(*config)
@@ -335,12 +359,22 @@ func runNode(args []string) int {
 				fmt.Fprintln(os.Stderr, err.Error())
 				return 1
 			}
+			// 任务模式在读取配置之前接管 stdout/stderr：坏配置也进任务日志。
+			if *taskRun {
+				ctx, err := startTaskRun(filepath.Dir(configPath))
+				if err != nil {
+					fmt.Fprintln(os.Stderr, err.Error())
+					return 1
+				}
+				runCtx = ctx
+			}
 			configDataDir := filepath.Dir(configPath)
 			cfg, err := node.ReadNodeConfig(*config)
 			if err != nil {
 				fmt.Fprintln(os.Stderr, err.Error())
 				return 1
 			}
+			nodeDataDir = configDataDir
 			nodeConfig = cfg
 			setFlags := map[string]bool{}
 			fs.Visit(func(f *flag.Flag) { setFlags[f.Name] = true })
@@ -348,7 +382,6 @@ func runNode(args []string) int {
 				fmt.Fprintf(os.Stderr, "--data-dir %q conflicts with --config data directory %q; pass only one, or make them equal\n", *dataDir, configDataDir)
 				return 1
 			}
-			nodeDataDir = configDataDir
 			cfgGateway, cfgPin, cfgDevice, cfgToken, cfgDesktopBin, cfgAllowExec, mergeErr := node.MergeNodeConfig(cfg, node.NodeRunFlags{
 				Gateway: *gw, GatewayPin: *gatewayPin, Device: *device, Token: *token, DesktopBin: *desktopBinFlag,
 				AllowExec: *allowExecFlag, Set: setFlags,
@@ -384,9 +417,15 @@ func runNode(args []string) int {
 			fmt.Fprintln(os.Stderr, err.Error())
 			return 1
 		}
-		if err := n.Run(context.Background()); err != nil {
-			fmt.Fprintln(os.Stderr, err.Error())
-			return 1
+		if err := n.Run(runCtx); err != nil {
+			code, fail := 1, err
+			if *taskRun {
+				code, fail = taskRunExitCode(runCtx, err)
+			}
+			if code != 0 {
+				fmt.Fprintln(os.Stderr, fail.Error())
+				return code
+			}
 		}
 		return 0
 	case "doctor":

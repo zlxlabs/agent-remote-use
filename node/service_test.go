@@ -60,9 +60,7 @@ func assertNoSecretsInDefinition(t *testing.T, def []byte) {
 	}
 }
 
-// 三平台各一份字节级 golden：启动命令是 `aru node run --config <abs>`；
-// Windows 任务经 conhost --headless 启动 cmd；stdout/stderr 路径都在数据目录内；
-// 不含令牌、网关地址、pin。
+// 三平台字节级 golden：Windows 动作是真启动链（无 cmd、无重定向，#303）。
 func TestGoldenLaunchAgentPlist(t *testing.T) {
 	def, err := LaunchAgentPlist(goldenDarwinSpec)
 	if err != nil {
@@ -147,7 +145,7 @@ func TestGoldenWindowsTaskXML(t *testing.T) {
   <Actions Context="Author">
     <Exec>
       <Command>conhost.exe</Command>
-      <Arguments>--headless cmd.exe /c ""C:\Program Files\aru\aru.exe" node run --config "C:\Users\alice\AppData\Local\aru\node\node.json" 1&gt;&gt;"C:\Users\alice\AppData\Local\aru\node\logs\node.out.log" 2&gt;&gt;"C:\Users\alice\AppData\Local\aru\node\logs\node.err.log""</Arguments>
+      <Arguments>--headless "C:\Program Files\aru\aru.exe" node run --config "C:\Users\alice\AppData\Local\aru\node\node.json" --from-task</Arguments>
     </Exec>
   </Actions>
 </Task>
@@ -158,11 +156,11 @@ func TestGoldenWindowsTaskXML(t *testing.T) {
 	assertNoSecretsInDefinition(t, []byte(got))
 }
 
-// TestInstallWindowsPersistsHeadlessTask 跨过安装器写文件并交给 schtasks 的边界：
-// 持久化文件与 schtasks 实际读取的临时 XML 都必须包含 conhost --headless。
-// 改回 cmd.exe Exec 或破坏 XML 文件发布时本测试变红。
+// TestInstallWindowsPersistsHeadlessTask 跨安装器边界：schtasks 实际读取的
+// 临时 XML 字节必须与独立手写的期望一致（空格、&、Unicode、完整 Arguments，
+// & 在文件字节里是 XML 实体 &amp;）；回退 cmd、改坏引号或丢开关即红。
 func TestInstallWindowsPersistsHeadlessTask(t *testing.T) {
-	spec, dir := hostSpec(t, `C:\Program Files\aru\aru.exe`, `C:\Users\alice\AppData\Local\aru\node\node.json`)
+	spec, dir := hostSpec(t, `C:\Program Files\aru\aru.exe`, `C:\Users\李雷 & 阿花\AppData\Local\aru\节点\node.json`)
 	runner := &windowsXMLRunner{}
 	result, err := InstallNodeService(ServiceInstallOptions{
 		ArUPath: spec.ArUPath, ConfigPath: spec.ConfigPath, DataDir: dir,
@@ -186,8 +184,12 @@ func TestInstallWindowsPersistsHeadlessTask(t *testing.T) {
 	}
 	decoded := decodeUTF16LE(t, written)
 	if !strings.Contains(decoded, "<Command>conhost.exe</Command>") ||
-		!strings.Contains(decoded, "<Arguments>--headless cmd.exe /c ") {
-		t.Fatalf("installed schtasks XML does not start headlessly:\n%s", decoded)
+		!strings.Contains(decoded, `<Arguments>--headless "C:\Program Files\aru\aru.exe" node run --config "C:\Users\李雷 &amp; 阿花\AppData\Local\aru\节点\node.json" --from-task</Arguments>`) {
+		t.Fatalf("installed schtasks action diverges from the real launch chain:\n%s", decoded)
+	}
+	// 新形状定位判据：& 经 XML 实体往返后解出原路径。
+	if got, err := parseWindowsTaskConfigPath(written); err != nil || got != spec.ConfigPath {
+		t.Fatalf("locate got=%q err=%v, want %q", got, err, spec.ConfigPath)
 	}
 }
 
