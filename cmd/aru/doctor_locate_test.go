@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -218,4 +219,99 @@ func TestDoctorNodeConfigResolutionPriority(t *testing.T) {
 			t.Fatalf("err=%v, want unreadable error naming %q", err, missing)
 		}
 	})
+}
+
+func TestDoctorNodeServiceCheckArgvPerPlatform(t *testing.T) {
+	cases := []struct {
+		goos    string
+		wantArg []string
+		want    string
+	}{
+		{"darwin", []string{"launchctl", "print", "gui/501/" + doctorNodeServiceLabel}, "ok"},
+		{"linux", []string{"systemctl", "--user", "is-active", doctorNodeServiceUnit}, "ok"},
+		{"windows", nil, "ok"}, // 派生名依赖 XDG_DATA_HOME（doctorTestEnv 设置），循环体内构造
+	}
+	for _, tc := range cases {
+		t.Run(tc.goos, func(t *testing.T) {
+			_, _, dataDir := doctorTestEnv(t)
+			writeDoctorNodeFixture(t, dataDir)
+			probeCall := 0
+			var runner *fakeDoctorSeqRunner
+			if tc.goos == "windows" {
+				// doctor 先经 locator 定位 node.json：legacy 探测（查询失败含任务
+				// 名按不在册）→ 派生名查询失败回落默认目录；随后 runNodeChecks
+				// 再探测 legacy（不在册）与任务状态（第 4 次调用）。
+				runner = &fakeDoctorSeqRunner{
+					errs: doctorWindowsTaskAbsentSeq(t),
+					outs: [][]byte{nil, nil, nil, []byte("Running\n")},
+				}
+				probeCall = 3
+			} else {
+				runner = &fakeDoctorSeqRunner{outs: [][]byte{[]byte("Running\n")}}
+			}
+			deps := newDoctorDeps()
+			deps.goos = tc.goos
+			deps.run = runner
+			deps.uid = func() (string, error) { return "501", nil }
+			deps.gatewayReach = func(string, string) error { return nil }
+			rep, err := runDoctorReport(deps, doctorOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantArg := tc.wantArg
+			if tc.goos == "windows" {
+				wantArg = []string{"powershell", "-NoProfile", "-NonInteractive", "-Command",
+					"(Get-ScheduledTask -TaskName '" + doctorWindowsDerivedTaskName(t) + "').State"}
+			}
+			if !equalStrings(runner.calls[probeCall], wantArg) {
+				t.Fatalf("argv=%v, want %v", runner.calls[probeCall], wantArg)
+			}
+			if rep.Checks[0].Name != "node-service" || rep.Checks[0].Status != tc.want {
+				t.Fatalf("check=%+v", rep.Checks[0])
+			}
+		})
+	}
+	// 计划任务存在但没在 Running（Ready）：记 warn，不把 XML 细节当判据。
+	t.Run("windows ready not running", func(t *testing.T) {
+		_, _, dataDir := doctorTestEnv(t)
+		writeDoctorNodeFixture(t, dataDir)
+		runner := &fakeDoctorSeqRunner{
+			errs: doctorWindowsTaskAbsentSeq(t),
+			outs: [][]byte{nil, nil, nil, []byte("Ready\n")},
+		}
+		deps := newDoctorDeps()
+		deps.goos = "windows"
+		deps.run = runner
+		deps.gatewayReach = func(string, string) error { return nil }
+		rep, err := runDoctorReport(deps, doctorOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rep.Checks[0].Status != "warn" {
+			t.Fatalf("check=%+v, want warn", rep.Checks[0])
+		}
+	})
+}
+
+// doctorWindowsTaskAbsentSeq 生成 windows doctor 只读探测的三条 schtasks
+// 不在册错误（locator legacy、locator 派生名、runNodeChecks legacy），形状
+// 对齐真实 schtasks：非零退出且输出含任务名（windowsTaskQueryMissing 的
+// 分态判据）。
+func doctorWindowsTaskAbsentSeq(t *testing.T) []error {
+	t.Helper()
+	missing := func(name string) error {
+		return fmt.Errorf("schtasks: exit status 1.\nERROR: The scheduled task \"%s\" does not exist.", name)
+	}
+	return []error{missing("aru-node"), missing(doctorWindowsDerivedTaskName(t)), missing("aru-node")}
+}
+
+// doctorWindowsDerivedTaskName 返回默认数据目录 node.json 派生的任务名：
+// doctor 无显式 --config 时按它查询，服务状态探测也用同一名字。
+func doctorWindowsDerivedTaskName(t *testing.T) string {
+	t.Helper()
+	defaultDir, err := node.DefaultNodeDataDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return node.WindowsNodeTaskName(filepath.Join(defaultDir, node.NodeConfigFilename))
 }
