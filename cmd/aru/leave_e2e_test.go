@@ -1,12 +1,16 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/json"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -43,9 +47,13 @@ func TestE2EJoinLeaveRejectsLeaseAndRejoinDoesNotRestoreOldGrant(t *testing.T) {
 	}
 	nd := exec.Command(aruBin, "node", "run", "--gateway", gwURL, "--gateway-pin", pin,
 		"--token", nodeToken, "--device", "leave-e2e", "--data-dir", nodeDir, "--enable-echo")
-	startAndWait(t, nd, "connected boot_id=")
-	stopNode := func() { killProc(t, nd) }
-	defer stopNode()
+	nodeOut := startLoggedCmd(t, nd, "connected boot_id=")
+	defer func() {
+		if nd.ProcessState != nil {
+			return
+		}
+		killProc(t, nd)
+	}()
 	waitStatusTLS(t, gwURL, admin, pin, "leave-e2e", "online")
 
 	leaseRaw := runCLI(t, aruBin, "lease", "acquire", "--holder", "leave-holder", "--device", "leave-e2e", "--resource", "echo",
@@ -68,7 +76,20 @@ func TestE2EJoinLeaveRejectsLeaseAndRejoinDoesNotRestoreOldGrant(t *testing.T) {
 	}
 	runCLI(t, aruBin, "lease", "release", "--lease", held.Lease, "--gateway", gwURL, "--token", agentToken, "--gateway-pin", pin)
 	leaveRaw := runCLI(t, aruBin, "leave", "--config", configPath)
-	stopNode()
+	waited := make(chan error, 1)
+	go func() { waited <- nd.Wait() }()
+	select {
+	case waitErr := <-waited:
+		out := nodeOut.flush()
+		if waitErr == nil {
+			t.Fatalf("original node process exited 0 after leave; want UNAUTHORIZED\n%s", out)
+		}
+		if !bytes.Contains([]byte(out), []byte("UNAUTHORIZED")) {
+			t.Fatalf("original node process exited but error is not UNAUTHORIZED: waitErr=%v\n%s", waitErr, out)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatalf("original node process still alive 10s after leave (pid=%d); timeout kill is not a pass\n%s", nd.Process.Pid, nodeOut.snapshot())
+	}
 	if !bytes.Contains(leaveRaw, []byte("leave-e2e")) || !bytes.Contains(leaveRaw, []byte(nodeDir)) {
 		t.Fatalf("leave output=%s", leaveRaw)
 	}
@@ -128,6 +149,74 @@ func TestE2EJoinLeaveRejectsLeaseAndRejoinDoesNotRestoreOldGrant(t *testing.T) {
 		"--gateway", gwURL, "--token", oldAgent.Token, "--gateway-pin", pin)
 	if !bytes.Contains(oldGrant, []byte("UNAUTHORIZED")) {
 		t.Fatalf("old agent authorization revived after rejoin: %s", oldGrant)
+	}
+}
+
+type loggedCmd struct {
+	w       *io.PipeWriter
+	scanned chan struct{}
+	mu      sync.Mutex
+	buf     bytes.Buffer
+}
+
+func (l *loggedCmd) snapshot() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.buf.String()
+}
+
+func (l *loggedCmd) flush() string {
+	_ = l.w.Close()
+	select {
+	case <-l.scanned:
+	case <-time.After(time.Second):
+	}
+	return l.snapshot()
+}
+
+// startLoggedCmd 启动节点并等到上线日志，同时保留完整输出。断言完成前
+// 不杀进程；超时仍存活必须是失败，不能把清理杀掉当成退出。
+func startLoggedCmd(t *testing.T, cmd *exec.Cmd, needle string) *loggedCmd {
+	t.Helper()
+	r, w := io.Pipe()
+	cmd.Stdout = w
+	cmd.Stderr = w
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	out := &loggedCmd{w: w, scanned: make(chan struct{})}
+	found := make(chan struct{}, 1)
+	go func() {
+		defer close(out.scanned)
+		sc := bufio.NewScanner(r)
+		sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+		for sc.Scan() {
+			line := sc.Text()
+			out.mu.Lock()
+			out.buf.WriteString(line + "\n")
+			out.mu.Unlock()
+			if strings.Contains(line, needle) {
+				select {
+				case found <- struct{}{}:
+				default:
+				}
+			}
+		}
+	}()
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = w.Close()
+		if cmd.ProcessState != nil || cmd.Process == nil {
+			return
+		}
+		killProc(t, cmd)
+	})
+	select {
+	case <-found:
+		return out
+	case <-time.After(15 * time.Second):
+		t.Fatalf("timeout waiting for %q\n%s", needle, out.snapshot())
+		return out
 	}
 }
 
