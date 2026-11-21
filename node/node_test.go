@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -200,6 +202,17 @@ func TestRunClassifiesWebsocketHandshakeAuthReject(t *testing.T) {
 			status: http.StatusInternalServerError,
 			body:   mustJSONError(t, proto.NewError(proto.UNAUTHORIZED, "revoked token")),
 		},
+		{
+			name:   "401 truncated unauthorized prefix",
+			status: http.StatusUnauthorized,
+			body:   paddedAuthBody(t, 1024, "!"),
+		},
+		{
+			name:     "401 unauthorized json padded 1024",
+			status:   http.StatusUnauthorized,
+			body:     paddedAuthBody(t, 1024, ""),
+			wantAuth: true,
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -284,4 +297,35 @@ func mustJSONError(t *testing.T, pe *proto.Error) string {
 		t.Fatal(err)
 	}
 	return string(raw) + "\n"
+}
+
+func paddedAuthBody(t *testing.T, n int, extra string) string {
+	t.Helper()
+	s := mustJSONError(t, proto.NewError(proto.UNAUTHORIZED, "revoked token"))
+	if n < len(s) {
+		t.Fatal(n)
+	}
+	return s + strings.Repeat(" ", n-len(s)) + extra
+}
+
+func TestBareAndNonJSON401KeepDialErr(t *testing.T) {
+	for _, body := range []string{"", "unauthorized"} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(body))
+		}))
+		_, resp, err := websocket.Dial(context.Background(), "ws"+strings.TrimPrefix(srv.URL, "http"), nil)
+		srv.Close()
+		if err == nil || !strings.Contains(err.Error(), "got 401") || websocketAuthenticationRejected(resp, err) != err {
+			t.Fatalf("body=%q err=%v", body, err)
+		}
+	}
+}
+
+func TestHandshakeUnknownLengthAtCapKeepsDialErr(t *testing.T) {
+	d := errors.New("expected handshake response status code 101 but got 401")
+	r := &http.Response{StatusCode: http.StatusUnauthorized, Body: io.NopCloser(strings.NewReader(paddedAuthBody(t, 1024, ""))), ContentLength: -1}
+	if websocketAuthenticationRejected(r, d) != d {
+		t.Fatal("unknown-length cap must keep dialErr")
+	}
 }
