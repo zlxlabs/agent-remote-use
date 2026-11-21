@@ -314,6 +314,9 @@ func runNode(args []string) int {
 		desktopBinFlag := fs.String("desktop-bin", "", "path to the agent-desktop binary")
 		allowExecFlag := fs.Bool("allow-exec", false, "allow the exec adapter")
 		gatewayPin := fs.String("gateway-pin", "", "gateway TLS pin, sha256:<64 hex>; refuse to connect without a matching certificate (env ARU_GATEWAY_PIN)")
+		// 内部开关只由 Windows 计划任务动作注入（node.TaskRunFlag，#303）；
+		// 名字经常量共享，生成与解析不会各自漂移。
+		taskRun := fs.Bool(strings.TrimPrefix(node.TaskRunFlag, "--"), false, "internal: launched by the Windows scheduled task (follow parent process, log into the data dir)")
 		if code := parseOrHelp(fs, "node run", extraHelpOps()[3].Summary, args[1:]); code >= 0 {
 			return code
 		}
@@ -370,6 +373,18 @@ func runNode(args []string) int {
 			fmt.Fprintln(os.Stderr, err.Error())
 			return 1
 		}
+		// 任务模式在进入网络/适配器之前完成：日志重定向与父进程验证失败时
+		// 节点不上线（非 Windows 由 stub 拒绝，手工路径不变）。
+		runCtx := context.Background()
+		taskWatchErr := func() error { return nil }
+		if *taskRun {
+			ctx, watch, err := startTaskRun(nodeDataDir)
+			if err != nil {
+				fmt.Fprintln(os.Stderr, err.Error())
+				return 1
+			}
+			runCtx, taskWatchErr = ctx, watch
+		}
 		n, err := node.New(node.Config{
 			GatewayURL: gatewayURL,
 			Token:      nodeToken,
@@ -384,9 +399,18 @@ func runNode(args []string) int {
 			fmt.Fprintln(os.Stderr, err.Error())
 			return 1
 		}
-		if err := n.Run(context.Background()); err != nil {
-			fmt.Fprintln(os.Stderr, err.Error())
-			return 1
+		if err := n.Run(runCtx); err != nil {
+			// 任务模式下父进程退出经 ctx 取消收口（既有关闭路径执行
+			// closeAdapters），静默退出、下一分钟触发器按需重拉——这不是网络
+			// 错误；等待异常仍按可见失败上抛。
+			if we := taskWatchErr(); we != nil {
+				fmt.Fprintln(os.Stderr, we.Error())
+				return 1
+			}
+			if !errors.Is(err, context.Canceled) {
+				fmt.Fprintln(os.Stderr, err.Error())
+				return 1
+			}
 		}
 		return 0
 	case "doctor":

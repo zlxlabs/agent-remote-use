@@ -14,8 +14,9 @@ import (
 // service_install.go 与各平台文件里。
 //
 // 锁定决策：启动命令只能是 `<aru 绝对路径> node run --config <node.json 绝对
-// 路径>`。ServiceSpec 只有路径，没有令牌、网关地址与 pin——节点令牌只在
-// node.token（服务定义经 --config 引用 node.json，node.json 再引用
+// 路径>`；Windows 计划任务动作外包 conhost --headless 并追加内部开关
+// TaskRunFlag（#303）。ServiceSpec 只有路径，没有令牌、网关地址与 pin——节点
+// 令牌只在 node.token（服务定义经 --config 引用 node.json，node.json 再引用
 // node.token），因此生成器在结构上无法把秘密写进服务定义。
 
 // ServiceSpec 是服务定义的全部输入。三个路径都必须是绝对路径：服务由
@@ -37,11 +38,21 @@ const (
 	nodeServiceName = "aru-node"
 )
 
-// nodeLogPaths 返回节点 stdout / stderr 日志路径，位于数据目录的 logs/ 下，
+// TaskRunFlag 是 Windows 计划任务动作附加的内部启动开关（--from-task）。
+// 生产者是 WindowsTaskXML（追加进动作参数），消费者是 cmd/aru `node run`
+// 用同一常量注册同名 flag：两端经常量共享，生成与解析不会各自漂移。开关
+// 只在 Windows 生效——计划任务模式下节点跟随真实父进程退出，并把
+// stdout/stderr 接管进数据目录日志（cmd/aru/node_task_windows.go）。
+const TaskRunFlag = "--from-task"
+
+// NodeLogPaths 返回节点 stdout / stderr 日志路径，位于数据目录的 logs/ 下，
 // 分隔符按目标平台（生成器是纯函数，构建平台 ≠ 目标平台）。首版不轮转：
 // launchd 与 systemd 都是 append 语义，文件会随节点日志增长；节点日志每行
 // 带 call_id/lease_id/device 且不含工具参数，量级可控，轮转留给后续卡。
-func nodeLogPaths(goos, dataDir string) (outLog, errLog string) {
+// 消费者：darwin plist 与 linux unit 生成器把路径写进定义；Windows 计划任务
+// 动作不再经 cmd /c 重定向（#303），改由节点自身在任务模式下打开同一函数
+// 给出的路径追加写（cmd/aru/node_task_windows.go）。
+func NodeLogPaths(goos, dataDir string) (outLog, errLog string) {
 	base := strings.TrimRight(dataDir, `/\`)
 	if goos == "windows" {
 		return base + `\logs\node.out.log`, base + `\logs\node.err.log`
@@ -91,9 +102,38 @@ func pathIsAbs(goos, p string) bool {
 	return filepath.IsAbs(p)
 }
 
+// windowsQuoteArg 按 CreateProcess/CommandLineToArgvW 原生规则为参数加
+// 引号：外层始终包一对引号（路径参数统一形状，空格、&、Unicode 都是普通
+// 字符，不经 cmd 所以没有 shell 语义）；参数内的引号与紧邻的反斜杠按
+// 「2n+1 个反斜杠 + 引号」转义，结尾反斜杠在闭引号前加倍。
+func windowsQuoteArg(arg string) string {
+	var b strings.Builder
+	b.WriteByte('"')
+	slashes := 0
+	for _, r := range arg {
+		switch r {
+		case '\\':
+			slashes++
+			b.WriteByte('\\')
+		case '"':
+			b.WriteString(strings.Repeat(`\`, 2*slashes+1))
+			slashes = 0
+			b.WriteByte('"')
+		default:
+			slashes = 0
+			b.WriteRune(r)
+		}
+	}
+	if slashes > 0 {
+		b.WriteString(strings.Repeat(`\`, slashes))
+	}
+	b.WriteByte('"')
+	return b.String()
+}
+
 // xmlEscape 做 XML/Plist 文本节点转义（& < > 三个必转义字符）；引号只在
-// 属性值里需要转义，本文件的值都走元素文本，引号原样保留（Windows 任务的
-// conhost --headless cmd /c 包装、带空格路径都依赖字面引号）。
+// 属性值里需要转义，本文件的值都走元素文本，引号原样保留（Windows 任务
+// 动作参数的带空格路径依赖字面引号）。
 var xmlEscape = strings.NewReplacer(
 	"&", "&amp;", "<", "&lt;", ">", "&gt;",
 )
@@ -105,7 +145,7 @@ func LaunchAgentPlist(spec ServiceSpec) ([]byte, error) {
 	if err := validateSpec("darwin", spec); err != nil {
 		return nil, err
 	}
-	outLog, errLog := nodeLogPaths("darwin", spec.DataDir)
+	outLog, errLog := NodeLogPaths("darwin", spec.DataDir)
 	var b strings.Builder
 	fmt.Fprintf(&b, `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -145,17 +185,22 @@ func LaunchAgentPlist(spec ServiceSpec) ([]byte, error) {
 // PT0S 取消默认 72 小时上限（节点是常驻进程）。LogonTrigger 的 UserId 绑定
 // spec.User：不带 UserId 是「任何用户登录」触发器，普通账户无权创建（#249）。
 //
-// stdout/stderr 经 conhost --headless 启动 cmd /c 后重定向到数据目录日志，避免
-// 交互会话里出现可见控制台窗口；Windows 10 19044 真机验证普通 cmd.exe 会
-// 新增窗口而 conhost.exe --headless 不会（#256）。参数以重定向等特殊字符开头
-// 判断引号去留，外层再包一对引号保住内部引号（cmd 会剥掉最外层）。
+// 任务动作是 `conhost.exe --headless <aru> node run --config <cfg>
+// --from-task`（#303）：conhost 保留——19044 真机已验证它不弹可见窗口
+// （#256）；cmd /c 与 shell 重定向移除，调度器因此跟踪到 conhost → aru 两层
+// 的真实父子链，日志改由节点在任务模式下自行追加写（NodeLogPaths）。参数
+// 引号走 CreateProcess 原生规则（windowsQuoteArg），不依赖 cmd 的剥引号行为。
 func WindowsTaskXML(spec ServiceSpec) ([]byte, error) {
 	if err := validateSpec("windows", spec); err != nil {
 		return nil, err
 	}
-	outLog, errLog := nodeLogPaths("windows", spec.DataDir)
-	arguments := fmt.Sprintf(`--headless cmd.exe /c ""%s" node run --config "%s" 1>>"%s" 2>>"%s""`,
-		spec.ArUPath, spec.ConfigPath, outLog, errLog)
+	arguments := strings.Join([]string{
+		"--headless",
+		windowsQuoteArg(spec.ArUPath),
+		"node", "run", "--config",
+		windowsQuoteArg(spec.ConfigPath),
+		TaskRunFlag,
+	}, " ")
 	var b strings.Builder
 	fmt.Fprintf(&b, `<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
@@ -220,7 +265,7 @@ func SystemdUnit(spec ServiceSpec) ([]byte, error) {
 	if err := validateSpec("linux", spec); err != nil {
 		return nil, err
 	}
-	outLog, errLog := nodeLogPaths("linux", spec.DataDir)
+	outLog, errLog := NodeLogPaths("linux", spec.DataDir)
 	var b strings.Builder
 	fmt.Fprintf(&b, `[Unit]
 Description=aru device node
