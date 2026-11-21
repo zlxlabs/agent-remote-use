@@ -411,3 +411,128 @@ func TestStopWindowsNodeForJoinProvesExit(t *testing.T) {
 		}
 	})
 }
+
+// goldenWindowsTaskName 是 goldenWindowsSpec.ConfigPath 的派生任务名（已知
+// 向量，独立于实现预计算）。改派生算法必须同步改这里与向量测试，否则固定
+// 名/他安装的判别会漂移（#303）。
+const goldenWindowsTaskName = "aru-node-ea7428d7f0c98103"
+
+// WindowsNodeTaskName 已知向量（独立预计算，见 service.go 注释）：同一物理
+// 路径的大小写/分隔符/.段/尾斜杠写法收敛到同一名字，不同路径名字不同，
+// UNC 保留双反斜杠。改算法或改规范化规则时本测试变红。
+func TestWindowsNodeTaskNameKnownVectors(t *testing.T) {
+	cases := []struct {
+		path string
+		want string
+	}{
+		{`C:\Users\alice\AppData\Local\aru\node\node.json`, "aru-node-ea7428d7f0c98103"},
+		{"C:/Users/alice/AppData/Local/aru/node/node.json", "aru-node-ea7428d7f0c98103"},
+		{`c:\users\ALICE\appdata\local\aru\NODE\node.json`, "aru-node-ea7428d7f0c98103"},
+		{`C:\Users\alice\AppData\Local\aru\node\node.json\`, "aru-node-ea7428d7f0c98103"},
+		{`C:\Users\alice\AppData\Local\aru\node\.\node.json`, "aru-node-ea7428d7f0c98103"},
+		{`C:\Users\alice\AppData\Local\other\node\node.json`, "aru-node-d251fbd4f0e9fb32"},
+		{`\\srv\share\aru\node\node.json`, "aru-node-46a9748674569997"},
+	}
+	for _, tc := range cases {
+		if got := WindowsNodeTaskName(tc.path); got != tc.want {
+			t.Fatalf("WindowsNodeTaskName(%q) = %s, want %s", tc.path, got, tc.want)
+		}
+	}
+}
+
+// 三平台 golden 之一：LogonTrigger 带 UserId 绑定 spec.User（去掉 UserId
+// 输出时本测试变红，#249）；动作 Command 是系统目录绝对 conhost（与节点
+// 父身份校验同源，#303）；Arguments 带内部开关 --from-task。
+func TestGoldenWindowsTaskXML(t *testing.T) {
+	def, err := WindowsTaskXML(goldenWindowsSpec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := decodeUTF16LE(t, def)
+	want := `<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo>
+    <Description>aru device node (installed by aru join)</Description>
+  </RegistrationInfo>
+  <Triggers>
+    <LogonTrigger>
+      <Enabled>true</Enabled>
+      <UserId>ARUNET\alice</UserId>
+    </LogonTrigger>
+    <TimeTrigger>
+      <Enabled>true</Enabled>
+      <StartBoundary>2000-01-01T00:00:00</StartBoundary>
+      <Repetition>
+        <Interval>PT1M</Interval>
+        <StopAtDurationEnd>false</StopAtDurationEnd>
+      </Repetition>
+    </TimeTrigger>
+  </Triggers>
+  <Principals>
+    <Principal id="Author">
+      <LogonType>InteractiveToken</LogonType>
+      <RunLevel>LeastPrivilege</RunLevel>
+    </Principal>
+  </Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <AllowStartOnDemand>true</AllowStartOnDemand>
+    <Enabled>true</Enabled>
+    <Hidden>false</Hidden>
+    <RunOnlyIfIdle>false</RunOnlyIfIdle>
+    <WakeToRun>false</WakeToRun>
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+    <Priority>7</Priority>
+  </Settings>
+  <Actions Context="Author">
+    <Exec>
+      <Command>C:\Windows\System32\conhost.exe</Command>
+      <Arguments>--headless "C:\Windows\System32\conhost.exe" "C:\Program Files\aru\aru.exe" node run --config "C:\Users\alice\AppData\Local\aru\node\node.json" --from-task</Arguments>
+    </Exec>
+  </Actions>
+</Task>
+`
+	if got != want {
+		t.Fatalf("task xml mismatch:\n got:\n%s\nwant:\n%s", got, want)
+	}
+	assertNoSecretsInDefinition(t, []byte(got))
+}
+
+// TestInstallWindowsPersistsHeadlessTask 跨安装器边界：schtasks 实际读取的
+// 临时 XML 字节必须与独立手写的期望一致（空格、&、Unicode、完整 Arguments，
+// & 在文件字节里是 XML 实体 &amp;）；回退 cmd、改坏引号或丢开关即红。
+func TestInstallWindowsPersistsHeadlessTask(t *testing.T) {
+	spec, dir := hostSpec(t, `C:\Program Files\aru\aru.exe`, `C:\Users\李雷 & 阿花\AppData\Local\aru\节点\node.json`)
+	runner := &windowsXMLRunner{}
+	result, err := InstallNodeService(ServiceInstallOptions{
+		ArUPath: spec.ArUPath, ConfigPath: spec.ConfigPath, DataDir: dir,
+		Goos: "windows", User: spec.User, Runner: runner,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if wantPath := filepath.Join(dir, WindowsNodeTaskName(spec.ConfigPath)+".task.xml"); result.DefinitionPath != wantPath {
+		t.Fatalf("definition path = %q, want %q", result.DefinitionPath, wantPath)
+	}
+	written, err := os.ReadFile(result.DefinitionPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(runner.xmlPayloads) != 1 {
+		t.Fatalf("schtasks /XML payload count = %d, want 1", len(runner.xmlPayloads))
+	}
+	if !bytes.Equal(written, runner.xmlPayloads[0]) {
+		t.Fatalf("persisted XML bytes differ from schtasks payload")
+	}
+	decoded := decodeUTF16LE(t, written)
+	if !strings.Contains(decoded, "<Command>C:\\Windows\\System32\\conhost.exe</Command>") ||
+		!strings.Contains(decoded, `<Arguments>--headless "C:\Windows\System32\conhost.exe" "C:\Program Files\aru\aru.exe" node run --config "C:\Users\李雷 &amp; 阿花\AppData\Local\aru\节点\node.json" --from-task</Arguments>`) {
+		t.Fatalf("installed schtasks action diverges from the real launch chain:\n%s", decoded)
+	}
+	// 新形状定位判据：& 经 XML 实体往返后解出原路径。
+	if got, err := parseWindowsTaskConfigPath(written); err != nil || got != spec.ConfigPath {
+		t.Fatalf("locate got=%q err=%v, want %q", got, err, spec.ConfigPath)
+	}
+}
