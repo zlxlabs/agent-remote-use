@@ -2,9 +2,7 @@ package node
 
 import (
 	"bytes"
-	"context"
 	"encoding/binary"
-	"errors"
 	"os"
 	"path/filepath"
 	"strings"
