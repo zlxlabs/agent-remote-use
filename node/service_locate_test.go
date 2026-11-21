@@ -317,10 +317,8 @@ func encodeWindowsTaskText(text string) []byte {
 	return def
 }
 
-// TestWindowsTaskLegacyFixtureStillLocatesConfig：旧动作（base f91ccbc 的
-// cmd /c + shell 重定向形状，fixture 由基线生成器字节级产出）在动作改新后
-// 必须仍能默认定位——只定位，不迁移也不授权旧版卸载。fixture 丢失或解析
-// 改成只认新形状时本测试变红。
+// 旧动作（base 的 cmd /c 形状，fixture 由基线生成器字节级产出）改新后必须
+// 仍能默认定位——只定位，不迁移不授权旧版卸载；fixture 丢失即红。
 func TestWindowsTaskLegacyFixtureStillLocatesConfig(t *testing.T) {
 	def, err := os.ReadFile(filepath.Join("testdata", "windows-task-xml-cmd-redir-utf16le.bin"))
 	if err != nil {

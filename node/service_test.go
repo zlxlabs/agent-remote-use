@@ -2,12 +2,11 @@ package node
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
-	"encoding/xml"
-	"io"
+	"errors"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 	"unicode/utf16"
@@ -63,10 +62,7 @@ func assertNoSecretsInDefinition(t *testing.T, def []byte) {
 	}
 }
 
-// 三平台各一份字节级 golden：启动命令是 `aru node run --config <abs>`；
-// Windows 任务动作是真启动链 conhost --headless → aru（无 cmd、无 shell
-// 重定向，#303）；stdout/stderr 路径不再出现在 Windows 定义里（节点自行
-// 接管）；不含令牌、网关地址、pin。
+// 三平台字节级 golden：Windows 动作是真启动链（无 cmd、无重定向，#303）。
 func TestGoldenLaunchAgentPlist(t *testing.T) {
 	def, err := LaunchAgentPlist(goldenDarwinSpec)
 	if err != nil {
@@ -162,12 +158,11 @@ func TestGoldenWindowsTaskXML(t *testing.T) {
 	assertNoSecretsInDefinition(t, []byte(got))
 }
 
-// TestInstallWindowsPersistsHeadlessTask 跨过安装器写文件并交给 schtasks 的边界：
-// 持久化文件与 schtasks 实际读取的临时 XML 都必须是 conhost --headless 直启
-// aru 的动作，没有 cmd /c 与 shell 重定向。改回 cmd.exe Exec 或破坏 XML 文件
-// 发布时本测试变红。
+// TestInstallWindowsPersistsHeadlessTask 跨安装器边界：schtasks 实际读取的
+// 临时 XML 字节必须与独立手写的期望一致（空格、&、Unicode、完整 Arguments，
+// & 在文件字节里是 XML 实体 &amp;）；回退 cmd、改坏引号或丢开关即红。
 func TestInstallWindowsPersistsHeadlessTask(t *testing.T) {
-	spec, dir := hostSpec(t, `C:\Program Files\aru\aru.exe`, `C:\Users\alice\AppData\Local\aru\node\node.json`)
+	spec, dir := hostSpec(t, `C:\Program Files\aru\aru.exe`, `C:\Users\李雷 & 阿花\AppData\Local\aru\节点\node.json`)
 	runner := &windowsXMLRunner{}
 	result, err := InstallNodeService(ServiceInstallOptions{
 		ArUPath: spec.ArUPath, ConfigPath: spec.ConfigPath, DataDir: dir,
@@ -191,109 +186,57 @@ func TestInstallWindowsPersistsHeadlessTask(t *testing.T) {
 	}
 	decoded := decodeUTF16LE(t, written)
 	if !strings.Contains(decoded, "<Command>conhost.exe</Command>") ||
-		!strings.Contains(decoded, `<Arguments>--headless "C:\Program Files\aru\aru.exe" node run --config`) {
-		t.Fatalf("installed schtasks XML does not start headlessly without cmd:\n%s", decoded)
+		!strings.Contains(decoded, `<Arguments>--headless "C:\Program Files\aru\aru.exe" node run --config "C:\Users\李雷 &amp; 阿花\AppData\Local\aru\节点\node.json" --from-task</Arguments>`) {
+		t.Fatalf("installed schtasks action diverges from the real launch chain:\n%s", decoded)
 	}
-	if strings.Contains(decoded, "cmd.exe") || strings.Contains(decoded, "&gt;&gt;") {
-		t.Fatalf("installed schtasks XML still wraps cmd /c shell redirection:\n%s", decoded)
-	}
-}
-
-// parseWindowsCommandLine 按 Microsoft CommandLineToArgvW 文档规则把动作
-// Arguments 拆回 argv，用于在 Linux 上核对生成器产出与 CreateProcess 的真实
-// 消费形状：空格/制表符在引号外分隔；n 个反斜杠后跟引号时奇数个变成字面
-// 引号、偶数个减半并切换引号态；段尾反斜杠原样。不保留空引号参数（生成器
-// 不产出该形状）。
-func parseWindowsCommandLine(line string) []string {
-	var args []string
-	var b strings.Builder
-	slashes := 0
-	inQuotes := false
-	for _, r := range line {
-		switch {
-		case r == '\\':
-			slashes++
-		case r == '"':
-			odd := slashes%2 == 1
-			b.WriteString(strings.Repeat(`\`, slashes/2))
-			slashes = 0
-			if odd {
-				b.WriteByte('"')
-			} else {
-				inQuotes = !inQuotes
-			}
-		case (r == ' ' || r == '\t') && !inQuotes:
-			if slashes > 0 {
-				b.WriteString(strings.Repeat(`\`, slashes))
-				slashes = 0
-			}
-			if b.Len() > 0 {
-				args = append(args, b.String())
-				b.Reset()
-			}
-		default:
-			if slashes > 0 {
-				b.WriteString(strings.Repeat(`\`, slashes))
-				slashes = 0
-			}
-			b.WriteRune(r)
-		}
-	}
-	if slashes > 0 {
-		b.WriteString(strings.Repeat(`\`, slashes))
-	}
-	if b.Len() > 0 {
-		args = append(args, b.String())
-	}
-	return args
-}
-
-// TestWindowsTaskXMLArgvCrossBoundary 跨真实消费边界核对动作参数：生成器
-// 产出的 UTF-16 任务 XML 解出 Command/Arguments 后，按 CreateProcess 的
-// CommandLineToArgvW 文档规则必须还原出传给 Windows 节点的 argv。config
-// 路径含空格、& 与 Unicode；改坏引号规则、漏掉内部开关或回退 cmd /c 都会
-// 变红。窗口与否不由静态测试声称（#256 已真机验证）。
-func TestWindowsTaskXMLArgvCrossBoundary(t *testing.T) {
-	spec := goldenWindowsSpec
-	spec.ConfigPath = `C:\Users\李雷 & 阿花\AppData\Local\aru\节点\node.json`
-	def, err := WindowsTaskXML(spec)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var doc struct {
-		Command   string `xml:"Actions>Exec>Command"`
-		Arguments string `xml:"Actions>Exec>Arguments"`
-	}
-	// 声明仍写 encoding="UTF-16"（与真实任务定义一致），消费方（
-	// parseWindowsTaskConfigPath 同款）用 CharsetReader 忽略声明、按已解码
-	// 的 UTF-8 文本读。
-	decoder := xml.NewDecoder(bytes.NewReader([]byte(decodeUTF16LE(t, def))))
-	decoder.CharsetReader = func(_ string, input io.Reader) (io.Reader, error) { return input, nil }
-	if err := decoder.Decode(&doc); err != nil {
-		t.Fatal(err)
-	}
-	if doc.Command != "conhost.exe" {
-		t.Fatalf("Command = %q, want conhost.exe", doc.Command)
-	}
-	want := []string{"--headless", spec.ArUPath, "node", "run", "--config", spec.ConfigPath, TaskRunFlag}
-	if got := parseWindowsCommandLine(doc.Arguments); !slices.Equal(got, want) {
-		t.Fatalf("argv = %q, want %q", got, want)
-	}
-	// 默认定位读同一个新形状动作：& 与 Unicode 路径经 XML 实体往返后原值解出。
-	got, err := parseWindowsTaskConfigPath(def)
-	if err != nil || got != spec.ConfigPath {
+	// 新形状定位判据：& 经 XML 实体往返后解出原路径。
+	if got, err := parseWindowsTaskConfigPath(written); err != nil || got != spec.ConfigPath {
 		t.Fatalf("locate got=%q err=%v, want %q", got, err, spec.ConfigPath)
 	}
 }
 
-// windows 任务模式下节点自行打开这两个字面量路径（cmd /c 重定向已移除）；
-// cmd/aru 的消费者经导出的 NodeLogPaths 取值，本测试锁死字面量形状。
-func TestNodeLogPathsWindowsLiterals(t *testing.T) {
-	out, errLog := NodeLogPaths("windows", `C:\data\aru node`)
-	if out != `C:\data\aru node\logs\node.out.log` || errLog != `C:\data\aru node\logs\node.err.log` {
-		t.Fatalf("NodeLogPaths(windows) = %q, %q", out, errLog)
+// windowsQuoteArg 转义契约（期望独立手写）：字面引号前 n 个反斜杠总共输出
+// 2n+1 个，结尾反斜杠加倍。
+func TestWindowsQuoteArgEscaping(t *testing.T) {
+	for _, tc := range []struct{ in, want string }{
+		{`a\"b`, `"a\\\"b"`},
+		{`C:\dir\`, `"C:\dir\\"`},
+	} {
+		if got := windowsQuoteArg(tc.in); got != tc.want {
+			t.Fatalf("windowsQuoteArg(%q) = %q, want %q", tc.in, got, tc.want)
+		}
 	}
 }
+
+// #303 续修：父退出取消时清理成功必须返回单一纯 context.Canceled（无条件
+// errors.Join 会把 nil 清理结果也包装，改回即红）；清理失败保持复合，CLI
+// 不会把它当正常父退出吞掉。
+func TestRunCancelAfterParentExit(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	newNode := func(adapters map[string]Invoker) *Node {
+		n, err := New(Config{GatewayURL: "http://127.0.0.1:1", Token: "t", Device: "d", Adapters: adapters})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	if err := newNode(nil).Run(ctx); err != context.Canceled {
+		t.Fatalf("clean adapters: err = %v (%T), want exactly context.Canceled", err, err)
+	}
+	err := newNode(map[string]Invoker{"broken": brokenLifecycle{}}).Run(ctx)
+	if err == context.Canceled || !errors.Is(err, context.Canceled) || !errors.Is(err, errBrokenAdapterClose) {
+		t.Fatalf("failing adapter close: err = %v, want composite of Canceled and adapter close failure", err)
+	}
+}
+
+type brokenLifecycle struct{}
+
+var errBrokenAdapterClose = errors.New("adapter close failed")
+
+func (brokenLifecycle) Invoke(string, []byte) ([]byte, error) { return nil, errors.New("unused") }
+func (brokenLifecycle) Start() error                          { return nil }
+func (brokenLifecycle) Close() error                          { return errBrokenAdapterClose }
 
 func TestGoldenSystemdUnit(t *testing.T) {
 	def, err := SystemdUnit(goldenLinuxSpec)

@@ -116,7 +116,7 @@ func windowsQuoteArg(arg string) string {
 			slashes++
 			b.WriteByte('\\')
 		case '"':
-			b.WriteString(strings.Repeat(`\`, 2*slashes+1))
+			b.WriteString(strings.Repeat(`\`, slashes+1))
 			slashes = 0
 			b.WriteByte('"')
 		default:
@@ -185,22 +185,14 @@ func LaunchAgentPlist(spec ServiceSpec) ([]byte, error) {
 // PT0S 取消默认 72 小时上限（节点是常驻进程）。LogonTrigger 的 UserId 绑定
 // spec.User：不带 UserId 是「任何用户登录」触发器，普通账户无权创建（#249）。
 //
-// 任务动作是 `conhost.exe --headless <aru> node run --config <cfg>
-// --from-task`（#303）：conhost 保留——19044 真机已验证它不弹可见窗口
-// （#256）；cmd /c 与 shell 重定向移除，调度器因此跟踪到 conhost → aru 两层
-// 的真实父子链，日志改由节点在任务模式下自行追加写（NodeLogPaths）。参数
-// 引号走 CreateProcess 原生规则（windowsQuoteArg），不依赖 cmd 的剥引号行为。
+// 任务动作是真启动链 `conhost.exe --headless <aru> node run --config <cfg>
+// --from-task`（#303）：conhost 保留（#256 不弹窗口），cmd /c 与 shell 重定
+// 向移除，调度器跟踪到 conhost → aru 父子链；日志由节点接管。
 func WindowsTaskXML(spec ServiceSpec) ([]byte, error) {
 	if err := validateSpec("windows", spec); err != nil {
 		return nil, err
 	}
-	arguments := strings.Join([]string{
-		"--headless",
-		windowsQuoteArg(spec.ArUPath),
-		"node", "run", "--config",
-		windowsQuoteArg(spec.ConfigPath),
-		TaskRunFlag,
-	}, " ")
+	arguments := "--headless " + windowsQuoteArg(spec.ArUPath) + " node run --config " + windowsQuoteArg(spec.ConfigPath) + " " + TaskRunFlag
 	var b strings.Builder
 	fmt.Fprintf(&b, `<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">

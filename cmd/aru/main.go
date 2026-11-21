@@ -23,6 +23,19 @@ func main() {
 	os.Exit(run(os.Args[1:]))
 }
 
+// taskRunExitCode 把任务模式 Node.Run 的返回翻译成 (退出码, 可见错误)：
+// 等待异常（cause 非 nil）与复合错误（非单一纯 Canceled）非零可见；只有父
+// 正常退出且清理成功才 0。用精确相等而非 errors.Is（会吞复合错误）。
+func taskRunExitCode(runErr, cause error) (int, error) {
+	if cause != nil {
+		return 1, cause
+	}
+	if runErr == context.Canceled {
+		return 0, nil
+	}
+	return 1, runErr
+}
+
 func extraHelpOps() []client.Op {
 	return []client.Op{
 		{Use: "gateway init", Summary: "Initialize gateway data and print the admin token."},
@@ -314,8 +327,6 @@ func runNode(args []string) int {
 		desktopBinFlag := fs.String("desktop-bin", "", "path to the agent-desktop binary")
 		allowExecFlag := fs.Bool("allow-exec", false, "allow the exec adapter")
 		gatewayPin := fs.String("gateway-pin", "", "gateway TLS pin, sha256:<64 hex>; refuse to connect without a matching certificate (env ARU_GATEWAY_PIN)")
-		// 内部开关只由 Windows 计划任务动作注入（node.TaskRunFlag，#303）；
-		// 名字经常量共享，生成与解析不会各自漂移。
 		taskRun := fs.Bool(strings.TrimPrefix(node.TaskRunFlag, "--"), false, "internal: launched by the Windows scheduled task (follow parent process, log into the data dir)")
 		if code := parseOrHelp(fs, "node run", extraHelpOps()[3].Summary, args[1:]); code >= 0 {
 			return code
@@ -331,6 +342,7 @@ func runNode(args []string) int {
 		desktopBin := *desktopBinFlag
 		allowExec := *allowExecFlag
 		nodeDataDir := *dataDir
+		runCtx := context.Background()
 		var nodeConfig *node.NodeConfigFile
 		if *config != "" {
 			configPath, err := filepath.Abs(*config)
@@ -338,12 +350,22 @@ func runNode(args []string) int {
 				fmt.Fprintln(os.Stderr, err.Error())
 				return 1
 			}
+			// 任务模式在读取配置之前接管 stdout/stderr：坏配置也进任务日志。
+			if *taskRun {
+				ctx, err := startTaskRun(filepath.Dir(configPath))
+				if err != nil {
+					fmt.Fprintln(os.Stderr, err.Error())
+					return 1
+				}
+				runCtx = ctx
+			}
 			configDataDir := filepath.Dir(configPath)
 			cfg, err := node.ReadNodeConfig(*config)
 			if err != nil {
 				fmt.Fprintln(os.Stderr, err.Error())
 				return 1
 			}
+			nodeDataDir = configDataDir
 			nodeConfig = cfg
 			setFlags := map[string]bool{}
 			fs.Visit(func(f *flag.Flag) { setFlags[f.Name] = true })
@@ -351,7 +373,6 @@ func runNode(args []string) int {
 				fmt.Fprintf(os.Stderr, "--data-dir %q conflicts with --config data directory %q; pass only one, or make them equal\n", *dataDir, configDataDir)
 				return 1
 			}
-			nodeDataDir = configDataDir
 			cfgGateway, cfgPin, cfgDevice, cfgToken, cfgDesktopBin, cfgAllowExec, mergeErr := node.MergeNodeConfig(cfg, node.NodeRunFlags{
 				Gateway: *gw, GatewayPin: *gatewayPin, Device: *device, Token: *token, DesktopBin: *desktopBinFlag,
 				AllowExec: *allowExecFlag, Set: setFlags,
@@ -373,18 +394,6 @@ func runNode(args []string) int {
 			fmt.Fprintln(os.Stderr, err.Error())
 			return 1
 		}
-		// 任务模式在进入网络/适配器之前完成：日志重定向与父进程验证失败时
-		// 节点不上线（非 Windows 由 stub 拒绝，手工路径不变）。
-		runCtx := context.Background()
-		taskWatchErr := func() error { return nil }
-		if *taskRun {
-			ctx, watch, err := startTaskRun(nodeDataDir)
-			if err != nil {
-				fmt.Fprintln(os.Stderr, err.Error())
-				return 1
-			}
-			runCtx, taskWatchErr = ctx, watch
-		}
 		n, err := node.New(node.Config{
 			GatewayURL: gatewayURL,
 			Token:      nodeToken,
@@ -400,16 +409,13 @@ func runNode(args []string) int {
 			return 1
 		}
 		if err := n.Run(runCtx); err != nil {
-			// 任务模式下父进程退出经 ctx 取消收口（既有关闭路径执行
-			// closeAdapters），静默退出、下一分钟触发器按需重拉——这不是网络
-			// 错误；等待异常仍按可见失败上抛。
-			if we := taskWatchErr(); we != nil {
-				fmt.Fprintln(os.Stderr, we.Error())
-				return 1
+			code, fail := 1, err
+			if *taskRun {
+				code, fail = taskRunExitCode(err, context.Cause(runCtx))
 			}
-			if !errors.Is(err, context.Canceled) {
-				fmt.Fprintln(os.Stderr, err.Error())
-				return 1
+			if code != 0 {
+				fmt.Fprintln(os.Stderr, fail.Error())
+				return code
 			}
 		}
 		return 0
