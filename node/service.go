@@ -64,12 +64,12 @@ const TaskRunFlag = "--from-task"
 // WindowsNodeTaskName 从 node.json 绝对路径稳定派生本安装的 Windows 计划
 // 任务名：aru-node-<规范化路径 sha256 前 16 hex>。派生只依赖输入字符串，
 // 跨平台确定（Linux CI 可测试）；规范化按 Windows 路径语义纯字符串处理——
-// `/` 折叠为 `\`、合并重复分隔符、去尾分隔符、整体小写——
-// 同一物理路径的大小写/分隔符/尾斜杠写法收敛到同一名字，避免不同安装
-// 共用固定名 aru-node（#303）。已知未消歧的物理别名包括 8.3 短名、subst/junction、盘符/UNC 形式；扩展路径拒绝。locator 与 join 对同一绝对 config 路径派生同一身份。已知向量：
-// C:\Users\alice\AppData\Local\aru\node\node.json → aru-node-ea7428d7f0c98103
+// `/` 折叠为 `\`、合并重复分隔符、去尾分隔符、保留大小写——
+// 同一物理路径的分隔符/尾斜杠写法收敛到同一名字；大小写由 resolver 归一到真实大小写，避免不同安装
+// 共用固定名 aru-node（#303）。物理别名（8.3 短名、subst/junction、盘符/UNC 形态差异）由 resolver 在副作用前归一或拒绝，扩展前缀与相对/点段拒绝。调用方必须先过 ResolveWindowsInstallIdentity。已知向量：
+// C:\Users\alice\AppData\Local\aru\node\node.json → aru-node-caf158252e71ef1d
 // \\srv\share\aru\node\node.json → aru-node-46a9748674569997
-// （独立于生成器实现，改动算法必须同步改向量，见 node/service_install_win_test.go TestWindowsNodeTaskNameKnownVectors）。
+// （保留大小写哈希；独立于生成器实现，改动算法必须同步改向量，见 node/service_identity_test.go）。
 func WindowsNodeTaskName(configPath string) (string, error) {
 	normalized, err := normalizeWindowsConfigPath(configPath)
 	if err != nil {
@@ -80,7 +80,7 @@ func WindowsNodeTaskName(configPath string) (string, error) {
 }
 
 // normalizeWindowsConfigPath 验证绝对路径并收敛分隔符、重复分隔符、尾分隔符
-// 与大小写。Windows 路径用纯字符串解析，使该派生算法可在 Linux CI 锁定。
+// ，保留大小写。Windows 路径用纯字符串解析，使该派生算法可在 Linux CI 锁定。
 func normalizeWindowsConfigPath(p string) (string, error) {
 	original := p
 	p = strings.ReplaceAll(p, "/", `\`)
@@ -91,16 +91,19 @@ func normalizeWindowsConfigPath(p string) (string, error) {
 	driveLetter := len(p) > 0 && (p[0] >= 'A' && p[0] <= 'Z' || p[0] >= 'a' && p[0] <= 'z')
 	drive := len(p) >= 3 && driveLetter && p[1] == ':' && p[2] == '\\'
 	posixAbsolute := runtime.GOOS != "windows" && filepath.IsAbs(original)
-	if !unc && !drive && !posixAbsolute {
+	// Linux CI 模拟：已规范化的 `\tmp\...`（单前导反斜杠）再次进入时仍视为
+	// 同一模拟身份，保证 Resolve→WindowsNodeTaskName 双重规范化幂等。
+	simulatedNormalized := runtime.GOOS != "windows" && len(p) > 0 && p[0] == '\\' && !unc && !drive
+	if !unc && !drive && !posixAbsolute && !simulatedNormalized {
 		return "", fmt.Errorf("windows config path must be absolute: %q", original)
 	}
-	if posixAbsolute && !unc && !drive {
+	if (posixAbsolute || simulatedNormalized) && !unc && !drive {
 		p = `\` + strings.TrimLeft(p, `\`)
 	}
 	body := p
 	if drive {
 		body = p[3:]
-	} else if unc || posixAbsolute {
+	} else if unc || posixAbsolute || simulatedNormalized {
 		body = strings.TrimLeft(p, `\`)
 	}
 	parts := make([]string, 0)
@@ -117,12 +120,12 @@ func normalizeWindowsConfigPath(p string) (string, error) {
 	if unc && len(parts) < 2 {
 		return "", fmt.Errorf("UNC config path must include a server and share: %q", original)
 	}
-	joined := strings.ToLower(strings.Join(parts, `\`))
+	joined := strings.Join(parts, `\`)
 	if unc {
 		return `\\` + joined, nil
 	}
 	if drive {
-		return strings.ToLower(p[:2]) + `\` + joined, nil
+		return p[:2] + `\` + joined, nil
 	}
 	return `\` + joined, nil
 }

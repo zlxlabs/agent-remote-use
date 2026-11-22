@@ -111,21 +111,26 @@ func Join(opts JoinOptions) (*JoinResult, error) {
 	}
 	existingPath := ""
 	existingTokenFile := ""
-	raw, readErr := os.ReadFile(filepath.Join(opts.DataDir, NodeConfigFilename))
-	if readErr != nil && !os.IsNotExist(readErr) {
-		return nil, readErr
-	}
-	if readErr == nil {
-		var existing struct {
-			Path      string `json:"path"`
-			TokenFile string `json:"token_file"`
+	if opts.EnvPathSet && opts.Platform != "windows" {
+		// R2-F4:显式 --env-path 是恢复意图，旧 config 损坏不得阻断；非 Windows
+		// 保持 Base 行为（直接用显式值覆盖），Windows 仍严格读取旧路由。
+	} else {
+		raw, readErr := os.ReadFile(filepath.Join(opts.DataDir, NodeConfigFilename))
+		if readErr != nil && !os.IsNotExist(readErr) {
+			return nil, readErr
 		}
-		if err := json.Unmarshal(raw, &existing); err != nil {
-			return nil, fmt.Errorf("existing node config is not valid json: %v", err)
-		}
-		existingTokenFile = existing.TokenFile
-		if !opts.EnvPathSet {
-			existingPath = existing.Path
+		if readErr == nil {
+			var existing struct {
+				Path      string `json:"path"`
+				TokenFile string `json:"token_file"`
+			}
+			if err := json.Unmarshal(raw, &existing); err != nil {
+				return nil, fmt.Errorf("existing node config is not valid json: %v", err)
+			}
+			existingTokenFile = existing.TokenFile
+			if !opts.EnvPathSet {
+				existingPath = existing.Path
+			}
 		}
 	}
 	envPath, envPathSource, err := resolveNodeEnvPath(opts.Platform, opts.EnvPath, opts.EnvPathSet, existingPath, os.Getenv("PATH"))
@@ -292,6 +297,12 @@ func probeWindowsNodeLock(lockAcquire func(dataDir string, deadline time.Time) (
 }
 
 func joinWindowsGuard(opts JoinOptions, configPath, tokenFile string, pairingConsumed bool) error {
+	if _, err := ResolveWindowsInstallIdentity(configPath); err != nil {
+		if pairingConsumed {
+			return joinPairingConsumed(err)
+		}
+		return err
+	}
 	wrap := func(err error) error {
 		if err == nil {
 			return nil

@@ -304,7 +304,7 @@ func runDoctorReport(deps doctorDeps, opts doctorOptions) (*doctorReport, error)
 		}
 	}
 	if nodeExists {
-		runNodeChecks(deps, nodeCfg, nodeDataDir, rep)
+		runNodeChecks(deps, nodeCfg, nodeCfgPath, nodeDataDir, rep)
 	}
 	for _, c := range rep.Checks {
 		if c.Status == "fail" {
@@ -473,8 +473,7 @@ func doctorDeviceNote(resources []map[string]any) string {
 	return strings.Join(notes, " ")
 }
 
-func runNodeChecks(deps doctorDeps, cfg *node.NodeConfigFile, dataDir string, rep *doctorReport) {
-	cfgPath := filepath.Join(dataDir, node.NodeConfigFilename)
+func runNodeChecks(deps doctorDeps, cfg *node.NodeConfigFile, cfgPath string, dataDir string, rep *doctorReport) {
 	if deps.goos == "windows" {
 		// 旧版固定名任务在册 → 显式 fail：新版工具不再认识它，PR1 不迁移；
 		// 探测故障也报 fail（守卫语义，不降级成 warn）。

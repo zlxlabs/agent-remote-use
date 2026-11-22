@@ -110,7 +110,11 @@ func InstalledNodeConfigPath(loc ServiceLocator) (string, error) {
 			}
 			source = filepath.Join(defaultDir, NodeConfigFilename)
 		}
-		taskName, err := WindowsNodeTaskName(source)
+		canonSource, err := ResolveWindowsInstallIdentity(source)
+		if err != nil {
+			return "", err
+		}
+		taskName, err := WindowsNodeTaskName(canonSource)
 		if err != nil {
 			return "", err
 		}
@@ -124,6 +128,9 @@ func InstalledNodeConfigPath(loc ServiceLocator) (string, error) {
 		}
 		locatedConfig, err := parseWindowsTaskConfigPath(out)
 		if err != nil {
+			return "", fmt.Errorf("node service definition %s: %w", defPath, err)
+		}
+		if _, err := RequireWindowsIdentityFixedPoint(locatedConfig); err != nil {
 			return "", fmt.Errorf("node service definition %s: %w", defPath, err)
 		}
 		locatedTaskName, err := WindowsNodeTaskName(locatedConfig)
@@ -285,6 +292,20 @@ func validateWindowsTaskXML(def []byte) error {
 			if depth == 0 && strings.TrimSpace(string(value)) != "" {
 				return errors.New("task xml has non-whitespace text outside its root")
 			}
+		case xml.Comment:
+			if depth == 0 {
+				return errors.New("task xml allows only whitespace outside its root")
+			}
+		case xml.ProcInst:
+			if depth == 0 {
+				if roots != 0 || value.Target != "xml" {
+					return errors.New("task xml allows only whitespace outside its root")
+				}
+			}
+		case xml.Directive:
+			if depth == 0 {
+				return errors.New("task xml allows only whitespace outside its root")
+			}
 		}
 	}
 	if roots != 1 || depth != 0 {
@@ -384,6 +405,65 @@ func parseWindowsTaskConfigPath(def []byte) (string, error) {
 		return "", err
 	}
 	return action.ConfigPath, nil
+}
+
+// windowsTaskTriggersEquivalent 比较系统与期望定义的 Triggers 语义：触发器漂移
+// 不得走 unchanged 快速路径，必须 /Create /F 收敛。比较 LogonTrigger UserId
+// 与 TimeTrigger 间隔等关键字段的规范化文本；任一缺失或不一致即不等。
+func windowsTaskTriggersEquivalent(actualDef, expectedDef []byte) (bool, error) {
+	actual, err := extractWindowsTaskTriggers(actualDef)
+	if err != nil {
+		return false, err
+	}
+	expected, err := extractWindowsTaskTriggers(expectedDef)
+	if err != nil {
+		return false, err
+	}
+	return actual == expected, nil
+}
+
+func extractWindowsTaskTriggers(def []byte) (string, error) {
+	if err := validateWindowsTaskXML(def); err != nil {
+		return "", err
+	}
+	text, err := decodeWindowsTaskXMLText(def)
+	if err != nil {
+		return "", err
+	}
+	decoder := xml.NewDecoder(bytes.NewReader(text))
+	decoder.CharsetReader = func(_ string, input io.Reader) (io.Reader, error) { return input, nil }
+	var root windowsTaskXMLNode
+	if err := decoder.Decode(&root); err != nil {
+		return "", fmt.Errorf("task xml is not valid: %w", err)
+	}
+	for _, child := range root.Children {
+		if child.XMLName.Local == "Triggers" {
+			return canonicalWindowsXMLNode(child), nil
+		}
+	}
+	return "", errors.New("task xml has no Triggers")
+}
+
+func canonicalWindowsXMLNode(n windowsTaskXMLNode) string {
+	var b strings.Builder
+	b.WriteString("<" + n.XMLName.Local)
+	attrs := append([]xml.Attr(nil), n.Attrs...)
+	for i := range attrs {
+		for j := i + 1; j < len(attrs); j++ {
+			if attrs[j].Name.Local < attrs[i].Name.Local {
+				attrs[i], attrs[j] = attrs[j], attrs[i]
+			}
+		}
+	}
+	for _, a := range attrs {
+		b.WriteString(" " + a.Name.Local + "=" + strings.TrimSpace(a.Value))
+	}
+	b.WriteString(">" + strings.TrimSpace(n.Text))
+	for _, c := range n.Children {
+		b.WriteString(canonicalWindowsXMLNode(c))
+	}
+	b.WriteString("</" + n.XMLName.Local + ">")
+	return b.String()
 }
 
 func windowsTaskActionEquivalent(actual, expected windowsTaskAction) (bool, error) {

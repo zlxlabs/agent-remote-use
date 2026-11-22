@@ -292,7 +292,11 @@ func VerifyWindowsTaskOwnership(runner CommandRunner, configPath string) (*Windo
 	if runner == nil {
 		runner = execCommandRunner{}
 	}
-	taskName, err := WindowsNodeTaskName(configPath)
+	canon, err := ResolveWindowsInstallIdentity(configPath)
+	if err != nil {
+		return nil, err
+	}
+	taskName, err := WindowsNodeTaskName(canon)
 	if err != nil {
 		return nil, err
 	}
@@ -306,6 +310,9 @@ func VerifyWindowsTaskOwnership(runner CommandRunner, configPath string) (*Windo
 	got, err := parseWindowsTaskConfigPath(def)
 	if err != nil {
 		return nil, fmt.Errorf("scheduled task %s has an unreadable definition: %w", taskName, err)
+	}
+	if _, err := RequireWindowsIdentityFixedPoint(got); err != nil {
+		return nil, fmt.Errorf("scheduled task %s: %w", taskName, err)
 	}
 	gotName, err := WindowsNodeTaskName(got)
 	if err != nil {
@@ -324,7 +331,11 @@ func CheckWindowsTaskDefinitionAliases(dataDir, configPath string) error {
 	if dataDir == "" || !filepath.IsAbs(dataDir) {
 		return fmt.Errorf("windows task alias check requires an absolute data directory, got %q", dataDir)
 	}
-	taskName, err := WindowsNodeTaskName(configPath)
+	canon, err := ResolveWindowsInstallIdentity(configPath)
+	if err != nil {
+		return err
+	}
+	taskName, err := WindowsNodeTaskName(canon)
 	if err != nil {
 		return err
 	}
@@ -453,6 +464,15 @@ func installNodeServiceDarwin(opts ServiceInstallOptions) (*ServiceInstallResult
 // 持锁换代后 release）；本函数不 /End——停旧与退出证明是 join 的前置责任，
 // 这里的 /Run 只启动新定义。不得在持锁时调用（/Run 会被锁拒绝）。
 func installNodeServiceWindows(opts ServiceInstallOptions) (*ServiceInstallResult, error) {
+	canonArU, err := ResolveWindowsInstallIdentity(opts.ArUPath)
+	if err != nil {
+		return nil, err
+	}
+	canonCfg, err := ResolveWindowsInstallIdentity(opts.ConfigPath)
+	if err != nil {
+		return nil, err
+	}
+	opts.ArUPath, opts.ConfigPath = canonArU, canonCfg
 	if opts.User == "" {
 		account, err := currentUser()
 		if err != nil {
@@ -504,7 +524,11 @@ func installNodeServiceWindows(opts ServiceInstallOptions) (*ServiceInstallResul
 		if err != nil {
 			return nil, fmt.Errorf("compare scheduled task launch semantics: %w", err)
 		}
-		if equivalent {
+		triggersSame, err := windowsTaskTriggersEquivalent(owns.Definition, def)
+		if err != nil {
+			return nil, fmt.Errorf("compare scheduled task triggers: %w", err)
+		}
+		if equivalent && triggersSame {
 			if opts.Restart {
 				if _, err := runner.Run("schtasks", "/Run", "/TN", taskName); err != nil {
 					return nil, fmt.Errorf("restart scheduled task: %w", err)
