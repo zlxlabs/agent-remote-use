@@ -181,10 +181,118 @@ func TestInstallWindowsMatchingCopyDoesNotHideMissingSystemTask(t *testing.T) {
 	}
 }
 
-// 旧派生名副本在任何安装/卸载/leave 副作用前必须被识别，并给出副本与记录的
+// 本地副本一致不能掩盖系统启动动作漂移：同 config 下 ArUPath 或 Command 变化
+// 都必须以 /Create /F 收敛，不能 /Run 后报告 unchanged。
+func TestInstallWindowsUnchangedChecksSystemActionSemantics(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		mutate func(ServiceSpec) ServiceSpec
+	}{
+		{name: "different aru path", mutate: func(spec ServiceSpec) ServiceSpec {
+			spec.ArUPath = `C:\other\aru.exe`
+			return spec
+		}},
+		{name: "different command directory", mutate: func(spec ServiceSpec) ServiceSpec {
+			spec.SystemDir = `C:\Windows\SysWOW64`
+			return spec
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			spec, dir := hostSpec(t, `C:\Program Files\aru\aru.exe`, `C:\Users\alice\AppData\Local\aru\node\node.json`)
+			wanted, err := WindowsTaskXML(spec)
+			if err != nil {
+				t.Fatal(err)
+			}
+			taskName, err := WindowsNodeTaskName(spec.ConfigPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			copyPath := filepath.Join(dir, taskName+".task.xml")
+			if err := os.WriteFile(copyPath, wanted, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			registered, err := WindowsTaskXML(tc.mutate(spec))
+			if err != nil {
+				t.Fatal(err)
+			}
+			runner := &windowsXMLRunner{tasks: map[string][]byte{taskName: registered}}
+			result, err := InstallNodeService(ServiceInstallOptions{
+				ArUPath: spec.ArUPath, ConfigPath: spec.ConfigPath, DataDir: dir,
+				Goos: "windows", User: spec.User, Runner: runner,
+			})
+			if err != nil || result.Status != ServiceReplaced {
+				t.Fatalf("result=%+v err=%v, want replacement of drifted system action", result, err)
+			}
+			calls := runner.recorded()
+			if len(calls) != 4 || calls[2][1] != "/Create" || calls[2][2] != "/F" || calls[3][1] != "/Run" {
+				t.Fatalf("system action drift was not repaired with /Create /F and /Run: %v", calls)
+			}
+		})
+	}
+}
+
+// `unchanged` 只能在系统动作的 Command、ArUPath、ConfigPath 与期望启动语义一致
+// 时返回；本地副本同字节不能掩盖注册侧动作漂移。
+func TestInstallWindowsUnchangedChecksSystemActionSemantics(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		mutate func(ServiceSpec) ServiceSpec
+	}{
+		{name: "different aru path", mutate: func(spec ServiceSpec) ServiceSpec {
+			spec.ArUPath = `C:\other\aru.exe`
+			return spec
+		}},
+		{name: "different command directory", mutate: func(spec ServiceSpec) ServiceSpec {
+			spec.SystemDir = `C:\Windows\SysWOW64`
+			return spec
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			spec, dir := hostSpec(t, `C:\Program Files\aru\aru.exe`, `C:\Users\alice\AppData\Local\aru\node\node.json`)
+			wanted, err := WindowsTaskXML(spec)
+			if err != nil {
+				t.Fatal(err)
+			}
+			taskName, err := WindowsNodeTaskName(spec.ConfigPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			copyPath := filepath.Join(dir, taskName+".task.xml")
+			if err := os.WriteFile(copyPath, wanted, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			registered, err := WindowsTaskXML(tc.mutate(spec))
+			if err != nil {
+				t.Fatal(err)
+			}
+			runner := &windowsXMLRunner{tasks: map[string][]byte{taskName: registered}}
+			result, err := InstallNodeService(ServiceInstallOptions{
+				ArUPath: spec.ArUPath, ConfigPath: spec.ConfigPath, DataDir: dir,
+				Goos: "windows", User: spec.User, Runner: runner,
+			})
+			if err != nil || result.Status != ServiceReplaced {
+				t.Fatalf("result=%+v err=%v, want replacement of drifted system action", result, err)
+			}
+			calls := runner.recorded()
+			if len(calls) != 4 || calls[2][1] != "/Create" || calls[2][2] != "/F" ||
+				calls[3][1] != "/Run" {
+				t.Fatalf("system action drift was not repaired with /Create /F and /Run: %v", calls)
+			}
+		})
+	}
+}
+
+// 旧派生名副本在任务/本地文件副作用前必须被识别，并给出副本与记录的
 // config 路径。改坏别名扫描或 XML 记录解析时本测试变红。
 func TestCheckWindowsTaskDefinitionAliasesReportsRecordedConfig(t *testing.T) {
-	dir := t.TempDir()
+	parent := t.TempDir()
+	dir := filepath.Join(parent, "node[1]")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(parent, "node1"), 0o700); err != nil {
+		t.Fatal(err)
+	}
 	configPath := `C:\Users\alice\AppData\Local\aru\node\node.json`
 	foreignConfig := `C:\Users\alice\AppData\Local\aru\old-node\node.json`
 	foreignName, err := WindowsNodeTaskName(foreignConfig)
@@ -205,6 +313,13 @@ func TestCheckWindowsTaskDefinitionAliasesReportsRecordedConfig(t *testing.T) {
 	err = CheckWindowsTaskDefinitionAliases(dir, configPath)
 	if err == nil || !strings.Contains(err.Error(), aliasPath) || !strings.Contains(err.Error(), foreignConfig) {
 		t.Fatalf("alias check err=%v, want file %q and recorded config %q", err, aliasPath, foreignConfig)
+	}
+	notDirectory := filepath.Join(parent, "not-a-directory")
+	if err := os.WriteFile(notDirectory, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckWindowsTaskDefinitionAliases(notDirectory, configPath); err == nil {
+		t.Fatal("alias scan ignored a data-directory read error")
 	}
 }
 

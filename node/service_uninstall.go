@@ -121,18 +121,15 @@ func uninstallNodeServiceWindows(opts ServiceUninstallOptions, runner CommandRun
 	if legacy {
 		return ErrLegacyWindowsNode
 	}
-	taskName, err := WindowsNodeTaskName(opts.ConfigPath)
-	if err != nil {
-		return err
-	}
 	if err := CheckWindowsTaskDefinitionAliases(opts.DataDir, opts.ConfigPath); err != nil {
 		return err
 	}
-	xmlPath := filepath.Join(opts.DataDir, taskName+".task.xml")
 	owns, err := VerifyWindowsTaskOwnership(runner, opts.ConfigPath)
 	if err != nil {
 		return err
 	}
+	taskName := owns.TaskName
+	xmlPath := filepath.Join(opts.DataDir, taskName+".task.xml")
 	if owns.Exists {
 		if _, err := runner.Run("schtasks", "/End", "/TN", taskName); err != nil {
 			return fmt.Errorf("stop scheduled task: %w", err)

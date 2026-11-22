@@ -364,12 +364,11 @@ func (brokenLifecycle) Invoke(string, []byte) ([]byte, error) { return nil, erro
 func (brokenLifecycle) Start() error                          { return nil }
 func (brokenLifecycle) Close() error                          { return errBrokenAdapterClose }
 
-// windowsJoinOwnedTask 构造动作 --config 指向任意路径的合法任务定义
-// （UTF-16LE+BOM 与生成器同编码）：Windows 生成器校验盘符路径，测试宿主
-// 的 config 不是盘符形状，手工构造供归属核验解析。
+// windowsJoinOwnedTask 构造生成器单层启动形状的 UTF-16LE 任务定义；测试宿主的
+// config 是 POSIX 绝对路径，故这里仅将宿主路径代入 producer 形状供归属核验。
 func windowsJoinOwnedTask(configPath string) []byte {
 	escape := strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;")
-	arguments := fmt.Sprintf(`--headless "C:\Windows\System32\conhost.exe" "C:\Program Files\aru\aru.exe" node run --config "%s" %s`,
+	arguments := fmt.Sprintf(`--headless "C:\Program Files\aru\aru.exe" node run --config "%s" %s`,
 		escape.Replace(configPath), TaskRunFlag)
 	xml := fmt.Sprintf(`<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">

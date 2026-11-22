@@ -445,7 +445,7 @@ func windowsLeaveTaskName(config string) (string, error) { return node.WindowsNo
 // utf16TaskForTest 构造动作 --config 指向任意路径的合法任务定义
 // （UTF-16LE+BOM，与 WindowsTaskXML 输出同编码），供归属核验解析。
 func utf16TaskForTest(config string) []byte {
-	arguments := fmt.Sprintf(`--headless "C:\Windows\System32\conhost.exe" "C:\Program Files\aru\aru.exe" node run --config "%s" %s`,
+	arguments := fmt.Sprintf(`--headless "C:\Program Files\aru\aru.exe" node run --config "%s" %s`,
 		config, node.TaskRunFlag)
 	xml := fmt.Sprintf(`<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">

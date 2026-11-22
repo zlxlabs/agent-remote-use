@@ -238,8 +238,17 @@ func parseSystemdUnitConfigPath(def []byte) (string, error) {
 	return "", errors.New("unit has no ExecStart line")
 }
 
-type windowsTaskDoc struct {
-	Arguments string `xml:"Actions>Exec>Arguments"`
+type windowsTaskXMLNode struct {
+	XMLName  xml.Name
+	Attrs    []xml.Attr           `xml:",any,attr"`
+	Text     string               `xml:",chardata"`
+	Children []windowsTaskXMLNode `xml:",any"`
+}
+
+type windowsTaskAction struct {
+	Command    string
+	ArUPath    string
+	ConfigPath string
 }
 
 func validateWindowsTaskXML(def []byte) error {
@@ -248,10 +257,8 @@ func validateWindowsTaskXML(def []byte) error {
 		return err
 	}
 	decoder := xml.NewDecoder(bytes.NewReader(text))
-	decoder.CharsetReader = func(_ string, input io.Reader) (io.Reader, error) {
-		return input, nil
-	}
-	var root xml.Name
+	decoder.CharsetReader = func(_ string, input io.Reader) (io.Reader, error) { return input, nil }
+	depth, roots := 0, 0
 	for {
 		token, err := decoder.Token()
 		if errors.Is(err, io.EOF) {
@@ -260,36 +267,144 @@ func validateWindowsTaskXML(def []byte) error {
 		if err != nil {
 			return fmt.Errorf("task xml is not valid: %w", err)
 		}
-		if start, ok := token.(xml.StartElement); ok && root.Local == "" {
-			root = start.Name
+		switch value := token.(type) {
+		case xml.StartElement:
+			if depth == 0 {
+				roots++
+				if roots != 1 || value.Name.Local != "Task" {
+					return fmt.Errorf("task xml must have exactly one Task root, got root %q", value.Name.Local)
+				}
+			}
+			depth++
+		case xml.EndElement:
+			depth--
+			if depth < 0 {
+				return errors.New("task xml has an unmatched end element")
+			}
+		case xml.CharData:
+			if depth == 0 && strings.TrimSpace(string(value)) != "" {
+				return errors.New("task xml has non-whitespace text outside its root")
+			}
 		}
 	}
-	if root.Local != "Task" {
-		return fmt.Errorf("task xml root is %q, want Task", root.Local)
+	if roots != 1 || depth != 0 {
+		return errors.New("task xml must have one complete Task root")
 	}
 	return nil
 }
 
-// parseWindowsTaskConfigPath 从计划任务定义取 Exec 动作 Arguments 里的
-// --config 值；Arguments 在 XML 元素文本里，引号原样保留、实体经 Unmarshal
-// 反转义（与 WindowsTaskXML 的转义互为逆操作）。
-func parseWindowsTaskConfigPath(def []byte) (string, error) {
+func parseWindowsTaskAction(def []byte) (windowsTaskAction, error) {
+	if err := validateWindowsTaskXML(def); err != nil {
+		return windowsTaskAction{}, err
+	}
 	text, err := decodeWindowsTaskXMLText(def)
+	if err != nil {
+		return windowsTaskAction{}, err
+	}
+	decoder := xml.NewDecoder(bytes.NewReader(text))
+	decoder.CharsetReader = func(_ string, input io.Reader) (io.Reader, error) { return input, nil }
+	var root windowsTaskXMLNode
+	if err := decoder.Decode(&root); err != nil {
+		return windowsTaskAction{}, fmt.Errorf("task xml is not valid: %w", err)
+	}
+	if root.XMLName.Local != "Task" {
+		return windowsTaskAction{}, fmt.Errorf("task xml root is %q, want Task", root.XMLName.Local)
+	}
+	var actions []windowsTaskXMLNode
+	for _, child := range root.Children {
+		if child.XMLName.Local == "Actions" {
+			actions = append(actions, child)
+		}
+	}
+	if len(actions) != 1 || len(actions[0].Attrs) != 1 ||
+		actions[0].Attrs[0].Name.Local != "Context" || actions[0].Attrs[0].Value != "Author" ||
+		strings.TrimSpace(actions[0].Text) != "" || len(actions[0].Children) != 1 ||
+		actions[0].Children[0].XMLName.Local != "Exec" {
+		return windowsTaskAction{}, errors.New("task xml must contain exactly one generator Actions/Exec action")
+	}
+	exec := actions[0].Children[0]
+	if len(exec.Attrs) != 0 || strings.TrimSpace(exec.Text) != "" || len(exec.Children) != 2 ||
+		exec.Children[0].XMLName.Local != "Command" || exec.Children[1].XMLName.Local != "Arguments" {
+		return windowsTaskAction{}, errors.New("task xml Exec must contain exactly Command then Arguments")
+	}
+	command, arguments := exec.Children[0], exec.Children[1]
+	if len(command.Attrs) != 0 || len(command.Children) != 0 || len(arguments.Attrs) != 0 || len(arguments.Children) != 0 {
+		return windowsTaskAction{}, errors.New("task xml Command/Arguments must be plain text")
+	}
+	if _, err := normalizeWindowsConfigPath(command.Text); err != nil ||
+		!strings.HasSuffix(strings.ToLower(strings.ReplaceAll(command.Text, "/", `\`)), `\conhost.exe`) {
+		return windowsTaskAction{}, fmt.Errorf("task xml Command is not an absolute conhost path: %q", command.Text)
+	}
+	aruPath, configPath, err := parseWindowsTaskArguments(arguments.Text)
+	if err != nil {
+		return windowsTaskAction{}, err
+	}
+	if _, err := normalizeWindowsConfigPath(aruPath); err != nil {
+		return windowsTaskAction{}, fmt.Errorf("task xml ArUPath is not absolute: %w", err)
+	}
+	if _, err := WindowsNodeTaskName(configPath); err != nil {
+		return windowsTaskAction{}, fmt.Errorf("task xml config path is invalid: %w", err)
+	}
+	return windowsTaskAction{Command: command.Text, ArUPath: aruPath, ConfigPath: configPath}, nil
+}
+
+func parseWindowsTaskArguments(arguments string) (aruPath, configPath string, err error) {
+	const headlessPrefix = `--headless "`
+	if !strings.HasPrefix(arguments, headlessPrefix) {
+		return "", "", errors.New("task xml arguments must start with --headless and one quoted ArU path")
+	}
+	rest := arguments[len(headlessPrefix):]
+	aruEnd := strings.IndexByte(rest, '"')
+	if aruEnd <= 0 {
+		return "", "", errors.New("task xml arguments have an empty or unterminated ArU path")
+	}
+	aruPath = rest[:aruEnd]
+	rest = rest[aruEnd+1:]
+	const configPrefix = ` node run --config "`
+	if !strings.HasPrefix(rest, configPrefix) {
+		return "", "", errors.New("task xml arguments must contain exactly node run --config after ArU path")
+	}
+	rest = rest[len(configPrefix):]
+	configEnd := strings.IndexByte(rest, '"')
+	if configEnd <= 0 {
+		return "", "", errors.New("task xml arguments have an empty or unterminated config path")
+	}
+	configPath = rest[:configEnd]
+	if rest[configEnd+1:] != " "+TaskRunFlag {
+		return "", "", errors.New("task xml arguments contain non-generator flags or parameters")
+	}
+	return aruPath, configPath, nil
+}
+
+// parseWindowsTaskConfigPath 接口保留给 locator 与归属核验；底层解析只接受生成器
+// 的唯一启动动作，不从多段/多动作 XML 中挑一个看似可用的 config。
+func parseWindowsTaskConfigPath(def []byte) (string, error) {
+	action, err := parseWindowsTaskAction(def)
 	if err != nil {
 		return "", err
 	}
-	decoder := xml.NewDecoder(bytes.NewReader(text))
-	decoder.CharsetReader = func(_ string, input io.Reader) (io.Reader, error) {
-		return input, nil
+	return action.ConfigPath, nil
+}
+
+func windowsTaskActionEquivalent(actual, expected windowsTaskAction) (bool, error) {
+	for _, pair := range [][2]string{
+		{actual.Command, expected.Command},
+		{actual.ArUPath, expected.ArUPath},
+		{actual.ConfigPath, expected.ConfigPath},
+	} {
+		actualPath, err := normalizeWindowsConfigPath(pair[0])
+		if err != nil {
+			return false, err
+		}
+		expectedPath, err := normalizeWindowsConfigPath(pair[1])
+		if err != nil {
+			return false, err
+		}
+		if actualPath != expectedPath {
+			return false, nil
+		}
 	}
-	var doc windowsTaskDoc
-	if err := decoder.Decode(&doc); err != nil {
-		return "", fmt.Errorf("task xml is not valid: %w", err)
-	}
-	if doc.Arguments == "" {
-		return "", errors.New("task xml has no Exec action arguments")
-	}
-	return parseConfigArgFromAction(doc.Arguments)
+	return true, nil
 }
 
 // decodeWindowsTaskXMLText 按实际字节解码 Windows 任务定义。join 生成的 XML

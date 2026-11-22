@@ -275,6 +275,8 @@ var ErrLegacyWindowsNode = errors.New("legacy-node-install-detected: scheduled t
 
 // WindowsTaskOwnership 是派生任务的在册状态与归属核验结论。
 type WindowsTaskOwnership struct {
+	// TaskName 是本次身份核验实际查询的派生任务名，供安装、卸载、join 与 doctor 复用。
+	TaskName string
 	// Exists 表示派生任务在系统侧在册。
 	Exists bool
 	// Definition 是在册时的任务 XML 原始字节（schtasks /Query /XML /HRESULT 输出）。
@@ -299,7 +301,7 @@ func VerifyWindowsTaskOwnership(runner CommandRunner, configPath string) (*Windo
 		return nil, err
 	}
 	if def == nil {
-		return &WindowsTaskOwnership{}, nil
+		return &WindowsTaskOwnership{TaskName: taskName}, nil
 	}
 	got, err := parseWindowsTaskConfigPath(def)
 	if err != nil {
@@ -312,7 +314,7 @@ func VerifyWindowsTaskOwnership(runner CommandRunner, configPath string) (*Windo
 	if gotName != taskName {
 		return nil, fmt.Errorf("scheduled task %s points at another install (config %q, want %q); refusing to touch it", taskName, got, configPath)
 	}
-	return &WindowsTaskOwnership{Exists: true, Definition: def}, nil
+	return &WindowsTaskOwnership{TaskName: taskName, Exists: true, Definition: def}, nil
 }
 
 // CheckWindowsTaskDefinitionAliases 在任务/本地文件副作用前拒绝数据目录中其他派生任务名的
@@ -326,14 +328,17 @@ func CheckWindowsTaskDefinitionAliases(dataDir, configPath string) error {
 	if err != nil {
 		return err
 	}
-	matches, err := filepath.Glob(filepath.Join(dataDir, "aru-node-*.task.xml"))
+	entries, err := os.ReadDir(dataDir)
 	if err != nil {
-		return err
+		return fmt.Errorf("read Windows node data directory %s: %w", dataDir, err)
 	}
-	for _, path := range matches {
-		if filepath.Base(path) == taskName+".task.xml" {
+	for _, entry := range entries {
+		name := entry.Name()
+		if entry.IsDir() || !strings.HasPrefix(name, "aru-node-") || !strings.HasSuffix(name, ".task.xml") ||
+			name == taskName+".task.xml" {
 			continue
 		}
+		path := filepath.Join(dataDir, name)
 		definition, err := os.ReadFile(path)
 		if err != nil {
 			return fmt.Errorf("read aliased scheduled task definition %s: %w", path, err)
@@ -371,11 +376,7 @@ func StopWindowsNodeForJoin(runner CommandRunner, configPath, dataDir string, wa
 		return err
 	}
 	if owns.Exists {
-		taskName, err := WindowsNodeTaskName(configPath)
-		if err != nil {
-			return err
-		}
-		if _, err := runner.Run("schtasks", "/End", "/TN", taskName); err != nil {
+		if _, err := runner.Run("schtasks", "/End", "/TN", owns.TaskName); err != nil {
 			return fmt.Errorf("stop existing scheduled task: %w", err)
 		}
 	}
@@ -490,10 +491,6 @@ func installNodeServiceWindows(opts ServiceInstallOptions) (*ServiceInstallResul
 	if legacy {
 		return nil, ErrLegacyWindowsNode
 	}
-	taskName, err := WindowsNodeTaskName(opts.ConfigPath)
-	if err != nil {
-		return nil, err
-	}
 	if err := CheckWindowsTaskDefinitionAliases(opts.DataDir, opts.ConfigPath); err != nil {
 		return nil, err
 	}
@@ -501,6 +498,7 @@ func installNodeServiceWindows(opts ServiceInstallOptions) (*ServiceInstallResul
 	if err != nil {
 		return nil, err
 	}
+	taskName := owns.TaskName
 	xmlPath := filepath.Join(opts.DataDir, taskName+".task.xml")
 	def, err := WindowsTaskXML(opts.spec())
 	if err != nil {
@@ -511,12 +509,26 @@ func installNodeServiceWindows(opts ServiceInstallOptions) (*ServiceInstallResul
 		return nil, err
 	}
 	if unchanged && owns.Exists {
-		if opts.Restart {
-			if _, err := runner.Run("schtasks", "/Run", "/TN", taskName); err != nil {
-				return nil, fmt.Errorf("restart scheduled task: %w", err)
-			}
+		actual, err := parseWindowsTaskAction(owns.Definition)
+		if err != nil {
+			return nil, fmt.Errorf("read registered scheduled task action: %w", err)
 		}
-		return &ServiceInstallResult{DefinitionPath: xmlPath, Status: ServiceUnchanged}, nil
+		expected, err := parseWindowsTaskAction(def)
+		if err != nil {
+			return nil, fmt.Errorf("read desired scheduled task action: %w", err)
+		}
+		equivalent, err := windowsTaskActionEquivalent(actual, expected)
+		if err != nil {
+			return nil, fmt.Errorf("compare scheduled task launch semantics: %w", err)
+		}
+		if equivalent {
+			if opts.Restart {
+				if _, err := runner.Run("schtasks", "/Run", "/TN", taskName); err != nil {
+					return nil, fmt.Errorf("restart scheduled task: %w", err)
+				}
+			}
+			return &ServiceInstallResult{DefinitionPath: xmlPath, Status: ServiceUnchanged}, nil
+		}
 	}
 	existed := owns.Exists
 	if err := mkdirNodeLogs(opts.DataDir); err != nil {

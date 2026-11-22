@@ -346,9 +346,8 @@ func checkGatewayService(deps doctorDeps) doctorCheck {
 	}
 }
 
-// doctorServiceCheck 按 goos 探测服务：darwin launchctl print gui/<uid>/<label>，
-// linux systemctl --user is-active <unit>，windows PowerShell 读计划任务状态
-// （只判存在与 Running，不解析触发器等 XML 细节）。探测本身失败记 fail。
+// doctorServiceCheck 按 goos 探测服务。Windows 先核对计划任务归属与缺席状态，
+// 再读取明确的 Task Scheduler 状态白名单；查询/归属错误记 fail。
 func doctorServiceCheck(deps doctorDeps, name string, svc doctorServiceNames, next, missingNote string) doctorCheck {
 	loaded, probeErr := doctorProbeService(deps, svc)
 	if probeErr != nil {
@@ -358,34 +357,6 @@ func doctorServiceCheck(deps doctorDeps, name string, svc doctorServiceNames, ne
 		return doctorCheck{Status: "warn", Name: name, Detail: missingNote, Next: next}
 	}
 	return doctorCheck{Status: "ok", Name: name, Detail: "常驻服务已加载"}
-}
-
-func doctorProbeService(deps doctorDeps, svc doctorServiceNames) (bool, error) {
-	switch deps.goos {
-	case "darwin":
-		uid, err := deps.uid()
-		if err != nil {
-			return false, err
-		}
-		_, err = deps.run.Run("launchctl", "print", "gui/"+uid+"/"+svc.label)
-		return err == nil, nil
-	case "linux":
-		_, err := deps.run.Run("systemctl", "--user", "is-active", svc.unit)
-		return err == nil, nil
-	case "windows":
-		taskName, err := node.WindowsNodeTaskName(svc.windowsConfigPath)
-		if err != nil {
-			return false, err
-		}
-		out, err := deps.run.Run("powershell", "-NoProfile", "-NonInteractive", "-Command",
-			"(Get-ScheduledTask -TaskName '"+taskName+"').State")
-		if err != nil {
-			return false, nil
-		}
-		return strings.TrimSpace(string(out)) == "Running", nil
-	default:
-		return false, fmt.Errorf("unsupported platform %s", deps.goos)
-	}
 }
 
 // checkListenAddrs 核对 listen.json 的每个地址仍在本机网卡上；复用 up.go 的
