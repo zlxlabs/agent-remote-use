@@ -45,15 +45,32 @@
 
 ### 1. 派生任务名 `WindowsNodeTaskName(configPath)`
 
-`aru-node-<sha256(规范化路径)前 16 hex>`。规范化是纯字符串、跨平台确定：
-`/`→`\`、去重复前导反斜杠（保留 UNC `\\` 前缀）、合并重复分隔符、去尾分隔符、整体 `ToLower`。输入必须绝对，含 `.`、`..` 段或扩展路径直接拒绝；已知向量：
+`aru-node-<sha256(规范化路径)前 16 hex>`。哈希**保留真实大小写**（R3-B：不做整体
+`ToLower`）；规范化只是纯字符串归一：`/`→`\`、去重复前导反斜杠（保留 UNC `\\`
+前缀）、合并重复分隔符、去尾分隔符。输入必须绝对，含 `.`、`..` 段或扩展路径
+直接拒绝；已知向量：
 
 ```
-C:\Users\alice\AppData\Local\aru\node\node.json → aru-node-ea7428d7f0c98103
+C:\Users\alice\AppData\Local\aru\node\node.json → aru-node-caf158252e71ef1d
+C:\Users\alice\AppData\Local\other\node\node.json → aru-node-f8388595b73bb238
 \\srv\share\aru\node\node.json                  → aru-node-46a9748674569997
+
+同文件的其他拼写（`C:/…`、重复分隔符、尾分隔符）纯字符串归一后得到同一名字；
+resolver 把大小写拼写归一真实大小写后再哈希，因此
+`c:\users\ALICE\appdata\local\aru\NODE\node.json` 自己是一个身份
+（aru-node-363bb83860d3fc55），不会折叠成 alice 的真实拼写。
 ```
 
-已知未消歧的物理别名（不作解析）：8.3 短名（`PROGRA~1`）；扩展路径前缀直接拒绝。安装/卸载/leave/join 在各自任务与本地文件副作用前扫描数据目录已有的 `aru-node-*.task.xml` 非当前身份副本，错误给出副本路径及 XML 记录的 config，不新增状态。locator 从系统任务 XML 反解 config 后重新派生任务名，必须与查询名一致。CLI 对 leave 显式 config、join data-dir、doctor config 先绝对化。
+物理别名（8.3 短名、目录联接、不同大小写/分隔符拼写、跨目录文件链接）不在纯
+字符串层解析，而由 `ResolveWindowsInstallIdentity`（`node/service_identity*.go`）
+用句柄最终路径（`GetFinalPathNameByHandle` + `GetFileInformationByHandle`）解析：
+config/exe/目录打开自身，config 不存在时解析父目录再拼基名；只接受已定义前缀
+（盘符 `\\?\X:\` 与 `\\?\UNC\`），其他前缀与 API 错误一律
+`windows-install-identity-invalid` fail loud；`NumberOfLinks>1` 拒绝。调用方必须
+先过 resolver 再派生任务名与取锁，且**解析结果贯穿后续所有步骤**（R4-1：leave 的
+字节 1/字节 0/任务归属/清理、join 的 lock/旧材料/发布/写配置、node run 的准入锁与
+读配置都用同一个规范 config 身份）。系统 XML 反解出的 config 必须满足原串 ==
+规范串（生产 Windows 严格；Linux 仅对宿主绝对路径保留模拟兼容）。安装/卸载/leave/join 在各自任务与本地文件副作用前扫描数据目录已有的 `aru-node-*.task.xml` 非当前身份副本，错误给出副本路径及 XML 记录的 config，不新增状态。locator 从系统任务 XML 反解 config 后重新派生任务名，必须与查询名一致。CLI 对 leave 显式 config、join data-dir、doctor config 先绝对化。
 
 ### 1a. 计划任务查询分态（F1）
 
@@ -64,8 +81,9 @@ legacy 固定名、派生任务归属和 Windows locator 共用 `queryWindowsTas
 ### 1b. B1a-R1 启动动作、unchanged 与 doctor
 
 - 系统任务归属解析只接受生成器形状：一个 `Actions Context="Author"`、一个 `Exec`，其下按序只有 `Command` 与 `Arguments`。参数必须精确为 `--headless "<aru>" node run --config "<cfg>" --from-task`；额外 `Exec`/`Actions`、其他参数、`--config=`、`-config`、重复 `--config` 均 fail loud。既有旧 `cmd /c` UTF-16 fixture 保留为负例；产品 producer XML 字节不改。
-- rc0 XML 必须只有一个完整 `Task` 根元素，根外只允许空白；多根和根外非空白都属于 `task-query-failed`。
-- install 的 `unchanged` 需要系统归属通过，并比较系统与期望动作中规范化后的 `Command`、`ArUPath`、`ConfigPath`。任何差异都 `/Create /F` 收敛；不比较调度器可能重排/改编码的整份 XML。
+- rc0 XML 必须只有一个完整 `Task` 根元素，根外只允许空白；多根和根外非空白都属于 `task-query-failed`。根前最多出现一个 XML 声明，两个声明按坏 XML `task-query-failed` 拒绝（R4-4）。
+- install 的 `unchanged` 需要系统归属通过，并比较系统与期望动作中规范化后的 `Command`、`ArUPath`、`ConfigPath`，再比较 `Triggers` 与全局 `Settings/Enabled`。任何差异都 `/Create /F` 收敛；不比较调度器可能重排/改编码的整份 XML。系统侧缺 `Triggers`、`Settings/Enabled` 为 `false` 或缺失都属于「与期望不同」→ 更新，不是解析错误（R4-3）。
+- join 的真实发布（`publishWindowsNodeTask`）直接消费 `StopAndLock` 在字节 0 内取到的 `WindowsTaskOwnership` 快照：`/F` 与二次 `/End` 共用同一 `Exists`，发布内部不再查询归属（R4-2）；快照与 config 派生身份不一致、或在册快照缺定义字节时 fail loud。公开 `InstallNodeService` 传 nil 快照，仍自行查询。
 - sidecar 别名扫描用 `os.ReadDir` 读取字面数据目录，仅按 entry 文件名匹配 `aru-node-*.task.xml`；目录读取错误 fail loud。
 - doctor 对显式或定位到的 config 调共享 `VerifyWindowsTaskOwnership`：真实 absent 记 warn；查询/归属失败记 fail；在册后才读 PowerShell `State`。仅 Ready/Running 表示 loaded，Disabled 表示 not loaded，启动错误、空值和未知状态返回 `doctor-task-state-query` fail。
 

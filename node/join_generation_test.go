@@ -231,7 +231,7 @@ func TestJoinWindowsLockWindowCoversRotation(t *testing.T) {
 		DeviceName: "lock-dev", Offered: []string{"echo"}, DataDir: dir,
 		Platform: "windows", PollInterval: time.Millisecond, PollDeadline: time.Second,
 		Runner: runner, LockAcquire: lock.acquire,
-		PublishWindowsTask: func(ServiceInstallOptions) (*ServiceInstallResult, bool, error) {
+		PublishWindowsTask: func(ServiceInstallOptions, *WindowsTaskOwnership) (*ServiceInstallResult, bool, error) {
 			publishHeld = lock.holding
 			return &ServiceInstallResult{DefinitionPath: filepath.Join(dir, "task.xml"), Status: ServiceInstalled}, true, nil
 		},
@@ -285,7 +285,7 @@ func TestJoinWindowsNoServicePrintsManualCommandWithoutStopping(t *testing.T) {
 			installCalled = true
 			return nil, errors.New("must not install")
 		},
-		PublishWindowsTask: func(ServiceInstallOptions) (*ServiceInstallResult, bool, error) {
+		PublishWindowsTask: func(ServiceInstallOptions, *WindowsTaskOwnership) (*ServiceInstallResult, bool, error) {
 			installCalled = true
 			return nil, false, errors.New("must not publish")
 		},
@@ -332,7 +332,7 @@ func TestJoinWindowsStopFailureAfterCollectKeepsOldMaterials(t *testing.T) {
 			t.Error("install must not run after stop-old failure")
 			return nil, errors.New("unreachable")
 		},
-		PublishWindowsTask: func(ServiceInstallOptions) (*ServiceInstallResult, bool, error) {
+		PublishWindowsTask: func(ServiceInstallOptions, *WindowsTaskOwnership) (*ServiceInstallResult, bool, error) {
 			t.Error("publication must not run after stop-old failure")
 			return nil, false, errors.New("unreachable")
 		},
@@ -364,7 +364,7 @@ func TestJoinWindowsJ3RejectsServiceAppearingDuringCollect(t *testing.T) {
 		DeviceName: "j3-dev", Offered: []string{"echo"}, DataDir: dir,
 		Platform: "windows", PollInterval: time.Millisecond, PollDeadline: time.Second,
 		NoService: true, Runner: runner, LockAcquire: lock.acquire,
-		PublishWindowsTask: func(ServiceInstallOptions) (*ServiceInstallResult, bool, error) {
+		PublishWindowsTask: func(ServiceInstallOptions, *WindowsTaskOwnership) (*ServiceInstallResult, bool, error) {
 			t.Error("publication must not run for --no-service")
 			return nil, false, errors.New("unreachable")
 		},
@@ -431,7 +431,7 @@ func TestJoinWindowsReleaseErrorReturnsResultWithoutPairingConsumed(t *testing.T
 		Platform: "windows", PollInterval: time.Millisecond, PollDeadline: time.Second,
 		Runner:      runner,
 		LockAcquire: lock.acquire,
-		PublishWindowsTask: func(ServiceInstallOptions) (*ServiceInstallResult, bool, error) {
+		PublishWindowsTask: func(ServiceInstallOptions, *WindowsTaskOwnership) (*ServiceInstallResult, bool, error) {
 			published = true
 			return &ServiceInstallResult{DefinitionPath: filepath.Join(dir, "task.xml"), Status: ServiceInstalled}, true, nil
 		},

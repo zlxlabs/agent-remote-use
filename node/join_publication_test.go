@@ -227,7 +227,7 @@ func TestPublishWindowsNodeTaskNeverRuns(t *testing.T) {
 			res, state, err := publishWindowsNodeTask(ServiceInstallOptions{
 				ArUPath: spec.ArUPath, ConfigPath: spec.ConfigPath, DataDir: dir,
 				Goos: "windows", Runner: runner, User: spec.User, Restart: tc.restart,
-			}, tc.allowUnchanged)
+			}, tc.allowUnchanged, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -309,7 +309,7 @@ func TestJoinWindowsPublicationOrder(t *testing.T) {
 			t.Errorf("release token = %q err=%v, want tok-svc", raw, err)
 		}
 	}
-	publish := func(so ServiceInstallOptions) (*ServiceInstallResult, bool, error) {
+	publish := func(so ServiceInstallOptions, locked *WindowsTaskOwnership) (*ServiceInstallResult, bool, error) {
 		publishCalls++
 		if !lock.holding {
 			t.Error("publish ran outside the node lock window")
@@ -384,7 +384,7 @@ func TestJoinWindowsPublishFailureKeepsNoNewConfig(t *testing.T) {
 		DeviceName: "pubfail-dev", Offered: []string{"echo"}, DataDir: dir,
 		Platform: "windows", PollInterval: time.Millisecond, PollDeadline: time.Second,
 		Runner: runner, LockAcquire: lock.acquire,
-		PublishWindowsTask: func(ServiceInstallOptions) (*ServiceInstallResult, bool, error) {
+		PublishWindowsTask: func(ServiceInstallOptions, *WindowsTaskOwnership) (*ServiceInstallResult, bool, error) {
 			return nil, false, errors.New("publish failed before create")
 		},
 	})
@@ -422,7 +422,7 @@ func TestJoinWindowsPublishFailureAfterCreateStillStopsOldTask(t *testing.T) {
 		DeviceName: "sidecar-dev", Offered: []string{"echo"}, DataDir: dir,
 		Platform: "windows", PollInterval: time.Millisecond, PollDeadline: time.Second,
 		Runner: runner, LockAcquire: lock.acquire,
-		PublishWindowsTask: func(ServiceInstallOptions) (*ServiceInstallResult, bool, error) {
+		PublishWindowsTask: func(ServiceInstallOptions, *WindowsTaskOwnership) (*ServiceInstallResult, bool, error) {
 			return nil, true, errors.New("commit scheduled task definition: sidecar rename failed")
 		},
 	})
@@ -456,7 +456,7 @@ func TestJoinWindowsSecondEndFailureDoesNotWrite(t *testing.T) {
 		DeviceName: "endfail-dev", Offered: []string{"echo"}, DataDir: dir,
 		Platform: "windows", PollInterval: time.Millisecond, PollDeadline: time.Second,
 		Runner: runner, LockAcquire: lock.acquire,
-		PublishWindowsTask: func(ServiceInstallOptions) (*ServiceInstallResult, bool, error) {
+		PublishWindowsTask: func(ServiceInstallOptions, *WindowsTaskOwnership) (*ServiceInstallResult, bool, error) {
 			return &ServiceInstallResult{DefinitionPath: filepath.Join(dir, "task.xml"), Status: ServiceInstalled}, true, nil
 		},
 	})
@@ -501,7 +501,7 @@ func TestJoinWindowsWriteFailureDoesNotRun(t *testing.T) {
 		DeviceName: "writefail-dev", Offered: []string{"echo"}, DataDir: dir,
 		Platform: "windows", PollInterval: time.Millisecond, PollDeadline: time.Second,
 		Runner: runner, LockAcquire: lock.acquire,
-		PublishWindowsTask: func(ServiceInstallOptions) (*ServiceInstallResult, bool, error) {
+		PublishWindowsTask: func(ServiceInstallOptions, *WindowsTaskOwnership) (*ServiceInstallResult, bool, error) {
 			return &ServiceInstallResult{DefinitionPath: filepath.Join(dir, "task.xml"), Status: ServiceInstalled}, true, nil
 		},
 	})
@@ -532,7 +532,7 @@ func TestJoinWindowsRunFailureReportsManualCommand(t *testing.T) {
 		DeviceName: "runfail-dev", Offered: []string{"echo"}, DataDir: dir,
 		Platform: "windows", PollInterval: time.Millisecond, PollDeadline: time.Second,
 		Runner: runner, LockAcquire: lock.acquire,
-		PublishWindowsTask: func(ServiceInstallOptions) (*ServiceInstallResult, bool, error) {
+		PublishWindowsTask: func(ServiceInstallOptions, *WindowsTaskOwnership) (*ServiceInstallResult, bool, error) {
 			return &ServiceInstallResult{DefinitionPath: filepath.Join(dir, "task.xml"), Status: ServiceInstalled}, true, nil
 		},
 	})
@@ -584,7 +584,7 @@ func TestJoinWindowsPublicationSeals(t *testing.T) {
 			DeviceName: "seal1-dev", Offered: []string{"echo"}, DataDir: dir,
 			Platform: "windows", PollInterval: time.Millisecond, PollDeadline: time.Second,
 			Runner: runner, LockAcquire: lock.acquire,
-			PublishWindowsTask: func(ServiceInstallOptions) (*ServiceInstallResult, bool, error) {
+			PublishWindowsTask: func(ServiceInstallOptions, *WindowsTaskOwnership) (*ServiceInstallResult, bool, error) {
 				t.Error("publish ran despite a leftover seal")
 				return nil, false, errors.New("unreachable")
 			},
@@ -628,7 +628,7 @@ func TestJoinWindowsPublicationSeals(t *testing.T) {
 			DeviceName: "seal2-dev", Offered: []string{"echo"}, DataDir: dir,
 			Platform: "windows", PollInterval: time.Millisecond, PollDeadline: time.Second,
 			Runner: runner, LockAcquire: lock.acquire,
-			PublishWindowsTask: func(ServiceInstallOptions) (*ServiceInstallResult, bool, error) {
+			PublishWindowsTask: func(ServiceInstallOptions, *WindowsTaskOwnership) (*ServiceInstallResult, bool, error) {
 				t.Error("publish ran despite a seal dropped during collect")
 				return nil, false, errors.New("unreachable")
 			},
@@ -674,7 +674,7 @@ func TestJoinWindowsPublicationSeals(t *testing.T) {
 			DeviceName: "seal3-dev", Offered: []string{"echo"}, DataDir: dir,
 			Platform: "windows", PollInterval: time.Millisecond, PollDeadline: time.Second,
 			Runner: runner, LockAcquire: lock.acquire,
-			PublishWindowsTask: func(ServiceInstallOptions) (*ServiceInstallResult, bool, error) {
+			PublishWindowsTask: func(ServiceInstallOptions, *WindowsTaskOwnership) (*ServiceInstallResult, bool, error) {
 				t.Error("publish ran despite a seal dropped while holding byte 0")
 				return nil, false, errors.New("unreachable")
 			},

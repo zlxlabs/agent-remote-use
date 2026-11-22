@@ -215,6 +215,19 @@ func installResult(path string, existed bool) *ServiceInstallResult {
 	return &ServiceInstallResult{DefinitionPath: path, Status: status}
 }
 
+// windowsInstallDataDir 切出规范安装 config 的父目录。按 Windows 语义用反斜
+// 杠切分：规范身份可能是 windows 形状串，而 filepath.Dir 在非 Windows 测试
+// 宿主上不认反斜杠；POSIX 形状（非 Windows 生产、Linux 测试）走 filepath.Dir。
+func windowsInstallDataDir(configPath string) string {
+	if i := strings.LastIndexByte(configPath, '\\'); i >= 0 {
+		if i == 2 && len(configPath) > 2 && configPath[1] == ':' {
+			return configPath[:3]
+		}
+		return configPath[:i]
+	}
+	return filepath.Dir(configPath)
+}
+
 // windows 停旧截止：/End 后父退出经节点任务模式传导，锁等待给足余量；
 // 测试经注入的 waitLock 直接控制结果，不依赖真实时长。
 const joinStopDeadline = 30 * time.Second
@@ -497,7 +510,8 @@ func runWindowsNodeTask(runner CommandRunner, taskName string) error {
 // 路径派生，#303）：发布定义后显式 /Run。调用方保证旧节点已停（不持节点锁）；
 // 本函数不 /End——停旧与退出证明是 join 的前置责任。
 func installNodeServiceWindows(opts ServiceInstallOptions) (*ServiceInstallResult, error) {
-	res, state, err := publishWindowsNodeTask(opts, true)
+	// 公开安装入口自行查询归属：它没有 join 的字节 0 窗口，也没有锁内快照。
+	res, state, err := publishWindowsNodeTask(opts, true, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -517,7 +531,12 @@ func installNodeServiceWindows(opts ServiceInstallOptions) (*ServiceInstallResul
 // allowUnchanged 决定定义与系统动作语义一致时能否走 unchanged 快速路径：
 // 公开 InstallNodeService 的重启语义需要它；join 换代传 false，必须显式
 // /Create（否则旧动作的注册可能被当成「定义没变」而跳过覆盖）。
-func publishWindowsNodeTask(opts ServiceInstallOptions, allowUnchanged bool) (*ServiceInstallResult, windowsPublishState, error) {
+//
+// locked 是调用方在字节 0 内已经取到的归属结论（join 传 StopAndLock 的
+// requery，公开安装传 nil）。非 nil 时本函数不再查询旧固定名/别名/归属：
+// 覆盖决定（/F）与调用方的二次 /End 必须基于同一个在册结果（R4-2）。快照与
+// config 派生身份不一致、或在册却没有定义字节时 fail loud。
+func publishWindowsNodeTask(opts ServiceInstallOptions, allowUnchanged bool, locked *WindowsTaskOwnership) (*ServiceInstallResult, windowsPublishState, error) {
 	var state windowsPublishState
 	canonArU, err := ResolveWindowsInstallIdentity(opts.ArUPath)
 	if err != nil {
@@ -542,19 +561,36 @@ func publishWindowsNodeTask(opts ServiceInstallOptions, allowUnchanged bool) (*S
 		return nil, state, err
 	}
 	runner := opts.runner()
-	legacy, err := LegacyWindowsNodeTaskPresent(runner)
-	if err != nil {
-		return nil, state, err
-	}
-	if legacy {
-		return nil, state, ErrLegacyWindowsNode
-	}
-	if err := CheckWindowsTaskDefinitionAliases(opts.DataDir, opts.ConfigPath); err != nil {
-		return nil, state, err
-	}
-	owns, err := VerifyWindowsTaskOwnership(runner, opts.ConfigPath)
-	if err != nil {
-		return nil, state, err
+	var owns *WindowsTaskOwnership
+	if locked != nil {
+		derived, err := WindowsNodeTaskName(opts.ConfigPath)
+		if err != nil {
+			return nil, state, err
+		}
+		if locked.TaskName != "" && locked.TaskName != derived {
+			return nil, state, fmt.Errorf("scheduled task snapshot mismatch: locked ownership is %q but config %s derives %q",
+				locked.TaskName, opts.ConfigPath, derived)
+		}
+		if locked.Exists && len(locked.Definition) == 0 {
+			return nil, state, fmt.Errorf("scheduled task snapshot for %s reports an installed task without a definition", derived)
+		}
+		owns = &WindowsTaskOwnership{TaskName: derived, Exists: locked.Exists, Definition: locked.Definition}
+	} else {
+		legacy, err := LegacyWindowsNodeTaskPresent(runner)
+		if err != nil {
+			return nil, state, err
+		}
+		if legacy {
+			return nil, state, ErrLegacyWindowsNode
+		}
+		if err := CheckWindowsTaskDefinitionAliases(opts.DataDir, opts.ConfigPath); err != nil {
+			return nil, state, err
+		}
+		verified, err := VerifyWindowsTaskOwnership(runner, opts.ConfigPath)
+		if err != nil {
+			return nil, state, err
+		}
+		owns = verified
 	}
 	taskName := owns.TaskName
 	state.TaskName = taskName
@@ -585,7 +621,13 @@ func publishWindowsNodeTask(opts ServiceInstallOptions, allowUnchanged bool) (*S
 			if err != nil {
 				return nil, state, fmt.Errorf("compare scheduled task triggers: %w", err)
 			}
-			if equivalent && triggersSame {
+			// 任务被禁用或缺 Settings/Enabled 时启动语义已变，必须 /Create /F
+			// 收敛（R4-3）；缺 Triggers 在 triggersSame 里已经算「不同」。
+			enabledSame, err := windowsTaskEnabledEquivalent(owns.Definition, def)
+			if err != nil {
+				return nil, state, fmt.Errorf("compare scheduled task enablement: %w", err)
+			}
+			if equivalent && triggersSame && enabledSame {
 				state.Launch = opts.Restart
 				return &ServiceInstallResult{DefinitionPath: xmlPath, Status: ServiceUnchanged}, state, nil
 			}
