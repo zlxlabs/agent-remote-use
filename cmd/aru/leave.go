@@ -58,6 +58,13 @@ func runLeaveWithDeps(args []string, deps leaveDeps, stdout, stderr io.Writer) (
 		fmt.Fprintln(stderr, err.Error())
 		return 1
 	}
+	// R4-1：locate 只保证是绝对路径，config 本身还可能是跨目录别名。字节 1、
+	// 字节 0、任务归属与清理必须共用解析后的同一身份；否则锁停在别名目录而
+	// 真实节点的字节 0 仍被占用，leave 会在节点未退出时报告成功。
+	if configPath, err = resolveWindowsInstallConfig(configPath); err != nil {
+		fmt.Fprintln(stderr, err.Error())
+		return 1
+	}
 	releaseLifecycle, err := acquireLifecycleLock(filepath.Dir(configPath))
 	if err != nil {
 		fmt.Fprintln(stderr, err.Error())

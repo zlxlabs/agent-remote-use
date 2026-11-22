@@ -265,7 +265,7 @@ func validateWindowsTaskXML(def []byte) error {
 	}
 	decoder := xml.NewDecoder(bytes.NewReader(text))
 	decoder.CharsetReader = func(_ string, input io.Reader) (io.Reader, error) { return input, nil }
-	depth, roots := 0, 0
+	depth, roots, declarations := 0, 0, 0
 	for {
 		token, err := decoder.Token()
 		if errors.Is(err, io.EOF) {
@@ -298,8 +298,9 @@ func validateWindowsTaskXML(def []byte) error {
 			}
 		case xml.ProcInst:
 			if depth == 0 {
-				if roots != 0 || value.Target != "xml" {
-					return errors.New("task xml allows only whitespace outside its root")
+				declarations++
+				if roots != 0 || value.Target != "xml" || declarations > 1 {
+					return errors.New("task xml allows only one XML declaration before its root")
 				}
 			}
 		case xml.Directive:
@@ -407,11 +408,19 @@ func parseWindowsTaskConfigPath(def []byte) (string, error) {
 	return action.ConfigPath, nil
 }
 
+// errWindowsTaskTriggersMissing 表示定义里没有 Triggers 元素。系统侧缺失
+// Triggers 是「与期望不同」，必须以 /Create /F 收敛，不是解析错误（R4-3）。
+var errWindowsTaskTriggersMissing = errors.New("task xml has no Triggers")
+
 // windowsTaskTriggersEquivalent 比较系统与期望定义的 Triggers 语义：触发器漂移
 // 不得走 unchanged 快速路径，必须 /Create /F 收敛。比较 LogonTrigger UserId
-// 与 TimeTrigger 间隔等关键字段的规范化文本；任一缺失或不一致即不等。
+// 与 TimeTrigger 间隔等关键字段的规范化文本；系统侧缺失 Triggers 视为不同，
+// 期望侧缺失是生成器违约，fail loud。
 func windowsTaskTriggersEquivalent(actualDef, expectedDef []byte) (bool, error) {
 	actual, err := extractWindowsTaskTriggers(actualDef)
+	if errors.Is(err, errWindowsTaskTriggersMissing) {
+		return false, nil
+	}
 	if err != nil {
 		return false, err
 	}
@@ -423,25 +432,70 @@ func windowsTaskTriggersEquivalent(actualDef, expectedDef []byte) (bool, error) 
 }
 
 func extractWindowsTaskTriggers(def []byte) (string, error) {
-	if err := validateWindowsTaskXML(def); err != nil {
-		return "", err
-	}
-	text, err := decodeWindowsTaskXMLText(def)
+	root, err := decodeWindowsTaskRoot(def)
 	if err != nil {
 		return "", err
-	}
-	decoder := xml.NewDecoder(bytes.NewReader(text))
-	decoder.CharsetReader = func(_ string, input io.Reader) (io.Reader, error) { return input, nil }
-	var root windowsTaskXMLNode
-	if err := decoder.Decode(&root); err != nil {
-		return "", fmt.Errorf("task xml is not valid: %w", err)
 	}
 	for _, child := range root.Children {
 		if child.XMLName.Local == "Triggers" {
 			return canonicalWindowsXMLNode(child), nil
 		}
 	}
-	return "", errors.New("task xml has no Triggers")
+	return "", errWindowsTaskTriggersMissing
+}
+
+// windowsTaskEnabledEquivalent 比较全局启用状态（Settings/Enabled）：任务被禁用
+// 时动作和触发器都可能没变，但启动语义已变，必须 /Create /F 收敛。任一侧缺失
+// Settings/Enabled 都按「与期望不同」处理（生成器恒写 true），不在这里 fail
+// ——否则漂移会变成不收敛的错误（R4-3）。
+func windowsTaskEnabledEquivalent(actualDef, expectedDef []byte) (bool, error) {
+	actual, err := extractWindowsTaskEnabled(actualDef)
+	if err != nil {
+		return false, err
+	}
+	expected, err := extractWindowsTaskEnabled(expectedDef)
+	if err != nil {
+		return false, err
+	}
+	return actual == expected && expected == "true", nil
+}
+
+// extractWindowsTaskEnabled 取 Settings/Enabled 的规范化文本；缺失返回空串
+// （不是错误）。Triggers 里的 <Enabled> 属于各触发器，不参与全局启用比较。
+func extractWindowsTaskEnabled(def []byte) (string, error) {
+	root, err := decodeWindowsTaskRoot(def)
+	if err != nil {
+		return "", err
+	}
+	for _, child := range root.Children {
+		if child.XMLName.Local != "Settings" {
+			continue
+		}
+		for _, setting := range child.Children {
+			if setting.XMLName.Local == "Enabled" {
+				return strings.ToLower(strings.TrimSpace(setting.Text)), nil
+			}
+		}
+	}
+	return "", nil
+}
+
+// decodeWindowsTaskRoot 校验并解码唯一 Task 根，供触发器/启用状态比较共用。
+func decodeWindowsTaskRoot(def []byte) (windowsTaskXMLNode, error) {
+	if err := validateWindowsTaskXML(def); err != nil {
+		return windowsTaskXMLNode{}, err
+	}
+	text, err := decodeWindowsTaskXMLText(def)
+	if err != nil {
+		return windowsTaskXMLNode{}, err
+	}
+	decoder := xml.NewDecoder(bytes.NewReader(text))
+	decoder.CharsetReader = func(_ string, input io.Reader) (io.Reader, error) { return input, nil }
+	var root windowsTaskXMLNode
+	if err := decoder.Decode(&root); err != nil {
+		return windowsTaskXMLNode{}, fmt.Errorf("task xml is not valid: %w", err)
+	}
+	return root, nil
 }
 
 func canonicalWindowsXMLNode(n windowsTaskXMLNode) string {

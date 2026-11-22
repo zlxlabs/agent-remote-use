@@ -196,7 +196,9 @@ func TestJoinGuardResolvesBeforeLockAndRedeem(t *testing.T) {
 	var events []string
 	restore := withIdentityResolver(t, func(p string) (string, error) {
 		events = append(events, "resolve")
-		return normalizeWindowsConfigPath(p)
+		// 模拟句柄最终路径：测试宿主返回宿主绝对路径——join 把解析结果用作
+		// 取锁/写盘身份（R4-1），所以模拟值必须真的落在宿主磁盘上。
+		return filepath.Clean(p), nil
 	})
 	defer restore()
 	dir := t.TempDir()

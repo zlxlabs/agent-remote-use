@@ -77,11 +77,12 @@ type JoinOptions struct {
 	// windows join fail loud。cmd/aru 注入 acquireNodeLockWait。
 	LockAcquire func(dataDir string, deadline time.Time) (release func() error, err error)
 	// PublishWindowsTask 是 Windows 定义发布的注入点（测试用），签名同
-	// publishWindowsNodeTask，唯一差别是 `allowUnchanged=false`：join 换代
-	// 必须显式 /Create，不走 unchanged 快速路径。第二个返回值报告 /Create
-	// 是否已在系统侧生效（sidecar 提交失败时仍要二次 /End）。nil 时 Join
-	// 直接调 publishWindowsNodeTask。仅 windows 默认安装路径读。
-	PublishWindowsTask func(ServiceInstallOptions) (*ServiceInstallResult, bool, error)
+	// publishWindowsNodeTask（`allowUnchanged=false`）：join 换代必须显式
+	// /Create，不走 unchanged 快速路径；第三个参数是 StopAndLock 在字节 0 内
+	// 取到的在册结论，真实发布只消费它、不再查询归属（R4-2）。第二个返回值
+	// 报告 /Create 是否已在系统侧生效（sidecar 提交失败时仍要二次 /End）。
+	// nil 时 Join 直接调 publishWindowsNodeTask。仅 windows 默认安装路径读。
+	PublishWindowsTask func(ServiceInstallOptions, *WindowsTaskOwnership) (*ServiceInstallResult, bool, error)
 	// SystemDir 是 windows 任务动作 conhost 的系统目录绝对路径来源（空时
 	// Join 用缺省 C:\Windows\System32）；仅 windows 安装流程读。
 	SystemDir string
@@ -115,13 +116,34 @@ func Join(opts JoinOptions) (*JoinResult, error) {
 	if opts.Platform == "" {
 		opts.Platform = runtime.GOOS
 	}
+	configPath := filepath.Join(opts.DataDir, NodeConfigFilename)
+	if opts.Platform == "windows" {
+		// R4-1：data-dir 只定到目录，config 文件本身还可能是跨目录别名（文件
+		// 链接、大小写或短名拼写）。字节 1、字节 0、旧材料、发布定义与写配置
+		// 必须共用解析后的同一身份；解析结果不得丢弃——否则锁停在别名目录，
+		// 任务却指向真实目录，退出证明与凭据换代都会失效。
+		//
+		// 只有句柄最终路径（生产 Windows、注入 resolver 的测试）才是宿主可定位
+		// 的绝对路径，此时它同时决定磁盘身份；非 Windows 且无 resolver 时
+		// ResolveWindowsInstallIdentity 只做字符串归一（模拟身份，不是宿主
+		// 路径），磁盘仍用原 data-dir，任务名仍由 WindowsNodeTaskName 归一，
+		// 两者一致。
+		canonicalConfig, resolveErr := ResolveWindowsInstallIdentity(configPath)
+		if resolveErr != nil {
+			return nil, resolveErr
+		}
+		if filepath.IsAbs(canonicalConfig) {
+			configPath = canonicalConfig
+			opts.DataDir = windowsInstallDataDir(canonicalConfig)
+		}
+	}
 	existingPath := ""
 	existingTokenFile := ""
 	if opts.EnvPathSet && opts.Platform != "windows" {
 		// R2-F4:显式 --env-path 是恢复意图，旧 config 损坏不得阻断；非 Windows
 		// 保持 Base 行为（直接用显式值覆盖），Windows 仍严格读取旧路由。
 	} else {
-		raw, readErr := os.ReadFile(filepath.Join(opts.DataDir, NodeConfigFilename))
+		raw, readErr := os.ReadFile(configPath)
 		if readErr != nil && !os.IsNotExist(readErr) {
 			return nil, readErr
 		}
@@ -186,7 +208,6 @@ func Join(opts JoinOptions) (*JoinResult, error) {
 	} else {
 		joinPrintf(opts.Out, "记录节点子进程 PATH（来源：%s）：%s\n", envPathSource, envPath)
 	}
-	configPath := filepath.Join(opts.DataDir, NodeConfigFilename)
 	if opts.Platform == "windows" {
 		if err := joinWindowsGuard(opts, configPath, existingTokenFile, false); err != nil {
 			return nil, err
@@ -444,15 +465,17 @@ func joinWindowsPublish(opts JoinOptions, configPath string, owns *WindowsTaskOw
 	}
 	publish := opts.PublishWindowsTask
 	if publish == nil {
-		publish = func(so ServiceInstallOptions) (*ServiceInstallResult, bool, error) {
-			res, state, err := publishWindowsNodeTask(so, false)
+		publish = func(so ServiceInstallOptions, locked *WindowsTaskOwnership) (*ServiceInstallResult, bool, error) {
+			res, state, err := publishWindowsNodeTask(so, false, locked)
 			return res, state.Created, err
 		}
 	}
+	// owns 是 StopAndLock 在字节 0 内取到的唯一在册结论：覆盖决定（/F）与
+	// 下面的二次 /End 共用它，发布内部不再查询归属（R4-2）。
 	built, created, pubErr := publish(ServiceInstallOptions{
 		ArUPath: exe, ConfigPath: configPath, DataDir: opts.DataDir,
 		SystemDir: opts.SystemDir, Runner: opts.Runner,
-	})
+	}, owns)
 	if pubErr != nil {
 		if created && owns.Exists {
 			if _, endErr := windowsEndTask(opts.Runner, owns.TaskName); endErr != nil {

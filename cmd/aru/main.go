@@ -198,6 +198,14 @@ func runJoin(args []string) int {
 		fmt.Fprintln(os.Stderr, err.Error())
 		return 1
 	}
+	// R4-1：config 文件本身也可能是跨目录别名；CLI 层先解析一次，使字节 1 的
+	// 目录与 join 内部锁/发布身份一致（join 内部再解析一次是幂等的）。
+	canonicalConfig, err := resolveWindowsInstallConfig(filepath.Join(dir, node.NodeConfigFilename))
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err.Error())
+		return 1
+	}
+	dir = filepath.Dir(canonicalConfig)
 	releaseLifecycle, err := acquireLifecycleLock(dir)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err.Error())
@@ -427,7 +435,8 @@ func runNode(args []string) int {
 					}
 				}
 			}
-			cfg, err := node.ReadNodeConfig(*config)
+			// R4-1：准入锁与启动身份都用解析后的 configPath，读配置必须同源。
+			cfg, err := node.ReadNodeConfig(configPath)
 			if err != nil {
 				fmt.Fprintln(os.Stderr, err.Error())
 				return 1
