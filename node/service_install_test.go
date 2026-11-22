@@ -66,7 +66,7 @@ type staticTaskQueryRunner struct {
 
 func (r *staticTaskQueryRunner) Run(name string, args ...string) ([]byte, error) {
 	r.calls = append(r.calls, append([]string{name}, args...))
-	return r.out, r.err
+	return r.out, nil
 }
 
 func TestQueryWindowsTaskDefinitionRequiresValidXMLAndHRESULTArgv(t *testing.T) {

@@ -31,7 +31,7 @@ func (r *locateFakeRunner) Run(name string, args ...string) ([]byte, error) {
 	r.argv = append(r.argv, append([]string{name}, args...))
 	if r.tasks != nil && len(args) >= 3 && args[0] == "/Query" {
 		if len(args) != 5 || args[3] != "/XML" || args[4] != "/HRESULT" {
-			t.Fatalf("schtasks query argv=%v, want /Query /TN <task> /XML /HRESULT", args)
+			return nil, fmt.Errorf("unexpected schtasks query argv %v; want /Query /TN <task> /XML /HRESULT", args)
 		}
 		if err, ok := r.errors[args[2]]; ok {
 			return nil, err

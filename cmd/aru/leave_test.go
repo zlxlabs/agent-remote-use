@@ -260,7 +260,7 @@ func (r *leaveTestTaskRunner) Run(name string, args ...string) ([]byte, error) {
 	r.calls = append(r.calls, append([]string{name}, args...))
 	if name == "schtasks" && len(args) >= 1 && args[0] == "/Query" {
 		if len(args) != 5 || args[3] != "/XML" || args[4] != "/HRESULT" {
-			t.Fatalf("schtasks query argv=%v, want /Query /TN <task> /XML /HRESULT", args)
+			return nil, fmt.Errorf("unexpected schtasks query argv %v; want /Query /TN <task> /XML /HRESULT", args)
 		}
 		switch {
 		case args[2] == "aru-node" && r.obsolete:
