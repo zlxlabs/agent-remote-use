@@ -47,6 +47,15 @@ func TestNodeRunAdmissionTokenSeal(t *testing.T) {
 			t.Fatalf("err = %v, want loud non-denial error for unreadable seal path", err)
 		}
 	})
+	t.Run("data-dir seal present denies", func(t *testing.T) {
+		if err := os.WriteFile(filepath.Join(dir, node.NodeTokenFilename)+node.NodeTokenLeavingSuffix, []byte("sealed"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		err := checkDataDirSeal(dir)
+		if err == nil || !strings.Contains(err.Error(), "node-admission-denied") {
+			t.Fatalf("err = %v, want data-dir seal denial", err)
+		}
+	})
 	t.Run("lock held wraps admission denial", func(t *testing.T) {
 		err := admissionDenial(errNodeLockHeld)
 		if !strings.Contains(err.Error(), "node-admission-denied") || !errors.Is(err, errNodeLockHeld) {

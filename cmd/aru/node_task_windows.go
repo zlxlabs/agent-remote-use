@@ -22,6 +22,9 @@ import (
 // taskParentUnavailable 是父进程身份验证失败的可见性标记。
 const taskParentUnavailable = "task-parent-unavailable"
 
+// taskParentHandle 供取锁后同步复查；异步等待仍用同一句柄。
+var taskParentHandle windows.Handle
+
 // startTaskRun 完成任务模式前置；ctx 以 WithCancelCause 承载等待结论（cause
 // nil = 确证 WAIT_OBJECT_0 且清理成功），Run 返回后经 Cause 原子读取。
 func startTaskRun(dataDir string) (context.Context, error) {
@@ -32,6 +35,7 @@ func startTaskRun(dataDir string) (context.Context, error) {
 	if err != nil {
 		return nil, err
 	}
+	taskParentHandle = handle
 	runCtx, cancel := context.WithCancelCause(context.Background())
 	go func() { // 句柄所有权移交本 goroutine：wait 返回后才关闭。
 		event, waitErr := windows.WaitForSingleObject(handle, windows.INFINITE)
@@ -49,6 +53,24 @@ func startTaskRun(dataDir string) (context.Context, error) {
 		cancel(cause)
 	}()
 	return runCtx, nil
+}
+
+func recheckTaskParentWindows() error {
+	if taskParentHandle == 0 {
+		return fmt.Errorf("%s: missing parent handle after lock", taskParentUnavailable)
+	}
+	event, err := windows.WaitForSingleObject(taskParentHandle, 0)
+	if err != nil {
+		return fmt.Errorf("%s: recheck parent process: %w", taskParentUnavailable, err)
+	}
+	switch event {
+	case windows.WAIT_OBJECT_0:
+		return fmt.Errorf("%s: parent process already exited", taskParentUnavailable)
+	case uint32(windows.WAIT_TIMEOUT):
+		return nil
+	default:
+		return fmt.Errorf("%s: recheck parent wait state %#x", taskParentUnavailable, event)
+	}
 }
 
 // redirectTaskLogs 把 stdout/stderr 追加重定向到 NodeLogPaths 的真实路径。

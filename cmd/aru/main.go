@@ -10,7 +10,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 
@@ -191,6 +190,11 @@ func runJoin(args []string) int {
 		fmt.Fprintln(os.Stderr, err.Error())
 		return 1
 	}
+	releaseLifecycle, err := acquireLifecycleLock(dir)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err.Error())
+		return 1
+	}
 	// agent-desktop 定位与申报先于 redeem：offered_resources 进兑换请求。
 	// os.Executable 失败则服务安装与 desktop 定位都无从谈起，fail fast。
 	joinFlags := map[string]bool{}
@@ -198,7 +202,7 @@ func runJoin(args []string) int {
 	exe, exeErr := os.Executable()
 	if exeErr != nil {
 		fmt.Fprintln(os.Stderr, exeErr.Error())
-		return 1
+		return applyLifecycleRelease(releaseLifecycle, os.Stderr, 1)
 	}
 	desktopBin := node.FindDesktopBin(exe)
 	offered := []string{"echo"}
@@ -210,7 +214,7 @@ func runJoin(args []string) int {
 	systemDir, systemDirErr := windowsSystemDir()
 	if systemDirErr != nil {
 		fmt.Fprintln(os.Stderr, systemDirErr.Error())
-		return 1
+		return applyLifecycleRelease(releaseLifecycle, os.Stderr, 1)
 	}
 	res, err := node.Join(node.JoinOptions{
 		Addrs:      invite.Addrs,
@@ -240,9 +244,9 @@ func runJoin(args []string) int {
 		if res != nil && res.ConfigPath != "" {
 			fmt.Fprintf(os.Stderr, "aru node run --config %s\n", res.ConfigPath)
 		}
-		return 1
+		return applyLifecycleRelease(releaseLifecycle, os.Stderr, 1)
 	}
-	return 0
+	return applyLifecycleRelease(releaseLifecycle, os.Stderr, 0)
 }
 
 func runGateway(args []string) int {
@@ -373,6 +377,8 @@ func runNode(args []string) int {
 		nodeDataDir := *dataDir
 		runCtx := context.Background()
 		var nodeConfig *node.NodeConfigFile
+		setFlags := map[string]bool{}
+		fs.Visit(func(f *flag.Flag) { setFlags[f.Name] = true })
 		if *config != "" {
 			configPath, err := filepath.Abs(*config)
 			if err != nil {
@@ -382,40 +388,33 @@ func runNode(args []string) int {
 			configDataDir := filepath.Dir(configPath)
 			// 任务模式在读取配置之前接管 stdout/stderr：坏配置也进任务日志。
 			if *taskRun {
-				ctx, err := startTaskRun(configDataDir)
+				ctx, err := startTaskRunFn(configDataDir)
 				if err != nil {
 					fmt.Fprintln(os.Stderr, err.Error())
 					return 1
 				}
 				runCtx = ctx
 			}
-			// 准入锁：读配置/令牌与任何网络动作之前取得并终身持有（进程退出
-			// 内核释放）。锁被占 = 另一个节点进程活着 → node-admission-denied
-			// 拒绝上线；文件/系统调用故障原样 fail loud，不冒充阴性。
-			// defer 到 runNode 返回：release 闭包持有锁文件 *os.File，保持可达
-			// 才能阻止 GC 终结器在节点存活期间关句柄解锁（#303 独立审查 F5——
-			// 丢弃闭包会让第二实例/leave 把活进程当成已退出）。release 失败
-			// 记录到 stderr，不改变原退出码语义。
-			if runtime.GOOS == "windows" {
-				releaseLock, err := acquireNodeLock(configDataDir)
-				if err != nil {
+			// 准入：字节 0 先于读配置/封存/网络。不显式 release，包级引用防 GC，
+			// 内核在进程 rundown 时释放。任务模式取锁后同步复查父句柄。
+			if nodeLockAdmissionEnabled {
+				if err := holdNodeAdmissionLock(configDataDir); err != nil {
 					fmt.Fprintln(os.Stderr, admissionDenial(err).Error())
 					return 1
 				}
-				defer func() {
-					if err := releaseLock(); err != nil {
+				if *taskRun {
+					if err := recheckTaskParentAfterLock(); err != nil {
 						fmt.Fprintln(os.Stderr, err.Error())
+						return 1
 					}
-				}()
+				}
 			}
 			cfg, err := node.ReadNodeConfig(*config)
 			if err != nil {
 				fmt.Fprintln(os.Stderr, err.Error())
 				return 1
 			}
-			// 令牌封存准入（#303）：见到封存文件即拒绝上线，迟到实例读不到
-			// 有效令牌、不联网（判定与文案在 node_lock.go，跨平台测试锁定）。
-			if runtime.GOOS == "windows" {
+			if nodeLockAdmissionEnabled {
 				if err := checkTokenSeal(cfg); err != nil {
 					fmt.Fprintln(os.Stderr, err.Error())
 					return 1
@@ -423,8 +422,6 @@ func runNode(args []string) int {
 			}
 			nodeDataDir = configDataDir
 			nodeConfig = cfg
-			setFlags := map[string]bool{}
-			fs.Visit(func(f *flag.Flag) { setFlags[f.Name] = true })
 			if setFlags["data-dir"] && filepath.Clean(*dataDir) != filepath.Clean(configDataDir) {
 				fmt.Fprintf(os.Stderr, "--data-dir %q conflicts with --config data directory %q; pass only one, or make them equal\n", *dataDir, configDataDir)
 				return 1
@@ -440,6 +437,21 @@ func runNode(args []string) int {
 			gatewayURL, pin, deviceName, nodeToken, desktopBin, allowExec = cfgGateway, cfgPin, cfgDevice, cfgToken, cfgDesktopBin, cfgAllowExec
 			if slices.Contains(cfg.Resources, "echo") {
 				withEcho = true
+			}
+		} else if nodeLockAdmissionEnabled && setFlags["data-dir"] {
+			abs, err := filepath.Abs(*dataDir)
+			if err != nil {
+				fmt.Fprintln(os.Stderr, err.Error())
+				return 1
+			}
+			nodeDataDir = abs
+			if err := holdNodeAdmissionLock(nodeDataDir); err != nil {
+				fmt.Fprintln(os.Stderr, admissionDenial(err).Error())
+				return 1
+			}
+			if err := checkDataDirSeal(nodeDataDir); err != nil {
+				fmt.Fprintln(os.Stderr, err.Error())
+				return 1
 			}
 		}
 		if nodeToken == "" {

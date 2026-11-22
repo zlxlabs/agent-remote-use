@@ -42,7 +42,7 @@ func runLeave(args []string) int {
 	return runLeaveWithDeps(args, newLeaveDeps(), os.Stdout, os.Stderr)
 }
 
-func runLeaveWithDeps(args []string, deps leaveDeps, stdout, stderr io.Writer) int {
+func runLeaveWithDeps(args []string, deps leaveDeps, stdout, stderr io.Writer) (code int) {
 	fs := flag.NewFlagSet("leave", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	config := fs.String("config", "", "node.json path (default: installed service config, then default data directory)")
@@ -58,6 +58,14 @@ func runLeaveWithDeps(args []string, deps leaveDeps, stdout, stderr io.Writer) i
 		fmt.Fprintln(stderr, err.Error())
 		return 1
 	}
+	releaseLifecycle, err := acquireLifecycleLock(filepath.Dir(configPath))
+	if err != nil {
+		fmt.Fprintln(stderr, err.Error())
+		return 1
+	}
+	defer func() {
+		code = applyLifecycleRelease(releaseLifecycle, stderr, code)
+	}()
 	cfg, err := node.ReadNodeConfig(configPath)
 	if err != nil {
 		fmt.Fprintln(stderr, err.Error())
@@ -84,6 +92,7 @@ func runLeaveWithDeps(args []string, deps leaveDeps, stdout, stderr io.Writer) i
 			// 零远端请求，仍持锁清理，最终 rc1 + 补偿提示。
 			missingTokens = true
 		}
+		leavePauseAfterReadToken()
 		// 封存 = 启动准入撤销（副作用起点）：node.token 改名 .leaving 后，
 		// 任何迟到启动的节点都会被准入拒绝，无法联网。已封存（中断重跑）跳过。
 		if !missingTokens && !sealed {
@@ -98,6 +107,7 @@ func runLeaveWithDeps(args []string, deps leaveDeps, stdout, stderr io.Writer) i
 			fmt.Fprintln(stderr, err.Error())
 			return 1
 		}
+		leavePauseAfterReadToken()
 	}
 	var removeErr error
 	if !missingTokens {
