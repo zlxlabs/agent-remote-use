@@ -476,7 +476,7 @@ func TestInstallWindowsUserPropagation(t *testing.T) {
 // goldenWindowsTaskName 是 goldenWindowsSpec.ConfigPath 的派生任务名（已知
 // 向量，独立于实现预计算）。改派生算法必须同步改这里与向量测试，否则固定
 // 名/他安装的判别会漂移（#303）。
-const goldenWindowsTaskName = "aru-node-ea7428d7f0c98103"
+const goldenWindowsTaskName = "aru-node-caf158252e71ef1d"
 
 // WindowsNodeTaskName 已知向量（独立预计算，见 service.go 注释）：同一绝对路径
 // 的大小写/分隔符/尾斜杠写法收敛到同一名字；相对、`.`、`..`、扩展与缺 share
@@ -486,13 +486,24 @@ func TestWindowsNodeTaskNameKnownVectors(t *testing.T) {
 		path string
 		want string
 	}{
-		{`C:\Users\alice\AppData\Local\aru\node\node.json`, "aru-node-ea7428d7f0c98103"},
-		{"C:/Users/alice/AppData/Local/aru/node/node.json", "aru-node-ea7428d7f0c98103"},
-		{`c:\users\ALICE\appdata\local\aru\NODE\node.json`, "aru-node-ea7428d7f0c98103"},
-		{`C:\Users\alice\AppData\Local\aru\node\node.json\`, "aru-node-ea7428d7f0c98103"},
-		{`C:\\Users\alice\AppData\Local\aru\node\node.json`, "aru-node-ea7428d7f0c98103"},
-		{`C:\Users\alice\AppData\Local\other\node\node.json`, "aru-node-d251fbd4f0e9fb32"},
+		{`C:\Users\alice\AppData\Local\aru\node\node.json`, "aru-node-caf158252e71ef1d"},
+		{"C:/Users/alice/AppData/Local/aru/node/node.json", "aru-node-caf158252e71ef1d"},
+		{`C:\Users\alice\AppData\Local\aru\node\node.json\`, "aru-node-caf158252e71ef1d"},
+		{`C:\\Users\alice\AppData\Local\aru\node\node.json`, "aru-node-caf158252e71ef1d"},
+		{`C:\Users\alice\AppData\Local\other\node\node.json`, "aru-node-f8388595b73bb238"},
 		{`\\srv\share\aru\node\node.json`, "aru-node-46a9748674569997"},
+	}
+	// 真实大小写保留：不同大小写是不同身份（resolver 把同一文件的不同拼写
+	// 归一到真实大小写后再哈希，本函数只做保留大小写的纯字符串哈希）。
+	lower, err := WindowsNodeTaskName(`c:\users\ALICE\appdata\local\aru\NODE\node.json`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lower == "aru-node-caf158252e71ef1d" {
+		t.Fatalf("case-preserved identity must not fold cased spellings to the same task")
+	}
+	if lower != "aru-node-363bb83860d3fc55" {
+		t.Fatalf("cased spelling vector = %s, want aru-node-363bb83860d3fc55", lower)
 	}
 	for _, tc := range cases {
 		got, err := WindowsNodeTaskName(tc.path)

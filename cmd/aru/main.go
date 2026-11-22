@@ -190,6 +190,14 @@ func runJoin(args []string) int {
 		fmt.Fprintln(os.Stderr, err.Error())
 		return 1
 	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		fmt.Fprintln(os.Stderr, err.Error())
+		return 1
+	}
+	if dir, err = resolveWindowsInstallDir(dir); err != nil {
+		fmt.Fprintln(os.Stderr, err.Error())
+		return 1
+	}
 	releaseLifecycle, err := acquireLifecycleLock(dir)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err.Error())
@@ -203,6 +211,12 @@ func runJoin(args []string) int {
 	if exeErr != nil {
 		fmt.Fprintln(os.Stderr, exeErr.Error())
 		return applyLifecycleRelease(releaseLifecycle, os.Stderr, 1)
+	}
+	if canonExe, canonErr := resolveWindowsInstallConfig(exe); canonErr != nil {
+		fmt.Fprintln(os.Stderr, canonErr.Error())
+		return applyLifecycleRelease(releaseLifecycle, os.Stderr, 1)
+	} else {
+		exe = canonExe
 	}
 	desktopBin := node.FindDesktopBin(exe)
 	offered := []string{"echo"}
@@ -385,6 +399,10 @@ func runNode(args []string) int {
 				fmt.Fprintln(os.Stderr, err.Error())
 				return 1
 			}
+			if configPath, err = resolveWindowsInstallConfig(configPath); err != nil {
+				fmt.Fprintln(os.Stderr, err.Error())
+				return 1
+			}
 			configDataDir := filepath.Dir(configPath)
 			// 任务模式在读取配置之前接管 stdout/stderr：坏配置也进任务日志。
 			if *taskRun {
@@ -445,6 +463,10 @@ func runNode(args []string) int {
 				return 1
 			}
 			nodeDataDir = abs
+			if nodeDataDir, err = resolveWindowsInstallDir(nodeDataDir); err != nil {
+				fmt.Fprintln(os.Stderr, err.Error())
+				return 1
+			}
 			if err := holdNodeAdmissionLock(nodeDataDir); err != nil {
 				fmt.Fprintln(os.Stderr, admissionDenial(err).Error())
 				return 1
