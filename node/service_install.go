@@ -352,6 +352,26 @@ func CheckWindowsTaskDefinitionAliases(dataDir, configPath string) error {
 	return nil
 }
 
+// InspectWindowsInstall 是 Windows leave/uninstall 共用的只读核验：旧固定名、
+// 别名副本、派生任务归属。不读 .leaving（leave 当中断重跑凭据，join 的拒绝
+// 策略由下一卡接入同一原语）。查询故障与他安装归属 fail loud，无副作用。
+func InspectWindowsInstall(runner CommandRunner, dataDir, configPath string) (*WindowsTaskOwnership, error) {
+	if runner == nil {
+		runner = execCommandRunner{}
+	}
+	legacy, err := LegacyWindowsNodeTaskPresent(runner)
+	if err != nil {
+		return nil, err
+	}
+	if legacy {
+		return nil, ErrLegacyWindowsNode
+	}
+	if err := CheckWindowsTaskDefinitionAliases(dataDir, configPath); err != nil {
+		return nil, err
+	}
+	return VerifyWindowsTaskOwnership(runner, configPath)
+}
+
 // StopWindowsNodeForJoin 在 join 写新凭据前停掉本安装旧节点并证明退出：
 // 固定名旧任务在册 → legacy fail loud；派生任务在册 → 归属核验后 /End；
 // 然后限时等待 node.lock 空闲。waitLock 为 nil 或等待超时都 fail loud，
