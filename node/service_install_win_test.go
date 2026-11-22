@@ -231,57 +231,6 @@ func TestInstallWindowsUnchangedChecksSystemActionSemantics(t *testing.T) {
 	}
 }
 
-// `unchanged` 只能在系统动作的 Command、ArUPath、ConfigPath 与期望启动语义一致
-// 时返回；本地副本同字节不能掩盖注册侧动作漂移。
-func TestInstallWindowsUnchangedChecksSystemActionSemantics(t *testing.T) {
-	for _, tc := range []struct {
-		name   string
-		mutate func(ServiceSpec) ServiceSpec
-	}{
-		{name: "different aru path", mutate: func(spec ServiceSpec) ServiceSpec {
-			spec.ArUPath = `C:\other\aru.exe`
-			return spec
-		}},
-		{name: "different command directory", mutate: func(spec ServiceSpec) ServiceSpec {
-			spec.SystemDir = `C:\Windows\SysWOW64`
-			return spec
-		}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			spec, dir := hostSpec(t, `C:\Program Files\aru\aru.exe`, `C:\Users\alice\AppData\Local\aru\node\node.json`)
-			wanted, err := WindowsTaskXML(spec)
-			if err != nil {
-				t.Fatal(err)
-			}
-			taskName, err := WindowsNodeTaskName(spec.ConfigPath)
-			if err != nil {
-				t.Fatal(err)
-			}
-			copyPath := filepath.Join(dir, taskName+".task.xml")
-			if err := os.WriteFile(copyPath, wanted, 0o600); err != nil {
-				t.Fatal(err)
-			}
-			registered, err := WindowsTaskXML(tc.mutate(spec))
-			if err != nil {
-				t.Fatal(err)
-			}
-			runner := &windowsXMLRunner{tasks: map[string][]byte{taskName: registered}}
-			result, err := InstallNodeService(ServiceInstallOptions{
-				ArUPath: spec.ArUPath, ConfigPath: spec.ConfigPath, DataDir: dir,
-				Goos: "windows", User: spec.User, Runner: runner,
-			})
-			if err != nil || result.Status != ServiceReplaced {
-				t.Fatalf("result=%+v err=%v, want replacement of drifted system action", result, err)
-			}
-			calls := runner.recorded()
-			if len(calls) != 4 || calls[2][1] != "/Create" || calls[2][2] != "/F" ||
-				calls[3][1] != "/Run" {
-				t.Fatalf("system action drift was not repaired with /Create /F and /Run: %v", calls)
-			}
-		})
-	}
-}
-
 // 旧派生名副本在任务/本地文件副作用前必须被识别，并给出副本与记录的
 // config 路径。改坏别名扫描或 XML 记录解析时本测试变红。
 func TestCheckWindowsTaskDefinitionAliasesReportsRecordedConfig(t *testing.T) {
