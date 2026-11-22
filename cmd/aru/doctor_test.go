@@ -173,6 +173,7 @@ func TestDoctorGatewayServiceCheckArgvPerPlatform(t *testing.T) {
 		writeDoctorControlFixture(t, configDir)
 		deps := newDoctorDeps()
 		deps.goos = "windows"
+		deps.run = &fakeDoctorSeqRunner{errs: doctorWindowsTaskAbsentSeq(t)}
 		rep, err := runDoctorReport(deps, doctorOptions{})
 		if err != nil {
 			t.Fatal(err)

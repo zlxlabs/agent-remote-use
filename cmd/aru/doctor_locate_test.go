@@ -144,7 +144,11 @@ func TestDoctorNodeConfigResolutionPriority(t *testing.T) {
 		customPath := writeDoctorNodeConfigAt(t, filepath.Join(t.TempDir(), "aru node custom"), customPin)
 		writeDoctorNodeDefinition(t, "darwin", home, customPath, filepath.Dir(customPath))
 		explicitPath := writeDoctorNodeConfigAt(t, filepath.Join(t.TempDir(), "explicit node"), defaultPin)
-		relativePath, err := filepath.Rel(".", explicitPath)
+		cwd, err := os.Getwd()
+		if err != nil {
+			t.Fatal(err)
+		}
+		relativePath, err := filepath.Rel(cwd, explicitPath)
 		if err != nil {
 			t.Fatal(err)
 		}
