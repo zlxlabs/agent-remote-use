@@ -38,22 +38,28 @@ func ResolveWindowsInstallIdentity(p string) (string, error) {
 	return normalizeWindowsConfigPath(p)
 }
 
-// RequireWindowsIdentityFixedPoint 对反解路径（任务 XML 里的 --config、
-// ArUPath、Command）先规范化，再要求“原串 == 规范串”不动点；别名拼写
-// 不静默接受为另一身份，一律 windows-install-identity-invalid fail loud。
+// RequireWindowsIdentityFixedPoint 要求反解路径（任务 XML 里的 --config、
+// ArUPath、Command）满足“原串 == 规范串”不动点；别名拼写不静默接受为另
+// 一身份，一律 windows-install-identity-invalid fail loud。生产 Windows 严格
+// 比较 raw 与 canonical；Linux 仅对 POSIX 宿主路径（filepath.IsAbs）保留
+// 规范化后相等的模拟兼容（第二个消费者是 Linux 既有 POSIX fixture），
+// Windows 风格拼写（盘符/UNC/反斜杠，含 C:/ 分隔符变体）在任何平台都走严格分支。
 func RequireWindowsIdentityFixedPoint(raw string) (string, error) {
-	normRaw, err := normalizeWindowsConfigPath(raw)
-	if err != nil {
-		return "", err
-	}
 	canon, err := ResolveWindowsInstallIdentity(raw)
 	if err != nil {
 		return "", err
 	}
-	if normRaw != canon {
-		return "", fmt.Errorf("windows-install-identity-invalid: aliased install path %q canonicalizes to %q; refusing to accept it as another spelling", raw, canon)
+	if canon == raw {
+		return canon, nil
 	}
-	return canon, nil
+	// Linux POSIX 模拟兼容：仅宿主绝对路径（如 /tmp/...）允许规范化后相等。
+	// Windows 风格原串（含 C:/、重复分隔符、大小写差异、目录别名）不走该分支。
+	if runtime.GOOS != "windows" && filepath.IsAbs(raw) {
+		if normRaw, normErr := normalizeWindowsConfigPath(raw); normErr == nil && normRaw == canon {
+			return canon, nil
+		}
+	}
+	return "", fmt.Errorf("windows-install-identity-invalid: aliased install path %q canonicalizes to %q; refusing to accept it as another spelling", raw, canon)
 }
 
 // stripWindowsFinalPrefix 剥句柄最终路径前缀：只接受 `\\?\C:\...` 与

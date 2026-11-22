@@ -140,6 +140,27 @@ func TestRequireWindowsIdentityFixedPointRejectsAlias(t *testing.T) {
 	}
 }
 
+func TestRequireWindowsIdentityFixedPointStrictSlashRejected(t *testing.T) {
+	// R3-B-R1 可证伪反例：resolver 把 C:/ 归一为 C:\，宽松 normalize 比较会接受，
+	// 生产 Windows 严格 raw==canon 必须拒绝。改回 normRaw==canon 会让本用例通过而变红。
+	restore := withIdentityResolver(t, func(p string) (string, error) {
+		norm, err := normalizeWindowsConfigPath(p)
+		if err != nil {
+			return "", err
+		}
+		_ = norm
+		return `C:\Users\alice\AppData\Local\aru\node\node.json`, nil
+	})
+	defer restore()
+	if _, err := RequireWindowsIdentityFixedPoint(`C:/Users/alice/AppData/Local/aru/node/node.json`); err == nil ||
+		!strings.Contains(err.Error(), "windows-install-identity-invalid") {
+		t.Fatalf("slash spelling must be rejected under strict fixed-point, got %v", err)
+	}
+	if _, err := RequireWindowsIdentityFixedPoint(`C:\Users\alice\AppData\Local\aru\node\node.json`); err != nil {
+		t.Fatalf("canonical spelling must pass strict fixed-point, got %v", err)
+	}
+}
+
 // TestVerifyWindowsTaskOwnershipUsesResolverIdentity 生产调用者必须先过 resolver：
 // resolver 计数证明派生任务名来自规范身份；改坏直调 WindowsNodeTaskName 会让
 // 计数为 0 而变红。

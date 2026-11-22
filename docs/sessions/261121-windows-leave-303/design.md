@@ -218,7 +218,7 @@ TestGoldenWindowsTaskXML 字节锁死。
 | 首装无 /F；他安装任务不覆盖；固定名 fail loud；install 无 /End | node/service_install.go installNodeServiceWindows | node/service_install_test.go TestInstallWindowsCreateThenRun + TestInstallWindowsRejectsForeignAndLegacyTasks |
 | locator 派生名查询+旧形状 fail loud | node/service_locate.go | node/service_locate_test.go（windows task query/absent/failure/legacy 四子测试） |
 | doctor 派生身份与 legacy 检查；PowerShell State 白名单与失败可见 | cmd/aru/doctor.go runNodeChecks；cmd/aru/doctor_service_probe.go doctorProbeService | cmd/aru/doctor_locate_test.go TestDoctorWindowsTaskStateRequiresOwnedTaskAndKnownState；cmd/aru/doctor_test.go TestDoctorNodeServiceCheckArgvPerPlatform |
-| R3-B 真实安装身份：句柄最终路径归一大小写/别名，拒多硬链接，保留真实大小写哈希；不动点拒绝别名拼写 | node/service_identity*.go Resolve/RequireFixedPoint；node/service.go 保留大小写规范化 | node/service_identity_test.go（统一拼写/硬链接/不动点/调用计数/触发器/XML尾随/env-path/前缀） |
+| R3-B 真实安装身份：句柄最终路径归一大小写/别名，拒多硬链接，保留真实大小写哈希；不动点生产 Windows 严格 raw==canon（R3-B-R1；Linux 仅 POSIX 宿主路径保留模拟兼容） | node/service_identity*.go Resolve/RequireFixedPoint；node/service.go 保留大小写规范化 | node/service_identity_test.go（统一拼写/硬链接/不动点/调用计数/触发器/XML尾随/env-path/前缀） |
 | unchanged 触发器漂移必须 /Create /F；XML 根外只许空白与前导声明 | node/service_locate.go triggers/validate | node/service_identity_test.go TestInstallWindowsTriggerDriftRepairsWithCreateF + TestWindowsTaskXMLRejectsTrailingComment |
 | doctor custom.json 用实际路径派生；Linux 显式 env-path 不被坏旧 config 阻断 | cmd/aru/doctor.go runNodeChecks(cfgPath)；node/join.go EnvPathSet 分支 | cmd/aru/doctor_custom_identity_test.go；node/service_identity_test.go TestLinuxExplicitEnvPathRecovery |
 | 父身份校验/退出码 | cmd/aru/node_task_windows.go（移植 #304） | cmd/aru/node_task_test.go（非 Windows 可测部分） |
