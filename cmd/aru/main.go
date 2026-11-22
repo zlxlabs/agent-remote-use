@@ -186,6 +186,11 @@ func runJoin(args []string) int {
 			return 1
 		}
 	}
+	dir, err = filepath.Abs(dir)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err.Error())
+		return 1
+	}
 	// agent-desktop 定位与申报先于 redeem：offered_resources 进兑换请求。
 	// os.Executable 失败则服务安装与 desktop 定位都无从谈起，fail fast。
 	joinFlags := map[string]bool{}

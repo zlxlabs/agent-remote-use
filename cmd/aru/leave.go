@@ -78,6 +78,14 @@ func runLeaveWithDeps(args []string, deps leaveDeps, stdout, stderr io.Writer) i
 			fmt.Fprintln(stderr, node.ErrLegacyWindowsNode.Error())
 			return 1
 		}
+		if err := node.CheckWindowsTaskDefinitionAliases(filepath.Dir(configPath), configPath); err != nil {
+			fmt.Fprintln(stderr, err.Error())
+			return 1
+		}
+		if _, err := node.VerifyWindowsTaskOwnership(deps.runner, configPath); err != nil {
+			fmt.Fprintln(stderr, err.Error())
+			return 1
+		}
 		token, sealed, err = readLeaveToken(cfg)
 		if err != nil {
 			fmt.Fprintln(stderr, err.Error())
@@ -184,10 +192,14 @@ func readLeaveToken(cfg *node.NodeConfigFile) (token string, sealed bool, err er
 
 func leaveLocateConfig(deps leaveDeps, explicit string) (string, error) {
 	if explicit != "" {
-		if _, err := os.ReadFile(explicit); err != nil {
-			return "", fmt.Errorf("leave --config %s 不可读：%w", explicit, err)
+		absolute, err := filepath.Abs(explicit)
+		if err != nil {
+			return "", err
 		}
-		return explicit, nil
+		if _, err := os.ReadFile(absolute); err != nil {
+			return "", fmt.Errorf("leave --config %s 不可读：%w", absolute, err)
+		}
+		return absolute, nil
 	}
 	home, err := deps.home()
 	if err != nil {

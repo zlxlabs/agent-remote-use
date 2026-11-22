@@ -22,8 +22,7 @@ type uninstallRunner struct {
 	// events 与锁 fake 共享的调用时间线（nil = 不记录）：把 schtasks 调用
 	// 与 acquire/release 交错排成单列，持锁窗口断言用。
 	events *[]string
-	// tasks 模拟系统侧任务在册表：任务名 → 定义 XML；nil/缺省 = 不在册
-	//（不在册错误形状对齐真实 schtasks：非零退出且输出含任务名）。
+	// tasks 模拟系统侧任务在册表：任务名 → 定义 XML；nil/缺省 = 真实 absent HRESULT。
 	tasks map[string][]byte
 }
 
@@ -36,7 +35,7 @@ func (r *uninstallRunner) Run(name string, args ...string) ([]byte, error) {
 		if def, ok := r.tasks[args[2]]; ok && def != nil {
 			return def, nil
 		}
-		return nil, fmt.Errorf("schtasks: exit status 1.\nERROR: The scheduled task \"%s\" does not exist.", args[2])
+		return nil, taskQueryExitError(args[2], 0x80070002, fmt.Sprintf("ERROR: task %s does not exist", args[2]))
 	}
 	if r.fail == len(r.calls) {
 		return nil, errors.New("command failed")
@@ -125,11 +124,9 @@ func TestUninstallNodeServiceRunsPlatformCommandsAndRemovesDefinition(t *testing
 	})
 }
 
-// windows 卸载三段：归属核验 → /End → 限时持锁 → 持锁 /Delete + 删派生名
-// 副本。锁是唯一阳性退出证明；查询结论只决定是否发 /End。副本缺失（--no-
-// service 或手工安装）时跳过 /Delete，材料清理交给调用方。改坏顺序（没拿
-// 锁就 /Delete）、超时路径（fail loud 保留任务与材料）或吞 /Delete 失败，
-// 本测试变红。
+// windows 卸载先核验系统任务归属，再 /End、限时持锁、/Delete 与删派生名
+// 副本。锁是唯一阳性退出证明。副本缺失也不跳过系统任务归属查询；改坏顺序
+// （没拿锁就 /Delete）或超时路径时本测试变红。
 func TestUninstallWindowsStopsThenDeletesUnderLock(t *testing.T) {
 	configPath := `C:\Users\alice\AppData\Local\aru\node\node.json`
 	dataDir := t.TempDir()
@@ -152,8 +149,8 @@ func TestUninstallWindowsStopsThenDeletesUnderLock(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []uninstallCommand{
-		{name: "schtasks", args: []string{"/Query", "/TN", "aru-node", "/XML"}},
-		{name: "schtasks", args: []string{"/Query", "/TN", goldenWindowsTaskName, "/XML"}},
+		{name: "schtasks", args: []string{"/Query", "/TN", "aru-node", "/XML", "/HRESULT"}},
+		{name: "schtasks", args: []string{"/Query", "/TN", goldenWindowsTaskName, "/XML", "/HRESULT"}},
 		{name: "schtasks", args: []string{"/End", "/TN", goldenWindowsTaskName}},
 		{name: "schtasks", args: []string{"/Delete", "/F", "/TN", goldenWindowsTaskName}},
 	}
@@ -229,8 +226,7 @@ func TestUninstallWindowsLockTimeoutFailsLoudKeepingMaterials(t *testing.T) {
 	}
 }
 
-// 查询故障（错误输出不含任务名，如权限/RPC）在停阶段 fail loud：不能冒充
-// 「任务不在册」跳过 /End。改坏 windowsTaskQueryMissing 的分态判据时变红。
+// 无退出码的查询故障在停阶段 fail loud：不能冒充「任务不在册」跳过 /End。
 func TestUninstallWindowsQueryFailureFailsLoud(t *testing.T) {
 	configPath := `C:\Users\alice\AppData\Local\aru\node\node.json`
 	runner := &queryFailureRunner{}
@@ -247,7 +243,7 @@ func TestUninstallWindowsQueryFailureFailsLoud(t *testing.T) {
 	}
 }
 
-// queryFailureRunner 让所有 schtasks 查询返回不含任务名的故障输出。
+// queryFailureRunner 让所有 schtasks 查询返回没有可提取退出码的故障。
 type queryFailureRunner struct{ calls int }
 
 func (r *queryFailureRunner) Run(name string, args ...string) ([]byte, error) {

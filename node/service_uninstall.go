@@ -121,7 +121,13 @@ func uninstallNodeServiceWindows(opts ServiceUninstallOptions, runner CommandRun
 	if legacy {
 		return ErrLegacyWindowsNode
 	}
-	taskName := WindowsNodeTaskName(opts.ConfigPath)
+	taskName, err := WindowsNodeTaskName(opts.ConfigPath)
+	if err != nil {
+		return err
+	}
+	if err := CheckWindowsTaskDefinitionAliases(opts.DataDir, opts.ConfigPath); err != nil {
+		return err
+	}
 	xmlPath := filepath.Join(opts.DataDir, taskName+".task.xml")
 	owns, err := VerifyWindowsTaskOwnership(runner, opts.ConfigPath)
 	if err != nil {

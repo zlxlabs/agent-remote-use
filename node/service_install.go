@@ -219,24 +219,26 @@ func installResult(path string, existed bool) *ServiceInstallResult {
 // 测试经注入的 waitLock 直接控制结果，不依赖真实时长。
 const joinStopDeadline = 30 * time.Second
 
-// windowsTaskQueryMissing 判别 schtasks 查询失败是否「任务不在册」：非零
-// 退出且输出含任务名（本地化错误消息里任务名原样出现；权限/RPC 故障不
-// 含）按不在册；否则按查询故障上抛。误判不在册无阴性风险：退出证明只
-// 依赖锁，不依赖查询结论（#303 设计文档线性格论证）。
+// windowsTaskQueryMissing 只把两个有真实 absent 证据的 HRESULT 归为缺席；
+// runner 错误经 %w 包装后由 errors.As 取真实退出码，绝不检查错误文案或 argv。
 func windowsTaskQueryMissing(taskName string, err error) (bool, error) {
 	if err == nil {
 		return false, nil
 	}
-	if strings.Contains(err.Error(), taskName) {
-		return true, nil
+	var exitCoder interface{ ExitCode() int }
+	if errors.As(err, &exitCoder) {
+		switch uint32(exitCoder.ExitCode()) {
+		case 0x80070002, 0x80070003:
+			return true, nil
+		}
 	}
-	return false, fmt.Errorf("query scheduled task %s: %w", taskName, err)
+	return false, fmt.Errorf("task-query-failed: query scheduled task %s: %w", taskName, err)
 }
 
-// queryWindowsTaskDefinition 读系统侧任务 XML：在册返回字节，不在册返回
-// (nil, nil)，查询故障上抛。
+// queryWindowsTaskDefinition 读系统侧任务 XML：rc0 且 XML 有效才算在册；
+// 精确 absent 返回 (nil, nil)，其他查询/编码/XML 错误 fail loud。
 func queryWindowsTaskDefinition(runner CommandRunner, taskName string) ([]byte, error) {
-	out, err := runner.Run("schtasks", "/Query", "/TN", taskName, "/XML")
+	out, err := runner.Run("schtasks", "/Query", "/TN", taskName, "/XML", "/HRESULT")
 	missing, qerr := windowsTaskQueryMissing(taskName, err)
 	if qerr != nil {
 		return nil, qerr
@@ -244,23 +246,24 @@ func queryWindowsTaskDefinition(runner CommandRunner, taskName string) ([]byte, 
 	if missing {
 		return nil, nil
 	}
+	if err := validateWindowsTaskXML(out); err != nil {
+		return nil, fmt.Errorf("task-query-failed: scheduled task %s returned invalid XML: %w", taskName, err)
+	}
 	return out, nil
 }
 
 // LegacyWindowsNodeTaskPresent 报告旧版固定任务名是否在册（旧安装的 join
 // 用固定名 aru-node 注册，动作经 cmd /c 重定向，退出无法证明——#303 根因）。
-// 这是「不碰旧安装」守卫：查询故障上抛不当不在册，调用方必须在任何副作用
-// 前先问它（PR1 只 fail loud 不迁移）。
+// 查询故障上抛不当不在册，调用方必须在副作用前先问它（PR1 只 fail loud）。
 func LegacyWindowsNodeTaskPresent(runner CommandRunner) (bool, error) {
 	if runner == nil {
 		runner = execCommandRunner{}
 	}
-	_, err := runner.Run("schtasks", "/Query", "/TN", nodeServiceName, "/XML")
-	missing, qerr := windowsTaskQueryMissing(nodeServiceName, err)
-	if qerr != nil {
-		return false, qerr
+	definition, err := queryWindowsTaskDefinition(runner, nodeServiceName)
+	if err != nil {
+		return false, err
 	}
-	return !missing, nil
+	return definition != nil, nil
 }
 
 // ErrLegacyWindowsNode 是 PR1 遇到旧版安装时的 fail-loud 哨兵错误：
@@ -274,20 +277,23 @@ var ErrLegacyWindowsNode = errors.New("legacy-node-install-detected: scheduled t
 type WindowsTaskOwnership struct {
 	// Exists 表示派生任务在系统侧在册。
 	Exists bool
-	// Definition 是在册时的任务 XML 原始字节（schtasks /Query /XML 输出）。
+	// Definition 是在册时的任务 XML 原始字节（schtasks /Query /XML /HRESULT 输出）。
 	Definition []byte
 }
 
 // VerifyWindowsTaskOwnership 查询 configPath 派生任务并核对动作 --config
 // 归属：不在册返回 Exists=false；在册且归属本安装返回 Exists=true；在册但
 // 定义坏或指向其他安装时返回错误——调用方不得对带错误的结果产生副作用
-// （不 /F 覆盖、不 /End、不 /Delete）。查询故障按不在册处理是结构性安全：
-// 停旧/卸载的退出证明依赖锁而非查询，漏 /End 的后果由锁等待抓出。
+// （不 /F 覆盖、不 /End、不 /Delete）。仅两个有真实证据的 absent HRESULT
+// 返回 Exists=false，其他查询故障 fail loud；退出证明仍由锁负责。
 func VerifyWindowsTaskOwnership(runner CommandRunner, configPath string) (*WindowsTaskOwnership, error) {
 	if runner == nil {
 		runner = execCommandRunner{}
 	}
-	taskName := WindowsNodeTaskName(configPath)
+	taskName, err := WindowsNodeTaskName(configPath)
+	if err != nil {
+		return nil, err
+	}
 	def, err := queryWindowsTaskDefinition(runner, taskName)
 	if err != nil {
 		return nil, err
@@ -295,14 +301,50 @@ func VerifyWindowsTaskOwnership(runner CommandRunner, configPath string) (*Windo
 	if def == nil {
 		return &WindowsTaskOwnership{}, nil
 	}
-	got, perr := parseWindowsTaskConfigPath(def)
-	if perr != nil {
-		return nil, fmt.Errorf("scheduled task %s has an unreadable definition: %w", taskName, perr)
+	got, err := parseWindowsTaskConfigPath(def)
+	if err != nil {
+		return nil, fmt.Errorf("scheduled task %s has an unreadable definition: %w", taskName, err)
 	}
-	if !strings.EqualFold(normalizeWindowsConfigPath(got), normalizeWindowsConfigPath(configPath)) {
+	gotName, err := WindowsNodeTaskName(got)
+	if err != nil {
+		return nil, fmt.Errorf("scheduled task %s has an invalid config path %q: %w", taskName, got, err)
+	}
+	if gotName != taskName {
 		return nil, fmt.Errorf("scheduled task %s points at another install (config %q, want %q); refusing to touch it", taskName, got, configPath)
 	}
 	return &WindowsTaskOwnership{Exists: true, Definition: def}, nil
+}
+
+// CheckWindowsTaskDefinitionAliases 在任务/本地文件副作用前拒绝数据目录中其他派生任务名的
+// 本地 XML 副本；副本可能是旧路径拼写或部分安装的残留，错误同时给出文件与其
+// XML 记录的 config 路径，不写入新的身份状态。
+func CheckWindowsTaskDefinitionAliases(dataDir, configPath string) error {
+	if dataDir == "" || !filepath.IsAbs(dataDir) {
+		return fmt.Errorf("windows task alias check requires an absolute data directory, got %q", dataDir)
+	}
+	taskName, err := WindowsNodeTaskName(configPath)
+	if err != nil {
+		return err
+	}
+	matches, err := filepath.Glob(filepath.Join(dataDir, "aru-node-*.task.xml"))
+	if err != nil {
+		return err
+	}
+	for _, path := range matches {
+		if filepath.Base(path) == taskName+".task.xml" {
+			continue
+		}
+		definition, err := os.ReadFile(path)
+		if err != nil {
+			return fmt.Errorf("read aliased scheduled task definition %s: %w", path, err)
+		}
+		recordedConfig, parseErr := parseWindowsTaskConfigPath(definition)
+		if parseErr != nil {
+			return fmt.Errorf("aliased scheduled task definition %s has an unreadable recorded config path: %w", path, parseErr)
+		}
+		return fmt.Errorf("aliased scheduled task definition %s records config %q; refusing to touch it", path, recordedConfig)
+	}
+	return nil
 }
 
 // StopWindowsNodeForJoin 在 join 写新凭据前停掉本安装旧节点并证明退出：
@@ -321,12 +363,19 @@ func StopWindowsNodeForJoin(runner CommandRunner, configPath, dataDir string, wa
 	if legacy {
 		return ErrLegacyWindowsNode
 	}
+	if err := CheckWindowsTaskDefinitionAliases(dataDir, configPath); err != nil {
+		return err
+	}
 	owns, err := VerifyWindowsTaskOwnership(runner, configPath)
 	if err != nil {
 		return err
 	}
 	if owns.Exists {
-		if _, err := runner.Run("schtasks", "/End", "/TN", WindowsNodeTaskName(configPath)); err != nil {
+		taskName, err := WindowsNodeTaskName(configPath)
+		if err != nil {
+			return err
+		}
+		if _, err := runner.Run("schtasks", "/End", "/TN", taskName); err != nil {
 			return fmt.Errorf("stop existing scheduled task: %w", err)
 		}
 	}
@@ -441,17 +490,27 @@ func installNodeServiceWindows(opts ServiceInstallOptions) (*ServiceInstallResul
 	if legacy {
 		return nil, ErrLegacyWindowsNode
 	}
-	taskName := WindowsNodeTaskName(opts.ConfigPath)
+	taskName, err := WindowsNodeTaskName(opts.ConfigPath)
+	if err != nil {
+		return nil, err
+	}
+	if err := CheckWindowsTaskDefinitionAliases(opts.DataDir, opts.ConfigPath); err != nil {
+		return nil, err
+	}
+	owns, err := VerifyWindowsTaskOwnership(runner, opts.ConfigPath)
+	if err != nil {
+		return nil, err
+	}
 	xmlPath := filepath.Join(opts.DataDir, taskName+".task.xml")
 	def, err := WindowsTaskXML(opts.spec())
 	if err != nil {
 		return nil, err
 	}
-	unchanged, existed, err := serviceDefinitionState(xmlPath, def)
+	unchanged, _, err := serviceDefinitionState(xmlPath, def)
 	if err != nil {
 		return nil, err
 	}
-	if unchanged {
+	if unchanged && owns.Exists {
 		if opts.Restart {
 			if _, err := runner.Run("schtasks", "/Run", "/TN", taskName); err != nil {
 				return nil, fmt.Errorf("restart scheduled task: %w", err)
@@ -459,10 +518,7 @@ func installNodeServiceWindows(opts ServiceInstallOptions) (*ServiceInstallResul
 		}
 		return &ServiceInstallResult{DefinitionPath: xmlPath, Status: ServiceUnchanged}, nil
 	}
-	owns, err := VerifyWindowsTaskOwnership(runner, opts.ConfigPath)
-	if err != nil {
-		return nil, err
-	}
+	existed := owns.Exists
 	if err := mkdirNodeLogs(opts.DataDir); err != nil {
 		return nil, err
 	}

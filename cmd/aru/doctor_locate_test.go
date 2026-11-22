@@ -13,7 +13,7 @@ import (
 )
 
 // fakeDoctorSeqRunner 按调用序应答：windows 的 doctor 先经 schtasks
-// /Query /XML 读任务定义（定位 node.json），再探测服务状态，两次调用返回
+// /Query /XML /HRESULT 读任务定义（定位 node.json），再探测服务状态，两次调用返回
 // 不同输出；argv 全量记录供断言。
 type fakeDoctorSeqRunner struct {
 	calls [][]string
@@ -22,6 +22,10 @@ type fakeDoctorSeqRunner struct {
 }
 
 func (f *fakeDoctorSeqRunner) Run(name string, args ...string) ([]byte, error) {
+	if name == "schtasks" && len(args) > 0 && args[0] == "/Query" &&
+		(len(args) != 5 || args[3] != "/XML" || args[4] != "/HRESULT") {
+		t.Fatalf("schtasks query argv=%v, want /Query /TN <task> /XML /HRESULT", args)
+	}
 	i := len(f.calls)
 	f.calls = append(f.calls, append([]string{name}, args...))
 	if i < len(f.errs) && f.errs[i] != nil {
@@ -140,6 +144,15 @@ func TestDoctorNodeConfigResolutionPriority(t *testing.T) {
 		customPath := writeDoctorNodeConfigAt(t, filepath.Join(t.TempDir(), "aru node custom"), customPin)
 		writeDoctorNodeDefinition(t, "darwin", home, customPath, filepath.Dir(customPath))
 		explicitPath := writeDoctorNodeConfigAt(t, filepath.Join(t.TempDir(), "explicit node"), defaultPin)
+		relativePath, err := filepath.Rel(".", explicitPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resolvedPath, err := doctorLocateNodeConfig(doctorDeps{goos: "darwin"}, relativePath)
+		absolutePath, absErr := filepath.Abs(relativePath)
+		if err != nil || absErr != nil || resolvedPath != absolutePath {
+			t.Fatalf("relative doctor config=%q err=%v, want %q (abs err %v)", resolvedPath, err, absolutePath, absErr)
+		}
 		record, hook := newReachRecorder()
 		deps := newNodeDeps("darwin", idleRunner)
 		deps.gatewayReach = hook
@@ -293,16 +306,25 @@ func TestDoctorNodeServiceCheckArgvPerPlatform(t *testing.T) {
 	})
 }
 
-// doctorWindowsTaskAbsentSeq 生成 windows doctor 只读探测的三条 schtasks
-// 不在册错误（locator legacy、locator 派生名、runNodeChecks legacy），形状
-// 对齐真实 schtasks：非零退出且输出含任务名（windowsTaskQueryMissing 的
-// 分态判据）。
+type doctorTaskQueryExitError struct {
+	code int
+	text string
+}
+
+func (e doctorTaskQueryExitError) Error() string { return e.text }
+func (e doctorTaskQueryExitError) ExitCode() int { return e.code }
+
+func doctorTaskAbsentError(name string) error {
+	argv := strings.Join([]string{"schtasks", "/Query", "/TN", name, "/XML", "/HRESULT"}, " ")
+	return fmt.Errorf("%s: %w\nERROR: task %s does not exist", argv,
+		doctorTaskQueryExitError{code: int(int32(0x80070002)), text: "task not found"}, name)
+}
+
+// doctorWindowsTaskAbsentSeq 为 locator 的 legacy/派生查询和 runNodeChecks legacy
+// 查询提供真实 absent HRESULT 形状的三态输入。
 func doctorWindowsTaskAbsentSeq(t *testing.T) []error {
 	t.Helper()
-	missing := func(name string) error {
-		return fmt.Errorf("schtasks: exit status 1.\nERROR: The scheduled task \"%s\" does not exist.", name)
-	}
-	return []error{missing("aru-node"), missing(doctorWindowsDerivedTaskName(t)), missing("aru-node")}
+	return []error{doctorTaskAbsentError("aru-node"), doctorTaskAbsentError(doctorWindowsDerivedTaskName(t)), doctorTaskAbsentError("aru-node")}
 }
 
 // doctorWindowsDerivedTaskName 返回默认数据目录 node.json 派生的任务名：
@@ -313,5 +335,9 @@ func doctorWindowsDerivedTaskName(t *testing.T) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return node.WindowsNodeTaskName(filepath.Join(defaultDir, node.NodeConfigFilename))
+	taskName, err := node.WindowsNodeTaskName(filepath.Join(defaultDir, node.NodeConfigFilename))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return taskName
 }

@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -40,6 +42,98 @@ func assertCalls(t *testing.T, r *recordingRunner, want [][]string) {
 	for i := range want {
 		if strings.Join(got[i], " ") != strings.Join(want[i], " ") {
 			t.Fatalf("call %d = %v, want %v", i, got[i], want[i])
+		}
+	}
+}
+
+type queryExitError struct {
+	code    int
+	message string
+}
+
+func (e queryExitError) Error() string { return e.message }
+func (e queryExitError) ExitCode() int { return e.code }
+
+func taskQueryExitError(taskName string, hresult uint32, message string) error {
+	argv := strings.Join([]string{"schtasks", "/Query", "/TN", taskName, "/XML", "/HRESULT"}, " ")
+	return fmt.Errorf("%s: %w\n%s", argv, queryExitError{code: int(int32(hresult)), message: message}, message)
+}
+
+type staticTaskQueryRunner struct {
+	out   []byte
+	calls [][]string
+}
+
+func (r *staticTaskQueryRunner) Run(name string, args ...string) ([]byte, error) {
+	r.calls = append(r.calls, append([]string{name}, args...))
+	return r.out, r.err
+}
+
+func TestQueryWindowsTaskDefinitionRequiresValidXMLAndHRESULTArgv(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		out  []byte
+	}{
+		{name: "empty success"},
+		{name: "malformed xml", out: []byte("<Task>")},
+		{name: "odd utf16 xml", out: []byte{0xff, 0xfe, '<'}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			runner := &staticTaskQueryRunner{out: tc.out}
+			if _, err := queryWindowsTaskDefinition(runner, "aru-node-test"); err == nil || !strings.Contains(err.Error(), "task-query-failed") {
+				t.Fatalf("query err=%v, want task-query-failed for invalid rc0 XML", err)
+			}
+			want := [][]string{{"schtasks", "/Query", "/TN", "aru-node-test", "/XML", "/HRESULT"}}
+			if !reflect.DeepEqual(runner.calls, want) {
+				t.Fatalf("query argv=%v, want %v", runner.calls, want)
+			}
+		})
+	}
+}
+
+func TestWindowsTaskQueryHRESULTClassification(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		code       uint32
+		message    string
+		wantAbsent bool
+	}{
+		{name: "file not found absent", code: 0x80070002, message: "The task does not exist", wantAbsent: true},
+		{name: "path not found absent", code: 0x80070003, message: "The path was not found", wantAbsent: true},
+		{name: "access denied despite argv task name", code: 0x80070005, message: `access denied for task aru-node-foreign`},
+		{name: "other execution failure", code: 0x800700C1, message: "scheduler execution failed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			missing, err := windowsTaskQueryMissing("aru-node-foreign", taskQueryExitError("aru-node-foreign", tc.code, tc.message))
+			if tc.wantAbsent {
+				if !missing || err != nil {
+					t.Fatalf("missing=%v err=%v, want absent", missing, err)
+				}
+			} else if missing || err == nil {
+				t.Fatalf("missing=%v err=%v, want query failure", missing, err)
+			}
+			if !tc.wantAbsent && !strings.Contains(err.Error(), "task-query-failed") {
+				t.Fatalf("failure err=%v, want task-query-failed", err)
+			}
+		})
+	}
+	if missing, err := windowsTaskQueryMissing("aru-node-foreign", errors.New(`schtasks /Query /TN aru-node-foreign: ERROR: task aru-node-foreign does not exist`)); missing || err == nil {
+		t.Fatalf("text-only absence accepted: missing=%v err=%v", missing, err)
+	}
+	if missing, err := windowsTaskQueryMissing("aru-node-foreign", nil); missing || err != nil {
+		t.Fatalf("success classified as missing: missing=%v err=%v", missing, err)
+	}
+	if runtime.GOOS != "windows" {
+		_, runnerErr := (execCommandRunner{}).Run("sh", "-c", "exit 1")
+		if runnerErr == nil {
+			t.Fatal("real command runner returned nil for exit 1")
+		}
+		var exitCoder interface{ ExitCode() int }
+		if !errors.As(runnerErr, &exitCoder) || exitCoder.ExitCode() != 1 {
+			t.Fatalf("wrapped real runner error lost exit code: %T %v", runnerErr, runnerErr)
+		}
+		if missing, err := windowsTaskQueryMissing("sh", runnerErr); missing || err == nil {
+			t.Fatalf("argv task-name must not make real execution failure absent: missing=%v err=%v", missing, err)
 		}
 	}
 }
@@ -198,6 +292,13 @@ func TestInstallUnchangedRunsNothing(t *testing.T) {
 				t.Fatal(err)
 			}
 			runner := &windowsXMLRunner{}
+			if tc.name == "windows" {
+				taskName, err := WindowsNodeTaskName(opts.ConfigPath)
+				if err != nil {
+					t.Fatal(err)
+				}
+				runner.tasks = map[string][]byte{taskName: def}
+			}
 			opts.Runner = runner
 			opts.Restart = false
 			res, err := InstallNodeService(opts)
@@ -278,16 +379,19 @@ func TestInstallDarwinNonAquaSessionFailsWithoutSideEffects(t *testing.T) {
 type failingAtRunner struct {
 	recordingRunner
 	failAt int
+	tasks  map[string][]byte
 }
 
 func (r *failingAtRunner) Run(name string, args ...string) ([]byte, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.calls = append(r.calls, append([]string{name}, args...))
-	// schtasks 查询一律按「不在册」应答（真实形状：非零退出含任务名），
-	// 不消耗 failAt；占用类调用照常计数失败。
+	// schtasks 查询一律按真实 absent HRESULT 应答，不消耗 failAt；占用类调用照常计数失败。
 	if name == "schtasks" && len(args) >= 4 && args[0] == "/Query" {
-		return nil, fmt.Errorf("schtasks: exit status 1.\nERROR: The scheduled task \"%s\" does not exist.", args[2])
+		if definition, ok := r.tasks[args[2]]; ok {
+			return definition, nil
+		}
+		return nil, taskQueryExitError(args[2], 0x80070002, fmt.Sprintf("ERROR: task %s does not exist", args[2]))
 	}
 	if len(r.calls) == r.failAt {
 		return nil, errors.New("schtasks: fake command failure")

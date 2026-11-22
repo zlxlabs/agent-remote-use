@@ -83,7 +83,8 @@ func TestInstallUnchangedRestartRunsPlatformPrimitive(t *testing.T) {
 	}{
 		{"darwin", "darwin", [][]string{{"launchctl", "kickstart", "-k", "gui/501/" + nodeServiceLabel}}},
 		{"windows", "windows", [][]string{
-			{"schtasks", "/Query", "/TN", nodeServiceName, "/XML"},
+			{"schtasks", "/Query", "/TN", nodeServiceName, "/XML", "/HRESULT"},
+			{"schtasks", "/Query", "/TN", goldenWindowsTaskName, "/XML", "/HRESULT"},
 			{"schtasks", "/Run", "/TN", goldenWindowsTaskName},
 		}},
 		{"linux", "linux", [][]string{{"systemctl", "--user", "restart", nodeServiceName + ".service"}}},
@@ -92,6 +93,9 @@ func TestInstallUnchangedRestartRunsPlatformPrimitive(t *testing.T) {
 			opts, definitionPath, definition := unchangedServiceRestartFixture(t, tc.goos)
 			fixedMTime := time.Date(2000, time.January, 2, 3, 4, 5, 0, time.UTC)
 			runner := &windowsXMLRunner{}
+			if tc.goos == "windows" {
+				runner.tasks = map[string][]byte{goldenWindowsTaskName: definition}
+			}
 			opts.Runner = runner
 			opts.Restart = true
 			res, err := InstallNodeService(opts)
@@ -116,12 +120,19 @@ func TestInstallUnchangedRestartFailureFailsFast(t *testing.T) {
 		wantCallCount int
 	}{
 		{"darwin kickstart", "darwin", 1, 1},
-		{"windows run", "windows", 2, 2},
+		{"windows run", "windows", 3, 3},
 		{"linux restart", "linux", 1, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			opts, _, _ := unchangedServiceRestartFixture(t, tc.goos)
+			opts, _, definition := unchangedServiceRestartFixture(t, tc.goos)
 			runner := &failingAtRunner{failAt: tc.failAt}
+			if tc.goos == "windows" {
+				taskName, err := WindowsNodeTaskName(opts.ConfigPath)
+				if err != nil {
+					t.Fatal(err)
+				}
+				runner.tasks = map[string][]byte{taskName: definition}
+			}
 			opts.Runner = runner
 			opts.Restart = true
 			if _, err := InstallNodeService(opts); err == nil {

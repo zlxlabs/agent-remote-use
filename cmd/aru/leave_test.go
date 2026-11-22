@@ -196,6 +196,15 @@ func TestLeaveLocatesExplicitThenInstalledThenDefaultConfig(t *testing.T) {
 	if err != nil || got != explicit {
 		t.Fatalf("explicit config=%q err=%v", got, err)
 	}
+	relative, err := filepath.Rel(".", explicit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err = leaveLocateConfig(deps, relative)
+	absolute, absErr := filepath.Abs(relative)
+	if err != nil || absErr != nil || got != absolute {
+		t.Fatalf("relative explicit config=%q err=%v, want absolute %q (abs err %v)", got, err, absolute, absErr)
+	}
 	got, err = leaveLocateConfig(deps, "")
 	if err != nil || got != installedConfig {
 		t.Fatalf("installed config=%q err=%v", got, err)
@@ -236,8 +245,8 @@ func TestLeaveConfigLocatorPropagatesInstalledDefinitionFailure(t *testing.T) {
 	}
 }
 
-// leaveTestTaskRunner 模拟系统侧任务在册表：/Query 按任务名分流（不在册
-// 错误形状对齐真实 schtasks：非零退出且输出含任务名），/End /Delete 记录；
+// leaveTestTaskRunner 模拟系统侧任务在册表：/Query 按任务名分流并返回真实
+// absent HRESULT；/End /Delete 记录；
 // obsolete 使固定名 aru-node 在册（旧安装形状）。
 type leaveTestTaskRunner struct {
 	calls    [][]string
@@ -249,15 +258,17 @@ type leaveTestTaskRunner struct {
 
 func (r *leaveTestTaskRunner) Run(name string, args ...string) ([]byte, error) {
 	r.calls = append(r.calls, append([]string{name}, args...))
-	if name == "schtasks" && len(args) >= 4 && args[0] == "/Query" {
+	if name == "schtasks" && len(args) >= 1 && args[0] == "/Query" {
+		if len(args) != 5 || args[3] != "/XML" || args[4] != "/HRESULT" {
+			t.Fatalf("schtasks query argv=%v, want /Query /TN <task> /XML /HRESULT", args)
+		}
 		switch {
 		case args[2] == "aru-node" && r.obsolete:
-			return []byte("legacy task definition"), nil
+			return utf16TaskForTest(`C:\legacy\node.json`), nil
 		case r.ownedSet && args[2] != "aru-node":
 			return r.owned, nil
 		}
-		// 不在册错误必须含被查任务名（windowsTaskQueryMissing 的分态判据）。
-		return nil, fmt.Errorf("schtasks: exit status 1.\nERROR: The scheduled task \"%s\" does not exist.", args[2])
+		return nil, doctorTaskAbsentError(args[2])
 	}
 	if r.failAt == len(r.calls) {
 		return nil, errors.New("schtasks: fake failure")
@@ -315,9 +326,13 @@ func TestLeaveWindowsSealsTokenThenStopsProvesAndCleans(t *testing.T) {
 		// 形状；按生成器同款编码（UTF-16LE+BOM）手工构造在册定义，动作
 		// --config 必须指向本安装（归属核验会比对）。
 		ownedDef := utf16TaskForTest(config)
+		taskName, err := windowsLeaveTaskName(config)
+		if err != nil {
+			t.Fatal(err)
+		}
 		runner := &leaveTestTaskRunner{owned: ownedDef, ownedSet: true}
 		// 数据目录任务副本在册（join 写入）：持锁删除的判据。
-		if err := os.WriteFile(filepath.Join(dir, windowsLeaveTaskName(config)+".task.xml"), ownedDef, 0o600); err != nil {
+		if err := os.WriteFile(filepath.Join(dir, taskName+".task.xml"), ownedDef, 0o600); err != nil {
 			t.Fatal(err)
 		}
 		lockAcquires := 0
@@ -349,8 +364,8 @@ func TestLeaveWindowsSealsTokenThenStopsProvesAndCleans(t *testing.T) {
 			t.Fatalf("remoteSeesSealed=%v lockAcquires=%d", remoteSeesSealed, lockAcquires)
 		}
 		for _, want := range []string{
-			"/End /TN " + windowsLeaveTaskName(config),
-			"/Delete /F /TN " + windowsLeaveTaskName(config),
+			"/End /TN " + taskName,
+			"/Delete /F /TN " + taskName,
 		} {
 			if !runner.saw(want) {
 				t.Fatalf("missing %q in %v", want, runner.calls)
@@ -360,7 +375,7 @@ func TestLeaveWindowsSealsTokenThenStopsProvesAndCleans(t *testing.T) {
 			config,
 			tokenPath + node.NodeTokenLeavingSuffix,
 			filepath.Join(filepath.Dir(config), nodeLockFilename),
-			filepath.Join(filepath.Dir(config), windowsLeaveTaskName(config)+".task.xml"),
+			filepath.Join(filepath.Dir(config), taskName+".task.xml"),
 		} {
 			if _, err := os.Stat(path); !os.IsNotExist(err) {
 				t.Fatalf("material remains after leave: %s: %v", path, err)
@@ -421,7 +436,7 @@ func TestLeaveWindowsSealsTokenThenStopsProvesAndCleans(t *testing.T) {
 }
 
 // windowsLeaveTaskName 用 node 包的同一派生函数算测试期望，防两处漂移。
-func windowsLeaveTaskName(config string) string { return node.WindowsNodeTaskName(config) }
+func windowsLeaveTaskName(config string) (string, error) { return node.WindowsNodeTaskName(config) }
 
 // utf16TaskForTest 构造动作 --config 指向任意路径的合法任务定义
 // （UTF-16LE+BOM，与 WindowsTaskXML 输出同编码），供归属核验解析。

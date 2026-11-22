@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"unicode/utf16"
 )
@@ -63,41 +64,67 @@ const TaskRunFlag = "--from-task"
 // WindowsNodeTaskName 从 node.json 绝对路径稳定派生本安装的 Windows 计划
 // 任务名：aru-node-<规范化路径 sha256 前 16 hex>。派生只依赖输入字符串，
 // 跨平台确定（Linux CI 可测试）；规范化按 Windows 路径语义纯字符串处理——
-// `/` 折叠为 `\`、丢弃空段与 `.` 段、`..` 弹栈（弹空则保留）、整体小写——
-// 同一物理路径的大小写/分隔符/`.`/尾斜杠写法收敛到同一名字，避免不同安装
-// 共用固定名 aru-node（#303）。已知不消歧：8.3 短名与 \\?\ 前缀（join 与
-// locator 读到的都是同源长名，正常链路不出现）。已知向量：
+// `/` 折叠为 `\`、合并重复分隔符、去尾分隔符、整体小写——
+// 同一物理路径的大小写/分隔符/尾斜杠写法收敛到同一名字，避免不同安装
+// 共用固定名 aru-node（#303）。已知未消歧的物理别名包括 8.3 短名、subst/junction、盘符/UNC 形式；扩展路径拒绝。locator 与 join 对同一绝对 config 路径派生同一身份。已知向量：
 // C:\Users\alice\AppData\Local\aru\node\node.json → aru-node-ea7428d7f0c98103
 // \\srv\share\aru\node\node.json → aru-node-46a9748674569997
-// （独立于生成器实现，改动算法必须同步改向量，见 service_test.go）。
-func WindowsNodeTaskName(configPath string) string {
-	sum := sha256.Sum256([]byte(normalizeWindowsConfigPath(configPath)))
-	return "aru-node-" + hex.EncodeToString(sum[:8])
+// （独立于生成器实现，改动算法必须同步改向量，见 node/service_install_win_test.go TestWindowsNodeTaskNameKnownVectors）。
+func WindowsNodeTaskName(configPath string) (string, error) {
+	normalized, err := normalizeWindowsConfigPath(configPath)
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256([]byte(normalized))
+	return "aru-node-" + hex.EncodeToString(sum[:8]), nil
 }
 
-// normalizeWindowsConfigPath 是 WindowsNodeTaskName 的规范化步骤；规则见上。
-func normalizeWindowsConfigPath(p string) string {
+// normalizeWindowsConfigPath 验证绝对路径并收敛分隔符、重复分隔符、尾分隔符
+// 与大小写。Windows 路径用纯字符串解析，使该派生算法可在 Linux CI 锁定。
+func normalizeWindowsConfigPath(p string) (string, error) {
+	original := p
 	p = strings.ReplaceAll(p, "/", `\`)
+	if strings.HasPrefix(p, `\\?\`) || strings.HasPrefix(p, `\\.\`) {
+		return "", fmt.Errorf("windows config path must not use an extended path prefix: %q", original)
+	}
 	unc := strings.HasPrefix(p, `\\`)
-	var out []string
-	for _, seg := range strings.Split(strings.TrimLeft(p, `\`), `\`) {
-		switch seg {
-		case "", ".":
-		case "..":
-			if len(out) > 0 && out[len(out)-1] != ".." {
-				out = out[:len(out)-1]
-				continue
-			}
-			out = append(out, seg)
+	driveLetter := len(p) > 0 && (p[0] >= 'A' && p[0] <= 'Z' || p[0] >= 'a' && p[0] <= 'z')
+	drive := len(p) >= 3 && driveLetter && p[1] == ':' && p[2] == '\\'
+	posixAbsolute := runtime.GOOS != "windows" && filepath.IsAbs(original)
+	if !unc && !drive && !posixAbsolute {
+		return "", fmt.Errorf("windows config path must be absolute: %q", original)
+	}
+	if posixAbsolute && !unc && !drive {
+		p = `\` + strings.TrimLeft(p, `\`)
+	}
+	body := p
+	if drive {
+		body = p[3:]
+	} else if unc || posixAbsolute {
+		body = strings.TrimLeft(p, `\`)
+	}
+	parts := make([]string, 0)
+	for _, segment := range strings.Split(body, `\`) {
+		switch segment {
+		case "":
+			continue
+		case ".", "..":
+			return "", fmt.Errorf("windows config path must not contain %q segments: %q", segment, original)
 		default:
-			out = append(out, seg)
+			parts = append(parts, segment)
 		}
 	}
-	joined := strings.Join(out, `\`)
-	if unc {
-		return `\\` + strings.ToLower(joined)
+	if unc && len(parts) < 2 {
+		return "", fmt.Errorf("UNC config path must include a server and share: %q", original)
 	}
-	return strings.ToLower(joined)
+	joined := strings.ToLower(strings.Join(parts, `\`))
+	if unc {
+		return `\\` + joined, nil
+	}
+	if drive {
+		return strings.ToLower(p[:2]) + `\` + joined, nil
+	}
+	return `\` + joined, nil
 }
 
 // WindowsConhostPath 拼任务动作与父身份校验共用的系统目录 conhost 绝对
