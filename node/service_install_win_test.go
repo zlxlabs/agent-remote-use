@@ -34,7 +34,7 @@ func (r *windowsXMLRunner) Run(name string, args ...string) ([]byte, error) {
 		if def, ok := r.tasks[args[2]]; ok && def != nil {
 			return def, nil
 		}
-		return out, fmt.Errorf("schtasks: exit status 1.\nERROR: The scheduled task \"%s\" does not exist.", args[2])
+		return out, taskQueryExitError(args[2], 0x80070002, fmt.Sprintf("ERROR: task %s does not exist", args[2]))
 	}
 	if name == "schtasks" && len(args) >= 2 && args[0] == "/Create" {
 		out, _ := r.recordingRunner.Run(name, args...)
@@ -127,8 +127,8 @@ func TestInstallWindowsCreateThenRun(t *testing.T) {
 			}
 			wantCreate = append(wantCreate, "/TN", goldenWindowsTaskName, "/XML", tempPath)
 			assertCalls(t, &runner.recordingRunner, [][]string{
-				{"schtasks", "/Query", "/TN", nodeServiceName, "/XML"},
-				{"schtasks", "/Query", "/TN", goldenWindowsTaskName, "/XML"},
+				{"schtasks", "/Query", "/TN", nodeServiceName, "/XML", "/HRESULT"},
+				{"schtasks", "/Query", "/TN", goldenWindowsTaskName, "/XML", "/HRESULT"},
 				wantCreate,
 				{"schtasks", "/Run", "/TN", goldenWindowsTaskName},
 			})
@@ -144,17 +144,81 @@ func TestInstallWindowsCreateThenRun(t *testing.T) {
 	}
 }
 
+// 本地副本与系统任务不同步时，安装状态以系统归属为准：副本相同但系统任务
+// absent 仍要首装，不得报告 unchanged 或跳过 /Create。改坏 F8 的系统查询时红。
+func TestInstallWindowsMatchingCopyDoesNotHideMissingSystemTask(t *testing.T) {
+	spec, dir := hostSpec(t, `C:\Program Files\aru\aru.exe`, `C:\Users\alice\AppData\Local\aru\node\node.json`)
+	def, err := WindowsTaskXML(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	taskName, err := WindowsNodeTaskName(spec.ConfigPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	copyPath := filepath.Join(dir, taskName+".task.xml")
+	if err := os.WriteFile(copyPath, def, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runner := &windowsXMLRunner{}
+	result, err := InstallNodeService(ServiceInstallOptions{
+		ArUPath: spec.ArUPath, ConfigPath: spec.ConfigPath, DataDir: dir,
+		Goos: "windows", User: spec.User, Runner: runner,
+	})
+	if err != nil || result.Status != ServiceInstalled {
+		t.Fatalf("install result=%+v err=%v, want system-side first install", result, err)
+	}
+	calls := runner.recorded()
+	if len(calls) != 4 || strings.Join(calls[0], " ") != "schtasks /Query /TN aru-node /XML /HRESULT" ||
+		strings.Join(calls[1], " ") != "schtasks /Query /TN "+taskName+" /XML /HRESULT" ||
+		len(calls[2]) != 6 || strings.Join(calls[2][:5], " ") != "schtasks /Create /TN "+taskName+" /XML" ||
+		strings.Join(calls[3], " ") != "schtasks /Run /TN "+taskName {
+		t.Fatalf("install argv=%v, want two HRESULT queries, non-forced Create and Run", calls)
+	}
+	if filepath.Dir(calls[2][5]) != dir || !strings.HasPrefix(filepath.Base(calls[2][5]), taskName+".task-") ||
+		filepath.Base(calls[2][5]) == filepath.Base(copyPath) {
+		t.Fatalf("schtasks /Create XML argument=%q, want a temporary producer file under %q", calls[2][5], dir)
+	}
+}
+
+// 旧派生名副本在任何安装/卸载/leave 副作用前必须被识别，并给出副本与记录的
+// config 路径。改坏别名扫描或 XML 记录解析时本测试变红。
+func TestCheckWindowsTaskDefinitionAliasesReportsRecordedConfig(t *testing.T) {
+	dir := t.TempDir()
+	configPath := `C:\Users\alice\AppData\Local\aru\node\node.json`
+	foreignConfig := `C:\Users\alice\AppData\Local\aru\old-node\node.json`
+	foreignName, err := WindowsNodeTaskName(foreignConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	definition, err := WindowsTaskXML(ServiceSpec{
+		ArUPath: `C:\Program Files\aru\aru.exe`, ConfigPath: foreignConfig,
+		DataDir: `C:\Users\alice\AppData\Local\aru\old-node`, User: `ARUNET\alice`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	aliasPath := filepath.Join(dir, foreignName+".task.xml")
+	if err := os.WriteFile(aliasPath, definition, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err = CheckWindowsTaskDefinitionAliases(dir, configPath)
+	if err == nil || !strings.Contains(err.Error(), aliasPath) || !strings.Contains(err.Error(), foreignConfig) {
+		t.Fatalf("alias check err=%v, want file %q and recorded config %q", err, aliasPath, foreignConfig)
+	}
+}
+
 // windows 他安装占用与旧版固定名任务：任一命中都 fail loud 且零副作用
 // （只有 /Query，无 /Create /Run）。改坏归属核验（不比对 config）或吞错，
 // 本测试变红。
 func TestInstallWindowsRejectsForeignAndLegacyTasks(t *testing.T) {
 	spec, dir := hostSpec(t, `C:\Program Files\aru\aru.exe`, `C:\Users\alice\AppData\Local\aru\node\node.json`)
+	foreignDef, err := WindowsTaskXML(ServiceSpec{ArUPath: `C:\other\aru.exe`, ConfigPath: `C:\other\install\node.json`, DataDir: `C:\other\install`, User: spec.User})
+	if err != nil {
+		t.Fatal(err)
+	}
 	t.Run("foreign task", func(t *testing.T) {
 		runner := &windowsXMLRunner{}
-		foreignDef, err := WindowsTaskXML(ServiceSpec{ArUPath: `C:\other\aru.exe`, ConfigPath: `C:\other\install\node.json`, DataDir: `C:\other\install`, User: spec.User})
-		if err != nil {
-			t.Fatal(err)
-		}
 		runner.tasks = map[string][]byte{goldenWindowsTaskName: foreignDef}
 		_, err = InstallNodeService(ServiceInstallOptions{
 			ArUPath: spec.ArUPath, ConfigPath: spec.ConfigPath,
@@ -165,9 +229,27 @@ func TestInstallWindowsRejectsForeignAndLegacyTasks(t *testing.T) {
 		}
 		assertQueryOnly(t, runner)
 	})
+	t.Run("unchanged local copy does not bypass foreign system ownership", func(t *testing.T) {
+		wantDef, err := WindowsTaskXML(spec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, goldenWindowsTaskName+".task.xml"), wantDef, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		runner := &windowsXMLRunner{tasks: map[string][]byte{goldenWindowsTaskName: foreignDef}}
+		_, err = InstallNodeService(ServiceInstallOptions{
+			ArUPath: spec.ArUPath, ConfigPath: spec.ConfigPath,
+			DataDir: dir, Goos: "windows", Runner: runner, User: spec.User,
+		})
+		if err == nil || !strings.Contains(err.Error(), "another install") {
+			t.Fatalf("err=%v, want foreign system ownership rejection despite identical local copy", err)
+		}
+		assertQueryOnly(t, runner)
+	})
 	t.Run("legacy task", func(t *testing.T) {
 		runner := &windowsXMLRunner{}
-		runner.tasks = map[string][]byte{nodeServiceName: []byte("<Task/>\n")}
+		runner.tasks = map[string][]byte{nodeServiceName: []byte("<Task></Task>\n")}
 		_, err := InstallNodeService(ServiceInstallOptions{
 			ArUPath: spec.ArUPath, ConfigPath: spec.ConfigPath,
 			DataDir: dir, Goos: "windows", Runner: runner, User: spec.User,
@@ -383,7 +465,7 @@ func TestStopWindowsNodeForJoinProvesExit(t *testing.T) {
 	})
 	t.Run("legacy task fails loud without side effects", func(t *testing.T) {
 		runner := &windowsXMLRunner{}
-		runner.tasks = map[string][]byte{nodeServiceName: []byte("<Task/>")}
+		runner.tasks = map[string][]byte{nodeServiceName: []byte("<Task></Task>")}
 		err := StopWindowsNodeForJoin(runner, configPath, dataDir, func(string, time.Time) error { return nil })
 		if !errors.Is(err, ErrLegacyWindowsNode) {
 			t.Fatalf("err = %v, want legacy-node-install-detected", err)
@@ -417,9 +499,9 @@ func TestStopWindowsNodeForJoinProvesExit(t *testing.T) {
 // 名/他安装的判别会漂移（#303）。
 const goldenWindowsTaskName = "aru-node-ea7428d7f0c98103"
 
-// WindowsNodeTaskName 已知向量（独立预计算，见 service.go 注释）：同一物理
-// 路径的大小写/分隔符/.段/尾斜杠写法收敛到同一名字，不同路径名字不同，
-// UNC 保留双反斜杠。改算法或改规范化规则时本测试变红。
+// WindowsNodeTaskName 已知向量（独立预计算，见 service.go 注释）：同一绝对路径
+// 的大小写/分隔符/尾斜杠写法收敛到同一名字；相对、`.`、`..`、扩展与缺 share
+// UNC 路径都拒绝。改算法或改身份边界时本测试变红。
 func TestWindowsNodeTaskNameKnownVectors(t *testing.T) {
 	cases := []struct {
 		path string
@@ -429,13 +511,27 @@ func TestWindowsNodeTaskNameKnownVectors(t *testing.T) {
 		{"C:/Users/alice/AppData/Local/aru/node/node.json", "aru-node-ea7428d7f0c98103"},
 		{`c:\users\ALICE\appdata\local\aru\NODE\node.json`, "aru-node-ea7428d7f0c98103"},
 		{`C:\Users\alice\AppData\Local\aru\node\node.json\`, "aru-node-ea7428d7f0c98103"},
-		{`C:\Users\alice\AppData\Local\aru\node\.\node.json`, "aru-node-ea7428d7f0c98103"},
+		{`C:\\Users\alice\AppData\Local\aru\node\node.json`, "aru-node-ea7428d7f0c98103"},
 		{`C:\Users\alice\AppData\Local\other\node\node.json`, "aru-node-d251fbd4f0e9fb32"},
 		{`\\srv\share\aru\node\node.json`, "aru-node-46a9748674569997"},
 	}
 	for _, tc := range cases {
-		if got := WindowsNodeTaskName(tc.path); got != tc.want {
-			t.Fatalf("WindowsNodeTaskName(%q) = %s, want %s", tc.path, got, tc.want)
+		got, err := WindowsNodeTaskName(tc.path)
+		if err != nil || got != tc.want {
+			t.Fatalf("WindowsNodeTaskName(%q) = %s, %v; want %s", tc.path, got, err, tc.want)
+		}
+	}
+	for _, invalid := range []string{
+		`relative\\node.json`,
+		`C:\Users\alice\..\node.json`,
+		`C:\Users\alice\.\node.json`,
+		`\\srv\share\..\outside\node.json`,
+		`\\?\C:\Users\alice\node.json`,
+		`\\.\C:\Users\alice\node.json`,
+		`\\server`,
+	} {
+		if _, err := WindowsNodeTaskName(invalid); err == nil {
+			t.Fatalf("WindowsNodeTaskName(%q) accepted an invalid identity path", invalid)
 		}
 	}
 }
@@ -515,7 +611,11 @@ func TestInstallWindowsPersistsHeadlessTask(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if wantPath := filepath.Join(dir, WindowsNodeTaskName(spec.ConfigPath)+".task.xml"); result.DefinitionPath != wantPath {
+	taskName, err := WindowsNodeTaskName(spec.ConfigPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if wantPath := filepath.Join(dir, taskName+".task.xml"); result.DefinitionPath != wantPath {
 		t.Fatalf("definition path = %q, want %q", result.DefinitionPath, wantPath)
 	}
 	written, err := os.ReadFile(result.DefinitionPath)

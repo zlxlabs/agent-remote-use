@@ -20,10 +20,9 @@ import (
 // doctor（与后续的上游回环检查）是 consumer：本文件把同一个 --config 解出
 // 来。解析输入在测试里一律取生成器真实产出的字节，不手写形状。
 
-// ErrNodeServiceNotFound 表示本机没有已安装的节点服务定义（darwin plist /
-// linux unit 文件不存在；windows 按既有约定，schtasks 查询失败即视为未
-// 安装）。调用方据此回落默认数据目录；定义存在但坏的错误不在本哨兵链上，
-// 必须带定义路径上抛。
+// ErrNodeServiceNotFound 表示本机没有已安装的节点服务定义；调用方据此回落
+// 默认数据目录。Windows 只接受已分类的两个 absent HRESULT，其他查询错误与
+// 在册但损坏/归属不符的定义均带定义路径 fail loud。
 var ErrNodeServiceNotFound = errors.New("node service definition not found")
 
 // ServiceLocator 收拢「从已安装服务定义定位 node.json」的外部依赖：平台、
@@ -34,7 +33,7 @@ type ServiceLocator struct {
 	// HomeDir 是用户主目录（darwin plist 与 linux unit 路径的根）；空用
 	// os.UserHomeDir。
 	HomeDir string
-	// Runner 是外部命令出口（windows 读 schtasks /Query /XML）；nil 用 os/exec。
+	// Runner 是外部命令出口（windows 读 schtasks /Query /XML /HRESULT）；nil 用 os/exec。
 	Runner CommandRunner
 	// WindowsConfigPath 是派生任务名的来源路径（windows 分支读）：显式
 	// config 场景由调用方传入；空用默认数据目录的 node.json（限制：自定义
@@ -66,8 +65,8 @@ func (loc ServiceLocator) runner() CommandRunner {
 
 // InstalledNodeConfigPath 从已安装节点服务定义解析实际使用的 node.json 绝对
 // 路径：darwin 读 LaunchAgent plist 的 ProgramArguments，linux 读 systemd
-// user unit 的 ExecStart，windows 经 `schtasks /Query /TN <派生名> /XML` 读
-// 任务动作 Arguments。三种定义都是 join 写出的 `<aru> node run --config
+// user unit 的 ExecStart，windows 经 `schtasks /Query /TN <派生名> /XML /HRESULT`
+// 读任务动作 Arguments。三种定义都是 join 写出的 `<aru> node run --config
 // <abs>` 形状。
 //
 // windows 分支先探测旧版固定任务名：在册 → legacy fail loud（PR1 不迁移，
@@ -111,12 +110,28 @@ func InstalledNodeConfigPath(loc ServiceLocator) (string, error) {
 			}
 			source = filepath.Join(defaultDir, NodeConfigFilename)
 		}
-		taskName := WindowsNodeTaskName(source)
-		defPath = "scheduled task " + taskName
-		out, err := runner.Run("schtasks", "/Query", "/TN", taskName, "/XML")
+		taskName, err := WindowsNodeTaskName(source)
 		if err != nil {
-			return "", fmt.Errorf("%w: scheduled task %s (%s)", ErrNodeServiceNotFound, taskName,
-				strings.Join([]string{"schtasks", "/Query", "/TN", taskName, "/XML"}, " "))
+			return "", err
+		}
+		defPath = "scheduled task " + taskName
+		out, err := queryWindowsTaskDefinition(runner, taskName)
+		if err != nil {
+			return "", err
+		}
+		if out == nil {
+			return "", fmt.Errorf("%w: %s", ErrNodeServiceNotFound, defPath)
+		}
+		locatedConfig, err := parseWindowsTaskConfigPath(out)
+		if err != nil {
+			return "", fmt.Errorf("node service definition %s: %w", defPath, err)
+		}
+		locatedTaskName, err := WindowsNodeTaskName(locatedConfig)
+		if err != nil {
+			return "", fmt.Errorf("node service definition %s has invalid config %q: %w", defPath, locatedConfig, err)
+		}
+		if locatedTaskName != taskName {
+			return "", fmt.Errorf("node service definition %s points at config %q with a different derived task identity", defPath, locatedConfig)
 		}
 		read = func() ([]byte, error) { return out, nil }
 	default:
@@ -227,6 +242,34 @@ type windowsTaskDoc struct {
 	Arguments string `xml:"Actions>Exec>Arguments"`
 }
 
+func validateWindowsTaskXML(def []byte) error {
+	text, err := decodeWindowsTaskXMLText(def)
+	if err != nil {
+		return err
+	}
+	decoder := xml.NewDecoder(bytes.NewReader(text))
+	decoder.CharsetReader = func(_ string, input io.Reader) (io.Reader, error) {
+		return input, nil
+	}
+	var root xml.Name
+	for {
+		token, err := decoder.Token()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return fmt.Errorf("task xml is not valid: %w", err)
+		}
+		if start, ok := token.(xml.StartElement); ok && root.Local == "" {
+			root = start.Name
+		}
+	}
+	if root.Local != "Task" {
+		return fmt.Errorf("task xml root is %q, want Task", root.Local)
+	}
+	return nil
+}
+
 // parseWindowsTaskConfigPath 从计划任务定义取 Exec 动作 Arguments 里的
 // --config 值；Arguments 在 XML 元素文本里，引号原样保留、实体经 Unmarshal
 // 反转义（与 WindowsTaskXML 的转义互为逆操作）。
@@ -257,6 +300,9 @@ func parseWindowsTaskConfigPath(def []byte) (string, error) {
 // 产出 UTF-16BE，故不认 BE BOM。
 func decodeWindowsTaskXMLText(def []byte) ([]byte, error) {
 	if len(def) >= 2 && def[0] == 0xff && def[1] == 0xfe {
+		if (len(def)-2)%2 != 0 {
+			return nil, errors.New("task XML has an incomplete UTF-16LE code unit")
+		}
 		units := make([]uint16, (len(def)-2)/2)
 		for i := range units {
 			units[i] = binary.LittleEndian.Uint16(def[2+2*i:])

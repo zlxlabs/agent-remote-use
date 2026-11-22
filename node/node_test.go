@@ -400,9 +400,13 @@ func TestJoinWindowsStopsExistingBeforeWritingCredentials(t *testing.T) {
 		t.Fatal(err)
 	}
 	configPath := filepath.Join(dir, NodeConfigFilename)
+	taskName, err := WindowsNodeTaskName(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
 	runner := &windowsXMLRunner{}
 	runner.tasks = map[string][]byte{
-		WindowsNodeTaskName(configPath): windowsJoinOwnedTask(configPath),
+		taskName: windowsJoinOwnedTask(configPath),
 	}
 	lockCalls := 0
 	installRan := false
@@ -441,7 +445,7 @@ func TestJoinWindowsStopsExistingBeforeWritingCredentials(t *testing.T) {
 	}
 	sawEnd := false
 	for _, c := range runner.recorded() {
-		if c[1] == "/End" && c[3] == WindowsNodeTaskName(configPath) {
+		if c[1] == "/End" && c[3] == taskName {
 			sawEnd = true
 		}
 	}

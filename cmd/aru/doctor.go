@@ -226,10 +226,14 @@ var errNoTestDevice = errors.New("doctor --test requires the controller config.j
 // node.InstalledNodeConfigPath 带出定义路径，不静默回落。
 func doctorLocateNodeConfig(deps doctorDeps, explicit string) (string, error) {
 	if explicit != "" {
-		if _, err := os.ReadFile(explicit); err != nil {
-			return "", fmt.Errorf("doctor --config %s 不可读：%w", explicit, err)
+		absolute, err := filepath.Abs(explicit)
+		if err != nil {
+			return "", err
 		}
-		return explicit, nil
+		if _, err := os.ReadFile(absolute); err != nil {
+			return "", fmt.Errorf("doctor --config %s 不可读：%w", absolute, err)
+		}
+		return absolute, nil
 	}
 	home, err := deps.home()
 	if err != nil {
@@ -252,7 +256,11 @@ func doctorDefaultNodeConfigPath() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(dir, node.NodeConfigFilename), nil
+	path, err := filepath.Abs(filepath.Join(dir, node.NodeConfigFilename))
+	if err != nil {
+		return "", err
+	}
+	return path, nil
 }
 
 // runDoctorReport 按本机配置判角色并跑对应检查组；两者配置都在时两组都跑。
@@ -320,9 +328,9 @@ func runControllerChecks(deps doctorDeps, cfg *controlConfigFile, controlPath st
 // doctorServiceNames 是同一常驻服务在三个平台的标识：darwin LaunchAgent
 // label、linux systemd user unit、windows 计划任务名（网关无 windows 形态）。
 type doctorServiceNames struct {
-	label       string
-	unit        string
-	windowsTask string
+	label             string
+	unit              string
+	windowsConfigPath string
 }
 
 // checkGatewayService 判网关常驻服务是否加载；Windows 控制端没有服务模式。
@@ -365,8 +373,12 @@ func doctorProbeService(deps doctorDeps, svc doctorServiceNames) (bool, error) {
 		_, err := deps.run.Run("systemctl", "--user", "is-active", svc.unit)
 		return err == nil, nil
 	case "windows":
+		taskName, err := node.WindowsNodeTaskName(svc.windowsConfigPath)
+		if err != nil {
+			return false, err
+		}
 		out, err := deps.run.Run("powershell", "-NoProfile", "-NonInteractive", "-Command",
-			"(Get-ScheduledTask -TaskName '"+svc.windowsTask+"').State")
+			"(Get-ScheduledTask -TaskName '"+taskName+"').State")
 		if err != nil {
 			return false, nil
 		}
@@ -506,8 +518,9 @@ func runNodeChecks(deps doctorDeps, cfg *node.NodeConfigFile, dataDir string, re
 				Next:   "按提示手工移除旧版安装后重跑 aru doctor"})
 		}
 	}
-	loaded := doctorServiceCheck(deps, "node-service",
-		doctorServiceNames{label: doctorNodeServiceLabel, unit: doctorNodeServiceUnit, windowsTask: node.WindowsNodeTaskName(cfgPath)},
+	names := doctorServiceNames{label: doctorNodeServiceLabel, unit: doctorNodeServiceUnit,
+		windowsConfigPath: cfgPath}
+	loaded := doctorServiceCheck(deps, "node-service", names,
 		"aru node run --config "+cfgPath, "节点服务未加载（服务安装失败或被卸载）")
 	rep.Checks = append(rep.Checks, loaded)
 	rep.Checks = append(rep.Checks, checkNodeGateway(deps, cfg))

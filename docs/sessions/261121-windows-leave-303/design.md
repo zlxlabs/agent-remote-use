@@ -46,17 +46,20 @@
 ### 1. 派生任务名 `WindowsNodeTaskName(configPath)`
 
 `aru-node-<sha256(规范化路径)前 16 hex>`。规范化是纯字符串、跨平台确定：
-`/`→`\`、去重复前导反斜杠（保留 UNC `\\` 前缀）、丢弃空段与 `.` 段、`..`
-弹栈、整体 `ToLower`。抗大小写/分隔符/`.`/尾斜杠歧义；已知向量：
+`/`→`\`、去重复前导反斜杠（保留 UNC `\\` 前缀）、合并重复分隔符、去尾分隔符、整体 `ToLower`。输入必须绝对，含 `.`、`..` 段或扩展路径直接拒绝；已知向量：
 
 ```
 C:\Users\alice\AppData\Local\aru\node\node.json → aru-node-ea7428d7f0c98103
 \\srv\share\aru\node\node.json                  → aru-node-46a9748674569997
 ```
 
-已知不消歧（记录）：8.3 短名（`PROGRA~1`）与 `\\?\` 前缀。join 写盘的
-config 路径是 join 收到的 dataDir 的 Join 产物，leave 经 locator 从任务
-XML 反解同源路径，派生天然一致；手工输入不同写法靠规范化兜底。
+已知未消歧的物理别名（不作解析）：8.3 短名（`PROGRA~1`）；扩展路径前缀直接拒绝。安装/卸载/leave/join 在各自任务与本地文件副作用前扫描数据目录已有的 `aru-node-*.task.xml` 非当前身份副本，错误给出副本路径及 XML 记录的 config，不新增状态。locator 从系统任务 XML 反解 config 后重新派生任务名，必须与查询名一致。CLI 对 leave 显式 config、join data-dir、doctor config 先绝对化。
+
+### 1a. 计划任务查询分态（F1）
+
+legacy 固定名、派生任务归属和 Windows locator 共用 `queryWindowsTaskDefinition`：精确执行 `schtasks /Query /TN <name> /XML /HRESULT`。退出码 0 时还要求任务 XML 可解码且根元素为 `Task`；`errors.As` 从 `%w` 包装中提取进程退出码，按 `uint32` 只把 `0x80070002` 与 `0x80070003` 判为 absent；`0x80070005`、其他退出码、无退出码、启动失败及空/坏 XML 均以 `task-query-failed` fail loud。错误文案与 runner argv 不参与分类。
+
+真实 A `result.json` SHA-256=`bc013dec842eb410f3c607dec581007dd2bdf91d0881098f00aa487d337f3453`（present rc=0；根 absent=03；文件夹 absent=02；denied 因 Administrator 不可用未取得）；duola `result.json` SHA-256=`c17788b6d3f5756a4acc7fd5a3e5f57d23ebfb13e786ca53ebe7c6c0d4071526`（present rc=0；根 absent=02；denied=05 且独立确认任务在册）。
 
 ### 2. `node.lock`：单实例与退出证明
 
@@ -132,9 +135,11 @@ TestGoldenWindowsTaskXML 字节锁死。
 ### 7. 定位（locator）与 doctor
 
 - `ServiceLocator` 增加 `WindowsConfigPath`（派生源）：显式 config 场景由
-  调用方传入；无显式 config 时按默认数据目录 config 派生。**限制**：自定义
-  data-dir 安装且无 `--config` 的 leave/doctor 无法自动发现（不再全局枚举
-  schtasks），错误信息引导补 `--config`；PR2 迁移时再评估枚举。
+  调用方传入；无显式 config 时按默认数据目录 config 派生。只有真实 absent HRESULT
+  才回落默认目录；权限/执行/XML 错误 fail loud。系统定义反解出的 config 必须
+  重新派生为同一任务名，否则报身份不匹配。**限制**：自定义 data-dir 安装且无
+  `--config` 的 leave/doctor 无法自动发现（不再全局枚举 schtasks），错误信息引导
+  补 `--config`；PR2 迁移时再评估枚举。
 - doctor 的 Windows 服务检查改用派生名，另把固定名任务存在列为显式 fail 项
   （提示 PR1 不迁移）。
 
@@ -160,7 +165,7 @@ TestGoldenWindowsTaskXML 字节锁死。
 | `node.token.leaving` | leave 副作用前改名产生；leave 持锁清理阶段删除 | 节点准入（存在即拒）；leave 重跑读令牌兜底 | 与 node.token 同规则；删除只在持锁后 | `cmd/aru/leave.go`、`cmd/aru/main.go` |
 | 派生任务名 `aru-node-<16hex>` | 纯函数，无状态 | install/uninstall/locate/leave/join/doctor/节点（不用） | 归属核验：任务动作 `--config` 必须 == 派生源，否则 fail loud；固定名 `aru-node` 存在 → `legacy-node-install-detected` | `node/service.go`（WindowsNodeTaskName）、各消费点 |
 | 任务定义副本 `<taskName>.task.xml`（数据目录） | install 原子写（temp+rename） | uninstall/leave 删除前判存在；定位不再读它（读系统侧） | 定义内容不同才重写；首装无 `/F` | `node/service_install.go`、`node/service_uninstall.go` |
-| 系统计划任务（注册表侧） | install `/Create`(/F)；leave/uninstall `/Delete`；stop 原语 `/End` | locate `schtasks /Query /TN <name> /XML`；doctor | `/F` 只在归属核验通过后；`/End`/`/Delete` 只对派生名 | `node/service_install.go`、`node/service_uninstall.go`、`node/service_locate.go` |
+| 系统计划任务（注册表侧） | install `/Create`(/F)；leave/uninstall `/Delete`；stop 原语 `/End` | locate/legacy/归属 `schtasks /Query /TN <name> /XML /HRESULT`；doctor | 仅 02/03 为 absent；其他查询错误 fail loud；`/F` 只在归属核验通过后；`/End`/`/Delete` 只对派生名 | `node/service_install.go`、`node/service_uninstall.go`、`node/service_locate.go` |
 
 ## 线性格论证
 
@@ -181,8 +186,9 @@ TestGoldenWindowsTaskXML 字节锁死。
 | 不变式 | 代码 | 锁死测试 |
 |---|---|---|
 | 任务动作直启+系统目录绝对 conhost（与父校验同源，单层 conhost） | node/service.go WindowsTaskXML/WindowsConhostPath | node/service_install_win_test.go TestGoldenWindowsTaskXML + TestInstallWindowsPersistsHeadlessTask（single-conhost-xml 计数） |
-| 派生名已知向量+歧义折叠 | node/service.go WindowsNodeTaskName/normalizeWindowsConfigPath | node/service_test.go TestWindowsNodeTaskNameKnownVectors |
-| 查询分态：错误含任务名=不在册；否则 fail loud | node/service_install.go windowsTaskQueryMissing | node/service_locate_test.go windows query failure fails loud + fake 形状约束（全部 schtasks fake 的错误都含任务名） |
+| 派生名绝对路径、已知向量；拒绝相对/`.`/`..`/扩展输入 | node/service.go WindowsNodeTaskName/normalizeWindowsConfigPath | node/service_install_win_test.go TestWindowsNodeTaskNameKnownVectors |
+| 计划任务查询分类：errors.As 取退出码，仅 02/03 absent；rc0 XML 必须有效 | node/service_install.go windowsTaskQueryMissing/queryWindowsTaskDefinition | node/service_install_test.go TestWindowsTaskQueryHRESULTClassification/TestQueryWindowsTaskDefinitionRequiresValidXMLAndHRESULTArgv；node/service_locate_test.go TestInstalledNodeConfigPathNotFound/windows query failure fails loud |
+| locator 与派生身份一致；install unchanged 先查系统归属；别名副本 fail loud | node/service_locate.go InstalledNodeConfigPath；node/service_install.go VerifyWindowsTaskOwnership/CheckWindowsTaskDefinitionAliases/installNodeServiceWindows | node/service_locate_test.go TestInstalledNodeConfigPathRejectsDerivedIdentityMismatch；node/service_install_win_test.go TestInstallWindowsMatchingCopyDoesNotHideMissingSystemTask/TestCheckWindowsTaskDefinitionAliasesReportsRecordedConfig |
 | 锁先于读配置/令牌与网络；终身持有（release 闭包 defer 可达，F5） | cmd/aru/main.go runNode（acquireNodeLock 后 defer releaseLock） | 真机矩阵（后续 C 卡验证真实进程互斥与 GC 回收；准入文案与顺序契约见 cmd/aru/node_lock_test.go TestNodeRunAdmissionTokenSeal） |
 | 锁被占/令牌封存分态拒绝（node-admission-denied） | cmd/aru/node_lock.go checkTokenSeal/admissionDenial | cmd/aru/node_lock_test.go TestNodeRunAdmissionTokenSeal |
 | leave 顺序：legacy 守卫→封存→吊销→/End→限时持锁→持锁删除 | cmd/aru/leave.go + node/service_uninstall.go uninstallNodeServiceWindows | cmd/aru/leave_test.go TestLeaveWindows*（含 rerun 读封存令牌） |
