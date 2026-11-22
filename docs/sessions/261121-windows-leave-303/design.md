@@ -120,17 +120,28 @@ legacy 固定名、派生任务归属和 Windows locator 共用 `queryWindowsTas
 
 J0 自检与数据目录可写（既有）。随后：
 
-1. **J1 redeem 前**（默认 join 与 `--no-service` 共用，零 HTTP）：Inspect 旧固定名/别名/派生归属；`.leaving` 存在即拒。默认 join 派生任务缺席时做一次即时锁探针（取得立即 release，释放错误上抛）；占锁说明手工节点。`--no-service`：派生任务在册即拒（先 leave 或去掉 no-service）；锁探针被占也拒；不得自动停/删已有服务。
+1. **J1 redeem 前**（默认 join 与 `--no-service` 共用，零 HTTP）：Inspect 旧固定名/别名/派生归属；**两处** `.leaving`（旧 config 的 `TokenFile+".leaving"` 与默认写入目的地 `<data-dir>/node.token.leaving`，同路径去重）存在即拒，Stat 的非 NotExist 错误同样 fail loud。默认 join 派生任务缺席时做一次即时锁探针（取得立即 release，释放错误上抛）；占锁说明手工节点。`--no-service`：派生任务在册即拒（先 leave 或去掉 no-service）；锁探针被占也拒；不得自动停/删已有服务。
 2. **J2** redeem，然后 collect。
-3. **J3** 用同一函数重做 Inspect 与 `.leaving`；`--no-service` 再拒新增服务。J3 至 WriteNodeConfig 前的失败包装 `join-pairing-consumed`（配对已消费，处理后需要新邀请）。
+3. **J3** 用同一函数重做 Inspect 与两处 `.leaving`；`--no-service` 再拒新增服务。J3 至 WriteNodeConfig 前的失败包装 `join-pairing-consumed`（配对已消费，处理后需要新邀请）。
 4. **J4/J5** 默认 join 调 `StopAndLockWindowsNode`（在册才 `/End`，限时取锁并持有）。`--no-service` 只取锁持有，不 `/End`。
-5. **J6/J7** 锁内再查 `.leaving`，删除旧 token（路径始终从旧 config 的 TokenFile 读，显式 `--env-path` 不得跳过）和旧 config，再 `WriteNodeConfig`。
-6. **J8** release。失败且新配置已写：返回 result+错误，不误报需要新邀请。
-7. **J9** 锁外 install（`/Create` 必要时 `/F`、提交副本、`/Run`）或打印手工命令。不得在持锁时 `/Run`。
+5. **J6** 持字节 0 后再查两处 `.leaving`，删除旧 token（路径始终从旧 config 的 TokenFile 读，显式 `--env-path` 不得跳过）和旧 config。
+6. **J7 发布（R3-C）** 持锁发布新定义：`/Create`（仅锁内重查确认原任务在册才 `/F`）并提交 sidecar，**此时不 `/Run`**。
+7. **J7b** 若第 4 步重查时原任务在册，再 `/End` 一次，覆盖首次 `/End` 到覆盖定义之间以旧动作拉起的实例。`/Create` 已生效而 sidecar 提交失败时，只要原任务在册仍尽力完成这次 `/End`，两种错误 `errors.Join` 保留。
+8. **J8** `WriteNodeConfig`：新凭据在定义与二次 `/End` 之后才落地，旧动作读不到它。
+9. **J9** release 字节 0。失败且新配置已写：返回 result+错误，**不 `/Run`**，不误报需要新邀请。
+10. **J10** release 成功后显式 `/Run` 一次；失败返回 result+错误并附手工命令。
+11. **J11** CLI 释放字节 1（错误 `errors.Join` 上抛）。
 
-- 窗口B（写新令牌后、`/Run` 前的分钟触发实例）读到的已是新令牌+新动作，
-  语义等价新节点，与 `/Run` 实例争锁后收敛为单实例；设计接受并记录。
-- darwin/linux 不走 J1–J8 的 Windows 原语，行为不变。
+- 发布与启动是同一包内拆开的两个函数（`publishWindowsNodeTask` /
+  `runWindowsNodeTask`）：join 只调发布；公开 `InstallNodeService` 走
+  「发布 + 启动」的正常安装路径。没有公开 NoStart 选项，也没有第三套停止原语。
+- 窗口B（`/Create` 到 `/Run` 之间的分钟触发实例）：任务已是新动作，但 config
+  在 release 前不存在、release 后被旧锁/新锁拒绝或读到新代，语义与 `/Run`
+  实例一致；`/Run` 可能被 IgnoreNew 吞掉，节点最迟一个触发周期上线（影响可用性
+  不影响安全）。
+- **尚未证明**：二次 `/End` 对「`/Create /F` 覆盖前拉起的旧定义实例」的真实
+  调度器效果依赖真机 P-END；本卡只锁代码顺序。
+- darwin/linux 不走 J1–J10 的 Windows 原语，行为不变。
 
 ### 6. conhost 绝对路径（修复 #304 顾问发现）
 
@@ -190,7 +201,9 @@ TestGoldenWindowsTaskXML 字节锁死。
    触发要么无任务可拉、要么实例被封存拒绝 ⇒ 不会产生联网节点（真机矩阵
    1/2 验证，至少 3 轮分钟边界）。系统缺席+有副本只删副本，不算 rc0 漏删任务。
 3. join 替换 ⇒ 旧节点退出（锁证明）先于新凭据落盘 ⇒ 旧代读不到新凭据；
-   写新凭据后拉起的实例读新凭据 ⇒ 语义新代；最终单实例持锁。
+   新定义先发布、二次 `/End` 再用、凭据最后写、字节 0 释放后才显式 `/Run`
+   ⇒ 覆盖定义前拉起的旧动作实例既无凭据又被 `/End` 覆盖；写新凭据后拉起的
+   实例读新凭据 ⇒ 语义新代；最终单实例持锁。
 4. 旧形状（固定名任务）在任何副作用前被固定名查询发现 ⇒ fail loud，
    无 `/End`、无 `/Delete`、无材料改动（测试锁定零副作用）。
 5. 查询/权限/等待失败与「任务不存在/已退出」严格分态 ⇒ 阴性证明只来自
@@ -214,8 +227,10 @@ TestGoldenWindowsTaskXML 字节锁死。
 | leave 顺序：Inspect→封存→吊销→StopAndLock→锁内重查 /Delete→副本/.leaving/config→release | cmd/aru/leave.go + node/service_uninstall.go | cmd/aru/leave_test.go TestLeaveWindows*（含 rerun、缺令牌补偿、I7 中断） |
 | leave 超时 fail loud 保留材料（leave-cleanup-failed / node-still-running） | node/service_uninstall.go StopAndLockWindowsNode | cmd/aru/leave_test.go lock timeout 子测试 + node/service_uninstall_test.go TestUninstallWindowsLockTimeoutFailsLoudKeepingMaterials |
 | 卸载 /Delete 跟锁内系统重查（I5 四组合）；持锁窗口覆盖删除与 Cleanup（I6）；release 错误上抛；linux 卸载 argv 不变 | node/service_uninstall.go InspectWindowsInstall/StopAndLockWindowsNode | node/service_uninstall_test.go TestUninstallWindows* |
-| join 前置零 HTTP；collect 后重查；持锁换代；install 在 release 后 | node/join.go joinWindowsGuard/joinWindowsCommit；StopAndLockWindowsNode | node/node_test.go TestJoinWindowsPreflightZeroHTTP / TestJoinWindowsLockWindowCoversRotation |
-| 首装无 /F；他安装任务不覆盖；固定名 fail loud；install 无 /End | node/service_install.go installNodeServiceWindows | node/service_install_test.go TestInstallWindowsCreateThenRun + TestInstallWindowsRejectsForeignAndLegacyTasks |
+| join 前置零 HTTP；collect 后重查；持锁换代 | node/join.go joinWindowsGuard/joinWindowsCommit；StopAndLockWindowsNode | node/node_test.go TestJoinWindowsPreflightZeroHTTP / TestJoinWindowsLockWindowCoversRotation |
+| join 代次发布顺序：发布（不 /Run）→ 原在册时二次 /End → 写凭据 → release → /Run；Create 失败不写新 config；二次 End/写/release 失败不 /Run | node/join.go joinWindowsCommit/joinWindowsPublish；node/service_install.go publishWindowsNodeTask/runWindowsNodeTask | node/join_publication_test.go TestJoinWindowsPublicationOrder + 五个失败矩阵测试 + TestPublishWindowsNodeTaskNeverRuns |
+| 两处 `.leaving` 在兑换前、collect 后、写前拒绝 | node/join.go joinLeavingSeals/checkJoinLeavingSeals | node/join_publication_test.go TestJoinWindowsPublicationSeals 三子测试；node/node_test.go TestJoinWindowsPreflightZeroHTTP |
+| 首装无 /F；他安装任务不覆盖；固定名 fail loud；发布不 /End、不自动 /Run | node/service_install.go publishWindowsNodeTask/installNodeServiceWindows | node/service_install_test.go TestInstallWindowsCreateThenRun + TestInstallWindowsRejectsForeignAndLegacyTasks；node/join_publication_test.go TestPublishWindowsNodeTaskNeverRuns |
 | locator 派生名查询+旧形状 fail loud | node/service_locate.go | node/service_locate_test.go（windows task query/absent/failure/legacy 四子测试） |
 | doctor 派生身份与 legacy 检查；PowerShell State 白名单与失败可见 | cmd/aru/doctor.go runNodeChecks；cmd/aru/doctor_service_probe.go doctorProbeService | cmd/aru/doctor_locate_test.go TestDoctorWindowsTaskStateRequiresOwnedTaskAndKnownState；cmd/aru/doctor_test.go TestDoctorNodeServiceCheckArgvPerPlatform |
 | R3-B 真实安装身份：句柄最终路径归一大小写/别名，拒多硬链接，保留真实大小写哈希；不动点生产 Windows 严格 raw==canon（R3-B-R1；Linux 仅 POSIX 宿主路径保留模拟兼容） | node/service_identity*.go Resolve/RequireFixedPoint；node/service.go 保留大小写规范化 | node/service_identity_test.go（统一拼写/硬链接/不动点/调用计数/触发器/XML尾随/env-path/前缀） |
