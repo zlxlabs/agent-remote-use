@@ -71,19 +71,19 @@ legacy 固定名、派生任务归属和 Windows locator 共用 `queryWindowsTas
 
 ### 2. `node.lock`：单实例与退出证明
 
-- 文件：`<dataDir>/node.lock`（0600）。节点在**读配置/令牌与任何网络动作之前**
-  对 0..0 字节区间取 `LockFileEx` 独占 + `LOCKFILE_FAIL_IMMEDIATELY`，句柄
-  终身持有（进程退出内核释放；句柄不可继承，真机矩阵第 5 项验证子进程不继承）。
-  release 闭包由 runNode `defer` 持有到返回（#303 独立审查 F5：丢弃闭包会让
-  锁文件 `*os.File` 失去最后一个引用，Go 终结器在 GC 时关句柄、Windows
-  随即解锁，活进程被当成已退出）；真实进程互斥与加压 GC 回收由真机矩阵
-  （后续 C 卡）验证。
-- 锁被占：`node-admission-denied: lock held by another node process`，退出码 1。
-- join/leave 用同一文件做限时等待（可注入时钟轮询重试）：拿到即证明
-  所有持锁节点已退出。leave 拿到后**持锁**完成系统重查 `/Delete`、任务副本、
-  `.leaving` 与 config 删除再释放。join 在 J1 对缺席任务做即时探针（拿到即放）；
-  J4/J5 持锁完成旧 token/config 删除与 `WriteNodeConfig` 后再释放。`node.lock`
-  文件本身保留。release 错误 `errors.Join` 上抛，不得 `defer _=release()`。
+- 文件：`<dataDir>/node.lock`（0600）。同一物理文件两个区间：
+  - **字节 0**：节点在读配置/令牌与网络之前 `LockFileEx` 独占即时锁。release
+    闭包放包级引用防 GC，**不** Unlock/Close；由进程 rundown 内核释放
+    （P-EXIT：另一进程 `LockFileEx` 成功时原句柄未必已 signaled，C 用有界等待）。
+    句柄不可继承。
+  - **字节 1**：join 在 data-dir Abs 后、`node.Join` 前立即取得，持到 Join（含
+    install/`/Run`）返回；leave 在 locate 后、ReadNodeConfig 前取得，持到清理结束。
+    冲突立即 `node-lifecycle-busy`，不等待。release 错误影响退出码。
+- 字节 0 被占：`node-admission-denied`。`--config` 与无 config 但显式 `--data-dir`
+  共用「字节 0 → 封存检查」；无 data-dir 的纯临时手工节点不阻断，不在退出证明范围。
+- 任务模式取得字节 0 后 `WaitForSingleObject(parent, 0)` 复查，父已退出
+  `task-parent-unavailable`；原异步等待继续。
+- StopAndLock 仍限时等待字节 0 证明节点退出。`node.lock` 文件保留。
 - 查询/加锁的系统调用失败（非占用类错误）与「锁被占」分态：前者 fail loud
   原样上抛，不当作「无节点」。
 
@@ -207,7 +207,9 @@ TestGoldenWindowsTaskXML 字节锁死。
 | unchanged 只在系统与期望 Command/ArUPath/ConfigPath 语义一致时成立 | node/service_install.go installNodeServiceWindows；node/service_locate.go windowsTaskActionEquivalent | node/service_install_win_test.go TestInstallWindowsUnchangedChecksSystemActionSemantics |
 | 别名副本按字面目录扫描；目录读取错误 fail loud | node/service_install.go CheckWindowsTaskDefinitionAliases | node/service_install_win_test.go TestCheckWindowsTaskDefinitionAliasesReportsRecordedConfig（`node[1]` 与 ReadDir 错误反例） |
 | doctor absent/owned/state 三态明确；PowerShell 启动及未知状态 fail loud | cmd/aru/doctor_service_probe.go doctorProbeService | cmd/aru/doctor_locate_test.go TestDoctorWindowsTaskStateRequiresOwnedTaskAndKnownState；cmd/aru/doctor_test.go Windows absence integration |
-| 锁先于读配置/令牌与网络；终身持有（release 闭包 defer 可达，F5） | cmd/aru/main.go runNode（acquireNodeLock 后 defer releaseLock） | 真机矩阵（后续 C 卡验证真实进程互斥与 GC 回收；准入文案与顺序契约见 cmd/aru/node_lock_test.go TestNodeRunAdmissionTokenSeal） |
+| 锁先于读配置/令牌与网络；字节 0 不显式 release（包级引用防 GC） | cmd/aru/main.go runNode（holdNodeAdmissionLock） | cmd/aru/lifecycle_lock_test.go TestRunNodeDoesNotReleaseAdmissionLock |
+| join/leave 字节 1 全生命周期互斥，冲突立即 busy | cmd/aru/main.go runJoin；cmd/aru/leave.go | cmd/aru/lifecycle_lock_test.go TestLeavePauseBlocksJoinZeroHTTP / TestJoinCollectHoldsLifecycleLockBlocksLeave |
+| raw data-dir 与 config 共用字节 0→封存；任务模式取锁后复查父句柄 | cmd/aru/main.go runNode；cmd/aru/node_task_windows.go | cmd/aru/lifecycle_lock_test.go TestRawDataDirAdmissionLockAndSealZeroHTTP / TestTaskParentRecheckAfterLockRejects |
 | 锁被占/令牌封存分态拒绝（node-admission-denied） | cmd/aru/node_lock.go checkTokenSeal/admissionDenial | cmd/aru/node_lock_test.go TestNodeRunAdmissionTokenSeal |
 | leave 顺序：Inspect→封存→吊销→StopAndLock→锁内重查 /Delete→副本/.leaving/config→release | cmd/aru/leave.go + node/service_uninstall.go | cmd/aru/leave_test.go TestLeaveWindows*（含 rerun、缺令牌补偿、I7 中断） |
 | leave 超时 fail loud 保留材料（leave-cleanup-failed / node-still-running） | node/service_uninstall.go StopAndLockWindowsNode | cmd/aru/leave_test.go lock timeout 子测试 + node/service_uninstall_test.go TestUninstallWindowsLockTimeoutFailsLoudKeepingMaterials |
