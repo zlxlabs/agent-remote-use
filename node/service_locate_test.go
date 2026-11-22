@@ -222,7 +222,7 @@ func TestVerifyWindowsTaskOwnershipRejectsAmbiguousActions(t *testing.T) {
 			if _, err := VerifyWindowsTaskOwnership(runner, goldenWindowsSpec.ConfigPath); err == nil {
 				t.Fatal("ambiguous scheduled task action was accepted")
 			}
-			if len(runner.argv) != 2 || runner.argv[0][1] != "/Query" || runner.argv[1][1] != "/Query" {
+			if len(runner.argv) != 1 || runner.argv[0][1] != "/Query" {
 				t.Fatalf("ambiguous action caused task side effects: %v", runner.argv)
 			}
 		})
