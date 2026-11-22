@@ -196,7 +196,11 @@ func TestLeaveLocatesExplicitThenInstalledThenDefaultConfig(t *testing.T) {
 	if err != nil || got != explicit {
 		t.Fatalf("explicit config=%q err=%v", got, err)
 	}
-	relative, err := filepath.Rel(".", explicit)
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	relative, err := filepath.Rel(cwd, explicit)
 	if err != nil {
 		t.Fatal(err)
 	}

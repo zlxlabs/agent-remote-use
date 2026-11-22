@@ -342,7 +342,7 @@ func CheckWindowsTaskDefinitionAliases(dataDir, configPath string) error {
 		if parseErr != nil {
 			return fmt.Errorf("aliased scheduled task definition %s has an unreadable recorded config path: %w", path, parseErr)
 		}
-		return fmt.Errorf("aliased scheduled task definition %s records config %q; refusing to touch it", path, recordedConfig)
+		return fmt.Errorf("aliased scheduled task definition %s records config %s; refusing to touch it", path, recordedConfig)
 	}
 	return nil
 }
