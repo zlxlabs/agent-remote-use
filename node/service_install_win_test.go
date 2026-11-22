@@ -15,7 +15,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 )
 
 type windowsXMLRunner struct {
@@ -71,8 +70,8 @@ func (r *windowsXMLRunner) Run(name string, args ...string) ([]byte, error) {
 
 // windows 首装与替换流程：先 legacy 固定名探测与派生任务归属核验（两次
 // /Query），再 /Create（首装无 /F——不得覆盖任何同名任务；替换经核验才
-// /F 覆盖自己的任务）、/Run；无 /End——停旧与退出证明是 join 停旧原语
-// （StopWindowsNodeForJoin）的责任，install 只发布定义并启动。任务 XML 的
+// /F 覆盖自己的任务）、/Run；无 /End——停旧与退出证明是 join 经
+// StopAndLockWindowsNode 的前置责任，install 只发布定义并启动。任务 XML 的
 // 宿主落点在数据目录下（派生名副本）；内容里的 windows 路径形状由 golden
 // 锁。改坏流程顺序（漏 Query、首装带 /F、End 复活）本测试变红。
 func TestInstallWindowsCreateThenRun(t *testing.T) {
@@ -472,90 +471,6 @@ func TestInstallWindowsUserPropagation(t *testing.T) {
 	if got := decodeUTF16LE(t, runner.xmlPayloads[0]); !strings.Contains(got, `<UserId>ARUNET\alice</UserId>`) {
 		t.Fatalf("task XML given to schtasks lacks logon user:\n%s", got)
 	}
-}
-
-// join 停旧原语：固定名旧任务在册 → legacy fail loud；派生任务在册 →
-// 归属核验后 /End；限时锁等待必须被调用（退出证明不可跳过），超时
-// node-still-running fail loud。改坏任一段或吞错，本测试变红。
-func TestStopWindowsNodeForJoinProvesExit(t *testing.T) {
-	configPath := `C:\Users\alice\AppData\Local\aru\node\node.json`
-	dataDir := t.TempDir()
-	t.Run("ends owned task and waits lock", func(t *testing.T) {
-		runner := &windowsXMLRunner{}
-		def, err := WindowsTaskXML(ServiceSpec{ArUPath: `C:\Program Files\aru\aru.exe`, ConfigPath: configPath, DataDir: dataDir, User: `ARUNET\alice`})
-		if err != nil {
-			t.Fatal(err)
-		}
-		runner.tasks = map[string][]byte{goldenWindowsTaskName: def}
-		lockCalls := 0
-		waitLock := func(d string, deadline time.Time) error {
-			lockCalls++
-			return nil
-		}
-		if err := StopWindowsNodeForJoin(runner, configPath, dataDir, waitLock); err != nil {
-			t.Fatal(err)
-		}
-		calls := runner.recorded()
-		if len(calls) != 3 || calls[1][3] != goldenWindowsTaskName || calls[2][1] != "/End" {
-			t.Fatalf("calls = %v, want legacy query, ownership query, /End derived", calls)
-		}
-		if lockCalls != 1 {
-			t.Fatalf("lock waits = %d, want 1", lockCalls)
-		}
-	})
-	t.Run("missing task still waits lock", func(t *testing.T) {
-		runner := &windowsXMLRunner{}
-		lockCalls := 0
-		waitLock := func(d string, deadline time.Time) error {
-			lockCalls++
-			return nil
-		}
-		if err := StopWindowsNodeForJoin(runner, configPath, dataDir, waitLock); err != nil {
-			t.Fatal(err)
-		}
-		if lockCalls != 1 {
-			t.Fatalf("lock waits = %d, want 1 even without a registered task", lockCalls)
-		}
-	})
-	t.Run("lock timeout fails loud", func(t *testing.T) {
-		runner := &windowsXMLRunner{}
-		waitLock := func(d string, deadline time.Time) error {
-			return errors.New("node.lock held by another node process")
-		}
-		err := StopWindowsNodeForJoin(runner, configPath, dataDir, waitLock)
-		if err == nil || !strings.Contains(err.Error(), "node-still-running") {
-			t.Fatalf("err = %v, want node-still-running", err)
-		}
-	})
-	t.Run("legacy task fails loud without side effects", func(t *testing.T) {
-		runner := &windowsXMLRunner{}
-		runner.tasks = map[string][]byte{nodeServiceName: []byte("<Task></Task>")}
-		err := StopWindowsNodeForJoin(runner, configPath, dataDir, func(string, time.Time) error { return nil })
-		if !errors.Is(err, ErrLegacyWindowsNode) {
-			t.Fatalf("err = %v, want legacy-node-install-detected", err)
-		}
-		assertQueryOnly(t, runner)
-	})
-	t.Run("foreign task fails loud without side effects", func(t *testing.T) {
-		runner := &windowsXMLRunner{}
-		foreignDef, err := WindowsTaskXML(ServiceSpec{ArUPath: `C:\other\aru.exe`, ConfigPath: `C:\other\install\node.json`, DataDir: `C:\other\install`, User: `ARUNET\alice`})
-		if err != nil {
-			t.Fatal(err)
-		}
-		runner.tasks = map[string][]byte{goldenWindowsTaskName: foreignDef}
-		err = StopWindowsNodeForJoin(runner, configPath, dataDir, func(string, time.Time) error { return nil })
-		if err == nil || !strings.Contains(err.Error(), "another install") {
-			t.Fatalf("err = %v, want foreign-install refusal", err)
-		}
-		assertQueryOnly(t, runner)
-	})
-	t.Run("nil wait lock is rejected", func(t *testing.T) {
-		runner := &windowsXMLRunner{}
-		if err := StopWindowsNodeForJoin(runner, configPath, dataDir, nil); err == nil ||
-			!strings.Contains(err.Error(), "node.lock wait") {
-			t.Fatalf("err = %v, want explicit wait requirement", err)
-		}
-	})
 }
 
 // goldenWindowsTaskName 是 goldenWindowsSpec.ConfigPath 的派生任务名（已知

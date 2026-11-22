@@ -352,9 +352,9 @@ func CheckWindowsTaskDefinitionAliases(dataDir, configPath string) error {
 	return nil
 }
 
-// InspectWindowsInstall 是 Windows leave/uninstall 共用的只读核验：旧固定名、
-// 别名副本、派生任务归属。不读 .leaving（leave 当中断重跑凭据，join 的拒绝
-// 策略由下一卡接入同一原语）。查询故障与他安装归属 fail loud，无副作用。
+// InspectWindowsInstall 是 Windows leave/uninstall/join 共用的只读核验：旧固定名、
+// 别名副本、派生任务归属。不读 .leaving（leave 当中断重跑凭据，join 在调用方
+// 拒绝残留封存）。查询故障与他安装归属 fail loud，无副作用。
 func InspectWindowsInstall(runner CommandRunner, dataDir, configPath string) (*WindowsTaskOwnership, error) {
 	if runner == nil {
 		runner = execCommandRunner{}
@@ -370,43 +370,6 @@ func InspectWindowsInstall(runner CommandRunner, dataDir, configPath string) (*W
 		return nil, err
 	}
 	return VerifyWindowsTaskOwnership(runner, configPath)
-}
-
-// StopWindowsNodeForJoin 在 join 写新凭据前停掉本安装旧节点并证明退出：
-// 固定名旧任务在册 → legacy fail loud；派生任务在册 → 归属核验后 /End；
-// 然后限时等待 node.lock 空闲。waitLock 为 nil 或等待超时都 fail loud，
-// 旧配置与令牌保持原样；任务停止但节点未退出的窗口由分钟触发自拉收敛，
-// 无副作用残留。
-func StopWindowsNodeForJoin(runner CommandRunner, configPath, dataDir string, waitLock func(dataDir string, deadline time.Time) error) error {
-	if runner == nil {
-		runner = execCommandRunner{}
-	}
-	legacy, err := LegacyWindowsNodeTaskPresent(runner)
-	if err != nil {
-		return err
-	}
-	if legacy {
-		return ErrLegacyWindowsNode
-	}
-	if err := CheckWindowsTaskDefinitionAliases(dataDir, configPath); err != nil {
-		return err
-	}
-	owns, err := VerifyWindowsTaskOwnership(runner, configPath)
-	if err != nil {
-		return err
-	}
-	if owns.Exists {
-		if _, err := runner.Run("schtasks", "/End", "/TN", owns.TaskName); err != nil {
-			return fmt.Errorf("stop existing scheduled task: %w", err)
-		}
-	}
-	if waitLock == nil {
-		return fmt.Errorf("windows join requires a node.lock wait to prove the old node exited")
-	}
-	if err := waitLock(dataDir, time.Now().Add(joinStopDeadline)); err != nil {
-		return fmt.Errorf("node-still-running: %w", err)
-	}
-	return nil
 }
 
 // installNodeServiceDarwin 装 LaunchAgent：~/Library/LaunchAgents/ 下写
@@ -486,9 +449,9 @@ func installNodeServiceDarwin(opts ServiceInstallOptions) (*ServiceInstallResult
 // 派生，#303）。固定名旧任务在册 → legacy fail loud（不覆盖不停他安装）。
 // 归属核验通过后才写定义：派生任务不在册用 /Create（无 /F：首装不得覆盖
 // 任何同名任务，竞态由 schtasks 自身报错兑住）；在册且归属本安装才 /F
-// 覆盖自己的任务。调用方保证旧节点已停（join 经 StopWindowsNodeForJoin
-// 证明退出）；本函数不 /End——停旧与退出证明是 join 的前置责任，这里的
-// /Run 只启动新定义。任何一步失败直接上抛，不重试。
+// 覆盖自己的任务。调用方保证旧节点已停（join 经 StopAndLockWindowsNode
+// 持锁换代后 release）；本函数不 /End——停旧与退出证明是 join 的前置责任，
+// 这里的 /Run 只启动新定义。不得在持锁时调用（/Run 会被锁拒绝）。
 func installNodeServiceWindows(opts ServiceInstallOptions) (*ServiceInstallResult, error) {
 	if opts.User == "" {
 		account, err := currentUser()

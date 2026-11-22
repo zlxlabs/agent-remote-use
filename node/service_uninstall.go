@@ -105,7 +105,7 @@ func UninstallNodeService(opts ServiceUninstallOptions) error {
 
 // StopAndLockWindowsNode 在册才 /End，限时取锁并持有，锁内重查系统归属。
 // 重查失败必须 release 后上抛。调用方只用返回的归属决定 /Delete，不得用
-// 本地副本。join 下一卡迁移到此原语后删除 StopWindowsNodeForJoin。
+// 本地副本。join 换代与 leave 卸载共用此原语。
 func StopAndLockWindowsNode(runner CommandRunner, configPath, dataDir string, lockAcquire func(dataDir string, deadline time.Time) (func() error, error), deadline time.Duration) (*WindowsTaskOwnership, func() error, error) {
 	if configPath == "" {
 		return nil, nil, errors.New("windows uninstall requires the node config path (derive the scheduled task name)")
