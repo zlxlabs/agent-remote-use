@@ -76,6 +76,12 @@ type JoinOptions struct {
 	// 立即 release；J4/J5 的 StopAndLock 持到 WriteNodeConfig 之后。nil 时
 	// windows join fail loud。cmd/aru 注入 acquireNodeLockWait。
 	LockAcquire func(dataDir string, deadline time.Time) (release func() error, err error)
+	// PublishWindowsTask 是 Windows 定义发布的注入点（测试用），签名同
+	// publishWindowsNodeTask，唯一差别是 `allowUnchanged=false`：join 换代
+	// 必须显式 /Create，不走 unchanged 快速路径。第二个返回值报告 /Create
+	// 是否已在系统侧生效（sidecar 提交失败时仍要二次 /End）。nil 时 Join
+	// 直接调 publishWindowsNodeTask。仅 windows 默认安装路径读。
+	PublishWindowsTask func(ServiceInstallOptions) (*ServiceInstallResult, bool, error)
 	// SystemDir 是 windows 任务动作 conhost 的系统目录绝对路径来源（空时
 	// Join 用缺省 C:\Windows\System32）；仅 windows 安装流程读。
 	SystemDir string
@@ -209,16 +215,23 @@ func Join(opts JoinOptions) (*JoinResult, error) {
 	}
 	var result *JoinResult
 	if opts.Platform == "windows" {
+		// Windows 默认安装的整代发布（发布定义 → 二次 /End → 写凭据 → 释放
+		// 字节 0 → 显式 /Run）全在 joinWindowsCommit 内完成。通用尾部「先写
+		// config 再 install」正是 #303 的根因窗口（旧动作读新令牌），Windows
+		// 不得再走那条路径。
 		result, err = joinWindowsCommit(opts, configPath, existingTokenFile, cfg, token)
 		if err != nil {
 			return result, err
 		}
-	} else {
-		if err := WriteNodeConfig(opts.DataDir, cfg, token); err != nil {
-			return nil, err
+		if opts.NoService {
+			joinPrintf(opts.Out, "aru node run --config %s\n", configPath)
 		}
-		result = &JoinResult{Gateway: addr, GatewayPin: opts.Pin, Device: device, ConfigPath: configPath, TokenPath: cfg.TokenFile}
+		return result, nil
 	}
+	if err := WriteNodeConfig(opts.DataDir, cfg, token); err != nil {
+		return nil, err
+	}
+	result = &JoinResult{Gateway: addr, GatewayPin: opts.Pin, Device: device, ConfigPath: configPath, TokenPath: cfg.TokenFile}
 	if opts.NoService {
 		joinPrintf(opts.Out, "aru node run --config %s\n", configPath)
 		return result, nil
@@ -265,19 +278,29 @@ func joinPairingConsumed(err error) error {
 	return fmt.Errorf("join-pairing-consumed: 配对已消费，处理后需要新邀请: %w", err)
 }
 
-func joinLeavingPath(dataDir, tokenFile string) string {
-	if tokenFile == "" {
-		tokenFile = filepath.Join(dataDir, NodeTokenFilename)
+// joinLeavingSeals 返回 join 必须检查的两处封存：新凭据的默认写入目的地
+// <data-dir>/node.token.leaving 与旧 config 记录的 TokenFile 的 .leaving。
+// 旧 config 没有 TokenFile 时只剩前者；两条路径可能重叠，去重后按固定顺序
+// 检查。
+func joinLeavingSeals(dataDir, tokenFile string) []string {
+	destination := filepath.Join(dataDir, NodeTokenFilename) + NodeTokenLeavingSuffix
+	seals := []string{destination}
+	if tokenFile != "" && tokenFile+NodeTokenLeavingSuffix != destination {
+		seals = append(seals, tokenFile+NodeTokenLeavingSuffix)
 	}
-	return tokenFile + NodeTokenLeavingSuffix
+	return seals
 }
 
-func checkJoinLeavingFile(dataDir, tokenFile string) error {
-	path := joinLeavingPath(dataDir, tokenFile)
-	if _, err := os.Stat(path); err == nil {
-		return fmt.Errorf("join refused: leftover token seal %s (finish leave or remove it)", path)
-	} else if !os.IsNotExist(err) {
-		return fmt.Errorf("stat %s: %w", path, err)
+// checkJoinLeavingSeals 在兑换前、collect 后和写新凭据前检查两处封存。任一
+// 存在即拒绝（leave 未完成）；Stat 的非 NotExist 错误同样 fail loud，不得当成
+// 无封存。
+func checkJoinLeavingSeals(dataDir, tokenFile string) error {
+	for _, path := range joinLeavingSeals(dataDir, tokenFile) {
+		if _, err := os.Stat(path); err == nil {
+			return fmt.Errorf("join refused: leftover token seal %s (finish leave or remove it)", path)
+		} else if !os.IsNotExist(err) {
+			return fmt.Errorf("stat %s: %w", path, err)
+		}
 	}
 	return nil
 }
@@ -319,7 +342,7 @@ func joinWindowsGuard(opts JoinOptions, configPath, tokenFile string, pairingCon
 	if err != nil {
 		return wrap(err)
 	}
-	if err := checkJoinLeavingFile(opts.DataDir, tokenFile); err != nil {
+	if err := checkJoinLeavingSeals(opts.DataDir, tokenFile); err != nil {
 		return wrap(err)
 	}
 	if opts.NoService && owns.Exists {
@@ -333,10 +356,20 @@ func joinWindowsGuard(opts JoinOptions, configPath, tokenFile string, pairingCon
 	return nil
 }
 
+// joinWindowsCommit 在持字节 1 的 CLI 边界内完成 Windows 换代，顺序固定为：
+// J3 重查（含两处封存）→ StopAndLock（必要时首次 /End、限时取字节 0、锁内
+// 重查）→ 两处封存 → 删旧 token/config → 发布定义（/Create，仅锁内重查仍在
+// 册才 /F，不 /Run）→ 原任务在册时二次 /End → WriteNodeConfig → 释放字节 0
+// → 显式 /Run。
+//
+// 旧顺序（先写凭据再装定义）会让旧动作读到新 token（#303）；新顺序让定义先
+// 指向新动作、二次 /End 杀掉覆盖前拉起的旧实例、凭据最后落地，release 之后
+// 才启动。--no-service 不创建/结束/运行任务，只做锁内凭据换代。
 func joinWindowsCommit(opts JoinOptions, configPath, existingTokenFile string, cfg NodeConfigFile, token string) (*JoinResult, error) {
 	if err := joinWindowsGuard(opts, configPath, existingTokenFile, true); err != nil {
 		return nil, err
 	}
+	var owns *WindowsTaskOwnership
 	var release func() error
 	if opts.NoService {
 		var err error
@@ -346,7 +379,7 @@ func joinWindowsCommit(opts JoinOptions, configPath, existingTokenFile string, c
 		}
 	} else {
 		var err error
-		_, release, err = StopAndLockWindowsNode(opts.Runner, configPath, opts.DataDir, opts.LockAcquire, 0)
+		owns, release, err = StopAndLockWindowsNode(opts.Runner, configPath, opts.DataDir, opts.LockAcquire, 0)
 		if err != nil {
 			return nil, joinPairingConsumed(err)
 		}
@@ -354,7 +387,8 @@ func joinWindowsCommit(opts JoinOptions, configPath, existingTokenFile string, c
 	finishConsumed := func(err error) error {
 		return errors.Join(joinPairingConsumed(err), release())
 	}
-	if err := checkJoinLeavingFile(opts.DataDir, existingTokenFile); err != nil {
+	// 持字节 0 后再查两处封存：J1/J3 到取锁之间可能有 leave 落下封存。
+	if err := checkJoinLeavingSeals(opts.DataDir, existingTokenFile); err != nil {
 		return nil, finishConsumed(err)
 	}
 	if existingTokenFile != "" {
@@ -365,6 +399,16 @@ func joinWindowsCommit(opts JoinOptions, configPath, existingTokenFile string, c
 	if err := os.Remove(configPath); err != nil && !os.IsNotExist(err) {
 		return nil, finishConsumed(fmt.Errorf("remove old node config %s: %w", configPath, err))
 	}
+	var published *ServiceInstallResult
+	if !opts.NoService {
+		var err error
+		published, err = joinWindowsPublish(opts, configPath, owns, finishConsumed)
+		if err != nil {
+			return nil, err
+		}
+	}
+	// 二次 /End 之后才写新凭据：发布到写配置之间被分钟触发器拉起的实例读到
+	// 的只能是已经被删掉的旧 config。
 	if err := WriteNodeConfig(opts.DataDir, cfg, token); err != nil {
 		return nil, finishConsumed(err)
 	}
@@ -372,10 +416,59 @@ func joinWindowsCommit(opts JoinOptions, configPath, existingTokenFile string, c
 		Gateway: cfg.Gateway, GatewayPin: cfg.GatewayPin, Device: cfg.Device,
 		ConfigPath: configPath, TokenPath: cfg.TokenFile,
 	}
+	// 字节 0 先释放：release 失败时新凭据已落盘（返回 result+错误），但不得
+	// /Run——锁状态不明时启动节点可能被自己的旧锁拒绝或绕过退出证明。
 	if err := release(); err != nil {
 		return result, fmt.Errorf("node.lock release failed after writing %s: %w", configPath, err)
 	}
+	if opts.NoService {
+		return result, nil
+	}
+	if err := runWindowsNodeTask(opts.Runner, owns.TaskName); err != nil {
+		return result, fmt.Errorf("node config written to %s, but starting scheduled task %s failed: %w (run manually: aru node run --config %s)",
+			configPath, owns.TaskName, err, configPath)
+	}
+	joinPrintf(opts.Out, "常驻服务已定义并启动：%s\n节点日志：%s\n",
+		published.DefinitionPath, filepath.Join(opts.DataDir, "logs", "node.out.log"))
 	return result, nil
+}
+
+// joinWindowsPublish 在持字节 0 的窗口内发布新定义（不 /Run）：只有锁内重查
+// 确认原任务在册才经 /F 覆盖自己的任务，首装无 /F。如果 /Create 已生效但
+// sidecar 提交失败，原任务在册时仍必须尽力完成二次 /End，不得带旧实例静默
+// 返回（两种错误用 errors.Join 保留）。
+func joinWindowsPublish(opts JoinOptions, configPath string, owns *WindowsTaskOwnership, finishConsumed func(error) error) (*ServiceInstallResult, error) {
+	exe, err := os.Executable()
+	if err != nil {
+		return nil, finishConsumed(fmt.Errorf("resolving the aru executable for scheduled task publication failed: %w", err))
+	}
+	publish := opts.PublishWindowsTask
+	if publish == nil {
+		publish = func(so ServiceInstallOptions) (*ServiceInstallResult, bool, error) {
+			res, state, err := publishWindowsNodeTask(so, false)
+			return res, state.Created, err
+		}
+	}
+	built, created, pubErr := publish(ServiceInstallOptions{
+		ArUPath: exe, ConfigPath: configPath, DataDir: opts.DataDir,
+		SystemDir: opts.SystemDir, Runner: opts.Runner,
+	})
+	if pubErr != nil {
+		if created && owns.Exists {
+			if _, endErr := windowsEndTask(opts.Runner, owns.TaskName); endErr != nil {
+				return nil, finishConsumed(errors.Join(pubErr, endErr))
+			}
+		}
+		return nil, finishConsumed(pubErr)
+	}
+	// 发布成功：原任务在册时再 /End 一次。二次 /End 能否杀掉 /Create /F 覆盖
+	// 前拉起的旧定义实例仍待真机 P-END 证明（本卡只锁顺序）。
+	if owns.Exists {
+		if _, err := windowsEndTask(opts.Runner, owns.TaskName); err != nil {
+			return nil, finishConsumed(err)
+		}
+	}
+	return built, nil
 }
 
 // permissionWaitDeps 是授权进度等待的全部外部依赖；now/sleep/read 可注入，

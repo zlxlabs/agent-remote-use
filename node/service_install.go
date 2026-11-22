@@ -456,109 +456,163 @@ func installNodeServiceDarwin(opts ServiceInstallOptions) (*ServiceInstallResult
 	return installResult(plistPath, existed), nil
 }
 
-// installNodeServiceWindows 装当前用户登录计划任务（任务名按 config 路径
-// 派生，#303）。固定名旧任务在册 → legacy fail loud（不覆盖不停他安装）。
-// 归属核验通过后才写定义：派生任务不在册用 /Create（无 /F：首装不得覆盖
-// 任何同名任务，竞态由 schtasks 自身报错兑住）；在册且归属本安装才 /F
-// 覆盖自己的任务。调用方保证旧节点已停（join 经 StopAndLockWindowsNode
-// 持锁换代后 release）；本函数不 /End——停旧与退出证明是 join 的前置责任，
-// 这里的 /Run 只启动新定义。不得在持锁时调用（/Run 会被锁拒绝）。
+// windowsPublishState 报告一次 Windows 定义发布在系统侧与启动语义上的事实，
+// 供调用方决定要不要 /Run 以及如何在 /Create 已生效但 sidecar 失败时补偿。
+type windowsPublishState struct {
+	// TaskName 是本次发布核验的派生任务名（/End、/Run 的目标）。
+	TaskName string
+	// Created 表示 /Create 已在系统侧生效；sidecar 提交失败时它仍为 true。
+	Created bool
+	// Launch 表示按本次调用语义需要启动：首装/替换恒为 true，unchanged 时
+	// 取 Restart。
+	Launch bool
+}
+
+// windowsEndTask 结束在册的 Windows 计划任务；runner 为 nil 用 os/exec。
+// 消费者：StopAndLockWindowsNode（leave/卸载/join 共用）与 join 的二次 /End。
+func windowsEndTask(runner CommandRunner, taskName string) ([]byte, error) {
+	if runner == nil {
+		runner = execCommandRunner{}
+	}
+	out, err := runner.Run("schtasks", "/End", "/TN", taskName)
+	if err != nil {
+		return out, fmt.Errorf("stop scheduled task %s: %w", taskName, err)
+	}
+	return out, nil
+}
+
+// runWindowsNodeTask 显式启动已发布的 Windows 计划任务。发布与启动分离是
+// join 换代的核心约束：定义必须在写新凭据之前发布，锁释放之后才启动。
+func runWindowsNodeTask(runner CommandRunner, taskName string) error {
+	if runner == nil {
+		runner = execCommandRunner{}
+	}
+	if _, err := runner.Run("schtasks", "/Run", "/TN", taskName); err != nil {
+		return fmt.Errorf("start scheduled task %s: %w", taskName, err)
+	}
+	return nil
+}
+
+// installNodeServiceWindows 装当前用户登录计划任务并启动（任务名按 config
+// 路径派生，#303）：发布定义后显式 /Run。调用方保证旧节点已停（不持节点锁）；
+// 本函数不 /End——停旧与退出证明是 join 的前置责任。
 func installNodeServiceWindows(opts ServiceInstallOptions) (*ServiceInstallResult, error) {
-	canonArU, err := ResolveWindowsInstallIdentity(opts.ArUPath)
+	res, state, err := publishWindowsNodeTask(opts, true)
 	if err != nil {
 		return nil, err
 	}
+	if state.Launch {
+		if err := runWindowsNodeTask(opts.runner(), state.TaskName); err != nil {
+			return nil, err
+		}
+	}
+	return res, nil
+}
+
+// publishWindowsNodeTask 发布 Windows 任务定义，从不 /Run：固定名旧任务在册 →
+// legacy fail loud（不覆盖不停他安装）；归属核验通过后才写定义——派生任务
+// 不在册用 /Create（无 /F：首装不得覆盖任何同名任务，竞态由 schtasks 自身
+// 报错兑住）；在册且归属本安装才 /F 覆盖自己的任务。
+//
+// allowUnchanged 决定定义与系统动作语义一致时能否走 unchanged 快速路径：
+// 公开 InstallNodeService 的重启语义需要它；join 换代传 false，必须显式
+// /Create（否则旧动作的注册可能被当成「定义没变」而跳过覆盖）。
+func publishWindowsNodeTask(opts ServiceInstallOptions, allowUnchanged bool) (*ServiceInstallResult, windowsPublishState, error) {
+	var state windowsPublishState
+	canonArU, err := ResolveWindowsInstallIdentity(opts.ArUPath)
+	if err != nil {
+		return nil, state, err
+	}
 	canonCfg, err := ResolveWindowsInstallIdentity(opts.ConfigPath)
 	if err != nil {
-		return nil, err
+		return nil, state, err
 	}
 	opts.ArUPath, opts.ConfigPath = canonArU, canonCfg
 	if opts.User == "" {
 		account, err := currentUser()
 		if err != nil {
-			return nil, fmt.Errorf("windows service install requires the current account: %w", err)
+			return nil, state, fmt.Errorf("windows service install requires the current account: %w", err)
 		}
 		opts.User = account
 	}
 	if err := validateSpec("windows", opts.spec()); err != nil {
-		return nil, err
+		return nil, state, err
 	}
 	if err := validateDataDirHost(opts.DataDir); err != nil {
-		return nil, err
+		return nil, state, err
 	}
 	runner := opts.runner()
 	legacy, err := LegacyWindowsNodeTaskPresent(runner)
 	if err != nil {
-		return nil, err
+		return nil, state, err
 	}
 	if legacy {
-		return nil, ErrLegacyWindowsNode
+		return nil, state, ErrLegacyWindowsNode
 	}
 	if err := CheckWindowsTaskDefinitionAliases(opts.DataDir, opts.ConfigPath); err != nil {
-		return nil, err
+		return nil, state, err
 	}
 	owns, err := VerifyWindowsTaskOwnership(runner, opts.ConfigPath)
 	if err != nil {
-		return nil, err
+		return nil, state, err
 	}
 	taskName := owns.TaskName
+	state.TaskName = taskName
 	xmlPath := filepath.Join(opts.DataDir, taskName+".task.xml")
 	def, err := WindowsTaskXML(opts.spec())
 	if err != nil {
-		return nil, err
+		return nil, state, err
 	}
-	unchanged, _, err := serviceDefinitionState(xmlPath, def)
-	if err != nil {
-		return nil, err
-	}
-	if unchanged && owns.Exists {
-		actual, err := parseWindowsTaskAction(owns.Definition)
+	if allowUnchanged {
+		unchanged, _, err := serviceDefinitionState(xmlPath, def)
 		if err != nil {
-			return nil, fmt.Errorf("read registered scheduled task action: %w", err)
+			return nil, state, err
 		}
-		expected, err := parseWindowsTaskAction(def)
-		if err != nil {
-			return nil, fmt.Errorf("read desired scheduled task action: %w", err)
-		}
-		equivalent, err := windowsTaskActionEquivalent(actual, expected)
-		if err != nil {
-			return nil, fmt.Errorf("compare scheduled task launch semantics: %w", err)
-		}
-		triggersSame, err := windowsTaskTriggersEquivalent(owns.Definition, def)
-		if err != nil {
-			return nil, fmt.Errorf("compare scheduled task triggers: %w", err)
-		}
-		if equivalent && triggersSame {
-			if opts.Restart {
-				if _, err := runner.Run("schtasks", "/Run", "/TN", taskName); err != nil {
-					return nil, fmt.Errorf("restart scheduled task: %w", err)
-				}
+		if unchanged && owns.Exists {
+			actual, err := parseWindowsTaskAction(owns.Definition)
+			if err != nil {
+				return nil, state, fmt.Errorf("read registered scheduled task action: %w", err)
 			}
-			return &ServiceInstallResult{DefinitionPath: xmlPath, Status: ServiceUnchanged}, nil
+			expected, err := parseWindowsTaskAction(def)
+			if err != nil {
+				return nil, state, fmt.Errorf("read desired scheduled task action: %w", err)
+			}
+			equivalent, err := windowsTaskActionEquivalent(actual, expected)
+			if err != nil {
+				return nil, state, fmt.Errorf("compare scheduled task launch semantics: %w", err)
+			}
+			triggersSame, err := windowsTaskTriggersEquivalent(owns.Definition, def)
+			if err != nil {
+				return nil, state, fmt.Errorf("compare scheduled task triggers: %w", err)
+			}
+			if equivalent && triggersSame {
+				state.Launch = opts.Restart
+				return &ServiceInstallResult{DefinitionPath: xmlPath, Status: ServiceUnchanged}, state, nil
+			}
 		}
 	}
 	existed := owns.Exists
 	if err := mkdirNodeLogs(opts.DataDir); err != nil {
-		return nil, err
+		return nil, state, err
 	}
 	temp, err := os.CreateTemp(opts.DataDir, taskName+".task-*.xml")
 	if err != nil {
-		return nil, err
+		return nil, state, err
 	}
 	tempPath := temp.Name()
 	if _, err := temp.Write(def); err != nil {
 		closeErr := temp.Close()
 		removeErr := os.Remove(tempPath)
 		if closeErr != nil || removeErr != nil {
-			return nil, fmt.Errorf("write temporary task definition: %w (close: %v, remove: %v)", err, closeErr, removeErr)
+			return nil, state, fmt.Errorf("write temporary task definition: %w (close: %v, remove: %v)", err, closeErr, removeErr)
 		}
-		return nil, err
+		return nil, state, err
 	}
 	if err := temp.Close(); err != nil {
 		if removeErr := os.Remove(tempPath); removeErr != nil {
-			return nil, fmt.Errorf("close temporary task definition: %w (remove: %v)", err, removeErr)
+			return nil, state, fmt.Errorf("close temporary task definition: %w (remove: %v)", err, removeErr)
 		}
-		return nil, err
+		return nil, state, err
 	}
 	createArgs := []string{"/Create"}
 	if owns.Exists {
@@ -568,20 +622,20 @@ func installNodeServiceWindows(opts ServiceInstallOptions) (*ServiceInstallResul
 	createArgs = append(createArgs, "/TN", taskName, "/XML", tempPath)
 	if _, err := runner.Run("schtasks", createArgs...); err != nil {
 		if removeErr := os.Remove(tempPath); removeErr != nil {
-			return nil, fmt.Errorf("create scheduled task: %w (remove temporary task definition: %v)", err, removeErr)
+			return nil, state, fmt.Errorf("create scheduled task: %w (remove temporary task definition: %v)", err, removeErr)
 		}
-		return nil, fmt.Errorf("create scheduled task: %w", err)
+		return nil, state, fmt.Errorf("create scheduled task: %w", err)
 	}
+	// /Create 已生效：即使后续 sidecar 提交失败，调用方（join）仍要按它补偿。
+	state.Created = true
 	if err := os.Rename(tempPath, xmlPath); err != nil {
 		if removeErr := os.Remove(tempPath); removeErr != nil {
-			return nil, fmt.Errorf("commit scheduled task definition: %w (remove temporary task definition: %v)", err, removeErr)
+			return nil, state, fmt.Errorf("commit scheduled task definition: %w (remove temporary task definition: %v)", err, removeErr)
 		}
-		return nil, fmt.Errorf("commit scheduled task definition: %w", err)
+		return nil, state, fmt.Errorf("commit scheduled task definition: %w", err)
 	}
-	if _, err := runner.Run("schtasks", "/Run", "/TN", taskName); err != nil {
-		return nil, fmt.Errorf("start scheduled task: %w", err)
-	}
-	return installResult(xmlPath, existed), nil
+	state.Launch = true
+	return installResult(xmlPath, existed), state, nil
 }
 
 // installNodeServiceSystemd 装 systemd user unit：~/.config/systemd/user/ 下

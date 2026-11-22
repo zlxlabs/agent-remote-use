@@ -121,8 +121,8 @@ func StopAndLockWindowsNode(runner CommandRunner, configPath, dataDir string, lo
 		return nil, nil, err
 	}
 	if owns.Exists {
-		if _, err := runner.Run("schtasks", "/End", "/TN", owns.TaskName); err != nil {
-			return nil, nil, fmt.Errorf("stop scheduled task: %w", err)
+		if _, err := windowsEndTask(runner, owns.TaskName); err != nil {
+			return nil, nil, err
 		}
 	}
 	if deadline <= 0 {
