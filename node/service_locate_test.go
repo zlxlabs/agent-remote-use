@@ -188,6 +188,47 @@ func TestInstalledNodeConfigPathRejectsDerivedIdentityMismatch(t *testing.T) {
 	}
 }
 
+// Windows 归属解析只接受生成器唯一启动动作与唯一 config flag。每个反例都从
+// 真实 producer XML 字节做单点变异，拒绝歧义动作且只执行只读 Query。
+func TestVerifyWindowsTaskOwnershipRejectsAmbiguousActions(t *testing.T) {
+	generated, err := WindowsTaskXML(goldenWindowsSpec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text, err := decodeWindowsTaskXMLText(generated)
+	if err != nil {
+		t.Fatal(err)
+	}
+	configValue := goldenWindowsSpec.ConfigPath
+	cases := []struct {
+		name string
+		old  string
+		new  string
+	}{
+		{name: "duplicate config flag", old: "--from-task</Arguments>", new: `--config "C:\foreign\node.json" --from-task</Arguments>`},
+		{name: "equals config flag", old: `--config "` + configValue + `"`, new: `--config=` + configValue},
+		{name: "single dash config flag", old: `--config "` + configValue + `"`, new: `-config "` + configValue + `"`},
+		{name: "extra flag", old: "--from-task</Arguments>", new: "--enable-echo --from-task</Arguments>"},
+		{name: "extra Exec action", old: "</Actions>", new: `<Exec><Command>C:\Windows\System32\conhost.exe</Command><Arguments>--headless "C:\Program Files\aru\aru.exe" node run --config "` + configValue + `" --from-task</Arguments></Exec></Actions>`},
+		{name: "second Actions element", old: "</Task>", new: `<Actions Context="Author"><Exec><Command>C:\Windows\System32\conhost.exe</Command><Arguments>--headless "C:\Program Files\aru\aru.exe" node run --config "` + configValue + `" --from-task</Arguments></Exec></Actions></Task>`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			mutated := strings.Replace(string(text), tc.old, tc.new, 1)
+			if mutated == string(text) {
+				t.Fatalf("test mutation did not change generated fixture at %q", tc.old)
+			}
+			runner := &locateFakeRunner{tasks: map[string][]byte{goldenWindowsTaskName: encodeWindowsTaskText(mutated)}}
+			if _, err := VerifyWindowsTaskOwnership(runner, goldenWindowsSpec.ConfigPath); err == nil {
+				t.Fatal("ambiguous scheduled task action was accepted")
+			}
+			if len(runner.argv) != 2 || runner.argv[0][1] != "/Query" || runner.argv[1][1] != "/Query" {
+				t.Fatalf("ambiguous action caused task side effects: %v", runner.argv)
+			}
+		})
+	}
+}
+
 func TestInstalledNodeConfigPathNotFound(t *testing.T) {
 	t.Run("darwin no plist", func(t *testing.T) {
 		_, err := InstalledNodeConfigPath(ServiceLocator{Goos: "darwin", HomeDir: t.TempDir()})
@@ -384,24 +425,22 @@ func encodeWindowsTaskText(text string) []byte {
 	return def
 }
 
-// 旧动作（base 的 cmd /c 形状，fixture 由基线生成器字节级产出）改新后必须
-// 仍能默认定位——只定位，不迁移不授权旧版卸载；fixture 丢失即红。
-func TestWindowsTaskLegacyFixtureStillLocatesConfig(t *testing.T) {
+// 基线录制的旧 cmd /c 动作字节保留为反例；派生归属解析只能接受当前生成器
+// 的单层 Exec 形状，旧动作不得被当成当前安装授权。
+func TestWindowsTaskLegacyFixtureRejectedForDerivedOwnership(t *testing.T) {
 	def, err := os.ReadFile(filepath.Join("testdata", "windows-task-xml-cmd-redir-utf16le.bin"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, err := parseWindowsTaskConfigPath(def)
-	if err != nil || got != goldenWindowsSpec.ConfigPath {
-		t.Fatalf("parse got=%q err=%v, want %q", got, err, goldenWindowsSpec.ConfigPath)
+	if _, err := parseWindowsTaskConfigPath(def); err == nil {
+		t.Fatal("legacy cmd /c task action was accepted as a current owned task")
 	}
 }
 
 func TestWindowsTaskXMLByteEncoding(t *testing.T) {
 	t.Run("real schtasks fixture is recognized as the legacy task", func(t *testing.T) {
 		// 真机录制的 schtasks /Query /XML 输出（旧 cmd /c 形状）在固定名下
-		// 出现 → legacy fail loud（PR1 不迁移）；字节形状本身可解析的证据由
-		// TestWindowsTaskLegacyFixtureStillLocatesConfig 锁定。
+		// 出现 → legacy fail loud（PR1 不迁移）；fixture 仍锁定旧系统任务的真实 XML。
 		fixture, err := os.ReadFile(filepath.Join("testdata", "schtasks-query-xml-ascii-utf16decl.bin"))
 		if err != nil {
 			t.Fatal(err)

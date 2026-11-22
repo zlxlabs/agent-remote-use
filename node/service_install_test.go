@@ -76,6 +76,8 @@ func TestQueryWindowsTaskDefinitionRequiresValidXMLAndHRESULTArgv(t *testing.T) 
 	}{
 		{name: "empty success"},
 		{name: "malformed xml", out: []byte("<Task>")},
+		{name: "multiple roots", out: []byte("<Task/><Other/>")},
+		{name: "non whitespace after root", out: []byte("<Task/>trailing")},
 		{name: "odd utf16 xml", out: []byte{0xff, 0xfe, '<'}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -61,6 +61,14 @@ legacy 固定名、派生任务归属和 Windows locator 共用 `queryWindowsTas
 
 真实 A `result.json` SHA-256=`bc013dec842eb410f3c607dec581007dd2bdf91d0881098f00aa487d337f3453`（present rc=0；根 absent=03；文件夹 absent=02；denied 因 Administrator 不可用未取得）；duola `result.json` SHA-256=`c17788b6d3f5756a4acc7fd5a3e5f57d23ebfb13e786ca53ebe7c6c0d4071526`（present rc=0；根 absent=02；denied=05 且独立确认任务在册）。
 
+### 1b. B1a-R1 启动动作、unchanged 与 doctor
+
+- 系统任务归属解析只接受生成器形状：一个 `Actions Context="Author"`、一个 `Exec`，其下按序只有 `Command` 与 `Arguments`。参数必须精确为 `--headless "<aru>" node run --config "<cfg>" --from-task`；额外 `Exec`/`Actions`、其他参数、`--config=`、`-config`、重复 `--config` 均 fail loud。既有旧 `cmd /c` UTF-16 fixture 保留为负例；产品 producer XML 字节不改。
+- rc0 XML 必须只有一个完整 `Task` 根元素，根外只允许空白；多根和根外非空白都属于 `task-query-failed`。
+- install 的 `unchanged` 需要系统归属通过，并比较系统与期望动作中规范化后的 `Command`、`ArUPath`、`ConfigPath`。任何差异都 `/Create /F` 收敛；不比较调度器可能重排/改编码的整份 XML。
+- sidecar 别名扫描用 `os.ReadDir` 读取字面数据目录，仅按 entry 文件名匹配 `aru-node-*.task.xml`；目录读取错误 fail loud。
+- doctor 对显式或定位到的 config 调共享 `VerifyWindowsTaskOwnership`：真实 absent 记 warn；查询/归属失败记 fail；在册后才读 PowerShell `State`。仅 Ready/Running 表示 loaded，Disabled 表示 not loaded，启动错误、空值和未知状态返回 `doctor-task-state-query` fail。
+
 ### 2. `node.lock`：单实例与退出证明
 
 - 文件：`<dataDir>/node.lock`（0600）。节点在**读配置/令牌与任何网络动作之前**
@@ -187,8 +195,11 @@ TestGoldenWindowsTaskXML 字节锁死。
 |---|---|---|
 | 任务动作直启+系统目录绝对 conhost（与父校验同源，单层 conhost） | node/service.go WindowsTaskXML/WindowsConhostPath | node/service_install_win_test.go TestGoldenWindowsTaskXML + TestInstallWindowsPersistsHeadlessTask（single-conhost-xml 计数） |
 | 派生名绝对路径、已知向量；拒绝相对/`.`/`..`/扩展输入 | node/service.go WindowsNodeTaskName/normalizeWindowsConfigPath | node/service_install_win_test.go TestWindowsNodeTaskNameKnownVectors |
-| 计划任务查询分类：errors.As 取退出码，仅 02/03 absent；rc0 XML 必须有效 | node/service_install.go windowsTaskQueryMissing/queryWindowsTaskDefinition | node/service_install_test.go TestWindowsTaskQueryHRESULTClassification/TestQueryWindowsTaskDefinitionRequiresValidXMLAndHRESULTArgv；node/service_locate_test.go TestInstalledNodeConfigPathNotFound/windows query failure fails loud |
-| locator 与派生身份一致；install unchanged 先查系统归属；别名副本 fail loud | node/service_locate.go InstalledNodeConfigPath；node/service_install.go VerifyWindowsTaskOwnership/CheckWindowsTaskDefinitionAliases/installNodeServiceWindows | node/service_locate_test.go TestInstalledNodeConfigPathRejectsDerivedIdentityMismatch；node/service_install_win_test.go TestInstallWindowsMatchingCopyDoesNotHideMissingSystemTask/TestCheckWindowsTaskDefinitionAliasesReportsRecordedConfig |
+| 计划任务查询分类：errors.As 取退出码，仅 02/03 absent；XML 恰好一个完整 Task 根 | node/service_install.go queryWindowsTaskDefinition；node/service_locate.go validateWindowsTaskXML | node/service_install_test.go TestWindowsTaskQueryHRESULTClassification/TestQueryWindowsTaskDefinitionRequiresValidXMLAndHRESULTArgv |
+| 归属解析拒绝多 config/其他启动参数/额外动作 | node/service_locate.go parseWindowsTaskAction/parseWindowsTaskArguments | node/service_install_win_test.go TestVerifyWindowsTaskOwnershipRejectsAmbiguousActions；node/service_locate_test.go TestWindowsTaskLegacyFixtureRejectedForDerivedOwnership |
+| unchanged 只在系统与期望 Command/ArUPath/ConfigPath 语义一致时成立 | node/service_install.go installNodeServiceWindows；node/service_locate.go windowsTaskActionEquivalent | node/service_install_win_test.go TestInstallWindowsUnchangedChecksSystemActionSemantics |
+| 别名副本按字面目录扫描；目录读取错误 fail loud | node/service_install.go CheckWindowsTaskDefinitionAliases | node/service_install_win_test.go TestCheckWindowsTaskDefinitionAliasesReportsRecordedConfig（`node[1]` 与 ReadDir 错误反例） |
+| doctor absent/owned/state 三态明确；PowerShell 启动及未知状态 fail loud | cmd/aru/doctor_service_probe.go doctorProbeService | cmd/aru/doctor_locate_test.go TestDoctorWindowsTaskStateRequiresOwnedTaskAndKnownState；cmd/aru/doctor_test.go Windows absence integration |
 | 锁先于读配置/令牌与网络；终身持有（release 闭包 defer 可达，F5） | cmd/aru/main.go runNode（acquireNodeLock 后 defer releaseLock） | 真机矩阵（后续 C 卡验证真实进程互斥与 GC 回收；准入文案与顺序契约见 cmd/aru/node_lock_test.go TestNodeRunAdmissionTokenSeal） |
 | 锁被占/令牌封存分态拒绝（node-admission-denied） | cmd/aru/node_lock.go checkTokenSeal/admissionDenial | cmd/aru/node_lock_test.go TestNodeRunAdmissionTokenSeal |
 | leave 顺序：legacy 守卫→封存→吊销→/End→限时持锁→持锁删除 | cmd/aru/leave.go + node/service_uninstall.go uninstallNodeServiceWindows | cmd/aru/leave_test.go TestLeaveWindows*（含 rerun 读封存令牌） |
@@ -197,7 +208,7 @@ TestGoldenWindowsTaskXML 字节锁死。
 | join 停旧证明退出后删旧 token；失败保留旧材料 | node/join.go + node/service_install.go StopWindowsNodeForJoin | node/join_test.go TestJoinWindows* |
 | 首装无 /F；他安装任务不覆盖；固定名 fail loud；install 无 /End | node/service_install.go installNodeServiceWindows | node/service_install_test.go TestInstallWindowsCreateThenRun + TestInstallWindowsRejectsForeignAndLegacyTasks |
 | locator 派生名查询+旧形状 fail loud | node/service_locate.go | node/service_locate_test.go（windows task query/absent/failure/legacy 四子测试） |
-| doctor 派生名与 legacy 检查项 | cmd/aru/doctor.go runNodeChecks | cmd/aru/doctor_test.go TestDoctorNodeServiceCheckArgvPerPlatform |
+| doctor 派生身份与 legacy 检查；PowerShell State 白名单与失败可见 | cmd/aru/doctor.go runNodeChecks；cmd/aru/doctor_service_probe.go doctorProbeService | cmd/aru/doctor_locate_test.go TestDoctorWindowsTaskStateRequiresOwnedTaskAndKnownState；cmd/aru/doctor_test.go TestDoctorNodeServiceCheckArgvPerPlatform |
 | 父身份校验/退出码 | cmd/aru/node_task_windows.go（移植 #304） | cmd/aru/node_task_test.go（非 Windows 可测部分） |
 | 旧 fixture 识别为 legacy（真机录制字节） | testdata/schtasks-query-xml-ascii-utf16decl.bin | node/service_locate_test.go real schtasks fixture 子测试 |
 | 真机矩阵 | 隔离 Win10 19044 VM | 仓外证据 /home/zlx/.local/state/aru-303-std-vm/pr1-windows-lifetime/ |
