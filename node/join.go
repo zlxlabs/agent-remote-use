@@ -128,7 +128,7 @@ func Join(opts JoinOptions) (*JoinResult, error) {
 		// ResolveWindowsInstallIdentity 只做字符串归一（模拟身份，不是宿主
 		// 路径），磁盘仍用原 data-dir，任务名仍由 WindowsNodeTaskName 归一，
 		// 两者一致。
-		canonicalConfig, resolveErr := ResolveWindowsInstallIdentity(configPath)
+		canonicalConfig, resolveErr := ResolveWindowsNodeConfigIdentity(configPath)
 		if resolveErr != nil {
 			return nil, resolveErr
 		}
@@ -341,7 +341,7 @@ func probeWindowsNodeLock(lockAcquire func(dataDir string, deadline time.Time) (
 }
 
 func joinWindowsGuard(opts JoinOptions, configPath, tokenFile string, pairingConsumed bool) error {
-	if _, err := ResolveWindowsInstallIdentity(configPath); err != nil {
+	if _, err := ResolveWindowsNodeConfigIdentity(configPath); err != nil {
 		if pairingConsumed {
 			return joinPairingConsumed(err)
 		}

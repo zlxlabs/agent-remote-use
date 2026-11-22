@@ -130,7 +130,7 @@ func createCalls(runner *windowsXMLRunner) [][]string {
 	return calls
 }
 
-// R4-1：data-dir 是别名时，字节 1、字节 0、旧材料、真实发布的 /Create 与
+// R4-1：data-dir 是别名时，字节 1、字节 0、旧材料、发布入参、锁内快照与
 // /Run 必须全部指向解析后的规范目录与规范任务名；别名目录不得出现任何任务
 // 或新凭据。改坏「解析结果被丢弃」（用原拼写取锁/发布）本测试变红。
 func TestR4JoinAliasUsesResolvedIdentityEverywhere(t *testing.T) {
@@ -151,18 +151,41 @@ func TestR4JoinAliasUsesResolvedIdentityEverywhere(t *testing.T) {
 	urlStr, pin := newApprovedJoinServer(t, hits)
 	runner := &windowsXMLRunner{tasks: map[string][]byte{canonicalTask: windowsJoinOwnedTask(layout.canonConfig)}}
 	lock := &r4Lock{}
-	// 真实发布：不注入 PublishWindowsTask。
+	var gotPubOpts ServiceInstallOptions
+	var gotPubLocked *WindowsTaskOwnership
+	publishCalls := 0
+	// Windows 生成器只接受盘符/UNC，本例规范路径是宿主临时目录，故注入
+	// PublishWindowsTask 断言传给发布的 ConfigPath/DataDir 与锁内快照全规范；
+	// 完整 Join+真实 publishWindowsNodeTask 由 TestR4JoinPublisherConsumesLockedSnapshot 锁定。
 	res, err := Join(JoinOptions{
 		Addrs: []string{urlStr}, Pin: pin, PairingID: "p_r4alias", Secret: "s_r4alias",
 		DeviceName: "alias-dev", Offered: []string{"echo"}, DataDir: layout.aliasDir,
 		Platform: "windows", PollInterval: time.Millisecond, PollDeadline: time.Second,
 		Runner: runner, LockAcquire: lock.acquire, SystemDir: `C:\Windows\System32`,
+		PublishWindowsTask: func(so ServiceInstallOptions, locked *WindowsTaskOwnership) (*ServiceInstallResult, bool, error) {
+			publishCalls++
+			gotPubOpts = so
+			gotPubLocked = locked
+			return &ServiceInstallResult{
+				DefinitionPath: filepath.Join(so.DataDir, canonicalTask+".task.xml"),
+				Status:         ServiceReplaced,
+			}, true, nil
+		},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if res == nil || res.ConfigPath != layout.canonConfig {
 		t.Fatalf("result = %+v, want canonical config %s", res, layout.canonConfig)
+	}
+	if publishCalls != 1 {
+		t.Fatalf("PublishWindowsTask calls = %d, want 1", publishCalls)
+	}
+	if gotPubOpts.ConfigPath != layout.canonConfig || gotPubOpts.DataDir != layout.canonDir {
+		t.Fatalf("publish opts = %+v, want ConfigPath=%q DataDir=%q", gotPubOpts, layout.canonConfig, layout.canonDir)
+	}
+	if gotPubLocked == nil || !gotPubLocked.Exists || gotPubLocked.TaskName != canonicalTask {
+		t.Fatalf("publish locked snapshot = %+v, want Exists=true TaskName=%s", gotPubLocked, canonicalTask)
 	}
 	dirs, _ := lock.snapshot()
 	if len(dirs) == 0 {
@@ -177,13 +200,6 @@ func TestR4JoinAliasUsesResolvedIdentityEverywhere(t *testing.T) {
 		if target == aliasTask {
 			t.Fatalf("task query used alias-derived name %q: %v", aliasTask, runner.recorded())
 		}
-	}
-	creates := createCalls(runner)
-	if len(creates) != 1 {
-		t.Fatalf("/Create calls = %d, want exactly 1: %v", len(creates), runner.recorded())
-	}
-	if !strings.Contains(strings.Join(creates[0], " "), canonicalTask) {
-		t.Fatalf("/Create = %v, want canonical task %s", creates[0], canonicalTask)
 	}
 	if got := countVerbs(runner, "/End"); got != 2 {
 		t.Fatalf("/End calls = %d, want first stop + second stop on the canonical task", got)
@@ -245,10 +261,16 @@ func (r *r4FlipRunner) Run(name string, args ...string) ([]byte, error) {
 	return r.windowsXMLRunner.Run(name, args...)
 }
 
-// R4-2：锁内快照说缺席时，真实发布不得再查询归属、不得 /F 覆盖、也不得跳过
-// 二次停止的判定依据（快照是唯一来源）。反例（R4 复现）会在这里产生一次
-// `/Create /F`。对称地，快照说在册时必须 /F 且二次 /End 精确两次。
+// R4-2：完整 Join + 真实 publishWindowsNodeTask 默认闭包。resolver 把宿主路径
+// 映射成 Windows 形状身份、exe 映射成 C:\Program Files\aru\aru.exe；因 canonical
+// 非宿主绝对路径，Join 磁盘仍落在宿主临时目录，而任务动作与派生任务名用 Windows
+// 形状。锁内快照说缺席时，真实发布不得再查询归属、不得 /F 覆盖、也不得跳过
+// 二次停止的判定依据（快照是唯一来源）；快照说在册时必须 /F 且二次 /End 两次。
 func TestR4JoinPublisherConsumesLockedSnapshot(t *testing.T) {
+	const (
+		winExe    = `C:\Program Files\aru\aru.exe`
+		winConfig = `C:\Users\alice\AppData\Local\aru\node\node.json`
+	)
 	for _, tc := range []struct {
 		name            string
 		registered      bool
@@ -259,9 +281,29 @@ func TestR4JoinPublisherConsumesLockedSnapshot(t *testing.T) {
 		{name: "locked snapshot present", registered: true, wantCreateForce: true, wantEnd: 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			layout := newR4Layout(t)
-			layout.writeOldMaterials(t)
-			canonicalTask, err := WindowsNodeTaskName(layout.canonConfig)
+			hostDir := t.TempDir()
+			hostConfig := filepath.Join(hostDir, NodeConfigFilename)
+			if err := WriteNodeConfig(hostDir, NodeConfigFile{
+				Gateway: "https://old-gateway.test", GatewayPin: "sha256:" + strings.Repeat("b", 64),
+				Device: "old-dev",
+			}, "old-node-token"); err != nil {
+				t.Fatal(err)
+			}
+			prevResolver := windowsInstallIdentityResolver
+			windowsInstallIdentityResolver = func(p string) (string, error) {
+				switch p {
+				case hostConfig, winConfig:
+					return winConfig, nil
+				default:
+					return winExe, nil
+				}
+			}
+			t.Cleanup(func() { windowsInstallIdentityResolver = prevResolver })
+			prevUser := currentUser
+			currentUser = func() (string, error) { return `ARUNET\alice`, nil }
+			t.Cleanup(func() { currentUser = prevUser })
+
+			canonicalTask, err := WindowsNodeTaskName(winConfig)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -274,23 +316,28 @@ func TestR4JoinPublisherConsumesLockedSnapshot(t *testing.T) {
 				// 多余的归属查询都会看到它在册并据此 /F。
 				flipAt: 8,
 				name:   canonicalTask,
-				def:    windowsJoinOwnedTask(layout.canonConfig),
+				def:    windowsJoinOwnedTask(winConfig),
 			}
 			if tc.registered {
-				runner.tasks = map[string][]byte{canonicalTask: windowsJoinOwnedTask(layout.canonConfig)}
+				runner.tasks = map[string][]byte{canonicalTask: windowsJoinOwnedTask(winConfig)}
 			}
 			lock := &r4Lock{}
+			// 完整 Join + 真实 publishWindowsNodeTask：PublishWindowsTask 保持 nil。
 			res, err := Join(JoinOptions{
 				Addrs: []string{urlStr}, Pin: pin, PairingID: "p_r4snap", Secret: "s_r4snap",
-				DeviceName: "snap-dev", Offered: []string{"echo"}, DataDir: layout.canonDir,
+				DeviceName: "snap-dev", Offered: []string{"echo"}, DataDir: hostDir,
 				Platform: "windows", PollInterval: time.Millisecond, PollDeadline: time.Second,
 				Runner: runner, LockAcquire: lock.acquire, SystemDir: `C:\Windows\System32`,
 			})
 			if err != nil {
 				t.Fatal(err)
 			}
-			if res == nil || res.ConfigPath != layout.canonConfig {
-				t.Fatalf("result = %+v, want config %s", res, layout.canonConfig)
+			if res == nil || res.ConfigPath != hostConfig {
+				t.Fatalf("result = %+v, want host config %s", res, hostConfig)
+			}
+			cfg, readErr := ReadNodeConfig(hostConfig)
+			if readErr != nil || cfg.Device != "dev-svc" {
+				t.Fatalf("host config = %+v err=%v, want new generation written on host disk", cfg, readErr)
 			}
 			// 生产发布不得二次查询归属：查询次数固定为 7（J1 2 + J3 2 +
 			// StopAndLock 的 Inspect 2 + 锁内重查 1）。
@@ -301,6 +348,17 @@ func TestR4JoinPublisherConsumesLockedSnapshot(t *testing.T) {
 			creates := createCalls(&runner.windowsXMLRunner)
 			if len(creates) != 1 {
 				t.Fatalf("/Create calls = %d, want 1: %v", len(creates), runner.recorded())
+			}
+			if len(runner.xmlPayloads) != 1 {
+				t.Fatalf("xml payloads = %d, want 1", len(runner.xmlPayloads))
+			}
+			action, parseErr := parseWindowsTaskAction(runner.xmlPayloads[0])
+			if parseErr != nil {
+				t.Fatalf("parse published task XML: %v", parseErr)
+			}
+			if action.ArUPath != winExe || action.ConfigPath != winConfig {
+				t.Fatalf("published task action = %+v, want Windows paths ArUPath=%q ConfigPath=%q",
+					action, winExe, winConfig)
 			}
 			forced := false
 			for _, arg := range creates[0] {
@@ -331,14 +389,11 @@ func TestR4JoinPublisherConsumesLockedSnapshot(t *testing.T) {
 // 快照与 config 派生身份不一致、或在册快照缺定义字节时，真实发布必须 fail
 // loud，而不是退回自己的第二次查询。
 func TestR4PublishRejectsInconsistentLockedSnapshot(t *testing.T) {
-	layout := newR4Layout(t)
+	spec, dir := hostSpec(t, `C:\Program Files\aru\aru.exe`, `C:\Users\alice\AppData\Local\aru\node\node.json`)
+	spec.SystemDir = `C:\Windows\System32`
 	foreign, err := WindowsNodeTaskName(`C:\other\node.json`)
 	if err != nil {
 		t.Fatal(err)
-	}
-	spec := ServiceSpec{
-		ArUPath: filepath.Join(layout.canonDir, "aru"), ConfigPath: layout.canonConfig,
-		DataDir: layout.canonDir, User: `ARUNET\alice`, SystemDir: `C:\Windows\System32`,
 	}
 	for _, tc := range []struct {
 		name   string
@@ -359,7 +414,7 @@ func TestR4PublishRejectsInconsistentLockedSnapshot(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			runner := &windowsXMLRunner{}
 			opts := ServiceInstallOptions{
-				ArUPath: spec.ArUPath, ConfigPath: spec.ConfigPath, DataDir: spec.DataDir,
+				ArUPath: spec.ArUPath, ConfigPath: spec.ConfigPath, DataDir: dir,
 				User: spec.User, SystemDir: spec.SystemDir, Runner: runner, Goos: "windows",
 			}
 			_, _, err := publishWindowsNodeTask(opts, false, tc.locked)
