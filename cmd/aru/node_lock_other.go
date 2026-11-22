@@ -21,10 +21,6 @@ func acquireNodeLock(dataDir string) (func() error, error) {
 	return nil, errors.New("node.lock is a windows-only mechanism (called on " + dataDir + ")")
 }
 
-var waitNodeLockRelease = func(dataDir string, deadline time.Time) error {
-	return errors.New("node.lock is a windows-only mechanism (called on " + dataDir + ")")
-}
-
 var acquireNodeLockWait = func(dataDir string, deadline time.Time) (func() error, error) {
 	return nil, errors.New("node.lock is a windows-only mechanism (called on " + dataDir + ")")
 }

@@ -62,27 +62,8 @@ func acquireNodeLock(dataDir string) (func() error, error) {
 	}, nil
 }
 
-// waitNodeLockRelease 轮询探针：锁空闲（拿到即放）返回 nil，截止仍被占
-// 返回 errNodeLockHeld，系统调用故障原样上抛。join 停旧用它证明旧节点退出。
-// 包级变量便于 leave/join 测试替换注入（用完恢复）。
-var waitNodeLockRelease = func(dataDir string, deadline time.Time) error {
-	for {
-		release, err := acquireNodeLock(dataDir)
-		if err == nil {
-			return release()
-		}
-		if !errors.Is(err, errNodeLockHeld) {
-			return err
-		}
-		if !time.Now().Before(deadline) {
-			return errNodeLockHeld
-		}
-		time.Sleep(nodeLockPollInterval)
-	}
-}
-
 // acquireNodeLockWait 限时等待并保持持有（release 归调用方）：leave 卸载
-// 在持锁状态下删除派生任务与材料，挡住窗口内复活的手工节点。
+// 与 join 换代在持锁状态下改材料，挡住窗口内复活的手工节点。
 var acquireNodeLockWait = func(dataDir string, deadline time.Time) (func() error, error) {
 	for {
 		release, err := acquireNodeLock(dataDir)

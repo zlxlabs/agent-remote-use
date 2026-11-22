@@ -226,12 +226,13 @@ func runJoin(args []string) int {
 		EnvPathSet: joinFlags["env-path"],
 		NoService:  *noService,
 		Out:        os.Stdout,
-		// Windows 生命周期注入（#303）：停旧用真实 schtasks 出口与锁探针；
+		// Windows 生命周期注入（#303）：join 前置核验与 StopAndLock 用真实
+		// schtasks 出口；锁与 leave 共用 acquireNodeLockWait（取得后持有）。
 		// conhost 绝对路径取 GetSystemDirectory（#303 独立审查 F4，与父校验
 		// 同源）。darwin/linux 流程不读这三个字段。
-		Runner:              upExecCommandRunner{},
-		WaitNodeLockRelease: waitNodeLockRelease,
-		SystemDir:           systemDir,
+		Runner:      upExecCommandRunner{},
+		LockAcquire: acquireNodeLockWait,
+		SystemDir:   systemDir,
 	})
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err.Error())

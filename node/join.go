@@ -68,13 +68,14 @@ type JoinOptions struct {
 	// InstallNodeService；nil 时 Join 直接调 InstallNodeService。安装失败时
 	// node.json 已写盘，Join 把它连同错误一起上抛（result 非空）。
 	InstallService func(ServiceInstallOptions) (*ServiceInstallResult, error)
-	// Runner 是 Windows 停旧流程（StopWindowsNodeForJoin）的 schtasks 出口；
-	// nil 用 os/exec。仅 windows 安装流程读。
+	// Runner 是 Windows join 前置核验与 StopAndLock 的 schtasks 出口；
+	// nil 用 os/exec。仅 windows 流程读。
 	Runner CommandRunner
-	// WaitNodeLockRelease 等待 <dataDir>/node.lock 空闲（限时拿锁即放，证明
-	// 没有节点存活）；仅 windows 安装流程读，nil 时停旧流程 fail loud——退出
-	// 证明不可跳过。cmd/aru 注入真实锁实现，测试注入可控 fake。
-	WaitNodeLockRelease func(dataDir string, deadline time.Time) error
+	// LockAcquire 限时取得 <dataDir>/node.lock 并保持，返回 release。签名与
+	// leave 的 ServiceUninstallOptions.LockAcquire 相同。J1 即时探针取得后
+	// 立即 release；J4/J5 的 StopAndLock 持到 WriteNodeConfig 之后。nil 时
+	// windows join fail loud。cmd/aru 注入 acquireNodeLockWait。
+	LockAcquire func(dataDir string, deadline time.Time) (release func() error, err error)
 	// SystemDir 是 windows 任务动作 conhost 的系统目录绝对路径来源（空时
 	// Join 用缺省 C:\Windows\System32）；仅 windows 安装流程读。
 	SystemDir string
@@ -92,9 +93,9 @@ type JoinResult struct {
 }
 
 // Join 走 M1 配对契约的设备端流程：自检（redeem 前完成，不消耗 TTL）→
-// 按 addrs 顺序以 pin 尝试 redeem，首个 pin 握手成功的地址为准 → 轮询
-// collect 至 approved/拒绝/截止 → 写 node.json + node.token → 默认安装并
-// 启动常驻服务（--no-service 跳过，改打手工命令，即 M1 行为）。不自动重试：
+// Windows 还在 redeem 前做 Inspect/.leaving/锁探针（J1，零 HTTP）→
+// 按 addrs 顺序 redeem → 轮询 collect → Windows 重查并持锁换代凭据
+// → 释锁后安装常驻服务（--no-service 改打手工命令）。不自动重试：
 // 每个地址至多一次 redeem，网关已给出结构化错误时直接失败。
 func Join(opts JoinOptions) (*JoinResult, error) {
 	if len(opts.Addrs) == 0 || opts.Pin == "" || opts.PairingID == "" || opts.Secret == "" ||
@@ -110,21 +111,21 @@ func Join(opts JoinOptions) (*JoinResult, error) {
 	}
 	existingPath := ""
 	existingTokenFile := ""
-	if !opts.EnvPathSet {
-		raw, readErr := os.ReadFile(filepath.Join(opts.DataDir, NodeConfigFilename))
-		if readErr != nil && !os.IsNotExist(readErr) {
-			return nil, readErr
+	raw, readErr := os.ReadFile(filepath.Join(opts.DataDir, NodeConfigFilename))
+	if readErr != nil && !os.IsNotExist(readErr) {
+		return nil, readErr
+	}
+	if readErr == nil {
+		var existing struct {
+			Path      string `json:"path"`
+			TokenFile string `json:"token_file"`
 		}
-		if readErr == nil {
-			var existing struct {
-				Path      string `json:"path"`
-				TokenFile string `json:"token_file"`
-			}
-			if err := json.Unmarshal(raw, &existing); err != nil {
-				return nil, fmt.Errorf("existing node config is not valid json: %v", err)
-			}
+		if err := json.Unmarshal(raw, &existing); err != nil {
+			return nil, fmt.Errorf("existing node config is not valid json: %v", err)
+		}
+		existingTokenFile = existing.TokenFile
+		if !opts.EnvPathSet {
 			existingPath = existing.Path
-			existingTokenFile = existing.TokenFile
 		}
 	}
 	envPath, envPathSource, err := resolveNodeEnvPath(opts.Platform, opts.EnvPath, opts.EnvPathSet, existingPath, os.Getenv("PATH"))
@@ -174,6 +175,12 @@ func Join(opts JoinOptions) (*JoinResult, error) {
 	} else {
 		joinPrintf(opts.Out, "记录节点子进程 PATH（来源：%s）：%s\n", envPathSource, envPath)
 	}
+	configPath := filepath.Join(opts.DataDir, NodeConfigFilename)
+	if opts.Platform == "windows" {
+		if err := joinWindowsGuard(opts, configPath, existingTokenFile, false); err != nil {
+			return nil, err
+		}
+	}
 	sessionKey := opts.SessionKey
 	if sessionKey == "" {
 		b := make([]byte, 32)
@@ -191,29 +198,22 @@ func Join(opts JoinOptions) (*JoinResult, error) {
 	if err != nil {
 		return nil, err
 	}
-	configPath := filepath.Join(opts.DataDir, NodeConfigFilename)
-	// Windows 重 join 在写新凭据前停掉本安装旧节点并证明退出（锁空闲）：
-	// 旧代因此读不到新凭据；随后删旧令牌，迟到实例读不到令牌即被准入拒绝。
-	// 停旧失败 fail loud，旧配置与令牌保持原样（分钟触发自拉，无副作用残留）。
-	// darwin/linux 与 --no-service 不走这段，行为不变。
-	if opts.Platform == "windows" && !opts.NoService {
-		if err := StopWindowsNodeForJoin(opts.Runner, configPath, opts.DataDir, opts.WaitNodeLockRelease); err != nil {
-			return nil, err
-		}
-		if existingTokenFile != "" {
-			if err := os.Remove(existingTokenFile); err != nil && !os.IsNotExist(err) {
-				return nil, fmt.Errorf("remove old node token %s: %w", existingTokenFile, err)
-			}
-		}
-	}
 	cfg := NodeConfigFile{
 		Gateway: addr, GatewayPin: opts.Pin, Device: device, Resources: opts.Offered,
 		DesktopBin: opts.DesktopBin, AllowExec: opts.AllowExec, Path: envPath,
 	}
-	if err := WriteNodeConfig(opts.DataDir, cfg, token); err != nil {
-		return nil, err
+	var result *JoinResult
+	if opts.Platform == "windows" {
+		result, err = joinWindowsCommit(opts, configPath, existingTokenFile, cfg, token)
+		if err != nil {
+			return result, err
+		}
+	} else {
+		if err := WriteNodeConfig(opts.DataDir, cfg, token); err != nil {
+			return nil, err
+		}
+		result = &JoinResult{Gateway: addr, GatewayPin: opts.Pin, Device: device, ConfigPath: configPath, TokenPath: cfg.TokenFile}
 	}
-	result := &JoinResult{Gateway: addr, GatewayPin: opts.Pin, Device: device, ConfigPath: configPath, TokenPath: cfg.TokenFile}
 	if opts.NoService {
 		joinPrintf(opts.Out, "aru node run --config %s\n", configPath)
 		return result, nil
@@ -250,6 +250,120 @@ func Join(opts JoinOptions) (*JoinResult, error) {
 		wait:     opts.WaitPermissions,
 		interval: interval,
 	})
+	return result, nil
+}
+
+func joinPairingConsumed(err error) error {
+	if err == nil {
+		return nil
+	}
+	return fmt.Errorf("join-pairing-consumed: 配对已消费，处理后需要新邀请: %w", err)
+}
+
+func joinLeavingPath(dataDir, tokenFile string) string {
+	if tokenFile == "" {
+		tokenFile = filepath.Join(dataDir, NodeTokenFilename)
+	}
+	return tokenFile + NodeTokenLeavingSuffix
+}
+
+func checkJoinLeavingFile(dataDir, tokenFile string) error {
+	path := joinLeavingPath(dataDir, tokenFile)
+	if _, err := os.Stat(path); err == nil {
+		return fmt.Errorf("join refused: leftover token seal %s (finish leave or remove it)", path)
+	} else if !os.IsNotExist(err) {
+		return fmt.Errorf("stat %s: %w", path, err)
+	}
+	return nil
+}
+
+func probeWindowsNodeLock(lockAcquire func(dataDir string, deadline time.Time) (func() error, error), dataDir string) error {
+	if lockAcquire == nil {
+		return errors.New("windows join requires a node.lock acquire to prove no manual node is running")
+	}
+	release, err := lockAcquire(dataDir, time.Now())
+	if err != nil {
+		return fmt.Errorf("node-admission-denied: %w", err)
+	}
+	if err := release(); err != nil {
+		return fmt.Errorf("node.lock probe release: %w", err)
+	}
+	return nil
+}
+
+func joinWindowsGuard(opts JoinOptions, configPath, tokenFile string, pairingConsumed bool) error {
+	wrap := func(err error) error {
+		if err == nil {
+			return nil
+		}
+		if pairingConsumed {
+			return joinPairingConsumed(err)
+		}
+		return err
+	}
+	if opts.LockAcquire == nil {
+		return wrap(errors.New("windows join requires a node.lock acquire"))
+	}
+	owns, err := InspectWindowsInstall(opts.Runner, opts.DataDir, configPath)
+	if err != nil {
+		return wrap(err)
+	}
+	if err := checkJoinLeavingFile(opts.DataDir, tokenFile); err != nil {
+		return wrap(err)
+	}
+	if opts.NoService && owns.Exists {
+		return wrap(fmt.Errorf("windows join --no-service refused: scheduled task %s is installed; leave first or omit --no-service", owns.TaskName))
+	}
+	if !owns.Exists {
+		if err := probeWindowsNodeLock(opts.LockAcquire, opts.DataDir); err != nil {
+			return wrap(err)
+		}
+	}
+	return nil
+}
+
+func joinWindowsCommit(opts JoinOptions, configPath, existingTokenFile string, cfg NodeConfigFile, token string) (*JoinResult, error) {
+	if err := joinWindowsGuard(opts, configPath, existingTokenFile, true); err != nil {
+		return nil, err
+	}
+	var release func() error
+	if opts.NoService {
+		var err error
+		release, err = opts.LockAcquire(opts.DataDir, time.Now().Add(joinStopDeadline))
+		if err != nil {
+			return nil, joinPairingConsumed(fmt.Errorf("node-still-running: %w", err))
+		}
+	} else {
+		var err error
+		_, release, err = StopAndLockWindowsNode(opts.Runner, configPath, opts.DataDir, opts.LockAcquire, 0)
+		if err != nil {
+			return nil, joinPairingConsumed(err)
+		}
+	}
+	finishConsumed := func(err error) error {
+		return errors.Join(joinPairingConsumed(err), release())
+	}
+	if err := checkJoinLeavingFile(opts.DataDir, existingTokenFile); err != nil {
+		return nil, finishConsumed(err)
+	}
+	if existingTokenFile != "" {
+		if err := os.Remove(existingTokenFile); err != nil && !os.IsNotExist(err) {
+			return nil, finishConsumed(fmt.Errorf("remove old node token %s: %w", existingTokenFile, err))
+		}
+	}
+	if err := os.Remove(configPath); err != nil && !os.IsNotExist(err) {
+		return nil, finishConsumed(fmt.Errorf("remove old node config %s: %w", configPath, err))
+	}
+	if err := WriteNodeConfig(opts.DataDir, cfg, token); err != nil {
+		return nil, finishConsumed(err)
+	}
+	result := &JoinResult{
+		Gateway: cfg.Gateway, GatewayPin: cfg.GatewayPin, Device: cfg.Device,
+		ConfigPath: configPath, TokenPath: cfg.TokenFile,
+	}
+	if err := release(); err != nil {
+		return result, fmt.Errorf("node.lock release failed after writing %s: %w", configPath, err)
+	}
 	return result, nil
 }
 
