@@ -24,7 +24,7 @@ type fakeDoctorSeqRunner struct {
 func (f *fakeDoctorSeqRunner) Run(name string, args ...string) ([]byte, error) {
 	if name == "schtasks" && len(args) > 0 && args[0] == "/Query" &&
 		(len(args) != 5 || args[3] != "/XML" || args[4] != "/HRESULT") {
-		t.Fatalf("schtasks query argv=%v, want /Query /TN <task> /XML /HRESULT", args)
+		return nil, fmt.Errorf("unexpected schtasks query argv %v; want /Query /TN <task> /XML /HRESULT", args)
 	}
 	i := len(f.calls)
 	f.calls = append(f.calls, append([]string{name}, args...))
@@ -316,8 +316,9 @@ func (e doctorTaskQueryExitError) ExitCode() int { return e.code }
 
 func doctorTaskAbsentError(name string) error {
 	argv := strings.Join([]string{"schtasks", "/Query", "/TN", name, "/XML", "/HRESULT"}, " ")
+	hresult := uint32(0x80070002)
 	return fmt.Errorf("%s: %w\nERROR: task %s does not exist", argv,
-		doctorTaskQueryExitError{code: int(int32(0x80070002)), text: "task not found"}, name)
+		doctorTaskQueryExitError{code: int(int32(hresult)), text: "task not found"}, name)
 }
 
 // doctorWindowsTaskAbsentSeq 为 locator 的 legacy/派生查询和 runNodeChecks legacy
