@@ -23,3 +23,12 @@ var resolveWindowsInstallConfig = func(configPath string) (string, error) {
 	}
 	return node.ResolveWindowsInstallIdentity(configPath)
 }
+
+// resolveWindowsJoinConfig 把 join 的标准 node.json 路径解析为规范身份，并要求
+// 最终文件名精确等于 node.json；非 Windows 原样返回。
+var resolveWindowsJoinConfig = func(configPath string) (string, error) {
+	if runtime.GOOS != "windows" {
+		return configPath, nil
+	}
+	return node.ResolveWindowsNodeConfigIdentity(configPath)
+}

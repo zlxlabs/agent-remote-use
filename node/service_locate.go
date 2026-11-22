@@ -297,11 +297,9 @@ func validateWindowsTaskXML(def []byte) error {
 				return errors.New("task xml allows only whitespace outside its root")
 			}
 		case xml.ProcInst:
-			if depth == 0 {
-				declarations++
-				if roots != 0 || value.Target != "xml" || declarations > 1 {
-					return errors.New("task xml allows only one XML declaration before its root")
-				}
+			declarations++
+			if depth != 0 || roots != 0 || value.Target != "xml" || declarations > 1 {
+				return errors.New("task xml allows only one XML declaration before its root")
 			}
 		case xml.Directive:
 			if depth == 0 {

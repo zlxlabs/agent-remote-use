@@ -38,6 +38,30 @@ func ResolveWindowsInstallIdentity(p string) (string, error) {
 	return normalizeWindowsConfigPath(p)
 }
 
+// ResolveWindowsNodeConfigIdentity 在 ResolveWindowsInstallIdentity 的基础上要求
+// 规范配置路径的最终文件名精确等于 node.json（按 Windows 分隔符取基名、
+// 区分大小写），否则 windows-install-identity-invalid fail loud。仅用于 Windows
+// join：WriteNodeConfig 固定写入 <data-dir>\node.json，非标准文件名会导致任务
+// 与写盘分裂。返回值保持原 canonical。
+func ResolveWindowsNodeConfigIdentity(p string) (string, error) {
+	canon, err := ResolveWindowsInstallIdentity(p)
+	if err != nil {
+		return "", err
+	}
+	norm, err := normalizeWindowsConfigPath(canon)
+	if err != nil {
+		return "", fmt.Errorf("windows-install-identity-invalid: non-canonical config path %q: %w", canon, err)
+	}
+	base := norm
+	if idx := strings.LastIndexByte(norm, '\\'); idx >= 0 {
+		base = norm[idx+1:]
+	}
+	if base != NodeConfigFilename {
+		return "", fmt.Errorf("windows-install-identity-invalid: resolved config path %q must end with %s", canon, NodeConfigFilename)
+	}
+	return canon, nil
+}
+
 // RequireWindowsIdentityFixedPoint 要求反解路径（任务 XML 里的 --config、
 // ArUPath、Command）满足“原串 == 规范串”不动点；别名拼写不静默接受为另
 // 一身份，一律 windows-install-identity-invalid fail loud。生产 Windows 严格
@@ -90,20 +114,22 @@ func canonicalizeStrippedFinal(stripped string) (string, error) {
 }
 
 // resolveParentForMissing 是 config 不存在时的父目录回落：父必须存在且
-// 自身可确定身份，拼回基名后整体再过一次纯字符串校验。
-func resolveParentForMissing(p string) (parentCanon, base string, err error) {
+// 自身可确定身份，拼回基名后整体再过一次纯字符串规范化（消除盘符根自带
+// 尾分隔符导致的 C:\\node.json 双斜杠）并返回规范后的完整路径。
+func resolveParentForMissing(p string) (string, error) {
 	dir := filepath.Dir(p)
-	base = filepath.Base(p)
+	base := filepath.Base(p)
 	if dir == "" || dir == "." || base == "" {
-		return "", "", fmt.Errorf("windows-install-identity-invalid: cannot derive parent identity for %q", p)
+		return "", fmt.Errorf("windows-install-identity-invalid: cannot derive parent identity for %q", p)
 	}
-	parentCanon, err = ResolveWindowsInstallIdentity(dir)
+	parentCanon, err := ResolveWindowsInstallIdentity(dir)
 	if err != nil {
-		return "", "", err
+		return "", err
 	}
 	joined := parentCanon + `\` + base
-	if _, err := normalizeWindowsConfigPath(joined); err != nil {
-		return "", "", fmt.Errorf("windows-install-identity-invalid: joined parent identity %q: %w", joined, err)
+	norm, err := normalizeWindowsConfigPath(joined)
+	if err != nil {
+		return "", fmt.Errorf("windows-install-identity-invalid: joined parent identity %q: %w", joined, err)
 	}
-	return parentCanon, base, nil
+	return norm, nil
 }

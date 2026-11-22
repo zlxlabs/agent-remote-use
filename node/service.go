@@ -196,11 +196,7 @@ func pathIsAbs(goos, p string) bool {
 		if len(p) >= 3 && p[1] == ':' && (p[2] == '\\' || p[2] == '/') {
 			return true
 		}
-		// 非 Windows 宿主：Linux/macOS 测试用真实宿主绝对路径驱动 windows
-		// 生成器与 join 的真实发布流程（R4-1/R4-2 要求正式测试穿真实
-		// publishWindowsNodeTask，而宿主绝对路径才落得到真实目录）。生产
-		// Windows 恒走上面的盘符/UNC 分支，模拟分支不改变其行为。
-		return runtime.GOOS != "windows" && filepath.IsAbs(p)
+		return false
 	}
 	return filepath.IsAbs(p)
 }

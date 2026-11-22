@@ -18,11 +18,7 @@ func resolveWindowsIdentityOS(p string) (string, error) {
 	} else if !os.IsNotExist(err) {
 		return "", fmt.Errorf("windows-install-identity-invalid: stat %s: %w", p, err)
 	}
-	parentCanon, base, err := resolveParentForMissing(p)
-	if err != nil {
-		return "", err
-	}
-	return parentCanon + `\` + base, nil
+	return resolveParentForMissing(p)
 }
 
 func resolveWindowsIdentityExisting(p string) (string, error) {

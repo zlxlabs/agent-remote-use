@@ -200,7 +200,8 @@ func runJoin(args []string) int {
 	}
 	// R4-1：config 文件本身也可能是跨目录别名；CLI 层先解析一次，使字节 1 的
 	// 目录与 join 内部锁/发布身份一致（join 内部再解析一次是幂等的）。
-	canonicalConfig, err := resolveWindowsInstallConfig(filepath.Join(dir, node.NodeConfigFilename))
+	// R5-1：Windows join 要求最终文件名精确为 node.json。
+	canonicalConfig, err := resolveWindowsJoinConfig(filepath.Join(dir, node.NodeConfigFilename))
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err.Error())
 		return 1
@@ -435,8 +436,13 @@ func runNode(args []string) int {
 					}
 				}
 			}
-			// R4-1：准入锁与启动身份都用解析后的 configPath，读配置必须同源。
-			cfg, err := node.ReadNodeConfig(configPath)
+			// R4-1：Windows 准入锁与启动身份都用解析后的 configPath，读配置必须同源；
+			// 非 Windows 保留原 *config 读盘语义（避免 filepath.Abs 提前抹掉 link/..）。
+			readConfigPath := *config
+			if nodeLockAdmissionEnabled {
+				readConfigPath = configPath
+			}
+			cfg, err := node.ReadNodeConfig(readConfigPath)
 			if err != nil {
 				fmt.Fprintln(os.Stderr, err.Error())
 				return 1
