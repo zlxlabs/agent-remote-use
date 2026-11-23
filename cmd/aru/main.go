@@ -23,6 +23,24 @@ func main() {
 	os.Exit(run(os.Args[1:]))
 }
 
+// taskRunExitCode 只在真实任务 context 的正常父退出与纯 Canceled 同现时返回 0。
+func taskRunExitCode(ctx context.Context, runErr error) (int, error) {
+	cause := context.Cause(ctx)
+	if cause == context.Canceled && runErr == context.Canceled {
+		return 0, nil
+	}
+	if cause == context.Canceled {
+		return 1, runErr
+	}
+	if cause != nil && runErr != nil && runErr != context.Canceled {
+		return 1, errors.Join(cause, runErr)
+	}
+	if cause != nil {
+		return 1, cause
+	}
+	return 1, runErr
+}
+
 func extraHelpOps() []client.Op {
 	return []client.Op{
 		{Use: "gateway init", Summary: "Initialize gateway data and print the admin token."},
@@ -167,6 +185,33 @@ func runJoin(args []string) int {
 			return 1
 		}
 	}
+	dir, err = filepath.Abs(dir)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err.Error())
+		return 1
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		fmt.Fprintln(os.Stderr, err.Error())
+		return 1
+	}
+	if dir, err = resolveWindowsInstallDir(dir); err != nil {
+		fmt.Fprintln(os.Stderr, err.Error())
+		return 1
+	}
+	// R4-1：config 文件本身也可能是跨目录别名；CLI 层先解析一次，使字节 1 的
+	// 目录与 join 内部锁/发布身份一致（join 内部再解析一次是幂等的）。
+	// R5-1：Windows join 要求最终文件名精确为 node.json。
+	canonicalConfig, err := resolveWindowsJoinConfig(filepath.Join(dir, node.NodeConfigFilename))
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err.Error())
+		return 1
+	}
+	dir = filepath.Dir(canonicalConfig)
+	releaseLifecycle, err := acquireLifecycleLock(dir)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err.Error())
+		return 1
+	}
 	// agent-desktop 定位与申报先于 redeem：offered_resources 进兑换请求。
 	// os.Executable 失败则服务安装与 desktop 定位都无从谈起，fail fast。
 	joinFlags := map[string]bool{}
@@ -174,12 +219,25 @@ func runJoin(args []string) int {
 	exe, exeErr := os.Executable()
 	if exeErr != nil {
 		fmt.Fprintln(os.Stderr, exeErr.Error())
-		return 1
+		return applyLifecycleRelease(releaseLifecycle, os.Stderr, 1)
+	}
+	if canonExe, canonErr := resolveWindowsInstallConfig(exe); canonErr != nil {
+		fmt.Fprintln(os.Stderr, canonErr.Error())
+		return applyLifecycleRelease(releaseLifecycle, os.Stderr, 1)
+	} else {
+		exe = canonExe
 	}
 	desktopBin := node.FindDesktopBin(exe)
 	offered := []string{"echo"}
 	if desktopBin != "" {
 		offered = append(offered, lease.ResourceDesktop)
+	}
+	// conhost 绝对路径与节点父身份校验同源（GetSystemDirectory，#303 独立审
+	// 查 F4）；非 Windows 为空串，node 用缺省值。解析失败 fail loud。
+	systemDir, systemDirErr := windowsSystemDir()
+	if systemDirErr != nil {
+		fmt.Fprintln(os.Stderr, systemDirErr.Error())
+		return applyLifecycleRelease(releaseLifecycle, os.Stderr, 1)
 	}
 	res, err := node.Join(node.JoinOptions{
 		Addrs:      invite.Addrs,
@@ -195,6 +253,13 @@ func runJoin(args []string) int {
 		EnvPathSet: joinFlags["env-path"],
 		NoService:  *noService,
 		Out:        os.Stdout,
+		// Windows 生命周期注入（#303）：join 前置核验与 StopAndLock 用真实
+		// schtasks 出口；锁与 leave 共用 acquireNodeLockWait（取得后持有）。
+		// conhost 绝对路径取 GetSystemDirectory（#303 独立审查 F4，与父校验
+		// 同源）。darwin/linux 流程不读这三个字段。
+		Runner:      upExecCommandRunner{},
+		LockAcquire: acquireNodeLockWait,
+		SystemDir:   systemDir,
 	})
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err.Error())
@@ -202,9 +267,9 @@ func runJoin(args []string) int {
 		if res != nil && res.ConfigPath != "" {
 			fmt.Fprintf(os.Stderr, "aru node run --config %s\n", res.ConfigPath)
 		}
-		return 1
+		return applyLifecycleRelease(releaseLifecycle, os.Stderr, 1)
 	}
-	return 0
+	return applyLifecycleRelease(releaseLifecycle, os.Stderr, 0)
 }
 
 func runGateway(args []string) int {
@@ -314,8 +379,13 @@ func runNode(args []string) int {
 		desktopBinFlag := fs.String("desktop-bin", "", "path to the agent-desktop binary")
 		allowExecFlag := fs.Bool("allow-exec", false, "allow the exec adapter")
 		gatewayPin := fs.String("gateway-pin", "", "gateway TLS pin, sha256:<64 hex>; refuse to connect without a matching certificate (env ARU_GATEWAY_PIN)")
+		taskRun := fs.Bool(strings.TrimPrefix(node.TaskRunFlag, "--"), false, "internal: launched by the Windows scheduled task (follow parent process, log into the data dir)")
 		if code := parseOrHelp(fs, "node run", extraHelpOps()[3].Summary, args[1:]); code >= 0 {
 			return code
+		}
+		if *taskRun && *config == "" {
+			fmt.Fprintln(os.Stderr, "--from-task requires --config")
+			return 2
 		}
 		nodeToken := resolveNodeToken(*token, os.Getenv("ARU_TOKEN"))
 		pin := *gatewayPin
@@ -328,27 +398,67 @@ func runNode(args []string) int {
 		desktopBin := *desktopBinFlag
 		allowExec := *allowExecFlag
 		nodeDataDir := *dataDir
+		runCtx := context.Background()
 		var nodeConfig *node.NodeConfigFile
+		setFlags := map[string]bool{}
+		fs.Visit(func(f *flag.Flag) { setFlags[f.Name] = true })
 		if *config != "" {
 			configPath, err := filepath.Abs(*config)
 			if err != nil {
 				fmt.Fprintln(os.Stderr, err.Error())
 				return 1
 			}
+			if configPath, err = resolveWindowsInstallConfig(configPath); err != nil {
+				fmt.Fprintln(os.Stderr, err.Error())
+				return 1
+			}
 			configDataDir := filepath.Dir(configPath)
-			cfg, err := node.ReadNodeConfig(*config)
+			// 任务模式在读取配置之前接管 stdout/stderr：坏配置也进任务日志。
+			if *taskRun {
+				ctx, err := startTaskRunFn(configDataDir)
+				if err != nil {
+					fmt.Fprintln(os.Stderr, err.Error())
+					return 1
+				}
+				runCtx = ctx
+			}
+			// 准入：字节 0 先于读配置/封存/网络。不显式 release，包级引用防 GC，
+			// 内核在进程 rundown 时释放。任务模式取锁后同步复查父句柄。
+			if nodeLockAdmissionEnabled {
+				if err := holdNodeAdmissionLock(configDataDir); err != nil {
+					fmt.Fprintln(os.Stderr, admissionDenial(err).Error())
+					return 1
+				}
+				if *taskRun {
+					if err := recheckTaskParentAfterLock(); err != nil {
+						fmt.Fprintln(os.Stderr, err.Error())
+						return 1
+					}
+				}
+			}
+			// R4-1：Windows 准入锁与启动身份都用解析后的 configPath，读配置必须同源；
+			// 非 Windows 保留原 *config 读盘语义（避免 filepath.Abs 提前抹掉 link/..）。
+			readConfigPath := *config
+			if nodeLockAdmissionEnabled {
+				readConfigPath = configPath
+			}
+			cfg, err := node.ReadNodeConfig(readConfigPath)
 			if err != nil {
 				fmt.Fprintln(os.Stderr, err.Error())
 				return 1
 			}
+			if nodeLockAdmissionEnabled {
+				if err := checkTokenSeal(cfg); err != nil {
+					fmt.Fprintln(os.Stderr, err.Error())
+					return 1
+				}
+			}
+			nodeDataDir = configDataDir
 			nodeConfig = cfg
-			setFlags := map[string]bool{}
-			fs.Visit(func(f *flag.Flag) { setFlags[f.Name] = true })
 			if setFlags["data-dir"] && filepath.Clean(*dataDir) != filepath.Clean(configDataDir) {
 				fmt.Fprintf(os.Stderr, "--data-dir %q conflicts with --config data directory %q; pass only one, or make them equal\n", *dataDir, configDataDir)
 				return 1
 			}
-			nodeDataDir = configDataDir
 			cfgGateway, cfgPin, cfgDevice, cfgToken, cfgDesktopBin, cfgAllowExec, mergeErr := node.MergeNodeConfig(cfg, node.NodeRunFlags{
 				Gateway: *gw, GatewayPin: *gatewayPin, Device: *device, Token: *token, DesktopBin: *desktopBinFlag,
 				AllowExec: *allowExecFlag, Set: setFlags,
@@ -360,6 +470,25 @@ func runNode(args []string) int {
 			gatewayURL, pin, deviceName, nodeToken, desktopBin, allowExec = cfgGateway, cfgPin, cfgDevice, cfgToken, cfgDesktopBin, cfgAllowExec
 			if slices.Contains(cfg.Resources, "echo") {
 				withEcho = true
+			}
+		} else if nodeLockAdmissionEnabled && setFlags["data-dir"] {
+			abs, err := filepath.Abs(*dataDir)
+			if err != nil {
+				fmt.Fprintln(os.Stderr, err.Error())
+				return 1
+			}
+			nodeDataDir = abs
+			if nodeDataDir, err = resolveWindowsInstallDir(nodeDataDir); err != nil {
+				fmt.Fprintln(os.Stderr, err.Error())
+				return 1
+			}
+			if err := holdNodeAdmissionLock(nodeDataDir); err != nil {
+				fmt.Fprintln(os.Stderr, admissionDenial(err).Error())
+				return 1
+			}
+			if err := checkDataDirSeal(nodeDataDir); err != nil {
+				fmt.Fprintln(os.Stderr, err.Error())
+				return 1
 			}
 		}
 		if nodeToken == "" {
@@ -384,9 +513,15 @@ func runNode(args []string) int {
 			fmt.Fprintln(os.Stderr, err.Error())
 			return 1
 		}
-		if err := n.Run(context.Background()); err != nil {
-			fmt.Fprintln(os.Stderr, err.Error())
-			return 1
+		if err := n.Run(runCtx); err != nil {
+			code, fail := 1, err
+			if *taskRun {
+				code, fail = taskRunExitCode(runCtx, err)
+			}
+			if code != 0 {
+				fmt.Fprintln(os.Stderr, fail.Error())
+				return code
+			}
 		}
 		return 0
 	case "doctor":

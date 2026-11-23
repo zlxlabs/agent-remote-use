@@ -186,7 +186,12 @@ func (n *Node) Run(ctx context.Context) (runErr error) {
 	if err := n.startAdapters(); err != nil {
 		return err
 	}
-	defer func() { runErr = errors.Join(runErr, n.closeAdapters()) }()
+	defer func() {
+		// 仅清理真失败才 Join：纯 Canceled 保持原值供 CLI 精确比较（#303）。
+		if closeErr := n.closeAdapters(); closeErr != nil {
+			runErr = errors.Join(runErr, closeErr)
+		}
+	}()
 	// Mac 授权纯观察可在启动时开始；请求与设置页推迟到首次 hello_ok。
 	n.maybeStartPermissionGuide(ctx)
 	for {
