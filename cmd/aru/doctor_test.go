@@ -173,73 +173,7 @@ func TestDoctorGatewayServiceCheckArgvPerPlatform(t *testing.T) {
 		writeDoctorControlFixture(t, configDir)
 		deps := newDoctorDeps()
 		deps.goos = "windows"
-		rep, err := runDoctorReport(deps, doctorOptions{})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if rep.Checks[0].Status != "warn" {
-			t.Fatalf("check=%+v, want warn", rep.Checks[0])
-		}
-	})
-}
-
-func TestDoctorNodeServiceCheckArgvPerPlatform(t *testing.T) {
-	cases := []struct {
-		goos    string
-		wantArg []string
-		want    string
-	}{
-		{"darwin", []string{"launchctl", "print", "gui/501/" + doctorNodeServiceLabel}, "ok"},
-		{"linux", []string{"systemctl", "--user", "is-active", doctorNodeServiceUnit}, "ok"},
-		{"windows", []string{"powershell", "-NoProfile", "-NonInteractive", "-Command",
-			"(Get-ScheduledTask -TaskName '" + doctorNodeWindowsTask + "').State"}, "ok"},
-	}
-	for _, tc := range cases {
-		t.Run(tc.goos, func(t *testing.T) {
-			_, _, dataDir := doctorTestEnv(t)
-			writeDoctorNodeFixture(t, dataDir)
-			probeCall := 0
-			var runner *fakeDoctorSeqRunner
-			if tc.goos == "windows" {
-				// doctor 先经 schtasks /Query /XML 定位 node.json：查询失败按
-				// 未安装处理（回落默认目录），随后才探测任务状态；探测在第 2 次调用。
-				runner = &fakeDoctorSeqRunner{
-					errs: []error{errors.New("ERROR: The specified task does not exist")},
-					outs: [][]byte{nil, []byte("Running\n")},
-				}
-				probeCall = 1
-			} else {
-				runner = &fakeDoctorSeqRunner{outs: [][]byte{[]byte("Running\n")}}
-			}
-			deps := newDoctorDeps()
-			deps.goos = tc.goos
-			deps.run = runner
-			deps.uid = func() (string, error) { return "501", nil }
-			deps.gatewayReach = func(string, string) error { return nil }
-			rep, err := runDoctorReport(deps, doctorOptions{})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if !equalStrings(runner.calls[probeCall], tc.wantArg) {
-				t.Fatalf("argv=%v, want %v", runner.calls[probeCall], tc.wantArg)
-			}
-			if rep.Checks[0].Name != "node-service" || rep.Checks[0].Status != tc.want {
-				t.Fatalf("check=%+v", rep.Checks[0])
-			}
-		})
-	}
-	// 计划任务存在但没在 Running（Ready）：记 warn，不把 XML 细节当判据。
-	t.Run("windows ready not running", func(t *testing.T) {
-		_, _, dataDir := doctorTestEnv(t)
-		writeDoctorNodeFixture(t, dataDir)
-		runner := &fakeDoctorSeqRunner{
-			errs: []error{errors.New("ERROR: The specified task does not exist")},
-			outs: [][]byte{nil, []byte("Ready\n")},
-		}
-		deps := newDoctorDeps()
-		deps.goos = "windows"
-		deps.run = runner
-		deps.gatewayReach = func(string, string) error { return nil }
+		deps.run = &fakeDoctorSeqRunner{errs: doctorWindowsTaskAbsentSeq(t)}
 		rep, err := runDoctorReport(deps, doctorOptions{})
 		if err != nil {
 			t.Fatal(err)

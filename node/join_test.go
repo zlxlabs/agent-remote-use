@@ -376,13 +376,20 @@ func TestJoinPathPolicyBeforeRedeem(t *testing.T) {
 			})
 			var out strings.Builder
 			dataDir := t.TempDir()
-			result, err := Join(JoinOptions{
+			opts := JoinOptions{
 				Addrs: []string{urlStr}, Pin: pin, PairingID: "p-path-policy", Secret: "secret",
 				DeviceName: "path-policy", Offered: []string{"echo"}, DataDir: dataDir,
 				Platform: tc.platform, EnvPathSet: tc.explicit, Out: &out, NoService: true,
 				PollInterval: time.Millisecond, PollDeadline: time.Second,
 				SelfCheckDeps: &joinSelfCheckDeps{goos: "linux", goarch: "amd64"},
-			})
+			}
+			if tc.platform == "windows" {
+				opts.Runner = &windowsXMLRunner{}
+				opts.LockAcquire = func(string, time.Time) (func() error, error) {
+					return func() error { return nil }, nil
+				}
+			}
+			result, err := Join(opts)
 			if tc.wantError {
 				if err == nil || !strings.HasPrefix(err.Error(), "node-env-path-invalid") {
 					t.Fatalf("Join error = %v, want node-env-path-invalid", err)

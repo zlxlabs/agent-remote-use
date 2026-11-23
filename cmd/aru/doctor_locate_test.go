@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -12,7 +13,7 @@ import (
 )
 
 // fakeDoctorSeqRunner 按调用序应答：windows 的 doctor 先经 schtasks
-// /Query /XML 读任务定义（定位 node.json），再探测服务状态，两次调用返回
+// /Query /XML /HRESULT 读任务定义（定位 node.json），再探测服务状态，两次调用返回
 // 不同输出；argv 全量记录供断言。
 type fakeDoctorSeqRunner struct {
 	calls [][]string
@@ -21,6 +22,10 @@ type fakeDoctorSeqRunner struct {
 }
 
 func (f *fakeDoctorSeqRunner) Run(name string, args ...string) ([]byte, error) {
+	if name == "schtasks" && len(args) > 0 && args[0] == "/Query" &&
+		(len(args) != 5 || args[3] != "/XML" || args[4] != "/HRESULT") {
+		return nil, fmt.Errorf("unexpected schtasks query argv %v; want /Query /TN <task> /XML /HRESULT", args)
+	}
 	i := len(f.calls)
 	f.calls = append(f.calls, append([]string{name}, args...))
 	if i < len(f.errs) && f.errs[i] != nil {
@@ -139,6 +144,19 @@ func TestDoctorNodeConfigResolutionPriority(t *testing.T) {
 		customPath := writeDoctorNodeConfigAt(t, filepath.Join(t.TempDir(), "aru node custom"), customPin)
 		writeDoctorNodeDefinition(t, "darwin", home, customPath, filepath.Dir(customPath))
 		explicitPath := writeDoctorNodeConfigAt(t, filepath.Join(t.TempDir(), "explicit node"), defaultPin)
+		cwd, err := os.Getwd()
+		if err != nil {
+			t.Fatal(err)
+		}
+		relativePath, err := filepath.Rel(cwd, explicitPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resolvedPath, err := doctorLocateNodeConfig(doctorDeps{goos: "darwin"}, relativePath)
+		absolutePath, absErr := filepath.Abs(relativePath)
+		if err != nil || absErr != nil || resolvedPath != absolutePath {
+			t.Fatalf("relative doctor config=%q err=%v, want %q (abs err %v)", resolvedPath, err, absolutePath, absErr)
+		}
 		record, hook := newReachRecorder()
 		deps := newNodeDeps("darwin", idleRunner)
 		deps.gatewayReach = hook
@@ -218,4 +236,172 @@ func TestDoctorNodeConfigResolutionPriority(t *testing.T) {
 			t.Fatalf("err=%v, want unreadable error naming %q", err, missing)
 		}
 	})
+}
+
+func TestDoctorNodeServiceCheckArgvPerPlatform(t *testing.T) {
+	cases := []struct {
+		goos    string
+		wantArg []string
+		want    string
+	}{
+		{"darwin", []string{"launchctl", "print", "gui/501/" + doctorNodeServiceLabel}, "ok"},
+		{"linux", []string{"systemctl", "--user", "is-active", doctorNodeServiceUnit}, "ok"},
+		{"windows", nil, "warn"}, // 任务缺席只在共享 HRESULT 查询确认后记 warn
+	}
+	for _, tc := range cases {
+		t.Run(tc.goos, func(t *testing.T) {
+			_, _, dataDir := doctorTestEnv(t)
+			writeDoctorNodeFixture(t, dataDir)
+			var runner *fakeDoctorSeqRunner
+			if tc.goos == "windows" {
+				// locator 与 runNodeChecks 各自通过 legacy/派生 HRESULT 查询确认 absent；
+				// absent 时不得再用 PowerShell 把故障伪装成服务状态。
+				runner = &fakeDoctorSeqRunner{errs: doctorWindowsTaskAbsentSeq(t)}
+			} else {
+				runner = &fakeDoctorSeqRunner{outs: [][]byte{[]byte("Running\n")}}
+			}
+			deps := newDoctorDeps()
+			deps.goos = tc.goos
+			deps.run = runner
+			deps.uid = func() (string, error) { return "501", nil }
+			deps.gatewayReach = func(string, string) error { return nil }
+			rep, err := runDoctorReport(deps, doctorOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.goos == "windows" {
+				if len(runner.calls) != 4 {
+					t.Fatalf("calls=%v, want four HRESULT task queries and no PowerShell", runner.calls)
+				}
+			} else if !equalStrings(runner.calls[0], tc.wantArg) {
+				t.Fatalf("argv=%v, want %v", runner.calls[0], tc.wantArg)
+			}
+			if rep.Checks[0].Name != "node-service" || rep.Checks[0].Status != tc.want {
+				t.Fatalf("check=%+v", rep.Checks[0])
+			}
+		})
+	}
+	// 任务缺席由 HRESULT 确认后记 warn，不查询 PowerShell 状态。
+	t.Run("windows absent task warns", func(t *testing.T) {
+		_, _, dataDir := doctorTestEnv(t)
+		writeDoctorNodeFixture(t, dataDir)
+		runner := &fakeDoctorSeqRunner{errs: doctorWindowsTaskAbsentSeq(t)}
+		deps := newDoctorDeps()
+		deps.goos = "windows"
+		deps.run = runner
+		deps.gatewayReach = func(string, string) error { return nil }
+		rep, err := runDoctorReport(deps, doctorOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rep.Checks[0].Status != "warn" {
+			t.Fatalf("check=%+v, want warn", rep.Checks[0])
+		}
+	})
+}
+
+type doctorTaskQueryExitError struct {
+	code int
+	text string
+}
+
+func (e doctorTaskQueryExitError) Error() string { return e.text }
+func (e doctorTaskQueryExitError) ExitCode() int { return e.code }
+
+func doctorTaskExitError(name string, hresult uint32, message string) error {
+	argv := strings.Join([]string{"schtasks", "/Query", "/TN", name, "/XML", "/HRESULT"}, " ")
+	return fmt.Errorf("%s: %w\n%s", argv,
+		doctorTaskQueryExitError{code: int(int32(hresult)), text: message}, message)
+}
+
+func doctorTaskAbsentError(name string) error {
+	return doctorTaskExitError(name, 0x80070002, "ERROR: task "+name+" does not exist")
+}
+
+func TestDoctorWindowsTaskStateRequiresOwnedTaskAndKnownState(t *testing.T) {
+	configPath := `C:\Users\alice\AppData\Local\aru\node\node.json`
+	taskName, err := node.WindowsNodeTaskName(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	definition, err := node.WindowsTaskXML(node.ServiceSpec{
+		ArUPath: `C:\Program Files\aru\aru.exe`, ConfigPath: configPath,
+		DataDir: `C:\Users\alice\AppData\Local\aru\node`, User: `ARUNET\alice`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	denied := doctorTaskExitError(taskName, 0x80070005, "access denied")
+	cases := []struct {
+		name        string
+		errs        []error
+		outs        [][]byte
+		wantStatus  string
+		wantErrPart string
+		wantCalls   int
+	}{
+		{name: "ready", outs: [][]byte{definition, []byte("Ready\n")}, wantStatus: "ok", wantCalls: 2},
+		{name: "running", outs: [][]byte{definition, []byte("Running\n")}, wantStatus: "ok", wantCalls: 2},
+		{name: "disabled", outs: [][]byte{definition, []byte("Disabled\n")}, wantStatus: "warn", wantCalls: 2},
+		{name: "empty state", outs: [][]byte{definition, nil}, wantStatus: "fail", wantErrPart: "doctor-task-state-query", wantCalls: 2},
+		{name: "unknown state", outs: [][]byte{definition, []byte("Queued\n")}, wantStatus: "fail", wantErrPart: "doctor-task-state-query", wantCalls: 2},
+		{name: "PowerShell launch error", errs: []error{nil, errors.New("powershell executable unavailable")}, outs: [][]byte{definition}, wantStatus: "fail", wantErrPart: "doctor-task-state-query", wantCalls: 2},
+		{name: "PowerShell access denied", errs: []error{nil, errors.New("Access is denied")}, outs: [][]byte{definition}, wantStatus: "fail", wantErrPart: "doctor-task-state-query", wantCalls: 2},
+		{name: "absent 02", errs: []error{doctorTaskAbsentError(taskName)}, wantStatus: "warn", wantCalls: 1},
+		{name: "absent 03", errs: []error{doctorTaskExitError(taskName, 0x80070003, "path missing")}, wantStatus: "warn", wantCalls: 1},
+		{name: "denied 05", errs: []error{denied}, wantStatus: "fail", wantCalls: 1},
+		{name: "query startup failure without exit code", errs: []error{errors.New("schtasks executable unavailable")}, wantStatus: "fail", wantCalls: 1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			runner := &fakeDoctorSeqRunner{errs: tc.errs, outs: tc.outs}
+			check := doctorServiceCheck(doctorDeps{goos: "windows", run: runner}, "node-service",
+				doctorServiceNames{windowsConfigPath: configPath}, "aru join", "not loaded")
+			if check.Status != tc.wantStatus {
+				t.Fatalf("check=%+v, want status %q", check, tc.wantStatus)
+			}
+			if tc.wantErrPart != "" && !strings.Contains(check.Detail, tc.wantErrPart) {
+				t.Fatalf("check detail=%q, want %q", check.Detail, tc.wantErrPart)
+			}
+			if len(runner.calls) != tc.wantCalls {
+				t.Fatalf("calls=%v, want %d calls", runner.calls, tc.wantCalls)
+			}
+			if tc.wantCalls == 2 {
+				wantPowerShell := []string{"powershell", "-NoProfile", "-NonInteractive", "-Command",
+					"(Get-ScheduledTask -TaskName '" + taskName + "').State"}
+				if !equalStrings(runner.calls[1], wantPowerShell) {
+					t.Fatalf("state query argv=%v, want %v", runner.calls[1], wantPowerShell)
+				}
+			}
+			if tc.wantCalls == 1 && runner.calls[0][0] != "schtasks" {
+				t.Fatalf("calls=%v, want stop after task query", runner.calls)
+			}
+		})
+	}
+}
+
+// doctorWindowsTaskAbsentSeq 为 locator 的 legacy/派生查询和 runNodeChecks 的
+// legacy/归属查询提供真实 absent HRESULT 形状的输入。
+func doctorWindowsTaskAbsentSeq(t *testing.T) []error {
+	t.Helper()
+	derived := doctorWindowsDerivedTaskName(t)
+	return []error{
+		doctorTaskAbsentError("aru-node"), doctorTaskAbsentError(derived),
+		doctorTaskAbsentError("aru-node"), doctorTaskAbsentError(derived),
+	}
+}
+
+// doctorWindowsDerivedTaskName 返回默认数据目录 node.json 派生的任务名：
+// doctor 无显式 --config 时按它查询，服务状态探测也用同一名字。
+func doctorWindowsDerivedTaskName(t *testing.T) string {
+	t.Helper()
+	defaultDir, err := node.DefaultNodeDataDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	taskName, err := node.WindowsNodeTaskName(filepath.Join(defaultDir, node.NodeConfigFilename))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return taskName
 }
