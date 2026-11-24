@@ -254,7 +254,11 @@ func (n *Node) uploadArtifact(env *callEnv, path string) (string, error) {
 	q.Set("lease", env.LeaseID)
 	q.Set("resource", env.Resource)
 	q.Set("name", name)
-	ctx, cancel := context.WithTimeout(context.Background(), n.fetchTimeout)
+	parent := env.ctx
+	if parent == nil {
+		parent = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(parent, n.fetchTimeout)
 	defer cancel()
 	h := sha256.New()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, n.gatewayAPI("/v1/node/files?"+q.Encode()), io.TeeReader(f, h))

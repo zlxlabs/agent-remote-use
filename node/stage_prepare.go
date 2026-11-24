@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
@@ -95,10 +96,13 @@ func (prepareStage) run(env *callEnv) error {
 			return proto.NewError(proto.INVALID_FILE_REF, "output field "+field+" is filled by node")
 		}
 		if outDir == "" {
+			if env.DispatchID == "" || strings.ContainsAny(env.DispatchID, `/\`) {
+				return proto.NewError(proto.BAD_REQUEST, "dispatch_id required and must not contain path separators")
+			}
 			if env.n.cfg.DataDir == "" {
 				return proto.NewError(proto.BAD_REQUEST, "node data-dir required for file calls")
 			}
-			outDir = filepath.Join(env.n.leaseDir(env.LeaseID), "out")
+			outDir = filepath.Join(env.n.leaseDir(env.LeaseID), "out", env.DispatchID)
 			if err := os.MkdirAll(outDir, 0o700); err != nil {
 				return proto.NewError(proto.INTERNAL, "out dir: "+err.Error())
 			}

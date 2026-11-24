@@ -54,7 +54,7 @@ func TestEgoRunScriptTraversesNodePipelineWithoutSessionInjection(t *testing.T) 
 	t.Setenv("EGO_CLI_STDIN", paths["stdin"])
 	t.Setenv("EGO_READY_MARKER", filepath.Join(dir, "ready.marker"))
 	t.Setenv("EGO_FAKE_PROFILE_DIR", filepath.Join(dir, ego.ProfilesDir, "work"))
-	outputPath := filepath.Join(dir, "leases", "L1", "out", "output")
+	outputPath := filepath.Join(dir, "leases", "L1", "out", "dispatch-ego", "output")
 	t.Setenv("EGO_FAKE_OUTPUT_PATH", outputPath)
 	t.Setenv("EGO_CLI_MODE", "")
 	if err := os.MkdirAll(filepath.Join(dir, ego.TemplateDir), 0o700); err != nil {

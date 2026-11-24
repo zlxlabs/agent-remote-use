@@ -19,10 +19,11 @@ var Declaration = proto.AdapterDecl{
 		}, []string{"argv"}, false),
 		// argv 是输入数组：aru-file: 占位符由节点换成绝对路径（含 argv[0]），
 		// 其他元素原样传递，不做字面路径拒绝（无法区分路径和普通参数，设计）。
-		// 溢出字段是输出：stdout/stderr 超 StreamCap 的部分由节点写到租约目录
-		// 并在结果里给出路径，finish 阶段回传网关换成文件 ID。
+		// 溢出字段是输出：stdout/stderr 超 StreamCap 的尾部由节点写到租约目录
+		// 并在结果里给出路径；完整原始字节另落入 stdout_file/stderr_file。
+		// finish 阶段回传网关换成文件 ID。保留 overflow 字段名向后兼容。
 		FileFields: proto.FileFieldDecl{
-			Output: []string{"stdout_overflow", "stderr_overflow"},
+			Output: []string{"stdout_overflow", "stderr_overflow", "stdout_file", "stderr_file"},
 		},
 		// argv / timeout_seconds 是排障定位字段；secrets 由网关按 map 逐值 HMAC。
 		AuditPlainFields: []string{"argv", "timeout_seconds"},
@@ -57,8 +58,10 @@ type Internal struct {
 	DispatchID string `json:"dispatch_id"`
 }
 
-// Result 是 exec 动作的结果结构。stdout/stderr 是前 StreamCap 字节；
-// 超出部分写溢出文件，路径进 Overflow 字段（finish 阶段回传换文件 ID）。
+// Result 是 exec 动作的结果结构。合法 UTF-8 且未超 StreamCap 时 stdout/stderr
+// 内联；超限时内联截断到完整 rune 边界，完整原始字节落入 *File 字段。
+// 含非法 UTF-8 时内联置空、Encoding 为 binary，完整字节仍走 *File。
+// Overflow 仍是超 StreamCap 的尾部（向后兼容）；finish 阶段回传换文件 ID。
 type Result struct {
 	ExitCode int    `json:"exit_code"`
 	Signal   string `json:"signal,omitempty"`
@@ -67,9 +70,15 @@ type Result struct {
 	// 总字节数：验证者可核对溢出文件与内联部分是否拼出完整输出。
 	StdoutBytes int64 `json:"stdout_bytes,omitempty"`
 	StderrBytes int64 `json:"stderr_bytes,omitempty"`
-	// 溢出文件绝对路径；未溢出时为空。
+	// 溢出文件绝对路径；未溢出时为空。内容是超 StreamCap 的尾部。
 	StdoutOverflow string `json:"stdout_overflow,omitempty"`
 	StderrOverflow string `json:"stderr_overflow,omitempty"`
+	// 完整原始字节文件；超 StreamCap 或非 UTF-8 时非空。
+	StdoutFile string `json:"stdout_file,omitempty"`
+	StderrFile string `json:"stderr_file,omitempty"`
+	// utf-8 或 binary。非 UTF-8 时对应内联字段为空，绝不含 U+FFFD。
+	StdoutEncoding string `json:"stdout_encoding,omitempty"`
+	StderrEncoding string `json:"stderr_encoding,omitempty"`
 	// Timeout=true 表示进程因超时被终止；Canceled=true 表示因 call cancel
 	// 被终止；两者都为 false 时进程自行退出。
 	Timeout  bool `json:"timeout,omitempty"`

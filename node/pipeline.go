@@ -1,6 +1,10 @@
 package node
 
-import "github.com/zlxlabs/agent-remote-use/proto"
+import (
+	"context"
+
+	"github.com/zlxlabs/agent-remote-use/proto"
+)
 
 // CallContext contains node-trusted values that must never be taken from caller parameters.
 type CallContext struct {
@@ -59,6 +63,7 @@ type callEnv struct {
 	Tool       string
 	Params     []byte
 	Result     []byte
+	ctx        context.Context // 调用级取消；uploadArtifact 派生请求上下文
 	n          *Node
 }
 
@@ -81,6 +86,8 @@ func defaultPipeline() *pipeline {
 }
 
 func (p *pipeline) run(env *callEnv) error {
+	// 在途登记覆盖 finish 上传：回收等 done 关闭后才删租约目录。
+	defer env.n.finishInflight(env.DispatchID)
 	for _, s := range p.stages {
 		proto.Log(env.CallID, env.LeaseID, env.Device, "stage "+s.name())
 		if err := s.run(env); err != nil {
