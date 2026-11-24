@@ -508,10 +508,10 @@ func (n *Node) runReclaim(msg proto.WSMessage, reply func(proto.WSMessage) error
 			}
 		}
 	}
-	if msg.Reason == proto.ReclaimWebBridgeLost {
+	if msg.Reason == proto.ReclaimResourceLost || msg.Reason == proto.ReclaimWebBridgeLost {
 		status = proto.ReclaimQuarantine
 		if errMsg == "" {
-			errMsg = "WebBridge daemon loss invalidated the active session"
+			errMsg = "active session lost for resource"
 		}
 		acc.failAll(proto.ReclaimStepAdapterCleanup, errMsg)
 	}

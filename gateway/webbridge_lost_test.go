@@ -8,11 +8,11 @@ import (
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
 
-// reliability-desktop-lease-dropped-on-daemon-loss（设计核对）：WebBridge
-// 守护进程丢失时，设计是租约判丢失、该 profile 资源 quarantined、兄弟资源
-// 不受影响。混合租约丢 profile：只有 browser 资源行被释放并隔离，桌面资源
-// 继续持有、租约仍可用（反例 24、互斥规则）。
-// 改坏 handleWebBridgeLost 的资源释放范围（整租约判死）会红。
+// reliability-desktop-lease-dropped-on-daemon-loss（设计核对）：活跃会话
+// 丢失时，设计是租约判丢失、该资源 quarantined、兄弟资源不受影响。混合租
+// 约丢 browser profile：只有 browser 资源行被释放并隔离，桌面资源继续持有、
+// 租约仍可用（反例 24、互斥规则）。
+// 改坏 handleResourceLost 的资源释放范围（整租约判死）会红。
 func TestWebBridgeDaemonLossKeepsSiblings(t *testing.T) {
 	h := startGateway(t)
 	h.addDevice(t, "mac1")
@@ -21,7 +21,7 @@ func TestWebBridgeDaemonLossKeepsSiblings(t *testing.T) {
 	l := h.insertLeaseForToken(t, agent, "mac1", "desktop:agent-desktop", "browser:webbridge:work")
 
 	// 守护进程丢失事件：只对 browser:webbridge:work。
-	h.g.handleWebBridgeLost("mac1", proto.WSMessage{
+	h.g.handleResourceLost("mac1", proto.WSMessage{
 		Type:     proto.WSResourceLost,
 		Device:   "mac1",
 		LeaseID:  l.ID,
@@ -43,7 +43,8 @@ func TestWebBridgeDaemonLossKeepsSiblings(t *testing.T) {
 		t.Fatal("desktop resource must stay held after the browser profile loss")
 	}
 
-	// 节点按 webbridge_lost 回报 quarantined：browser 资源隔离，桌面不受影响。
+	// 节点按旧原因 webbridge_lost 回报 quarantined（旧节点兼容）：browser
+	// 资源隔离，桌面不受影响。
 	seedReclaimID(t, h, "mac1", "rcl_wb", "browser:webbridge:work")
 	h.g.applyReclaimResult(proto.WSMessage{
 		Type:      proto.WSReclaimResult,
@@ -86,14 +87,14 @@ func TestWebBridgeDaemonLossSiblingProfileAcquirable(t *testing.T) {
 	h.declareResources(t, "mac1", "browser:webbridge:work", "browser:webbridge:personal")
 	a := h.createAgent(t, "mac1:browser:webbridge:work", "mac1:browser:webbridge:personal")
 	l := h.insertLeaseForToken(t, a, "mac1", "browser:webbridge:work")
-	h.g.handleWebBridgeLost("mac1", proto.WSMessage{
-		Type: proto.WSResourceLost, Device: "mac1", LeaseID: leaseRawID(l.ID),
+	h.g.handleResourceLost("mac1", proto.WSMessage{
+		Type: proto.WSResourceLost, Device: "mac1", LeaseID: leaseRawID(l.ID), Resource: "browser:webbridge:work",
 	})
-	seedReclaimID(t, h, "mac1", "rcl_wb", "browser:webbridge:work")
+	seedReclaimID(t, h, "mac1", "rcl_wb2", "browser:webbridge:work")
 	h.g.applyReclaimResult(proto.WSMessage{
-		Type: proto.WSReclaimResult, Op: proto.ReclaimWebBridgeLost, LeaseID: leaseRawID(l.ID),
+		Type: proto.WSReclaimResult, Op: proto.ReclaimResourceLost, LeaseID: leaseRawID(l.ID),
 		Device: "mac1", Resources: []string{"browser:webbridge:work"}, Status: proto.ReclaimQuarantine,
-		ReclaimID: "rcl_wb",
+		ReclaimID: "rcl_wb2",
 	})
 	b := h.createAgent(t, "mac1:browser:webbridge:personal")
 	acquireBody(t, h, b, map[string]any{"device": "mac1", "resource": "browser:webbridge:personal"}, http.StatusOK)
@@ -107,7 +108,7 @@ func TestWebBridgeDaemonLossLastResourceQuarantines(t *testing.T) {
 	agent := h.createAgent(t, "mac1:browser:webbridge:work")
 	l := h.insertLeaseForToken(t, agent, "mac1", "browser:webbridge:work")
 
-	h.g.handleWebBridgeLost("mac1", proto.WSMessage{
+	h.g.handleResourceLost("mac1", proto.WSMessage{
 		Type:     proto.WSResourceLost,
 		Device:   "mac1",
 		LeaseID:  l.ID,
@@ -117,19 +118,19 @@ func TestWebBridgeDaemonLossLastResourceQuarantines(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if l2.ReleasedAt == nil || l2.ReclaimPendingAt == nil || l2.ReclaimReason != proto.ReclaimWebBridgeLost {
+	if l2.ReleasedAt == nil || l2.ReclaimPendingAt == nil || l2.ReclaimReason != proto.ReclaimResourceLost {
 		t.Fatalf("sole-resource lease must be judged lost with reason %s, released=%v pending=%v reason=%s",
-			proto.ReclaimWebBridgeLost, l2.ReleasedAt, l2.ReclaimPendingAt, l2.ReclaimReason)
+			proto.ReclaimResourceLost, l2.ReleasedAt, l2.ReclaimPendingAt, l2.ReclaimReason)
 	}
-	seedReclaimID(t, h, "mac1", "rcl_wb", "browser:webbridge:work")
+	seedReclaimID(t, h, "mac1", "rcl_wb3", "browser:webbridge:work")
 	h.g.applyReclaimResult(proto.WSMessage{
 		Type:      proto.WSReclaimResult,
-		Op:        proto.ReclaimWebBridgeLost,
+		Op:        proto.ReclaimResourceLost,
 		LeaseID:   l.ID,
 		Device:    "mac1",
 		Resources: nil,
 		Status:    proto.ReclaimQuarantine,
-		ReclaimID: "rcl_wb",
+		ReclaimID: "rcl_wb3",
 	})
 	// 重新探活成功（设备 online）不清隔离：只有 admin clear 能恢复。
 	setOnline(t, h, "mac1")
@@ -141,5 +142,84 @@ func TestWebBridgeDaemonLossLastResourceQuarantines(t *testing.T) {
 		if s.Device == "mac1" && s.Resource == "browser:webbridge:work" && s.State != lease.StateQuarantined {
 			t.Fatalf("re-probe success must not clear the quarantine, got %s", s.State)
 		}
+	}
+}
+
+// 活跃会话丢失不再限浏览器：移动端 ios-sim 独占租约上报 WSResourceLost，
+// 租约判死（reason=resource_lost）、资源隔离、重新申请被拒。
+// 改坏 handleResourceLost 的非浏览器放行（限 IsBrowser）或通用原因写入会红。
+func TestResourceLostMobileResourceQuarantines(t *testing.T) {
+	h := startGateway(t)
+	h.addDevice(t, "ios1")
+	setOnline(t, h, "ios1")
+	agent := h.createAgent(t, "ios1:ios-sim")
+	l := h.insertLeaseForToken(t, agent, "ios1", "ios-sim")
+
+	h.g.handleResourceLost("ios1", proto.WSMessage{
+		Type:     proto.WSResourceLost,
+		Device:   "ios1",
+		LeaseID:  l.ID,
+		Resource: "ios-sim",
+	})
+	l2, err := h.g.getLease(l.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if l2.ReleasedAt == nil || l2.ReclaimPendingAt == nil || l2.ReclaimReason != proto.ReclaimResourceLost {
+		t.Fatalf("mobile resource loss must judge the lease lost with reason %s, released=%v pending=%v reason=%s",
+			proto.ReclaimResourceLost, l2.ReleasedAt, l2.ReclaimPendingAt, l2.ReclaimReason)
+	}
+	seedReclaimID(t, h, "ios1", "rcl_mob", "ios-sim")
+	h.g.applyReclaimResult(proto.WSMessage{
+		Type:      proto.WSReclaimResult,
+		Op:        proto.ReclaimResourceLost,
+		LeaseID:   l.ID,
+		Device:    "ios1",
+		Resources: nil,
+		Status:    proto.ReclaimQuarantine,
+		ReclaimID: "rcl_mob",
+	})
+	states, err := h.g.loadResourceStates()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range states {
+		if s.Device == "ios1" && s.Resource == "ios-sim" && s.State != lease.StateQuarantined {
+			t.Fatalf("lost mobile resource want quarantined, got %s", s.State)
+		}
+	}
+	raw := h.do(t, agent, "POST", "/v1/leases", map[string]any{"holder": "t", "device": "ios1", "resource": "ios-sim"}, http.StatusServiceUnavailable)
+	if code := errCode(t, raw); code != proto.DEVICE_UNAVAILABLE {
+		t.Fatalf("quarantined mobile resource want DEVICE_UNAVAILABLE got %s (%s)", code, raw)
+	}
+}
+
+// 非法上报（资源未被该租约持有 / 空 Resource）被忽略：租约不受影响。
+// 红验不适用：锁定的是拒绝路径不变式，旧（IsBrowser 拒绝）与新（空校验 +
+// heldResource 校验）实现对该输入行为等价，两代实现下均绿。
+func TestResourceLostInvalidEventIgnored(t *testing.T) {
+	h := startGateway(t)
+	h.addDevice(t, "mac1")
+	agent := h.createAgent(t, "mac1:desktop:agent-desktop")
+	l := h.insertLeaseForToken(t, agent, "mac1", "desktop:agent-desktop")
+
+	h.g.handleResourceLost("mac1", proto.WSMessage{
+		Type:     proto.WSResourceLost,
+		Device:   "mac1",
+		LeaseID:  l.ID,
+		Resource: "browser:webbridge:work",
+	})
+	h.g.handleResourceLost("mac1", proto.WSMessage{
+		Type:    proto.WSResourceLost,
+		Device:  "mac1",
+		LeaseID: l.ID,
+	})
+	l2, err := h.g.getLease(l.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if l2.ReleasedAt != nil || l2.ReclaimPendingAt != nil || l2.ReclaimReason != "" {
+		t.Fatalf("invalid resource_lost event must be ignored, released=%v pending=%v reason=%s",
+			l2.ReleasedAt, l2.ReclaimPendingAt, l2.ReclaimReason)
 	}
 }
