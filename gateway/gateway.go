@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -392,27 +393,62 @@ func (g *Gateway) declarationFor(device, resource string) (proto.AdapterDecl, bo
 }
 
 func (g *Gateway) validateResourceAdapters(resourceAdapters map[string]string) error {
-	for resource, adapterName := range resourceAdapters {
-		foundName := false
-		matched := false
-		for _, decl := range g.decls {
-			if decl.Name != adapterName {
-				continue
-			}
-			foundName = true
-			if declarationResourceMatches(decl.Resource, resource) {
-				matched = true
-				break
-			}
-		}
-		if !foundName {
-			return fmt.Errorf("unknown adapter %q", adapterName)
-		}
-		if !matched {
-			return fmt.Errorf("resource %q does not match adapter %q", resource, adapterName)
-		}
+	if _, rejected := g.filterResourceAdapters(resourceAdapters, nil); len(rejected) > 0 {
+		return fmt.Errorf("%s", rejected[0].Reason)
 	}
 	return nil
+}
+
+// filterResourceAdapters 逐资源校验节点 hello 上报的资源适配器与声明摘要，
+// 返回可参与授予的映射与被拒资源的原因。单个资源被拒只影响该资源：未知
+// 适配器、资源不匹配或摘要漂移的资源不进入 accepted（无法被授予），由调用
+// 方写 tool_unavailable 原因并打 resource_adapter_rejected 日志；旧节点未
+// 上报摘要（键缺失或空值）时只做名称与资源模式校验，不因缺摘要拒绝。
+func (g *Gateway) filterResourceAdapters(resourceAdapters, adapterDigests map[string]string) (map[string]string, []proto.ResourceReadiness) {
+	resources := make([]string, 0, len(resourceAdapters))
+	for resource := range resourceAdapters {
+		resources = append(resources, resource)
+	}
+	sort.Strings(resources)
+	accepted := make(map[string]string, len(resourceAdapters))
+	var rejected []proto.ResourceReadiness
+	for _, resource := range resources {
+		decl, reason := g.declMismatchReason(resourceAdapters[resource], resource)
+		if reason == "" && adapterDigests[resource] != "" {
+			// 比对前把内置声明的 Resource 实例化为实际资源名：profile 化适配器
+			// （webbridge/ego/agentdevice）的节点侧 Decl() 上报的就是实例名，
+			// 而内置声明是模式形；资源与模式的匹配已由 declMismatchReason 单独
+			// 校验，摘要核对的是其余字段是否漂移。
+			decl.Resource = resource
+			if adapterDigests[resource] != proto.DeclDigest(decl) {
+				reason = fmt.Sprintf("adapter declaration digest mismatch for resource %q adapter %q", resource, resourceAdapters[resource])
+			}
+		}
+		if reason != "" {
+			rejected = append(rejected, proto.ResourceReadiness{Resource: resource, Ready: false, Reason: reason})
+			continue
+		}
+		accepted[resource] = resourceAdapters[resource]
+	}
+	return accepted, rejected
+}
+
+// declMismatchReason 查找与 adapterName+resource 匹配的内置声明；未命中返回原因。
+func (g *Gateway) declMismatchReason(adapterName, resource string) (proto.AdapterDecl, string) {
+	foundName := false
+	for _, decl := range g.decls {
+		if decl.Name != adapterName {
+			continue
+		}
+		foundName = true
+		if declarationResourceMatches(decl.Resource, resource) {
+			return decl, ""
+		}
+	}
+	if !foundName {
+		return proto.AdapterDecl{}, fmt.Sprintf("unknown adapter %q", adapterName)
+	}
+	return proto.AdapterDecl{}, fmt.Sprintf("resource %q does not match adapter %q", resource, adapterName)
 }
 
 func (g *Gateway) knownAction(device, resource, tool string) bool {

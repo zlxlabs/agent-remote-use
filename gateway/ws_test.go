@@ -5,11 +5,15 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/coder/websocket"
 	"github.com/zlxlabs/agent-remote-use/adapter/echo"
+	echodecl "github.com/zlxlabs/agent-remote-use/adapter/echo/decl"
+	execdecl "github.com/zlxlabs/agent-remote-use/adapter/exec/decl"
+	"github.com/zlxlabs/agent-remote-use/lease"
 	"github.com/zlxlabs/agent-remote-use/node"
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
@@ -49,37 +53,171 @@ func TestProtocolVersionMismatch(t *testing.T) {
 	waitStatus(t, h, h.admin, "mac1", proto.DeviceVersionMismatch)
 }
 
-func TestWSHelloRejectsUnknownOrMismatchedResourceAdapter(t *testing.T) {
-	for _, mapping := range []map[string]string{
-		{"browser:webbridge:work": "missing"}, {"desktop:agent-desktop": "webbridge"},
+// dialHello 用假节点令牌连接网关并完成 hello 握手，返回网关首条响应
+// （hello_ok 或 hello_reject）。hello 经真实 JSON 序列化边界发送，可携带
+// AdapterDigests（新节点）或省略该字段（旧节点）。
+func dialHello(t *testing.T, h *harness, token string, hello proto.WSMessage) proto.WSMessage {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	t.Cleanup(cancel)
+	header := http.Header{"Authorization": []string{"Bearer " + token}}
+	conn, _, err := websocket.Dial(ctx, "ws://"+h.url[len("http://"):]+"/v1/node/ws", &websocket.DialOptions{HTTPHeader: header})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close(websocket.StatusNormalClosure, "") })
+	b, err := json.Marshal(hello)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.Write(ctx, websocket.MessageText, b); err != nil {
+		t.Fatal(err)
+	}
+	_, data, err := conn.Read(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reply proto.WSMessage
+	if err := json.Unmarshal(data, &reply); err != nil {
+		t.Fatal(err)
+	}
+	return reply
+}
+
+func resourceStateOf(t *testing.T, h *harness, device, resource string) (string, string) {
+	t.Helper()
+	var state, reason string
+	if err := h.g.db.QueryRow(
+		`SELECT state, reason FROM resource_states WHERE device = ? AND resource = ?`,
+		device, resource).Scan(&state, &reason); err != nil {
+		t.Fatalf("resource_states %s/%s: %v", device, resource, err)
+	}
+	return state, reason
+}
+
+// TestWSHelloRejectsUnknownOrMismatchedResourcePerResource 锁死逐资源拒绝：
+// 单个未知适配器或资源不匹配不再 hello_reject 拒掉整台设备（旧行为），设备
+// 照常 online，坏资源不进授予映射并标 tool_unavailable 带明确原因。改回整
+// 台拒绝、或拒绝资源不落 tool_unavailable 原因时本测试变红。
+func TestWSHelloRejectsUnknownOrMismatchedResourcePerResource(t *testing.T) {
+	for _, tc := range []struct {
+		name, resource, adapter, wantReason string
+	}{
+		{"unknown adapter", "browser:webbridge:work", "missing", `unknown adapter "missing"`},
+		{"resource mismatch", "desktop:agent-desktop", "webbridge", `resource "desktop:agent-desktop" does not match adapter "webbridge"`},
 	} {
-		h := startGateway(t)
-		nodeTok := h.addDevice(t, "mac1")
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		header := http.Header{"Authorization": []string{"Bearer " + nodeTok}}
-		conn, _, err := websocket.Dial(ctx, "ws://"+h.url[len("http://"):]+"/v1/node/ws", &websocket.DialOptions{HTTPHeader: header})
-		if err != nil {
-			cancel()
-			t.Fatal(err)
-		}
-		hello, err := json.Marshal(proto.WSMessage{Type: "hello", ProtocolVersion: proto.ProtocolVersion,
-			Device: "mac1", BootID: "boot_bad_adapter", ResourceAdapters: mapping})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := conn.Write(ctx, websocket.MessageText, hello); err != nil {
-			t.Fatal(err)
-		}
-		_, data, err := conn.Read(ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var reply proto.WSMessage
-		if err := json.Unmarshal(data, &reply); err != nil || reply.Type != "hello_reject" || reply.Reason == "" {
-			t.Fatalf("invalid resource adapter mapping accepted: reply=%+v err=%v", reply, err)
-		}
-		_ = conn.Close(websocket.StatusNormalClosure, "")
-		cancel()
+		t.Run(tc.name, func(t *testing.T) {
+			h := startGateway(t)
+			nodeTok := h.addDevice(t, "mac1")
+			reply := dialHello(t, h, nodeTok, proto.WSMessage{
+				Type: "hello", ProtocolVersion: proto.ProtocolVersion, Device: "mac1", BootID: "boot_per_resource",
+				ResourceAdapters: map[string]string{tc.resource: tc.adapter},
+			})
+			if reply.Type != "hello_ok" {
+				t.Fatalf("partial bad adapter must not reject device: reply=%+v", reply)
+			}
+			waitStatus(t, h, h.admin, "mac1", proto.DeviceOnline)
+			h.g.mu.Lock()
+			adapters := h.g.resourceAdapters["mac1"]
+			h.g.mu.Unlock()
+			if len(adapters) != 0 {
+				t.Fatalf("rejected resource must not enter grant mapping: %v", adapters)
+			}
+			state, reason := resourceStateOf(t, h, "mac1", tc.resource)
+			if state != lease.StateToolUnavail || !strings.Contains(reason, tc.wantReason) {
+				t.Fatalf("resource_states[%s]=%s reason=%q, want %s with %q", tc.resource, state, reason, lease.StateToolUnavail, tc.wantReason)
+			}
+		})
+	}
+}
+
+// TestWSHelloDigestMismatchRejectsSingleResource 锁死摘要漂移只拒单资源：
+// echo 的摘要与网关内置声明不一致时该资源不进授予映射并标 tool_unavailable
+// （原因含 digest mismatch），同设备 exec 走正确摘要照常可用。
+func TestWSHelloDigestMismatchRejectsSingleResource(t *testing.T) {
+	h := startGateway(t)
+	nodeTok := h.addDevice(t, "mac1")
+	real := proto.DeclDigest(echodecl.Declaration)
+	wrong := real
+	if wrong[0] == 'f' {
+		wrong = "0" + wrong[1:]
+	} else {
+		wrong = "f" + wrong[1:]
+	}
+	reply := dialHello(t, h, nodeTok, proto.WSMessage{
+		Type: "hello", ProtocolVersion: proto.ProtocolVersion, Device: "mac1", BootID: "boot_digest",
+		ResourceAdapters: map[string]string{"echo": "echo", "exec": "exec"},
+		AdapterDigests:   map[string]string{"echo": wrong, "exec": proto.DeclDigest(execdecl.Declaration)},
+	})
+	if reply.Type != "hello_ok" {
+		t.Fatalf("digest drift must not reject device: reply=%+v", reply)
+	}
+	waitStatus(t, h, h.admin, "mac1", proto.DeviceOnline)
+	h.g.mu.Lock()
+	adapters := h.g.resourceAdapters["mac1"]
+	h.g.mu.Unlock()
+	if adapters["echo"] != "" || adapters["exec"] != "exec" {
+		t.Fatalf("grant mapping after digest drift: %v", adapters)
+	}
+	state, reason := resourceStateOf(t, h, "mac1", "echo")
+	if state != lease.StateToolUnavail || !strings.Contains(reason, "digest mismatch") {
+		t.Fatalf("resource_states[echo]=%s reason=%q, want tool_unavailable with digest mismatch", state, reason)
+	}
+}
+
+// TestWSHelloWithoutDigestsBackwardCompatible 锁死向后兼容：旧节点 hello
+// 不带 adapter_digests 字段时，合法资源照常写入授予映射、设备 online，
+// 不因缺摘要被拒或标 tool_unavailable。新网关对旧节点加摘要硬要求时变红。
+func TestWSHelloWithoutDigestsBackwardCompatible(t *testing.T) {
+	h := startGateway(t)
+	nodeTok := h.addDevice(t, "mac1")
+	reply := dialHello(t, h, nodeTok, proto.WSMessage{
+		Type: "hello", ProtocolVersion: proto.ProtocolVersion, Device: "mac1", BootID: "boot_legacy",
+		ResourceAdapters: map[string]string{"echo": "echo"},
+	})
+	if reply.Type != "hello_ok" {
+		t.Fatalf("legacy hello without digests must be accepted: reply=%+v", reply)
+	}
+	waitStatus(t, h, h.admin, "mac1", proto.DeviceOnline)
+	h.g.mu.Lock()
+	adapter := h.g.resourceAdapters["mac1"]["echo"]
+	h.g.mu.Unlock()
+	if adapter != "echo" {
+		t.Fatalf("legacy resource_adapters[echo]=%q, want echo", adapter)
+	}
+	var n int
+	if err := h.g.db.QueryRow(`SELECT COUNT(1) FROM resource_states WHERE device = ? AND state = ?`, "mac1", lease.StateToolUnavail).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if n != 0 {
+		t.Fatalf("legacy hello must not write tool_unavailable, got %d rows", n)
+	}
+}
+
+// TestNodeHelloDigestsGrantEcho 端到端：真实节点 hello 携带声明摘要且与
+// 网关内置声明一致，echo 照常获租。摘要键空间或比对改坏（节点摘要生成与
+// 网关 DeclDigest 不一致）时 echo 被拒，本测试变红。
+func TestNodeHelloDigestsGrantEcho(t *testing.T) {
+	h := startGateway(t)
+	nodeTok := h.addDevice(t, "mac1")
+	connected := make(chan struct{}, 8)
+	n, err := node.New(node.Config{GatewayURL: h.url, Token: nodeTok, Device: "mac1",
+		Adapters: map[string]node.Invoker{"echo": &echo.Adapter{}}, Connected: connected})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	go func() { _ = n.Run(ctx) }()
+	select {
+	case <-connected:
+	case <-time.After(10 * time.Second):
+		t.Fatal("node did not connect")
+	}
+	ag := h.createAgent(t, "mac1:echo")
+	raw := h.do(t, ag, "POST", "/v1/leases", map[string]string{"holder": "t", "device": "mac1", "resource": "echo"}, http.StatusOK)
+	if !bytes.Contains(raw, []byte("lease_id")) {
+		t.Fatalf("echo lease with matching digests: %s", raw)
 	}
 }
 
