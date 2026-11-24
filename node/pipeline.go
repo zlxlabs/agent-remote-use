@@ -2,6 +2,54 @@ package node
 
 import "github.com/zlxlabs/agent-remote-use/proto"
 
+// CallContext contains node-trusted values that must never be taken from caller parameters.
+type CallContext struct {
+	LeaseID    string
+	DispatchID string
+	LeaseDir   string
+	AllowExec  bool
+}
+
+type callAuthorizer interface {
+	AuthorizeCall(env *callEnv, ctx CallContext, tool string, params []byte) error
+}
+
+type callPreparer interface {
+	PrepareCall(env *callEnv, ctx CallContext, tool string, params []byte) ([]byte, error)
+}
+
+type contextInvoker interface {
+	InvokeWithContext(inv Invoker, ctx CallContext, tool string, params []byte) ([]byte, error)
+}
+
+type callAdapter interface {
+	callAuthorizer
+	callPreparer
+	contextInvoker
+}
+
+var callAdapters = make(map[string]callAdapter)
+
+func registerCallAdapter(name string, adapter callAdapter) {
+	callAdapters[name] = adapter
+}
+
+func callAdapterFor(inv Invoker, resource string) callAdapter {
+	if declarer, ok := inv.(declSource); ok {
+		if adapter := callAdapters[declarer.Decl().Name]; adapter != nil {
+			return adapter
+		}
+	}
+	return callAdapters[resource]
+}
+
+func callContext(env *callEnv) CallContext {
+	return CallContext{
+		LeaseID: env.LeaseID, DispatchID: env.DispatchID,
+		LeaseDir: env.n.leaseDir(env.LeaseID), AllowExec: env.n.cfg.AllowExec,
+	}
+}
+
 type callEnv struct {
 	CallID     string
 	DispatchID string

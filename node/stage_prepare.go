@@ -5,7 +5,6 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/zlxlabs/agent-remote-use/adapter/ego"
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
 
@@ -24,20 +23,23 @@ func (prepareStage) run(env *callEnv) error {
 	if !ok {
 		return proto.NewError(proto.BAD_REQUEST, "no adapter for resource")
 	}
-	fields, ok := fileFieldsOf(inv, env.Resource, env.Tool)
-	if !ok || (len(fields.Input) == 0 && len(fields.Output) == 0) {
-		return nil
-	}
-	var egoCall *ego.Internal
-	params := env.Params
-	if declarer, ok := inv.(declSource); ok && declarer.Decl().Name == "ego" {
-		var internal ego.Internal
-		if err := json.Unmarshal(env.Params, &internal); err != nil || internal.LeaseID == "" || internal.DispatchID == "" {
-			return proto.NewError(proto.BAD_REQUEST, "ego call context is invalid")
+	prepared := false
+	if adapter := callAdapterFor(inv, env.Resource); adapter != nil {
+		params, err := adapter.PrepareCall(env, callContext(env), env.Tool, env.Params)
+		if err != nil {
+			return err
 		}
-		egoCall = &internal
-		params = internal.Params
+		env.Params = params
+		prepared = true
 	}
+	fields, hasFields := fileFieldsOf(inv, env.Resource, env.Tool)
+	if !hasFields || (len(fields.Input) == 0 && len(fields.Output) == 0) {
+		if !prepared {
+			return nil
+		}
+		return verifyLeaseBeforeInvoke(env)
+	}
+	params := env.Params
 	m := map[string]json.RawMessage{}
 	if len(params) > 0 && string(params) != "null" {
 		if err := json.Unmarshal(params, &m); err != nil || m == nil {
@@ -108,25 +110,17 @@ func (prepareStage) run(env *callEnv) error {
 		m[field] = b
 		replaced = true
 	}
-	if !replaced {
-		if egoCall == nil {
-			return nil
-		}
-	}
-	nb, err := json.Marshal(m)
-	if err != nil {
-		return err
-	}
-	if egoCall != nil {
-		egoCall.Params = nb
-		env.Params, err = json.Marshal(egoCall)
+	if replaced {
+		nb, err := json.Marshal(m)
 		if err != nil {
 			return err
 		}
-	} else {
 		env.Params = nb
 	}
-	// 启动上游前复核：拉取文件期间租约可能已被回收（反例 25）
+	return verifyLeaseBeforeInvoke(env)
+}
+
+func verifyLeaseBeforeInvoke(env *callEnv) error {
 	if _, ok := env.n.lookupLease(env.LeaseID); !ok {
 		return proto.NewError(proto.LEASE_EXPIRED, "lease released before invoke")
 	}
