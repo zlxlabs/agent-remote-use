@@ -314,28 +314,31 @@ func (i *countedMobileHealthInvoker) Health() error {
 
 func TestDesktopOnlyMobileReadinessChecksOwnHealth(t *testing.T) {
 	resources := []string{"ios-sim", "android-emu", "android-phone", "android-phone:usb-1"}
-	desktopFailures := []error{
-		proto.NewError(proto.TOOL_UNAVAILABLE, "agent-desktop unavailable"),
-		proto.NewError(proto.PERMISSION_MISSING, "agent-desktop permission missing"),
+	desktopFailures := []struct {
+		err    error
+		status string
+	}{
+		{err: proto.NewError(proto.TOOL_UNAVAILABLE, "agent-desktop unavailable"), status: proto.DeviceToolUnavailable},
+		{err: proto.NewError(proto.PERMISSION_MISSING, "agent-desktop permission missing"), status: proto.DevicePermissionMissing},
 	}
 	for _, resource := range resources {
 		for _, desktopFailure := range desktopFailures {
-			failureCode := desktopFailure.(*proto.Error).Code
+			failureCode := desktopFailure.err.(*proto.Error).Code
 			t.Run(resource+"/"+failureCode, func(t *testing.T) {
 				inv := &countedMobileHealthInvoker{}
 				n, err := New(Config{
 					GatewayURL: "http://127.0.0.1:1", Token: "t", Device: "mac1",
 					Probe: &Probe{
 						SessionState:  func() (sessionState, error) { return sessionState{ID: 1, Interactive: true}, nil },
-						DesktopHealth: func() error { return desktopFailure },
+						DesktopHealth: func() error { return desktopFailure.err },
 					},
 					Adapters: map[string]Invoker{resource: inv},
 				})
 				if err != nil {
 					t.Fatal(err)
 				}
-				if snap := n.evaluate(); !snap.DesktopOnly || snap.Status != failureCode {
-					t.Fatalf("device probe=%+v, want DesktopOnly with status %s", snap, failureCode)
+				if snap := n.evaluate(); !snap.DesktopOnly || snap.Status != desktopFailure.status {
+					t.Fatalf("device probe=%+v, want DesktopOnly with status %s", snap, desktopFailure.status)
 				}
 				if err := n.checkDeviceReady(resource); err != nil {
 					t.Fatalf("checkDeviceReady(%q)=%v, want independent health success", resource, err)
