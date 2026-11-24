@@ -277,7 +277,7 @@ func (g *Gateway) readLoop(ctx context.Context, sess *wsSession) {
 			go g.applyReclaimHeal(sess.device, msg)
 		}
 		if msg.Type == proto.WSResourceLost {
-			go g.handleWebBridgeLost(sess.device, msg)
+			go g.handleResourceLost(sess.device, msg)
 		}
 		if msg.Type == proto.WSDeviceStatus {
 			if err := g.applyDeviceStatus(sess.device, msg.Status, msg.Reason, msg.DesktopOnly); err != nil {
@@ -290,9 +290,9 @@ func (g *Gateway) readLoop(ctx context.Context, sess *wsSession) {
 	}
 }
 
-func (g *Gateway) handleWebBridgeLost(device string, msg proto.WSMessage) {
-	if msg.LeaseID == "" || !lease.IsBrowser(msg.Resource) {
-		proto.Log("-", msg.LeaseID, device, "resource_lost invalid browser lease event")
+func (g *Gateway) handleResourceLost(device string, msg proto.WSMessage) {
+	if msg.LeaseID == "" || msg.Resource == "" {
+		proto.Log("-", msg.LeaseID, device, "resource_lost invalid lease event")
 		return
 	}
 	g.mu.Lock()
@@ -315,7 +315,7 @@ func (g *Gateway) handleWebBridgeLost(device string, msg proto.WSMessage) {
 		return
 	}
 	if last {
-		out = lease.MarkReclaimPending(now, out, proto.ReclaimWebBridgeLost)
+		out = lease.MarkReclaimPending(now, out, proto.ReclaimResourceLost)
 		if err := g.saveReleased(out); err != nil {
 			g.mu.Unlock()
 			proto.Log("-", msg.LeaseID, device, "resource_lost stamp lease: "+err.Error())
@@ -332,11 +332,11 @@ func (g *Gateway) handleWebBridgeLost(device string, msg proto.WSMessage) {
 		return
 	}
 	g.mu.Unlock()
-	proto.Log("-", msg.LeaseID, device, "WebBridge daemon lost; lease resource pending reclaim")
+	proto.Log("-", msg.LeaseID, device, "resource lost; lease resource pending reclaim")
 	if last {
-		g.startReclaim(out, proto.ReclaimWebBridgeLost, nil)
+		g.startReclaim(out, proto.ReclaimResourceLost, nil)
 	} else {
-		g.startReclaim(out, proto.ReclaimWebBridgeLost, []string{msg.Resource})
+		g.startReclaim(out, proto.ReclaimResourceLost, []string{msg.Resource})
 	}
 }
 
