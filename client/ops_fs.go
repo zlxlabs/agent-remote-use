@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -112,8 +113,12 @@ func fsUploadFrom(ctx context.Context, env *Env, c *Client, leaseHandle, localPa
 
 // fsDownloadTo 把 aru-file ID 下载到 --out：原子落盘，双重校验（网关响应头
 // 与 pull 结果声明的 sha256 必须都等于实际字节），任何失败只删临时文件。
-// ctx 由调用方决定：CLI 用背景，MCP 用返回预算截短。
+// ctx 由调用方决定：CLI 用背景，MCP 用返回预算截短。wantSHA 为空时拒绝
+// 下载：没有声明哈希就不存在「校验通过」的落盘（finding 3）。
 func fsDownloadTo(ctx context.Context, c *Client, leaseHandle, fileID, wantSHA, out string) (int64, error) {
+	if wantSHA == "" {
+		return 0, proto.NewError(proto.FILE_HASH_MISMATCH, "fs pull result declares no sha256; refusing an unverifiable download")
+	}
 	if fi, err := os.Stat(out); err == nil && fi.IsDir() {
 		return 0, proto.NewError(proto.BAD_REQUEST, "out path "+out+" is a directory")
 	}
@@ -145,7 +150,7 @@ func fsDownloadTo(ctx context.Context, c *Client, leaseHandle, fileID, wantSHA, 
 	if err := verifyFileIntegrity(hex.EncodeToString(h.Sum(nil)), n, resp.Header); err != nil {
 		return 0, err
 	}
-	if wantSHA != "" && hex.EncodeToString(h.Sum(nil)) != wantSHA {
+	if hex.EncodeToString(h.Sum(nil)) != wantSHA {
 		return 0, proto.NewError(proto.FILE_HASH_MISMATCH, "pulled file hash does not match the fs pull result")
 	}
 	if err := os.Chmod(tmpName, 0o600); err != nil {
@@ -184,8 +189,14 @@ func init() {
 				return err
 			}
 			var pr fsPullResult
-			if err := json.Unmarshal(result, &pr); err != nil || pr.File == "" {
+			if err := json.Unmarshal(result, &pr); err != nil {
 				return proto.NewError(proto.INTERNAL, "invalid fs pull result: "+err.Error())
+			}
+			if pr.File == "" {
+				return proto.NewError(proto.INTERNAL, "fs pull result missing file id")
+			}
+			if pr.SHA256 == "" {
+				return proto.NewError(proto.INTERNAL, "fs pull result missing sha256")
 			}
 			c := &Client{Gateway: env.Gateway, Token: env.Token, Pin: env.Pin}
 			if _, err := fsDownloadTo(context.Background(), c, args["lease"], pr.File, pr.SHA256, args["out"]); err != nil {
@@ -247,6 +258,11 @@ func init() {
 // fsCallUntil 以 wait=false 发起 fs 调用并在预算内轮询终态；返回原始响应。
 // 超预算时返回运行中状态（调用已发出，至多一次，绝不重发）。
 func fsCallUntil(env *Env, leaseHandle, tool string, params map[string]any, deadline time.Time, interval time.Duration, now func() time.Time) (fsCallResponse, error) {
+	if !now().Before(deadline) {
+		// 预算在派发前已耗尽：调用从未尝试，明确报 MCP_TIMEOUT，不冒充
+		// RESULT_UNKNOWN（finding 5）。
+		return fsCallResponse{}, proto.NewError(proto.INTERNAL, "MCP_TIMEOUT: fs_"+tool+" return budget exhausted before dispatch")
+	}
 	callID, err := proto.NewID("c_")
 	if err != nil {
 		return fsCallResponse{}, err
@@ -317,8 +333,14 @@ func fsPullMCP(env *Env, args map[string]string, deadline time.Time, now func() 
 		return mcpToolError(callFailureText(out.Error)), nil
 	}
 	var pr fsPullResult
-	if err := json.Unmarshal(out.Result, &pr); err != nil || pr.File == "" {
-		return mcpToolError(proto.NewError(proto.INTERNAL, "invalid fs pull result")), nil
+	if err := json.Unmarshal(out.Result, &pr); err != nil {
+		return mcpToolError(proto.NewError(proto.INTERNAL, "invalid fs pull result: "+err.Error())), nil
+	}
+	if pr.File == "" {
+		return mcpToolError(proto.NewError(proto.INTERNAL, "fs pull result missing file id")), nil
+	}
+	if pr.SHA256 == "" {
+		return mcpToolError(proto.NewError(proto.INTERNAL, "fs pull result missing sha256")), nil
 	}
 	// 落盘到保留原文件名的临时子目录；流式下载与双重哈希校验走与 CLI 共用
 	// 的 fsDownloadTo（不把整个文件读进内存）。
@@ -335,7 +357,11 @@ func fsPullMCP(env *Env, args map[string]string, deadline time.Time, now func() 
 	c := &Client{Gateway: env.Gateway, Token: env.Token, Pin: env.Pin}
 	if _, derr := fsDownloadTo(ctx, c, args["lease"], pr.File, pr.SHA256, filepath.Join(tempDir, name)); derr != nil {
 		_ = os.RemoveAll(tempDir)
-		return mcpTransferError(ctx, "fs_pull", derr), nil
+		base := mcpTransferError(ctx, "fs_pull", derr)
+		// 调用已成功、文件 ID 已产生：错误里带出 call_id/file_id，让 Agent
+		// 直接用 file_get 续取而不重发 fs_pull（finding 4）。
+		recovery := fmt.Sprintf(" [fs_pull recovery: call_id=%s file_id=%s was produced; resume with file_get, do not re-run fs_pull]", out.CallID, pr.File)
+		return mcpToolResult{Content: []mcpContent{{Type: "text", Text: base.Content[0].Text + recovery}}, IsError: true}, nil
 	}
 	text, jerr := mcpMarshalJSON(map[string]any{
 		"file_id": pr.File, "name": pr.Name, "size": pr.Size, "sha256": pr.SHA256,

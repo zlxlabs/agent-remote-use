@@ -2,6 +2,7 @@ package client
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -27,6 +28,7 @@ type fsTestGateway struct {
 	callResult string // SUCCEEDED 时的 result JSON 原文
 	callError  string // 非空时 status=FAILED 并带该 error 文本
 	callStatus string // 覆盖 status（空取 SUCCEEDED/FAILED）
+	hangCalls  bool   // true 时 calls 端点收到请求后挂起不响应（模拟响应未确认送达）
 
 	filePayload []byte
 	fileName    string
@@ -55,8 +57,15 @@ func (g *fsTestGateway) serveCall(w http.ResponseWriter, r *http.Request) {
 	_ = json.Unmarshal(body, &m)
 	g.mu.Lock()
 	g.callBodies = append(g.callBodies, m)
-	status, callErr, result := g.callStatus, g.callError, g.callResult
+	hang, status, callErr, result := g.hangCalls, g.callStatus, g.callError, g.callResult
 	g.mu.Unlock()
+	if hang {
+		// 先排干 body：Go 只在 body 读完后启动断连检测（backgroundRead），
+		// 客户端预算超时断开后本 handler 才能随 r.Context() 取消返回。
+		_, _ = io.Copy(io.Discard, r.Body)
+		<-r.Context().Done()
+		return
+	}
 	if status == "" {
 		status = proto.CallSucceeded
 		if callErr != "" {
@@ -156,6 +165,42 @@ func TestFsPullOpTwoStepOrchestration(t *testing.T) {
 	got, err := os.ReadFile(out)
 	if err != nil || !bytes.Equal(got, payload) {
 		t.Fatalf("downloaded bytes err=%v got=%v", err, got)
+	}
+}
+
+// fs pull 响应缺 file_id（节点未返回产物 ID）时明确报错且不 panic：
+// 错误检查与空值检查拆分后，err==nil 时绝不再调 err.Error()（finding 2）。
+// 改坏拆分或回退到合并判断会红。
+func TestFsPullMissingFileIDErrorsWithoutPanic(t *testing.T) {
+	g := newFsTestGateway(t, `{"name":"data.bin","size":3,"sha256":"abc","source_changed":false}`)
+	op := mustOp(t, "fs.pull")
+	err := op.Run(&Env{Gateway: g.srv.URL, Token: "a", Stdout: io.Discard},
+		map[string]string{"path": "/srv/x", "out": filepath.Join(t.TempDir(), "o.bin"), "lease": "L.1"})
+	if err == nil || !strings.Contains(err.Error(), "missing file id") {
+		t.Fatalf("err=%v want missing file id", err)
+	}
+	if len(g.calls()) != 1 {
+		t.Fatalf("exactly one call expected, got %d", len(g.calls()))
+	}
+}
+
+// fs pull 响应缺 sha256 时拒绝：没有声明哈希就不落盘（finding 3），
+// fsDownloadTo 兑底同样的拒绝。改坏空哈希静默跳过校验会红。
+func TestFsPullEmptyResultHashRejected(t *testing.T) {
+	g := newFsTestGateway(t, `{"file":"f_art1","name":"data.bin","size":3,"source_changed":false}`)
+	g.filePayload = []byte("abc")
+	op := mustOp(t, "fs.pull")
+	err := op.Run(&Env{Gateway: g.srv.URL, Token: "a", Stdout: io.Discard},
+		map[string]string{"path": "/srv/x", "out": filepath.Join(t.TempDir(), "o.bin"), "lease": "L.1"})
+	if err == nil || !strings.Contains(err.Error(), "missing sha256") {
+		t.Fatalf("err=%v want missing sha256", err)
+	}
+
+	// 兑底：直接调 fsDownloadTo 传空 wantSHA 也必须拒绝。
+	c := &Client{Gateway: g.srv.URL, Token: "a"}
+	_, derr := fsDownloadTo(context.Background(), c, "L.1", "f_art1", "", filepath.Join(t.TempDir(), "d.bin"))
+	if derr == nil || !proto.Is(derr, proto.FILE_HASH_MISMATCH) {
+		t.Fatalf("fsDownloadTo empty wantSHA err=%v want FILE_HASH_MISMATCH", derr)
 	}
 }
 
