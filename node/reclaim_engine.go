@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/zlxlabs/agent-remote-use/proto"
@@ -27,6 +28,24 @@ type inflightCall struct {
 // 第二个消费者）。回收与 clear 时节点对资源调用一次清理。
 type SessionCleaner interface {
 	CleanupSession(leaseID, resource string) error
+}
+
+// NoSessionCleanup 表示适配器无会话清理步骤；理由是显式安全契约的一部分。
+type NoSessionCleanup interface {
+	NoSessionCleanupReason() string
+}
+
+func validateCleanupContract(resource string, inv Invoker) error {
+	if inv == nil {
+		return proto.NewError(proto.INTERNAL, "no adapter registered for cleanup of "+resource)
+	}
+	if cleanerFor(inv) != nil {
+		return nil
+	}
+	if exempt, ok := inv.(NoSessionCleanup); ok && strings.TrimSpace(exempt.NoSessionCleanupReason()) != "" {
+		return nil
+	}
+	return proto.NewError(proto.INTERNAL, "adapter for "+resource+" declares neither SessionCleaner nor non-empty NoSessionCleanup")
 }
 
 type SessionClearer interface {
@@ -261,17 +280,19 @@ func (n *Node) terminateLeaseProcs(leaseID string) error {
 	return killProcessGroup(lp.PID)
 }
 
-// cleanupResource 跑适配器清理；无清理能力的适配器视为无步骤。
+// cleanupResource 跑适配器清理；免清理适配器必须显式声明非空理由。
 func (n *Node) cleanupResource(leaseID, resource string) error {
 	inv, ok := n.invoker(resource)
 	if !ok {
+		return proto.NewError(proto.INTERNAL, "no adapter registered for cleanup of "+resource)
+	}
+	if cleaner := cleanerFor(inv); cleaner != nil {
+		return cleaner.CleanupSession(leaseID, resource)
+	}
+	if exempt, ok := inv.(NoSessionCleanup); ok && strings.TrimSpace(exempt.NoSessionCleanupReason()) != "" {
 		return nil
 	}
-	cleaner := cleanerFor(inv)
-	if cleaner == nil {
-		return nil
-	}
-	return cleaner.CleanupSession(leaseID, resource)
+	return proto.NewError(proto.INTERNAL, "adapter for "+resource+" declares neither SessionCleaner nor NoSessionCleanup")
 }
 
 func (n *Node) clearResource(leaseID, resource string) error {

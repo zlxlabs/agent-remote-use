@@ -321,6 +321,47 @@ func TestReclaimWithoutLeaseAndResourceListQuarantines(t *testing.T) {
 	}
 }
 
+func TestReclaimFailsClosedWithoutCleanupContract(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		remove bool
+	}{
+		{name: "missing invoker", remove: true},
+		{name: "missing cleanup declaration"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newNodeHarness(t, t.TempDir())
+			if tc.remove {
+				delete(h.n.inv, "echo")
+			} else {
+				h.n.inv["echo"] = undeclaredCleanupTestInvoker{}
+			}
+			h.grant("lease-test", "echo", 0, 1)
+
+			result := h.runReclaim("lease-test", nil, proto.ReclaimRelease)
+			if len(result.ResourceVerdicts) != 1 {
+				t.Fatalf("resource verdicts=%+v, want one failed verdict", result.ResourceVerdicts)
+			}
+			verdict := result.ResourceVerdicts[0]
+			if verdict.Clean != proto.CleanUnknown || verdict.FailedStep != proto.ReclaimStepAdapterCleanup || verdict.Ready {
+				t.Fatalf("verdict=%+v, want CleanUnknown adapter-cleanup failure and not ready", verdict)
+			}
+			if len(result.FailedResources) != 1 || result.FailedResources[0] != "echo" {
+				t.Fatalf("failed resources=%v, want [echo] for quarantine", result.FailedResources)
+			}
+			if result.Error == "" {
+				t.Fatal("fail-closed reclaim must report the cleanup error")
+			}
+			if tc.remove && !strings.Contains(result.Error, "no adapter registered for cleanup of echo") {
+				t.Fatalf("error=%q, want missing-invoker reason", result.Error)
+			}
+			if !tc.remove && !strings.Contains(result.Error, "neither SessionCleaner nor NoSessionCleanup") {
+				t.Fatalf("error=%q, want missing-contract reason", result.Error)
+			}
+		})
+	}
+}
+
 func TestRunClearPreservesOperation(t *testing.T) {
 	h := newNodeHarness(t, t.TempDir())
 	var got proto.WSMessage
