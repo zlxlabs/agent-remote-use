@@ -7,9 +7,8 @@ type invokeStage struct{}
 func (invokeStage) name() string { return "invoke" }
 
 func (invokeStage) run(env *callEnv) error {
-	// 无论是否被回收取消，收尾都要注销在途并 close(done)，回收才能等到终态。
-	defer env.n.finishInflight(env.DispatchID)
 	// 启动上游前在锁内核对：被回收取消的调用不再启动上游，返回 LEASE_EXPIRED。
+	// 在途注销推迟到 finish 上传之后，见 pipeline.run。
 	if err := env.n.markStarted(env.DispatchID); err != nil {
 		return err
 	}

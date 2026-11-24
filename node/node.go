@@ -69,6 +69,8 @@ type Node struct {
 	opsMu      sync.Mutex
 	inflight   map[string]*inflightCall
 	reclaiming map[string]bool
+	// callCancel 是调用级取消函数：handleCall 登记，WS call_cancel 与测试触发。
+	callCancel map[string]context.CancelFunc
 
 	// lastLeaseSeq 是本会话已见的最大租约更新序号；旧序号丢弃（grant 与
 	// release 可能因锁外写乱序到达）。resetLeases 在新会话清零。
@@ -133,6 +135,7 @@ func New(cfg Config) (*Node, error) {
 		inv:                make(map[string]Invoker),
 		inflight:           make(map[string]*inflightCall),
 		reclaiming:         make(map[string]bool),
+		callCancel:         make(map[string]context.CancelFunc),
 		results:            make(map[string]*cachedResult),
 		httpClient:         httpClient,
 		fetchTimeout:       proto.FileFetchTimeout,
@@ -308,7 +311,10 @@ func (n *Node) serve(ctx context.Context, conn *websocket.Conn, write func(proto
 				}
 			}(msg)
 		case proto.WSCallCancel:
-			go n.handleCallCancel(msg)
+			go func(msg proto.WSMessage) {
+				n.cancelCallContext(msg.DispatchID)
+				n.handleCallCancel(msg)
+			}(msg)
 		case proto.WSReclaim:
 			go n.runReclaim(msg, write)
 		case proto.WSReclaimClear:
@@ -370,7 +376,35 @@ func (n *Node) reportCachedResults(write func(proto.WSMessage) error) error {
 	return nil
 }
 
+func (n *Node) setCallCancel(id string, cancel context.CancelFunc) {
+	if id == "" || cancel == nil {
+		return
+	}
+	n.opsMu.Lock()
+	n.callCancel[id] = cancel
+	n.opsMu.Unlock()
+}
+
+func (n *Node) clearCallCancel(id string) {
+	n.opsMu.Lock()
+	delete(n.callCancel, id)
+	n.opsMu.Unlock()
+}
+
+func (n *Node) cancelCallContext(id string) {
+	n.opsMu.Lock()
+	cancel := n.callCancel[id]
+	n.opsMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
 func (n *Node) handleCall(msg proto.WSMessage) proto.WSMessage {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	n.setCallCancel(msg.DispatchID, cancel)
+	defer n.clearCallCancel(msg.DispatchID)
 	env := &callEnv{
 		CallID:     msg.CallID,
 		DispatchID: msg.DispatchID,
@@ -379,6 +413,7 @@ func (n *Node) handleCall(msg proto.WSMessage) proto.WSMessage {
 		Resource:   msg.Resource,
 		Tool:       msg.Tool,
 		Params:     msg.Params,
+		ctx:        ctx,
 		n:          n,
 	}
 	if err := n.checkDeviceReady(env.Resource); err != nil {
