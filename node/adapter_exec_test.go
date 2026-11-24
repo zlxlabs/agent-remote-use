@@ -59,14 +59,19 @@ func grantExecLease(n *Node, leaseID string, withDesktop bool) {
 // 反例 5 的设备侧一半：节点配置不允许 exec 时调用执行命令被拒绝
 // （CAPABILITY_DENIED），上游不启动。改坏 stage_authorize 的 AllowExec 闸会红。
 func TestExecDeniedWhenDeviceConfigDisallows(t *testing.T) {
-	n := newExecNodeForTest(t, false, "http://127.0.0.1:1", nil)
+	fg := newFakeGateway(t)
+	fg.setFile([]byte("unused"), "app.bin")
+	n := newExecNodeForTest(t, false, fg.srv.URL, nil)
 	grantExecLease(n, "L1", true)
 	resp := n.handleCall(proto.WSMessage{
 		CallID: "c1", DispatchID: "d1", LeaseID: "L1", Resource: "exec", Tool: "exec",
-		Params: json.RawMessage(`{"argv":["true"]}`),
+		Params: json.RawMessage(`{"argv":["aru-file:f_x"]}`),
 	})
 	if resp.Status != proto.CallFailed || !strings.HasPrefix(resp.Error, proto.CAPABILITY_DENIED) {
 		t.Fatalf("status=%s error=%s", resp.Status, resp.Error)
+	}
+	if got := fg.fetchCount(); got != 0 {
+		t.Fatalf("device capability denial fetched files %d times", got)
 	}
 }
 
@@ -87,14 +92,19 @@ func TestExecAllowsDesktopCuaOnSameLease(t *testing.T) {
 // exec 必须持有桌面租约（设计适配器表）：租约只有 exec 资源时拒绝。
 // 改坏 stage_authorize 的 desktop 校验会红。
 func TestExecRequiresDesktopOnSameLease(t *testing.T) {
-	n := newExecNodeForTest(t, true, "http://127.0.0.1:1", nil)
+	fg := newFakeGateway(t)
+	fg.setFile([]byte("unused"), "app.bin")
+	n := newExecNodeForTest(t, true, fg.srv.URL, nil)
 	grantExecLease(n, "L1", false)
 	resp := n.handleCall(proto.WSMessage{
 		CallID: "c2", DispatchID: "d2", LeaseID: "L1", Resource: "exec", Tool: "exec",
-		Params: json.RawMessage(`{"argv":["true"]}`),
+		Params: json.RawMessage(`{"argv":["aru-file:f_x"]}`),
 	})
 	if resp.Status != proto.CallFailed || !strings.HasPrefix(resp.Error, proto.UNAUTHORIZED) {
 		t.Fatalf("status=%s error=%s", resp.Status, resp.Error)
+	}
+	if got := fg.fetchCount(); got != 0 {
+		t.Fatalf("desktop-lease rejection fetched files %d times", got)
 	}
 }
 
@@ -110,7 +120,7 @@ func TestExecAuthorizeSubstitutesFileRefBeforeUpstream(t *testing.T) {
 	grantExecLease(n, "L1", true)
 	resp := n.handleCall(proto.WSMessage{
 		CallID: "c3", DispatchID: "d3", LeaseID: "L1", Resource: "exec", Tool: "exec",
-		Params: json.RawMessage(`{"argv":["cat","aru-file:f_x"]}`),
+		Params: json.RawMessage(`{"argv":["cat","aru-file:f_x"],"lease_id":"forged-lease","dispatch_id":"forged-dispatch","lease_dir":"/tmp/forged"}`),
 	})
 	if resp.Status == proto.CallFailed {
 		t.Fatalf("call failed early: %s", resp.Error)
@@ -122,8 +132,9 @@ func TestExecAuthorizeSubstitutesFileRefBeforeUpstream(t *testing.T) {
 		Params struct {
 			Argv []string `json:"argv"`
 		} `json:"params"`
-		LeaseDir string `json:"lease_dir"`
-		LeaseID  string `json:"lease_id"`
+		LeaseDir   string `json:"lease_dir"`
+		LeaseID    string `json:"lease_id"`
+		DispatchID string `json:"dispatch_id"`
 	}
 	if err := json.Unmarshal(rec.params, &p); err != nil {
 		t.Fatal(err, string(rec.params))
@@ -132,8 +143,8 @@ func TestExecAuthorizeSubstitutesFileRefBeforeUpstream(t *testing.T) {
 	if len(argv) != 2 || !strings.HasPrefix(argv[1], p.LeaseDir) || !strings.Contains(argv[1], "app.bin") {
 		t.Fatalf("argv file ref not substituted to lease-dir path: %+v", p)
 	}
-	if p.LeaseID != "L1" {
-		t.Fatalf("lease context not injected: %+v", p)
+	if p.LeaseID != "L1" || p.DispatchID != "d3" || p.LeaseDir != filepath.Join(n.cfg.DataDir, "leases", "L1") {
+		t.Fatalf("trusted context not injected: %+v", p)
 	}
 }
 
