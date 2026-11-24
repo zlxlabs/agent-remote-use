@@ -66,10 +66,19 @@ func (g *Gateway) storageUsed() (int64, error) {
 	return g.storageUsedLocked()
 }
 
-// storageUsedLocked counts all stored bytes, including expired rows and database-orphaned
-// files. In-flight files are represented by reservedBytes until their actual size is
-// checked at commit, so their partial on-disk bytes are excluded here.
+// storageUsedLocked counts all actual stored bytes, including expired rows, database
+// orphans, and bytes already written by in-flight uploads.
 func (g *Gateway) storageUsedLocked() (int64, error) {
+	return g.diskUsageLocked(false)
+}
+
+// quotaUsedLocked excludes partial in-flight files because reservedBytes already
+// accounts for their full promised sizes until commit reconciles the actual count.
+func (g *Gateway) quotaUsedLocked() (int64, error) {
+	return g.diskUsageLocked(true)
+}
+
+func (g *Gateway) diskUsageLocked(excludeInFlight bool) (int64, error) {
 	root := g.filesDir()
 	var used int64
 	err := filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
@@ -89,7 +98,7 @@ func (g *Gateway) storageUsedLocked() (int64, error) {
 		if !info.Mode().IsRegular() {
 			return nil
 		}
-		if filepath.Dir(path) == root {
+		if excludeInFlight && filepath.Dir(path) == root {
 			if _, inFlight := g.inFlightFiles[entry.Name()]; inFlight {
 				return nil
 			}
@@ -102,7 +111,7 @@ func (g *Gateway) storageUsedLocked() (int64, error) {
 
 // reserveFileLocked 原子检查磁盘占用和所有在途字节并登记清理豁免，调用方持 g.mu。
 func (g *Gateway) reserveFileLocked(id string, size int64) error {
-	used, err := g.storageUsedLocked()
+	used, err := g.quotaUsedLocked()
 	if err != nil {
 		return err
 	}
@@ -122,7 +131,7 @@ func (g *Gateway) checkReservedFileSizeLocked(id string, actual int64) error {
 	if _, ok := g.inFlightFiles[id]; !ok {
 		return proto.NewError(proto.INTERNAL, "file quota reservation missing")
 	}
-	used, err := g.storageUsedLocked()
+	used, err := g.quotaUsedLocked()
 	if err != nil {
 		return err
 	}
