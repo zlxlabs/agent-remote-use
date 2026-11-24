@@ -404,11 +404,11 @@ func TestFSPushReplaceSerializesExpectedVersion(t *testing.T) {
 	root := t.TempDir()
 	sourceDir := t.TempDir()
 	target := filepath.Join(root, "shared.bin")
-	if err := os.WriteFile(target, []byte("version-zero"), 0o600); err != nil {
+	if err := os.WriteFile(target, bytes.Repeat([]byte{0x33}, 32<<20), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	expectedVersion := contentVersionForTest(t, target)
-	payloads := [][]byte{bytes.Repeat([]byte{0xa4}, 16<<20), bytes.Repeat([]byte{0xb5}, 16<<20)}
+	payloads := [][]byte{[]byte("winner-a"), []byte("winner-b")}
 	type outcome struct {
 		index int
 		raw   []byte
