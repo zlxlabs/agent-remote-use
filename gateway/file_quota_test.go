@@ -193,8 +193,8 @@ func TestCleanupOrphanFilesAndPreservesInFlightFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	used, err := h.g.storageUsed()
-	if err != nil || used != int64(len("orphan")) {
-		t.Fatalf("storageUsed=%d err=%v want only orphan bytes", used, err)
+	if err != nil || used != int64(len("orphan")+len("write")) {
+		t.Fatalf("storageUsed=%d err=%v want all actual disk bytes", used, err)
 	}
 	removed, err := h.g.cleanupExpiredFiles(time.Now())
 	if err != nil || removed != 1 {
