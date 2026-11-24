@@ -74,7 +74,10 @@ func TestQueueRechecksDesktopOnlyResources(t *testing.T) {
 	if err := h.g.applyDeviceStatus("mac1", proto.DeviceToolUnavailable, "surface_read", true); err != nil {
 		t.Fatal(err)
 	}
-	h.declareResources(t, "mac1", "desktop:agent-desktop", "browser:webbridge:work", "ios-sim", "android-emu", "android-phone")
+	h.declareResources(t, "mac1", "desktop:agent-desktop", "browser:webbridge:work")
+	for _, resource := range []string{"ios-sim", "android-emu", "android-phone"} {
+		h.bindResourceAdapter(t, "mac1", resource, "agentdevice")
+	}
 
 	desktop := &queueEntry{device: "mac1", tokenID: tokenID, wants: []string{"desktop:agent-desktop"}, ttl: time.Minute, ch: make(chan queueResult, 1)}
 	h.g.mu.Lock()
