@@ -203,7 +203,8 @@ func TestStatusDesktopOnlyMatchesAcquireAvailability(t *testing.T) {
 				"desktop:agent-desktop": false,
 				"desktop:cua":           true,
 				"browser:ego:x":         true,
-				"exec":                  false,
+				// exec 是 headless 资源：DesktopOnly 下仍可授予（#313）。
+				"exec": true,
 			}
 			seenResources := make(map[string]bool, len(gotResources))
 			for _, row := range gotResources {
@@ -232,7 +233,8 @@ func TestStatusDesktopOnlyMatchesAcquireAvailability(t *testing.T) {
 				wantOK   bool
 			}{
 				{resource: "desktop:agent-desktop"},
-				{resource: "exec", wants: []string{"exec", "desktop:cua"}},
+				// exec 与 desktop:cua 混合申请：两者都在 DesktopOnly 下可用（#313）。
+				{resource: "exec", wants: []string{"exec", "desktop:cua"}, wantOK: true},
 				{resource: "desktop:cua", wants: []string{"desktop:cua"}, wantOK: true},
 				{resource: "browser:ego:x", wants: []string{"browser:ego:x"}, wantOK: true},
 			}

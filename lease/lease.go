@@ -111,9 +111,17 @@ func IsMobile(r string) bool {
 	return false
 }
 
-// DesktopOnlyAllows 报告 agent-desktop 单独探活失败时仍可用的独立资源。
+// IsHeadlessCapable 报告资源是否不依赖桌面会话与屏幕状态：exec 与 fs 在
+// 锁屏、桌面探活失败、会话不可用（Session 0/SSH）时仍可授予与执行；
+// offline/disabled 是设备级故障，不在此列（#313）。
+func IsHeadlessCapable(resource string) bool {
+	return resource == "exec" || resource == ResourceFS
+}
+
+// DesktopOnlyAllows 报告 agent-desktop 单独探活失败时仍可用的独立资源：
+// 浏览器、其它桌面后端、手机，以及 headless 资源（exec/fs，#313）。
 func DesktopOnlyAllows(resource string) bool {
-	return IsBrowser(resource) || (IsDesktop(resource) && resource != ResourceDesktop) || IsMobile(resource)
+	return IsHeadlessCapable(resource) || IsBrowser(resource) || (IsDesktop(resource) && resource != ResourceDesktop) || IsMobile(resource)
 }
 
 func IsBrowser(r string) bool {

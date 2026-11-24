@@ -47,6 +47,44 @@ func TestLockedCallFailsFast(t *testing.T) {
 	}
 }
 
+// #313：锁屏、会话不可用与桌面探活失败都不拦 headless 资源（exec/fs）；
+// desktop 在锁屏下仍被拒。改坏 checkDeviceReady 的 headless 放行会红。
+func TestHeadlessAllowedWhenLockedOrSessionUnavailable(t *testing.T) {
+	locked := &Probe{Locked: func() (bool, error) { return true, nil }}
+	nonInteractive := &Probe{SessionState: func() (sessionState, error) { return sessionState{ID: 0}, nil }}
+	desktopFail := &Probe{DesktopHealth: func() error { return proto.NewError(proto.TOOL_UNAVAILABLE, "surface_read") }}
+	cases := []struct {
+		name     string
+		probe    *Probe
+		resource string
+	}{
+		{name: "exec while locked", probe: locked, resource: "exec"},
+		{name: "fs while locked", probe: locked, resource: "fs"},
+		{name: "exec without interactive session", probe: nonInteractive, resource: "exec"},
+		{name: "fs without interactive session", probe: nonInteractive, resource: "fs"},
+		{name: "exec after desktop failure", probe: desktopFail, resource: "exec"},
+		{name: "desktop while locked stays denied", probe: locked, resource: "desktop:agent-desktop"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			n, err := New(Config{GatewayURL: "http://127.0.0.1:1", Token: "t", Device: "mac1", Probe: tc.probe})
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = n.checkDeviceReady(tc.resource)
+			if tc.resource == "desktop:agent-desktop" {
+				if err == nil || !strings.HasPrefix(err.Error(), proto.DEVICE_UNAVAILABLE) {
+					t.Fatalf("checkDeviceReady(%q) while locked = %v, want %s", tc.resource, err, proto.DEVICE_UNAVAILABLE)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("headless resource %q must be ready despite device state, got %v", tc.resource, err)
+			}
+		})
+	}
+}
+
 func TestInteractiveWTSSession(t *testing.T) {
 	cases := []struct {
 		name         string
@@ -273,7 +311,7 @@ func TestDesktopOnlyReadinessIsResourceScoped(t *testing.T) {
 	}{
 		{name: "browser after desktop failure", probe: &Probe{DesktopHealth: func() error { return proto.NewError(proto.TOOL_UNAVAILABLE, "surface_read") }}, resource: "browser:webbridge:work", wantOnly: true},
 		{name: "desktop after desktop failure", probe: &Probe{DesktopHealth: func() error { return proto.NewError(proto.TOOL_UNAVAILABLE, "surface_read") }}, resource: "desktop:agent-desktop", wantError: proto.TOOL_UNAVAILABLE, wantOnly: true},
-		{name: "exec after desktop failure", probe: &Probe{DesktopHealth: func() error { return proto.NewError(proto.TOOL_UNAVAILABLE, "surface_read") }}, resource: "exec", wantError: proto.TOOL_UNAVAILABLE, wantOnly: true},
+		{name: "exec after desktop failure is headless-allowed", probe: &Probe{DesktopHealth: func() error { return proto.NewError(proto.TOOL_UNAVAILABLE, "surface_read") }}, resource: "exec", wantOnly: true},
 		{name: "other resource after desktop failure", probe: &Probe{DesktopHealth: func() error { return proto.NewError(proto.TOOL_UNAVAILABLE, "surface_read") }}, resource: "echo", wantError: proto.TOOL_UNAVAILABLE, wantOnly: true},
 		{name: "desktop:cua after desktop failure", probe: &Probe{DesktopHealth: func() error { return proto.NewError(proto.TOOL_UNAVAILABLE, "surface_read") }}, resource: "desktop:cua", wantOnly: true},
 		{name: "browser while locked", probe: &Probe{Locked: func() (bool, error) { return true, nil }}, resource: "browser:webbridge:work", wantError: proto.DEVICE_UNAVAILABLE},

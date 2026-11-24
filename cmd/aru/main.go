@@ -139,9 +139,17 @@ func runJoin(args []string) int {
 	noService := fs.Bool("no-service", false, "skip installing the persistent service; print the manual run command instead")
 	allowExec := fs.Bool("allow-exec", false, "allow the exec adapter")
 	allowFS := fs.Bool("allow-fs", false, "allow the fs companion resource")
+	preset := fs.String("preset", "ui", "permission preset: ui (default) or full; full implies --allow-exec and --allow-fs")
 	envPath := fs.String("env-path", "", "PATH for node subprocesses (default: existing node.json path or current PATH)")
 	if code := parseOrHelp(fs, "join", extraHelpOps()[7].Summary, args); code >= 0 {
 		return code
+	}
+	joinPresetFlags := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { joinPresetFlags[f.Name] = true })
+	presetExec, presetFS, presetErr := resolvePreset(*preset, *allowExec, *allowFS, joinPresetFlags["allow-exec"], joinPresetFlags["allow-fs"])
+	if presetErr != nil {
+		fmt.Fprintln(os.Stderr, presetErr.Error())
+		return 2
 	}
 	if fs.NArg() > 0 {
 		fmt.Fprintln(os.Stderr, "join reads the invite string from stdin; it does not accept command-line arguments")
@@ -249,8 +257,8 @@ func runJoin(args []string) int {
 		Offered:    offered,
 		DataDir:    dir,
 		DesktopBin: desktopBin,
-		AllowExec:  *allowExec,
-		AllowFS:    *allowFS,
+		AllowExec:  presetExec,
+		AllowFS:    presetFS,
 		EnvPath:    *envPath,
 		EnvPathSet: joinFlags["env-path"],
 		NoService:  *noService,
@@ -272,6 +280,23 @@ func runJoin(args []string) int {
 		return applyLifecycleRelease(releaseLifecycle, os.Stderr, 1)
 	}
 	return applyLifecycleRelease(releaseLifecycle, os.Stderr, 0)
+}
+
+// resolvePreset 把 --preset 展开为 allow-exec/allow-fs 生效值（#313）：
+// ui（默认）不改变显式标志；full 同时启用两项，与显式关闭任一项矛盾时报错；
+// 非法值拒绝。安全默认值不变：full 必须显式指定，绝不静默放权。
+func resolvePreset(preset string, allowExec, allowFS, execSet, fsSet bool) (bool, bool, error) {
+	switch preset {
+	case "ui":
+		return allowExec, allowFS, nil
+	case "full":
+		if (execSet && !allowExec) || (fsSet && !allowFS) {
+			return false, false, fmt.Errorf("--preset full conflicts with explicit --allow-exec=false/--allow-fs=false")
+		}
+		return true, true, nil
+	default:
+		return false, false, fmt.Errorf("--preset must be ui or full, got %q", preset)
+	}
 }
 
 func runGateway(args []string) int {
@@ -392,6 +417,7 @@ func runNode(args []string) int {
 		desktopBinFlag := fs.String("desktop-bin", "", "path to the agent-desktop binary")
 		allowExecFlag := fs.Bool("allow-exec", false, "allow the exec adapter")
 		allowFSFlag := fs.Bool("allow-fs", false, "allow the fs companion resource")
+		preset := fs.String("preset", "ui", "permission preset: ui (default) or full; full implies --allow-exec and --allow-fs")
 		fsRootFlag := &stringList{}
 		fs.Var(fsRootFlag, "fs-root", "allowed fs root directory; may be repeated or comma-separated")
 		gatewayPin := fs.String("gateway-pin", "", "gateway TLS pin, sha256:<64 hex>; refuse to connect without a matching certificate (env ARU_GATEWAY_PIN)")
@@ -412,8 +438,6 @@ func runNode(args []string) int {
 		deviceName := *device
 		withEcho := *enableEcho
 		desktopBin := *desktopBinFlag
-		allowExec := *allowExecFlag
-		allowFS := *allowFSFlag
 		var fsRoots []string
 		for _, v := range fsRootFlag.values {
 			fsRoots = append(fsRoots, splitFlagList(v)...)
@@ -423,6 +447,17 @@ func runNode(args []string) int {
 		var nodeConfig *node.NodeConfigFile
 		setFlags := map[string]bool{}
 		fs.Visit(func(f *flag.Flag) { setFlags[f.Name] = true })
+		allowExec, allowFS, presetErr := resolvePreset(*preset, *allowExecFlag, *allowFSFlag, setFlags["allow-exec"], setFlags["allow-fs"])
+		if presetErr != nil {
+			fmt.Fprintln(os.Stderr, presetErr.Error())
+			return 2
+		}
+		if setFlags["preset"] && *preset == "full" {
+			// full 展开为显式 allow-exec/allow-fs 参与 --config 合并：旧
+			// node.json 的 false 与之冲突报错，不自动升级（#313）。
+			setFlags["allow-exec"] = true
+			setFlags["allow-fs"] = true
+		}
 		if *config != "" {
 			configPath, err := filepath.Abs(*config)
 			if err != nil {
@@ -482,7 +517,7 @@ func runNode(args []string) int {
 			}
 			merged, mergeErr := node.MergeNodeConfig(cfg, node.NodeRunFlags{
 				Gateway: *gw, GatewayPin: *gatewayPin, Device: *device, Token: *token, DesktopBin: *desktopBinFlag,
-				AllowExec: *allowExecFlag, AllowFS: *allowFSFlag, FSRoots: fsRoots, Set: setFlags,
+				AllowExec: allowExec, AllowFS: allowFS, FSRoots: fsRoots, Set: setFlags,
 			})
 			if mergeErr != nil {
 				fmt.Fprintln(os.Stderr, mergeErr.Error())

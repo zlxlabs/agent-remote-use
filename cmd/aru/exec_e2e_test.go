@@ -458,3 +458,168 @@ func TestEvidenceTarLayout(t *testing.T) {
 		t.Fatal("evidence.json missing from tar")
 	}
 }
+
+// postExecCall 经真实 HTTP /v1/calls 下发 exec 调用（CLI 无参数增强通道，
+// client/ 不在本卡范围），返回网关最终响应（同步等待调用结束）。
+func postExecCall(t *testing.T, gwURL, token, leaseID string, params map[string]any) []byte {
+	t.Helper()
+	body, err := json.Marshal(map[string]any{
+		"call_id":  "c_enh_" + strings.ToLower(strconv.FormatInt(time.Now().UnixNano(), 36)),
+		"lease_id": leaseID,
+		"resource": "exec",
+		"tool":     "exec",
+		"params":   params,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, err := http.NewRequest(http.MethodPost, gwURL+"/v1/calls", bytes.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	out, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("POST /v1/calls status=%d body=%s", resp.StatusCode, out)
+	}
+	return out
+}
+
+// #313 行为验收 2：无桌面租约单独申请 exec 并真实执行成功（网关申请入口、
+// 节点 authorize、调用全链路）。改坏任一层的桌面绑定回归都会红。
+func TestE2EExecWithoutDesktopLease(t *testing.T) {
+	gwURL, execAgent, _, _ := execE2EEnv(t)
+	raw := runCLI(t, aruBin, "lease", "acquire", "--holder", "aru-test", "--device", "mac1",
+		"--resource", "exec", "--gateway", gwURL, "--token", execAgent)
+	var l struct {
+		LeaseID string `json:"lease"`
+	}
+	if err := json.Unmarshal(raw, &l); err != nil || l.LeaseID == "" {
+		t.Fatalf("exec-only lease acquire: %v output=%s", err, raw)
+	}
+	out := runCLI(t, aruBin, "exec", "--lease", l.LeaseID, "--gateway", gwURL, "--token", execAgent, "--",
+		"/bin/echo", "headless-ok")
+	var call struct {
+		Status string `json:"status"`
+		Result struct {
+			ExitCode int    `json:"exit_code"`
+			Stdout   string `json:"stdout"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(out, &call); err != nil || call.Status != "SUCCEEDED" ||
+		call.Result.ExitCode != 0 || strings.TrimSpace(call.Result.Stdout) != "headless-ok" {
+		t.Fatalf("exec on exec-only lease: status=%s result=%+v err=%v output=%s", call.Status, call.Result, err, out)
+	}
+}
+
+// #313 行为验收 3（跨发布边界）：cwd/env(secret)/stdin(aru-file) 经真实
+// 网关+节点+子进程全链路：上传文件字节逐字节抵达子进程标准输入、env 秘密
+// 真值到达子进程、pwd 为指定目录；审计落库后 env 与 secrets 只有 HMAC、
+// 秘密真值不以明文出现（evidence 从网关审计读出）。改坏参数接线、prepare
+// 顺序或审计打码的任何一环都会红。
+func TestE2EExecCwdEnvStdin(t *testing.T) {
+	gwURL, execAgent, _, _ := execE2EEnv(t)
+	raw := runCLI(t, aruBin, "lease", "acquire", "--holder", "aru-test", "--device", "mac1",
+		"--resource", "exec", "--gateway", gwURL, "--token", execAgent)
+	var l struct {
+		LeaseID string `json:"lease"`
+	}
+	if err := json.Unmarshal(raw, &l); err != nil || l.LeaseID == "" {
+		t.Fatalf("exec-only lease acquire: %v output=%s", err, raw)
+	}
+	leaseID := l.LeaseID
+
+	// 上传 stdin 数据文件。
+	data := filepath.Join(t.TempDir(), "payload.txt")
+	if err := os.WriteFile(data, []byte("STDIN-E2E-BYTES-42"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var up struct {
+		FileID string `json:"file_id"`
+	}
+	if err := json.Unmarshal(runCLI(t, aruBin, "file", "put", data, "--resource", "exec", "--lease", leaseID, "--gateway", gwURL, "--token", execAgent), &up); err != nil {
+		t.Fatal(err)
+	}
+
+	cwd := t.TempDir()
+	script := "cat; printf '\\n'; pwd; printf '%s\\n' \"$ARU_ENH_SECRET\""
+	out := postExecCall(t, gwURL, execAgent, leaseID, map[string]any{
+		"argv":    []string{"sh", "-c", script},
+		"cwd":     cwd,
+		"env":     map[string]any{"ARU_ENH_SECRET": "aru-secret:pw"},
+		"stdin":   "aru-file:" + up.FileID,
+		"secrets": map[string]any{"pw": "hunter2"},
+	})
+	var call struct {
+		Status string `json:"status"`
+		Result struct {
+			ExitCode int    `json:"exit_code"`
+			Stdout   string `json:"stdout"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(out, &call); err != nil {
+		t.Fatal(err, string(out))
+	}
+	if call.Status != "SUCCEEDED" || call.Result.ExitCode != 0 {
+		t.Fatalf("enhanced exec call: status=%s output=%s", call.Status, out)
+	}
+	lines := strings.Split(strings.TrimSpace(call.Result.Stdout), "\n")
+	if len(lines) != 3 || lines[0] != "STDIN-E2E-BYTES-42" || lines[1] != cwd || lines[2] != "hunter2" {
+		t.Fatalf("stdout mismatch (stdin/cwd/env): %q want [%s %s hunter2]", call.Result.Stdout, "STDIN-E2E-BYTES-42", cwd)
+	}
+
+	// 审计落库经 evidence 导出验证：env 与 secrets 只有 HMAC，真值不落明文；
+	// stdin 的 aru-file 引用保留（文件引用供取证恢复）。
+	outDir := filepath.Join(t.TempDir(), "evidence")
+	runCLI(t, aruBin, "evidence", leaseID, "--out", outDir, "--commit", "enh42", "--gateway", gwURL, "--token", execAgent)
+	recRaw, err := os.ReadFile(filepath.Join(outDir, "evidence.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(recRaw), "hunter2") {
+		t.Fatalf("env secret value leaked into audit records: %s", recRaw)
+	}
+	var rec struct {
+		Operations []struct {
+			Tool   string `json:"tool"`
+			Status string `json:"status"`
+			Params struct {
+				Env     string            `json:"env"`
+				Secrets map[string]string `json:"secrets"`
+				Stdin   string            `json:"stdin"`
+			} `json:"params"`
+		} `json:"operations"`
+		AgentReported map[string]string `json:"agent_reported"`
+	}
+	if err := json.Unmarshal(recRaw, &rec); err != nil {
+		t.Fatal(err, string(recRaw))
+	}
+	if rec.AgentReported["commit"] != "enh42" {
+		t.Fatalf("wrong evidence export: %s", recRaw)
+	}
+	found := false
+	for _, op := range rec.Operations {
+		if op.Tool != "exec" || op.Status != "SUCCEEDED" || !strings.Contains(op.Params.Stdin, "aru-file:") {
+			continue
+		}
+		found = true
+		if !strings.HasPrefix(op.Params.Env, "hmac:") {
+			t.Fatalf("audit env field not HMAC-masked as a unit: %s", recRaw)
+		}
+		if !strings.HasPrefix(op.Params.Secrets["pw"], "hmac:") {
+			t.Fatalf("audit secrets not hmac: %+v", op.Params.Secrets)
+		}
+	}
+	if !found {
+		t.Fatalf("enhanced exec op missing from evidence: %s", recRaw)
+	}
+}

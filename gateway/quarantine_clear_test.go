@@ -11,25 +11,27 @@ import (
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
 
-// exec-lease-needs-desktop-at-acquire：只申请 exec 的租约在申请时拒绝
-// （BAD_REQUEST），同时申请 exec 与桌面资源则成功。exec 调用在节点侧要求
-// 同一租约持有桌面资源（node/stage_authorize.go），批出无桌面的 exec 租约
-// 只会把失败推迟到第一次调用。改坏 routes_lease.go 的 wantsExecWithoutDesktop
-// 判定本测试红。
+// exec-lease-headless-allowed：只申请 exec 的租约在申请时成功（#313 解除
+// 强绑桌面），exec 与桌面混租仍成功。改坏 handleLeaseAcquire 让单独 exec
+// 重新被拒本测试红。
 func TestAcquireExecRequiresDesktop(t *testing.T) {
 	h := startGateway(t)
 	h.addDevice(t, "mac1")
 	setOnline(t, h, "mac1")
 	h.declareResources(t, "mac1", "exec", "desktop:agent-desktop")
 	a := h.createAgent(t, "mac1:exec", "mac1:desktop:agent-desktop")
-	raw := h.do(t, a, "POST", "/v1/leases", map[string]any{
+	execOnly := h.do(t, a, "POST", "/v1/leases", map[string]any{
 		"holder": "t", "device": "mac1", "resources": []string{"exec"},
-	}, http.StatusBadRequest)
-	if got := errCode(t, raw); got != proto.BAD_REQUEST {
-		t.Fatalf("err=%s want BAD_REQUEST body=%s", got, raw)
+	}, http.StatusOK)
+	if got := errCode(t, execOnly); got != "" {
+		t.Fatalf("exec-only acquire err=%s body=%s", got, execOnly)
 	}
-	if !strings.Contains(string(raw), "requires a desktop resource") {
-		t.Fatalf("message missing reason: %s", raw)
+	// 释放 exec-only 后（回收完成）混租仍可批：exec 单独与混租两条路径都通。
+	h.do(t, a, "POST", "/v1/leases/release", map[string]string{
+		"lease_id": leaseIDFrom(t, execOnly),
+	}, http.StatusOK)
+	if err := h.g.setResourceState("mac1", "exec", lease.StateAvailable); err != nil {
+		t.Fatal(err)
 	}
 	h.do(t, a, "POST", "/v1/leases", map[string]any{
 		"holder": "t", "device": "mac1", "resources": []string{"exec", "desktop:agent-desktop"},
