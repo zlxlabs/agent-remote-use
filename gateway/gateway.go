@@ -76,6 +76,8 @@ type Gateway struct {
 	auditKey []byte
 
 	mu               sync.Mutex
+	reservedBytes    int64
+	inFlightFiles    map[string]int64
 	conns            map[string]*wsSession
 	resourceAdapters map[string]map[string]string
 	desktopOnly      map[string]bool
@@ -165,6 +167,7 @@ func openStore(dataDir string, clock lease.Clock) (*Gateway, error) {
 		clock:            clock,
 		dir:              dataDir,
 		storageLimit:     proto.DefaultStorageLimit,
+		inFlightFiles:    make(map[string]int64),
 		conns:            make(map[string]*wsSession),
 		resourceAdapters: make(map[string]map[string]string),
 		desktopOnly:      make(map[string]bool),
@@ -187,6 +190,11 @@ func Open(dataDir string, clock lease.Clock) (*Gateway, error) {
 	}
 	// 审计密钥必须在服务可用前就绪（第一个调用就可能打码 secret）。
 	if err := g.ensureAuditKey(); err != nil {
+		_ = g.db.Close()
+		return nil, err
+	}
+	// 启动时清理崩溃遗留的孤儿文件；服务与周期清扫随后启动。
+	if _, err := g.cleanupExpiredFiles(g.clock.Now()); err != nil {
 		_ = g.db.Close()
 		return nil, err
 	}

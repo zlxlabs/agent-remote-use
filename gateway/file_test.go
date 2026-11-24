@@ -672,7 +672,7 @@ func TestCleanupExpiredFiles(t *testing.T) {
 	_, _ = h.doRaw(t, agent, "GET", "/v1/files/"+apr.FileID+"?lease="+url.QueryEscape(lo.LeaseID), nil, http.StatusNotFound)
 }
 
-func TestExpiredFilesExcludedFromStorageUsed(t *testing.T) {
+func TestExpiredFilesCountUntilCleanup(t *testing.T) {
 	old := heartbeatInterval
 	heartbeatInterval = time.Hour
 	t.Cleanup(func() { heartbeatInterval = old })
@@ -699,9 +699,16 @@ func TestExpiredFilesExcludedFromStorageUsed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if used != 0 {
-		t.Fatalf("expired file counted in storageUsed=%d", used)
+	if used != int64(len(body)) {
+		t.Fatalf("storageUsed=%d want expired disk bytes=%d", used, len(body))
 	}
 	h.g.storageLimit = int64(len(body))
+	q := url.Values{}
+	q.Set("lease", leaseID)
+	q.Set("name", "next.bin")
+	h.doRaw(t, agent, "POST", "/v1/files?"+q.Encode(), body, http.StatusInsufficientStorage)
+	if _, err := h.g.cleanupExpiredFiles(clock.Now()); err != nil {
+		t.Fatal(err)
+	}
 	putFileOK(t, h, agent, leaseID, "next.bin", body)
 }

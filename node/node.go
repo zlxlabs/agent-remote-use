@@ -100,6 +100,7 @@ type Node struct {
 	fetchBuf     int
 	fileMu       sync.Mutex
 	fileCache    map[string]map[string]string
+	fileInFlight map[string]*fileFlight
 }
 
 // leaseEntry 是节点侧的租约记录：线格式 + 本地单调倒计时锚点。
@@ -137,6 +138,7 @@ func New(cfg Config) (*Node, error) {
 		fetchTimeout:       proto.FileFetchTimeout,
 		fetchBuf:           32 << 10,
 		fileCache:          make(map[string]map[string]string),
+		fileInFlight:       make(map[string]*fileFlight),
 		adapterEventNotify: make(chan struct{}, 1),
 		readinessStates:    make(map[string]resourceReadinessState),
 		adapterFailures:    make(map[string]string),

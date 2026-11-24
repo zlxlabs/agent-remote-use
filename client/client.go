@@ -34,10 +34,15 @@ func (c *Client) http() (*http.Client, error) {
 // Stream 发送原始字节流式请求（文件上传/下载不走 JSON）；错误路径解析网关 JSON 错误。
 // 调用方负责关闭成功响应的 Body。
 func (c *Client) Stream(method, path string, body io.Reader, contentLength int64) (*http.Response, error) {
+	return c.StreamWithContext(context.Background(), method, path, body, contentLength)
+}
+
+// StreamWithContext sends a raw streaming request bounded by the supplied context.
+func (c *Client) StreamWithContext(ctx context.Context, method, path string, body io.Reader, contentLength int64) (*http.Response, error) {
 	if c.Gateway == "" || c.Token == "" {
 		return nil, proto.NewError(proto.BAD_REQUEST, "--gateway and --token required")
 	}
-	req, err := http.NewRequest(method, c.Gateway+path, body)
+	req, err := http.NewRequestWithContext(ctx, method, c.Gateway+path, body)
 	if err != nil {
 		return nil, err
 	}
