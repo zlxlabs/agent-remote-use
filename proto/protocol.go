@@ -156,7 +156,8 @@ const (
 	ReclaimRelease       = "release"
 	ReclaimRevoke        = "revoke"
 	ReclaimRestart       = "restart"
-	ReclaimWebBridgeLost = "webbridge_lost"
+	ReclaimResourceLost  = "resource_lost"  // 通用：任意已持有资源（浏览器、桌面、移动端）的活跃会话丢失
+	ReclaimWebBridgeLost = "webbridge_lost" // 浏览器专用旧值，仅供兼容历史持久化与旧节点/旧网关消息
 	ReclaimRevalidate    = "revalidate"
 	ReclaimSelfHeal      = "self_heal"
 
