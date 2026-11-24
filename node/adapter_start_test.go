@@ -28,6 +28,10 @@ func (i *adapterStartTestInvoker) Invoke(string, []byte) ([]byte, error) {
 	return []byte(`{"ok":true}`), nil
 }
 
+func (*adapterStartTestInvoker) NoSessionCleanupReason() string {
+	return "test lifecycle invoker has no session cleanup"
+}
+
 // TestStartFailureIsScopedToLifecycleResources locks down the lifecycle-level
 // failure mapping across startup, hello/status readiness, calls, and reclaim.
 func TestStartFailureIsScopedToLifecycleResources(t *testing.T) {

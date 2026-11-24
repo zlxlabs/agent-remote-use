@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/zlxlabs/agent-remote-use/adapter/desktop"
 	execadapter "github.com/zlxlabs/agent-remote-use/adapter/exec"
 	execdecl "github.com/zlxlabs/agent-remote-use/adapter/exec/decl"
 	"github.com/zlxlabs/agent-remote-use/proto"
@@ -31,7 +32,7 @@ func newBlockingExecNode(t *testing.T, dir string, drain, grace time.Duration) (
 		Device:       "mac1",
 		DataDir:      dir,
 		AllowExec:    true,
-		Adapters:     map[string]Invoker{execResource: inv},
+		Adapters:     map[string]Invoker{execResource: inv, "desktop:agent-desktop": desktop.New(desktop.Config{})},
 		Decls:        []proto.AdapterDecl{execdecl.Declaration},
 		DrainTimeout: drain,
 		AbortGrace:   grace,
@@ -422,7 +423,7 @@ func TestReclaimExecWithoutLeaseFileCompletes(t *testing.T) {
 		Device:       "mac1",
 		DataDir:      dir,
 		AllowExec:    true,
-		Adapters:     map[string]Invoker{execResource: execadapter.New(dir)},
+		Adapters:     map[string]Invoker{execResource: execadapter.New(dir), "desktop:agent-desktop": desktop.New(desktop.Config{})},
 		Decls:        []proto.AdapterDecl{execdecl.Declaration},
 		DrainTimeout: 20 * time.Millisecond,
 		AbortGrace:   2 * time.Second,
