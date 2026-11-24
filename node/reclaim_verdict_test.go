@@ -47,6 +47,42 @@ func TestReclaimVerdictHealthFailIsProvenNotFailed(t *testing.T) {
 	}
 }
 
+func TestDesktopOnlyMobileReclaimHealthIsIndependent(t *testing.T) {
+	resources := []string{"ios-sim", "android-emu", "android-phone", "ios-sim:target-1"}
+	desktopFailures := []error{
+		proto.NewError(proto.TOOL_UNAVAILABLE, "agent-desktop unavailable"),
+		proto.NewError(proto.PERMISSION_MISSING, "agent-desktop permission missing"),
+	}
+	for _, resource := range resources {
+		for _, desktopFailure := range desktopFailures {
+			failureCode := desktopFailure.(*proto.Error).Code
+			t.Run(resource+"/"+failureCode, func(t *testing.T) {
+				inv := &recoveringHealthInvoker{err: proto.NewError(proto.TOOL_UNAVAILABLE, "mobile resource unavailable")}
+				n, err := New(Config{
+					GatewayURL: "http://127.0.0.1:1", Token: "t", Device: "mac1",
+					Adapters: map[string]Invoker{resource: inv},
+					Probe: &Probe{
+						SessionState:  func() (sessionState, error) { return sessionState{ID: 1, Interactive: true}, nil },
+						DesktopHealth: func() error { return desktopFailure },
+					},
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				status, reason, unready := n.inspectHealth([]string{resource})
+				if status != proto.ReclaimOK || !strings.Contains(reason, desktopFailure.(*proto.Error).Message) || len(unready) != 1 || unready[0] != resource {
+					t.Fatalf("inspectHealth(%q)=(%q,%q,%v), want independent unready resource", resource, status, reason, unready)
+				}
+				inv.setHealthError(nil)
+				status, reason, unready = n.inspectHealth([]string{resource})
+				if status != proto.ReclaimOK || reason != "" || len(unready) != 0 {
+					t.Fatalf("healthy inspectHealth(%q)=(%q,%q,%v), want OK and ready", resource, status, reason, unready)
+				}
+			})
+		}
+	}
+}
+
 func TestReclaimVerdictCleanupFailIsUnknown(t *testing.T) {
 	dir := t.TempDir()
 	h := newNodeHarness(t, dir)

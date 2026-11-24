@@ -300,6 +300,64 @@ func TestDesktopOnlyReadinessIsResourceScoped(t *testing.T) {
 	}
 }
 
+type countedMobileHealthInvoker struct {
+	calls     atomic.Int64
+	healthErr error
+}
+
+func (*countedMobileHealthInvoker) Invoke(string, []byte) ([]byte, error) { return []byte(`{}`), nil }
+
+func (i *countedMobileHealthInvoker) Health() error {
+	i.calls.Add(1)
+	return i.healthErr
+}
+
+func TestDesktopOnlyMobileReadinessChecksOwnHealth(t *testing.T) {
+	resources := []string{"ios-sim", "android-emu", "android-phone", "android-phone:usb-1"}
+	desktopFailures := []struct {
+		err    error
+		status string
+	}{
+		{err: proto.NewError(proto.TOOL_UNAVAILABLE, "agent-desktop unavailable"), status: proto.DeviceToolUnavailable},
+		{err: proto.NewError(proto.PERMISSION_MISSING, "agent-desktop permission missing"), status: proto.DevicePermissionMissing},
+	}
+	for _, resource := range resources {
+		for _, desktopFailure := range desktopFailures {
+			failureCode := desktopFailure.err.(*proto.Error).Code
+			t.Run(resource+"/"+failureCode, func(t *testing.T) {
+				inv := &countedMobileHealthInvoker{}
+				n, err := New(Config{
+					GatewayURL: "http://127.0.0.1:1", Token: "t", Device: "mac1",
+					Probe: &Probe{
+						SessionState:  func() (sessionState, error) { return sessionState{ID: 1, Interactive: true}, nil },
+						DesktopHealth: func() error { return desktopFailure.err },
+					},
+					Adapters: map[string]Invoker{resource: inv},
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if snap := n.evaluate(); !snap.DesktopOnly || snap.Status != desktopFailure.status {
+					t.Fatalf("device probe=%+v, want DesktopOnly with status %s", snap, desktopFailure.status)
+				}
+				if err := n.checkDeviceReady(resource); err != nil {
+					t.Fatalf("checkDeviceReady(%q)=%v, want independent health success", resource, err)
+				}
+				if got := inv.calls.Load(); got != 1 {
+					t.Fatalf("resource Health calls=%d want 1", got)
+				}
+				inv.healthErr = proto.NewError(proto.TOOL_UNAVAILABLE, "mobile resource unavailable")
+				if err := n.checkDeviceReady(resource); !proto.Is(err, proto.TOOL_UNAVAILABLE) {
+					t.Fatalf("checkDeviceReady(%q)=%v, want TOOL_UNAVAILABLE from resource Health", resource, err)
+				}
+				if got := inv.calls.Load(); got != 2 {
+					t.Fatalf("resource Health calls=%d want 2", got)
+				}
+			})
+		}
+	}
+}
+
 func TestDesktopOnlyReclaimHealthIsResourceScoped(t *testing.T) {
 	cases := []struct {
 		name      string
