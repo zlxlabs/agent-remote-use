@@ -3,6 +3,7 @@ package node
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -124,17 +125,17 @@ func TestMergeNodeConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	gw, pin, dev, tok, bin, allowExec, err := MergeNodeConfig(loaded, NodeRunFlags{Set: map[string]bool{}})
-	if err != nil || gw != cfg.Gateway || pin != cfg.GatewayPin || dev != cfg.Device || tok != "file-tok" || bin != "" || allowExec {
-		t.Fatalf("config only: %s %s %s %s bin=%q allowExec=%t err=%v", gw, pin, dev, tok, bin, allowExec, err)
+	got, err := MergeNodeConfig(loaded, NodeRunFlags{Set: map[string]bool{}})
+	if err != nil || got.Gateway != cfg.Gateway || got.Pin != cfg.GatewayPin || got.Device != cfg.Device || got.Token != "file-tok" || got.DesktopBin != "" || got.AllowExec || got.AllowFS || got.FSRoots != nil {
+		t.Fatalf("config only: %+v err=%v", got, err)
 	}
 
-	gw, pin, dev, tok, bin, allowExec, err = MergeNodeConfig(loaded, NodeRunFlags{
+	got, err = MergeNodeConfig(loaded, NodeRunFlags{
 		Gateway: cfg.Gateway, GatewayPin: cfg.GatewayPin, Device: cfg.Device, Token: "file-tok",
 		Set: map[string]bool{"gateway": true, "gateway-pin": true, "device": true, "token": true},
 	})
-	if err != nil || gw != cfg.Gateway || tok != "file-tok" || allowExec {
-		t.Fatalf("equal flags: %s %s %s %s allowExec=%t err=%v", gw, pin, dev, tok, allowExec, err)
+	if err != nil || got.Gateway != cfg.Gateway || got.Token != "file-tok" || got.AllowExec {
+		t.Fatalf("equal flags: %+v err=%v", got, err)
 	}
 
 	cases := []struct {
@@ -148,8 +149,7 @@ func TestMergeNodeConfig(t *testing.T) {
 		{"token differs", NodeRunFlags{Token: "other-tok", Set: map[string]bool{"token": true}}, "token"},
 	}
 	for _, tc := range cases {
-		_, _, _, _, _, _, err := MergeNodeConfig(loaded, tc.flags)
-		if err == nil || !strings.Contains(err.Error(), "conflicts with") || !strings.Contains(err.Error(), "--"+tc.flag) {
+		if _, err := MergeNodeConfig(loaded, tc.flags); err == nil || !strings.Contains(err.Error(), "conflicts with") || !strings.Contains(err.Error(), "--"+tc.flag) {
 			t.Fatalf("%s: err=%v, want conflict naming --%s", tc.name, err, tc.flag)
 		}
 	}
@@ -157,21 +157,46 @@ func TestMergeNodeConfig(t *testing.T) {
 
 func TestMergeNodeConfigAllowExec(t *testing.T) {
 	cfg := &NodeConfigFile{Gateway: "https://gw:8443", GatewayPin: "sha256:" + strings.Repeat("ab", 32), Device: "box", AllowExec: true}
-	_, _, _, _, _, allowExec, err := MergeNodeConfig(cfg, NodeRunFlags{Set: map[string]bool{}})
-	if err != nil || !allowExec {
-		t.Fatalf("config allow_exec=true: allowExec=%t err=%v", allowExec, err)
+	got, err := MergeNodeConfig(cfg, NodeRunFlags{Set: map[string]bool{}})
+	if err != nil || !got.AllowExec {
+		t.Fatalf("config allow_exec=true: got=%+v err=%v", got, err)
 	}
-	_, _, _, _, _, allowExec, err = MergeNodeConfig(cfg, NodeRunFlags{
+	got, err = MergeNodeConfig(cfg, NodeRunFlags{
 		Set: map[string]bool{"allow-exec": true},
 	})
 	if err == nil || !strings.Contains(err.Error(), "--allow-exec") || !strings.Contains(err.Error(), "conflicts with") {
-		t.Fatalf("explicit false with allow_exec=true: allowExec=%t err=%v, want conflict", allowExec, err)
+		t.Fatalf("explicit false with allow_exec=true: got=%+v err=%v, want conflict", got, err)
 	}
-	_, _, _, _, _, allowExec, err = MergeNodeConfig(cfg, NodeRunFlags{
+	got, err = MergeNodeConfig(cfg, NodeRunFlags{
 		AllowExec: true, Set: map[string]bool{"allow-exec": true},
 	})
-	if err != nil || !allowExec {
-		t.Fatalf("equal explicit allow-exec: allowExec=%t err=%v", allowExec, err)
+	if err != nil || !got.AllowExec {
+		t.Fatalf("equal explicit allow-exec: got=%+v err=%v", got, err)
+	}
+}
+
+// allow-fs 与 fs-root 走同一合并契约：配置决定、显式同值放行、不同值报冲突；
+// --fs-root 未开 allow-fs 时明确拒绝（不静默无效）。改坏 fs 冲突检查或
+// 隐含语义会红。
+func TestMergeNodeConfigAllowFS(t *testing.T) {
+	roots := []string{"/srv/share", "/tmp/out"}
+	cfg := &NodeConfigFile{Gateway: "https://gw:8443", GatewayPin: "sha256:" + strings.Repeat("cd", 32), Device: "box", AllowFS: true, FSRoots: roots}
+	got, err := MergeNodeConfig(cfg, NodeRunFlags{Set: map[string]bool{}})
+	if err != nil || !got.AllowFS || !slices.Equal(got.FSRoots, roots) {
+		t.Fatalf("config allow_fs: got=%+v err=%v", got, err)
+	}
+	got, err = MergeNodeConfig(cfg, NodeRunFlags{AllowFS: true, FSRoots: roots, Set: map[string]bool{"allow-fs": true, "fs-root": true}})
+	if err != nil || !got.AllowFS || !slices.Equal(got.FSRoots, roots) {
+		t.Fatalf("equal explicit fs flags: got=%+v err=%v", got, err)
+	}
+	if _, err = MergeNodeConfig(cfg, NodeRunFlags{Set: map[string]bool{"allow-fs": true}}); err == nil || !strings.Contains(err.Error(), "--allow-fs") {
+		t.Fatalf("allow-fs conflict: err=%v", err)
+	}
+	if _, err = MergeNodeConfig(cfg, NodeRunFlags{FSRoots: []string{"/other"}, Set: map[string]bool{"fs-root": true}}); err == nil || !strings.Contains(err.Error(), "--fs-root") {
+		t.Fatalf("fs-root conflict: err=%v", err)
+	}
+	if _, err = MergeNodeConfig(&NodeConfigFile{Gateway: "https://gw:8443", GatewayPin: "p", Device: "b"}, NodeRunFlags{FSRoots: roots, Set: map[string]bool{"fs-root": true}}); err == nil || !strings.Contains(err.Error(), "--fs-root requires --allow-fs") {
+		t.Fatalf("fs-root without allow-fs: err=%v", err)
 	}
 }
 
@@ -215,21 +240,21 @@ func TestNodeConfigDesktopBinRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, _, _, _, bin, _, err := MergeNodeConfig(loaded2, NodeRunFlags{
+	got, err := MergeNodeConfig(loaded2, NodeRunFlags{
 		DesktopBin: "/opt/aru/agent-desktop", Set: map[string]bool{"desktop-bin": true},
 	})
-	if err != nil || bin != "/opt/aru/agent-desktop" {
-		t.Fatalf("equal desktop-bin: bin=%q err=%v", bin, err)
+	if err != nil || got.DesktopBin != "/opt/aru/agent-desktop" {
+		t.Fatalf("equal desktop-bin: got=%+v err=%v", got, err)
 	}
-	_, _, _, _, _, _, err = MergeNodeConfig(loaded2, NodeRunFlags{
+	_, err = MergeNodeConfig(loaded2, NodeRunFlags{
 		DesktopBin: "/other/agent-desktop", Set: map[string]bool{"desktop-bin": true},
 	})
 	if err == nil || !strings.Contains(err.Error(), "--desktop-bin") {
 		t.Fatalf("err = %v, want --desktop-bin conflict", err)
 	}
-	_, _, _, _, bin, _, err = MergeNodeConfig(loaded2, NodeRunFlags{Set: map[string]bool{}})
-	if err != nil || bin != "/opt/aru/agent-desktop" {
-		t.Fatalf("config-only desktop-bin: bin=%q err=%v", bin, err)
+	got, err = MergeNodeConfig(loaded2, NodeRunFlags{Set: map[string]bool{}})
+	if err != nil || got.DesktopBin != "/opt/aru/agent-desktop" {
+		t.Fatalf("config-only desktop-bin: got=%+v err=%v", got, err)
 	}
 }
 
