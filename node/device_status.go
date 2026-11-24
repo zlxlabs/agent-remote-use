@@ -111,7 +111,7 @@ func (n *Node) checkDeviceReady(resource string) error {
 	}
 	if n.cfg.Probe != nil {
 		r := n.evaluate()
-		skipDesktopOnly := r.DesktopOnly && (lease.IsBrowser(resource) || otherDesktopBackend(resource))
+		skipDesktopOnly := r.DesktopOnly && lease.DesktopOnlyAllows(resource)
 		if r.DesktopOnly && lease.IsBrowser(resource) {
 			return nil
 		}
@@ -128,6 +128,9 @@ func (n *Node) checkDeviceReady(resource string) error {
 			default:
 				return proto.NewError(proto.DEVICE_UNAVAILABLE, r.Reason)
 			}
+		}
+		if r.DesktopOnly && lease.IsMobile(resource) {
+			return n.resourceHealth(resource)
 		}
 	}
 	return n.desktopBackendHealth(resource)

@@ -79,17 +79,37 @@ func IsDesktop(r string) bool {
 	return r == ResourceDesktop || desktopBackend(r) != ""
 }
 
-// desktopBackend 返回 desktop:<后端> 的后端名。后缀规则与无冒号资源名一致：
+// resourceBackend 返回 <prefix>:<后端> 的后缀名。后缀规则与无冒号资源名一致：
 // 非空、无首尾空白、不含冒号；不合规则返回空串。
-func desktopBackend(r string) string {
-	if !strings.HasPrefix(r, desktopPrefix) {
+func resourceBackend(r, prefix string) string {
+	if !strings.HasPrefix(r, prefix+":") {
 		return ""
 	}
-	suffix := r[len(desktopPrefix):]
+	suffix := r[len(prefix)+1:]
 	if suffix == "" || strings.TrimSpace(suffix) != suffix || strings.Contains(suffix, ":") {
 		return ""
 	}
 	return suffix
+}
+
+func desktopBackend(r string) string {
+	return resourceBackend(r, strings.TrimSuffix(desktopPrefix, ":"))
+}
+
+// IsMobile 报告资源是否为 iOS 模拟器、安卓模拟器或安卓手机；允许带一个
+// 非空、无首尾空白且不含冒号的目标后缀，与 desktop:<后端> 使用同一规则。
+func IsMobile(r string) bool {
+	for _, resource := range []string{"ios-sim", "android-emu", "android-phone"} {
+		if r == resource || resourceBackend(r, resource) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// DesktopOnlyAllows 报告 agent-desktop 单独探活失败时仍可用的独立资源。
+func DesktopOnlyAllows(resource string) bool {
+	return IsBrowser(resource) || (IsDesktop(resource) && resource != ResourceDesktop) || IsMobile(resource)
 }
 
 func IsBrowser(r string) bool {
