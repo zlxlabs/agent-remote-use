@@ -137,6 +137,11 @@ type WSMessage struct {
 	// OriginalReason 标记自愈事件所对应的原隔离详情；网关仅接受它与当前
 	// reclaim_failed / inflight 资源隔离详情完全一致的事件。
 	OriginalReason string `json:"original_reason,omitempty"`
+	// AdapterDigests 是节点对每个资源本地 AdapterDecl 的 DeclDigest 摘要
+	// （键为资源名，与 ResourceAdapters 同键空间）。网关只用于与编译期内置
+	// 声明的一致性核对，不接受节点上传或覆盖声明；旧节点省略该字段（键缺失
+	// 或空值）时网关跳过摘要核对，只做适配器名与资源模式校验。
+	AdapterDigests map[string]string `json:"adapter_digests,omitempty"`
 }
 
 const (

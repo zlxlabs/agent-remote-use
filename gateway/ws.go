@@ -179,16 +179,15 @@ func (g *Gateway) handleWS(w http.ResponseWriter, r *http.Request) {
 		_ = conn.Close(websocket.StatusPolicyViolation, proto.DeviceVersionMismatch)
 		return
 	}
-	if err := g.validateResourceAdapters(hello.ResourceAdapters); err != nil {
-		g.mu.Unlock()
-		_ = sess.write(proto.WSMessage{Type: "hello_reject", Reason: err.Error()})
-		proto.Log("-", "-", id.device, "invalid resource adapter declaration: "+err.Error())
-		_ = conn.Close(websocket.StatusPolicyViolation, "invalid resource adapters")
-		return
+	// 逐资源校验：未知适配器、资源不匹配或声明摘要漂移只拒绝该资源（不写入
+	// 授予映射、写 tool_unavailable 原因），不再整台 hello_reject 拒掉设备。
+	accepted, rejectedDecls := g.filterResourceAdapters(hello.ResourceAdapters, hello.AdapterDigests)
+	for _, r := range rejectedDecls {
+		proto.Log("-", "-", id.device, "resource_adapter_rejected resource="+r.Resource+" reason="+r.Reason)
 	}
 	// 声明先于 online 发布（授予谓词读声明在 g.mu 内、读设备状态走库）：
 	// 保证 online 可见时声明必然可见，重连换声明的空窗内不会按旧声明授予。
-	g.resourceAdapters[id.device] = hello.ResourceAdapters
+	g.resourceAdapters[id.device] = accepted
 	// 断连/重启对账以网关记录为准，必须在 setDeviceStatus 覆盖 boot_id 之前：
 	// boot 变更判丢失租约走非正常回收（标待回收），与离线期间标记的待回收
 	// 一起由连接注册后的 resumePendingReclaims 补发。
@@ -209,6 +208,16 @@ func (g *Gateway) handleWS(w http.ResponseWriter, r *http.Request) {
 		proto.Log("-", "-", id.device, "hello resource_readiness: "+err.Error())
 		_ = conn.Close(websocket.StatusInternalError, "resource readiness failed")
 		return
+	}
+	// 被拒资源在节点就绪帧之后落库：网关的逐资源裁决是权威，覆盖节点自报的
+	// 同资源就绪状态；writeToolUnavailable 的条件更新不碰 quarantined/draining。
+	for _, r := range rejectedDecls {
+		if err := g.writeToolUnavailable(id.device, r.Resource, r.Reason); err != nil {
+			g.mu.Unlock()
+			proto.Log("-", "-", id.device, "hello adapter rejection readiness: "+err.Error())
+			_ = conn.Close(websocket.StatusInternalError, "resource readiness failed")
+			return
+		}
 	}
 	if err := g.setDeviceStatus(id.device, proto.DeviceOnline, hello.ProtocolVersion, hello.BootID); err != nil {
 		g.mu.Unlock()

@@ -217,6 +217,27 @@ func resourceAdaptersOf(inv map[string]Invoker) map[string]string {
 	return adapters
 }
 
+// resourceDigestsOf 按资源返回对应本地声明的 DeclDigest 摘要，键空间与
+// resourceAdaptersOf 一致（声明资源模式与实际资源匹配的才计入），随 hello
+// 上报供网关与编译期内置声明比对。摘要前把 Resource 实例化为实际资源名，
+// 与网关侧约定一致：profile 化适配器 Decl() 上报的资源名形状（实例名或
+// 模式形）不再影响比对，摘要核对的是动作/能力/文件/审计白名单字段。
+func resourceDigestsOf(inv map[string]Invoker) map[string]string {
+	digests := make(map[string]string, len(inv))
+	for _, resource := range sortedInvokerNames(inv) {
+		declarer, ok := inv[resource].(declSource)
+		if !ok {
+			continue
+		}
+		decl := declarer.Decl()
+		if declarationMatchesResource(decl.Resource, resource) {
+			decl.Resource = resource
+			digests[resource] = proto.DeclDigest(decl)
+		}
+	}
+	return digests
+}
+
 func declarationMatchesResource(declared, resource string) bool {
 	return lease.DeclarationMatches(declared, resource)
 }
