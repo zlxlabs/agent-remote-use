@@ -6,7 +6,6 @@ import (
 
 	"github.com/zlxlabs/agent-remote-use/adapter/exec"
 	execdecl "github.com/zlxlabs/agent-remote-use/adapter/exec/decl"
-	"github.com/zlxlabs/agent-remote-use/lease"
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
 
@@ -40,10 +39,8 @@ func (execCallAdapter) AuthorizeCall(env *callEnv, _ CallContext, _ string, para
 	if !env.n.cfg.AllowExec {
 		return proto.NewError(proto.CAPABILITY_DENIED, "exec capability is not allowed on this device")
 	}
-	entry, ok := env.n.lookupLease(env.LeaseID)
-	if !ok || !lease.WantsDesktop(wireResources(&entry.wire)) {
-		return proto.NewError(proto.UNAUTHORIZED, "exec requires the desktop resource on the same lease")
-	}
+	// #313：exec 是 headless 资源，不再要求租约同时持有桌面资源；
+	// 可单独持有，也可与浏览器、fs 同租并行。
 	var p execdecl.Params
 	if len(params) > 0 && string(params) != "null" {
 		if err := json.Unmarshal(params, &p); err != nil {
@@ -57,6 +54,16 @@ func (execCallAdapter) AuthorizeCall(env *callEnv, _ CallContext, _ string, para
 		if name, ok := strings.CutPrefix(arg, execdecl.SecretRefPrefix); ok {
 			if _, ok := p.Secrets[name]; !ok {
 				return proto.NewError(proto.BAD_REQUEST, "missing --secret-arg value for "+name)
+			}
+		}
+	}
+	for k, v := range p.Env {
+		if k == "" || strings.ContainsAny(k, "=\x00") {
+			return proto.NewError(proto.BAD_REQUEST, "exec env key must be non-empty without = or NUL")
+		}
+		if name, ok := strings.CutPrefix(v, execdecl.SecretRefPrefix); ok {
+			if _, ok := p.Secrets[name]; !ok {
+				return proto.NewError(proto.BAD_REQUEST, "missing secret value for env "+k)
 			}
 		}
 	}
