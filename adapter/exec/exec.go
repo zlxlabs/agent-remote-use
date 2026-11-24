@@ -1,6 +1,7 @@
 // Package exec 实现在设备上执行命令的适配器（设计适配器表 exec 行）：
-// 节点直接启动进程，参数数组不走 shell，工作目录为租约目录，stdout/stderr
-// 各保留前 1 MiB、超出部分写溢出文件回传，清理是终止进程树。
+// 节点直接启动进程，参数数组不走 shell，默认工作目录为租约目录（可被调用方
+// cwd 覆盖，须是已存在的绝对路径目录），stdout/stderr 各保留前 1 MiB、
+// 超出部分写溢出文件回传，清理是终止进程树。
 // 执行代码只有节点用；网关只依赖 adapter/exec/decl 的声明数据。
 package exec
 
@@ -220,6 +221,8 @@ func (a *Adapter) Invoke(tool string, params []byte) ([]byte, error) {
 		}
 		p.Params.Argv[i] = v
 	}
+	// env 键校验与占位符换真值、cwd 校验都在 run 内做：不经 authorize 的
+	// 直接调用同样受限（见 run 注释）。
 	return a.run(&p, timeout)
 }
 
@@ -227,8 +230,47 @@ func (a *Adapter) run(p *execdecl.Internal, timeout time.Duration) ([]byte, erro
 	if err := os.MkdirAll(p.LeaseDir, 0o700); err != nil {
 		return nil, proto.NewError(proto.INTERNAL, "lease dir: "+err.Error())
 	}
+	// env 键校验与占位符换真值：authorize 已拒绝缺失与非法键，这里是执行器
+	// 自洽的最后防线（不经 authorize 的直接调用也不把占位符字面传进进程环境）。
+	env := make(map[string]string, len(p.Params.Env))
+	for k, v := range p.Params.Env {
+		if k == "" || strings.ContainsAny(k, "=\x00") {
+			return nil, proto.NewError(proto.BAD_REQUEST, "exec env key must be non-empty without = or NUL")
+		}
+		if name, ok := strings.CutPrefix(v, execdecl.SecretRefPrefix); ok {
+			real, ok := p.Params.Secrets[name]
+			if !ok {
+				return nil, proto.NewError(proto.BAD_REQUEST, "missing secret value for env "+k)
+			}
+			v = real
+		}
+		env[k] = v
+	}
+	// cwd：留空用租约目录；非空必须是已存在的绝对路径目录（#313）。
+	dir := p.LeaseDir
+	if p.Params.Cwd != "" {
+		if !filepath.IsAbs(p.Params.Cwd) {
+			return nil, proto.NewError(proto.BAD_REQUEST, "exec cwd must be an absolute path")
+		}
+		if fi, err := os.Stat(p.Params.Cwd); err != nil || !fi.IsDir() {
+			return nil, proto.NewError(proto.BAD_REQUEST, "exec cwd must be an existing directory")
+		}
+		dir = p.Params.Cwd
+	}
 	cmd := exec.Command(p.Params.Argv[0], p.Params.Argv[1:]...)
-	cmd.Dir = p.LeaseDir
+	cmd.Dir = dir
+	if len(env) > 0 {
+		cmd.Env = mergedEnv(os.Environ(), env)
+	}
+	if p.Params.Stdin != "" {
+		// stdin 路径由 prepare 通用通道写入（aru-file 拉取后的本机绝对路径）。
+		f, err := os.Open(p.Params.Stdin)
+		if err != nil {
+			return nil, proto.NewError(proto.INTERNAL, "exec stdin: "+err.Error())
+		}
+		defer f.Close()
+		cmd.Stdin = f
+	}
 	starter, err := a.starterFactory()
 	if err != nil {
 		return nil, err
@@ -452,6 +494,23 @@ func (a *Adapter) writeLeaseProc(leaseID string, starter procStarter) {
 		return
 	}
 	_ = os.WriteFile(filepath.Join(dir, "lease.json"), []byte(content), 0o600)
+}
+
+// mergedEnv 基于当前进程环境叠加调用方 env：同名键替换为传入值，其余保留。
+// 顺序随 map 遍历，子进程语义不受顺序影响（#313）。
+func mergedEnv(base []string, overrides map[string]string) []string {
+	out := make([]string, 0, len(base)+len(overrides))
+	for _, kv := range base {
+		k, _, _ := strings.Cut(kv, "=")
+		if _, ok := overrides[k]; ok {
+			continue
+		}
+		out = append(out, kv)
+	}
+	for k, v := range overrides {
+		out = append(out, k+"="+v)
+	}
+	return out
 }
 
 // cappedWriter 保留前 cap 字节在内存，超出部分从溢出点开始写 overflow 文件

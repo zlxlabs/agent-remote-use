@@ -2,30 +2,35 @@ package decl
 
 import "github.com/zlxlabs/agent-remote-use/proto"
 
-// exec 适配器声明：资源是独立的 exec 资源，但调用必须发生在持有桌面租约的
-// 租约上（节点 authorize 阶段校验，设计适配器表「桌面（必须持有桌面租约）」）。
-// 能力分级里 exec 默认关：网关校验令牌 capabilities，节点校验设备配置。
+// exec 适配器声明：资源是独立的 exec 资源，不依赖桌面会话（#313：可单租、
+// 锁屏可用）。能力分级里 exec 默认关：网关校验令牌 capabilities，节点校验设备配置。
 var Declaration = proto.AdapterDecl{
 	Name: "exec", Resource: "exec",
 	Actions: []proto.ActionDecl{{
 		// Description 面向 Agent：动作用途加 ARU 与上游的差异，经 device_tools 下发。
-		Description: "在设备上以 argv 直接执行程序（不经 shell）。ARU 差异：需令牌与节点都允许 exec，且租约须同时持有桌面类资源；argv 数组元素可用 aru-file:<文件ID> 引用上传文件，节点换成设备本机路径；secrets 为 argv 中 aru-secret:<名称> 占位符提供真值，审计只存 HMAC；stdout/stderr 超出内联上限的部分写入溢出文件，结果的 stdout_overflow/stderr_overflow 是 ARU 文件 ID，用 aru file get 取回；超时进程被终止且结果 timeout 为 true，stdio_truncated 为 true 表示输出不完整。",
+		Description: "在设备上以 argv 直接执行程序（不经 shell）。ARU 差异：需令牌与节点都允许 exec；argv 数组元素可用 aru-file:<文件ID> 引用上传文件，节点换成设备本机路径；cwd 是可选的已存在绝对路径工作目录，留空用租约目录；env 叠加到设备进程环境（同名键覆盖），值可用 aru-secret:<名称> 占位符由 secrets 提供真值，审计只存 HMAC；stdin 接受 aru-file:<文件ID>，文件字节作为子进程标准输入；stdout/stderr 超出内联上限的部分写入溢出文件，结果的 stdout_overflow/stderr_overflow 是 ARU 文件 ID，用 aru file get 取回；超时进程被终止且结果 timeout 为 true，stdio_truncated 为 true 表示输出不完整。",
 		Name:        "exec",
 		Capability:  "exec",
 		InputSchema: proto.ObjectSchema(map[string]any{
 			"argv":            map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
 			"timeout_seconds": map[string]any{"type": "integer"},
 			"secrets":         map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "string"}},
+			"cwd":             map[string]any{"type": "string"},
+			"env":             map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "string"}},
+			"stdin":           map[string]any{"type": "string"},
 		}, []string{"argv"}, false),
-		// argv 是输入数组：aru-file: 占位符由节点换成绝对路径（含 argv[0]），
-		// 其他元素原样传递，不做字面路径拒绝（无法区分路径和普通参数，设计）。
+		// argv / stdin 是输入：aru-file: 占位符由节点换成绝对路径，其他值
+		// 原样传递。stdin 由 prepare 通用文件字段通道替换，argv 由 exec 适配器
+		// 自己替换（顺序：适配器先、通用通道后，互不重叠）。
 		// 溢出字段是输出：stdout/stderr 超 StreamCap 的尾部由节点写到租约目录
 		// 并在结果里给出路径；完整原始字节另落入 stdout_file/stderr_file。
 		// finish 阶段回传网关换成文件 ID。保留 overflow 字段名向后兼容。
 		FileFields: proto.FileFieldDecl{
+			Input:  []string{"stdin"},
 			Output: []string{"stdout_overflow", "stderr_overflow", "stdout_file", "stderr_file"},
 		},
-		// argv / timeout_seconds 是排障定位字段；secrets 由网关按 map 逐值 HMAC。
+		// argv / timeout_seconds 是排障定位字段；secrets 由网关按 map 逐值 HMAC；
+		// env 不在白名单：网关整字段 HMAC，真值不落明文（#313）。
 		AuditPlainFields: []string{"argv", "timeout_seconds"},
 	}},
 }
@@ -43,9 +48,18 @@ const SecretRefPrefix = "aru-secret:"
 type Params struct {
 	Argv           []string `json:"argv"`
 	TimeoutSeconds int64    `json:"timeout_seconds,omitempty"`
-	// Secrets 提供 argv 中 aru-secret:<name> 占位符的真值。落库时值被网关
-	// 打码成 HMAC；WS 下发与节点执行用真值。
+	// Secrets 提供 argv 与 env 值中 aru-secret:<name> 占位符的真值。落库时
+	// 值被网关打码成 HMAC；WS 下发与节点执行用真值。
 	Secrets map[string]string `json:"secrets,omitempty"`
+	// Cwd 是可选工作目录：非空必须是已存在的绝对路径目录，否则 BAD_REQUEST；
+	// 留空用租约目录（#313）。
+	Cwd string `json:"cwd,omitempty"`
+	// Env 叠加到设备当前进程环境（同名键覆盖）；键须非空且不含 = 与 NUL，
+	// 值可含 aru-secret:<name> 占位符。不在审计白名单：网关整字段 HMAC。
+	Env map[string]string `json:"env,omitempty"`
+	// Stdin 是可选的 aru-file:<id>：prepare 通用通道拉取后换成本机绝对路径，
+	// 适配器把文件字节作为子进程标准输入。
+	Stdin string `json:"stdin,omitempty"`
 }
 
 // Internal 是节点 authorize 后发给适配器的执行信封：调用方参数加节点注入
