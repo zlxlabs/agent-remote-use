@@ -74,6 +74,61 @@ func TestMutexMatrix(t *testing.T) {
 	}
 }
 
+func TestIsMobile(t *testing.T) {
+	cases := []struct {
+		resource string
+		want     bool
+	}{
+		{resource: "ios-sim", want: true},
+		{resource: "android-emu", want: true},
+		{resource: "android-phone", want: true},
+		{resource: "ios-sim:target-1", want: true},
+		{resource: "android-emu:emulator_2", want: true},
+		{resource: "android-phone:usb-3", want: true},
+		{resource: "ios-sim:"},
+		{resource: "android-emu: target"},
+		{resource: "android-phone:target:extra"},
+		{resource: "ios-simulator:target"},
+		{resource: "desktop:cua"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.resource, func(t *testing.T) {
+			if got := IsMobile(tc.resource); got != tc.want {
+				t.Fatalf("IsMobile(%q)=%t want %t", tc.resource, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestDesktopOnlyAllows(t *testing.T) {
+	cases := []struct {
+		resource string
+		want     bool
+	}{
+		{resource: "browser:webbridge:work", want: true},
+		{resource: "desktop:cua", want: true},
+		{resource: ResourceDesktop},
+		{resource: "exec"},
+		{resource: "echo"},
+		{resource: "ios-sim", want: true},
+		{resource: "android-emu", want: true},
+		{resource: "android-phone", want: true},
+		{resource: "ios-sim:target-1", want: true},
+		{resource: "android-emu:target-2", want: true},
+		{resource: "android-phone:target-3", want: true},
+		{resource: "ios-sim:"},
+		{resource: "android-emu: target"},
+		{resource: "android-phone:target:extra"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.resource, func(t *testing.T) {
+			if got := DesktopOnlyAllows(tc.resource); got != tc.want {
+				t.Fatalf("DesktopOnlyAllows(%q)=%t want %t", tc.resource, got, tc.want)
+			}
+		})
+	}
+}
+
 func TestValidateResource(t *testing.T) {
 	ok := []string{"desktop", "desktop:agent-desktop", "desktop:cua", "browser:work", "browser:webbridge:work", "browser:ego:work", "echo", "webbridge"}
 	bad := []string{"", " browser:webbridge:work", "browser:", "foo:bar", ":", "desktop:", "desktop:foo:bar", "desktop: cua"}

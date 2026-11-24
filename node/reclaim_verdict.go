@@ -80,12 +80,14 @@ func (n *Node) inspectHealth(resources []string) (status, reason string, unready
 	r := n.evaluate()
 	if r.DesktopOnly {
 		var failed []string
+		desktopFailed := false
 		for _, resource := range resources {
-			if lease.IsBrowser(resource) {
+			if lease.DesktopOnlyAllows(resource) && lease.IsBrowser(resource) {
 				continue
 			}
 			if resource == lease.ResourceDesktop {
 				failed = append(failed, resource)
+				desktopFailed = true
 				continue
 			}
 			if err := n.resourceHealth(resource); err != nil {
@@ -93,7 +95,7 @@ func (n *Node) inspectHealth(resources []string) (status, reason string, unready
 			}
 		}
 		if len(failed) > 0 {
-			if r.Status == proto.DevicePermissionMissing {
+			if r.Status == proto.DevicePermissionMissing && desktopFailed {
 				return proto.ReclaimDraining, "health check: " + r.Reason, nil
 			}
 			return proto.ReclaimOK, "health check: " + r.Reason, failed
