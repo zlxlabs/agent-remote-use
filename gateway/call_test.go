@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/zlxlabs/agent-remote-use/adapter/echo"
+	echodecl "github.com/zlxlabs/agent-remote-use/adapter/echo/decl"
 	"github.com/zlxlabs/agent-remote-use/lease"
 	"github.com/zlxlabs/agent-remote-use/node"
 	"github.com/zlxlabs/agent-remote-use/proto"
@@ -38,11 +39,25 @@ func (h *holdInv) Invoke(tool string, params []byte) ([]byte, error) {
 	return append(b, '}'), nil
 }
 
+// echoDeclWithOther 返回注入了 other 动作的 echo 声明，网关 declRegistry
+// 与节点测试桩必须共用同一声明：只改一侧会触发逐资源声明摘要 mismatch，
+// 该资源被拒后无法获租（tool=other 的白名单通道就没了）。
+func echoDeclWithOther() proto.AdapterDecl {
+	d := echodecl.Declaration
+	d.Actions = append(append([]proto.ActionDecl(nil), d.Actions...), proto.ActionDecl{Name: "other", Capability: "ui"})
+	return d
+}
+
+// echoDeclInvoker 用 echoDeclWithOther 覆写声明，其余行为与 echo.Adapter 一致。
+type echoDeclInvoker struct{ *echo.Adapter }
+
+func (echoDeclInvoker) Decl() proto.AdapterDecl { return echoDeclWithOther() }
+
 func TestCallIDReplayAndConflict(t *testing.T) {
 	h := startGateway(t)
 	for i := range h.g.decls {
 		if h.g.decls[i].Resource == "echo" {
-			h.g.decls[i].Actions = append(h.g.decls[i].Actions, proto.ActionDecl{Name: "other"})
+			h.g.decls[i] = echoDeclWithOther()
 			break
 		}
 	}
@@ -55,7 +70,7 @@ func TestCallIDReplayAndConflict(t *testing.T) {
 		GatewayURL: h.url,
 		Token:      nodeTok,
 		Device:     "mac1",
-		Adapters:   testInvokersWithDeclarations(h.g, map[string]node.Invoker{"echo": ad, "echo2": nopInvoker{}}),
+		Adapters:   testInvokersWithDeclarations(h.g, map[string]node.Invoker{"echo": echoDeclInvoker{ad}, "echo2": nopInvoker{}}),
 		Connected:  connected,
 	})
 	if err != nil {

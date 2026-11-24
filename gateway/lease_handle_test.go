@@ -265,6 +265,11 @@ func TestLeaseSecretNotLeaked(t *testing.T) {
 	busy := acquireBody(t, h, token, map[string]any{"device": "mac1", "resource": "echo"}, http.StatusConflict)
 	status := h.do(t, token, "GET", "/v1/status", nil, http.StatusOK)
 
+	// 恢复全局 writer 停写后再读 logBuf：上一测试泄漏的 node goroutine 可能
+	// 仍在写全局 log（SetOutput 指向同一 buffer），边写边读是数据竞态；
+	// busy/status 同步请求的日志已随响应完成落盘。
+	log.SetOutput(prev)
+
 	for name, body := range map[string][]byte{
 		"busy response":   busy,
 		"status response": status,

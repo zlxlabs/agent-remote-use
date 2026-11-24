@@ -240,6 +240,7 @@ func (n *Node) session(ctx context.Context) error {
 		Device:            n.cfg.Device,
 		BootID:            n.bootID,
 		ResourceAdapters:  resourceAdaptersOf(n.inv),
+		AdapterDigests:    resourceDigestsOf(n.inv),
 		ResourceReadiness: n.adapterStartReadiness(),
 	}
 	if err := writeWS(conn, hello); err != nil {

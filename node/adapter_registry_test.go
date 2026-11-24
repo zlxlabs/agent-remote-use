@@ -6,9 +6,13 @@ import (
 	"testing"
 
 	"github.com/zlxlabs/agent-remote-use/adapter/desktop"
+	desktopdecl "github.com/zlxlabs/agent-remote-use/adapter/desktop/decl"
 	"github.com/zlxlabs/agent-remote-use/adapter/echo"
+	echodecl "github.com/zlxlabs/agent-remote-use/adapter/echo/decl"
 	"github.com/zlxlabs/agent-remote-use/adapter/exec"
+	execdecl "github.com/zlxlabs/agent-remote-use/adapter/exec/decl"
 	"github.com/zlxlabs/agent-remote-use/adapter/webbridge"
+	"github.com/zlxlabs/agent-remote-use/proto"
 )
 
 type undeclaredInvoker struct{}
@@ -108,5 +112,37 @@ func TestResourceAdaptersComeFromAdapterDeclarations(t *testing.T) {
 	want := map[string]string{"echo": "echo", "exec": "exec", "desktop:agent-desktop": "desktop", "browser:webbridge:work": "webbridge"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("resourceAdapters=%v, want declaration names %v", got, want)
+	}
+}
+
+// TestResourceDigestsMatchDeclDigest 锁死节点侧摘要生成：键空间与
+// resourceAdaptersOf 一致（无声明或资源不匹配的不计入），每个值等于
+// proto.DeclDigest 对应适配器声明。键空间漂移或摘要改坏时变红。
+func TestResourceDigestsMatchDeclDigest(t *testing.T) {
+	browser, err := webbridge.New(webbridge.Config{
+		DataDir: t.TempDir(), Profile: webbridge.Profile{Name: "work", Command: "webbridge"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := resourceDigestsOf(map[string]Invoker{
+		"echo": &echo.Adapter{}, "exec": exec.New(t.TempDir()), "desktop:agent-desktop": desktop.New(desktop.Config{}),
+		"browser:webbridge:work": browser, "undeclared": undeclaredInvoker{},
+	})
+	if len(got) != 4 {
+		t.Fatalf("resourceDigestsOf=%d entries, want 4 declared resources: %v", len(got), got)
+	}
+	// webbridge 的 Decl() profile 化 Resource，直接以 invoker 声明算期望值；
+	// 其余三项 Decl() 返回 decl 常量本体，与常量独立对比。
+	if want := proto.DeclDigest(browser.Decl()); got["browser:webbridge:work"] != want {
+		t.Fatalf("resourceDigestsOf[browser:webbridge:work]=%s, want %s", got["browser:webbridge:work"], want)
+	}
+	for _, tc := range []struct {
+		resource string
+		decl     proto.AdapterDecl
+	}{{"echo", echodecl.Declaration}, {"exec", execdecl.Declaration}, {"desktop:agent-desktop", desktopdecl.Declaration}} {
+		if want := proto.DeclDigest(tc.decl); got[tc.resource] != want {
+			t.Fatalf("resourceDigestsOf[%s]=%s, want DeclDigest %s", tc.resource, got[tc.resource], want)
+		}
 	}
 }
