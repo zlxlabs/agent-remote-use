@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 )
 
@@ -15,6 +16,8 @@ import (
 // DesktopBin 是 join 在 aru 同目录找到的 agent-desktop 绝对路径（omitempty：
 // 无 desktop 时与 M1 配置字节兼容），--config 模式据此启用 desktop 适配器。
 // AllowExec 是设备端对 exec 适配器的显式同意；旧配置缺少此键时零值为 false。
+// AllowFS 与 FSRoots 是 fs 伴随资源的设备端同意与可选根目录限制（旧配置
+// 缺少时零值为 false/空，空列表表示允许设备全部可达路径）。
 type NodeConfigFile struct {
 	Gateway    string   `json:"gateway"`
 	GatewayPin string   `json:"gateway_pin"`
@@ -23,6 +26,8 @@ type NodeConfigFile struct {
 	Resources  []string `json:"resources,omitempty"`
 	DesktopBin string   `json:"desktop_bin,omitempty"`
 	AllowExec  bool     `json:"allow_exec,omitempty"`
+	AllowFS    bool     `json:"allow_fs,omitempty"`
+	FSRoots    []string `json:"fs_roots,omitempty"`
 	Path       string   `json:"path,omitempty"`
 }
 
@@ -178,48 +183,78 @@ type NodeRunFlags struct {
 	Token      string
 	DesktopBin string
 	AllowExec  bool
+	AllowFS    bool
+	FSRoots    []string
 	Set        map[string]bool
+}
+
+// MergedNodeRun 是 --config 与显式标志合并后的节点生效配置；fs 两项与
+// allow-exec 同语义（配置决定，显式标志必须同值，否则报冲突）。
+type MergedNodeRun struct {
+	Gateway    string
+	Pin        string
+	Device     string
+	Token      string
+	DesktopBin string
+	AllowExec  bool
+	AllowFS    bool
+	FSRoots    []string
 }
 
 // MergeNodeConfig 把 --config 与显式标志合并成生效值：显式标志与配置同在时
 // 必须值相等，否则报错（不静默覆盖）；标志缺失时用配置值；配置缺 TokenFile
 // 时 token 返回空串，由调用方走原有必填校验。desktop-bin 例外：配置缺
 // desktop_bin（M1 旧配置）时显式标志放行不冲突——旧配置不阻止手动指定；
-// allow_exec 则由配置决定，显式标志与配置值不同时报冲突。
-func MergeNodeConfig(cfg *NodeConfigFile, flags NodeRunFlags) (gateway, pin, device, token, desktopBin string, allowExec bool, err error) {
-	gateway, pin, device = cfg.Gateway, cfg.GatewayPin, cfg.Device
-	desktopBin, allowExec = cfg.DesktopBin, cfg.AllowExec
+// allow-exec/allow-fs/fs-root 由配置决定，显式标志与配置值不同时报冲突。
+// fs-root 隐含 fs 能力：给了 --fs-root 而合并后未开 allow-fs 时报错。
+func MergeNodeConfig(cfg *NodeConfigFile, flags NodeRunFlags) (MergedNodeRun, error) {
+	out := MergedNodeRun{
+		Gateway: cfg.Gateway, Pin: cfg.GatewayPin, Device: cfg.Device,
+		DesktopBin: cfg.DesktopBin, AllowExec: cfg.AllowExec, AllowFS: cfg.AllowFS, FSRoots: cfg.FSRoots,
+	}
 	if cfg.TokenFile != "" {
-		token, err = ReadNodeToken(cfg)
+		token, err := ReadNodeToken(cfg)
 		if err != nil {
-			return "", "", "", "", "", false, err
+			return MergedNodeRun{}, err
 		}
+		out.Token = token
 	}
 	conflict := func(flag, given, want string) error {
 		return fmt.Errorf("--%s %q conflicts with --config value %q; pass only one, or make them equal", flag, given, want)
 	}
 	if flags.Set["gateway"] && flags.Gateway != cfg.Gateway {
-		return "", "", "", "", "", false, conflict("gateway", flags.Gateway, cfg.Gateway)
+		return MergedNodeRun{}, conflict("gateway", flags.Gateway, cfg.Gateway)
 	}
 	if flags.Set["gateway-pin"] && flags.GatewayPin != cfg.GatewayPin {
-		return "", "", "", "", "", false, conflict("gateway-pin", flags.GatewayPin, cfg.GatewayPin)
+		return MergedNodeRun{}, conflict("gateway-pin", flags.GatewayPin, cfg.GatewayPin)
 	}
 	if flags.Set["device"] && flags.Device != cfg.Device {
-		return "", "", "", "", "", false, conflict("device", flags.Device, cfg.Device)
+		return MergedNodeRun{}, conflict("device", flags.Device, cfg.Device)
 	}
-	if token != "" && flags.Set["token"] && flags.Token != token {
-		return "", "", "", "", "", false, conflict("token", flags.Token, token)
+	if out.Token != "" && flags.Set["token"] && flags.Token != out.Token {
+		return MergedNodeRun{}, conflict("token", flags.Token, out.Token)
 	}
 	if flags.Set["allow-exec"] && flags.AllowExec != cfg.AllowExec {
-		return "", "", "", "", "", false, conflict("allow-exec", fmt.Sprint(flags.AllowExec), fmt.Sprint(cfg.AllowExec))
+		return MergedNodeRun{}, conflict("allow-exec", fmt.Sprint(flags.AllowExec), fmt.Sprint(cfg.AllowExec))
+	}
+	if flags.Set["allow-fs"] && flags.AllowFS != cfg.AllowFS {
+		return MergedNodeRun{}, conflict("allow-fs", fmt.Sprint(flags.AllowFS), fmt.Sprint(cfg.AllowFS))
+	}
+	if flags.Set["fs-root"] {
+		if !out.AllowFS {
+			return MergedNodeRun{}, fmt.Errorf("--fs-root requires --allow-fs (or allow_fs in the node config)")
+		}
+		if !slices.Equal(flags.FSRoots, cfg.FSRoots) {
+			return MergedNodeRun{}, conflict("fs-root", strings.Join(flags.FSRoots, ","), strings.Join(cfg.FSRoots, ","))
+		}
 	}
 	if flags.Set["desktop-bin"] && flags.DesktopBin != "" {
 		if cfg.DesktopBin != "" && flags.DesktopBin != cfg.DesktopBin {
-			return "", "", "", "", "", false, conflict("desktop-bin", flags.DesktopBin, cfg.DesktopBin)
+			return MergedNodeRun{}, conflict("desktop-bin", flags.DesktopBin, cfg.DesktopBin)
 		}
-		desktopBin = flags.DesktopBin
+		out.DesktopBin = flags.DesktopBin
 	}
-	return gateway, pin, device, token, desktopBin, allowExec, nil
+	return out, nil
 }
 
 // DefaultNodeDataDir 返回设备端节点数据目录缺省值：macOS

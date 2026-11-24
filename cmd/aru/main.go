@@ -138,6 +138,7 @@ func runJoin(args []string) int {
 	deviceName := fs.String("device-name", "", "device name to register as (default hostname)")
 	noService := fs.Bool("no-service", false, "skip installing the persistent service; print the manual run command instead")
 	allowExec := fs.Bool("allow-exec", false, "allow the exec adapter")
+	allowFS := fs.Bool("allow-fs", false, "allow the fs companion resource")
 	envPath := fs.String("env-path", "", "PATH for node subprocesses (default: existing node.json path or current PATH)")
 	if code := parseOrHelp(fs, "join", extraHelpOps()[7].Summary, args); code >= 0 {
 		return code
@@ -249,6 +250,7 @@ func runJoin(args []string) int {
 		DataDir:    dir,
 		DesktopBin: desktopBin,
 		AllowExec:  *allowExec,
+		AllowFS:    *allowFS,
 		EnvPath:    *envPath,
 		EnvPathSet: joinFlags["env-path"],
 		NoService:  *noService,
@@ -355,6 +357,17 @@ func (s *stringList) Set(value string) error {
 	return nil
 }
 
+// splitFlagList 把逗号分隔的 flag 值拆成列表（--fs-root 支持重复或逗号分隔）。
+func splitFlagList(v string) []string {
+	var out []string
+	for _, part := range strings.Split(v, ",") {
+		if part = strings.TrimSpace(part); part != "" {
+			out = append(out, part)
+		}
+	}
+	return out
+}
+
 func resolveNodeToken(flagToken, envToken string) string {
 	if flagToken != "" {
 		return flagToken
@@ -378,6 +391,9 @@ func runNode(args []string) int {
 		enableEcho := fs.Bool("enable-echo", false, "enable the echo adapter")
 		desktopBinFlag := fs.String("desktop-bin", "", "path to the agent-desktop binary")
 		allowExecFlag := fs.Bool("allow-exec", false, "allow the exec adapter")
+		allowFSFlag := fs.Bool("allow-fs", false, "allow the fs companion resource")
+		fsRootFlag := &stringList{}
+		fs.Var(fsRootFlag, "fs-root", "allowed fs root directory; may be repeated or comma-separated")
 		gatewayPin := fs.String("gateway-pin", "", "gateway TLS pin, sha256:<64 hex>; refuse to connect without a matching certificate (env ARU_GATEWAY_PIN)")
 		taskRun := fs.Bool(strings.TrimPrefix(node.TaskRunFlag, "--"), false, "internal: launched by the Windows scheduled task (follow parent process, log into the data dir)")
 		if code := parseOrHelp(fs, "node run", extraHelpOps()[3].Summary, args[1:]); code >= 0 {
@@ -397,6 +413,11 @@ func runNode(args []string) int {
 		withEcho := *enableEcho
 		desktopBin := *desktopBinFlag
 		allowExec := *allowExecFlag
+		allowFS := *allowFSFlag
+		var fsRoots []string
+		for _, v := range fsRootFlag.values {
+			fsRoots = append(fsRoots, splitFlagList(v)...)
+		}
 		nodeDataDir := *dataDir
 		runCtx := context.Background()
 		var nodeConfig *node.NodeConfigFile
@@ -459,15 +480,16 @@ func runNode(args []string) int {
 				fmt.Fprintf(os.Stderr, "--data-dir %q conflicts with --config data directory %q; pass only one, or make them equal\n", *dataDir, configDataDir)
 				return 1
 			}
-			cfgGateway, cfgPin, cfgDevice, cfgToken, cfgDesktopBin, cfgAllowExec, mergeErr := node.MergeNodeConfig(cfg, node.NodeRunFlags{
+			merged, mergeErr := node.MergeNodeConfig(cfg, node.NodeRunFlags{
 				Gateway: *gw, GatewayPin: *gatewayPin, Device: *device, Token: *token, DesktopBin: *desktopBinFlag,
-				AllowExec: *allowExecFlag, Set: setFlags,
+				AllowExec: *allowExecFlag, AllowFS: *allowFSFlag, FSRoots: fsRoots, Set: setFlags,
 			})
 			if mergeErr != nil {
 				fmt.Fprintln(os.Stderr, mergeErr.Error())
 				return 1
 			}
-			gatewayURL, pin, deviceName, nodeToken, desktopBin, allowExec = cfgGateway, cfgPin, cfgDevice, cfgToken, cfgDesktopBin, cfgAllowExec
+			gatewayURL, pin, deviceName, nodeToken = merged.Gateway, merged.Pin, merged.Device, merged.Token
+			desktopBin, allowExec, allowFS, fsRoots = merged.DesktopBin, merged.AllowExec, merged.AllowFS, merged.FSRoots
 			if slices.Contains(cfg.Resources, "echo") {
 				withEcho = true
 			}
@@ -507,6 +529,8 @@ func runNode(args []string) int {
 			EnableEcho: withEcho,
 			DesktopBin: desktopBin,
 			AllowExec:  allowExec,
+			AllowFS:    allowFS,
+			FSRoots:    fsRoots,
 			GatewayPin: pin,
 		})
 		if err != nil {
