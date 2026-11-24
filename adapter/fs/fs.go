@@ -4,7 +4,6 @@ package fs
 import (
 	"bytes"
 	"crypto/sha256"
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -13,8 +12,8 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
-	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	fsdecl "github.com/zlxlabs/agent-remote-use/adapter/fs/decl"
@@ -25,12 +24,45 @@ const (
 	defaultListLimit = 200
 	maxListLimit     = 1000
 	defaultPullLimit = int64(2 << 30)
-	defaultStableMS  = int64(500)
-	defaultWaitSecs  = int64(30)
-	maxWaitSecs      = int64(600)
 )
 
-type Adapter struct{}
+type targetLock struct {
+	mu   sync.Mutex
+	refs int
+}
+
+type Adapter struct {
+	targetLocksMu sync.Mutex
+	targetLocks   map[string]*targetLock
+}
+
+// lockTarget serializes writes for a cleaned canonical target within this node
+// process's Adapter instance; it does not coordinate other processes.
+func (a *Adapter) lockTarget(target string) func() {
+	key := filepath.Clean(target)
+	a.targetLocksMu.Lock()
+	if a.targetLocks == nil {
+		a.targetLocks = make(map[string]*targetLock)
+	}
+	lock := a.targetLocks[key]
+	if lock == nil {
+		lock = &targetLock{}
+		a.targetLocks[key] = lock
+	}
+	lock.refs++
+	a.targetLocksMu.Unlock()
+
+	lock.mu.Lock()
+	return func() {
+		lock.mu.Unlock()
+		a.targetLocksMu.Lock()
+		lock.refs--
+		if lock.refs == 0 {
+			delete(a.targetLocks, key)
+		}
+		a.targetLocksMu.Unlock()
+	}
+}
 
 // NoSessionCleanupReason 声明该适配器无租约会话资源需要清理。
 func (*Adapter) NoSessionCleanupReason() string { return "fs adapter is stateless" }
@@ -72,7 +104,7 @@ func (*Adapter) Invoke(tool string, params []byte) ([]byte, error) {
 	case "push":
 		var p fsdecl.PushParams
 		if err = decodeAction(in.Params, &p); err == nil {
-			out, err = pushFile(p, in.Roots, in.DataDir)
+			out, err = a.pushFile(p, in.Roots, in.DataDir)
 		}
 	case "wait":
 		var p fsdecl.WaitParams
@@ -289,7 +321,8 @@ func listPath(p fsdecl.ListParams, roots []string) (fsdecl.ListResult, error) {
 		return fsdecl.ListResult{}, err
 	}
 	sort.Slice(entries, func(i, j int) bool { return entries[i].Name() < entries[j].Name() })
-	matched := make([]fsdecl.ListEntry, 0, len(entries))
+	matched := make([]fsdecl.ListEntry, 0, limit)
+	hasMore := false
 	for _, entry := range entries {
 		if pattern != "" {
 			ok, err := filepath.Match(pattern, entry.Name())
@@ -302,6 +335,10 @@ func listPath(p fsdecl.ListParams, roots []string) (fsdecl.ListResult, error) {
 		}
 		if p.Cursor != "" && entry.Name() <= p.Cursor {
 			continue
+		}
+		if len(matched) == limit {
+			hasMore = true
+			break
 		}
 		entryPath := filepath.Join(resolved, entry.Name())
 		_, entryResolved, err := validatedPath(entryPath, roots)
@@ -322,13 +359,9 @@ func listPath(p fsdecl.ListParams, roots []string) (fsdecl.ListResult, error) {
 			Version: version,
 		})
 	}
-	end := limit
-	if end > len(matched) {
-		end = len(matched)
-	}
-	result := fsdecl.ListResult{Entries: matched[:end]}
-	if end > 0 && end < len(matched) {
-		result.NextCursor = matched[end-1].Name
+	result := fsdecl.ListResult{Entries: matched}
+	if hasMore {
+		result.NextCursor = matched[len(matched)-1].Name
 	}
 	return result, nil
 }
@@ -422,7 +455,7 @@ func pullSourceChanged(before, after os.FileInfo, written int64) bool {
 	return written != before.Size() || after.Size() != before.Size() || !after.ModTime().Equal(before.ModTime())
 }
 
-func pushFile(p fsdecl.PushParams, roots []string, dataDir string) (result fsdecl.PushResult, retErr error) {
+func (a *Adapter) pushFile(p fsdecl.PushParams, roots []string, dataDir string) (result fsdecl.PushResult, retErr error) {
 	if p.Source == "" || p.Path == "" {
 		return fsdecl.PushResult{}, proto.NewError(proto.BAD_REQUEST, "push requires source and path")
 	}
@@ -468,6 +501,8 @@ func pushFile(p fsdecl.PushParams, roots []string, dataDir string) (result fsdec
 	if mode == "fail" {
 		return pushExclusive(source, sourceInfo, target)
 	}
+	unlockTarget := a.lockTarget(target)
+	defer unlockTarget()
 	var current os.FileInfo
 	current, err = os.Stat(target)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -642,144 +677,3 @@ func pushExclusive(source *os.File, sourceInfo os.FileInfo, target string) (resu
 }
 
 func equalHash(a, b []byte) bool { return bytes.Equal(a, b) }
-
-type fileCursor struct {
-	Mtime int64  `json:"mtime"`
-	Name  string `json:"name"`
-}
-
-func encodeCursor(c fileCursor) string {
-	return strconv.FormatInt(c.Mtime, 10) + ":" + base64.RawURLEncoding.EncodeToString([]byte(c.Name))
-}
-
-func decodeCursor(value string) (fileCursor, error) {
-	if value == "" {
-		return fileCursor{}, nil
-	}
-	mtimeText, nameText, ok := strings.Cut(value, ":")
-	if !ok {
-		return fileCursor{}, proto.NewError(proto.BAD_REQUEST, "invalid wait cursor")
-	}
-	mtime, err := strconv.ParseInt(mtimeText, 10, 64)
-	if err != nil {
-		return fileCursor{}, proto.NewError(proto.BAD_REQUEST, "invalid wait cursor")
-	}
-	name, err := base64.RawURLEncoding.DecodeString(nameText)
-	if err != nil || len(name) == 0 {
-		return fileCursor{}, proto.NewError(proto.BAD_REQUEST, "invalid wait cursor")
-	}
-	return fileCursor{Mtime: mtime, Name: string(name)}, nil
-}
-
-func cursorAfter(a, b fileCursor) bool {
-	if a.Mtime != b.Mtime {
-		return a.Mtime > b.Mtime
-	}
-	return a.Name > b.Name
-}
-
-func waitFiles(p fsdecl.WaitParams, roots []string) (fsdecl.WaitResult, error) {
-	if p.Dir == "" {
-		return fsdecl.WaitResult{}, proto.NewError(proto.BAD_REQUEST, "wait requires dir")
-	}
-	pattern := p.Glob
-	if pattern == "" {
-		pattern = "*"
-	}
-	if _, err := filepath.Match(pattern, ""); err != nil {
-		return fsdecl.WaitResult{}, proto.NewError(proto.BAD_REQUEST, "invalid wait glob: "+err.Error())
-	}
-	after, err := decodeCursor(p.AfterCursor)
-	if err != nil {
-		return fsdecl.WaitResult{}, err
-	}
-	stableMS := p.StableMS
-	if stableMS == 0 {
-		stableMS = defaultStableMS
-	}
-	timeoutSeconds := p.TimeoutSeconds
-	if timeoutSeconds == 0 {
-		timeoutSeconds = defaultWaitSecs
-	}
-	if stableMS < 1 || timeoutSeconds < 1 || timeoutSeconds > maxWaitSecs || stableMS > int64((1<<63-1)/int64(time.Millisecond)) {
-		return fsdecl.WaitResult{}, proto.NewError(proto.BAD_REQUEST, "stable_ms must be a positive duration and timeout_seconds must be between 1 and 600")
-	}
-	_, directory, err := validatedPath(p.Dir, roots)
-	if err != nil {
-		return fsdecl.WaitResult{}, err
-	}
-	info, err := os.Stat(directory)
-	if err != nil {
-		return fsdecl.WaitResult{}, pathError(err)
-	}
-	if !info.IsDir() {
-		return fsdecl.WaitResult{}, proto.NewError(proto.BAD_REQUEST, "wait dir must be a directory")
-	}
-	interval := time.Duration(stableMS) * time.Millisecond
-	deadline := time.Now().Add(time.Duration(timeoutSeconds) * time.Second)
-	previous := make(map[string]os.FileInfo)
-	for {
-		entries, err := os.ReadDir(directory)
-		if err != nil {
-			return fsdecl.WaitResult{}, err
-		}
-		current := make(map[string]os.FileInfo)
-		var candidates []fsdecl.WaitCandidate
-		latestStable := fileCursor{}
-		for _, entry := range entries {
-			matched, err := filepath.Match(pattern, entry.Name())
-			if err != nil {
-				return fsdecl.WaitResult{}, proto.NewError(proto.BAD_REQUEST, "invalid wait glob: "+err.Error())
-			}
-			if !matched {
-				continue
-			}
-			path := filepath.Join(directory, entry.Name())
-			entryInfo, err := entry.Info()
-			if err != nil {
-				return fsdecl.WaitResult{}, err
-			}
-			if !entryInfo.Mode().IsRegular() {
-				continue
-			}
-			cursor := fileCursor{Mtime: entryInfo.ModTime().UnixNano(), Name: entry.Name()}
-			current[entry.Name()] = entryInfo
-			if after.Name != "" && !cursorAfter(cursor, after) {
-				continue
-			}
-			prior, ok := previous[entry.Name()]
-			if ok && prior.Size() == entryInfo.Size() && prior.ModTime().Equal(entryInfo.ModTime()) {
-				_, resolved, err := validatedPath(path, roots)
-				if err != nil {
-					return fsdecl.WaitResult{}, err
-				}
-				version, err := versionForPath(resolved, entryInfo)
-				if err != nil {
-					return fsdecl.WaitResult{}, err
-				}
-				candidates = append(candidates, fsdecl.WaitCandidate{
-					Name: entry.Name(), Path: resolved, Size: entryInfo.Size(),
-					Mtime: entryInfo.ModTime().Format(time.RFC3339Nano), Version: version,
-				})
-				if latestStable.Name == "" || cursorAfter(cursor, latestStable) {
-					latestStable = cursor
-				}
-			}
-		}
-		if len(candidates) > 0 {
-			sort.Slice(candidates, func(i, j int) bool { return candidates[i].Name < candidates[j].Name })
-			return fsdecl.WaitResult{Candidates: candidates, Cursor: encodeCursor(latestStable)}, nil
-		}
-		now := time.Now()
-		if !now.Before(deadline) {
-			return fsdecl.WaitResult{Candidates: []fsdecl.WaitCandidate{}, Cursor: p.AfterCursor}, nil
-		}
-		previous = current
-		remaining := time.Until(deadline)
-		if remaining < interval {
-			time.Sleep(remaining)
-			return fsdecl.WaitResult{Candidates: []fsdecl.WaitCandidate{}, Cursor: p.AfterCursor}, nil
-		}
-		time.Sleep(interval)
-	}
-}

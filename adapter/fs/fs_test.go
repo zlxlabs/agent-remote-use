@@ -400,6 +400,103 @@ func TestFSWaitDoesNotAdvanceCursorPastUnstableFileAndCapsTimeout(t *testing.T) 
 	}
 }
 
+func TestFSPushReplaceSerializesExpectedVersion(t *testing.T) {
+	root := t.TempDir()
+	sourceDir := t.TempDir()
+	target := filepath.Join(root, "shared.bin")
+	if err := os.WriteFile(target, []byte("version-zero"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	expectedVersion := contentVersionForTest(t, target)
+	payloads := [][]byte{bytes.Repeat([]byte{0xa4}, 16<<20), bytes.Repeat([]byte{0xb5}, 16<<20)}
+	type outcome struct {
+		index int
+		raw   []byte
+		err   error
+	}
+	adapter := &Adapter{}
+	outcomes := make(chan outcome, len(payloads))
+	start := make(chan struct{})
+	for i, payload := range payloads {
+		source := filepath.Join(sourceDir, fmt.Sprintf("source-%d", i))
+		if err := os.WriteFile(source, payload, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		params, err := json.Marshal(fsdecl.PushParams{Source: source, Path: target, IfExists: "replace", ExpectedVersion: expectedVersion})
+		if err != nil {
+			t.Fatal(err)
+		}
+		envelope, err := json.Marshal(fsdecl.Internal{
+			Params: params, LeaseDir: t.TempDir(), LeaseID: fmt.Sprintf("lease-%d", i), DispatchID: fmt.Sprintf("push-%d", i), Roots: []string{root},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		go func(index int, encoded []byte) {
+			<-start
+			raw, err := adapter.Invoke("push", encoded)
+			outcomes <- outcome{index: index, raw: raw, err: err}
+		}(i, envelope)
+	}
+	close(start)
+	winner, successes, conflicts := -1, 0, 0
+	for range payloads {
+		got := <-outcomes
+		if proto.Is(got.err, proto.CONFLICT) {
+			conflicts++
+			continue
+		}
+		if got.err != nil {
+			t.Fatal(got.err)
+		}
+		var result fsdecl.PushResult
+		if err := json.Unmarshal(got.raw, &result); err != nil {
+			t.Fatal(err)
+		}
+		winner = got.index
+		successes++
+	}
+	if successes != 1 || conflicts != 1 {
+		t.Fatalf("same-version parallel replace: successes=%d conflicts=%d, want one each", successes, conflicts)
+	}
+	contents, err := os.ReadFile(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(contents, payloads[winner]) {
+		t.Fatal("target content does not match the successful replace result")
+	}
+	adapter.targetLocksMu.Lock()
+	remainingLocks := len(adapter.targetLocks)
+	adapter.targetLocksMu.Unlock()
+	if remainingLocks != 0 {
+		t.Fatalf("target lock entries leaked after completion: %d", remainingLocks)
+	}
+}
+
+func TestFSListDoesNotValidateOrHashBeyondCurrentPage(t *testing.T) {
+	root, outside := t.TempDir(), t.TempDir()
+	firstPath := filepath.Join(root, "a.txt")
+	if err := os.WriteFile(firstPath, []byte("first page"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	outsideFile := filepath.Join(outside, "outside.txt")
+	if err := os.WriteFile(outsideFile, []byte("outside root"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outsideFile, filepath.Join(root, "b-link")); err != nil {
+		t.Skipf("symlink not available in this test environment: %v", err)
+	}
+	firstRaw, err := invokeFS(t, "list", fsdecl.ListParams{Path: root, Limit: 1}, t.TempDir(), "list-page-1", "", []string{root})
+	first := invokeResult[fsdecl.ListResult](t, firstRaw, err)
+	if len(first.Entries) != 1 || first.Entries[0].Name != "a.txt" || first.NextCursor != "a.txt" {
+		t.Fatalf("first page=%+v", first)
+	}
+	if _, err := invokeFS(t, "list", fsdecl.ListParams{Path: root, Limit: 1, Cursor: first.NextCursor}, t.TempDir(), "list-page-2", "", []string{root}); err == nil {
+		t.Fatal("next page did not validate its out-of-root entry")
+	}
+}
+
 func mustJSON(t *testing.T, value any) []byte {
 	t.Helper()
 	encoded, err := json.Marshal(value)
