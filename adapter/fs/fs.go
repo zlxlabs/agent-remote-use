@@ -775,10 +775,11 @@ func waitFiles(p fsdecl.WaitParams, roots []string) (fsdecl.WaitResult, error) {
 			return fsdecl.WaitResult{Candidates: []fsdecl.WaitCandidate{}, Cursor: p.AfterCursor}, nil
 		}
 		previous = current
-		delay := interval
-		if remaining := time.Until(deadline); delay > remaining {
-			delay = remaining
+		remaining := time.Until(deadline)
+		if remaining < interval {
+			time.Sleep(remaining)
+			return fsdecl.WaitResult{Candidates: []fsdecl.WaitCandidate{}, Cursor: p.AfterCursor}, nil
 		}
-		time.Sleep(delay)
+		time.Sleep(interval)
 	}
 }
