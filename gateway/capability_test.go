@@ -127,6 +127,23 @@ func TestParseCapabilities(t *testing.T) {
 	if _, err := parseCapabilities(" exec"); err == nil {
 		t.Fatal("whitespace must be rejected")
 	}
+	// #313：full 预设展开为全部非默认能力，可与单项混用并去重；
+	// 未知值仍拒绝。
+	caps, err = parseCapabilities("full")
+	if err != nil || strings.Join(caps, ",") != "raw,exec,fs" {
+		t.Fatalf("full preset: %v %v", caps, err)
+	}
+	caps, err = parseCapabilities("full,exec")
+	if err != nil || strings.Join(caps, ",") != "raw,exec,fs" {
+		t.Fatalf("full with repeated single: %v %v", caps, err)
+	}
+	caps, err = parseCapabilities("exec,full")
+	if err != nil || strings.Join(caps, ",") != "exec,raw,fs" {
+		t.Fatalf("single before full keeps order: %v %v", caps, err)
+	}
+	if _, err := parseCapabilities("full,power"); err == nil {
+		t.Fatal("full mixed with unknown capability must be rejected")
+	}
 }
 
 // 审计打码：exec 调用的 secrets 真值只存 HMAC，argv 明文保留；同值同 HMAC、
@@ -181,6 +198,24 @@ func TestAuditParamsMasksExecSecrets(t *testing.T) {
 	}
 	if !strings.Contains(echo, "hmac:") {
 		t.Fatalf("echo params not HMAC-masked: %s", echo)
+	}
+	// #313：env 不在 AuditPlainFields——整字段 HMAC，值里的真值与
+	// aru-secret 占位符引用都不落明文。把 env 加进声明白名单会红。
+	withEnv, err := g.auditParams("mac1", "exec", "exec", json.RawMessage(`{"argv":["x"],"env":{"TOKEN":"hunter2"}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(withEnv, "hunter2") {
+		t.Fatalf("env value leaked into audit params: %s", withEnv)
+	}
+	var envMask struct {
+		Env string `json:"env"`
+	}
+	if err := json.Unmarshal([]byte(withEnv), &envMask); err != nil {
+		t.Fatal(err, withEnv)
+	}
+	if !strings.HasPrefix(envMask.Env, "hmac:") {
+		t.Fatalf("env field was not HMAC-masked as a unit: %s", withEnv)
 	}
 }
 

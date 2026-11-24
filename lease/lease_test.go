@@ -108,7 +108,9 @@ func TestDesktopOnlyAllows(t *testing.T) {
 		{resource: "browser:webbridge:work", want: true},
 		{resource: "desktop:cua", want: true},
 		{resource: ResourceDesktop},
-		{resource: "exec"},
+		// exec/fs 是 headless 资源，DesktopOnly 下仍可用（#313）。
+		{resource: "exec", want: true},
+		{resource: ResourceFS, want: true},
 		{resource: "echo"},
 		{resource: "ios-sim", want: true},
 		{resource: "android-emu", want: true},
@@ -124,6 +126,31 @@ func TestDesktopOnlyAllows(t *testing.T) {
 		t.Run(tc.resource, func(t *testing.T) {
 			if got := DesktopOnlyAllows(tc.resource); got != tc.want {
 				t.Fatalf("DesktopOnlyAllows(%q)=%t want %t", tc.resource, got, tc.want)
+			}
+		})
+	}
+}
+
+// IsHeadlessCapable 只对 exec/fs 为真：不依赖屏幕与桌面会话的资源。
+// 改坏 IsHeadlessCapable 的资源集合（如把 desktop 或 browser 加进来）会红。
+func TestIsHeadlessCapable(t *testing.T) {
+	cases := []struct {
+		resource string
+		want     bool
+	}{
+		{resource: "exec", want: true},
+		{resource: ResourceFS, want: true},
+		{resource: ResourceDesktop},
+		{resource: "desktop:cua"},
+		{resource: "browser:webbridge:work"},
+		{resource: "echo"},
+		{resource: "ios-sim"},
+		{resource: ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.resource, func(t *testing.T) {
+			if got := IsHeadlessCapable(tc.resource); got != tc.want {
+				t.Fatalf("IsHeadlessCapable(%q)=%t want %t", tc.resource, got, tc.want)
 			}
 		})
 	}

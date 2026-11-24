@@ -32,7 +32,7 @@ func TestDeclaredInputSchemaMatchesParams(t *testing.T) {
 			t.Errorf("Params.%s missing schema property %q", field.Name, name)
 			continue
 		}
-		want := map[reflect.Kind]string{reflect.Slice: "array", reflect.Int64: "integer", reflect.Map: "object"}[field.Type.Kind()]
+		want := map[reflect.Kind]string{reflect.Slice: "array", reflect.Int64: "integer", reflect.Map: "object", reflect.String: "string"}[field.Type.Kind()]
 		if property["type"] != want {
 			t.Errorf("%s schema=%v want type=%s", name, property, want)
 		}
