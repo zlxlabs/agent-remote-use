@@ -30,11 +30,24 @@ func TestDeviceAllowsResourceMatrix(t *testing.T) {
 		{name: "tool unavailable desktop:cua", status: proto.DeviceToolUnavailable, desktopOnly: true, resource: "desktop:cua", want: true},
 		{name: "tool unavailable exec", status: proto.DeviceToolUnavailable, desktopOnly: true, resource: "exec"},
 		{name: "tool unavailable other", status: proto.DeviceToolUnavailable, desktopOnly: true, resource: "echo"},
+		{name: "tool unavailable ios simulator", status: proto.DeviceToolUnavailable, desktopOnly: true, resource: "ios-sim", want: true},
+		{name: "tool unavailable android emulator", status: proto.DeviceToolUnavailable, desktopOnly: true, resource: "android-emu", want: true},
+		{name: "tool unavailable android phone", status: proto.DeviceToolUnavailable, desktopOnly: true, resource: "android-phone", want: true},
+		{name: "tool unavailable targeted phone resource", status: proto.DeviceToolUnavailable, desktopOnly: true, resource: "android-phone:usb-1", want: true},
 		{name: "permission missing browser", status: proto.DevicePermissionMissing, desktopOnly: true, resource: "browser:webbridge:work", want: true},
 		{name: "permission missing desktop", status: proto.DevicePermissionMissing, desktopOnly: true, resource: "desktop:agent-desktop"},
-		{name: "offline stale desktop-only", status: proto.DeviceOffline, desktopOnly: true, resource: "browser:webbridge:work"},
-		{name: "disabled stale desktop-only", status: proto.DeviceDisabled, desktopOnly: true, resource: "browser:webbridge:work"},
-		{name: "locked stale desktop-only", status: proto.DeviceLocked, desktopOnly: true, resource: "browser:webbridge:work"},
+		{name: "permission missing ios simulator", status: proto.DevicePermissionMissing, desktopOnly: true, resource: "ios-sim", want: true},
+		{name: "permission missing android emulator", status: proto.DevicePermissionMissing, desktopOnly: true, resource: "android-emu", want: true},
+		{name: "permission missing android phone", status: proto.DevicePermissionMissing, desktopOnly: true, resource: "android-phone", want: true},
+		{name: "offline stale desktop-only ios simulator", status: proto.DeviceOffline, desktopOnly: true, resource: "ios-sim"},
+		{name: "offline stale desktop-only android emulator", status: proto.DeviceOffline, desktopOnly: true, resource: "android-emu"},
+		{name: "offline stale desktop-only android phone", status: proto.DeviceOffline, desktopOnly: true, resource: "android-phone"},
+		{name: "disabled stale desktop-only ios simulator", status: proto.DeviceDisabled, desktopOnly: true, resource: "ios-sim"},
+		{name: "disabled stale desktop-only android emulator", status: proto.DeviceDisabled, desktopOnly: true, resource: "android-emu"},
+		{name: "disabled stale desktop-only android phone", status: proto.DeviceDisabled, desktopOnly: true, resource: "android-phone"},
+		{name: "locked stale desktop-only ios simulator", status: proto.DeviceLocked, desktopOnly: true, resource: "ios-sim"},
+		{name: "locked stale desktop-only android emulator", status: proto.DeviceLocked, desktopOnly: true, resource: "android-emu"},
+		{name: "locked stale desktop-only android phone", status: proto.DeviceLocked, desktopOnly: true, resource: "android-phone"},
 		{name: "tool unavailable flag false", status: proto.DeviceToolUnavailable, resource: "browser:webbridge:work"},
 	}
 	for _, tc := range cases {
@@ -53,7 +66,7 @@ func TestDeviceAllowsResourceMatrix(t *testing.T) {
 func TestQueueRechecksDesktopOnlyResources(t *testing.T) {
 	h := startGateway(t)
 	h.addDevice(t, "mac1")
-	agent := h.createAgent(t, "mac1:desktop:agent-desktop", "mac1:browser:webbridge:work")
+	agent := h.createAgent(t, "mac1:desktop:agent-desktop", "mac1:browser:webbridge:work", "mac1:ios-sim", "mac1:android-emu", "mac1:android-phone")
 	var tokenID string
 	if err := h.g.db.QueryRow(`SELECT id FROM tokens WHERE hash = ?`, hashToken(agent)).Scan(&tokenID); err != nil {
 		t.Fatal(err)
@@ -61,7 +74,7 @@ func TestQueueRechecksDesktopOnlyResources(t *testing.T) {
 	if err := h.g.applyDeviceStatus("mac1", proto.DeviceToolUnavailable, "surface_read", true); err != nil {
 		t.Fatal(err)
 	}
-	h.declareResources(t, "mac1", "desktop:agent-desktop", "browser:webbridge:work")
+	h.declareResources(t, "mac1", "desktop:agent-desktop", "browser:webbridge:work", "ios-sim", "android-emu", "android-phone")
 
 	desktop := &queueEntry{device: "mac1", tokenID: tokenID, wants: []string{"desktop:agent-desktop"}, ttl: time.Minute, ch: make(chan queueResult, 1)}
 	h.g.mu.Lock()
@@ -89,9 +102,25 @@ func TestQueueRechecksDesktopOnlyResources(t *testing.T) {
 	if result := <-browser.ch; result.err != nil || result.l == nil {
 		t.Fatalf("queued browser result=%+v, want granted lease", result)
 	}
+	for _, resource := range []string{"ios-sim", "android-emu", "android-phone"} {
+		entry := &queueEntry{device: "mac1", tokenID: tokenID, wants: []string{resource}, ttl: time.Minute, ch: make(chan queueResult, 1)}
+		h.g.mu.Lock()
+		h.g.enqueueLocked(entry)
+		granted, err := h.g.pumpLocked(h.g.clock.Now(), "mac1")
+		h.g.mu.Unlock()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(granted) != 1 || granted[0] == nil {
+			t.Fatalf("queued %s grant=%v, want one lease", resource, granted)
+		}
+		if result := <-entry.ch; result.err != nil || result.l == nil {
+			t.Fatalf("queued %s result=%+v, want granted lease", resource, result)
+		}
+	}
 }
 
-func TestDesktopOnlyStatusRevalidatesOnlyBrowserDraining(t *testing.T) {
+func TestDesktopOnlyStatusRevalidatesBrowserAndMobileDraining(t *testing.T) {
 	h := startGateway(t)
 	nodeToken := h.addDevice(t, "mac1")
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -104,7 +133,10 @@ func TestDesktopOnlyStatusRevalidatesOnlyBrowserDraining(t *testing.T) {
 	defer conn.Close(websocket.StatusNormalClosure, "")
 	helloRequest, err := json.Marshal(proto.WSMessage{
 		Type: "hello", ProtocolVersion: proto.ProtocolVersion, Device: "mac1", BootID: "boot_desktop_only_revalidate",
-		ResourceAdapters: map[string]string{"desktop:agent-desktop": "desktop", "browser:webbridge:work": "webbridge"},
+		ResourceAdapters: map[string]string{
+			"desktop:agent-desktop": "desktop", "browser:webbridge:work": "webbridge",
+			"ios-sim": "agentdevice", "android-phone": "agentdevice",
+		},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -121,9 +153,10 @@ func TestDesktopOnlyStatusRevalidatesOnlyBrowserDraining(t *testing.T) {
 		t.Fatalf("hello response=%s decode=%v, want hello_ok", data, err)
 	}
 
-	agent := h.createAgent(t, "mac1:desktop:agent-desktop", "mac1:browser:webbridge:work")
+	agent := h.createAgent(t, "mac1:desktop:agent-desktop", "mac1:browser:webbridge:work", "mac1:ios-sim", "mac1:android-phone")
+	resources := []string{"desktop:agent-desktop", "browser:webbridge:work", "ios-sim", "android-phone"}
 	leaseID := leaseIDFrom(t, acquireBody(t, h, agent, map[string]any{
-		"device": "mac1", "resources": []string{"desktop:agent-desktop", "browser:webbridge:work"},
+		"device": "mac1", "resources": resources,
 	}, http.StatusOK))
 	if _, _, err := conn.Read(ctx); err != nil {
 		t.Fatal(err)
@@ -135,7 +168,7 @@ func TestDesktopOnlyStatusRevalidatesOnlyBrowserDraining(t *testing.T) {
 	if err := h.g.saveReleased(lease.Release(h.g.clock.Now().UTC(), l)); err != nil {
 		t.Fatal(err)
 	}
-	for _, resource := range []string{"desktop:agent-desktop", "browser:webbridge:work"} {
+	for _, resource := range resources {
 		if err := h.g.setResourceState("mac1", resource, lease.StateDraining); err != nil {
 			t.Fatal(err)
 		}
@@ -154,17 +187,24 @@ func TestDesktopOnlyStatusRevalidatesOnlyBrowserDraining(t *testing.T) {
 	if err := json.Unmarshal(payload, &request); err != nil {
 		t.Fatal(err)
 	}
-	if request.Type != proto.WSReclaimClear || request.Op != proto.ReclaimRevalidate || len(request.Resources) != 1 || request.Resources[0] != "browser:webbridge:work" {
-		t.Fatalf("DesktopOnly revalidate payload=%s, want only browser:webbridge:work", payload)
+	wantResources := map[string]bool{"browser:webbridge:work": true, "ios-sim": true, "android-phone": true}
+	if request.Type != proto.WSReclaimClear || request.Op != proto.ReclaimRevalidate || len(request.Resources) != len(wantResources) {
+		t.Fatalf("DesktopOnly revalidate payload=%s, want browser and mobile resources", payload)
+	}
+	for _, resource := range request.Resources {
+		if !wantResources[resource] {
+			t.Fatalf("DesktopOnly revalidate included %q: payload=%s", resource, payload)
+		}
 	}
 
 	h.g.applyReclaimResult(proto.WSMessage{
 		Type: proto.WSReclaimResult, Op: proto.ReclaimRevalidate, Device: "mac1",
-		Resources: []string{"browser:webbridge:work"}, Status: proto.ReclaimOK,
+		Resources: request.Resources, Status: proto.ReclaimOK,
 		ReclaimID: request.ReclaimID,
 	})
 	for resource, want := range map[string]string{
 		"desktop:agent-desktop": lease.StateDraining, "browser:webbridge:work": lease.StateAvailable,
+		"ios-sim": lease.StateAvailable, "android-phone": lease.StateAvailable,
 	} {
 		var got string
 		err := h.g.db.QueryRow(`SELECT state FROM resource_states WHERE device = ? AND resource = ?`, "mac1", resource).Scan(&got)
