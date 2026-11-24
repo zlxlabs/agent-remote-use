@@ -482,6 +482,8 @@ func (a *Adapter) pushFile(p fsdecl.PushParams, roots []string, dataDir string) 
 			return fsdecl.PushResult{}, proto.NewError(proto.BAD_REQUEST, "push target is inside ARU DataDir")
 		}
 	}
+	unlockTarget := a.lockTarget(target)
+	defer unlockTarget()
 	source, err := os.Open(p.Source)
 	if err != nil {
 		return fsdecl.PushResult{}, pathError(err)
@@ -501,8 +503,6 @@ func (a *Adapter) pushFile(p fsdecl.PushParams, roots []string, dataDir string) 
 	if mode == "fail" {
 		return pushExclusive(source, sourceInfo, target)
 	}
-	unlockTarget := a.lockTarget(target)
-	defer unlockTarget()
 	var current os.FileInfo
 	current, err = os.Stat(target)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
