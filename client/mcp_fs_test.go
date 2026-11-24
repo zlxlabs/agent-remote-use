@@ -84,22 +84,92 @@ func TestMCPFsPullRunningNoteWhenOverBudget(t *testing.T) {
 	}
 }
 
-// MCP fs_pull 的调用请求未确认送达（预算在 POST 前已耗尽）：按 RESULT_UNKNOWN
-// 语义返回（不重发，Agent 用 call_id 查询），不冒充 RUNNING。改坏分支会红。
+// MCP fs_pull 调用请求已发出但响应未确认送达（调用可能已在网关产生）：
+// 按 RESULT_UNKNOWN 语义返回（不重发，Agent 用 call_id 查询），不冒充
+// RUNNING。改坏该分支或把它升级成重发会红。
 func TestMCPFsPullUnconfirmedDispatchReportsUnknown(t *testing.T) {
 	g := newFsTestGateway(t, "")
+	g.hangCalls = true
 	env := fsMCPEnv(g.srv.URL)
 	result, rpcErr := callToolWithClock(env, json.RawMessage(
 		`{"name":"fs_pull","arguments":{"path":"/srv/trace.log","lease":"L.1"}}`,
-	), &mcpLeaseMemory{}, time.Nanosecond, time.Now)
+	), &mcpLeaseMemory{}, 50*time.Millisecond, time.Now)
 	if rpcErr != nil || result.IsError {
 		t.Fatalf("rpc=%v result=%+v", rpcErr, result)
 	}
 	if !strings.Contains(result.Content[0].Text, string(proto.RESULT_UNKNOWN)) || strings.Contains(result.Content[0].Text, "MCP_BUDGET_RUNNING") {
 		t.Fatalf("want RESULT_UNKNOWN note, got %s", result.Content[0].Text)
 	}
+	if len(g.calls()) != 1 {
+		t.Fatalf("the dispatch attempt itself is preserved: got %d", len(g.calls()))
+	}
+}
+
+// MCP fs_pull 预算在派发前已耗尽：调用从未尝试，明确报 MCP_TIMEOUT，
+// 不把已知未派发的调用标成 RESULT_UNKNOWN（finding 5）。改坏入口检查或
+// 恢复虚假 RESULT_UNKNOWN 会红。
+func TestMCPFsPullTimeoutBeforeDispatchReportsTimeout(t *testing.T) {
+	g := newFsTestGateway(t, "")
+	env := fsMCPEnv(g.srv.URL)
+	result, rpcErr := callToolWithClock(env, json.RawMessage(
+		`{"name":"fs_pull","arguments":{"path":"/srv/trace.log","lease":"L.1"}}`,
+	), &mcpLeaseMemory{}, 0, time.Now)
+	if rpcErr != nil {
+		t.Fatalf("rpc=%v", rpcErr)
+	}
+	if !result.IsError || !strings.Contains(result.Content[0].Text, "MCP_TIMEOUT") {
+		t.Fatalf("want MCP_TIMEOUT error, got %s", result.Content[0].Text)
+	}
+	if strings.Contains(result.Content[0].Text, string(proto.RESULT_UNKNOWN)) {
+		t.Fatalf("undispatched call must not be reported RESULT_UNKNOWN: %s", result.Content[0].Text)
+	}
 	if len(g.calls()) != 0 {
 		t.Fatalf("expired budget must not dispatch, got %d", len(g.calls()))
+	}
+}
+
+// MCP fs_pull 下载阶段失败（哈希不符）时错误携带 call_id 与 file_id，
+// Agent 可直接用 file_get 续取而不重发 fs_pull（finding 4）。改坏恢复
+// 信息丢失（只报 MCP_TIMEOUT 不带 ID）会红。
+func TestMCPFsPullDownloadFailureCarriesRecoveryInfo(t *testing.T) {
+	t.Setenv("TMPDIR", t.TempDir())
+	g := newFsTestGateway(t, fsPullStep(t, []byte("declared"), "trace.log"))
+	g.filePayload = []byte("tampered!!!!!!")
+
+	env := fsMCPEnv(g.srv.URL)
+	result, rpcErr := callTool(env, json.RawMessage(
+		`{"name":"fs_pull","arguments":{"path":"/srv/trace.log","lease":"L.1"}}`,
+	), &mcpLeaseMemory{})
+	if rpcErr != nil || !result.IsError {
+		t.Fatalf("rpc=%v result=%+v", rpcErr, result)
+	}
+	var calls []map[string]any
+	calls = g.calls()
+	if len(calls) != 1 {
+		t.Fatalf("calls=%d", len(calls))
+	}
+	callID, _ := calls[0]["call_id"].(string)
+	if callID == "" {
+		t.Fatalf("gateway did not echo call_id: %v", calls[0])
+	}
+	for _, want := range []string{"FILE_HASH_MISMATCH", "call_id=" + callID, "file_id=f_art1", "file_get"} {
+		if !strings.Contains(result.Content[0].Text, want) {
+			t.Fatalf("recovery info missing %q in: %s", want, result.Content[0].Text)
+		}
+	}
+}
+
+// MCP fs_pull 响应缺 file_id 时明确报错不 panic（finding 2 MCP 侧）。
+func TestMCPFsPullMissingFileIDReportsError(t *testing.T) {
+	g := newFsTestGateway(t, `{"name":"data.bin","size":3,"source_changed":false}`)
+	result, rpcErr := callTool(fsMCPEnv(g.srv.URL), json.RawMessage(
+		`{"name":"fs_pull","arguments":{"path":"/srv/x","lease":"L.1"}}`,
+	), &mcpLeaseMemory{})
+	if rpcErr != nil {
+		t.Fatalf("rpc=%v", rpcErr)
+	}
+	if !result.IsError || !strings.Contains(result.Content[0].Text, "missing file id") {
+		t.Fatalf("want missing file id error, got %+v", result)
 	}
 }
 
