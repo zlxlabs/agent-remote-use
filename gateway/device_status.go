@@ -51,12 +51,21 @@ func (g *Gateway) applyDeviceStatus(device, status, reason string, desktopOnly b
 	return nil
 }
 
-// deviceAllowsResource 只允许在线设备的全部资源，或 DesktopOnly 设备中不依赖
-// agent-desktop 的浏览器、其它桌面后端及手机资源。调用方持有 g.mu；offline、
-// disabled 及其他设备级故障始终拒绝。
+// deviceAllowsResource 是设备状态闸：online 全放；locked、tool_unavailable、
+// permission_missing（含 SessionUnavailable 上报为 permission_missing）放行
+// headless 资源（exec/fs 不依赖屏幕与会话，#313）；DesktopOnly 的部分可用
+// 语义照旧放行浏览器、其它桌面后端及手机资源。offline、disabled 及其他
+// 设备级故障始终拒绝。
 func (g *Gateway) deviceAllowsResource(dev *deviceRow, resource string) bool {
 	if dev.Status == proto.DeviceOnline {
 		return true
+	}
+	if lease.IsHeadlessCapable(resource) {
+		switch dev.Status {
+		case proto.DeviceLocked, proto.DeviceToolUnavailable, proto.DevicePermissionMissing:
+			return true
+		}
+		return false
 	}
 	if dev.Status != proto.DeviceToolUnavailable && dev.Status != proto.DevicePermissionMissing {
 		return false
