@@ -27,6 +27,7 @@ const (
 	defaultPullLimit = int64(2 << 30)
 	defaultStableMS  = int64(500)
 	defaultWaitSecs  = int64(30)
+	maxWaitSecs      = int64(600)
 )
 
 type Adapter struct{}
@@ -208,6 +209,34 @@ func fileVersion(info os.FileInfo) string {
 	return fmt.Sprintf("%d:%d", info.ModTime().UnixNano(), info.Size())
 }
 
+func versionForPath(path string, info os.FileInfo) (string, error) {
+	if !info.Mode().IsRegular() {
+		return fileVersion(info), nil
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	before, err := f.Stat()
+	if err != nil {
+		return "", errors.Join(err, f.Close())
+	}
+	if !before.Mode().IsRegular() {
+		return "", errors.Join(proto.NewError(proto.CONFLICT, "file type changed while computing version"), f.Close())
+	}
+	digest := sha256.New()
+	read, readErr := io.Copy(digest, f)
+	after, statErr := f.Stat()
+	closeErr := f.Close()
+	if err := errors.Join(readErr, statErr, closeErr); err != nil {
+		return "", err
+	}
+	if read != before.Size() || after.Size() != before.Size() || !after.ModTime().Equal(before.ModTime()) {
+		return "", proto.NewError(proto.CONFLICT, "file changed while computing version")
+	}
+	return "sha256:" + hex.EncodeToString(digest.Sum(nil)), nil
+}
+
 func statPath(path string, roots []string) (fsdecl.StatResult, error) {
 	clean, resolved, err := validatedPath(path, roots)
 	if err != nil {
@@ -217,9 +246,13 @@ func statPath(path string, roots []string) (fsdecl.StatResult, error) {
 	if err != nil {
 		return fsdecl.StatResult{}, pathError(err)
 	}
+	version, err := versionForPath(clean, info)
+	if err != nil {
+		return fsdecl.StatResult{}, err
+	}
 	return fsdecl.StatResult{
 		Type: fileType(info.Mode()), Size: info.Size(), Mtime: info.ModTime().Format(time.RFC3339Nano),
-		ResolvedPath: resolved, Version: fileVersion(info),
+		ResolvedPath: resolved, Version: version,
 	}, nil
 }
 
@@ -233,14 +266,6 @@ func listPath(p fsdecl.ListParams, roots []string) (fsdecl.ListResult, error) {
 	}
 	if limit < 1 || limit > maxListLimit {
 		return fsdecl.ListResult{}, proto.NewError(proto.BAD_REQUEST, "list limit must be between 1 and 1000")
-	}
-	cursor := 0
-	if p.Cursor != "" {
-		var err error
-		cursor, err = strconv.Atoi(p.Cursor)
-		if err != nil || cursor < 0 {
-			return fsdecl.ListResult{}, proto.NewError(proto.BAD_REQUEST, "invalid list cursor")
-		}
 	}
 	pattern := p.Glob
 	if pattern != "" {
@@ -275,6 +300,9 @@ func listPath(p fsdecl.ListParams, roots []string) (fsdecl.ListResult, error) {
 				continue
 			}
 		}
+		if p.Cursor != "" && entry.Name() <= p.Cursor {
+			continue
+		}
 		entryPath := filepath.Join(resolved, entry.Name())
 		_, entryResolved, err := validatedPath(entryPath, roots)
 		if err != nil {
@@ -284,22 +312,23 @@ func listPath(p fsdecl.ListParams, roots []string) (fsdecl.ListResult, error) {
 		if err != nil {
 			return fsdecl.ListResult{}, err
 		}
+		version, err := versionForPath(entryResolved, entryInfo)
+		if err != nil {
+			return fsdecl.ListResult{}, err
+		}
 		matched = append(matched, fsdecl.ListEntry{
 			Name: entry.Name(), Type: fileType(entryInfo.Mode()), Size: entryInfo.Size(),
 			Mtime: entryInfo.ModTime().Format(time.RFC3339Nano), ResolvedPath: entryResolved,
-			Version: fileVersion(entryInfo),
+			Version: version,
 		})
 	}
-	if cursor > len(matched) {
-		return fsdecl.ListResult{}, proto.NewError(proto.BAD_REQUEST, "list cursor is past the end")
-	}
-	end := cursor + limit
+	end := limit
 	if end > len(matched) {
 		end = len(matched)
 	}
-	result := fsdecl.ListResult{Entries: matched[cursor:end]}
-	if end < len(matched) {
-		result.NextCursor = strconv.Itoa(end)
+	result := fsdecl.ListResult{Entries: matched[:end]}
+	if end > 0 && end < len(matched) {
+		result.NextCursor = matched[end-1].Name
 	}
 	return result, nil
 }
@@ -436,6 +465,9 @@ func pushFile(p fsdecl.PushParams, roots []string, dataDir string) (result fsdec
 	if !sourceInfo.Mode().IsRegular() {
 		return fsdecl.PushResult{}, proto.NewError(proto.BAD_REQUEST, "push source must be a regular file")
 	}
+	if mode == "fail" {
+		return pushExclusive(source, sourceInfo, target)
+	}
 	var current os.FileInfo
 	current, err = os.Stat(target)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -446,10 +478,11 @@ func pushFile(p fsdecl.PushParams, roots []string, dataDir string) (result fsdec
 		if !current.Mode().IsRegular() {
 			return fsdecl.PushResult{}, proto.NewError(proto.BAD_REQUEST, "push target must be a regular file")
 		}
-		if mode == "fail" {
-			return fsdecl.PushResult{}, proto.NewError(proto.CONFLICT, "push target already exists")
+		currentVersion, err := versionForPath(target, current)
+		if err != nil {
+			return fsdecl.PushResult{}, err
 		}
-		if p.ExpectedVersion == "" || p.ExpectedVersion != fileVersion(current) {
+		if p.ExpectedVersion == "" || p.ExpectedVersion != currentVersion {
 			return fsdecl.PushResult{}, proto.NewError(proto.CONFLICT, "push expected_version does not match current target")
 		}
 	}
@@ -519,7 +552,11 @@ func pushFile(p fsdecl.PushParams, roots []string, dataDir string) (result fsdec
 		if !currentNow.Mode().IsRegular() {
 			return fsdecl.PushResult{}, proto.NewError(proto.CONFLICT, "push target changed before replacement")
 		}
-		if mode == "fail" || !existedAtCheck || fileVersion(currentNow) != p.ExpectedVersion {
+		currentVersion, err := versionForPath(target, currentNow)
+		if err != nil {
+			return fsdecl.PushResult{}, err
+		}
+		if !existedAtCheck || currentVersion != p.ExpectedVersion {
 			return fsdecl.PushResult{}, proto.NewError(proto.CONFLICT, "push target changed before replacement")
 		}
 	} else if existedAtCheck {
@@ -533,9 +570,75 @@ func pushFile(p fsdecl.PushParams, roots []string, dataDir string) (result fsdec
 	if err != nil {
 		return fsdecl.PushResult{}, err
 	}
+	version, err := versionForPath(target, info)
+	if err != nil {
+		return fsdecl.PushResult{}, err
+	}
 	return fsdecl.PushResult{
-		Path: target, Size: written, SHA256: hex.EncodeToString(copyHash.Sum(nil)), Version: fileVersion(info),
+		Path: target, Size: written, SHA256: hex.EncodeToString(copyHash.Sum(nil)), Version: version,
 	}, nil
+}
+
+func pushExclusive(source *os.File, sourceInfo os.FileInfo, target string) (result fsdecl.PushResult, retErr error) {
+	dest, err := os.OpenFile(target, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		if os.IsExist(err) {
+			return fsdecl.PushResult{}, proto.NewError(proto.CONFLICT, "push target already exists")
+		}
+		return fsdecl.PushResult{}, err
+	}
+	keep := false
+	destClosed := false
+	defer func() {
+		if !keep {
+			if err := os.Remove(target); err != nil && !errors.Is(err, os.ErrNotExist) {
+				retErr = errors.Join(retErr, err)
+			}
+		}
+	}()
+	defer func() {
+		if !destClosed {
+			if err := dest.Close(); err != nil {
+				retErr = errors.Join(retErr, err)
+			}
+		}
+	}()
+	digest := sha256.New()
+	written, err := io.Copy(io.MultiWriter(dest, digest), source)
+	if err != nil {
+		return fsdecl.PushResult{}, err
+	}
+	if written != sourceInfo.Size() {
+		return fsdecl.PushResult{}, proto.NewError(proto.CONFLICT, "push source size changed while copying")
+	}
+	sourceAfter, err := source.Stat()
+	if err != nil {
+		return fsdecl.PushResult{}, err
+	}
+	if sourceAfter.Size() != sourceInfo.Size() || !sourceAfter.ModTime().Equal(sourceInfo.ModTime()) {
+		return fsdecl.PushResult{}, proto.NewError(proto.CONFLICT, "push source changed while copying")
+	}
+	if err := dest.Sync(); err != nil {
+		return fsdecl.PushResult{}, err
+	}
+	closeErr := dest.Close()
+	destClosed = true
+	if closeErr != nil {
+		return fsdecl.PushResult{}, closeErr
+	}
+	info, err := os.Stat(target)
+	if err != nil {
+		return fsdecl.PushResult{}, err
+	}
+	version, err := versionForPath(target, info)
+	if err != nil {
+		return fsdecl.PushResult{}, err
+	}
+	if version != "sha256:"+hex.EncodeToString(digest.Sum(nil)) {
+		return fsdecl.PushResult{}, proto.NewError(proto.FILE_HASH_MISMATCH, "push target verification failed")
+	}
+	keep = true
+	return fsdecl.PushResult{Path: target, Size: written, SHA256: hex.EncodeToString(digest.Sum(nil)), Version: version}, nil
 }
 
 func equalHash(a, b []byte) bool { return bytes.Equal(a, b) }
@@ -598,8 +701,8 @@ func waitFiles(p fsdecl.WaitParams, roots []string) (fsdecl.WaitResult, error) {
 	if timeoutSeconds == 0 {
 		timeoutSeconds = defaultWaitSecs
 	}
-	if stableMS < 1 || timeoutSeconds < 1 || stableMS > int64((1<<63-1)/int64(time.Millisecond)) || timeoutSeconds > int64((1<<63-1)/int64(time.Second)) {
-		return fsdecl.WaitResult{}, proto.NewError(proto.BAD_REQUEST, "stable_ms and timeout_seconds must be positive durations")
+	if stableMS < 1 || timeoutSeconds < 1 || timeoutSeconds > maxWaitSecs || stableMS > int64((1<<63-1)/int64(time.Millisecond)) {
+		return fsdecl.WaitResult{}, proto.NewError(proto.BAD_REQUEST, "stable_ms must be a positive duration and timeout_seconds must be between 1 and 600")
 	}
 	_, directory, err := validatedPath(p.Dir, roots)
 	if err != nil {
@@ -615,7 +718,6 @@ func waitFiles(p fsdecl.WaitParams, roots []string) (fsdecl.WaitResult, error) {
 	interval := time.Duration(stableMS) * time.Millisecond
 	deadline := time.Now().Add(time.Duration(timeoutSeconds) * time.Second)
 	previous := make(map[string]os.FileInfo)
-	latest := after
 	for {
 		entries, err := os.ReadDir(directory)
 		if err != nil {
@@ -623,6 +725,7 @@ func waitFiles(p fsdecl.WaitParams, roots []string) (fsdecl.WaitResult, error) {
 		}
 		current := make(map[string]os.FileInfo)
 		var candidates []fsdecl.WaitCandidate
+		latestStable := fileCursor{}
 		for _, entry := range entries {
 			matched, err := filepath.Match(pattern, entry.Name())
 			if err != nil {
@@ -640,9 +743,6 @@ func waitFiles(p fsdecl.WaitParams, roots []string) (fsdecl.WaitResult, error) {
 				continue
 			}
 			cursor := fileCursor{Mtime: entryInfo.ModTime().UnixNano(), Name: entry.Name()}
-			if latest.Name == "" || cursorAfter(cursor, latest) {
-				latest = cursor
-			}
 			current[entry.Name()] = entryInfo
 			if after.Name != "" && !cursorAfter(cursor, after) {
 				continue
@@ -653,19 +753,26 @@ func waitFiles(p fsdecl.WaitParams, roots []string) (fsdecl.WaitResult, error) {
 				if err != nil {
 					return fsdecl.WaitResult{}, err
 				}
+				version, err := versionForPath(resolved, entryInfo)
+				if err != nil {
+					return fsdecl.WaitResult{}, err
+				}
 				candidates = append(candidates, fsdecl.WaitCandidate{
 					Name: entry.Name(), Path: resolved, Size: entryInfo.Size(),
-					Mtime: entryInfo.ModTime().Format(time.RFC3339Nano), Version: fileVersion(entryInfo),
+					Mtime: entryInfo.ModTime().Format(time.RFC3339Nano), Version: version,
 				})
+				if latestStable.Name == "" || cursorAfter(cursor, latestStable) {
+					latestStable = cursor
+				}
 			}
 		}
 		if len(candidates) > 0 {
 			sort.Slice(candidates, func(i, j int) bool { return candidates[i].Name < candidates[j].Name })
-			return fsdecl.WaitResult{Candidates: candidates, Cursor: encodeCursor(latest)}, nil
+			return fsdecl.WaitResult{Candidates: candidates, Cursor: encodeCursor(latestStable)}, nil
 		}
 		now := time.Now()
 		if !now.Before(deadline) {
-			return fsdecl.WaitResult{Candidates: []fsdecl.WaitCandidate{}, Cursor: encodeCursor(latest)}, nil
+			return fsdecl.WaitResult{Candidates: []fsdecl.WaitCandidate{}, Cursor: p.AfterCursor}, nil
 		}
 		previous = current
 		delay := interval
