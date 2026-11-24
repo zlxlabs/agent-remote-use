@@ -144,6 +144,32 @@ func TestValidateResource(t *testing.T) {
 	}
 }
 
+func TestCompanionResourcesNeverConflict(t *testing.T) {
+	if !IsCompanion(ResourceFS) || IsCompanion("echo") || IsCompanion("fs:other") {
+		t.Fatalf("IsCompanion mismatch for ResourceFS=%q", ResourceFS)
+	}
+	for _, held := range []string{"fs", "browser:webbridge:p1", "desktop:agent-desktop", "echo"} {
+		for _, want := range []string{"fs", "browser:webbridge:p2", "desktop:agent-desktop", "echo"} {
+			if want == "fs" || held == "fs" {
+				if Conflicts(want, held) {
+					t.Errorf("companion must not conflict: want=%q held=%q", want, held)
+				}
+			}
+		}
+	}
+	if !Conflicts("echo", "echo") || !Conflicts("desktop:agent-desktop", "echo") {
+		t.Fatal("ordinary same-resource and desktop conflicts must remain")
+	}
+	holdings := []Holding{hold("l1", "mac1", "t1", "browser:webbridge:p1", ResourceFS)}
+	if err := CheckAcquire("mac1", []string{"browser:webbridge:p2", ResourceFS}, holdings, nil); err != nil {
+		t.Fatalf("parallel browser + fs acquisition blocked: %v", err)
+	}
+	states := []ResourceState{{Device: "mac1", Resource: ResourceFS, State: StateQuarantined}}
+	if err := CheckAcquire("mac1", []string{ResourceFS}, nil, states); err != nil {
+		t.Fatalf("stale companion quarantine must not block acquisition: %v", err)
+	}
+}
+
 func TestFairnessBlocked(t *testing.T) {
 	queuedDesktop := [][]string{{"desktop:agent-desktop"}}
 	queuedBrowser := [][]string{{"browser:webbridge:work"}}
