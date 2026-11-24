@@ -67,6 +67,9 @@ func TestFSDeclarationContract(t *testing.T) {
 			t.Errorf("wait property %q missing", key)
 		}
 	}
+	if waitProps["timeout_seconds"].(map[string]any)["maximum"] != 600 {
+		t.Fatal("wait timeout schema must cap at 600 seconds")
+	}
 	if Declaration.Actions[0].AuditPlainFields == nil || Declaration.Actions[1].AuditPlainFields == nil || Declaration.Actions[2].AuditPlainFields == nil || Declaration.Actions[3].AuditPlainFields == nil || Declaration.Actions[4].AuditPlainFields == nil {
 		t.Fatal("every action must deliberately declare its audit plaintext whitelist")
 	}

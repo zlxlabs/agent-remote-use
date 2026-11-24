@@ -1,9 +1,11 @@
 package fs
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -53,7 +55,7 @@ func TestFSStatResolvesPathsAndEnforcesRoots(t *testing.T) {
 	}
 	resultRaw, err := invokeFS(t, "stat", fsdecl.StatParams{Path: file}, t.TempDir(), "stat-1", "", []string{root})
 	result := invokeResult[fsdecl.StatResult](t, resultRaw, err)
-	if result.Type != "file" || result.Size != int64(len(content)) || result.ResolvedPath != file || result.Version != fileVersion(mustStat(t, file)) {
+	if result.Type != "file" || result.Size != int64(len(content)) || result.ResolvedPath != file || result.Version != contentVersionForTest(t, file) {
 		t.Fatalf("stat result=%+v", result)
 	}
 	if _, err := invokeFS(t, "stat", fsdecl.StatParams{Path: filepath.Join(outside, "blocked")}, t.TempDir(), "stat-2", "", []string{root}); err == nil {
@@ -89,19 +91,29 @@ func TestFSListSortedGlobPagination(t *testing.T) {
 	}
 	firstRaw, err := invokeFS(t, "list", fsdecl.ListParams{Path: root, Glob: "*.txt", Limit: 1}, t.TempDir(), "list-1", "", []string{root})
 	first := invokeResult[fsdecl.ListResult](t, firstRaw, err)
-	if len(first.Entries) != 1 || first.Entries[0].Name != "a.txt" || first.NextCursor != "1" {
+	if len(first.Entries) != 1 || first.Entries[0].Name != "a.txt" || first.NextCursor != "a.txt" {
 		t.Fatalf("first page=%+v", first)
+	}
+	if err := os.WriteFile(filepath.Join(root, "aa.txt"), []byte("inserted before b"), 0o600); err != nil {
+		t.Fatal(err)
 	}
 	secondRaw, err := invokeFS(t, "list", fsdecl.ListParams{Path: root, Glob: "*.txt", Limit: 1, Cursor: first.NextCursor}, t.TempDir(), "list-2", "", []string{root})
 	second := invokeResult[fsdecl.ListResult](t, secondRaw, err)
-	if len(second.Entries) != 1 || second.Entries[0].Name != "b.txt" || second.NextCursor != "" {
-		t.Fatalf("second page=%+v", second)
+	if len(second.Entries) != 1 || second.Entries[0].Name != "aa.txt" || second.NextCursor != "aa.txt" {
+		t.Fatalf("second page after insertion=%+v", second)
+	}
+	thirdRaw, err := invokeFS(t, "list", fsdecl.ListParams{Path: root, Glob: "*.txt", Limit: 1, Cursor: second.NextCursor}, t.TempDir(), "list-3", "", []string{root})
+	third := invokeResult[fsdecl.ListResult](t, thirdRaw, err)
+	if len(third.Entries) != 1 || third.Entries[0].Name != "b.txt" || third.NextCursor != "" {
+		t.Fatalf("third page=%+v", third)
 	}
 	if _, err := invokeFS(t, "list", fsdecl.ListParams{Path: root, Limit: 1001}, t.TempDir(), "list-3", "", nil); !proto.Is(err, proto.BAD_REQUEST) {
 		t.Fatalf("over-limit list error=%v", err)
 	}
-	if _, err := invokeFS(t, "list", fsdecl.ListParams{Path: root, Cursor: "not-an-index"}, t.TempDir(), "list-4", "", nil); !proto.Is(err, proto.BAD_REQUEST) {
-		t.Fatalf("malformed list cursor error=%v", err)
+	afterEndRaw, err := invokeFS(t, "list", fsdecl.ListParams{Path: root, Cursor: "zzzz"}, t.TempDir(), "list-4", "", nil)
+	afterEnd := invokeResult[fsdecl.ListResult](t, afterEndRaw, err)
+	if len(afterEnd.Entries) != 0 || afterEnd.NextCursor != "" {
+		t.Fatalf("past-end name cursor=%+v", afterEnd)
 	}
 }
 
@@ -163,7 +175,7 @@ func TestFSPushAtomicConflictVersionAndDataDirGuard(t *testing.T) {
 	if _, err := invokeFS(t, "push", fsdecl.PushParams{Source: source, Path: target, IfExists: "replace", ExpectedVersion: "wrong"}, t.TempDir(), "push-wrong-version", dataDir, []string{root}); !proto.Is(err, proto.CONFLICT) {
 		t.Fatalf("version conflict error=%v", err)
 	}
-	version := fileVersion(mustStat(t, target))
+	version := contentVersionForTest(t, target)
 	raw, err := invokeFS(t, "push", fsdecl.PushParams{Source: source, Path: target, IfExists: "replace", ExpectedVersion: version}, t.TempDir(), "push-replace", dataDir, []string{root})
 	result := invokeResult[fsdecl.PushResult](t, raw, err)
 	got, err := os.ReadFile(target)
@@ -235,6 +247,176 @@ func TestFSInvokeRequiresInternalContextAndRejectsUnknownFields(t *testing.T) {
 	if _, err := (&Adapter{}).Invoke("not-an-action", valid); !proto.Is(err, proto.BAD_REQUEST) {
 		t.Fatalf("unknown tool error=%v", err)
 	}
+}
+
+func TestFSPushVersionUsesContentAndDetectsSameMetadataChanges(t *testing.T) {
+	root, dataDir := t.TempDir(), t.TempDir()
+	source := filepath.Join(t.TempDir(), "source")
+	target := filepath.Join(root, "target")
+	if err := os.WriteFile(source, []byte("BBBB"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(target, []byte("AAAA"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stamp := time.Date(2020, 3, 4, 5, 6, 7, 0, time.UTC)
+	if err := os.Chtimes(target, stamp, stamp); err != nil {
+		t.Fatal(err)
+	}
+	originalStatRaw, err := invokeFS(t, "stat", fsdecl.StatParams{Path: target}, t.TempDir(), "version-original", dataDir, []string{root})
+	originalStat := invokeResult[fsdecl.StatResult](t, originalStatRaw, err)
+	originalVersion := contentVersionForTest(t, target)
+	if originalStat.Version != originalVersion || !strings.HasPrefix(originalStat.Version, "sha256:") {
+		t.Fatalf("regular file stat version=%q want content version %q", originalStat.Version, originalVersion)
+	}
+
+	if err := os.WriteFile(target, []byte("CCCC"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(target, stamp, stamp); err != nil {
+		t.Fatal(err)
+	}
+	changedVersion := contentVersionForTest(t, target)
+	if changedVersion == originalVersion {
+		t.Fatal("same-size content change did not change SHA-256 version")
+	}
+	if _, err := invokeFS(t, "push", fsdecl.PushParams{Source: source, Path: target, IfExists: "replace", ExpectedVersion: originalVersion}, t.TempDir(), "version-stale", dataDir, []string{root}); !proto.Is(err, proto.CONFLICT) {
+		t.Fatalf("stale content version error=%v", err)
+	}
+	pushRaw, err := invokeFS(t, "push", fsdecl.PushParams{Source: source, Path: target, IfExists: "replace", ExpectedVersion: changedVersion}, t.TempDir(), "version-current", dataDir, []string{root})
+	pushed := invokeResult[fsdecl.PushResult](t, pushRaw, err)
+	if pushed.Version != contentVersionForTest(t, target) || pushed.Version != contentVersionForTest(t, source) {
+		t.Fatalf("push returned version=%q target/source differ", pushed.Version)
+	}
+	dirStatRaw, err := invokeFS(t, "stat", fsdecl.StatParams{Path: root}, t.TempDir(), "version-dir", dataDir, []string{root})
+	dirStat := invokeResult[fsdecl.StatResult](t, dirStatRaw, err)
+	if dirStat.Type != "dir" || dirStat.Version != fileVersion(mustStat(t, root)) {
+		t.Fatalf("non-regular metadata version=%+v", dirStat)
+	}
+}
+
+func TestFSPushFailUsesExclusiveCreateForConcurrentCalls(t *testing.T) {
+	root := t.TempDir()
+	sourceDir := t.TempDir()
+	target := filepath.Join(root, "single-winner.bin")
+	payloads := [][]byte{bytes.Repeat([]byte{0xa1}, 16<<20), bytes.Repeat([]byte{0xb2}, 16<<20)}
+	type outcome struct {
+		raw []byte
+		err error
+	}
+	outcomes := make(chan outcome, len(payloads))
+	start := make(chan struct{})
+	for i, payload := range payloads {
+		source := filepath.Join(sourceDir, fmt.Sprintf("source-%d", i))
+		if err := os.WriteFile(source, payload, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		envelope, err := json.Marshal(fsdecl.Internal{
+			Params:   json.RawMessage(mustJSON(t, fsdecl.PushParams{Source: source, Path: target})),
+			LeaseDir: t.TempDir(), LeaseID: "L", DispatchID: fmt.Sprintf("push-%d", i), Roots: []string{root},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		go func(params []byte) {
+			<-start
+			raw, err := (&Adapter{}).Invoke("push", params)
+			outcomes <- outcome{raw: raw, err: err}
+		}(envelope)
+	}
+	close(start)
+	wins, conflicts := 0, 0
+	for range payloads {
+		got := <-outcomes
+		if proto.Is(got.err, proto.CONFLICT) {
+			conflicts++
+			continue
+		}
+		if got.err != nil {
+			t.Fatal(got.err)
+		}
+		wins++
+	}
+	if wins != 1 || conflicts != 1 {
+		t.Fatalf("concurrent fail pushes: wins=%d conflicts=%d, want one each", wins, conflicts)
+	}
+	written, err := os.ReadFile(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(written, payloads[0]) && !bytes.Equal(written, payloads[1]) {
+		t.Fatalf("target is not one complete winning payload: size=%d", len(written))
+	}
+}
+
+func TestFSPushFailRemovesTargetWhenStreamingFails(t *testing.T) {
+	sourcePath := filepath.Join(t.TempDir(), "source")
+	target := filepath.Join(t.TempDir(), "target")
+	if err := os.WriteFile(sourcePath, []byte("payload"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	source, err := os.Open(sourcePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := source.Stat()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := source.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pushExclusive(source, info, target); err == nil {
+		t.Fatal("closed source unexpectedly streamed")
+	}
+	if _, err := os.Stat(target); !os.IsNotExist(err) {
+		t.Fatalf("partial exclusive target remains after stream failure: %v", err)
+	}
+}
+
+func TestFSWaitDoesNotAdvanceCursorPastUnstableFileAndCapsTimeout(t *testing.T) {
+	directory := t.TempDir()
+	baselineTime := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
+	baseline := encodeCursor(fileCursor{Mtime: baselineTime.UnixNano(), Name: "baseline"})
+	candidate := filepath.Join(directory, "unstable.txt")
+	if err := os.WriteFile(candidate, []byte("partial"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(candidate, baselineTime.Add(time.Hour), baselineTime.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := invokeFS(t, "wait", fsdecl.WaitParams{Dir: directory, Glob: "unstable.txt", AfterCursor: baseline, StableMS: 5000, TimeoutSeconds: 1}, t.TempDir(), "wait-unstable", "", []string{directory})
+	result := invokeResult[fsdecl.WaitResult](t, raw, err)
+	if len(result.Candidates) != 0 || result.Cursor != baseline {
+		t.Fatalf("unstable candidate advanced cursor: %+v", result)
+	}
+	stableRaw, err := invokeFS(t, "wait", fsdecl.WaitParams{Dir: directory, Glob: "unstable.txt", AfterCursor: baseline, StableMS: 5, TimeoutSeconds: 2}, t.TempDir(), "wait-stable", "", []string{directory})
+	stable := invokeResult[fsdecl.WaitResult](t, stableRaw, err)
+	if len(stable.Candidates) != 1 || stable.Candidates[0].Name != "unstable.txt" || stable.Cursor != encodeCursor(fileCursor{Mtime: mustStat(t, candidate).ModTime().UnixNano(), Name: "unstable.txt"}) {
+		t.Fatalf("stable candidate did not advance its cursor: %+v", stable)
+	}
+	if _, err := invokeFS(t, "wait", fsdecl.WaitParams{Dir: directory, TimeoutSeconds: 601}, t.TempDir(), "wait-over-timeout", "", []string{directory}); !proto.Is(err, proto.BAD_REQUEST) {
+		t.Fatalf("timeout over hard cap error=%v", err)
+	}
+}
+
+func mustJSON(t *testing.T, value any) []byte {
+	t.Helper()
+	encoded, err := json.Marshal(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return encoded
+}
+
+func contentVersionForTest(t *testing.T, path string) string {
+	t.Helper()
+	content, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest := sha256.Sum256(content)
+	return "sha256:" + hex.EncodeToString(digest[:])
 }
 
 func mustStat(t *testing.T, path string) os.FileInfo {

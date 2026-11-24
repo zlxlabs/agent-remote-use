@@ -65,7 +65,7 @@ var Declaration = proto.AdapterDecl{
 				"glob":            map[string]any{"type": "string"},
 				"after_cursor":    map[string]any{"type": "string"},
 				"stable_ms":       map[string]any{"type": "integer", "minimum": 0},
-				"timeout_seconds": map[string]any{"type": "integer", "minimum": 0},
+				"timeout_seconds": map[string]any{"type": "integer", "minimum": 0, "maximum": 600},
 			}, []string{"dir"}, false),
 			AuditPlainFields: []string{"stable_ms", "timeout_seconds"},
 		},
