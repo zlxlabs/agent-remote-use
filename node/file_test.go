@@ -31,21 +31,23 @@ type artifactReq struct {
 type fakeGateway struct {
 	mu sync.Mutex
 
-	fileContent    []byte
-	fileName       string
-	fileSHA        string
-	fileFail       int // 非 0 时文件下载返回该状态码
-	chunkSize      int
-	chunkDelay     time.Duration
-	fetchStarted   chan struct{} // 第一块写出后 close
-	holdChunks     chan struct{} // 非 nil 时第二块前阻塞，close 放行
-	fetches        int
-	artifacts      []artifactReq
-	artifactStatus int // 非 0 时产物上传返回该状态码
-	results        [][]byte
-	resultStatus   int  // 非 0 时结果上传返回该状态码
-	executable     bool // true 时 serveFile 发 X-ARU-Executable: 1
-	srv            *httptest.Server
+	fileContent     []byte
+	fileName        string
+	fileSHA         string
+	fileFail        int // 非 0 时文件下载返回该状态码
+	chunkSize       int
+	chunkDelay      time.Duration
+	fetchStarted    chan struct{} // 第一块写出后 close
+	holdChunks      chan struct{} // 非 nil 时第二块前阻塞，close 放行
+	fetches         int
+	artifacts       []artifactReq
+	artifactStatus  int           // 非 0 时产物上传返回该状态码
+	artifactHold    chan struct{} // 非 nil 时读 body 前阻塞，close 放行
+	artifactStarted chan struct{} // 上传请求到达后 close
+	results         [][]byte
+	resultStatus    int  // 非 0 时结果上传返回该状态码
+	executable      bool // true 时 serveFile 发 X-ARU-Executable: 1
+	srv             *httptest.Server
 }
 
 func newFakeGateway(t *testing.T) *fakeGateway {
@@ -118,6 +120,20 @@ func (s *fakeGateway) serveFile(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *fakeGateway) receiveArtifact(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	hold, started := s.artifactHold, s.artifactStarted
+	s.artifactStarted = nil
+	s.mu.Unlock()
+	if started != nil {
+		close(started)
+	}
+	if hold != nil {
+		select {
+		case <-hold:
+		case <-r.Context().Done():
+			return
+		}
+	}
 	body, _ := io.ReadAll(r.Body)
 	s.mu.Lock()
 	s.artifacts = append(s.artifacts, artifactReq{name: r.URL.Query().Get("name"), body: body, contentLength: r.ContentLength})
@@ -226,7 +242,7 @@ func TestPrepareReplacesPlaceholderAndReturnsArtifact(t *testing.T) {
 	if !filepath.IsAbs(sent.Path) || !strings.Contains(sent.Path, filepath.Join("leases", "L1", "files", "f_test", "app.bin")) {
 		t.Fatalf("input path=%s", sent.Path)
 	}
-	if !filepath.IsAbs(sent.OutPath) || !strings.Contains(sent.OutPath, filepath.Join("leases", "L1", "out", "out_path")) {
+	if !filepath.IsAbs(sent.OutPath) || !strings.Contains(sent.OutPath, filepath.Join("leases", "L1", "out", "d_c_1", "out_path")) {
 		t.Fatalf("out path=%s", sent.OutPath)
 	}
 	// 文件确实落在租约目录且内容一致

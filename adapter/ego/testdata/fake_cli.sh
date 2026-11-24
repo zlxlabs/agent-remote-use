@@ -31,11 +31,14 @@ esac
 case "$script" in
   *'Browser.close'*) : > "$EGO_FAKE_PROFILE_DIR/aru-close.request" ;;
 esac
-output_path=${EGO_FAKE_OUTPUT_PATH:-}
-if [ -n "${EGO_FAKE_OUTPUT_PATH_FILE:-}" ] && [ -f "$EGO_FAKE_OUTPUT_PATH_FILE" ]; then
-  IFS= read -r output_path < "$EGO_FAKE_OUTPUT_PATH_FILE"
+output_path=$(printf '%s\n' "$script" | sed -n '1s/.*"output":"\([^"]*\)".*/\1/p')
+if [ -z "$output_path" ]; then
+  output_path=${EGO_FAKE_OUTPUT_PATH:-}
+  if [ -n "${EGO_FAKE_OUTPUT_PATH_FILE:-}" ] && [ -f "$EGO_FAKE_OUTPUT_PATH_FILE" ]; then
+    IFS= read -r output_path < "$EGO_FAKE_OUTPUT_PATH_FILE"
+  fi
 fi
-if [ -n "$output_path" ]; then
+if [ -n "$output_path" ] && [ "${EGO_FAKE_SKIP_OUTPUT:-}" != "1" ]; then
   mkdir -p "$(dirname "$output_path")"
   printf 'ego-output-bytes' > "$output_path"
 fi

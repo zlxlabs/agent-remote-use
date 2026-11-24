@@ -118,10 +118,7 @@ func TestE2EEgoRunScriptFilesTimeoutAndRelease(t *testing.T) {
 	if err := json.Unmarshal(runCLI(t, aruBin, "file", "put", input, "--resource", "browser:ego:work", "--lease", leaseID, "--gateway", gwURL, "--token", agent), &uploaded); err != nil || uploaded.FileID == "" {
 		t.Fatalf("file put=%s err=%v", uploaded.FileID, err)
 	}
-	outputPath := filepath.Join(nodeDir, "leases", strings.SplitN(leaseID, ".", 2)[0], "out", "output")
-	if err := os.WriteFile(outputPathFile, []byte(outputPath+"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	leaseShort := strings.SplitN(leaseID, ".", 2)[0]
 	params := `{"script":"console.log('ego e2e')","files":["aru-file:` + uploaded.FileID + `"],"output":null}`
 	callRaw := runCLI(t, aruBin, "call", "--lease", leaseID, "--resource", "browser:ego:work", "--tool", "run_script",
 		"--params", params, "--call-id", "ego-run-script", "--gateway", gwURL, "--token", agent)
@@ -161,9 +158,29 @@ func TestE2EEgoRunScriptFilesTimeoutAndRelease(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	inputPath := filepath.Join(nodeDir, "leases", strings.SplitN(leaseID, ".", 2)[0], "files", uploaded.FileID, "input.txt")
-	if !strings.Contains(string(stdin), inputPath) || !strings.Contains(string(stdin), outputPath) || strings.Contains(string(stdin), `"session"`) || strings.Contains(string(stdin), "--") {
+	inputPath := filepath.Join(nodeDir, "leases", leaseShort, "files", uploaded.FileID, "input.txt")
+	stdinStr := string(stdin)
+	if !strings.Contains(stdinStr, inputPath) || strings.Contains(stdinStr, `"session"`) || strings.Contains(stdinStr, "--") {
 		t.Fatalf("actual CLI stdin=%q", stdin)
+	}
+	const outputKey = `"output":"`
+	i := strings.Index(stdinStr, outputKey)
+	if i < 0 {
+		t.Fatalf("stdin missing output field: %q", stdin)
+	}
+	rest := stdinStr[i+len(outputKey):]
+	j := strings.Index(rest, `"`)
+	if j < 0 {
+		t.Fatalf("stdin output field unterminated: %q", stdin)
+	}
+	gotOutput := rest[:j]
+	wantPrefix := filepath.Join(nodeDir, "leases", leaseShort, "out") + string(filepath.Separator)
+	if !strings.HasPrefix(gotOutput, wantPrefix) {
+		t.Fatalf("output path=%q want under %s", gotOutput, wantPrefix)
+	}
+	parts := strings.Split(strings.TrimPrefix(gotOutput, wantPrefix), string(filepath.Separator))
+	if len(parts) != 2 || parts[0] == "" || parts[1] != "output" || strings.ContainsAny(parts[0], `/\\`) {
+		t.Fatalf("output path=%q want .../out/<non-empty dispatch_id>/output", gotOutput)
 	}
 	download := filepath.Join(t.TempDir(), "output.bin")
 	runCLI(t, aruBin, "file", "get", result.Output, "--out", download, "--lease", leaseID, "--gateway", gwURL, "--token", agent)
