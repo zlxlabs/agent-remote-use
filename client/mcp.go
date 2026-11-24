@@ -59,6 +59,8 @@ var mcpAgentTools = []string{
 	"device_tools",
 	"device_call",
 	"device_exec",
+	"fs_pull",
+	"fs_push",
 	"call_result",
 	"call_cancel",
 	"evidence_export",
@@ -189,6 +191,10 @@ func mcpPropSchema(kind string) map[string]any {
 
 func mcpHasInput(op Op, p Param) bool {
 	if op.Name == "file.get" && p.Name == "out" {
+		return false
+	}
+	// fs_pull 由 MCP 侧决定落盘位置（保留原文件名的临时子目录），不接受 --out。
+	if op.Name == "fs.pull" && p.Name == "out" {
 		return false
 	}
 	return op.Name != "status" || p.Name != "json" && p.Name != "watch"
@@ -412,6 +418,14 @@ func callToolWithClock(env *Env, params json.RawMessage, mem *mcpLeaseMemory, bu
 	// 轮询，超预算返回最后状态，Agent 用 call_result 续查（issue #224）。
 	if p.Name == "device_call" {
 		return deviceCallMCPUntil(env, args, deadline, mcpPollInterval, now)
+	}
+	// fs_pull / fs_push 是两步组合命令（调用 + 文件通道）：全部阶段都受
+	// 返回预算约束，超预算按阶段分别报 RUNNING（调用已发出）或 MCP_TIMEOUT。
+	if p.Name == "fs_pull" {
+		return fsPullMCP(env, args, deadline, now)
+	}
+	if p.Name == "fs_push" {
+		return fsPushMCP(env, args, deadline, now)
 	}
 	if p.Name == "file_get" {
 		return fileGetMCP(env, args["id"], args["lease"], deadline)
