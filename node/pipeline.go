@@ -12,6 +12,10 @@ type CallContext struct {
 	DispatchID string
 	LeaseDir   string
 	AllowExec  bool
+	// DataDir 与 FSRoots 是节点设备配置快照（fs 适配器信封注入：pull 产物
+	// 校验与 push 目标根限制都读它们），与 AllowExec 同源经 callContext 填充。
+	DataDir string
+	FSRoots []string
 }
 
 type callAuthorizer interface {
@@ -51,6 +55,7 @@ func callContext(env *callEnv) CallContext {
 	return CallContext{
 		LeaseID: env.LeaseID, DispatchID: env.DispatchID,
 		LeaseDir: env.n.leaseDir(env.LeaseID), AllowExec: env.n.cfg.AllowExec,
+		DataDir: env.n.cfg.DataDir, FSRoots: env.n.cfg.FSRoots,
 	}
 }
 

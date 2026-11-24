@@ -40,6 +40,10 @@ type Config struct {
 	// AllowExec 是设备配置允许的 exec 能力（node run --allow-exec）。
 	// 未允许时不注册 exec 适配器，authorize 报 CAPABILITY_DENIED。
 	AllowExec bool
+	// AllowFS 是设备配置允许的 fs 伴随资源（node run --allow-fs）；FSRoots
+	// 非空时把 fs 路径限制在指定根目录列表内，留空允许设备全部可达路径。
+	AllowFS bool
+	FSRoots []string
 	// Decls 是节点已挂载适配器的纯声明数据，回收中止分支据此判断动作。
 	Decls []proto.AdapterDecl
 	// DrainTimeout 回收等待在途调用的上限（生产 30 秒）；AbortGrace 是

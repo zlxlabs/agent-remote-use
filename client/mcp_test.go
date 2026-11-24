@@ -50,8 +50,8 @@ func TestMCPToolsMatchOpsTable(t *testing.T) {
 		}
 		allowed[n] = true
 	}
-	if len(mcpAgentTools) != 13 {
-		t.Fatalf("fixed tool table=%d want=13", len(mcpAgentTools))
+	if len(mcpAgentTools) != 15 {
+		t.Fatalf("fixed tool table=%d want=15", len(mcpAgentTools))
 	}
 	tools := mcpTools()
 	have := map[string]mcpTool{}
@@ -98,6 +98,9 @@ func TestMCPToolsMatchOpsTable(t *testing.T) {
 			}
 			if op.Name == "file.get" {
 				wantProperties-- // MCP file_get uses inline/temporary output, not CLI --out.
+			}
+			if op.Name == "fs.pull" {
+				wantProperties-- // MCP fs_pull decides the destination itself, not CLI --out.
 			}
 			if op.Name == "status" {
 				wantProperties -= 2 // --json and --watch are CLI-only presentation flags.

@@ -54,6 +54,9 @@ type JoinOptions struct {
 	DesktopBin string
 	// AllowExec 是设备端对 exec 适配器的显式同意，写进 node.json。
 	AllowExec bool
+	// AllowFS 是设备端对 fs 伴随资源的显式同意，写进 node.json（fs_roots
+	// 不随 join 写入：节点 run --fs-root 显式给出）。
+	AllowFS bool
 	// EnvPath 是显式 --env-path 值；EnvPathSet 区分未传与显式空值。
 	EnvPath    string
 	EnvPathSet bool
@@ -232,7 +235,7 @@ func Join(opts JoinOptions) (*JoinResult, error) {
 	}
 	cfg := NodeConfigFile{
 		Gateway: addr, GatewayPin: opts.Pin, Device: device, Resources: opts.Offered,
-		DesktopBin: opts.DesktopBin, AllowExec: opts.AllowExec, Path: envPath,
+		DesktopBin: opts.DesktopBin, AllowExec: opts.AllowExec, AllowFS: opts.AllowFS, Path: envPath,
 	}
 	var result *JoinResult
 	if opts.Platform == "windows" {
