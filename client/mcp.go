@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -413,20 +414,24 @@ func callToolWithClock(env *Env, params json.RawMessage, mem *mcpLeaseMemory, bu
 		return deviceCallMCPUntil(env, args, deadline, mcpPollInterval, now)
 	}
 	if p.Name == "file_get" {
-		return fileGetMCP(env, args["id"], args["lease"])
+		return fileGetMCP(env, args["id"], args["lease"], deadline)
 	}
-	// lease_acquire 的排队等待截到返回预算内：由网关到点返回 BUSY 并一次性
-	// 出队，不在 MCP 客户端掐断 HTTP（避免「已授予却返回 BUSY」）。
+	// lease_acquire 与 file_put 都受 MCP 返回预算限制；前者还需把排队等待截短。
 	var ctx context.Context
 	var cancel context.CancelFunc
-	if p.Name == "lease_acquire" {
-		clampLeaseWaitUntil(args, deadline, now)
+	if p.Name == "lease_acquire" || p.Name == "file_put" {
+		if p.Name == "lease_acquire" {
+			clampLeaseWaitUntil(args, deadline, now)
+		}
 		ctx, cancel = context.WithDeadline(context.Background(), deadline)
 		defer cancel()
 	}
 	var buf bytes.Buffer
 	runEnv := &Env{Gateway: env.Gateway, Token: env.Token, Pin: env.Pin, Stdout: &buf, Stderr: env.Stderr, Context: ctx}
 	if err := op.Run(runEnv, args); err != nil {
+		if p.Name == "file_put" && ctx.Err() == context.DeadlineExceeded {
+			return mcpToolError(proto.NewError(proto.INTERNAL, "MCP_TIMEOUT: file_put exceeded return budget")), nil
+		}
 		if p.Name == "lease_acquire" {
 			var pe *proto.Error
 			if !errors.As(err, &pe) {
@@ -434,6 +439,9 @@ func callToolWithClock(env *Env, params json.RawMessage, mem *mcpLeaseMemory, bu
 			}
 		}
 		return mcpToolError(err), nil
+	}
+	if p.Name == "file_put" && ctx.Err() == context.DeadlineExceeded {
+		return mcpToolError(proto.NewError(proto.INTERNAL, "MCP_TIMEOUT: file_put exceeded return budget")), nil
 	}
 	text := strings.TrimRight(buf.String(), "\n")
 	switch p.Name {
@@ -453,17 +461,22 @@ func mcpToolError(err error) mcpToolResult {
 	return mcpToolResult{Content: []mcpContent{{Type: "text", Text: err.Error()}}, IsError: true}
 }
 
-func fileGetMCP(env *Env, id, leaseHandle string) (mcpToolResult, *rpcError) {
-	resp, err := (&Client{Gateway: env.Gateway, Token: env.Token, Pin: env.Pin}).Stream(http.MethodGet,
+func fileGetMCP(env *Env, id, leaseHandle string, deadline time.Time) (mcpToolResult, *rpcError) {
+	ctx, cancel := context.WithDeadline(context.Background(), deadline)
+	defer cancel()
+	resp, err := (&Client{Gateway: env.Gateway, Token: env.Token, Pin: env.Pin}).StreamWithContext(ctx, http.MethodGet,
 		"/v1/files/"+url.PathEscape(id)+"?lease="+url.QueryEscape(leaseHandle), nil, -1)
 	if err != nil {
-		return mcpToolError(err), nil
+		return mcpTransferError(ctx, "file_get", err), nil
 	}
 	defer resp.Body.Close()
 	h := sha256.New()
 	data, err := io.ReadAll(io.TeeReader(io.LimitReader(resp.Body, mcpInlineImageLimit+1), h))
 	if err != nil {
-		return mcpToolError(err), nil
+		return mcpTransferError(ctx, "file_get", err), nil
+	}
+	if ctx.Err() != nil {
+		return mcpTransferError(ctx, "file_get", ctx.Err()), nil
 	}
 	if int64(len(data)) <= mcpInlineImageLimit {
 		if err := verifyFileIntegrity(hex.EncodeToString(h.Sum(nil)), int64(len(data)), resp.Header); err != nil {
@@ -471,30 +484,39 @@ func fileGetMCP(env *Env, id, leaseHandle string) (mcpToolResult, *rpcError) {
 		}
 		mimeType := http.DetectContentType(data)
 		if strings.HasPrefix(mimeType, "image/") {
+			if ctx.Err() != nil {
+				return mcpTransferError(ctx, "file_get", ctx.Err()), nil
+			}
 			return mcpToolResult{Content: []mcpContent{{Type: "image", Data: base64.StdEncoding.EncodeToString(data), MimeType: mimeType}}}, nil
 		}
 	}
-	f, err := os.CreateTemp(os.TempDir(), "aru-file-*")
+	name := safeMCPFileName(resp.Header.Get("X-ARU-File-Name"), id)
+	tempDir, err := os.MkdirTemp(os.TempDir(), "aru-file-*")
 	if err != nil {
 		return mcpToolError(err), nil
 	}
-	path := f.Name()
+	path := filepath.Join(tempDir, name)
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		_ = os.RemoveAll(tempDir)
+		return mcpToolError(err), nil
+	}
 	cleanup := true
 	defer func() {
 		if cleanup {
-			_ = os.Remove(path)
+			_ = os.RemoveAll(tempDir)
 		}
 	}()
 	if _, err := f.Write(data); err != nil {
 		_ = f.Close()
-		return mcpToolError(err), nil
+		return mcpTransferError(ctx, "file_get", err), nil
 	}
 	rest := int64(0)
 	if int64(len(data)) > mcpInlineImageLimit {
 		rest, err = io.Copy(io.MultiWriter(f, h), resp.Body)
 		if err != nil {
 			_ = f.Close()
-			return mcpToolError(err), nil
+			return mcpTransferError(ctx, "file_get", err), nil
 		}
 	}
 	if err := f.Close(); err != nil {
@@ -503,8 +525,34 @@ func fileGetMCP(env *Env, id, leaseHandle string) (mcpToolResult, *rpcError) {
 	if err := verifyFileIntegrity(hex.EncodeToString(h.Sum(nil)), int64(len(data))+rest, resp.Header); err != nil {
 		return mcpToolError(err), nil
 	}
+	if ctx.Err() != nil {
+		return mcpTransferError(ctx, "file_get", ctx.Err()), nil
+	}
 	cleanup = false
 	return mcpToolResult{Content: []mcpContent{{Type: "text", Text: path}}}, nil
+}
+
+func mcpTransferError(ctx context.Context, tool string, err error) mcpToolResult {
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) || errors.Is(err, context.DeadlineExceeded) {
+		return mcpToolError(proto.NewError(proto.INTERNAL, "MCP_TIMEOUT: "+tool+" exceeded return budget"))
+	}
+	return mcpToolError(err)
+}
+
+func safeMCPFileName(encoded, id string) string {
+	name, err := url.QueryUnescape(encoded)
+	if err == nil && proto.ValidFileName(name) {
+		return name
+	}
+	var safe strings.Builder
+	for _, r := range id {
+		if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("-_.", r) {
+			safe.WriteRune(r)
+		} else {
+			safe.WriteByte('_')
+		}
+	}
+	return "file-" + safe.String()
 }
 
 // renewLoopInterval 是 MCP 长调用期间的续期周期（设计「60 秒续期循环」）。

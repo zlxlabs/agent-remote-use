@@ -22,8 +22,9 @@ import (
 )
 
 type artifactReq struct {
-	name string
-	body []byte
+	name          string
+	body          []byte
+	contentLength int64
 }
 
 // fakeGateway 模拟网关的文件端点：可控的分块发送、故障注入与请求记录。
@@ -79,6 +80,7 @@ func (s *fakeGateway) serveFile(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("X-ARU-File-Name", url.QueryEscape(name))
 	w.Header().Set("X-ARU-SHA256", sha)
+	w.Header().Set("X-ARU-Size", fmt.Sprint(len(content)))
 	if s.executable {
 		w.Header().Set("X-ARU-Executable", "1")
 	}
@@ -118,15 +120,16 @@ func (s *fakeGateway) serveFile(w http.ResponseWriter, r *http.Request) {
 func (s *fakeGateway) receiveArtifact(w http.ResponseWriter, r *http.Request) {
 	body, _ := io.ReadAll(r.Body)
 	s.mu.Lock()
-	s.artifacts = append(s.artifacts, artifactReq{name: r.URL.Query().Get("name"), body: body})
+	s.artifacts = append(s.artifacts, artifactReq{name: r.URL.Query().Get("name"), body: body, contentLength: r.ContentLength})
 	status := s.artifactStatus
+	artifactID := len(s.artifacts)
 	s.mu.Unlock()
 	if status != 0 {
 		w.WriteHeader(status)
 		_, _ = w.Write([]byte(`{"error":"STORAGE_FULL","message":"storage limit exceeded"}`))
 		return
 	}
-	_, _ = w.Write([]byte(fmt.Sprintf(`{"file_id":"f_art_%d","name":%q,"size":%d}`, len(s.artifacts), r.URL.Query().Get("name"), len(body))))
+	_, _ = w.Write([]byte(fmt.Sprintf(`{"file_id":"f_art_%d","name":%q,"sha256":%q,"size":%d}`, artifactID, r.URL.Query().Get("name"), sha256Hex(body), len(body))))
 }
 
 func (s *fakeGateway) receiveResult(w http.ResponseWriter, r *http.Request) {
@@ -134,13 +137,14 @@ func (s *fakeGateway) receiveResult(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	s.results = append(s.results, body)
 	status := s.resultStatus
+	resultID := len(s.results)
 	s.mu.Unlock()
 	if status != 0 {
 		w.WriteHeader(status)
 		_, _ = w.Write([]byte(`{"error":"STORAGE_FULL"}`))
 		return
 	}
-	_, _ = w.Write([]byte(fmt.Sprintf(`{"file_id":"f_res_%d","size":%d}`, len(s.results), len(body))))
+	_, _ = w.Write([]byte(fmt.Sprintf(`{"file_id":"f_res_%d","sha256":%q,"size":%d}`, resultID, sha256Hex(body), len(body))))
 }
 
 func (s *fakeGateway) fetchCount() int {

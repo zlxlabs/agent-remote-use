@@ -61,9 +61,94 @@ func (g *Gateway) getFile(id string) (*fileRow, error) {
 }
 
 func (g *Gateway) storageUsed() (int64, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.storageUsedLocked()
+}
+
+// storageUsedLocked counts all stored bytes, including expired rows and database-orphaned
+// files. In-flight files are represented by reservedBytes until their actual size is
+// checked at commit, so their partial on-disk bytes are excluded here.
+func (g *Gateway) storageUsedLocked() (int64, error) {
+	root := g.filesDir()
 	var used int64
-	err := g.db.QueryRow(`SELECT COALESCE(SUM(size), 0) FROM files WHERE expire_at > ?`, g.clock.Now().Unix()).Scan(&used)
+	err := filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
+		if os.IsNotExist(err) && path == root {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if entry.IsDir() {
+			return nil
+		}
+		info, err := entry.Info()
+		if err != nil {
+			return err
+		}
+		if !info.Mode().IsRegular() {
+			return nil
+		}
+		if filepath.Dir(path) == root {
+			if _, inFlight := g.inFlightFiles[entry.Name()]; inFlight {
+				return nil
+			}
+		}
+		used += info.Size()
+		return nil
+	})
 	return used, err
+}
+
+// reserveFileLocked 原子检查磁盘占用和所有在途字节并登记清理豁免，调用方持 g.mu。
+func (g *Gateway) reserveFileLocked(id string, size int64) error {
+	used, err := g.storageUsedLocked()
+	if err != nil {
+		return err
+	}
+	if used+g.reservedBytes+size > g.storageLimit {
+		return proto.NewError(proto.STORAGE_FULL, "storage limit exceeded")
+	}
+	if g.inFlightFiles == nil {
+		g.inFlightFiles = make(map[string]int64)
+	}
+	g.reservedBytes += size
+	g.inFlightFiles[id] = size
+	return nil
+}
+
+// checkReservedFileSizeLocked reconciles the reservation with the written byte count before insert.
+func (g *Gateway) checkReservedFileSizeLocked(id string, actual int64) error {
+	if _, ok := g.inFlightFiles[id]; !ok {
+		return proto.NewError(proto.INTERNAL, "file quota reservation missing")
+	}
+	used, err := g.storageUsedLocked()
+	if err != nil {
+		return err
+	}
+	reserved := g.reservedBytes - g.inFlightFiles[id]
+	if reserved < 0 {
+		return proto.NewError(proto.INTERNAL, "file quota reservation underflow")
+	}
+	if used+reserved+actual > g.storageLimit {
+		return proto.NewError(proto.STORAGE_FULL, "storage limit exceeded")
+	}
+	return nil
+}
+
+// releaseFileReservationLocked releases a reservation exactly once; caller holds g.mu.
+func (g *Gateway) releaseFileReservationLocked(id string) {
+	if _, ok := g.inFlightFiles[id]; !ok {
+		return
+	}
+	g.reservedBytes -= g.inFlightFiles[id]
+	delete(g.inFlightFiles, id)
+}
+
+func (g *Gateway) releaseFileReservation(id string) {
+	g.mu.Lock()
+	g.releaseFileReservationLocked(id)
+	g.mu.Unlock()
 }
 
 func (g *Gateway) deleteFileRow(id string) error {
@@ -132,33 +217,86 @@ func (g *Gateway) removeFileContent(id string) error {
 	return os.Remove(filepath.Join(g.filesDir(), id))
 }
 
-// cleanupExpiredFiles 删除过期文件及其行。Windows 上打开中的文件删除会失败：
-// 保留该行，下次清理再试，不中断其余文件的清理。
+// cleanupExpiredFiles 删除过期记录及 files/ 中无数据库记录的孤儿文件。Windows
+// 上打开中的文件删除会失败：保留其行，不中断其余文件清理。在途文件受 g.mu
+// 保护的登记豁免，写入完成或失败后才允许孤儿清理触及。
 func (g *Gateway) cleanupExpiredFiles(now time.Time) (int, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
 	rows, err := g.db.Query(`SELECT id FROM files WHERE expire_at <= ?`, now.Unix())
 	if err != nil {
 		return 0, err
 	}
-	defer rows.Close()
-	var ids []string
+	var expired []string
 	for rows.Next() {
 		var id string
 		if err := rows.Scan(&id); err != nil {
+			_ = rows.Close()
 			return 0, err
 		}
-		ids = append(ids, id)
+		expired = append(expired, id)
 	}
 	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return 0, err
+	}
+	if err := rows.Close(); err != nil {
 		return 0, err
 	}
 	removed := 0
-	for _, id := range ids {
+	for _, id := range expired {
+		if _, inFlight := g.inFlightFiles[id]; inFlight {
+			continue
+		}
 		if err := g.removeFileContent(id); err != nil && !os.IsNotExist(err) {
 			proto.Log("-", "-", "-", "cleanup file busy id="+id+" err="+err.Error())
 			continue
 		}
 		if err := g.deleteFileRow(id); err != nil {
 			proto.Log("-", "-", "-", "cleanup row id="+id+" err="+err.Error())
+			continue
+		}
+		removed++
+	}
+	rows, err = g.db.Query(`SELECT id FROM files`)
+	if err != nil {
+		return removed, err
+	}
+	databaseFiles := make(map[string]struct{})
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			_ = rows.Close()
+			return removed, err
+		}
+		databaseFiles[id] = struct{}{}
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return removed, err
+	}
+	if err := rows.Close(); err != nil {
+		return removed, err
+	}
+	entries, err := os.ReadDir(g.filesDir())
+	if os.IsNotExist(err) {
+		return removed, nil
+	}
+	if err != nil {
+		return removed, err
+	}
+	for _, entry := range entries {
+		if !entry.Type().IsRegular() {
+			continue
+		}
+		if _, inFlight := g.inFlightFiles[entry.Name()]; inFlight {
+			continue
+		}
+		if _, recorded := databaseFiles[entry.Name()]; recorded {
+			continue
+		}
+		if err := os.Remove(filepath.Join(g.filesDir(), entry.Name())); err != nil && !os.IsNotExist(err) {
+			proto.Log("-", "-", "-", "cleanup orphan file id="+entry.Name()+" err="+err.Error())
 			continue
 		}
 		removed++
