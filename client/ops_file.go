@@ -1,9 +1,11 @@
 package client
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/url"
@@ -57,8 +59,15 @@ func init() {
 				q.Set("executable", "true")
 			}
 			c := &Client{Gateway: env.Gateway, Token: env.Token, Pin: env.Pin}
-			resp, err := c.Stream(http.MethodPost, "/v1/files?"+q.Encode(), f, fi.Size())
+			ctx := env.Context
+			if ctx == nil {
+				ctx = context.Background()
+			}
+			resp, err := c.StreamWithContext(ctx, http.MethodPost, "/v1/files?"+q.Encode(), f, fi.Size())
 			if err != nil {
+				if env.Context != nil && errors.Is(env.Context.Err(), context.DeadlineExceeded) {
+					return proto.NewError(proto.INTERNAL, "MCP_TIMEOUT: file_put exceeded return budget")
+				}
 				return err
 			}
 			defer resp.Body.Close()
