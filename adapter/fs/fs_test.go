@@ -84,7 +84,7 @@ func TestFSStatResolvesPathsAndEnforcesRoots(t *testing.T) {
 
 func TestFSListSortedGlobPagination(t *testing.T) {
 	root := t.TempDir()
-	for name, data := range map[string]string{"b.txt": "b", "a.txt": "a", "c.log": "c"} {
+	for name, data := range map[string]string{"b.txt": "b", "a.txt": "a", "c.txt": "c", "c.log": "log"} {
 		if err := os.WriteFile(filepath.Join(root, name), []byte(data), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -94,17 +94,17 @@ func TestFSListSortedGlobPagination(t *testing.T) {
 	if len(first.Entries) != 1 || first.Entries[0].Name != "a.txt" || first.NextCursor != "a.txt" {
 		t.Fatalf("first page=%+v", first)
 	}
-	if err := os.WriteFile(filepath.Join(root, "aa.txt"), []byte("inserted before b"), 0o600); err != nil {
+	if err := os.Remove(filepath.Join(root, "a.txt")); err != nil {
 		t.Fatal(err)
 	}
 	secondRaw, err := invokeFS(t, "list", fsdecl.ListParams{Path: root, Glob: "*.txt", Limit: 1, Cursor: first.NextCursor}, t.TempDir(), "list-2", "", []string{root})
 	second := invokeResult[fsdecl.ListResult](t, secondRaw, err)
-	if len(second.Entries) != 1 || second.Entries[0].Name != "aa.txt" || second.NextCursor != "aa.txt" {
-		t.Fatalf("second page after insertion=%+v", second)
+	if len(second.Entries) != 1 || second.Entries[0].Name != "b.txt" || second.NextCursor != "b.txt" {
+		t.Fatalf("second page after deletion=%+v", second)
 	}
 	thirdRaw, err := invokeFS(t, "list", fsdecl.ListParams{Path: root, Glob: "*.txt", Limit: 1, Cursor: second.NextCursor}, t.TempDir(), "list-3", "", []string{root})
 	third := invokeResult[fsdecl.ListResult](t, thirdRaw, err)
-	if len(third.Entries) != 1 || third.Entries[0].Name != "b.txt" || third.NextCursor != "" {
+	if len(third.Entries) != 1 || third.Entries[0].Name != "c.txt" || third.NextCursor != "" {
 		t.Fatalf("third page=%+v", third)
 	}
 	if _, err := invokeFS(t, "list", fsdecl.ListParams{Path: root, Limit: 1001}, t.TempDir(), "list-3", "", nil); !proto.Is(err, proto.BAD_REQUEST) {
