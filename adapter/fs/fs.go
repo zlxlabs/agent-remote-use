@@ -68,7 +68,7 @@ func (a *Adapter) lockTarget(target string) func() {
 func (*Adapter) NoSessionCleanupReason() string { return "fs adapter is stateless" }
 
 // Invoke 执行 fs 动作。params 是节点注入的 Internal JSON 信封，而非裸调用方参数。
-func (*Adapter) Invoke(tool string, params []byte) ([]byte, error) {
+func (a *Adapter) Invoke(tool string, params []byte) ([]byte, error) {
 	var in fsdecl.Internal
 	if err := decodeStrict(params, &in); err != nil {
 		return nil, proto.NewError(proto.BAD_REQUEST, "fs params must be an internal JSON envelope: "+err.Error())
