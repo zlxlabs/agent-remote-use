@@ -25,7 +25,15 @@ var declaredCapabilities = map[string]bool{
 	"fs":   true,
 }
 
-// parseCapabilities 校验能力清单：逗号分隔、只认已声明值、去重。
+// capabilityPresetFull 是一键放权预设（#313）：面向个人/小团队充分接管
+// 场景，展开为全部非默认能力。安全默认值不变：只有显式写 full 才展开。
+const capabilityPresetFull = "full"
+
+// fullPresetCapabilities 是 full 预设展开的能力清单（声明序）。
+var fullPresetCapabilities = []string{"raw", "exec", "fs"}
+
+// parseCapabilities 校验能力清单：逗号分隔、只认已声明值、去重；
+// full 预设别名展开为全部非默认能力，可与单项混用（#313）。
 // 空串是合法值（只有隐含的 ui）。未知值拒绝不静默忽略。
 func parseCapabilities(v string) ([]string, error) {
 	if strings.TrimSpace(v) != v {
@@ -37,14 +45,19 @@ func parseCapabilities(v string) ([]string, error) {
 		if c == "" {
 			continue
 		}
-		if !declaredCapabilities[c] {
+		expanded := []string{c}
+		if c == capabilityPresetFull {
+			expanded = fullPresetCapabilities
+		} else if !declaredCapabilities[c] {
 			return nil, proto.NewError(proto.BAD_REQUEST, "unknown capability "+c)
 		}
-		if seen[c] {
-			continue
+		for _, e := range expanded {
+			if seen[e] {
+				continue
+			}
+			seen[e] = true
+			out = append(out, e)
 		}
-		seen[c] = true
-		out = append(out, c)
 	}
 	return out, nil
 }

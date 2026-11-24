@@ -109,7 +109,9 @@ func (n *Node) checkDeviceReady(resource string) error {
 	if reason, failed := n.adapterStartFailure(resource); failed {
 		return proto.NewError(proto.TOOL_UNAVAILABLE, reason)
 	}
-	if n.cfg.Probe != nil {
+	if n.cfg.Probe != nil && !lease.IsHeadlessCapable(resource) {
+		// headless 资源（exec/fs）不依赖屏幕与桌面会话：锁屏、桌面探活失败
+		// 与会话不可用都不拦它（#313）；设备级 offline/disabled 由网关侧拒绝。
 		r := n.evaluate()
 		skipDesktopOnly := r.DesktopOnly && lease.DesktopOnlyAllows(resource)
 		if r.DesktopOnly && lease.IsBrowser(resource) {
