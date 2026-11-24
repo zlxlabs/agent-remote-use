@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	execdecl "github.com/zlxlabs/agent-remote-use/adapter/exec/decl"
 	"github.com/zlxlabs/agent-remote-use/proto"
@@ -195,6 +196,9 @@ func (a *Adapter) Invoke(tool string, params []byte) ([]byte, error) {
 	if p.LeaseDir == "" || p.LeaseID == "" || p.DispatchID == "" {
 		return nil, proto.NewError(proto.BAD_REQUEST, "exec requires node-injected lease context")
 	}
+	if strings.ContainsAny(p.DispatchID, `/\`) {
+		return nil, proto.NewError(proto.BAD_REQUEST, "exec dispatch_id must not contain path separators")
+	}
 	timeout := time.Duration(p.Params.TimeoutSeconds) * time.Second
 	if p.Params.TimeoutSeconds <= 0 {
 		timeout = proto.ExecCallTimeout
@@ -234,11 +238,13 @@ func (a *Adapter) run(p *execdecl.Internal, timeout time.Duration) ([]byte, erro
 		return nil, err
 	}
 
-	outDir := filepath.Join(p.LeaseDir, "out")
+	outDir := filepath.Join(p.LeaseDir, "out", p.DispatchID)
 	stdoutPath := filepath.Join(outDir, "stdout_overflow")
 	stderrPath := filepath.Join(outDir, "stderr_overflow")
 	stdoutW := newCappedWriter(stdoutPath, execdecl.StreamCap)
 	stderrW := newCappedWriter(stderrPath, execdecl.StreamCap)
+	stdoutW.completePath = filepath.Join(outDir, "stdout_file")
+	stderrW.completePath = filepath.Join(outDir, "stderr_file")
 	// 显式管道：子进程拿写端 *os.File（exec 直接传 fd，Wait 不等复制完），
 	// 读端由本方 goroutine 复制进 cappedWriter；终止后关读端让复制立刻
 	// 结束——残留孙进程（脱离进程组、持有写端）不再卡住调用返回
@@ -405,16 +411,20 @@ func (a *Adapter) run(p *execdecl.Internal, timeout time.Duration) ([]byte, erro
 	if sig := starter.signalOf(cmd.ProcessState); sig != "" {
 		res.Signal = sig
 	}
-	res.Stdout = stdoutW.buffered()
-	res.Stderr = stderrW.buffered()
+	res.Stdout = stdoutW.inlineText()
+	res.Stderr = stderrW.inlineText()
 	res.StdoutBytes = stdoutW.total
 	res.StderrBytes = stderrW.total
+	res.StdoutEncoding = stdoutW.encoding()
+	res.StderrEncoding = stderrW.encoding()
 	if stdoutW.overflowed() {
 		res.StdoutOverflow = stdoutPath
 	}
 	if stderrW.overflowed() {
 		res.StderrOverflow = stderrPath
 	}
+	res.StdoutFile = stdoutW.completeFilePath()
+	res.StderrFile = stderrW.completeFilePath()
 	res.Timeout = timedOut
 	res.Canceled = canceled
 	// io.Copy 读到 EOF 返回 nil；强关读端则非 nil。不按宽限期是否到期推断。
@@ -444,30 +454,65 @@ func (a *Adapter) writeLeaseProc(leaseID string, starter procStarter) {
 	_ = os.WriteFile(filepath.Join(dir, "lease.json"), []byte(content), 0o600)
 }
 
-// cappedWriter 保留前 cap 字节在内存，超出部分从溢出点开始写文件
+// cappedWriter 保留前 cap 字节在内存，超出部分从溢出点开始写 overflow 文件
 // （文件内容只是超出部分，与内联前缀拼接得到完整输出）。
+// 超 cap 或非 UTF-8 时另把从第 0 字节起的完整原始字节写入 completePath。
 type cappedWriter struct {
-	cap   int64
-	buf   bytes.Buffer
-	file  *os.File
-	path  string
-	total int64
-	err   error
+	cap          int64
+	buf          bytes.Buffer
+	file         *os.File
+	complete     *os.File
+	path         string
+	completePath string
+	total        int64
+	err          error
 	// didOverflow 在首次溢出时置位；close 后 file 置 nil，溢出事实仍保留。
 	didOverflow bool
+	utf8OK      bool
+	pending     []byte
 }
 
 func newCappedWriter(path string, cap int64) *cappedWriter {
-	return &cappedWriter{path: path, cap: cap}
+	return &cappedWriter{path: path, cap: cap, utf8OK: true}
+}
+
+func (w *cappedWriter) noteUTF8(p []byte) {
+	if !w.utf8OK {
+		return
+	}
+	data := p
+	if len(w.pending) > 0 {
+		data = append(append([]byte{}, w.pending...), p...)
+		w.pending = nil
+	}
+	for len(data) > 0 {
+		if !utf8.FullRune(data) {
+			w.pending = append([]byte(nil), data...)
+			return
+		}
+		r, size := utf8.DecodeRune(data)
+		if r == utf8.RuneError && size == 1 {
+			w.utf8OK = false
+			w.pending = nil
+			return
+		}
+		data = data[size:]
+	}
 }
 
 func (w *cappedWriter) Write(p []byte) (int, error) {
 	w.total += int64(len(p))
+	w.noteUTF8(p)
 	if w.err != nil {
 		return 0, w.err
 	}
 	if w.file != nil {
-		_, w.err = w.file.Write(p)
+		if _, w.err = w.file.Write(p); w.err != nil {
+			return len(p), w.err
+		}
+		if w.complete != nil {
+			_, w.err = w.complete.Write(p)
+		}
 		return len(p), w.err
 	}
 	if int64(w.buf.Len())+int64(len(p)) <= w.cap {
@@ -487,6 +532,20 @@ func (w *cappedWriter) Write(p []byte) (int, error) {
 	}
 	w.file = f
 	w.didOverflow = true
+	if w.completePath != "" {
+		cf, err := os.OpenFile(w.completePath, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
+		if err != nil {
+			w.err = err
+			return len(p), w.err
+		}
+		w.complete = cf
+		if _, w.err = cf.Write(w.buf.Bytes()); w.err != nil {
+			return len(p), w.err
+		}
+		if _, w.err = cf.Write(p[take:]); w.err != nil {
+			return len(p), w.err
+		}
+	}
 	_, w.err = f.Write(p[take:])
 	return len(p), w.err
 }
@@ -494,11 +553,54 @@ func (w *cappedWriter) Write(p []byte) (int, error) {
 func (w *cappedWriter) buffered() string { return w.buf.String() }
 func (w *cappedWriter) overflowed() bool { return w.didOverflow }
 
-func (w *cappedWriter) close() error {
-	if w.file == nil {
-		return nil
+func (w *cappedWriter) validUTF8() bool { return w.utf8OK && len(w.pending) == 0 }
+
+func (w *cappedWriter) encoding() string {
+	if w.validUTF8() {
+		return "utf-8"
 	}
-	err := w.file.Close()
-	w.file = nil
-	return err
+	return "binary"
+}
+
+func (w *cappedWriter) inlineText() string {
+	if !w.validUTF8() {
+		return ""
+	}
+	b := w.buf.Bytes()
+	if !w.didOverflow {
+		return string(b)
+	}
+	for len(b) > 0 && !utf8.Valid(b) {
+		b = b[:len(b)-1]
+	}
+	return string(b)
+}
+
+func (w *cappedWriter) completeFilePath() string {
+	if w.completePath == "" || (!w.didOverflow && w.validUTF8()) {
+		return ""
+	}
+	return w.completePath
+}
+
+func (w *cappedWriter) close() error {
+	if !w.validUTF8() && w.complete == nil && w.completePath != "" {
+		if err := os.MkdirAll(filepath.Dir(w.completePath), 0o700); err != nil {
+			w.err = errors.Join(w.err, err)
+		} else if cf, err := os.OpenFile(w.completePath, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600); err != nil {
+			w.err = errors.Join(w.err, err)
+		} else {
+			_, werr := cf.Write(w.buf.Bytes())
+			w.err = errors.Join(w.err, werr, cf.Close())
+		}
+	}
+	if w.file != nil {
+		w.err = errors.Join(w.err, w.file.Close())
+		w.file = nil
+	}
+	if w.complete != nil {
+		w.err = errors.Join(w.err, w.complete.Close())
+		w.complete = nil
+	}
+	return w.err
 }

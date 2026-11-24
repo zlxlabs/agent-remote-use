@@ -353,8 +353,8 @@ func (a *Adapter) runCLI(ctx context.Context, in Internal, p Params) (Result, er
 	cmd := exec.CommandContext(ctx, cli, "--ego-server-name=aru-"+a.cfg.Profile.Name, "nodejs")
 	cmd.WaitDelay = cliWaitDelay
 	cmd.Stdin = strings.NewReader(script)
-	res := Result{ExitCode: -1, Output: p.Output}
-	outDir := filepath.Join(a.cfg.DataDir, "leases", in.LeaseID, "out")
+	res := Result{ExitCode: -1}
+	outDir := filepath.Join(a.cfg.DataDir, "leases", in.LeaseID, "out", in.DispatchID)
 	stdout := exectree.NewOutputCapture(filepath.Join(outDir, "ego_stdout_overflow"))
 	stderr := exectree.NewOutputCapture(filepath.Join(outDir, "ego_stderr_overflow"))
 	cmd.Stdout, cmd.Stderr = stdout, stderr
@@ -370,6 +370,9 @@ func (a *Adapter) runCLI(ctx context.Context, in Internal, p Params) (Result, er
 	res.Stdout, res.Stderr = stdout.String(), stderr.String()
 	res.StdoutBytes, res.StderrBytes = stdout.TotalBytes(), stderr.TotalBytes()
 	res.StdoutOverflow, res.StderrOverflow = stdout.OverflowPath(), stderr.OverflowPath()
+	if fi, e := os.Stat(p.Output); e == nil && fi.Mode().IsRegular() {
+		res.Output = p.Output
+	}
 	return res, closeErr
 }
 
