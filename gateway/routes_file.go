@@ -70,24 +70,20 @@ func handleFilePut(g *Gateway, id *identity, w http.ResponseWriter, r *http.Requ
 		writeErr(w, proto.NewError(proto.BAD_REQUEST, "resource does not belong to lease"))
 		return
 	}
-	used, err := g.storageUsed()
-	if err != nil {
-		g.mu.Unlock()
-		writeErr(w, err)
-		return
-	}
-	if used+int64(r.ContentLength) > g.storageLimit {
-		g.mu.Unlock()
-		writeErr(w, proto.NewError(proto.STORAGE_FULL, "storage limit exceeded"))
-		return
-	}
-	g.mu.Unlock()
-
 	fileID, err := proto.NewID("f_")
 	if err != nil {
+		g.mu.Unlock()
 		writeErr(w, err)
 		return
 	}
+	if err := g.reserveFileLocked(fileID, r.ContentLength); err != nil {
+		g.mu.Unlock()
+		writeErr(w, err)
+		return
+	}
+	defer g.releaseFileReservation(fileID)
+	g.mu.Unlock()
+
 	sha, size, err := g.writeFileContent(fileID, r.Body)
 	defer r.Body.Close()
 	if err != nil {
@@ -109,19 +105,12 @@ func handleFilePut(g *Gateway, id *identity, w http.ResponseWriter, r *http.Requ
 		CreatedAt:  now,
 		ExpireAt:   now + int64(proto.TempFileRetention/time.Second),
 	}
-	// 复查限额与插入同锁：并发上传都过预检时，这里保证总量不超限。
+	// 复查真实写入量与插入同锁；同一套配额预留覆盖另外两条上传入口。
 	g.mu.Lock()
-	used, err = g.storageUsed()
-	if err != nil {
+	if err := g.checkReservedFileSizeLocked(fileID, size); err != nil {
 		g.mu.Unlock()
 		_ = g.removeFileContent(fileID)
 		writeErr(w, err)
-		return
-	}
-	if used+size > g.storageLimit {
-		g.mu.Unlock()
-		_ = g.removeFileContent(fileID)
-		writeErr(w, proto.NewError(proto.STORAGE_FULL, "storage limit exceeded"))
 		return
 	}
 	if err := g.insertFile(rec); err != nil {
@@ -130,6 +119,7 @@ func handleFilePut(g *Gateway, id *identity, w http.ResponseWriter, r *http.Requ
 		writeErr(w, err)
 		return
 	}
+	g.releaseFileReservationLocked(fileID)
 	g.mu.Unlock()
 	writeJSON(w, http.StatusOK, proto.FilePutResponse{
 		FileID: fileID, SHA256: sha, Size: size, Name: name, Executable: rec.Executable,
@@ -269,23 +259,18 @@ func handleNodeFilePut(g *Gateway, id *identity, w http.ResponseWriter, r *http.
 		writeErr(w, err)
 		return
 	}
-	used, err := g.storageUsed()
-	if err != nil {
-		g.mu.Unlock()
-		writeErr(w, err)
-		return
-	}
-	if used+int64(r.ContentLength) > g.storageLimit {
-		g.mu.Unlock()
-		writeErr(w, proto.NewError(proto.STORAGE_FULL, "storage limit exceeded"))
-		return
-	}
 	fileID, err := proto.NewID("f_")
 	if err != nil {
 		g.mu.Unlock()
 		writeErr(w, err)
 		return
 	}
+	if err := g.reserveFileLocked(fileID, r.ContentLength); err != nil {
+		g.mu.Unlock()
+		writeErr(w, err)
+		return
+	}
+	defer g.releaseFileReservation(fileID)
 	g.mu.Unlock()
 	sha, size, err := g.writeFileContent(fileID, r.Body)
 	defer r.Body.Close()
@@ -309,17 +294,10 @@ func handleNodeFilePut(g *Gateway, id *identity, w http.ResponseWriter, r *http.
 		ExpireAt: l.ExpiresAt.Unix() + int64(proto.ArtifactRetention/time.Second),
 	}
 	g.mu.Lock()
-	used, err = g.storageUsed()
-	if err != nil {
+	if err := g.checkReservedFileSizeLocked(fileID, size); err != nil {
 		g.mu.Unlock()
 		_ = g.removeFileContent(fileID)
 		writeErr(w, err)
-		return
-	}
-	if used+size > g.storageLimit {
-		g.mu.Unlock()
-		_ = g.removeFileContent(fileID)
-		writeErr(w, proto.NewError(proto.STORAGE_FULL, "storage limit exceeded"))
 		return
 	}
 	// 入库与租约复核同一把锁：内容写盘期间租约可能已释放/回收资源，
@@ -343,6 +321,7 @@ func handleNodeFilePut(g *Gateway, id *identity, w http.ResponseWriter, r *http.
 		writeErr(w, err)
 		return
 	}
+	g.releaseFileReservationLocked(fileID)
 	g.mu.Unlock()
 	writeJSON(w, http.StatusOK, proto.FilePutResponse{
 		FileID: fileID, SHA256: sha, Size: size, Name: name,
@@ -382,23 +361,18 @@ func handleNodeResultPut(g *Gateway, id *identity, w http.ResponseWriter, r *htt
 		writeErr(w, proto.NewError(proto.UNAUTHORIZED, "lease no longer holds the call resource"))
 		return
 	}
-	used, err := g.storageUsed()
-	if err != nil {
-		g.mu.Unlock()
-		writeErr(w, err)
-		return
-	}
-	if used+int64(r.ContentLength) > g.storageLimit {
-		g.mu.Unlock()
-		writeErr(w, proto.NewError(proto.STORAGE_FULL, "storage limit exceeded"))
-		return
-	}
 	fileID, err := proto.NewID("f_")
 	if err != nil {
 		g.mu.Unlock()
 		writeErr(w, err)
 		return
 	}
+	if err := g.reserveFileLocked(fileID, r.ContentLength); err != nil {
+		g.mu.Unlock()
+		writeErr(w, err)
+		return
+	}
+	defer g.releaseFileReservation(fileID)
 	g.mu.Unlock()
 	sha, size, err := g.writeFileContent(fileID, r.Body)
 	defer r.Body.Close()
@@ -423,8 +397,14 @@ func handleNodeResultPut(g *Gateway, id *identity, w http.ResponseWriter, r *htt
 		// 保留期锚定租约结束：租约结束 + 7 天，与证据导出窗口一致。
 		ExpireAt: l.ExpiresAt.Unix() + int64(proto.ArtifactRetention/time.Second),
 	}
-	// 入库与租约复核同一把锁：内容写盘期间调用的租约可能已释放/回收资源。
+	// 入库前复核真实写入量，并与租约复核保持同锁。
 	g.mu.Lock()
+	if err := g.checkReservedFileSizeLocked(fileID, size); err != nil {
+		g.mu.Unlock()
+		_ = g.removeFileContent(fileID)
+		writeErr(w, err)
+		return
+	}
 	l, err = g.getLease(c.LeaseID)
 	if err != nil {
 		g.mu.Unlock()
@@ -444,6 +424,7 @@ func handleNodeResultPut(g *Gateway, id *identity, w http.ResponseWriter, r *htt
 		writeErr(w, err)
 		return
 	}
+	g.releaseFileReservationLocked(fileID)
 	g.mu.Unlock()
 	writeJSON(w, http.StatusOK, proto.FilePutResponse{
 		FileID: fileID, SHA256: sha, Size: size, Name: rec.Name,

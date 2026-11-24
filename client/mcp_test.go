@@ -440,16 +440,16 @@ func TestMCPFileGetIgnoresUntrustedName(t *testing.T) {
 		w.Write(payload)
 	}))
 	defer srv.Close()
-	result, _ := fileGetMCP(&Env{Gateway: srv.URL, Token: "agent"}, "f_test", "L-1")
+	result, _ := fileGetMCP(&Env{Gateway: srv.URL, Token: "agent"}, "f_test", "L-1", time.Now().Add(time.Minute))
 	path := result.Content[0].Text
-	if result.Content[0].Type != "text" || !filepath.IsAbs(path) || filepath.Dir(path) != os.TempDir() {
+	if result.Content[0].Type != "text" || !filepath.IsAbs(path) || filepath.Base(path) != "file-f_test" || !strings.HasPrefix(filepath.Base(filepath.Dir(path)), "aru-file-") {
 		t.Fatalf("unsafe downloaded path: %+v", result)
 	}
 	got, err := os.ReadFile(path)
 	if err != nil || !bytes.Equal(got, payload) {
 		t.Fatalf("saved bytes=%q err=%v", got, err)
 	}
-	if err := os.Remove(path); err != nil {
+	if err := os.RemoveAll(filepath.Dir(path)); err != nil {
 		t.Fatal(err)
 	}
 }

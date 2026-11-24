@@ -51,6 +51,12 @@ func (n *Node) leaseDir(leaseID string) string {
 	return filepath.Join(n.cfg.DataDir, "leases", leaseID)
 }
 
+type fileFlight struct {
+	done chan struct{}
+	path string
+	err  error
+}
+
 func (n *Node) cacheFile(leaseID, fileID, path string) {
 	m := n.fileCache[leaseID]
 	if m == nil {
@@ -72,20 +78,45 @@ func (n *Node) gatewayAPI(path string) string {
 	return strings.TrimSuffix(n.cfg.GatewayURL, "/") + path
 }
 
-// fetchInputFile 把占位符引用的输入文件拉到租约目录并校验哈希。
-// 同一文件在同一租约内只拉一次；拉取计入在途调用、单独限时（不计入调用超时）；
-// 每块数据后复核租约，回收开始即中止（LEASE_EXPIRED），上游不会启动。
+// fetchInputFile 按租约与文件 ID 合并相同下载；不同键的网络读取不共享锁。
 func (n *Node) fetchInputFile(env *callEnv, fileID string) (string, error) {
 	if _, ok := env.n.lookupLease(env.LeaseID); !ok {
 		return "", proto.NewError(proto.LEASE_EXPIRED, "lease released before fetch")
 	}
+	key := env.LeaseID + "\x00" + fileID
 	n.fileMu.Lock()
-	defer n.fileMu.Unlock()
 	if cache := n.fileCache[env.LeaseID]; cache != nil {
-		if p, ok := cache[fileID]; ok {
-			return p, nil
+		if path, ok := cache[fileID]; ok {
+			n.fileMu.Unlock()
+			return path, nil
 		}
 	}
+	if n.fileInFlight == nil {
+		n.fileInFlight = make(map[string]*fileFlight)
+	}
+	if flight := n.fileInFlight[key]; flight != nil {
+		n.fileMu.Unlock()
+		<-flight.done
+		return flight.path, flight.err
+	}
+	flight := &fileFlight{done: make(chan struct{})}
+	n.fileInFlight[key] = flight
+	n.fileMu.Unlock()
+
+	path, err := n.downloadInputFile(env, fileID)
+	n.fileMu.Lock()
+	if err == nil {
+		n.cacheFile(env.LeaseID, fileID, path)
+	}
+	flight.path, flight.err = path, err
+	delete(n.fileInFlight, key)
+	close(flight.done)
+	n.fileMu.Unlock()
+	return path, err
+}
+
+// downloadInputFile 执行单次网络下载，不持有节点文件状态锁。
+func (n *Node) downloadInputFile(env *callEnv, fileID string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), n.fetchTimeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, n.gatewayAPI("/v1/node/files/"+url.PathEscape(fileID)), nil)
@@ -127,7 +158,6 @@ func (n *Node) fetchInputFile(env *callEnv, fileID string) (string, error) {
 			return "", proto.NewError(proto.INTERNAL, "close cached file: "+closeErr.Error())
 		}
 		if hex.EncodeToString(cachedHash.Sum(nil)) == expect {
-			n.cacheFile(env.LeaseID, fileID, path)
 			if executable {
 				if err := os.Chmod(path, 0o755); err != nil {
 					return "", proto.NewError(proto.INTERNAL, "chmod executable: "+err.Error())
@@ -192,7 +222,6 @@ func (n *Node) fetchInputFile(env *callEnv, fileID string) (string, error) {
 		// Windows 没有执行位，chmod 失败不影响文件可用性
 		_ = os.Chmod(path, 0o755)
 	}
-	n.cacheFile(env.LeaseID, fileID, path)
 	proto.Log(env.CallID, env.LeaseID, env.Device, "fetched file size="+fmt.Sprint(n.fileSize(path))+" sha="+got[:12])
 	return path, nil
 }
@@ -227,7 +256,8 @@ func (n *Node) uploadArtifact(env *callEnv, path string) (string, error) {
 	q.Set("name", name)
 	ctx, cancel := context.WithTimeout(context.Background(), n.fetchTimeout)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, n.gatewayAPI("/v1/node/files?"+q.Encode()), f)
+	h := sha256.New()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, n.gatewayAPI("/v1/node/files?"+q.Encode()), io.TeeReader(f, h))
 	if err != nil {
 		return "", err
 	}
@@ -246,6 +276,9 @@ func (n *Node) uploadArtifact(env *callEnv, path string) (string, error) {
 	var out proto.FilePutResponse
 	if err := json.Unmarshal(body, &out); err != nil {
 		return "", proto.NewError(proto.INTERNAL, "upload artifact response: "+err.Error())
+	}
+	if out.SHA256 != hex.EncodeToString(h.Sum(nil)) || out.Size != fi.Size() {
+		return "", proto.NewError(proto.FILE_HASH_MISMATCH, "uploaded artifact hash or size mismatch")
 	}
 	return out.FileID, nil
 }
@@ -276,6 +309,10 @@ func (n *Node) uploadLargeResult(env *callEnv, result []byte) (json.RawMessage, 
 	var out proto.FilePutResponse
 	if err := json.Unmarshal(body, &out); err != nil {
 		return nil, proto.NewError(proto.INTERNAL, "upload result response: "+err.Error())
+	}
+	sum := sha256.Sum256(result)
+	if out.SHA256 != hex.EncodeToString(sum[:]) || out.Size != int64(len(result)) {
+		return nil, proto.NewError(proto.FILE_HASH_MISMATCH, "uploaded result hash or size mismatch")
 	}
 	ref, err := json.Marshal(map[string]string{"result_file": out.FileID})
 	if err != nil {
