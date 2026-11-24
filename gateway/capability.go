@@ -13,8 +13,8 @@ import (
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
 
-// 能力分级（设计）：ui 默认开；raw/exec 要求设备配置和令牌都允许。
-// 网关校验令牌（这里），节点校验设备配置（node/stage_authorize.go）。
+// 能力分级（设计）：ui 默认开；raw/exec/fs 要求令牌显式允许。
+// 网关校验令牌（这里）；raw/exec 的设备侧配置在节点校验。
 
 const capabilityUI = "ui"
 
@@ -22,6 +22,7 @@ const capabilityUI = "ui"
 var declaredCapabilities = map[string]bool{
 	"raw":  true,
 	"exec": true,
+	"fs":   true,
 }
 
 // parseCapabilities 校验能力清单：逗号分隔、只认已声明值、去重。
@@ -92,11 +93,12 @@ func (g *Gateway) capabilityOf(device, resource, tool string) string {
 	return capabilityUI
 }
 
-// callTimeoutFor 返回一次调用的服务端等待超时：exec 类动作默认 10 分钟
+// callTimeoutFor 返回一次调用的服务端等待超时：exec/fs 动作默认 10 分钟
 // （proto.ExecCallTimeout），其余用全局调用超时（默认 60 秒）。上限仍由
 // ARU_CALL_TIMEOUT 的部署约束与节点进程超时分别把守。
 func (g *Gateway) callTimeoutFor(device, resource, tool string) (time.Duration, error) {
-	if g.capabilityOf(device, resource, tool) == "exec" {
+	capability := g.capabilityOf(device, resource, tool)
+	if capability == "exec" || capability == "fs" {
 		return proto.ExecCallTimeout, nil
 	}
 	return g.callTimeout, nil
