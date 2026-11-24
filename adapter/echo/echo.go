@@ -19,6 +19,8 @@ type Adapter struct {
 
 func (a *Adapter) Decl() proto.AdapterDecl { return echodecl.Declaration }
 
+func (*Adapter) NoSessionCleanupReason() string { return "echo adapter is stateless" }
+
 func (a *Adapter) Invoke(tool string, params []byte) ([]byte, error) {
 	if tool != echodecl.Declaration.Actions[0].Name {
 		return nil, proto.NewError(proto.BAD_REQUEST, "unknown echo tool")
