@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -228,5 +229,28 @@ func TestReclaimRunsAdapterCleanupBeforeRemovingLeaseDir(t *testing.T) {
 	}
 	if _, err := os.Stat(leaseDir); !os.IsNotExist(err) {
 		t.Fatalf("lease dir must be removed after the full reclaim, stat err=%v", err)
+	}
+}
+
+func TestRunClearMissingInvokerFailsClosed(t *testing.T) {
+	h := newNodeHarness(t, t.TempDir())
+	delete(h.n.inv, "echo")
+	var got proto.WSMessage
+	h.n.runClear(proto.WSMessage{
+		Type: proto.WSReclaimClear, Op: "clear", LeaseID: "L1", Device: "mac1",
+		Resources: []string{"echo"},
+	}, func(msg proto.WSMessage) error {
+		got = msg
+		return nil
+	})
+	if len(got.ResourceVerdicts) != 1 || got.ResourceVerdicts[0].Clean != proto.CleanUnknown ||
+		got.ResourceVerdicts[0].FailedStep != proto.ReclaimStepAdapterCleanup {
+		t.Fatalf("clear verdicts=%+v, want unknown adapter-cleanup failure", got.ResourceVerdicts)
+	}
+	if len(got.FailedResources) != 1 || got.FailedResources[0] != "echo" {
+		t.Fatalf("clear failed resources=%v, want [echo] for quarantine", got.FailedResources)
+	}
+	if !strings.Contains(got.Error, "no adapter registered for cleanup of echo") {
+		t.Fatalf("clear error=%q, want missing-invoker reason", got.Error)
 	}
 }

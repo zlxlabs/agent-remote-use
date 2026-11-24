@@ -93,6 +93,10 @@ func New(cfg Config) *Adapter {
 
 func (*Adapter) Decl() proto.AdapterDecl { return desktopdecl.Declaration }
 
+func (*Adapter) NoSessionCleanupReason() string {
+	return "agent-desktop has no session cleanup; abnormal end quarantines desktop per design"
+}
+
 func BinaryName(goos string) string {
 	if goos == "windows" {
 		return "agent-desktop-win32-x64.exe"

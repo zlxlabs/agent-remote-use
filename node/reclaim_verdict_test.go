@@ -124,6 +124,10 @@ type recoveringHealthInvoker struct {
 
 func (i *recoveringHealthInvoker) Invoke(string, []byte) ([]byte, error) { return []byte(`{}`), nil }
 
+func (*recoveringHealthInvoker) NoSessionCleanupReason() string {
+	return "test health invoker has no session cleanup"
+}
+
 func (i *recoveringHealthInvoker) Health() error {
 	i.mu.Lock()
 	defer i.mu.Unlock()

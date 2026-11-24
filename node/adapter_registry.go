@@ -27,6 +27,10 @@ func registerAdapterAttacher(name string, attach adapterAttacher) {
 }
 
 func attachRegisteredAdapters(n *Node) error {
+	before := make(map[string]struct{}, len(n.inv))
+	for resource := range n.inv {
+		before[resource] = struct{}{}
+	}
 	names := make([]string, 0, len(adapterAttachers))
 	for name := range adapterAttachers {
 		names = append(names, name)
@@ -34,6 +38,19 @@ func attachRegisteredAdapters(n *Node) error {
 	sort.Strings(names)
 	for _, name := range names {
 		if err := adapterAttachers[name](n); err != nil {
+			return err
+		}
+	}
+	if n.cfg.EnableEcho {
+		if err := validateCleanupContract("echo", n.inv["echo"]); err != nil {
+			return err
+		}
+	}
+	for _, resource := range n.invokerNames() {
+		if _, existed := before[resource]; existed {
+			continue
+		}
+		if err := validateCleanupContract(resource, n.inv[resource]); err != nil {
 			return err
 		}
 	}
