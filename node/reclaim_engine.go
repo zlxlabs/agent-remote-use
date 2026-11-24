@@ -298,7 +298,7 @@ func (n *Node) cleanupResource(leaseID, resource string) error {
 func (n *Node) clearResource(leaseID, resource string) error {
 	inv, ok := n.invoker(resource)
 	if !ok {
-		return nil
+		return proto.NewError(proto.INTERNAL, "no adapter registered for cleanup of "+resource)
 	}
 	if clearer, ok := inv.(SessionClearer); ok {
 		return clearer.ClearSession(leaseID, resource)

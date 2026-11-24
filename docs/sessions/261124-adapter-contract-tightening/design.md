@@ -37,7 +37,7 @@
 
 - `node.NoSessionCleanup` 定义 `NoSessionCleanupReason() string`；仅 `strings.TrimSpace` 后非空的理由构成有效声明。
 - `SessionCleaner` 与 `NoSessionCleanup` 互斥择一满足即可；具备 `SessionCleaner` 时按原有清理调用执行。`desktop` 声明「无会话清理，异常结束按设计隔离」，`echo` 声明「无状态」。
-- `node.New` 挂载 `EnableEcho` 和注册表内实际新增的生产适配器后验证契约；未满足即启动失败。运行时 `cleanupResource` 对所有资源统一 fail closed，找不到 invoker 或缺声明均返回显式内部错误。
+- `node.New` 挂载 `EnableEcho` 和注册表内实际新增的生产适配器后验证契约；未满足即启动失败。运行时 `cleanupResource` 对所有资源统一 fail closed；`clearResource` 同样拒绝找不到的 invoker。缺 invoker 或缺声明均返回显式内部错误。
 - 清理错误经现有逐资源回收判定成为 `CleanUnknown` 和失败资源；网关按既有判定将该资源置于 `quarantined`。本卡不改变其余回收顺序和健康检查语义。
 
 ### 已否决方案
@@ -50,7 +50,7 @@
 ## 关键不变式
 
 1. 每个生产挂载的适配器在节点启动时必须满足 `SessionCleaner` 或带非空理由的 `NoSessionCleanup`；缺失契约不能成功启动。
-2. 回收时缺失 invoker、缺少两种声明或清理调用失败，不能保留默认 `CleanProven`；该资源必须是 `CleanUnknown`、失败资源并进入隔离。
+2. 回收或 clear 时缺失 invoker、缺少两种声明或清理调用失败，不能保留默认 `CleanProven`；该资源必须是 `CleanUnknown`、失败资源并进入隔离。
 3. `NoSessionCleanup` 是显式「没有会话清理步骤」声明，不执行清理副作用；有 `SessionCleaner` 的资源仍只调用现有清理方法一次。
 4. agent-desktop 的未清洁和异常隔离设计保持不变；0b、1a、1b、1c 不借本卡修改其行为或协议。
 5. 不因这五卡引入动态代码装载、自动重试、fallback 或未经验证的声明来源。
