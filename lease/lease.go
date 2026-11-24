@@ -14,6 +14,7 @@ const (
 	MinRecoverRemaining = 60 * time.Second
 
 	ResourceDesktop = "desktop:agent-desktop"
+	ResourceFS      = "fs"
 	desktopPrefix   = "desktop:"
 	browserPrefix   = "browser:"
 
@@ -72,6 +73,9 @@ type ResourceState struct {
 	Resource string
 	State    string
 }
+
+// IsCompanion 报告资源是否为伴随资源；伴随资源不参与设备级互斥。
+func IsCompanion(resource string) bool { return resource == ResourceFS }
 
 // IsDesktop 对 desktop:<后端> 为真（含默认的 desktop:agent-desktop），互斥/防饿死/排队把桌面类一视同仁。
 // 旧名 desktop 不再当作桌面资源。
@@ -145,6 +149,9 @@ func DeclarationMatches(declared, resource string) bool {
 // Conflicts 报告 want 与 held 是否不能由不同持有者在同一设备上同时持有。
 // 同名资源唯一持有者；桌面与一切互斥；浏览器 profile 之间、其他资源之间可并行。
 func Conflicts(want, held string) bool {
+	if IsCompanion(want) || IsCompanion(held) {
+		return false
+	}
 	if want == held {
 		return true
 	}
@@ -202,7 +209,7 @@ func CheckAcquire(device string, wants []string, holdings []Holding, states []Re
 		}
 	}
 	for _, w := range wants {
-		if StateBlocksResource(statesByResource[w]) {
+		if !IsCompanion(w) && StateBlocksResource(statesByResource[w]) {
 			return proto.NewError(proto.DEVICE_UNAVAILABLE, "resource "+w+" is "+statesByResource[w])
 		}
 	}

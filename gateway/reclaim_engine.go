@@ -48,6 +48,9 @@ func truncateQuarantineDetail(s string) string {
 // draining→quarantined 条件语义）。重复写 quarantined 不刷新 since。
 // 写库失败时日志含字面量 quarantine-write-failed。
 func (g *Gateway) writeQuarantined(device, resource, reason, leaseID, detail string, onlyIfDraining bool) error {
+	if lease.IsCompanion(resource) {
+		return nil
+	}
 	if reason == "" {
 		err := proto.NewError(proto.INTERNAL, "quarantine reason required")
 		proto.Log("-", leaseID, device, "quarantine-write-failed "+err.Error())
@@ -117,8 +120,16 @@ func (g *Gateway) registerReclaimInFlightLocked(device, reclaimID string, resour
 		g.reclaimInFlight[device] = m
 	}
 	for _, r := range resources {
-		m[r] = reclaimID
+		key := r
+		if lease.IsCompanion(r) {
+			key = companionReclaimKey(r, reclaimID)
+		}
+		m[key] = reclaimID
 	}
+}
+
+func companionReclaimKey(resource, reclaimID string) string {
+	return "\x00companion:" + resource + ":" + reclaimID
 }
 
 func (g *Gateway) unregisterReclaimInFlightByID(device, reclaimID string) {
@@ -148,7 +159,11 @@ func (g *Gateway) reclaimResultCurrentLocked(msg proto.WSMessage) bool {
 		return false
 	}
 	for _, r := range msg.Resources {
-		if m[r] != msg.ReclaimID {
+		key := r
+		if lease.IsCompanion(r) {
+			key = companionReclaimKey(r, msg.ReclaimID)
+		}
+		if m[key] != msg.ReclaimID {
 			return false
 		}
 	}
@@ -176,6 +191,9 @@ func (g *Gateway) startReclaim(l *lease.Lease, reason string, resources []string
 		return
 	}
 	for _, r := range targets {
+		if lease.IsCompanion(r) {
+			continue
+		}
 		if err := g.setResourceState(l.Device, r, lease.StateDraining); err != nil {
 			proto.Log("-", l.ID, l.Device, "reclaim drain state: "+err.Error())
 		}
@@ -275,6 +293,9 @@ func (g *Gateway) resumePendingReclaims(device string) {
 		if reason == "" {
 			proto.Log("-", l.ID, device, "reclaim pending reason missing; quarantining resources")
 			for _, r := range lease.ActiveResources(l) {
+				if lease.IsCompanion(r) {
+					continue
+				}
 				_ = g.writeQuarantined(device, r, quarantineReasonMissing, l.ID, "", false)
 			}
 			continue
@@ -282,6 +303,9 @@ func (g *Gateway) resumePendingReclaims(device string) {
 		resources := lease.ActiveResources(l)
 		inFlight := false
 		for _, r := range resources {
+			if lease.IsCompanion(r) {
+				continue
+			}
 			if _, busy := g.reclaimInFlight[device][r]; busy {
 				inFlight = true
 				break
@@ -291,6 +315,9 @@ func (g *Gateway) resumePendingReclaims(device string) {
 			continue
 		}
 		for _, r := range resources {
+			if lease.IsCompanion(r) {
+				continue
+			}
 			if err := g.setResourceState(device, r, lease.StateDraining); err != nil {
 				proto.Log("-", l.ID, device, "reclaim drain state: "+err.Error())
 			}
@@ -405,6 +432,9 @@ func (g *Gateway) applyReclaimResult(msg proto.WSMessage) {
 			}
 		}
 		for _, r := range resources {
+			if lease.IsCompanion(r) {
+				continue
+			}
 			_ = g.writeQuarantined(l.Device, r, quarantineReasonMissing, l.ID, "", false)
 		}
 		return
@@ -629,7 +659,7 @@ func (g *Gateway) clearTargetsForDeviceFiltered(device string, keep func(resourc
 		if s.Device != device {
 			continue
 		}
-		if s.State != lease.StateQuarantined && s.State != lease.StateDraining {
+		if lease.IsCompanion(s.Resource) || s.State != lease.StateQuarantined && s.State != lease.StateDraining {
 			continue
 		}
 		if keep != nil && !keep(s) {
