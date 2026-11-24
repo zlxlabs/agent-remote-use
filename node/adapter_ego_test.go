@@ -75,7 +75,7 @@ func TestEgoRunScriptTraversesNodePipelineWithoutSessionInjection(t *testing.T) 
 	}})
 	got := n.handleCall(proto.WSMessage{
 		CallID: "call-ego", DispatchID: "dispatch-ego", LeaseID: "L1", Resource: "browser:ego:work",
-		Tool: "run_script", Params: json.RawMessage(`{"script":"console.log('node pipeline')","files":["aru-file:f_test"],"output":null}`),
+		Tool: "run_script", Params: json.RawMessage(`{"script":"console.log('node pipeline')","files":["aru-file:f_test"],"output":null,"lease_id":"forged-lease","dispatch_id":"forged-dispatch","lease_dir":"/tmp/forged"}`),
 	})
 	if got.Status != proto.CallSucceeded {
 		t.Fatalf("run_script result=%+v", got)
@@ -110,6 +110,85 @@ func TestEgoRunScriptTraversesNodePipelineWithoutSessionInjection(t *testing.T) 
 	if err := adapter.CleanupSession("L1", "browser:ego:work"); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func TestEgoAuthorizationPrecedesPrepareAndLeavesCallerParams(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		allowExec bool
+		params    string
+		wantCode  string
+	}{
+		{
+			name: "capability denied before download", allowExec: false,
+			params: `{"script":"valid","files":["aru-file:f_test"]}`, wantCode: proto.CAPABILITY_DENIED,
+		},
+		{
+			name: "invalid script before download", allowExec: true,
+			params: `{"script":"","files":["aru-file:f_test"]}`, wantCode: proto.BAD_REQUEST,
+		},
+		{
+			name: "valid call stays caller params until prepare", allowExec: true,
+			params: `{"script":"valid","files":["aru-file:f_test"]}`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			writeEgoNodeConfigs(t, dir, "", "")
+			fg := newFakeGateway(t)
+			fg.setFile([]byte("unused"), "asset.bin")
+			probe := &egoCallProbe{}
+			n, err := New(Config{
+				GatewayURL: fg.srv.URL, Token: "t", Device: "mac1", DataDir: dir,
+				AllowExec: tc.allowExec, Adapters: map[string]Invoker{"browser:ego:work": probe},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			n.applyLease(proto.WSMessage{Type: proto.WSLeaseUpdate, Op: "grant", Lease: &proto.LeaseWire{
+				ID: "L1", Device: "mac1", Resources: []string{"browser:ego:work"}, RemainingSeconds: 60,
+			}})
+			env := &callEnv{
+				CallID: "call-ego-auth", DispatchID: "dispatch-ego-auth", LeaseID: "L1",
+				Device: "mac1", Resource: "browser:ego:work", Tool: "run_script", Params: []byte(tc.params), n: n,
+			}
+			err = (authorizeStage{}).run(env)
+			if tc.wantCode != "" {
+				if err == nil || !strings.HasPrefix(err.Error(), tc.wantCode) {
+					t.Fatalf("error=%v, want %s", err, tc.wantCode)
+				}
+			} else {
+				if err != nil {
+					t.Fatalf("authorize valid call: %v", err)
+				}
+				if string(env.Params) != tc.params {
+					t.Fatalf("authorize changed caller params before prepare: %s", env.Params)
+				}
+				n.finishInflight(env.DispatchID)
+			}
+			if got := fg.fetchCount(); got != 0 {
+				t.Fatalf("authorization fetched files %d times", got)
+			}
+			if probe.invokes != 0 {
+				t.Fatalf("authorization invoked upstream %d times", probe.invokes)
+			}
+		})
+	}
+}
+
+type egoCallProbe struct {
+	invokes int
+}
+
+func (p *egoCallProbe) Invoke(string, []byte) ([]byte, error) {
+	p.invokes++
+	return []byte(`{}`), nil
+}
+
+func (p *egoCallProbe) Decl() proto.AdapterDecl {
+	decl := egodecl.Declaration
+	decl.Resource = "browser:ego:work"
+	return decl
 }
 
 func TestEgoCleanupFailureQuarantinesBrowserResource(t *testing.T) {

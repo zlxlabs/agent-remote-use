@@ -17,7 +17,13 @@ func (invokeStage) run(env *callEnv) error {
 	if !ok {
 		return proto.NewError(proto.BAD_REQUEST, "no adapter for resource")
 	}
-	out, err := inv.Invoke(env.Tool, env.Params)
+	var out []byte
+	var err error
+	if adapter := callAdapterFor(inv, env.Resource); adapter != nil {
+		out, err = adapter.InvokeWithContext(inv, callContext(env), env.Tool, env.Params)
+	} else {
+		out, err = inv.Invoke(env.Tool, env.Params)
+	}
 	if err != nil {
 		return err
 	}
