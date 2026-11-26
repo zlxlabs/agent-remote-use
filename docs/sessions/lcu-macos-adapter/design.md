@@ -1,22 +1,22 @@
-# DESIGN-note：macOS 专属 LCU 桌面适配器（`desktop:lcu`）接入方案
+# DESIGN-note：macOS 专属 LCU 桌面适配器（`desktop:lcu`）接入方案（v2，融合 Codex 与 Claude Opus 5 架构咨询）
 
 ## 目标
 
-在安装了 `amontlabs/lcu` 与官方 ChatGPT 桌面端的 Apple Silicon macOS 节点上，通过配置 `lcu.json` 按需挂载 `desktop:lcu` 桌面资源，让远程 Agent 经 `aru` 网关申请租约后调用 Codex Computer Use（`cua_repl` 的 `js` / `js_reset` 与官方初始化引导），补齐自绘 UI、Canvas 与复杂拖拽场景的视觉兜底能力，同时与 `desktop:agent-desktop`、`desktop:cua` 和浏览器资源保持严格的桌面互斥与租约隔离。
+在专供 Agent 接管、已安装 `amontlabs/lcu` 与官方 ChatGPT 桌面端的 Apple Silicon macOS 节点（如专用 Mac Studio）上，通过配置 `lcu.json` 按需挂载 `desktop:lcu` 桌面资源，让远程 Agent 经 `aru` 网关申请租约后调用 Codex Computer Use（`cua_repl` 的 `js` / `js_reset` 与官方初始化引导），在**常规受支持 App 接近零人工授权**的前提下，补齐自绘 UI、Canvas 与复杂拖拽场景的视觉兜底能力，并与 `desktop:agent-desktop`、`desktop:cua` 及浏览器资源保持严格的桌面互斥与租约隔离。
 
 ## 非目标
 
-- **不支持 Windows 或 Linux**：本方案只面向 macOS（`darwin`）；非 `darwin` 节点若放了 `lcu.json` 直接启动报错，不做静默跳过。
-- **不启用 LCU 的 Chrome 扩展表面（`--chrome`）**：浏览器操作继续走 `webbridge` 与 `ego`，避免两套浏览器状态管理与站点审批弹窗打架。
-- **不做远程交互式 App 审批弹窗**：无人值守场景无法在远端按 Touch ID；遇到未预批 App 发出的 MCP `elicitation/create` 时一律立即取消（`cancel`）并返回清晰错误提示，由人工提前在目标 Mac 上执行 `lcu apps allow <App>`。
+- **不支持 Windows 或 Linux**：本方案只面向 macOS（`darwin`）；非 `darwin` 节点若存在 `lcu.json` 直接启动报错，不做静默跳过。
+- **不启用 LCU 的 Chrome 扩展表面（`--chrome`）**：浏览器操作继续走 `webbridge` 与 `ego`，避免两套浏览器状态管理与站点审批弹窗冲突。
+- **不把审批弹窗转给远端 Agent**：不提供远程交互式审批 UI；上游发来的 `elicitation/create` 一律按 `lcu.json` 中设备所有者预先配置的 `app_approval` 策略在节点本地即时响应（受管 Mac 选 `session`），未知形状或不在预期范围的请求一律 `cancel`。
 - **不打包、不下载、不复制闭源组件或指令**：`aru` 仓内不保存任何 ChatGPT App 字节或拷贝版 Codex 指令文档，官方引导通过 `instructions` 动作从本机运行时的 MCP `initialize` 响应动态透传。
 - **不做跨桌面后端自动降级（fallback）**：`desktop:agent-desktop`、`desktop:cua`、`desktop:lcu` 彼此独立声明、显式选择，绝不因其中一个失败而静默回退到另一个。
 
 ## 为什么不是分区 / 删除 / 约定
 
-- **分区**：能否靠「给每个远程 Agent 单独配一台 Mac 直连 LCU」消除共享冲突？不行。`aru` 的核心场景就是少量共享 Mac 被多个远程 Agent（分布在 tailnet 内 Linux 开发机）轮流借用，必须经过网关认证、租约互斥、文件通道与审计；且 LCU 本机 stdio MCP Server 只服务本机宿主，天然不支持跨机共享。
-- **删除**：能否直接砍掉 `desktop:lcu`，只靠现有的 `desktop:agent-desktop` + `desktop:cua`？在纯常规 App 场景可以，但在自绘 UI、Canvas、复杂拖拽等读不到无障碍树的 macOS 场景下，社区 2026-11 一手实测表明 Codex Computer Use（34/35）仍为视觉兜底天花板，用户已明确要求在 macOS 上接入以拉满效果上限。
-- **约定**：能否靠「让 Agent 通过 `exec` 自己跑 `lcu`」的流程约定代替独立适配器？不行。`lcu` 是有状态常驻 stdio MCP Server，需要维护 JSON-RPC 会话、拦截 `elicitation/create` 防止挂死、在租约回收时按序执行 `turn_ended` → `js_reset` 防止 macOS Sky 残留键盘焦点 event tap（否则会导致全系统按键双击），且需把 MCP 返回的 base64 截图转为 `aru` 文件 ID；这些都无法靠 `exec` 约定保证，且会绕过桌面互斥与细粒度审计。
+- **分区**：能否靠「给每个远程 Agent 单独配一台 Mac 直连 LCU」消除共享冲突？不行。`aru` 的核心场景是少量共享 Mac（如一台 Mac Studio）被多个远程 Agent 轮流借用，必须经过网关认证、租约互斥、文件通道与审计；且 LCU 本机 stdio MCP Server 不支持跨机共享。
+- **删除**：能否直接砍掉 `desktop:lcu`，只靠现有的 `desktop:agent-desktop` + `desktop:cua`？在常规 App 场景可以，但在自绘 UI、Canvas、复杂拖拽等视觉兜底场景下，Codex Computer Use（社区 35 任务横评 34/35）仍为当前天花板，且用户明确要求以 Mac Studio 实测为准拉满 macOS 视觉能力上限。
+- **约定**：能否靠「让 Agent 通过 `exec` 自己跑 `lcu`」的流程约定代替独立适配器？不行。`lcu` 是有状态双向 stdio MCP Server，需要节点处理 `elicitation/create` 审批、按序执行 `turn_ended` → `js_reset` 防止 macOS Sky 残留键盘焦点 event tap（否则引发全系统按键双击）、将大体积 base64 截图落盘走 `aru` 文件通道，并受桌面租约互斥约束；这些都无法靠 `exec` 约定可靠保证。
 
 ## 方案要点与已否决方案
 
@@ -24,79 +24,93 @@
 
 1. **资源命名与租约互斥（零改动 `lease/`）**
    - 声明 `Name: "lcu"`, `Resource: "desktop:lcu"`。
-   - `lease.IsDesktop("desktop:lcu")` 已天然返回 `true`（`lease/lease.go` 按 `desktop:` 前缀判定），自动与 `desktop:agent-desktop`、`desktop:cua` 以及任意 `browser:*` 资源互斥，排队、防饿死与隔离语义全部复用现有状态机。
+   - `lease.IsDesktop("desktop:lcu")` 已天然返回 `true`（`lease/lease.go`），自动与 `desktop:agent-desktop`、`desktop:cua` 及任意 `browser:*` 资源互斥（`fs` 为现有伴随资源例外）。
 
 2. **显式配置与仅 macOS 准入（fail fast）**
-   - 节点数据目录存在 `lcu.json` 时启用，缺失则完全不挂载（与 `cua.json` 一致）。
-   - `lcu.json` 形状（`DisallowUnknownFields` 严格校验）：
+   - 节点数据目录存在 `lcu.json` 时启用，缺失则完全不挂载。非 `darwin` 节点存在 `lcu.json` 直接启动报错。
+   - `lcu.json` 形状（`DisallowUnknownFields` 严格校验，无隐式默认）：
      ```json
      {
        "bin": "/Users/mac/.local/share/lcu/current/bin/lcu",
-       "max_timeout_ms": 120000
+       "version": "<pinned-lcu-version>",
+       "app_approval": "session",
+       "deny_bundle_ids": ["com.openai.chat"],
+       "max_timeout_ms": 20000
      }
      ```
-   - `bin` 必须是绝对路径且可执行；`runtime.GOOS != "darwin"` 时若存在 `lcu.json` 直接返回配置错误，不静默忽略。
-   - 启动探活校验：检查当前用户 `$HOME` 对应的 Sky socket 路径长度不超过 103 字节（规避官方 helper 硬限制导致静默启动失败），并拉起 `lcu` 完成一次 MCP `initialize` 握手，失败则按 `adapterLifecycle.Start()` 契约将 `desktop:lcu` 标为不可用（不拖垮同机其他资源）。
+   - `app_approval` 必填，三选一：`session`（受管专用 Mac 推荐：自动接受当前有效租约内唯一在途 `js` 发起的合规原生 App 审批，范围限 `session`）、`cancel`（人机共享 Mac：一律取消并提示本机预批）、`always`（仅在实测证明 `session` 往返有明显性能问题时启用）。
+   - `deny_bundle_ids` 可选，仅作防误操作护栏（非安全边界）；命中时回 `decline`。所有未知形状、URL/凭据表单或非在途调用的 `elicitation/create` 一律回 `cancel`。
+   - `max_timeout_ms` 须与 `aru` 三层预算匹配（网关 `ui` 默认 60s、`aru mcp` 45s 返回预算、节点非可中止调用 30s 排空上限）：默认 15000ms、上限 ≤20000ms（可在卡 0 实测后微调，严禁设到 120000ms）。
+   - `Start()` 预检：校验 `bin` 绝对路径可执行、版本比对、有效 Sky socket 路径字节数 ≤103 字节、并执行一次轻量 `initialize` + `tools/list` 握手后退出；失败按 `adapterLifecycle.Start()` 标为资源级不可用，不拖垮同机其他资源。
 
-3. **动作声明（`adapter/lcu/decl`，纯数据，网关与节点共用）**
-   - 注册入口：`gateway/decl_lcu.go` + `node/adapter_lcu.go`（遵守 `AGENTS.md` 规范，不改 `gateway.go` / `node.go` 列表）。
-   - 所有动作 `Capability: "ui"`、`Abortable: false`（单次 JS 执行在外部原生 helper 中不可安全中断）。
-   - 暴露 3 个动作：
-     - `instructions`：无入参；返回上游 MCP `initialize` 响应里的 `instructions` 原文及 `tools/list` 摘要，供远程 Agent 首调或上下文压缩后获取官方原版引导。
-     - `js`：透传合并后的官方 `js` 入参（`code` / `completion_summary` / `timeout_ms`，与 `amontlabs/lcu` 的 `mergedToolDescriptor` 对齐）；节点注入本租约绑定的 `(sessionId, turnId)` 元数据；参数 `code` 与 `completion_summary` 默认走 HMAC 审计（不进明文白名单），仅 `timeout_ms` 进 `AuditPlainFields`。
-     - `js_reset`：无入参；节点先对当前租约执行 `turn_ended` 再执行上游 `js_reset` 并轮换 upstream `turnId`，安全清空 JS 沙箱变量。
+3. **进程形态：每租约一个 `lcu` 子进程（首调启动、归还退出）**
+   - 租约内首次获准调用（`instructions` 或 `js`）时启动专属 `lcu` stdio 子进程，由节点生成新的上游 `(sessionId, turnId)`。
+   - 节点通过 `registerCallAdapter` 获取可信 `CallContext`（`LeaseID`、`DispatchID`、`LeaseDir`），不经 `sessionBinder` 篡改调用参数。
+   - 同租约内对 `js` / `js_reset` 串行化，并发请求直接返回 `BUSY`（不排队、不重试）。
+   - 进程意外退出时通过 `OnLost` 上报 `resource_lost`（对齐 PR #318）。
 
-4. **MCP 截图与二进制结果转 `aru` 文件通道**
-   - 上游 `js` 工具返回的 MCP `content` 数组中若包含 `type: "image"`（base64 PNG/JPEG），节点侧解码落盘到本调用专属输出目录，并在返回 JSON 中输出相对路径数组/字段（经 `FileFields.Output` 由 `node/finish.go` 统一映射为 `aru` 文件 ID），避免大体积 base64 撑爆网关载荷与 Agent 上下文。
+4. **对外动作声明（`adapter/lcu/decl`，纯数据，网关与节点共用）**
+   - 注册入口：`gateway/decl_lcu.go` + `node/adapter_lcu.go`（不改 `gateway.go` / `node.go` 列表）。
+   - 保留 3 个动作（均 `Capability: "ui"`、`Abortable: false`）：
+     - `instructions`：无入参；返回当前握手取得的官方 `instructions` 原文、运行时版本及工具摘要，并在 `js` 描述中提示首调/压缩后读取。
+     - `js`：透传普通对象参数（按真机录制校验 `code` / `completion_summary` 合法组合与 `timeout_ms` 上限）；`code` / `completion_summary` 默认走 HMAC 审计，仅 `timeout_ms` 进 `AuditPlainFields`；返回结果附带本次自动审批的审计摘要（`{bundle_id, decision, scope}`）。
+     - `js_reset`：会话内清空 REPL 变量（内部先 `turn_ended` 再 `js_reset` 并轮换 `turnId`），语义写明不会撤销 App 上已产生的界面改动。
+   - `turn_ended` 与 `elicitation/create` 响应全部由节点内部持有，不暴露给远端 Agent。
 
-5. **未预批 App 快速失败（防挂死）**
-   - 节点侧 stdio MCP client 注册 `elicitation/create` 处理器：收到上游审批请求时，立即回复 `{action: "cancel"}`，同时从请求参数提取 App 名称/提示文本记录到当前在途调用上下文，调用结束后向 Agent 返回明确错误（提示目标 App 未预批，需在目标 Mac 本机运行 `lcu apps allow <App>`）。
+5. **截图文件通道（适配 `node/stage_finish.go` 现有契约）**
+   - `node/stage_finish.go` 只替换顶层或 `data` 下声明的**单个绝对路径字符串**，不支持数组与相对路径。
+   - 节点解析 MCP `content` 中的 `type: "image"`（base64 PNG/JPEG），对单帧/字节数/图片数设界，用 `json.Decoder` 或大缓冲避免 `bufio.Scanner` 64 KiB 爆帧，解码落盘到 `CallContext.LeaseDir` 下的绝对路径，填入声明在 `FileFields.Output` 的固定标量槽位（如 `image_1`…`image_4`；若超出则显式返回 `images_omitted: N`，不静默丢弃），响应正文绝不夹带原始 base64。
 
-6. **常驻进程生命周期、按序回收与故障上报**
-   - `adapter/lcu` 实现 `adapterLifecycle`（`Start()` / `Close()`）与显式 `CleanupSession(leaseID, "desktop:lcu")`（满足 PR #315 清理契约）。
-   - 每次租约内调用 `js` 时记录当前租约对应的 `(sessionId, upstreamTurnId)` 是否已跑过 `js`。
-   - **租约归还 / 过期回收（`CleanupSession`）严格按序执行**：
-     1. 若该租约运行过 `js`，先向仍在存活的 worker 发送 host-only `turn_ended`（释放 macOS Sky 的键盘焦点 event tap）；
-     2. 再调用 `js_reset` 清空 JS 沙箱状态并轮换 turnId；
-     3. 若上述步骤任一步超时或进程异常，强制终止子进程并报错（让网关按清理失败走隔离 `quarantined`，绝不伪造清理成功）。
-   - 常驻 `lcu` 子进程在活跃租约期间意外退出时，通过 `OnLost` 回调上报 `resource_lost`（对齐 PR #318）。
+6. **按序回收与防双击（`CleanupSession`）**
+   - 发出 `js` 前即登记该租约使用过的 `(sessionId, turnId)`，覆盖报错、审批拒绝、超时与断线路径；`LeaseReleased` 回调不得提前清除清理所需的 turn 记录。
+   - 回收顺序：**停止接纳新调用 → 等在途返回 → 在原 worker 上确认 `turn_ended` 成功 → 调用 `js_reset` → 关闭 stdin 并等待子进程退出**。
+   - 任一步失败、超时、`isError` 或进程提前崩溃导致无法证明 Sky 已清洁时，返回清理错误交由网关隔离（`quarantined`），绝不伪造成功；迟到在途调用返回后经 `healInflightReclaim` 走补清理。
 
 ### 已否决方案
 
-- **每次 `js` 调用临时启停一次 `lcu` 进程**：已否决。每次冷启动需重新签名校验、握手与拉起 `cua_node`，延迟高达数秒，且破坏同租约内多步 `js` 共享变量的 Code Mode 核心优势。
-- **在 `aru` 仓内内置一份静态 Codex Computer Use Skill 文档**：已否决。闭源指令版权边界不清且随 ChatGPT App 升级漂移，LCU 上游自己也已验证静态 skill 会干扰模型首步行为并彻底删除。
-- **同时启用 `--chrome` 表面替代 `webbridge`/`ego`**：已否决。LCU 的 Chrome 路径依赖外部扩展连接和按站点审批弹窗，无多 profile 并发隔离，不如 `aru` 现有 `webbridge`/`ego` 适合多 Agent 共享。
+- **跨租约常驻单 `lcu` 进程**：已否决。跨租约完全依赖 `js_reset` 隔离风险高；ChatGPT 后台自动更新会导致常驻进程 `native pipe` 失效，逼出复杂重启/重试逻辑；且 `session` 审批会跨租约泄漏。改用每租约一个子进程后，`session` 审批与 REPL 状态天然随租约销毁。
+- **使用 `always` 作为默认自动审批**：已否决。会持久化写入宿主用户 Group Container JSON，脱离 `aru` 回收体系并污染人工使用；配合每租约子进程，自动答复 `session` 已能实现常规 App 零人工。
+- **未预批 App 一律 `cancel` 等人工跑 `lcu apps allow`**：已否决（仅保留为共享人机场景的 `app_approval: "cancel"` 选项）。不符合专用 Mac Studio 全自动接管目标。
+- **复用 `adapters/client.mjs`（引入 Node 桥接层）**：已否决。扩大运行时依赖，且其 `reset` 在 `turn_ended` 失败后会继续重置，不满足 `aru` 严苛回收证明要求。
+- **在 `aru` 仓内内置拷贝版 Codex 指令文档**：已否决。版权边界不清且随 App 升级漂移。
 
 ## 关键不变式
 
-1. [实测] 桌面互斥无需改写 `lease/`：`lease.IsDesktop("desktop:lcu") == true` 已由 `lease/lease.go` 的 `desktop:` 前缀逻辑保证，后续在 `lease/lease_test.go` 补充 `desktop:lcu` 互斥用例锁死。
-2. [待实现] 网关包依赖隔离：`go list -deps ./gateway` 不得依赖 `adapter/lcu` 非 `/decl` 包（由 `make lint` 现有检查与 `gateway/decl_lcu.go` 锁死）。
-3. [待实现] 非 `darwin` 平台 fail fast：`lcu.LoadConfig` / `attachLcu` 在非 `darwin` 节点遇到 `lcu.json` 返回明确错误，不静默忽略（由 `adapter/lcu/config_test.go` 与 `node/adapter_lcu_test.go` 锁死）。
-4. [待实现] 清理顺序不变式：`CleanupSession` 在存在已执行的 `js` turn 时，必须严格先发 `turn_ended`、成功后再发 `js_reset`；绝不跳过 `turn_ended` 直接 `js_reset`（由 `adapter/lcu/lcu_test.go` 断言跨边界 JSON-RPC 帧序列锁死）。
-5. [待实现] 审批不挂死不变式：上游发来 `elicitation/create` 时，节点侧必须立即回 `{action: "cancel"}` 并在结果中带回目标 App 预批提示，不阻塞等待至超时（由 `adapter/lcu/lcu_test.go` 锁死）。
-6. [待实现] 截图落盘不变式：上游返回 `type: "image"` content block 时，节点写入当前调用输出目录并通过 `FileFields.Output` 暴露，响应正文不夹带原始 base64（由 `adapter/lcu/lcu_test.go` 与 `node` e2e 测试锁死）。
+1. [实测] 桌面互斥复用现有状态机：`lease.IsDesktop("desktop:lcu") == true`（`lease/lease.go`），在 `lease/lease_test.go` 补充 `desktop:lcu` 互斥用例锁死。
+2. [实测] 文件通道契约：`node/stage_finish.go` 仅替换声明的单个绝对路径字符串，不处理数组（已核实源码 `node/stage_finish.go:54-57`）。
+3. [待实现] 网关依赖隔离：`go list -deps ./gateway` 不得依赖 `adapter/lcu` 非 `/decl` 包（`make lint` + `gateway/decl_lcu.go` 锁死）。
+4. [待实现] 仅 macOS + 显式配置 fail fast：非 `darwin` 存在 `lcu.json` 或缺 `app_approval` / `version` 时拒绝挂载（`adapter/lcu/config_test.go`、`node/adapter_lcu_test.go` 锁死）。
+5. [待实现] 审批策略与未知请求 fail-closed：`session` 模式仅对当前唯一在途 `js` 的已录制原生 App 审批回 `accept(session)`；命中 `deny_bundle_ids` 回 `decline`；未知形状/URL/凭据表单回 `cancel`（`adapter/lcu/lcu_test.go` 锁死）。
+6. [待实现] 顺序回收防双击：只要发出过 `js`，`CleanupSession` 必须先确认 `turn_ended` 成功，再 `js_reset` 并等待子进程退出；任一步失败即报错不伪造清洁（`adapter/lcu/lcu_test.go` 跨边界帧序列断言锁死）。
+7. [待实现] 同租约串行 + 超时有界 + 零 base64 泄漏：同租约并发 `js`/`js_reset` 立即 `BUSY`；`timeout_ms` 超出 `max_timeout_ms` 拒绝；MCP `image` 落盘到 `LeaseDir` 绝对路径并经 `FileFields.Output` 映射，响应不含 base64（`adapter/lcu/lcu_test.go` + e2e 锁死）。
 
-## 待验证前提
+## 待验证前提（卡 0 · Mac Studio 真机勘察清单，写代码前必做）
 
-1. [推断] 真实 Apple Silicon Mac 上 `lcu`（stdio MCP Server）的实际 JSON-RPC 2.0 报文形状（`initialize` 响应结构、`tools/list` 的 `js`/`js_reset` schema、`js` 调用时 `_meta` 中 session/turn 字段名、`turn_ended` 工具名与入参、截图 `image` block 字段、`elicitation/create` 参数形状）尚未在本机录制。**实现 Card 1 前必须先在真实 Mac 上录制一组真实夹具存入 `adapter/lcu/testdata/`**，遵循 `AGENTS.md`「假上游的请求和响应形状必须来自真实上游的录制」规则。
-2. [推断] `node/finish.go` 的 `FileFields.Output` 当前是否支持字符串数组字段（一次 `js` 脚本可能返回多张截图）还是仅支持单路径字段；Card 1 实现前需核对 `node/finish.go` 实际实现，决定输出结构是单图字段还是支持多图数组。
+1. [推断] **完整真实 JSON-RPC 帧录制**：在真实 Mac Studio（LaunchAgent Aqua 会话下）录制 `initialize`（含 `instructions` 与能力协商）、`tools/list`、`js` 调用 `_meta`（session/turn 字段名）、`turn_ended` 工具名与入参、截图 `image` block、`isError`、以及 `elicitation/create` 的 `requestedSchema` 与接受回应（`_meta.persist: "session"` 与空 `content` 对象），脱敏存入 `adapter/lcu/testdata/`。
+2. [推断] **审批与隔离实证**：验证 `session` 自动批准普通陌生 App 全程零人工、不写入 `ComputerUseAppApprovals.json`；验证第二租约重新启动子进程后旧 REPL 变量与旧 `session` 授权均已清零；验证 `FORBIDDEN` 4 个 App 的实际错误形状。
+3. [推断] **turn 粒度与崩溃恢复实证**：验证调用 `turn_ended` 后 REPL 变量能否保留（决定 turn 粒度是「每 `js` 一 turn」还是「每租约一 turn」）；实测正常归还、超时、强杀 `kill -9` 后物理键盘是否出现双击以及如何恢复。
+4. [推断] **LaunchAgent 权限与冷启动实测**：验证经 `aru` LaunchAgent 拉起 `lcu` 时 macOS TCC（辅助功能、录屏及 macOS 15 续授）归属哪个二进制；实测冷启动耗时与 ChatGPT 后台自动更新影响（能否关闭自动更新）。
+5. [推断] **同模型真机效果基准**：在 Mac Studio 上用同一模型、同一批目标任务（常规 App + 自绘 Canvas + 复杂拖拽）对比 `desktop:agent-desktop`、`desktop:cua` 与 `lcu`，确认端到端经 `aru` 链路（含 `file_get` 5 MiB 内返回图片进模型）的实际收益。
 
-## 拆卡路线图（3 张有界卡）
+## 拆卡路线图
 
-1. **Card 1（前置录制 + `adapter/lcu/decl` 与核心 MCP 客户端）**
-   - 范围：真机录制 `testdata` 协议夹具；新增 `adapter/lcu/decl/decl.go`、`adapter/lcu/config.go`、`adapter/lcu/mcp.go`、`adapter/lcu/lcu.go` 及完整表驱动单测（含跨边界 JSON-RPC 帧断言、清理顺序、`elicitation` 即时拒绝、截图落盘、socket 路径长度校验）。
-2. **Card 2（网关/节点接线 + 端到端闭环测试）**
-   - 范围：新增 `gateway/decl_lcu.go`、`node/adapter_lcu.go` 及测试；接入 `adapterLifecycle`、`CleanupSession`、`OnLost`（`resource_lost`）；补充 `lease/lease_test.go` 互斥用例与真实网关+节点 e2e 测试（申请 `desktop:lcu` → 调 `instructions` / `js` 取回截图文件 ID → 归还验证先 `turn_ended` 再 `js_reset`）。
-3. **Card 3（部署文档与 macOS 真机手工验收）**
-   - 范围：更新 `docs/deploy.md`、`docs/deploy.zh-CN.md`（`lcu.json` 配置、ChatGPT App + LCU 安装、`lcu apps allow` 预批流程、用户名 13 字符限制），沉淀真机手工验收清单并在真实 Apple Silicon Mac 上完成端到端实测。
+0. **Card 0（前置 · Mac Studio 真机勘察与录制，不写 `aru` 代码）**
+   - 完成上述 5 项真机验证，产出脱敏协议夹具（`testdata`）与实测结论回填本设计单；确认「普通新 App 零人工 + 清理无双击 + 视觉效果有明确收益」后再进入编码。
+1. **Card 1（`adapter/lcu/decl` 与核心客户端）**
+   - 基于录制夹具实现配置校验、双向 stdio MCP 客户端（大帧支持）、每租约子进程管理、审批策略（`session`/`cancel`/`always` + `deny_bundle_ids` + 未知形状 `cancel`）、顺序清理（`turn_ended` → `js_reset` → 退出）、并发返回 `BUSY` 与图片槽位落盘；全表驱动单测 + 跨边界帧断言。
+2. **Card 2（网关/节点接线与端到端闭环）**
+   - 新增 `gateway/decl_lcu.go`、`node/adapter_lcu.go`（`registerAdapterAttacher` + `registerCallAdapter` + `adapterLifecycle` + `SessionCleaner` + `OnLost`）；补 `lease/lease_test.go` 互斥用例、回收/迟到自愈与真实网关+节点 e2e 测试。
+3. **Card 3（部署文档与 LaunchAgent 手工验收）**
+   - 更新 `docs/deploy.md`、`docs/deploy.zh-CN.md`（Mac Studio 一次性 TCC 授权、关闭自动更新、`lcu.json` 配置、103 字节 socket 路径约束与更新恢复），并在真实 LaunchAgent 会话完成手工验收。
 
 ## 验收路径
 
-1. **入口**：远程 Linux 客户端通过 `aru` CLI（或 `aru mcp`）向已配置 `lcu.json` 的 Apple Silicon macOS 节点申请 `desktop:lcu` 租约并执行调用。
+1. **入口**：远程客户端经 `aru` CLI / `aru mcp` 向已配置 `lcu.json`（`app_approval: "session"`）的 Mac Studio 节点申请 `desktop:lcu` 租约。
 2. **步骤**：
-   - 执行 `aru lease acquire --device <mac> --resource desktop:lcu --ttl 15m`；同时验证另一持有者申请 `desktop:agent-desktop` 或 `desktop:cua` 返回 `BUSY`。
-   - 调用 `instructions` 取回官方初始化引导文本。
-   - 调用 `js` 对一个已预批的 Mac App（如 TextEdit 或自绘 UI 测试窗口）执行 `cua.getState()` + 截图，并用 `aru file get` 拉回截图文件验证 PNG 非空。
-   - 对一个未预批的 App 调用 `js`，验证立即快速失败并返回 `lcu apps allow` 提示，不卡死。
-   - 调用 `aru lease release`，验证节点日志与录制断言按序完成 `turn_ended` → `js_reset`，且目标 Mac 物理键盘无双击异常。
-3. **预期**：全链路 `make lint`、`make test` 绿，真机手工验收清单逐项通过。
+   - `aru lease acquire --device <mac> --resource desktop:lcu --ttl 15m`，验证另一持有者申请 `desktop:agent-desktop` / `desktop:cua` 返回 `BUSY`。
+   - 调用 `instructions` 取回官方原版引导。
+   - 调用 `js` 操作一个未在持久白名单中的普通 Mac App（含自绘 UI / 拖拽与截图），验证全程零人工弹窗，并通过 `aru file get` 取回截图验证图片非空且进入模型。
+   - 触发命中 `deny_bundle_ids` 与未知 elicitation 用例，验证即时 `decline`/`cancel` 不挂死。
+   - `aru lease release` 后验证 `turn_ended` → `js_reset` → 子进程退出顺序，检查物理键盘无双击；二次申请新租约验证旧 REPL 变量与旧 `session` 授权不泄漏。
+   - 验证版本不符报 `tool_unavailable`、长时间 `js` 期间归还先隔离后自愈。
+3. **预期**：`make lint`、`make test` 全绿，Mac Studio LaunchAgent 实机验收清单逐项通过。
