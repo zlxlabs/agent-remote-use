@@ -29,9 +29,15 @@ type Config struct {
 }
 
 func LoadConfig(dataDir string) (*Config, error) {
+	if dataDir == "" {
+		return nil, nil
+	}
 	path := filepath.Join(dataDir, ConfigFile)
 	data, err := os.ReadFile(path)
 	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
 		return nil, fmt.Errorf("read %s: %w", ConfigFile, err)
 	}
 	var cfg Config
