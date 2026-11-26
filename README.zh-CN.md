@@ -22,8 +22,9 @@ Agent 通过租约借用设备，操作它的桌面或已登录的浏览器 prof
 4. **文件** —— 与租约绑定的字节级上传/下载，构建包和产物不靠人工搬运就能到设备。
 5. **审计** —— 每次调用记录谁、做了什么、在哪台设备、何时发生、结果与状态。
 
-桌面和浏览器操作仍由上游开源工具（agent-desktop、cua-driver、WebBridge、ego）
-承担，以适配器方式接入。
+桌面和浏览器操作仍由上游工具（agent-desktop、cua-driver、WebBridge、ego、amontlabs/lcu）
+承担，以适配器方式接入。可选的 `desktop:lcu` 需要本机安装官方 ChatGPT 桌面 App 运行时，
+且仅支持 Apple Silicon macOS。
 
 ## 适合与不适合
 
@@ -58,7 +59,7 @@ flowchart LR
     AG["AI Agent<br/>(aru CLI 或 stdio MCP)"]
     G["aru 网关<br/>认证 / 租约 / 转发 / 文件 / 审计"]
     N["aru 节点<br/>在已登录的桌面会话里"]
-    U["上游工具<br/>WebBridge --addr 必须回环，其余上游部署时核验<br/>桌面：agent-desktop、cua-driver<br/>浏览器：WebBridge、ego<br/>exec：子进程（需显式开启）"]
+    U["上游工具<br/>WebBridge --addr 必须回环，其余上游部署时核验<br/>桌面：agent-desktop、cua-driver、lcu（仅 Apple Silicon macOS）<br/>浏览器：WebBridge、ego<br/>exec：子进程（需显式开启）"]
     AG -- "HTTPS + Agent 令牌<br/>租约 / 调用 / 文件 / 证据" --> G
     N -- "主动外连 WSS + 节点令牌" --> G
     N -- "连接上游端点；WebBridge --addr 必须回环" --> U
@@ -98,6 +99,7 @@ macOS 与 Windows 机器上实测；每个预发布版本的细节见
 |---|---|---|---|---|
 | `desktop:agent-desktop` | 内置 | [agent-desktop](https://github.com/vercel-labs/agent-desktop) | [Mac](docs/deploy.zh-CN.md#mac-节点) / [Windows](docs/deploy.zh-CN.md#windows-节点) | 默认桌面后端。与 `desktop:cua` 不能同时被租用。 |
 | `desktop:cua` | 内置 | [cua-driver](https://github.com/trycua/cua) | [cua-driver](docs/deploy.zh-CN.md#cua-driver-桌面后端可选) | 可选的第二套桌面后端，与 agent-desktop 互斥。 |
+| `desktop:lcu` | 内置 | [amontlabs/lcu](https://github.com/amontlabs/lcu) | [macOS `desktop:lcu`](docs/deploy.zh-CN.md#macos-desktoplcu-桌面后端可选) | 可选；仅支持 Apple Silicon macOS；与 `desktop:agent-desktop`、`desktop:cua` 互斥；已验证 LCU 版本 `0.15.0`。 |
 | `browser:webbridge:<profile>` | 内置 | [WebBridge](https://www.kimi.com/en/features/webbridge)（闭源） | [WebBridge](docs/deploy.zh-CN.md#webbridge-配置) | 用已登录的 Chrome 加扩展。 |
 | `browser:ego:<profile>` | 内置 | [ego](https://github.com/citrolabs/ego-lite)（ego 本体闭源，仓库里是 skill 和文档） | [ego](docs/deploy.zh-CN.md#ego-浏览器配置) | 每个 profile 有独立数据目录；节点需开 `--allow-exec`，令牌需带 `exec` 能力。 |
 | `ios-sim` / `android-emu` / `android-phone` | 内置 | [agent-device](https://github.com/callstack/agent-device) | [agentdevice](docs/deploy.zh-CN.md#agentdeviceios-模拟器--安卓模拟器--安卓真手机可选) | 挂在 Mac 节点上；安卓真机经 USB 连接。 |
@@ -244,7 +246,7 @@ Ctrl-C 停掉网关和节点；`rm -rf "$HOME/aru-demo"` 清理现场。令牌�
 
 ### 设备退出
 
-在目标机运行 `aru leave`（可用 `--config <node.json>` 指定配置）。网关可达时会先原子吊销节点令牌、删除所有 Agent 对该设备的授权并断开节点；存在有效或待回收租约时拒绝退出，保留本地配置。退出成功后会停止并删除 aru 常驻服务、`node.json` 和节点令牌文件；数据目录里的其他配置（如 cua、ego、WebBridge）会保留并在输出中列出。
+在目标机运行 `aru leave`（可用 `--config <node.json>` 指定配置）。网关可达时会先原子吊销节点令牌、删除所有 Agent 对该设备的授权并断开节点；存在有效或待回收租约时拒绝退出，保留本地配置。退出成功后会停止并删除 aru 常驻服务、`node.json` 和节点令牌文件；数据目录里的其他配置（如 `lcu.json`、cua、ego、WebBridge）会保留并在输出中列出。
 
 若网关连接失败，`aru leave` 仍会卸载本地节点并以非零退出，提示「本地已移除，控制端仍待吊销」及补偿命令。网关恢复可达后，在控制端执行 `aru admin device remove --name <设备名>`。同名设备之后可重新配对加入，但旧 Agent 授权不会恢复。
 
@@ -268,6 +270,7 @@ Ctrl-C 停掉网关和节点；`rm -rf "$HOME/aru-demo"` 清理现场。令牌�
 |---|---|---|---|---|
 | [agent-desktop](https://github.com/vercel-labs/agent-desktop) | `desktop:agent-desktop` 资源 | 桌面操控 | 1.0.2 | see upstream |
 | [cua-driver](https://github.com/trycua/cua) | 可选的第二套桌面后端 | `desktop:cua` | `cua-driver-rs-v0.41.2` | MIT |
+| [amontlabs/lcu](https://github.com/amontlabs/lcu) | 可选视觉桌面后端 | `desktop:lcu` | `0.15.0` | MIT；需要本机官方 ChatGPT 桌面 App 运行时 |
 | [WebBridge](https://www.kimi.com/en/features/webbridge) 守护进程 + 浏览器扩展（闭源） | `browser:webbridge:<profile>` | 浏览器操控 | 守护进程 2.0.32，见 docs/deploy.zh-CN.md | 闭源 |
 | [ego](https://github.com/citrolabs/ego-lite)（ego 本体闭源，仓库里是 skill 和文档） | 备选的 `browser:ego:<profile>` 后端 | 浏览器操控 | 未验证，见 docs/deploy.zh-CN.md | 本体闭源 |
 
