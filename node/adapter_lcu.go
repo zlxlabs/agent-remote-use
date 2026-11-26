@@ -1,6 +1,7 @@
 package node
 
 import (
+	"os"
 	"path/filepath"
 
 	"github.com/zlxlabs/agent-remote-use/adapter/lcu"
@@ -66,7 +67,12 @@ func (lcuCallAdapter) AuthorizeCall(_ *callEnv, ctx CallContext, tool string, _ 
 	return nil
 }
 
-func (lcuCallAdapter) PrepareCall(_ *callEnv, _ CallContext, _ string, params []byte) ([]byte, error) {
+func (lcuCallAdapter) PrepareCall(_ *callEnv, ctx CallContext, tool string, params []byte) ([]byte, error) {
+	if tool == "js" {
+		if err := os.MkdirAll(ctx.LeaseDir, 0o700); err != nil {
+			return nil, proto.NewError(proto.INTERNAL, "create LCU lease directory: "+err.Error())
+		}
+	}
 	return params, nil
 }
 
