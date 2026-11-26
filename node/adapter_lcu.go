@@ -30,12 +30,19 @@ func attachLcu(n *Node) error {
 	if err != nil {
 		return err
 	}
-	resource := adapter.Decl().Resource
+	invoker := &lcuInvoker{Adapter: adapter}
+	resource := invoker.Decl().Resource
 	if _, exists := n.inv[resource]; exists {
 		return proto.NewError(proto.BAD_REQUEST, "duplicate resource "+resource)
 	}
-	n.inv[resource] = adapter
+	n.inv[resource] = invoker
 	return nil
+}
+
+type lcuInvoker struct{ *lcu.Adapter }
+
+func (*lcuInvoker) Invoke(string, []byte) ([]byte, error) {
+	return nil, proto.NewError(proto.INTERNAL, "lcu invoke requires trusted call context")
 }
 
 func (n *Node) reportLcuLost(resource, leaseID string) {
@@ -64,11 +71,11 @@ func (lcuCallAdapter) PrepareCall(_ *callEnv, _ CallContext, _ string, params []
 }
 
 func (lcuCallAdapter) InvokeWithContext(inv Invoker, ctx CallContext, tool string, params []byte) ([]byte, error) {
-	adapter, ok := inv.(*lcu.Adapter)
+	invoker, ok := inv.(*lcuInvoker)
 	if !ok {
 		return nil, proto.NewError(proto.INTERNAL, "lcu call adapter is not backed by an LCU invoker")
 	}
-	return adapter.InvokeCall(lcu.CallInfo{
+	return invoker.Adapter.InvokeCall(lcu.CallInfo{
 		LeaseID: ctx.LeaseID, DispatchID: ctx.DispatchID, LeaseDir: ctx.LeaseDir,
 	}, tool, params)
 }
