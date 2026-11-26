@@ -180,7 +180,7 @@ func newTestAdapter(t *testing.T, approval string, extras ...string) (*Adapter, 
 	for i := 0; i+1 < len(extras); i += 2 {
 		fmt.Fprintf(&env, " %s=%s", extras[i], shellQuote(extras[i+1]))
 	}
-	script := fmt.Sprintf("#!/bin/sh\nprintf '{\\\"process_argc\\\":%%s}\\n' \"$#\" >> %s\n%s exec %s -test.run=^TestLCUHelperProcess$ -- lcu-helper \"$@\"\n", shellQuote(capture), env.String(), shellQuote(testBinary))
+	script := fmt.Sprintf("#!/bin/sh\nprintf '{\"process_argc\":%%s}\\n' \"$#\" >> %s\n%s exec %s -test.run=^TestLCUHelperProcess$ -- lcu-helper \"$@\"\n", shellQuote(capture), env.String(), shellQuote(testBinary))
 	if err := os.WriteFile(binary, []byte(script), 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -680,7 +680,7 @@ func helperBinary(t *testing.T, dir, capture string, extras []string) (string, s
 		fmt.Fprintf(&env, " %s=%s", extras[i], shellQuote(extras[i+1]))
 	}
 	binary := filepath.Join(dir, "lcu-helper")
-	script := fmt.Sprintf("#!/bin/sh\nprintf '{\\\"process_argc\\\":%%s}\\n' \"$#\" >> %s\n%s exec %s -test.run=^TestLCUHelperProcess$ -- lcu-helper \"$@\"\n", shellQuote(capture), env.String(), shellQuote(testBinary))
+	script := fmt.Sprintf("#!/bin/sh\nprintf '{\"process_argc\":%%s}\\n' \"$#\" >> %s\n%s exec %s -test.run=^TestLCUHelperProcess$ -- lcu-helper \"$@\"\n", shellQuote(capture), env.String(), shellQuote(testBinary))
 	if err := os.WriteFile(binary, []byte(script), 0700); err != nil {
 		t.Fatal(err)
 	}
