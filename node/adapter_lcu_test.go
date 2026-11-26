@@ -362,15 +362,34 @@ func TestLcuGatewayNodeEndToEnd(t *testing.T) {
 		return false
 	})
 	status := waitLcuResourceState(t, serverURL, admin, lease.StateQuarantined)
-	var lostLease struct {
-		ReclaimPending bool   `json:"reclaim_pending"`
-		ReclaimReason  string `json:"reclaim_reason"`
+	var statusState struct {
+		Devices []struct {
+			Resources []struct {
+				Resource      string `json:"resource"`
+				State         string `json:"state"`
+				CausedByLease string `json:"caused_by_lease"`
+			} `json:"resources"`
+		} `json:"devices"`
+	}
+	if err := json.Unmarshal(status, &statusState); err != nil {
+		t.Fatal(err)
+	}
+	causedByLostLease := false
+	for _, device := range statusState.Devices {
+		for _, resource := range device.Resources {
+			if resource.Resource == "desktop:lcu" && resource.State == lease.StateQuarantined && resource.CausedByLease == secondLease.ID {
+				causedByLostLease = true
+			}
+		}
 	}
 	leaseRaw := lcuDoRaw(t, serverURL, admin, http.MethodGet, "/v1/leases/"+url.PathEscape(secondLease.ID), nil, http.StatusOK)
+	var lostLease struct {
+		ReleasedAt int64 `json:"released_at"`
+	}
 	if err := json.Unmarshal(leaseRaw, &lostLease); err != nil {
 		t.Fatal(err)
 	}
-	if !lostLease.ReclaimPending || lostLease.ReclaimReason != proto.ReclaimResourceLost || !bytes.Contains(status, []byte(secondLease.ID)) {
+	if lostLease.ReleasedAt == 0 || !causedByLostLease {
 		t.Fatalf("unexpected resource_lost state: lease=%s status=%s", leaseRaw, status)
 	}
 }
