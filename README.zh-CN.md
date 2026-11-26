@@ -23,8 +23,8 @@ Agent 通过租约借用设备，操作它的桌面或已登录的浏览器 prof
 5. **审计** —— 每次调用记录谁、做了什么、在哪台设备、何时发生、结果与状态。
 
 桌面和浏览器操作仍由上游工具（agent-desktop、cua-driver、WebBridge、ego、amontlabs/lcu）
-承担，以适配器方式接入。可选的 `desktop:lcu` 需要本机安装官方 ChatGPT 桌面 App 运行时，
-且仅支持 Apple Silicon macOS。
+承担，以适配器方式接入。可选的 `desktop:lcu` 需要本机安装官方 ChatGPT 桌面 App（提供
+Codex Computer Use 运行时），且仅支持 Apple Silicon macOS。
 
 ## 适合与不适合
 
@@ -270,7 +270,7 @@ Ctrl-C 停掉网关和节点；`rm -rf "$HOME/aru-demo"` 清理现场。令牌�
 |---|---|---|---|---|
 | [agent-desktop](https://github.com/vercel-labs/agent-desktop) | `desktop:agent-desktop` 资源 | 桌面操控 | 1.0.2 | see upstream |
 | [cua-driver](https://github.com/trycua/cua) | 可选的第二套桌面后端 | `desktop:cua` | `cua-driver-rs-v0.41.2` | MIT |
-| [amontlabs/lcu](https://github.com/amontlabs/lcu) | 可选视觉桌面后端 | `desktop:lcu` | `0.15.0` | MIT；需要本机官方 ChatGPT 桌面 App 运行时 |
+| [amontlabs/lcu](https://github.com/amontlabs/lcu) | 可选视觉桌面后端 | `desktop:lcu` | `0.15.0` | MIT；需要本机官方 ChatGPT 桌面 App 提供的 Codex Computer Use 运行时 |
 | [WebBridge](https://www.kimi.com/en/features/webbridge) 守护进程 + 浏览器扩展（闭源） | `browser:webbridge:<profile>` | 浏览器操控 | 守护进程 2.0.32，见 docs/deploy.zh-CN.md | 闭源 |
 | [ego](https://github.com/citrolabs/ego-lite)（ego 本体闭源，仓库里是 skill 和文档） | 备选的 `browser:ego:<profile>` 后端 | 浏览器操控 | 未验证，见 docs/deploy.zh-CN.md | 本体闭源 |
 

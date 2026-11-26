@@ -33,8 +33,8 @@ and nothing else:
 
 Desktop and browser actions stay with upstream tools (agent-desktop, cua-driver,
 WebBridge, ego, and amontlabs/lcu), plugged in as adapters. The optional `desktop:lcu`
-backend requires the locally installed official ChatGPT desktop app runtime and supports
-Apple Silicon macOS only.
+backend requires the locally installed official ChatGPT desktop app, which provides its
+Codex Computer Use runtime, and supports Apple Silicon macOS only.
 
 ## When it fits, when it does not
 
@@ -322,7 +322,7 @@ fixed versions keep checksum verification and rollbacks possible.
 |---|---|---|---|---|
 | [agent-desktop](https://github.com/vercel-labs/agent-desktop) | `desktop:agent-desktop` resource | desktop control | 1.0.2 | see upstream |
 | [cua-driver](https://github.com/trycua/cua) | optional second desktop backend | `desktop:cua` | `cua-driver-rs-v0.41.2` | MIT |
-| [amontlabs/lcu](https://github.com/amontlabs/lcu) | optional visual desktop backend | `desktop:lcu` | `0.15.0` | MIT; requires the local official ChatGPT desktop app runtime |
+| [amontlabs/lcu](https://github.com/amontlabs/lcu) | optional visual desktop backend | `desktop:lcu` | `0.15.0` | MIT; requires the local official ChatGPT desktop app's Codex Computer Use runtime |
 | [WebBridge](https://www.kimi.com/en/features/webbridge) daemon + browser extension (closed-source) | `browser:webbridge:<profile>` | browser control | daemon 2.0.32, see docs/deploy.md | closed-source |
 | [ego](https://github.com/citrolabs/ego-lite) (ego itself is closed-source; the repo is skills and docs) | alternative `browser:ego:<profile>` backend | browser control | unverified, see docs/deploy.md | closed-source |
 
