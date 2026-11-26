@@ -69,7 +69,6 @@ type leaseSession struct {
 	worker         *lcuWorker
 	mu             sync.Mutex
 	inJS           bool
-	usedJS         bool
 	sessionID      string
 	turnID         string
 	approvals      []approvalRecord
@@ -241,7 +240,7 @@ func (a *Adapter) InvokeCall(info CallInfo, tool string, params []byte) ([]byte,
 			s.mu.Unlock()
 		case "js":
 			s.mu.Lock()
-			s.inJS, s.usedJS, s.approvals = true, true, nil
+			s.inJS, s.approvals = true, nil
 			s.mu.Unlock()
 			ctx, cancel := context.WithTimeout(context.Background(), time.Duration(timeout+5000)*time.Millisecond)
 			var raw json.RawMessage
@@ -268,7 +267,7 @@ func (a *Adapter) InvokeCall(info CallInfo, tool string, params []byte) ([]byte,
 }
 
 func (a *Adapter) startWorker(s *leaseSession, monitor bool) (*lcuWorker, error) {
-	cmd := exec.Command(a.cfg.Bin, "--runtime-only")
+	cmd := exec.Command(a.cfg.Bin)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, fmt.Errorf("open LCU stdin: %w", err)
@@ -295,7 +294,7 @@ func (a *Adapter) startWorker(s *leaseSession, monitor bool) (*lcuWorker, error)
 	defer cancel()
 	var init initializeResult
 	data, err := w.client.call(ctx, "initialize", map[string]any{
-		"protocolVersion": "2025-06-18", "capabilities": map[string]any{},
+		"protocolVersion": "2025-06-18", "capabilities": map[string]any{"elicitation": map[string]any{}},
 		"clientInfo": map[string]any{"name": "agent-remote-use", "version": "1"},
 	})
 	if err == nil {
@@ -502,7 +501,13 @@ func (a *Adapter) processToolResult(raw json.RawMessage, info CallInfo, session 
 		return nil, errors.New("LCU js result does not match the recorded tool response shape")
 	}
 	if *response.IsError {
-		return nil, fmt.Errorf("LCU js tool returned isError")
+		messages := make([]string, 0, len(*response.Content))
+		for _, part := range *response.Content {
+			if part.Type == "text" && part.Text != "" {
+				messages = append(messages, part.Text)
+			}
+		}
+		return nil, fmt.Errorf("LCU js error: %s", strings.Join(messages, "\n"))
 	}
 	out := map[string]any{"content": make([]map[string]string, 0)}
 	textContent := make([]map[string]string, 0)
@@ -563,22 +568,22 @@ func safeFilePart(value string) string {
 
 func (a *Adapter) resetSession(s *leaseSession, w *lcuWorker) ([]byte, error) {
 	s.mu.Lock()
-	used, sessionID, turnID := s.usedJS, s.sessionID, s.turnID
+	sessionID, turnID := s.sessionID, s.turnID
 	s.mu.Unlock()
-	if used {
-		if sessionID == "" || turnID == "" {
-			return nil, errors.New("LCU js_reset cannot prove turn cleanup: missing turn metadata")
-		}
+	if sessionID != "" && turnID != "" {
 		if _, err := callTool(w, "turn_ended", map[string]any{"hook_event_name": "Stop", "session_id": sessionID, "turn_id": turnID}); err != nil {
 			return nil, fmt.Errorf("LCU turn_ended failed: %w", err)
 		}
+		s.mu.Lock()
+		s.sessionID, s.turnID = "", ""
+		s.mu.Unlock()
 	}
 	result, err := callTool(w, "js_reset", map[string]any{})
 	if err != nil {
 		return nil, err
 	}
 	s.mu.Lock()
-	s.usedJS, s.sessionID, s.turnID = false, "", ""
+	s.sessionID, s.turnID = "", ""
 	s.mu.Unlock()
 	return result, nil
 }
@@ -653,17 +658,14 @@ func (a *Adapter) CleanupSession(leaseID, resource string) error {
 		return nil
 	}
 	s.mu.Lock()
-	used, sessionID, turnID := s.usedJS, s.sessionID, s.turnID
+	sessionID, turnID := s.sessionID, s.turnID
 	s.mu.Unlock()
-	if used {
-		if sessionID == "" || turnID == "" {
-			return finish(cleanupFailure(errors.New("missing turn metadata after js call")))
-		}
+	if sessionID != "" && turnID != "" {
 		if _, err := callTool(s.worker, "turn_ended", map[string]any{"hook_event_name": "Stop", "session_id": sessionID, "turn_id": turnID}); err != nil {
 			return finish(cleanupFailure(fmt.Errorf("turn_ended: %w", err)))
 		}
 		s.mu.Lock()
-		s.usedJS = false
+		s.sessionID, s.turnID = "", ""
 		s.mu.Unlock()
 	}
 	if _, err := callTool(s.worker, "js_reset", map[string]any{}); err != nil {
@@ -714,8 +716,11 @@ func validateCallParams(tool string, raw []byte, maxTimeout int) (map[string]any
 	if err := json.Unmarshal(params["code"], &code); err != nil || code == nil {
 		return nil, 0, proto.NewError(proto.BAD_REQUEST, "js requires code string")
 	}
-	args := map[string]any{"code": *code}
 	timeout := DefaultTimeoutMS
+	if maxTimeout < timeout {
+		timeout = maxTimeout
+	}
+	args := map[string]any{"code": *code, "timeout_ms": timeout}
 	if rawTimeout, ok := params["timeout_ms"]; ok {
 		var n json.Number
 		dec := json.NewDecoder(bytes.NewReader(rawTimeout))
@@ -753,5 +758,4 @@ func checkVersion(bin, want string) error {
 		}
 	}
 	return fmt.Errorf("reported version does not match configured version %q", want)
-	return nil
 }

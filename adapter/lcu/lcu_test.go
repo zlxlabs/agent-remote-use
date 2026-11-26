@@ -80,20 +80,22 @@ func TestLCUHelperProcess(t *testing.T) {
 			key := map[string]string{"js": "js_image_response_shape", "turn_ended": "turn_ended_response", "js_reset": "js_reset_response"}[params.Name]
 			if params.Name == "js" {
 				didJS = true
-				var elicitation map[string]json.RawMessage
-				if json.Unmarshal(fixture["elicitation_native_app_request"], &elicitation) != nil {
-					os.Exit(99)
-				}
-				if err := output.Encode(elicitation); err != nil {
-					os.Exit(100)
-				}
-				var approval map[string]json.RawMessage
-				if err := input.Decode(&approval); err != nil {
-					os.Exit(101)
-				}
-				approvalBytes, _ := json.Marshal(approval)
-				if _, err := capture.Write(append(approvalBytes, '\n')); err != nil {
-					os.Exit(102)
+				if os.Getenv("LCU_NO_ELICITATION") != "1" {
+					var elicitation map[string]json.RawMessage
+					if json.Unmarshal(fixture["elicitation_native_app_request"], &elicitation) != nil {
+						os.Exit(99)
+					}
+					if err := output.Encode(elicitation); err != nil {
+						os.Exit(100)
+					}
+					var approval map[string]json.RawMessage
+					if err := input.Decode(&approval); err != nil {
+						os.Exit(101)
+					}
+					approvalBytes, _ := json.Marshal(approval)
+					if _, err := capture.Write(append(approvalBytes, '\n')); err != nil {
+						os.Exit(102)
+					}
 				}
 				if os.Getenv("LCU_BLOCK_READY") != "" {
 					if err := os.WriteFile(os.Getenv("LCU_BLOCK_READY"), []byte("ready"), 0600); err != nil {
@@ -178,7 +180,7 @@ func newTestAdapter(t *testing.T, approval string, extras ...string) (*Adapter, 
 	for i := 0; i+1 < len(extras); i += 2 {
 		fmt.Fprintf(&env, " %s=%s", extras[i], shellQuote(extras[i+1]))
 	}
-	script := fmt.Sprintf("#!/bin/sh\n%s exec %s -test.run=^TestLCUHelperProcess$ -- lcu-helper \"$@\"\n", env.String(), shellQuote(testBinary))
+	script := fmt.Sprintf("#!/bin/sh\nprintf '{\\\"process_argc\\\":%%s}\\n' \"$#\" >> %s\n%s exec %s -test.run=^TestLCUHelperProcess$ -- lcu-helper \"$@\"\n", shellQuote(capture), env.String(), shellQuote(testBinary))
 	if err := os.WriteFile(binary, []byte(script), 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -307,9 +309,11 @@ func TestValidateCallParamsTable(t *testing.T) {
 		max             int
 		wantErr         bool
 		timeout         int
+		wantArgs        map[string]any
 	}{
-		{name: "default js timeout", tool: "js", raw: `{"code":"return 1"}`, max: 30000, timeout: DefaultTimeoutMS},
-		{name: "accepted max timeout", tool: "js", raw: `{"code":"x","timeout_ms":30000,"title":"go"}`, max: 30000, timeout: 30000},
+		{name: "default js timeout", tool: "js", raw: `{"code":"return 1"}`, max: 30000, timeout: DefaultTimeoutMS, wantArgs: map[string]any{"code": "return 1", "timeout_ms": DefaultTimeoutMS}},
+		{name: "default clamps to configured maximum", tool: "js", raw: `{"code":"return 1"}`, max: 1000, timeout: 1000, wantArgs: map[string]any{"code": "return 1", "timeout_ms": 1000}},
+		{name: "accepted max timeout", tool: "js", raw: `{"code":"x","timeout_ms":30000,"title":"go"}`, max: 30000, timeout: 30000, wantArgs: map[string]any{"code": "x", "timeout_ms": 30000, "title": "go"}},
 		{name: "over max timeout", tool: "js", raw: `{"code":"x","timeout_ms":30001}`, max: 30000, wantErr: true},
 		{name: "fractional timeout", tool: "js", raw: `{"code":"x","timeout_ms":1.5}`, max: 30000, wantErr: true},
 		{name: "unknown param", tool: "js", raw: `{"code":"x","chrome":true}`, max: 30000, wantErr: true},
@@ -318,12 +322,15 @@ func TestValidateCallParamsTable(t *testing.T) {
 		{name: "instructions ignores args", tool: "instructions", raw: `{"x":1}`, max: 30000, wantErr: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, timeout, err := validateCallParams(tc.tool, []byte(tc.raw), tc.max)
+			args, timeout, err := validateCallParams(tc.tool, []byte(tc.raw), tc.max)
 			if (err != nil) != tc.wantErr {
 				t.Fatalf("error=%v wantErr=%v", err, tc.wantErr)
 			}
 			if err == nil && tc.timeout != 0 && timeout != tc.timeout {
 				t.Fatalf("timeout=%d want=%d", timeout, tc.timeout)
+			}
+			if err == nil && tc.wantArgs != nil && !reflect.DeepEqual(args, tc.wantArgs) {
+				t.Fatalf("upstream args=%v want=%v", args, tc.wantArgs)
 			}
 		})
 	}
@@ -376,7 +383,15 @@ func TestRecordedFramesCrossProcessAndOrderedCleanup(t *testing.T) {
 	frames := readCapturedFrames(t, capture)
 	var names []string
 	var approval map[string]any
+	processArgvAssertions := 0
 	for _, frame := range frames {
+		if rawArgc, ok := frame["process_argc"]; ok {
+			var argc int
+			if err := json.Unmarshal(rawArgc, &argc); err != nil || argc != 0 {
+				t.Fatalf("lcu process argc=%s want 0", rawArgc)
+			}
+			processArgvAssertions++
+		}
 		var method string
 		_ = json.Unmarshal(frame["method"], &method)
 		if method == "tools/call" {
@@ -400,6 +415,9 @@ func TestRecordedFramesCrossProcessAndOrderedCleanup(t *testing.T) {
 			if params["protocolVersion"] != "2025-06-18" {
 				t.Fatalf("initialize params=%v", params)
 			}
+			if !reflect.DeepEqual(params["capabilities"], map[string]any{"elicitation": map[string]any{}}) {
+				t.Fatalf("initialize capabilities=%v", params["capabilities"])
+			}
 		} else if method == "notifications/initialized" {
 			if _, exists := frame["id"]; exists {
 				t.Fatalf("initialized notification has id: %s", frame)
@@ -415,11 +433,62 @@ func TestRecordedFramesCrossProcessAndOrderedCleanup(t *testing.T) {
 			}
 		}
 	}
+	if processArgvAssertions == 0 {
+		t.Fatal("fake lcu did not verify zero process arguments")
+	}
 	if !reflect.DeepEqual(names, []string{"js", "turn_ended", "js_reset"}) {
 		t.Fatalf("tools/call order=%v", names)
 	}
 	if approval == nil || approval["action"] != "accept" || !reflect.DeepEqual(approval["content"], map[string]any{}) || !reflect.DeepEqual(approval["_meta"], map[string]any{"persist": "session"}) {
 		t.Fatalf("elicitation response=%v", approval)
+	}
+}
+
+func TestCleanupWithoutTurnMetadataUsesReset(t *testing.T) {
+	a, capture := newTestAdapter(t, "session", "LCU_NO_ELICITATION", "1")
+	_, err := a.InvokeCall(CallInfo{LeaseID: "lease-no-turn", DispatchID: "dispatch-no-turn", LeaseDir: t.TempDir()}, "js", []byte(`{"code":"await cua.getState()"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.CleanupSession("lease-no-turn", resourceName); err != nil {
+		t.Fatalf("cleanup without elicitation turn metadata: %v", err)
+	}
+	var calls []string
+	for _, frame := range readCapturedFrames(t, capture) {
+		var method string
+		_ = json.Unmarshal(frame["method"], &method)
+		if method == "tools/call" {
+			var params struct {
+				Name string `json:"name"`
+			}
+			_ = json.Unmarshal(frame["params"], &params)
+			calls = append(calls, params.Name)
+		}
+	}
+	if !reflect.DeepEqual(calls, []string{"js", "js_reset"}) {
+		t.Fatalf("no-turn cleanup calls=%v, want js then js_reset", calls)
+	}
+}
+
+func TestJSErrorPreservesRecordedText(t *testing.T) {
+	data, err := os.ReadFile("testdata/macos-lcu-0.15.0/recorded_frames.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fixture map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fixture); err != nil {
+		t.Fatal(err)
+	}
+	var frame struct {
+		Result json.RawMessage `json:"result"`
+	}
+	if err := json.Unmarshal(fixture["js_forbidden_app_response"], &frame); err != nil {
+		t.Fatal(err)
+	}
+	_, err = (&Adapter{}).processToolResult(frame.Result, CallInfo{}, &leaseSession{})
+	const want = "LCU js error: Computer Use is not allowed to use the app 'com.apple.Terminal' for safety reasons."
+	if err == nil || err.Error() != want {
+		t.Fatalf("js error=%v want=%q", err, want)
 	}
 }
 
@@ -611,7 +680,7 @@ func helperBinary(t *testing.T, dir, capture string, extras []string) (string, s
 		fmt.Fprintf(&env, " %s=%s", extras[i], shellQuote(extras[i+1]))
 	}
 	binary := filepath.Join(dir, "lcu-helper")
-	script := fmt.Sprintf("#!/bin/sh\n%s exec %s -test.run=^TestLCUHelperProcess$ -- lcu-helper \"$@\"\n", env.String(), shellQuote(testBinary))
+	script := fmt.Sprintf("#!/bin/sh\nprintf '{\\\"process_argc\\\":%%s}\\n' \"$#\" >> %s\n%s exec %s -test.run=^TestLCUHelperProcess$ -- lcu-helper \"$@\"\n", shellQuote(capture), env.String(), shellQuote(testBinary))
 	if err := os.WriteFile(binary, []byte(script), 0700); err != nil {
 		t.Fatal(err)
 	}

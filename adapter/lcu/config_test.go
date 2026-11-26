@@ -10,6 +10,17 @@ import (
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
 
+func TestLoadConfigAbsentDisablesAdapter(t *testing.T) {
+	cfg, err := LoadConfig(t.TempDir())
+	if err != nil || cfg != nil {
+		t.Fatalf("missing lcu.json config=%v err=%v, want nil,nil", cfg, err)
+	}
+	cfg, err = LoadConfig("")
+	if err != nil || cfg != nil {
+		t.Fatalf("empty data directory config=%v err=%v, want nil,nil", cfg, err)
+	}
+}
+
 func TestLoadConfigValidationTable(t *testing.T) {
 	tests := []struct {
 		name        string
