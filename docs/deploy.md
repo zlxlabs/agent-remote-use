@@ -19,7 +19,7 @@ English · [简体中文](deploy.zh-CN.md)
 > 4. The administrator approves the replacement request. Approval in replacement mode
 >    does not change the device's existing authorization.
 >
-> Adapter configuration files (for example, `ego-profiles.json`) remain in the data
+> Adapter configuration files (for example, `ego-profiles.json` and `lcu.json`) remain in the data
 > directory and take effect in place. The old node-token file is not deleted, but its
 > token has been revoked by the gateway.
 
@@ -478,6 +478,95 @@ report `adapter` as `cua`, while `--resource desktop:agent-desktop` still report
 agent-desktop. To fall back: delete `cua.json` and restart the node; `desktop:cua`
 disappears and `desktop:agent-desktop` still works (agent-desktop must be installed as
 described in the matching platform section above).
+
+## macOS `desktop:lcu` backend (optional)
+
+`desktop:lcu` adds the amontlabs/lcu adapter alongside `desktop:agent-desktop` and
+`desktop:cua`; their leases remain mutually exclusive. It is an optional visual backend
+for cases such as custom-drawn interfaces, canvas, and complex dragging—not a fallback:
+a failure in one backend never switches calls to another. This backend supports Apple
+Silicon Macs only. Do not configure it on Intel Macs or other platforms; a non-macOS node
+with `lcu.json` fails at startup.
+
+Prerequisites are the official ChatGPT desktop app and amontlabs/lcu. Install the
+upstream LCU version `0.15.0` in its `--runtime-only` mode using the
+[upstream installation instructions](https://github.com/amontlabs/lcu); do not enable
+its Chrome surface. The signed ChatGPT runtime supplies the native helper used by LCU.
+In **System Settings → Privacy & Security**, grant Accessibility and Screen Recording
+to the official ChatGPT app and its Codex Computer Use app when they appear. These TCC
+grants belong to those signed apps, not to `aru-node`. Run the node as the logged-in user
+in the GUI session (the `com.zlxlabs.aru-node` LaunchAgent); SSH-only and system-service
+sessions do not establish the required permission context.
+
+The official runtime hard-rejects Terminal, iTerm2, ChatGPT, and Notification Center,
+regardless of `app_approval`. Do not use those apps for acceptance checks.
+
+### Configure and enable
+
+Use a stable absolute path to the installed `lcu` executable and write `lcu.json` into
+the node data directory. This example uses the verified LCU version; replace the `bin`
+value with the actual absolute path on this Mac:
+
+```sh
+DATA="$HOME/Library/Application Support/aru/data"
+mkdir -p "$DATA"
+cat > "$DATA/lcu.json" <<'EOF'
+{
+  "bin": "/absolute/path/to/lcu",
+  "version": "0.15.0",
+  "app_approval": "session"
+}
+EOF
+chmod 0600 "$DATA/lcu.json"
+```
+
+`bin` must be absolute and `version` must match the installed LCU version. The required
+`app_approval` values are `session`, `cancel`, or `always`: use `session` on a managed,
+dedicated Mac; it accepts eligible native-app approvals only for an in-flight `js` call
+in the current lease. `cancel` denies app approvals, while `always` can persist approval
+outside a lease and should not be used on a shared Mac. Optional `deny_bundle_ids` lists
+apps to decline; it is a guardrail, not a security boundary. Optional `max_timeout_ms`
+defaults to 20000 and may be set from 1 through 30000. The JSON is strict; unknown
+fields are rejected.
+
+The native Sky socket path is limited to **103 bytes**. With the default `/Users/<user>`
+home layout, keep the username to at most **13 ASCII characters**; a longer home path
+prevents LCU from starting. The complete socket path, not just the username, must fit
+within the 103-byte limit.
+
+Before enabling the resource, upgrade the gateway to a release that declares `lcu` and
+grant the agent token access from the admin terminal:
+
+```sh
+aru admin token grant --resources <device>:desktop:lcu
+```
+
+After `lcu.json` is in place, restart the node in its GUI session. For an already-loaded
+LaunchAgent:
+
+```sh
+launchctl kickstart -k "gui/$(id -u)/com.zlxlabs.aru-node"
+```
+
+Check `aru device tools --device <device> --resource desktop:lcu` for the `instructions`,
+`js`, and `js_reset` actions, then acquire a `desktop:lcu` lease and call `instructions`
+before using `js`. `js_reset` clears the lease's JavaScript REPL; it does not undo changes
+already made in an app. Verify the node is connected to the GUI session and both apps'
+TCC grants remain enabled if startup or calls fail.
+
+ChatGPT app updates can change the signed runtime underneath LCU. Disable automatic
+updates, or defer them using device-management policy, until the updated app/runtime pair
+has been verified. After a planned update, check the node and `desktop:lcu` before returning it to
+service. If the pair fails, remove `lcu.json` and restart the node to restore the other
+configured resources; restore a previously verified app/runtime pair before re-enabling
+LCU. Do not expect an automatic switch to another desktop adapter.
+
+### Fall back
+
+With no active lease, remove `lcu.json` and restart the node. `desktop:lcu` disappears;
+`desktop:agent-desktop`, `desktop:cua`, and other configured resources remain available.
+The manual-to-join migration above preserves `lcu.json` when the existing node data
+directory is reused.
 
 ## agentdevice (iOS simulator, Android emulator, Android phone, optional)
 
