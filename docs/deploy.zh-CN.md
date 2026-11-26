@@ -16,7 +16,7 @@
 >    旧部署带了 `--allow-exec` 的，执行 `aru join` 时也要带 `--allow-exec`。
 > 4. 管理员批准替换请求。替换模式下的批准不会改变设备已有授权。
 >
-> 适配器配置（如 `ego-profiles.json`）留在数据目录里原地生效。旧节点令牌文件不删除，
+> 适配器配置（如 `ego-profiles.json`、`lcu.json`）留在数据目录里原地生效。旧节点令牌文件不删除，
 > 但其中的令牌已经被网关吊销。
 
 aru 由网关、每台设备一个节点、Agent 侧客户端组成：网关负责认证、租约、转发、文件和审计；节点从已登录的桌面会话主动连网关，并调用本机的桌面工具或 WebBridge。典型路径是 Mac 上的 Agent 去远控 Windows 或另一台 Mac。24 小时常开仍用 Linux systemd。
@@ -340,6 +340,61 @@ $cua = "<解压后的 cua-driver.exe 绝对路径>"
 Windows 示例：`{"bin":"C:\\\\Users\\\\<你>\\\\cua-driver\\\\cua-driver.exe","version":"0.41.2"}`（JSON 里反斜杠要转义）。
 
 重启节点（Mac 重新 `launchctl bootstrap`，Windows 重跑安装脚本创建的任务），`aru device tools --device <设备名> --resource desktop:cua` 返回的 `adapter` 应显示 `cua`，`--resource desktop:agent-desktop` 仍是 agent-desktop。回退：删除 `cua.json` 并重启节点，`desktop:cua` 消失，`desktop:agent-desktop` 仍是 agent-desktop（需按上文对应平台小节装好 agent-desktop）。
+
+## macOS `desktop:lcu` 桌面后端（可选）
+
+`desktop:lcu` 在 `desktop:agent-desktop`、`desktop:cua` 旁增加 amontlabs/lcu 适配器；三者的租约仍互斥。它是用于自绘界面、Canvas、复杂拖拽等场景的可选视觉后端，不是故障回退：一种后端失败不会静默切换到另一种。仅支持 Apple Silicon Mac。Intel Mac 和其他平台不受支持；非 macOS 节点存在 `lcu.json` 会在启动时报错。
+
+前置依赖是官方 ChatGPT 桌面 App 和 amontlabs/lcu。按
+[上游安装说明](https://github.com/amontlabs/lcu) 安装 LCU `0.15.0`，选择
+`--runtime-only` 模式；不要启用 Chrome 表面。签名后的 ChatGPT 运行时提供 LCU 使用的原生辅助程序。在
+**系统设置 → 隐私与安全性**中，为官方 ChatGPT App 及其 Codex Computer Use App（出现时）授予「辅助功能」与「屏幕录制」权限。TCC 授权归属这些已签名 App，而非 `aru-node`。节点须以登录用户身份运行在图形会话中（`com.zlxlabs.aru-node` LaunchAgent）；仅 SSH 或系统服务会话无法建立所需的权限上下文。
+
+官方运行时会硬拒 Terminal、iTerm2、ChatGPT 和 Notification Center，无论 `app_approval` 如何设置都不能操作。不要用这些 App 做验收。
+
+### 配置并启用
+
+使用稳定的 `lcu` 可执行文件绝对路径，在节点数据目录写入 `lcu.json`。以下示例使用已验证的 LCU 版本；将 `bin` 换成这台 Mac 上实际的绝对路径：
+
+```sh
+DATA="$HOME/Library/Application Support/aru/data"
+mkdir -p "$DATA"
+cat > "$DATA/lcu.json" <<'EOF'
+{
+  "bin": "/absolute/path/to/lcu",
+  "version": "0.15.0",
+  "app_approval": "session"
+}
+EOF
+chmod 0600 "$DATA/lcu.json"
+```
+
+`bin` 必须是绝对路径，`version` 必须与安装的 LCU 版本一致。必填字段
+`app_approval` 只接受 `session`、`cancel`、`always`：受管专用 Mac 推荐 `session`，仅对当前租约中唯一在途 `js` 调用触发的合规原生 App 审批临时接受。`cancel` 会拒绝 App 审批；`always` 可能在租约外持久化授权，不建议用于多人共用的 Mac。可选字段 `deny_bundle_ids` 列出要拒绝的 App，只是防误操作护栏，不是安全边界。可选字段 `max_timeout_ms` 默认 20000，可设为 1 至 30000。配置使用严格 JSON，未知字段会被拒绝。
+
+原生 Sky socket 路径上限为 **103 字节**。默认 `/Users/<user>` 主目录布局下，用户名最多 **13 个 ASCII 字符**；主目录过长会导致 LCU 无法启动。socket 完整路径（不只是用户名）必须符合 103 字节上限。
+
+启用前先把网关升级到包含 `lcu` 声明的版本，再从管理终端给 Agent 令牌授权：
+
+```sh
+aru admin token grant --resources <device>:desktop:lcu
+```
+
+写好 `lcu.json` 后，在图形会话中重启节点。已加载的 LaunchAgent 可执行：
+
+```sh
+launchctl kickstart -k "gui/$(id -u)/com.zlxlabs.aru-node"
+```
+
+用 `aru device tools --device <设备名> --resource desktop:lcu` 检查是否列出
+`instructions`、`js`、`js_reset`，随后申请 `desktop:lcu` 租约并先调用
+`instructions`，再使用 `js`。`js_reset` 清空该租约的 JavaScript REPL，不会撤销已在 App 界面产生的改动。若启动或调用失败，检查节点是否连接在图形会话，以及两个 App 的 TCC 授权是否仍启用。
+
+ChatGPT App 更新可能改变 LCU 使用的签名运行时。请关闭自动更新，或通过设备管理策略暂缓更新，直至更新后的 App/运行时组合验证通过。计划更新后，先检查节点与 `desktop:lcu`，通过验收再恢复使用。若组合无法工作，删除 `lcu.json` 并重启节点即可恢复其他已配置资源；重新启用 LCU 前，应恢复到已验证可用的 App/运行时组合。不要依赖桌面后端自动切换。
+
+### 回退
+
+确认没有活跃租约后，删除 `lcu.json` 并重启节点。`desktop:lcu` 会消失；其他已配置的 `desktop:agent-desktop`、`desktop:cua` 等资源仍可用。沿用原节点数据目录迁移到 join 时，上文的手工节点迁移流程会保留 `lcu.json`。
 
 ## agentdevice（iOS 模拟器 / 安卓模拟器 / 安卓真手机，可选）
 
