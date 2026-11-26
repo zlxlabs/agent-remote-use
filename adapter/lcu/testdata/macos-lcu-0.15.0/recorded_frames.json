@@ -1,0 +1,249 @@
+{
+  "recorded_at": "2026-11-26",
+  "platform": "darwin/arm64",
+  "macos_version": "26.7.2",
+  "lcu_version": "0.15.0",
+  "chatgpt_app_version": "26.1120.50957",
+  "chatgpt_bundle_id": "com.openai.codex",
+  "initialize_response": {
+    "jsonrpc": "2.0",
+    "id": 1,
+    "result": {
+      "protocolVersion": "2025-06-18",
+      "capabilities": {
+        "experimental": {
+          "codex/sandbox-state-meta": {},
+          "openai/private-keys": {
+            "version": 1
+          }
+        },
+        "tools": {
+          "listChanged": true
+        }
+      },
+      "serverInfo": {
+        "name": "rmcp",
+        "version": "3.5.1"
+      },
+      "instructions": "UI automation through cua_repl using the initialized cua API."
+    }
+  },
+  "tools_list_response": {
+    "jsonrpc": "2.0",
+    "id": 2,
+    "result": {
+      "tools": [
+        {
+          "name": "js",
+          "description": "Control native apps or browsers on the user’s computer by reading or operating UI.",
+          "inputSchema": {
+            "additionalProperties": false,
+            "properties": {
+              "code": {
+                "description": "JavaScript to execute using the initialized cua_repl runtime.",
+                "type": "string"
+              },
+              "timeout_ms": {
+                "description": "Optional execution timeout in milliseconds. Defaults to 30000 (30 seconds) when omitted.",
+                "minimum": 1,
+                "type": "integer"
+              },
+              "title": {
+                "description": "Short user-facing description of what this code block is doing.",
+                "maxLength": 80,
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": ["code"],
+            "type": "object"
+          }
+        },
+        {
+          "name": "js_add_node_module_dir",
+          "inputSchema": {
+            "additionalProperties": false,
+            "properties": {
+              "path": {
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": ["path"],
+            "type": "object"
+          }
+        },
+        {
+          "name": "js_reset",
+          "inputSchema": {
+            "additionalProperties": false,
+            "properties": {},
+            "type": "object"
+          }
+        },
+        {
+          "name": "turn_ended",
+          "inputSchema": {
+            "additionalProperties": false,
+            "properties": {
+              "hook_event_name": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "session_id": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "turn_id": {
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": ["hook_event_name", "session_id", "turn_id"],
+            "type": "object"
+          }
+        }
+      ]
+    }
+  },
+  "elicitation_native_app_request": {
+    "jsonrpc": "2.0",
+    "id": 0,
+    "method": "elicitation/create",
+    "params": {
+      "_meta": {
+        "codex_approval_kind": "mcp_tool_call",
+        "connector_id": "computer-use",
+        "connector_name": "Computer Use",
+        "persist": ["session", "always"],
+        "progressToken": 0,
+        "riskLevel": "low",
+        "tool_name": "get_app_state",
+        "tool_params": {
+          "app": "com.apple.finder"
+        },
+        "tool_params_display": [
+          {
+            "display_name": "App",
+            "name": "app",
+            "value": "Finder"
+          }
+        ],
+        "x-codex-turn-metadata": {
+          "session_id": "lcu-466ecb46-40c3-473b-85cb-9be702ac9773",
+          "turn_id": "lcu-466ecb46-40c3-473b-85cb-9be702ac9773-connection"
+        }
+      },
+      "message": "Allow Computer Use to use \"Finder\"?",
+      "mode": "form",
+      "requestedSchema": {
+        "properties": {},
+        "type": "object"
+      }
+    }
+  },
+  "elicitation_accept_session_response": {
+    "jsonrpc": "2.0",
+    "id": 0,
+    "result": {
+      "action": "accept",
+      "content": {},
+      "_meta": {
+        "persist": "session"
+      }
+    }
+  },
+  "js_image_response_shape": {
+    "jsonrpc": "2.0",
+    "id": 3,
+    "result": {
+      "content": [
+        {
+          "type": "text",
+          "text": "ok"
+        },
+        {
+          "type": "image",
+          "mimeType": "image/jpeg",
+          "data": "/9j/4AAQSkZJRgABAQAASABIAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////wgALCAABAAEBAREA/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPxA="
+        }
+      ],
+      "isError": false,
+      "_meta": {
+        "codex/nodeReplExecutionDurationMs": 137,
+        "codex/toolSurface": {
+          "app": {
+            "appId": "com.apple.finder",
+            "kind": "appId"
+          },
+          "kind": "computerUse"
+        }
+      }
+    }
+  },
+  "js_forbidden_app_response": {
+    "jsonrpc": "2.0",
+    "id": 5,
+    "result": {
+      "content": [
+        {
+          "type": "text",
+          "text": "Computer Use is not allowed to use the app 'com.apple.Terminal' for safety reasons."
+        }
+      ],
+      "isError": true,
+      "_meta": {
+        "codex/nodeReplExecutionDurationMs": 27,
+        "codex/telemetry": {
+          "error_code": "unknown"
+        },
+        "codex/toolSurface": {
+          "app": {
+            "appId": "com.apple.Terminal",
+            "kind": "appId"
+          },
+          "kind": "computerUse"
+        }
+      }
+    }
+  },
+  "turn_ended_request": {
+    "jsonrpc": "2.0",
+    "id": 4,
+    "method": "tools/call",
+    "params": {
+      "name": "turn_ended",
+      "arguments": {
+        "hook_event_name": "Stop",
+        "session_id": "lcu-466ecb46-40c3-473b-85cb-9be702ac9773",
+        "turn_id": "lcu-466ecb46-40c3-473b-85cb-9be702ac9773-connection"
+      }
+    }
+  },
+  "turn_ended_response": {
+    "jsonrpc": "2.0",
+    "id": 4,
+    "result": {
+      "content": [
+        {
+          "type": "text",
+          "text": "{}"
+        }
+      ],
+      "isError": false
+    }
+  },
+  "js_reset_response": {
+    "jsonrpc": "2.0",
+    "id": 5,
+    "result": {
+      "content": [
+        {
+          "type": "text",
+          "text": "js kernel reset"
+        }
+      ],
+      "isError": false
+    }
+  }
+}
