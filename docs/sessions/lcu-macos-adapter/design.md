@@ -53,7 +53,7 @@
    - 注册入口：`gateway/decl_lcu.go` + `node/adapter_lcu.go`（不改 `gateway.go` / `node.go` 列表）。
    - 保留 3 个动作（均 `Capability: "ui"`、`Abortable: false`）：
      - `instructions`：无入参；返回当前握手取得的官方 `instructions` 原文、运行时版本及工具摘要，并在 `js` 描述中提示首调/压缩后读取。
-     - `js`：透传普通对象参数（按真机录制校验 `code` / `completion_summary` 合法组合与 `timeout_ms` 上限）；`code` / `completion_summary` 默认走 HMAC 审计，仅 `timeout_ms` 进 `AuditPlainFields`；返回结果附带本次自动审批的审计摘要（`{bundle_id, decision, scope}`）。
+     - `js`：透传真实录制的普通对象参数（`code` 必填、`timeout_ms` 可选且受 `max_timeout_ms` 约束、`title` 可选 1..80 字符；实测 ChatGPT `26.1120.50957` 无 `completion_summary` 与 `oneOf`）；`code` 与 `title` 默认走 HMAC 审计，仅 `timeout_ms` 进 `AuditPlainFields`；返回结果附带本次自动审批的审计摘要（`{bundle_id, decision, scope}`）。
      - `js_reset`：会话内清空 REPL 变量（内部先 `turn_ended` 再 `js_reset` 并轮换 `turnId`），语义写明不会撤销 App 上已产生的界面改动。
    - `turn_ended` 与 `elicitation/create` 响应全部由节点内部持有，不暴露给远端 Agent。
 
@@ -84,13 +84,26 @@
 6. [待实现] 顺序回收防双击：只要发出过 `js`，`CleanupSession` 必须先确认 `turn_ended` 成功，再 `js_reset` 并等待子进程退出；任一步失败即报错不伪造清洁（`adapter/lcu/lcu_test.go` 跨边界帧序列断言锁死）。
 7. [待实现] 同租约串行 + 超时有界 + 零 base64 泄漏：同租约并发 `js`/`js_reset` 立即 `BUSY`；`timeout_ms` 超出 `max_timeout_ms` 拒绝；MCP `image` 落盘到 `LeaseDir` 绝对路径并经 `FileFields.Output` 映射，响应不含 base64（`adapter/lcu/lcu_test.go` + e2e 锁死）。
 
-## 待验证前提（卡 0 · Mac Studio 真机勘察清单，写代码前必做）
+## 卡 0 真机实证结论（2026-11-26，Apple Silicon Mac Studio）
 
-1. [推断] **完整真实 JSON-RPC 帧录制**：在真实 Mac Studio（LaunchAgent Aqua 会话下）录制 `initialize`（含 `instructions` 与能力协商）、`tools/list`、`js` 调用 `_meta`（session/turn 字段名）、`turn_ended` 工具名与入参、截图 `image` block、`isError`、以及 `elicitation/create` 的 `requestedSchema` 与接受回应（`_meta.persist: "session"` 与空 `content` 对象），脱敏存入 `adapter/lcu/testdata/`。
-2. [推断] **审批与隔离实证**：验证 `session` 自动批准普通陌生 App 全程零人工、不写入 `ComputerUseAppApprovals.json`；验证第二租约重新启动子进程后旧 REPL 变量与旧 `session` 授权均已清零；验证 `FORBIDDEN` 4 个 App 的实际错误形状。
-3. [推断] **turn 粒度与崩溃恢复实证**：验证调用 `turn_ended` 后 REPL 变量能否保留（决定 turn 粒度是「每 `js` 一 turn」还是「每租约一 turn」）；实测正常归还、超时、强杀 `kill -9` 后物理键盘是否出现双击以及如何恢复。
-4. [推断] **LaunchAgent 权限与冷启动实测**：验证经 `aru` LaunchAgent 拉起 `lcu` 时 macOS TCC（辅助功能、录屏及 macOS 15 续授）归属哪个二进制；实测冷启动耗时与 ChatGPT 后台自动更新影响（能否关闭自动更新）。
-5. [推断] **同模型真机效果基准**：在 Mac Studio 上用同一模型、同一批目标任务（常规 App + 自绘 Canvas + 复杂拖拽）对比 `desktop:agent-desktop`、`desktop:cua` 与 `lcu`，确认端到端经 `aru` 链路（含 `file_get` 5 MiB 内返回图片进模型）的实际收益。
+已在真实 Apple Silicon Mac Studio（`macOS 26.7.2`、`ChatGPT.app 26.1120.50957` / `com.openai.codex`、`LCU 0.15.0` `--runtime-only`、经 `aru` LaunchAgent 会话执行）完成协议录制与核心假设验证，脱敏夹具存入 `adapter/lcu/testdata/macos-lcu-0.15.0/recorded_frames.json`：
+
+1. [实测] **冷启动与延迟极低**：`initialize` + `tools/list` 冷启动仅 **0.29s**；首次 `cua.getApp("com.apple.finder")`（含自动审批与读回完整无障碍树）总耗时 **0.61s**（REPL 201ms）；`takeScreenshot()` 仅 **137ms**。每租约起一个子进程几乎无感。
+2. [实测] **精确协议与参数形状**：
+   - `tools/list` 返回 `js`、`js_add_node_module_dir`、`js_reset`、`turn_ended` 四个工具。
+   - `js` 入参：`code`（必填）、`timeout_ms`（可选 integer ≥1，默认 30000）、`title`（可选 string 1..80）。
+   - `turn_ended` 入参：`hook_event_name`（必填 `"Stop"`）、`session_id`（必填）、`turn_id`（必填）。
+   - 上游在 `elicitation/create` 的 `_meta.x-codex-turn-metadata` 中给出连接级 `{session_id, turn_id}`（形如 `lcu-<uuid>` / `lcu-<uuid>-connection`）。
+3. [实测] **`session` 自动审批全程零弹窗且不污染持久白名单**：收到 `elicitation/create`（`_meta.codex_approval_kind: "mcp_tool_call"`, `_meta.connector_id: "computer-use"`, `_meta.persist: ["session", "always"]`, `_meta.tool_params.app`）后，回传 `{"action":"accept","content":{},"_meta":{"persist":"session"}}` 立即通过，无任何人工弹窗，结束后 `ComputerUseAppApprovals.json` 仍不存在。
+4. [实测] **真实截图与多图行为**：`takeScreenshot()` 返回 `{"type":"image","mimeType":"image/jpeg","data":"<base64 ~184KB>"}`（远小于 MCP `file_get` 5 MiB 上限）；若脚本同时调 `takeScreenshot()`（默认自动 emit）和 `nodeRepl.emitImage()` 会产出多张图，验证了固定多图槽位（`image_1`…`image_4` + `images_omitted`）的必要性。
+5. [实测] **清理顺序与 REPL 留存**：调用 `turn_ended` 后 REPL 变量完整保留（`AFTER_TE=123`）；用连接真实 `(session_id, turn_id)` 按 `turn_ended` → `js_reset` → 关闭退出的顺序，stderr 零错误、零 SIGKILL、零未结束 turn 告警。
+6. [实测] **硬拒 App 与 TCC 归属**：`com.apple.Terminal` 27ms 立即报错 `Computer Use is not allowed to use the app 'com.apple.Terminal' for safety reasons.`；TCC 辅助功能与录屏权限归属签名后的 `Codex Computer Use.app` 与 `ChatGPT.app`，在 `aru` LaunchAgent 会话下已直接生效。
+7. [实测] **Socket 路径长度**：实测 `SOCK_LEN=101`（≤103 字节上限）。
+
+## 剩余待验证前提
+
+1. [推断] 强杀 `lcu` 子进程（`kill -9`）后物理键盘是否残留双击以及恢复方式（留待 Card 3 手工验收清单确认）。
+2. [推断] ChatGPT App 后台自动更新后在途/新租约的实际行为与关闭自动更新方式（留待 Card 3 部署文档确认）。
 
 ## 拆卡路线图
 
