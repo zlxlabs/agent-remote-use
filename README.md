@@ -31,8 +31,10 @@ and nothing else:
    artifacts reach the device without human copy-run.
 5. **Audit** — every call is recorded with who, what, where, when, and the outcome.
 
-Desktop and browser actions stay with upstream open-source tools (agent-desktop,
-cua-driver, WebBridge, ego), plugged in as adapters.
+Desktop and browser actions stay with upstream tools (agent-desktop, cua-driver,
+WebBridge, ego, and amontlabs/lcu), plugged in as adapters. The optional `desktop:lcu`
+backend requires the locally installed official ChatGPT desktop app runtime and supports
+Apple Silicon macOS only.
 
 ## When it fits, when it does not
 
@@ -75,7 +77,7 @@ flowchart LR
     AG["AI agents<br/>(aru CLI or stdio MCP)"]
     G["aru gateway<br/>auth / leases / forwarding / files / audit"]
     N["aru node<br/>in the logged-in desktop session"]
-    U["upstream tools<br/>WebBridge --addr must be loopback; verify other upstreams at deploy<br/>desktop: agent-desktop, cua-driver<br/>browser: WebBridge, ego<br/>exec: child processes (opt-in)"]
+    U["upstream tools<br/>WebBridge --addr must be loopback; verify other upstreams at deploy<br/>desktop: agent-desktop, cua-driver, lcu (Apple Silicon macOS only)<br/>browser: WebBridge, ego<br/>exec: child processes (opt-in)"]
     AG -- "HTTPS + agent token<br/>lease / call / file / evidence" --> G
     N -- "outbound WSS + node token" --> G
     N -- "upstream connection; WebBridge --addr must be loopback" --> U
@@ -125,6 +127,7 @@ build for linux/darwin/windows on amd64/arm64.
 |---|---|---|---|---|
 | `desktop:agent-desktop` | built-in | [agent-desktop](https://github.com/vercel-labs/agent-desktop) | [Mac](docs/deploy.md#mac-node) / [Windows](docs/deploy.md#windows-node) | Default desktop backend. Mutually exclusive with `desktop:cua` on the same device. |
 | `desktop:cua` | built-in | [cua-driver](https://github.com/trycua/cua) | [cua-driver](docs/deploy.md#cua-driver-desktop-backend-optional) | Optional second desktop backend. Cannot be leased at the same time as agent-desktop. |
+| `desktop:lcu` | built-in | [amontlabs/lcu](https://github.com/amontlabs/lcu) | [macOS `desktop:lcu`](docs/deploy.md#macos-desktoplcu-backend-optional) | Optional; Apple Silicon macOS only; mutually exclusive with `desktop:agent-desktop` and `desktop:cua`; verified LCU version `0.15.0`. |
 | `browser:webbridge:<profile>` | built-in | [WebBridge](https://www.kimi.com/en/features/webbridge) (closed-source) | [WebBridge](docs/deploy.md#webbridge-configuration) | Uses an already-logged-in Chrome plus a browser extension. |
 | `browser:ego:<profile>` | built-in | [ego](https://github.com/citrolabs/ego-lite) (ego itself is closed-source; the repo is skills and docs) | [ego](docs/deploy.md#ego-browser-configuration) | Each profile has its own data directory. The node needs `--allow-exec`, and the token needs the `exec` capability. |
 | `ios-sim` / `android-emu` / `android-phone` | built-in | [agent-device](https://github.com/callstack/agent-device) | [agentdevice](docs/deploy.md#agentdevice-ios-simulator-android-emulator-android-phone-optional) | Hosted by the Mac node; Android phone over USB. |
@@ -292,7 +295,7 @@ access, install Tailscale on every machine that needs to reach the gateway.
 
 ### Leave a device
 
-Run `aru leave` on the target machine (or pass `--config <node.json>`). When the gateway is reachable, it atomically revokes the node token, removes every agent grant for the device, and disconnects the node. An active or pending-reclaim lease blocks leave without changing local files. On success, aru stops and removes its persistent service, `node.json`, and the node-token file; other data-directory files (such as cua, ego, and WebBridge configuration) are retained and listed in the output.
+Run `aru leave` on the target machine (or pass `--config <node.json>`). When the gateway is reachable, it atomically revokes the node token, removes every agent grant for the device, and disconnects the node. An active or pending-reclaim lease blocks leave without changing local files. On success, aru stops and removes its persistent service, `node.json`, and the node-token file; other data-directory files (such as `lcu.json`, cua, ego, and WebBridge configuration) are retained and listed in the output.
 
 If the gateway connection fails, `aru leave` still removes the local node and exits nonzero with “本地已移除，控制端仍待吊销” and a compensation command. Once reachable, run `aru admin device remove --name <device>` from the control machine. A device can later rejoin with the same name, but old agent grants are not restored.
 
@@ -319,6 +322,7 @@ fixed versions keep checksum verification and rollbacks possible.
 |---|---|---|---|---|
 | [agent-desktop](https://github.com/vercel-labs/agent-desktop) | `desktop:agent-desktop` resource | desktop control | 1.0.2 | see upstream |
 | [cua-driver](https://github.com/trycua/cua) | optional second desktop backend | `desktop:cua` | `cua-driver-rs-v0.41.2` | MIT |
+| [amontlabs/lcu](https://github.com/amontlabs/lcu) | optional visual desktop backend | `desktop:lcu` | `0.15.0` | MIT; requires the local official ChatGPT desktop app runtime |
 | [WebBridge](https://www.kimi.com/en/features/webbridge) daemon + browser extension (closed-source) | `browser:webbridge:<profile>` | browser control | daemon 2.0.32, see docs/deploy.md | closed-source |
 | [ego](https://github.com/citrolabs/ego-lite) (ego itself is closed-source; the repo is skills and docs) | alternative `browser:ego:<profile>` backend | browser control | unverified, see docs/deploy.md | closed-source |
 
