@@ -2,6 +2,7 @@ package node
 
 import (
 	"context"
+	"slices"
 	"time"
 
 	"github.com/zlxlabs/agent-remote-use/proto"
@@ -9,8 +10,9 @@ import (
 
 // cachedResult 带入队时刻；写失败不会延长结果寿命。
 type cachedResult struct {
-	msg proto.WSMessage
-	at  time.Time
+	msg  proto.WSMessage
+	at   time.Time
+	sent bool // 仅当前会话的发送者读写。确认处理不读取 sent。
 }
 
 func (n *Node) cachedResultTTL() time.Duration {
@@ -22,7 +24,7 @@ func (n *Node) cachedResultTTL() time.Duration {
 
 func (n *Node) cacheResult(msg proto.WSMessage) {
 	n.resultsMu.Lock()
-	n.resultPending = append(n.resultPending, cachedResult{msg: msg, at: n.now()})
+	n.resultPending = append(n.resultPending, &cachedResult{msg: msg, at: n.now()})
 	n.resultsMu.Unlock()
 	select {
 	case n.resultNotify <- struct{}{}:
@@ -30,18 +32,32 @@ func (n *Node) cacheResult(msg proto.WSMessage) {
 	}
 }
 
-// reportCachedResults 只由当前会话调用：先在 hello_ok 后同步冲刷，之后
-// 由同一会话的 writeResults 消费。写失败时队首和整个余批都留给下次会话。
-func (n *Node) reportCachedResults(write func(proto.WSMessage) error) error {
-	for {
-		n.resultsMu.Lock()
-		if len(n.resultPending) == 0 {
-			n.resultsMu.Unlock()
-			return nil
+func (n *Node) ackCallResult(dispatchID string) {
+	n.resultsMu.Lock()
+	defer n.resultsMu.Unlock()
+	for i, entry := range n.resultPending {
+		if entry.msg.DispatchID == dispatchID {
+			if i == 0 {
+				n.resultPending[0] = nil
+				n.resultPending = n.resultPending[1:]
+			} else {
+				n.resultPending = slices.Delete(n.resultPending, i, i+1)
+			}
+			return
 		}
-		entry := n.resultPending[0]
-		n.resultsMu.Unlock()
+	}
+}
 
+// reportCachedResults 只由当前会话的发送者调用。写成功仅标记本会话已发；
+// 持久化确认才删除队列中的条目。拍快照，避免持锁写网络或与确认删除竞争。
+func (n *Node) reportCachedResults(write func(proto.WSMessage) error) error {
+	n.resultsMu.Lock()
+	pending := slices.Clone(n.resultPending)
+	n.resultsMu.Unlock()
+	for _, entry := range pending {
+		if entry.sent {
+			continue
+		}
 		msg := entry.msg
 		if n.now().Sub(entry.at) > n.cachedResultTTL() {
 			msg.ResultExpired = true
@@ -50,26 +66,26 @@ func (n *Node) reportCachedResults(write func(proto.WSMessage) error) error {
 			proto.Log(msg.CallID, msg.LeaseID, n.cfg.Device, "call_result write: "+err.Error())
 			return err
 		}
-
-		n.resultsMu.Lock()
-		n.resultPending[0] = cachedResult{}
-		n.resultPending = n.resultPending[1:]
-		if len(n.resultPending) == 0 {
-			n.resultPending = nil
-		}
-		n.resultsMu.Unlock()
+		entry.sent = true
 	}
+	return nil
 }
 
 func (n *Node) writeResults(ctx context.Context, write func(proto.WSMessage) error) error {
+	// 新会话重发所有未确认条目。上次的发送者已退出，可以重置发送标记。
+	n.resultsMu.Lock()
+	for _, entry := range n.resultPending {
+		entry.sent = false
+	}
+	n.resultsMu.Unlock()
 	for ctx.Err() == nil {
+		if err := n.reportCachedResults(write); err != nil {
+			return err
+		}
 		select {
 		case <-ctx.Done():
 			return nil
 		case <-n.resultNotify:
-			if err := n.reportCachedResults(write); err != nil {
-				return err
-			}
 		}
 	}
 	return nil

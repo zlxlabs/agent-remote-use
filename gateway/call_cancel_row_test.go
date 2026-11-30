@@ -8,10 +8,9 @@ import (
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
 
-// cancel 竞态（P1）回归：已落库 FAILED(CANCELED) 的行不被迟到的真实结果
-// 覆盖——finishCall / abandonCall 条件落库（SQL 条件，非先读后写），行不变
-// 且响应如实返回 FAILED/CANCELED。确定性构造：直接把行置为已取消再走两个
-// 落库入口，不靠时序。改坏 store.go 的 CANCELED 保护条件会红。
+// cancel 竞态：已落库 FAILED(CANCELED) 的行不被迟到的真实结果覆盖，
+// 且响应如实返回 FAILED/CANCELED。直接把行置为已取消再走结果上报和
+// 放弃等待路径，不靠时序。改坏 store.go 的终态白名单会红。
 func TestCallCancelRowNotOverwrittenByLateResult(t *testing.T) {
 	h := startGateway(t)
 	agent := h.createAgent(t, "mac1:echo")
@@ -44,10 +43,12 @@ func TestCallCancelRowNotOverwrittenByLateResult(t *testing.T) {
 	}
 	assertCanceled("after cancelRunningCall")
 
-	// 迟到的真实结果经 finishCall 落库：行不变，响应如实返回已取消。
-	resp, err := h.g.finishCall(tok.tokenID, "c_cancel", proto.WSMessage{
-		Status: proto.CallSucceeded, Result: json.RawMessage(`{"late":true}`),
-	})
+	// 迟到的真实结果确认已有终态，不覆盖取消。
+	msg := proto.WSMessage{DispatchID: "d_cancel", Status: proto.CallSucceeded, Result: json.RawMessage(`{"late":true}`)}
+	if accepted, updated, err := h.g.persistCallResult("mac1", msg); err != nil || !accepted || updated {
+		t.Fatalf("late result accepted=%v updated=%v err=%v", accepted, updated, err)
+	}
+	resp, err := h.g.finishCall(tok.tokenID, "c_cancel", msg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -85,9 +86,13 @@ func TestFinishCallPartialLargeResultStillNotStored(t *testing.T) {
 		t.Fatal(err)
 	}
 	big := []byte(`{"blob":"` + strings.Repeat("P", proto.ResultFileThreshold+1) + `"}`)
-	resp, err := h.g.finishCall(tok.tokenID, "c_partial", proto.WSMessage{
-		Status: proto.PARTIAL, Result: json.RawMessage(big), Error: "PARTIAL: stdout_overflow",
-	})
+	msg := proto.WSMessage{
+		DispatchID: "d_partial", Status: proto.PARTIAL, Result: json.RawMessage(big), Error: "PARTIAL: stdout_overflow",
+	}
+	if accepted, updated, err := h.g.persistCallResult("mac1", msg); err != nil || !accepted || !updated {
+		t.Fatalf("partial result accepted=%v updated=%v err=%v", accepted, updated, err)
+	}
+	resp, err := h.g.finishCall(tok.tokenID, "c_partial", msg)
 	if err != nil {
 		t.Fatal(err)
 	}

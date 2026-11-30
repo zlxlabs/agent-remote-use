@@ -378,7 +378,7 @@ func (g *Gateway) applyReclaimResult(msg proto.WSMessage) {
 	// 不依赖可能已丢失的单独 call_result（结果丢失后会被误定 LOST）。
 	if msg.AbortedResult != nil {
 		for _, dispatchID := range msg.AbortedResult.DispatchIDs {
-			if _, err := g.updateCallByDispatch(dispatchID, msg.AbortedResult.Status, "", "", false); err != nil {
+			if _, err := g.updateCallByDispatch(dispatchID, msg.AbortedResult.Status); err != nil {
 				proto.Log("-", msg.LeaseID, msg.Device, "reclaim aborted result: "+err.Error())
 			}
 		}
@@ -507,34 +507,6 @@ func (g *Gateway) applyReclaimResult(msg proto.WSMessage) {
 		proto.Log("-", l.ID, l.Device, "reclaim quarantined: "+msg.Error)
 	default:
 		proto.Log("-", l.ID, l.Device, "reclaim_result unknown status "+msg.Status)
-	}
-}
-
-// applyCallResult 把节点重连后上报的结果落库：RESULT_UNKNOWN 不是终态，
-// 上报后变成真实结果；缓存已过期的（ResultExpired）定为终态 LOST。
-// 有等待者的正常路径由 dispatchCall 消费，这里只兜底不被 deliver 丢弃。
-func (g *Gateway) applyCallResult(msg proto.WSMessage) {
-	if msg.DispatchID == "" {
-		return
-	}
-	status := msg.Status
-	if status == "" {
-		status = proto.CallSucceeded
-	}
-	if msg.ResultExpired {
-		status = proto.LOST
-	}
-	var result string
-	if len(msg.Result) > 0 {
-		result = string(msg.Result)
-	}
-	updated, err := g.updateCallByDispatch(msg.DispatchID, status, result, msg.Error, msg.ResultExpired)
-	if err != nil {
-		proto.Log(msg.CallID, "-", "-", "call result report: "+err.Error())
-		return
-	}
-	if updated {
-		proto.Log(msg.CallID, "-", "-", "call result recovered from node report status="+status)
 	}
 }
 

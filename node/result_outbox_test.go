@@ -7,6 +7,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -25,7 +27,7 @@ func TestCallFinishingAfterReconnectUsesActiveSession(t *testing.T) {
 	})
 	ctx, n, connect := resultSessionFixture(t, Config{
 		Adapters: map[string]Invoker{"echo": &stallInv{enter: enter, rel: release}},
-	})
+	}, nil)
 	waitConnected := func() {
 		t.Helper()
 		select {
@@ -65,7 +67,7 @@ func TestResultBatchSurvivesPartialWebSocketWrite(t *testing.T) {
 	ctx, n, connect := resultSessionFixture(t, Config{
 		Adapters: map[string]Invoker{"echo": okInv{}},
 		Now:      func() time.Time { return now },
-	})
+	}, nil)
 	want := map[string]string{"a": `{"n":11}`, "b": `{"n":12}`, "c": `{"n":13}`}
 	for id, result := range want {
 		n.cacheResult(proto.WSMessage{
@@ -80,7 +82,7 @@ func TestResultBatchSurvivesPartialWebSocketWrite(t *testing.T) {
 	if want[first.DispatchID] != string(first.Result) || first.ResultExpired {
 		t.Fatalf("first session got result %+v, want one fresh queued result", first)
 	}
-	delete(want, first.DispatchID)
+	// The first write succeeded but was not acknowledged; it must replay too.
 	select {
 	case err := <-brokenDone:
 		if !errors.Is(err, errResultWrite) {
@@ -92,9 +94,9 @@ func TestResultBatchSurvivesPartialWebSocketWrite(t *testing.T) {
 
 	now = now.Add(2 * time.Minute)
 	n.httpClient.Transport = transport
-	reconnected, _ := connect()
-	// The live call is a fence after the hello_ok drain. Read the whole batch,
-	// including any unexpected duplicates, rather than stopping at the expected count.
+	reconnected, reconnectedDone := connect()
+	// The live call follows the whole replay. Checking through that frame also
+	// detects duplicate sends during the same session.
 	sendResultTestCall(t, reconnected, "fence")
 	for {
 		got := readResultTestFrame(t, ctx, reconnected)
@@ -108,7 +110,80 @@ func TestResultBatchSurvivesPartialWebSocketWrite(t *testing.T) {
 			t.Fatalf("reconnect got unexpected, duplicate or unexpired result %+v, remaining %v", got, want)
 		}
 		delete(want, got.DispatchID)
+		if err := writeWS(reconnected, proto.WSMessage{Type: "call_result_ack", DispatchID: got.DispatchID}); err != nil {
+			t.Fatal(err)
+		}
 	}
+	// The result of this call proves the reader applied all preceding ACK frames.
+	sendResultTestCall(t, reconnected, "after-acks")
+	if got := readResultTestFrame(t, ctx, reconnected); got.DispatchID != "after-acks" {
+		t.Fatalf("want post-ACK call result, got %+v", got)
+	}
+	if err := reconnected.CloseNow(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-reconnectedDone:
+	case <-ctx.Done():
+		t.Fatal("second session did not exit")
+	}
+	last, _ := connect()
+	// The only outstanding frames are the two live calls we did not ACK.
+	sendResultTestCall(t, last, "fresh")
+	for _, id := range []string{"fence", "after-acks", "fresh"} {
+		if got := readResultTestFrame(t, ctx, last); got.DispatchID != id || string(got.Result) != `{"n":2}` || got.ResultExpired {
+			t.Fatalf("want fresh %s and no replay of confirmed batch, got %+v", id, got)
+		}
+	}
+}
+
+func TestNearLimitResultUploadFailureDoesNotBlockOutbox(t *testing.T) {
+	// Raw result fits the limit, but the JSON envelope does not.
+	payload := []byte(`"` + strings.Repeat("x", proto.MaxWSMessage-3) + `"`)
+	inv := &nearLimitResultInvoker{payload: payload}
+	uploaded := make(chan int64, 1)
+	ctx, _, connect := resultSessionFixture(t, Config{Adapters: map[string]Invoker{"echo": inv}}, func(w http.ResponseWriter, r *http.Request) {
+		n, err := io.Copy(io.Discard, r.Body)
+		if err == nil {
+			uploaded <- n
+		}
+		w.WriteHeader(http.StatusInternalServerError)
+		_ = json.NewEncoder(w).Encode(proto.NewError(proto.INTERNAL, "injected upload failure"))
+	})
+	conn, _ := connect()
+	sendResultTestCall(t, conn, "near-limit")
+	select {
+	case n := <-uploaded:
+		if n != int64(len(payload)) {
+			t.Fatalf("upload sent %d bytes, want %d", n, len(payload))
+		}
+	case <-ctx.Done():
+		t.Fatal("node did not try to upload the near-limit result")
+	}
+	var got proto.WSMessage
+	if err := readWS(ctx, conn, &got); err != nil {
+		t.Fatalf("read failure result: %v", err)
+	}
+	if got.Type != "call_result" || got.DispatchID != "near-limit" || got.Status != proto.PARTIAL || len(got.Result) != 0 ||
+		!strings.Contains(got.Error, "result not retained") {
+		t.Fatalf("want bounded PARTIAL result, got type=%s dispatch=%s status=%s bytes=%d error=%q", got.Type, got.DispatchID, got.Status, len(got.Result), got.Error)
+	}
+	sendResultTestCall(t, conn, "small")
+	if got := readResultTestFrame(t, ctx, conn); got.DispatchID != "small" || string(got.Result) != `{"n":2}` {
+		t.Fatalf("outbox did not send later small result: %+v", got)
+	}
+}
+
+type nearLimitResultInvoker struct {
+	payload []byte
+	first   atomic.Bool
+}
+
+func (i *nearLimitResultInvoker) Invoke(string, []byte) ([]byte, error) {
+	if i.first.CompareAndSwap(false, true) {
+		return i.payload, nil
+	}
+	return []byte(`{"n":2}`), nil
 }
 
 // Keep the HTTP upgrade and wire writes real. The small text frames fit in a
@@ -142,12 +217,16 @@ func (s *resultFailSocket) Write(p []byte) (int, error) {
 
 // resultSessionFixture serves only the gateway side; the real node session
 // performs the upgrade, handshake, and publishes results as JSON text frames.
-func resultSessionFixture(t *testing.T, cfg Config) (context.Context, *Node, func() (*websocket.Conn, <-chan error)) {
+func resultSessionFixture(t *testing.T, cfg Config, upload http.HandlerFunc) (context.Context, *Node, func() (*websocket.Conn, <-chan error)) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	t.Cleanup(cancel)
 	accepted := make(chan *websocket.Conn)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	mux := http.NewServeMux()
+	if upload != nil {
+		mux.HandleFunc("POST /v1/node/results", upload)
+	}
+	mux.HandleFunc("GET /v1/node/ws", func(w http.ResponseWriter, r *http.Request) {
 		conn, err := websocket.Accept(w, r, nil)
 		if err != nil {
 			return
@@ -157,7 +236,8 @@ func resultSessionFixture(t *testing.T, cfg Config) (context.Context, *Node, fun
 		case <-ctx.Done():
 			_ = conn.CloseNow()
 		}
-	}))
+	})
+	server := httptest.NewServer(mux)
 	t.Cleanup(server.Close)
 	cfg.GatewayURL, cfg.Token, cfg.Device = server.URL, "test-token", "test-device"
 	cfg.Connected = make(chan struct{}, 1)
