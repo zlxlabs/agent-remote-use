@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -77,6 +78,22 @@ func occupancyGatewayChild(t *testing.T, dir string) {
 	fmt.Println(h.url)
 	input := bufio.NewScanner(os.Stdin)
 	for input.Scan() {
+		if input.Text() == "pump" {
+			waitFor(t, "HTTP acquire queued", func() bool {
+				h.g.mu.Lock()
+				defer h.g.mu.Unlock()
+				return len(h.g.queue) == 1
+			})
+			h.g.mu.Lock()
+			granted, err := h.g.pumpLocked(h.g.clock.Now().UTC(), "mac1")
+			queued := len(h.g.queue)
+			h.g.mu.Unlock()
+			if err != nil || len(granted) != 0 || queued != 1 {
+				t.Fatalf("pump during paused reclaim granted=%d queued=%d err=%v", len(granted), queued, err)
+			}
+			fmt.Println("still queued")
+			continue
+		}
 		if input.Text() == "quiesce" {
 			waitFor(t, "reclaim registration released", func() bool {
 				h.g.mu.Lock()
@@ -94,8 +111,10 @@ func occupancyGatewayChild(t *testing.T, dir string) {
 		h.g.conns["mac1"] = s
 		h.g.mu.Unlock()
 		fmt.Println("armed")
-		<-s.writeEntered
-		fmt.Println("blocked")
+		go func() {
+			<-s.writeEntered
+			fmt.Println("blocked")
+		}()
 	}
 	if err := input.Err(); err != nil {
 		t.Fatal(err)
@@ -138,6 +157,29 @@ func spawnOccupancyGateway(t *testing.T, dir, admin string) (*harness, io.Writer
 	return &harness{url: lines.Text(), admin: admin}, in, lines, stop
 }
 
+func startOccupancyRequest(t *testing.T, h *harness, agent, path string, body any) <-chan error {
+	t.Helper()
+	payload, err := json.Marshal(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, err := http.NewRequest(http.MethodPost, h.url+path, strings.NewReader(string(payload)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+agent)
+	req.Header.Set("Content-Type", "application/json")
+	done := make(chan error, 1)
+	go func() {
+		resp, err := http.DefaultClient.Do(req)
+		if resp != nil {
+			_ = resp.Body.Close()
+		}
+		done <- err
+	}()
+	return done
+}
+
 func TestOccupancySurvivesGatewayCrash(t *testing.T) {
 	if dir := os.Getenv("ARU_OCCUPANCY_TEST_DIR"); dir != "" {
 		occupancyGatewayChild(t, dir)
@@ -171,27 +213,15 @@ func TestOccupancySurvivesGatewayCrash(t *testing.T) {
 			if !lines.Scan() || lines.Text() != "armed" {
 				t.Fatalf("pause not armed: %q (%v)", lines.Text(), lines.Err())
 			}
-			var releaseDone chan error
+			var releaseDone <-chan error
 			if mode == "resource lost" {
 				node.send(t, proto.WSMessage{Type: proto.WSResourceLost, Device: "mac1", LeaseID: id, Resource: "echo"})
 			} else {
-				body := `{"lease_id":"` + handle + `"}`
+				body := map[string]string{"lease_id": handle}
 				if mode == "partial" {
-					body = `{"lease_id":"` + handle + `","resource":"echo"}`
+					body["resource"] = "echo"
 				}
-				req, err := http.NewRequest(http.MethodPost, h.url+"/v1/leases/release", strings.NewReader(body))
-				if err != nil {
-					t.Fatal(err)
-				}
-				req.Header.Set("Authorization", "Bearer "+a)
-				releaseDone = make(chan error, 1)
-				go func() {
-					resp, err := http.DefaultClient.Do(req)
-					if resp != nil {
-						_ = resp.Body.Close()
-					}
-					releaseDone <- err
-				}()
+				releaseDone = startOccupancyRequest(t, h, a, "/v1/leases/release", body)
 			}
 			if !lines.Scan() || lines.Text() != "blocked" {
 				t.Fatalf("write did not reach post-commit pause: %q (%v)", lines.Text(), lines.Err())
@@ -207,7 +237,19 @@ func TestOccupancySurvivesGatewayCrash(t *testing.T) {
 			}
 			assertOccupancy(t, db, id, "echo", false, true)
 			assertOccupancyIndex(t, db, id, "echo")
+			queuedDone := startOccupancyRequest(t, h, b, "/v1/leases", map[string]any{
+				"device": "mac1", "resource": "echo", "holder": "queued", "wait_seconds": 60,
+			})
+			if _, err := io.WriteString(control, "pump\n"); err != nil {
+				t.Fatal(err)
+			}
+			if !lines.Scan() || lines.Text() != "still queued" {
+				t.Fatalf("queue must remain blocked: %q (%v)", lines.Text(), lines.Err())
+			}
 			crash()
+			if <-queuedDone == nil {
+				t.Fatal("queued request unexpectedly completed during the pause")
+			}
 			if releaseDone != nil && <-releaseDone == nil {
 				t.Fatal("HTTP release unexpectedly completed past the paused WS write")
 			}
@@ -302,6 +344,20 @@ func TestOccupancySurvivesDrainingWriteFailure(t *testing.T) {
 		t.Fatalf("expected lease update prior to failed draining write, got %+v", f)
 	}
 	node.expectSilence(t, "failed draining write must not dispatch reclaim")
+}
+
+func TestOccupancyUniqueConflictIsBusy(t *testing.T) {
+	h := startGateway(t)
+	node := dialFakeNode(t, h, "mac1", h.addDevice(t, "mac1"), map[string]string{"fs": "fs"})
+	a := h.createAgent(t, "mac1:fs")
+	b := h.createAgent(t, "mac1:fs")
+	request := map[string]any{"device": "mac1", "resource": "fs"}
+	handle := leaseIDFrom(t, acquireBody(t, h, a, request, http.StatusOK))
+	node.readFrame(t, "original fs grant")
+	if raw := acquireBody(t, h, b, request, http.StatusConflict); errCode(t, raw) != proto.BUSY {
+		t.Fatalf("same-name fs unique conflict must be BUSY: %s", raw)
+	}
+	assertOccupancy(t, h.g.db, leaseRawID(handle), "fs", true, true)
 }
 
 func TestOccupancyMigrationReopensLegacyPendingRows(t *testing.T) {

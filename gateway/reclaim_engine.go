@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"database/sql"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -125,6 +126,8 @@ func companionReclaimKey(resource, reclaimID string) string {
 	return "\x00companion:" + resource + ":" + reclaimID
 }
 
+func leaseReclaimKey(leaseID string) string { return "\x00lease:" + leaseID }
+
 func (g *Gateway) unregisterReclaimInFlightByID(device, reclaimID string) {
 	if reclaimID == "" {
 		return
@@ -187,7 +190,7 @@ func (g *Gateway) startReclaim(device, leaseID string) error {
 func (g *Gateway) prepareReclaimLocked(device, leaseID string, sess *wsSession) (proto.WSMessage, error) {
 	var order proto.WSMessage
 	flight := g.reclaimInFlight[device]
-	key := "\x00lease:" + leaseID
+	key := leaseReclaimKey(leaseID)
 	if flight[key] != "" {
 		return order, nil
 	}
@@ -382,6 +385,7 @@ func (g *Gateway) applyReclaimResult(msg proto.WSMessage) {
 				g.mu.Unlock()
 				return
 			}
+			advance = msg.LeaseID != "" && msg.Status == proto.ReclaimOK
 			proto.Log("-", msg.LeaseID, msg.Device, msg.Op+" done status="+msg.Status+" "+msg.Error)
 		}
 		g.mu.Unlock()
@@ -515,34 +519,58 @@ func (g *Gateway) dispatchClearWithOp(device string, targets []clearTarget, op s
 	if len(targets) == 0 {
 		return true
 	}
-	g.mu.Lock()
-	sess := g.conns[device]
-	g.mu.Unlock()
-	if sess == nil {
-		return false
-	}
-	dispatched := true
 	for _, group := range groupClearTargets(targets) {
+		g.mu.Lock()
+		sess := g.conns[device]
+		if sess == nil || g.reclaimInFlight[device][leaseReclaimKey(group.leaseID)] != "" {
+			g.mu.Unlock()
+			return false
+		}
 		leaseEnded := false
 		if group.leaseID != "" {
 			l, err := g.getLease(group.leaseID)
 			if err != nil {
-				// 租约行查不到：结束与否未经证实，按 false 处理（节点不删目录
-				// 的安全侧），留日志。删目录是危险动作，未知事实不能猜。
+				g.mu.Unlock()
 				proto.Log("-", group.leaseID, device, "clear lease lookup: "+err.Error())
-			} else {
-				leaseEnded = l.ReleasedAt != nil
+				return false
+			}
+			leaseEnded = l.ReleasedAt != nil || l.ReclaimPendingAt != nil
+		}
+		// 目标筛选与实际派发不在同一临界区。重新核对状态、归属和在飞
+		// 身份，不能覆盖期间登记的普通回收，也不能清理已再次授予的资源。
+		for _, resource := range group.resources {
+			if g.reclaimInFlight[device][resource] != "" {
+				g.mu.Unlock()
+				return false
+			}
+			var state string
+			err := g.db.QueryRow(`SELECT state FROM resource_states WHERE device = ? AND resource = ?`, device, resource).Scan(&state)
+			if err != nil || state != lease.StateDraining && (op != "clear" || state != lease.StateQuarantined) {
+				g.mu.Unlock()
+				if err != nil && err != sql.ErrNoRows {
+					proto.Log("-", group.leaseID, device, "clear state lookup: "+err.Error())
+				}
+				return false
+			}
+			owner, err := g.lastLeaseForResource(device, resource)
+			if err != nil || owner != group.leaseID {
+				g.mu.Unlock()
+				if err != nil {
+					proto.Log("-", group.leaseID, device, "clear last lease: "+err.Error())
+				}
+				return false
 			}
 		}
-		g.mu.Lock()
 		reclaimID, err := newReclaimID(sess)
 		if err != nil {
 			g.mu.Unlock()
 			proto.Log("-", group.leaseID, device, "clear id: "+err.Error())
-			dispatched = false
-			continue
+			return false
 		}
 		g.registerReclaimInFlightLocked(device, reclaimID, group.resources)
+		if group.leaseID != "" {
+			g.reclaimInFlight[device][leaseReclaimKey(group.leaseID)] = reclaimID
+		}
 		g.mu.Unlock()
 		msg := proto.WSMessage{
 			Type:       proto.WSReclaimClear,
@@ -559,10 +587,10 @@ func (g *Gateway) dispatchClearWithOp(device string, targets []clearTarget, op s
 			// 写失败即未送达：与 sess==nil 同语义报不可达，由调用方跳过并列出。
 			// 报 pending 等于宣称节点会回执，消息实际已静默丢弃，隔离资源
 			// 不再有恢复触发点。
-			dispatched = false
+			return false
 		}
 	}
-	return dispatched
+	return true
 }
 
 // clearTargetsForDevice 汇总设备上隔离与 draining 中的资源及各自最近持有的租约
@@ -607,37 +635,33 @@ func (g *Gateway) clearTargetsForDeviceFiltered(device string, keep func(resourc
 			inflight = append(inflight, s.Resource)
 			continue
 		}
-		t := clearTarget{resource: s.Resource}
 		lid, err := g.lastLeaseForResource(device, s.Resource)
 		if err != nil {
-			proto.Log("-", "-", device, "clear last lease: "+err.Error())
-		} else {
-			t.leaseID = lid
+			g.mu.Unlock()
+			return nil, nil, nil, false, err
 		}
-		targets = append(targets, t)
+		if lid != "" && g.reclaimInFlight[device][leaseReclaimKey(lid)] != "" {
+			inflight = append(inflight, s.Resource)
+			continue
+		}
+		targets = append(targets, clearTarget{resource: s.Resource, leaseID: lid})
 	}
 	available := dev.Status == proto.DeviceOnline || len(targets) > 0
 	g.mu.Unlock()
 	return targets, deferred, inflight, available, nil
 }
 
-// lastLeaseForResource 查设备上某资源最近一次被哪个租约持有（清理会话引用）。
-// 归属前提：调用方只对隔离（quarantined）与 draining 中的资源调用本函数，
-// 这两种状态的资源不能被新租约借走（互斥不放行），所以「最近持有者」就是
-// 待清理现场的所有者；不为此持久化第二份归属表。
+// lastLeaseForResource 优先认仍占用的唯一资源行，再查无主状态的历史归属。
+// 不用秒级 created_at 在当前占用与刚结束的历史租约之间猜归属。
 func (g *Gateway) lastLeaseForResource(device, resource string) (string, error) {
-	leases, err := g.queryLeases(`WHERE device = ? ORDER BY created_at DESC, id DESC`, device)
-	if err != nil {
-		return "", err
+	var id string
+	err := g.db.QueryRow(`SELECT r.lease_id FROM lease_resources r JOIN leases l ON l.id = r.lease_id
+		WHERE r.device = ? AND r.resource = ?
+		ORDER BY r.released_at IS NULL DESC, l.created_at DESC, l.id DESC LIMIT 1`, device, resource).Scan(&id)
+	if err == sql.ErrNoRows {
+		return "", nil // 从未被持有的无主状态只清理适配器，不碰租约目录。
 	}
-	for _, l := range leases {
-		for _, r := range l.Resources {
-			if r.Name == resource {
-				return l.ID, nil
-			}
-		}
-	}
-	return "", proto.NewError(proto.NOT_FOUND, "no lease held this resource")
+	return id, err
 }
 
 // revalidateDraining 在设备恢复 online，或 DesktopOnly 下浏览器与手机等独立

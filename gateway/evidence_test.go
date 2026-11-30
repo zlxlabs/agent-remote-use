@@ -161,6 +161,7 @@ func TestEvidenceExportIncludesReclaimStuckCalls(t *testing.T) {
 func TestEvidenceExportLegacyReclaimResultHasEmptyStuckCalls(t *testing.T) {
 	h := fileFixture(t)
 	const detail = "inflight: inflight calls did not return during reclaim"
+	markLeasePending(t, h.harness, h.leaseID, proto.ReclaimRelease)
 	h.g.registerReclaimInFlight("mac1", "rcl_legacy", []string{"echo"})
 	legacy := []byte(`{"type":"reclaim_result","op":"release","lease_id":"` + h.leaseID + `","device":"mac1","resources":["echo"],"resource_verdicts":[{"resource":"echo","clean":"unknown","failed_step":"inflight","ready":false,"reason":"inflight calls did not return during reclaim"}],"status":"quarantined","error":"inflight calls did not return during reclaim","reclaim_id":"rcl_legacy"}`)
 	var msg proto.WSMessage
@@ -189,6 +190,7 @@ func TestEvidenceExportLegacyReclaimResultHasEmptyStuckCalls(t *testing.T) {
 	if len(stuck) != 0 || string(record["reclaim_stuck_calls"]) != "[]" {
 		t.Fatalf("legacy reclaim_stuck_calls=%s, want []", record["reclaim_stuck_calls"])
 	}
+	assertOccupancy(t, h.g.db, h.leaseID, "echo", false, true)
 	h.g.applyReclaimHeal("mac1", proto.WSMessage{
 		Device: "mac1", LeaseID: h.leaseID, Resources: []string{"echo"}, OriginalReason: detail,
 	})
@@ -199,4 +201,5 @@ func TestEvidenceExportLegacyReclaimResultHasEmptyStuckCalls(t *testing.T) {
 	if remaining != 0 {
 		t.Fatalf("legacy inflight detail did not match existing self-heal path, resource state rows=%d", remaining)
 	}
+	assertOccupancy(t, h.g.db, h.leaseID, "echo", false, false)
 }

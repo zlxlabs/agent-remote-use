@@ -318,6 +318,9 @@ func TestReleaseResource(t *testing.T) {
 	if out.ReleasedAt != nil {
 		t.Fatal("partial release must not end lease")
 	}
+	if out.Resources[0].HolderReleasedAt == nil || out.Resources[0].ReleasedAt != nil {
+		t.Fatal("partial release must record holder relinquishment without releasing occupancy")
+	}
 	if _, _, err := ReleaseResource(base, out, "echo"); !proto.Is(err, proto.NOT_FOUND) {
 		t.Fatalf("unknown resource=%v", err)
 	}
@@ -358,10 +361,12 @@ func TestMarkReclaimPendingKeepsFirstReason(t *testing.T) {
 	if again.ReclaimReason != ReclaimOffline {
 		t.Fatalf("reason overwritten: %q", again.ReclaimReason)
 	}
-	// 待回收租约保留资源清单：互斥延续到清理完成。
-	got := ActiveResources(again)
-	if len(got) != 1 || got[0] != "desktop:agent-desktop" {
-		t.Fatalf("pending lease must keep occupancy, got %v", got)
+	// 放手后持有者不能使用，但原资源行仍未解除占用。
+	if got := ActiveResources(again); len(got) != 0 {
+		t.Fatalf("pending lease must not expose holder resources, got %v", got)
+	}
+	if len(again.Resources) != 1 || again.Resources[0].Name != "desktop:agent-desktop" || again.Resources[0].ReleasedAt != nil {
+		t.Fatalf("pending lease must keep occupancy, got %+v", again.Resources)
 	}
 }
 
