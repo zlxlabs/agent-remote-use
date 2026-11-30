@@ -41,7 +41,7 @@ func (p *posixProcStarter) terminate(ctx context.Context) error {
 	}
 	var terminateErr error
 	err = conn.Control(func(fd uintptr) {
-		terminateErr = terminatePidfdGroup(ctx, p.pid, int(fd), "")
+		terminateErr = terminatePidfdGroup(ctx, p.pid, int(fd), "", waitLeaderlessGroup)
 	})
 	return errors.Join(err, terminateErr)
 }
@@ -89,16 +89,23 @@ func openAndTerminateGroup(ctx context.Context, pid int, start string) error {
 		return fmt.Errorf("open group leader pidfd: %w", err)
 	}
 	defer unix.Close(fd)
-	return terminatePidfdGroup(ctx, pid, fd, start)
+	return terminatePidfdGroup(ctx, pid, fd, start, checkLeaderlessGroup)
 }
 
-func terminatePidfdGroup(ctx context.Context, pid, leader int, start string) error {
+func terminatePidfdGroup(ctx context.Context, pid, leader int, start string, leaderless func(context.Context, int) error) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	exited, err := pidfdExited(leader)
+	if err != nil {
+		return err
+	}
+	if exited {
+		return leaderless(ctx, pid)
+	}
 	identity, err := readProcStat(pid)
 	if os.IsNotExist(err) {
-		return checkLeaderlessGroup(ctx, pid)
+		return leaderless(ctx, pid)
 	}
 	if err != nil {
 		return err
@@ -121,12 +128,12 @@ func terminatePidfdGroup(ctx context.Context, pid, leader int, start string) err
 	// pidfd_open does NOT reserve the numeric PID after exit. Prove that the
 	// leader was still alive through the entire snapshot. From here onward
 	// send signals only through the captured handles, never through the PGID.
-	ready, err := unix.Poll([]unix.PollFd{{Fd: int32(leader), Events: unix.POLLIN}}, 0)
+	exited, err = pidfdExited(leader)
 	if err != nil {
 		return err
 	}
-	if ready != 0 {
-		return checkLeaderlessGroup(ctx, pid)
+	if exited {
+		return leaderless(ctx, pid)
 	}
 	for _, fd := range append([]int{leader}, fds...) {
 		if err := ctx.Err(); err != nil {
@@ -185,6 +192,21 @@ func snapshotGroup(ctx context.Context, pgid int) (fds []int, err error) {
 		}
 	}
 	return fds, nil
+}
+
+func pidfdExited(fd int) (bool, error) {
+	ready, err := unix.Poll([]unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}}, 0)
+	return ready != 0, err
+}
+
+// A tree we started may have a short-lived member still finishing after the
+// leader exits. Only observe the group within the existing deadline; its
+// numeric ID no longer authorizes a signal.
+func waitLeaderlessGroup(ctx context.Context, pgid int) error {
+	if err := waitProcessGroup(ctx, pgid); err != nil {
+		return fmt.Errorf("cannot confirm exit of process group %d without leader: %w", pgid, err)
+	}
+	return nil
 }
 
 func checkLeaderlessGroup(ctx context.Context, pgid int) error {
