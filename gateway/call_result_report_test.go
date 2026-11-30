@@ -2,10 +2,18 @@ package gateway
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/coder/websocket"
+	"github.com/zlxlabs/agent-remote-use/adapter/echo"
+	"github.com/zlxlabs/agent-remote-use/node"
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
 
@@ -79,31 +87,202 @@ func TestNodeReportOverwritesLostWithRealResult(t *testing.T) {
 		return c.Status
 	}
 
-	// LOST 行：节点重启批量定 LOST 之后，新会话上报的真实 FAILED 改回 FAILED。
-	insert("d_lost", proto.LOST)
-	h.g.applyCallResult(proto.WSMessage{DispatchID: "d_lost", CallID: "c_d_lost", Status: proto.CallFailed, Error: proto.INTERNAL + ": aborted by close_session"})
+	report := func(msg proto.WSMessage, wantUpdated bool) {
+		t.Helper()
+		if accepted, updated, err := h.g.persistCallResult("mac1", msg, false); err != nil || !accepted || updated != wantUpdated {
+			t.Fatalf("report %s accepted=%v updated=%v err=%v", msg.DispatchID, accepted, updated, err)
+		}
+	}
+
+	// 节点重启推断 LOST 的旧路径，收到从未落库的新鲜上报时仍可恢复。
+	insert("d_lost", proto.CallUnknown)
+	if err := h.g.markUnknownLost("mac1"); err != nil {
+		t.Fatal(err)
+	}
+	report(proto.WSMessage{DispatchID: "d_lost", CallID: "c_d_lost", Status: proto.CallFailed, Error: proto.INTERNAL + ": aborted by close_session"}, true)
 	if got := statusOf("d_lost"); got != proto.CallFailed {
 		t.Fatalf("fresh node report must overwrite LOST with the real result, got %s", got)
 	}
 
 	// 过期缓存上报不改已终态：LOST 保持 LOST（ResultExpired 通道）。
-	insert("d_kept", proto.LOST)
-	h.g.applyCallResult(proto.WSMessage{DispatchID: "d_kept", CallID: "c_d_kept", Status: proto.CallFailed, ResultExpired: true})
+	insert("d_kept", proto.CallUnknown)
+	report(proto.WSMessage{DispatchID: "d_kept", CallID: "c_d_kept", Status: proto.CallFailed, ResultExpired: true}, true)
+	report(proto.WSMessage{DispatchID: "d_kept", CallID: "c_d_kept", Status: proto.CallSucceeded}, false)
 	if got := statusOf("d_kept"); got != proto.LOST {
-		t.Fatalf("expired report must keep LOST, got %s", got)
+		t.Fatalf("confirmed expired result must keep LOST, got %s", got)
 	}
 
 	// 其他终态不被节点上报覆盖：FAILED(CANCELED) 保持。
 	insert("d_term", proto.CallFailed)
-	h.g.applyCallResult(proto.WSMessage{DispatchID: "d_term", CallID: "c_d_term", Status: proto.CallSucceeded})
+	report(proto.WSMessage{DispatchID: "d_term", CallID: "c_d_term", Status: proto.CallSucceeded}, false)
 	if got := statusOf("d_term"); got != proto.CallFailed {
 		t.Fatalf("terminal FAILED must not be overwritten by node report, got %s", got)
 	}
 
 	// RESULT_UNKNOWN（网关放弃等待）依旧会被新鲜上报恢复成真实结果。
 	insert("d_unk", proto.CallUnknown)
-	h.g.applyCallResult(proto.WSMessage{DispatchID: "d_unk", CallID: "c_d_unk", Status: proto.CallSucceeded, Result: []byte(`{"ok":true}`)})
+	report(proto.WSMessage{DispatchID: "d_unk", CallID: "c_d_unk", Status: proto.CallSucceeded, Result: []byte(`{"ok":true}`)}, true)
 	if got := statusOf("d_unk"); got != proto.CallSucceeded {
 		t.Fatalf("RESULT_UNKNOWN must recover from node report, got %s", got)
+	}
+}
+
+// 串起真实节点与网关：第一次丢结果，第二次提交失败，第三次丢确认，
+// 第四次重放同一 dispatch_id。中继只读写原始 WebSocket 帧。
+func TestResultReplayAcrossLostFrameAndAck(t *testing.T) {
+	h := startGateway(t)
+	token := h.addDevice(t, "mac1")
+	agent := h.createAgent(t, "mac1:echo")
+	const callID = "c_confirm"
+	if _, err := h.g.db.Exec(`CREATE TABLE result_commits (dispatch_id TEXT);
+		CREATE TRIGGER count_result_commits AFTER UPDATE OF status ON calls
+		WHEN NEW.call_id = 'c_confirm' AND NEW.status = 'SUCCEEDED'
+		BEGIN INSERT INTO result_commits VALUES (NEW.dispatch_id); END;
+		CREATE TRIGGER fail_result_commit BEFORE UPDATE OF status ON calls
+		WHEN NEW.call_id = 'c_confirm' AND NEW.status = 'SUCCEEDED'
+		BEGIN SELECT RAISE(ABORT, 'injected result commit failure'); END;`); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	t.Cleanup(cancel)
+	type event struct {
+		session int32
+		frame   proto.WSMessage
+	}
+	events := make(chan event, 6)
+	persist := make(chan struct{})
+	var sessions atomic.Int32
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		peer, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer peer.CloseNow()
+		upstream, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(h.url, "http")+r.URL.Path,
+			&websocket.DialOptions{HTTPHeader: http.Header{"Authorization": {r.Header.Get("Authorization")}}})
+		if err != nil {
+			return
+		}
+		defer upstream.CloseNow()
+		peer.SetReadLimit(proto.MaxWSMessage)
+		upstream.SetReadLimit(proto.MaxWSMessage)
+		attempt := sessions.Add(1)
+		pump := func(from, to *websocket.Conn, kind string, drop int32) {
+			defer from.CloseNow()
+			defer to.CloseNow()
+			for {
+				typ, raw, err := from.Read(ctx)
+				if err != nil {
+					return
+				}
+				var frame proto.WSMessage
+				if err := json.Unmarshal(raw, &frame); err != nil {
+					return
+				}
+				if frame.Type == kind {
+					select {
+					case events <- event{attempt, frame}:
+					case <-ctx.Done():
+						return
+					}
+					if attempt == drop {
+						return
+					}
+					if kind == "call_result" && attempt == 3 {
+						select {
+						case <-persist:
+						case <-ctx.Done():
+							return
+						}
+					}
+				}
+				if err := to.Write(ctx, typ, raw); err != nil {
+					return
+				}
+			}
+		}
+		downDone := make(chan struct{})
+		go func() {
+			defer close(downDone)
+			pump(upstream, peer, "call_result_ack", 3)
+		}()
+		pump(peer, upstream, "call_result", 1)
+		<-downDone
+	}))
+	t.Cleanup(proxy.Close)
+	invoker := &echo.Adapter{}
+	connected := make(chan struct{}, 1)
+	n, err := node.New(node.Config{GatewayURL: proxy.URL, Token: token, Device: "mac1", Connected: connected,
+		Adapters: map[string]node.Invoker{"echo": invoker}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- n.Run(ctx) }()
+	t.Cleanup(func() { cancel(); <-done })
+	select {
+	case <-connected:
+	case <-ctx.Done():
+		t.Fatal("node did not connect through relay")
+	}
+	leaseID := acquireEcho(t, h, agent)
+	body := callBody(callID, leaseID, "echo", "echo", json.RawMessage(`{"n":9}`))
+	body["wait"] = false
+	h.do(t, agent, "POST", "/v1/calls", body, http.StatusOK)
+
+	read := func(session int32, kind string) proto.WSMessage {
+		t.Helper()
+		select {
+		case got := <-events:
+			if got.session != session || got.frame.Type != kind || got.frame.DispatchID == "" {
+				t.Fatalf("want %s on session %d, got %+v", kind, session, got)
+			}
+			return got.frame
+		case <-ctx.Done():
+			t.Fatalf("missing %s on session %d", kind, session)
+			return proto.WSMessage{}
+		}
+	}
+	first := read(1, "call_result")
+	const result = `{"tool":"echo","params":{"n":9}}`
+	if first.CallID != callID || first.Status != proto.CallSucceeded || string(first.Result) != result {
+		t.Fatalf("unexpected original result: %+v", first)
+	}
+	assertResult := func(wantStatus, wantResult string, wantCommits int) {
+		t.Helper()
+		raw := h.do(t, agent, "GET", "/v1/calls/"+callID, nil, http.StatusOK)
+		var got callResponse
+		if err := json.Unmarshal(raw, &got); err != nil || got.Status != wantStatus || string(got.Result) != wantResult {
+			t.Fatalf("want %s result %q, got %s (%v)", wantStatus, wantResult, raw, err)
+		}
+		var commits int
+		if err := h.g.db.QueryRow(`SELECT COUNT(*) FROM result_commits WHERE dispatch_id = ?`, first.DispatchID).Scan(&commits); err != nil || commits != wantCommits {
+			t.Fatalf("want %d terminal writes, got %d (%v)", wantCommits, commits, err)
+		}
+	}
+	for _, attempt := range []int32{2, 3, 4} {
+		replayed := read(attempt, "call_result")
+		if replayed.DispatchID != first.DispatchID || replayed.CallID != callID || replayed.Status != first.Status || string(replayed.Result) != result || replayed.ResultExpired {
+			t.Fatalf("replay changed the dispatch or result: %+v", replayed)
+		}
+		if attempt == 2 {
+			continue // commit failure must close the connection without an ACK
+		}
+		if attempt == 3 {
+			assertResult(proto.CallRunning, "", 0)
+			if _, err := h.g.db.Exec(`DROP TRIGGER fail_result_commit`); err != nil {
+				t.Fatal(err)
+			}
+			close(persist)
+		}
+		ack := read(attempt, "call_result_ack")
+		if ack.DispatchID != first.DispatchID || len(ack.Result) != 0 || ack.Status != "" {
+			t.Fatalf("unexpected result acknowledgment: %+v", ack)
+		}
+		assertResult(proto.CallSucceeded, result, 1)
+	}
+	if got := invoker.Invokes.Load(); got != 1 {
+		t.Fatalf("tool was invoked %d times, want once", got)
 	}
 }

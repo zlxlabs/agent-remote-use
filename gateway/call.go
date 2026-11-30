@@ -217,16 +217,14 @@ func (g *Gateway) dispatchCall(ctx context.Context, id *identity, waitResult boo
 	}
 	if !waitResult {
 		if err := sess.write(msg); err != nil {
-			_ = g.updateCall(id.tokenID, callID, proto.CallUnknown, "", proto.CallUnknown)
-			return &callResponse{CallID: callID, Status: proto.CallUnknown, Error: proto.CallUnknown}, nil
+			return g.markCallUnknown(id.tokenID, callID)
 		}
 		return &callResponse{CallID: callID, Status: proto.CallRunning}, nil
 	}
 	ch := sess.watch(dispatchID)
+	defer sess.unwatch(dispatchID)
 	if err := sess.write(msg); err != nil {
-		sess.unwatch(dispatchID)
-		_ = g.updateCall(id.tokenID, callID, proto.CallUnknown, "", proto.CallUnknown)
-		return &callResponse{CallID: callID, Status: proto.CallUnknown, Error: proto.CallUnknown}, nil
+		return g.abandonCall(sess, dispatchID, id.tokenID, callID, ch)
 	}
 	timeout, err := g.callTimeoutFor(renewed.Device, resource, tool)
 	if err != nil {
@@ -244,59 +242,38 @@ func (g *Gateway) dispatchCall(ctx context.Context, id *identity, waitResult boo
 	}
 }
 
-// abandonCall 放弃等待：先非阻塞再读一次通道（结果可能已到达，deliver 与
-// 放弃存在竞态），拿到则按真实结果落库；否则标 RESULT_UNKNOWN——它不是
-// 终态，节点重连上报后由 applyCallResult 恢复成真实结果。行已被 cancel
-// 落成 FAILED(CANCELED) 时条件落库不覆盖，响应返回已取消。
+// abandonCall 放弃等待时先摘除等待者并读一次已提交的结果（保留内联
+// PARTIAL）；即使 WS 持久化与放弃竞争，markCallUnknown 也不覆盖终态。
 func (g *Gateway) abandonCall(sess *wsSession, dispatchID, tokenID, callID string, ch chan proto.WSMessage) (*callResponse, error) {
 	sess.unwatch(dispatchID)
 	select {
 	case result := <-ch:
 		return g.finishCall(tokenID, callID, result)
 	default:
+		return g.markCallUnknown(tokenID, callID)
 	}
-	updated, err := g.updateCallUnlessCanceled(tokenID, callID, proto.CallUnknown, "", proto.CallUnknown)
-	if err != nil {
-		return nil, err
-	}
-	if !updated {
-		return &callResponse{CallID: callID, Status: proto.CallFailed, Error: "CANCELED"}, nil
-	}
-	return &callResponse{CallID: callID, Status: proto.CallUnknown, Error: proto.CallUnknown}, nil
 }
 
-// finishCall 落库结果并经唯一投影返回首次响应。PARTIAL 且结果超过落库阈值时
-// 不把大结果写进 SQLite（超过 64 KiB 的结果不落库，PR #8 data_loss 收口）：
-// inline 把原始结果原样带给等待中的调用方，calls 行只留 PARTIAL 和原因，
-// aru call result 据此明确告知结果未保留。
-func (g *Gateway) finishCall(tokenID, callID string, result proto.WSMessage) (*callResponse, error) {
-	status := result.Status
-	if status == "" {
-		status = proto.CallSucceeded
-	}
-	errText := result.Error
-	var resultBytes string
-	if len(result.Result) > 0 {
-		resultBytes = string(result.Result)
-	}
-	storedResult := resultBytes
-	inline := json.RawMessage(nil)
-	if status == proto.PARTIAL && len(result.Result) > proto.ResultFileThreshold {
-		storedResult = ""
-		inline = result.Result
-	}
-	updated, err := g.updateCallUnlessCanceled(tokenID, callID, status, storedResult, errText)
-	if err != nil {
+func (g *Gateway) markCallUnknown(tokenID, callID string) (*callResponse, error) {
+	if _, err := g.db.Exec(`UPDATE calls SET status = ?, result = NULL, error = ? WHERE token_id = ? AND call_id = ? AND status = ?`,
+		proto.CallUnknown, proto.CallUnknown, tokenID, callID, proto.CallRunning); err != nil {
 		return nil, err
 	}
-	if !updated {
-		// 行已被 cancel 落成 FAILED(CANCELED)：迟到结果不覆盖，响应如实
-		// 返回已取消（cancel 竞态：节点回的结果先于唤醒到达）。
-		return &callResponse{CallID: callID, Status: proto.CallFailed, Error: "CANCELED"}, nil
-	}
+	return g.finishCall(tokenID, callID, proto.WSMessage{})
+}
+
+// finishCall 只投影已提交的行；只有首次接受的 PARTIAL 才能带内联大结果。
+func (g *Gateway) finishCall(tokenID, callID string, result proto.WSMessage) (*callResponse, error) {
 	row, err := g.getCall(tokenID, callID)
 	if err != nil {
 		return nil, err
+	}
+	if row == nil {
+		return nil, proto.NewError(proto.NO_MATCH, "call not found")
+	}
+	var inline json.RawMessage
+	if row.Status == proto.PARTIAL && result.Status == proto.PARTIAL && len(result.Result) > proto.ResultFileThreshold {
+		inline = result.Result
 	}
 	return g.projectCallResponse(row, inline)
 }

@@ -47,8 +47,8 @@ type Config struct {
 	// Decls 是节点已挂载适配器的纯声明数据，回收中止分支据此判断动作。
 	Decls []proto.AdapterDecl
 	// DrainTimeout 回收等待在途调用的上限（生产 30 秒）；AbortGrace 是
-	// close_session 后的追加等待（生产 5 秒）；ResultCacheTTL 是断连结果
-	// 缓存寿命（生产 5 分钟）。零值取生产默认，测试可注入。
+	// close_session 后的追加等待（生产 5 秒）；ResultCacheTTL 是待发结果
+	// 的寿命（生产 5 分钟）。零值取生产默认，测试可注入。
 	DrainTimeout   time.Duration
 	AbortGrace     time.Duration
 	ResultCacheTTL time.Duration
@@ -91,9 +91,10 @@ type Node struct {
 	adapterEventNotify chan struct{}
 	adapterPending     []proto.WSMessage
 
-	// results 缓存断连期间写不回网关的调用结果，重连后上报。
-	resultsMu sync.Mutex
-	results   map[string]*cachedResult
+	// resultPending 跨会话保留，只有网关确认可以移除结果。
+	resultsMu     sync.Mutex
+	resultPending []*cachedResult
+	resultNotify  chan struct{}
 
 	permissionGuideMu           sync.Mutex
 	permissionGuideProgress     permissionGuideProgress
@@ -139,7 +140,7 @@ func New(cfg Config) (*Node, error) {
 		inflight:           make(map[string]*inflightCall),
 		reclaiming:         make(map[string]bool),
 		pendingCalls:       make(map[string]pendingCall),
-		results:            make(map[string]*cachedResult),
+		resultNotify:       make(chan struct{}, 1),
 		httpClient:         httpClient,
 		fetchTimeout:       proto.FileFetchTimeout,
 		fetchBuf:           32 << 10,
@@ -255,16 +256,15 @@ func (n *Node) session(ctx context.Context) error {
 	}
 	switch reply.Type {
 	case "hello_ok":
+		if reply.ProtocolVersion != n.version {
+			return proto.NewError(proto.VERSION_MISMATCH, "gateway hello_ok protocol version differs from node")
+		}
 		n.permissionGuideRequestOnce.Do(func() { n.permissionGuideStartRequest(ctx) })
 		n.resetLeases()
 		write := func(msg proto.WSMessage) error {
 			writeMu.Lock()
 			defer writeMu.Unlock()
 			return writeWS(conn, msg)
-		}
-		if err := n.reportCachedResults(write); err != nil {
-			proto.Log("-", "-", n.cfg.Device, "cached results report: "+err.Error())
-			return err
 		}
 		if n.cfg.Connected != nil {
 			select {
@@ -282,7 +282,14 @@ func (n *Node) session(ctx context.Context) error {
 }
 
 func (n *Node) serve(ctx context.Context, conn *websocket.Conn, write func(proto.WSMessage) error) error {
-	sessionCtx, cancelSession := context.WithCancel(ctx)
+	sessionCtx, cancelSession := context.WithCancelCause(ctx)
+	resultsDone := make(chan struct{})
+	go func() {
+		defer close(resultsDone)
+		if err := n.writeResults(sessionCtx, write); err != nil {
+			cancelSession(err)
+		}
+	}()
 	eventsDone := make(chan struct{})
 	go func() {
 		defer close(eventsDone)
@@ -294,7 +301,10 @@ func (n *Node) serve(ctx context.Context, conn *websocket.Conn, write func(proto
 		n.statusLoop(sessionCtx, write)
 	}()
 	defer func() {
-		cancelSession()
+		cancelSession(nil)
+		// 读循环退出后关闭连接，解除可能仍在进行的写，再交出发送权。
+		_ = conn.CloseNow()
+		<-resultsDone
 		<-eventsDone
 		<-statusDone
 		n.opsMu.Lock()
@@ -304,6 +314,9 @@ func (n *Node) serve(ctx context.Context, conn *websocket.Conn, write func(proto
 	for {
 		var msg proto.WSMessage
 		if err := readWS(sessionCtx, conn, &msg); err != nil {
+			if cause := context.Cause(sessionCtx); cause != nil {
+				return cause
+			}
 			return err
 		}
 		switch msg.Type {
@@ -314,12 +327,10 @@ func (n *Node) serve(ctx context.Context, conn *websocket.Conn, write func(proto
 				return err
 			}
 			go func(msg proto.WSMessage) {
-				res := n.handleCall(msg)
-				if err := write(res); err != nil {
-					proto.Log(msg.CallID, msg.LeaseID, n.cfg.Device, "call_result write: "+err.Error())
-					n.cacheResult(res)
-				}
+				n.cacheResult(n.handleCall(msg))
 			}(msg)
+		case proto.WSCallResultAck:
+			n.ackCallResult(msg.DispatchID)
 		case proto.WSCallCancel:
 			if err := n.handleCallCancel(msg); err != nil {
 				return err
@@ -330,59 +341,6 @@ func (n *Node) serve(ctx context.Context, conn *websocket.Conn, write func(proto
 			go n.runClear(msg, write)
 		}
 	}
-}
-
-// cachedResultTTL 是断连结果缓存的寿命（生产 5 分钟，设计：节点缓存只用于断连期间）。
-func (n *Node) cachedResultTTL() time.Duration {
-	if n.cfg.ResultCacheTTL > 0 {
-		return n.cfg.ResultCacheTTL
-	}
-	return 5 * time.Minute
-}
-
-// cachedResult 是断连期间暂存的调用结果，带缓存时刻供过期判定。
-type cachedResult struct {
-	msg proto.WSMessage
-	at  time.Time
-}
-
-func (n *Node) cacheResult(msg proto.WSMessage) {
-	n.resultsMu.Lock()
-	n.results[msg.DispatchID] = &cachedResult{msg: msg, at: n.now()}
-	n.resultsMu.Unlock()
-}
-
-// reportCachedResults 在 hello_ok 后上报断连期间缓存的结果；已过缓存寿命的
-// 带上 ResultExpired，让网关把 RESULT_UNKNOWN 定为终态 LOST。
-func (n *Node) reportCachedResults(write func(proto.WSMessage) error) error {
-	n.resultsMu.Lock()
-	type entry struct {
-		key string
-		msg proto.WSMessage
-	}
-	pending := make([]entry, 0, len(n.results))
-	now := n.now()
-	for k, c := range n.results {
-		msg := c.msg
-		if now.Sub(c.at) > n.cachedResultTTL() {
-			msg.ResultExpired = true
-		}
-		pending = append(pending, entry{key: k, msg: msg})
-		delete(n.results, k)
-	}
-	n.resultsMu.Unlock()
-	for _, e := range pending {
-		if err := write(e.msg); err != nil {
-			// 写失败：未送达的条目放回缓存，等下次重连再报。
-			n.resultsMu.Lock()
-			if _, exists := n.results[e.key]; !exists {
-				n.results[e.key] = &cachedResult{msg: e.msg, at: now}
-			}
-			n.resultsMu.Unlock()
-			return err
-		}
-	}
-	return nil
 }
 
 func (n *Node) handleCall(msg proto.WSMessage) proto.WSMessage {
@@ -445,8 +403,15 @@ func (n *Node) handleCall(msg proto.WSMessage) proto.WSMessage {
 				Error:      "PARTIAL: result not retained (" + code + ")",
 			}
 			if len(result) <= proto.MaxWSMessage {
-				msg.Result = result
-				msg.Error = "PARTIAL: result not retained (" + code + "); inline attached"
+				inline := msg
+				inline.Result = result
+				inline.Error += "; inline attached"
+				// 给重连时可能增加的过期标记也留足空间。
+				inline.ResultExpired = true
+				if frame, err := json.Marshal(inline); err == nil && len(frame) <= proto.MaxWSMessage {
+					inline.ResultExpired = false
+					return inline
+				}
 			}
 			return msg
 		}
