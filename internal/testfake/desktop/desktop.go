@@ -36,7 +36,8 @@ func Main() {
 
 	switch os.Getenv("ARU_FAKE_MODE") {
 	case "perm":
-		_, _ = os.Stdout.WriteString(`{"ok":false,"error":"PERM_DENIED"}`)
+		// 回放 adapter/desktop/testdata/surface_read_retry_safe.json 的真实上游 stdout。
+		_, _ = os.Stdout.WriteString(`{"command":"list-windows","error":{"code":"PERM_DENIED","details":{"attribute":"AXFrontmost","ax_error":-25211,"kind":"surface_read"},"disposition":{"delivery":"not_delivered","retry":"safe"},"message":"Accessibility surface read failed for AXFrontmost","suggestion":"Retry after the application finishes updating its accessibility surfaces"},"ok":false,"version":"2.5"}` + "\n")
 		os.Exit(1)
 	case "offscreen":
 		_, _ = os.Stdout.WriteString(`{"ok":false,"code":"ACTION_FAILED","reason":"offscreen"}`)

@@ -559,14 +559,21 @@ func TestHealthFailureClassification(t *testing.T) {
 func TestHealthPermissionMissing(t *testing.T) {
 	bin := buildFake(t)
 	t.Setenv("ARU_FAKE_MODE", "perm")
-	a := New(Config{Bin: bin})
-	err := a.Health()
-	if !proto.Is(err, proto.PERMISSION_MISSING) {
-		t.Fatalf("err=%v", err)
+	out, err := exec.Command(bin, "list-windows").Output()
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.ExitCode() != 1 {
+		t.Fatalf("permission replay exit = %v, want exit status 1", err)
 	}
-	// 上游原文必须保留在错误消息里，不能吞成一句 failed
-	if !strings.Contains(err.Error(), "PERM_DENIED") {
-		t.Fatalf("upstream output lost: %v", err)
+	want, err := os.ReadFile("testdata/surface_read_retry_safe.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(out, want) {
+		t.Fatalf("permission replay stdout does not match recorded upstream: %q", out)
+	}
+	err = New(Config{Bin: bin}).Health()
+	if !proto.Is(err, proto.PERMISSION_MISSING) || !strings.Contains(err.Error(), "authorization does not match") {
+		t.Fatalf("Health error = %v, want PERMISSION_MISSING with the structured -25211 diagnosis", err)
 	}
 }
 
@@ -708,14 +715,24 @@ func TestScreenshotPathInLeaseDir(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := a.Invoke("screenshot", bound); err != nil {
-		t.Fatal(err)
-	}
-	got := readArgv(t, filepath.Join(filepath.Dir(bin), "argv.bin"))
 	leasedir := filepath.Join(data, "leases", lease)
-	want := filepath.Join(leasedir, "screenshot.png")
-	if !containsStr(got, want) {
-		t.Fatalf("argv=%q want path %q", got, want)
+	var first string
+	for i := 0; i < 2; i++ {
+		if _, err := a.Invoke("screenshot", bound); err != nil {
+			t.Fatal(err)
+		}
+		got := readArgv(t, filepath.Join(filepath.Dir(bin), "argv.bin"))
+		if len(got) < 4 || got[0] != "screenshot" || !containsPair(got, "--window-id", "1") {
+			t.Fatalf("call %d: unexpected screenshot argv %q", i+1, got)
+		}
+		out := got[len(got)-1]
+		if filepath.Dir(out) != leasedir || filepath.Ext(out) != ".png" {
+			t.Fatalf("call %d: argv=%q, want final PNG path in %q", i+1, got, leasedir)
+		}
+		if out == first {
+			t.Fatalf("same-lease screenshots share output path %q", out)
+		}
+		first = out
 	}
 	st, err := os.Stat(leasedir)
 	if err != nil || !st.IsDir() {
