@@ -11,10 +11,10 @@ import (
 	"github.com/zlxlabs/agent-remote-use/node"
 )
 
-// node.lock 与令牌封存准入（#303）。同一文件两个独立区间：节点持字节 0
-// 至进程 rundown（不显式 release）；join/leave 持字节 1 覆盖整段管理操作，
-// 冲突立即 node-lifecycle-busy。锁实现（LockFileEx）在平台专属文件；本文件
-// 承载跨平台可测的判定与 CLI 可注入边界。
+// node.lock 的两个独立区间：Windows 节点持字节 0 至进程 rundown（不显式
+// release）；Windows、Linux 和 macOS 的 join/leave 持字节 1 覆盖整段管理操作，
+// 冲突立即 node-lifecycle-busy。
+// 平台专属文件提供真实锁；本文件承载 CLI 可注入的调用边界。
 
 const (
 	nodeLockOffsetNode      uint32 = 0
@@ -28,8 +28,8 @@ var errLifecycleBusy = errors.New("node-lifecycle-busy: another join or leave is
 // 生产默认仅 Windows；Linux 测试置 true 并注入 holdNodeAdmissionLock。
 var nodeLockAdmissionEnabled = runtime.GOOS == "windows"
 
-// acquireLifecycleLock 立即取得字节 1。非 Windows 默认 no-op；Windows 由
-// init 换成 LockFileEx。测试替换本变量断言 CLI 调用边界。
+// acquireLifecycleLock 立即取得字节 1。Windows、Linux 和 macOS 由 init
+// 安装平台实现，其余平台 no-op。测试替换本变量断言 CLI 调用边界。
 var acquireLifecycleLock = acquireLifecycleLockNoop
 
 // holdNodeAdmissionLock 取得字节 0 并保持到进程退出，不返回 release。
