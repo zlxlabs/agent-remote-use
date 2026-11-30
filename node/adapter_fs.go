@@ -10,7 +10,6 @@ import (
 )
 
 func init() {
-	registerAdapter(lease.ResourceFS, func(dir string) Invoker { return &fs.Adapter{} })
 	registerAdapterAttacher(lease.ResourceFS, attachFS)
 	registerCallAdapter(lease.ResourceFS, fsCallAdapter{})
 }
