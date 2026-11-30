@@ -5,6 +5,8 @@ import (
 	"net/http"
 	"sync"
 	"time"
+
+	"github.com/zlxlabs/agent-remote-use/proto"
 )
 
 // /v1/pair/* 全局限速：每网关、每 IP、固定窗口。窗口与上限是包级常量，
@@ -50,8 +52,13 @@ func (l *pairRateLimiter) allow(now time.Time, ip string) bool {
 	return true
 }
 
-func (g *Gateway) pairRateAllow(r *http.Request) bool {
-	return limiterFor(g).allow(g.clock.Now(), pairClientIP(r))
+func (g *Gateway) pairRateAllow(w http.ResponseWriter, r *http.Request) bool {
+	if limiterFor(g).allow(g.clock.Now(), pairClientIP(r)) {
+		return true
+	}
+	proto.Log("-", "-", "-", "pairing_rate_limited path="+r.URL.Path)
+	writeJSON(w, http.StatusTooManyRequests, proto.NewError(proto.PAIRING_RATE_LIMITED, "pairing rate limit exceeded; run join again later"))
+	return false
 }
 
 func pairClientIP(r *http.Request) string {
