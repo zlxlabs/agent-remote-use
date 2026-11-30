@@ -117,7 +117,9 @@ func (g *Gateway) sweepExpiredNow() {
 			g.pushLeaseTo(p.sess, p.l, "release")
 		}
 		// 过期回收：节点完成序列后经 reclaim_result 恢复或隔离。
-		g.startReclaim(p.l, proto.ReclaimExpired, nil)
+		if err := g.startReclaim(p.l.Device, p.l.ID); err != nil {
+			proto.Log("-", p.l.ID, p.l.Device, "expired reclaim dispatch: "+err.Error())
+		}
 	}
 	if len(marked) > 0 {
 		for _, l := range marked {

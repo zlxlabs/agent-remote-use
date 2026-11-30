@@ -26,13 +26,12 @@ func TestAcquireExecRequiresDesktop(t *testing.T) {
 	if got := errCode(t, execOnly); got != "" {
 		t.Fatalf("exec-only acquire err=%s body=%s", got, execOnly)
 	}
-	// 释放 exec-only 后（回收完成）混租仍可批：exec 单独与混租两条路径都通。
-	h.do(t, a, "POST", "/v1/leases/release", map[string]string{
-		"lease_id": leaseIDFrom(t, execOnly),
-	}, http.StatusOK)
-	if err := h.g.setResourceState("mac1", "exec", lease.StateAvailable); err != nil {
-		t.Fatal(err)
-	}
+	// 完成真实归还状态机后，exec-only 与混租两条授予路径都仍可用。
+	leaseID := leaseIDFrom(t, execOnly)
+	h.do(t, a, "POST", "/v1/leases/release", map[string]string{"lease_id": leaseID}, http.StatusOK)
+	seedReclaimID(t, h, "mac1", "rcl_exec", "exec")
+	h.g.applyReclaimResult(proto.WSMessage{Type: proto.WSReclaimResult, Device: "mac1", LeaseID: leaseRawID(leaseID),
+		ReclaimID: "rcl_exec", Op: proto.ReclaimRelease, Status: proto.ReclaimOK})
 	h.do(t, a, "POST", "/v1/leases", map[string]any{
 		"holder": "t", "device": "mac1", "resources": []string{"exec", "desktop:agent-desktop"},
 	}, http.StatusOK)
@@ -55,10 +54,7 @@ func TestHolderClearQuarantineRestart(t *testing.T) {
 		t.Fatalf("frame=%+v want lease_update", grant)
 	}
 	rawID := leaseRawID(handle)
-	if _, err := h.g.db.Exec(`UPDATE leases SET released_at = ?, reclaim_pending_at = ?, reclaim_reason = ? WHERE id = ?`,
-		h.g.clock.Now().Unix(), h.g.clock.Now().Unix(), proto.ReclaimRestart, rawID); err != nil {
-		t.Fatal(err)
-	}
+	markLeasePending(t, h, rawID, proto.ReclaimRestart)
 	if err := h.g.writeQuarantined("mac1", "desktop:agent-desktop", proto.ReclaimRestart, rawID, "", false); err != nil {
 		t.Fatal(err)
 	}
@@ -119,10 +115,7 @@ func TestHolderClearQuarantineHandleChecks(t *testing.T) {
 		idA.tokenID, h.g.clock.Now().Unix(), h.g.clock.Now().Unix()+300, hashToken("secret-2")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := h.g.db.Exec(`UPDATE leases SET released_at = ?, reclaim_pending_at = ?, reclaim_reason = ? WHERE id = ?`,
-		h.g.clock.Now().Unix(), h.g.clock.Now().Unix(), proto.ReclaimRestart, rawID); err != nil {
-		t.Fatal(err)
-	}
+	markLeasePending(t, h, rawID, proto.ReclaimRestart)
 	if err := h.g.writeQuarantined("mac1", "desktop:agent-desktop", proto.ReclaimRestart, rawID, "", false); err != nil {
 		t.Fatal(err)
 	}
@@ -163,10 +156,7 @@ func TestHolderClearQuarantineRevokedNeedsAdmin(t *testing.T) {
 	}, http.StatusOK))
 	node.readFrame(t, "grant")
 	rawID := leaseRawID(handle)
-	if _, err := h.g.db.Exec(`UPDATE leases SET released_at = ?, reclaim_pending_at = ?, reclaim_reason = ? WHERE id = ?`,
-		h.g.clock.Now().Unix(), h.g.clock.Now().Unix(), proto.ReclaimRevoke, rawID); err != nil {
-		t.Fatal(err)
-	}
+	markLeasePending(t, h, rawID, proto.ReclaimRevoke)
 	if err := h.g.writeQuarantined("mac1", "desktop:agent-desktop", proto.ReclaimRevoke, rawID, "", false); err != nil {
 		t.Fatal(err)
 	}
@@ -199,10 +189,7 @@ func TestHolderClearQuarantineScopesTargetsToLease(t *testing.T) {
 	}, http.StatusOK))
 	node.readFrame(t, "grant")
 	rawID := leaseRawID(handle)
-	if _, err := h.g.db.Exec(`UPDATE leases SET released_at = ?, reclaim_pending_at = ?, reclaim_reason = ? WHERE id = ?`,
-		h.g.clock.Now().Unix(), h.g.clock.Now().Unix(), proto.ReclaimRestart, rawID); err != nil {
-		t.Fatal(err)
-	}
+	markLeasePending(t, h, rawID, proto.ReclaimRestart)
 	if err := h.g.writeQuarantined("mac1", "desktop:agent-desktop", proto.ReclaimRestart, rawID, "", false); err != nil {
 		t.Fatal(err)
 	}

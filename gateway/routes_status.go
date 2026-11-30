@@ -30,6 +30,7 @@ type statusHolding struct {
 	HolderTokenID string
 	HolderUser    string
 	HolderLabel   string
+	Draining      bool
 }
 
 func handleStatus(g *Gateway, id *identity, w http.ResponseWriter, _ *http.Request) {
@@ -84,6 +85,9 @@ func handleStatus(g *Gateway, id *identity, w http.ResponseWriter, _ *http.Reque
 			"lease_id":     h.LeaseID,
 			"expires_at":   h.ExpiresAt,
 			"holder_label": h.HolderLabel,
+		}
+		if h.Draining && !lease.IsCompanion(h.Resource) {
+			row["state"] = lease.StateDraining
 		}
 		if isAdmin {
 			row["holder_user"] = h.HolderUser
@@ -210,11 +214,11 @@ func (g *Gateway) quarantineHolderLabels(states []resourceStateRow) (map[string]
 }
 
 func (g *Gateway) loadStatusHoldings() ([]statusHolding, error) {
-	rows, err := g.db.Query(`SELECT l.id, l.device, r.resource, l.expires_at, l.holder_token_id, IFNULL(t.user_id, ''), IFNULL(l.holder_label, '')
+	rows, err := g.db.Query(`SELECT l.id, l.device, r.resource, l.expires_at, l.holder_token_id, IFNULL(t.user_id, ''), IFNULL(l.holder_label, ''), r.holder_released_at IS NOT NULL
 		FROM leases l
 		JOIN lease_resources r ON r.lease_id = l.id
 		LEFT JOIN tokens t ON t.id = l.holder_token_id
-		WHERE (l.released_at IS NULL OR l.reclaim_pending_at IS NOT NULL) AND r.released_at IS NULL
+		WHERE r.released_at IS NULL
 		ORDER BY l.device, r.resource`)
 	if err != nil {
 		return nil, err
@@ -223,7 +227,7 @@ func (g *Gateway) loadStatusHoldings() ([]statusHolding, error) {
 	var out []statusHolding
 	for rows.Next() {
 		var h statusHolding
-		if err := rows.Scan(&h.LeaseID, &h.Device, &h.Resource, &h.ExpiresAt, &h.HolderTokenID, &h.HolderUser, &h.HolderLabel); err != nil {
+		if err := rows.Scan(&h.LeaseID, &h.Device, &h.Resource, &h.ExpiresAt, &h.HolderTokenID, &h.HolderUser, &h.HolderLabel, &h.Draining); err != nil {
 			return nil, err
 		}
 		out = append(out, h)

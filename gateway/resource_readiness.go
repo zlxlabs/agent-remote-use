@@ -137,95 +137,84 @@ func (g *Gateway) applyResourceReadiness(device, bootID string, items []proto.Re
 	return nil
 }
 
-func (g *Gateway) applyReclaimResourceStates(msg proto.WSMessage, resources []string, failed map[string]struct{}) {
-	if len(msg.ResourceVerdicts) > 0 {
-		g.applyVerdictList(msg, resources)
-		return
-	}
-	g.applyLegacyFailedList(msg, resources, failed)
-}
-
-func (g *Gateway) applyLegacyFailedList(msg proto.WSMessage, resources []string, failed map[string]struct{}) {
-	onlyIfDraining := msg.Op == proto.ReclaimRevalidate && msg.Status == proto.ReclaimQuarantine
-	forceDesk := msg.Op == proto.ReclaimRestart || msg.Op == proto.ReclaimRevoke
+func (g *Gateway) applyReclaimResourceStates(msg proto.WSMessage, resources []string, failed map[string]struct{}) error {
 	switch msg.Status {
-	case proto.ReclaimDraining:
-		for _, r := range msg.FailedResources {
-			_ = g.writeQuarantined(msg.Device, r, quarantineReclaimFailed, msg.LeaseID, msg.Error, false)
-		}
-	case proto.ReclaimQuarantine:
-		for _, r := range resources {
-			_ = g.writeQuarantined(msg.Device, r, quarantineReclaimFailed, msg.LeaseID, msg.Error, onlyIfDraining)
-		}
-	case proto.ReclaimOK:
-		for _, r := range resources {
-			if _, ok := failed[r]; ok {
-				proto.Log("-", msg.LeaseID, msg.Device, "reclaim failed resource="+r+" error="+msg.Error)
-				_ = g.writeQuarantined(msg.Device, r, quarantineReclaimFailed, msg.LeaseID, msg.Error, false)
-				continue
-			}
-			if forceDesk && lease.IsDesktop(r) {
-				_ = g.writeQuarantined(msg.Device, r, msg.Op, msg.LeaseID, "", false)
-				continue
-			}
-			g.restoreAfterReclaim(msg, r)
-		}
+	case proto.ReclaimOK, proto.ReclaimQuarantine, proto.ReclaimDraining:
+	default:
+		return proto.NewError(proto.BAD_REQUEST, "unknown reclaim status "+msg.Status)
 	}
-}
-
-func (g *Gateway) applyVerdictList(msg proto.WSMessage, resources []string) {
 	by := make(map[string]proto.ResourceVerdict, len(msg.ResourceVerdicts))
 	for _, v := range msg.ResourceVerdicts {
 		by[v.Resource] = v
 	}
-	onlyIfDraining := msg.Op == proto.ReclaimRevalidate && msg.Status == proto.ReclaimQuarantine
-	forceDesk := msg.Op == proto.ReclaimRestart || msg.Op == proto.ReclaimRevoke
 	for _, r := range resources {
-		v, ok := by[r]
-		if !ok {
-			continue
+		clean, err := g.applyReclaimResourceState(msg, r, by, failed)
+		if err != nil {
+			return err
 		}
-		if !g.noteReadinessSeq(msg.Device, msg.BootID, r, v.Seq) {
-			proto.Log("-", msg.LeaseID, msg.Device, "stale reclaim_verdict discarded resource="+r)
-			continue
-		}
-		detail := verdictDetail(v)
-		if msg.Status == proto.ReclaimDraining {
-			if v.Clean != proto.CleanProven {
-				_ = g.writeQuarantined(msg.Device, r, quarantineReclaimFailed, msg.LeaseID, detail, false)
+		if clean && msg.LeaseID != "" {
+			if err := finishResourceOccupancy(g.db, msg.LeaseID, msg.Device, r, g.clock.Now().Unix()); err != nil {
+				return err
 			}
-			continue
 		}
-		if v.Clean != proto.CleanProven {
-			proto.Log("-", msg.LeaseID, msg.Device, "reclaim failed_step="+v.FailedStep+" resource="+r+" "+v.Reason)
-			_ = g.writeQuarantined(msg.Device, r, quarantineReclaimFailed, msg.LeaseID, detail, onlyIfDraining)
-			continue
-		}
-		if forceDesk && lease.IsDesktop(r) {
-			_ = g.writeQuarantined(msg.Device, r, msg.Op, msg.LeaseID, "", false)
-			continue
-		}
-		if !v.Ready {
-			proto.Log("-", msg.LeaseID, msg.Device, "reclaim failed_step="+v.FailedStep+" resource="+r+" "+v.Reason)
-			// 回收结果可替换 draining/leased 行；就绪帧走 writeToolUnavailable
-			// 的条件更新，不会清掉 quarantined。
-			_ = g.clearResourceState(msg.Device, r)
-			_ = g.writeToolUnavailable(msg.Device, r, v.Reason)
-			continue
-		}
-		g.restoreAfterReclaim(msg, r)
 	}
+	return nil
 }
 
-func (g *Gateway) restoreAfterReclaim(msg proto.WSMessage, resource string) {
-	if msg.Op == proto.ReclaimRevalidate {
-		if _, err := g.db.Exec(`DELETE FROM resource_states WHERE device = ? AND resource = ? AND state = ?`,
-			msg.Device, resource, lease.StateDraining); err != nil {
-			proto.Log("-", msg.LeaseID, msg.Device, "revalidate restore: "+err.Error())
+func (g *Gateway) applyReclaimResourceState(msg proto.WSMessage, resource string, verdicts map[string]proto.ResourceVerdict, failed map[string]struct{}) (bool, error) {
+	onlyIfDraining := msg.Op == proto.ReclaimRevalidate && msg.Status == proto.ReclaimQuarantine
+	forceDesk := (msg.Op == proto.ReclaimRestart || msg.Op == proto.ReclaimRevoke) && lease.IsDesktop(resource)
+	_, failedResource := failed[resource]
+	if len(verdicts) == 0 {
+		if failedResource || msg.Status == proto.ReclaimQuarantine {
+			if failedResource && msg.Status == proto.ReclaimOK {
+				proto.Log("-", msg.LeaseID, msg.Device, "reclaim failed resource="+resource+" error="+msg.Error)
+			}
+			return false, g.writeQuarantined(msg.Device, resource, quarantineReclaimFailed, msg.LeaseID, msg.Error, onlyIfDraining)
 		}
-		return
+	} else {
+		v, ok := verdicts[resource]
+		if !ok {
+			return false, nil
+		}
+		if !g.noteReadinessSeq(msg.Device, msg.BootID, resource, v.Seq) {
+			proto.Log("-", msg.LeaseID, msg.Device, "stale reclaim_verdict discarded resource="+resource)
+			return false, nil
+		}
+		if v.Clean != proto.CleanProven {
+			proto.Log("-", msg.LeaseID, msg.Device, "reclaim failed_step="+v.FailedStep+" resource="+resource+" "+v.Reason)
+			return false, g.writeQuarantined(msg.Device, resource, quarantineReclaimFailed, msg.LeaseID, verdictDetail(v), onlyIfDraining)
+		}
 	}
-	if err := g.clearResourceState(msg.Device, resource); err != nil {
-		proto.Log("-", msg.LeaseID, msg.Device, "reclaim restore: "+err.Error())
+	if msg.Status == proto.ReclaimDraining {
+		// 只健康检查尚未通过：保留占用，设备恢复时走重验而非重复初次回收。
+		if msg.Op != proto.ReclaimRevalidate && msg.Op != "clear" && !lease.IsCompanion(resource) {
+			_, err := g.db.Exec(`UPDATE resource_states SET reason = ?, lease_id = ?
+				WHERE device = ? AND resource = ? AND state = ?`, drainWaitingHealth, msg.LeaseID, msg.Device, resource, lease.StateDraining)
+			return false, err
+		}
+		return false, nil
 	}
+	if forceDesk {
+		return false, g.writeQuarantined(msg.Device, resource, msg.Op, msg.LeaseID, "", false)
+	}
+	if v, ok := verdicts[resource]; ok && !v.Ready {
+		proto.Log("-", msg.LeaseID, msg.Device, "reclaim failed_step="+v.FailedStep+" resource="+resource+" "+v.Reason)
+		if err := g.clearResourceState(msg.Device, resource); err != nil {
+			return false, err
+		}
+		err := g.writeToolUnavailable(msg.Device, resource, v.Reason)
+		return err == nil, err
+	}
+	if msg.Op == proto.ReclaimRevalidate {
+		res, err := g.db.Exec(`DELETE FROM resource_states WHERE device = ? AND resource = ? AND state = ?`,
+			msg.Device, resource, lease.StateDraining)
+		if err != nil {
+			return false, err
+		}
+		n, err := res.RowsAffected()
+		return n != 0, err
+	}
+	err := g.clearResourceState(msg.Device, resource)
+	return err == nil, err
 }

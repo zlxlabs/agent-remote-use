@@ -104,15 +104,13 @@ func (f *fakeNodeConn) sendStatusBarrier(t *testing.T, h *harness, device string
 	waitStatus(t, h, h.admin, device, proto.DeviceLocked)
 }
 
-// setupReleaseInFlight 建立归还回收已下发、未回结果的现场。走真机事故路径：
-// 部分归还（req.Resource 非空）不置 reclaim_pending，pendingReclaimLeases
-// 排除拦不住后续重验。
+// setupReleaseInFlight 建立部分归还回收已下发、未回结果的现场；echo 仍归持有者。
 func setupReleaseInFlight(t *testing.T, h *harness, token string) (agent, leaseID string, node *fakeNodeConn) {
 	t.Helper()
-	node = dialFakeNode(t, h, "mac1", token, map[string]string{"browser:webbridge:work": "webbridge"})
-	agent = h.createAgent(t, "mac1:browser:webbridge:work")
+	node = dialFakeNode(t, h, "mac1", token, map[string]string{"browser:webbridge:work": "webbridge", "echo": "echo"})
+	agent = h.createAgent(t, "mac1:browser:webbridge:work", "mac1:echo")
 	leaseID = leaseIDFrom(t, acquireBody(t, h, agent, map[string]any{
-		"device": "mac1", "resource": "browser:webbridge:work", "ttl_seconds": 300,
+		"device": "mac1", "resources": []string{"browser:webbridge:work", "echo"}, "ttl_seconds": 300,
 	}, http.StatusOK))
 	grant := node.readFrame(t, "acquire lease_update")
 	if grant.Type != proto.WSLeaseUpdate || grant.Op != "grant" {
@@ -353,10 +351,11 @@ func TestReclaimInFlightBlocksPrematureRelease(t *testing.T) {
 		h := startGateway(t)
 		token := h.addDevice(t, "mac1")
 		agent, leaseID, node := setupReleaseInFlight(t, h, token)
-		// 全量回执不携带资源列表：按租约解除全部在飞登记。
+		// 资源级回执回显下发范围。
 		node.send(t, proto.WSMessage{
 			Type: proto.WSReclaimResult, Op: proto.ReclaimRelease, LeaseID: leaseRawID(leaseID),
 			Device: "mac1", Status: proto.ReclaimOK, ReclaimID: node.reclaimID,
+			Resources: []string{"browser:webbridge:work"},
 		})
 		waitResourceClean(t, h, "mac1", "browser:webbridge:work")
 		leaseIDFrom(t, acquireBody(t, h, agent, map[string]any{
@@ -447,7 +446,7 @@ func seedReclaimID(t *testing.T, h *harness, device, reclaimID string, resources
 	h.g.registerReclaimInFlight(device, reclaimID, resources)
 }
 
-func reconnectRevalidate(t *testing.T, h *harness, token string, node *fakeNodeConn) (*fakeNodeConn, proto.WSMessage) {
+func reconnectPendingReclaim(t *testing.T, h *harness, token string, node *fakeNodeConn) (*fakeNodeConn, proto.WSMessage) {
 	t.Helper()
 	_ = node.conn.Close(websocket.StatusGoingAway, "test")
 	waitStatus(t, h, h.admin, "mac1", proto.DeviceOffline)
@@ -461,9 +460,9 @@ func reconnectRevalidate(t *testing.T, h *harness, token string, node *fakeNodeC
 		}
 		break
 	}
-	if b.Type != proto.WSReclaimClear || b.Op != proto.ReclaimRevalidate ||
+	if b.Type != proto.WSReclaim || b.Reason != proto.ReclaimRelease ||
 		!slices.Equal(b.Resources, []string{"browser:webbridge:work"}) {
-		t.Fatalf("after reconnect dispatch=%+v want reclaim_clear revalidate [browser:webbridge:work]", b)
+		t.Fatalf("after reconnect dispatch=%+v want pending reclaim release [browser:webbridge:work]", b)
 	}
 	return node2, b
 }
@@ -479,7 +478,7 @@ func TestStaleReclaimResultDoesNotRewriteNewRound(t *testing.T) {
 			h := startGateway(t)
 			token := h.addDevice(t, "mac1")
 			_, leaseID, node := setupReleaseInFlight(t, h, token)
-			node2, b := reconnectRevalidate(t, h, token, node)
+			node2, b := reconnectPendingReclaim(t, h, token, node)
 			h.g.applyReclaimResult(proto.WSMessage{
 				Type: proto.WSReclaimResult, Op: tc.op, LeaseID: leaseRawID(leaseID), Device: "mac1",
 				Resources: []string{"browser:webbridge:work"}, Status: tc.status, ReclaimID: node.reclaimID,
@@ -492,8 +491,8 @@ func TestStaleReclaimResultDoesNotRewriteNewRound(t *testing.T) {
 				t.Fatalf("inflight reclaim_id=%q want new round %q", got, b.ReclaimID)
 			}
 			node2.send(t, proto.WSMessage{
-				Type: proto.WSReclaimResult, Op: proto.ReclaimRevalidate, Device: "mac1",
-				Resources: []string{"browser:webbridge:work"}, Status: proto.ReclaimOK, ReclaimID: b.ReclaimID,
+				Type: proto.WSReclaimResult, Op: b.Reason, Device: "mac1", LeaseID: b.LeaseID,
+				Resources: b.Resources, Status: proto.ReclaimOK, ReclaimID: b.ReclaimID,
 			})
 			waitResourceClean(t, h, "mac1", "browser:webbridge:work")
 		})

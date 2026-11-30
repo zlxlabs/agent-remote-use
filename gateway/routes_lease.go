@@ -477,6 +477,15 @@ func handleLeaseExtend(g *Gateway, id *identity, w http.ResponseWriter, r *http.
 				others = append(others, h)
 			}
 		}
+		// 自身仍可用的资源可共租；自己已放手但仍占用的资源不能绕过互斥。
+		var pending lease.Holding
+		pending.LeaseID, pending.Device = l.ID, l.Device
+		for _, r := range l.Resources {
+			if reclaimPendingResource(r) {
+				pending.Resources = append(pending.Resources, r.Name)
+			}
+		}
+		others = append(others, pending)
 		states, err := g.loadResourceStates()
 		if err != nil {
 			g.mu.Unlock()
@@ -554,68 +563,37 @@ func handleLeaseRelease(g *Gateway, id *identity, w http.ResponseWriter, r *http
 			break
 		}
 	}
-	pushOp := ""
-	var reclaimResources []string
 	var out *lease.Lease
+	pushOp := "release"
 	if req.Resource != "" {
-		out, _, err = lease.ReleaseResource(now, l, req.Resource)
-		if err != nil {
-			g.mu.Unlock()
-			writeErr(w, err)
-			return
+		out, err = g.relinquishResource(now, l, req.Resource, proto.ReclaimRelease)
+		if out != nil && out.ReleasedAt == nil {
+			pushOp = "grant"
 		}
-		if err := g.saveResourceReleased(l.ID, req.Resource, now); err != nil {
-			g.mu.Unlock()
-			writeErr(w, err)
-			return
-		}
-		pushOp = "grant"
-		// 部分归还：被归还资源走资源级回收（部分归还不删租约目录）。
-		reclaimResources = []string{req.Resource}
-	} else if releaseAllowed {
-		out = lease.Release(now, l)
-		if err := g.saveReleased(out); err != nil {
-			g.mu.Unlock()
-			writeErr(w, err)
-			return
-		}
-		// 归也走同一回收序列：标记待回收，节点完成序列后恢复资源。
-		out = lease.MarkReclaimPending(now, out, proto.ReclaimRelease)
-		if err := g.updateReclaim(out); err != nil {
-			g.mu.Unlock()
-			writeErr(w, err)
-			return
-		}
-		pushOp = "release"
 	} else {
-		// 离线归还：立即成功并标记待回收，互斥延续到清理完成；
-		// 节点重连时由 hello 补发回收。
-		out = lease.MarkReclaimPending(now, l, lease.ReclaimOffline)
-		if err := g.updateReclaim(out); err != nil {
-			g.mu.Unlock()
+		reason := proto.ReclaimRelease
+		if !releaseAllowed {
+			reason = lease.ReclaimOffline
+		}
+		out = lease.MarkReclaimPending(now, l, reason)
+		err = g.updateReclaim(out)
+	}
+	if err != nil {
+		g.mu.Unlock()
+		writeErr(w, err)
+		return
+	}
+	// 放手事务已提交，但资源仍占用。节点推送阻塞也不会开授予窗口。
+	sess := g.conns[l.Device]
+	g.mu.Unlock()
+	if sess != nil {
+		g.pushLeaseTo(sess, out, pushOp)
+	}
+	if req.Resource != "" || releaseAllowed {
+		if err := g.startReclaim(l.Device, l.ID); err != nil {
 			writeErr(w, err)
 			return
 		}
-		pushOp = "release"
-	}
-	// 归还不再立即驱动队列：资源置 draining，清理完成前互斥继续有效；
-	// 回收结果应用（applyReclaimResult）后资源恢复可用时才 pump。
-	type leasePush struct {
-		sess *wsSession
-		l    *lease.Lease
-		op   string
-	}
-	pushes := []leasePush{{sess: g.conns[l.Device], l: out, op: pushOp}}
-	g.mu.Unlock()
-	for _, p := range pushes {
-		if p.sess != nil {
-			g.pushLeaseTo(p.sess, p.l, p.op)
-		}
-	}
-	if len(reclaimResources) > 0 {
-		g.startReclaim(out, proto.ReclaimRelease, reclaimResources)
-	} else if pushOp == "release" && releaseAllowed {
-		g.startReclaim(out, proto.ReclaimRelease, nil)
 	}
 	writeJSON(w, http.StatusOK, leaseJSON(out))
 }
