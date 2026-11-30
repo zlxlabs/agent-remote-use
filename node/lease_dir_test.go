@@ -20,7 +20,7 @@ func TestReclaimRemovesExecLeaseDirWithoutDataDir(t *testing.T) {
 	}
 	grantExecLease(n, "L1", false)
 	result := n.handleCall(proto.WSMessage{
-		Type: proto.WSCall, CallID: "c_exec", DispatchID: "d_exec", LeaseID: "L1",
+		Type: "call", CallID: "c_exec", DispatchID: "d_exec", LeaseID: "L1",
 		Resource: execResource, Tool: "exec", Params: json.RawMessage(`{"argv":["true"]}`),
 	})
 	if result.Status != proto.CallSucceeded {
