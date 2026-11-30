@@ -10,6 +10,8 @@ import (
 	"syscall"
 )
 
+func newProcStarter() (*posixProcStarter, error) { return &posixProcStarter{}, nil }
+
 // TerminateProcessGroup is the legacy entry point used by ego on Unix.
 func TerminateProcessGroup(pid int) error {
 	if pid <= 0 {
