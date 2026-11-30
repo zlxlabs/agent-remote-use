@@ -357,6 +357,11 @@ func (g *Gateway) insertLease(l *lease.Lease) error {
 		return err
 	}
 	defer tx.Rollback()
+	for _, r := range l.Resources {
+		if err := requireLeaseResourceGrant(tx, l.HolderTokenID, l.Device, r.Name); err != nil {
+			return err
+		}
+	}
 	if _, err := tx.Exec(
 		`INSERT INTO leases(id, device, holder_token_id, ttl_seconds, created_at, expires_at, holder_key_hash, holder_label) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
 		l.ID, l.Device, l.HolderTokenID, int64(l.TTL/time.Second), l.CreatedAt.Unix(), l.ExpiresAt.Unix(), l.HolderKeyHash, l.HolderLabel,
@@ -397,6 +402,11 @@ func (g *Gateway) extendLease(l *lease.Lease, adds []string) error {
 		return err
 	}
 	defer tx.Rollback()
+	for _, a := range adds {
+		if err := requireLeaseResourceGrant(tx, l.HolderTokenID, l.Device, a); err != nil {
+			return err
+		}
+	}
 	if _, err := tx.Exec(`UPDATE leases SET expires_at = ? WHERE id = ?`,
 		l.ExpiresAt.Unix(), l.ID); err != nil {
 		return err
