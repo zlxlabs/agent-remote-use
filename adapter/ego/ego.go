@@ -655,6 +655,61 @@ func cleanupFailedMessage(stderr string) string {
 	return msg + ": " + s
 }
 
+func (a *Adapter) cleanupSlot(i int, leaseID string) error {
+	a.mu.Lock()
+	inst := a.current
+	if inst == nil {
+		a.mu.Unlock()
+		return nil
+	}
+	if holder := a.slots[i].leaseID; holder != "" && holder != leaseID {
+		a.mu.Unlock()
+		return proto.NewError(proto.LEASE_EXPIRED, "ego instance belongs to another lease")
+	}
+	if inst.closing != nil {
+		a.mu.Unlock()
+		<-inst.closing
+		return inst.closeErr
+	}
+	if a.slotCount() > 1 {
+		a.mu.Unlock()
+		select {
+		case <-inst.tree.Done():
+		default:
+			if err := a.finishLeaseSpaces(leaseID); err != nil {
+				return err
+			}
+		}
+		a.mu.Lock()
+		if inst.closing != nil {
+			a.mu.Unlock()
+			<-inst.closing
+			return inst.closeErr
+		}
+		if holder := a.slots[i].leaseID; holder != "" && holder != leaseID {
+			a.mu.Unlock()
+			return proto.NewError(proto.LEASE_EXPIRED, "ego instance belongs to another lease")
+		}
+		select {
+		case <-inst.tree.Done():
+			a.mu.Unlock()
+			return inst.awaitMonitoredClose()
+		default:
+		}
+		a.slots[i].leaseID = ""
+		for j := range a.slots {
+			if a.slots[j].leaseID != "" {
+				a.mu.Unlock()
+				return nil
+			}
+		}
+	}
+	// The last-holder check and retirement are atomic with respect to grants.
+	inst.closing = make(chan struct{})
+	a.mu.Unlock()
+	return a.completeClose(inst, a.closeBrowser(inst, i, leaseID))
+}
+
 func (a *Adapter) profileDir() string {
 	return filepath.Join(a.cfg.DataDir, ProfilesDir, a.cfg.Profile.Name)
 }
