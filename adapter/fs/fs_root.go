@@ -7,23 +7,13 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
 
-// FSRootEscape 是 os.Root 拒绝越出已钉住允许根的路径时使用的错误码。
-// 绝对符号链接即使目标仍在根内，也会被 os.Root 报成同一种逃逸。
-const FSRootEscape = "FS_ROOT_ESCAPE"
-
-// fsOpenGate 在路径已经映射到允许根之后、打开根句柄之前运行。
-// 生产路径保持 nil。测试用它在打开前把父目录换成根外符号链接，不能并行。
 var fsOpenGate func()
 
-// boundPath 是一次路径映射的结果。
-// 配置了 Roots 时，真正的打开、读目录、创建和 rename 只用 root+rel；
-// clean/resolved/readPath/lstatPath 只服务结果字段，以及未配置 Roots 时的现行路径语义。
-// 未配置 Roots 时 root 为 nil：不钉句柄，读写仍走进程能访问的绝对路径，
-// 因为 os.Root 必须有一个根，改用 "/" 会把绝对符号链接改判为逃逸。
 type boundPath struct {
 	root      *os.Root
 	rel       string
@@ -49,10 +39,23 @@ func bindPath(path string, roots []string) (*boundPath, error) {
 		return nil, err
 	}
 	b.rel = rel
+	before, err := os.Lstat(rootDir)
+	if err != nil {
+		return nil, pathError(err)
+	}
 	fireOpenGate()
 	r, err := os.OpenRoot(rootDir)
 	if err != nil {
 		return nil, pathError(err)
+	}
+	opened, err := r.Stat(".")
+	if err != nil {
+		r.Close()
+		return nil, pathError(err)
+	}
+	if !os.SameFile(before, opened) {
+		r.Close()
+		return nil, proto.NewError(proto.FS_ROOT_ESCAPE, "fs root changed before open")
 	}
 	b.root = r
 	b.owns = true
@@ -71,8 +74,6 @@ func locateInRoot(clean, resolved string, roots []string) (string, string, error
 		if !within(filepath.Clean(resolvedRoot), resolved) {
 			continue
 		}
-		// 解析结果在根内时，优先把用户路径的词法相对路径交给 os.Root，
-		// 这样根内符号链接由句柄跟随，而不是先解析再按字符串打开。
 		if rel, ok := lexicalInside(clean, root); ok {
 			return resolvedRoot, rel, nil
 		}
@@ -243,18 +244,165 @@ func (b *boundPath) tempIOName() (string, error) {
 }
 
 func mapRootEscape(err error) error {
-	if isRootEscape(err) {
-		return proto.NewError(FSRootEscape, "fs path escapes allowed root")
+	if err == nil {
+		return nil
+	}
+	sentinel, sentErr := rootEscapeSentinel()
+	if sentErr != nil {
+		return sentErr
+	}
+	if errors.Is(err, sentinel) {
+		return proto.NewError(proto.FS_ROOT_ESCAPE, "fs path escapes allowed root")
 	}
 	return err
 }
 
 func isRootEscape(err error) bool {
-	for err != nil {
-		if strings.Contains(err.Error(), "path escapes from parent") {
-			return true
-		}
-		err = errors.Unwrap(err)
+	sentinel, sentErr := rootEscapeSentinel()
+	if sentErr != nil {
+		return false
 	}
-	return false
+	return errors.Is(err, sentinel)
+}
+
+var (
+	escapeOnce     sync.Once
+	escapeSentinel error
+	escapeSentErr  error
+)
+
+func rootEscapeSentinel() (error, error) {
+	escapeOnce.Do(func() {
+		root, err := os.OpenRoot(os.TempDir())
+		if err != nil {
+			escapeSentErr = err
+			return
+		}
+		defer root.Close()
+		_, err = root.Open("/")
+		sentinel := leafError(err)
+		if sentinel == nil || sentinel.Error() != "path escapes from parent" {
+			escapeSentErr = errors.New("os.Root did not return the path-escape sentinel")
+			return
+		}
+		escapeSentinel = sentinel
+	})
+	return escapeSentinel, escapeSentErr
+}
+
+func leafError(err error) error {
+	for err != nil {
+		next := errors.Unwrap(err)
+		if next == nil {
+			return err
+		}
+		err = next
+	}
+	return nil
+}
+
+func dataDirError() error {
+	return proto.NewError(proto.BAD_REQUEST, "push target is inside ARU DataDir")
+}
+
+func guardDataDir(target *boundPath, dataDir string) error {
+	if dataDir == "" {
+		return nil
+	}
+	_, canonicalData, err := canonicalPath(dataDir)
+	if err != nil {
+		return err
+	}
+	if within(canonicalData, target.resolved) {
+		return dataDirError()
+	}
+	if target.root == nil {
+		return nil
+	}
+	dataRel, ok := lexicalInside(canonicalData, target.root.Name())
+	if !ok {
+		return nil
+	}
+	parentRel := filepath.Dir(target.rel)
+	if parentRel == "" {
+		parentRel = "."
+	}
+	resolvedParent, err := resolveInRoot(target.root, parentRel)
+	if err != nil {
+		return err
+	}
+	if pathInside(dataRel, resolvedParent) {
+		return dataDirError()
+	}
+	return nil
+}
+
+func pathInside(parent, path string) bool {
+	if parent == "." {
+		return true
+	}
+	return within(parent, path)
+}
+
+func resolveInRoot(root *os.Root, rel string) (string, error) {
+	if rel == "" || rel == "." {
+		return ".", nil
+	}
+	parts := splitRel(rel)
+	var acc []string
+	hops := 0
+	for len(parts) > 0 {
+		part := parts[0]
+		parts = parts[1:]
+		if part == "" || part == "." {
+			continue
+		}
+		if part == ".." {
+			if len(acc) == 0 {
+				return "", proto.NewError(proto.FS_ROOT_ESCAPE, "fs path escapes allowed root")
+			}
+			acc = acc[:len(acc)-1]
+			continue
+		}
+		cur := part
+		if len(acc) > 0 {
+			cur = filepath.Join(append(acc, part)...)
+		}
+		info, err := root.Lstat(cur)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				acc = append(acc, part)
+				acc = append(acc, parts...)
+				return filepath.Join(acc...), nil
+			}
+			return "", mapRootEscape(err)
+		}
+		if info.Mode()&os.ModeSymlink == 0 {
+			acc = append(acc, part)
+			continue
+		}
+		hops++
+		if hops > 8 {
+			return "", proto.NewError(proto.BAD_REQUEST, "fs path cannot be resolved: too many symlinks")
+		}
+		link, err := root.Readlink(cur)
+		if err != nil {
+			return "", mapRootEscape(err)
+		}
+		if filepath.IsAbs(link) {
+			return "", proto.NewError(proto.FS_ROOT_ESCAPE, "fs path escapes allowed root")
+		}
+		parts = append(splitRel(link), parts...)
+	}
+	if len(acc) == 0 {
+		return ".", nil
+	}
+	return filepath.Join(acc...), nil
+}
+
+func splitRel(path string) []string {
+	if filepath.Separator != '/' {
+		path = strings.ReplaceAll(path, "/", string(filepath.Separator))
+	}
+	return strings.Split(path, string(filepath.Separator))
 }
