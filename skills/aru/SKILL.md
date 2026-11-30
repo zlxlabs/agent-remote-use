@@ -86,7 +86,8 @@ Windows 上可用 `cmd /c start "" <程序>` 启动 GUI 程序；该进程可在
 - 调用至多一次，aru 不自动重试。断线或收到 `RESULT_UNKNOWN` 不要重发：调用可能已发生，先查结果、设备状态和证据再判断是否重做；重做用新调用 ID。
 - cua 动作结果 `effect: unverifiable` 表示上游没能验证动作是否生效，必须回读窗口或字段确认后再继续，不能当成功。
 - Windows 上 cua 后台键入（`type_text`）常返回 `effect: unverifiable`，不读回字段确认就继续，可能重复输入。
-- WebBridge 多数动作的 schema 为空：空 `properties` 不代表动作无参数，按动作的实际输入要求填写参数，不要从空 schema 推断可省略。
+- WebBridge 多数动作的 schema 为空：空 `properties` 不代表动作无参数，按动作的实际输入要求填写参数，不要从空 schema 推断可省略。`evaluate` 用 `code`，`click` 用 `selector`（`@eN` ref 也放在 `selector`）。
+- WebBridge 的 `evaluate` 有单次时限。长任务在页面内启动后台任务，再用短 `evaluate` 轮询状态。超时后接下来几次调用可能返回 `TOOL_UNAVAILABLE`；先等，再查页面状态，不要重发长脚本。
 - ego 脚本里等待用 `page.waitForTimeout(n)`，不要 `await new Promise(r => setTimeout(r, n))`：Windows 版 ego 实测它不返回，直至调用超时。
 - 手机复用旧租约或旧 snapshot 的 ref 不一定报错：编号在新界面树里恰好存在时会静默绑定到别的元素；每次界面变化后重新 snapshot，ref 只从本租约最新的 snapshot 拿。
 - 手机 `type` 是追加不是替换：想改已有内容却用 `type` 会得到叠加文本且不报错；替换用 `fill`。

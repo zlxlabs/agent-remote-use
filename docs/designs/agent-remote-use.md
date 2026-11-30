@@ -515,7 +515,7 @@ Mac 上桌面操作的结论（TextEdit，只代表这一个应用）：
 |---|---|
 | `upload` 的 `files` 只接受字符串，真实上游要字符串数组 | 浏览器上传完全不可用，假上游接受字符串所以 CI 全绿 |
 | doctor 固定探测第一个窗口 | 窗口不支持辅助功能时误报缺权限 |
-| macOS 打包脚本不能开启 `exec` | 打包部署的节点用不了 `exec`，现读 `ARU_ALLOW_EXEC=1` |
+| macOS 打包脚本不能开启 `exec` | 需要 `exec` 时用 `aru join --allow-exec` 安装托管节点，或用 `aru node run --allow-exec` 独立启动；Agent 令牌仍需声明 `exec` 能力 |
 | 回收时一个资源清理失败就整租约隔离 | 违反「隔离只作用于出问题的资源」，协议版本因此升到 2 |
 
 已知情况：
