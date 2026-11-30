@@ -31,7 +31,7 @@ func TestProtocolVersionMismatch(t *testing.T) {
 	}
 	defer conn.Close(websocket.StatusNormalClosure, "")
 	hello, err := json.Marshal(proto.WSMessage{
-		Type: "hello", ProtocolVersion: "3", Device: "mac1", BootID: "boot_test",
+		Type: "hello", ProtocolVersion: "4", Device: "mac1", BootID: "boot_test",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -47,7 +47,7 @@ func TestProtocolVersionMismatch(t *testing.T) {
 	if err := json.Unmarshal(data, &reply); err != nil {
 		t.Fatal(err)
 	}
-	if reply.Type != "hello_reject" || reply.Reason != proto.DeviceVersionMismatch {
+	if reply.Type != "hello_reject" || reply.Reason != proto.DeviceVersionMismatch || reply.GatewayVersion != "5" || reply.NodeVersion != "4" {
 		t.Fatalf("reply=%+v", reply)
 	}
 	waitStatus(t, h, h.admin, "mac1", proto.DeviceVersionMismatch)
