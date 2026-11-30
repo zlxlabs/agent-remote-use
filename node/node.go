@@ -70,10 +70,11 @@ type Node struct {
 	adapterFailures   map[string]string
 
 	// opsMu 实现设计要求：节点启动上游与进入回收用同一把锁互斥。
-	opsMu        sync.Mutex
-	inflight     map[string]*inflightCall
-	reclaiming   map[string]bool
-	pendingCalls map[string]pendingCall // 收帧到在途登记之间，受 opsMu 保护
+	opsMu             sync.Mutex
+	inflight          map[string]*inflightCall
+	reclaiming        map[string]bool
+	pendingCalls      map[string]pendingCall               // 收帧到在途登记之间，受 opsMu 保护
+	reclaimStragglers map[string]map[<-chan error]struct{} // 超时且尚未排空，受 opsMu 保护
 
 	// lastLeaseSeq 是本会话已见的最大租约更新序号；旧序号丢弃（grant 与
 	// release 可能因锁外写乱序到达）。resetLeases 在新会话清零。
