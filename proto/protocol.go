@@ -8,7 +8,7 @@ import (
 )
 
 const (
-	ProtocolVersion = "4"
+	ProtocolVersion = "5"
 	MaxWSMessage    = 16 << 20
 
 	DeviceOnline          = "online"
@@ -151,6 +151,8 @@ const (
 	WSReclaimResult = "reclaim_result"
 	WSReclaimHealed = "reclaim_healed"
 	WSCallResult    = "call_result"
+	// WSCallResultAck 确认 dispatch_id 对应的调用已持久化为终态。
+	WSCallResultAck = "call_result_ack"
 	// WSCallCancel 由网关推给节点：终止该 dispatch_id 的调用进程树
 	// （aru call cancel / MCP call_cancel）。不影响租约。（D2）
 	WSCallCancel = "call_cancel"

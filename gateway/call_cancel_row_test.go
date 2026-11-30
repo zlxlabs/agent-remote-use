@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"bytes"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -8,10 +9,9 @@ import (
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
 
-// cancel 竞态（P1）回归：已落库 FAILED(CANCELED) 的行不被迟到的真实结果
-// 覆盖——finishCall / abandonCall 条件落库（SQL 条件，非先读后写），行不变
-// 且响应如实返回 FAILED/CANCELED。确定性构造：直接把行置为已取消再走两个
-// 落库入口，不靠时序。改坏 store.go 的 CANCELED 保护条件会红。
+// cancel 竞态：已落库 FAILED(CANCELED) 的行不被迟到的真实结果覆盖，
+// 且响应如实返回 FAILED/CANCELED。直接把行置为已取消再走结果上报和
+// 放弃等待路径，不靠时序。改坏 store.go 的终态白名单会红。
 func TestCallCancelRowNotOverwrittenByLateResult(t *testing.T) {
 	h := startGateway(t)
 	agent := h.createAgent(t, "mac1:echo")
@@ -44,10 +44,12 @@ func TestCallCancelRowNotOverwrittenByLateResult(t *testing.T) {
 	}
 	assertCanceled("after cancelRunningCall")
 
-	// 迟到的真实结果经 finishCall 落库：行不变，响应如实返回已取消。
-	resp, err := h.g.finishCall(tok.tokenID, "c_cancel", proto.WSMessage{
-		Status: proto.CallSucceeded, Result: json.RawMessage(`{"late":true}`),
-	})
+	// 迟到的真实结果确认已有终态，不覆盖取消。
+	msg := proto.WSMessage{DispatchID: "d_cancel", Status: proto.CallSucceeded, Result: json.RawMessage(`{"late":true}`)}
+	if accepted, updated, err := h.g.persistCallResult("mac1", msg); err != nil || !accepted || updated {
+		t.Fatalf("late result accepted=%v updated=%v err=%v", accepted, updated, err)
+	}
+	resp, err := h.g.finishCall(tok.tokenID, "c_cancel", msg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -67,8 +69,7 @@ func TestCallCancelRowNotOverwrittenByLateResult(t *testing.T) {
 	assertCanceled("after abandonCall")
 }
 
-// 其他状态行为不变：PARTIAL 大结果仍不落库（响应里原样内联，行内只留
-// PARTIAL 与原因）。
+// 首次响应只在等待路径使用原始大 PARTIAL 帧，SQLite 保留终态和原因。
 func TestFinishCallPartialLargeResultStillNotStored(t *testing.T) {
 	h := startGateway(t)
 	agent := h.createAgent(t, "mac1:echo")
@@ -85,22 +86,25 @@ func TestFinishCallPartialLargeResultStillNotStored(t *testing.T) {
 		t.Fatal(err)
 	}
 	big := []byte(`{"blob":"` + strings.Repeat("P", proto.ResultFileThreshold+1) + `"}`)
-	resp, err := h.g.finishCall(tok.tokenID, "c_partial", proto.WSMessage{
-		Status: proto.PARTIAL, Result: json.RawMessage(big), Error: "PARTIAL: stdout_overflow",
-	})
+	msg := proto.WSMessage{
+		DispatchID: "d_partial", Status: proto.PARTIAL, Result: json.RawMessage(big), Error: "PARTIAL: stdout_overflow",
+	}
+	if accepted, updated, err := h.g.persistCallResult("mac1", msg); err != nil || !accepted || !updated {
+		t.Fatalf("partial result accepted=%v updated=%v err=%v", accepted, updated, err)
+	}
+	resp, err := h.g.finishCall(tok.tokenID, "c_partial", msg)
 	if err != nil {
 		t.Fatal(err)
 	}
-	// 响应原样带给等待中的调用方。
-	if resp.Status != proto.PARTIAL || len(resp.Result) != len(big) {
-		t.Fatalf("PARTIAL response must carry the full result inline, got status=%s len=%d", resp.Status, len(resp.Result))
+	const reason = "PARTIAL: result not retained; stdout_overflow"
+	if resp.Status != proto.PARTIAL || resp.Error != reason || !bytes.Equal(resp.Result, big) {
+		t.Fatalf("PARTIAL response must carry the full result, got status=%s error=%q len=%d", resp.Status, resp.Error, len(resp.Result))
 	}
-	// 行内不落大结果。
 	c, err := h.g.getCall(tok.tokenID, "c_partial")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.Status != proto.PARTIAL || c.Result.Valid {
-		t.Fatalf("PARTIAL large result must not be stored, got status=%s result=%v", c.Status, c.Result)
+	if c.Status != proto.PARTIAL || c.Result.Valid || c.Err.String != reason {
+		t.Fatalf("PARTIAL row must only store status and reason, got status=%s result=%d bytes error=%q", c.Status, len(c.Result.String), c.Err.String)
 	}
 }
