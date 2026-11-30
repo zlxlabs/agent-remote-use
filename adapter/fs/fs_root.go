@@ -14,8 +14,11 @@ import (
 
 var fsOpenGate func()
 
-// fsPushGate 在父目录句柄已经判定不属于 DataDir 之后、创建文件之前运行。
+// fsPushGate 在第一次父目录判定通过之后、按路径再次打开之前运行。
 var fsPushGate func()
+
+// fsPushPinnedGate 在 retarget 把写入钉到已判定的父句柄之后、调用方创建文件之前运行。
+var fsPushPinnedGate func()
 
 type boundPath struct {
 	root      *os.Root
@@ -320,7 +323,7 @@ func guardDataDir(target *boundPath, dataDir string) error {
 		return dataDirError()
 	}
 	if target.root == nil {
-		return nil
+		return guardUnrootedDataDir(target, canonicalData)
 	}
 	dataRel, ok := lexicalInside(canonicalData, target.root.Name())
 	if !ok {
@@ -340,25 +343,91 @@ func guardDataDir(target *boundPath, dataDir string) error {
 		parent.Close()
 		return err
 	}
-	same, err := sameRoot(parent, again)
-	closeErr := again.Close()
-	if err != nil || !same {
+	if err := sameOpenParent(parent, again); err != nil {
+		parent.Close()
+		return err
+	}
+	return finishPinnedParent(target, parent, filepath.Base(target.rel))
+}
+
+func guardUnrootedDataDir(target *boundPath, canonicalData string) error {
+	parentPath := filepath.Dir(target.resolved)
+	data, err := os.Open(canonicalData)
+	if err != nil {
+		return pathError(err)
+	}
+	defer data.Close()
+	parent, err := openJudgedParent(parentPath, data)
+	if err != nil {
+		return err
+	}
+	firePushGate()
+	again, err := openJudgedParent(parentPath, data)
+	if err != nil {
+		parent.Close()
+		return err
+	}
+	if err := sameOpenParent(parent, again); err != nil {
+		parent.Close()
+		return err
+	}
+	return finishPinnedParent(target, parent, filepath.Base(target.resolved))
+}
+
+func openJudgedParent(parentPath string, data *os.File) (*os.Root, error) {
+	parent, err := os.OpenRoot(parentPath)
+	if err != nil {
+		return nil, pathError(err)
+	}
+	dir, err := parent.Open(".")
+	if err != nil {
+		parent.Close()
+		return nil, pathError(err)
+	}
+	inside, err := dirInDataDir(dir, data, nil)
+	closeErr := dir.Close()
+	if err != nil || inside || closeErr != nil {
 		parent.Close()
 		if err != nil {
-			return err
+			return nil, err
 		}
+		if closeErr != nil {
+			return nil, closeErr
+		}
+		return nil, dataDirError()
+	}
+	return parent, nil
+}
+
+func sameOpenParent(parent, again *os.Root) error {
+	same, err := sameRoot(parent, again)
+	closeErr := again.Close()
+	if err != nil {
+		return err
+	}
+	if !same {
 		return proto.NewError(proto.BAD_REQUEST, "fs path changed before push")
 	}
-	if closeErr != nil {
-		parent.Close()
-		return closeErr
+	return closeErr
+}
+
+func finishPinnedParent(target *boundPath, parent *os.Root, rel string) error {
+	if err := target.retarget(parent, rel); err != nil {
+		return err
 	}
-	return target.retarget(parent, filepath.Base(target.rel))
+	firePushPinnedGate()
+	return nil
 }
 
 func firePushGate() {
 	if fsPushGate != nil {
 		fsPushGate()
+	}
+}
+
+func firePushPinnedGate() {
+	if fsPushPinnedGate != nil {
+		fsPushPinnedGate()
 	}
 }
 
@@ -425,9 +494,12 @@ func dirInDataDir(dir, data, stop *os.File) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	stopInfo, err := stop.Stat()
-	if err != nil {
-		return false, err
+	var stopInfo os.FileInfo
+	if stop != nil {
+		stopInfo, err = stop.Stat()
+		if err != nil {
+			return false, err
+		}
 	}
 	cur := dir
 	var extra *os.File
@@ -436,7 +508,8 @@ func dirInDataDir(dir, data, stop *os.File) (bool, error) {
 			extra.Close()
 		}
 	}()
-	for hop := 0; hop < 256; hop++ {
+	var seen []os.FileInfo
+	for {
 		info, err := cur.Stat()
 		if err != nil {
 			return false, err
@@ -444,9 +517,15 @@ func dirInDataDir(dir, data, stop *os.File) (bool, error) {
 		if os.SameFile(info, dataInfo) {
 			return true, nil
 		}
-		if os.SameFile(info, stopInfo) {
+		if stop != nil && os.SameFile(info, stopInfo) {
 			return false, nil
 		}
+		for _, prev := range seen {
+			if os.SameFile(prev, info) {
+				return false, proto.NewError(proto.BAD_REQUEST, "fs parent walk cycled")
+			}
+		}
+		seen = append(seen, info)
 		next, err := openParentDir(cur)
 		if err != nil {
 			return false, err
@@ -458,6 +537,9 @@ func dirInDataDir(dir, data, stop *os.File) (bool, error) {
 		}
 		if os.SameFile(nextInfo, info) {
 			next.Close()
+			if stop == nil {
+				return false, nil
+			}
 			return false, proto.NewError(proto.FS_ROOT_ESCAPE, "fs path escapes allowed root")
 		}
 		if extra != nil {
@@ -466,5 +548,4 @@ func dirInDataDir(dir, data, stop *os.File) (bool, error) {
 		extra = next
 		cur = next
 	}
-	return false, proto.NewError(proto.BAD_REQUEST, "fs path cannot be resolved: too many parent directories")
 }
