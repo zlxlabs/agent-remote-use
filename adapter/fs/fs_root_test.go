@@ -166,6 +166,12 @@ func setPushGate(t *testing.T, fn func()) {
 	t.Cleanup(func() { fsPushGate = nil })
 }
 
+func setPushPinnedGate(t *testing.T, fn func()) {
+	t.Helper()
+	fsPushPinnedGate = fn
+	t.Cleanup(func() { fsPushPinnedGate = nil })
+}
+
 func swapDirForSymlink(t *testing.T, dir, target string) {
 	t.Helper()
 	if _, err := os.Lstat(dir + ".real"); err == nil {
@@ -366,4 +372,214 @@ func mustRead(t *testing.T, path string) string {
 		t.Fatal(err)
 	}
 	return string(body)
+}
+
+// 未配置 Roots。判定并 retarget 之后、写入之前，把父目录换成指向 DataDir 的链接。
+// if_exists=replace 携带 DataDir 内既有文件的版本：写入钉在原父目录句柄上，该句柄里没有目标，推送被拒，原字节不变。
+// 删掉 retarget、改回按路径 stat/rename 时，路径已指向 DataDir，版本匹配并覆盖原文件，本测试变红。
+func TestPushUnrootedReplaceRejectsDataDirSwap(t *testing.T) {
+	base := t.TempDir()
+	dataDir := filepath.Join(base, "aru-data")
+	if err := os.Mkdir(dataDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	const original = "original-datadir-bytes"
+	victim := filepath.Join(dataDir, "out.bin")
+	if err := os.WriteFile(victim, []byte(original), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(dataDir, filepath.Join(base, ".probe")); err != nil {
+		t.Skipf("symlink not available in this test environment: %v", err)
+	}
+	if err := os.Remove(filepath.Join(base, ".probe")); err != nil {
+		t.Fatal(err)
+	}
+	parent := filepath.Join(base, "parent")
+	if err := os.Mkdir(parent, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	source := filepath.Join(t.TempDir(), "upload.bin")
+	if err := os.WriteFile(source, []byte("overwrite-via-swap"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	setPushPinnedGate(t, func() { swapDirForSymlink(t, parent, dataDir) })
+	_, err := invokeFS(t, "push", fsdecl.PushParams{
+		Source: source, Path: filepath.Join(parent, "out.bin"), IfExists: "replace",
+		ExpectedVersion: contentVersionForTest(t, victim),
+	}, t.TempDir(), "push-unrooted-replace", dataDir, nil)
+	if err == nil {
+		t.Fatal("replace push succeeded after the parent directory was swapped to DataDir")
+	}
+	if info, statErr := os.Lstat(parent); statErr != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("pause did not replace the parent directory: mode=%v err=%v", info, statErr)
+	}
+	if got := mustRead(t, victim); got != original {
+		t.Fatalf("DataDir file bytes=%q, want %q", got, original)
+	}
+}
+
+// 未配置 Roots。第一次父句柄判定通过后、再次按路径打开前，把父目录换成指向 DataDir 的链接。
+// 第二次打开必须拒绝。删掉第二次 openJudgedParent 后，错误不再提到 DataDir，本测试变红。
+func TestPushUnrootedRejectsDataDirSwapBetweenParentOpens(t *testing.T) {
+	base := t.TempDir()
+	dataDir := filepath.Join(base, "aru-data")
+	if err := os.Mkdir(dataDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	const original = "original-datadir-bytes"
+	victim := filepath.Join(dataDir, "kept.bin")
+	if err := os.WriteFile(victim, []byte(original), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(dataDir, filepath.Join(base, ".probe")); err != nil {
+		t.Skipf("symlink not available in this test environment: %v", err)
+	}
+	if err := os.Remove(filepath.Join(base, ".probe")); err != nil {
+		t.Fatal(err)
+	}
+	parent := filepath.Join(base, "parent")
+	if err := os.Mkdir(parent, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	source := filepath.Join(t.TempDir(), "upload.bin")
+	if err := os.WriteFile(source, []byte("late-open"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	setPushGate(t, func() { swapDirForSymlink(t, parent, dataDir) })
+	_, err := invokeFS(t, "push", fsdecl.PushParams{
+		Source: source, Path: filepath.Join(parent, "kept.bin"), IfExists: "replace",
+		ExpectedVersion: contentVersionForTest(t, victim),
+	}, t.TempDir(), "push-unrooted-reopen", dataDir, nil)
+	if err == nil || !strings.Contains(err.Error(), "DataDir") {
+		t.Fatalf("push error=%v, want DataDir rejection", err)
+	}
+	if info, statErr := os.Lstat(parent); statErr != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("pause did not replace the parent directory: mode=%v err=%v", info, statErr)
+	}
+	if got := mustRead(t, victim); got != original {
+		t.Fatalf("DataDir file bytes=%q, want %q", got, original)
+	}
+}
+
+// retarget 之后才把父目录换成指向 DataDir 的链接（#410）。
+// 临时文件和 rename 走已判定的父句柄，字节落在原目录，DataDir 没有新字节。
+// 删掉 retarget、改回按路径创建临时文件并 rename 时，DataDir 出现新字节，本测试变红。
+func TestPushAfterRetargetDoesNotWriteSwappedDataDir(t *testing.T) {
+	const payload = "pinned-parent-bytes"
+	t.Run("rooted", func(t *testing.T) {
+		root := t.TempDir()
+		dataDir := filepath.Join(root, "aru-data")
+		if err := os.Mkdir(dataDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink("aru-data", filepath.Join(root, ".probe")); err != nil {
+			t.Skipf("symlink not available in this test environment: %v", err)
+		}
+		if err := os.Remove(filepath.Join(root, ".probe")); err != nil {
+			t.Fatal(err)
+		}
+		parent := filepath.Join(root, "parent")
+		if err := os.Mkdir(parent, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		source := filepath.Join(t.TempDir(), "upload.bin")
+		if err := os.WriteFile(source, []byte(payload), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		setPushPinnedGate(t, func() { swapDirForSymlink(t, parent, "aru-data") })
+		raw, err := invokeFS(t, "push", fsdecl.PushParams{
+			Source: source, Path: filepath.Join(parent, "out.bin"), IfExists: "replace",
+		}, t.TempDir(), "push-pinned-rooted", dataDir, []string{root})
+		invokeResult[fsdecl.PushResult](t, raw, err)
+		if got := mustRead(t, filepath.Join(parent+".real", "out.bin")); got != payload {
+			t.Fatalf("pinned parent bytes=%q, want %q", got, payload)
+		}
+		assertNoFiles(t, dataDir)
+	})
+	t.Run("unrooted", func(t *testing.T) {
+		base := t.TempDir()
+		dataDir := filepath.Join(base, "aru-data")
+		if err := os.Mkdir(dataDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(dataDir, filepath.Join(base, ".probe")); err != nil {
+			t.Skipf("symlink not available in this test environment: %v", err)
+		}
+		if err := os.Remove(filepath.Join(base, ".probe")); err != nil {
+			t.Fatal(err)
+		}
+		parent := filepath.Join(base, "parent")
+		if err := os.Mkdir(parent, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		source := filepath.Join(t.TempDir(), "upload.bin")
+		if err := os.WriteFile(source, []byte(payload), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		setPushPinnedGate(t, func() { swapDirForSymlink(t, parent, dataDir) })
+		raw, err := invokeFS(t, "push", fsdecl.PushParams{
+			Source: source, Path: filepath.Join(parent, "out.bin"), IfExists: "replace",
+		}, t.TempDir(), "push-pinned-unrooted", dataDir, nil)
+		invokeResult[fsdecl.PushResult](t, raw, err)
+		if got := mustRead(t, filepath.Join(parent+".real", "out.bin")); got != payload {
+			t.Fatalf("pinned parent bytes=%q, want %q", got, payload)
+		}
+		assertNoFiles(t, dataDir)
+	})
+}
+
+// 父目录深于原先的 256 跳上限时 push 仍成功。
+// 把 dirInDataDir 的跳数上限改回 256 后，本测试在 DataDir 判定阶段失败变红。
+func TestPushSucceedsPastFormerParentWalkLimit(t *testing.T) {
+	const depth = 300
+	const payload = "deep-ok"
+	t.Run("rooted", func(t *testing.T) {
+		root := t.TempDir()
+		dataDir := filepath.Join(root, "aru-data")
+		if err := os.Mkdir(dataDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		target := filepath.Join(nestDirs(t, root, depth), "out.bin")
+		source := filepath.Join(t.TempDir(), "upload.bin")
+		if err := os.WriteFile(source, []byte(payload), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		raw, err := invokeFS(t, "push", fsdecl.PushParams{Source: source, Path: target}, t.TempDir(), "push-deep-rooted", dataDir, []string{root})
+		invokeResult[fsdecl.PushResult](t, raw, err)
+		if got := mustRead(t, target); got != payload {
+			t.Fatalf("deep push bytes=%q", got)
+		}
+	})
+	t.Run("unrooted", func(t *testing.T) {
+		base := t.TempDir()
+		dataDir := filepath.Join(base, "aru-data")
+		if err := os.Mkdir(dataDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		target := filepath.Join(nestDirs(t, filepath.Join(base, "tree"), depth), "out.bin")
+		source := filepath.Join(t.TempDir(), "upload.bin")
+		if err := os.WriteFile(source, []byte(payload), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		raw, err := invokeFS(t, "push", fsdecl.PushParams{Source: source, Path: target}, t.TempDir(), "push-deep-unrooted", dataDir, nil)
+		invokeResult[fsdecl.PushResult](t, raw, err)
+		if got := mustRead(t, target); got != payload {
+			t.Fatalf("deep push bytes=%q", got)
+		}
+	})
+}
+
+func nestDirs(t *testing.T, root string, depth int) string {
+	t.Helper()
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	dir := root
+	for i := 0; i < depth; i++ {
+		dir = filepath.Join(dir, "d")
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dir
 }
