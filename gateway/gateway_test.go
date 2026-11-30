@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -16,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/zlxlabs/agent-remote-use/client"
 	"github.com/zlxlabs/agent-remote-use/lease"
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
@@ -29,6 +31,47 @@ func TestRunRequiresListenAndDataDir(t *testing.T) {
 	if !proto.Is(err, proto.BAD_REQUEST) {
 		t.Fatalf("missing data-dir: %v", err)
 	}
+}
+
+func TestEvidenceOpUnpacksGatewayBundleIntoCurrentDirectory(t *testing.T) {
+	h := fileFixture(t)
+	content := []byte("artifact from real gateway handler")
+	put := putFileOK(t, h.harness, h.agent, h.lease, "note.txt", content)
+	server := httptest.NewServer(h.g.Handler())
+	defer server.Close()
+
+	ops := client.Table()
+	for _, op := range ops {
+		if op.Name != "evidence" {
+			continue
+		}
+		for _, out := range []string{".", "./", "foo/..", "new/bundle"} {
+			t.Run(out, func(t *testing.T) {
+				t.Chdir(t.TempDir())
+				const unrelated = "leave this file alone"
+				if err := os.WriteFile("keep.txt", []byte(unrelated), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				env := &client.Env{Gateway: server.URL, Token: h.agent, Stdout: io.Discard, Stderr: io.Discard}
+				if err := op.Run(env, map[string]string{"lease": h.lease, "out": out}); err != nil {
+					t.Fatal(err)
+				}
+				artifact := filepath.Join(out, "files", put.FileID, "note.txt")
+				if got, err := os.ReadFile(artifact); err != nil || !bytes.Equal(got, content) {
+					t.Fatalf("artifact=%q read=%v", got, err)
+				}
+				manifest := filepath.Join(out, "evidence.json")
+				if got, err := os.ReadFile(manifest); err != nil || !bytes.Contains(got, []byte(put.SHA256)) {
+					t.Fatalf("producer file digest %q missing from manifest (read=%v)", put.SHA256, err)
+				}
+				if got, err := os.ReadFile("keep.txt"); err != nil || string(got) != unrelated {
+					t.Fatalf("unrelated file=%q read=%v", got, err)
+				}
+			})
+		}
+		return
+	}
+	t.Fatal("evidence operation is not registered")
 }
 
 func TestOpenRejectsCallTimeoutAboveMaximum(t *testing.T) {
