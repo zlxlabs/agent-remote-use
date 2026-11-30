@@ -54,8 +54,6 @@ func (p *ProcessTree) WaitErr() error {
 	return p.waitErr
 }
 
-func (p *ProcessTree) Terminate() error { return p.starter.terminate() }
-
 // Close 终止并确认进程树退出，再释放 Windows Job Object。
 func (p *ProcessTree) Close() error {
 	p.closeOnce.Do(func() {

@@ -129,7 +129,9 @@ func TestCallCancelAbortsBlockedArtifactUpload(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("upload did not start")
 	}
-	n.cancelCallContext("d_c_cancel_up")
+	if err := n.handleCallCancel(proto.WSMessage{Type: proto.WSCallCancel, DispatchID: "d_c_cancel_up"}); err != nil {
+		t.Fatal(err)
+	}
 	select {
 	case resp := <-callDone:
 		if resp.Status != proto.PARTIAL {
@@ -138,6 +140,89 @@ func TestCallCancelAbortsBlockedArtifactUpload(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("canceled upload did not abort")
 	}
+}
+
+// A real child exits successfully before the HTTP upload arrives. Reclaim has
+// processed cancellations when the lease observer fires, but must still wait.
+func TestReclaimWaitsForFinishedExecArtifact(t *testing.T) {
+	fg := newFakeGateway(t)
+	hold, upload := make(chan struct{}), make(chan struct{})
+	fg.artifactHold, fg.artifactStarted = hold, upload
+	unblock := sync.OnceFunc(func() { close(hold) })
+	t.Cleanup(unblock)
+	dir := t.TempDir()
+	payload := []byte{0, 0xff, 0xfe, 0x80}
+	src := filepath.Join(dir, "binary")
+	if err := os.WriteFile(src, payload, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ad := &reclaimObservedExec{Adapter: exec.New(dir), released: make(chan struct{}), canceled: make(chan struct{}, 1)}
+	n, err := New(Config{GatewayURL: fg.srv.URL, Token: "t", Device: "mac1", DataDir: dir, AllowExec: true,
+		DrainTimeout: 10 * time.Second, Adapters: map[string]Invoker{execResource: ad}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	grantExecLease(n, "L1", false)
+	params, err := json.Marshal(map[string]any{"argv": []string{"cat", src}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls, reclaims := make(chan proto.WSMessage, 1), make(chan proto.WSMessage, 1)
+	go func() {
+		calls <- n.handleCall(proto.WSMessage{CallID: "c_wait", DispatchID: "d_wait", LeaseID: "L1", Resource: execResource, Tool: execResource, Params: params})
+	}()
+	awaitGate(t, upload, "real exec stdout_file upload")
+	go n.runReclaim(proto.WSMessage{LeaseID: "L1", LeaseResources: []string{execResource}}, func(m proto.WSMessage) error {
+		reclaims <- m
+		return nil
+	})
+	awaitGate(t, ad.released, "reclaim to pass cancellation phase")
+	select {
+	case <-ad.canceled:
+		t.Error("reclaim sent CancelCall after the child had already exited")
+	default:
+	}
+	select {
+	case got := <-reclaims:
+		t.Fatalf("reclaim returned before finishing the artifact: %+v", got)
+	default:
+	}
+	if _, err := os.Stat(n.leaseDir("L1")); err != nil {
+		t.Errorf("lease dir unavailable during the upload: %v", err)
+	}
+	unblock()
+	got := awaitGate(t, calls, "exec call result")
+	var result struct {
+		ExitCode   *int   `json:"exit_code"`
+		StdoutFile string `json:"stdout_file"`
+	}
+	if err := json.Unmarshal(got.Result, &result); err != nil || got.Status != proto.CallSucceeded ||
+		result.ExitCode == nil || *result.ExitCode != 0 || result.StdoutFile != "f_art_1" {
+		t.Errorf("call=%+v result=%+v err=%v, want exit 0 and a durable file reference", got, result, err)
+	}
+	if res := awaitGate(t, reclaims, "reclaim after upload"); res.Status != proto.ReclaimOK {
+		t.Errorf("reclaim=%+v", res)
+	}
+	if _, err := os.Stat(n.leaseDir("L1")); !os.IsNotExist(err) {
+		t.Errorf("lease dir should be removed after upload: %v", err)
+	}
+	fg.mu.Lock()
+	defer fg.mu.Unlock()
+	if len(fg.artifacts) != 1 || fg.artifacts[0].name != "stdout_file" || string(fg.artifacts[0].body) != string(payload) {
+		t.Errorf("artifact requests=%+v, want real binary stdout", fg.artifacts)
+	}
+}
+
+type reclaimObservedExec struct {
+	*exec.Adapter
+	released, canceled chan struct{}
+}
+
+func (a *reclaimObservedExec) LeaseGranted(string)  {}
+func (a *reclaimObservedExec) LeaseReleased(string) { close(a.released) }
+func (a *reclaimObservedExec) CancelCall(id string) bool {
+	a.canceled <- struct{}{}
+	return a.Adapter.CancelCall(id)
 }
 
 func TestExecBinaryResultRoundTripViaPipeline(t *testing.T) {

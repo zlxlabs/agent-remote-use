@@ -16,8 +16,7 @@ import (
 
 // procStarter 在 POSIX 上用独立进程组承载进程树：Setpgid 让子进程成为新
 // 进程组 leader（pgid 即主 PID），终止对整个进程组发 SIGKILL。
-// Linux 上另写 lease.json（PID + 启动时间），节点重启后回收凭它终止残留
-// 进程且不被 PID 复用误杀（反例 18）。
+// Linux 的进程归属记录由 proc PID、启动时间和 boot ID 确定。
 type posixProcStarter struct {
 	pid int
 }
@@ -58,7 +57,7 @@ func TerminateProcessGroup(pgid int) error {
 	}
 	deadline := time.Now().Add(5 * time.Second)
 	for {
-		live, err := processGroupHasLiveMembers(pgid)
+		live, err := ProcessGroupHasLiveMembers(pgid)
 		if err != nil {
 			return err
 		}
@@ -72,7 +71,8 @@ func TerminateProcessGroup(pgid int) error {
 	}
 }
 
-func processGroupHasLiveMembers(pgid int) (bool, error) {
+// ProcessGroupHasLiveMembers 不把僵尸算作仍可运行的成员。
+func ProcessGroupHasLiveMembers(pgid int) (bool, error) {
 	out, err := exec.Command("ps", "-axo", "pgid=,stat=").Output()
 	if err != nil {
 		return false, fmt.Errorf("inspect process group %d: %w", pgid, err)
@@ -115,16 +115,32 @@ func (p *posixProcStarter) leaseProcJSON() string {
 	if !ok {
 		return ""
 	}
-	b, err := json.Marshal(leaseProc{PID: p.pid, StartTime: start})
+	boot, err := ProcessBootID()
+	if err != nil {
+		return ""
+	}
+	b, err := json.Marshal(leaseProc{PID: p.pid, StartTime: start, BootID: boot})
 	if err != nil {
 		return ""
 	}
 	return string(b)
 }
 
-// leaseProc 与 node/reclaim_engine.go 的 lease.json 协议对齐（pid/start_time）；
-// 各自定义结构，不互相 import。
+// ProcessBootID identifies the Linux boot in which a process start tick is valid.
+func ProcessBootID() (string, error) {
+	b, err := os.ReadFile("/proc/sys/kernel/random/boot_id")
+	if err != nil {
+		return "", err
+	}
+	id := strings.TrimSpace(string(b))
+	if id == "" {
+		return "", errors.New("empty Linux boot ID")
+	}
+	return id, nil
+}
+
 type leaseProc struct {
 	PID       int    `json:"pid"`
 	StartTime string `json:"start_time"`
+	BootID    string `json:"boot_id"`
 }

@@ -406,12 +406,8 @@ func TestReclaimExecCleanerFailureQuarantines(t *testing.T) {
 	close(done)
 }
 
-// #178 第一条：租约目录没有 lease.json（macOS / Windows 的真实形态，
-// 非 Linux 平台 exec 适配器不写该文件）时，归还仍在途的 exec 调用必须由
-// exec 适配器自身清理终止进程，回收完成、资源回到空闲、子进程不在。
-// 用真实 exec 适配器与真实 sleep 子进程：先等适配器把 PID 落盘（进程确
-// 已在跑），再删除 lease.json 制造「无文件」形态。改坏本修复（exec 分支
-// 只调 terminateLeaseProcs）时无人终止 sleep，等待超时进隔离，测试变红。
+// #178 第一条：没有磁盘进程记录时（如 macOS / Windows），仍必须经
+// exec 适配器终止真实子进程、释放资源。先等真实生产者发布记录，再删该记录。
 func TestReclaimExecWithoutLeaseFileCompletes(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("drives a real sleep child and reads /proc to confirm termination")
@@ -442,30 +438,29 @@ func TestReclaimExecWithoutLeaseFileCompletes(t *testing.T) {
 			Params: json.RawMessage(`{"argv":["sleep","60"],"timeout_seconds":120}`),
 		})
 	}()
-	// 可控暂停点：lease.json 出现即证明 sleep 已启动且 PID 已落盘。
-	leasePath := filepath.Join(dir, "leases", "L_exec_nofile", "lease.json")
+	leasePath := filepath.Join(dir, "leases", "L_exec_nofile", "procs", "d_exec_nofile.json")
 	var lp leaseProc
 	deadline := time.Now().Add(10 * time.Second)
 	for {
 		b, err := os.ReadFile(leasePath)
-		if err == nil {
+		if err == nil && len(b) > 0 {
 			if err := json.Unmarshal(b, &lp); err != nil {
 				t.Fatal(err)
 			}
 			break
 		}
-		if !os.IsNotExist(err) {
+		if err != nil && !os.IsNotExist(err) {
 			t.Fatal(err)
 		}
 		if time.Now().After(deadline) {
-			t.Fatal("real exec adapter did not write lease.json; cannot stage the no-file form")
+			t.Fatal("real exec adapter did not publish process identity; cannot stage the no-file form")
 		}
 		time.Sleep(2 * time.Millisecond)
 	}
 	if lp.PID <= 0 {
-		t.Fatalf("lease.json pid=%d, want the sleep child pid", lp.PID)
+		t.Fatalf("process record pid=%d, want the sleep child pid", lp.PID)
 	}
-	// macOS / Windows 上 exec 适配器根本不写 lease.json，删掉即得同一形态。
+	// macOS / Windows 上不写进程归属记录，删掉即得同一形态。
 	if err := os.Remove(leasePath); err != nil {
 		t.Fatal(err)
 	}
@@ -486,7 +481,7 @@ func TestReclaimExecWithoutLeaseFileCompletes(t *testing.T) {
 	}
 	// 跨发布边界断言：节点发给网关的回收结果——非隔离、逐资源 verdict 全绿。
 	if result.Status != proto.ReclaimOK {
-		t.Fatalf("reclaim without lease.json status=%s error=%s, want ok", result.Status, result.Error)
+		t.Fatalf("reclaim without a process record status=%s error=%s, want ok", result.Status, result.Error)
 	}
 	if len(result.FailedResources) != 0 {
 		t.Fatalf("failed resources=%v, want none", result.FailedResources)

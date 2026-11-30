@@ -70,11 +70,10 @@ type Node struct {
 	adapterFailures   map[string]string
 
 	// opsMu 实现设计要求：节点启动上游与进入回收用同一把锁互斥。
-	opsMu      sync.Mutex
-	inflight   map[string]*inflightCall
-	reclaiming map[string]bool
-	// callCancel 是调用级取消函数：handleCall 登记，WS call_cancel 与测试触发。
-	callCancel map[string]context.CancelFunc
+	opsMu        sync.Mutex
+	inflight     map[string]*inflightCall
+	reclaiming   map[string]bool
+	pendingCalls map[string]pendingCall // 收帧到在途登记之间，受 opsMu 保护
 
 	// lastLeaseSeq 是本会话已见的最大租约更新序号；旧序号丢弃（grant 与
 	// release 可能因锁外写乱序到达）。resetLeases 在新会话清零。
@@ -139,7 +138,7 @@ func New(cfg Config) (*Node, error) {
 		inv:                make(map[string]Invoker),
 		inflight:           make(map[string]*inflightCall),
 		reclaiming:         make(map[string]bool),
-		callCancel:         make(map[string]context.CancelFunc),
+		pendingCalls:       make(map[string]pendingCall),
 		results:            make(map[string]*cachedResult),
 		httpClient:         httpClient,
 		fetchTimeout:       proto.FileFetchTimeout,
@@ -298,6 +297,9 @@ func (n *Node) serve(ctx context.Context, conn *websocket.Conn, write func(proto
 		cancelSession()
 		<-eventsDone
 		<-statusDone
+		n.opsMu.Lock()
+		n.clearPendingCallsLocked("")
+		n.opsMu.Unlock()
 	}()
 	for {
 		var msg proto.WSMessage
@@ -308,6 +310,9 @@ func (n *Node) serve(ctx context.Context, conn *websocket.Conn, write func(proto
 		case proto.WSLeaseUpdate:
 			n.applyLease(msg)
 		case "call":
+			if err := n.reserveCallFrame(msg); err != nil {
+				return err
+			}
 			go func(msg proto.WSMessage) {
 				res := n.handleCall(msg)
 				if err := write(res); err != nil {
@@ -316,10 +321,9 @@ func (n *Node) serve(ctx context.Context, conn *websocket.Conn, write func(proto
 				}
 			}(msg)
 		case proto.WSCallCancel:
-			go func(msg proto.WSMessage) {
-				n.cancelCallContext(msg.DispatchID)
-				n.handleCallCancel(msg)
-			}(msg)
+			if err := n.handleCallCancel(msg); err != nil {
+				return err
+			}
 		case proto.WSReclaim:
 			go n.runReclaim(msg, write)
 		case proto.WSReclaimClear:
@@ -381,35 +385,9 @@ func (n *Node) reportCachedResults(write func(proto.WSMessage) error) error {
 	return nil
 }
 
-func (n *Node) setCallCancel(id string, cancel context.CancelFunc) {
-	if id == "" || cancel == nil {
-		return
-	}
-	n.opsMu.Lock()
-	n.callCancel[id] = cancel
-	n.opsMu.Unlock()
-}
-
-func (n *Node) clearCallCancel(id string) {
-	n.opsMu.Lock()
-	delete(n.callCancel, id)
-	n.opsMu.Unlock()
-}
-
-func (n *Node) cancelCallContext(id string) {
-	n.opsMu.Lock()
-	cancel := n.callCancel[id]
-	n.opsMu.Unlock()
-	if cancel != nil {
-		cancel()
-	}
-}
-
 func (n *Node) handleCall(msg proto.WSMessage) proto.WSMessage {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	n.setCallCancel(msg.DispatchID, cancel)
-	defer n.clearCallCancel(msg.DispatchID)
+	// 在途注销覆盖普通产物和大结果上传；authorize 前失败也清除收帧登记。
+	defer n.finishInflight(msg.DispatchID)
 	env := &callEnv{
 		CallID:     msg.CallID,
 		DispatchID: msg.DispatchID,
@@ -418,7 +396,6 @@ func (n *Node) handleCall(msg proto.WSMessage) proto.WSMessage {
 		Resource:   msg.Resource,
 		Tool:       msg.Tool,
 		Params:     msg.Params,
-		ctx:        ctx,
 		n:          n,
 	}
 	if err := n.checkDeviceReady(env.Resource); err != nil {
@@ -520,6 +497,9 @@ func (n *Node) applyLease(msg proto.WSMessage) {
 	if msg.Op == "release" {
 		delete(n.leases, msg.Lease.ID)
 		n.mu.Unlock()
+		n.opsMu.Lock()
+		n.clearPendingCallsLocked(msg.Lease.ID)
+		n.opsMu.Unlock()
 		n.releaseLeaseObservers(msg.Lease.ID, nil)
 		return
 	}

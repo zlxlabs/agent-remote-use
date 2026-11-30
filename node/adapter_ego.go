@@ -75,5 +75,5 @@ func (egoCallAdapter) InvokeWithContext(inv Invoker, ctx CallContext, tool strin
 	if err != nil {
 		return nil, err
 	}
-	return inv.Invoke(tool, wrapped)
+	return invokeWithCallContext(inv, ctx.ctx, tool, wrapped)
 }

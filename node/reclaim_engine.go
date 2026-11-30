@@ -1,7 +1,9 @@
 package node
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -14,14 +16,16 @@ import (
 // inflightCall 是一次已通过租约校验的调用；启动上游（started）与进入回收
 // 用 opsMu 互斥：启动前被回收标记的调用不再启动上游，返回 LEASE_EXPIRED。
 type inflightCall struct {
-	dispatchID string
-	leaseID    string
-	resource   string
-	tool       string
-	startedAt  int64
-	started    bool
-	canceled   bool
-	done       chan struct{}
+	dispatchID     string
+	leaseID        string
+	resource       string
+	tool           string
+	startedAt      int64
+	started        bool
+	returned       bool
+	cancel         context.CancelCauseFunc
+	upstreamCancel context.CancelCauseFunc
+	done           chan struct{}
 }
 
 // SessionCleaner 由有会话概念的适配器实现（WebBridge 的 close_session；
@@ -57,69 +61,9 @@ func cleanerFor(inv Invoker) SessionCleaner {
 	return c
 }
 
-// beginInflight 在锁内复核租约并登记在途调用；与回收互斥。
-// 复核内容与 authorizeStage 相同：租约存在、设备匹配、持有资源、倒计时未到点。
-func (n *Node) beginInflight(env *callEnv) error {
-	n.opsMu.Lock()
-	defer n.opsMu.Unlock()
-	if n.reclaiming[env.LeaseID] {
-		return proto.NewError(proto.LEASE_EXPIRED, "lease is being reclaimed")
-	}
-	l, ok := n.lookupLease(env.LeaseID)
-	if !ok || l.wire.Device != env.Device || !wireHolds(&l.wire, env.Resource) {
-		return proto.NewError(proto.LEASE_EXPIRED, "lease not valid on node")
-	}
-	if !l.expiry.IsZero() && !n.now().Before(l.expiry) {
-		return proto.NewError(proto.LEASE_EXPIRED, "lease countdown elapsed")
-	}
-	n.inflight[env.DispatchID] = &inflightCall{
-		dispatchID: env.DispatchID,
-		leaseID:    env.LeaseID,
-		resource:   env.Resource,
-		tool:       env.Tool,
-		done:       make(chan struct{}),
-	}
-	return nil
-}
-
-// markStarted 在锁内核对未被回收取消后标记上游即将启动。
-// 被取消的调用不再启动上游，返回 LEASE_EXPIRED。
-func (n *Node) markStarted(dispatchID string) error {
-	n.opsMu.Lock()
-	defer n.opsMu.Unlock()
-	ic, ok := n.inflight[dispatchID]
-	if !ok {
-		return proto.NewError(proto.INTERNAL, "inflight call missing")
-	}
-	if ic.canceled {
-		return proto.NewError(proto.LEASE_EXPIRED, "reclaim canceled call before upstream start")
-	}
-	ic.started = true
-	ic.startedAt = n.now().Unix()
-	return nil
-}
-
-func (n *Node) finishInflight(dispatchID string) {
-	n.opsMu.Lock()
-	ic, ok := n.inflight[dispatchID]
-	if ok {
-		delete(n.inflight, dispatchID)
-	}
-	n.opsMu.Unlock()
-	if ok {
-		close(ic.done)
-	}
-}
-
-// drainInflight 等待在途调用结束，整体截止 drainTimeout（生产 30 秒，测试
-// 可注入）：截止时间在入口算一次，每个调用按剩余时间等待。共享单个 timer
-// 的旧实现里，timer 触发后 channel 里残留的火会让同一时刻完成的调用被
-// 随机误判超时，后面的调用也因此失去剩余时间预算。
-func (n *Node) drainInflight(pending []*inflightCall) bool {
-	if len(pending) == 0 {
-		return true
-	}
-	deadline := time.Now().Add(n.drainTimeout())
+// drainInflight 的截止覆盖整个调用集合；每个调用只等待剩余时间。
+func drainInflight(pending []*inflightCall, timeout time.Duration) bool {
+	deadline := time.Now().Add(timeout)
 	for _, ic := range pending {
 		remaining := time.Until(deadline)
 		if remaining <= 0 {
@@ -150,7 +94,7 @@ func (n *Node) abortGrace() time.Duration {
 	return 5 * time.Second
 }
 
-// runningInflight 返回 pending 中已启动且未返回的调用；started 由 opsMu 保护。
+// runningInflight 不包含还未启动上游或已进入收尾的调用。
 func (n *Node) runningInflight(pending []*inflightCall) []*inflightCall {
 	n.opsMu.Lock()
 	defer n.opsMu.Unlock()
@@ -161,31 +105,11 @@ func (n *Node) runningInflight(pending []*inflightCall) []*inflightCall {
 			continue
 		default:
 		}
-		if ic.started {
+		if ic.started && !ic.returned {
 			out = append(out, ic)
 		}
 	}
 	return out
-}
-
-func (n *Node) waitInflight(pending []*inflightCall, timeout time.Duration) bool {
-	if len(pending) == 0 {
-		return true
-	}
-	timer := time.NewTimer(timeout)
-	defer timer.Stop()
-	for _, ic := range pending {
-		select {
-		case <-ic.done:
-		case <-timer.C:
-			select {
-			case <-ic.done:
-			default:
-				return false
-			}
-		}
-	}
-	return true
 }
 
 // abortable 报告动作是否被适配器声明为可中止。
@@ -209,7 +133,7 @@ func (n *Node) abortable(resource, tool string) bool {
 func (n *Node) abortPending(leaseID string, pending []*inflightCall) (aborted []*inflightCall, ok bool) {
 	running := n.runningInflight(pending)
 	if len(running) == 0 {
-		return nil, true
+		return nil, drainInflight(pending, n.abortGrace())
 	}
 	for _, ic := range running {
 		if !n.abortable(ic.resource, ic.tool) {
@@ -233,51 +157,71 @@ func (n *Node) abortPending(leaseID string, pending []*inflightCall) (aborted []
 			return nil, false
 		}
 	}
-	if !n.waitInflight(running, n.abortGrace()) {
+	if !drainInflight(pending, n.abortGrace()) {
 		return nil, false
 	}
 	return running, true
 }
 
-// leaseProc 是 lease.json 落盘的进程归属信息：PID 与进程启动时间都匹配才终止。
 type leaseProc struct {
 	PID       int    `json:"pid"`
 	StartTime string `json:"start_time"`
+	BootID    string `json:"boot_id"`
 }
 
-// terminateLeaseProcs 终止租约目录内 lease.json 声明的进程组。
-// PID 与进程启动时间都匹配才终止；PID 已不存在视为已自行退出；
-// 无法确认归属（平台不支持、信息损坏、启动时间不匹配）不杀，返回错误进隔离。
+// terminateLeaseProcs 回收所有已发布的组；任何一条归属或终止失败都阻止删目录。
+// 历史 lease.json 也独立处理，不能因新版有记录就跳过升级前的残留。
 func (n *Node) terminateLeaseProcs(leaseID string) error {
 	if n.cfg.DataDir == "" {
 		return nil
 	}
-	path := filepath.Join(n.cfg.DataDir, "leases", leaseID, "lease.json")
-	b, err := os.ReadFile(path)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil
-		}
-		return err
+	dir := n.leaseDir(leaseID)
+	var allErr error
+	legacy := filepath.Join(dir, "lease.json")
+	if b, err := os.ReadFile(legacy); err == nil {
+		allErr = terminateLeaseProcRecord(legacy, b, true)
+	} else if !os.IsNotExist(err) {
+		allErr = err
 	}
+	procs := filepath.Join(dir, "procs")
+	entries, err := os.ReadDir(procs)
+	if os.IsNotExist(err) {
+		return allErr
+	}
+	if err != nil {
+		return errors.Join(allErr, err)
+	}
+	for _, entry := range entries {
+		path := filepath.Join(procs, entry.Name())
+		// 空的预留记录也参加检查：它表示 Start 后身份发布前可能崩溃。
+		if !entry.Type().IsRegular() || filepath.Ext(path) != ".json" {
+			allErr = errors.Join(allErr, fmt.Errorf("unexpected process record %s", path))
+			continue
+		}
+		b, err := os.ReadFile(path)
+		if err == nil {
+			err = terminateLeaseProcRecord(path, b, false)
+		}
+		allErr = errors.Join(allErr, err)
+	}
+	return allErr
+}
+
+func terminateLeaseProcRecord(path string, b []byte, legacy bool) error {
 	var lp leaseProc
 	if err := json.Unmarshal(b, &lp); err != nil {
-		return fmt.Errorf("lease.json unreadable: %w", err)
+		return fmt.Errorf("unreadable process record %s: %w", path, err)
 	}
-	if lp.PID <= 0 {
-		return nil
+	if legacy && lp.PID <= 0 {
+		return nil // 历史格式允许无进程占位；新格式的未完成意图必须隔离。
 	}
-	start, running, ok := procStartTime(lp.PID)
-	if !ok {
-		return proto.NewError(proto.INTERNAL, fmt.Sprintf("cannot confirm ownership of pid %d", lp.PID))
+	if lp.PID <= 0 || lp.StartTime == "" || (!legacy && lp.BootID == "") {
+		return fmt.Errorf("incomplete process identity in %s", path)
 	}
-	if !running {
-		return nil
+	if err := terminateOwnedProcessGroup(lp); err != nil {
+		return fmt.Errorf("process record %s: %w", path, err)
 	}
-	if start != lp.StartTime {
-		return proto.NewError(proto.INTERNAL, fmt.Sprintf("pid %d reused (start time mismatch)", lp.PID))
-	}
-	return killProcessGroup(lp.PID)
+	return nil
 }
 
 // cleanupResource 跑适配器清理；免清理适配器必须显式声明非空理由。
@@ -354,6 +298,9 @@ func (n *Node) runReclaim(msg proto.WSMessage, reply func(proto.WSMessage) error
 			delete(n.leases, leaseID)
 		}
 	}
+	if n.leases[leaseID] == nil {
+		n.clearPendingCallsLocked(leaseID)
+	}
 	n.mu.Unlock()
 	var pending []*inflightCall
 	for _, ic := range n.inflight {
@@ -363,15 +310,18 @@ func (n *Node) runReclaim(msg proto.WSMessage, reply func(proto.WSMessage) error
 		if partial && !containsStr(msg.Resources, ic.resource) {
 			continue
 		}
-		if !ic.started {
-			ic.canceled = true
-		}
 		pending = append(pending, ic)
 	}
 	n.opsMu.Unlock()
 	reclaimResources := msg.Resources
 	if !partial {
 		reclaimResources = msg.LeaseResources
+	}
+	reason := proto.NewError(proto.LEASE_EXPIRED, "lease is being reclaimed")
+	for _, ic := range pending {
+		if c := n.cancelInflight(ic, reason); c != nil {
+			c.CancelCall(ic.dispatchID)
+		}
 	}
 	status := proto.ReclaimOK
 	errMsg := ""
@@ -397,7 +347,7 @@ func (n *Node) runReclaim(msg proto.WSMessage, reply func(proto.WSMessage) error
 			})
 		}
 	}
-	if !n.drainInflight(pending) {
+	if !drainInflight(pending, n.drainTimeout()) {
 		running := n.runningInflight(pending)
 		execOnly := len(running) > 0
 		for _, ic := range running {
@@ -408,9 +358,8 @@ func (n *Node) runReclaim(msg proto.WSMessage, reply func(proto.WSMessage) error
 		}
 		if execOnly {
 			// 在途 exec 的终止权在 exec 适配器（内存中的进程树 / Job）：
-			// lease.json 只在 Linux 落盘，macOS / Windows 上不存在，读它判
-			// 在途进程生死是 no-op（#178 第一条）。无清理能力或清理失败
-			// 不放宽，直接隔离。
+			// 磁盘记录只服务 Linux 重启后的回收，不能代替在途清理。
+			// 无清理能力或清理失败不放宽，直接隔离。
 			inv, has := n.invoker(execResource)
 			var cleaner SessionCleaner
 			if has {
@@ -431,7 +380,7 @@ func (n *Node) runReclaim(msg proto.WSMessage, reply func(proto.WSMessage) error
 				for _, ic := range running {
 					cleaned[ic.resource] = true
 				}
-				if !n.waitInflight(running, n.abortGrace()) {
+				if !drainInflight(pending, n.abortGrace()) {
 					status = proto.ReclaimQuarantine
 					errMsg = "inflight calls did not return during reclaim"
 					acc.failAll(proto.ReclaimStepInflight, errMsg)
