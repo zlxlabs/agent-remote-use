@@ -180,6 +180,12 @@ func canonicalPath(path string) (string, string, error) {
 }
 
 func pathError(err error) error {
+	if err == nil {
+		return nil
+	}
+	if proto.Is(err, FSRootEscape) || isRootEscape(err) {
+		return mapRootEscape(err)
+	}
 	if errors.Is(err, os.ErrNotExist) {
 		return proto.NewError(proto.NOT_FOUND, "fs path does not exist")
 	}
@@ -192,36 +198,6 @@ func within(root, path string) bool {
 		return false
 	}
 	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
-}
-
-func enforceRoots(path string, roots []string) error {
-	if len(roots) == 0 {
-		return nil
-	}
-	for _, root := range roots {
-		if root == "" || !filepath.IsAbs(root) {
-			return proto.NewError(proto.BAD_REQUEST, "fs roots must be absolute")
-		}
-		resolved, err := filepath.EvalSymlinks(filepath.Clean(root))
-		if err != nil {
-			return pathError(err)
-		}
-		if within(filepath.Clean(resolved), path) {
-			return nil
-		}
-	}
-	return proto.NewError(proto.BAD_REQUEST, "fs path is outside allowed roots")
-}
-
-func validatedPath(path string, roots []string) (string, string, error) {
-	clean, resolved, err := canonicalPath(path)
-	if err != nil {
-		return "", "", err
-	}
-	if err := enforceRoots(resolved, roots); err != nil {
-		return "", "", err
-	}
-	return clean, resolved, nil
 }
 
 func fileType(mode os.FileMode) string {
@@ -241,11 +217,11 @@ func fileVersion(info os.FileInfo) string {
 	return fmt.Sprintf("%d:%d", info.ModTime().UnixNano(), info.Size())
 }
 
-func versionForPath(path string, info os.FileInfo) (string, error) {
+func versionForPath(b *boundPath, info os.FileInfo) (string, error) {
 	if !info.Mode().IsRegular() {
 		return fileVersion(info), nil
 	}
-	f, err := os.Open(path)
+	f, err := b.open()
 	if err != nil {
 		return "", err
 	}
@@ -269,26 +245,35 @@ func versionForPath(path string, info os.FileInfo) (string, error) {
 	return "sha256:" + hex.EncodeToString(digest.Sum(nil)), nil
 }
 
-func statPath(path string, roots []string) (fsdecl.StatResult, error) {
-	clean, resolved, err := validatedPath(path, roots)
+func statPath(path string, roots []string) (result fsdecl.StatResult, err error) {
+	b, err := bindPath(path, roots)
 	if err != nil {
 		return fsdecl.StatResult{}, err
 	}
-	info, err := os.Lstat(clean)
+	defer func() {
+		if cerr := b.Close(); cerr != nil {
+			err = errors.Join(err, cerr)
+		}
+	}()
+	if b.root == nil {
+		// stat 的版本哈希打开的是未解析最终链接的路径，与旧的 Lstat(clean) 一致。
+		b.readPath = b.clean
+	}
+	info, err := b.lstat()
 	if err != nil {
 		return fsdecl.StatResult{}, pathError(err)
 	}
-	version, err := versionForPath(clean, info)
+	version, err := versionForPath(b, info)
 	if err != nil {
 		return fsdecl.StatResult{}, err
 	}
 	return fsdecl.StatResult{
 		Type: fileType(info.Mode()), Size: info.Size(), Mtime: info.ModTime().Format(time.RFC3339Nano),
-		ResolvedPath: resolved, Version: version,
+		ResolvedPath: b.resolved, Version: version,
 	}, nil
 }
 
-func listPath(p fsdecl.ListParams, roots []string) (fsdecl.ListResult, error) {
+func listPath(p fsdecl.ListParams, roots []string) (result fsdecl.ListResult, err error) {
 	if p.Path == "" {
 		return fsdecl.ListResult{}, proto.NewError(proto.BAD_REQUEST, "list requires path")
 	}
@@ -305,18 +290,23 @@ func listPath(p fsdecl.ListParams, roots []string) (fsdecl.ListResult, error) {
 			return fsdecl.ListResult{}, proto.NewError(proto.BAD_REQUEST, "invalid list glob: "+err.Error())
 		}
 	}
-	_, resolved, err := validatedPath(p.Path, roots)
+	dir, err := bindPath(p.Path, roots)
 	if err != nil {
 		return fsdecl.ListResult{}, err
 	}
-	info, err := os.Stat(resolved)
+	defer func() {
+		if cerr := dir.Close(); cerr != nil {
+			err = errors.Join(err, cerr)
+		}
+	}()
+	info, err := dir.stat()
 	if err != nil {
 		return fsdecl.ListResult{}, pathError(err)
 	}
 	if !info.IsDir() {
 		return fsdecl.ListResult{}, proto.NewError(proto.BAD_REQUEST, "list path must be a directory")
 	}
-	entries, err := os.ReadDir(resolved)
+	entries, err := dir.readDir()
 	if err != nil {
 		return fsdecl.ListResult{}, err
 	}
@@ -340,26 +330,28 @@ func listPath(p fsdecl.ListParams, roots []string) (fsdecl.ListResult, error) {
 			hasMore = true
 			break
 		}
-		entryPath := filepath.Join(resolved, entry.Name())
-		_, entryResolved, err := validatedPath(entryPath, roots)
+		// 只对即将返回的条目做映射。DirEntry.Info 会按路径重新 lstat，不能用。
+		entryBound, err := bindPath(filepath.Join(dir.resolved, entry.Name()), roots)
 		if err != nil {
 			return fsdecl.ListResult{}, err
 		}
-		entryInfo, err := entry.Info()
-		if err != nil {
-			return fsdecl.ListResult{}, err
+		entryInfo, infoErr := entryBound.lstat()
+		var version string
+		var versionErr error
+		if infoErr == nil {
+			version, versionErr = versionForPath(entryBound, entryInfo)
 		}
-		version, err := versionForPath(entryResolved, entryInfo)
-		if err != nil {
+		closeErr := entryBound.Close()
+		if err := errors.Join(infoErr, versionErr, closeErr); err != nil {
 			return fsdecl.ListResult{}, err
 		}
 		matched = append(matched, fsdecl.ListEntry{
 			Name: entry.Name(), Type: fileType(entryInfo.Mode()), Size: entryInfo.Size(),
-			Mtime: entryInfo.ModTime().Format(time.RFC3339Nano), ResolvedPath: entryResolved,
+			Mtime: entryInfo.ModTime().Format(time.RFC3339Nano), ResolvedPath: entryBound.resolved,
 			Version: version,
 		})
 	}
-	result := fsdecl.ListResult{Entries: matched}
+	result = fsdecl.ListResult{Entries: matched}
 	if hasMore {
 		result.NextCursor = matched[len(matched)-1].Name
 	}
@@ -377,11 +369,16 @@ func pullFile(p fsdecl.PullParams, in *fsdecl.Internal) (result fsdecl.PullResul
 	if maxBytes < 0 {
 		return fsdecl.PullResult{}, proto.NewError(proto.BAD_REQUEST, "max_bytes must not be negative")
 	}
-	_, resolved, err := validatedPath(p.Path, in.Roots)
+	sourceBound, err := bindPath(p.Path, in.Roots)
 	if err != nil {
 		return fsdecl.PullResult{}, err
 	}
-	source, err := os.Open(resolved)
+	defer func() {
+		if cerr := sourceBound.Close(); cerr != nil {
+			retErr = errors.Join(retErr, cerr)
+		}
+	}()
+	source, err := sourceBound.open()
 	if err != nil {
 		return fsdecl.PullResult{}, pathError(err)
 	}
@@ -446,7 +443,7 @@ func pullFile(p fsdecl.PullParams, in *fsdecl.Internal) (result fsdecl.PullResul
 	changed := pullSourceChanged(before, after, written)
 	preserve = true
 	return fsdecl.PullResult{
-		File: outPath, Name: filepath.Base(resolved), Size: written,
+		File: outPath, Name: filepath.Base(sourceBound.resolved), Size: written,
 		SHA256: hex.EncodeToString(digest.Sum(nil)), SourceChanged: changed,
 	}, nil
 }
@@ -469,20 +466,25 @@ func (a *Adapter) pushFile(p fsdecl.PushParams, roots []string, dataDir string) 
 	if mode != "fail" && mode != "replace" {
 		return fsdecl.PushResult{}, proto.NewError(proto.BAD_REQUEST, "if_exists must be fail or replace")
 	}
-	_, target, err := validatedPath(p.Path, roots)
+	target, err := bindPath(p.Path, roots)
 	if err != nil {
 		return fsdecl.PushResult{}, err
 	}
+	defer func() {
+		if cerr := target.Close(); cerr != nil {
+			retErr = errors.Join(retErr, cerr)
+		}
+	}()
 	if dataDir != "" {
 		_, canonicalData, err := canonicalPath(dataDir)
 		if err != nil {
 			return fsdecl.PushResult{}, err
 		}
-		if within(canonicalData, target) {
+		if within(canonicalData, target.resolved) {
 			return fsdecl.PushResult{}, proto.NewError(proto.BAD_REQUEST, "push target is inside ARU DataDir")
 		}
 	}
-	unlockTarget := a.lockTarget(target)
+	unlockTarget := a.lockTarget(target.resolved)
 	defer unlockTarget()
 	source, err := os.Open(p.Source)
 	if err != nil {
@@ -504,7 +506,7 @@ func (a *Adapter) pushFile(p fsdecl.PushParams, roots []string, dataDir string) 
 		return pushExclusive(source, sourceInfo, target)
 	}
 	var current os.FileInfo
-	current, err = os.Stat(target)
+	current, err = target.stat()
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fsdecl.PushResult{}, err
 	}
@@ -524,16 +526,19 @@ func (a *Adapter) pushFile(p fsdecl.PushParams, roots []string, dataDir string) 
 	if current == nil && p.ExpectedVersion != "" {
 		return fsdecl.PushResult{}, proto.NewError(proto.CONFLICT, "push expected_version supplied for a missing target")
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(target), ".aru-fs-push-*")
+	tmpName, err := target.tempIOName()
 	if err != nil {
 		return fsdecl.PushResult{}, err
 	}
-	tmpPath := tmp.Name()
+	tmp, err := target.openFile(tmpName, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return fsdecl.PushResult{}, err
+	}
 	keep := false
 	tmpClosed := false
 	defer func() {
 		if !keep {
-			if err := os.Remove(tmpPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+			if err := target.remove(tmpName); err != nil && !errors.Is(err, os.ErrNotExist) {
 				retErr = errors.Join(retErr, err)
 			}
 		}
@@ -579,7 +584,7 @@ func (a *Adapter) pushFile(p fsdecl.PushParams, roots []string, dataDir string) 
 	if closeErr != nil {
 		return fsdecl.PushResult{}, closeErr
 	}
-	currentNow, statErr := os.Stat(target)
+	currentNow, statErr := target.stat()
 	if statErr != nil && !errors.Is(statErr, os.ErrNotExist) {
 		return fsdecl.PushResult{}, statErr
 	}
@@ -597,11 +602,11 @@ func (a *Adapter) pushFile(p fsdecl.PushParams, roots []string, dataDir string) 
 	} else if existedAtCheck {
 		return fsdecl.PushResult{}, proto.NewError(proto.CONFLICT, "push target disappeared before replacement")
 	}
-	if err := os.Rename(tmpPath, target); err != nil {
+	if err := target.rename(tmpName, target.ioName()); err != nil {
 		return fsdecl.PushResult{}, err
 	}
 	keep = true
-	info, err := os.Stat(target)
+	info, err := target.stat()
 	if err != nil {
 		return fsdecl.PushResult{}, err
 	}
@@ -610,12 +615,13 @@ func (a *Adapter) pushFile(p fsdecl.PushParams, roots []string, dataDir string) 
 		return fsdecl.PushResult{}, err
 	}
 	return fsdecl.PushResult{
-		Path: target, Size: written, SHA256: hex.EncodeToString(copyHash.Sum(nil)), Version: version,
+		Path: target.resolved, Size: written, SHA256: hex.EncodeToString(copyHash.Sum(nil)), Version: version,
 	}, nil
 }
 
-func pushExclusive(source *os.File, sourceInfo os.FileInfo, target string) (result fsdecl.PushResult, retErr error) {
-	dest, err := os.OpenFile(target, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+func pushExclusive(source *os.File, sourceInfo os.FileInfo, target *boundPath) (result fsdecl.PushResult, retErr error) {
+	destName := target.ioName()
+	dest, err := target.openFile(destName, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
 		if os.IsExist(err) {
 			return fsdecl.PushResult{}, proto.NewError(proto.CONFLICT, "push target already exists")
@@ -626,7 +632,7 @@ func pushExclusive(source *os.File, sourceInfo os.FileInfo, target string) (resu
 	destClosed := false
 	defer func() {
 		if !keep {
-			if err := os.Remove(target); err != nil && !errors.Is(err, os.ErrNotExist) {
+			if err := target.remove(destName); err != nil && !errors.Is(err, os.ErrNotExist) {
 				retErr = errors.Join(retErr, err)
 			}
 		}
@@ -661,7 +667,7 @@ func pushExclusive(source *os.File, sourceInfo os.FileInfo, target string) (resu
 	if closeErr != nil {
 		return fsdecl.PushResult{}, closeErr
 	}
-	info, err := os.Stat(target)
+	info, err := target.stat()
 	if err != nil {
 		return fsdecl.PushResult{}, err
 	}
@@ -673,7 +679,7 @@ func pushExclusive(source *os.File, sourceInfo os.FileInfo, target string) (resu
 		return fsdecl.PushResult{}, proto.NewError(proto.FILE_HASH_MISMATCH, "push target verification failed")
 	}
 	keep = true
-	return fsdecl.PushResult{Path: target, Size: written, SHA256: hex.EncodeToString(digest.Sum(nil)), Version: version}, nil
+	return fsdecl.PushResult{Path: target.resolved, Size: written, SHA256: hex.EncodeToString(digest.Sum(nil)), Version: version}, nil
 }
 
 func equalHash(a, b []byte) bool { return bytes.Equal(a, b) }
