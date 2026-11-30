@@ -58,18 +58,27 @@ func (a *Adapter) closeTree(inst *instance) error {
 // Only the owner of the closing transition may publish its result. Remove the
 // old PID record before allowing another startup to write the replacement.
 func (a *Adapter) completeClose(inst *instance, err error) error {
-	if err == nil {
-		err = os.Remove(filepath.Join(inst.dir, orphanPIDFile))
-		if os.IsNotExist(err) {
-			err = nil
+	exited := err == nil
+	if exited {
+		err = removeOrphanPIDFile(inst.dir)
+		if err != nil {
+			proto.Log("-", "-", "-", "ego_pid_file_remove_failed profile="+a.cfg.Profile.Name)
 		}
 	}
 	a.mu.Lock()
 	inst.closeErr = err
-	if err == nil {
+	if exited {
 		a.current = nil
 	}
 	close(inst.closing)
 	a.mu.Unlock()
+	return err
+}
+
+func removeOrphanPIDFile(dir string) error {
+	err := os.Remove(filepath.Join(dir, orphanPIDFile))
+	if os.IsNotExist(err) {
+		return nil
+	}
 	return err
 }
