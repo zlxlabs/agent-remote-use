@@ -82,3 +82,24 @@ printf '{"command":"screenshot","data":{"format":"png","height":1,"path":"%s","s
 		t.Errorf("other lease directory was affected: %v", err)
 	}
 }
+
+func TestReclaimWithoutDataDirRejectsEscapingLeaseRoot(t *testing.T) {
+	tmp, outside := t.TempDir(), t.TempDir()
+	t.Setenv("TMPDIR", tmp)
+	target := filepath.Join(outside, "L1")
+	if err := os.Mkdir(target, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(tmp, "leases")); err != nil {
+		t.Fatal(err)
+	}
+	h := newNodeHarness(t, "")
+	h.grant("L1", "echo", 0, 1)
+	got := h.runReclaim("L1", nil, proto.ReclaimRelease)
+	if got.Status != proto.ReclaimQuarantine || len(got.ResourceVerdicts) != 1 || got.ResourceVerdicts[0].FailedStep != proto.ReclaimStepLeaseDir {
+		t.Fatalf("reclaim should quarantine an escaping temporary lease directory: %+v", got)
+	}
+	if _, err := os.Stat(target); err != nil {
+		t.Errorf("path outside TMPDIR was affected: %v", err)
+	}
+}

@@ -495,7 +495,7 @@ func (a *Adapter) run(parent context.Context, p *execdecl.Internal, timeout time
 	}
 	var terminateErr error
 	if !waitDone {
-		terminationCtx, stop := context.WithTimeout(context.Background(), processExitTimeout)
+		terminationCtx, stop := invocationTerminationContext(ctx)
 		terminateErr = terminate(terminationCtx)
 		stop()
 		select {
@@ -573,6 +573,16 @@ func (a *Adapter) run(parent context.Context, p *execdecl.Internal, timeout time
 		return nil, err
 	}
 	return b, nil
+}
+
+// Reclaim cancels the upstream context before it calls CancelCallContext. Both
+// paths can win termination ownership, so the invocation must use the same
+// deadline when reclaim is the cancellation cause.
+func invocationTerminationContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	if cause, ok := context.Cause(ctx).(interface{ ReclaimContext() context.Context }); ok {
+		return context.WithCancel(cause.ReclaimContext())
+	}
+	return context.WithTimeout(context.Background(), processExitTimeout)
 }
 
 // mergedEnv 基于当前进程环境叠加调用方 env：同名键替换为传入值，其余保留。

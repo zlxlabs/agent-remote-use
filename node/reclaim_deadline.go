@@ -61,6 +61,17 @@ func reclaimCleanup(ctx context.Context, cleaner SessionCleaner, leaseID, resour
 	})
 }
 
+// The call may observe its cancellation before CancelCallContext reaches the
+// adapter. Carry the same reclaim context on both paths so whichever takes
+// termination ownership spends the original deadline.
+type reclaimCancelCause struct {
+	error
+	ctx context.Context
+}
+
+func (c reclaimCancelCause) Unwrap() error                   { return c.error }
+func (c reclaimCancelCause) ReclaimContext() context.Context { return c.ctx }
+
 type contextCallCanceler interface {
 	CancelCallContext(context.Context, string) error
 }

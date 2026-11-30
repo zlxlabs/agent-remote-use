@@ -256,6 +256,71 @@ func TestCleanupSessionDeadlineWhileRegistrationStalled(t *testing.T) {
 	})
 }
 
+type reclaimCauseFixture struct{ ctx context.Context }
+
+func (c reclaimCauseFixture) Error() string                   { return "test reclaim" }
+func (c reclaimCauseFixture) ReclaimContext() context.Context { return c.ctx }
+
+type terminationDeadlineStarter struct {
+	posixProcStarter
+	started    chan struct{}
+	terminates chan time.Time
+}
+
+func (s *terminationDeadlineStarter) afterStart(cmd *exec.Cmd) error {
+	if err := s.posixProcStarter.afterStart(cmd); err != nil {
+		return err
+	}
+	close(s.started)
+	return nil
+}
+
+func (s *terminationDeadlineStarter) terminate(ctx context.Context) error {
+	deadline, _ := ctx.Deadline()
+	s.terminates <- deadline
+	return s.posixProcStarter.terminate(ctx)
+}
+
+func TestExecUpstreamCancellationConsumesReclaimDeadline(t *testing.T) {
+	a := New(t.TempDir())
+	s := &terminationDeadlineStarter{started: make(chan struct{}), terminates: make(chan time.Time, 1)}
+	a.starterFactory = func() (procStarter, error) { return s, nil }
+	upstream, stopUpstream := context.WithCancelCause(context.Background())
+	defer stopUpstream(nil)
+	deadline := time.Now().Add(20 * time.Second)
+	reclaim, stop := context.WithDeadline(context.Background(), deadline)
+	defer stop()
+	invoked := make(chan error, 1)
+	go func() {
+		_, err := a.InvokeContext(upstream, "exec", testParams(a.DataDir, "sleep", "60"))
+		invoked <- err
+	}()
+	select {
+	case <-s.started:
+	case err := <-invoked:
+		t.Fatalf("exec stopped before it started: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("exec did not start")
+	}
+	// Let cancellation reach the invocation without calling CancelCall. The
+	// invocation now owns termination and must still honor the node's deadline.
+	stopUpstream(reclaimCauseFixture{ctx: reclaim})
+	select {
+	case actual := <-s.terminates:
+		if !actual.Equal(deadline) {
+			t.Errorf("termination deadline = %s, want reclaim deadline %s", actual, deadline)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("termination was not requested")
+	}
+	select {
+	case err := <-invoked:
+		must(t, err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("exec did not return after termination")
+	}
+}
+
 func starterAdapter(t *testing.T, ss ...*fakeProcStarter) *Adapter {
 	t.Helper()
 	a := New(t.TempDir())
