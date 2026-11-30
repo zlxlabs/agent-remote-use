@@ -36,7 +36,9 @@ func Main() {
 
 	switch os.Getenv("ARU_FAKE_MODE") {
 	case "perm":
-		_, _ = os.Stdout.WriteString(`{"ok":false,"error":"PERM_DENIED"}`)
+		// 取自 adapter/desktop/testdata/surface_read_retry_safe.json 的嵌套错误形状；
+		// perm 模拟普通拒绝，不回放 AX -25211 专属的详情和重试标记。
+		_, _ = os.Stdout.WriteString(`{"command":"list-windows","error":{"code":"PERM_DENIED"},"ok":false,"version":"2.5"}` + "\n")
 		os.Exit(1)
 	case "offscreen":
 		_, _ = os.Stdout.WriteString(`{"ok":false,"code":"ACTION_FAILED","reason":"offscreen"}`)

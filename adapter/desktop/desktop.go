@@ -3,6 +3,7 @@ package desktop
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"os"
@@ -280,7 +281,8 @@ func leaseScreenshotPath(dataDir, session string) (string, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", err
 	}
-	return filepath.Join(dir, "screenshot.png"), nil
+	// 同一租约的并发调用不能覆盖彼此还未上传的截图。
+	return filepath.Join(dir, "screenshot-"+rand.Text()+".png"), nil
 }
 
 func (a *Adapter) Invoke(tool string, params []byte) ([]byte, error) {
