@@ -5,12 +5,13 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
-	"strings"
 
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
@@ -43,52 +44,8 @@ func init() {
 			}
 			defer resp.Body.Close()
 			outDir := args["out"]
-			if err := os.MkdirAll(outDir, 0o700); err != nil {
-				return err
-			}
-			tr := tar.NewReader(resp.Body)
-			files := 0
-			for {
-				hdr, err := tr.Next()
-				if err == io.EOF {
-					break
-				}
-				if err != nil {
-					return err
-				}
-				name := hdr.Name
-				// 防路径穿越：归一后必须仍在 --out 目录内。
-				target := filepath.Join(outDir, filepath.FromSlash(name))
-				if !strings.HasPrefix(target, filepath.Clean(outDir)+string(os.PathSeparator)) {
-					return proto.NewError(proto.BAD_REQUEST, "evidence entry escapes out dir: "+name)
-				}
-				switch hdr.Typeflag {
-				case tar.TypeDir:
-					if err := os.MkdirAll(target, 0o700); err != nil {
-						return err
-					}
-				case tar.TypeReg:
-					if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
-						return err
-					}
-					f, err := os.OpenFile(target, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
-					if err != nil {
-						return err
-					}
-					_, copyErr := io.Copy(f, tr)
-					closeErr := f.Close()
-					if copyErr != nil {
-						return copyErr
-					}
-					if closeErr != nil {
-						return closeErr
-					}
-					files++
-				default:
-					// 证据包只含目录与常规文件；其他类型跳过不落盘。
-				}
-			}
-			if err := verifyUnpackedEvidence(outDir); err != nil {
+			files, err := unpackEvidence(resp.Body, outDir)
+			if err != nil {
 				return err
 			}
 			return printJSON(env, map[string]any{
@@ -96,6 +53,93 @@ func init() {
 			})
 		},
 	})
+}
+
+func unpackEvidence(body io.Reader, outDir string) (files int, err error) {
+	outDir, err = filepath.Abs(outDir)
+	if err != nil {
+		return 0, err
+	}
+	// 在最近的已有目录暂存；输出目录本身可能是一个挂载点，不能固定用它的父目录。
+	base := outDir
+	for {
+		if _, err := os.Stat(base); err == nil {
+			break
+		} else if !errors.Is(err, fs.ErrNotExist) || filepath.Dir(base) == base {
+			return 0, err
+		}
+		base = filepath.Dir(base)
+	}
+	stage, err := os.MkdirTemp(base, ".aru-evidence-")
+	if err != nil {
+		return 0, err
+	}
+	defer func() {
+		if cleanupErr := os.RemoveAll(stage); cleanupErr != nil {
+			err = errors.Join(err, cleanupErr)
+		}
+	}()
+	files, err = extractEvidence(body, stage)
+	if err != nil {
+		return 0, err
+	}
+	if err := verifyUnpackedEvidence(stage); err != nil {
+		return 0, err
+	}
+	if base != outDir {
+		if err := os.MkdirAll(filepath.Dir(outDir), 0o700); err != nil {
+			return 0, err
+		}
+		return files, os.Rename(stage, outDir)
+	}
+	// 已有目录（包括 --out .）只发布包内成员，不替换目录或删除其他文件。
+	root, err := os.OpenRoot(outDir)
+	if err != nil {
+		return 0, err
+	}
+	defer root.Close()
+	return files, publishEvidence(root, filepath.Base(stage), root.Link)
+}
+
+func extractEvidence(body io.Reader, stage string) (int, error) {
+	tr := tar.NewReader(body)
+	files := 0
+	for {
+		hdr, err := tr.Next()
+		if err == io.EOF {
+			return files, nil
+		}
+		if err != nil {
+			return 0, err
+		}
+		name := filepath.FromSlash(hdr.Name)
+		if !filepath.IsLocal(name) {
+			return 0, proto.NewError(proto.BAD_REQUEST, "evidence entry escapes out dir: "+hdr.Name)
+		}
+		target := filepath.Join(stage, name)
+		switch hdr.Typeflag {
+		case tar.TypeDir:
+			if err := os.MkdirAll(target, 0o700); err != nil {
+				return 0, err
+			}
+		case tar.TypeReg:
+			if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
+				return 0, err
+			}
+			f, err := os.OpenFile(target, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
+			if err != nil {
+				return 0, err
+			}
+			_, copyErr := io.Copy(f, tr)
+			closeErr := f.Close()
+			if err := errors.Join(copyErr, closeErr); err != nil {
+				return 0, err
+			}
+			files++
+		default:
+			// 证据包只含目录与常规文件；其他类型跳过不落盘。
+		}
+	}
 }
 
 func verifyUnpackedEvidence(outDir string) error {
@@ -115,6 +159,10 @@ func verifyUnpackedEvidence(outDir string) error {
 		return proto.NewError(proto.EVIDENCE_INCOMPLETE, "evidence.json invalid")
 	}
 	for _, f := range rec.Files {
+		if !filepath.IsLocal(f.FileID) || f.FileID == "." || filepath.Base(f.FileID) != f.FileID ||
+			!filepath.IsLocal(f.Name) || !proto.ValidFileName(f.Name) {
+			return proto.NewError(proto.EVIDENCE_INCOMPLETE, "invalid evidence member path in manifest")
+		}
 		rel := filepath.Join("files", f.FileID, f.Name)
 		data, err := os.ReadFile(filepath.Join(outDir, rel))
 		if err != nil {

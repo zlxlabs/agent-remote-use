@@ -18,6 +18,7 @@ StateDirectoryMode=0700
 UMask=0077
 Restart=on-failure
 RestartSec=5
+# Set ARU_LISTEN to an explicit host:port. The gateway rejects a missing or empty host.
 ExecStart=/usr/local/bin/aru gateway run --listen ${ARU_LISTEN} --data-dir ${ARU_DATA_DIR}
 NoNewPrivileges=yes
 PrivateTmp=yes
