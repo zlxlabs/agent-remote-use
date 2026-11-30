@@ -16,15 +16,16 @@ import (
 // inflightCall 是一次已通过租约校验的调用；启动上游（started）与进入回收
 // 用 opsMu 互斥：启动前被回收标记的调用不再启动上游，返回 LEASE_EXPIRED。
 type inflightCall struct {
-	dispatchID string
-	leaseID    string
-	resource   string
-	tool       string
-	startedAt  int64
-	started    bool
-	canceled   error
-	cancel     context.CancelCauseFunc
-	done       chan struct{}
+	dispatchID     string
+	leaseID        string
+	resource       string
+	tool           string
+	startedAt      int64
+	started        bool
+	returned       bool
+	cancel         context.CancelCauseFunc
+	upstreamCancel context.CancelCauseFunc
+	done           chan struct{}
 }
 
 // SessionCleaner 由有会话概念的适配器实现（WebBridge 的 close_session；
@@ -93,7 +94,7 @@ func (n *Node) abortGrace() time.Duration {
 	return 5 * time.Second
 }
 
-// runningInflight 返回 pending 中已启动且未返回的调用；started 由 opsMu 保护。
+// runningInflight 不包含还未启动上游或已进入收尾的调用。
 func (n *Node) runningInflight(pending []*inflightCall) []*inflightCall {
 	n.opsMu.Lock()
 	defer n.opsMu.Unlock()
@@ -104,7 +105,7 @@ func (n *Node) runningInflight(pending []*inflightCall) []*inflightCall {
 			continue
 		default:
 		}
-		if ic.started {
+		if ic.started && !ic.returned {
 			out = append(out, ic)
 		}
 	}
@@ -297,6 +298,9 @@ func (n *Node) runReclaim(msg proto.WSMessage, reply func(proto.WSMessage) error
 			delete(n.leases, leaseID)
 		}
 	}
+	if n.leases[leaseID] == nil {
+		n.clearPendingCallsLocked(leaseID)
+	}
 	n.mu.Unlock()
 	var pending []*inflightCall
 	for _, ic := range n.inflight {
@@ -315,7 +319,9 @@ func (n *Node) runReclaim(msg proto.WSMessage, reply func(proto.WSMessage) error
 	}
 	reason := proto.NewError(proto.LEASE_EXPIRED, "lease is being reclaimed")
 	for _, ic := range pending {
-		n.cancelInflight(ic, reason)
+		if c := n.cancelInflight(ic, reason); c != nil {
+			c.CancelCall(ic.dispatchID)
+		}
 	}
 	status := proto.ReclaimOK
 	errMsg := ""

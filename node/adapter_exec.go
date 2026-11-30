@@ -1,7 +1,6 @@
 package node
 
 import (
-	"context"
 	"encoding/json"
 	"strings"
 
@@ -106,23 +105,5 @@ func (execCallAdapter) InvokeWithContext(inv Invoker, ctx CallContext, tool stri
 	if err != nil {
 		return nil, err
 	}
-	if c, ok := inv.(interface {
-		InvokeContext(context.Context, string, []byte) ([]byte, error)
-	}); ok {
-		return c.InvokeContext(ctx.ctx, tool, wrapped)
-	}
-	return inv.Invoke(tool, wrapped)
-}
-
-// callCanceler 是已启动调用的适配器级取消入口。
-type callCanceler interface{ CancelCall(dispatchID string) bool }
-
-// handleCallCancel 与租约回收共用在途取消转换；已结束的调用幂等忽略。
-func (n *Node) handleCallCancel(msg proto.WSMessage) {
-	n.opsMu.Lock()
-	ic := n.inflight[msg.DispatchID]
-	n.opsMu.Unlock()
-	if ic != nil {
-		n.cancelInflight(ic, callCanceled())
-	}
+	return invokeWithCallContext(inv, ctx.ctx, tool, wrapped)
 }

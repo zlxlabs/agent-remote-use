@@ -468,7 +468,7 @@ func TestReclaimCancelsUnstartedCalls(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("reclaim did not cancel the prepare context")
 	}
-	err := h.n.markStarted(env)
+	_, err := h.n.markStarted(env)
 	h.n.finishInflight("d1")
 	select {
 	case res := <-h.replies:
