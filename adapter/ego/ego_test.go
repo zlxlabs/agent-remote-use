@@ -542,35 +542,23 @@ func TestUnexpectedAppExitReportsResourceLost(t *testing.T) {
 
 func TestUnixRestartKillsOnlyAnOrphanWhoseCommandLineOwnsProfile(t *testing.T) {
 	a, dir, _ := newFixtureAdapter(t, "")
-	profileDir := filepath.Join(dir, ProfilesDir, "work")
-	if err := os.MkdirAll(profileDir, 0o700); err != nil {
-		t.Fatal(err)
+	a.cfg.DataDir = filepath.Join(dir, "space in path")
+	must(t, os.MkdirAll(filepath.Join(a.cfg.DataDir, TemplateDir), 0o700))
+	invokeScript(t, OpenSlots(a)[0], "L1", "D-orphan", "console.log('start orphan')")
+	profileDir := a.profileDir()
+	// Keep the live producer's monitor from removing its PID file while the
+	// recovery consumer checks and terminates the process.
+	a.mu.Lock()
+	inst := a.current
+	err := recoverOrphanProcess(profileDir)
+	a.mu.Unlock()
+	must(t, err)
+	select {
+	case <-inst.tree.Done():
+	case <-time.After(5 * time.Second):
+		t.Fatal("matching orphan process did not exit")
 	}
-	cmd := exec.Command(a.cfg.Profile.App, "--ego-server-name=aru-work", "--user-data-dir="+profileDir)
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	waited := false
-	defer func() {
-		if !waited {
-			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-			_ = cmd.Wait()
-		}
-	}()
 	pidPath := filepath.Join(profileDir, "aru-ego.pid")
-	if err := os.WriteFile(pidPath, []byte(strconv.Itoa(cmd.Process.Pid)), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	waitForFileContent(t, filepath.Join(profileDir, "fake.pid"), strconv.Itoa(cmd.Process.Pid))
-	if err := recoverOrphanProcess(profileDir); err != nil {
-		t.Fatal(err)
-	}
-	waitErr := cmd.Wait()
-	waited = true
-	if waitErr == nil {
-		t.Fatal("orphan process unexpectedly exited successfully")
-	}
 	if _, err := os.Stat(pidPath); !os.IsNotExist(err) {
 		t.Fatalf("orphan PID record remains: %v", err)
 	}

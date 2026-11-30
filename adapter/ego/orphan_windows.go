@@ -2,4 +2,5 @@
 
 package ego
 
-func recoverOrphanProcess(string) error { return nil }
+func recordOrphanIdentity(string, int) error { return nil }
+func recoverOrphanProcess(string) error      { return nil }
