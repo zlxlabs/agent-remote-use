@@ -81,18 +81,13 @@ func (s *wsSession) unwatch(callID string) {
 	delete(s.results, callID)
 }
 
-func (s *wsSession) deliver(msg proto.WSMessage) bool {
+func (s *wsSession) deliver(msg proto.WSMessage) {
 	s.mu.Lock()
-	ch := s.results[msg.DispatchID]
-	s.mu.Unlock()
-	if ch == nil {
-		return false
-	}
+	defer s.mu.Unlock()
 	select {
-	case ch <- msg:
+	case s.results[msg.DispatchID] <- msg:
 	default:
 	}
-	return true
 }
 
 func (g *Gateway) handleWS(w http.ResponseWriter, r *http.Request) {
@@ -273,10 +268,21 @@ func (g *Gateway) readLoop(ctx context.Context, sess *wsSession) {
 			continue
 		}
 		if msg.Type == proto.WSCallResult {
-			if !sess.deliver(msg) {
-				// 无等待者：dispatchCall 已放弃或等的是另一条连接；
-				// RESULT_UNKNOWN 不是终态，结果落库不被丢弃。
-				go g.applyCallResult(msg)
+			accepted, updated, err := g.persistCallResult(sess.device, msg)
+			if err != nil {
+				proto.Log(msg.CallID, msg.LeaseID, sess.device, "call result persist: "+err.Error())
+				return
+			}
+			if !accepted {
+				proto.Log(msg.CallID, msg.LeaseID, sess.device, "call result without matching dispatch")
+				continue
+			}
+			if updated {
+				sess.deliver(msg)
+			}
+			if err := sess.write(proto.WSMessage{Type: proto.WSCallResultAck, DispatchID: msg.DispatchID}); err != nil {
+				proto.Log(msg.CallID, msg.LeaseID, sess.device, "call result ack: "+err.Error())
+				return
 			}
 		}
 		if msg.Type == proto.WSReclaimResult {

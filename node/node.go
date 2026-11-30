@@ -92,9 +92,9 @@ type Node struct {
 	adapterEventNotify chan struct{}
 	adapterPending     []proto.WSMessage
 
-	// resultPending 跨会话保留，只有当前会话能在写成功后移除队首。
+	// resultPending 跨会话保留，只有网关确认可以移除结果。
 	resultsMu     sync.Mutex
-	resultPending []cachedResult
+	resultPending []*cachedResult
 	resultNotify  chan struct{}
 
 	permissionGuideMu           sync.Mutex
@@ -257,15 +257,15 @@ func (n *Node) session(ctx context.Context) error {
 	}
 	switch reply.Type {
 	case "hello_ok":
+		if reply.ProtocolVersion != n.version {
+			return proto.NewError(proto.VERSION_MISMATCH, "gateway hello_ok protocol version differs from node")
+		}
 		n.permissionGuideRequestOnce.Do(func() { n.permissionGuideStartRequest(ctx) })
 		n.resetLeases()
 		write := func(msg proto.WSMessage) error {
 			writeMu.Lock()
 			defer writeMu.Unlock()
 			return writeWS(conn, msg)
-		}
-		if err := n.reportCachedResults(write); err != nil {
-			return err
 		}
 		if n.cfg.Connected != nil {
 			select {
@@ -324,6 +324,8 @@ func (n *Node) serve(ctx context.Context, conn *websocket.Conn, write func(proto
 			go func(msg proto.WSMessage) {
 				n.cacheResult(n.handleCall(msg))
 			}(msg)
+		case proto.WSCallResultAck:
+			n.ackCallResult(msg.DispatchID)
 		case proto.WSCallCancel:
 			go func(msg proto.WSMessage) {
 				n.cancelCallContext(msg.DispatchID)
@@ -424,8 +426,15 @@ func (n *Node) handleCall(msg proto.WSMessage) proto.WSMessage {
 				Error:      "PARTIAL: result not retained (" + code + ")",
 			}
 			if len(result) <= proto.MaxWSMessage {
-				msg.Result = result
-				msg.Error = "PARTIAL: result not retained (" + code + "); inline attached"
+				inline := msg
+				inline.Result = result
+				inline.Error += "; inline attached"
+				// 给重连时可能增加的过期标记也留足空间。
+				inline.ResultExpired = true
+				if frame, err := json.Marshal(inline); err == nil && len(frame) <= proto.MaxWSMessage {
+					inline.ResultExpired = false
+					return inline
+				}
 			}
 			return msg
 		}
