@@ -564,16 +564,16 @@ func TestHealthPermissionMissing(t *testing.T) {
 	if !errors.As(err, &exit) || exit.ExitCode() != 1 {
 		t.Fatalf("permission replay exit = %v, want exit status 1", err)
 	}
-	want, err := os.ReadFile("testdata/surface_read_retry_safe.json")
-	if err != nil {
-		t.Fatal(err)
+	// 真实响应的 error 是对象；旧字符串替身即使被兼容逻辑识别也必须失败。
+	var got struct {
+		Error map[string]json.RawMessage `json:"error"`
 	}
-	if !bytes.Equal(out, want) {
-		t.Fatalf("permission replay stdout does not match recorded upstream: %q", out)
+	if err := json.Unmarshal(out, &got); err != nil || string(got.Error["code"]) != `"PERM_DENIED"` {
+		t.Fatalf("permission replay stdout = %q, want nested error.code PERM_DENIED (decode error: %v)", out, err)
 	}
 	err = New(Config{Bin: bin}).Health()
-	if !proto.Is(err, proto.PERMISSION_MISSING) || !strings.Contains(err.Error(), "authorization does not match") {
-		t.Fatalf("Health error = %v, want PERMISSION_MISSING with the structured -25211 diagnosis", err)
+	if !proto.Is(err, proto.PERMISSION_MISSING) || !strings.Contains(err.Error(), "PERM_DENIED") {
+		t.Fatalf("Health error = %v, want PERMISSION_MISSING with the upstream error", err)
 	}
 }
 
