@@ -210,43 +210,58 @@ func (g *Gateway) authenticate(r *http.Request, kinds []string) (*identity, erro
 }
 
 func (g *Gateway) revokeToken(id string) error {
+	g.mu.Lock()
+	var detached *wsSession
+	defer func() {
+		g.mu.Unlock()
+		detached.closeRevokedToken()
+	}()
+	tx, err := g.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
 	var kind, device string
-	err := g.db.QueryRow(`SELECT kind, device FROM tokens WHERE id = ? AND revoked_at IS NULL`, id).Scan(&kind, &device)
+	err = tx.QueryRow(`SELECT kind, device FROM tokens WHERE id = ? AND revoked_at IS NULL`, id).Scan(&kind, &device)
 	if err != nil {
 		if err == sql.ErrNoRows {
 			return proto.NewError(proto.NOT_FOUND, "token not found")
 		}
 		return err
 	}
-	res, err := g.db.Exec(`UPDATE tokens SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL`, g.clock.Now().Unix(), id)
-	if err != nil {
+	if _, err := tx.Exec(`UPDATE tokens SET revoked_at = ? WHERE id = ?`, g.clock.Now().Unix(), id); err != nil {
 		return err
 	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return err
+	if kind != proto.KindNode {
+		return tx.Commit()
 	}
-	if n == 0 {
-		return proto.NewError(proto.NOT_FOUND, "token not found")
-	}
-	if kind == proto.KindNode {
-		g.nodeTokenRevokedDisconnect(device, id)
-	}
-	return nil
+	detached, err = g.commitNodeTokenChangeLocked(tx, device, id)
+	return err
 }
 
-// nodeTokenRevokedDisconnect 关闭仍持有该节点令牌的在线 WebSocket。
-// 失败可见性：node_token_revoked_disconnect
-// 锁顺序：调用方先提交 DB，再在本函数里取 g.mu 查 conns，放锁后 close（不握 g.mu 等握手）。
-func (g *Gateway) nodeTokenRevokedDisconnect(device, tokenID string) {
-	if device == "" || tokenID == "" {
-		return
-	}
-	proto.Log("-", "-", device, "node_token_revoked_disconnect")
-	g.mu.Lock()
+// commitNodeTokenChangeLocked 将令牌变更和离线状态一起提交，再在放开 g.mu 前摘除旧会话。
+// dropConn 不再负责已摘除会话的清理；调用方放锁后才关闭 WebSocket。
+func (g *Gateway) commitNodeTokenChangeLocked(tx *sql.Tx, device, tokenID string) (*wsSession, error) {
 	s := g.conns[device]
-	g.mu.Unlock()
-	if s != nil && s.tokenID == tokenID {
+	if s == nil || s.tokenID != tokenID {
+		return nil, tx.Commit()
+	}
+	if _, err := tx.Exec(`UPDATE devices SET reported_status = ?, status = CASE WHEN disabled = 1 THEN ? ELSE ? END, last_seen = ? WHERE name = ?`,
+		proto.DeviceOffline, proto.DeviceDisabled, proto.DeviceOffline, g.clock.Now().Unix(), device); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	delete(g.conns, device)
+	delete(g.reclaimInFlight, device)
+	g.desktopOnly[device] = false
+	return s, nil
+}
+
+func (s *wsSession) closeRevokedToken() {
+	if s != nil {
+		proto.Log("-", "-", s.device, "node_token_revoked_disconnect")
 		s.close("token revoked")
 	}
 }

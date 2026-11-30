@@ -599,26 +599,6 @@ func (g *Gateway) listFilesByLease(leaseID string) ([]*fileRow, error) {
 	return out, rows.Err()
 }
 
-// previousLeaseOfResource 查同设备同资源上早于指定租约的最新一条租约，
-// 供 evidence 标注「上一租约是否正常结束」（released_at 非空即正常）。
-func (g *Gateway) previousLeaseOfResource(leaseID, device, resource string, createdBefore int64) (*lease.Lease, error) {
-	leases, err := g.queryLeases(
-		`WHERE device = ? AND id != ? AND created_at <= ? ORDER BY created_at DESC, id DESC LIMIT 1`,
-		device, leaseID, createdBefore,
-	)
-	if err != nil {
-		return nil, err
-	}
-	for _, l := range leases {
-		for _, rh := range l.Resources {
-			if rh.Name == resource {
-				return l, nil
-			}
-		}
-	}
-	return nil, nil
-}
-
 // cancelRunningCall 条件取消：只在调用仍 RUNNING 时标 FAILED(CANCELED)，
 // 结果已落库（终态）后不覆盖。返回是否命中。唯一消费者是 call cancel 端点。
 func (g *Gateway) cancelRunningCall(tokenID, callID string) (bool, error) {

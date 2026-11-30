@@ -1,6 +1,8 @@
 package ego
 
 import (
+	"context"
+
 	egodecl "github.com/zlxlabs/agent-remote-use/adapter/ego/decl"
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
@@ -34,8 +36,18 @@ func (s *Slot) Start() error  { return s.adapter.Start() }
 func (s *Slot) Close() error  { return s.adapter.Close() }
 func (s *Slot) Health() error { return s.adapter.Health() }
 
+// InvokeContext invokes the default slot with the caller's cancellation signal.
+func (a *Adapter) InvokeContext(ctx context.Context, tool string, raw []byte) ([]byte, error) {
+	return a.invokeSlot(ctx, 0, tool, raw)
+}
+
 func (s *Slot) Invoke(tool string, params []byte) ([]byte, error) {
-	return s.adapter.invokeSlot(s.index, tool, params)
+	return s.InvokeContext(context.Background(), tool, params)
+}
+
+// InvokeContext keeps the node's cancellation signal even before CancelCall can find the dispatch.
+func (s *Slot) InvokeContext(ctx context.Context, tool string, params []byte) ([]byte, error) {
+	return s.adapter.invokeSlot(ctx, s.index, tool, params)
 }
 
 func (s *Slot) CancelCall(dispatchID string) bool { return s.adapter.CancelCall(dispatchID) }

@@ -18,27 +18,21 @@ func (prepareStage) name() string { return "prepare" }
 // 租约目录内的绝对路径；文件拉取或校验失败时调用不下发上游。
 // 输出字段由节点填入租约目录路径：Agent 传非空值拒绝；显式传空串或 null
 // 表示请求产物输出；不传则本次调用不涉及产物。
-// 返回前复核租约：拉取期间回收已开始时，上游不会被启动。
 func (prepareStage) run(env *callEnv) error {
 	inv, ok := env.n.invoker(env.Resource)
 	if !ok {
 		return proto.NewError(proto.BAD_REQUEST, "no adapter for resource")
 	}
-	prepared := false
 	if adapter := callAdapterFor(inv, env.Resource); adapter != nil {
 		params, err := adapter.PrepareCall(env, callContext(env), env.Tool, env.Params)
 		if err != nil {
 			return err
 		}
 		env.Params = params
-		prepared = true
 	}
 	fields, hasFields := fileFieldsOf(inv, env.Resource, env.Tool)
 	if !hasFields || (len(fields.Input) == 0 && len(fields.Output) == 0) {
-		if !prepared {
-			return nil
-		}
-		return verifyLeaseBeforeInvoke(env)
+		return nil
 	}
 	params := env.Params
 	m := map[string]json.RawMessage{}
@@ -120,13 +114,6 @@ func (prepareStage) run(env *callEnv) error {
 			return err
 		}
 		env.Params = nb
-	}
-	return verifyLeaseBeforeInvoke(env)
-}
-
-func verifyLeaseBeforeInvoke(env *callEnv) error {
-	if _, ok := env.n.lookupLease(env.LeaseID); !ok {
-		return proto.NewError(proto.LEASE_EXPIRED, "lease released before invoke")
 	}
 	return nil
 }

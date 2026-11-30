@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -44,6 +45,105 @@ func TestReclaimVerdictHealthFailIsProvenNotFailed(t *testing.T) {
 	}
 	if !strings.Contains(string(raw), `"failed_step":"health"`) {
 		t.Fatalf("producer JSON missing health failed_step: %s", raw)
+	}
+}
+
+func TestReclaimHealthSeparatesHeadlessAndDesktop(t *testing.T) {
+	for _, interactive := range []bool{true, false} {
+		deviceReason := "session not interactive"
+		if interactive {
+			deviceReason = "screen locked"
+		}
+		t.Run(deviceReason, func(t *testing.T) {
+			exec := &recoveringHealthInvoker{}
+			probes := 0
+			n, err := New(Config{
+				GatewayURL: "http://127.0.0.1:1", Token: "t", Device: "mac1", DataDir: t.TempDir(),
+				Adapters: map[string]Invoker{execResource: exec, lease.ResourceDesktop: &recoveringHealthInvoker{}},
+				AllowFS:  true,
+				Probe: &Probe{
+					SessionState: func() (sessionState, error) {
+						probes++
+						return sessionState{ID: 1, Interactive: interactive}, nil
+					},
+					Locked: func() (bool, error) { return true, nil },
+				},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, tc := range []struct {
+				name, status, reason string
+				resources, unready   []string
+				execErr              error
+				wantProbes           int
+			}{
+				{name: "exec", resources: []string{execResource}, status: proto.ReclaimOK},
+				{name: "fs", resources: []string{lease.ResourceFS}, status: proto.ReclaimOK},
+				{name: "unhealthy exec", resources: []string{execResource}, status: proto.ReclaimOK, reason: "exec unhealthy", unready: []string{execResource}, execErr: errors.New("exec unhealthy")},
+				{name: "desktop", resources: []string{lease.ResourceDesktop}, status: proto.ReclaimDraining, reason: deviceReason, wantProbes: 1},
+				{name: "mixed", resources: []string{lease.ResourceDesktop, execResource}, status: proto.ReclaimOK, reason: deviceReason, unready: []string{lease.ResourceDesktop}, wantProbes: 1},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					probes = 0
+					exec.setHealthError(tc.execErr)
+					status, reason, unready := n.inspectHealth(tc.resources)
+					if status != tc.status || strings.TrimPrefix(reason, "health check: ") != tc.reason || !slices.Equal(unready, tc.unready) || probes != tc.wantProbes {
+						t.Fatalf("inspectHealth(%v)=(%q,%q,%v), device probes=%d; want (%q,%q,%v), probes=%d", tc.resources, status, reason, unready, probes, tc.status, tc.reason, tc.unready, tc.wantProbes)
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestLockedExecReclaimSendsOKFrame(t *testing.T) {
+	n, err := New(Config{
+		GatewayURL: "http://127.0.0.1:1", Token: "t", Device: "mac1", DataDir: t.TempDir(), AllowExec: true,
+		StatusTicks: make(chan struct{}),
+		Probe: &Probe{
+			SessionState: func() (sessionState, error) { return sessionState{ID: 1, Interactive: true}, nil },
+			Locked:       func() (bool, error) { return true, nil },
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	gateway, nodeConn := newStatusLoopTestConns(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = n.serve(ctx, nodeConn, func(msg proto.WSMessage) error { return writeWS(nodeConn, msg) })
+	}()
+	defer func() {
+		cancel()
+		_ = gateway.CloseNow()
+		_ = nodeConn.CloseNow()
+		<-done
+	}()
+	var frame proto.WSMessage
+	if err := readWS(ctx, gateway, &frame); err != nil || frame.Type != proto.WSDeviceStatus || frame.Status != proto.DeviceLocked {
+		t.Fatalf("want locked device status on the wire, got %s/%s, err=%v", frame.Type, frame.Status, err)
+	}
+	resources := []string{execResource}
+	if err := writeWS(gateway, proto.WSMessage{Type: proto.WSLeaseUpdate, Op: "grant", Lease: &proto.LeaseWire{
+		ID: "L1", Device: "mac1", Resources: resources, RemainingSeconds: 60, Seq: 1,
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeWS(gateway, proto.WSMessage{Type: proto.WSReclaim, LeaseID: "L1", Device: "mac1", LeaseResources: resources, Reason: proto.ReclaimRelease}); err != nil {
+		t.Fatal(err)
+	}
+	var result proto.WSMessage
+	if err := readWS(ctx, gateway, &result); err != nil {
+		t.Fatal(err)
+	}
+	if result.Type != "reclaim_result" || result.LeaseID != "L1" || result.Status != "ok" || len(result.FailedResources) != 0 {
+		t.Fatalf("reclaim frame=%+v, want ok for L1 with no failed resources", result)
+	}
+	if vs := result.ResourceVerdicts; len(vs) != 1 || vs[0].Resource != execResource || vs[0].Clean != proto.CleanProven || !vs[0].Ready {
+		t.Fatalf("wire verdicts=%+v, want exec proven and ready", vs)
 	}
 }
 

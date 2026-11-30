@@ -233,14 +233,13 @@ func TestCallCancelDeliveredToExecAdapter(t *testing.T) {
 	n.mu.Lock()
 	n.inv["exec"] = inv
 	n.mu.Unlock()
-	n.handleCallCancel(proto.WSMessage{CallID: "cx", DispatchID: "d_cx", LeaseID: "L1"})
-	select {
-	case <-delivered:
-	default:
-		t.Fatal("CancelCall not invoked for inflight dispatch")
+	if err := n.handleCallCancel(proto.WSMessage{CallID: "cx", DispatchID: "d_cx", LeaseID: "L1"}); err != nil {
+		t.Fatal(err)
 	}
-	// 未知 dispatch 幂等忽略，不 panic。
-	n.handleCallCancel(proto.WSMessage{DispatchID: "d_missing"})
+	awaitGate(t, delivered, "adapter CancelCall")
+	if err := n.handleCallCancel(proto.WSMessage{DispatchID: "d_missing"}); err != nil {
+		t.Fatal(err)
+	}
 }
 
 type cancelSpy struct {
