@@ -135,27 +135,25 @@ func handleLeaseAcquire(g *Gateway, id *identity, w http.ResponseWriter, r *http
 	// 授权过滤：不在令牌白名单内的候选不参与匹配，避免选择器绕过授权；
 	// 全部被过滤时点名授权不足，不报 NO_MATCH。
 	var authorized []deviceRow
+	var denied error
+candidate:
 	for _, dev := range candidates {
-		allowed := true
 		for _, want := range wants {
-			ok, err := g.hasResourceGrant(id.tokenID, dev.Name, want)
-			if err != nil {
+			if err := requireLeaseResourceGrant(g.db, id.tokenID, dev.Name, want); err != nil {
+				if proto.Is(err, proto.UNAUTHORIZED) {
+					denied = err
+					continue candidate
+				}
 				g.mu.Unlock()
 				writeErr(w, err)
 				return
 			}
-			if !ok {
-				allowed = false
-				break
-			}
 		}
-		if allowed {
-			authorized = append(authorized, dev)
-		}
+		authorized = append(authorized, dev)
 	}
 	if len(authorized) == 0 {
 		g.mu.Unlock()
-		writeErr(w, proto.NewError(proto.UNAUTHORIZED, "no matching device in token whitelist"))
+		writeErr(w, denied)
 		return
 	}
 	holdings, err := g.loadHoldings()
