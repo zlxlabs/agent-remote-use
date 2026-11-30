@@ -219,7 +219,7 @@ ASSET="aru_${VERSION}_darwin_${ARCH}"
 grep -F "  ${ASSET}" SHA256SUMS | shasum -a 256 --check -
 DATA="$HOME/Library/Application Support/aru/gateway"
 BIN="$HOME/Library/Application Support/aru/bin"
-mkdir -p "$DATA" "$BIN" "$HOME/Library/LaunchAgents"
+mkdir -p "$DATA/logs" "$BIN" "$HOME/Library/LaunchAgents"
 install -m 0755 "$ASSET" "$BIN/aru"
 "$BIN/aru" gateway init --data-dir "$DATA"
 # prints the admin token once and writes "$DATA/admin.token" (0600)
@@ -228,7 +228,8 @@ install -m 0600 com.zlxlabs.aru-gateway.plist "$HOME/Library/LaunchAgents/com.zl
 
 In the plist, replace `__ARU_BIN__` with `$BIN/aru`, `__ARU_LISTEN__` with the
 overlay listen address (`<mac-overlay-ip>:8080`, or `127.0.0.1:8080` behind a
-TLS reverse proxy), and `__ARU_DATA_DIR__` with `$DATA`. The template includes `--tls`.
+TLS reverse proxy), and every `__ARU_DATA_DIR__` with the absolute path in `$DATA`.
+The template includes `--tls` and sends both stdout and stderr to `$DATA/logs/gateway.log`.
 Keep the plist readable by the current user only. Load it in the current user's logged-in
 desktop session:
 
@@ -251,9 +252,10 @@ for agents with tightly scoped resources, for example:
 Plaintext tokens returned by creation commands are shown once. `ui` is always enabled
 and cannot be declared; the only declarable capabilities are `exec` and `raw`. `raw` is
 authorized by the token capability alone (`--capabilities raw`); the node has no
-matching switch. Only `exec` needs to be enabled on both the node and the token (node
-`--allow-exec` / `ARU_ALLOW_EXEC=1` / `-AllowExec` on Windows, plus token
-`--capabilities exec`). Follow the parameter definitions in
+matching switch. Only `exec` needs to be enabled on both the node and the token.
+Use `aru node run --allow-exec` for a standalone node, `aru join --allow-exec` for a
+managed node (`--preset full` also enables filesystem access), or `-AllowExec` with the
+Windows install script. Create the agent token with `--capabilities exec`. Follow the parameter definitions in
 `aru admin token create --help`; never hand the admin token to an agent.
 
 ## Node token rotation
@@ -858,11 +860,10 @@ https://github.com/citrolabs/ego-lite (that repo is skills and docs; obtain ego 
 **Verified version:** ego 0.6.3 (builds 14 and 17 both in production). Verified on
 2026-11-19 with aru 0.1.0-rc.27; evidence: [`docs/ref/upstream-evidence-261119/`](ref/upstream-evidence-261119/).
 
-The node must be started with `aru node run --allow-exec`, and the agent token must
-declare the `exec` capability; on Mac set `ARU_ALLOW_EXEC=1` in the LaunchAgent, on
-Windows install the node with `-AllowExec`. `exec` requires both the node and the token
-to enable it; ego scripts run with local execution privileges, so only open this to
-agents you trust.
+Enable `exec` with `aru node run --allow-exec` for a standalone node,
+`aru join --allow-exec` for a managed node, or `-AllowExec` with the Windows install
+script. The agent token must also declare the `exec` capability. Ego scripts run
+with local execution privileges, so only open this to agents you trust.
 
 Configure the profile array in the node's `<data-dir>/ego-profiles.json`. On macOS
 and Linux, `app` and `cli` must both be absolute paths to local executables. On
@@ -1116,6 +1117,6 @@ status, creation time, holder user, and parameter hash, not parameter values or 
   running and listening only on loopback, and whether the profile port and health-check
   path are correct. Keep the error code and relevant status; do not dump whole logs or
   response bodies.
-- `exec` refused: it is off by default; Mac needs the LaunchAgent environment variable
-  `ARU_ALLOW_EXEC=1`, Windows installation needs `-AllowExec`, and the agent token must
-  also declare `exec`.
+- `exec` refused: it is off by default. Check that the node was started with
+  `aru node run --allow-exec` or configured with `aru join --allow-exec` (or installed
+  on Windows with `-AllowExec`), and that the agent token declares `exec`.

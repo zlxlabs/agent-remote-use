@@ -19,5 +19,9 @@
 	<true/>
 	<key>KeepAlive</key>
 	<true/>
+	<key>StandardOutPath</key>
+	<string>__ARU_DATA_DIR__/logs/gateway.log</string>
+	<key>StandardErrorPath</key>
+	<string>__ARU_DATA_DIR__/logs/gateway.log</string>
 </dict>
 </plist>

@@ -258,6 +258,15 @@ func Run(listens, tlsListens []string, dataDir string, storageLimit int64, tlsEn
 	if len(listens) == 0 && len(tlsListens) == 0 || dataDir == "" {
 		return proto.NewError(proto.BAD_REQUEST, "gateway run requires --listen or --listen-tls, and --data-dir")
 	}
+	// 校验全部地址后才打开存储或绑定任何端口。空主机不等于显式通配。
+	for _, addresses := range [][]string{listens, tlsListens} {
+		for _, address := range addresses {
+			host, _, err := net.SplitHostPort(address)
+			if err != nil || host == "" {
+				return proto.NewError(proto.BAD_REQUEST, fmt.Sprintf("invalid gateway listen address %q: expected host:port with a non-empty host", address))
+			}
+		}
+	}
 	g, err := Open(dataDir, lease.SystemClock{})
 	if err != nil {
 		return err
