@@ -104,26 +104,34 @@ func (g *Gateway) insertRegisteredDevice(name string, rec tokenRow, platform str
 
 // rotateDeviceNodeToken 为已有设备换发节点令牌：设备名不变，旧令牌吊销。
 // 设备不存在时返回 NOT_FOUND，且不插入令牌。
-func (g *Gateway) rotateDeviceNodeToken(name string) (plain string, rec tokenRow, oldID string, err error) {
+func (g *Gateway) rotateDeviceNodeToken(name string) (plain string, rec tokenRow, err error) {
+	g.mu.Lock()
+	var detached *wsSession
+	defer func() {
+		g.mu.Unlock()
+		detached.closeRevokedToken()
+	}()
 	tx, err := g.db.Begin()
 	if err != nil {
-		return "", tokenRow{}, "", err
+		return "", tokenRow{}, err
 	}
 	defer tx.Rollback()
+	var oldID string
 	if err := tx.QueryRow(`SELECT node_token_id FROM devices WHERE name = ?`, name).Scan(&oldID); err != nil {
 		if err == sql.ErrNoRows {
-			return "", tokenRow{}, "", proto.NewError(proto.NOT_FOUND, "device not found")
+			return "", tokenRow{}, proto.NewError(proto.NOT_FOUND, "device not found")
 		}
-		return "", tokenRow{}, "", err
+		return "", tokenRow{}, err
 	}
 	plain, rec, err = issueNodeTokenInTx(tx, name, oldID, g.clock.Now().Unix())
 	if err != nil {
-		return "", tokenRow{}, "", err
+		return "", tokenRow{}, err
 	}
-	if err := tx.Commit(); err != nil {
-		return "", tokenRow{}, "", err
+	detached, err = g.commitNodeTokenChangeLocked(tx, name, oldID)
+	if err != nil {
+		return "", tokenRow{}, err
 	}
-	return plain, rec, oldID, nil
+	return plain, rec, nil
 }
 
 func issueNodeTokenInTx(tx *sql.Tx, device, oldID string, now int64) (plain string, rec tokenRow, err error) {
@@ -396,6 +404,12 @@ func (g *Gateway) collectPairing(id, sessionKey string) (state, device, nodeToke
 		dummyHashCompare(sessionKey)
 		return "", "", "", "", pairingRejectedErr
 	}
+	g.mu.Lock()
+	var detached *wsSession
+	defer func() {
+		g.mu.Unlock()
+		detached.closeRevokedToken()
+	}()
 	tx, err := g.db.Begin()
 	if err != nil {
 		return "", "", "", "", err
@@ -414,12 +428,15 @@ func (g *Gateway) collectPairing(id, sessionKey string) (state, device, nodeToke
 		if _, err := tx.Exec(`UPDATE pairings SET state = ? WHERE id = ?`, pairingExpired, id); err != nil {
 			return "", "", "", "", err
 		}
+		var expiredTokenID string
 		if p.State == pairingApproved && p.NodeTokenID.Valid {
-			if _, err := tx.Exec(`UPDATE tokens SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL`, now, p.NodeTokenID.String); err != nil {
+			expiredTokenID = p.NodeTokenID.String
+			if _, err := tx.Exec(`UPDATE tokens SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL`, now, expiredTokenID); err != nil {
 				return "", "", "", "", err
 			}
 		}
-		if err := tx.Commit(); err != nil {
+		detached, err = g.commitNodeTokenChangeLocked(tx, p.Device.String, expiredTokenID)
+		if err != nil {
 			return "", "", "", "", err
 		}
 		return "", "", "", "", pairingRejectedErr
@@ -439,13 +456,17 @@ func (g *Gateway) collectPairing(id, sessionKey string) (state, device, nodeToke
 		return pairingPending, "", "", "", nil
 	case pairingApproved:
 		device = p.Device.String
-		oldID := p.NodeTokenID.String
+		var oldID string
 		replaced := p.ReplaceDevice.Valid && p.ReplaceDevice.String != ""
 		var plain string
 		var newTokenID string
 		if replaced {
 			plain, newTokenID, oldID, err = collectReplacementPairingTx(tx, p, now)
 		} else {
+			// 管理端可能已独立换发；摘除的必须是设备当前令牌，而不是配对上次签发的令牌。
+			if err := tx.QueryRow(`SELECT node_token_id FROM devices WHERE name = ?`, device).Scan(&oldID); err != nil {
+				return "", "", "", "", err
+			}
 			var rec tokenRow
 			plain, rec, err = issueNodeTokenInTx(tx, device, oldID, now)
 			newTokenID = rec.id
@@ -456,7 +477,8 @@ func (g *Gateway) collectPairing(id, sessionKey string) (state, device, nodeToke
 		if _, err := tx.Exec(`UPDATE pairings SET node_token_id = ? WHERE id = ?`, newTokenID, id); err != nil {
 			return "", "", "", "", err
 		}
-		if err := tx.Commit(); err != nil {
+		detached, err = g.commitNodeTokenChangeLocked(tx, device, oldID)
+		if err != nil {
 			return "", "", "", "", err
 		}
 		if replaced {
@@ -678,10 +700,4 @@ func (g *Gateway) pairingGrantCount(tokenID, device, resource string) (int, erro
 		tokenID, device, resource,
 	).Scan(&n)
 	return n, err
-}
-
-func (g *Gateway) deviceExists(name string) (bool, error) {
-	var n int
-	err := g.db.QueryRow(`SELECT COUNT(1) FROM devices WHERE name = ?`, name).Scan(&n)
-	return n > 0, err
 }
