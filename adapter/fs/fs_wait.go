@@ -2,6 +2,7 @@ package fs
 
 import (
 	"encoding/base64"
+	"errors"
 	"os"
 	"path/filepath"
 	"sort"
@@ -54,7 +55,7 @@ func cursorAfter(a, b fileCursor) bool {
 	return a.Name > b.Name
 }
 
-func waitFiles(p fsdecl.WaitParams, roots []string) (fsdecl.WaitResult, error) {
+func waitFiles(p fsdecl.WaitParams, roots []string) (result fsdecl.WaitResult, err error) {
 	if p.Dir == "" {
 		return fsdecl.WaitResult{}, proto.NewError(proto.BAD_REQUEST, "wait requires dir")
 	}
@@ -80,11 +81,16 @@ func waitFiles(p fsdecl.WaitParams, roots []string) (fsdecl.WaitResult, error) {
 	if stableMS < 1 || timeoutSeconds < 1 || timeoutSeconds > maxWaitSecs || stableMS > int64((1<<63-1)/int64(time.Millisecond)) {
 		return fsdecl.WaitResult{}, proto.NewError(proto.BAD_REQUEST, "stable_ms must be a positive duration and timeout_seconds must be between 1 and 600")
 	}
-	_, directory, err := validatedPath(p.Dir, roots)
+	directory, err := bindPath(p.Dir, roots)
 	if err != nil {
 		return fsdecl.WaitResult{}, err
 	}
-	info, err := os.Stat(directory)
+	defer func() {
+		if cerr := directory.Close(); cerr != nil {
+			err = errors.Join(err, cerr)
+		}
+	}()
+	info, err := directory.stat()
 	if err != nil {
 		return fsdecl.WaitResult{}, pathError(err)
 	}
@@ -95,7 +101,7 @@ func waitFiles(p fsdecl.WaitParams, roots []string) (fsdecl.WaitResult, error) {
 	deadline := time.Now().Add(time.Duration(timeoutSeconds) * time.Second)
 	previous := make(map[string]os.FileInfo)
 	for {
-		entries, err := os.ReadDir(directory)
+		entries, err := directory.readDir()
 		if err != nil {
 			return fsdecl.WaitResult{}, err
 		}
@@ -110,8 +116,8 @@ func waitFiles(p fsdecl.WaitParams, roots []string) (fsdecl.WaitResult, error) {
 			if !matched {
 				continue
 			}
-			path := filepath.Join(directory, entry.Name())
-			entryInfo, err := entry.Info()
+			child := directory.child(entry.Name())
+			entryInfo, err := child.lstat()
 			if err != nil {
 				return fsdecl.WaitResult{}, err
 			}
@@ -125,16 +131,12 @@ func waitFiles(p fsdecl.WaitParams, roots []string) (fsdecl.WaitResult, error) {
 			}
 			prior, ok := previous[entry.Name()]
 			if ok && prior.Size() == entryInfo.Size() && prior.ModTime().Equal(entryInfo.ModTime()) {
-				_, resolved, err := validatedPath(path, roots)
-				if err != nil {
-					return fsdecl.WaitResult{}, err
-				}
-				version, err := versionForPath(resolved, entryInfo)
+				version, err := versionForPath(child, entryInfo)
 				if err != nil {
 					return fsdecl.WaitResult{}, err
 				}
 				candidates = append(candidates, fsdecl.WaitCandidate{
-					Name: entry.Name(), Path: resolved, Size: entryInfo.Size(),
+					Name: entry.Name(), Path: child.resolved, Size: entryInfo.Size(),
 					Mtime: entryInfo.ModTime().Format(time.RFC3339Nano), Version: version,
 				})
 				if latestStable.Name == "" || cursorAfter(cursor, latestStable) {
