@@ -155,6 +155,11 @@ type leaseProc struct {
 // terminateLeaseProcs 回收所有已发布的组；任何一条归属或终止失败都阻止删目录。
 // 历史 lease.json 也独立处理，不能因新版有记录就跳过升级前的残留。
 func (n *Node) terminateLeaseProcs(ctx context.Context, leaseID string) error {
+	// Exec requires a configured data directory; the desktop-only temporary
+	// lease tree never contains process records that authorize termination.
+	if n.cfg.DataDir == "" {
+		return nil
+	}
 	dir, err := n.reclaimLeaseDir(leaseID)
 	if err != nil {
 		return err

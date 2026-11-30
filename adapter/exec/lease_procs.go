@@ -11,7 +11,7 @@ import (
 // reserveLeaseProc 发布启动意图（空文件）。节点若在 Start 与身份发布间退出，
 // 回收看见未完成的记录会隔离，不会把可能仍活着的进程当作不存在。
 func (a *Adapter) reserveLeaseProc(leaseID, dispatchID string) (string, error) {
-	if runtime.GOOS != "linux" {
+	if runtime.GOOS != "linux" || a.DataDir == "" {
 		return "", nil
 	}
 	dir := filepath.Join(a.DataDir, "leases", leaseID, "procs")
