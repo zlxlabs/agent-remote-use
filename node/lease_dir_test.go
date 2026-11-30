@@ -1,4 +1,4 @@
-//go:build !windows
+//go:build linux
 
 package node
 
@@ -6,36 +6,69 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 
+	"github.com/zlxlabs/agent-remote-use/adapter/desktop"
+	"github.com/zlxlabs/agent-remote-use/lease"
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
 
-func TestReclaimRemovesExecLeaseDirWithoutDataDir(t *testing.T) {
-	work := t.TempDir()
-	t.Chdir(work)
-	n, err := New(Config{GatewayURL: "http://127.0.0.1:1", Token: "t", Device: "mac1", AllowExec: true})
+func TestReclaimRemovesScreenshotLeaseDirWithoutDataDir(t *testing.T) {
+	tmp := t.TempDir()
+	bin := filepath.Join(t.TempDir(), "agent-desktop")
+	t.Setenv("TMPDIR", tmp)
+	// The screenshot invocation/reply shape is the same as the repository's
+	// agent-desktop 1.0.2 binary fixture in cmd/aru/desktop_e2e_test.go.
+	const script = `#!/bin/sh
+set -eu
+[ "$#" = 6 ] && [ "$1" = screenshot ] && [ "$2" = --window-id ] &&
+  [ "$3" = 1 ] && [ "$4" = --session ] && [ "$5" = L1 ] || exit 1
+printf '%s\0' "$@" > "$TMPDIR/argv.bin"
+printf '%s' 'SYNTHETIC-PNG-BYTES' > "$6"
+printf '{"command":"screenshot","data":{"format":"png","height":1,"path":"%s","scale_factor":1,"width":1},"ok":true,"version":"1.0.2"}\n' "$6"
+`
+	if err := os.WriteFile(bin, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	fg := newFakeGateway(t)
+	n, err := New(Config{
+		GatewayURL: fg.srv.URL, Token: "node-token", Device: "mac1",
+		Adapters: map[string]Invoker{lease.ResourceDesktop: desktop.New(desktop.Config{Bin: bin})},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	grantExecLease(n, "L1", false)
+	n.applyLease(proto.WSMessage{Type: proto.WSLeaseUpdate, Op: "grant", Lease: &proto.LeaseWire{
+		ID: "L1", Device: "mac1", Resources: []string{lease.ResourceDesktop}, RemainingSeconds: 60, Seq: 1,
+	}})
 	result := n.handleCall(proto.WSMessage{
-		Type: "call", CallID: "c_exec", DispatchID: "d_exec", LeaseID: "L1",
-		Resource: execResource, Tool: "exec", Params: json.RawMessage(`{"argv":["true"]}`),
+		Type: "call", CallID: "c_screenshot", DispatchID: "d_screenshot", LeaseID: "L1",
+		Resource: lease.ResourceDesktop, Tool: "screenshot", Params: json.RawMessage(`{"window-id":"1"}`),
 	})
 	if result.Status != proto.CallSucceeded {
-		t.Fatalf("no-data-dir exec failed: %+v", result)
+		t.Fatalf("no-data-dir screenshot failed: %s", result.Error)
 	}
-	dir := filepath.Join(work, "leases", "L1")
-	if info, err := os.Stat(dir); err != nil || !info.IsDir() {
-		t.Fatalf("exec did not create the relative lease directory: %v", err)
+	b, err := os.ReadFile(filepath.Join(tmp, "argv.bin"))
+	if err != nil {
+		t.Fatal(err)
 	}
-	sibling := filepath.Join(work, "leases", "L2")
+	argv := strings.Split(strings.TrimSuffix(string(b), "\x00"), "\x00")
+	dir := filepath.Join(tmp, "leases", "L1")
+	if len(argv) != 6 || !slices.Equal(argv[:5], []string{"screenshot", "--window-id", "1", "--session", "L1"}) ||
+		filepath.Dir(argv[5]) != dir || filepath.Ext(argv[5]) != ".png" {
+		t.Fatalf("actual desktop argv=%q, want screenshot output under %s", argv, dir)
+	}
+	if file, err := os.ReadFile(argv[5]); err != nil || string(file) != "SYNTHETIC-PNG-BYTES" {
+		t.Fatalf("screenshot was not produced at its argv path: %v", err)
+	}
+	sibling := filepath.Join(tmp, "leases", "L2")
 	if err := os.Mkdir(sibling, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	var got proto.WSMessage
-	n.runReclaim(proto.WSMessage{LeaseID: "L1", LeaseResources: []string{execResource}}, func(m proto.WSMessage) error {
+	n.runReclaim(proto.WSMessage{LeaseID: "L1", LeaseResources: []string{lease.ResourceDesktop}}, func(m proto.WSMessage) error {
 		got = m
 		return nil
 	})
