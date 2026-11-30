@@ -3,6 +3,7 @@
 package exec
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -57,9 +58,12 @@ func (p *windowsProcStarter) afterStart(cmd *exec.Cmd) error {
 	return windows.AssignProcessToJobObject(p.job, h)
 }
 
-func (p *windowsProcStarter) terminate() error {
+func (p *windowsProcStarter) terminate(ctx context.Context) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	return p.terminateLocked()
 }
 
@@ -88,17 +92,19 @@ func (p *windowsProcStarter) release() {
 	}
 }
 
-func (p *windowsProcStarter) cleanup() error {
+func (p *windowsProcStarter) cleanup(ctx context.Context) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if p.closed {
 		return nil
 	}
 	terminateErr := p.terminateLocked()
-	deadline := time.Now().Add(jobProcessExitTimeout)
-	waitErr := waitForProcessHandles(p.processHandles, deadline)
+	waitErr := waitForProcessHandles(ctx, p.processHandles)
 	if waitErr == nil {
-		waitErr = waitForJobProcesses(p.job, deadline)
+		waitErr = waitForJobProcesses(ctx, p.job)
 	}
 	closeErr := p.closeLocked()
 	return errors.Join(terminateErr, waitErr, closeErr)
@@ -125,8 +131,6 @@ func (p *windowsProcStarter) retainForLease() bool {
 	p.mu.Unlock()
 	return true
 }
-
-const jobProcessExitTimeout = 5 * time.Second
 
 // jobBasicAccountingInformation matches the Windows header: four LARGE_INTEGER,
 // then TotalPageFaultCount, TotalProcesses, ActiveProcesses, TotalTerminatedProcesses (ULONG).
@@ -193,47 +197,52 @@ func queryJobProcessIDs(job windows.Handle) ([]uintptr, error) {
 	}
 }
 
-func waitForProcessHandles(handles []windows.Handle, deadline time.Time) error {
+func waitForProcessHandles(ctx context.Context, handles []windows.Handle) error {
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
 	for _, h := range handles {
-		remaining := time.Until(deadline)
-		if remaining <= 0 {
-			return fmt.Errorf("timed out after %s waiting for process handles", jobProcessExitTimeout)
-		}
-		milliseconds := uint32(remaining / time.Millisecond)
-		result, err := windows.WaitForSingleObject(h, milliseconds)
-		if err != nil {
-			return fmt.Errorf("wait for process handle: %w", err)
-		}
-		if result == uint32(windows.WAIT_TIMEOUT) {
-			return fmt.Errorf("timed out after %s waiting for process handles", jobProcessExitTimeout)
-		}
-		if result != windows.WAIT_OBJECT_0 {
-			return fmt.Errorf("unexpected process wait result %#x", result)
+		for {
+			if err := ctx.Err(); err != nil {
+				return fmt.Errorf("waiting for process handles: %w", err)
+			}
+			result, err := windows.WaitForSingleObject(h, 0)
+			if err != nil {
+				return fmt.Errorf("wait for process handle: %w", err)
+			}
+			if result == windows.WAIT_OBJECT_0 {
+				break
+			}
+			if result != uint32(windows.WAIT_TIMEOUT) {
+				return fmt.Errorf("unexpected process wait result %#x", result)
+			}
+			select {
+			case <-ctx.Done():
+				return fmt.Errorf("waiting for process handles: %w", ctx.Err())
+			case <-ticker.C:
+			}
 		}
 	}
 	return nil
 }
 
-func waitForJobProcesses(job windows.Handle, deadline time.Time) error {
+func waitForJobProcesses(ctx context.Context, job windows.Handle) error {
 	ticker := time.NewTicker(10 * time.Millisecond)
 	defer ticker.Stop()
-	deadlineTimer := time.NewTimer(time.Until(deadline))
-	defer deadlineTimer.Stop()
 	for {
+		if err := ctx.Err(); err != nil {
+			return fmt.Errorf("waiting for job processes: %w", err)
+		}
 		var info jobBasicAccountingInformation
 		if err := windows.QueryInformationJobObject(job, windows.JobObjectBasicAccountingInformation,
 			uintptr(unsafe.Pointer(&info)), uint32(unsafe.Sizeof(info)), nil); err != nil {
 			return fmt.Errorf("query job object accounting: %w", err)
 		}
-		if time.Now().After(deadline) {
-			return fmt.Errorf("timed out after %s waiting for job processes to exit", jobProcessExitTimeout)
-		}
 		if info.activeProcesses == 0 {
 			return nil
 		}
 		select {
-		case <-deadlineTimer.C:
-			return fmt.Errorf("timed out after %s waiting for job processes to exit", jobProcessExitTimeout)
+		case <-ctx.Done():
+			return fmt.Errorf("waiting for job processes: %w", ctx.Err())
 		case <-ticker.C:
 		}
 	}

@@ -61,23 +61,11 @@ func cleanerFor(inv Invoker) SessionCleaner {
 	return c
 }
 
-// drainInflight 的截止覆盖整个调用集合；每个调用只等待剩余时间。
+// drainInflight shares one timeout across the entire call set.
 func drainInflight(pending []*inflightCall, timeout time.Duration) bool {
-	deadline := time.Now().Add(timeout)
-	for _, ic := range pending {
-		remaining := time.Until(deadline)
-		if remaining <= 0 {
-			return false
-		}
-		timer := time.NewTimer(remaining)
-		select {
-		case <-ic.done:
-			timer.Stop()
-		case <-timer.C:
-			return false
-		}
-	}
-	return true
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	return drainInflightUntil(ctx, pending)
 }
 
 func (n *Node) drainTimeout() time.Duration {
@@ -127,40 +115,35 @@ func (n *Node) abortable(resource, tool string) bool {
 	return false
 }
 
-// abortPending 实现回收的中止分支：等待超时后仍有 HTTP 上游未结束时，
-// 若全部是适配器声明可中止的动作，先执行 close_session（适配器清理）再等
-// abortGrace（生产 5 秒）；全部返回则继续回收，否则无法确认已停止，进隔离。
-func (n *Node) abortPending(leaseID string, pending []*inflightCall) (aborted []*inflightCall, ok bool) {
+var errInflightReclaim = errors.New("inflight calls did not return during reclaim")
+
+// abortPending spends only the time left on the original reclaim deadline.
+func (n *Node) abortPending(ctx context.Context, leaseID string, pending []*inflightCall) ([]*inflightCall, error) {
 	running := n.runningInflight(pending)
-	if len(running) == 0 {
-		return nil, drainInflight(pending, n.abortGrace())
-	}
 	for _, ic := range running {
 		if !n.abortable(ic.resource, ic.tool) {
-			return nil, false
+			return nil, errInflightReclaim
 		}
 	}
 	byResource := make(map[string]bool)
 	for _, ic := range running {
-		byResource[ic.resource] = true
-	}
-	for r := range byResource {
-		inv, has := n.invoker(r)
-		if !has {
-			return nil, false
+		if byResource[ic.resource] {
+			continue
 		}
+		byResource[ic.resource] = true
+		inv, _ := n.invoker(ic.resource)
 		cleaner := cleanerFor(inv)
 		if cleaner == nil {
-			return nil, false
+			return nil, fmt.Errorf("abort resource %s has no session cleaner", ic.resource)
 		}
-		if err := cleaner.CleanupSession(leaseID, r); err != nil {
-			return nil, false
+		if err := reclaimCleanup(ctx, cleaner, leaseID, ic.resource); err != nil {
+			return nil, err
 		}
 	}
-	if !drainInflight(pending, n.abortGrace()) {
-		return nil, false
+	if !drainInflightUntil(ctx, pending) {
+		return nil, errInflightReclaim
 	}
-	return running, true
+	return running, nil
 }
 
 type leaseProc struct {
@@ -171,15 +154,20 @@ type leaseProc struct {
 
 // terminateLeaseProcs 回收所有已发布的组；任何一条归属或终止失败都阻止删目录。
 // 历史 lease.json 也独立处理，不能因新版有记录就跳过升级前的残留。
-func (n *Node) terminateLeaseProcs(leaseID string) error {
+func (n *Node) terminateLeaseProcs(ctx context.Context, leaseID string) error {
+	// Exec requires a configured data directory; the desktop-only temporary
+	// lease tree never contains process records that authorize termination.
 	if n.cfg.DataDir == "" {
 		return nil
 	}
-	dir := n.leaseDir(leaseID)
+	dir, err := n.reclaimLeaseDir(leaseID)
+	if err != nil {
+		return err
+	}
 	var allErr error
 	legacy := filepath.Join(dir, "lease.json")
 	if b, err := os.ReadFile(legacy); err == nil {
-		allErr = terminateLeaseProcRecord(legacy, b, true)
+		allErr = terminateLeaseProcRecord(ctx, legacy, b, true)
 	} else if !os.IsNotExist(err) {
 		allErr = err
 	}
@@ -192,6 +180,9 @@ func (n *Node) terminateLeaseProcs(leaseID string) error {
 		return errors.Join(allErr, err)
 	}
 	for _, entry := range entries {
+		if err := ctx.Err(); err != nil {
+			return errors.Join(allErr, err)
+		}
 		path := filepath.Join(procs, entry.Name())
 		// 空的预留记录也参加检查：它表示 Start 后身份发布前可能崩溃。
 		if !entry.Type().IsRegular() || filepath.Ext(path) != ".json" {
@@ -200,14 +191,14 @@ func (n *Node) terminateLeaseProcs(leaseID string) error {
 		}
 		b, err := os.ReadFile(path)
 		if err == nil {
-			err = terminateLeaseProcRecord(path, b, false)
+			err = terminateLeaseProcRecord(ctx, path, b, false)
 		}
 		allErr = errors.Join(allErr, err)
 	}
 	return allErr
 }
 
-func terminateLeaseProcRecord(path string, b []byte, legacy bool) error {
+func terminateLeaseProcRecord(ctx context.Context, path string, b []byte, legacy bool) error {
 	var lp leaseProc
 	if err := json.Unmarshal(b, &lp); err != nil {
 		return fmt.Errorf("unreadable process record %s: %w", path, err)
@@ -218,7 +209,7 @@ func terminateLeaseProcRecord(path string, b []byte, legacy bool) error {
 	if lp.PID <= 0 || lp.StartTime == "" || (!legacy && lp.BootID == "") {
 		return fmt.Errorf("incomplete process identity in %s", path)
 	}
-	if err := terminateOwnedProcessGroup(lp); err != nil {
+	if err := terminateOwnedProcessGroup(ctx, lp); err != nil {
 		return fmt.Errorf("process record %s: %w", path, err)
 	}
 	return nil
@@ -226,12 +217,18 @@ func terminateLeaseProcRecord(path string, b []byte, legacy bool) error {
 
 // cleanupResource 跑适配器清理；免清理适配器必须显式声明非空理由。
 func (n *Node) cleanupResource(leaseID, resource string) error {
+	ctx, cancel := n.reclaimDeadline(time.Now())
+	defer cancel()
+	return n.cleanupResourceUntil(ctx, leaseID, resource)
+}
+
+func (n *Node) cleanupResourceUntil(ctx context.Context, leaseID, resource string) error {
 	inv, ok := n.invoker(resource)
 	if !ok {
 		return proto.NewError(proto.INTERNAL, "no adapter registered for cleanup of "+resource)
 	}
 	if cleaner := cleanerFor(inv); cleaner != nil {
-		return cleaner.CleanupSession(leaseID, resource)
+		return reclaimCleanup(ctx, cleaner, leaseID, resource)
 	}
 	if exempt, ok := inv.(NoSessionCleanup); ok && strings.TrimSpace(exempt.NoSessionCleanupReason()) != "" {
 		return nil
@@ -239,28 +236,15 @@ func (n *Node) cleanupResource(leaseID, resource string) error {
 	return proto.NewError(proto.INTERNAL, "adapter for "+resource+" declares neither SessionCleaner nor NoSessionCleanup")
 }
 
-func (n *Node) clearResource(leaseID, resource string) error {
+func (n *Node) clearResource(ctx context.Context, leaseID, resource string) error {
 	inv, ok := n.invoker(resource)
 	if !ok {
 		return proto.NewError(proto.INTERNAL, "no adapter registered for cleanup of "+resource)
 	}
 	if clearer, ok := inv.(SessionClearer); ok {
-		return clearer.ClearSession(leaseID, resource)
+		return reclaimStep(ctx, func() error { return clearer.ClearSession(leaseID, resource) })
 	}
-	return n.cleanupResource(leaseID, resource)
-}
-
-// removeLeaseDir 删除租约目录；DataDir 未配置时无目录可删。runReclaim
-// （正常全量回收尾段）与 runClear（LeaseEnded=true 补完回收尾段）共用；
-// 失败返回错误，调用方保持隔离、目录保留。
-func (n *Node) removeLeaseDir(leaseID string) error {
-	if n.cfg.DataDir == "" {
-		return nil
-	}
-	if err := os.RemoveAll(n.leaseDir(leaseID)); err != nil {
-		return fmt.Errorf("remove lease dir: %w", err)
-	}
-	return nil
+	return n.cleanupResourceUntil(ctx, leaseID, resource)
 }
 
 // runReclaim 执行回收序列：拒绝新调用（锁内移除租约）、等在途最多
@@ -269,6 +253,9 @@ func (n *Node) removeLeaseDir(leaseID string) error {
 // 顺序与基线一致：删目录必须在适配器清理之后——Windows 上 exec Job 里的
 // 进程工作目录就在租约目录，Job 关闭前 RemoveAll 必然失败。
 func (n *Node) runReclaim(msg proto.WSMessage, reply func(proto.WSMessage) error) {
+	start := time.Now()
+	ctx, cancel := n.reclaimDeadline(start)
+	defer cancel()
 	leaseID := msg.LeaseID
 	partial := len(msg.Resources) > 0
 
@@ -317,21 +304,12 @@ func (n *Node) runReclaim(msg proto.WSMessage, reply func(proto.WSMessage) error
 	if !partial {
 		reclaimResources = msg.LeaseResources
 	}
-	reason := proto.NewError(proto.LEASE_EXPIRED, "lease is being reclaimed")
-	for _, ic := range pending {
-		if c := n.cancelInflight(ic, reason); c != nil {
-			c.CancelCall(ic.dispatchID)
-		}
-	}
 	status := proto.ReclaimOK
 	errMsg := ""
 	acc := newVerdictAcc(reclaimResources)
 	if !partial && len(reclaimResources) == 0 {
 		status = proto.ReclaimQuarantine
 		errMsg = "full reclaim missing lease resource list"
-	}
-	if len(reclaimResources) > 0 {
-		n.releaseLeaseObservers(leaseID, reclaimResources)
 	}
 	cleaned := make(map[string]bool)
 	abortedDispatchID := ""
@@ -347,7 +325,30 @@ func (n *Node) runReclaim(msg proto.WSMessage, reply func(proto.WSMessage) error
 			})
 		}
 	}
-	if !drainInflight(pending, n.drainTimeout()) {
+	reason := reclaimCancelCause{error: proto.NewError(proto.LEASE_EXPIRED, "lease is being reclaimed"), ctx: ctx}
+	for _, ic := range pending {
+		if c := n.cancelInflight(ic, reason); c != nil {
+			if err := reclaimCancelCall(ctx, c, ic.dispatchID); err != nil {
+				status, errMsg = proto.ReclaimQuarantine, "cancel during reclaim: "+err.Error()
+				acc.failAll(proto.ReclaimStepAdapterCleanup, errMsg)
+				recordRunningCalls(pending)
+				break
+			}
+		}
+	}
+	if status == proto.ReclaimOK && len(reclaimResources) > 0 {
+		if err := reclaimStep(ctx, func() error {
+			n.releaseLeaseObservers(leaseID, reclaimResources)
+			return nil
+		}); err != nil {
+			status, errMsg = proto.ReclaimQuarantine, err.Error()
+			acc.failAll(proto.ReclaimStepAdapterCleanup, errMsg)
+		}
+	}
+	drainCtx, stopDrain := context.WithDeadline(ctx, start.Add(n.drainTimeout()))
+	drained := status == proto.ReclaimOK && drainInflightUntil(drainCtx, pending)
+	stopDrain()
+	if status == proto.ReclaimOK && !drained {
 		running := n.runningInflight(pending)
 		execOnly := len(running) > 0
 		for _, ic := range running {
@@ -370,7 +371,7 @@ func (n *Node) runReclaim(msg proto.WSMessage, reply func(proto.WSMessage) error
 				errMsg = "exec resource has no session cleaner"
 				acc.failAll(proto.ReclaimStepProcs, errMsg)
 				recordRunningCalls(running)
-			} else if err := cleaner.CleanupSession(leaseID, execResource); err != nil {
+			} else if err := reclaimCleanup(ctx, cleaner, leaseID, execResource); err != nil {
 				status = proto.ReclaimQuarantine
 				errMsg = err.Error()
 				acc.failAll(proto.ReclaimStepProcs, errMsg)
@@ -380,18 +381,19 @@ func (n *Node) runReclaim(msg proto.WSMessage, reply func(proto.WSMessage) error
 				for _, ic := range running {
 					cleaned[ic.resource] = true
 				}
-				if !drainInflight(pending, n.abortGrace()) {
+				if !drainInflightUntil(ctx, pending) {
 					status = proto.ReclaimQuarantine
 					errMsg = "inflight calls did not return during reclaim"
 					acc.failAll(proto.ReclaimStepInflight, errMsg)
 					recordRunningCalls(running)
 				}
 			}
-		} else if aborted, ok := n.abortPending(leaseID, pending); !ok {
-			if status == proto.ReclaimOK {
-				status = proto.ReclaimQuarantine
-				errMsg = "inflight calls did not return during reclaim"
+		} else if aborted, err := n.abortPending(ctx, leaseID, pending); err != nil {
+			status, errMsg = proto.ReclaimQuarantine, err.Error()
+			if errors.Is(err, errInflightReclaim) {
 				acc.failAll(proto.ReclaimStepInflight, errMsg)
+			} else {
+				acc.failAll(proto.ReclaimStepAdapterCleanup, errMsg)
 			}
 			recordRunningCalls(pending)
 		} else {
@@ -407,7 +409,7 @@ func (n *Node) runReclaim(msg proto.WSMessage, reply func(proto.WSMessage) error
 		}
 	}
 	if status == proto.ReclaimOK && !partial {
-		if err := n.terminateLeaseProcs(leaseID); err != nil {
+		if err := reclaimStep(ctx, func() error { return n.terminateLeaseProcs(ctx, leaseID) }); err != nil {
 			status = proto.ReclaimQuarantine
 			errMsg = err.Error()
 			acc.failAll(proto.ReclaimStepProcs, errMsg)
@@ -418,7 +420,12 @@ func (n *Node) runReclaim(msg proto.WSMessage, reply func(proto.WSMessage) error
 			if cleaned[r] {
 				continue
 			}
-			if err := n.cleanupResource(leaseID, r); err != nil {
+			if err := n.cleanupResourceUntil(ctx, leaseID, r); err != nil {
+				if ctx.Err() != nil {
+					status, errMsg = proto.ReclaimQuarantine, err.Error()
+					acc.failAll(proto.ReclaimStepAdapterCleanup, errMsg)
+					break
+				}
 				acc.failOne(r, proto.ReclaimStepAdapterCleanup, err.Error())
 				if errMsg == "" {
 					errMsg = "adapter cleanup: " + err.Error()
@@ -429,15 +436,18 @@ func (n *Node) runReclaim(msg proto.WSMessage, reply func(proto.WSMessage) error
 		}
 	}
 	if status == proto.ReclaimOK && !partial {
-		if err := n.removeLeaseDir(leaseID); err != nil {
+		if err := reclaimStep(ctx, func() error { return n.removeLeaseDir(leaseID) }); err != nil {
 			status = proto.ReclaimQuarantine
 			errMsg = err.Error()
 			acc.failAll(proto.ReclaimStepLeaseDir, errMsg)
 		}
 	}
 	if status == proto.ReclaimOK {
-		healthStatus, healthErr, healthFailed := n.healthCheck(reclaimResources)
-		if healthStatus == proto.ReclaimDraining {
+		healthStatus, healthErr, healthFailed, err := n.reclaimHealth(ctx, reclaimResources)
+		if err != nil {
+			status, errMsg = proto.ReclaimQuarantine, err.Error()
+			acc.failAll(proto.ReclaimStepHealth, errMsg)
+		} else if healthStatus == proto.ReclaimDraining {
 			status = healthStatus
 			if healthErr != "" {
 				if errMsg != "" {
@@ -522,12 +532,19 @@ func (n *Node) runClear(msg proto.WSMessage, reply func(proto.WSMessage) error) 
 }
 
 func (n *Node) clearResult(msg proto.WSMessage) proto.WSMessage {
+	ctx, cancel := n.reclaimDeadline(time.Now())
+	defer cancel()
 	status := proto.ReclaimOK
 	errMsg := ""
 	acc := newVerdictAcc(msg.Resources)
 	for _, r := range msg.Resources {
 		if msg.LeaseID != "" {
-			if err := n.clearResource(msg.LeaseID, r); err != nil {
+			if err := n.clearResource(ctx, msg.LeaseID, r); err != nil {
+				if ctx.Err() != nil {
+					status, errMsg = proto.ReclaimQuarantine, err.Error()
+					acc.failAll(proto.ReclaimStepAdapterCleanup, errMsg)
+					break
+				}
 				acc.failOne(r, proto.ReclaimStepAdapterCleanup, err.Error())
 				if errMsg == "" {
 					errMsg = "adapter cleanup: " + err.Error()
@@ -537,20 +554,23 @@ func (n *Node) clearResult(msg proto.WSMessage) proto.WSMessage {
 			}
 		}
 	}
-	if msg.LeaseEnded && msg.LeaseID != "" {
-		if err := n.terminateLeaseProcs(msg.LeaseID); err != nil {
+	if status == proto.ReclaimOK && msg.LeaseEnded && msg.LeaseID != "" {
+		if err := reclaimStep(ctx, func() error { return n.terminateLeaseProcs(ctx, msg.LeaseID) }); err != nil {
 			status = proto.ReclaimQuarantine
 			errMsg = err.Error()
 			acc.failAll(proto.ReclaimStepProcs, errMsg)
-		} else if err := n.removeLeaseDir(msg.LeaseID); err != nil {
+		} else if err := reclaimStep(ctx, func() error { return n.removeLeaseDir(msg.LeaseID) }); err != nil {
 			status = proto.ReclaimQuarantine
 			errMsg = err.Error()
 			acc.failAll(proto.ReclaimStepLeaseDir, errMsg)
 		}
 	}
 	if status == proto.ReclaimOK {
-		healthStatus, healthErr, healthFailed := n.healthCheck(msg.Resources)
-		if healthStatus == proto.ReclaimDraining {
+		healthStatus, healthErr, healthFailed, err := n.reclaimHealth(ctx, msg.Resources)
+		if err != nil {
+			status, errMsg = proto.ReclaimQuarantine, err.Error()
+			acc.failAll(proto.ReclaimStepHealth, errMsg)
+		} else if healthStatus == proto.ReclaimDraining {
 			status = healthStatus
 			errMsg = healthErr
 		} else {
