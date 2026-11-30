@@ -6,8 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -15,8 +15,16 @@ import (
 	exectree "github.com/zlxlabs/agent-remote-use/adapter/exec"
 )
 
+func recordOrphanIdentity(dir string, pid int) error {
+	start, err := processStartTime(pid)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(dir, orphanPIDFile), []byte(fmt.Sprintf("%d %s\n", pid, start)), 0o600)
+}
+
 func recoverOrphanProcess(dir string) error {
-	pidPath := filepath.Join(dir, "aru-ego.pid")
+	pidPath := filepath.Join(dir, orphanPIDFile)
 	b, err := os.ReadFile(pidPath)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -24,7 +32,11 @@ func recoverOrphanProcess(dir string) error {
 		}
 		return err
 	}
-	pid, err := strconv.Atoi(strings.TrimSpace(string(b)))
+	fields := strings.Fields(string(b))
+	if len(fields) < 1 || len(fields) > 2 {
+		return errors.New("invalid ego pid record")
+	}
+	pid, err := strconv.Atoi(fields[0])
 	if err != nil || pid <= 0 {
 		return errors.New("invalid ego pid record")
 	}
@@ -33,12 +45,22 @@ func recoverOrphanProcess(dir string) error {
 	} else if err != nil {
 		return err
 	}
-	cmdline, err := exec.Command("ps", "-o", "command=", "-p", strconv.Itoa(pid)).Output()
-	if err != nil {
-		return fmt.Errorf("cannot inspect ego pid %d command line: %w", pid, err)
+	if len(fields) != 2 {
+		return fmt.Errorf("ego pid %d record has no start time", pid)
 	}
-	if !strings.Contains(string(cmdline), dir) {
-		return fmt.Errorf("ego pid %d command line does not identify profile directory", pid)
+	args, err := processArgs(pid)
+	if err != nil {
+		return fmt.Errorf("cannot inspect ego pid %d arguments: %w", pid, err)
+	}
+	if !slices.Contains(args, "--user-data-dir="+dir) {
+		return fmt.Errorf("ego pid %d arguments do not identify profile directory", pid)
+	}
+	start, err := processStartTime(pid)
+	if err != nil {
+		return fmt.Errorf("cannot inspect ego pid %d start time: %w", pid, err)
+	}
+	if start != fields[1] {
+		return fmt.Errorf("ego pid %d start time does not match record", pid)
 	}
 	if err := exectree.TerminateProcessGroup(pid); err != nil {
 		return err
