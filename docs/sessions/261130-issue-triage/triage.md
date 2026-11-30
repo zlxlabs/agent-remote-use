@@ -1,0 +1,145 @@
+# 缺陷 issue 分诊与分批根治（2026-11-30）
+
+risk-tier: internal。基线 `da1efb7`（origin/main）。上一份分诊 `docs/sessions/261119-issue-triage/design.md` 覆盖的 issue 均已关闭或转 #144，与本批无交集，本批全部为新分诊。
+
+## 范围
+
+- 带 `bug` 标签的 open issue：#333–#349。
+- 补标 `bug` 纳入：#324–#328（形式化验证 F-1..F-5）、#309（skill 文档缺口）。
+- 不在范围：#144（阻塞:需真机）、#85（阻塞:需用户确认）、#329（enhancement）。
+- 深审汇总单 #346–#349 与多项汇总单 #343/#344/#345 按条目拆子 issue（见「子 issue 映射」）。
+
+## 第 2 步：主干复核
+
+主脑已证：`git diff 67770fd da1efb7 -- . ':!docs' ':!*.md'` 为空——形式化验证（基线 67770fd）与深审（基线 da1efb7）的复现结论对当前主干代码原样成立。逐条复跑由只读卡 V0 在 da1efb7 干净检出上执行，结果见下表（V0 回收后回填）。
+
+| issue | 条目 | 判定 | 证据 |
+|---|---|---|---|
+| （待 V0） | | | |
+
+## 第 3 步：根因归并
+
+### R1 网关「资源占用」状态分散在多处、迁移不是原子的
+
+- **覆盖**：#325（放锁后置 draining 前可授新租约，含崩溃与部分归还变体）、#334（P1，saveReleased 与 updateReclaim 两次提交间崩溃）、#337（自愈不看 reclaim_stuck_calls）、#348-D2（替换配对 busy 检查认不出生产形态的待回收/draining）、#348-D3（revalidate/clear/自愈放回 available 后不 pump，立即授予不看同资源排队）、#344-1、#344-3、#344-5、#348-S1。
+- **根因**：一个资源「能不能再授予」由四处数据共同决定——`lease_resources.released_at`、`leases.reclaim_pending_at`、`resource_states`（draining/quarantined）、内存 holdings/队列；释放、标待回收、置 draining 分在不同事务、不同锁段写；读取方（立即授予 `CheckAcquire`、排队 `tryGrantLocked`、替换配对 busy、自愈）各自拼一份判断。
+- **为何反复出现**：没有一个「占用迁移」的唯一写端，也没有一个「资源空闲」的唯一谓词；每新增一个入口（部分归还、替换配对、自愈、revalidate）就要重新想一遍四处数据的组合，漏一处就是一个窗口。
+- **根治**：
+  1. 释放（整租/部分）= 一个 SQLite 事务内同时写「行释放 + 每资源待回收记录 + draining」，且在持 `g.mu` 时完成；崩溃后重启从待回收记录恢复（部分归还也留记录，hello 能补发）。
+  2. 一个 `resourceBusy`/占用谓词（数据库侧），立即授予、排队、替换配对 busy、自愈前置检查全部调用它；自愈放行必须同时证明 `reclaim_stuck_calls` 为空。
+  3. 一个「资源回到可授予」的唯一出口函数，内部必 `pumpLocked`；revalidate、clear、自愈、普通回收 OK 全走它。立即授予同样经 `queueBlocksDeviceLocked`。
+- **只修症状会漏**：只在 release 放锁前置 draining 仍有崩溃变体（#334）和部分归还永久丢清理；只给 busy 查询补条件仍留 revalidate 插队。
+
+### R2 调用终态没有权威对账：结果投递依赖「当前这条会话」与「内存等待者」
+
+- **覆盖**：#349-D1（P1，同进程重连后在途调用结果写进旧会话闭包，cache 本会话不再冲）、#327（重报缓存整批删除、写失败只放回一条）、#328（换启动代后异步 RUNNING 不标 LOST）、#335（网关在 insertCall 后崩溃，RUNNING 永久卡住）。
+- **根因**：节点侧结果的「待投递」只在写失败时进 cache，且 cache 只在 hello_ok 那一刻冲一次；网关侧 RUNNING/RESULT_UNKNOWN 的收敛只在「换启动代 + RESULT_UNKNOWN」这一种组合下发生。两端都没有「谁还在途」的权威集合可对账。
+- **为何反复出现**：投递与会话生命周期耦合（闭包捕获 conn），恢复逻辑按已知故障枚举状态组合，每个未枚举的崩溃点都留一条永久中间态。
+- **根治**：
+  1. 节点：结果先入 outbox（与会话无关），由当前活跃会话发送并在网关确认后出队；新会话建立即冲 outbox；写失败不丢已出队以外的任何条目。
+  2. hello 携带节点在途 dispatch 集合；网关对该设备所有 RUNNING/RESULT_UNKNOWN 行：不在「在途 ∪ outbox」里的一律收敛（LOST），在的保持等待（顾问意见第 7 条后删去「网关启动时 RUNNING 一刀切降级」）。调用状态所有写端经同一个带「允许来源状态」的迁移函数。
+- **只修症状会漏**：只让 `markUnknownLost` 覆盖 RUNNING 修不了同启动代下的 #335（派发帧从未发出）；只修 cache 放回仍漏 #349-D1。
+
+### R3 节点流水线「可否启动上游」的判定分散在多个阶段与多个取消入口
+
+- **覆盖**：#333（P1，prepare 期间租约过期，invoke 前不复核）、#349-D2（call_cancel 不把未启动调用标 canceled）、#349-D3（waitInflight 用已耗尽的共享 timer）、#336（锁屏时无头资源回收返回 draining）、#339（exec lease.json 单 PGID 覆盖写，崩溃后孤儿进程组）、#344-7、#346-S1、#349-S1、#349-S2。
+- **根因**：authorize 只在入口查过期；`markStarted` 只认回收设置的 `canceled`；call_cancel 走另一条只对已启动进程有效的路径；回收等待有两份实现（`drainInflight` 已修、`waitInflight` 未修）；回收健康判定没有按资源区分无头资源；exec 的进程归属记录是单值覆盖写。
+- **根治**：`markStarted` 成为启动上游前的唯一闸，在同一把锁里核「租约仍在且未过期、未取消、未回收中」；回收与 call_cancel 共用同一个 `cancelInflight`；删除 `waitInflight` 改用 `drainInflight`；`inspectHealth` 对无头资源只看资源自身健康；exec 进程归属改为每调用独立记录、回收遍历全部。
+- **只修症状会漏**：只在 invoke 加过期检查仍漏 cancel 未启动；只修 timer 留两份实现继续漂移。
+
+### R4 令牌/会话权威迁移不是两阶段的
+
+- **覆盖**：#340（吊销提交后、关 WS 前旧会话仍能接新调用）、#341（replace collect 回包丢失→新旧令牌皆不可用）、#343-2（配对限流与真实拒绝同形→邀请作废）、#344-6、#348-S2。
+- **根因**：吊销/替换先提交数据库、再异步处置在线会话；派发只看 `g.conns`。替换配对在同一事务里「发新 + 吊旧」，新令牌未确认送达旧令牌已失效。限流没有自己的错误码。
+- **根治**：吊销/替换/重发在持 `g.mu` 时提交并同时摘除 `g.conns` 中该设备会话（派发在同锁下看不到旧会话）；替换改两阶段——新令牌签发后旧令牌保留到节点首次以新令牌握手成功才吊销；限流用独立错误码，`join` 把它当可再次执行而非终态。
+- **只修症状会漏**：只在 dispatchCall 加令牌复核仍有已派发帧在旧会话执行；只让 collect 重试违反「不自动重试」且仍可能在节点写盘前崩溃。
+
+### R5 授权：资源白名单没有在每个「把资源纳入/导出」的入口统一执行
+
+- **覆盖**：#324（P1 越权：extend 不查白名单）、#326（证据导出按任一资源授权打包整租）、#348-D1（证据「上一租约」按设备 LIMIT 1）、#344-2。
+- **根因**：白名单检查是每个 handler 手写的；acquire 写了，extend 没写；证据写成「任一」。
+- **根治**：一个「令牌对资源集合全部授权」谓词，acquire、extend、证据导出、调用重放句柄统一调用；证据前约查询按资源 join。
+- **只修症状会漏**：下一个新增入口再漏。
+
+### R6 适配器把「占用/归属」标记与真实资源状态分开维护
+
+- **覆盖**：#338（ego cleanupSlot 置 closing 放锁后误杀下一任实例）、#346-D2（ego 孤儿按路径子串匹配）、#346-D3（LCU js 超时即放 busy，上游仍在跑）、#343-1（LCU active 标志与 monitor 竞态）、#346-D1（desktop 截图固定文件名）、#342（fs 校验与打开之间的符号链接 TOCTOU）、#344-8。
+- **根因**：占用标记（closing/busy/active/路径校验结果）先于或晚于真实资源（进程、文件、目录）变化，并以弱标识（子串、固定名、事后校验过的路径）指代资源。
+- **根治**：按适配器分别把占用标记与资源生命周期绑在同一临界区/同一句柄上：ego 在 closing 期间拒绝复用并在实例真正退出后才放槽、孤儿按精确 `--user-data-dir=` 参数匹配；LCU 超时保持 busy 直到 MCP 回复或 worker 死亡，active 在握手前置位；desktop 每调用唯一文件名；fs 改用 `os.Root` 句柄打开。
+- **只修症状会漏**：各适配器独立，无跨适配器公共抽象（不新增）。
+
+### R7 客户端/运维装配与文档漂移
+
+- **覆盖**：#347-D1（`--out .` 误拒）、#347-D2（evidence 非原子落盘）、#347-D3（unix leave 缺 token 直接退出）、#345（ARU_ALLOW_EXEC 文档开关不存在、systemd 空 ARU_LISTEN 绑 `[::]`、compose 不透传环境、testfake perm 形状、gateway plist 缺日志路径）、#309（skill 未写 evaluate 时限与参数名）。
+- **根治**：evidence 解包复用 `file.get` 的「临时文件 + 校验 + rename」并用 `filepath.Rel` 判逃逸；leave 缺 token 与 Windows 同语义；网关拒绝空监听主机（fail fast，而非依赖每个模板加必填保护）；文档以代码为准订正。
+
+## 第 4 步：双顾问意见
+
+两家：Codex astra（gpt-6.2-astra，报告 `~/.local/state/agent-config/consult/20261130-233541-codex-astra-09e2bb/report.md`，未读代码）；CC fable5（报告 `.../20261130-233558-claude-fable-09e2bb/report.md`，按外层要求只读核对了 gateway/node 关键文件）。
+
+| # | 意见 | 来源 | 裁决 | 理由 |
+|---|---|---|---|---|
+| 1 | R1 漏写端：`handleResourceLost`（`gateway/ws.go:326-349`）与 release 同形两次提交；`startReclaim` 中 `setResourceState` 失败只打日志 | fable | 采纳 | 已对上代码；并入 B1 |
+| 2 | R1 更底层根治：资源行 `released_at` 只由「回到可授予」唯一出口写，持有者放手另记一列；归还变单条 UPDATE，唯一索引 `lease_resources_active` 继续充当互斥；离线归还分支已是此形态 | fable | 采纳 | 让「放手后、清理前可再授予」在数据库层物理不可能，而不是靠 draining 补；与已有离线路径对齐，不是新机制 |
+| 3 | B 拆分：astra 按「清理责任未解除不可授予」vs「恢复后按队列授予」拆；fable 按 B1=数据模型+唯一写端+唯一谓词、B2=唯一出口+pump+排队判定+自愈核 stuck 拆 | 两家 | 采纳（两家实质一致，取 fable 的切法） | 「原子释放 vs 统一谓词」拆会出现写端已换、读端拼旧判断的中间态 |
+| 4 | 一个通用 `resourceBusy()` 布尔太粗：自愈要判断能否解除本次 draining，队首不能被自己挡 | astra | 采纳 | 写进 B1/B2 卡验收 |
+| 5 | R2 先修与协议无关的结果投递（outbox），协议 v5 对账另做一个可发布增量 | astra | 采纳 | 拆为 C1（无协议变更，波次 1）与 C2（v5） |
+| 6 | Q1：选 hello 在途集合 + 协议 v5，不选时间看门狗；在途集合必须在读循环里同步登记、快照「在途 ∪ outbox」同锁取；调用状态所有写端经带「允许来源状态」的唯一迁移函数（`abandonCall` 会把 LOST 写回 RESULT_UNKNOWN） | fable（astra 同向：看门狗只能标长期未决、不能判 LOST） | 采纳 | LOST 的含义变成「节点明确否认持有」；协议升级须用户确认部署节奏（见下「需用户确认」） |
+| 7 | 网关重启时不要把全部 RUNNING 一刀切降级，先核 RUNNING 对外语义 | astra | 采纳 | 改为只由 hello 对账收敛，删掉草案「启动时 RUNNING→RESULT_UNKNOWN」 |
+| 8 | 节点永不再上线时 RUNNING/UNKNOWN 永存，应由设备移除路径收敛 | fable | 采纳为 C2 验收项 | — |
+| 9 | R3 拆根因：#339 属 R6（归属标记弱于真实资源），#336 是就绪分类问题 | fable（astra 同向） | 采纳根因拆分；#339 因 `terminateLeaseProcs` 在 `node/reclaim_engine.go` 仍随卡 D 交付，#336 拆小卡 D2 | 文件归属决定交付卡，根因说明分开写 |
+| 10 | `markStarted` 复核租约后，重连 `resetLeases` 到补推之间 prepare 中的调用会被误判 LEASE_EXPIRED | fable | 采纳为「已知并接受的行为变化」写进卡 D 并测试锁定 | 至多一次不受影响，失败可见 |
+| 11 | `markStarted` 与上游取消句柄建立之间的空档，取消必须送达；#339 要说明「进程已创建、记录未写」窗口 | astra | 采纳，写进卡 D 验收 | — |
+| 12 | R4 拆三项（#340 撤权 / #341 凭据交付 / #343-2 限流） | astra | 部分采纳：#341 独立为 E2；#340 与 #343-2 同文件（`routes_pair.go`）合在 E1 | 文件重叠优先 |
+| 13 | Q2：astra 反对「旧令牌保留到新令牌首次握手」（延长泄露旧凭据权限），倾向节点先生成候选令牌、网关原子切换；fable 指出普通配对 collect 已可重跑、hello 处已有消费点 `markPairingConsumed`，建议替换路径对齐为「collect 可重跑，设备旧令牌在消费点才吊销」，并要求待生效令牌有期限、核 HTTP 面 `lookupToken` 是否查当前指针 | 两家冲突 | **裁决：采纳 fable 方案 + astra 的约束**。替换配对 ≠ 吊销：显式吊销仍立即生效（E1 保证）；替换期待生效令牌带期限，到期配对显式失败；HTTP 面令牌判定必须同查当前指针，否则不合入 | fable 方案复用已有消费点、改动最小；astra 的「节点生成令牌」需改令牌格式与配对防调换，前提未证 |
+| 14 | 用户重跑 `join` 不算自动重试 | fable | 采纳 | 符合「不自动重试」 |
+| 15 | R5 授权放写端（`insertLease`/`extendLease` 同事务校验） | fable | 采纳，写进卡 A | 下一个入口无法漏 |
+| 16 | #324 先单独合、证据两条放证据专用文件避免抢 `store.go` | fable | 采纳：A 只含 #324+#344-2；A2 证据卡把查询移出 `store.go` | 缩短 #334（B1）等 A 的时间 |
+| 17 | #326 留在高优先：整包导出子集授权也可能达越权红线 | astra | 采纳：A2 排在 B1 之后的第一空位 | — |
+| 18 | E 与 B 同文件（`store_pairing_replace.go`），E 不是无依赖；`ws.go` 三方争用 | fable | 采纳：#348-D2 busy 检查并入 E2，E2 串在 B1 之后；E1 不碰 `ws.go` | — |
+| 19 | 加纯移动卡 P0 把 `handleResourceLost` 与 hello 注册序列拆出 `ws.go` | fable | **驳回** | 纯移动在 4 张卡在途时会与所有后续卡冲突，收益只是并行度；改为 B1→C2/E2 串行，P1 #334 的 B1 仍在第二位 |
+| 20 | C1 的在途台账放新文件，不复用卡 D 在改的 `n.inflight` | fable | 采纳（台账属 C2，C1 只做 outbox） | — |
+| 21 | #347-D2 须定原子性粒度：逐文件 rename 仍可能留半套证据 | astra | 采纳：G 卡要求整包解到临时目录、校验通过后整体替换 | — |
+| 22 | LCU 超时保持 busy 须确认迟到回复有接收者释放，否则变永久占用 | astra | 采纳，写进 F-lcu 验收 | — |
+| 23 | #324 后果是「越权调用」还是「越权占用并触发他人资源回收」需确认 | fable | 不影响处置（两者都越权，都在 A 修），A 的验收覆盖调用与占用两面 | — |
+
+## 第 5 步：分批计划
+
+在途上限 4。依赖只写产物/同文件；同文件依赖标「文件」。
+
+| 卡 | 覆盖 issue | 主要文件 | 依赖 | 验收判据（摘要） |
+|---|---|---|---|---|
+| **A** 授权进写端 | #324(P1) #344-2 | gateway/routes_lease.go、store.go、新 store_lease_grant.go | 无（波次 1） | extend 越权被拒且不写库不推帧；重放句柄校验变异变红 |
+| **D** 节点启动唯一闸 | #333(P1) #362 #363 #339 #353 #364 #344-7 | node/reclaim_engine.go、adapter_exec.go、stage_*、file.go、adapter/exec | 无（波次 1） | 过期/取消后上游 Invoke=0；回收等待不挂死；并发 exec 崩溃回收无孤儿 |
+| **C1** 节点结果 outbox | #366(P1) #327 | node/node.go、新 result_outbox.go | 无（波次 1） | 旧会话调用新会话上报；批量写失败不丢 |
+| **F-fs** os.Root | #342 | adapter/fs | 无（波次 1） | 校验后换符号链接不能越界读写 |
+| **B1** 占用数据模型 | #334(P1) #325 + `handleResourceLost` 同形 + `setResourceState` 失败静默 | gateway/routes_lease.go、store.go、reclaim_engine.go、ws.go(handleResourceLost)、新迁移 | A（文件） | 两次提交间杀进程/部分归还/WS 写阻塞窗口，清理前均不可授予；重启后可补发回收 |
+| **A2** 证据授权与前约 | #326 #357 #344-4 | gateway/evidence.go、新证据查询文件、store_file_test.go | 无 | 部分授权拒绝或按授权过滤；交错资源前约正确 |
+| **D2** 无头资源健康 | #336 #365 | node/reclaim_verdict.go、node/adapters.go 等 | D 合并后（同目录不同文件，可并行；为控在途排后） | 锁屏下 exec/fs 回收不 draining |
+| **E1** 令牌撤权 + 限流 | #340 #343-2(子) #344-6 #361 | gateway/auth.go、routes_pair.go、routes_admin.go、store_pairing.go、pair_ratelimit.go、proto/errors.go、node/join.go | 无 | 吊销提交后旧会话拿不到新派发；限流独立错误码、join 不作废邀请 |
+| **F-ego** | #338 #351 | adapter/ego | 无 | closing 期间不复用；精确 profile 匹配 |
+| **F-lcu** | #352 #343-1(子) | adapter/lcu | 无 | 超时保持 busy 至回复/worker 死；active 握手前置位 |
+| **F-desktop** | #350 #344-8 #345-testfake(子) | adapter/desktop、internal/testfake/desktop | 无 | 每调用唯一截图名；去抖变异变红 |
+| **G** 客户端/装配/文档 | #354 #355 #356 #345-其余(子) #309 | client/ops_evidence.go、cmd/aru/leave.go、网关监听校验、packaging/、docs/、skills/aru | 无 | `--out .` 可用；整包原子替换；unix leave 补偿；空监听 fail fast |
+| **B2** 唯一出口 + pump | #359 #337 #344-1 #344-3 | gateway/reclaim_engine.go、reclaim_heal.go、lease_queue.go、resource_readiness.go、routes_lease.go | B1（产物：占用谓词/出口） | revalidate/clear/自愈后排队者先得；有 stuck 调用不自愈 |
+| **E2** 替换配对可重跑 | #341 #358 #360 #344-5 | gateway/store_pairing_replace.go、ws.go(消费点)、node/join.go | B1（产物：占用谓词）、E1（文件） | 回包丢失后重跑 join 可恢复；busy 认生产形态待回收/draining |
+| **C2** 协议 v5 在途对账 | #328 #335 | proto、node（读循环台账）、gateway（ws.go hello、调用状态唯一迁移函数） | C1（产物：outbox）、B1（文件 ws.go）；**需用户确认协议升级** | 换启动代/网关崩溃后 RUNNING 收敛；不会把仍在节点手里的调用判 LOST |
+
+补位顺序（有卡合并或封存即补）：B1（A 合并后）→ A2 → E1 → F-lcu → F-ego → F-desktop → G → D2 → B2（B1 后）→ E2（B1、E1 后）→ C2（C1、B1 后，且用户确认）。
+
+### 需用户确认
+
+- C2 把 WS 协议升到 5：版本不等时节点直接退出，下一次发版后所有节点须同批升级（本仓发版与真机升级本就需用户授权）。C2 派卡前问。
+
+### 子 issue 映射
+
+#346→#350 #351 #352 #353；#347→#354 #355 #356；#348→#357 #358 #359 #360 #361；#349→#366 #362 #363 #364 #365。#343/#344/#345 在派出对应卡时按卡建子 issue（A、D 以 `Issue-Claim: #344` 认领各自条目）。
+
+## 打回明细
+
+| 卡号 | PR | 第几轮 | 打回来源 | 问题类型 | 一句话原因 | 返修方式 |
+|---|---|---|---|---|---|---|
+
+## 流程摩擦记录
+
+（收尾时写）
