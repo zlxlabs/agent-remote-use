@@ -53,7 +53,7 @@ func TestPidfdGroupSignalsOnlyOwnedMembers(t *testing.T) {
 	must(t, err)
 	// Stand in for a reused number without forcing the kernel PID allocator:
 	// numeric lookups see the new group, but the retained pidfd is the old one.
-	err = terminatePidfdGroup(ctx, leader.Process.Pid, staleFD, identity.start)
+	err = terminatePidfdGroup(ctx, leader.Process.Pid, staleFD, identity.start, checkLeaderlessGroup)
 	if err == nil || !strings.Contains(err.Error(), "without leader") || !live(leaderFD) || !live(memberFD) {
 		t.Fatalf("unverified replacement group was not rejected intact: %v", err)
 	}
