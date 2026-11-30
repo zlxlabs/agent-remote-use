@@ -8,12 +8,104 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
 
+	"github.com/zlxlabs/agent-remote-use/lease"
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
+
+func TestEvidenceExportRequiresAllLeaseResourceGrants(t *testing.T) {
+	h := startGateway(t)
+	node := h.addDevice(t, "mac1")
+	const desktop = "mac1:" + lease.ResourceDesktop
+	holder := h.createAgent(t, desktop, "mac1:echo")
+	full := h.createAgent(t, desktop, "mac1:echo")
+	partial := h.createAgent(t, desktop)
+	l := h.insertLeaseForToken(t, holder, "mac1", lease.ResourceDesktop, "echo")
+
+	const artifact = "echo-artifact"
+	raw := h.doNodeUpload(t, node, "/v1/node/files?lease="+l.ID+"&resource=echo&name=artifact.bin", []byte(artifact))
+	var put proto.FilePutResponse
+	if err := json.Unmarshal(raw, &put); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.g.insertCall(callRow{
+		TokenID: l.HolderTokenID, CallID: "c_echo", ParamsHash: "fingerprint",
+		LeaseID: l.ID, Device: "mac1", Resource: "echo", Tool: "echo",
+		Params: `{"text":"echo-audit"}`, Status: proto.CallSucceeded,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// 已归还的资源仍有历史调用及产物，不能只检查活跃资源。
+	if err := h.g.saveResourceReleased(l.ID, "echo", h.g.clock.Now()); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		name, token string
+		status      int
+	}{
+		{"partial", partial, http.StatusUnauthorized},
+		{"full", full, http.StatusOK},
+		{"admin", h.admin, http.StatusOK},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, "/v1/leases/"+l.ID+"/evidence", nil)
+			req.Header.Set("Authorization", "Bearer "+tc.token)
+			resp := httptest.NewRecorder()
+			h.g.Handler().ServeHTTP(resp, req)
+			if resp.Code != tc.status {
+				t.Fatalf("evidence status=%d, want %d", resp.Code, tc.status)
+			}
+			if tc.status == http.StatusUnauthorized {
+				var denied proto.Error
+				if err := json.Unmarshal(resp.Body.Bytes(), &denied); err != nil || denied.Code != proto.UNAUTHORIZED {
+					t.Fatalf("want only an UNAUTHORIZED JSON error, got %+v (decode: %v)", denied, err)
+				}
+				return
+			}
+
+			tr := tar.NewReader(resp.Body)
+			hdr, err := tr.Next()
+			if err != nil || hdr.Name != "evidence.json" {
+				t.Fatalf("first tar member=%v err=%v, want evidence.json", hdr, err)
+			}
+			var rec struct {
+				Files []struct {
+					ID       string `json:"file_id"`
+					Resource string `json:"resource"`
+				} `json:"files"`
+				Operations []struct {
+					ID       string            `json:"call_id"`
+					Resource string            `json:"resource"`
+					Params   map[string]string `json:"params"`
+				} `json:"operations"`
+			}
+			if err := json.NewDecoder(tr).Decode(&rec); err != nil {
+				t.Fatal(err)
+			}
+			if len(rec.Files) != 1 || rec.Files[0].ID != put.FileID || rec.Files[0].Resource != "echo" {
+				t.Fatalf("unexpected manifest files: %+v", rec.Files)
+			}
+			if len(rec.Operations) != 1 || rec.Operations[0].ID != "c_echo" || rec.Operations[0].Resource != "echo" || rec.Operations[0].Params["text"] != "echo-audit" {
+				t.Fatalf("unexpected manifest operations: %+v", rec.Operations)
+			}
+			hdr, err = tr.Next()
+			if err != nil || hdr.Name != "files/"+put.FileID+"/artifact.bin" {
+				t.Fatalf("second tar member=%v err=%v, want uploaded artifact", hdr, err)
+			}
+			if got := string(readAll(t, tr)); got != artifact {
+				t.Fatalf("artifact=%q, want %q", got, artifact)
+			}
+			if hdr, err := tr.Next(); err != io.EOF {
+				t.Fatalf("extra tar member=%v err=%v", hdr, err)
+			}
+		})
+	}
+}
 
 func TestEvidenceExportFailsWhenArtifactMissing(t *testing.T) {
 	h := fileFixture(t)
