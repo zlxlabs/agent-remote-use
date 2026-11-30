@@ -325,7 +325,7 @@ func (n *Node) runReclaim(msg proto.WSMessage, reply func(proto.WSMessage) error
 			})
 		}
 	}
-	reason := proto.NewError(proto.LEASE_EXPIRED, "lease is being reclaimed")
+	reason := reclaimCancelCause{error: proto.NewError(proto.LEASE_EXPIRED, "lease is being reclaimed"), ctx: ctx}
 	for _, ic := range pending {
 		if c := n.cancelInflight(ic, reason); c != nil {
 			if err := reclaimCancelCall(ctx, c, ic.dispatchID); err != nil {

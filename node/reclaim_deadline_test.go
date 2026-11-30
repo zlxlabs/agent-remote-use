@@ -1,6 +1,7 @@
 package node
 
 import (
+	"context"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -46,9 +47,12 @@ func TestReclaimDeadlineIncludesCancelAndExecCleanup(t *testing.T) {
 					cancelRelease: make(chan struct{}), cleanupRelease: make(chan struct{}),
 				}
 				h.n.inv[execResource] = a
+				upstream, stopUpstream := context.WithCancelCause(context.Background())
+				callDone := make(chan struct{})
+				defer close(callDone)
 				h.n.inflight["d_exec"] = &inflightCall{
 					leaseID: "L1", resource: execResource, tool: "exec", dispatchID: "d_exec",
-					started: true, done: make(chan struct{}),
+					started: true, done: callDone, upstreamCancel: stopUpstream,
 				}
 				defer close(a.cleanupRelease)
 				defer func() {
@@ -66,6 +70,13 @@ func TestReclaimDeadlineIncludesCancelAndExecCleanup(t *testing.T) {
 					return nil
 				})
 				<-a.cancelEntered
+				cause, ok := context.Cause(upstream).(interface{ ReclaimContext() context.Context })
+				if !ok || !proto.Is(context.Cause(upstream), proto.LEASE_EXPIRED) {
+					t.Fatal("upstream cancellation did not carry the reclaim deadline and lease error")
+				}
+				if cutoff, _ := cause.ReclaimContext().Deadline(); !cutoff.Equal(start.Add(10 * time.Second)) {
+					t.Fatalf("upstream cancellation deadline = %s, want ten seconds after entry", cutoff)
+				}
 				if tc.cancel {
 					select {
 					case <-a.cleanupEntered:
