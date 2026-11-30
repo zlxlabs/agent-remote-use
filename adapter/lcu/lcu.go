@@ -89,7 +89,6 @@ type lcuWorker struct {
 	wait        chan struct{}
 	waitErr     error
 	intentional atomic.Bool
-	active      atomic.Bool
 }
 
 type initializeResult struct {
@@ -239,27 +238,12 @@ func (a *Adapter) InvokeCall(info CallInfo, tool string, params []byte) ([]byte,
 			result, err = json.Marshal(map[string]any{"instructions": s.instructions, "version": a.cfg.Version, "tools": s.toolNames})
 			s.mu.Unlock()
 		case "js":
-			s.mu.Lock()
-			s.inJS, s.approvals = true, nil
-			s.mu.Unlock()
-			ctx, cancel := context.WithTimeout(context.Background(), time.Duration(timeout+5000)*time.Millisecond)
-			var raw json.RawMessage
-			raw, err = worker.client.call(ctx, "tools/call", map[string]any{"name": "js", "arguments": cleanParams})
-			cancel()
-			s.mu.Lock()
-			s.inJS = false
-			s.mu.Unlock()
-			if err == nil {
-				result, err = a.processToolResult(raw, info, s)
-			}
+			return a.invokeJS(info, cleanParams, timeout, s, worker)
 		case "js_reset":
 			result, err = a.resetSession(s, worker)
 		}
 	}
-	a.mu.Lock()
-	s.busy = false
-	close(s.idle)
-	a.mu.Unlock()
+	a.releaseCall(s)
 	if err != nil {
 		return nil, err
 	}
@@ -268,27 +252,35 @@ func (a *Adapter) InvokeCall(info CallInfo, tool string, params []byte) ([]byte,
 
 func (a *Adapter) startWorker(s *leaseSession, monitor bool) (*lcuWorker, error) {
 	cmd := exec.Command(a.cfg.Bin)
-	stdin, err := cmd.StdinPipe()
-	if err != nil {
-		return nil, fmt.Errorf("open LCU stdin: %w", err)
-	}
-	stdout, err := cmd.StdoutPipe()
+	// Own stdout so Wait cannot close the read end before MCP drains the final reply.
+	stdout, out, err := os.Pipe()
 	if err != nil {
 		return nil, fmt.Errorf("open LCU stdout: %w", err)
 	}
-	cmd.Stderr = io.Discard
-	if err := cmd.Start(); err != nil {
+	cmd.Stdout = out
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		_ = out.Close()
+		_ = stdout.Close()
+		return nil, fmt.Errorf("open LCU stdin: %w", err)
+	}
+	// Leave Stderr nil (the null device). A Go copy pipe would make Wait
+	// depend on descendants closing inherited stderr, not just launcher exit.
+	err = cmd.Start()
+	_ = out.Close()
+	if err != nil {
+		_ = stdout.Close()
 		return nil, proto.NewError(proto.TOOL_UNAVAILABLE, "start lcu: "+err.Error())
 	}
 	w := &lcuWorker{cmd: cmd, stdin: stdin, wait: make(chan struct{})}
-	w.client = newMCPClient(stdout, stdin, func(req rpcFrame) { a.handleServerRequest(s, w, req) })
+	w.client = newMCPClient(stdout, stdin, func(c *mcpClient, req rpcFrame) { a.handleServerRequest(s, c, req) })
+	var unexpectedExit bool
 	go func() {
 		w.waitErr = cmd.Wait()
+		// Publish the exit classification with wait, before cleanup can
+		// observe the exit and mark a subsequent close intentional.
+		unexpectedExit = !w.intentional.Load()
 		close(w.wait)
-		w.client.fail(io.EOF)
-		if monitor && w.active.Load() && a.opts.onLost != nil && !w.intentional.Load() {
-			a.opts.onLost(resourceName, s.leaseID)
-		}
 	}()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -329,7 +321,14 @@ func (a *Adapter) startWorker(s *leaseSession, monitor bool) (*lcuWorker, error)
 		s.toolNames = append(s.toolNames, t.Name)
 	}
 	s.mu.Unlock()
-	w.active.Store(monitor)
+	if monitor && a.opts.onLost != nil {
+		go func() {
+			<-w.wait
+			if unexpectedExit {
+				a.opts.onLost(resourceName, s.leaseID)
+			}
+		}()
+	}
 	return w, nil
 }
 
@@ -364,12 +363,12 @@ func (w *lcuWorker) close() error {
 	return nil
 }
 
-func (a *Adapter) handleServerRequest(s *leaseSession, w *lcuWorker, req rpcFrame) {
+func (a *Adapter) handleServerRequest(s *leaseSession, c *mcpClient, req rpcFrame) {
 	result := map[string]any{"action": "cancel"}
 	if req.Method == "elicitation/create" {
 		result = a.elicitationDecision(s, req.Params)
 	}
-	_ = w.client.respond(req.ID, result)
+	_ = c.respond(req.ID, result)
 }
 
 func (a *Adapter) elicitationDecision(s *leaseSession, raw json.RawMessage) map[string]any {
