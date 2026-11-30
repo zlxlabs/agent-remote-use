@@ -218,10 +218,10 @@ func (a *Adapter) releaseLease(i int, leaseID string) {
 }
 
 func (a *Adapter) Invoke(tool string, raw []byte) ([]byte, error) {
-	return a.invokeSlot(0, tool, raw)
+	return a.InvokeContext(context.Background(), tool, raw)
 }
 
-func (a *Adapter) invokeSlot(i int, tool string, raw []byte) ([]byte, error) {
+func (a *Adapter) invokeSlot(parent context.Context, i int, tool string, raw []byte) ([]byte, error) {
 	if tool != "run_script" {
 		return nil, proto.NewError(proto.BAD_REQUEST, "ego action is not declared")
 	}
@@ -240,7 +240,7 @@ func (a *Adapter) invokeSlot(i int, tool string, raw []byte) ([]byte, error) {
 	if p.TimeoutSeconds > 0 {
 		timeout = time.Duration(p.TimeoutSeconds) * time.Second
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	ctx, cancel := context.WithTimeout(parent, timeout)
 	a.mu.Lock()
 	a.calls[in.DispatchID] = cancel
 	a.mu.Unlock()

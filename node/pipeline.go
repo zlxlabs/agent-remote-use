@@ -16,6 +16,17 @@ type CallContext struct {
 	// 校验与 push 目标根限制都读它们），与 AllowExec 同源经 callContext 填充。
 	DataDir string
 	FSRoots []string
+	ctx     context.Context // 传递给支持调用级取消的上游
+}
+
+// invokeWithCallContext 是 exec 和 EGO 共用的上下文调用边界。
+func invokeWithCallContext(inv Invoker, ctx context.Context, tool string, params []byte) ([]byte, error) {
+	if c, ok := inv.(interface {
+		InvokeContext(context.Context, string, []byte) ([]byte, error)
+	}); ok {
+		return c.InvokeContext(ctx, tool, params)
+	}
+	return inv.Invoke(tool, params)
 }
 
 type callAuthorizer interface {
@@ -55,7 +66,7 @@ func callContext(env *callEnv) CallContext {
 	return CallContext{
 		LeaseID: env.LeaseID, DispatchID: env.DispatchID,
 		LeaseDir: env.n.leaseDir(env.LeaseID), AllowExec: env.n.cfg.AllowExec,
-		DataDir: env.n.cfg.DataDir, FSRoots: env.n.cfg.FSRoots,
+		DataDir: env.n.cfg.DataDir, FSRoots: env.n.cfg.FSRoots, ctx: env.callCtx(),
 	}
 }
 
@@ -68,8 +79,15 @@ type callEnv struct {
 	Tool       string
 	Params     []byte
 	Result     []byte
-	ctx        context.Context // 调用级取消；uploadArtifact 派生请求上下文
+	ctx        context.Context // 调用级取消，覆盖 prepare、invoke 和 finish
 	n          *Node
+}
+
+func (env *callEnv) callCtx() context.Context {
+	if env.ctx != nil {
+		return env.ctx
+	}
+	return context.Background()
 }
 
 type stage interface {
@@ -91,8 +109,7 @@ func defaultPipeline() *pipeline {
 }
 
 func (p *pipeline) run(env *callEnv) error {
-	// 在途登记覆盖 finish 上传：回收等 done 关闭后才删租约目录。
-	defer env.n.finishInflight(env.DispatchID)
+	// 在途注销由 handleCall 负责，也覆盖流水线之后的大结果上传。
 	for _, s := range p.stages {
 		proto.Log(env.CallID, env.LeaseID, env.Device, "stage "+s.name())
 		if err := s.run(env); err != nil {

@@ -308,27 +308,31 @@ func TestInvokeRejectsBadParams(t *testing.T) {
 	}
 }
 
-// 改坏 lease.json 写入（如字段名与回收协议不一致）会红。
+// 改坏每调用记录的字段名或发布路径会红。
 func TestLeaseProcFileWrittenOnLinux(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("process identity is Linux-only")
+	}
 	dir := t.TempDir()
 	a := New(dir)
 	out, err := a.Invoke("exec", testParams(dir, "true"))
 	if err != nil {
 		t.Fatal(err, string(out))
 	}
-	b, err := os.ReadFile(filepath.Join(dir, "leases", "L1", "lease.json"))
+	b, err := os.ReadFile(filepath.Join(dir, "leases", "L1", "procs", "d_1.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	var lp struct {
 		PID       int    `json:"pid"`
 		StartTime string `json:"start_time"`
+		BootID    string `json:"boot_id"`
 	}
 	if err := json.Unmarshal(b, &lp); err != nil {
 		t.Fatal(err, string(b))
 	}
-	if lp.PID <= 0 {
-		t.Fatalf("lease.json pid=%d", lp.PID)
+	if lp.PID <= 0 || lp.StartTime == "" || lp.BootID == "" {
+		t.Fatalf("incomplete process record: %+v", lp)
 	}
 }
 
@@ -420,7 +424,14 @@ func TestInvokeStdoutCompleteAcrossRepeatedInvocations(t *testing.T) {
 	a := New(dir)
 	for i := 0; i < 200; i++ {
 		want := fmt.Sprintf("hello-%04d", i)
-		out, err := a.Invoke("exec", testParams(dir, "printf", want))
+		params, err := json.Marshal(execdecl.Internal{
+			Params: execdecl.Params{Argv: []string{"printf", want}}, LeaseDir: dir,
+			LeaseID: "L1", DispatchID: fmt.Sprintf("d_repeat_%d", i),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, err := a.Invoke("exec", params)
 		if err != nil {
 			t.Fatalf("iteration %d: %v", i, err)
 		}

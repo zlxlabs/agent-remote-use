@@ -182,6 +182,11 @@ func (a *Adapter) endLeaseRun(leaseID string) {
 }
 
 func (a *Adapter) Invoke(tool string, params []byte) ([]byte, error) {
+	return a.InvokeContext(context.Background(), tool, params)
+}
+
+// InvokeContext 接收节点启动闸后的取消，包括进程句柄尚未登记的时段。
+func (a *Adapter) InvokeContext(ctx context.Context, tool string, params []byte) ([]byte, error) {
 	if tool != execdecl.Declaration.Actions[0].Name {
 		return nil, proto.NewError(proto.BAD_REQUEST, "unknown exec tool")
 	}
@@ -223,10 +228,10 @@ func (a *Adapter) Invoke(tool string, params []byte) ([]byte, error) {
 	}
 	// env 键校验与占位符换真值、cwd 校验都在 run 内做：不经 authorize 的
 	// 直接调用同样受限（见 run 注释）。
-	return a.run(&p, timeout)
+	return a.run(ctx, &p, timeout)
 }
 
-func (a *Adapter) run(p *execdecl.Internal, timeout time.Duration) ([]byte, error) {
+func (a *Adapter) run(parent context.Context, p *execdecl.Internal, timeout time.Duration) ([]byte, error) {
 	if err := os.MkdirAll(p.LeaseDir, 0o700); err != nil {
 		return nil, proto.NewError(proto.INTERNAL, "lease dir: "+err.Error())
 	}
@@ -314,64 +319,73 @@ func (a *Adapter) run(p *execdecl.Internal, timeout time.Duration) ([]byte, erro
 	cmd.Stdout = stdoutChildW
 	cmd.Stderr = stderrChildW
 
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
-	var cancelMu sync.Mutex
-	terminate := func() {
-		cancelMu.Lock()
-		defer cancelMu.Unlock()
-		_ = starter.terminate()
+	terminate := sync.OnceFunc(func() { _ = starter.terminate() })
+	rp := &runningProc{leaseID: p.LeaseID, cancel: func() {
 		cancel()
-	}
-	rp := &runningProc{leaseID: p.LeaseID, cancel: terminate, done: make(chan struct{})}
+		terminate()
+	}, done: make(chan struct{})}
 
 	a.beginLeaseRun(p.LeaseID)
-	if err := cmd.Start(); err != nil {
-		stdoutChildW.Close()
-		stderrChildW.Close()
-		closeReadEnds()
-		a.endLeaseRun(p.LeaseID)
-		return nil, proto.NewError(proto.INTERNAL, "start process: "+err.Error())
+	procPath, err := a.reserveLeaseProc(p.LeaseID, p.DispatchID)
+	if err == nil {
+		if err = context.Cause(ctx); err == nil {
+			if err = cmd.Start(); err != nil {
+				err = proto.NewError(proto.INTERNAL, "start process: "+err.Error())
+			}
+		}
+	} else {
+		err = proto.NewError(proto.INTERNAL, "reserve process record: "+err.Error())
 	}
-	// 父进程侧写端即关：子进程持自己继承的 fd。
+	// 父进程侧写端即关：若已启动，子进程持自己继承的 fd。
 	stdoutChildW.Close()
 	stderrChildW.Close()
-	var copiers sync.WaitGroup
-	var stdoutCopyErr, stderrCopyErr error
-	copiers.Add(2)
-	go func() {
-		defer copiers.Done()
-		_, stdoutCopyErr = io.Copy(stdoutW, stdoutR)
-	}()
-	go func() {
-		defer copiers.Done()
-		_, stderrCopyErr = io.Copy(stderrW, stderrR)
-	}()
-	if err := starter.afterStart(cmd); err != nil {
-		terminate()
+	if err != nil {
 		closeReadEnds()
-		copiers.Wait()
+		removeErr := removeLeaseProc(procPath)
 		a.endLeaseRun(p.LeaseID)
+		if removeErr != nil {
+			return nil, errors.Join(err, removeErr)
+		}
 		return nil, err
 	}
-	// 登记在 Start/afterStart 之后（PID 已就绪）；与清理认领互斥：迟到登记被拒并由本调用终止；retain 先行。
+	if err := starter.afterStart(cmd); err != nil {
+		closeReadEnds()
+		killErr := cmd.Process.Kill()
+		if killErr == nil || errors.Is(killErr, os.ErrProcessDone) {
+			_ = cmd.Wait()
+			killErr = nil
+		}
+		// 进程树接管失败，仅 leader 的退出已知：保留启动意图。
+		a.endLeaseRun(p.LeaseID)
+		return nil, errors.Join(err, killErr)
+	}
+	publishErr := publishLeaseProc(procPath, starter)
+	// 在身份发布后登记。认领已开始或发布失败，宁可终止本调用也不交付结果。
 	retained := starter.retainForLease()
 	a.mu.Lock()
 	rec := a.leaseLifecycles[p.LeaseID]
-	if rec.state != lifecycleOpen {
+	if publishErr != nil || rec.state != lifecycleOpen {
 		a.mu.Unlock()
+		closeReadEnds()
 		cleanupErr := starter.cleanup()
+		if cleanupErr == nil {
+			_ = cmd.Wait()
+		}
 		a.mu.Lock()
 		if cleanupErr != nil {
 			rec.err = errors.Join(rec.err, cleanupErr)
 			rec.starters = append(rec.starters, starter)
 		}
 		a.mu.Unlock()
+		if publishErr != nil && cleanupErr == nil {
+			cleanupErr = removeLeaseProc(procPath)
+		}
 		a.endLeaseRun(p.LeaseID)
-		closeReadEnds()
-		copiers.Wait()
-		_ = stdoutW.close()
-		_ = stderrW.close()
+		if publishErr != nil {
+			return nil, proto.NewError(proto.INTERNAL, "publish process record: "+errors.Join(publishErr, cleanupErr).Error())
+		}
 		if cleanupErr != nil {
 			return nil, proto.NewError(proto.INTERNAL, "exec starter cleanup after lease cleanup started: "+cleanupErr.Error())
 		}
@@ -384,8 +398,18 @@ func (a *Adapter) run(p *execdecl.Internal, timeout time.Duration) ([]byte, erro
 	rec.inflight--
 	rec.cond.Broadcast()
 	a.mu.Unlock()
-	// 拒绝路径不写 lease.json：进程已终止，残留 PID 会被回收误判 PID 复用。
-	a.writeLeaseProc(p.LeaseID, starter)
+
+	var copiers sync.WaitGroup
+	var stdoutCopyErr, stderrCopyErr error
+	copiers.Add(2)
+	go func() {
+		defer copiers.Done()
+		_, stdoutCopyErr = io.Copy(stdoutW, stdoutR)
+	}()
+	go func() {
+		defer copiers.Done()
+		_, stderrCopyErr = io.Copy(stderrW, stderrR)
+	}()
 
 	waitCh := make(chan error, 1)
 	go func() { waitCh <- cmd.Wait() }()
@@ -398,6 +422,7 @@ func (a *Adapter) run(p *execdecl.Internal, timeout time.Duration) ([]byte, erro
 	select {
 	case <-waitCh:
 		waitDone = true
+		canceled = ctx.Err() != nil
 	case <-timer.C:
 		timedOut = true
 	case <-ctx.Done():
@@ -407,6 +432,7 @@ func (a *Adapter) run(p *execdecl.Internal, timeout time.Duration) ([]byte, erro
 		terminate()
 		select {
 		case <-waitCh:
+			waitDone = true
 		case <-time.After(10 * time.Second):
 			proto.Log(p.DispatchID, p.LeaseID, "-", "exec process tree did not exit after kill")
 		}
@@ -445,7 +471,7 @@ func (a *Adapter) run(p *execdecl.Internal, timeout time.Duration) ([]byte, erro
 		close(rp.done)
 	}()
 
-	if cmd.ProcessState == nil {
+	if !waitDone {
 		// 终止后 10 秒仍未等到进程退出：无法给出可信结果，如实失败。
 		return nil, proto.NewError(proto.INTERNAL, "exec process did not exit after termination")
 	}
@@ -476,24 +502,6 @@ func (a *Adapter) run(p *execdecl.Internal, timeout time.Duration) ([]byte, erro
 		return nil, err
 	}
 	return b, nil
-}
-
-// writeLeaseProc 落盘进程归属（Linux 写 PID+启动时间，其他平台内容为空时跳过），
-// 供节点重启后回收凭 lease.json 终止残留进程。同一租约并发多个 exec 调用时
-// 覆盖为最新进程；其余进程由节点在途时的内存清理兜底。
-func (a *Adapter) writeLeaseProc(leaseID string, starter procStarter) {
-	if a.DataDir == "" {
-		return
-	}
-	content := starter.leaseProcJSON()
-	if content == "" {
-		return
-	}
-	dir := filepath.Join(a.DataDir, "leases", leaseID)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return
-	}
-	_ = os.WriteFile(filepath.Join(dir, "lease.json"), []byte(content), 0o600)
 }
 
 // mergedEnv 基于当前进程环境叠加调用方 env：同名键替换为传入值，其余保留。

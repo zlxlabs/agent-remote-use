@@ -52,9 +52,11 @@ func (n *Node) leaseDir(leaseID string) string {
 }
 
 type fileFlight struct {
-	done chan struct{}
-	path string
-	err  error
+	done    chan struct{}
+	cancel  context.CancelFunc
+	waiters int
+	path    string
+	err     error
 }
 
 func (n *Node) cacheFile(leaseID, fileID, path string) {
@@ -78,46 +80,79 @@ func (n *Node) gatewayAPI(path string) string {
 	return strings.TrimSuffix(n.cfg.GatewayURL, "/") + path
 }
 
-// fetchInputFile 按租约与文件 ID 合并相同下载；不同键的网络读取不共享锁。
+// fetchInputFile 按租约和文件合并下载。请求属于所有等待者，而非首个调用。
 func (n *Node) fetchInputFile(env *callEnv, fileID string) (string, error) {
-	if _, ok := env.n.lookupLease(env.LeaseID); !ok {
-		return "", proto.NewError(proto.LEASE_EXPIRED, "lease released before fetch")
-	}
+	ctx := env.callCtx()
 	key := env.LeaseID + "\x00" + fileID
-	n.fileMu.Lock()
-	if cache := n.fileCache[env.LeaseID]; cache != nil {
-		if path, ok := cache[fileID]; ok {
+	for {
+		if cause := callContextError(ctx); cause != nil {
+			return "", cause
+		}
+		if _, ok := n.lookupLease(env.LeaseID); !ok {
+			return "", proto.NewError(proto.LEASE_EXPIRED, "lease released before fetch")
+		}
+		n.fileMu.Lock()
+		if path, ok := n.fileCache[env.LeaseID][fileID]; ok {
 			n.fileMu.Unlock()
 			return path, nil
 		}
-	}
-	if n.fileInFlight == nil {
-		n.fileInFlight = make(map[string]*fileFlight)
-	}
-	if flight := n.fileInFlight[key]; flight != nil {
+		flight := n.fileInFlight[key]
+		if flight != nil && flight.waiters == 0 {
+			// 最后一位已取消，先等它清掉半写的文件，再允许本调用发起下载。
+			n.fileMu.Unlock()
+			select {
+			case <-flight.done:
+				continue
+			case <-ctx.Done():
+				return "", callContextError(ctx)
+			}
+		}
+		if flight == nil {
+			sharedCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+			flight = &fileFlight{done: make(chan struct{}), cancel: cancel}
+			n.fileInFlight[key] = flight
+			go n.runFileFlight(sharedCtx, env, fileID, key, flight)
+		}
+		flight.waiters++
 		n.fileMu.Unlock()
-		<-flight.done
+
+		select {
+		case <-flight.done:
+		case <-ctx.Done():
+		}
+		n.fileMu.Lock()
+		flight.waiters--
+		last := flight.waiters == 0
+		if last {
+			flight.cancel()
+		}
+		n.fileMu.Unlock()
+		if last {
+			// 最后一个调用在下载收尾前保持在途，回收不能抢先删目录。
+			<-flight.done
+		}
+		if cause := callContextError(ctx); cause != nil {
+			return "", cause
+		}
 		return flight.path, flight.err
 	}
-	flight := &fileFlight{done: make(chan struct{})}
-	n.fileInFlight[key] = flight
-	n.fileMu.Unlock()
+}
 
-	path, err := n.downloadInputFile(env, fileID)
+func (n *Node) runFileFlight(ctx context.Context, env *callEnv, fileID, key string, flight *fileFlight) {
+	path, err := n.downloadInputFile(ctx, env, fileID)
 	n.fileMu.Lock()
+	defer n.fileMu.Unlock()
 	if err == nil {
 		n.cacheFile(env.LeaseID, fileID, path)
 	}
 	flight.path, flight.err = path, err
 	delete(n.fileInFlight, key)
 	close(flight.done)
-	n.fileMu.Unlock()
-	return path, err
 }
 
 // downloadInputFile 执行单次网络下载，不持有节点文件状态锁。
-func (n *Node) downloadInputFile(env *callEnv, fileID string) (string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), n.fetchTimeout)
+func (n *Node) downloadInputFile(parent context.Context, env *callEnv, fileID string) (string, error) {
+	ctx, cancel := context.WithTimeout(parent, n.fetchTimeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, n.gatewayAPI("/v1/node/files/"+url.PathEscape(fileID)), nil)
 	if err != nil {
@@ -218,10 +253,6 @@ func (n *Node) downloadInputFile(env *callEnv, fileID string) (string, error) {
 		ferr = proto.NewError(proto.FILE_HASH_MISMATCH, "fetched file hash mismatch")
 		return "", ferr
 	}
-	if resp.Header.Get("X-ARU-Executable") == "1" {
-		// Windows 没有执行位，chmod 失败不影响文件可用性
-		_ = os.Chmod(path, 0o755)
-	}
 	proto.Log(env.CallID, env.LeaseID, env.Device, "fetched file size="+fmt.Sprint(n.fileSize(path))+" sha="+got[:12])
 	return path, nil
 }
@@ -254,11 +285,7 @@ func (n *Node) uploadArtifact(env *callEnv, path string) (string, error) {
 	q.Set("lease", env.LeaseID)
 	q.Set("resource", env.Resource)
 	q.Set("name", name)
-	parent := env.ctx
-	if parent == nil {
-		parent = context.Background()
-	}
-	ctx, cancel := context.WithTimeout(parent, n.fetchTimeout)
+	ctx, cancel := context.WithTimeout(env.callCtx(), n.fetchTimeout)
 	defer cancel()
 	h := sha256.New()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, n.gatewayAPI("/v1/node/files?"+q.Encode()), io.TeeReader(f, h))

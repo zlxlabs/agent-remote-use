@@ -2,6 +2,7 @@ package node
 
 import (
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -25,7 +26,7 @@ func TestDrainInflightHonorsOverallDeadline(t *testing.T) {
 	closeAfter(a, 60*time.Millisecond)
 	closeAfter(b, 100*time.Millisecond)
 	start := time.Now()
-	if !h.n.drainInflight([]*inflightCall{a, b}) {
+	if !drainInflight([]*inflightCall{a, b}, h.n.drainTimeout()) {
 		t.Fatal("calls within the overall deadline must all be awaited")
 	}
 	if elapsed := time.Since(start); elapsed >= h.n.drainTimeout() {
@@ -41,10 +42,29 @@ func TestDrainInflightHonorsOverallDeadline(t *testing.T) {
 		time.AfterFunc(150*time.Millisecond, func() { close(d.done) })
 	})
 	start = time.Now()
-	if h.n.drainInflight([]*inflightCall{c, d}) {
+	if drainInflight([]*inflightCall{c, d}, h.n.drainTimeout()) {
 		t.Fatal("calls exceeding the overall deadline must time out")
 	}
 	if elapsed := time.Since(start); elapsed < h.n.drainTimeout()-20*time.Millisecond {
 		t.Fatalf("drain gave up early at %v, want the full deadline", elapsed)
 	}
+}
+
+// 首个调用恰在中止宽限截止返回；未结束的 prepare 仍可能占用租约目录，
+// 必须在同一截止返回失败，不能漏等或消费 timer 后永久等待。
+func TestAbortGraceAtDeadlineWithUnfinishedPrepare(t *testing.T) {
+	h := newNodeHarness(t, t.TempDir())
+	synctest.Test(t, func(t *testing.T) {
+		first := &inflightCall{resource: "echo", tool: "wait", started: true, done: make(chan struct{})}
+		second := &inflightCall{resource: "echo", done: make(chan struct{})}
+		grace := h.n.abortGrace()
+		time.AfterFunc(grace, func() { close(first.done) })
+		start := time.Now()
+		if _, ok := h.n.abortPending("L1", []*inflightCall{first, second}); ok {
+			t.Fatal("unfinished prepare must prevent reclaim")
+		}
+		if elapsed := time.Since(start); elapsed != grace {
+			t.Fatalf("abort wait = %v, want overall deadline %v", elapsed, grace)
+		}
+	})
 }
