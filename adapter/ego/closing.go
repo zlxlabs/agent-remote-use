@@ -11,6 +11,8 @@ import (
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
 
+const orphanPIDFile = "aru-ego.pid"
+
 func (a *Adapter) cleanupSlot(i int, leaseID string) error {
 	a.mu.Lock()
 	inst := a.current
@@ -48,11 +50,8 @@ func (a *Adapter) cleanupSlot(i int, leaseID string) error {
 		}
 		select {
 		case <-inst.tree.Done():
-			// Let the monitor snapshot holders before treating the exit as planned.
 			a.mu.Unlock()
-			<-inst.done
-			<-inst.closing
-			return inst.closeErr
+			return inst.awaitMonitoredClose()
 		default:
 		}
 		a.slots[i].leaseID = ""
@@ -67,6 +66,13 @@ func (a *Adapter) cleanupSlot(i int, leaseID string) error {
 	inst.closing = make(chan struct{})
 	a.mu.Unlock()
 	return a.completeClose(inst, a.closeBrowser(inst, i, leaseID))
+}
+
+// Let the monitor snapshot holders before treating an observed exit as planned.
+func (inst *instance) awaitMonitoredClose() error {
+	<-inst.done
+	<-inst.closing
+	return inst.closeErr
 }
 
 func (a *Adapter) closeBrowser(inst *instance, i int, leaseID string) error {
@@ -108,7 +114,7 @@ func (a *Adapter) closeTree(inst *instance) error {
 // old PID record before allowing another startup to write the replacement.
 func (a *Adapter) completeClose(inst *instance, err error) error {
 	if err == nil {
-		err = os.Remove(filepath.Join(inst.dir, "aru-ego.pid"))
+		err = os.Remove(filepath.Join(inst.dir, orphanPIDFile))
 		if os.IsNotExist(err) {
 			err = nil
 		}
