@@ -346,6 +346,35 @@ func TestOccupancySurvivesDrainingWriteFailure(t *testing.T) {
 	node.expectSilence(t, "failed draining write must not dispatch reclaim")
 }
 
+func TestOccupancyFullReleaseWaitsForPartialReclaim(t *testing.T) {
+	h := startGateway(t)
+	const sibling = "browser:webbridge:work"
+	node := dialFakeNode(t, h, "mac1", h.addDevice(t, "mac1"), map[string]string{"echo": "echo", sibling: "webbridge"})
+	a := h.createAgent(t, "mac1:echo", "mac1:"+sibling)
+	handle := leaseIDFrom(t, acquireBody(t, h, a, map[string]any{"device": "mac1", "resources": []string{"echo", sibling}}, http.StatusOK))
+	id := leaseRawID(handle)
+	node.readFrame(t, "original grant")
+	h.do(t, a, http.MethodPost, "/v1/leases/release", map[string]string{"lease_id": handle, "resource": "echo"}, http.StatusOK)
+	node.readFrame(t, "partial release update")
+	partial := node.readFrame(t, "partial reclaim")
+	if partial.Type != proto.WSReclaim || partial.LeaseID != id || !slices.Equal(partial.Resources, []string{"echo"}) {
+		t.Fatalf("partial reclaim=%+v", partial)
+	}
+	h.do(t, a, http.MethodPost, "/v1/leases/release", map[string]string{"lease_id": handle}, http.StatusOK)
+	node.readFrame(t, "full release update")
+	assertOccupancy(t, h.g.db, id, "echo", false, true)
+	assertOccupancy(t, h.g.db, id, sibling, false, true)
+	node.send(t, proto.WSMessage{Type: proto.WSReclaimResult, Device: "mac1", LeaseID: id, Op: partial.Reason,
+		Status: proto.ReclaimOK, ReclaimID: partial.ReclaimID, Resources: partial.Resources})
+	whole := node.readFrame(t, "full reclaim after partial completes")
+	if whole.Type != proto.WSReclaim || whole.LeaseID != id || len(whole.Resources) != 0 ||
+		!slices.Equal(whole.LeaseResources, []string{sibling}) || whole.ReclaimID == partial.ReclaimID {
+		t.Fatalf("full reclaim must exclude cleaned echo: %+v", whole)
+	}
+	assertOccupancy(t, h.g.db, id, "echo", false, false)
+	assertOccupancy(t, h.g.db, id, sibling, false, true)
+}
+
 func TestOccupancyUniqueConflictIsBusy(t *testing.T) {
 	h := startGateway(t)
 	node := dialFakeNode(t, h, "mac1", h.addDevice(t, "mac1"), map[string]string{"fs": "fs"})
