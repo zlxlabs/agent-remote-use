@@ -138,7 +138,7 @@ func handlePairCollect(g *Gateway, _ *identity, w http.ResponseWriter, r *http.R
 		writeErr(w, pairingRejectedErr)
 		return
 	}
-	state, device, token, oldID, err := g.collectPairing(req.PairingID, req.SessionKey)
+	state, device, token, _, err := g.collectPairing(req.PairingID, req.SessionKey)
 	if err != nil {
 		if proto.Is(err, proto.PAIRING_REJECTED) {
 			writeErr(w, pairingRejectedErr)
@@ -146,9 +146,6 @@ func handlePairCollect(g *Gateway, _ *identity, w http.ResponseWriter, r *http.R
 		}
 		writeErr(w, err)
 		return
-	}
-	if oldID != "" {
-		g.nodeTokenRevokedDisconnect(device, oldID)
 	}
 	out := map[string]any{"state": state}
 	if state == pairingApproved {
