@@ -300,7 +300,7 @@ func TestLegacyFingerprintRowReplayConflicts(t *testing.T) {
 		t.Fatal(err)
 	}
 	// 真实行形状：结果由 finish 路径条件落库，insertCall 不写 result 列。
-	accepted, updated, err := h.g.persistCallResult("mac1", proto.WSMessage{DispatchID: "d_legacy", Status: proto.CallSucceeded, Result: json.RawMessage(`{"done":true}`)}, true)
+	accepted, updated, err := h.g.persistCallResult("mac1", proto.WSMessage{DispatchID: "d_legacy", Status: proto.CallSucceeded, Result: json.RawMessage(`{"done":true}`)})
 	if err != nil || !accepted || !updated {
 		t.Fatalf("seed legacy result: updated=%v err=%v", updated, err)
 	}

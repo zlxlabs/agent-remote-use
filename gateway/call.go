@@ -233,8 +233,8 @@ func (g *Gateway) dispatchCall(ctx context.Context, id *identity, waitResult boo
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()
 	select {
-	case result := <-ch:
-		return g.finishCall(id.tokenID, callID, result)
+	case <-ch:
+		return g.finishCall(id.tokenID, callID)
 	case <-timer.C:
 		return g.abandonCall(sess, dispatchID, id.tokenID, callID, ch)
 	case <-ctx.Done():
@@ -242,13 +242,13 @@ func (g *Gateway) dispatchCall(ctx context.Context, id *identity, waitResult boo
 	}
 }
 
-// abandonCall 放弃等待时先摘除等待者并读一次已提交的结果（保留内联
-// PARTIAL）；即使 WS 持久化与放弃竞争，markCallUnknown 也不覆盖终态。
+// abandonCall 放弃等待时先摘除等待者。即使 WS 持久化与放弃竞争，
+// markCallUnknown 也不覆盖已提交的终态。
 func (g *Gateway) abandonCall(sess *wsSession, dispatchID, tokenID, callID string, ch chan proto.WSMessage) (*callResponse, error) {
 	sess.unwatch(dispatchID)
 	select {
-	case result := <-ch:
-		return g.finishCall(tokenID, callID, result)
+	case <-ch:
+		return g.finishCall(tokenID, callID)
 	default:
 		return g.markCallUnknown(tokenID, callID)
 	}
@@ -259,47 +259,35 @@ func (g *Gateway) markCallUnknown(tokenID, callID string) (*callResponse, error)
 		proto.CallUnknown, proto.CallUnknown, tokenID, callID, proto.CallRunning); err != nil {
 		return nil, err
 	}
-	return g.finishCall(tokenID, callID, proto.WSMessage{})
+	return g.finishCall(tokenID, callID)
 }
 
-// finishCall 只投影已提交的行；只有首次接受的 PARTIAL 才能带内联大结果。
-func (g *Gateway) finishCall(tokenID, callID string, result proto.WSMessage) (*callResponse, error) {
-	row, err := g.getCall(tokenID, callID)
+// finishCall 从已提交的行读取终态及正文。
+func (g *Gateway) finishCall(tokenID, callID string) (*callResponse, error) {
+	return g.projectCallResponse(g.getCall(tokenID, callID))
+}
+
+// projectCallResponse 将查询结果投影成统一的调用响应。首次响应、重复提交、
+// call result 与幂等取消均读取已提交的行；文件引用由 expandCallResult 展开。
+func (g *Gateway) projectCallResponse(c *callRow, err error) (*callResponse, error) {
 	if err != nil {
 		return nil, err
 	}
-	if row == nil {
+	if c == nil {
 		return nil, proto.NewError(proto.NO_MATCH, "call not found")
 	}
-	var inline json.RawMessage
-	if row.Status == proto.PARTIAL && result.Status == proto.PARTIAL && len(result.Result) > proto.ResultFileThreshold {
-		inline = result.Result
-	}
-	return g.projectCallResponse(row, inline)
-}
-
-// projectCallResponse 是调用响应的唯一投影：首次响应（finishCall）、重复提交
-// （replayCall）、call result 与 cancel 幂等返回全部从这里生成，保证三个入口
-// 看到的内容与顶层字段一致。result 引用展开与 result_file/result_error 顶层
-// 字段见 expandCallResult；inline 只在 PARTIAL 大结果不落库时非空（等待方
-// 拿到的原始结果），查询路径为 nil。
-func (g *Gateway) projectCallResponse(c *callRow, inline json.RawMessage) (*callResponse, error) {
 	resp := &callResponse{CallID: c.CallID, Status: c.Status}
 	if c.Err.Valid {
 		resp.Error = c.Err.String
 	}
-	raw := inline
-	if raw == nil && c.Result.Valid {
-		raw = json.RawMessage(c.Result.String)
-	}
-	if len(raw) == 0 {
+	if !c.Result.Valid || c.Result.String == "" {
 		return resp, nil
 	}
 	user, err := g.tokenUser(c.TokenID)
 	if err != nil {
 		return nil, err
 	}
-	result, fileID, reason, err := g.expandCallResult(c, user, raw)
+	result, fileID, reason, err := g.expandCallResult(c, user, json.RawMessage(c.Result.String))
 	if err != nil {
 		return nil, err
 	}

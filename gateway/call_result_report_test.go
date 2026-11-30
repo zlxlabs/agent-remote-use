@@ -89,7 +89,7 @@ func TestNodeReportOverwritesLostWithRealResult(t *testing.T) {
 
 	report := func(msg proto.WSMessage, wantUpdated bool) {
 		t.Helper()
-		if accepted, updated, err := h.g.persistCallResult("mac1", msg, false); err != nil || !accepted || updated != wantUpdated {
+		if accepted, updated, err := h.g.persistCallResult("mac1", msg); err != nil || !accepted || updated != wantUpdated {
 			t.Fatalf("report %s accepted=%v updated=%v err=%v", msg.DispatchID, accepted, updated, err)
 		}
 	}
