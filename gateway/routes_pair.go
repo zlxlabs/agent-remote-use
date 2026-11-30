@@ -98,8 +98,7 @@ func handlePairingReject(g *Gateway, _ *identity, w http.ResponseWriter, r *http
 }
 
 func handlePairRedeem(g *Gateway, _ *identity, w http.ResponseWriter, r *http.Request) {
-	if !g.pairRateAllow(r) {
-		writeErr(w, pairingRejectedErr)
+	if !g.pairRateAllow(w, r) {
 		return
 	}
 	var req struct {
@@ -126,8 +125,7 @@ func handlePairRedeem(g *Gateway, _ *identity, w http.ResponseWriter, r *http.Re
 }
 
 func handlePairCollect(g *Gateway, _ *identity, w http.ResponseWriter, r *http.Request) {
-	if !g.pairRateAllow(r) {
-		writeErr(w, pairingRejectedErr)
+	if !g.pairRateAllow(w, r) {
 		return
 	}
 	var req struct {
