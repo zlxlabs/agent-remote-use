@@ -24,7 +24,7 @@ func setPgidAttr(cmd *exec.Cmd) *syscall.SysProcAttr {
 
 // 只用真实 exec 写的记录驱动重启后的回收。即使首条出错，也必须终止后面的组。
 func TestReclaimAllExecProcessGroupsAfterRestart(t *testing.T) {
-	for _, mode := range []string{"all records valid", "first PID reused", "unfinished start intent"} {
+	for _, mode := range []string{"all records valid", "first PID reused", "first boot ID invalid", "unfinished start intent"} {
 		t.Run(mode, func(t *testing.T) {
 			dir := t.TempDir()
 			cfg := Config{GatewayURL: "http://127.0.0.1:1", Token: "t", Device: "mac1", DataDir: dir, AllowExec: true}
@@ -70,8 +70,12 @@ func TestReclaimAllExecProcessGroupsAfterRestart(t *testing.T) {
 				if !ok || !running || pgErr != nil || pgid != p.PID || start != p.StartTime || p.BootID == "" {
 					t.Fatalf("actual producer bytes %q do not identify the live group: running=%t pgid=%d err=%v", b, running, pgid, pgErr)
 				}
-				if i == 0 && mode == "first PID reused" {
-					p.StartTime = "0"
+				if i == 0 && (mode == "first PID reused" || mode == "first boot ID invalid") {
+					if mode == "first PID reused" {
+						p.StartTime = "0"
+					} else {
+						p.BootID = "invalid"
+					}
 					b, err = json.Marshal(p)
 					if err != nil {
 						t.Fatal(err)
@@ -107,7 +111,7 @@ func TestReclaimAllExecProcessGroupsAfterRestart(t *testing.T) {
 				t.Errorf("reclaim must quarantine at the process step and retain evidence: %+v; stat=%v", got, statErr)
 			}
 			for i, pid := range pids {
-				wantLive := i == 0 && mode == "first PID reused"
+				wantLive := i == 0 && (mode == "first PID reused" || mode == "first boot ID invalid")
 				live, err := execadapter.ProcessGroupHasLiveMembers(pid)
 				if err != nil || live != wantLive {
 					t.Errorf("group %d live=%t err=%v; want live=%t", pid, live, err, wantLive)
