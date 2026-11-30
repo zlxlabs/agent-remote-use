@@ -36,7 +36,7 @@ type mcpClient struct {
 	writeMu         sync.Mutex
 	pendingMu       sync.Mutex
 	pending         map[string]chan rpcReply
-	onServerRequest func(rpcFrame)
+	onServerRequest func(*mcpClient, rpcFrame)
 	closed          chan struct{}
 	closeOnce       sync.Once
 	failureMu       sync.Mutex
@@ -44,12 +44,15 @@ type mcpClient struct {
 	nextID          atomic.Uint64
 }
 
-func newMCPClient(reader io.Reader, writer io.Writer, onRequest func(rpcFrame)) *mcpClient {
+func newMCPClient(reader io.ReadCloser, writer io.Writer, onRequest func(*mcpClient, rpcFrame)) *mcpClient {
 	c := &mcpClient{
 		reader: json.NewDecoder(reader), writer: writer, pending: make(map[string]chan rpcReply),
 		onServerRequest: onRequest, closed: make(chan struct{}),
 	}
-	go c.readLoop()
+	go func() {
+		defer reader.Close()
+		c.readLoop()
+	}()
 	return c
 }
 
@@ -72,7 +75,7 @@ func (c *mcpClient) readLoop() {
 			if c.onServerRequest == nil {
 				_ = c.writeFrame(map[string]any{"jsonrpc": "2.0", "id": frame.ID, "result": map[string]any{"action": "cancel"}})
 			} else {
-				c.onServerRequest(frame)
+				c.onServerRequest(c, frame)
 			}
 			continue
 		}
@@ -95,6 +98,24 @@ func (c *mcpClient) readLoop() {
 }
 
 func (c *mcpClient) call(ctx context.Context, method string, params any) (json.RawMessage, error) {
+	key, ch, err := c.sendCall(method, params)
+	if err != nil {
+		return nil, err
+	}
+	select {
+	case reply, ok := <-ch:
+		if !ok {
+			return nil, c.failureError()
+		}
+		return reply.result, reply.err
+	case <-ctx.Done():
+		c.forgetCall(key)
+		return nil, ctx.Err()
+	}
+}
+
+// A value is a matching upstream reply; a closed channel is only transport failure.
+func (c *mcpClient) sendCall(method string, params any) (string, <-chan rpcReply, error) {
 	id := c.nextID.Add(1)
 	idJSON, _ := json.Marshal(id)
 	key := string(idJSON)
@@ -103,7 +124,7 @@ func (c *mcpClient) call(ctx context.Context, method string, params any) (json.R
 	select {
 	case <-c.closed:
 		c.pendingMu.Unlock()
-		return nil, c.failureError()
+		return "", nil, c.failureError()
 	default:
 	}
 	c.pending[key] = ch
@@ -113,22 +134,16 @@ func (c *mcpClient) call(ctx context.Context, method string, params any) (json.R
 		request["params"] = params
 	}
 	if err := c.writeFrame(request); err != nil {
-		c.pendingMu.Lock()
-		delete(c.pending, key)
-		c.pendingMu.Unlock()
-		return nil, err
+		c.forgetCall(key)
+		return "", nil, err
 	}
-	select {
-	case reply := <-ch:
-		return reply.result, reply.err
-	case <-ctx.Done():
-		c.pendingMu.Lock()
-		delete(c.pending, key)
-		c.pendingMu.Unlock()
-		return nil, ctx.Err()
-	case <-c.closed:
-		return nil, c.failureError()
-	}
+	return key, ch, nil
+}
+
+func (c *mcpClient) forgetCall(key string) {
+	c.pendingMu.Lock()
+	delete(c.pending, key)
+	c.pendingMu.Unlock()
 }
 
 func (c *mcpClient) notify(method string, params any) error {
@@ -172,7 +187,7 @@ func (c *mcpClient) fail(err error) {
 		c.pendingMu.Lock()
 		for key, ch := range c.pending {
 			delete(c.pending, key)
-			ch <- rpcReply{err: err}
+			close(ch)
 		}
 		c.pendingMu.Unlock()
 	})
