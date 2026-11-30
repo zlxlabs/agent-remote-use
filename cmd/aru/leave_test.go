@@ -46,13 +46,7 @@ func TestLeaveUninstallsServiceAndOnlyRemovesNodeFilesAfterRemoteSuccess(t *test
 	if err := os.WriteFile(preserved, []byte(`{"profiles":[]}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	unit := filepath.Join(home, ".config", "systemd", "user", "aru-node.service")
-	if err := os.MkdirAll(filepath.Dir(unit), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(unit, []byte("unit"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	unit := installLeaveTestService(t, "linux", home, config)
 	runner := &leaveTestRunner{}
 	remoteCalled := false
 	deps := leaveDeps{
