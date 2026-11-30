@@ -97,8 +97,9 @@ func TestEvidenceExportRequiresAllLeaseResourceGrants(t *testing.T) {
 			if err != nil || hdr.Name != "files/"+put.FileID+"/artifact.bin" {
 				t.Fatalf("second tar member=%v err=%v, want uploaded artifact", hdr, err)
 			}
-			if got := string(readAll(t, tr)); got != artifact {
-				t.Fatalf("artifact=%q, want %q", got, artifact)
+			content, err := io.ReadAll(tr)
+			if err != nil || string(content) != artifact {
+				t.Fatalf("artifact=%q err=%v, want %q", content, err, artifact)
 			}
 			if hdr, err := tr.Next(); err != io.EOF {
 				t.Fatalf("extra tar member=%v err=%v", hdr, err)
