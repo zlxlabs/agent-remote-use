@@ -406,12 +406,11 @@ func handleDeviceRetoken(g *Gateway, _ *identity, w http.ResponseWriter, r *http
 		writeErr(w, proto.NewError(proto.BAD_REQUEST, "name required"))
 		return
 	}
-	plain, rec, oldID, err := g.rotateDeviceNodeToken(req.Name)
+	plain, rec, err := g.rotateDeviceNodeToken(req.Name)
 	if err != nil {
 		writeErr(w, err)
 		return
 	}
-	g.nodeTokenRevokedDisconnect(req.Name, oldID)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"name":  req.Name,
 		"token": plain,

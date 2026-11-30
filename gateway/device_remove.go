@@ -45,7 +45,7 @@ func handleAdminDeviceRemove(g *Gateway, _ *identity, w http.ResponseWriter, r *
 
 // removeDevice 是节点自助 leave 与管理员补偿 remove 共用的事务边界：存在
 // 有效或待回收租约时不改任何数据；成功时撤销节点令牌、删除全部 Agent
-// grant 与设备状态，并删除设备行。审计表只保存 device 文本且无设备外键，
+// grant 与设备状态，作废本次登记的配对批准，并删除设备行。审计表只保存 device 文本且无设备外键，
 // 因此删除设备行不会破坏既有调用/租约审计；删除 resource_states 防止同名
 // 设备重新加入时继承旧设备状态。
 func (g *Gateway) removeDevice(name, expectedNodeTokenID string) error {
@@ -110,6 +110,12 @@ func (g *Gateway) removeDevice(name, expectedNodeTokenID string) error {
 		return err
 	}
 	if _, err := tx.Exec(`DELETE FROM resource_states WHERE device = ?`, name); err != nil {
+		return err
+	}
+	// 配对批准不能跟着设备名跨越删除与重建。与删除一起提交，避免 collect
+	// 在看到已重建的设备时仍能使用旧批准；清除会话散列使旧请求无法再改失败计数。
+	if _, err := tx.Exec(`UPDATE pairings SET state = ?, session_key_hash = NULL WHERE device = ? AND state = ?`,
+		pairingRejected, name, pairingApproved); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(`DELETE FROM devices WHERE name = ?`, name); err != nil {
