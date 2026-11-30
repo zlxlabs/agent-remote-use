@@ -2,6 +2,7 @@ package node
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -523,6 +524,80 @@ func TestFetchTimeout(t *testing.T) {
 	if ad.Invokes.Load() != 0 {
 		t.Fatalf("upstream started after timeout: %d", ad.Invokes.Load())
 	}
+}
+
+func TestCancelingFirstFileCallerPreservesSharedDownload(t *testing.T) {
+	content := []byte("file bytes still needed by the second call")
+	opened, joined, release := make(chan struct{}, 2), make(chan struct{}), make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/v1/node/files/f_shared" {
+			t.Errorf("request = %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("X-ARU-File-Name", "file.txt")
+		w.Header().Set("X-ARU-SHA256", sha256Hex(content))
+		w.(http.Flusher).Flush()
+		opened <- struct{}{}
+		select {
+		case <-release:
+			_, _ = w.Write(content)
+		case <-r.Context().Done():
+		}
+	}))
+	defer srv.Close()
+	unblock := sync.OnceFunc(func() { close(release) })
+	defer unblock()
+	n := newNodeForTest(t, srv.URL, nil)
+	grantLease(n, "L1")
+	firstCtx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	secondCtx, stopSecond := context.WithCancel(context.Background())
+	defer stopSecond()
+	first := make(chan error, 1)
+	go func() {
+		_, err := n.fetchInputFile(&callEnv{n: n, LeaseID: "L1", ctx: firstCtx}, "f_shared")
+		first <- err
+	}()
+	awaitGate(t, opened, "the first real file request")
+	type outcome struct {
+		path string
+		err  error
+	}
+	second := make(chan outcome, 1)
+	go func() {
+		ctx := notifyFileWait{Context: secondCtx, waiting: sync.OnceFunc(func() { close(joined) })}
+		path, err := n.fetchInputFile(&callEnv{n: n, LeaseID: "L1", ctx: ctx}, "f_shared")
+		second <- outcome{path, err}
+	}()
+	awaitGate(t, joined, "second call waiting for the shared request")
+	cancel()
+	if err := awaitGate(t, first, "first call to cancel before HTTP unblocks"); !proto.Is(err, "CANCELED") {
+		t.Errorf("first download error = %v, want CANCELED", err)
+	}
+	unblock()
+	res := awaitGate(t, second, "second call's file")
+	if res.err != nil {
+		t.Fatalf("canceling first call failed the second: %v", res.err)
+	}
+	if got, err := os.ReadFile(res.path); err != nil || !bytes.Equal(got, content) {
+		t.Fatalf("second call file = %q err=%v", got, err)
+	}
+	select {
+	case <-opened:
+		t.Error("the second caller must finish on the same HTTP request")
+	default:
+	}
+}
+
+type notifyFileWait struct {
+	context.Context
+	waiting func()
+}
+
+func (c notifyFileWait) Done() <-chan struct{} {
+	c.waiting()
+	return c.Context.Done()
 }
 
 func TestSameLeaseFetchOnce(t *testing.T) {

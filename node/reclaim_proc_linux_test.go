@@ -117,7 +117,9 @@ func TestReclaimAllExecProcessGroupsAfterRestart(t *testing.T) {
 					t.Errorf("group %d live=%t err=%v; want live=%t", pid, live, err, wantLive)
 				}
 				if wantLive {
-					producer.handleCallCancel(proto.WSMessage{DispatchID: dispatches[i]})
+					if err := unix.Kill(-pid, unix.SIGKILL); err != nil {
+						t.Fatalf("clean up group left deliberately alive: %v", err)
+					}
 				}
 				if call := awaitGate(t, results[i], "real exec to return"); call.Status != proto.CallSucceeded || !strings.Contains(string(call.Result), `"signal":"killed"`) {
 					t.Errorf("exec result does not report SIGKILL: status=%s error=%s result=%s", call.Status, call.Error, call.Result)

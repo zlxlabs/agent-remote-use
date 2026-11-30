@@ -12,15 +12,20 @@ func (invokeStage) run(env *callEnv) error {
 		return proto.NewError(proto.BAD_REQUEST, "no adapter for resource")
 	}
 	adapter := callAdapterFor(inv, env.Resource)
-	if err := env.n.markStarted(env); err != nil {
+	ctx := callContext(env)
+	upstreamCtx, err := env.n.markStarted(env)
+	if err != nil {
 		return err
 	}
+	ctx.ctx = upstreamCtx
 	var out []byte
-	var err error
 	if adapter != nil {
-		out, err = adapter.InvokeWithContext(inv, callContext(env), env.Tool, env.Params)
+		out, err = adapter.InvokeWithContext(inv, ctx, env.Tool, env.Params)
 	} else {
 		out, err = inv.Invoke(env.Tool, env.Params)
+	}
+	if cancelErr := env.n.markReturned(env); cancelErr != nil {
+		return cancelErr
 	}
 	if err != nil {
 		return err

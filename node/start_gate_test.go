@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/coder/websocket"
 	"github.com/zlxlabs/agent-remote-use/adapter/echo"
 	"github.com/zlxlabs/agent-remote-use/adapter/exec"
 	"github.com/zlxlabs/agent-remote-use/proto"
@@ -127,6 +128,97 @@ func TestCancelStopsBlockedInputDownload(t *testing.T) {
 				if got.Status != proto.ReclaimOK {
 					t.Fatalf("reclaim = %s %s", got.Status, got.Error)
 				}
+			}
+		})
+	}
+}
+
+type pausedAuthorize struct {
+	authorizeStage
+	dispatch        string
+	entered, resume chan struct{}
+}
+
+func (p pausedAuthorize) run(env *callEnv) error {
+	if env.DispatchID == p.dispatch {
+		close(p.entered)
+		<-p.resume
+	}
+	return p.authorizeStage.run(env)
+}
+
+func TestWebSocketCancelBeforeInflightRegistration(t *testing.T) {
+	for _, name := range []string{"call frame first", "cancel frame first"} {
+		t.Run(name, func(t *testing.T) {
+			ad := &echo.Adapter{}
+			n := newNodeForTest(t, "http://127.0.0.1:1", ad)
+			grantLease(n, "L1")
+			call := callMsg("paused", "L1", `{}`)
+			pause := pausedAuthorize{dispatch: call.DispatchID, entered: make(chan struct{}), resume: make(chan struct{})}
+			n.pipe.stages[0] = pause
+			ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+			defer cancel()
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				conn, err := websocket.Accept(w, r, nil)
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				defer conn.CloseNow()
+				_ = n.serve(ctx, conn, func(msg proto.WSMessage) error {
+					if msg.Type == proto.WSCallResult {
+						return writeWS(conn, msg)
+					}
+					return nil
+				})
+			}))
+			defer srv.Close()
+			conn, _, err := websocket.Dial(ctx, srv.URL, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.CloseNow()
+			resumed := false
+			defer func() {
+				if !resumed {
+					close(pause.resume)
+				}
+			}()
+			write := func(msg proto.WSMessage) {
+				t.Helper()
+				if err := writeWS(conn, msg); err != nil {
+					t.Fatal(err)
+				}
+			}
+			read := func() (msg proto.WSMessage) {
+				t.Helper()
+				if err := readWS(ctx, conn, &msg); err != nil {
+					t.Fatal(err)
+				}
+				return msg
+			}
+			// The gateway's real cancel payload has no lease_id.
+			stop := proto.WSMessage{Type: proto.WSCallCancel, CallID: call.CallID, DispatchID: call.DispatchID, Device: "mac1"}
+			if name == "call frame first" {
+				write(call)
+				awaitGate(t, pause.entered, "call before beginInflight")
+				write(stop)
+			} else {
+				write(stop)
+				write(call)
+				awaitGate(t, pause.entered, "call following early cancel")
+			}
+			// A real reply to the next frame proves the reader has passed call_cancel.
+			probe := callMsg("probe", "L1", `{}`)
+			write(probe)
+			if got := read(); got.DispatchID != probe.DispatchID || got.Status != proto.CallSucceeded {
+				t.Fatalf("probe result=%+v", got)
+			}
+			close(pause.resume)
+			resumed = true
+			if got := read(); got.DispatchID != call.DispatchID || got.Status != proto.CallFailed ||
+				!errorCodeMatches(got.Error, "CANCELED") || ad.Invokes.Load() != 1 {
+				t.Fatalf("call=%+v invokes=%d, want CANCELED and only probe to reach echo", got, ad.Invokes.Load())
 			}
 		})
 	}
