@@ -697,22 +697,34 @@ func (g *Gateway) updateCallByDispatch(dispatchID, status string) (bool, error) 
 }
 
 // persistCallResult 只允许报告该认证设备自己的调用。条件 UPDATE 提交后
-// 才可确认；PARTIAL 的正文也与终态一并写入，不依赖等待方仍在。重复报告
-// 只确认已有终态。节点重启时标的 LOST/LOST 是待恢复的推断，区别于已接受
-// ResultExpired 的终态 LOST。
+// 才可确认。大 PARTIAL 遵循结果大小上限：只保存终态和原因，原始帧
+// 由调用方交给仍在等待的请求。重复报告只确认已有终态。节点重启时
+// 标的 LOST/LOST 是待恢复的推断，区别于已接受 ResultExpired 的终态 LOST。
 func (g *Gateway) persistCallResult(device string, msg proto.WSMessage) (accepted, updated bool, err error) {
 	if msg.DispatchID == "" {
 		return false, false, nil
 	}
-	status, result, errText := msg.Status, string(msg.Result), msg.Error
+	status, errText := msg.Status, msg.Error
+	result := msg.Result
 	if status == "" {
 		status = proto.CallSucceeded
 	}
 	if msg.ResultExpired {
-		status, result, errText = proto.LOST, "", ""
+		status, result, errText = proto.LOST, nil, ""
 	} else {
 		switch status {
-		case proto.CallSucceeded, proto.CallFailed, proto.PARTIAL:
+		case proto.CallSucceeded, proto.CallFailed:
+		case proto.PARTIAL:
+			if len(result) > proto.ResultFileThreshold {
+				result = nil
+				errText = strings.TrimSuffix(errText, "; inline attached")
+				const notRetained = "PARTIAL: result not retained"
+				if errText == "" {
+					errText = notRetained
+				} else if !strings.HasPrefix(errText, notRetained) {
+					errText = notRetained + "; " + strings.TrimPrefix(errText, "PARTIAL: ")
+				}
+			}
 		default:
 			return false, false, proto.NewError(proto.BAD_REQUEST, "call_result status is not terminal")
 		}
@@ -721,7 +733,7 @@ func (g *Gateway) persistCallResult(device string, msg proto.WSMessage) (accepte
 	defer g.mu.Unlock()
 	res, err := g.db.Exec(`UPDATE calls SET status = ?, result = ?, error = ?
 		WHERE device = ? AND dispatch_id = ? AND (status IN (?, ?) OR (status = ? AND error = ?))`,
-		status, nullIfEmpty(result), nullIfEmpty(errText), device, msg.DispatchID,
+		status, nullIfEmpty(string(result)), nullIfEmpty(errText), device, msg.DispatchID,
 		proto.CallRunning, proto.CallUnknown, proto.LOST, proto.LOST)
 	if err != nil {
 		return false, false, err

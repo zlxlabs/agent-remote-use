@@ -32,6 +32,8 @@ type wsSession struct {
 	writeEntered chan struct{}
 	blockWrite   chan struct{}
 	gen          int64
+
+	beforeResultSend func() // 测试暂停点：找到等待者，但尚未向通道投递。
 }
 
 func (s *wsSession) write(msg proto.WSMessage) error {
@@ -81,11 +83,20 @@ func (s *wsSession) unwatch(callID string) {
 	delete(s.results, callID)
 }
 
+// deliver 与 unwatch 共用同一临界区。若找到等待者，离开路径必须在帧
+// 已入缓冲通道后才能摘除等待者并检查通道；大 PARTIAL 无法从库恢复正文。
 func (s *wsSession) deliver(msg proto.WSMessage) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	ch := s.results[msg.DispatchID]
+	if ch == nil {
+		return
+	}
+	if s.beforeResultSend != nil {
+		s.beforeResultSend()
+	}
 	select {
-	case s.results[msg.DispatchID] <- msg:
+	case ch <- msg:
 	default:
 	}
 }
