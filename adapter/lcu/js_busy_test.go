@@ -47,7 +47,6 @@ func TestJSTimeoutKeepsLeaseBusyUntilReplyOrExit(t *testing.T) {
 			name = "worker death"
 		}
 		t.Run(name, func(t *testing.T) {
-			t.Parallel()
 			listener, err := net.ListenTCP("tcp", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
 			if err != nil {
 				t.Fatal(err)
@@ -188,7 +187,7 @@ func assertJSCapture(t *testing.T, capture string, want ...string) {
 			t.Fatal(err)
 		}
 		if params.Name != "js" {
-			continue
+			t.Fatalf("unexpected captured tools/call tool %q", params.Name)
 		}
 		var id uint64
 		if err := json.Unmarshal(frame["id"], &id); err != nil || id <= previous || string(frame["jsonrpc"]) != `"2.0"` {

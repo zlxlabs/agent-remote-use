@@ -575,10 +575,10 @@ func TestConcurrentLeaseCallReturnsBusy(t *testing.T) {
 	if err := <-firstDone; err != nil {
 		t.Fatalf("first js call: %v", err)
 	}
+	assertJSCapture(t, capture, `{"code":"busy test","timeout_ms":20000}`)
 	if err := a.CleanupSession("lease-busy", resourceName); err != nil {
 		t.Fatal(err)
 	}
-	assertJSCapture(t, capture, `{"code":"busy test","timeout_ms":20000}`)
 }
 
 func waitForFile(t *testing.T, path string) {
