@@ -113,12 +113,15 @@ func TestProbeDebounceOtherFailuresImmediateAndResetRun(t *testing.T) {
 	ok := probeStep{rawOut: []byte(`{"data":[{"id":"window-1","accessible":true}]}`)}
 	denied := probeStep{rawOut: []byte(`{"error":{"code":"PERM_DENIED","message":"denied"}}`), execErr: errors.New("exit status 1")}
 	bad := probeStep{rawOut: []byte(transient), execErr: errors.New("exit status 1")}
-	a := stepProbe(t, []probeStep{ok, denied, bad, bad})
+	a := stepProbe(t, []probeStep{ok, bad, denied, bad, bad})
 	d := NewProbeDebounce(a, "mac1")
 	if err := d.Health(); err != nil {
 		t.Fatalf("first probe = %v, want nil", err)
 	}
-	// 明确 denied：立即生效，不去抖。
+	if err := d.Health(); err != nil {
+		t.Fatalf("transient before denial = %v, want nil (held)", err)
+	}
+	// 明确 denied：即使正在去抖也立即生效。
 	if err := d.Health(); !proto.Is(err, proto.PERMISSION_MISSING) || strings.Contains(err.Error(), "authorization does not match") {
 		t.Fatalf("explicit denial = %v, want immediate PERMISSION_MISSING without debounce", err)
 	}
