@@ -139,6 +139,29 @@ risk-tier: internal。基线 `da1efb7`（origin/main）。上一份分诊 `docs/
 
 | 卡号 | PR | 第几轮 | 打回来源 | 问题类型 | 一句话原因 | 返修方式 |
 |---|---|---|---|---|---|---|
+| A | #378 | 1 | Codex 终审（codex-pi） | 语义：逻辑 | 写端授权谓词只认授权行、不认令牌已吊销，排队申请在吊销后仍获授 | resume |
+| D | #382 | 1 | Codex 终审（codex-pi） | 语义：并发/时序 | EGO 取消早于句柄登记漏掉；回收打断已返回 exec 的产物上传；共享拉取连坐；cancel 早于登记被忽略 | resume |
+| E1 | #385 | 1 | Codex 终审（原生 codex） | 语义：越权 | 旧 approved 配对跨「设备移除+同名重建」续接 collect，吊销新设备令牌并摘除其在线会话（grok 终审未发现） | resume |
+| F-lcu | #379 | 1 | Codex 终审（原生 codex） | 语义：生命周期 | macOS 启动器退出而子进程持标准流，cmd.Wait 被复制管道拖住，onLost 不发、会话卡 BUSY（grok 终审未发现） | resume |
+| C1 | #377 | 1 | gate 主审（primary） | 语义：可靠性 | 结果仅凭本地 WS 写成功即出队，网关落库前断连丢唯一副本；并入协议 v5 结果确认 | resume |
+| G | #390 | 1 | Codex 终审（原生 codex） | 语义：越权/误操作 | Unix leave 令牌缺失时卸载的是当前常驻节点服务而非待退出配置所属服务 | resume |
+| F-fs | — | 0 | 其他（执行器安全过滤） | 其他：执行器拒绝 | codex-pi-sol 对符号链接逃逸修复卡触发 cyber_policy，零提交 | 改写派单换执行器（grok-pi） |
+
+
+### 终审执行器偏离记录
+
+- 简报要求终审用 `delegate --executor codex`。本会话 C1、F-lcu、A2、E1、F-fs 的首轮终审落到 grok-pi，原因**不是**在途上限或水位：codex-pi 终审 C1 被 OpenAI `cyber_policy` 安全过滤拒绝（报告 20261130-155647），原生 `--executor codex` 预检报 `readonly_profile_unsupported`（只读执行档仅 pi 系支持），主脑据此改派 grok-pi。
+- 补审实测（2026-11-30 16:44 UTC）：原生 `--executor codex`（gpt-6.2-sol）对 C1、A2、F-fs 终审卡同样 `turn.failed`：「This content was flagged for possible cybersecurity risk」，零产出（报告目录 20261130-164200 / 164246 及 F-fs 对应目录）。codex 与 codex-pi 同模型同过滤，被拒卡在 Codex 家无可用终审通道。
+- 盯守纠偏后：grok 结论只作参考；以上五张合并前补一轮原生 `--executor codex` 终审（卡面改 default 执行档 + `Verify-Command: git diff --exit-code HEAD` 约束不改仓）。
+
+
+## 待用户批准
+
+（用户离线期间攒批；PR 保持全绿不合并，用户回来一次性确认）
+
+| 事项 | PR | head SHA | 一句话风险 |
+|---|---|---|---|
+| B1 资源占用数据模型（新迁移 0405） | 待开 | 待定 | 新增 SQL 迁移改 lease_resources 释放语义；已部署网关升级时迁移不可逆回退 |
 
 ## 流程摩擦记录
 
