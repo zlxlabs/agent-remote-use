@@ -46,7 +46,7 @@ func recoverOrphanProcess(dir string) error {
 		return err
 	}
 	if len(fields) != 2 {
-		return fmt.Errorf("ego pid %d record has no start time", pid)
+		return fmt.Errorf("legacy PID file exists and PID %d is still running; no start time to verify its identity", pid)
 	}
 	args, err := processArgs(pid)
 	if err != nil {
