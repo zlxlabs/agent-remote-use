@@ -139,6 +139,7 @@ func runLeaveWithDeps(args []string, deps leaveDeps, stdout, stderr io.Writer) (
 	uninstallOpts := node.ServiceUninstallOptions{
 		Goos: deps.goos, HomeDir: home, DataDir: dataDir, Runner: deps.runner,
 	}
+	uninstall := true
 	if deps.goos == "windows" {
 		// Windows 卸载：StopAndLock 取锁后重查系统归属决定 /Delete；副本、
 		// .leaving 与 config 均在持锁窗口内清理；node.lock 文件保留。
@@ -155,10 +156,27 @@ func runLeaveWithDeps(args []string, deps leaveDeps, stdout, stderr io.Writer) (
 			}
 			return nil
 		}
+	} else {
+		// Unix 用户服务名固定，--config 可能选中另一份 node.json。
+		installedConfig, err := node.InstalledNodeConfigPath(node.ServiceLocator{
+			Goos: deps.goos, HomeDir: home, Runner: deps.runner,
+		})
+		switch {
+		case errors.Is(err, node.ErrNodeServiceNotFound):
+			uninstall = false
+		case err != nil:
+			fmt.Fprintf(stderr, "leave-cleanup-failed: 无法核对已安装节点服务：%v\n", err)
+			return 1
+		case filepath.Clean(installedConfig) != filepath.Clean(configPath):
+			fmt.Fprintf(stderr, "已安装节点服务使用配置 %q，与待退出配置 %q 不匹配；未卸载服务\n", installedConfig, configPath)
+			uninstall = false
+		}
 	}
-	if err := node.UninstallNodeService(uninstallOpts); err != nil {
-		fmt.Fprintf(stderr, "leave-cleanup-failed: %v\n", err)
-		return 1
+	if uninstall {
+		if err := node.UninstallNodeService(uninstallOpts); err != nil {
+			fmt.Fprintf(stderr, "leave-cleanup-failed: %v\n", err)
+			return 1
+		}
 	}
 	if deps.goos != "windows" {
 		if !missingTokens {
