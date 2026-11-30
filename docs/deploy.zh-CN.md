@@ -150,14 +150,14 @@ ASSET="aru_${VERSION}_darwin_${ARCH}"
 grep -F "  ${ASSET}" SHA256SUMS | shasum -a 256 --check -
 DATA="$HOME/Library/Application Support/aru/gateway"
 BIN="$HOME/Library/Application Support/aru/bin"
-mkdir -p "$DATA" "$BIN" "$HOME/Library/LaunchAgents"
+mkdir -p "$DATA/logs" "$BIN" "$HOME/Library/LaunchAgents"
 install -m 0755 "$ASSET" "$BIN/aru"
 "$BIN/aru" gateway init --data-dir "$DATA"
 # 打印一次管理员令牌，并写入 "$DATA/admin.token"（权限 0600）
 install -m 0600 com.zlxlabs.aru-gateway.plist "$HOME/Library/LaunchAgents/com.zlxlabs.aru-gateway.plist"
 ```
 
-在 plist 中把 `__ARU_BIN__` 换成 `$BIN/aru`，把 `__ARU_LISTEN__` 换成 overlay 监听地址（`<mac-overlay-ip>:8080`，走 TLS 反代时写成 `127.0.0.1:8080`），把 `__ARU_DATA_DIR__` 换成 `$DATA`。模板已包含 `--tls`。限制 plist 仅当前用户可读，并在当前登录用户的桌面会话加载 LaunchAgent：
+在 plist 中把 `__ARU_BIN__` 换成 `$BIN/aru`，把 `__ARU_LISTEN__` 换成 overlay 监听地址（`<mac-overlay-ip>:8080`，走 TLS 反代时写成 `127.0.0.1:8080`），把所有 `__ARU_DATA_DIR__` 换成 `$DATA` 的绝对路径。模板已包含 `--tls`，标准输出和标准错误均写入 `$DATA/logs/gateway.log`。限制 plist 仅当前用户可读，并在当前登录用户的桌面会话加载 LaunchAgent：
 
 ```sh
 launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.zlxlabs.aru-gateway.plist"
@@ -171,7 +171,7 @@ launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.zlxlabs.aru-g
 
 `umask 077 && aru admin device add --name mac1 --platform darwin > "$HOME/.config/aru/mac1-node.json" && aru admin token create --kind agent --user agent-a --resources mac1:desktop:agent-desktop,mac1:browser:webbridge:work > "$HOME/.config/aru/mac1-agent.json"`
 
-创建命令返回的明文令牌只显示一次。`ui` 默认开启且不可声明；可声明能力只有 `exec`、`raw`。`raw` 只由令牌能力授权（`--capabilities raw`），节点侧没有对应开关。`exec` 才需要节点和令牌两端同时开启（节点 `--allow-exec` / `ARU_ALLOW_EXEC=1` / Windows `-AllowExec`，且令牌 `--capabilities exec`）。遵循 `aru admin token create --help` 的参数定义；不要把管理员令牌交给 Agent。
+创建命令返回的明文令牌只显示一次。`ui` 默认开启且不可声明；可声明能力只有 `exec`、`raw`。`raw` 只由令牌能力授权（`--capabilities raw`），节点侧没有对应开关。`exec` 才需要节点和令牌两端同时开启：独立节点用 `aru node run --allow-exec`，各平台（含 Windows）的托管节点用 `aru join --allow-exec`（`--preset full` 还会开启文件系统访问）；创建 Agent 令牌时加 `--capabilities exec`。遵循 `aru admin token create --help` 的参数定义；不要把管理员令牌交给 Agent。
 
 ## 节点令牌轮换
 
@@ -569,7 +569,7 @@ ego 本体闭源。官方获取途径是 https://github.com/citrolabs/ego-lite �
 
 **已验证版本：** ego 0.6.3（build 14 与 17 均在生产运行）。验证日期 2026-11-19，aru 版本 0.1.0-rc.27；证据见 [`docs/ref/upstream-evidence-261119/`](ref/upstream-evidence-261119/)。
 
-节点必须以 `aru node run --allow-exec` 启动，且 Agent 令牌必须声明 `exec` 能力；Mac LaunchAgent 设 `ARU_ALLOW_EXEC=1`，Windows 安装节点时加 `-AllowExec`。`exec` 需要节点和令牌两端同时开启；ego 的脚本具有本机执行权限，只有在信任 Agent 的情况下才开放。
+独立节点用 `aru node run --allow-exec`，各平台（含 Windows）的托管节点用 `aru join --allow-exec`。Agent 令牌也必须声明 `exec` 能力。ego 的脚本具有本机执行权限，只有在信任 Agent 的情况下才开放。
 
 在节点 `<data-dir>/ego-profiles.json` 配置 profile 数组。macOS 和 Linux 上，`app`、`cli` 都必须是本机可执行文件的绝对路径。Windows 上只配置绝对路径 `app`，省略 `cli`；节点每次使用时读取 app 文件版本，并推导
 `<app 所在目录>\<FileVersion>\ego-browser.exe`（例如 `0.6.3.14`）。资源名带后端后，WebBridge 与 ego 可以配置同名 profile（例如两边都叫 `work`），会登记成 `browser:webbridge:work` 与 `browser:ego:work` 两个资源：
@@ -693,4 +693,4 @@ printf '%s\n' \
 - 设备资源被隔离：`aru admin device clear --help` 后执行 `aru admin device clear --name <device>`；设备隔离恢复需此命令。返回 `pending` 表示异步清理尚未完成，之后再查 `aru status`。浏览器资源隔离时桌面也可能暂不可申请（反例 26），不能据此判断桌面本身损坏。
 - 桌面输入调用超时导致隔离时，上游守护进程可能仍在输入，先在设备上确认输入已停止，再执行 `aru admin device clear`（issue [#70](https://github.com/zlxlabs/agent-remote-use/issues/70)）。
 - 设备不可用或 `TOOL_UNAVAILABLE`：核对本地上游服务是否运行且只监听回环地址、profile 端口和健康检查路径是否正确。保留错误码与相关状态，不要整段公开日志或响应体。
-- `exec` 被拒：默认关闭；Mac 需 LaunchAgent 环境变量 `ARU_ALLOW_EXEC=1`，Windows 安装需 `-AllowExec`，并且 Agent 令牌也要声明 `exec`。
+- `exec` 被拒：默认关闭；核对节点是否以 `aru node run --allow-exec` 启动或以 `aru join --allow-exec` 配置（Windows 也一样），以及 Agent 令牌是否声明了 `exec`。

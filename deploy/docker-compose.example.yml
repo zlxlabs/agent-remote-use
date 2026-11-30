@@ -11,6 +11,9 @@ services:
         VERSION: ${ARU_VERSION:-dev}
     image: aru-gateway:local
     network_mode: host
+    environment:
+      - ARU_CALL_TIMEOUT
+      - ARU_ALERT_WEBHOOK_URL
     command: ["gateway", "run", "--listen", "${ARU_LISTEN:?Set ARU_LISTEN to a tailnet IP:port}", "--data-dir", "/var/lib/aru"]
     volumes:
       - ./data:/var/lib/aru
