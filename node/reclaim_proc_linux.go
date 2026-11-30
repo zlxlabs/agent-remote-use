@@ -3,10 +3,13 @@
 package node
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"strings"
 	"syscall"
+
+	"github.com/zlxlabs/agent-remote-use/adapter/exec"
 )
 
 // procStartTime 返回 PID 的进程启动时间（/proc/<pid>/stat 第 22 字段）。
@@ -33,7 +36,47 @@ func procStartTime(pid int) (start string, running, ok bool) {
 	return fields[19], true, true
 }
 
-// killProcessGroup 终止进程组（exec 适配器以 Setsid 启动，pgid 即主 PID）。
-func killProcessGroup(pid int) error {
-	return syscall.Kill(-pid, syscall.SIGKILL)
+func terminateOwnedProcessGroup(lp leaseProc) error {
+	if lp.BootID != "" {
+		boot, err := exec.ProcessBootID()
+		if err != nil {
+			return err
+		}
+		if lp.BootID != boot {
+			// 上一轮内核的进程不可能存活到本轮；不对本轮同号 PID 发信号。
+			return nil
+		}
+	}
+	start, running, ok := procStartTime(lp.PID)
+	if !ok {
+		return fmt.Errorf("cannot confirm ownership of pid %d", lp.PID)
+	}
+	if !running {
+		if err := syscall.Kill(-lp.PID, 0); errors.Is(err, syscall.ESRCH) {
+			return nil
+		} else if err != nil {
+			return err
+		}
+		live, err := exec.ProcessGroupHasLiveMembers(lp.PID)
+		if err != nil {
+			return err
+		}
+		if live {
+			return fmt.Errorf("cannot confirm ownership of live process group %d without leader", lp.PID)
+		}
+		return nil
+	}
+	if start != lp.StartTime {
+		return fmt.Errorf("pid %d reused (start time mismatch)", lp.PID)
+	}
+	pgid, err := syscall.Getpgid(lp.PID)
+	if err != nil {
+		return err
+	}
+	if pgid != lp.PID {
+		return fmt.Errorf("pid %d is not the recorded group leader", lp.PID)
+	}
+	return killProcessGroup(pgid)
 }
+
+func killProcessGroup(pid int) error { return exec.TerminateProcessGroup(pid) }

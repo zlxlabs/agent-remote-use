@@ -459,11 +459,25 @@ func TestReclaimCancelsUnstartedCalls(t *testing.T) {
 	if err := h.n.beginInflight(env); err != nil {
 		t.Fatal(err)
 	}
-	res := h.runReclaim("L1", nil, proto.ReclaimExpired)
-	if res.Status != proto.ReclaimOK {
-		t.Fatalf("reclaim status=%s err=%s", res.Status, res.Error)
+	go h.n.runReclaim(proto.WSMessage{LeaseID: "L1", LeaseResources: []string{"echo"}}, func(msg proto.WSMessage) error {
+		h.replies <- msg
+		return nil
+	})
+	select {
+	case <-env.ctx.Done():
+	case <-time.After(2 * time.Second):
+		t.Fatal("reclaim did not cancel the prepare context")
 	}
-	err := h.n.markStarted("d1")
+	err := h.n.markStarted(env)
+	h.n.finishInflight("d1")
+	select {
+	case res := <-h.replies:
+		if res.Status != proto.ReclaimOK {
+			t.Fatalf("reclaim status=%s err=%s", res.Status, res.Error)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("reclaim did not finish")
+	}
 	if !proto.Is(err, proto.LEASE_EXPIRED) {
 		t.Fatalf("unstarted call after reclaim want LEASE_EXPIRED got %v", err)
 	}

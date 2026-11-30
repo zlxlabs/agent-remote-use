@@ -96,14 +96,27 @@ func (n *Node) fetchInputFile(env *callEnv, fileID string) (string, error) {
 	}
 	if flight := n.fileInFlight[key]; flight != nil {
 		n.fileMu.Unlock()
-		<-flight.done
-		return flight.path, flight.err
+		select {
+		case <-env.callCtx().Done():
+			return "", callContextError(env.callCtx())
+		case <-flight.done:
+			if cause := callContextError(env.callCtx()); cause != nil {
+				return "", cause
+			}
+			if proto.Is(flight.err, callCanceledCode) {
+				return "", proto.NewError(proto.INTERNAL, "shared file fetch was canceled by another call")
+			}
+			return flight.path, flight.err
+		}
 	}
 	flight := &fileFlight{done: make(chan struct{})}
 	n.fileInFlight[key] = flight
 	n.fileMu.Unlock()
 
 	path, err := n.downloadInputFile(env, fileID)
+	if cause := callContextError(env.callCtx()); cause != nil && err != nil {
+		err = cause
+	}
 	n.fileMu.Lock()
 	if err == nil {
 		n.cacheFile(env.LeaseID, fileID, path)
@@ -117,7 +130,7 @@ func (n *Node) fetchInputFile(env *callEnv, fileID string) (string, error) {
 
 // downloadInputFile 执行单次网络下载，不持有节点文件状态锁。
 func (n *Node) downloadInputFile(env *callEnv, fileID string) (string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), n.fetchTimeout)
+	ctx, cancel := context.WithTimeout(env.callCtx(), n.fetchTimeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, n.gatewayAPI("/v1/node/files/"+url.PathEscape(fileID)), nil)
 	if err != nil {
@@ -218,10 +231,6 @@ func (n *Node) downloadInputFile(env *callEnv, fileID string) (string, error) {
 		ferr = proto.NewError(proto.FILE_HASH_MISMATCH, "fetched file hash mismatch")
 		return "", ferr
 	}
-	if resp.Header.Get("X-ARU-Executable") == "1" {
-		// Windows 没有执行位，chmod 失败不影响文件可用性
-		_ = os.Chmod(path, 0o755)
-	}
 	proto.Log(env.CallID, env.LeaseID, env.Device, "fetched file size="+fmt.Sprint(n.fileSize(path))+" sha="+got[:12])
 	return path, nil
 }
@@ -254,11 +263,7 @@ func (n *Node) uploadArtifact(env *callEnv, path string) (string, error) {
 	q.Set("lease", env.LeaseID)
 	q.Set("resource", env.Resource)
 	q.Set("name", name)
-	parent := env.ctx
-	if parent == nil {
-		parent = context.Background()
-	}
-	ctx, cancel := context.WithTimeout(parent, n.fetchTimeout)
+	ctx, cancel := context.WithTimeout(env.callCtx(), n.fetchTimeout)
 	defer cancel()
 	h := sha256.New()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, n.gatewayAPI("/v1/node/files?"+q.Encode()), io.TeeReader(f, h))
