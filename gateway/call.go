@@ -233,8 +233,8 @@ func (g *Gateway) dispatchCall(ctx context.Context, id *identity, waitResult boo
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()
 	select {
-	case <-ch:
-		return g.finishCall(id.tokenID, callID)
+	case result := <-ch:
+		return g.finishCall(id.tokenID, callID, result)
 	case <-timer.C:
 		return g.abandonCall(sess, dispatchID, id.tokenID, callID, ch)
 	case <-ctx.Done():
@@ -242,13 +242,13 @@ func (g *Gateway) dispatchCall(ctx context.Context, id *identity, waitResult boo
 	}
 }
 
-// abandonCall 放弃等待时先摘除等待者。即使 WS 持久化与放弃竞争，
-// markCallUnknown 也不覆盖已提交的终态。
+// abandonCall 先摘除等待者，再读缓冲通道。deliver 若先取得同一把锁，
+// 原始帧已在通道内；若摘除先完成，后续查询仍可读到落库的终态和原因。
 func (g *Gateway) abandonCall(sess *wsSession, dispatchID, tokenID, callID string, ch chan proto.WSMessage) (*callResponse, error) {
 	sess.unwatch(dispatchID)
 	select {
-	case <-ch:
-		return g.finishCall(tokenID, callID)
+	case result := <-ch:
+		return g.finishCall(tokenID, callID, result)
 	default:
 		return g.markCallUnknown(tokenID, callID)
 	}
@@ -259,16 +259,25 @@ func (g *Gateway) markCallUnknown(tokenID, callID string) (*callResponse, error)
 		proto.CallUnknown, proto.CallUnknown, tokenID, callID, proto.CallRunning); err != nil {
 		return nil, err
 	}
-	return g.finishCall(tokenID, callID)
+	return g.finishCall(tokenID, callID, proto.WSMessage{})
 }
 
-// finishCall 从已提交的行读取终态及正文。
-func (g *Gateway) finishCall(tokenID, callID string) (*callResponse, error) {
-	return g.projectCallResponse(g.getCall(tokenID, callID))
+// finishCall 从已提交的行读取终态。唯一不从库读取的正文是交付给
+// 正在等待的请求的大 PARTIAL；没有原始帧的查询只能看到已保存的原因。
+func (g *Gateway) finishCall(tokenID, callID string, result proto.WSMessage) (*callResponse, error) {
+	resp, err := g.projectCallResponse(g.getCall(tokenID, callID))
+	if err != nil {
+		return nil, err
+	}
+	if resp.Status == proto.PARTIAL && resp.Result == nil &&
+		result.Status == proto.PARTIAL && len(result.Result) > proto.ResultFileThreshold {
+		resp.Result = result.Result
+	}
+	return resp, nil
 }
 
-// projectCallResponse 将查询结果投影成统一的调用响应。首次响应、重复提交、
-// call result 与幂等取消均读取已提交的行；文件引用由 expandCallResult 展开。
+// projectCallResponse 将查询结果投影成统一的调用响应。重复提交、结果查询
+// 和幂等取消只能看到持久化数据；首次响应以此为基础。
 func (g *Gateway) projectCallResponse(c *callRow, err error) (*callResponse, error) {
 	if err != nil {
 		return nil, err

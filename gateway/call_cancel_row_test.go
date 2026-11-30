@@ -49,7 +49,7 @@ func TestCallCancelRowNotOverwrittenByLateResult(t *testing.T) {
 	if accepted, updated, err := h.g.persistCallResult("mac1", msg); err != nil || !accepted || updated {
 		t.Fatalf("late result accepted=%v updated=%v err=%v", accepted, updated, err)
 	}
-	resp, err := h.g.finishCall(tok.tokenID, "c_cancel")
+	resp, err := h.g.finishCall(tok.tokenID, "c_cancel", msg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -69,8 +69,8 @@ func TestCallCancelRowNotOverwrittenByLateResult(t *testing.T) {
 	assertCanceled("after abandonCall")
 }
 
-// 等待方直接投影已持久化的大 PARTIAL，不能依赖节点帧的内联副本。
-func TestFinishCallPartialLargeResultStored(t *testing.T) {
+// 首次响应只在等待路径使用原始大 PARTIAL 帧，SQLite 保留终态和原因。
+func TestFinishCallPartialLargeResultStillNotStored(t *testing.T) {
 	h := startGateway(t)
 	agent := h.createAgent(t, "mac1:echo")
 	tok, err := h.g.lookupToken(agent)
@@ -92,18 +92,19 @@ func TestFinishCallPartialLargeResultStored(t *testing.T) {
 	if accepted, updated, err := h.g.persistCallResult("mac1", msg); err != nil || !accepted || !updated {
 		t.Fatalf("partial result accepted=%v updated=%v err=%v", accepted, updated, err)
 	}
-	resp, err := h.g.finishCall(tok.tokenID, "c_partial")
+	resp, err := h.g.finishCall(tok.tokenID, "c_partial", msg)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if resp.Status != proto.PARTIAL || resp.Error != msg.Error || !bytes.Equal(resp.Result, big) {
+	const reason = "PARTIAL: result not retained; stdout_overflow"
+	if resp.Status != proto.PARTIAL || resp.Error != reason || !bytes.Equal(resp.Result, big) {
 		t.Fatalf("PARTIAL response must carry the full result, got status=%s error=%q len=%d", resp.Status, resp.Error, len(resp.Result))
 	}
 	c, err := h.g.getCall(tok.tokenID, "c_partial")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.Status != proto.PARTIAL || !c.Result.Valid || c.Result.String != string(big) {
-		t.Fatalf("PARTIAL row must store the full result, got status=%s len=%d", c.Status, len(c.Result.String))
+	if c.Status != proto.PARTIAL || c.Result.Valid || c.Err.String != reason {
+		t.Fatalf("PARTIAL row must only store status and reason, got status=%s result=%d bytes error=%q", c.Status, len(c.Result.String), c.Err.String)
 	}
 }
