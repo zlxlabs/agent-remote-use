@@ -45,7 +45,7 @@ func TestCallCancelRowNotOverwrittenByLateResult(t *testing.T) {
 
 	// 迟到的真实结果确认已有终态，不覆盖取消。
 	msg := proto.WSMessage{DispatchID: "d_cancel", Status: proto.CallSucceeded, Result: json.RawMessage(`{"late":true}`)}
-	if accepted, updated, err := h.g.persistCallResult("mac1", msg); err != nil || !accepted || updated {
+	if accepted, updated, err := h.g.persistCallResult("mac1", msg, true); err != nil || !accepted || updated {
 		t.Fatalf("late result accepted=%v updated=%v err=%v", accepted, updated, err)
 	}
 	resp, err := h.g.finishCall(tok.tokenID, "c_cancel", msg)
@@ -89,7 +89,7 @@ func TestFinishCallPartialLargeResultStillNotStored(t *testing.T) {
 	msg := proto.WSMessage{
 		DispatchID: "d_partial", Status: proto.PARTIAL, Result: json.RawMessage(big), Error: "PARTIAL: stdout_overflow",
 	}
-	if accepted, updated, err := h.g.persistCallResult("mac1", msg); err != nil || !accepted || !updated {
+	if accepted, updated, err := h.g.persistCallResult("mac1", msg, true); err != nil || !accepted || !updated {
 		t.Fatalf("partial result accepted=%v updated=%v err=%v", accepted, updated, err)
 	}
 	resp, err := h.g.finishCall(tok.tokenID, "c_partial", msg)

@@ -268,7 +268,10 @@ func (g *Gateway) readLoop(ctx context.Context, sess *wsSession) {
 			continue
 		}
 		if msg.Type == proto.WSCallResult {
-			accepted, updated, err := g.persistCallResult(sess.device, msg)
+			sess.mu.Lock()
+			hasWaiter := sess.results[msg.DispatchID] != nil
+			sess.mu.Unlock()
+			accepted, updated, err := g.persistCallResult(sess.device, msg, hasWaiter)
 			if err != nil {
 				proto.Log(msg.CallID, msg.LeaseID, sess.device, "call result persist: "+err.Error())
 				return

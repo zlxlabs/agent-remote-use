@@ -89,7 +89,7 @@ func TestNodeReportOverwritesLostWithRealResult(t *testing.T) {
 
 	report := func(msg proto.WSMessage, wantUpdated bool) {
 		t.Helper()
-		if accepted, updated, err := h.g.persistCallResult("mac1", msg); err != nil || !accepted || updated != wantUpdated {
+		if accepted, updated, err := h.g.persistCallResult("mac1", msg, false); err != nil || !accepted || updated != wantUpdated {
 			t.Fatalf("report %s accepted=%v updated=%v err=%v", msg.DispatchID, accepted, updated, err)
 		}
 	}
@@ -127,8 +127,8 @@ func TestNodeReportOverwritesLostWithRealResult(t *testing.T) {
 	}
 }
 
-// 串起真实节点与真实网关：第一次丢结果，第二次落库但丢确认，第三次
-// 重放同一 dispatch_id。中继读写原始 WebSocket 帧，不替两端生成结果或确认。
+// 串起真实节点与网关：第一次丢结果，第二次提交失败，第三次丢确认，
+// 第四次重放同一 dispatch_id。中继只读写原始 WebSocket 帧。
 func TestResultReplayAcrossLostFrameAndAck(t *testing.T) {
 	h := startGateway(t)
 	token := h.addDevice(t, "mac1")
@@ -137,7 +137,10 @@ func TestResultReplayAcrossLostFrameAndAck(t *testing.T) {
 	if _, err := h.g.db.Exec(`CREATE TABLE result_commits (dispatch_id TEXT);
 		CREATE TRIGGER count_result_commits AFTER UPDATE OF status ON calls
 		WHEN NEW.call_id = 'c_confirm' AND NEW.status = 'SUCCEEDED'
-		BEGIN INSERT INTO result_commits VALUES (NEW.dispatch_id); END;`); err != nil {
+		BEGIN INSERT INTO result_commits VALUES (NEW.dispatch_id); END;
+		CREATE TRIGGER fail_result_commit BEFORE UPDATE OF status ON calls
+		WHEN NEW.call_id = 'c_confirm' AND NEW.status = 'SUCCEEDED'
+		BEGIN SELECT RAISE(ABORT, 'injected result commit failure'); END;`); err != nil {
 		t.Fatal(err)
 	}
 
@@ -147,7 +150,7 @@ func TestResultReplayAcrossLostFrameAndAck(t *testing.T) {
 		session int32
 		frame   proto.WSMessage
 	}
-	events := make(chan event, 5)
+	events := make(chan event, 6)
 	persist := make(chan struct{})
 	var sessions atomic.Int32
 	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -186,7 +189,7 @@ func TestResultReplayAcrossLostFrameAndAck(t *testing.T) {
 					if attempt == drop {
 						return
 					}
-					if kind == "call_result" && attempt == 2 {
+					if kind == "call_result" && attempt == 3 {
 						select {
 						case <-persist:
 						case <-ctx.Done():
@@ -202,7 +205,7 @@ func TestResultReplayAcrossLostFrameAndAck(t *testing.T) {
 		downDone := make(chan struct{})
 		go func() {
 			defer close(downDone)
-			pump(upstream, peer, "call_result_ack", 2)
+			pump(upstream, peer, "call_result_ack", 3)
 		}()
 		pump(peer, upstream, "call_result", 1)
 		<-downDone
@@ -258,13 +261,19 @@ func TestResultReplayAcrossLostFrameAndAck(t *testing.T) {
 			t.Fatalf("want %d terminal writes, got %d (%v)", wantCommits, commits, err)
 		}
 	}
-	for _, attempt := range []int32{2, 3} {
+	for _, attempt := range []int32{2, 3, 4} {
 		replayed := read(attempt, "call_result")
 		if replayed.DispatchID != first.DispatchID || replayed.CallID != callID || replayed.Status != first.Status || string(replayed.Result) != result || replayed.ResultExpired {
 			t.Fatalf("replay changed the dispatch or result: %+v", replayed)
 		}
 		if attempt == 2 {
+			continue // commit failure must close the connection without an ACK
+		}
+		if attempt == 3 {
 			assertResult(proto.CallRunning, "", 0)
+			if _, err := h.g.db.Exec(`DROP TRIGGER fail_result_commit`); err != nil {
+				t.Fatal(err)
+			}
 			close(persist)
 		}
 		ack := read(attempt, "call_result_ack")
