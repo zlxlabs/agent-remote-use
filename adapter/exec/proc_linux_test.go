@@ -4,14 +4,37 @@ package exec
 
 import (
 	"context"
+	"errors"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/zlxlabs/agent-remote-use/proto"
 )
+
+func TestExecRejectsMissingPidfdBeforeStartingChild(t *testing.T) {
+	dir := t.TempDir()
+	a := New(dir)
+	a.starterFactory = func() (procStarter, error) {
+		return newLinuxProcStarter(func(int, int) (int, error) { return -1, unix.ENOSYS })
+	}
+	// The shell's first action would leave evidence if it ran. It exits
+	// normally even on a regression, so the test cannot leak a child itself.
+	marker := filepath.Join(dir, "child-started")
+	_, err := a.Invoke("exec", testParams(dir, "sh", "-c", `printf started > "$1"`, "sh", marker))
+	if _, statErr := os.Stat(marker); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("command ran without pidfd support (stat %s: %v)", marker, statErr)
+	}
+	if !proto.Is(err, proto.INTERNAL) || !strings.Contains(err.Error(), "kernel does not support pidfd_open") {
+		t.Fatalf("exec error = %v, want explicit unsupported-kernel error", err)
+	}
+}
 
 func TestPidfdGroupSignalsOnlyOwnedMembers(t *testing.T) {
 	start := func(pgid int) (*exec.Cmd, int) {

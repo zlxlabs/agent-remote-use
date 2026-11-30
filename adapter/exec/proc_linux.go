@@ -13,7 +13,29 @@ import (
 	"strings"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/zlxlabs/agent-remote-use/proto"
 )
+
+func newProcStarter() (*posixProcStarter, error) {
+	return newLinuxProcStarter(unix.PidfdOpen)
+}
+
+func newLinuxProcStarter(openPidfd func(int, int) (int, error)) (*posixProcStarter, error) {
+	// Probe before fork: killing a started leader alone cannot safely rule out
+	// children it may already have spawned when pidfd_open is unavailable.
+	fd, err := openPidfd(os.Getpid(), 0)
+	if errors.Is(err, unix.ENOSYS) {
+		return nil, proto.NewError(proto.INTERNAL, "kernel does not support pidfd_open (Linux 5.3 or newer required)")
+	}
+	if err != nil {
+		return nil, fmt.Errorf("probe pidfd_open before process start: %w", err)
+	}
+	if err := unix.Close(fd); err != nil {
+		return nil, fmt.Errorf("close pidfd_open probe: %w", err)
+	}
+	return &posixProcStarter{}, nil
+}
 
 func (p *posixProcStarter) afterStart(cmd *exec.Cmd) error {
 	// Wait has not started, so even a child that has exited still owns its PID.

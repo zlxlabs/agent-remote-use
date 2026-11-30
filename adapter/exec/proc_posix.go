@@ -65,8 +65,6 @@ type posixProcStarter struct {
 	leader *os.File
 }
 
-func newProcStarter() (*posixProcStarter, error) { return &posixProcStarter{}, nil }
-
 func (p *posixProcStarter) beforeStart(cmd *exec.Cmd) error {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	return nil
