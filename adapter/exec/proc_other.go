@@ -1,8 +1,49 @@
-//go:build !linux
+//go:build !linux && !windows
 
 package exec
 
-// procStartTime 非 Linux 平台返回 false：lease.json 不写 PID 归属
-// （Windows 靠 Job Object kill-on-close，macOS 靠回收时的适配器内存清理），
-// 回收时 terminateLeaseProcs 读不到该文件即为 no-op。
-func procStartTime(pid int) (string, bool) { return "", false }
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os/exec"
+	"syscall"
+)
+
+// TerminateProcessGroup is the legacy entry point used by ego on Unix.
+func TerminateProcessGroup(pid int) error {
+	if pid <= 0 {
+		return fmt.Errorf("invalid process group %d", pid)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), processExitTimeout)
+	defer cancel()
+	return (&posixProcStarter{pid: pid}).cleanup(ctx)
+}
+
+func (p *posixProcStarter) afterStart(cmd *exec.Cmd) error {
+	p.pid = cmd.Process.Pid
+	return nil
+}
+
+func (p *posixProcStarter) release() {}
+
+func (p *posixProcStarter) terminate(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if p.pid > 0 {
+		if err := syscall.Kill(-p.pid, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
+			return err
+		}
+	}
+	return nil
+}
+
+func (p *posixProcStarter) cleanup(ctx context.Context) error {
+	if err := p.terminate(ctx); err != nil || p.pid <= 0 {
+		return err
+	}
+	return waitProcessGroup(ctx, p.pid)
+}
+
+func (p *posixProcStarter) leaseProcJSON() string { return "" }

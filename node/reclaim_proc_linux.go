@@ -3,11 +3,10 @@
 package node
 
 import (
-	"errors"
+	"context"
 	"fmt"
 	"os"
 	"strings"
-	"syscall"
 
 	"github.com/zlxlabs/agent-remote-use/adapter/exec"
 )
@@ -36,46 +35,8 @@ func procStartTime(pid int) (start string, running, ok bool) {
 	return fields[19], true, true
 }
 
-func terminateOwnedProcessGroup(lp leaseProc) error {
-	if lp.BootID != "" {
-		boot, err := exec.ProcessBootID()
-		if err != nil {
-			return err
-		}
-		if lp.BootID != boot {
-			return fmt.Errorf("cannot confirm ownership of pid %d (boot ID mismatch)", lp.PID)
-		}
-	}
-	start, running, ok := procStartTime(lp.PID)
-	if !ok {
-		return fmt.Errorf("cannot confirm ownership of pid %d", lp.PID)
-	}
-	if !running {
-		if err := syscall.Kill(-lp.PID, 0); errors.Is(err, syscall.ESRCH) {
-			return nil
-		} else if err != nil {
-			return err
-		}
-		live, err := exec.ProcessGroupHasLiveMembers(lp.PID)
-		if err != nil {
-			return err
-		}
-		if live {
-			return fmt.Errorf("cannot confirm ownership of live process group %d without leader", lp.PID)
-		}
-		return nil
-	}
-	if start != lp.StartTime {
-		return fmt.Errorf("pid %d reused (start time mismatch)", lp.PID)
-	}
-	pgid, err := syscall.Getpgid(lp.PID)
-	if err != nil {
-		return err
-	}
-	if pgid != lp.PID {
-		return fmt.Errorf("pid %d is not the recorded group leader", lp.PID)
-	}
-	return killProcessGroup(pgid)
+func terminateOwnedProcessGroup(ctx context.Context, lp leaseProc) error {
+	return exec.TerminateRecordedProcessGroup(ctx, lp.PID, lp.StartTime, lp.BootID)
 }
 
 func killProcessGroup(pid int) error { return exec.TerminateProcessGroup(pid) }

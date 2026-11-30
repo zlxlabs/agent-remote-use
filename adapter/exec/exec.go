@@ -48,15 +48,17 @@ type leaseLifecycle struct {
 	inflight int
 	done     chan struct{}
 	err      error
-	cond     *sync.Cond
+	changed  chan struct{}
 }
+
+const processExitTimeout = 5 * time.Second
 
 type procStarter interface {
 	beforeStart(*exec.Cmd) error
 	afterStart(*exec.Cmd) error
-	terminate() error
+	terminate(context.Context) error
 	release()
-	cleanup() error
+	cleanup(context.Context) error
 	retainForLease() bool
 	signalOf(*os.ProcessState) string
 	leaseProcJSON() string
@@ -64,7 +66,7 @@ type procStarter interface {
 
 type runningProc struct {
 	leaseID string
-	cancel  context.CancelFunc
+	cancel  func(context.Context) error
 	done    chan struct{}
 }
 
@@ -87,18 +89,39 @@ func (a *Adapter) Decl() proto.AdapterDecl { return execdecl.Declaration }
 // CancelCall 终止一个在途 exec 调用的进程树（call cancel 推送）。返回是否
 // 找到并已请求终止；已结束的调用返回 false（幂等，无副作用）。
 func (a *Adapter) CancelCall(dispatchID string) bool {
+	ctx, cancel := context.WithTimeout(context.Background(), processExitTimeout)
+	defer cancel()
+	found, _ := a.cancelCall(ctx, dispatchID)
+	return found
+}
+
+// CancelCallContext shares the node's reclaim deadline and reports termination failures.
+func (a *Adapter) CancelCallContext(ctx context.Context, dispatchID string) error {
+	_, err := a.cancelCall(ctx, dispatchID)
+	return err
+}
+
+func (a *Adapter) cancelCall(ctx context.Context, dispatchID string) (bool, error) {
 	a.mu.Lock()
 	p, ok := a.running[dispatchID]
 	a.mu.Unlock()
 	if !ok {
-		return false
+		return false, nil
 	}
-	p.cancel()
-	return true
+	return true, p.cancel(ctx)
 }
 
 // CleanupSession 终止租约名下进程树并清理保留 Job；并发等同一轮 done 拿同一结果，失败保留重执行。
 func (a *Adapter) CleanupSession(leaseID, resource string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), processExitTimeout)
+	defer cancel()
+	return a.CleanupSessionContext(ctx, leaseID, resource)
+}
+
+func (a *Adapter) CleanupSessionContext(ctx context.Context, leaseID, _ string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	a.mu.Lock()
 	var targets []*runningProc
 	for _, p := range a.running {
@@ -116,25 +139,39 @@ func (a *Adapter) CleanupSession(leaseID, resource string) error {
 		}
 	}
 	a.mu.Unlock()
-	for _, p := range targets {
-		p.cancel()
-	}
 	if rec == nil {
 		return nil
 	}
 	if join != nil {
-		<-join
-		a.mu.Lock()
-		defer a.mu.Unlock()
-		return rec.err
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-join:
+			a.mu.Lock()
+			defer a.mu.Unlock()
+			return errors.Join(rec.err, ctx.Err())
+		}
 	}
 	var cleanupErr error
+	for _, p := range targets {
+		if ctx.Err() != nil {
+			break
+		}
+		cleanupErr = errors.Join(cleanupErr, p.cancel(ctx))
+	}
 	a.mu.Lock()
 	// 一轮只取一批：认领后登记已被拒绝，失败回填留给下一次显式清理。
 	processed := false
-	for {
-		for (processed || len(rec.starters) == 0) && rec.inflight > 0 {
-			rec.cond.Wait()
+	for ctx.Err() == nil {
+		if (processed || len(rec.starters) == 0) && rec.inflight > 0 {
+			changed := rec.changed
+			a.mu.Unlock()
+			select {
+			case <-changed:
+			case <-ctx.Done():
+			}
+			a.mu.Lock()
+			continue
 		}
 		if processed || len(rec.starters) == 0 {
 			break
@@ -143,15 +180,21 @@ func (a *Adapter) CleanupSession(leaseID, resource string) error {
 		batch := rec.starters
 		rec.starters = nil
 		a.mu.Unlock()
+		var batchErr error
 		for _, starter := range batch {
-			cleanupErr = errors.Join(cleanupErr, starter.cleanup())
+			if ctx.Err() != nil {
+				batchErr = errors.Join(batchErr, ctx.Err())
+				break
+			}
+			batchErr = errors.Join(batchErr, starter.cleanup(ctx))
 		}
+		cleanupErr = errors.Join(cleanupErr, batchErr)
 		a.mu.Lock()
-		if cleanupErr != nil {
+		if batchErr != nil {
 			rec.starters = append(batch, rec.starters...) // 失败保留，下一次显式清理重执行
 		}
 	}
-	result := errors.Join(rec.err, cleanupErr) // 并入迟到拒绝路径的错误；覆盖会把迟到终止失败静默成成功
+	result := errors.Join(rec.err, cleanupErr, ctx.Err()) // 迟到登记失败也必须上报
 	rec.err, rec.state = result, lifecycleDone
 	close(rec.done)
 	if result == nil {
@@ -167,7 +210,7 @@ func (a *Adapter) beginLeaseRun(leaseID string) {
 	defer a.mu.Unlock()
 	rec := a.leaseLifecycles[leaseID]
 	if rec == nil {
-		rec = &leaseLifecycle{cond: sync.NewCond(&a.mu)}
+		rec = &leaseLifecycle{changed: make(chan struct{})}
 		a.leaseLifecycles[leaseID] = rec
 	}
 	rec.inflight++
@@ -176,9 +219,13 @@ func (a *Adapter) beginLeaseRun(leaseID string) {
 func (a *Adapter) endLeaseRun(leaseID string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	rec := a.leaseLifecycles[leaseID]
+	a.leaseLifecycles[leaseID].endStart()
+}
+
+func (rec *leaseLifecycle) endStart() {
 	rec.inflight--
-	rec.cond.Broadcast()
+	close(rec.changed)
+	rec.changed = make(chan struct{})
 }
 
 func (a *Adapter) Invoke(tool string, params []byte) ([]byte, error) {
@@ -321,10 +368,27 @@ func (a *Adapter) run(parent context.Context, p *execdecl.Internal, timeout time
 
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
-	terminate := sync.OnceFunc(func() { _ = starter.terminate() })
-	rp := &runningProc{leaseID: p.LeaseID, cancel: func() {
+	var once sync.Once
+	terminated := make(chan struct{})
+	var terminationErr error
+	terminate := func(ctx context.Context) error {
+		start := false
+		once.Do(func() { start = true })
+		if start {
+			terminationErr = starter.terminate(ctx)
+			close(terminated)
+			return terminationErr
+		}
+		select {
+		case <-terminated:
+			return terminationErr
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	rp := &runningProc{leaseID: p.LeaseID, cancel: func(ctx context.Context) error {
 		cancel()
-		terminate()
+		return terminate(ctx)
 	}, done: make(chan struct{})}
 
 	a.beginLeaseRun(p.LeaseID)
@@ -369,7 +433,9 @@ func (a *Adapter) run(parent context.Context, p *execdecl.Internal, timeout time
 	if publishErr != nil || rec.state != lifecycleOpen {
 		a.mu.Unlock()
 		closeReadEnds()
-		cleanupErr := starter.cleanup()
+		cleanupCtx, stop := context.WithTimeout(context.Background(), processExitTimeout)
+		cleanupErr := starter.cleanup(cleanupCtx)
+		stop()
 		if cleanupErr == nil {
 			_ = cmd.Wait()
 		}
@@ -395,8 +461,7 @@ func (a *Adapter) run(parent context.Context, p *execdecl.Internal, timeout time
 		rec.starters = append(rec.starters, starter)
 	}
 	a.running[p.DispatchID] = rp
-	rec.inflight--
-	rec.cond.Broadcast()
+	rec.endStart()
 	a.mu.Unlock()
 
 	var copiers sync.WaitGroup
@@ -428,8 +493,11 @@ func (a *Adapter) run(parent context.Context, p *execdecl.Internal, timeout time
 	case <-ctx.Done():
 		canceled = true
 	}
+	var terminateErr error
 	if !waitDone {
-		terminate()
+		terminationCtx, stop := invocationTerminationContext(ctx)
+		terminateErr = terminate(terminationCtx)
+		stop()
 		select {
 		case <-waitCh:
 			waitDone = true
@@ -471,6 +539,9 @@ func (a *Adapter) run(parent context.Context, p *execdecl.Internal, timeout time
 		close(rp.done)
 	}()
 
+	if terminateErr != nil {
+		return nil, proto.NewError(proto.INTERNAL, "exec process termination: "+terminateErr.Error())
+	}
 	if !waitDone {
 		// 终止后 10 秒仍未等到进程退出：无法给出可信结果，如实失败。
 		return nil, proto.NewError(proto.INTERNAL, "exec process did not exit after termination")
@@ -502,6 +573,16 @@ func (a *Adapter) run(parent context.Context, p *execdecl.Internal, timeout time
 		return nil, err
 	}
 	return b, nil
+}
+
+// Reclaim cancels the upstream context before it calls CancelCallContext. Both
+// paths can win termination ownership, so the invocation must use the same
+// deadline when reclaim is the cancellation cause.
+func invocationTerminationContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	if cause, ok := context.Cause(ctx).(interface{ ReclaimContext() context.Context }); ok {
+		return context.WithCancel(cause.ReclaimContext())
+	}
+	return context.WithTimeout(context.Background(), processExitTimeout)
 }
 
 // mergedEnv 基于当前进程环境叠加调用方 env：同名键替换为传入值，其余保留。

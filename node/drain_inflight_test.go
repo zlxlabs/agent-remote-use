@@ -1,6 +1,7 @@
 package node
 
 import (
+	"context"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -60,7 +61,9 @@ func TestAbortGraceAtDeadlineWithUnfinishedPrepare(t *testing.T) {
 		grace := h.n.abortGrace()
 		time.AfterFunc(grace, func() { close(first.done) })
 		start := time.Now()
-		if _, ok := h.n.abortPending("L1", []*inflightCall{first, second}); ok {
+		ctx, cancel := context.WithTimeout(context.Background(), grace)
+		defer cancel()
+		if _, err := h.n.abortPending(ctx, "L1", []*inflightCall{first, second}); err == nil {
 			t.Fatal("unfinished prepare must prevent reclaim")
 		}
 		if elapsed := time.Since(start); elapsed != grace {
