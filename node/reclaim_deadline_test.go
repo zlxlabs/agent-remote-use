@@ -116,6 +116,16 @@ func TestReclaimDeadlineIncludesCancelAndExecCleanup(t *testing.T) {
 }
 
 func TestClearRefusesTimedOutCleanupUntilWorkerDrains(t *testing.T) {
+	testOverlappingReclaim(t, proto.ReclaimRelease, true)
+}
+
+func TestReclaimAndClearRefuseActiveCleanup(t *testing.T) {
+	t.Run("reclaim owner", func(t *testing.T) { testOverlappingReclaim(t, proto.ReclaimRelease, false) })
+	t.Run("clear owner", func(t *testing.T) { testOverlappingReclaim(t, "clear", false) })
+}
+
+func testOverlappingReclaim(t *testing.T, firstOp string, expire bool) {
+	t.Helper()
 	h := newNodeHarness(t, t.TempDir())
 	h.n.inv["other"] = &fakeUpstream{}
 	var healthCalls atomic.Int32
@@ -149,7 +159,15 @@ func TestClearRefusesTimedOutCleanupUntilWorkerDrains(t *testing.T) {
 	}
 	defer peer.CloseNow()
 
+	type result struct{ id, op, resource, failure string }
+	const busyText = "BUSY: previous reclaim operation is still running for echo"
+	original := result{"rcl_original", firstOp, "echo", ""}
+	if expire {
+		original.failure = "reclaim deadline: context deadline exceeded"
+	}
+	var expected []result
 	synctest.Test(t, func(t *testing.T) {
+		started := time.Now()
 		entered, release := make(chan struct{}), make(chan struct{})
 		drain := sync.OnceFunc(func() { close(release) })
 		defer drain()
@@ -161,26 +179,35 @@ func TestClearRefusesTimedOutCleanupUntilWorkerDrains(t *testing.T) {
 			return nil
 		}
 		write := func(msg proto.WSMessage) error { return writeWS(conn, msg) }
+		// Use the resource shape of a full reclaim, including on replay.
 		reclaim := proto.WSMessage{
 			Type: proto.WSReclaim, Reason: proto.ReclaimRelease, LeaseID: "L1",
+			LeaseResources: []string{"echo"}, ReclaimID: "rcl_original",
+		}
+		clear := proto.WSMessage{
+			Type: proto.WSReclaimClear, Op: "clear", LeaseID: "L1",
 			Resources: []string{"echo"}, ReclaimID: "rcl_original",
 		}
 		reclaimed := make(chan struct{})
-		go func() {
+		go func(firstReclaim, firstClear proto.WSMessage) {
 			defer close(reclaimed)
-			h.n.runReclaim(reclaim, write)
-		}()
+			if firstOp == "clear" {
+				h.n.runClear(firstClear, write)
+			} else {
+				h.n.runReclaim(firstReclaim, write)
+			}
+		}(reclaim, clear)
 		select {
 		case <-entered:
 		case <-reclaimed:
-			t.Fatal("reclaim did not enter first cleanup")
+			t.Fatal("first round did not enter cleanup")
 		}
-		<-reclaimed
+		if expire {
+			<-reclaimed
+			expected = append(expected, original)
+		}
 
-		clear := proto.WSMessage{
-			Type: proto.WSReclaimClear, Op: "clear", LeaseID: "L1",
-			Resources: []string{"echo"}, ReclaimID: "rcl_busy",
-		}
+		clear.ReclaimID = "rcl_busy"
 		h.n.runClear(clear, write)
 		reclaim.ReclaimID = "rcl_replayed"
 		h.n.runReclaim(reclaim, write)
@@ -189,24 +216,40 @@ func TestClearRefusesTimedOutCleanupUntilWorkerDrains(t *testing.T) {
 			t.Errorf("work while old cleanup blocked: cleanup calls=%d, health calls=%d; want 1, 0", got, healthCalls.Load())
 		}
 		h.n.runClear(proto.WSMessage{Op: proto.ReclaimRevalidate, Resources: []string{"other"}, ReclaimID: "rcl_other"}, write)
+		expected = append(expected,
+			result{"rcl_busy", "clear", "echo", busyText},
+			result{"rcl_replayed", proto.ReclaimRelease, "echo", busyText},
+			result{"rcl_probe", proto.ReclaimRevalidate, "echo", busyText},
+			result{"rcl_other", proto.ReclaimRevalidate, "other", ""},
+		)
+		if !expire {
+			select {
+			case <-reclaimed:
+				t.Fatal("first round replied before releasing the cleanup callback")
+			default:
+			}
+			if elapsed := time.Since(started); elapsed != 0 {
+				t.Fatalf("overlap advanced virtual time by %s, want immediate replies before deadline", elapsed)
+			}
+		}
 
 		drain()
-		synctest.Wait() // Worker has returned and can no longer touch the resource.
+		<-reclaimed
+		synctest.Wait() // A timed-out worker has also returned, not just its caller.
+		wantHealth := int32(2)
+		if !expire {
+			expected = append(expected, original)
+			wantHealth++ // The first round reached health after cleanup was released.
+		}
 		clear.ReclaimID = "rcl_drained"
 		h.n.runClear(clear, write)
-		if got := len(h.up.cleanupCalls()); got != 2 || healthCalls.Load() != 2 {
-			t.Errorf("work after drain: cleanup calls=%d, health calls=%d; want 2, 2", got, healthCalls.Load())
+		expected = append(expected, result{"rcl_drained", "clear", "echo", ""})
+		if got := len(h.up.cleanupCalls()); got != 2 || healthCalls.Load() != wantHealth {
+			t.Errorf("work after drain: cleanup calls=%d, health calls=%d; want 2, %d", got, healthCalls.Load(), wantHealth)
 		}
 	})
 
-	for _, want := range []struct{ id, op, resource, failure string }{
-		{"rcl_original", proto.ReclaimRelease, "echo", "reclaim deadline: context deadline exceeded"},
-		{"rcl_busy", "clear", "echo", "BUSY: previous reclaim operation is still running for echo"},
-		{"rcl_replayed", proto.ReclaimRelease, "echo", "BUSY: previous reclaim operation is still running for echo"},
-		{"rcl_probe", proto.ReclaimRevalidate, "echo", "BUSY: previous reclaim operation is still running for echo"},
-		{"rcl_other", proto.ReclaimRevalidate, "other", ""},
-		{"rcl_drained", "clear", "echo", ""},
-	} {
+	for _, want := range expected {
 		var got proto.WSMessage
 		if err := readWS(ctx, peer, &got); err != nil {
 			t.Fatalf("read %s producer frame: %v", want.id, err)

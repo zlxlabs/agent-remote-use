@@ -258,6 +258,15 @@ func (n *Node) runReclaim(msg proto.WSMessage, reply func(proto.WSMessage) error
 	defer cancel()
 	leaseID := msg.LeaseID
 	partial := len(msg.Resources) > 0
+	reclaimResources := msg.Resources
+	if !partial {
+		reclaimResources = msg.LeaseResources
+	}
+	msg.Op = msg.Reason
+	if err := n.beginReclaim(reclaimResources); err != nil {
+		n.replyReclaim("reclaim", n.busyReclaimResult(msg, reclaimResources, err), reply)
+		return
+	}
 
 	n.opsMu.Lock()
 	n.reclaiming[leaseID] = true
@@ -300,10 +309,6 @@ func (n *Node) runReclaim(msg proto.WSMessage, reply func(proto.WSMessage) error
 		pending = append(pending, ic)
 	}
 	n.opsMu.Unlock()
-	reclaimResources := msg.Resources
-	if !partial {
-		reclaimResources = msg.LeaseResources
-	}
 	status := proto.ReclaimOK
 	errMsg := ""
 	acc := newVerdictAcc(reclaimResources)
@@ -326,19 +331,13 @@ func (n *Node) runReclaim(msg proto.WSMessage, reply func(proto.WSMessage) error
 		}
 	}
 	reason := reclaimCancelCause{error: proto.NewError(proto.LEASE_EXPIRED, "lease is being reclaimed"), ctx: ctx}
-	// A reconnect can resend a reclaim whose original result never arrived.
-	if err := n.reclaimBusy(reclaimResources); err != nil {
-		status, errMsg = proto.ReclaimQuarantine, err.Error()
-		acc.failAll(proto.ReclaimStepAdapterCleanup, errMsg)
-	} else {
-		for _, ic := range pending {
-			if c := n.cancelInflight(ic, reason); c != nil {
-				if err := n.reclaimCancelCall(ctx, c, ic.dispatchID, ic.resource); err != nil {
-					status, errMsg = proto.ReclaimQuarantine, "cancel during reclaim: "+err.Error()
-					acc.failAll(proto.ReclaimStepAdapterCleanup, errMsg)
-					recordRunningCalls(pending)
-					break
-				}
+	for _, ic := range pending {
+		if c := n.cancelInflight(ic, reason); c != nil {
+			if err := n.reclaimCancelCall(ctx, c, ic.dispatchID, ic.resource); err != nil {
+				status, errMsg = proto.ReclaimQuarantine, "cancel during reclaim: "+err.Error()
+				acc.failAll(proto.ReclaimStepAdapterCleanup, errMsg)
+				recordRunningCalls(pending)
+				break
 			}
 		}
 	}
@@ -485,35 +484,18 @@ func (n *Node) runReclaim(msg proto.WSMessage, reply func(proto.WSMessage) error
 	delete(n.reclaiming, leaseID)
 	n.opsMu.Unlock()
 
-	n.enforceAdapterStartFailures(acc)
-	verdicts := acc.stamp(n.nextReadinessSeq())
-	n.rememberResourceVerdicts(verdicts)
-	res := proto.WSMessage{
-		Type:              proto.WSReclaimResult,
-		Op:                msg.Reason,
-		LeaseID:           leaseID,
-		Device:            n.cfg.Device,
-		BootID:            n.bootID,
-		Resources:         msg.Resources,
-		FailedResources:   failedFromVerdicts(verdicts),
-		ResourceVerdicts:  verdicts,
-		ReclaimStuckCalls: stuckCalls,
-		DispatchID:        abortedDispatchID,
-		ReclaimID:         msg.ReclaimID,
-		Status:            status,
-		Error:             errMsg,
-	}
+	res := n.reclaimResult(msg, acc, status, errMsg)
+	res.ReclaimStuckCalls = stuckCalls
+	res.DispatchID = abortedDispatchID
 	// 中止分支的调用真实以 FAILED 结束（close_session 使上游返回错误），
 	// 走专用字段上报，不占用 Status（那是回收结果）。
 	if len(abortedDispatchIDs) > 0 {
 		res.AbortedResult = &proto.AbortedResult{DispatchIDs: abortedDispatchIDs, Status: proto.CallFailed}
 	}
-	proto.Log("-", leaseID, n.cfg.Device, "reclaim done status="+status+" "+errMsg)
-	if err := reply(res); err != nil {
-		proto.Log("-", leaseID, n.cfg.Device, "reclaim_result write: "+err.Error())
-	}
+	n.endReclaim(reclaimResources)
+	n.replyReclaim("reclaim", res, reply)
 	var healResources []string
-	for _, verdict := range verdicts {
+	for _, verdict := range res.ResourceVerdicts {
 		if verdict.FailedStep == proto.ReclaimStepInflight {
 			healResources = append(healResources, verdict.Resource)
 		}
@@ -530,18 +512,37 @@ func (n *Node) runReclaim(msg proto.WSMessage, reply func(proto.WSMessage) error
 // 仍持有活跃资源（部分归还），绝不删目录、不终止租约进程。补完顺序与
 // runReclaim 尾段一致：适配器清理已在上面跑完，再终止归属进程、删目录。
 func (n *Node) runClear(msg proto.WSMessage, reply func(proto.WSMessage) error) {
-	res := n.clearResult(msg)
-	proto.Log("-", msg.LeaseID, n.cfg.Device, msg.Op+" done status="+res.Status+" "+res.Error)
+	n.replyReclaim(msg.Op, n.clearResult(msg), reply)
+}
+
+func (n *Node) replyReclaim(operation string, res proto.WSMessage, reply func(proto.WSMessage) error) {
+	proto.Log("-", res.LeaseID, n.cfg.Device, operation+" done status="+res.Status+" "+res.Error)
 	if err := reply(res); err != nil {
-		proto.Log("-", msg.LeaseID, n.cfg.Device, "reclaim_result write: "+err.Error())
+		proto.Log("-", res.LeaseID, n.cfg.Device, "reclaim_result write: "+err.Error())
 	}
 }
 
 func (n *Node) clearResult(msg proto.WSMessage) proto.WSMessage {
 	ctx, cancel := n.reclaimDeadline(time.Now())
 	defer cancel()
+	// Process and directory steps are shared by the entire clear batch.
+	// Claim it before doing any work, including lease-less revalidation.
+	if err := n.beginReclaim(msg.Resources); err != nil {
+		return n.busyReclaimResult(msg, msg.Resources, err)
+	}
+	defer n.endReclaim(msg.Resources)
 	acc := newVerdictAcc(msg.Resources)
 	status, errMsg := n.clearSteps(ctx, msg, acc)
+	return n.reclaimResult(msg, acc, status, errMsg)
+}
+
+func (n *Node) busyReclaimResult(msg proto.WSMessage, resources []string, err error) proto.WSMessage {
+	acc := newVerdictAcc(resources)
+	acc.failAll(proto.ReclaimStepAdapterCleanup, err.Error())
+	return n.reclaimResult(msg, acc, proto.ReclaimQuarantine, err.Error())
+}
+
+func (n *Node) reclaimResult(msg proto.WSMessage, acc *verdictAcc, status, errMsg string) proto.WSMessage {
 	n.enforceAdapterStartFailures(acc)
 	verdicts := acc.stamp(n.nextReadinessSeq())
 	n.rememberResourceVerdicts(verdicts)
@@ -561,12 +562,6 @@ func (n *Node) clearResult(msg proto.WSMessage) proto.WSMessage {
 }
 
 func (n *Node) clearSteps(ctx context.Context, msg proto.WSMessage, acc *verdictAcc) (status, errMsg string) {
-	// The final process/directory steps are shared by the whole clear batch.
-	// Reject before touching any of it, even for lease-less revalidation.
-	if err := n.reclaimBusy(msg.Resources); err != nil {
-		acc.failAll(proto.ReclaimStepAdapterCleanup, err.Error())
-		return proto.ReclaimQuarantine, err.Error()
-	}
 	status = proto.ReclaimOK
 	for _, r := range msg.Resources {
 		if msg.LeaseID != "" {
