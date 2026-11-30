@@ -7,10 +7,12 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/zlxlabs/agent-remote-use/proto"
@@ -73,11 +75,13 @@ func TestEvidenceUnpackChecksManifest(t *testing.T) {
 			if err := os.MkdirAll(filepath.Dir(memberPath), 0o700); err != nil {
 				t.Fatal(err)
 			}
-			if err := os.WriteFile(memberPath, oldContent, 0o600); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(manifestPath, oldManifest, 0o600); err != nil {
-				t.Fatal(err)
+			if tc.want != "" {
+				if err := os.WriteFile(memberPath, oldContent, 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(manifestPath, oldManifest, 0o600); err != nil {
+					t.Fatal(err)
+				}
 			}
 			err := op.Run(&Env{Gateway: srv.URL, Token: "t", Stdout: io.Discard, Stderr: io.Discard}, map[string]string{"lease": "L1", "out": outDir})
 			if tc.want == "" {
@@ -105,6 +109,58 @@ func TestEvidenceUnpackChecksManifest(t *testing.T) {
 			entries, err := os.ReadDir(outDir)
 			if err != nil || len(entries) != 2 || entries[0].Name() != "evidence.json" || entries[1].Name() != "files" {
 				t.Fatalf("unexpected output entries: %v (%v)", entries, err)
+			}
+		})
+	}
+}
+
+func TestEvidenceUnpackRejectsExistingMembers(t *testing.T) {
+	const artifact = "files/f_1/a.txt"
+	content := []byte("new evidence artifact")
+	sum := sha256.Sum256(content)
+	rec := map[string]any{"files": []map[string]any{{"file_id": "f_1", "name": "a.txt", "sha256": hex.EncodeToString(sum[:]), "size": len(content)}}}
+	body := evidenceTarBytes(t, rec, map[string][]byte{artifact: content})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write(body)
+	}))
+	defer srv.Close()
+	op := mustOp(t, "evidence")
+	for _, tc := range []struct {
+		name, conflict string
+		mode           os.FileMode
+	}{
+		{"manifest file", "evidence.json", 0},
+		{"artifact file", artifact, 0},
+		{"artifact directory", artifact, os.ModeDir},
+		{"artifact dangling symlink", artifact, os.ModeSymlink},
+		{"parent file", "files/f_1", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out := t.TempDir()
+			t.Chdir(out)
+			target := filepath.FromSlash(tc.conflict)
+			if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			var err error
+			switch tc.mode {
+			case os.ModeDir:
+				err = os.Mkdir(target, 0o700)
+			case os.ModeSymlink:
+				err = os.Symlink("missing.txt", target)
+			default:
+				err = os.WriteFile(target, []byte("old evidence bytes"), 0o600)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			before := evidenceOutputSnapshot(t, out)
+			err = op.Run(&Env{Gateway: srv.URL, Token: "t", Stdout: io.Discard, Stderr: io.Discard}, map[string]string{"lease": "L1", "out": "."})
+			if !proto.Is(err, proto.BAD_REQUEST) || !strings.Contains(err.Error(), tc.conflict) {
+				t.Errorf("err=%v, want BAD_REQUEST identifying %s", err, tc.conflict)
+			}
+			if after := evidenceOutputSnapshot(t, out); !maps.Equal(after, before) {
+				t.Errorf("output changed: before=%q after=%q", before, after)
 			}
 		})
 	}
