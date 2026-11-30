@@ -74,60 +74,54 @@ func failedFromVerdicts(vs []proto.ResourceVerdict) []string {
 	return out
 }
 
-// inspectHealth 把设备探活与逐资源 Health 分成两层：设备级原因（锁屏、
-// 权限缺失、禁用）停在 draining；资源级 Health 失败只让该资源未就绪。
+// inspectHealth 只为依赖桌面会话的资源探查设备状态。整批 draining 会阻止
+// 网关恢复任何资源；混合批次改用 unready 列出受阻资源，保留健康的无头资源。
 func (n *Node) inspectHealth(resources []string) (status, reason string, unready []string) {
-	r := n.evaluate()
-	if r.DesktopOnly {
-		var failed []string
-		desktopFailed := false
-		for _, resource := range resources {
-			if lease.DesktopOnlyAllows(resource) && lease.IsBrowser(resource) {
-				continue
+	var device StatusSnap
+	probed, hasHeadless, draining := false, false, false
+	for _, resource := range resources {
+		headless := lease.IsHeadlessCapable(resource)
+		if headless {
+			hasHeadless = true
+		} else {
+			if !probed {
+				device = n.evaluate()
+				probed = true
 			}
-			if resource == lease.ResourceDesktop {
-				failed = append(failed, resource)
-				desktopFailed = true
-				continue
-			}
-			if err := n.resourceHealth(resource); err != nil {
-				failed = append(failed, resource)
-			}
-		}
-		if len(failed) > 0 {
-			if r.Status == proto.DevicePermissionMissing && desktopFailed {
-				return proto.ReclaimDraining, "health check: " + r.Reason, nil
-			}
-			return proto.ReclaimOK, "health check: " + r.Reason, failed
-		}
-		return proto.ReclaimOK, "", nil
-	}
-	switch r.Status {
-	case proto.DeviceOnline, "":
-		var failed []string
-		errMsg := ""
-		for _, resource := range resources {
-			if resource == lease.ResourceDesktop {
-				continue
-			}
-			if err := n.resourceHealth(resource); err != nil {
-				failed = append(failed, resource)
-				if pe, ok := err.(*proto.Error); ok && pe.Message != "" {
-					errMsg = pe.Message
-				} else {
-					errMsg = err.Error()
+			switch {
+			case !device.DesktopOnly && (device.Status == proto.DeviceOnline || device.Status == ""):
+				if resource == lease.ResourceDesktop {
+					continue // 设备探活已经检查过 agent-desktop。
 				}
+			case device.DesktopOnly && lease.IsBrowser(resource):
+				continue
+			case device.DesktopOnly && resource != lease.ResourceDesktop:
+				// 其他资源仍检查各自的 Health。
+			default:
+				draining = device.Status != proto.DeviceToolUnavailable
+				unready = append(unready, resource)
+				reason = device.Reason
+				continue
 			}
 		}
-		if len(failed) > 0 {
-			return proto.ReclaimOK, "health check: " + errMsg, failed
+		if err := n.resourceHealth(resource); err != nil {
+			unready = append(unready, resource)
+			if !headless && device.DesktopOnly {
+				reason = device.Reason
+			} else if pe, ok := err.(*proto.Error); ok && pe.Message != "" {
+				reason = pe.Message
+			} else {
+				reason = err.Error()
+			}
 		}
-		return proto.ReclaimOK, "", nil
-	case proto.DeviceToolUnavailable:
-		return proto.ReclaimOK, "health check: " + r.Reason, append([]string{}, resources...)
-	default:
-		return proto.ReclaimDraining, "health check: " + r.Reason, nil
 	}
+	if draining && !hasHeadless {
+		return proto.ReclaimDraining, "health check: " + device.Reason, nil
+	}
+	if len(unready) > 0 {
+		return proto.ReclaimOK, "health check: " + reason, unready
+	}
+	return proto.ReclaimOK, "", nil
 }
 
 func (n *Node) healthCheck(resources []string) (string, string, []string) {
