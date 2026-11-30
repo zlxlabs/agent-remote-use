@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"time"
+
+	"github.com/zlxlabs/agent-remote-use/proto"
 )
 
 // Both cutoffs are anchored at entry: drain is when abort is allowed to start,
@@ -25,21 +27,47 @@ func drainInflightUntil(ctx context.Context, pending []*inflightCall) bool {
 
 // Some adapters still have synchronous callbacks without context support, and
 // filesystem calls cannot always be interrupted. Bound the node's wait even
-// for those operations. Never launch a later step on deadline expiry.
-func reclaimStep(ctx context.Context, operation func() error) error {
+// for those operations. Before returning a deadline error, publish any worker
+// that can still touch the resource so a later clear cannot race it.
+func (n *Node) reclaimStep(ctx context.Context, resources []string, operation func() error) error {
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("reclaim deadline: %w", err)
 	}
 	done := make(chan error, 1)
 	go func() {
-		if ctx.Err() != nil {
-			done <- ctx.Err()
-			return
+		err := ctx.Err()
+		if err == nil {
+			err = operation()
 		}
-		done <- operation()
+		n.opsMu.Lock()
+		for _, r := range resources {
+			delete(n.reclaimStragglers[r], done)
+			if len(n.reclaimStragglers[r]) == 0 {
+				delete(n.reclaimStragglers, r)
+			}
+		}
+		done <- err
+		n.opsMu.Unlock()
 	}()
 	select {
 	case <-ctx.Done():
+		// Share the lock with completion: either it has already published
+		// the result, or it will see and remove this registration.
+		n.opsMu.Lock()
+		select {
+		case <-done:
+		default:
+			if n.reclaimStragglers == nil {
+				n.reclaimStragglers = make(map[string]map[<-chan error]struct{})
+			}
+			for _, r := range resources {
+				if n.reclaimStragglers[r] == nil {
+					n.reclaimStragglers[r] = make(map[<-chan error]struct{})
+				}
+				n.reclaimStragglers[r][done] = struct{}{}
+			}
+		}
+		n.opsMu.Unlock()
 	case err := <-done:
 		if ctx.Err() == nil {
 			return err
@@ -48,12 +76,23 @@ func reclaimStep(ctx context.Context, operation func() error) error {
 	return fmt.Errorf("reclaim deadline: %w", ctx.Err())
 }
 
+func (n *Node) reclaimBusy(resources []string) error {
+	n.opsMu.Lock()
+	defer n.opsMu.Unlock()
+	for _, r := range resources {
+		if len(n.reclaimStragglers[r]) != 0 {
+			return proto.NewError(proto.BUSY, "previous reclaim operation is still running for "+r)
+		}
+	}
+	return nil
+}
+
 type contextSessionCleaner interface {
 	CleanupSessionContext(context.Context, string, string) error
 }
 
-func reclaimCleanup(ctx context.Context, cleaner SessionCleaner, leaseID, resource string) error {
-	return reclaimStep(ctx, func() error {
+func (n *Node) reclaimCleanup(ctx context.Context, cleaner SessionCleaner, leaseID, resource string) error {
+	return n.reclaimStep(ctx, []string{resource}, func() error {
 		if c, ok := cleaner.(contextSessionCleaner); ok {
 			return c.CleanupSessionContext(ctx, leaseID, resource)
 		}
@@ -76,8 +115,8 @@ type contextCallCanceler interface {
 	CancelCallContext(context.Context, string) error
 }
 
-func reclaimCancelCall(ctx context.Context, c callCanceler, dispatchID string) error {
-	return reclaimStep(ctx, func() error {
+func (n *Node) reclaimCancelCall(ctx context.Context, c callCanceler, dispatchID, resource string) error {
+	return n.reclaimStep(ctx, []string{resource}, func() error {
 		if canceler, ok := c.(contextCallCanceler); ok {
 			return canceler.CancelCallContext(ctx, dispatchID)
 		}
@@ -91,7 +130,7 @@ func (n *Node) reclaimHealth(ctx context.Context, resources []string) (status, r
 	// on timeout, when the worker might still be inside a health callback.
 	var s, r string
 	var f []string
-	if err := reclaimStep(ctx, func() error {
+	if err := n.reclaimStep(ctx, resources, func() error {
 		s, r, f = n.healthCheck(resources)
 		return nil
 	}); err != nil {
