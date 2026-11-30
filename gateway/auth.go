@@ -270,9 +270,7 @@ func (g *Gateway) nodeTokenCurrent(tokenID, device string) (bool, error) {
 }
 
 func (g *Gateway) hasResourceGrant(tokenID, device, resource string) (bool, error) {
-	var allowed bool
-	err := g.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM token_resources WHERE token_id = ? AND device = ? AND resource = ?)`, tokenID, device, resource).Scan(&allowed)
-	return allowed, err
+	return resourceGrantExists(g.db, tokenID, device, resource)
 }
 
 func (g *Gateway) listTokens() ([]map[string]any, error) {

@@ -205,6 +205,12 @@ func TestCallIdentitySurvivesRestartAndDeclarationChange(t *testing.T) {
 	if !bytes.Equal(bytes.TrimSpace(execRaw), bytes.TrimSpace(gotExec)) || !bytes.Equal(bytes.TrimSpace(egoRaw), bytes.TrimSpace(gotEgo)) {
 		t.Fatalf("replay after restart diverged: exec %s vs %s, ego %s vs %s", execRaw, gotExec, egoRaw, gotEgo)
 	}
+	// #344-2：保留租约号和请求身份，只换成非空的错误 secret，进入已有
+	// call_id 的重放分支；裸租约号只会测到该分支之前的格式检查。
+	denied := h2.do(t, agent, "POST", "/v1/calls", callBody("c_exec", leaseRawID(lo.LeaseID)+".wrong-secret", "exec", "exec", execParams), http.StatusUnauthorized)
+	if code := errCode(t, denied); code != proto.UNAUTHORIZED {
+		t.Fatalf("replay with wrong lease secret code=%s, want UNAUTHORIZED", code)
+	}
 	for _, v := range []struct{ callID, resource, tool, params string }{
 		{"c_exec", "exec", "exec", `{"argv":["tool","--flag"],"secrets":{"TOKEN":"sekret-exec-other"}}`},
 		{"c_ego", "browser:ego:work", "run_script", `{"script":"print('sekret-ego-other')"}`},

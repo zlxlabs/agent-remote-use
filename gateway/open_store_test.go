@@ -74,6 +74,7 @@ func seedCLIRecoverableState(t *testing.T, dataDir string) (string, cliGatewaySt
 	if err != nil {
 		t.Fatal(err)
 	}
+	agentRecord.resources = []resourceGrant{{device: "cli-device", resource: "echo"}}
 	if err := g.insertToken(agentRecord); err != nil {
 		t.Fatal(err)
 	}
