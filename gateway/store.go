@@ -677,30 +677,15 @@ func (g *Gateway) cancelRunningCall(tokenID, callID string) (bool, error) {
 	return n > 0, nil
 }
 
-// updateCallByDispatch 按 dispatch_id 把「结果未落库」的调用更新为真实结果
-// 或 LOST：RESULT_UNKNOWN（网关放弃等待）与 RUNNING（wait=false 异步发起，
-// MCP device_exec）都视为未落。返回是否更新；无行或其他终态时不覆盖。
-// 用于节点断连重连后上报的结果：RESULT_UNKNOWN 不是终态，节点上报后变成
-// 真实结果。expired=true（节点缓存已过期的上报）只把未落库的行定为 LOST；
-// 新鲜上报还允许把 LOST 改回真实结果——节点重启时网关先批量定 LOST，
-// 节点随后上报的缓存真实结果写不进去会把它永久埋成 LOST（设计：重连上报
-// 后恢复真实结果）。
-func (g *Gateway) updateCallByDispatch(dispatchID, status, result, errText string, expired bool) (bool, error) {
+// updateCallByDispatch 记录回收中止带来的真实终态；只恢复未落库的调用
+// 或节点重启时推断的 LOST，不覆盖已持久化的 call_result 终态。
+func (g *Gateway) updateCallByDispatch(dispatchID, status string) (bool, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	var res sql.Result
-	var err error
-	if expired {
-		res, err = g.db.Exec(
-			`UPDATE calls SET status = ?, result = ?, error = ? WHERE dispatch_id = ? AND status IN (?, ?)`,
-			status, nullIfEmpty(result), nullIfEmpty(errText), dispatchID, proto.CallUnknown, proto.CallRunning,
-		)
-	} else {
-		res, err = g.db.Exec(
-			`UPDATE calls SET status = ?, result = ?, error = ? WHERE dispatch_id = ? AND status IN (?, ?, ?)`,
-			status, nullIfEmpty(result), nullIfEmpty(errText), dispatchID, proto.CallUnknown, proto.CallRunning, proto.LOST,
-		)
-	}
+	res, err := g.db.Exec(
+		`UPDATE calls SET status = ?, result = NULL, error = NULL WHERE dispatch_id = ? AND (status IN (?, ?) OR (status = ? AND error = ?))`,
+		status, dispatchID, proto.CallUnknown, proto.CallRunning, proto.LOST, proto.LOST,
+	)
 	if err != nil {
 		return false, err
 	}
@@ -711,26 +696,45 @@ func (g *Gateway) updateCallByDispatch(dispatchID, status, result, errText strin
 	return n > 0, nil
 }
 
-// updateCallUnlessCanceled 条件落库：行已是 FAILED 且 error 为 CANCELED
-// 时不覆盖（cancel 接口已答已取消，节点真实结果若在 cancelRunningCall 与
-// 等待方被唤醒之间到达，不得把行改写回成功），返回是否落库。条件写在
-// SQL 里，不做先读后写。唯一消费者是 finishCall/abandonCall 的收尾落库；
-// 其他路径（下发失败置 RESULT_UNKNOWN）保持 updateCall 不变。
-func (g *Gateway) updateCallUnlessCanceled(tokenID, callID, status, result, errText string) (bool, error) {
+// persistCallResult 只允许报告该认证设备自己的调用。条件 UPDATE 提交后
+// 才可确认；重复报告只确认已有终态。节点重启时标的 LOST/LOST 是待恢复的
+// 推断，区别于已接受 ResultExpired 的终态 LOST。
+func (g *Gateway) persistCallResult(device string, msg proto.WSMessage, hasWaiter bool) (accepted, updated bool, err error) {
+	if msg.DispatchID == "" {
+		return false, false, nil
+	}
+	status, result, errText := msg.Status, string(msg.Result), msg.Error
+	if status == "" {
+		status = proto.CallSucceeded
+	}
+	if msg.ResultExpired {
+		status, result, errText = proto.LOST, "", ""
+	} else {
+		switch status {
+		case proto.CallSucceeded, proto.CallFailed:
+		case proto.PARTIAL:
+			if hasWaiter && len(msg.Result) > proto.ResultFileThreshold {
+				result = "" // 大结果直接内联给等待方，不重复保存在 SQLite。
+			}
+		default:
+			return false, false, proto.NewError(proto.BAD_REQUEST, "call_result status is not terminal")
+		}
+	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	res, err := g.db.Exec(
-		`UPDATE calls SET status = ?, result = ?, error = ? WHERE token_id = ? AND call_id = ? AND NOT (status = ? AND error = ?)`,
-		status, nullIfEmpty(result), nullIfEmpty(errText), tokenID, callID, proto.CallFailed, "CANCELED",
-	)
+	res, err := g.db.Exec(`UPDATE calls SET status = ?, result = ?, error = ?
+		WHERE device = ? AND dispatch_id = ? AND (status IN (?, ?) OR (status = ? AND error = ?))`,
+		status, nullIfEmpty(result), nullIfEmpty(errText), device, msg.DispatchID,
+		proto.CallRunning, proto.CallUnknown, proto.LOST, proto.LOST)
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return false, err
+	if n, err := res.RowsAffected(); err != nil || n != 0 {
+		return n != 0, n != 0, err
 	}
-	return n > 0, nil
+	err = g.db.QueryRow(`SELECT EXISTS (SELECT 1 FROM calls WHERE device = ? AND dispatch_id = ? AND status IN (?, ?, ?, ?))`,
+		device, msg.DispatchID, proto.CallSucceeded, proto.CallFailed, proto.PARTIAL, proto.LOST).Scan(&accepted)
+	return accepted, false, err
 }
 
 // markUnknownLost 把一台设备上全部 RESULT_UNKNOWN 的调用定为终态 LOST
