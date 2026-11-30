@@ -402,16 +402,14 @@ func (n *Node) handleCall(msg proto.WSMessage) proto.WSMessage {
 				Status:     proto.PARTIAL,
 				Error:      "PARTIAL: result not retained (" + code + ")",
 			}
-			if len(result) <= proto.MaxWSMessage {
-				inline := msg
-				inline.Result = result
-				inline.Error += "; inline attached"
-				// 给重连时可能增加的过期标记也留足空间。
-				inline.ResultExpired = true
-				if frame, err := json.Marshal(inline); err == nil && len(frame) <= proto.MaxWSMessage {
-					inline.ResultExpired = false
-					return inline
-				}
+			inline := msg
+			inline.Result = result
+			inline.Error += "; inline attached"
+			// 给重连时可能增加的过期标记也留足空间。
+			inline.ResultExpired = true
+			if _, err := marshalWSMessage(inline); err == nil {
+				inline.ResultExpired = false
+				return inline
 			}
 			return msg
 		}
@@ -553,14 +551,22 @@ func (n *Node) invoker(resource string) (Invoker, bool) {
 }
 
 func writeWS(conn *websocket.Conn, msg proto.WSMessage) error {
-	b, err := json.Marshal(msg)
+	b, err := marshalWSMessage(msg)
 	if err != nil {
 		return err
 	}
-	if len(b) > proto.MaxWSMessage {
-		return proto.NewError(proto.BAD_REQUEST, "websocket message exceeds 16MiB")
-	}
 	return conn.Write(context.Background(), websocket.MessageText, b)
+}
+
+func marshalWSMessage(msg proto.WSMessage) ([]byte, error) {
+	b, err := json.Marshal(msg)
+	if err != nil {
+		return nil, err
+	}
+	if len(b) > proto.MaxWSMessage {
+		return nil, proto.NewError(proto.BAD_REQUEST, "websocket message exceeds 16MiB")
+	}
+	return b, nil
 }
 
 func readWS(ctx context.Context, conn *websocket.Conn, msg *proto.WSMessage) error {
