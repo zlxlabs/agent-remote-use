@@ -10,7 +10,12 @@ case "$1" in --ego-server-name=aru-*) ;; *) exit 52 ;; esac
 printf '%s\n%s\n' "$1" "$2" > "$EGO_CLI_ARGV"
 script=$(cat)
 printf '%s' "$script" > "$EGO_CLI_STDIN"
-if [ -n "${EGO_CLI_STDIN_LOG:-}" ]; then printf '===CALL===\n%s\n' "$script" >> "$EGO_CLI_STDIN_LOG"; fi
+if [ -n "${EGO_CLI_STDIN_LOG:-}" ]; then
+  pid=
+  pid_file=$EGO_FAKE_PROFILE_DIR/aru-ego.pid
+  if [ -f "$pid_file" ]; then read -r pid start < "$pid_file"; fi
+  printf '===CALL===\n%s\n===PID=== %s\n' "$script" "$pid" >> "$EGO_CLI_STDIN_LOG"
+fi
 if [ "${EGO_CLI_MODE:-}" = "guide" ] && [ ! -e "$EGO_READY_MARKER" ]; then
   printf 'Finish setting up your browser\n' >&2
   exit 0

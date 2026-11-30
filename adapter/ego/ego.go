@@ -394,7 +394,10 @@ func (a *Adapter) ensureReady(ctx context.Context) error {
 		a.mu.Unlock()
 		select {
 		case <-inst.closing:
-			if inst.closeErr != nil {
+			a.mu.Lock()
+			stillCurrent := a.current == inst
+			a.mu.Unlock()
+			if stillCurrent {
 				return proto.NewError(proto.TOOL_UNAVAILABLE, "ego instance termination could not be confirmed")
 			}
 		case <-ctx.Done():
@@ -427,7 +430,11 @@ func (a *Adapter) startInstance(ctx context.Context) error {
 		return proto.NewError(proto.TOOL_UNAVAILABLE, "ego profile directory unavailable")
 	}
 	if err := recoverOrphanProcess(dir); err != nil {
-		return proto.NewError(proto.TOOL_UNAVAILABLE, "ego orphan instance could not be confirmed")
+		var pathErr *os.PathError
+		if errors.As(err, &pathErr) {
+			err = fmt.Errorf("%s %s: %w", pathErr.Op, orphanPIDFile, pathErr.Err)
+		}
+		return proto.NewError(proto.TOOL_UNAVAILABLE, "ego orphan PID recovery failed: "+err.Error())
 	}
 	if err := a.Health(); err != nil {
 		return err
