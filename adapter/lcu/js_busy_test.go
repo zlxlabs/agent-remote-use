@@ -175,6 +175,15 @@ func helperLCULauncher(addr string) {
 }
 
 func TestLauncherExitWithInheritedStreamsReleasesTimedOutJS(t *testing.T) {
+	testLauncherExitWithInheritedStreams(t, false)
+}
+
+func TestLauncherExitWithInheritedStreamsReleasesForegroundJS(t *testing.T) {
+	testLauncherExitWithInheritedStreams(t, true)
+}
+
+func testLauncherExitWithInheritedStreams(t *testing.T, foreground bool) {
+	t.Helper()
 	listener, err := net.ListenTCP("tcp", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	if err != nil {
 		t.Fatal(err)
@@ -188,7 +197,10 @@ func TestLauncherExitWithInheritedStreamsReleasesTimedOutJS(t *testing.T) {
 	lost := make(chan string, 2)
 	a.opts.onLost = func(resource, lease string) { lost <- resource + ":" + lease }
 	info := CallInfo{LeaseID: "lease-launcher-exit", DispatchID: "dispatch", LeaseDir: t.TempDir()}
-	const args = `{"code":"first","timeout_ms":1}`
+	args := `{"code":"first","timeout_ms":1}`
+	if foreground {
+		args = `{"code":"first","timeout_ms":30000}`
+	}
 	first := make(chan error, 1)
 	go func() {
 		_, err := a.InvokeCall(info, "js", []byte(args))
@@ -207,8 +219,10 @@ func TestLauncherExitWithInheritedStreamsReleasesTimedOutJS(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer child.Close()
-	if err := awaitLCU(t, first); !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("first JS error=%v want deadline exceeded", err)
+	if !foreground {
+		if err := awaitLCU(t, first); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("first JS error=%v want deadline exceeded", err)
+		}
 	}
 	if _, err := a.InvokeCall(info, "js", []byte(args)); !proto.Is(err, proto.BUSY) {
 		t.Fatalf("JS before launcher exit error=%v want BUSY", err)
@@ -222,6 +236,16 @@ func TestLauncherExitWithInheritedStreamsReleasesTimedOutJS(t *testing.T) {
 	}
 	if got := awaitLCU(t, lost); got != "desktop:lcu:lease-launcher-exit" {
 		t.Fatalf("onLost=%q", got)
+	}
+	if foreground {
+		// The child is still gated with stdout open. The await bound is
+		// shorter than the 35 s local deadline for this request.
+		if err := awaitLCU(t, first); !proto.Is(err, proto.TOOL_UNAVAILABLE) {
+			t.Fatalf("foreground JS error=%v want TOOL_UNAVAILABLE", err)
+		}
+		if _, err := a.InvokeCall(info, "js", []byte(args)); err == nil || proto.Is(err, proto.BUSY) {
+			t.Fatalf("next JS after foreground returned error=%v want worker failure, not BUSY", err)
+		}
 	}
 	awaitLCU(t, idle)
 	cleaned := make(chan error, 1)
