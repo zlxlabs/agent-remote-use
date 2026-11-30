@@ -15,7 +15,6 @@ import (
 	"runtime"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	lcudecl "github.com/zlxlabs/agent-remote-use/adapter/lcu/decl"
@@ -83,12 +82,14 @@ type approvalRecord struct {
 }
 
 type lcuWorker struct {
-	cmd         *exec.Cmd
-	stdin       io.WriteCloser
-	client      *mcpClient
-	wait        chan struct{}
-	waitErr     error
-	intentional atomic.Bool
+	cmd            *exec.Cmd
+	stdin          io.WriteCloser
+	client         *mcpClient
+	wait           chan struct{}
+	waitErr        error
+	unexpectedExit bool // published by closing wait
+	exitMu         sync.Mutex
+	intentional    bool // guarded by exitMu
 }
 
 type initializeResult struct {
@@ -274,14 +275,7 @@ func (a *Adapter) startWorker(s *leaseSession, monitor bool) (*lcuWorker, error)
 	}
 	w := &lcuWorker{cmd: cmd, stdin: stdin, wait: make(chan struct{})}
 	w.client = newMCPClient(stdout, stdin, func(c *mcpClient, req rpcFrame) { a.handleServerRequest(s, c, req) })
-	var unexpectedExit bool
-	go func() {
-		w.waitErr = cmd.Wait()
-		// Publish the exit classification with wait, before cleanup can
-		// observe the exit and mark a subsequent close intentional.
-		unexpectedExit = !w.intentional.Load()
-		close(w.wait)
-	}()
+	go func() { w.publishExit(cmd.Wait()) }()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	var init initializeResult
@@ -306,7 +300,6 @@ func (a *Adapter) startWorker(s *leaseSession, monitor bool) (*lcuWorker, error)
 		}
 	}
 	if err != nil {
-		w.intentional.Store(true)
 		_ = w.stdin.Close()
 		<-w.wait
 		return nil, fmt.Errorf("LCU MCP startup handshake: %w", err)
@@ -322,12 +315,7 @@ func (a *Adapter) startWorker(s *leaseSession, monitor bool) (*lcuWorker, error)
 	}
 	s.mu.Unlock()
 	if monitor && a.opts.onLost != nil {
-		go func() {
-			<-w.wait
-			if unexpectedExit {
-				a.opts.onLost(resourceName, s.leaseID)
-			}
-		}()
+		go w.reportExit(s.leaseID, a.opts.onLost)
 	}
 	return w, nil
 }
@@ -347,18 +335,6 @@ func validateTools(result toolsResult) error {
 		if !found {
 			return fmt.Errorf("LCU tools/list is missing %q", name)
 		}
-	}
-	return nil
-}
-
-func (w *lcuWorker) close() error {
-	w.intentional.Store(true)
-	if err := w.stdin.Close(); err != nil && !errors.Is(err, os.ErrClosed) {
-		return err
-	}
-	<-w.wait
-	if w.waitErr != nil {
-		return fmt.Errorf("lcu exited unsuccessfully: %w", w.waitErr)
 	}
 	return nil
 }

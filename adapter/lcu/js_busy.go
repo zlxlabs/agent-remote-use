@@ -3,6 +3,8 @@ package lcu
 import (
 	"context"
 	"time"
+
+	"github.com/zlxlabs/agent-remote-use/proto"
 )
 
 func (a *Adapter) invokeJS(info CallInfo, params map[string]any, timeout int, s *leaseSession, w *lcuWorker) ([]byte, error) {
@@ -12,21 +14,38 @@ func (a *Adapter) invokeJS(info CallInfo, params map[string]any, timeout int, s 
 
 	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(timeout+5000)*time.Millisecond)
 	defer cancel()
-	_, replies, err := w.client.sendCall("tools/call", map[string]any{"name": "js", "arguments": params})
+	key, replies, err := w.client.sendCall("tools/call", map[string]any{"name": "js", "arguments": params})
 	if err == nil {
+		var reply rpcReply
+		var ok bool
 		select {
-		case reply, ok := <-replies:
-			if ok {
-				defer a.releaseCall(s)
-				s.endJS()
-				if reply.err != nil {
-					return nil, reply.err
-				}
-				return a.processToolResult(reply.result, info, s)
+		case reply, ok = <-replies:
+			if !ok {
+				err = w.client.failureError()
 			}
-			err = w.client.failureError()
+		case <-w.wait:
+			// Prefer a matching reply already delivered by MCP, but don't
+			// wait for EOF: a descendant may still hold stdout open.
+			select {
+			case reply, ok = <-replies:
+			default:
+			}
+			if !ok {
+				w.client.forgetCall(key)
+				s.endJS()
+				a.releaseCall(s)
+				return nil, proto.NewError(proto.TOOL_UNAVAILABLE, "lcu worker exited during js")
+			}
 		case <-ctx.Done():
 			err = ctx.Err()
+		}
+		if ok {
+			defer a.releaseCall(s)
+			s.endJS()
+			if reply.err != nil {
+				return nil, reply.err
+			}
+			return a.processToolResult(reply.result, info, s)
 		}
 	}
 
@@ -39,6 +58,9 @@ func (a *Adapter) invokeJS(info CallInfo, params map[string]any, timeout int, s 
 				<-w.wait
 			}
 		case <-w.wait:
+			if key != "" {
+				w.client.forgetCall(key)
+			}
 		}
 		s.endJS()
 		a.releaseCall(s)
