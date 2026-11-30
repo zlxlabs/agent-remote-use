@@ -36,6 +36,11 @@ func (s *Slot) Start() error  { return s.adapter.Start() }
 func (s *Slot) Close() error  { return s.adapter.Close() }
 func (s *Slot) Health() error { return s.adapter.Health() }
 
+// InvokeContext invokes the default slot with the caller's cancellation signal.
+func (a *Adapter) InvokeContext(ctx context.Context, tool string, raw []byte) ([]byte, error) {
+	return a.invokeSlot(ctx, 0, tool, raw)
+}
+
 func (s *Slot) Invoke(tool string, params []byte) ([]byte, error) {
 	return s.InvokeContext(context.Background(), tool, params)
 }

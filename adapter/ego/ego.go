@@ -217,7 +217,7 @@ func (a *Adapter) releaseLease(i int, leaseID string) {
 }
 
 func (a *Adapter) Invoke(tool string, raw []byte) ([]byte, error) {
-	return a.invokeSlot(context.Background(), 0, tool, raw)
+	return a.InvokeContext(context.Background(), tool, raw)
 }
 
 func (a *Adapter) invokeSlot(parent context.Context, i int, tool string, raw []byte) ([]byte, error) {
