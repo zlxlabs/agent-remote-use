@@ -253,9 +253,9 @@ Plaintext tokens returned by creation commands are shown once. `ui` is always en
 and cannot be declared; the only declarable capabilities are `exec` and `raw`. `raw` is
 authorized by the token capability alone (`--capabilities raw`); the node has no
 matching switch. Only `exec` needs to be enabled on both the node and the token.
-Use `aru node run --allow-exec` for a standalone node, `aru join --allow-exec` for a
-managed node (`--preset full` also enables filesystem access), or `-AllowExec` with the
-Windows install script. Create the agent token with `--capabilities exec`. Follow the parameter definitions in
+Use `aru node run --allow-exec` for a standalone node or `aru join --allow-exec` for a
+managed node on any platform, including Windows (`--preset full` also enables filesystem
+access). Create the agent token with `--capabilities exec`. Follow the parameter definitions in
 `aru admin token create --help`; never hand the admin token to an agent.
 
 ## Node token rotation
@@ -860,9 +860,9 @@ https://github.com/citrolabs/ego-lite (that repo is skills and docs; obtain ego 
 **Verified version:** ego 0.6.3 (builds 14 and 17 both in production). Verified on
 2026-11-19 with aru 0.1.0-rc.27; evidence: [`docs/ref/upstream-evidence-261119/`](ref/upstream-evidence-261119/).
 
-Enable `exec` with `aru node run --allow-exec` for a standalone node,
-`aru join --allow-exec` for a managed node, or `-AllowExec` with the Windows install
-script. The agent token must also declare the `exec` capability. Ego scripts run
+Enable `exec` with `aru node run --allow-exec` for a standalone node or
+`aru join --allow-exec` for a managed node, including on Windows. The agent token
+must also declare the `exec` capability. Ego scripts run
 with local execution privileges, so only open this to agents you trust.
 
 Configure the profile array in the node's `<data-dir>/ego-profiles.json`. On macOS
@@ -1118,5 +1118,5 @@ status, creation time, holder user, and parameter hash, not parameter values or 
   path are correct. Keep the error code and relevant status; do not dump whole logs or
   response bodies.
 - `exec` refused: it is off by default. Check that the node was started with
-  `aru node run --allow-exec` or configured with `aru join --allow-exec` (or installed
-  on Windows with `-AllowExec`), and that the agent token declares `exec`.
+  `aru node run --allow-exec` or configured with `aru join --allow-exec` (also on
+  Windows), and that the agent token declares `exec`.
