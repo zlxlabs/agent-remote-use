@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	execdecl "github.com/zlxlabs/agent-remote-use/adapter/exec/decl"
@@ -22,22 +23,24 @@ type fakeProcStarter struct {
 	retained, termAttempted bool
 }
 
-func (s *fakeProcStarter) terminate() error {
+func (s *fakeProcStarter) terminate(ctx context.Context) error {
 	if s.termAttempted {
 		return nil
 	}
 	s.termAttempted = true
 	s.killed++
-	return s.posixProcStarter.terminate()
+	return s.posixProcStarter.terminate(ctx)
 }
 func (s *fakeProcStarter) release() {
 	if !s.retained {
+		s.posixProcStarter.release()
 		s.closed++
 	}
 }
-func (s *fakeProcStarter) cleanup() error {
+func (s *fakeProcStarter) cleanup(ctx context.Context) error {
 	s.cleaned++
-	_ = s.terminate()
+	_ = s.terminate(ctx)
+	s.posixProcStarter.release()
 	s.closed++
 	return s.cleanupErr
 }
@@ -61,14 +64,14 @@ func (s *gateStarter) afterStart(cmd *exec.Cmd) error {
 	return s.posixProcStarter.afterStart(cmd)
 }
 
-func (s *gateStarter) cleanup() error {
+func (s *gateStarter) cleanup(ctx context.Context) error {
 	if s.cleanupReached != nil {
 		close(s.cleanupReached)
 	}
 	if s.cleanupGate != nil {
 		<-s.cleanupGate
 	}
-	return s.fakeProcStarter.cleanup()
+	return s.fakeProcStarter.cleanup(ctx)
 }
 
 func TestExecProcStarterLifecycle(t *testing.T) {
@@ -224,6 +227,33 @@ func TestCleanupReportsErrorFromLateRegistration(t *testing.T) {
 	}
 	close(onTime.cleanupGate)
 	mustIs(t, <-cleaned, lateErr)
+}
+
+// The child has started, but its registration has never returned. Cleanup must
+// fail before the gate opens and continue to refuse the late registration.
+func TestCleanupSessionDeadlineWhileRegistrationStalled(t *testing.T) {
+	a := New(t.TempDir())
+	synctest.Test(t, func(t *testing.T) {
+		s := &gateStarter{reached: make(chan struct{}), startGate: make(chan struct{})}
+		a.starterFactory = func() (procStarter, error) { return s, nil }
+		invoked := make(chan error, 1)
+		go func() { invoked <- runCall(a, []string{"sleep", "60"}, time.Minute) }()
+		<-s.reached
+		cleaned := make(chan error, 1)
+		go func() { cleaned <- a.CleanupSession("L", "exec") }()
+		select {
+		case err := <-cleaned:
+			if !errors.Is(err, context.DeadlineExceeded) {
+				t.Errorf("cleanup returned %v, want deadline exceeded while registration is blocked", err)
+			}
+		case <-time.After(6 * time.Second):
+			t.Error("cleanup did not return while registration was blocked")
+		}
+		close(s.startGate)
+		if err := <-invoked; !proto.Is(err, proto.LEASE_EXPIRED) {
+			t.Fatalf("late registration returned %v, want LEASE_EXPIRED", err)
+		}
+	})
 }
 
 func starterAdapter(t *testing.T, ss ...*fakeProcStarter) *Adapter {
