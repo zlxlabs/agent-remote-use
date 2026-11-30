@@ -13,7 +13,11 @@ type resourceGrantQuery interface {
 
 func resourceGrantExists(q resourceGrantQuery, tokenID, device, resource string) (bool, error) {
 	var allowed bool
-	err := q.QueryRow(`SELECT EXISTS(SELECT 1 FROM token_resources WHERE token_id = ? AND device = ? AND resource = ?)`, tokenID, device, resource).Scan(&allowed)
+	// 吊销保留白名单行；排队请求不能沿用入队时的令牌有效性。
+	err := q.QueryRow(`SELECT EXISTS(
+		SELECT 1 FROM token_resources r JOIN tokens t ON t.id = r.token_id
+		WHERE r.token_id = ? AND r.device = ? AND r.resource = ? AND t.revoked_at IS NULL
+	)`, tokenID, device, resource).Scan(&allowed)
 	return allowed, err
 }
 
