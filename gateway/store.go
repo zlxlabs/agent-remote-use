@@ -709,7 +709,7 @@ func (g *Gateway) updateCallByDispatch(dispatchID, status string) (bool, error) 
 // persistCallResult 只允许报告该认证设备自己的调用。条件 UPDATE 提交后
 // 才可确认；重复报告只确认已有终态。节点重启时标的 LOST/LOST 是待恢复的
 // 推断，区别于已接受 ResultExpired 的终态 LOST。
-func (g *Gateway) persistCallResult(device string, msg proto.WSMessage) (accepted, updated bool, err error) {
+func (g *Gateway) persistCallResult(device string, msg proto.WSMessage, hasWaiter bool) (accepted, updated bool, err error) {
 	if msg.DispatchID == "" {
 		return false, false, nil
 	}
@@ -723,8 +723,8 @@ func (g *Gateway) persistCallResult(device string, msg proto.WSMessage) (accepte
 		switch status {
 		case proto.CallSucceeded, proto.CallFailed:
 		case proto.PARTIAL:
-			if len(msg.Result) > proto.ResultFileThreshold {
-				result = "" // 仅等待中的调用方可以收到内联大结果。
+			if hasWaiter && len(msg.Result) > proto.ResultFileThreshold {
+				result = "" // 大结果直接内联给等待方，不重复保存在 SQLite。
 			}
 		default:
 			return false, false, proto.NewError(proto.BAD_REQUEST, "call_result status is not terminal")
