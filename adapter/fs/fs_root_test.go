@@ -160,6 +160,12 @@ func setOpenGate(t *testing.T, fn func()) {
 	t.Cleanup(func() { fsOpenGate = nil })
 }
 
+func setPushGate(t *testing.T, fn func()) {
+	t.Helper()
+	fsPushGate = fn
+	t.Cleanup(func() { fsPushGate = nil })
+}
+
 func swapDirForSymlink(t *testing.T, dir, target string) {
 	t.Helper()
 	if _, err := os.Lstat(dir + ".real"); err == nil {
@@ -273,6 +279,65 @@ func TestPushRejectsParentSwappedToDataDir(t *testing.T) {
 				t.Fatalf("push wrote into DataDir: %v", err)
 			}
 		})
+	}
+}
+
+// 父句柄判定通过后、创建文件前，把父目录换成指向 DataDir 的相对链接。
+// 删掉第二次 judgeParent，改为沿用第一次句柄直接写入时 push 成功，本测试变红。
+// 改回按原相对路径 openFile/rename 时，DataDir 里会出现新文件，本测试变红。
+func TestPushRejectsDataDirSwapAfterParentJudgment(t *testing.T) {
+	root := t.TempDir()
+	dataDir := filepath.Join(root, "aru-data")
+	nested := filepath.Join(dataDir, "nested")
+	if err := os.MkdirAll(nested, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	source := filepath.Join(t.TempDir(), "upload.bin")
+	if err := os.WriteFile(source, []byte("late-swap"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("aru-data", filepath.Join(root, ".probe")); err != nil {
+		t.Skipf("symlink not available in this test environment: %v", err)
+	}
+	os.Remove(filepath.Join(root, ".probe"))
+	cases := []struct {
+		name string
+		link string
+		mode string
+	}{
+		{name: "fail", link: "aru-data", mode: "fail"},
+		{name: "replace", link: "aru-data", mode: "replace"},
+		{name: "nested", link: "aru-data/nested", mode: "fail"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			parent := filepath.Join(root, "late-"+tc.name)
+			if err := os.Mkdir(parent, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			setPushGate(t, func() { swapDirForSymlink(t, parent, tc.link) })
+			_, err := invokeFS(t, "push", fsdecl.PushParams{
+				Source: source, Path: filepath.Join(parent, "out.bin"), IfExists: tc.mode,
+			}, t.TempDir(), "push-late-"+tc.name, dataDir, []string{root})
+			if err == nil || !strings.Contains(err.Error(), "DataDir") {
+				t.Fatalf("push error=%v, want DataDir rejection", err)
+			}
+			assertNoFiles(t, dataDir)
+		})
+	}
+}
+
+func assertNoFiles(t *testing.T, root string) {
+	t.Helper()
+	err := filepath.Walk(root, func(path string, info os.FileInfo, err error) error {
+		if err != nil || info.IsDir() {
+			return err
+		}
+		t.Fatalf("new file in DataDir: %s", path)
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
 }
 
