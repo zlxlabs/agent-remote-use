@@ -19,7 +19,8 @@ import (
 
 func TestEvidenceExportRequiresAllLeaseResourceGrants(t *testing.T) {
 	h := startGateway(t)
-	node := h.addDevice(t, "mac1")
+	nodeToken := h.addDevice(t, "mac1")
+	node := dialFakeNode(t, h, "mac1", nodeToken, map[string]string{"echo": "echo", lease.ResourceDesktop: "desktop"})
 	const desktop = "mac1:" + lease.ResourceDesktop
 	holder := h.createAgent(t, desktop, "mac1:echo")
 	full := h.createAgent(t, desktop, "mac1:echo")
@@ -27,7 +28,7 @@ func TestEvidenceExportRequiresAllLeaseResourceGrants(t *testing.T) {
 	l := h.insertLeaseForToken(t, holder, "mac1", lease.ResourceDesktop, "echo")
 
 	const artifact = "echo-artifact"
-	raw := h.doNodeUpload(t, node, "/v1/node/files?lease="+l.ID+"&resource=echo&name=artifact.bin", []byte(artifact))
+	raw := h.doNodeUpload(t, nodeToken, "/v1/node/files?lease="+l.ID+"&resource=echo&name=artifact.bin", []byte(artifact))
 	var put proto.FilePutResponse
 	if err := json.Unmarshal(raw, &put); err != nil {
 		t.Fatal(err)
@@ -40,9 +41,14 @@ func TestEvidenceExportRequiresAllLeaseResourceGrants(t *testing.T) {
 		t.Fatal(err)
 	}
 	// 已归还的资源仍有历史调用及产物，不能只检查活跃资源。
-	if err := h.g.saveResourceReleased(l.ID, "echo", h.g.clock.Now()); err != nil {
-		t.Fatal(err)
-	}
+	// B1 占用模型：经真实归还入口交还 echo，租约仍持有 desktop、继续进行中。
+	h.do(t, holder, http.MethodPost, "/v1/leases/release", map[string]string{
+		"lease_id": l.ID + ".handle-secret", "resource": "echo",
+	}, http.StatusOK)
+	node.readFrame(t, "release pushes remaining grants")
+	order := node.readFrame(t, "echo reclaim dispatch")
+	node.send(t, proto.WSMessage{Type: proto.WSReclaimResult, Device: "mac1", LeaseID: l.ID,
+		Op: order.Reason, Resources: order.Resources, Status: proto.ReclaimOK, ReclaimID: order.ReclaimID})
 
 	for _, tc := range []struct {
 		name, token string
