@@ -98,7 +98,7 @@ func (g *Gateway) approveReplacementPairing(id string, resources []string) (devi
 
 func checkReplacementDeviceBusyTx(tx *sql.Tx, device string) error {
 	var blocked bool
-	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM leases WHERE device = ? AND released_at IS NULL)`, device).Scan(&blocked); err != nil {
+	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM lease_resources WHERE device = ? AND released_at IS NULL)`, device).Scan(&blocked); err != nil {
 		return err
 	}
 	if blocked {

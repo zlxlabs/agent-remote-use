@@ -57,11 +57,6 @@ func handleLeaseRevoke(g *Gateway, _ *identity, w http.ResponseWriter, r *http.R
 	}
 	if l.ReclaimPendingAt == nil {
 		out := lease.MarkReclaimPending(now, l, proto.ReclaimRevoke)
-		if err := g.saveReleased(out); err != nil {
-			g.mu.Unlock()
-			writeErr(w, err)
-			return
-		}
 		if err := g.updateReclaim(out); err != nil {
 			g.mu.Unlock()
 			writeErr(w, err)
@@ -78,15 +73,18 @@ func handleLeaseRevoke(g *Gateway, _ *identity, w http.ResponseWriter, r *http.R
 	}
 	g.mu.Lock()
 	online = true
-	for _, resource := range lease.ActiveResources(l) {
-		if !g.deviceAllowsResource(dev, resource) {
+	for _, resource := range l.Resources {
+		if resource.ReleasedAt == nil && !g.deviceAllowsResource(dev, resource.Name) {
 			online = false
 			break
 		}
 	}
 	g.mu.Unlock()
 	if online {
-		g.startReclaim(l, proto.ReclaimRevoke, nil)
+		if err := g.startReclaim(l.Device, l.ID); err != nil {
+			writeErr(w, err)
+			return
+		}
 	}
 	writeJSON(w, http.StatusOK, leaseJSON(l))
 }

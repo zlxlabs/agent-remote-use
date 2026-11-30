@@ -176,15 +176,11 @@ func TestDesktopOnlyStatusRevalidatesBrowserAndMobileDraining(t *testing.T) {
 	if _, _, err := conn.Read(ctx); err != nil {
 		t.Fatal(err)
 	}
-	l, err := h.g.getLease(leaseRawID(leaseID))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := h.g.saveReleased(lease.Release(h.g.clock.Now().UTC(), l)); err != nil {
-		t.Fatal(err)
-	}
+	rawID := leaseRawID(leaseID)
+	markLeasePending(t, h, rawID, proto.ReclaimRelease)
 	for _, resource := range resources {
-		if err := h.g.setResourceState("mac1", resource, lease.StateDraining); err != nil {
+		if _, err := h.g.db.Exec(`INSERT INTO resource_states(device, resource, state, updated_at, lease_id, reason)
+			VALUES ('mac1', ?, ?, ?, ?, ?)`, resource, lease.StateDraining, h.g.clock.Now().Unix(), rawID, drainWaitingHealth); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -213,7 +209,7 @@ func TestDesktopOnlyStatusRevalidatesBrowserAndMobileDraining(t *testing.T) {
 	}
 
 	h.g.applyReclaimResult(proto.WSMessage{
-		Type: proto.WSReclaimResult, Op: proto.ReclaimRevalidate, Device: "mac1",
+		Type: proto.WSReclaimResult, Op: proto.ReclaimRevalidate, Device: "mac1", LeaseID: request.LeaseID,
 		Resources: request.Resources, Status: proto.ReclaimOK,
 		ReclaimID: request.ReclaimID,
 	})

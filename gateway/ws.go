@@ -252,6 +252,7 @@ func (g *Gateway) handleWS(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	g.resumePendingReclaims(id.device)
+	g.revalidateDraining(id.device)
 	proto.Log("-", "-", id.device, "node online boot_id="+hello.BootID)
 	g.readLoop(r.Context(), sess)
 	g.dropConn(id.device, sess)
@@ -316,36 +317,23 @@ func (g *Gateway) handleResourceLost(device string, msg proto.WSMessage) {
 		proto.Log("-", msg.LeaseID, device, "resource_lost stale lease event ignored")
 		return
 	}
-	now := g.clock.Now().UTC()
-	out, last, err := lease.ReleaseResource(now, l, msg.Resource)
-	if err != nil {
-		g.mu.Unlock()
-		proto.Log("-", msg.LeaseID, device, "resource_lost release resource: "+err.Error())
-		return
-	}
-	if last {
-		out = lease.MarkReclaimPending(now, out, proto.ReclaimResourceLost)
-		if err := g.saveReleased(out); err != nil {
-			g.mu.Unlock()
-			proto.Log("-", msg.LeaseID, device, "resource_lost stamp lease: "+err.Error())
-			return
-		}
-		if err := g.updateReclaim(out); err != nil {
-			g.mu.Unlock()
-			proto.Log("-", msg.LeaseID, device, "resource_lost mark reclaim: "+err.Error())
-			return
-		}
-	} else if err := g.saveResourceReleased(out.ID, msg.Resource, now); err != nil {
-		g.mu.Unlock()
-		proto.Log("-", msg.LeaseID, device, "resource_lost release resource row: "+err.Error())
-		return
-	}
+	out, err := g.relinquishResource(g.clock.Now().UTC(), l, msg.Resource, proto.ReclaimResourceLost)
+	sess := g.conns[device]
 	g.mu.Unlock()
-	proto.Log("-", msg.LeaseID, device, "resource lost; lease resource pending reclaim")
-	if last {
-		g.startReclaim(out, proto.ReclaimResourceLost, nil)
-	} else {
-		g.startReclaim(out, proto.ReclaimResourceLost, []string{msg.Resource})
+	if err != nil {
+		proto.Log("-", l.ID, device, "resource_lost mark reclaim: "+err.Error())
+		return
+	}
+	proto.Log("-", l.ID, device, "resource lost; lease resource pending reclaim")
+	if sess != nil {
+		op := "grant"
+		if out.ReleasedAt != nil {
+			op = "release"
+		}
+		g.pushLeaseTo(sess, out, op)
+	}
+	if err := g.startReclaim(device, l.ID); err != nil {
+		proto.Log("-", l.ID, device, "resource_lost dispatch: "+err.Error())
 	}
 }
 

@@ -34,10 +34,7 @@ func pendingLease(t *testing.T, h *harness, agent, resource, reason, reclaimID s
 	leaseID := leaseIDFrom(t, acquireBody(t, h, agent, map[string]any{
 		"device": "mac1", "resource": resource,
 	}, http.StatusOK))
-	if _, err := h.g.db.Exec(`UPDATE leases SET released_at = ?, reclaim_pending_at = ?, reclaim_reason = ? WHERE id = ?`,
-		h.g.clock.Now().Unix(), h.g.clock.Now().Unix(), reason, leaseRawID(leaseID)); err != nil {
-		t.Fatal(err)
-	}
+	markLeasePending(t, h, leaseRawID(leaseID), reason)
 	seedReclaimID(t, h, "mac1", reclaimID, resource)
 	return leaseID
 }
@@ -509,12 +506,6 @@ func TestDesktopToolUnavailableRecoversOnReadyFrame(t *testing.T) {
 	h.declareResources(t, "mac1", "desktop:agent-desktop")
 	a := h.createAgent(t, "mac1:desktop:agent-desktop")
 	leaseID := pendingLease(t, h, a, "desktop:agent-desktop", proto.ReclaimRelease, "rcl_desk")
-	// pendingLease 只改 leases 表；真实 release 路径还会释放 lease_resources，
-	// 否则末尾重新申请会撞活跃唯一索引。
-	if _, err := h.g.db.Exec(`UPDATE lease_resources SET released_at = ? WHERE lease_id = ?`,
-		h.g.clock.Now().Unix(), leaseRawID(leaseID)); err != nil {
-		t.Fatal(err)
-	}
 	h.g.applyReclaimResult(proto.WSMessage{
 		Type: proto.WSReclaimResult, Op: proto.ReclaimRelease, LeaseID: leaseRawID(leaseID),
 		Device: "mac1", Resources: []string{"desktop:agent-desktop"}, Status: proto.ReclaimOK,

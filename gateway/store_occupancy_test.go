@@ -1,0 +1,399 @@
+package gateway
+
+import (
+	"bufio"
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/zlxlabs/agent-remote-use/lease"
+	"github.com/zlxlabs/agent-remote-use/proto"
+)
+
+func markLeasePending(t *testing.T, h *harness, id, reason string) {
+	t.Helper()
+	l, err := h.g.getLease(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.g.updateReclaim(lease.MarkReclaimPending(h.g.clock.Now().UTC(), l, reason)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func occupancyDB(t *testing.T, dir string) *sql.DB {
+	t.Helper()
+	db, err := sql.Open("sqlite", sqliteDSN(filepath.Join(dir, "aru.db")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	return db
+}
+
+func assertOccupancy(t *testing.T, db *sql.DB, id, resource string, heldByHolder, occupied bool) {
+	t.Helper()
+	var holder, unclean bool
+	err := db.QueryRow(`SELECT holder_released_at IS NULL, released_at IS NULL
+		FROM lease_resources WHERE lease_id = ? AND resource = ?`, id, resource).Scan(&holder, &unclean)
+	if err != nil || holder != heldByHolder || unclean != occupied {
+		t.Fatalf("%s/%s holder=%v occupied=%v err=%v, want holder=%v occupied=%v", id, resource, holder, unclean, err, heldByHolder, occupied)
+	}
+}
+
+func assertOccupancyIndex(t *testing.T, db *sql.DB, id, resource string) {
+	t.Helper()
+	tx, err := db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`INSERT INTO leases(id, device, holder_token_id, ttl_seconds, created_at, expires_at)
+		SELECT 'l_index_probe', device, holder_token_id, ttl_seconds, created_at, expires_at FROM leases WHERE id = ?`, id); err != nil {
+		t.Fatal(err)
+	}
+	_, err = tx.Exec(`INSERT INTO lease_resources(lease_id, device, resource) VALUES ('l_index_probe', 'mac1', ?)`, resource)
+	var sqliteErr interface{ Code() int }
+	if !errors.As(err, &sqliteErr) || sqliteErr.Code() != 2067 { // SQLITE_CONSTRAINT_UNIQUE，而非外键/主键错误
+		t.Fatalf("duplicate occupation must fail with SQLite UNIQUE, got %v", err)
+	}
+}
+
+// 测试进程充当真实 HTTP/WS 网关。arm 后下一次网关写 WS 会在落库之后、
+// 序列化之前停住。父进程直接杀掉它，不让正常关闭掩盖崩溃窗口。
+func occupancyGatewayChild(t *testing.T, dir string) {
+	h := startGatewayAt(t, dir)
+	fmt.Println(h.url)
+	input := bufio.NewScanner(os.Stdin)
+	for input.Scan() {
+		if input.Text() == "quiesce" {
+			waitFor(t, "reclaim registration released", func() bool {
+				h.g.mu.Lock()
+				defer h.g.mu.Unlock()
+				return len(h.g.reclaimInFlight["mac1"]) == 0
+			})
+			fmt.Println("quiesced")
+			continue
+		}
+		if input.Text() != "arm" {
+			t.Fatalf("unknown control command %q", input.Text())
+		}
+		s := &wsSession{device: "mac1", writeEntered: make(chan struct{}, 1), blockWrite: make(chan struct{})}
+		h.g.mu.Lock()
+		h.g.conns["mac1"] = s
+		h.g.mu.Unlock()
+		fmt.Println("armed")
+		<-s.writeEntered
+		fmt.Println("blocked")
+	}
+	if err := input.Err(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func spawnOccupancyGateway(t *testing.T, dir, admin string) (*harness, io.Writer, *bufio.Scanner, func()) {
+	t.Helper()
+	bin, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+	t.Cleanup(cancel)
+	cmd := exec.CommandContext(ctx, bin, "-test.run=^TestOccupancySurvivesGatewayCrash$")
+	cmd.Env = append(os.Environ(), "ARU_OCCUPANCY_TEST_DIR="+dir)
+	cmd.Stderr = os.Stderr
+	in, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	stop := func() {
+		if cmd.ProcessState == nil {
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+		}
+	}
+	t.Cleanup(stop)
+	lines := bufio.NewScanner(out)
+	if !lines.Scan() || !strings.HasPrefix(lines.Text(), "http://127.0.0.1:") {
+		t.Fatalf("gateway child listening address = %q, err=%v", lines.Text(), lines.Err())
+	}
+	return &harness{url: lines.Text(), admin: admin}, in, lines, stop
+}
+
+func TestOccupancySurvivesGatewayCrash(t *testing.T) {
+	if dir := os.Getenv("ARU_OCCUPANCY_TEST_DIR"); dir != "" {
+		occupancyGatewayChild(t, dir)
+		return
+	}
+	for _, mode := range []string{"whole", "partial", "resource lost"} {
+		t.Run(mode, func(t *testing.T) {
+			dir := t.TempDir()
+			admin, err := Init(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			h, control, lines, crash := spawnOccupancyGateway(t, dir, admin)
+			adapters := map[string]string{"echo": "echo", "browser:webbridge:work": "webbridge"}
+			nodeToken := h.addDevice(t, "mac1")
+			node := dialFakeNode(t, h, "mac1", nodeToken, adapters)
+			a := h.createAgent(t, "mac1:echo", "mac1:browser:webbridge:work")
+			b := h.createAgent(t, "mac1:echo")
+			wants := []string{"echo"}
+			if mode != "whole" {
+				wants = append(wants, "browser:webbridge:work")
+			}
+			handle := leaseIDFrom(t, acquireBody(t, h, a, map[string]any{"device": "mac1", "resources": wants}, http.StatusOK))
+			id := leaseRawID(handle)
+			node.readFrame(t, "initial grant")
+			db := occupancyDB(t, dir)
+			assertOccupancy(t, db, id, "echo", true, true)
+			if _, err := io.WriteString(control, "arm\n"); err != nil {
+				t.Fatal(err)
+			}
+			if !lines.Scan() || lines.Text() != "armed" {
+				t.Fatalf("pause not armed: %q (%v)", lines.Text(), lines.Err())
+			}
+			var releaseDone chan error
+			if mode == "resource lost" {
+				node.send(t, proto.WSMessage{Type: proto.WSResourceLost, Device: "mac1", LeaseID: id, Resource: "echo"})
+			} else {
+				body := `{"lease_id":"` + handle + `"}`
+				if mode == "partial" {
+					body = `{"lease_id":"` + handle + `","resource":"echo"}`
+				}
+				req, err := http.NewRequest(http.MethodPost, h.url+"/v1/leases/release", strings.NewReader(body))
+				if err != nil {
+					t.Fatal(err)
+				}
+				req.Header.Set("Authorization", "Bearer "+a)
+				releaseDone = make(chan error, 1)
+				go func() {
+					resp, err := http.DefaultClient.Do(req)
+					if resp != nil {
+						_ = resp.Body.Close()
+					}
+					releaseDone <- err
+				}()
+			}
+			if !lines.Scan() || lines.Text() != "blocked" {
+				t.Fatalf("write did not reach post-commit pause: %q (%v)", lines.Text(), lines.Err())
+			}
+			var stateRows int
+			if err := db.QueryRow(`SELECT COUNT(*) FROM resource_states WHERE device = 'mac1' AND resource = 'echo'`).Scan(&stateRows); err != nil || stateRows != 0 {
+				t.Fatalf("pause must precede draining write: count=%d err=%v", stateRows, err)
+			}
+			request := map[string]any{"device": "mac1", "resource": "echo"}
+			raw := acquireBody(t, h, b, request, http.StatusConflict)
+			if errCode(t, raw) != proto.BUSY {
+				t.Fatalf("acquire at pause want BUSY: %s", raw)
+			}
+			assertOccupancy(t, db, id, "echo", false, true)
+			assertOccupancyIndex(t, db, id, "echo")
+			crash()
+			if releaseDone != nil && <-releaseDone == nil {
+				t.Fatal("HTTP release unexpectedly completed past the paused WS write")
+			}
+
+			h, control, lines, _ = spawnOccupancyGateway(t, dir, admin)
+			node = dialFakeNode(t, h, "mac1", nodeToken, adapters)
+			if mode != "whole" {
+				grant := node.readFrame(t, "hello restores only the sibling")
+				if grant.Type != proto.WSLeaseUpdate || grant.Op != "grant" || grant.Lease == nil || grant.Lease.ID != id ||
+					!slices.Equal(grant.Lease.Resources, []string{"browser:webbridge:work"}) {
+					t.Fatalf("hello lease_update = %+v lease=%+v", grant, grant.Lease)
+				}
+				assertOccupancy(t, db, id, "browser:webbridge:work", true, true)
+			}
+			order := node.readFrame(t, "hello must resend pending cleanup")
+			wantReason := proto.ReclaimRelease
+			if mode == "resource lost" {
+				wantReason = proto.ReclaimResourceLost
+			}
+			if order.Type != proto.WSReclaim || order.LeaseID != id || order.ReclaimID == "" || order.Reason != wantReason {
+				t.Fatalf("hello reclaim=%+v want %s for %s", order, wantReason, id)
+			}
+			if (mode == "whole" && (len(order.Resources) != 0 || !slices.Equal(order.LeaseResources, []string{"echo"}))) ||
+				(mode != "whole" && !slices.Equal(order.Resources, []string{"echo"})) {
+				t.Fatalf("hello reclaim targets=%+v", order)
+			}
+			if raw := acquireBody(t, h, b, request, http.StatusConflict); errCode(t, raw) != proto.BUSY {
+				t.Fatalf("before reclaim result want BUSY: %s", raw)
+			}
+			result := proto.WSMessage{Type: proto.WSReclaimResult, LeaseID: id, Device: "mac1", Op: order.Reason,
+				Resources: order.Resources, Status: proto.ReclaimOK, ReclaimID: order.ReclaimID}
+			if mode == "resource lost" {
+				// 真实节点把 resource_lost 回报为隔离，只有 clear 成功才放行。
+				result.Status = proto.ReclaimQuarantine
+				node.send(t, result)
+				waitFor(t, "lost resource quarantined", func() bool {
+					var state string
+					return db.QueryRow(`SELECT state FROM resource_states WHERE device = 'mac1' AND resource = 'echo'`).Scan(&state) == nil && state == lease.StateQuarantined
+				})
+				assertOccupancy(t, db, id, "echo", false, true)
+				// 等结果撤销登记后本轮 clear 才能下发，不重发 clear 请求。
+				if _, err := io.WriteString(control, "quiesce\n"); err != nil {
+					t.Fatal(err)
+				}
+				if !lines.Scan() || lines.Text() != "quiesced" {
+					t.Fatalf("reclaim did not quiesce: %q (%v)", lines.Text(), lines.Err())
+				}
+				h.do(t, admin, http.MethodPost, "/v1/admin/devices/clear", map[string]string{"name": "mac1"}, http.StatusOK)
+				clear := node.readFrame(t, "admin clear of lost echo")
+				if clear.Type != proto.WSReclaimClear || clear.Op != "clear" || clear.LeaseID != id || clear.LeaseEnded || !slices.Equal(clear.Resources, []string{"echo"}) {
+					t.Fatalf("partial lost clear=%+v", clear)
+				}
+				result.Op, result.Status, result.ReclaimID = clear.Op, proto.ReclaimOK, clear.ReclaimID
+			}
+			node.send(t, result)
+			if mode == "resource lost" {
+				// clear 后主动驱动队列不是本卡契约，先等终态字节落盘。
+				waitFor(t, "clear released occupancy", func() bool {
+					var released bool
+					return db.QueryRow(`SELECT released_at IS NOT NULL FROM lease_resources WHERE lease_id = ? AND resource = 'echo'`, id).Scan(&released) == nil && released
+				})
+			} else {
+				request["wait_seconds"] = 4
+			}
+			newID := leaseRawID(leaseIDFrom(t, acquireBody(t, h, b, request, http.StatusOK)))
+			assertOccupancy(t, db, id, "echo", false, false)
+			assertOccupancy(t, db, newID, "echo", true, true)
+		})
+	}
+}
+
+func TestOccupancySurvivesDrainingWriteFailure(t *testing.T) {
+	h := startGateway(t)
+	node := dialFakeNode(t, h, "mac1", h.addDevice(t, "mac1"), map[string]string{"echo": "echo"})
+	a := h.createAgent(t, "mac1:echo")
+	request := map[string]any{"device": "mac1", "resource": "echo"}
+	handle := leaseIDFrom(t, acquireBody(t, h, a, request, http.StatusOK))
+	node.readFrame(t, "grant")
+	if _, err := h.g.db.Exec(`CREATE TRIGGER abort_drain BEFORE INSERT ON resource_states
+		WHEN NEW.state = 'draining' BEGIN SELECT RAISE(ABORT, 'drain write denied'); END`); err != nil {
+		t.Fatal(err)
+	}
+	raw := h.do(t, a, http.MethodPost, "/v1/leases/release", map[string]string{"lease_id": handle}, http.StatusInternalServerError)
+	if !strings.Contains(string(raw), "drain write denied") {
+		t.Fatalf("want original write failure, got %s", raw)
+	}
+	assertOccupancy(t, h.g.db, leaseRawID(handle), "echo", false, true)
+	if raw := acquireBody(t, h, a, request, http.StatusConflict); errCode(t, raw) != proto.BUSY {
+		t.Fatalf("without draining row want BUSY: %s", raw)
+	}
+	if f := node.readFrame(t, "release push"); f.Type != proto.WSLeaseUpdate || f.Op != "release" {
+		t.Fatalf("expected lease update prior to failed draining write, got %+v", f)
+	}
+	node.expectSilence(t, "failed draining write must not dispatch reclaim")
+}
+
+func TestOccupancyMigrationReopensLegacyPendingRows(t *testing.T) {
+	dir := t.TempDir()
+	db := occupancyDB(t, dir)
+	if _, err := db.Exec(`CREATE TABLE schema_migrations (id TEXT PRIMARY KEY, applied_at INTEGER NOT NULL)`); err != nil {
+		t.Fatal(err)
+	}
+	paths, err := fs.Glob(sqlFS, "sql/*.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range paths {
+		if path >= "sql/0405_" {
+			break
+		}
+		body, err := sqlFS.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tx, err := db.Begin()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := execScript(tx, string(body)); err != nil {
+			tx.Rollback()
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(`INSERT INTO schema_migrations VALUES (?, 1)`, strings.TrimSuffix(baseName(path), ".sql")); err != nil {
+			tx.Rollback()
+			t.Fatal(err)
+		}
+		if err := tx.Commit(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	old := &Gateway{db: db, clock: lease.SystemClock{}}
+	plain, token, err := newToken(proto.KindAgent, "migration", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	token.resources = []resourceGrant{{device: "mac1", resource: "echo"}}
+	if err := old.insertToken(token); err != nil {
+		t.Fatal(err)
+	}
+	nodeToken, nodeRec, err := newToken(proto.KindNode, "", "mac1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := old.insertToken(nodeRec); err != nil {
+		t.Fatal(err)
+	}
+	if err := old.insertDevice("mac1", nodeRec.id); err != nil {
+		t.Fatal(err)
+	}
+	now := old.clock.Now().UTC()
+	const id = "l_legacy_pending"
+	if err := old.insertLease(lease.Acquire(now, id, "mac1", token.id, []string{"echo"}, 0)); err != nil {
+		t.Fatal(err)
+	}
+	// 0404 的在线整租写序列：旧 saveReleased 同时打两行，旧 updateReclaim
+	// 独立提交 pending。用真实旧 schema 和生产 SQL（不是新内存模型）生成。
+	tx, err := db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`UPDATE leases SET released_at = ? WHERE id = ?`, now.Unix(), id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(`UPDATE lease_resources SET released_at = ? WHERE lease_id = ? AND released_at IS NULL`, now.Unix(), id); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`UPDATE leases SET reclaim_pending_at = ?, reclaim_reason = ? WHERE id = ?`, now.Unix(), proto.ReclaimRelease, id); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	h := startGatewayAt(t, dir)
+	assertOccupancy(t, h.g.db, id, "echo", false, true)
+	assertOccupancyIndex(t, h.g.db, id, "echo")
+	node := dialFakeNode(t, h, "mac1", nodeToken, map[string]string{"echo": "echo"})
+	order := node.readFrame(t, "legacy pending reclaim")
+	if order.Type != proto.WSReclaim || order.Reason != proto.ReclaimRelease || order.LeaseID != id || order.ReclaimID == "" ||
+		len(order.Resources) != 0 || !slices.Equal(order.LeaseResources, []string{"echo"}) {
+		t.Fatalf("legacy pending replay = %+v", order)
+	}
+	if raw := acquireBody(t, h, plain, map[string]any{"device": "mac1", "resource": "echo"}, http.StatusConflict); errCode(t, raw) != proto.BUSY {
+		t.Fatalf("legacy occupied resource want BUSY: %s", raw)
+	}
+}
