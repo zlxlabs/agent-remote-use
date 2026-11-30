@@ -98,29 +98,7 @@ func unpackEvidence(body io.Reader, outDir string) (files int, err error) {
 		return 0, err
 	}
 	defer root.Close()
-	return files, filepath.WalkDir(stage, func(path string, entry fs.DirEntry, err error) error {
-		if err != nil || path == stage {
-			return err
-		}
-		rel, err := filepath.Rel(stage, path)
-		if err != nil {
-			return err
-		}
-		if !entry.IsDir() {
-			return root.Rename(filepath.Join(filepath.Base(stage), rel), rel)
-		}
-		if err := root.Mkdir(rel, 0o700); !errors.Is(err, fs.ErrExist) {
-			return err
-		}
-		info, err := root.Lstat(rel)
-		if err != nil {
-			return err
-		}
-		if !info.IsDir() {
-			return proto.NewError(proto.BAD_REQUEST, "evidence output member is not a directory: "+rel)
-		}
-		return nil
-	})
+	return files, publishEvidence(root, filepath.Base(stage), root.Link)
 }
 
 func extractEvidence(body io.Reader, stage string) (int, error) {
