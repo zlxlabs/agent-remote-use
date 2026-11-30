@@ -62,16 +62,49 @@ func TestEvidenceUnpackChecksManifest(t *testing.T) {
 			}))
 			defer srv.Close()
 			outDir := t.TempDir()
+			memberPath := filepath.Join(outDir, "files", "f_1", "a.txt")
+			manifestPath := filepath.Join(outDir, "evidence.json")
+			oldManifest := []byte("previous evidence manifest")
+			oldContent := []byte("previous artifact")
+			if tc.name == "missing member" {
+				// 旧目录恰巧有与新清单匹配的文件，不得让残缺的新 tar 通过。
+				oldContent = content
+			}
+			if err := os.MkdirAll(filepath.Dir(memberPath), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(memberPath, oldContent, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(manifestPath, oldManifest, 0o600); err != nil {
+				t.Fatal(err)
+			}
 			err := op.Run(&Env{Gateway: srv.URL, Token: "t", Stdout: io.Discard, Stderr: io.Discard}, map[string]string{"lease": "L1", "out": outDir})
 			if tc.want == "" {
-				got, readErr := os.ReadFile(filepath.Join(outDir, "files", "f_1", "a.txt"))
-				if err != nil || readErr != nil || !bytes.Equal(got, content) {
-					t.Fatalf("err=%v unpacked=%q read=%v", err, got, readErr)
+				got, readErr := os.ReadFile(manifestPath)
+				if err != nil || readErr != nil || !json.Valid(got) {
+					t.Fatalf("err=%v manifest=%q read=%v", err, got, readErr)
 				}
-				return
+			} else {
+				if !proto.Is(err, tc.want) {
+					t.Errorf("err=%v want %s", err, tc.want)
+				}
+				got, err := os.ReadFile(manifestPath)
+				if err != nil || !bytes.Equal(got, oldManifest) {
+					t.Errorf("previous manifest changed: %q (%v)", got, err)
+				}
 			}
-			if err == nil || !proto.Is(err, tc.want) {
-				t.Fatalf("err=%v want %s", err, tc.want)
+			wantContent := oldContent
+			if tc.want == "" {
+				wantContent = content
+			}
+			got, readErr := os.ReadFile(memberPath)
+			if readErr != nil || !bytes.Equal(got, wantContent) {
+				t.Errorf("artifact=%q read=%v want %q", got, readErr, wantContent)
+			}
+			entries, err := os.ReadDir(outDir)
+			if err != nil || len(entries) != 2 || entries[0].Name() != "evidence.json" || entries[1].Name() != "files" {
+				t.Fatalf("unexpected output entries: %v (%v)", entries, err)
 			}
 		})
 	}
