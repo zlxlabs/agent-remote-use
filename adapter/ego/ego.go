@@ -79,11 +79,12 @@ type processTree interface {
 }
 
 type instance struct {
-	tree    processTree
-	dir     string
-	done    chan struct{}
-	closing bool
-	ready   bool
+	tree     processTree
+	dir      string
+	done     chan struct{}
+	closing  chan struct{} // non-nil once the instance is no longer available; closed on cleanup result
+	closeErr error         // published by closing the channel
+	ready    bool
 }
 
 type Params struct {
@@ -388,22 +389,39 @@ func (a *Adapter) ensureReady(ctx context.Context) error {
 		return err
 	}
 	a.mu.Lock()
-	if a.current != nil && a.current.ready {
+	inst := a.current
+	if inst != nil && inst.closing != nil {
+		a.mu.Unlock()
 		select {
-		case <-a.current.tree.Done():
-			a.mu.Unlock()
+		case <-inst.closing:
+			if inst.closeErr != nil {
+				return proto.NewError(proto.TOOL_UNAVAILABLE, "ego instance termination could not be confirmed")
+			}
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	} else if inst != nil {
+		defer a.mu.Unlock()
+		if !inst.ready {
+			return proto.NewError(proto.TOOL_UNAVAILABLE, "ego instance is not ready")
+		}
+		select {
+		case <-inst.tree.Done():
 			return proto.NewError(proto.TOOL_UNAVAILABLE, "ego instance exited unexpectedly")
 		default:
-			a.mu.Unlock()
 			return nil
 		}
-	}
-	if a.current != nil {
+	} else {
 		a.mu.Unlock()
-		return proto.NewError(proto.TOOL_UNAVAILABLE, "ego instance is not ready")
 	}
-	a.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return a.startInstance(ctx)
+}
 
+// startInstance is called under startMu, after the previous instance (if any) is retired.
+func (a *Adapter) startInstance(ctx context.Context) error {
 	dir := a.profileDir()
 	if err := os.MkdirAll(filepath.Dir(dir), 0o700); err != nil {
 		return proto.NewError(proto.TOOL_UNAVAILABLE, "ego profile directory unavailable")
@@ -523,28 +541,21 @@ func (b *boundedBuffer) Write(p []byte) (int, error) {
 
 func (a *Adapter) monitor(inst *instance) {
 	_ = inst.tree.WaitErr()
-	close(inst.done)
 	a.mu.Lock()
-	unexpected := !inst.closing && a.current == inst
+	unexpected := inst.closing == nil && a.current == inst
 	var lost []struct{ resource, leaseID string }
 	if unexpected {
+		inst.closing = make(chan struct{})
 		for i := range a.slots {
 			if a.slots[i].leaseID != "" {
 				lost = append(lost, struct{ resource, leaseID string }{a.resourceName(i), a.slots[i].leaseID})
 			}
 		}
 	}
+	close(inst.done)
 	a.mu.Unlock()
 	if unexpected {
-		closeErr := inst.tree.Close()
-		if closeErr == nil {
-			_ = os.Remove(filepath.Join(inst.dir, "aru-ego.pid"))
-			a.mu.Lock()
-			if a.current == inst {
-				a.current = nil
-			}
-			a.mu.Unlock()
-		}
+		_ = a.completeClose(inst, a.closeTree(inst))
 		if a.cfg.OnLost != nil {
 			for _, l := range lost {
 				a.cfg.OnLost(l.resource, l.leaseID)
@@ -565,26 +576,18 @@ func (a *Adapter) stopInstance() error {
 
 func (a *Adapter) stopSpecific(inst *instance) error {
 	a.mu.Lock()
-	inst.closing = true
+	if a.current != inst {
+		a.mu.Unlock()
+		return nil
+	}
+	if inst.closing != nil {
+		a.mu.Unlock()
+		<-inst.closing
+		return inst.closeErr
+	}
+	inst.closing = make(chan struct{})
 	a.mu.Unlock()
-	err := inst.tree.Close()
-	if err != nil {
-		return err
-	}
-	<-inst.done
-	a.mu.Lock()
-	if err == nil && a.current == inst {
-		a.current = nil
-	}
-	a.mu.Unlock()
-	var removeErr error
-	if err == nil {
-		removeErr = os.Remove(filepath.Join(inst.dir, "aru-ego.pid"))
-		if os.IsNotExist(removeErr) {
-			removeErr = nil
-		}
-	}
-	return errors.Join(err, removeErr)
+	return a.completeClose(inst, a.closeTree(inst))
 }
 
 func (a *Adapter) CleanupSession(leaseID, resource string) error {
@@ -646,88 +649,6 @@ func cleanupFailedMessage(stderr string) string {
 	return msg + ": " + s
 }
 
-func (a *Adapter) cleanupSlot(i int, leaseID string) error {
-	multi := a.slotCount() > 1
-	a.mu.Lock()
-	inst := a.current
-	if inst != nil {
-		holder := a.slots[i].leaseID
-		if holder != "" && holder != leaseID {
-			a.mu.Unlock()
-			return proto.NewError(proto.LEASE_EXPIRED, "ego instance belongs to another lease")
-		}
-		// 多槽时是否关闭实例要等清完空间、确认是最后一个持有者再定。
-		if !multi {
-			inst.closing = true
-		}
-	}
-	a.mu.Unlock()
-	if inst == nil {
-		return nil
-	}
-	if multi {
-		select {
-		case <-inst.tree.Done():
-		default:
-			if err := a.finishLeaseSpaces(leaseID); err != nil {
-				return err
-			}
-		}
-		a.mu.Lock()
-		a.slots[i].leaseID = ""
-		last := true
-		for j := range a.slots {
-			if j != i && a.slots[j].leaseID != "" {
-				last = false
-			}
-		}
-		inst.closing = last
-		a.mu.Unlock()
-		if !last {
-			return nil
-		}
-	}
-	cli, err := a.cliPath()
-	if err != nil {
-		return err
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), closeTimeout)
-	cmd := exec.CommandContext(ctx, cli, "--ego-server-name=aru-"+a.cfg.Profile.Name, "nodejs")
-	cmd.WaitDelay = cliWaitDelay
-	cmd.Stdin = strings.NewReader("const t=await taskSpace(\"aru-close\");await t.cdp(\"Browser.close\",{})\n")
-	closeErr := cmd.Run()
-	cancel()
-	timer := time.NewTimer(closeTimeout)
-	select {
-	case <-inst.tree.Done():
-		timer.Stop()
-	case <-timer.C:
-	}
-	killErr := inst.tree.Close()
-	if killErr != nil {
-		return killErr
-	}
-	<-inst.done
-	a.mu.Lock()
-	if killErr == nil && a.current == inst {
-		a.current = nil
-	}
-	if killErr == nil && a.slots[i].leaseID == leaseID {
-		a.slots[i].leaseID = ""
-	}
-	a.mu.Unlock()
-	var removeErr error
-	if killErr == nil {
-		removeErr = os.Remove(filepath.Join(inst.dir, "aru-ego.pid"))
-		if os.IsNotExist(removeErr) {
-			removeErr = nil
-		}
-	}
-	if closeErr != nil {
-		proto.Log("-", leaseID, "-", "ego Browser.close CLI failed; process tree was confirmed exited")
-	}
-	return removeErr
-}
 func (a *Adapter) profileDir() string {
 	return filepath.Join(a.cfg.DataDir, ProfilesDir, a.cfg.Profile.Name)
 }
