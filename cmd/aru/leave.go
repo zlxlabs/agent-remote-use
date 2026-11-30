@@ -110,7 +110,9 @@ func runLeaveWithDeps(args []string, deps leaveDeps, stdout, stderr io.Writer) (
 		}
 	} else {
 		token, err = node.ReadNodeToken(cfg)
-		if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			missingTokens = true
+		} else if err != nil {
 			fmt.Fprintln(stderr, err.Error())
 			return 1
 		}
@@ -159,9 +161,11 @@ func runLeaveWithDeps(args []string, deps leaveDeps, stdout, stderr io.Writer) (
 		return 1
 	}
 	if deps.goos != "windows" {
-		if err := os.Remove(cfg.TokenFile); err != nil {
-			fmt.Fprintf(stderr, "remove node token file %s: %v\n", cfg.TokenFile, err)
-			return 1
+		if !missingTokens {
+			if err := os.Remove(cfg.TokenFile); err != nil {
+				fmt.Fprintf(stderr, "remove node token file %s: %v\n", cfg.TokenFile, err)
+				return 1
+			}
 		}
 		if err := os.Remove(configPath); err != nil {
 			fmt.Fprintf(stderr, "remove node config %s: %v\n", configPath, err)
