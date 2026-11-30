@@ -3,15 +3,23 @@
 package ego
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
+
+	"github.com/zlxlabs/agent-remote-use/proto"
 )
 
 func TestLastSlotCleanupDoesNotLendClosingInstanceToNewLease(t *testing.T) {
@@ -71,9 +79,6 @@ func TestLastSlotCleanupDoesNotLendClosingInstanceToNewLease(t *testing.T) {
 	if processAlive(oldPID) {
 		t.Fatal("cleanup returned before the original browser exited")
 	}
-	// Remove the fake app's exit marker; a real app does not persist this signal.
-	must(t, os.Remove(filepath.Join(a.profileDir(), "aru-close.request")))
-	must(t, os.Remove(filepath.Join(a.profileDir(), "fake.pid")))
 	invokeScript(t, slots[1], "L2", "D-after-close", "console.log('replacement')")
 	newPID := fakeInstancePID(t, dir)
 	if newPID == oldPID || !processAlive(newPID) {
@@ -94,4 +99,129 @@ func TestLastSlotCleanupDoesNotLendClosingInstanceToNewLease(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("unexpected replacement exit did not report resource lost")
 	}
+}
+
+func TestPIDFileRemovalFailureDoesNotStickToProfile(t *testing.T) {
+	a, dir, _ := newFixtureAdapter(t, "")
+	slot := OpenSlots(a)[0]
+	slot.LeaseGranted("L1")
+	invokeScript(t, slot, "L1", "D-old", "console.log('original')")
+	oldPID := assertLivePIDRecord(t, dir, a.profileDir())
+	pidPath := filepath.Join(a.profileDir(), orphanPIDFile)
+	backup := filepath.Join(dir, "old.pid")
+	// A non-empty directory makes remove fail even when running as root.
+	must(t, os.Rename(pidPath, backup))
+	must(t, os.Mkdir(pidPath, 0o700))
+	obstruction := filepath.Join(pidPath, "entry")
+	must(t, os.WriteFile(obstruction, []byte("obstruction"), 0o600))
+
+	var logs bytes.Buffer
+	previousLogOutput := log.Writer()
+	log.SetOutput(&logs)
+	err := slot.CleanupSession("L1", slot.Resource())
+	log.SetOutput(previousLogOutput)
+	var removeErr *os.PathError
+	if !errors.As(err, &removeErr) || removeErr.Op != "remove" || removeErr.Path != pidPath {
+		t.Fatalf("cleanup returned %v, want removal error for %s", err, pidPath)
+	}
+	if processAlive(oldPID) || !strings.Contains(logs.String(), "ego_pid_file_remove_failed profile=work") {
+		t.Fatalf("expected exited process and visible PID removal failure; logs=%q", logs.String())
+	}
+	if err := a.Close(); err != nil {
+		t.Errorf("later Close replayed the old removal error: %v", err)
+	}
+
+	slot.LeaseGranted("L2")
+	params := json.RawMessage(`{"script":"console.log('retry')"}`)
+	_, err = slot.Invoke("run_script", []byte(mustJSON(Internal{Params: params, LeaseID: "L2", DispatchID: "D-blocked"})))
+	if !proto.Is(err, proto.TOOL_UNAVAILABLE) || !strings.Contains(err.Error(), "ego orphan PID recovery failed: read aru-ego.pid") {
+		t.Errorf("blocked startup returned %v, want a fresh PID-file read error", err)
+	}
+
+	// Restore the actual dead producer's record, not an absent-file shortcut.
+	must(t, os.Remove(obstruction))
+	must(t, os.Remove(pidPath))
+	must(t, os.Rename(backup, pidPath))
+	invokeScript(t, slot, "L2", "D-recovered", "console.log('replacement')")
+	if newPID := assertLivePIDRecord(t, dir, a.profileDir()); newPID == oldPID {
+		t.Fatalf("replacement reused the old PID record: %d", newPID)
+	}
+}
+
+func TestSameCallWaitsForCloseAndRunsOnceOnReplacement(t *testing.T) {
+	a, dir, _ := newSlotsFixture(t, intp(2))
+	logPath := filepath.Join(dir, "stdin.log")
+	t.Setenv("EGO_CLI_STDIN_LOG", logPath)
+	slots := OpenSlots(a)
+	slots[0].LeaseGranted("L1")
+	invokeScript(t, slots[0], "L1", "D-old", "console.log('original')")
+	oldPID := assertLivePIDRecord(t, dir, a.profileDir())
+
+	synctest.Test(t, func(t *testing.T) {
+		entered, resume := make(chan struct{}), make(chan struct{})
+		unpause := sync.OnceFunc(func() { close(resume) })
+		// Stop any replacement inside the bubble that owns its process waiter.
+		defer func() { must(t, a.Close()) }()
+		defer unpause()
+		var lookups atomic.Int32
+		a.cfg.GOOS = func() string {
+			if lookups.Add(1) == 2 { // finishLeaseSpaces looks up the CLI first
+				close(entered)
+				<-resume
+			}
+			return runtime.GOOS
+		}
+		cleaned := make(chan error, 1)
+		go func() { cleaned <- slots[0].CleanupSession("L1", slots[0].Resource()) }()
+		select {
+		case <-entered:
+		case err := <-cleaned:
+			t.Fatalf("cleanup did not reach Browser.close: %v", err)
+		}
+		if !processAlive(oldPID) {
+			t.Fatal("old process exited before Browser.close")
+		}
+
+		slots[1].LeaseGranted("L2")
+		const script = "console.log('same-dispatch-across-close')"
+		raw := []byte(mustJSON(Internal{Params: json.RawMessage(mustJSON(Params{Script: script, TimeoutSeconds: 60})), LeaseID: "L2", DispatchID: "D-waiting"}))
+		type outcome struct {
+			body []byte
+			err  error
+		}
+		result := make(chan outcome, 1)
+		go func() {
+			body, err := slots[1].Invoke("run_script", raw)
+			result <- outcome{body, err}
+		}()
+		// All goroutines in the bubble are blocked: the invocation has reached
+		// the barrier, not merely been queued by the test goroutine.
+		synctest.Wait()
+		select {
+		case got := <-result:
+			t.Fatalf("same call returned before close: %s, %v", got.body, got.err)
+		default:
+		}
+		if strings.Contains(readTestFile(t, logPath), script) {
+			t.Fatal("script reached the old instance while close was paused")
+		}
+
+		unpause()
+		must(t, <-cleaned)
+		got := <-result
+		must(t, got.err)
+		var res Result
+		must(t, json.Unmarshal(got.body, &res))
+		if res.Canceled || res.Timeout || res.ExitCode != 0 || res.Stdout != "fake stdout\n" {
+			t.Fatalf("waiting call did not execute successfully: %+v", res)
+		}
+		newPID := assertLivePIDRecord(t, dir, a.profileDir())
+		if newPID == oldPID || processAlive(oldPID) {
+			t.Fatalf("waiting call did not use a replacement: old PID %d, new PID %d", oldPID, newPID)
+		}
+		trace := readTestFile(t, logPath)
+		if strings.Count(trace, script) != 1 || !strings.Contains(trace, fmt.Sprintf("%s\n===PID=== %d\n", script, newPID)) {
+			t.Fatalf("want exactly one script invocation on PID %d, trace: %q", newPID, trace)
+		}
+	})
 }

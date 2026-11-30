@@ -10,3 +10,4 @@ while [ ! -e "$dir/aru-close.request" ]; do
   printf x >> "$dir/heartbeat"
   sleep 0.02
 done
+rm "$dir/aru-close.request"
