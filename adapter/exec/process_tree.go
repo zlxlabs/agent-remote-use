@@ -1,10 +1,11 @@
 package exec
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"os/exec"
 	"sync"
-	"time"
 )
 
 // ProcessTree 暴露进程树控制给需要维持长生命周期上游实例的适配器。
@@ -35,7 +36,9 @@ func StartProcessTree(cmd *exec.Cmd) (*ProcessTree, error) {
 	if err := starter.afterStart(cmd); err != nil {
 		_ = cmd.Process.Kill()
 		waitErr := cmd.Wait()
-		cleanupErr := starter.cleanup()
+		ctx, cancel := context.WithTimeout(context.Background(), processExitTimeout)
+		defer cancel()
+		cleanupErr := starter.cleanup(ctx)
 		starter.release()
 		return nil, errors.Join(err, waitErr, cleanupErr)
 	}
@@ -57,19 +60,19 @@ func (p *ProcessTree) WaitErr() error {
 // Close 终止并确认进程树退出，再释放 Windows Job Object。
 func (p *ProcessTree) Close() error {
 	p.closeOnce.Do(func() {
-		p.closeErr = errors.Join(p.starter.cleanup(), waitTreeLeader(p.done))
+		ctx, cancel := context.WithTimeout(context.Background(), processExitTimeout)
+		defer cancel()
+		p.closeErr = errors.Join(p.starter.cleanup(ctx), waitTreeLeader(ctx, p.done))
 		p.starter.release()
 	})
 	return p.closeErr
 }
 
-func waitTreeLeader(done <-chan struct{}) error {
-	timer := time.NewTimer(5 * time.Second)
-	defer timer.Stop()
+func waitTreeLeader(ctx context.Context, done <-chan struct{}) error {
 	select {
 	case <-done:
 		return nil
-	case <-timer.C:
-		return errors.New("timed out waiting for process tree leader")
+	case <-ctx.Done():
+		return fmt.Errorf("waiting for process tree leader: %w", ctx.Err())
 	}
 }
