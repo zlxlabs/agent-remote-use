@@ -6,9 +6,6 @@ import (
 )
 
 func init() {
-	registerAdapter("desktop", func(dir string) Invoker {
-		return desktop.New(desktop.Config{DataDir: dir})
-	})
 	registerAdapterAttacher("desktop", attachDesktop)
 	registerSessionBinder("desktop", func(_ string, params []byte, leaseID string) ([]byte, error) {
 		return desktop.BindSession(params, leaseID)
