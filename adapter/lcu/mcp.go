@@ -183,12 +183,12 @@ func (c *mcpClient) fail(err error) {
 		c.failureMu.Lock()
 		c.failure = err
 		c.failureMu.Unlock()
-		close(c.closed)
 		c.pendingMu.Lock()
 		for key, ch := range c.pending {
 			delete(c.pending, key)
 			close(ch)
 		}
+		close(c.closed)
 		c.pendingMu.Unlock()
 	})
 }
