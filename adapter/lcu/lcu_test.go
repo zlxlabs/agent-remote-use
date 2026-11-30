@@ -23,6 +23,10 @@ func TestLCUHelperProcess(t *testing.T) {
 	if os.Getenv("LCU_HELPER") != "1" {
 		return
 	}
+	if addr := os.Getenv("LCU_LAUNCH_GATE"); addr != "" {
+		helperLCULauncher(addr)
+		os.Exit(23)
+	}
 	fixtureBytes, err := os.ReadFile(os.Getenv("LCU_FIXTURE"))
 	if err != nil {
 		os.Exit(91)
@@ -85,7 +89,7 @@ func TestLCUHelperProcess(t *testing.T) {
 			}
 			key := map[string]string{"js": "js_image_response_shape", "turn_ended": "turn_ended_response", "js_reset": "js_reset_response"}[params.Name]
 			if params.Name == "js" {
-				if addr := os.Getenv("LCU_JS_GATE"); !didJS && addr != "" && !helperJSGate(addr) {
+				if addr := os.Getenv("LCU_JS_GATE"); !didJS && addr != "" && !helperJSGate(addr, input) {
 					return
 				}
 				didJS = true

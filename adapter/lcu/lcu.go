@@ -264,7 +264,8 @@ func (a *Adapter) startWorker(s *leaseSession, monitor bool) (*lcuWorker, error)
 		_ = stdout.Close()
 		return nil, fmt.Errorf("open LCU stdin: %w", err)
 	}
-	cmd.Stderr = io.Discard
+	// Leave Stderr nil (the null device). A Go copy pipe would make Wait
+	// depend on descendants closing inherited stderr, not just launcher exit.
 	err = cmd.Start()
 	_ = out.Close()
 	if err != nil {
@@ -273,8 +274,12 @@ func (a *Adapter) startWorker(s *leaseSession, monitor bool) (*lcuWorker, error)
 	}
 	w := &lcuWorker{cmd: cmd, stdin: stdin, wait: make(chan struct{})}
 	w.client = newMCPClient(stdout, stdin, func(c *mcpClient, req rpcFrame) { a.handleServerRequest(s, c, req) })
+	var unexpectedExit bool
 	go func() {
 		w.waitErr = cmd.Wait()
+		// Publish the exit classification with wait, before cleanup can
+		// observe the exit and mark a subsequent close intentional.
+		unexpectedExit = !w.intentional.Load()
 		close(w.wait)
 	}()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -319,7 +324,7 @@ func (a *Adapter) startWorker(s *leaseSession, monitor bool) (*lcuWorker, error)
 	if monitor && a.opts.onLost != nil {
 		go func() {
 			<-w.wait
-			if !w.intentional.Load() {
+			if unexpectedExit {
 				a.opts.onLost(resourceName, s.leaseID)
 			}
 		}()

@@ -8,6 +8,8 @@ import (
 	"io"
 	"net"
 	"os"
+	"os/exec"
+	"strings"
 	"testing"
 	"time"
 
@@ -15,19 +17,32 @@ import (
 )
 
 // The TCP gate is test control only. All MCP frames still use stdin/stdout.
-func helperJSGate(addr string) bool {
+func helperJSGate(addr string, input *json.Decoder) bool {
 	conn, err := net.DialTimeout("tcp", addr, 10*time.Second)
 	if err != nil {
 		os.Exit(108)
 	}
 	defer conn.Close()
-	_ = conn.SetDeadline(time.Now().Add(15 * time.Second))
+	_ = conn.SetDeadline(time.Now().Add(time.Minute))
 	var action [1]byte
 	if _, err := io.ReadFull(conn, action[:]); err != nil {
 		return false
 	}
 	if action[0] == 'r' {
 		return true
+	}
+	if action[0] == 'e' {
+		// Prove the parent closed its stdin writer without forwarding any more
+		// frames, even though this process still holds stdout and stderr open.
+		var frame json.RawMessage
+		if err := input.Decode(&frame); err != io.EOF {
+			os.Exit(111)
+		}
+		if _, err := conn.Write(action[:]); err != nil {
+			os.Exit(112)
+		}
+		_, _ = io.ReadFull(conn, action[:])
+		os.Exit(0)
 	}
 	if action[0] != 'c' || os.Stdout.Close() != nil {
 		os.Exit(109)
@@ -136,6 +151,99 @@ func TestJSTimeoutKeepsLeaseBusyUntilReplyOrExit(t *testing.T) {
 			}
 			t.Fatal("missing elicitation approval")
 		})
+	}
+}
+
+func helperLCULauncher(addr string) {
+	// Connect first so the test can distinguish the launcher's connection
+	// from the MCP child's connection after it receives the JS request.
+	gate, err := net.DialTimeout("tcp", addr, 10*time.Second)
+	if err != nil {
+		os.Exit(113)
+	}
+	defer gate.Close()
+	cmd := exec.Command(os.Args[0], "-test.run=^TestLCUHelperProcess$")
+	cmd.Env = append(os.Environ(), "LCU_LAUNCH_GATE=")
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+	if err := cmd.Start(); err != nil {
+		os.Exit(114)
+	}
+	_ = gate.SetReadDeadline(time.Now().Add(time.Minute))
+	var release [1]byte
+	_, _ = io.ReadFull(gate, release[:])
+	// Intentionally exit without waiting for the child, as in launcher loss.
+}
+
+func TestLauncherExitWithInheritedStreamsReleasesTimedOutJS(t *testing.T) {
+	listener, err := net.ListenTCP("tcp", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	a, capture := newTestAdapter(t, "session", "GORACE", "atexit_sleep_ms=0")
+	addr := listener.Addr().String()
+	a.cfg.Bin, _ = helperBinary(t, t.TempDir(), capture, []string{
+		"LCU_LAUNCH_GATE", addr, "LCU_JS_GATE", addr, "GORACE", "atexit_sleep_ms=0",
+	})
+	lost := make(chan string, 2)
+	a.opts.onLost = func(resource, lease string) { lost <- resource + ":" + lease }
+	info := CallInfo{LeaseID: "lease-launcher-exit", DispatchID: "dispatch", LeaseDir: t.TempDir()}
+	const args = `{"code":"first","timeout_ms":1}`
+	first := make(chan error, 1)
+	go func() {
+		_, err := a.InvokeCall(info, "js", []byte(args))
+		first <- err
+	}()
+	if err := listener.SetDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	launcher, err := listener.AcceptTCP()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer launcher.Close()
+	child, err := listener.AcceptTCP() // Child has captured JS and won't reply.
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer child.Close()
+	if err := awaitLCU(t, first); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("first JS error=%v want deadline exceeded", err)
+	}
+	if _, err := a.InvokeCall(info, "js", []byte(args)); !proto.Is(err, proto.BUSY) {
+		t.Fatalf("JS before launcher exit error=%v want BUSY", err)
+	}
+	assertJSCapture(t, capture, args)
+	a.mu.Lock()
+	idle := a.sessions[info.LeaseID].idle
+	a.mu.Unlock()
+	if err := launcher.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if got := awaitLCU(t, lost); got != "desktop:lcu:lease-launcher-exit" {
+		t.Fatalf("onLost=%q", got)
+	}
+	awaitLCU(t, idle)
+	cleaned := make(chan error, 1)
+	go func() { cleaned <- a.CleanupSession(info.LeaseID, resourceName) }()
+	if err := awaitLCU(t, cleaned); err == nil || !strings.Contains(err.Error(), "LCU-CLEANUP-FAILED") {
+		t.Fatalf("cleanup error=%v want failure while clean state is unconfirmed", err)
+	}
+	if err := child.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := child.Write([]byte{'e'}); err != nil {
+		t.Fatal(err)
+	}
+	var ack [1]byte
+	if _, err := io.ReadFull(child, ack[:]); err != nil || ack[0] != 'e' {
+		t.Fatalf("live child did not see EOF instead of another MCP call: ack=%q err=%v", ack, err)
+	}
+	assertJSCapture(t, capture, args)
+	select {
+	case got := <-lost:
+		t.Fatalf("duplicate onLost=%q", got)
+	default:
 	}
 }
 
