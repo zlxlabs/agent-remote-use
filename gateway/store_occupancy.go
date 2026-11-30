@@ -2,12 +2,26 @@ package gateway
 
 import (
 	"database/sql"
+	"errors"
 	"slices"
 	"time"
 
 	"github.com/zlxlabs/agent-remote-use/lease"
 	"github.com/zlxlabs/agent-remote-use/proto"
+	"modernc.org/sqlite"
+	sqlite3 "modernc.org/sqlite/lib"
 )
+
+// insertLeaseResource 将数据库互斥冲突按 BUSY 返回给立即授予和排队授予。
+// 伴随资源 fs 在逻辑层不与其他资源互斥，但同名 fs 也受现有唯一索引约束。
+func insertLeaseResource(tx *sql.Tx, l *lease.Lease, resource string) error {
+	_, err := tx.Exec(`INSERT INTO lease_resources(lease_id, device, resource) VALUES (?, ?, ?)`, l.ID, l.Device, resource)
+	var dbErr *sqlite.Error
+	if errors.As(err, &dbErr) && dbErr.Code() == sqlite3.SQLITE_CONSTRAINT_UNIQUE {
+		return proto.NewError(proto.BUSY, "resource "+resource+" is occupied")
+	}
+	return err
+}
 
 // updateReclaim 原子结束持有者租约、记录整租待回收并重锚产物保留期。
 // 不解除任何资源占用。调用方在 g.mu 内写入，或在启动恢复阶段调用。

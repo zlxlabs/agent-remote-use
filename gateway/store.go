@@ -374,10 +374,7 @@ func (g *Gateway) insertLease(l *lease.Lease) error {
 		return err
 	}
 	for _, r := range l.Resources {
-		if _, err := tx.Exec(
-			`INSERT INTO lease_resources(lease_id, device, resource, released_at) VALUES (?, ?, ?, NULL)`,
-			l.ID, l.Device, r.Name,
-		); err != nil {
+		if err := insertLeaseResource(tx, l, r.Name); err != nil {
 			return err
 		}
 	}
@@ -417,10 +414,7 @@ func (g *Gateway) extendLease(l *lease.Lease, adds []string) error {
 		return err
 	}
 	for _, a := range adds {
-		if _, err := tx.Exec(
-			`INSERT INTO lease_resources(lease_id, device, resource, released_at) VALUES (?, ?, ?, NULL)`,
-			l.ID, l.Device, a,
-		); err != nil {
+		if err := insertLeaseResource(tx, l, a); err != nil {
 			return err
 		}
 	}
