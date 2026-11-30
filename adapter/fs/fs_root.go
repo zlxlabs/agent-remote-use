@@ -14,6 +14,9 @@ import (
 
 var fsOpenGate func()
 
+// fsPushGate 在父目录句柄已经判定不属于 DataDir 之后、创建文件之前运行。
+var fsPushGate func()
+
 type boundPath struct {
 	root      *os.Root
 	rel       string
@@ -324,85 +327,144 @@ func guardDataDir(target *boundPath, dataDir string) error {
 		return nil
 	}
 	parentRel := filepath.Dir(target.rel)
-	if parentRel == "" {
-		parentRel = "."
+	if parentRel == "" || parentRel == "." {
+		return nil
 	}
-	resolvedParent, err := resolveInRoot(target.root, parentRel)
+	parent, err := judgeParent(target.root, parentRel, dataRel)
 	if err != nil {
 		return err
 	}
-	if pathInside(dataRel, resolvedParent) {
-		return dataDirError()
+	firePushGate()
+	again, err := judgeParent(target.root, parentRel, dataRel)
+	if err != nil {
+		parent.Close()
+		return err
 	}
-	return nil
-}
-
-func pathInside(parent, path string) bool {
-	if parent == "." {
-		return true
-	}
-	return within(parent, path)
-}
-
-func resolveInRoot(root *os.Root, rel string) (string, error) {
-	if rel == "" || rel == "." {
-		return ".", nil
-	}
-	parts := splitRel(rel)
-	var acc []string
-	hops := 0
-	for len(parts) > 0 {
-		part := parts[0]
-		parts = parts[1:]
-		if part == "" || part == "." {
-			continue
-		}
-		if part == ".." {
-			if len(acc) == 0 {
-				return "", proto.NewError(proto.FS_ROOT_ESCAPE, "fs path escapes allowed root")
-			}
-			acc = acc[:len(acc)-1]
-			continue
-		}
-		cur := part
-		if len(acc) > 0 {
-			cur = filepath.Join(append(acc, part)...)
-		}
-		info, err := root.Lstat(cur)
+	same, err := sameRoot(parent, again)
+	closeErr := again.Close()
+	if err != nil || !same {
+		parent.Close()
 		if err != nil {
-			if errors.Is(err, os.ErrNotExist) {
-				acc = append(acc, part)
-				acc = append(acc, parts...)
-				return filepath.Join(acc...), nil
-			}
-			return "", mapRootEscape(err)
+			return err
 		}
-		if info.Mode()&os.ModeSymlink == 0 {
-			acc = append(acc, part)
-			continue
-		}
-		hops++
-		if hops > 8 {
-			return "", proto.NewError(proto.BAD_REQUEST, "fs path cannot be resolved: too many symlinks")
-		}
-		link, err := root.Readlink(cur)
-		if err != nil {
-			return "", mapRootEscape(err)
-		}
-		if filepath.IsAbs(link) {
-			return "", proto.NewError(proto.FS_ROOT_ESCAPE, "fs path escapes allowed root")
-		}
-		parts = append(splitRel(link), parts...)
+		return proto.NewError(proto.BAD_REQUEST, "fs path changed before push")
 	}
-	if len(acc) == 0 {
-		return ".", nil
+	if closeErr != nil {
+		parent.Close()
+		return closeErr
 	}
-	return filepath.Join(acc...), nil
+	return target.retarget(parent, filepath.Base(target.rel))
 }
 
-func splitRel(path string) []string {
-	if filepath.Separator != '/' {
-		path = strings.ReplaceAll(path, "/", string(filepath.Separator))
+func firePushGate() {
+	if fsPushGate != nil {
+		fsPushGate()
 	}
-	return strings.Split(path, string(filepath.Separator))
+}
+
+func (b *boundPath) retarget(parent *os.Root, rel string) error {
+	var err error
+	if b.owns && b.root != nil && b.root != parent {
+		err = b.root.Close()
+	}
+	b.root = parent
+	b.owns = true
+	b.rel = rel
+	return err
+}
+
+func judgeParent(root *os.Root, parentRel, dataRel string) (*os.Root, error) {
+	parent, err := root.OpenRoot(parentRel)
+	if err != nil {
+		return nil, mapRootEscape(err)
+	}
+	inside, err := parentInDataDir(parent, root, dataRel)
+	if err != nil || inside {
+		parent.Close()
+		if err != nil {
+			return nil, err
+		}
+		return nil, dataDirError()
+	}
+	return parent, nil
+}
+
+func sameRoot(a, b *os.Root) (bool, error) {
+	ai, err := a.Stat(".")
+	if err != nil {
+		return false, err
+	}
+	bi, err := b.Stat(".")
+	if err != nil {
+		return false, err
+	}
+	return os.SameFile(ai, bi), nil
+}
+
+func parentInDataDir(parent, root *os.Root, dataRel string) (bool, error) {
+	dir, err := parent.Open(".")
+	if err != nil {
+		return false, mapRootEscape(err)
+	}
+	defer dir.Close()
+	data, err := root.Open(dataRel)
+	if err != nil {
+		return false, mapRootEscape(err)
+	}
+	defer data.Close()
+	stop, err := root.Open(".")
+	if err != nil {
+		return false, mapRootEscape(err)
+	}
+	defer stop.Close()
+	return dirInDataDir(dir, data, stop)
+}
+
+func dirInDataDir(dir, data, stop *os.File) (bool, error) {
+	dataInfo, err := data.Stat()
+	if err != nil {
+		return false, err
+	}
+	stopInfo, err := stop.Stat()
+	if err != nil {
+		return false, err
+	}
+	cur := dir
+	var extra *os.File
+	defer func() {
+		if extra != nil {
+			extra.Close()
+		}
+	}()
+	for hop := 0; hop < 256; hop++ {
+		info, err := cur.Stat()
+		if err != nil {
+			return false, err
+		}
+		if os.SameFile(info, dataInfo) {
+			return true, nil
+		}
+		if os.SameFile(info, stopInfo) {
+			return false, nil
+		}
+		next, err := openParentDir(cur)
+		if err != nil {
+			return false, err
+		}
+		nextInfo, err := next.Stat()
+		if err != nil {
+			next.Close()
+			return false, err
+		}
+		if os.SameFile(nextInfo, info) {
+			next.Close()
+			return false, proto.NewError(proto.FS_ROOT_ESCAPE, "fs path escapes allowed root")
+		}
+		if extra != nil {
+			extra.Close()
+		}
+		extra = next
+		cur = next
+	}
+	return false, proto.NewError(proto.BAD_REQUEST, "fs path cannot be resolved: too many parent directories")
 }
