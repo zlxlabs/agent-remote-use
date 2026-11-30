@@ -45,7 +45,7 @@ type reclaimStuckCallEvidence struct {
 
 // handleEvidenceExport 导出证据包：记录 + 产物字节一起打包成 tar 流，
 // 证据不受文件 TTL 影响（7 天内导出）。
-// 权限：租约归属 User + 令牌对租约任一活跃资源有白名单，管理员除外；
+// 权限：租约归属 User + 令牌对租约全部资源（包括已归还资源）有白名单，管理员除外；
 // 不校验持有凭证，因此句柄形状的标识在此拆出裸租约号（#215：客户端
 // 手里默认持有句柄，证据按 User 归属校验，不按持有者）。
 func handleEvidenceExport(g *Gateway, id *identity, w http.ResponseWriter, r *http.Request) {
@@ -73,7 +73,6 @@ func handleEvidenceExport(g *Gateway, id *identity, w http.ResponseWriter, r *ht
 			writeErr(w, proto.NewError(proto.UNAUTHORIZED, "lease belongs to another user"))
 			return
 		}
-		granted := false
 		for _, rh := range l.Resources {
 			allowed, err := g.hasResourceGrant(id.tokenID, l.Device, rh.Name)
 			if err != nil {
@@ -81,15 +80,11 @@ func handleEvidenceExport(g *Gateway, id *identity, w http.ResponseWriter, r *ht
 				writeErr(w, err)
 				return
 			}
-			if allowed {
-				granted = true
-				break
+			if !allowed {
+				g.mu.Unlock()
+				writeErr(w, proto.NewError(proto.UNAUTHORIZED, "lease resource is not in token whitelist"))
+				return
 			}
-		}
-		if !granted {
-			g.mu.Unlock()
-			writeErr(w, proto.NewError(proto.UNAUTHORIZED, "lease resource is not in token whitelist"))
-			return
 		}
 	}
 	calls, err := g.listCallsByLease(leaseID)
@@ -128,10 +123,7 @@ func handleEvidenceExport(g *Gateway, id *identity, w http.ResponseWriter, r *ht
 			prev[rh.Name] = map[string]any{"lease_id": "", "ended_normally": nil, "note": "no earlier lease"}
 			continue
 		}
-		prev[rh.Name] = map[string]any{
-			"lease_id":       pl.ID,
-			"ended_normally": pl.ReleasedAt != nil,
-		}
+		prev[rh.Name] = pl
 	}
 	g.mu.Unlock()
 

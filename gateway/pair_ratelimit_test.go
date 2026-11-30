@@ -2,7 +2,7 @@ package gateway
 
 import (
 	"bytes"
-	"encoding/json"
+	"log"
 	"net/http"
 	"testing"
 	"time"
@@ -19,34 +19,35 @@ func TestPairRateLimitRejectsBeforeStore(t *testing.T) {
 		pairRateLimitWindow = oldWin
 	}()
 
-	clock := newStepClock()
-	h := startGatewayClock(t, clock)
-	body, _ := json.Marshal(map[string]any{
-		"pairing_id": "p_missing", "secret": "s", "session_key": "k",
-		"device_name": "d", "platform": "linux", "offered_resources": []string{"echo"},
-	})
-	var bodies [][]byte
-	for i := 0; i < 3; i++ {
-		req, err := http.NewRequest("POST", h.url+"/v1/pair/redeem", bytes.NewReader(body))
-		if err != nil {
-			t.Fatal(err)
+	logged := make(chan string, 2)
+	original := log.Writer()
+	log.SetOutput(testLogSink(func(p []byte) {
+		if bytes.Contains(p, []byte("pairing_rate_limited")) {
+			logged <- string(p)
 		}
-		req.Header.Set("Content-Type", "application/json")
-		resp, err := http.DefaultClient.Do(req)
-		if err != nil {
-			t.Fatal(err)
+	}))
+	t.Cleanup(func() { log.SetOutput(original) })
+	h := startGatewayClock(t, newStepClock())
+	body := map[string]string{"pairing_id": "p_missing", "secret": "s", "session_key": "k"}
+	for _, path := range []string{"/v1/pair/redeem", "/v1/pair/collect"} {
+		raw := pairPOSTStatus(t, h, path, body, http.StatusBadRequest)
+		if got := errCode(t, raw); got != proto.PAIRING_REJECTED {
+			t.Fatalf("%s under quota: %s", path, raw)
 		}
-		raw, _ := ioReadAll(resp)
-		if resp.StatusCode != http.StatusBadRequest {
-			t.Fatalf("status=%d body=%s", resp.StatusCode, raw)
-		}
-		bodies = append(bodies, raw)
 	}
-	if !bytes.Equal(bodies[0], bodies[1]) || !bytes.Equal(bodies[1], bodies[2]) {
-		t.Fatalf("rate-limit body must match pairing rejected: %s / %s / %s", bodies[0], bodies[1], bodies[2])
-	}
-	if !bytes.Contains(bodies[2], []byte(proto.PAIRING_REJECTED)) {
-		t.Fatalf("body=%s", bodies[2])
+	for _, path := range []string{"/v1/pair/redeem", "/v1/pair/collect"} {
+		raw := pairPOSTStatus(t, h, path, body, http.StatusTooManyRequests)
+		if got := errCode(t, raw); got != "PAIRING_RATE_LIMITED" {
+			t.Fatalf("%s over quota: %s", path, raw)
+		}
+		select {
+		case line := <-logged:
+			if !bytes.Contains([]byte(line), []byte("pairing_rate_limited path="+path)) {
+				t.Fatalf("unexpected limit log: %s", line)
+			}
+		default:
+			t.Fatalf("no rate limit log for %s", path)
+		}
 	}
 	var n int
 	if err := h.g.db.QueryRow(`SELECT COUNT(1) FROM pairings`).Scan(&n); err != nil {

@@ -3,9 +3,11 @@
 package exec
 
 import (
+	"context"
 	"errors"
 	"os/exec"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -43,9 +45,10 @@ func (s *fakeProcStarter) retainForLease() bool { s.retained = true; return true
 
 type gateStarter struct {
 	fakeProcStarter
-	reached     chan struct{}
-	startGate   chan struct{}
-	cleanupGate chan struct{}
+	reached        chan struct{}
+	startGate      chan struct{}
+	cleanupGate    chan struct{}
+	cleanupReached chan struct{}
 }
 
 func (s *gateStarter) afterStart(cmd *exec.Cmd) error {
@@ -59,6 +62,9 @@ func (s *gateStarter) afterStart(cmd *exec.Cmd) error {
 }
 
 func (s *gateStarter) cleanup() error {
+	if s.cleanupReached != nil {
+		close(s.cleanupReached)
+	}
 	if s.cleanupGate != nil {
 		<-s.cleanupGate
 	}
@@ -77,7 +83,10 @@ func normalAndMultipleJobs(t *testing.T) {
 	one, two := &fakeProcStarter{}, &fakeProcStarter{}
 	a := starterAdapter(t, one, two)
 	runCall(a, []string{"true"}, time.Second)
-	runCall(a, []string{"true"}, time.Second)
+	_, err := a.run(context.Background(), &execdecl.Internal{
+		Params: execdecl.Params{Argv: []string{"true"}}, LeaseDir: a.DataDir, LeaseID: "L", DispatchID: "second",
+	}, time.Second)
+	must(t, err)
 	counts(t, one, 0, 0, 0)
 	counts(t, two, 0, 0, 0)
 	must(t, a.CleanupSession("L", "exec"))
@@ -185,6 +194,38 @@ func cleanupSurfacesLateRefusalFailure(t *testing.T) {
 	mustIs(t, a.CleanupSession("L", "exec"), s.cleanupErr)
 	counts(t, &s.fakeProcStarter, 1, 3, 3)
 }
+
+// 第一批 starter 清理成功，唯一失败来自迟到调用；覆盖 rec.err 会误报成功。
+func TestCleanupReportsErrorFromLateRegistration(t *testing.T) {
+	onTime := &gateStarter{cleanupReached: make(chan struct{}), cleanupGate: make(chan struct{})}
+	lateErr := errors.New("late starter termination failed")
+	late := &gateStarter{
+		reached: make(chan struct{}), startGate: make(chan struct{}),
+		fakeProcStarter: fakeProcStarter{cleanupErr: lateErr},
+	}
+	a := New(t.TempDir())
+	starter := onTime
+	a.starterFactory = func() (procStarter, error) { return starter, nil }
+	must(t, runCall(a, []string{"true"}, time.Second))
+	starter = late
+	invoked, cleaned := make(chan error, 1), make(chan error, 1)
+	go func() {
+		_, err := a.run(context.Background(), &execdecl.Internal{
+			Params: execdecl.Params{Argv: []string{"true"}}, LeaseDir: a.DataDir, LeaseID: "L", DispatchID: "late",
+		}, time.Second)
+		invoked <- err
+	}()
+	<-late.reached
+	go func() { cleaned <- a.CleanupSession("L", "exec") }()
+	<-onTime.cleanupReached
+	close(late.startGate)
+	if err := <-invoked; !proto.Is(err, proto.INTERNAL) || !strings.Contains(err.Error(), lateErr.Error()) {
+		t.Errorf("late invoke error = %v, want INTERNAL with termination failure", err)
+	}
+	close(onTime.cleanupGate)
+	mustIs(t, <-cleaned, lateErr)
+}
+
 func starterAdapter(t *testing.T, ss ...*fakeProcStarter) *Adapter {
 	t.Helper()
 	a := New(t.TempDir())
@@ -193,7 +234,7 @@ func starterAdapter(t *testing.T, ss ...*fakeProcStarter) *Adapter {
 	return a
 }
 func runCall(a *Adapter, argv []string, timeout time.Duration) error {
-	_, err := a.run(&execdecl.Internal{Params: execdecl.Params{Argv: argv}, LeaseDir: a.DataDir, LeaseID: "L", DispatchID: "call"}, timeout)
+	_, err := a.run(context.Background(), &execdecl.Internal{Params: execdecl.Params{Argv: argv}, LeaseDir: a.DataDir, LeaseID: "L", DispatchID: "call"}, timeout)
 	return err
 }
 func cancelWhenRegistered(t *testing.T, a *Adapter) {

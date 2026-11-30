@@ -95,6 +95,76 @@ func TestPairRedeemCollectHappyAndAdminJSON(t *testing.T) {
 	}
 }
 
+func TestPairingApprovalDoesNotSurviveDeviceRemoval(t *testing.T) {
+	for _, removal := range []string{"admin remove before first collect", "node leave after first collect"} {
+		t.Run(removal, func(t *testing.T) {
+			// 固定时钟让删除和重建发生在同一秒：设备名和秒级时间都不是登记标识。
+			h := startGatewayClock(t, newStepClock())
+			const device = "same-name"
+			agentID, _ := createAgentID(t, h)
+			id, secret, _, err := h.g.createPairing(agentID, 600)
+			if err != nil {
+				t.Fatal(err)
+			}
+			pairPOSTStatus(t, h, "/v1/pair/redeem", map[string]any{
+				"pairing_id": id, "secret": secret, "session_key": "sess", "device_name": device,
+				"platform": "linux", "offered_resources": []string{"echo"},
+			}, http.StatusOK)
+			h.do(t, h.admin, "POST", "/v1/admin/pairings/approve", map[string]any{
+				"pairing_id": id, "resources": []string{"echo"},
+			}, http.StatusOK)
+			collect := map[string]string{"pairing_id": id, "session_key": "sess"}
+			if removal == "admin remove before first collect" {
+				h.do(t, h.admin, "POST", "/v1/admin/devices/remove", map[string]string{"name": device}, http.StatusOK)
+			} else {
+				raw := pairPOSTStatus(t, h, "/v1/pair/collect", collect, http.StatusOK)
+				var first struct {
+					Token string `json:"node_token"`
+				}
+				if err := json.Unmarshal(raw, &first); err != nil || first.Token == "" {
+					t.Fatal("first collect did not issue a node token")
+				}
+				h.do(t, first.Token, "POST", "/v1/node/leave", nil, http.StatusOK)
+			}
+			newToken := h.addDevice(t, device)
+			n := dialFakeNode(t, h, device, newToken, map[string]string{"echo": "echo"})
+			ident, err := h.g.lookupToken(newToken)
+			if err != nil {
+				t.Fatal(err)
+			}
+			before := countDeviceNodeTokens(t, h.g, device)
+			raw := pairPOSTStatus(t, h, "/v1/pair/collect", collect, http.StatusBadRequest)
+			if got := errCode(t, raw); got != proto.PAIRING_REJECTED {
+				t.Fatalf("old approval collect error=%q, want %s", got, proto.PAIRING_REJECTED)
+			}
+			if after := countDeviceNodeTokens(t, h.g, device); after != before {
+				t.Fatalf("old approval changed node token count: %d -> %d", before, after)
+			}
+			if _, err := h.g.lookupToken(newToken); err != nil {
+				t.Fatalf("replacement node token no longer authenticates: %v", err)
+			}
+			if current, err := h.g.nodeTokenCurrent(ident.tokenID, device); err != nil || !current {
+				t.Fatalf("replacement node token no longer current: current=%t err=%v", current, err)
+			}
+			// 验证实际派发仍到达原 WebSocket，不用重连，也不靠等待未观察到 close。
+			agent := h.createAgent(t, device+":echo")
+			lease := leaseIDFrom(t, acquireBody(t, h, agent, map[string]any{"device": device, "resource": "echo"}, http.StatusOK))
+			if frame := n.readFrame(t, "grant after stale collect"); frame.Type != proto.WSLeaseUpdate {
+				t.Fatalf("want lease grant, got %s", frame.Type)
+			}
+			h.do(t, agent, "POST", "/v1/calls", map[string]any{
+				"call_id": "after-stale-collect", "lease_id": lease, "resource": "echo", "tool": "echo", "wait": false,
+			}, http.StatusOK)
+			if frame := n.readFrame(t, "renew before call"); frame.Type != proto.WSLeaseUpdate {
+				t.Fatalf("want lease update, got %s", frame.Type)
+			}
+			if frame := n.readFrame(t, "call on original socket"); frame.Type != "call" || frame.CallID != "after-stale-collect" {
+				t.Fatalf("wrong frame on replacement node: type=%s call=%s", frame.Type, frame.CallID)
+			}
+		})
+	}
+}
+
 func TestPairingApproveConflictReturnsHTTP409(t *testing.T) {
 	h := startGateway(t)
 	agentID, _ := createAgentID(t, h)

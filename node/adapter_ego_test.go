@@ -1,6 +1,7 @@
 package node
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
@@ -110,6 +111,90 @@ func TestEgoRunScriptTraversesNodePipelineWithoutSessionInjection(t *testing.T) 
 	if err := adapter.CleanupSession("L1", "browser:ego:work"); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func TestEgoCancelBetweenStartGateAndHandleRegistration(t *testing.T) {
+	dir := t.TempDir()
+	writeEgoNodeConfigs(t, dir, "work", "")
+	cliArgv := filepath.Join(dir, "cli.argv")
+	t.Setenv("EGO_APP_ARGV", filepath.Join(dir, "app.argv"))
+	t.Setenv("EGO_CLI_ARGV", cliArgv)
+	t.Setenv("EGO_CLI_STDIN", filepath.Join(dir, "cli.stdin"))
+	t.Setenv("EGO_READY_MARKER", filepath.Join(dir, "ready.marker"))
+	t.Setenv("EGO_FAKE_PROFILE_DIR", filepath.Join(dir, ego.ProfilesDir, "work"))
+	t.Setenv("EGO_CLI_MODE", "")
+	if err := os.MkdirAll(filepath.Join(dir, ego.TemplateDir), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	n, err := New(Config{GatewayURL: "http://127.0.0.1:1", Token: "t", Device: "mac1", DataDir: dir, AllowExec: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const resource = "browser:ego:work"
+	slot := n.inv[resource].(*ego.Slot)
+	t.Cleanup(func() {
+		if err := slot.CleanupSession("L1", resource); err != nil {
+			t.Error(err)
+		}
+	})
+	n.applyLease(proto.WSMessage{Op: "grant", Lease: &proto.LeaseWire{ID: "L1", Device: "mac1", Resources: []string{resource}}})
+	msg := proto.WSMessage{CallID: "warm", DispatchID: "d_warm", LeaseID: "L1", Resource: resource, Tool: "run_script",
+		Params: json.RawMessage(`{"script":"console.log('node cancellation test')"}`)}
+	// 正对照：同一个真实 CLI 替身在未取消时确实记录 argv。
+	if got := n.handleCall(msg); got.Status != proto.CallSucceeded {
+		t.Fatalf("warmup: %+v", got)
+	}
+	argv, err := os.ReadFile(cliArgv)
+	if err != nil || string(argv) != "--ego-server-name=aru-work\nnodejs\n" {
+		t.Fatalf("upstream fixture argv=%q err=%v", argv, err)
+	}
+	if err := os.Remove(cliArgv); err != nil {
+		t.Fatal(err)
+	}
+	pause := &pausedEgoInvoke{Slot: slot, entered: make(chan struct{}), resume: make(chan struct{}), found: make(chan bool, 1)}
+	n.inv[resource] = pause
+	msg.CallID, msg.DispatchID = "cancel", "d_cancel"
+	done := make(chan proto.WSMessage, 1)
+	go func() { done <- n.handleCall(msg) }()
+	awaitGate(t, pause.entered, "EGO after startup gate, before registering the adapter handle")
+	if err := n.handleCallCancel(proto.WSMessage{Type: proto.WSCallCancel, DispatchID: msg.DispatchID, CallID: msg.CallID}); err != nil {
+		t.Error(err)
+	}
+	if awaitGate(t, pause.found, "EGO CancelCall") {
+		t.Error("adapter handle must not yet exist at the cancellation point")
+	}
+	close(pause.resume)
+	got := awaitGate(t, done, "EGO result")
+	if got.Status != proto.CallFailed || !errorCodeMatches(got.Error, "CANCELED") {
+		t.Errorf("result=%+v, want FAILED/CANCELED", got)
+	}
+	if _, err := os.Stat(cliArgv); !os.IsNotExist(err) {
+		t.Errorf("canceled script reached the real CLI substitute: argv stat=%v", err)
+	}
+}
+
+type pausedEgoInvoke struct {
+	*ego.Slot
+	entered, resume chan struct{}
+	found           chan bool
+}
+
+func (p *pausedEgoInvoke) Invoke(tool string, raw []byte) ([]byte, error) {
+	close(p.entered)
+	<-p.resume
+	return p.Slot.Invoke(tool, raw)
+}
+
+func (p *pausedEgoInvoke) InvokeContext(ctx context.Context, tool string, raw []byte) ([]byte, error) {
+	close(p.entered)
+	<-p.resume
+	return p.Slot.InvokeContext(ctx, tool, raw)
+}
+
+func (p *pausedEgoInvoke) CancelCall(id string) bool {
+	found := p.Slot.CancelCall(id)
+	p.found <- found
+	return found
 }
 
 func TestEgoAuthorizationPrecedesPrepareAndLeavesCallerParams(t *testing.T) {

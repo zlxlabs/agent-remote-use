@@ -23,6 +23,10 @@ func TestLCUHelperProcess(t *testing.T) {
 	if os.Getenv("LCU_HELPER") != "1" {
 		return
 	}
+	if addr := os.Getenv("LCU_LAUNCH_GATE"); addr != "" {
+		helperLCULauncher(addr)
+		os.Exit(23)
+	}
 	fixtureBytes, err := os.ReadFile(os.Getenv("LCU_FIXTURE"))
 	if err != nil {
 		os.Exit(91)
@@ -40,8 +44,8 @@ func TestLCUHelperProcess(t *testing.T) {
 	output := json.NewEncoder(os.Stdout)
 	didJS := false
 	for {
-		var req map[string]json.RawMessage
-		if err := input.Decode(&req); err != nil {
+		var raw json.RawMessage
+		if err := input.Decode(&raw); err != nil {
 			if err == io.EOF {
 				if didJS && os.Getenv("LCU_EXIT_CODE") != "" {
 					code, _ := strconv.Atoi(os.Getenv("LCU_EXIT_CODE"))
@@ -51,8 +55,11 @@ func TestLCUHelperProcess(t *testing.T) {
 			}
 			os.Exit(94)
 		}
-		encoded, _ := json.Marshal(req)
-		if _, err := capture.Write(append(encoded, '\n')); err != nil {
+		var req map[string]json.RawMessage
+		if json.Unmarshal(raw, &req) != nil {
+			os.Exit(94)
+		}
+		if _, err := capture.Write(append(raw, '\n')); err != nil {
 			os.Exit(95)
 		}
 		var method string
@@ -70,6 +77,9 @@ func TestLCUHelperProcess(t *testing.T) {
 			if helperReply(output, fixture["tools_list_response"], req["id"]) != nil {
 				os.Exit(97)
 			}
+			if os.Getenv("LCU_EXIT_AFTER_LIST") == "1" {
+				return
+			}
 		case "tools/call":
 			var params struct {
 				Name string `json:"name"`
@@ -79,6 +89,9 @@ func TestLCUHelperProcess(t *testing.T) {
 			}
 			key := map[string]string{"js": "js_image_response_shape", "turn_ended": "turn_ended_response", "js_reset": "js_reset_response"}[params.Name]
 			if params.Name == "js" {
+				if addr := os.Getenv("LCU_JS_GATE"); !didJS && addr != "" && !helperJSGate(addr, input) {
+					return
+				}
 				didJS = true
 				if os.Getenv("LCU_NO_ELICITATION") != "1" {
 					var elicitation map[string]json.RawMessage
@@ -88,12 +101,11 @@ func TestLCUHelperProcess(t *testing.T) {
 					if err := output.Encode(elicitation); err != nil {
 						os.Exit(100)
 					}
-					var approval map[string]json.RawMessage
+					var approval json.RawMessage
 					if err := input.Decode(&approval); err != nil {
 						os.Exit(101)
 					}
-					approvalBytes, _ := json.Marshal(approval)
-					if _, err := capture.Write(append(approvalBytes, '\n')); err != nil {
+					if _, err := capture.Write(append(approval, '\n')); err != nil {
 						os.Exit(102)
 					}
 				}
@@ -544,10 +556,12 @@ func TestImageOverflowAndNoBase64Leak(t *testing.T) {
 func TestConcurrentLeaseCallReturnsBusy(t *testing.T) {
 	dir := t.TempDir()
 	ready, release := filepath.Join(dir, "js-ready"), filepath.Join(dir, "js-release")
-	a, _ := newTestAdapter(t, "session", "LCU_BLOCK_READY", ready, "LCU_BLOCK_RELEASE", release)
+	a, capture := newTestAdapter(t, "session", "LCU_BLOCK_READY", ready, "LCU_BLOCK_RELEASE", release)
 	firstDone := make(chan error, 1)
+	info := CallInfo{LeaseID: "lease-busy", DispatchID: "dispatch-busy", LeaseDir: t.TempDir()}
+	params := []byte(`{"code":"busy test"}`)
 	go func() {
-		_, err := a.InvokeCall(CallInfo{LeaseID: "lease-busy", DispatchID: "dispatch-busy", LeaseDir: t.TempDir()}, "js", []byte(`{"code":"busy test"}`))
+		_, err := a.InvokeCall(info, "js", params)
 		firstDone <- err
 	}()
 	defer func() { _ = os.WriteFile(release, []byte("release"), 0600) }()
@@ -556,12 +570,16 @@ func TestConcurrentLeaseCallReturnsBusy(t *testing.T) {
 	if !proto.Is(err, proto.BUSY) {
 		t.Fatalf("concurrent call error=%v want BUSY", err)
 	}
+	if _, err := a.InvokeCall(info, "js", params); !proto.Is(err, proto.BUSY) {
+		t.Fatalf("concurrent js error=%v want BUSY", err)
+	}
 	if err := os.WriteFile(release, []byte("release"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if err := <-firstDone; err != nil {
 		t.Fatalf("first js call: %v", err)
 	}
+	assertJSCapture(t, capture, `{"code":"busy test","timeout_ms":20000}`)
 	if err := a.CleanupSession("lease-busy", resourceName); err != nil {
 		t.Fatal(err)
 	}

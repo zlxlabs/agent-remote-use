@@ -2,8 +2,6 @@ package node
 
 import (
 	"bytes"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -216,20 +214,7 @@ func Join(opts JoinOptions) (*JoinResult, error) {
 			return nil, err
 		}
 	}
-	sessionKey := opts.SessionKey
-	if sessionKey == "" {
-		b := make([]byte, 32)
-		if _, err := rand.Read(b); err != nil {
-			return nil, err
-		}
-		sessionKey = hex.EncodeToString(b)
-	}
-	addr, err := redeemAcrossAddrs(opts, sessionKey)
-	if err != nil {
-		return nil, err
-	}
-	joinPrintf(opts.Out, "兑换成功（经 %s）。等待控制端批准……\n", addr)
-	device, token, err := collectLoop(opts, addr, sessionKey, interval, deadlineDur)
+	addr, device, token, err := joinPairing(opts, interval, deadlineDur)
 	if err != nil {
 		return nil, err
 	}
