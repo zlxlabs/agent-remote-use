@@ -426,7 +426,7 @@ func (a *Adapter) startInstance(ctx context.Context) error {
 	if err := os.MkdirAll(filepath.Dir(dir), 0o700); err != nil {
 		return proto.NewError(proto.TOOL_UNAVAILABLE, "ego profile directory unavailable")
 	}
-	if err := recoverOrphan(dir); err != nil {
+	if err := recoverOrphanProcess(dir); err != nil {
 		return proto.NewError(proto.TOOL_UNAVAILABLE, "ego orphan instance could not be confirmed")
 	}
 	if err := a.Health(); err != nil {
@@ -446,11 +446,9 @@ func (a *Adapter) startInstance(ctx context.Context) error {
 	if err != nil {
 		return proto.NewError(proto.TOOL_UNAVAILABLE, "ego app failed to start")
 	}
-	if runtime.GOOS != "windows" {
-		if err := os.WriteFile(filepath.Join(dir, "aru-ego.pid"), []byte(fmt.Sprint(cmd.Process.Pid)), 0o600); err != nil {
-			_ = tree.Close()
-			return proto.NewError(proto.TOOL_UNAVAILABLE, "ego instance identity could not be recorded")
-		}
+	if err := recordOrphanIdentity(dir, cmd.Process.Pid); err != nil {
+		_ = tree.Close()
+		return proto.NewError(proto.TOOL_UNAVAILABLE, "ego instance identity could not be recorded")
 	}
 	inst := &instance{tree: tree, dir: dir, done: make(chan struct{})}
 	a.mu.Lock()
@@ -585,6 +583,14 @@ func (a *Adapter) stopSpecific(inst *instance) error {
 		<-inst.closing
 		return inst.closeErr
 	}
+	if a.slotCount() > 1 {
+		select {
+		case <-inst.tree.Done():
+			a.mu.Unlock()
+			return inst.awaitMonitoredClose()
+		default:
+		}
+	}
 	inst.closing = make(chan struct{})
 	a.mu.Unlock()
 	return a.completeClose(inst, a.closeTree(inst))
@@ -710,8 +716,4 @@ func copyTemplate(src, dst string) error {
 		closeErr := out.Close()
 		return errors.Join(copyErr, closeErr)
 	})
-}
-
-func recoverOrphan(dir string) error {
-	return recoverOrphanProcess(dir)
 }

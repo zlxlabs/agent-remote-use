@@ -542,7 +542,7 @@ func TestUnexpectedAppExitReportsResourceLost(t *testing.T) {
 
 func TestUnixRestartKillsOnlyAnOrphanWhoseCommandLineOwnsProfile(t *testing.T) {
 	a, dir, _ := newFixtureAdapter(t, "")
-	profileDir := filepath.Join(dir, ProfilesDir, "work")
+	profileDir := filepath.Join(dir, "space in path", ProfilesDir, "work")
 	if err := os.MkdirAll(profileDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -559,7 +559,7 @@ func TestUnixRestartKillsOnlyAnOrphanWhoseCommandLineOwnsProfile(t *testing.T) {
 		}
 	}()
 	pidPath := filepath.Join(profileDir, "aru-ego.pid")
-	if err := os.WriteFile(pidPath, []byte(strconv.Itoa(cmd.Process.Pid)), 0o600); err != nil {
+	if err := recordOrphanIdentity(profileDir, cmd.Process.Pid); err != nil {
 		t.Fatal(err)
 	}
 	waitForFileContent(t, filepath.Join(profileDir, "fake.pid"), strconv.Itoa(cmd.Process.Pid))
