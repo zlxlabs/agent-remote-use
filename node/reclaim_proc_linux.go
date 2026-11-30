@@ -43,8 +43,7 @@ func terminateOwnedProcessGroup(lp leaseProc) error {
 			return err
 		}
 		if lp.BootID != boot {
-			// 上一轮内核的进程不可能存活到本轮；不对本轮同号 PID 发信号。
-			return nil
+			return fmt.Errorf("cannot confirm ownership of pid %d (boot ID mismatch)", lp.PID)
 		}
 	}
 	start, running, ok := procStartTime(lp.PID)
