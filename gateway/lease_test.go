@@ -515,7 +515,7 @@ func TestGatewayRestartExtension(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rec.resources = []resourceGrant{{device: "mac1", resource: "desktop:agent-desktop"}}
+	rec.resources = []resourceGrant{{device: "mac1", resource: "desktop:agent-desktop"}, {device: "mac1", resource: "echo"}}
 	if err := g1.insertToken(rec); err != nil {
 		t.Fatal(err)
 	}
