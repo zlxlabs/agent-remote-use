@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"bytes"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -45,10 +46,10 @@ func TestCallCancelRowNotOverwrittenByLateResult(t *testing.T) {
 
 	// 迟到的真实结果确认已有终态，不覆盖取消。
 	msg := proto.WSMessage{DispatchID: "d_cancel", Status: proto.CallSucceeded, Result: json.RawMessage(`{"late":true}`)}
-	if accepted, updated, err := h.g.persistCallResult("mac1", msg, true); err != nil || !accepted || updated {
+	if accepted, updated, err := h.g.persistCallResult("mac1", msg); err != nil || !accepted || updated {
 		t.Fatalf("late result accepted=%v updated=%v err=%v", accepted, updated, err)
 	}
-	resp, err := h.g.finishCall(tok.tokenID, "c_cancel", msg)
+	resp, err := h.g.finishCall(tok.tokenID, "c_cancel")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -68,9 +69,8 @@ func TestCallCancelRowNotOverwrittenByLateResult(t *testing.T) {
 	assertCanceled("after abandonCall")
 }
 
-// 其他状态行为不变：PARTIAL 大结果仍不落库（响应里原样内联，行内只留
-// PARTIAL 与原因）。
-func TestFinishCallPartialLargeResultStillNotStored(t *testing.T) {
+// 等待方直接投影已持久化的大 PARTIAL，不能依赖节点帧的内联副本。
+func TestFinishCallPartialLargeResultStored(t *testing.T) {
 	h := startGateway(t)
 	agent := h.createAgent(t, "mac1:echo")
 	tok, err := h.g.lookupToken(agent)
@@ -89,23 +89,21 @@ func TestFinishCallPartialLargeResultStillNotStored(t *testing.T) {
 	msg := proto.WSMessage{
 		DispatchID: "d_partial", Status: proto.PARTIAL, Result: json.RawMessage(big), Error: "PARTIAL: stdout_overflow",
 	}
-	if accepted, updated, err := h.g.persistCallResult("mac1", msg, true); err != nil || !accepted || !updated {
+	if accepted, updated, err := h.g.persistCallResult("mac1", msg); err != nil || !accepted || !updated {
 		t.Fatalf("partial result accepted=%v updated=%v err=%v", accepted, updated, err)
 	}
-	resp, err := h.g.finishCall(tok.tokenID, "c_partial", msg)
+	resp, err := h.g.finishCall(tok.tokenID, "c_partial")
 	if err != nil {
 		t.Fatal(err)
 	}
-	// 响应原样带给等待中的调用方。
-	if resp.Status != proto.PARTIAL || len(resp.Result) != len(big) {
-		t.Fatalf("PARTIAL response must carry the full result inline, got status=%s len=%d", resp.Status, len(resp.Result))
+	if resp.Status != proto.PARTIAL || resp.Error != msg.Error || !bytes.Equal(resp.Result, big) {
+		t.Fatalf("PARTIAL response must carry the full result, got status=%s error=%q len=%d", resp.Status, resp.Error, len(resp.Result))
 	}
-	// 行内不落大结果。
 	c, err := h.g.getCall(tok.tokenID, "c_partial")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.Status != proto.PARTIAL || c.Result.Valid {
-		t.Fatalf("PARTIAL large result must not be stored, got status=%s result=%v", c.Status, c.Result)
+	if c.Status != proto.PARTIAL || !c.Result.Valid || c.Result.String != string(big) {
+		t.Fatalf("PARTIAL row must store the full result, got status=%s len=%d", c.Status, len(c.Result.String))
 	}
 }
