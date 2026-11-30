@@ -183,8 +183,12 @@ func pathError(err error) error {
 	if err == nil {
 		return nil
 	}
-	if proto.Is(err, FSRootEscape) || isRootEscape(err) {
-		return mapRootEscape(err)
+	if proto.Is(err, proto.FS_ROOT_ESCAPE) {
+		return err
+	}
+	mapped := mapRootEscape(err)
+	if mapped != err {
+		return mapped
 	}
 	if errors.Is(err, os.ErrNotExist) {
 		return proto.NewError(proto.NOT_FOUND, "fs path does not exist")
@@ -475,14 +479,8 @@ func (a *Adapter) pushFile(p fsdecl.PushParams, roots []string, dataDir string) 
 			retErr = errors.Join(retErr, cerr)
 		}
 	}()
-	if dataDir != "" {
-		_, canonicalData, err := canonicalPath(dataDir)
-		if err != nil {
-			return fsdecl.PushResult{}, err
-		}
-		if within(canonicalData, target.resolved) {
-			return fsdecl.PushResult{}, proto.NewError(proto.BAD_REQUEST, "push target is inside ARU DataDir")
-		}
+	if err := guardDataDir(target, dataDir); err != nil {
+		return fsdecl.PushResult{}, err
 	}
 	unlockTarget := a.lockTarget(target.resolved)
 	defer unlockTarget()
