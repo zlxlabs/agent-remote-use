@@ -108,12 +108,12 @@ func (a *Adapter) InvokeContext(ctx context.Context, tool string, params []byte,
 	case "stat":
 		var p fsdecl.StatParams
 		if err = decodeAction(in.Params, &p); err == nil {
-			out, err = statPath(ctx, p.Path, in.Roots)
+			out, err = statPath(ctx, p.Path, &in)
 		}
 	case "list":
 		var p fsdecl.ListParams
 		if err = decodeAction(in.Params, &p); err == nil {
-			out, err = listPath(ctx, p, in.Roots)
+			out, err = listPath(ctx, p, &in)
 		}
 	case "pull":
 		var p fsdecl.PullParams
@@ -128,7 +128,7 @@ func (a *Adapter) InvokeContext(ctx context.Context, tool string, params []byte,
 	case "wait":
 		var p fsdecl.WaitParams
 		if err = decodeAction(in.Params, &p); err == nil {
-			out, err = waitFiles(ctx, p, in.Roots)
+			out, err = waitFiles(ctx, p, &in)
 		}
 	default:
 		return nil, proto.NewError(proto.BAD_REQUEST, "unknown fs tool")
@@ -264,8 +264,8 @@ func versionForPath(ctx context.Context, b *boundPath, info os.FileInfo) (string
 	if err != nil {
 		return "", errors.Join(err, f.Close())
 	}
-	if !before.Mode().IsRegular() {
-		return "", errors.Join(proto.NewError(proto.CONFLICT, "file type changed while computing version"), f.Close())
+	if !before.Mode().IsRegular() || !os.SameFile(info, before) {
+		return "", errors.Join(proto.NewError(proto.CONFLICT, "file changed before computing version"), f.Close())
 	}
 	digest := sha256.New()
 	read, readErr := io.Copy(digest, contextReader{ctx, f})
@@ -280,8 +280,8 @@ func versionForPath(ctx context.Context, b *boundPath, info os.FileInfo) (string
 	return "sha256:" + hex.EncodeToString(digest.Sum(nil)), nil
 }
 
-func statPath(ctx context.Context, path string, roots []string) (result fsdecl.StatResult, err error) {
-	b, err := bindPath(path, roots)
+func statPath(ctx context.Context, path string, in *fsdecl.Internal) (result fsdecl.StatResult, err error) {
+	b, err := bindReadPath(path, in)
 	if err != nil {
 		return fsdecl.StatResult{}, err
 	}
@@ -308,7 +308,7 @@ func statPath(ctx context.Context, path string, roots []string) (result fsdecl.S
 	}, nil
 }
 
-func listPath(ctx context.Context, p fsdecl.ListParams, roots []string) (result fsdecl.ListResult, err error) {
+func listPath(ctx context.Context, p fsdecl.ListParams, in *fsdecl.Internal) (result fsdecl.ListResult, err error) {
 	if p.Path == "" {
 		return fsdecl.ListResult{}, proto.NewError(proto.BAD_REQUEST, "list requires path")
 	}
@@ -325,7 +325,7 @@ func listPath(ctx context.Context, p fsdecl.ListParams, roots []string) (result 
 			return fsdecl.ListResult{}, proto.NewError(proto.BAD_REQUEST, "invalid list glob: "+err.Error())
 		}
 	}
-	dir, err := bindPath(p.Path, roots)
+	dir, err := bindReadPath(p.Path, in)
 	if err != nil {
 		return fsdecl.ListResult{}, err
 	}
@@ -366,7 +366,7 @@ func listPath(ctx context.Context, p fsdecl.ListParams, roots []string) (result 
 			break
 		}
 		// 只对即将返回的条目做映射。DirEntry.Info 会按路径重新 lstat，不能用。
-		entryBound, err := bindPath(filepath.Join(dir.resolved, entry.Name()), roots)
+		entryBound, err := bindReadPath(filepath.Join(dir.resolved, entry.Name()), in)
 		if err != nil {
 			return fsdecl.ListResult{}, err
 		}
@@ -404,7 +404,7 @@ func pullFile(ctx context.Context, p fsdecl.PullParams, in *fsdecl.Internal) (re
 	if maxBytes < 0 {
 		return fsdecl.PullResult{}, proto.NewError(proto.BAD_REQUEST, "max_bytes must not be negative")
 	}
-	sourceBound, err := bindPath(p.Path, in.Roots)
+	sourceBound, err := bindReadPath(p.Path, in)
 	if err != nil {
 		return fsdecl.PullResult{}, err
 	}

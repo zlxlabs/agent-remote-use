@@ -56,7 +56,7 @@ func cursorAfter(a, b fileCursor) bool {
 	return a.Name > b.Name
 }
 
-func waitFiles(ctx context.Context, p fsdecl.WaitParams, roots []string) (result fsdecl.WaitResult, err error) {
+func waitFiles(ctx context.Context, p fsdecl.WaitParams, in *fsdecl.Internal) (result fsdecl.WaitResult, err error) {
 	if p.Dir == "" {
 		return fsdecl.WaitResult{}, proto.NewError(proto.BAD_REQUEST, "wait requires dir")
 	}
@@ -82,7 +82,7 @@ func waitFiles(ctx context.Context, p fsdecl.WaitParams, roots []string) (result
 	if stableMS < 1 || timeoutSeconds < 1 || timeoutSeconds > maxWaitSecs || stableMS > int64((1<<63-1)/int64(time.Millisecond)) {
 		return fsdecl.WaitResult{}, proto.NewError(proto.BAD_REQUEST, "stable_ms must be a positive duration and timeout_seconds must be between 1 and 600")
 	}
-	directory, err := bindPath(p.Dir, roots)
+	directory, err := bindReadPath(p.Dir, in)
 	if err != nil {
 		return fsdecl.WaitResult{}, err
 	}
@@ -138,6 +138,11 @@ func waitFiles(ctx context.Context, p fsdecl.WaitParams, roots []string) (result
 			}
 			prior, ok := previous[entry.Name()]
 			if ok && prior.Size() == entryInfo.Size() && prior.ModTime().Equal(entryInfo.ModTime()) {
+				if in.DataDir != "" {
+					if err := child.guardRead(in.DataDir, in.LeaseDir); err != nil {
+						return fsdecl.WaitResult{}, err
+					}
+				}
 				version, err := versionForPath(ctx, child, entryInfo)
 				if err != nil {
 					return fsdecl.WaitResult{}, err
