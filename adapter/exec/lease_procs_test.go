@@ -4,7 +4,6 @@ package exec
 
 import (
 	"context"
-	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -85,13 +84,8 @@ func TestExecProcessStartIntentBeforePublishingIdentity(t *testing.T) {
 				}
 			} else {
 				must(t, err)
-				var rec leaseProc
-				b, err := os.ReadFile(path)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if err := json.Unmarshal(b, &rec); err != nil || rec.PID != pid || rec.StartTime == "" || rec.BootID == "" {
-					t.Errorf("bad published process identity for pid %d: %q (%v)", pid, b, err)
+				if _, err := os.Stat(path); !os.IsNotExist(err) {
+					t.Errorf("published record should be removed after proven exit: %v", err)
 				}
 			}
 			if live, err := ProcessGroupHasLiveMembers(pid); err != nil || live {

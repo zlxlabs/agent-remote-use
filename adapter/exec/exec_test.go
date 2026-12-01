@@ -308,8 +308,8 @@ func TestInvokeRejectsBadParams(t *testing.T) {
 	}
 }
 
-// 改坏每调用记录的字段名或发布路径会红。
-func TestLeaseProcFileWrittenOnLinux(t *testing.T) {
+// 已证明退出的短命调用不得留记录给下一次回收（PID 可能已经复用）。
+func TestLeaseProcFileRemovedAfterExitOnLinux(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("process identity is Linux-only")
 	}
@@ -319,20 +319,38 @@ func TestLeaseProcFileWrittenOnLinux(t *testing.T) {
 	if err != nil {
 		t.Fatal(err, string(out))
 	}
-	b, err := os.ReadFile(filepath.Join(dir, "leases", "L1", "procs", "d_1.json"))
+	if _, err := os.Stat(filepath.Join(dir, "leases", "L1", "procs", "d_1.json")); !os.IsNotExist(err) {
+		t.Fatalf("completed exec process record still present: %v", err)
+	}
+}
+
+func TestDarwinExecKeepsIntentForLiveGroup(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("checks macOS fail-closed process intent")
+	}
+	dir := t.TempDir()
+	gate := filepath.Join(dir, "exit-gate")
+	if err := exec.Command("mkfifo", gate).Run(); err != nil {
+		t.Fatal(err)
+	}
+	fifo, err := os.OpenFile(gate, os.O_RDWR, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var lp struct {
-		PID       int    `json:"pid"`
-		StartTime string `json:"start_time"`
-		BootID    string `json:"boot_id"`
+	defer fifo.Close()
+	defer fifo.WriteString("release\n") // 放行仍持有组身份的后台进程。
+	out, err := New(dir).Invoke("exec", testParams(dir, "sh", "-c",
+		`(IFS= read -r line < "$1") >/dev/null 2>&1 & echo done`, "sh", gate))
+	if err != nil {
+		t.Fatalf("exec failed: %v", err)
 	}
-	if err := json.Unmarshal(b, &lp); err != nil {
-		t.Fatal(err, string(b))
+	var result execdecl.Result
+	if err := json.Unmarshal(out, &result); err != nil || result.ExitCode != 0 || result.Stdout != "done\n" {
+		t.Fatalf("exec result %s: %v", out, err)
 	}
-	if lp.PID <= 0 || lp.StartTime == "" || lp.BootID == "" {
-		t.Fatalf("incomplete process record: %+v", lp)
+	path := filepath.Join(dir, "leases", "L1", "procs", "d_1.json")
+	if b, err := os.ReadFile(path); err != nil || len(b) != 0 {
+		t.Fatalf("live group must leave an unresolved start intent for reclaim: bytes=%q err=%v", b, err)
 	}
 }
 
