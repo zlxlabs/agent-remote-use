@@ -88,6 +88,7 @@ func handleCallCancel(g *Gateway, id *identity, w http.ResponseWriter, r *http.R
 					Type:       proto.WSCallCancel,
 					DispatchID: row.DispatchID,
 					CallID:     row.CallID,
+					LeaseID:    row.LeaseID,
 					Device:     row.Device,
 				}
 				if err := sess.write(cancelMsg); err != nil {
