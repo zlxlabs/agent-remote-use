@@ -13,11 +13,31 @@ import (
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
 
+func dialReadinessBoot(t *testing.T, h *harness, token string, hello proto.WSMessage) (*fakeNodeConn, proto.WSMessage) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	conn, _, err := websocket.Dial(ctx, "ws://"+strings.TrimPrefix(h.url, "http://")+"/v1/node/ws", &websocket.DialOptions{
+		HTTPHeader: http.Header{"Authorization": []string{"Bearer " + token}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	peer := &fakeNodeConn{conn: conn}
+	frames := startFramePump(t, peer)
+	peer.send(t, hello)
+	reply := frames.readFrame(t, "hello_ok")
+	if reply.Type != "hello_ok" {
+		t.Fatalf("frame=%+v, want hello_ok", reply)
+	}
+	return peer, reply
+}
+
 func TestReclaimUnreadyBlocksDesktopUntilNewBootReadyWS(t *testing.T) {
 	h := startGateway(t)
 	token := h.addDevice(t, "mac1")
 	desktop := lease.ResourceDesktop
-	adapters := map[string]string{desktop: "agent-desktop", "exec": "exec", "echo": "echo"}
+	adapters := map[string]string{desktop: "desktop", "exec": "exec", "echo": "echo"}
 	old := dialFakeNode(t, h, "mac1", token, adapters)
 	a := h.createAgent(t, "mac1:"+desktop, "mac1:exec")
 	id := leaseIDFrom(t, acquireBody(t, h, a, map[string]any{
@@ -64,24 +84,10 @@ func TestReclaimUnreadyBlocksDesktopUntilNewBootReadyWS(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-	defer cancel()
-	conn, _, err := websocket.Dial(ctx, "ws://"+strings.TrimPrefix(h.url, "http://")+"/v1/node/ws", &websocket.DialOptions{
-		HTTPHeader: http.Header{"Authorization": []string{"Bearer " + token}},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	peer := &fakeNodeConn{conn: conn}
-	frames := startFramePump(t, peer)
-	peer.send(t, proto.WSMessage{
+	peer, hello := dialReadinessBoot(t, h, token, proto.WSMessage{
 		Type: "hello", ProtocolVersion: proto.ProtocolVersion, Device: "mac1", BootID: "boot_new",
 		ResourceAdapters: adapters, InflightDispatchIDs: []string{},
 	})
-	hello := frames.readFrame(t, "new boot hello_ok")
-	if hello.Type != "hello_ok" {
-		t.Fatalf("frame=%+v, want hello_ok", hello)
-	}
 	request := map[string]any{"device": "mac1", "resource": desktop, "holder": "t"}
 	// 必须在首个设备状态帧之前测，避免被锁屏设备闸挡住而假绿。
 	if raw := h.do(t, a, "POST", "/v1/leases", request, http.StatusServiceUnavailable); errCode(t, raw) != proto.DEVICE_UNAVAILABLE {
@@ -92,13 +98,15 @@ func TestReclaimUnreadyBlocksDesktopUntilNewBootReadyWS(t *testing.T) {
 		t.Fatalf("hello_ok readiness=%+v, want only unready desktop", hello.ResourceReadiness)
 	}
 
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
 	for _, resource := range []string{"echo", desktop} {
 		peer.send(t, proto.WSMessage{
 			Type: proto.WSDeviceStatus, Status: proto.DeviceOnline, BootID: "boot_new",
 			ResourceReadiness: []proto.ResourceReadiness{{Resource: resource, Ready: true, Seq: 1}},
 		})
 		// 网关读完状态帧才读下一个 Ping 并回 Pong。
-		if err := conn.Ping(ctx); err != nil {
+		if err := peer.conn.Ping(ctx); err != nil {
 			t.Fatal(err)
 		}
 		if resource != desktop {

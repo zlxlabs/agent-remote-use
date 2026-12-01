@@ -423,14 +423,13 @@ func TestNewBootClearsOnlyBootScopedToolUnavailable(t *testing.T) {
 	const desktop = "desktop:cua"
 	hello := func(h *harness, boot string, failures ...proto.ResourceReadiness) {
 		t.Helper()
-		reply := dialHello(t, h, token, proto.WSMessage{
+		dialReadinessBoot(t, h, token, proto.WSMessage{
 			Type: "hello", ProtocolVersion: proto.ProtocolVersion, Device: "mac1", BootID: boot, InflightDispatchIDs: []string{},
-			ResourceAdapters:  map[string]string{desktop: "cua", "echo": "echo", "exec": "exec"},
+			ResourceAdapters: map[string]string{
+				desktop: "cua", "echo": "echo", "exec": "exec", lease.ResourceDesktop: "desktop",
+			},
 			ResourceReadiness: failures,
 		})
-		if reply.Type != "hello_ok" {
-			t.Fatalf("%s hello reply=%+v", boot, reply)
-		}
 	}
 	hello(h, "boot_old",
 		proto.ResourceReadiness{Resource: "echo", Reason: "old echo failure", Seq: 1},
@@ -443,7 +442,7 @@ func TestNewBootClearsOnlyBootScopedToolUnavailable(t *testing.T) {
 		LeaseID: leaseRawID(id), ReclaimID: "rcl_boot", Resources: []string{desktop}, Status: proto.ReclaimOK,
 		ResourceVerdicts: []proto.ResourceVerdict{{Resource: desktop, Clean: proto.CleanProven, Reason: "surface_read", Seq: 9}},
 	})
-	if err := h.g.writeQuarantined("mac1", "fs", quarantineReclaimFailed, "lse_q", "boom", false); err != nil {
+	if err := h.g.writeQuarantined("mac1", lease.ResourceDesktop, quarantineReclaimFailed, "lse_q", "boom", false); err != nil {
 		t.Fatal(err)
 	}
 	assertState := func(h *harness, resource, wantState, wantReason string) {
@@ -466,7 +465,7 @@ func TestNewBootClearsOnlyBootScopedToolUnavailable(t *testing.T) {
 	assertState(h, desktop, lease.StateToolUnavail, "surface_read")
 	assertState(h, "echo", lease.StateAvailable, "")
 	assertState(h, "exec", lease.StateToolUnavail, "new exec failure")
-	assertState(h, "fs", lease.StateQuarantined, quarantineReclaimFailed)
+	assertState(h, lease.ResourceDesktop, lease.StateQuarantined, quarantineReclaimFailed)
 	hello(h, "boot_next")
 	assertState(h, desktop, lease.StateToolUnavail, "surface_read")
 	assertState(h, "exec", lease.StateAvailable, "")
