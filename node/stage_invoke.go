@@ -19,26 +19,16 @@ func (invokeStage) run(env *callEnv) error {
 	}
 	ctx.ctx = upstreamCtx
 	var out []byte
-	commitClaimed := false
 	if _, isFS := adapter.(fsCallAdapter); isFS && env.Tool == "push" {
 		out, err = invokeFS(inv, ctx, env.Tool, env.Params, func() error {
-			// cancelInflight signals the call under the same lock. A cancellation
-			// winning this race prevents publication; a late one cannot change
-			// the outcome of the publication attempt.
-			env.n.opsMu.Lock()
-			defer env.n.opsMu.Unlock()
-			if err := callContextError(upstreamCtx); err != nil {
-				return err
-			}
-			commitClaimed = true
-			return nil
+			return env.n.claimFSPushCommit(env.DispatchID, upstreamCtx)
 		})
 	} else if adapter != nil {
 		out, err = adapter.InvokeWithContext(inv, ctx, env.Tool, env.Params)
 	} else {
 		out, err = inv.Invoke(env.Tool, env.Params)
 	}
-	if cancelErr := env.n.markReturned(env); cancelErr != nil && !commitClaimed {
+	if cancelErr := env.n.markReturned(env); cancelErr != nil {
 		return cancelErr
 	}
 	if err != nil {

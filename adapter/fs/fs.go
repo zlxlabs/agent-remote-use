@@ -78,8 +78,7 @@ func (*Adapter) NoSessionCleanupReason() string { return "fs adapter is stateles
 
 // Invoke 执行 fs 动作。params 是节点注入的 Internal JSON 信封，而非裸调用方参数。
 func (a *Adapter) Invoke(tool string, params []byte) ([]byte, error) {
-	ctx := context.Background()
-	return a.InvokeContext(ctx, tool, params, func() error { return context.Cause(ctx) })
+	return a.InvokeContext(context.Background(), tool, params, func() error { return nil })
 }
 
 // InvokeContext executes an FS call. For push, claimCommit arbitrates with the
@@ -106,12 +105,12 @@ func (a *Adapter) InvokeContext(ctx context.Context, tool string, params []byte,
 	case "stat":
 		var p fsdecl.StatParams
 		if err = decodeAction(in.Params, &p); err == nil {
-			out, err = statPath(p.Path, in.Roots)
+			out, err = statPath(ctx, p.Path, in.Roots)
 		}
 	case "list":
 		var p fsdecl.ListParams
 		if err = decodeAction(in.Params, &p); err == nil {
-			out, err = listPath(p, in.Roots)
+			out, err = listPath(ctx, p, in.Roots)
 		}
 	case "pull":
 		var p fsdecl.PullParams
@@ -126,7 +125,7 @@ func (a *Adapter) InvokeContext(ctx context.Context, tool string, params []byte,
 	case "wait":
 		var p fsdecl.WaitParams
 		if err = decodeAction(in.Params, &p); err == nil {
-			out, err = waitFiles(p, in.Roots)
+			out, err = waitFiles(ctx, p, in.Roots)
 		}
 	default:
 		return nil, proto.NewError(proto.BAD_REQUEST, "unknown fs tool")
@@ -250,11 +249,7 @@ func (r contextReader) Read(p []byte) (int, error) {
 	return r.r.Read(p)
 }
 
-func versionForPath(b *boundPath, info os.FileInfo) (string, error) {
-	return versionForPathContext(context.Background(), b, info)
-}
-
-func versionForPathContext(ctx context.Context, b *boundPath, info os.FileInfo) (string, error) {
+func versionForPath(ctx context.Context, b *boundPath, info os.FileInfo) (string, error) {
 	if !info.Mode().IsRegular() {
 		return fileVersion(info), nil
 	}
@@ -282,7 +277,7 @@ func versionForPathContext(ctx context.Context, b *boundPath, info os.FileInfo) 
 	return "sha256:" + hex.EncodeToString(digest.Sum(nil)), nil
 }
 
-func statPath(path string, roots []string) (result fsdecl.StatResult, err error) {
+func statPath(ctx context.Context, path string, roots []string) (result fsdecl.StatResult, err error) {
 	b, err := bindPath(path, roots)
 	if err != nil {
 		return fsdecl.StatResult{}, err
@@ -300,7 +295,7 @@ func statPath(path string, roots []string) (result fsdecl.StatResult, err error)
 	if err != nil {
 		return fsdecl.StatResult{}, pathError(err)
 	}
-	version, err := versionForPath(b, info)
+	version, err := versionForPath(ctx, b, info)
 	if err != nil {
 		return fsdecl.StatResult{}, err
 	}
@@ -310,7 +305,7 @@ func statPath(path string, roots []string) (result fsdecl.StatResult, err error)
 	}, nil
 }
 
-func listPath(p fsdecl.ListParams, roots []string) (result fsdecl.ListResult, err error) {
+func listPath(ctx context.Context, p fsdecl.ListParams, roots []string) (result fsdecl.ListResult, err error) {
 	if p.Path == "" {
 		return fsdecl.ListResult{}, proto.NewError(proto.BAD_REQUEST, "list requires path")
 	}
@@ -376,7 +371,7 @@ func listPath(p fsdecl.ListParams, roots []string) (result fsdecl.ListResult, er
 		var version string
 		var versionErr error
 		if infoErr == nil {
-			version, versionErr = versionForPath(entryBound, entryInfo)
+			version, versionErr = versionForPath(ctx, entryBound, entryInfo)
 		}
 		closeErr := entryBound.Close()
 		if err := errors.Join(infoErr, versionErr, closeErr); err != nil {
@@ -540,9 +535,7 @@ func (a *Adapter) pushFile(ctx context.Context, p fsdecl.PushParams, roots []str
 		return fsdecl.PushResult{}, proto.NewError(proto.BAD_REQUEST, "push source must be a regular file")
 	}
 	if mode == "fail" {
-		return stagePush(ctx, source, sourceInfo, target, claimCommit, func(tmpName string) error {
-			return publishExclusive(target, tmpName)
-		})
+		return stagePush(ctx, source, sourceInfo, target, false, claimCommit)
 	}
 	current, err := target.stat()
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -553,7 +546,7 @@ func (a *Adapter) pushFile(ctx context.Context, p fsdecl.PushParams, roots []str
 		if !current.Mode().IsRegular() {
 			return fsdecl.PushResult{}, proto.NewError(proto.BAD_REQUEST, "push target must be a regular file")
 		}
-		currentVersion, err := versionForPathContext(ctx, target, current)
+		currentVersion, err := versionForPath(ctx, target, current)
 		if err != nil {
 			return fsdecl.PushResult{}, err
 		}
@@ -563,13 +556,13 @@ func (a *Adapter) pushFile(ctx context.Context, p fsdecl.PushParams, roots []str
 	} else if p.ExpectedVersion != "" {
 		return fsdecl.PushResult{}, proto.NewError(proto.CONFLICT, "push expected_version supplied for a missing target")
 	}
-	return stagePush(ctx, source, sourceInfo, target, func() error {
+	return stagePush(ctx, source, sourceInfo, target, true, func() error {
 		currentNow, statErr := target.stat()
 		if statErr == nil {
 			if !currentNow.Mode().IsRegular() {
 				return proto.NewError(proto.CONFLICT, "push target changed before replacement")
 			}
-			version, err := versionForPathContext(ctx, target, currentNow)
+			version, err := versionForPath(ctx, target, currentNow)
 			if err != nil {
 				return err
 			}
@@ -582,11 +575,11 @@ func (a *Adapter) pushFile(ctx context.Context, p fsdecl.PushParams, roots []str
 			return proto.NewError(proto.CONFLICT, "push target disappeared before replacement")
 		}
 		return claimCommit()
-	}, func(tmpName string) error { return target.rename(tmpName, target.ioName()) })
+	})
 }
 
 // Both push modes stage, sync, and verify before claiming the publication slot.
-func stagePush(ctx context.Context, source *os.File, sourceInfo os.FileInfo, target *boundPath, claimCommit func() error, publish func(string) error) (result fsdecl.PushResult, retErr error) {
+func stagePush(ctx context.Context, source *os.File, sourceInfo os.FileInfo, target *boundPath, replace bool, claimCommit func() error) (result fsdecl.PushResult, retErr error) {
 	tmpName, err := target.tempIOName()
 	if err != nil {
 		return fsdecl.PushResult{}, err
@@ -595,10 +588,12 @@ func stagePush(ctx context.Context, source *os.File, sourceInfo os.FileInfo, tar
 	if err != nil {
 		return fsdecl.PushResult{}, err
 	}
-	tmpClosed := false
+	tmpClosed, renamed := false, false
 	defer func() {
-		if err := target.remove(tmpName); err != nil && !errors.Is(err, os.ErrNotExist) {
-			retErr = errors.Join(retErr, err)
+		if !renamed {
+			if err := target.remove(tmpName); err != nil && !errors.Is(err, os.ErrNotExist) {
+				retErr = errors.Join(retErr, err)
+			}
 		}
 	}()
 	defer func() {
@@ -645,7 +640,12 @@ func stagePush(ctx context.Context, source *os.File, sourceInfo os.FileInfo, tar
 	if err := claimCommit(); err != nil {
 		return fsdecl.PushResult{}, err
 	}
-	if err := publish(tmpName); err != nil {
+	if replace {
+		if err := target.rename(tmpName, target.ioName()); err != nil {
+			return fsdecl.PushResult{}, err
+		}
+		renamed = true
+	} else if err := publishExclusive(target, tmpName); err != nil {
 		return fsdecl.PushResult{}, err
 	}
 	sum := hex.EncodeToString(copyHash.Sum(nil))
