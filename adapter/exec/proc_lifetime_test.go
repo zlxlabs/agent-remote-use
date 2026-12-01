@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	execdecl "github.com/zlxlabs/agent-remote-use/adapter/exec/decl"
@@ -22,22 +23,24 @@ type fakeProcStarter struct {
 	retained, termAttempted bool
 }
 
-func (s *fakeProcStarter) terminate() error {
+func (s *fakeProcStarter) terminate(ctx context.Context) error {
 	if s.termAttempted {
 		return nil
 	}
 	s.termAttempted = true
 	s.killed++
-	return s.posixProcStarter.terminate()
+	return s.posixProcStarter.terminate(ctx)
 }
 func (s *fakeProcStarter) release() {
 	if !s.retained {
+		s.posixProcStarter.release()
 		s.closed++
 	}
 }
-func (s *fakeProcStarter) cleanup() error {
+func (s *fakeProcStarter) cleanup(ctx context.Context) error {
 	s.cleaned++
-	_ = s.terminate()
+	_ = s.terminate(ctx)
+	s.posixProcStarter.release()
 	s.closed++
 	return s.cleanupErr
 }
@@ -61,14 +64,14 @@ func (s *gateStarter) afterStart(cmd *exec.Cmd) error {
 	return s.posixProcStarter.afterStart(cmd)
 }
 
-func (s *gateStarter) cleanup() error {
+func (s *gateStarter) cleanup(ctx context.Context) error {
 	if s.cleanupReached != nil {
 		close(s.cleanupReached)
 	}
 	if s.cleanupGate != nil {
 		<-s.cleanupGate
 	}
-	return s.fakeProcStarter.cleanup()
+	return s.fakeProcStarter.cleanup(ctx)
 }
 
 func TestExecProcStarterLifecycle(t *testing.T) {
@@ -224,6 +227,98 @@ func TestCleanupReportsErrorFromLateRegistration(t *testing.T) {
 	}
 	close(onTime.cleanupGate)
 	mustIs(t, <-cleaned, lateErr)
+}
+
+// The child has started, but its registration has never returned. Cleanup must
+// fail before the gate opens and continue to refuse the late registration.
+func TestCleanupSessionDeadlineWhileRegistrationStalled(t *testing.T) {
+	a := New(t.TempDir())
+	synctest.Test(t, func(t *testing.T) {
+		s := &gateStarter{reached: make(chan struct{}), startGate: make(chan struct{})}
+		a.starterFactory = func() (procStarter, error) { return s, nil }
+		invoked := make(chan error, 1)
+		go func() { invoked <- runCall(a, []string{"sleep", "60"}, time.Minute) }()
+		<-s.reached
+		cleaned := make(chan error, 1)
+		go func() { cleaned <- a.CleanupSession("L", "exec") }()
+		select {
+		case err := <-cleaned:
+			if !errors.Is(err, context.DeadlineExceeded) {
+				t.Errorf("cleanup returned %v, want deadline exceeded while registration is blocked", err)
+			}
+		case <-time.After(6 * time.Second):
+			t.Error("cleanup did not return while registration was blocked")
+		}
+		close(s.startGate)
+		if err := <-invoked; !proto.Is(err, proto.LEASE_EXPIRED) {
+			t.Fatalf("late registration returned %v, want LEASE_EXPIRED", err)
+		}
+	})
+}
+
+type reclaimCauseFixture struct{ ctx context.Context }
+
+func (c reclaimCauseFixture) Error() string                   { return "test reclaim" }
+func (c reclaimCauseFixture) ReclaimContext() context.Context { return c.ctx }
+
+type terminationDeadlineStarter struct {
+	posixProcStarter
+	started    chan struct{}
+	terminates chan time.Time
+}
+
+func (s *terminationDeadlineStarter) afterStart(cmd *exec.Cmd) error {
+	if err := s.posixProcStarter.afterStart(cmd); err != nil {
+		return err
+	}
+	close(s.started)
+	return nil
+}
+
+func (s *terminationDeadlineStarter) terminate(ctx context.Context) error {
+	deadline, _ := ctx.Deadline()
+	s.terminates <- deadline
+	return s.posixProcStarter.terminate(ctx)
+}
+
+func TestExecUpstreamCancellationConsumesReclaimDeadline(t *testing.T) {
+	a := New(t.TempDir())
+	s := &terminationDeadlineStarter{started: make(chan struct{}), terminates: make(chan time.Time, 1)}
+	a.starterFactory = func() (procStarter, error) { return s, nil }
+	upstream, stopUpstream := context.WithCancelCause(context.Background())
+	defer stopUpstream(nil)
+	deadline := time.Now().Add(20 * time.Second)
+	reclaim, stop := context.WithDeadline(context.Background(), deadline)
+	defer stop()
+	invoked := make(chan error, 1)
+	go func() {
+		_, err := a.InvokeContext(upstream, "exec", testParams(a.DataDir, "sleep", "60"))
+		invoked <- err
+	}()
+	select {
+	case <-s.started:
+	case err := <-invoked:
+		t.Fatalf("exec stopped before it started: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("exec did not start")
+	}
+	// Let cancellation reach the invocation without calling CancelCall. The
+	// invocation now owns termination and must still honor the node's deadline.
+	stopUpstream(reclaimCauseFixture{ctx: reclaim})
+	select {
+	case actual := <-s.terminates:
+		if !actual.Equal(deadline) {
+			t.Errorf("termination deadline = %s, want reclaim deadline %s", actual, deadline)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("termination was not requested")
+	}
+	select {
+	case err := <-invoked:
+		must(t, err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("exec did not return after termination")
+	}
 }
 
 func starterAdapter(t *testing.T, ss ...*fakeProcStarter) *Adapter {

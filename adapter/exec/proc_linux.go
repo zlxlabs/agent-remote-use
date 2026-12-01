@@ -3,27 +3,298 @@
 package exec
 
 import (
+	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
+	"os/exec"
+	"strconv"
 	"strings"
+
+	"golang.org/x/sys/unix"
+
+	"github.com/zlxlabs/agent-remote-use/proto"
 )
 
-// procStartTime 返回 PID 的进程启动时间（/proc/<pid>/stat 第 22 字段）。
-// 与 node/reclaim_proc_linux.go 的解析保持同一协议；这里复制是因为适配器包
-// 不能 import 节点包（node 依赖 adapter/exec，反向 import 会成环）。
-func procStartTime(pid int) (string, bool) {
+func newProcStarter() (*posixProcStarter, error) {
+	return newLinuxProcStarter(unix.PidfdOpen)
+}
+
+func newLinuxProcStarter(openPidfd func(int, int) (int, error)) (*posixProcStarter, error) {
+	// Probe before fork: killing a started leader alone cannot safely rule out
+	// children it may already have spawned when pidfd_open is unavailable.
+	fd, err := openPidfd(os.Getpid(), 0)
+	if errors.Is(err, unix.ENOSYS) {
+		return nil, proto.NewError(proto.INTERNAL, "kernel does not support pidfd_open (Linux 5.3 or newer required)")
+	}
+	if err != nil {
+		return nil, fmt.Errorf("probe pidfd_open before process start: %w", err)
+	}
+	if err := unix.Close(fd); err != nil {
+		return nil, fmt.Errorf("close pidfd_open probe: %w", err)
+	}
+	return &posixProcStarter{}, nil
+}
+
+func (p *posixProcStarter) afterStart(cmd *exec.Cmd) error {
+	// Wait has not started, so even a child that has exited still owns its PID.
+	fd, err := unix.PidfdOpen(cmd.Process.Pid, 0)
+	if err != nil {
+		return fmt.Errorf("open exec leader pidfd: %w", err)
+	}
+	p.pid, p.leader = cmd.Process.Pid, os.NewFile(uintptr(fd), "exec leader pidfd")
+	return nil
+}
+
+func (p *posixProcStarter) release() {
+	if p.leader != nil {
+		_ = p.leader.Close()
+	}
+}
+
+func (p *posixProcStarter) terminate(ctx context.Context) error {
+	if p.leader == nil {
+		return nil
+	}
+	conn, err := p.leader.SyscallConn()
+	if err != nil {
+		return err
+	}
+	var terminateErr error
+	err = conn.Control(func(fd uintptr) {
+		terminateErr = terminatePidfdGroup(ctx, p.pid, int(fd), "", waitLeaderlessGroup)
+	})
+	return errors.Join(err, terminateErr)
+}
+
+func (p *posixProcStarter) cleanup(ctx context.Context) error { return p.terminate(ctx) }
+
+// TerminateRecordedProcessGroup terminates a group from a persisted Linux identity.
+// A missing leader is not sufficient evidence that its descendants are gone.
+func TerminateRecordedProcessGroup(ctx context.Context, pid int, start, boot string) error {
+	if pid <= 0 || start == "" {
+		return errors.New("incomplete Linux process group identity")
+	}
+	if boot != "" {
+		current, err := processBootID()
+		if err != nil {
+			return err
+		}
+		if boot != current {
+			return fmt.Errorf("cannot confirm ownership of pid %d (boot ID mismatch)", pid)
+		}
+	}
+	return openAndTerminateGroup(ctx, pid, start)
+}
+
+// TerminateProcessGroup is the legacy entry point for ego, which validates its
+// own profile identity before calling. Exec and node reclaim do not use it.
+func TerminateProcessGroup(pid int) error {
+	ctx, cancel := context.WithTimeout(context.Background(), processExitTimeout)
+	defer cancel()
+	return openAndTerminateGroup(ctx, pid, "")
+}
+
+func openAndTerminateGroup(ctx context.Context, pid int, start string) error {
+	if pid <= 0 {
+		return fmt.Errorf("invalid process group %d", pid)
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	fd, err := unix.PidfdOpen(pid, 0)
+	if errors.Is(err, unix.ESRCH) {
+		return checkLeaderlessGroup(ctx, pid)
+	}
+	if err != nil {
+		return fmt.Errorf("open group leader pidfd: %w", err)
+	}
+	defer unix.Close(fd)
+	return terminatePidfdGroup(ctx, pid, fd, start, checkLeaderlessGroup)
+}
+
+func terminatePidfdGroup(ctx context.Context, pid, leader int, start string, leaderless func(context.Context, int) error) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	exited, err := pidfdExited(leader)
+	if err != nil {
+		return err
+	}
+	if exited {
+		return leaderless(ctx, pid)
+	}
+	identity, err := readProcStat(pid)
+	if os.IsNotExist(err) {
+		return leaderless(ctx, pid)
+	}
+	if err != nil {
+		return err
+	}
+	if start != "" && identity.start != start {
+		return fmt.Errorf("pid %d reused (start time mismatch)", pid)
+	}
+	if identity.group != pid {
+		return fmt.Errorf("pid %d is not the recorded group leader", pid)
+	}
+	fds, err := snapshotGroup(ctx, pid)
+	defer func() {
+		for _, fd := range fds {
+			_ = unix.Close(fd)
+		}
+	}()
+	if err != nil {
+		return err
+	}
+	// pidfd_open does NOT reserve the numeric PID after exit. Prove that the
+	// leader was still alive through the entire snapshot. From here onward
+	// send signals only through the captured handles, never through the PGID.
+	exited, err = pidfdExited(leader)
+	if err != nil {
+		return err
+	}
+	if exited {
+		return leaderless(ctx, pid)
+	}
+	for _, fd := range append([]int{leader}, fds...) {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := unix.PidfdSendSignal(fd, unix.SIGKILL, nil, 0); err != nil && !errors.Is(err, unix.ESRCH) {
+			return fmt.Errorf("signal process in group %d: %w", pid, err)
+		}
+	}
+	// A fork concurrent with the snapshot can leave a live member. Observe
+	// that as a failure at the deadline; do not resnapshot/retry the signal.
+	return waitProcessGroup(ctx, pid)
+}
+
+func snapshotGroup(ctx context.Context, pgid int) (fds []int, err error) {
+	entries, err := os.ReadDir("/proc")
+	if err != nil {
+		return nil, err
+	}
+	for _, entry := range entries {
+		if err := ctx.Err(); err != nil {
+			return fds, err
+		}
+		pid, err := strconv.Atoi(entry.Name())
+		if err != nil || pid <= 0 || pid == pgid {
+			continue
+		}
+		stat, err := readProcStat(pid)
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return fds, err
+		}
+		if stat.group != pgid || stat.state == "Z" {
+			continue
+		}
+		fd, err := unix.PidfdOpen(pid, 0)
+		if errors.Is(err, unix.ESRCH) {
+			continue
+		}
+		if err != nil {
+			return fds, err
+		}
+		// Recheck after opening the handle. If the handle's task exited
+		// before this read, any subsequent signal can only reach that dead
+		// task, not the PID's new occupant.
+		stat, err = readProcStat(pid)
+		if err == nil && stat.group == pgid {
+			fds = append(fds, fd)
+			continue
+		}
+		_ = unix.Close(fd)
+		if err != nil && !os.IsNotExist(err) {
+			return fds, err
+		}
+	}
+	return fds, nil
+}
+
+func pidfdExited(fd int) (bool, error) {
+	ready, err := unix.Poll([]unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}}, 0)
+	return ready != 0, err
+}
+
+// A tree we started may have a short-lived member still finishing after the
+// leader exits. Only observe the group within the existing deadline; its
+// numeric ID no longer authorizes a signal.
+func waitLeaderlessGroup(ctx context.Context, pgid int) error {
+	if err := waitProcessGroup(ctx, pgid); err != nil {
+		return fmt.Errorf("cannot confirm exit of process group %d without leader: %w", pgid, err)
+	}
+	return nil
+}
+
+func checkLeaderlessGroup(ctx context.Context, pgid int) error {
+	live, err := processGroupHasLiveMembers(ctx, pgid)
+	if err == nil && live {
+		return fmt.Errorf("cannot confirm ownership of live process group %d without leader", pgid)
+	}
+	return err
+}
+
+type procStat struct {
+	start string
+	state string
+	group int
+}
+
+func readProcStat(pid int) (procStat, error) {
 	b, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
 	if err != nil {
-		return "", false
+		return procStat{}, err
 	}
+	// comm can contain parentheses; after its last ')' come state (3),
+	// ppid (4), pgrp (5), ... starttime (22).
 	s := string(b)
-	i := strings.LastIndex(s, ")")
-	if i < 0 || i+2 > len(s) {
-		return "", false
+	i := strings.LastIndexByte(s, ')')
+	if i < 0 {
+		return procStat{}, fmt.Errorf("invalid /proc/%d/stat", pid)
 	}
-	fields := strings.Fields(s[i+2:])
+	fields := strings.Fields(s[i+1:])
 	if len(fields) < 20 {
-		return "", false
+		return procStat{}, fmt.Errorf("invalid /proc/%d/stat", pid)
 	}
-	return fields[19], true
+	group, err := strconv.Atoi(fields[2])
+	return procStat{start: fields[19], state: fields[0], group: group}, err
+}
+
+func (p *posixProcStarter) leaseProcJSON() string {
+	stat, err := readProcStat(p.pid)
+	if err != nil {
+		return ""
+	}
+	boot, err := processBootID()
+	if err != nil {
+		return ""
+	}
+	b, err := json.Marshal(leaseProc{PID: p.pid, StartTime: stat.start, BootID: boot})
+	if err != nil {
+		return ""
+	}
+	return string(b)
+}
+
+func processBootID() (string, error) {
+	b, err := os.ReadFile("/proc/sys/kernel/random/boot_id")
+	if err != nil {
+		return "", err
+	}
+	id := strings.TrimSpace(string(b))
+	if id == "" {
+		return "", errors.New("empty Linux boot ID")
+	}
+	return id, nil
+}
+
+type leaseProc struct {
+	PID       int    `json:"pid"`
+	StartTime string `json:"start_time"`
+	BootID    string `json:"boot_id"`
 }
