@@ -71,7 +71,7 @@ func (p *posixProcStarter) terminate(ctx context.Context) error {
 	}
 	var terminateErr error
 	err = conn.Control(func(fd uintptr) {
-		terminateErr = terminatePidfdGroup(ctx, p.pid, int(fd), "", p.identity)
+		terminateErr = terminatePidfdGroup(ctx, p.pid, int(fd), "", p.identity, waitLeaderlessGroup)
 	})
 	return errors.Join(err, terminateErr)
 }
@@ -127,19 +127,19 @@ func openAndTerminateGroup(ctx context.Context, pid int, start string) error {
 		return fmt.Errorf("open group leader pidfd: %w", err)
 	}
 	defer unix.Close(fd)
-	return terminatePidfdGroup(ctx, pid, fd, start, identity)
+	return terminatePidfdGroup(ctx, pid, fd, start, identity, checkLeaderlessGroup)
 }
 
 // The identity directory was opened before the pidfd. Reading stat through
 // it after the snapshot proves the original leader was never reaped during
 // capture, even if it had already exited and was a zombie throughout.
-func terminatePidfdGroup(ctx context.Context, pid, leader int, start string, identity *os.Root) error {
+func terminatePidfdGroup(ctx context.Context, pid, leader int, start string, identity *os.Root, leaderless func(context.Context, int) error) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	stat, err := readPinnedProcStat(identity, pid)
 	if procStatGone(err) {
-		return checkLeaderlessGroup(ctx, pid)
+		return leaderless(ctx, pid)
 	}
 	if err != nil {
 		return err
@@ -161,11 +161,15 @@ func terminatePidfdGroup(ctx context.Context, pid, leader int, start string, ide
 	}
 	// A numeric PID can be reused after reap, even while its pidfd and
 	// proc directory are open. The pinned stat would then no longer read.
-	if _, err := readPinnedProcStat(identity, pid); err != nil {
-		if procStatGone(err) {
-			return checkLeaderlessGroup(ctx, pid)
-		}
+	stat, err = readPinnedProcStat(identity, pid)
+	if procStatGone(err) {
+		return leaderless(ctx, pid)
+	}
+	if err != nil {
 		return err
+	}
+	if stat.group != pid {
+		return fmt.Errorf("pid %d left the process group during capture", pid)
 	}
 	for _, fd := range append([]int{leader}, fds...) {
 		if err := ctx.Err(); err != nil {
@@ -230,6 +234,15 @@ func snapshotGroup(ctx context.Context, pgid int, readStat func(int) (procStat, 
 		}
 	}
 	return fds, nil
+}
+
+// A ProcessTree caller can reap the leader before Close. Preserve its bounded
+// exit observation without authorizing signals to any leaderless members.
+func waitLeaderlessGroup(ctx context.Context, pgid int) error {
+	if err := waitProcessGroup(ctx, pgid); err != nil {
+		return fmt.Errorf("cannot confirm exit of process group %d without leader: %w", pgid, err)
+	}
+	return nil
 }
 
 func checkLeaderlessGroup(ctx context.Context, pgid int) error {

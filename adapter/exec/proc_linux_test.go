@@ -79,7 +79,7 @@ func TestPidfdGroupSignalsOnlyOwnedMembers(t *testing.T) {
 	must(t, err)
 	// Numeric lookups see a different group but both handles point to the
 	// reaped leader. The pinned stat must not resolve the replacement.
-	err = terminatePidfdGroup(ctx, leader.Process.Pid, staleFD, identity.start, staleIdentity)
+	err = terminatePidfdGroup(ctx, leader.Process.Pid, staleFD, identity.start, staleIdentity, checkLeaderlessGroup)
 	if err == nil || !strings.Contains(err.Error(), "without leader") || !live(leaderFD) || !live(memberFD) {
 		t.Fatalf("unverified replacement group was not rejected intact: %v", err)
 	}
