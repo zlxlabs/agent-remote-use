@@ -188,80 +188,84 @@ func assertRevalidateSkipsInFlight(t *testing.T, node *fakeNodeConn, sentinel st
 	}
 }
 
-// TestApplyReclaimResultKeepsRegistryUntilProcessingCompletes 证明解除登记发生在
-// 结果处理完成之后而非入口：readLoop 同步处理状态帧，与 go applyReclaimResult
-// 并发，入口立即解除会在资源状态落库前开窗，窗口内的重验会抢在旧回收前面。
-// 暂停点用 blockWrite 会话截获 OK 分支的 pushLeaseTo（资源已放回、排队者已
-// 授予，函数尚未返回）。
-func TestApplyReclaimResultKeepsRegistryUntilProcessingCompletes(t *testing.T) {
+// 回收未收敛时，重验不得覆盖在飞资源。已经落库并授予下一个持有者后，
+// 即使旧回收触发的 grant 通知仍阻塞，新持有者的归还也必须下发自己的回收。
+func TestReclaimHandoffAllowsNextReleaseWhileGrantNotificationBlocks(t *testing.T) {
 	h := startGateway(t)
 	token := h.addDevice(t, "mac1")
 	if err := h.g.setDeviceStatus("mac1", proto.DeviceOnline, "1", "boot_r26"); err != nil {
 		t.Fatal(err)
 	}
-	agent, leaseID, node := setupReleaseInFlight(t, h, token)
-	// 排队一个 browser:webbridge:work 申请者：结果处理放回资源时立即授予并 pushLeaseTo。
-	var tokenID string
-	if err := h.g.db.QueryRow(`SELECT id FROM tokens WHERE hash = ?`, hashToken(agent)).Scan(&tokenID); err != nil {
+	_, leaseID, node := setupReleaseInFlight(t, h, token)
+	sentinel := "browser:webbridge:work2"
+	sentinelDrainingResource(t, h, sentinel)
+	if err := h.g.applyDeviceStatus("mac1", proto.DeviceOnline, "probe", false); err != nil {
 		t.Fatal(err)
 	}
-	entry := &queueEntry{device: "mac1", tokenID: tokenID, wants: []string{"browser:webbridge:work"}, ttl: time.Minute, ch: make(chan queueResult, 1)}
+	assertRevalidateSkipsInFlight(t, node, sentinel)
+	waiter := h.createAgent(t, "mac1:browser:webbridge:work")
+	id, err := h.g.lookupToken(waiter)
+	if err != nil {
+		t.Fatal(err)
+	}
+	secret := "successor-test-secret"
+	entry := &queueEntry{device: "mac1", tokenID: id.tokenID, wants: []string{"browser:webbridge:work"}, ttl: time.Minute,
+		ch: make(chan queueResult, 1), holderKeyHash: hashToken(secret)}
 	block := make(chan struct{})
 	blocking := &wsSession{device: "mac1", blockWrite: block, writeEntered: make(chan struct{}, 8)}
 	h.g.mu.Lock()
+	live := h.g.conns["mac1"]
 	h.g.conns["mac1"] = blocking
 	h.g.enqueueLocked(entry)
 	h.g.mu.Unlock()
-	// 与生产同构：readLoop 用 go 处理 reclaim_result。
-	go h.g.applyReclaimResult(proto.WSMessage{
-		Type: proto.WSReclaimResult, Op: proto.ReclaimRelease, LeaseID: leaseRawID(leaseID),
-		Device: "mac1", Resources: []string{"browser:webbridge:work"}, Status: proto.ReclaimOK,
-		ReclaimID: node.reclaimID,
-	})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		h.g.applyReclaimResult(proto.WSMessage{
+			Type: proto.WSReclaimResult, Op: proto.ReclaimRelease, LeaseID: leaseRawID(leaseID),
+			Device: "mac1", Resources: []string{"browser:webbridge:work"}, Status: proto.ReclaimOK,
+			ReclaimID: node.reclaimID,
+		})
+	}()
+	defer func() {
+		h.g.mu.Lock()
+		h.g.conns["mac1"] = live
+		h.g.mu.Unlock()
+		close(block)
+		<-done
+	}()
 	select {
 	case <-blocking.writeEntered:
 	case <-time.After(5 * time.Second):
 		t.Fatal("result processing did not reach the lease push")
 	}
-	// 暂停点：函数未返回，登记必须仍在。
+	// 只把后续写导回真实 WebSocket，不经 hello，也不清登记；旧通知仍暂停。
 	h.g.mu.Lock()
-	_, busy := h.g.reclaimInFlight["mac1"]["browser:webbridge:work"]
+	h.g.conns["mac1"] = live
 	h.g.mu.Unlock()
-	if !busy {
-		t.Fatal("registry cleared while reclaim result still processing: a status report in this window would redispatch revalidate over the running reclaim")
-	}
-	// 同一窗口内状态上报不得触发任何下发。
-	if err := h.g.applyDeviceStatus("mac1", proto.DeviceOnline, "probe", false); err != nil {
-		t.Fatal(err)
-	}
+	var successor string
 	select {
-	case <-blocking.writeEntered:
-		t.Fatal("unexpected dispatch while reclaim result still processing")
-	case <-time.After(300 * time.Millisecond):
+	case result := <-entry.ch:
+		if result.err != nil || result.l == nil {
+			t.Fatalf("queued acquisition did not succeed: %+v", result)
+		}
+		successor = result.l.ID
+	default:
+		t.Fatal("grant notification started before granting the queued lease")
 	}
-	// 放行：处理完成，解除登记。
-	close(block)
-	waitFor(t, "registry cleared after result processing", func() bool {
-		h.g.mu.Lock()
-		defer h.g.mu.Unlock()
-		_, busy := h.g.reclaimInFlight["mac1"]["browser:webbridge:work"]
-		return !busy
-	})
-	// 处理完成后状态上报照常触发重验（防登记残留把资源永久卡死）。
-	sentinelDrainingResource(t, h, "browser:webbridge:work2")
-	if err := h.g.applyDeviceStatus("mac1", proto.DeviceOnline, "probe2", false); err != nil {
-		t.Fatal(err)
+	h.do(t, waiter, "POST", "/v1/leases/release", map[string]string{"lease_id": successor + "." + secret}, http.StatusOK)
+	if update := node.readFrame(t, "successor release"); update.Type != proto.WSLeaseUpdate || update.Op != "release" {
+		t.Fatalf("successor lease update: %+v", update)
 	}
-	select {
-	case <-blocking.writeEntered:
-	case <-time.After(5 * time.Second):
-		t.Fatal("no revalidate dispatched after result processing completed")
+	next := node.readFrame(t, "successor reclaim while the earlier grant write remains blocked")
+	if next.Type != proto.WSReclaim || next.LeaseID != successor || next.ReclaimID == "" || next.ReclaimID == node.reclaimID ||
+		!slices.Equal(next.LeaseResources, []string{"browser:webbridge:work"}) {
+		t.Fatalf("successor reclaim: %+v", next)
 	}
 }
 
 // 回收回 draining 与状态上报先后到达，两种顺序下都恰好下发一条 reclaim_clear：
-// 上报先到时会被仍在飞的重验挡住（defer 未解除登记），defer 里的补发重验是
-// 唯一恢复触发点；结果先处理完时，defer 已下发，后续上报不得双发。
+// 上报先到时会被仍在飞的回收挡住；回收结果注销后触发重验。
 func TestReclaimDrainingResultRecoversRegardlessOfReportOrder(t *testing.T) {
 	drainingResult := func(leaseID, reclaimID string) proto.WSMessage {
 		return proto.WSMessage{

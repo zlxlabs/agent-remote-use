@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"database/sql"
 	"strings"
 	"sync"
 
@@ -78,24 +79,29 @@ func verdictDetail(v proto.ResourceVerdict) string {
 }
 
 func (g *Gateway) writeToolUnavailable(device, resource, reason string) error {
+	return g.persistToolUnavailable(g.db, device, resource, reason, false)
+}
+
+func (g *Gateway) persistToolUnavailable(db sqlExecer, device, resource, reason string, fromReclaim bool) error {
 	if reason == "" {
 		reason = lease.StateToolUnavail
 	}
 	now := g.clock.Now().Unix()
-	_, err := g.db.Exec(
+	_, err := db.Exec(
 		`INSERT INTO resource_states(device, resource, state, reason, since, lease_id, detail, updated_at)
 		 VALUES (?, ?, ?, ?, ?, '', '', ?)
 		 ON CONFLICT(device, resource) DO UPDATE SET
 		   state = excluded.state,
 		   reason = excluded.reason,
+		   lease_id = excluded.lease_id,
 		   detail = excluded.detail,
 		   updated_at = excluded.updated_at,
 		   since = CASE WHEN resource_states.state = ? AND resource_states.since != 0
 		     THEN resource_states.since ELSE excluded.since END
-		 WHERE resource_states.state IN (?, ?)`,
+		 WHERE resource_states.state IN (?, ?) OR ?`,
 		device, resource, lease.StateToolUnavail, reason, now, now,
 		lease.StateToolUnavail,
-		lease.StateToolUnavail, lease.StateAvailable,
+		lease.StateToolUnavail, lease.StateAvailable, fromReclaim,
 	)
 	if err != nil {
 		proto.Log("-", "-", device, "readiness-write-failed "+err.Error())
@@ -137,31 +143,39 @@ func (g *Gateway) applyResourceReadiness(device, bootID string, items []proto.Re
 	return nil
 }
 
-func (g *Gateway) applyReclaimResourceStates(msg proto.WSMessage, resources []string, failed map[string]struct{}) error {
+func (g *Gateway) applyReclaimResourceStates(msg proto.WSMessage, resources []string, failed map[string]struct{}) ([]*lease.Lease, error) {
 	switch msg.Status {
 	case proto.ReclaimOK, proto.ReclaimQuarantine, proto.ReclaimDraining:
 	default:
-		return proto.NewError(proto.BAD_REQUEST, "unknown reclaim status "+msg.Status)
+		return nil, proto.NewError(proto.BAD_REQUEST, "unknown reclaim status "+msg.Status)
 	}
+	tx, err := g.db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
 	by := make(map[string]proto.ResourceVerdict, len(msg.ResourceVerdicts))
 	for _, v := range msg.ResourceVerdicts {
 		by[v.Resource] = v
 	}
+	var ready []string
 	for _, r := range resources {
-		clean, err := g.applyReclaimResourceState(msg, r, by, failed)
+		restore, err := g.applyReclaimResourceState(tx, msg, r, by, failed)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		if clean && msg.LeaseID != "" {
-			if err := finishResourceOccupancy(g.db, msg.LeaseID, msg.Device, r, g.clock.Now().Unix()); err != nil {
-				return err
-			}
+		if restore {
+			ready = append(ready, r)
 		}
 	}
-	return nil
+	requiredState := ""
+	if msg.Op == proto.ReclaimRevalidate {
+		requiredState = lease.StateDraining
+	}
+	return g.restoreResourcesLocked(tx, msg.Device, msg.LeaseID, requiredState, ready)
 }
 
-func (g *Gateway) applyReclaimResourceState(msg proto.WSMessage, resource string, verdicts map[string]proto.ResourceVerdict, failed map[string]struct{}) (bool, error) {
+func (g *Gateway) applyReclaimResourceState(tx *sql.Tx, msg proto.WSMessage, resource string, verdicts map[string]proto.ResourceVerdict, failed map[string]struct{}) (bool, error) {
 	onlyIfDraining := msg.Op == proto.ReclaimRevalidate && msg.Status == proto.ReclaimQuarantine
 	forceDesk := (msg.Op == proto.ReclaimRestart || msg.Op == proto.ReclaimRevoke) && lease.IsDesktop(resource)
 	_, failedResource := failed[resource]
@@ -170,7 +184,7 @@ func (g *Gateway) applyReclaimResourceState(msg proto.WSMessage, resource string
 			if failedResource && msg.Status == proto.ReclaimOK {
 				proto.Log("-", msg.LeaseID, msg.Device, "reclaim failed resource="+resource+" error="+msg.Error)
 			}
-			return false, g.writeQuarantined(msg.Device, resource, quarantineReclaimFailed, msg.LeaseID, msg.Error, onlyIfDraining)
+			return false, g.persistQuarantine(tx, msg.Device, resource, quarantineReclaimFailed, msg.LeaseID, msg.Error, "", onlyIfDraining)
 		}
 	} else {
 		v, ok := verdicts[resource]
@@ -183,38 +197,34 @@ func (g *Gateway) applyReclaimResourceState(msg proto.WSMessage, resource string
 		}
 		if v.Clean != proto.CleanProven {
 			proto.Log("-", msg.LeaseID, msg.Device, "reclaim failed_step="+v.FailedStep+" resource="+resource+" "+v.Reason)
-			return false, g.writeQuarantined(msg.Device, resource, quarantineReclaimFailed, msg.LeaseID, verdictDetail(v), onlyIfDraining)
+			bootID := ""
+			if v.FailedStep == proto.ReclaimStepInflight {
+				bootID = msg.BootID
+			}
+			return false, g.persistQuarantine(tx, msg.Device, resource, quarantineReclaimFailed, msg.LeaseID, verdictDetail(v), bootID, onlyIfDraining)
 		}
 	}
 	if msg.Status == proto.ReclaimDraining {
 		// 只健康检查尚未通过：保留占用，设备恢复时走重验而非重复初次回收。
 		if msg.Op != proto.ReclaimRevalidate && msg.Op != "clear" && !lease.IsCompanion(resource) {
-			_, err := g.db.Exec(`UPDATE resource_states SET reason = ?, lease_id = ?
+			_, err := tx.Exec(`UPDATE resource_states SET reason = ?, lease_id = ?
 				WHERE device = ? AND resource = ? AND state = ?`, drainWaitingHealth, msg.LeaseID, msg.Device, resource, lease.StateDraining)
 			return false, err
 		}
 		return false, nil
 	}
 	if forceDesk {
-		return false, g.writeQuarantined(msg.Device, resource, msg.Op, msg.LeaseID, "", false)
+		return false, g.persistQuarantine(tx, msg.Device, resource, msg.Op, msg.LeaseID, "", "", false)
 	}
 	if v, ok := verdicts[resource]; ok && !v.Ready {
 		proto.Log("-", msg.LeaseID, msg.Device, "reclaim failed_step="+v.FailedStep+" resource="+resource+" "+v.Reason)
-		if err := g.clearResourceState(msg.Device, resource); err != nil {
+		if err := g.persistToolUnavailable(tx, msg.Device, resource, v.Reason, true); err != nil {
 			return false, err
 		}
-		err := g.writeToolUnavailable(msg.Device, resource, v.Reason)
-		return err == nil, err
-	}
-	if msg.Op == proto.ReclaimRevalidate {
-		res, err := g.db.Exec(`DELETE FROM resource_states WHERE device = ? AND resource = ? AND state = ?`,
-			msg.Device, resource, lease.StateDraining)
-		if err != nil {
-			return false, err
+		if msg.LeaseID != "" {
+			return false, finishResourceOccupancy(tx, msg.LeaseID, msg.Device, resource, g.clock.Now().Unix())
 		}
-		n, err := res.RowsAffected()
-		return n != 0, err
+		return false, nil
 	}
-	err := g.clearResourceState(msg.Device, resource)
-	return err == nil, err
+	return true, nil
 }

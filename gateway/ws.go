@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -290,10 +291,29 @@ func (g *Gateway) readLoop(ctx context.Context, sess *wsSession) {
 				return
 			}
 		}
-		if msg.Type == proto.WSReclaimResult {
-			go g.applyReclaimResult(msg)
+		if msg.Type == proto.WSReclaimResult && msg.Device == sess.device {
+			if msg.ErrorCode == proto.BUSY {
+				// Register the original ID before processing the next wire frame.
+				g.applyReclaimResult(msg)
+			} else if len(msg.ReclaimStuckCalls) > 0 || slices.ContainsFunc(msg.ResourceVerdicts, func(v proto.ResourceVerdict) bool {
+				return v.FailedStep == proto.ReclaimStepInflight
+			}) {
+				// Persist the quarantine and call evidence before reading its heal.
+				if msg.BootID != "" && msg.BootID != sess.bootID {
+					proto.Log("-", msg.LeaseID, sess.device, "reclaim_result boot_id does not match session")
+					continue
+				}
+				msg.BootID = sess.bootID
+				g.applyReclaimResult(msg)
+			} else {
+				go g.applyReclaimResult(msg)
+			}
 		}
 		if msg.Type == proto.WSReclaimHealed {
+			if msg.BootID == "" || msg.BootID != sess.bootID {
+				proto.Log("-", msg.LeaseID, sess.device, "reclaim-self-heal rejected boot_id does not match session")
+				continue
+			}
 			go g.applyReclaimHeal(sess.device, msg)
 		}
 		if msg.Type == proto.WSResourceLost {

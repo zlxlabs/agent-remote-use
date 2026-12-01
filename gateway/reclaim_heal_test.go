@@ -2,14 +2,20 @@ package gateway
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"io"
+	"log"
 	"net/http"
+	"net/http/httptest"
+	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/coder/websocket"
 	echodecl "github.com/zlxlabs/agent-remote-use/adapter/echo/decl"
 	"github.com/zlxlabs/agent-remote-use/lease"
 	"github.com/zlxlabs/agent-remote-use/node"
@@ -37,16 +43,78 @@ func (i *e2eHealInvoker) CleanupSession(string, string) error {
 
 func (i *e2eHealInvoker) Decl() proto.AdapterDecl { return echodecl.Declaration }
 
-// E2E：真实网关与 node.Run 通过 WebSocket 完成「在途隔离→调用返回→共用 clear 清理→
-// 自愈通知→资源空闲+持久审计」。改坏 node 的自愈 producer、网关 WS 路由或 SQL
-// 状态/审计事务任一边界都会红。
+// E2E：真实节点在调用返回后发出证明，网关恢复资源并保留卡死证据。
 func TestE2EInflightReturnSelfHealsThroughGatewayAndNode(t *testing.T) {
+	quarantined, accepted := make(chan struct{}, 1), make(chan struct{}, 1)
+	previous := log.Writer()
+	log.SetOutput(testLogSink(func(p []byte) {
+		switch {
+		case strings.Contains(string(p), "reclaim quarantined: inflight calls did not return during reclaim"):
+			quarantined <- struct{}{}
+		case strings.Contains(string(p), "reclaim-self-heal accepted resource=echo"):
+			accepted <- struct{}{}
+		}
+	}))
+	t.Cleanup(func() { log.SetOutput(previous) })
 	h := startGateway(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	healFrame := make(chan []byte, 1)
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		peer, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer peer.CloseNow()
+		upstream, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(h.url, "http")+r.URL.Path,
+			&websocket.DialOptions{HTTPHeader: http.Header{"Authorization": {r.Header.Get("Authorization")}}})
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		pump := func(from, to *websocket.Conn, fromNode bool) {
+			defer from.CloseNow()
+			defer to.CloseNow()
+			for {
+				typ, payload, err := from.Read(ctx)
+				if err != nil {
+					return
+				}
+				if fromNode {
+					var frame struct {
+						Type string `json:"type"`
+					}
+					if err := json.Unmarshal(payload, &frame); err != nil {
+						t.Error(err)
+						return
+					}
+					if frame.Type == "reclaim_healed" {
+						select {
+						case healFrame <- payload:
+						case <-ctx.Done():
+							return
+						}
+					}
+				}
+				if err := to.Write(ctx, typ, payload); err != nil {
+					return
+				}
+			}
+		}
+		var down sync.WaitGroup
+		down.Go(func() { pump(upstream, peer, false) })
+		pump(peer, upstream, true)
+		down.Wait()
+	}))
+	t.Cleanup(proxy.Close)
 	nodeToken := h.addDevice(t, "mac1")
 	inv := &e2eHealInvoker{entered: make(chan struct{}, 1), release: make(chan struct{})}
+	release := sync.OnceFunc(func() { close(inv.release) })
+	defer release()
 	connected := make(chan struct{}, 1)
 	n, err := node.New(node.Config{
-		GatewayURL: h.url, Token: nodeToken, Device: "mac1",
+		GatewayURL: proxy.URL, Token: nodeToken, Device: "mac1", DataDir: t.TempDir(),
 		Adapters:  map[string]node.Invoker{"echo": inv},
 		Decls:     []proto.AdapterDecl{echodecl.Declaration},
 		Connected: connected, DrainTimeout: 20 * time.Millisecond, AbortGrace: 10 * time.Millisecond,
@@ -54,7 +122,6 @@ func TestE2EInflightReturnSelfHealsThroughGatewayAndNode(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithCancel(context.Background())
 	nodeDone := make(chan struct{})
 	go func() {
 		defer close(nodeDone)
@@ -116,15 +183,25 @@ func TestE2EInflightReturnSelfHealsThroughGatewayAndNode(t *testing.T) {
 		}
 	}
 	h.do(t, agent, "POST", "/v1/leases/release", map[string]string{"lease_id": leaseID}, http.StatusOK)
-	waitFor(t, "gateway records the original inflight quarantine", func() bool {
-		var state, reason, owner, detail string
-		err := h.g.db.QueryRow(`SELECT state, reason, lease_id, detail FROM resource_states WHERE device = ? AND resource = ?`,
-			"mac1", "echo").Scan(&state, &reason, &owner, &detail)
-		return err == nil && state == lease.StateQuarantined && reason == quarantineReclaimFailed &&
-			owner == leaseRawID(leaseID) && detail == inflightQuarantineDetail
-	})
-
-	close(inv.release)
+	select {
+	case <-quarantined:
+	case <-ctx.Done():
+		t.Fatal("gateway did not record the inflight quarantine")
+	}
+	var state, reason, owner, detail string
+	if err := h.g.db.QueryRow(`SELECT state, reason, lease_id, detail FROM resource_states WHERE device = 'mac1' AND resource = 'echo'`).
+		Scan(&state, &reason, &owner, &detail); err != nil || state != lease.StateQuarantined ||
+		reason != quarantineReclaimFailed || owner != leaseRawID(leaseID) || detail != inflightQuarantineDetail {
+		t.Fatalf("initial resource state=%q/%q/%q/%q err=%v", state, reason, owner, detail, err)
+	}
+	var dispatchID, bootID string
+	if err := h.g.db.QueryRow(`SELECT s.dispatch_id, s.boot_id FROM reclaim_stuck_calls s
+		JOIN calls c ON c.dispatch_id = s.dispatch_id AND c.lease_id = s.lease_id
+		WHERE s.lease_id = ? AND s.resource = 'echo' AND c.call_id = 'c_self_heal_e2e'`, owner).
+		Scan(&dispatchID, &bootID); err != nil || dispatchID == "" || bootID == "" {
+		t.Fatalf("initial stuck call=%q boot=%q err=%v", dispatchID, bootID, err)
+	}
+	release()
 	select {
 	case result := <-callDone:
 		var call struct {
@@ -136,26 +213,109 @@ func TestE2EInflightReturnSelfHealsThroughGatewayAndNode(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("gateway call did not finish after releasing the upstream")
 	}
-	waitFor(t, "self-heal clears resource and writes its audit", func() bool {
-		var stateCount, auditCount int
-		if err := h.g.db.QueryRow(`SELECT COUNT(1) FROM resource_states WHERE device = ? AND resource = ?`, "mac1", "echo").Scan(&stateCount); err != nil {
-			return false
+	select {
+	case payload := <-healFrame:
+		var evidence struct {
+			BootID string   `json:"boot_id"`
+			IDs    []string `json:"returned_dispatch_ids"`
 		}
-		if err := h.g.db.QueryRow(`SELECT COUNT(1) FROM reclaim_self_heal_audit WHERE device = ? AND lease_id = ? AND resource = ?`,
-			"mac1", leaseRawID(leaseID), "echo").Scan(&auditCount); err != nil {
-			return false
+		if err := json.Unmarshal(payload, &evidence); err != nil || evidence.BootID != bootID || !slices.Equal(evidence.IDs, []string{dispatchID}) {
+			t.Fatalf("node's actual reclaim_healed frame=%s err=%v; want boot %q and dispatch %q", payload, err, bootID, dispatchID)
 		}
-		return stateCount == 0 && auditCount == 1 && inv.cleanups.Load() == 1
-	})
-	var originalReason string
-	var healedAt int64
-	if err := h.g.db.QueryRow(`SELECT original_reason, healed_at FROM reclaim_self_heal_audit WHERE device = ? AND lease_id = ? AND resource = ?`,
-		"mac1", leaseRawID(leaseID), "echo").Scan(&originalReason, &healedAt); err != nil {
+	case <-ctx.Done():
+		t.Fatal("node did not send reclaim_healed")
+	}
+	select {
+	case <-accepted:
+	case <-ctx.Done():
+		t.Fatal("gateway did not accept the heal sent by the node")
+	}
+	if err := h.g.db.QueryRow(`SELECT state FROM resource_states WHERE device = 'mac1' AND resource = 'echo'`).Scan(&state); err != sql.ErrNoRows {
+		t.Fatalf("healed quarantine still has row state=%q err=%v", state, err)
+	}
+	acquireBody(t, h, agent, map[string]any{"device": "mac1", "resource": "echo"}, http.StatusOK)
+	var audits, retained int
+	if err := h.g.db.QueryRow(`SELECT
+		(SELECT COUNT(*) FROM reclaim_self_heal_audit WHERE lease_id = ? AND original_reason = ?),
+		(SELECT COUNT(*) FROM reclaim_stuck_calls WHERE lease_id = ? AND dispatch_id = ? AND boot_id = ?)`,
+		owner, quarantineReclaimFailed+": "+inflightQuarantineDetail, owner, dispatchID, bootID).Scan(&audits, &retained); err != nil {
 		t.Fatal(err)
 	}
-	wantReason := quarantineReclaimFailed + ": " + inflightQuarantineDetail
-	if originalReason != wantReason || healedAt <= 0 {
-		t.Fatalf("audit original_reason=%q healed_at=%d want reason=%q and positive timestamp", originalReason, healedAt, wantReason)
+	if audits != 1 || retained != 1 || inv.cleanups.Load() != 1 {
+		t.Fatalf("audit rows=%d, evidence rows=%d, cleanups=%d, want 1/1/1", audits, retained, inv.cleanups.Load())
+	}
+}
+
+// #337: 仅已返回集合覆盖目标资源的所有卡死调用、且启动代一致时才放行。
+func TestApplyReclaimHealRequiresReturnedProof(t *testing.T) {
+	const connectedBoot = "boot_inflight" // dialFakeNode 的真实 hello。
+	for _, tc := range []struct {
+		name, stateBoot, stuckBoot, healBoot string
+		ids                                  *[]string
+		accepted                             bool
+	}{
+		{"complete proof", connectedBoot, connectedBoot, connectedBoot, &[]string{"d_one", "d_two"}, true},
+		{"one call still unproven", connectedBoot, connectedBoot, connectedBoot, &[]string{"d_one"}, false},
+		{"missing field", connectedBoot, connectedBoot, connectedBoot, nil, false},
+		{"restarted since quarantine", "old", "old", connectedBoot, &[]string{"d_one", "d_two"}, false},
+		{"frame impersonates old boot", "old", "old", "old", &[]string{"d_one", "d_two"}, false},
+		{"recorded in another boot", connectedBoot, "old", connectedBoot, &[]string{"d_one", "d_two"}, false},
+		{"legacy stuck record", connectedBoot, "", connectedBoot, &[]string{"d_one", "d_two"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := startGateway(t)
+			peer := dialFakeNode(t, h, "mac1", h.addDevice(t, "mac1"), map[string]string{"echo": "echo"})
+			if err := h.g.persistQuarantine(h.g.db, "mac1", "echo", quarantineReclaimFailed, "L_proof", inflightQuarantineDetail, tc.stateBoot, false); err != nil {
+				t.Fatal(err)
+			}
+			// 缺字段用无卡死行检验，不能被当作合法的空集合。
+			if tc.ids != nil {
+				if err := h.g.saveReclaimStuckCallsLocked("L_proof", tc.stuckBoot, []proto.ReclaimStuckCall{
+					{DispatchID: "d_one", Resource: "echo", Tool: "echo"},
+					{DispatchID: "d_two", Resource: "echo", Tool: "echo"},
+					{DispatchID: "d_other", Resource: "echo2", Tool: "echo"},
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			verdict := make(chan bool, 1)
+			previous := log.Writer()
+			log.SetOutput(testLogSink(func(p []byte) {
+				switch {
+				case strings.Contains(string(p), "reclaim-self-heal accepted resource=echo"):
+					verdict <- true
+				case strings.Contains(string(p), "reclaim-self-heal rejected"):
+					verdict <- false
+				}
+			}))
+			t.Cleanup(func() { log.SetOutput(previous) })
+			peer.send(t, proto.WSMessage{
+				Type: proto.WSReclaimHealed, Device: "mac1", LeaseID: "L_proof", BootID: tc.healBoot,
+				Resources: []string{"echo"}, OriginalReason: inflightQuarantineDetail, ReturnedDispatchIDs: tc.ids,
+			})
+			select {
+			case got := <-verdict:
+				if got != tc.accepted {
+					t.Errorf("acceptance log=%t, want %t", got, tc.accepted)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("gateway did not process the heal frame")
+			}
+			wantAudits := 0
+			if tc.accepted {
+				wantAudits = 1
+				var state string
+				if err := h.g.db.QueryRow(`SELECT state FROM resource_states WHERE device = 'mac1' AND resource = 'echo'`).Scan(&state); err != sql.ErrNoRows {
+					t.Fatalf("healed quarantine still has row state=%q err=%v", state, err)
+				}
+			} else {
+				assertResourceState(t, h, "mac1", "echo", lease.StateQuarantined)
+			}
+			var audits int
+			if err := h.g.db.QueryRow(`SELECT COUNT(*) FROM reclaim_self_heal_audit WHERE lease_id = 'L_proof'`).Scan(&audits); err != nil || audits != wantAudits {
+				t.Fatalf("audits=%d err=%v; want %d", audits, err, wantAudits)
+			}
+		})
 	}
 }
 
@@ -181,15 +341,15 @@ func TestApplyReclaimHealRejectsMismatchedQuarantine(t *testing.T) {
 			h := startGateway(t)
 			h.addDevice(t, "mac1")
 			if tc.state == lease.StateQuarantined {
-				if err := h.g.writeQuarantined("mac1", "echo", tc.reason, tc.leaseID, tc.detail, false); err != nil {
+				if err := h.g.persistQuarantine(h.g.db, "mac1", "echo", tc.reason, tc.leaseID, tc.detail, "boot", false); err != nil {
 					t.Fatal(err)
 				}
 			} else if err := h.g.setResourceState("mac1", "echo", tc.state); err != nil {
 				t.Fatal(err)
 			}
 			h.g.applyReclaimHeal("mac1", proto.WSMessage{
-				Type: proto.WSReclaimHealed, Device: "mac1", LeaseID: tc.msgLeaseID,
-				Resources: []string{"echo"}, OriginalReason: inflightQuarantineDetail,
+				Type: proto.WSReclaimHealed, Device: "mac1", LeaseID: tc.msgLeaseID, BootID: "boot",
+				Resources: []string{"echo"}, OriginalReason: inflightQuarantineDetail, ReturnedDispatchIDs: &[]string{},
 			})
 			var state, reason, owner, detail string
 			if err := h.g.db.QueryRow(`SELECT state, reason, lease_id, detail FROM resource_states WHERE device = ? AND resource = ?`,
@@ -215,15 +375,15 @@ func TestApplyReclaimHealRejectsMismatchedQuarantine(t *testing.T) {
 func TestApplyReclaimHealRejectsBatchAtomically(t *testing.T) {
 	h := startGateway(t)
 	h.addDevice(t, "mac1")
-	if err := h.g.writeQuarantined("mac1", "echo", quarantineReclaimFailed, "L_batch", inflightQuarantineDetail, false); err != nil {
+	if err := h.g.persistQuarantine(h.g.db, "mac1", "echo", quarantineReclaimFailed, "L_batch", inflightQuarantineDetail, "boot", false); err != nil {
 		t.Fatal(err)
 	}
-	if err := h.g.writeQuarantined("mac1", "echo2", quarantineReclaimFailed, "L_other", inflightQuarantineDetail, false); err != nil {
+	if err := h.g.persistQuarantine(h.g.db, "mac1", "echo2", quarantineReclaimFailed, "L_other", inflightQuarantineDetail, "boot", false); err != nil {
 		t.Fatal(err)
 	}
 	h.g.applyReclaimHeal("mac1", proto.WSMessage{
-		Type: proto.WSReclaimHealed, Device: "mac1", LeaseID: "L_batch",
-		Resources: []string{"echo", "echo2"}, OriginalReason: inflightQuarantineDetail,
+		Type: proto.WSReclaimHealed, Device: "mac1", LeaseID: "L_batch", BootID: "boot",
+		Resources: []string{"echo", "echo2"}, OriginalReason: inflightQuarantineDetail, ReturnedDispatchIDs: &[]string{},
 	})
 	for _, resource := range []string{"echo", "echo2"} {
 		var state, owner string

@@ -42,6 +42,10 @@ func truncateQuarantineDetail(s string) string {
 // draining→quarantined 条件语义）。重复写 quarantined 不刷新 since。
 // 写库失败时日志含字面量 quarantine-write-failed。
 func (g *Gateway) writeQuarantined(device, resource, reason, leaseID, detail string, onlyIfDraining bool) error {
+	return g.persistQuarantine(g.db, device, resource, reason, leaseID, detail, "", onlyIfDraining)
+}
+
+func (g *Gateway) persistQuarantine(db sqlExecer, device, resource, reason, leaseID, detail, bootID string, onlyIfDraining bool) error {
 	if lease.IsCompanion(resource) {
 		return nil
 	}
@@ -54,27 +58,28 @@ func (g *Gateway) writeQuarantined(device, resource, reason, leaseID, detail str
 	now := g.clock.Now().Unix()
 	var err error
 	if onlyIfDraining {
-		_, err = g.db.Exec(
-			`UPDATE resource_states SET state = ?, reason = ?, lease_id = ?, detail = ?, updated_at = ?,
+		_, err = db.Exec(
+			`UPDATE resource_states SET state = ?, reason = ?, lease_id = ?, detail = ?, reclaim_boot_id = ?, updated_at = ?,
 			 since = CASE WHEN state = ? AND since != 0 THEN since ELSE ? END
 			 WHERE device = ? AND resource = ? AND state = ?`,
-			lease.StateQuarantined, reason, leaseID, detail, now,
+			lease.StateQuarantined, reason, leaseID, detail, bootID, now,
 			lease.StateQuarantined, now,
 			device, resource, lease.StateDraining,
 		)
 	} else {
-		_, err = g.db.Exec(
-			`INSERT INTO resource_states(device, resource, state, reason, since, lease_id, detail, updated_at)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+		_, err = db.Exec(
+			`INSERT INTO resource_states(device, resource, state, reason, since, lease_id, detail, reclaim_boot_id, updated_at)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 			 ON CONFLICT(device, resource) DO UPDATE SET
 			   state = excluded.state,
 			   reason = excluded.reason,
 			   lease_id = excluded.lease_id,
 			   detail = excluded.detail,
+			   reclaim_boot_id = excluded.reclaim_boot_id,
 			   updated_at = excluded.updated_at,
 			   since = CASE WHEN resource_states.state = ? AND resource_states.since != 0
 			     THEN resource_states.since ELSE excluded.since END`,
-			device, resource, lease.StateQuarantined, reason, now, leaseID, detail, now,
+			device, resource, lease.StateQuarantined, reason, now, leaseID, detail, bootID, now,
 			lease.StateQuarantined,
 		)
 	}
@@ -128,12 +133,18 @@ func companionReclaimKey(resource, reclaimID string) string {
 
 func leaseReclaimKey(leaseID string) string { return "\x00lease:" + leaseID }
 
+func previousReclaimKey(reclaimID string) string { return "\x00previous:" + reclaimID }
+
 func (g *Gateway) unregisterReclaimInFlightByID(device, reclaimID string) {
 	if reclaimID == "" {
 		return
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	g.unregisterReclaimInFlightByIDLocked(device, reclaimID)
+}
+
+func (g *Gateway) unregisterReclaimInFlightByIDLocked(device, reclaimID string) {
 	for r, id := range g.reclaimInFlight[device] {
 		if id == reclaimID {
 			delete(g.reclaimInFlight[device], r)
@@ -326,21 +337,35 @@ func (g *Gateway) resumePendingReclaims(device string) {
 //   - draining：健康检查因设备级原因失败，保持 draining，设备恢复后重验。
 func (g *Gateway) applyReclaimResult(msg proto.WSMessage) {
 	g.mu.Lock()
-	current := g.reclaimResultCurrentLocked(msg)
-	g.mu.Unlock()
-	if !current {
+	flight := g.reclaimInFlight[msg.Device]
+	leaseID := flight[leaseReclaimKey(msg.LeaseID)]
+	if msg.ErrorCode == proto.BUSY {
+		if msg.LeaseID != "" && leaseID == msg.ReclaimID && g.reclaimResultCurrentLocked(msg) &&
+			msg.PreviousReclaimID != "" && msg.PreviousReclaimID != msg.ReclaimID {
+			flight[previousReclaimKey(msg.PreviousReclaimID)] = msg.ReclaimID
+			proto.Log("-", msg.LeaseID, msg.Device, "reclaim-result busy; awaiting original reclaim_id="+msg.PreviousReclaimID)
+		}
+		g.mu.Unlock()
+		return
+	}
+	if currentID := flight[previousReclaimKey(msg.ReclaimID)]; currentID != "" && currentID == leaseID {
+		// Resolve against the resent command's registered targets and occupancy.
+		msg.ReclaimID = currentID
+	}
+	if !g.reclaimResultCurrentLocked(msg) {
+		g.mu.Unlock()
 		proto.Log("-", msg.LeaseID, msg.Device, "stale reclaim_result discarded reclaim_id="+msg.ReclaimID)
 		return
 	}
-	// 解除在飞登记延迟到本函数返回（defer）：readLoop 同步处理状态帧，与本
-	// goroutine 并发；入口立即解除会在资源状态落库、队列驱动完成之前开窗，
-	// 窗口内的重验/clear 会抢在仍在跑的旧回收前面下发。提前返回（status
-	// 缺失、getLease 失败等）同样由 defer 覆盖；节点至多一次回执，不会有
-	// 第二条结果。注销按操作身份比较：新一轮覆盖后旧回执不能摘掉新身份。
+	// 状态落库、pump 与注销必须同锁。队列 HTTP 响应可早于节点通知；
+	// 新持有者归还时，已结束的旧回收不能再挡住新回收下发。
+	var granted []*lease.Lease
 	advance := false
 	revalidate := false
 	defer func() {
-		g.unregisterReclaimInFlightByID(msg.Device, msg.ReclaimID)
+		g.unregisterReclaimInFlightByIDLocked(msg.Device, msg.ReclaimID)
+		g.mu.Unlock()
+		g.pushLeaseGrants(granted)
 		if revalidate {
 			// online 帧可能比 draining 回执先到，此时不能丢掉设备恢复触发。
 			g.revalidateDraining(msg.Device)
@@ -355,7 +380,7 @@ func (g *Gateway) applyReclaimResult(msg proto.WSMessage) {
 	// 不依赖可能已丢失的单独 call_result（结果丢失后会被误定 LOST）。
 	if msg.AbortedResult != nil {
 		for _, dispatchID := range msg.AbortedResult.DispatchIDs {
-			if _, err := g.updateCallByDispatch(dispatchID, msg.AbortedResult.Status); err != nil {
+			if _, err := g.updateCallByDispatchLocked(dispatchID, msg.AbortedResult.Status); err != nil {
 				proto.Log("-", msg.LeaseID, msg.Device, "reclaim aborted result: "+err.Error())
 			}
 		}
@@ -369,22 +394,17 @@ func (g *Gateway) applyReclaimResult(msg proto.WSMessage) {
 		failedResources[r] = struct{}{}
 	}
 	if msg.Op == proto.ReclaimRevalidate || msg.Op == "clear" {
-		g.mu.Lock()
-		if g.reclaimResultCurrentLocked(msg) {
-			if err := g.applyReclaimResourceStates(msg, msg.Resources, failedResources); err != nil {
-				proto.Log("-", msg.LeaseID, msg.Device, "reclaim state persist: "+err.Error())
-				g.mu.Unlock()
-				return
-			}
-			if err := g.clearCompletedReclaim(msg.LeaseID); err != nil {
-				proto.Log("-", msg.LeaseID, msg.Device, "reclaim clear pending: "+err.Error())
-				g.mu.Unlock()
-				return
-			}
-			advance = msg.LeaseID != "" && msg.Status == proto.ReclaimOK
-			proto.Log("-", msg.LeaseID, msg.Device, msg.Op+" done status="+msg.Status+" "+msg.Error)
+		var err error
+		granted, err = g.applyReclaimResourceStates(msg, msg.Resources, failedResources)
+		if err == nil {
+			err = g.clearCompletedReclaim(msg.LeaseID)
 		}
-		g.mu.Unlock()
+		if err != nil {
+			proto.Log("-", msg.LeaseID, msg.Device, "reclaim state persist: "+err.Error())
+			return
+		}
+		advance = msg.LeaseID != "" && msg.Status == proto.ReclaimOK
+		proto.Log("-", msg.LeaseID, msg.Device, msg.Op+" done status="+msg.Status+" "+msg.Error)
 		return
 	}
 	if msg.LeaseID == "" {
@@ -392,14 +412,14 @@ func (g *Gateway) applyReclaimResult(msg proto.WSMessage) {
 		return
 	}
 	if len(msg.ReclaimStuckCalls) > 0 {
-		if err := g.saveReclaimStuckCalls(msg.LeaseID, msg.ReclaimStuckCalls); err != nil {
+		if err := g.saveReclaimStuckCallsLocked(msg.LeaseID, msg.BootID, msg.ReclaimStuckCalls); err != nil {
 			proto.Log("-", msg.LeaseID, msg.Device, "reclaim stuck calls persist: "+err.Error())
 			return
 		}
 	}
-	g.mu.Lock()
-	reason, advance, err := g.commitReclaimResultLocked(msg, failedResources)
-	g.mu.Unlock()
+	var reason string
+	var err error
+	reason, advance, granted, err = g.commitReclaimResultLocked(msg, failedResources)
 	if err != nil {
 		proto.Log("-", msg.LeaseID, msg.Device, "reclaim state persist: "+err.Error())
 		return
@@ -414,28 +434,6 @@ func (g *Gateway) applyReclaimResult(msg proto.WSMessage) {
 			proto.Log("-", msg.LeaseID, msg.Device, "reclaim ok reason="+reason)
 		} else {
 			proto.Log("-", msg.LeaseID, msg.Device, "reclaim ok reason="+reason+" failed_resources="+strings.Join(msg.FailedResources, ",")+" error="+msg.Error)
-		}
-		g.mu.Lock()
-		granted, err := g.pumpLocked(g.clock.Now().UTC(), msg.Device)
-		g.mu.Unlock()
-		if err != nil {
-			proto.Log("-", msg.LeaseID, msg.Device, "reclaim pump: "+err.Error())
-			return
-		}
-		g.mu.Lock()
-		type push struct {
-			sess *wsSession
-			gl   *lease.Lease
-		}
-		var pushes []push
-		for _, gl := range granted {
-			pushes = append(pushes, push{sess: g.conns[gl.Device], gl: gl})
-		}
-		g.mu.Unlock()
-		for _, p := range pushes {
-			if p.sess != nil {
-				g.pushLeaseTo(p.sess, p.gl, "grant")
-			}
 		}
 	case proto.ReclaimDraining:
 		proto.Log("-", msg.LeaseID, msg.Device, "reclaim draining: "+msg.Error)

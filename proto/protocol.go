@@ -129,6 +129,10 @@ type WSMessage struct {
 	ReclaimStuckCalls []ReclaimStuckCall `json:"reclaim_stuck_calls,omitempty"`
 	// ReclaimID 是网关下发的回收操作身份，节点原样回显；不占用 DispatchID。
 	ReclaimID string `json:"reclaim_id,omitempty"`
+	// A duplicate of a still-running reclaim replies BUSY and identifies the
+	// original round, whose terminal result will keep its original ReclaimID.
+	ErrorCode         string `json:"error_code,omitempty"`
+	PreviousReclaimID string `json:"previous_reclaim_id,omitempty"`
 	// LeaseEnded 由网关随 reclaim_clear 声明目标租约已结束（已归还/过期/回收，
 	// released_at 非空）：节点据此补完原回收剩余步骤（终止归属进程、删除租约
 	// 目录）。false 时节点绝不删目录——租约可能仍有活跃资源。归属判定在网关，
@@ -137,6 +141,8 @@ type WSMessage struct {
 	// OriginalReason 标记自愈事件所对应的原隔离详情；网关仅接受它与当前
 	// reclaim_failed / inflight 资源隔离详情完全一致的事件。
 	OriginalReason string `json:"original_reason,omitempty"`
+	// ReturnedDispatchIDs 是 reclaim_healed 必填的已返回调用集合；空集合编码为 []，不能省略。
+	ReturnedDispatchIDs *[]string `json:"returned_dispatch_ids,omitempty"`
 	// AdapterDigests 是节点对每个资源本地 AdapterDecl 的 DeclDigest 摘要
 	// （键为资源名，与 ResourceAdapters 同键空间）。网关只用于与编译期内置
 	// 声明的一致性核对，不接受节点上传或覆盖声明；旧节点省略该字段（键缺失

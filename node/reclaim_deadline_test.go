@@ -254,6 +254,14 @@ func testOverlappingReclaim(t *testing.T, firstOp string, expire bool) {
 		if err := readWS(ctx, peer, &got); err != nil {
 			t.Fatalf("read %s producer frame: %v", want.id, err)
 		}
+		if want.id == "rcl_replayed" && firstOp != "clear" && !expire {
+			if got.Type != proto.WSReclaimResult || got.Op != want.op || got.ReclaimID != want.id || got.Error != busyText ||
+				got.ErrorCode != proto.BUSY || got.PreviousReclaimID != original.id || got.Status != "" ||
+				len(got.ResourceVerdicts) != 0 || len(got.FailedResources) != 0 {
+				t.Fatalf("matching active round should yield only a non-terminal BUSY: %+v", got)
+			}
+			continue
+		}
 		if got.Type != proto.WSReclaimResult || got.Op != want.op || got.ReclaimID != want.id ||
 			got.Error != want.failure || len(got.ResourceVerdicts) != 1 || got.ResourceVerdicts[0].Resource != want.resource {
 			t.Fatalf("frame %s: unexpected payload %+v", want.id, got)

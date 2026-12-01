@@ -76,13 +76,12 @@ func (g *Gateway) cancelRunningCall(tokenID, callID string) (bool, error) {
 	return len(ids) > 0, nil
 }
 
-// updateCallByDispatch 记录回收中止带来的真实终态，不覆盖已落库的终态。
-func (g *Gateway) updateCallByDispatch(dispatchID, status string) (bool, error) {
+// updateCallByDispatchLocked 记录回收中止带来的真实终态，不覆盖已落库的终态。
+// 调用方持有 g.mu。
+func (g *Gateway) updateCallByDispatchLocked(dispatchID, status string) (bool, error) {
 	if status != proto.CallFailed || dispatchID == "" {
 		return false, proto.NewError(proto.BAD_REQUEST, "invalid aborted call result")
 	}
-	g.mu.Lock()
-	defer g.mu.Unlock()
 	ids, err := transitionCalls(g.db, status, "", "", []string{proto.CallRunning, proto.CallUnknown}, `dispatch_id = ?`, dispatchID)
 	if err != nil {
 		return false, err

@@ -532,3 +532,23 @@ func TestDesktopToolUnavailableRecoversOnReadyFrame(t *testing.T) {
 	}
 	acquireBody(t, h, a, map[string]any{"device": "mac1", "resource": "desktop:agent-desktop"}, http.StatusOK)
 }
+
+func TestResourceReadinessDiscardsOldBootFrameBeforeComparingSequence(t *testing.T) {
+	h := startGateway(t)
+	h.addDevice(t, "mac1")
+	h.g.resetReadiness("mac1", "old-boot")
+	h.g.resetReadiness("mac1", "new-boot")
+	report := func(boot string, ready bool, seq int64) {
+		t.Helper()
+		if err := h.g.applyResourceReadiness("mac1", boot, []proto.ResourceReadiness{{Resource: "echo", Ready: ready, Seq: seq}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	report("new-boot", false, 1)
+	report("old-boot", true, 100)
+	assertResourceState(t, h, "mac1", "echo", lease.StateToolUnavail)
+	report("new-boot", true, 2)
+	if state, _, _ := readResourceRow(t, h, "mac1", "echo"); state != lease.StateAvailable {
+		t.Fatalf("new-boot ready frame did not restore availability: %q", state)
+	}
+}

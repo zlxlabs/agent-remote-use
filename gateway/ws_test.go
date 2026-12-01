@@ -5,7 +5,9 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -402,4 +404,148 @@ func TestWSRejectsPairingTokenAfterCollectDeadline(t *testing.T) {
 	if status == proto.DeviceOnline {
 		t.Fatalf("device went online after collect deadline: status=%s", status)
 	}
+}
+
+// The real node owns both connections and encodes both replies. The test
+// captures those exact bytes and feeds the same gateway result consumer.
+func TestReclaimResendBusyThenOriginalResultOnNewConnection(t *testing.T) {
+	h := startGateway(t)
+	token := h.addDevice(t, "mac1")
+	setOnline(t, h, "mac1")
+	h.declareResources(t, "mac1", "echo")
+	agent := h.createAgent(t, "mac1:echo")
+	request := map[string]any{"device": "mac1", "resource": "echo"}
+	handle := leaseIDFrom(t, acquireBody(t, h, agent, request, http.StatusOK))
+	lid := leaseRawID(handle)
+	h.do(t, agent, "POST", "/v1/leases/release", map[string]string{"lease_id": handle}, http.StatusOK)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	connections := make(chan *websocket.Conn)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		select {
+		case connections <- conn:
+		case <-ctx.Done():
+			_ = conn.CloseNow()
+		}
+	}))
+	defer server.Close()
+	inv := &pauseReclaimCleanup{entered: make(chan struct{}), resume: make(chan struct{})}
+	resume := sync.OnceFunc(func() { close(inv.resume) })
+	defer resume()
+	n, err := node.New(node.Config{GatewayURL: server.URL, Token: token, Device: "mac1", DataDir: t.TempDir(),
+		Adapters: map[string]node.Invoker{"echo": inv}, Decls: []proto.AdapterDecl{echodecl.Declaration}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stopped := make(chan struct{})
+	go func() { defer close(stopped); _ = n.Run(ctx) }()
+	defer func() { cancel(); <-stopped }()
+	send := func(conn *websocket.Conn, msg proto.WSMessage) {
+		t.Helper()
+		payload, err := json.Marshal(msg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := conn.Write(ctx, websocket.MessageText, payload); err != nil {
+			t.Fatal(err)
+		}
+	}
+	connect := func(gen int64) (*websocket.Conn, proto.WSMessage) {
+		t.Helper()
+		var conn *websocket.Conn
+		select {
+		case conn = <-connections:
+		case <-ctx.Done():
+			t.Fatal("node did not connect")
+		}
+		t.Cleanup(func() { _ = conn.CloseNow() })
+		if hello := readWSMessage(t, conn); hello.Type != "hello" || hello.Device != "mac1" {
+			t.Fatalf("node hello=%+v", hello)
+		}
+		send(conn, proto.WSMessage{Type: "hello_ok", ProtocolVersion: proto.ProtocolVersion})
+		h.g.mu.Lock()
+		delete(h.g.reclaimInFlight, "mac1") // same-boot session replacement
+		cmd, err := h.g.prepareReclaimLocked("mac1", lid, &wsSession{gen: gen})
+		h.g.mu.Unlock()
+		if err != nil || cmd.Type != proto.WSReclaim || cmd.ReclaimID == "" {
+			t.Fatalf("gateway reclaim command=%+v err=%v", cmd, err)
+		}
+		send(conn, cmd)
+		return conn, cmd
+	}
+	first, original := connect(1)
+	select {
+	case <-inv.entered:
+	case <-ctx.Done():
+		t.Fatal("original reclaim did not enter cleanup")
+	}
+	_ = first.CloseNow()
+	second, resent := connect(2)
+	if original.ReclaimID == resent.ReclaimID {
+		t.Fatal("resend did not change ReclaimID")
+	}
+	readResult := func() ([]byte, proto.WSMessage) {
+		t.Helper()
+		for {
+			typ, raw, err := second.Read(ctx)
+			if err != nil || typ != websocket.MessageText {
+				t.Fatalf("node result frame type=%v err=%v", typ, err)
+			}
+			var msg proto.WSMessage
+			if err := json.Unmarshal(raw, &msg); err != nil {
+				t.Fatal(err)
+			}
+			if msg.Type == proto.WSReclaimResult {
+				return raw, msg
+			}
+		}
+	}
+	raw, busy := readResult()
+	var busyWire struct {
+		ErrorCode string `json:"error_code"`
+		Original  string `json:"previous_reclaim_id"`
+	}
+	if err := json.Unmarshal(raw, &busyWire); err != nil || busyWire.ErrorCode != proto.BUSY || busyWire.Original != original.ReclaimID || busy.ReclaimID != resent.ReclaimID {
+		t.Fatalf("invalid resent BUSY frame: %s (%v)", raw, err)
+	}
+	h.g.applyReclaimResult(busy)
+	assertResourceState(t, h, "mac1", "echo", lease.StateDraining)
+	pending, err := h.g.getLease(lid)
+	if err != nil || pending.ReclaimPendingAt == nil {
+		t.Fatalf("BUSY cleared pending reclaim: %v, err=%v", pending, err)
+	}
+	h.g.mu.Lock()
+	flight := h.g.reclaimInFlight["mac1"]["echo"]
+	h.g.mu.Unlock()
+	if flight == "" {
+		t.Fatal("BUSY cleared in-flight reclaim")
+	}
+	resume()
+	_, success := readResult()
+	if success.ReclaimID != original.ReclaimID || success.Status != proto.ReclaimOK {
+		t.Fatalf("expected original terminal success on the new connection, got %+v", success)
+	}
+	h.g.applyReclaimResult(success)
+	if finished, err := h.g.getLease(lid); err != nil || finished.ReclaimPendingAt != nil {
+		t.Fatalf("original result did not settle the lease: %v, err=%v", finished, err)
+	}
+	acquireBody(t, h, agent, request, http.StatusOK)
+}
+
+type pauseReclaimCleanup struct {
+	echo.Adapter
+	entered chan struct{}
+	resume  chan struct{}
+}
+
+func (i *pauseReclaimCleanup) CleanupSession(string, string) error {
+	close(i.entered)
+	<-i.resume
+	return nil
 }

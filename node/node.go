@@ -74,7 +74,7 @@ type Node struct {
 	inflight          map[string]*inflightCall
 	reclaiming        map[string]bool
 	pendingCalls      map[string]pendingCall               // 收帧到在途登记之间，受 opsMu 保护
-	reclaimActive     map[string]bool                      // 本轮回收或清理持有的资源，受 opsMu 保护
+	reclaimActive     map[string]*reclaimRound             // 本轮回收或清理持有的资源，受 opsMu 保护
 	reclaimStragglers map[string]map[<-chan error]struct{} // 超时且尚未排空，受 opsMu 保护
 
 	// lastLeaseSeq 是本会话已见的最大租约更新序号；旧序号丢弃（grant 与
@@ -143,7 +143,7 @@ func New(cfg Config) (*Node, error) {
 		inv:                make(map[string]Invoker),
 		inflight:           make(map[string]*inflightCall),
 		reclaiming:         make(map[string]bool),
-		reclaimActive:      make(map[string]bool),
+		reclaimActive:      make(map[string]*reclaimRound),
 		pendingCalls:       make(map[string]pendingCall),
 		receivedCalls:      make(map[string]struct{}),
 		resultNotify:       make(chan struct{}, 1),

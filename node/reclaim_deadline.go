@@ -76,27 +76,23 @@ func (n *Node) reclaimStep(ctx context.Context, resources []string, operation fu
 	return fmt.Errorf("reclaim deadline: %w", ctx.Err())
 }
 
-// Admission covers the entire round, not just a running step: a reconnect
-// can replay a reclaim before the original round reaches its deadline.
-func (n *Node) beginReclaim(resources []string) error {
-	n.opsMu.Lock()
-	defer n.opsMu.Unlock()
+// beginReclaimLocked reserves the resources for the entire round, including all
+// waits. The caller holds opsMu while detecting and handling duplicates.
+func (n *Node) beginReclaimLocked(resources []string, round *reclaimRound) error {
 	for _, r := range resources {
-		if n.reclaimActive[r] || len(n.reclaimStragglers[r]) != 0 {
+		if n.reclaimActive[r] != nil || len(n.reclaimStragglers[r]) != 0 {
 			return proto.NewError(proto.BUSY, "previous reclaim operation is still running for "+r)
 		}
 	}
 	for _, r := range resources {
-		n.reclaimActive[r] = true
+		n.reclaimActive[r] = round
 	}
 	return nil
 }
 
-func (n *Node) endReclaim(resources []string) {
+func (n *Node) endReclaimLocked(resources []string) {
 	// A timed-out step registers its worker before returning to the round,
 	// so dropping active here never leaves a still-running worker unguarded.
-	n.opsMu.Lock()
-	defer n.opsMu.Unlock()
 	for _, r := range resources {
 		delete(n.reclaimActive, r)
 	}

@@ -172,6 +172,7 @@ candidate:
 	var busyDevs []deviceRow
 	var frozen []string
 	var busyReason, unavailable error
+	request := &queueEntry{wants: wants}
 	for _, dev := range authorized {
 		allDecl := true
 		for _, resource := range wants {
@@ -199,7 +200,7 @@ candidate:
 			continue
 		}
 		checkErr := lease.CheckAcquire(dev.Name, wants, holdings, states)
-		fairBlocked := lease.FairnessBlocked(wants, g.queuedWantsLocked(dev.Name))
+		fairBlocked := g.queueBlocksDeviceLocked(request, dev.Name) || lease.FairnessBlocked(wants, g.queuedWantsLocked(dev.Name))
 		if checkErr == nil && !fairBlocked {
 			lid, err := proto.NewID("l_")
 			if err != nil {
@@ -226,7 +227,7 @@ candidate:
 		// 记住每类失败的第一台，全部失败时按类报错（BUSY 保留具体原因）。
 		if busyReason == nil {
 			if fairBlocked {
-				busyReason = proto.NewError(proto.BUSY, "desktop request queued ahead")
+				busyReason = proto.NewError(proto.BUSY, "queued request ahead")
 			} else if proto.Is(checkErr, proto.BUSY) {
 				busyReason = checkErr
 			}
@@ -279,20 +280,8 @@ candidate:
 		writeErr(w, err)
 		return
 	}
-	type leasePush struct {
-		sess *wsSession
-		l    *lease.Lease
-	}
-	var pushes []leasePush
-	for _, gl := range granted {
-		pushes = append(pushes, leasePush{sess: g.conns[gl.Device], l: gl})
-	}
 	g.mu.Unlock()
-	for _, p := range pushes {
-		if p.sess != nil {
-			g.pushLeaseTo(p.sess, p.l, "grant")
-		}
-	}
+	g.pushLeaseGrants(granted)
 	waitForQueue(g, w, r, entry, wait)
 }
 

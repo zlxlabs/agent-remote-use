@@ -207,7 +207,7 @@ func TestReclaimInflightReturnCleansAndSendsSelfHealFrame(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := `{"type":"reclaim_healed","device":"mac1","boot_id":"` + h.n.bootID + `","lease_id":"L1","resources":["echo"],"original_reason":"inflight: inflight calls did not return during reclaim"}`
+	want := `{"type":"reclaim_healed","device":"mac1","boot_id":"` + h.n.bootID + `","lease_id":"L1","resources":["echo"],"original_reason":"inflight: inflight calls did not return during reclaim","returned_dispatch_ids":["d_c_heal"]}`
 	if string(payload) != want {
 		t.Fatalf("self-heal producer payload=%s want=%s", payload, want)
 	}
