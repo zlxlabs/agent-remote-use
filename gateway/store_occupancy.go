@@ -94,12 +94,9 @@ func (g *Gateway) clearCompletedReclaim(leaseID string) error {
 	return err
 }
 
-// commitReclaimResultLocked 只接受本次下发过且仍待回收的资源。整租回执的
+// commitReclaimResultLocked 收敛已核对在飞身份且仍待回收的资源。整租回执的
 // Resources 为 nil，实际范围由登记的 ReclaimID 还原，不能回收历史已释放行。
 func (g *Gateway) commitReclaimResultLocked(msg proto.WSMessage, failed map[string]struct{}) (string, bool, []*lease.Lease, error) {
-	if !g.reclaimResultCurrentLocked(msg) {
-		return "", false, nil, nil
-	}
 	l, err := g.getLease(msg.LeaseID)
 	if err != nil || l.Device != msg.Device {
 		return "", false, nil, err
