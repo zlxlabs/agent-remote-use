@@ -299,7 +299,8 @@ func dialStatusNode(t *testing.T, h *harness, device, token, bootID string, adap
 }
 
 func TestStatusQuarantineReasonOnBootChange(t *testing.T) {
-	h := startGateway(t)
+	clock := newStepClock()
+	h := startGatewayClock(t, clock)
 	nodeTok := h.addDevice(t, "mac1")
 	n1 := dialStatusNode(t, h, "mac1", nodeTok, "boot_a", map[string]string{"desktop:agent-desktop": "desktop"})
 	agent := h.createAgent(t, "mac1:desktop:agent-desktop")
@@ -351,7 +352,7 @@ func TestStatusQuarantineReasonOnBootChange(t *testing.T) {
 	if _, ok := row["lease_id"]; ok {
 		t.Fatalf("quarantined row must not carry bare lease_id: %v", row)
 	}
-	h.g.clock = lease.Frozen{T: time.Unix(int64(since)+100, 0)}
+	clock.Add(100 * time.Second)
 	if err := h.g.writeQuarantined("mac1", "desktop:agent-desktop", proto.ReclaimRestart, leaseRawID(leaseID), "", false); err != nil {
 		t.Fatal(err)
 	}
