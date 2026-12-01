@@ -14,6 +14,14 @@ import (
 
 const orphanPIDFile = "aru-ego.pid"
 
+func (a *Adapter) stopCanceledInstance(in Internal) error {
+	if err := a.stopInstance(); err != nil {
+		proto.Log(in.CallID, in.LeaseID, in.Device, fmt.Sprintf("ego_instance_termination_failed dispatch_id=%q error=%q", in.DispatchID, err.Error()))
+		return proto.NewError(proto.TOOL_UNAVAILABLE, "ego instance termination failed")
+	}
+	return nil
+}
+
 // Let the monitor snapshot holders before treating an observed exit as planned.
 func (inst *instance) awaitMonitoredClose() error {
 	<-inst.done

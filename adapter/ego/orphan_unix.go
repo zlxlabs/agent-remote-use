@@ -47,7 +47,7 @@ func recoverOrphanProcess(dir string, in Internal) error {
 		return processStartupError(in, pid, "orphan process liveness could not be checked", err)
 	}
 	if len(fields) != 2 {
-		proto.Log("-", in.LeaseID, "-", fmt.Sprintf("ego_legacy_pid_live dispatch_id=%q pid=%d", in.DispatchID, pid))
+		proto.Log(in.CallID, in.LeaseID, in.Device, fmt.Sprintf("ego_legacy_pid_live dispatch_id=%q pid=%d", in.DispatchID, pid))
 		return errors.New("process from legacy PID record is still running; refusing to terminate without a start time")
 	}
 	args, err := processArgs(pid)
@@ -77,6 +77,6 @@ func processStartupError(in Internal, pid int, reason string, cause error) error
 	if cause != nil {
 		diagnostic += ": " + cause.Error()
 	}
-	proto.Log("-", in.LeaseID, "-", fmt.Sprintf("ego_process_startup_failed dispatch_id=%q pid=%d error=%q", in.DispatchID, pid, diagnostic))
+	proto.Log(in.CallID, in.LeaseID, in.Device, fmt.Sprintf("ego_process_startup_failed dispatch_id=%q pid=%d error=%q", in.DispatchID, pid, diagnostic))
 	return errors.New(reason)
 }

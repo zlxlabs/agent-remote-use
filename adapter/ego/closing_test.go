@@ -4,6 +4,7 @@ package ego
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -170,6 +171,74 @@ func TestEnsureReadyRefusesReplacementAfterUnconfirmedExit(t *testing.T) {
 	}
 	if _, err := os.Stat(paths.appArgv); !os.IsNotExist(err) {
 		t.Errorf("replacement app started after unconfirmed exit: %v", err)
+	}
+}
+
+func TestSingleSlotCancellationKeepsTerminationDiagnosticPrivate(t *testing.T) {
+	const diagnostic = "cannot confirm process group 43821 exit: operation not permitted"
+	for _, phase := range []string{"waiting for readiness", "entering CLI"} {
+		t.Run(phase, func(t *testing.T) {
+			a, _, _ := newFixtureAdapter(t, "")
+			var logs bytes.Buffer
+			oldOutput := log.Writer()
+			log.SetOutput(&logs)
+			defer log.SetOutput(oldOutput)
+
+			synctest.Test(t, func(t *testing.T) {
+				closeErr := errors.New(diagnostic)
+				tree := &controlledProcessTree{done: make(chan struct{}), closeErr: closeErr}
+				a.current = &instance{tree: tree, dir: a.profileDir(), done: make(chan struct{}), ready: true}
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				raw := []byte(`{"params":{"script":"must not run"},"call_id":"call-cancel","lease_id":"L1","device":"dev1","dispatch_id":"d_cancel"}`)
+				invoke := func() error {
+					_, err := OpenSlots(a)[0].InvokeContext(ctx, "run_script", raw)
+					return err
+				}
+				var err error
+				if phase == "waiting for readiness" {
+					// Delay publication of the old tree's failure until the new
+					// call is canceled while waiting for it in ensureReady.
+					resume := make(chan struct{})
+					unpause := sync.OnceFunc(func() { close(resume) })
+					defer unpause()
+					tree.closeFn = func() { <-resume }
+					closed := make(chan error, 1)
+					go func() { closed <- a.Close() }()
+					synctest.Wait()
+					returned := make(chan error, 1)
+					go func() { returned <- invoke() }()
+					synctest.Wait()
+					select {
+					case err := <-returned:
+						t.Fatalf("call returned before cancellation and close confirmation: %v", err)
+					default:
+					}
+					cancel()
+					synctest.Wait()
+					unpause()
+					if err := <-closed; !errors.Is(err, closeErr) {
+						t.Fatalf("old close returned %v, want injected process tree failure", err)
+					}
+					err = <-returned
+				} else {
+					// Resolve the CLI only after readiness is accepted. Cancel
+					// before launching it, so no subprocess or sleep is needed.
+					a.cfg.GOOS = func() string {
+						cancel()
+						return runtime.GOOS
+					}
+					err = invoke()
+				}
+				if want := "TOOL_UNAVAILABLE: ego instance termination failed"; err == nil || err.Error() != want {
+					t.Errorf("caller error = %v, want %q", err, want)
+				}
+				wantLog := `call_id=call-cancel lease_id=L1 device=dev1 ego_instance_termination_failed dispatch_id="d_cancel" error="` + diagnostic + `"`
+				if !strings.Contains(logs.String(), wantLog+"\n") {
+					t.Errorf("missing private diagnostic %q in %q", wantLog, logs.String())
+				}
+			})
+		})
 	}
 }
 
