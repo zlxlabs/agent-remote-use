@@ -4,6 +4,7 @@ package ego
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,6 +17,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
@@ -99,6 +101,53 @@ func TestStartupLabelsPIDFileWriteFailure(t *testing.T) {
 	_, err := a.Invoke("run_script", raw)
 	if !proto.Is(err, proto.TOOL_UNAVAILABLE) || !strings.Contains(err.Error(), "ego instance identity could not be recorded: open aru-ego.pid:") || strings.Contains(err.Error(), dir) {
 		t.Fatalf("startup error = %v, want a labeled PID-file write failure without its host directory", err)
+	}
+}
+
+func TestCanceledCallAttributesPIDFileRemovalFailure(t *testing.T) {
+	for _, phase := range []string{"readiness", "CLI"} {
+		t.Run(phase, func(t *testing.T) {
+			mode := ""
+			if phase == "readiness" {
+				mode = "guide"
+			}
+			a, _, _ := newFixtureAdapter(t, mode)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			failRemoval := func() {
+				// Replace the real PID record with a non-empty directory, which
+				// os.Remove rejects regardless of the test runner's privileges.
+				pidPath := filepath.Join(a.profileDir(), orphanPIDFile)
+				must(t, os.Remove(pidPath))
+				must(t, os.Mkdir(pidPath, 0o700))
+				must(t, os.WriteFile(filepath.Join(pidPath, "entry"), nil, 0o600))
+				cancel()
+			}
+			if phase == "readiness" {
+				a.cfg.Wait = func(ctx context.Context, _ time.Duration) error {
+					failRemoval()
+					return ctx.Err()
+				}
+			} else {
+				must(t, a.ensureReady(ctx, Internal{}))
+				a.cfg.GOOS = func() string {
+					failRemoval()
+					return runtime.GOOS
+				}
+			}
+
+			var logs bytes.Buffer
+			oldOutput := log.Writer()
+			log.SetOutput(&logs)
+			defer log.SetOutput(oldOutput)
+			raw := []byte(`{"params":{"script":"must not run"},"call_id":"call-cancel","lease_id":"L1","device":"dev1","dispatch_id":"D-remove"}`)
+			_, _ = a.InvokeContext(ctx, "run_script", raw)
+			const event = "ego_pid_file_remove_failed profile=work"
+			const want = "call_id=call-cancel lease_id=L1 device=dev1 " + event + "\n"
+			if got := logs.String(); strings.Count(got, event) != 1 || !strings.Contains(got, want) {
+				t.Fatalf("want exactly one attributed PID removal failure, got %q", got)
+			}
+		})
 	}
 }
 
