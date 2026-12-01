@@ -539,6 +539,45 @@ func TestDesktopToolUnavailableRecoversOnReadyFrame(t *testing.T) {
 	acquireBody(t, h, a, map[string]any{"device": "mac1", "resource": "desktop:agent-desktop"}, http.StatusOK)
 }
 
+// 启动代故障行被回收判定覆盖后升级为回收行（detail=reclaim_readiness）：
+// 新启动代的 resetReadiness 不得清除该行，资源在新就绪帧前不可授予。
+func TestReclaimWriteOverBootRowSurvivesNewBoot(t *testing.T) {
+	h := startGateway(t)
+	h.addDevice(t, "mac1")
+	setOnline(t, h, "mac1")
+	h.declareResources(t, "mac1", "echo")
+	a := h.createAgent(t, "mac1:echo")
+	leaseID := pendingLease(t, h, a, "echo", proto.ReclaimRelease, "rcl_over")
+	if err := h.g.writeToolUnavailable("mac1", "echo", "boot failure"); err != nil {
+		t.Fatal(err)
+	}
+	h.g.applyReclaimResult(proto.WSMessage{
+		Type: proto.WSReclaimResult, Op: proto.ReclaimRelease, LeaseID: leaseRawID(leaseID),
+		Device: "mac1", Resources: []string{"echo"}, Status: proto.ReclaimOK,
+		ReclaimID: "rcl_over",
+		ResourceVerdicts: []proto.ResourceVerdict{{
+			Resource: "echo", Clean: proto.CleanProven, Ready: false,
+			FailedStep: proto.ReclaimStepHealth, Reason: "surface_read", Seq: 1,
+		}},
+	})
+	state, _, detail := readResourceRow(t, h, "mac1", "echo")
+	if state != lease.StateToolUnavail || detail != reclaimReadinessDetail {
+		t.Fatalf("reclaim over boot row state=%q detail=%q want %s/%s",
+			state, detail, lease.StateToolUnavail, reclaimReadinessDetail)
+	}
+	if err := h.g.resetReadiness("mac1", "boot_new"); err != nil {
+		t.Fatal(err)
+	}
+	state, _, _ = readResourceRow(t, h, "mac1", "echo")
+	if state != lease.StateToolUnavail {
+		t.Fatalf("after new boot reset state=%q want %s", state, lease.StateToolUnavail)
+	}
+	raw := h.do(t, a, "POST", "/v1/leases", map[string]any{"holder": "t", "device": "mac1", "resource": "echo"}, http.StatusServiceUnavailable)
+	if got := errCode(t, raw); got != proto.DEVICE_UNAVAILABLE {
+		t.Fatalf("acquire after new boot error=%s want %s body=%s", got, proto.DEVICE_UNAVAILABLE, raw)
+	}
+}
+
 func TestResourceReadinessDiscardsOldBootFrameBeforeComparingSequence(t *testing.T) {
 	h := startGateway(t)
 	h.addDevice(t, "mac1")
