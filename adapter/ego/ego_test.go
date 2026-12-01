@@ -393,6 +393,11 @@ func TestTimeoutBoundsCLIWithDescendantHoldingStdout(t *testing.T) {
 	a, dir, paths := newFixtureAdapter(t, "")
 	holdPIDPath := filepath.Join(dir, "hold.pid")
 	t.Setenv("EGO_HOLD_PID", holdPIDPath)
+	// The stdout holder blocks on a gate instead of a fixed sleep, so it
+	// cannot exit while this test is descheduled.
+	gate, releaseGate := newHoldGate(t)
+	t.Cleanup(releaseGate)
+	t.Setenv("EGO_HOLD_GATE", gate)
 	a.LeaseGranted("L1")
 	params, _ := json.Marshal(Params{Script: "RUN_HOLD_STDOUT"})
 	internal, _ := json.Marshal(Internal{Params: params, LeaseID: "L1", DispatchID: "D-hold-stdout"})
@@ -434,7 +439,7 @@ func TestTimeoutBoundsCLIWithDescendantHoldingStdout(t *testing.T) {
 	if err := json.Unmarshal(completed.result, &result); err != nil || !result.Timeout || result.Canceled {
 		t.Fatalf("bounded timeout result=%+v err=%v", result, err)
 	}
-	// A missing WaitDelay also returns eventually, when the fixture's sleep
+	// A missing WaitDelay also returns eventually, when the fixture's holder
 	// exits. That is not a return while the inherited stdout is still open.
 	stat, err := exec.Command("ps", "-o", "stat=", "-p", strconv.Itoa(pid)).Output()
 	if state := strings.TrimSpace(string(stat)); err != nil || state == "" || strings.HasPrefix(state, "Z") {
@@ -727,41 +732,4 @@ func mustJSON(v any) string {
 		panic(err)
 	}
 	return string(b)
-}
-
-func waitForFileContent(t *testing.T, path, content string) {
-	t.Helper()
-	ticker := time.NewTicker(5 * time.Millisecond)
-	defer ticker.Stop()
-	timer := time.NewTimer(5 * time.Second)
-	defer timer.Stop()
-	for {
-		if b, err := os.ReadFile(path); err == nil && strings.Contains(string(b), content) {
-			return
-		}
-		select {
-		case <-ticker.C:
-		case <-timer.C:
-			t.Fatalf("timed out waiting for %s", content)
-		}
-	}
-}
-
-func waitForHeartbeatGrowth(t *testing.T, path string, initial int64) {
-	t.Helper()
-	ticker := time.NewTicker(5 * time.Millisecond)
-	defer ticker.Stop()
-	timer := time.NewTimer(3 * time.Second)
-	defer timer.Stop()
-	for {
-		info, err := os.Stat(path)
-		if err == nil && info.Size() > initial {
-			return
-		}
-		select {
-		case <-ticker.C:
-		case <-timer.C:
-			t.Fatal("sibling profile heartbeat stopped")
-		}
-	}
 }

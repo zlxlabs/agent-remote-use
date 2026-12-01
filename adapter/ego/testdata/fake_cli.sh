@@ -30,7 +30,17 @@ esac
 space=$(printf '%s\n' "$script" | sed -n '1s/.*"space":"\([^"]*\)".*/\1/p')
 if [ -n "$space" ] && [ -n "${EGO_FAKE_SPACES:-}" ]; then python3 "$host" append "$space"; fi
 case "$script" in
-  *RUN_HOLD_STDOUT*) sleep 60 & echo "$!" > "$EGO_HOLD_PID"; wait ;;
+  *RUN_HOLD_STDOUT*)
+    # The stdout holder must outlive the assertion that checks it is alive.
+    # It blocks on the gate the test controls instead of on a fixed sleep.
+    if [ -z "${EGO_HOLD_GATE:-}" ]; then
+      echo "EGO_HOLD_GATE is required for RUN_HOLD_STDOUT" >&2
+      exit 61
+    fi
+    cat "$EGO_HOLD_GATE" &
+    echo "$!" > "$EGO_HOLD_PID"
+    wait
+    ;;
   *RUN_HANG*) exec sleep 60 ;;
 esac
 case "$script" in
