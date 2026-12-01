@@ -413,14 +413,19 @@ func TestOccupiedCompanionQueuesUntilReclaimed(t *testing.T) {
 		if res.Code != http.StatusOK || !slices.Equal(resourcesFrom(t, res.Body.Bytes()), []string{"fs"}) {
 			t.Fatalf("queued HTTP status=%d body=%s", res.Code, res.Body)
 		}
+		newID := leaseRawID(leaseIDFrom(t, res.Body.Bytes()))
+		grant := node.readFrame(t, "queued fs grant")
+		if grant.Type != proto.WSLeaseUpdate || grant.Lease == nil || grant.Lease.ID != newID {
+			t.Fatalf("queued fs grant=%+v, want lease %s", grant, newID)
+		}
 		assertOccupancy(t, h.g.db, id, "fs", false, false)
-		assertOccupancy(t, h.g.db, leaseRawID(leaseIDFrom(t, res.Body.Bytes())), "fs", true, true)
+		assertOccupancy(t, h.g.db, newID, "fs", true, true)
 	case <-time.After(10 * time.Second):
 		t.Fatal("fs reclaim did not grant queued request")
 	}
 }
 
-func seedLegacyPendingOccupancy(t *testing.T, db *sql.DB) (id, nodeToken string) {
+func seedLegacyPendingOccupancy(t *testing.T, db *sql.DB) (id, nodeToken, agent string) {
 	t.Helper()
 	if _, err := db.Exec(`CREATE TABLE schema_migrations (id TEXT PRIMARY KEY, applied_at INTEGER NOT NULL)`); err != nil {
 		t.Fatal(err)
@@ -454,7 +459,7 @@ func seedLegacyPendingOccupancy(t *testing.T, db *sql.DB) (id, nodeToken string)
 		}
 	}
 	old := &Gateway{db: db, clock: lease.SystemClock{}}
-	_, token, err := newToken(proto.KindAgent, "migration", "")
+	agent, token, err := newToken(proto.KindAgent, "migration", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -496,13 +501,13 @@ func seedLegacyPendingOccupancy(t *testing.T, db *sql.DB) (id, nodeToken string)
 	if _, err := db.Exec(`UPDATE leases SET reclaim_pending_at = ?, reclaim_reason = ? WHERE id = ?`, now.Unix(), proto.ReclaimRelease, id); err != nil {
 		t.Fatal(err)
 	}
-	return id, nodeToken
+	return id, nodeToken, agent
 }
 
 func TestOccupancyMigrationReopensLegacyPendingRows(t *testing.T) {
 	dir := t.TempDir()
 	db := occupancyDB(t, dir)
-	id, nodeToken := seedLegacyPendingOccupancy(t, db)
+	id, nodeToken, agent := seedLegacyPendingOccupancy(t, db)
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -515,7 +520,6 @@ func TestOccupancyMigrationReopensLegacyPendingRows(t *testing.T) {
 		len(order.Resources) != 0 || !slices.Equal(order.LeaseResources, []string{"echo"}) {
 		t.Fatalf("legacy pending replay = %+v", order)
 	}
-	agent := h.createAgent(t, "mac1:echo")
 	request := map[string]any{"device": "mac1", "resource": "echo"}
 	if raw := acquireBody(t, h, agent, request, http.StatusConflict); errCode(t, raw) != proto.BUSY {
 		t.Fatalf("legacy occupied resource want BUSY: %s", raw)
