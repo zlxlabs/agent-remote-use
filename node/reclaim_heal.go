@@ -33,10 +33,15 @@ func (n *Node) cleanInflightReclaim(leaseID string, pending []*inflightCall, res
 		returned = append(returned, call.dispatchID)
 	}
 	slices.Sort(returned)
+	// 部分归还后，租约目录和进程仍属于剩余资源。
+	n.mu.Lock()
+	entry := n.leases[leaseID]
+	leaseEnded := entry == nil || len(wireResources(&entry.wire)) == 0
+	n.mu.Unlock()
 	result := n.clearResult(proto.WSMessage{
 		Type: proto.WSReclaimClear, Op: proto.ReclaimSelfHeal,
 		LeaseID: leaseID, Device: n.cfg.Device,
-		Resources: resources, LeaseEnded: true,
+		Resources: resources, LeaseEnded: leaseEnded,
 	})
 	if result.Status != proto.ReclaimOK || len(result.ResourceVerdicts) != len(resources) {
 		return result, proto.WSMessage{}, false
