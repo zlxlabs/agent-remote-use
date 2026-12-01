@@ -588,7 +588,7 @@ func TestSessionReportsGatewayRequestedReadinessAfterUnlock(t *testing.T) {
 	locked.Store(true)
 	n, err := New(Config{
 		GatewayURL: srv.URL, Token: "t", Device: "mac1", DataDir: t.TempDir(), StatusTicks: ticks,
-		Adapters: map[string]Invoker{lease.ResourceDesktop: &countingInv{}, "desktop:cua": &recoveringHealthInvoker{}},
+		Adapters: map[string]Invoker{lease.ResourceDesktop: &countingInv{}, "desktop:cua": &recoveringHealthInvoker{}, "android-phone": &countingInv{}},
 		Probe: &Probe{
 			SessionState:  func() (sessionState, error) { return sessionState{Interactive: true}, nil },
 			Locked:        func() (bool, error) { return locked.Load(), nil },
@@ -620,8 +620,8 @@ func TestSessionReportsGatewayRequestedReadinessAfterUnlock(t *testing.T) {
 	if hello.Type != "hello" || hello.ProtocolVersion != "5" || hello.BootID == "" || len(hello.ResourceReadiness) != 0 {
 		t.Fatalf("new node hello=%+v, want v5 with no startup failures", hello)
 	}
-	// 与网关测试 TestReclaimUnreadyBlocksDesktopUntilNewBootReadyWS 断言的真实回包形状一致。
-	if err := conn.Write(ctx, websocket.MessageText, []byte(`{"type":"hello_ok","protocol_version":"5","resource_readiness":[{"resource":"desktop:agent-desktop","ready":false}]}`)); err != nil {
+	// 同一真实 hello_ok 形状里，桌面有设备级探活，手机没有 Health；未提示的 cua 也不能出现在回帧。
+	if err := conn.Write(ctx, websocket.MessageText, []byte(`{"type":"hello_ok","protocol_version":"5","resource_readiness":[{"resource":"android-phone","ready":false},{"resource":"desktop:agent-desktop","ready":false}]}`)); err != nil {
 		t.Fatal(err)
 	}
 	assertStatus := func(status string) []proto.ResourceReadiness {
