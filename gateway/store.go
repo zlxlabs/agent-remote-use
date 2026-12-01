@@ -338,19 +338,13 @@ func (g *Gateway) loadResourceStates() ([]lease.ResourceState, error) {
 	return out, nil
 }
 
-// setResourceState 落一行资源状态（draining/quarantined）；恢复可用用
-// clearResourceState 删行表达（无行即可授）。
+// setResourceState 落一行资源状态（draining/quarantined）。
 func (g *Gateway) setResourceState(device, resource, state string) error {
 	_, err := g.db.Exec(
 		`INSERT INTO resource_states(device, resource, state, updated_at) VALUES (?, ?, ?, ?)
 		 ON CONFLICT(device, resource) DO UPDATE SET state = excluded.state, updated_at = excluded.updated_at`,
 		device, resource, state, g.clock.Now().Unix(),
 	)
-	return err
-}
-
-func (g *Gateway) clearResourceState(device, resource string) error {
-	_, err := g.db.Exec(`DELETE FROM resource_states WHERE device = ? AND resource = ?`, device, resource)
 	return err
 }
 
@@ -535,10 +529,8 @@ func (g *Gateway) listCallsByLease(leaseID string) ([]*callRow, error) {
 	return out, rows.Err()
 }
 
-// saveReclaimStuckCalls 持久化节点回收失败时仍在运行的调用身份；不存工具参数。
-func (g *Gateway) saveReclaimStuckCalls(leaseID string, calls []proto.ReclaimStuckCall) error {
-	g.mu.Lock()
-	defer g.mu.Unlock()
+// saveReclaimStuckCallsLocked 持久化节点回收失败时仍在运行的调用身份；不存工具参数。
+func (g *Gateway) saveReclaimStuckCallsLocked(leaseID string, calls []proto.ReclaimStuckCall) error {
 	tx, err := g.db.Begin()
 	if err != nil {
 		return err
@@ -618,11 +610,9 @@ func (g *Gateway) cancelRunningCall(tokenID, callID string) (bool, error) {
 	return n > 0, nil
 }
 
-// updateCallByDispatch 记录回收中止带来的真实终态；只恢复未落库的调用
+// updateCallByDispatchLocked 记录回收中止带来的真实终态；只恢复未落库的调用
 // 或节点重启时推断的 LOST，不覆盖已持久化的 call_result 终态。
-func (g *Gateway) updateCallByDispatch(dispatchID, status string) (bool, error) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
+func (g *Gateway) updateCallByDispatchLocked(dispatchID, status string) (bool, error) {
 	res, err := g.db.Exec(
 		`UPDATE calls SET status = ?, result = NULL, error = NULL WHERE dispatch_id = ? AND (status IN (?, ?) OR (status = ? AND error = ?))`,
 		status, dispatchID, proto.CallUnknown, proto.CallRunning, proto.LOST, proto.LOST,
