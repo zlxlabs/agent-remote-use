@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/zlxlabs/agent-remote-use/lease"
@@ -57,6 +58,11 @@ func callFingerprint(key []byte, leaseID, resource, tool string, params []byte) 
 	return fingerprintVersion + hex.EncodeToString(mac.Sum(nil))
 }
 
+// callRelookupPause 是测试暂停点：首次 call_id 查询未命中之后、持锁二次
+// 查询之前。参数是首次查询的结果（未命中时为 nil）。默认 nil，不改变生产行为。
+var callRelookupPauseMu sync.Mutex
+var callRelookupPause func(*callRow)
+
 func (g *Gateway) replayCall(existing *callRow, leaseID, resource, tool string, params json.RawMessage) (*callResponse, error) {
 	// 重放只对请求身份与已存身份（#50）：不再为去重调用 auditParams——
 	// 打码规则来自内存里的设备声明，重启后到节点 hello 前为空，用它算
@@ -71,6 +77,15 @@ func (g *Gateway) replayCall(existing *callRow, leaseID, resource, tool string, 
 	return g.projectCallResponse(existing, nil)
 }
 
+// replayAuthorizedCall 是重放的唯一出口：先校验租约句柄，再按已存身份返回
+// 终态。锁外首次命中与持锁二次命中都走这里，避免只在一条路径上校验。
+func (g *Gateway) replayAuthorizedCall(l *lease.Lease, id *identity, secret string, existing *callRow, leaseID, resource, tool string, params json.RawMessage) (*callResponse, error) {
+	if err := authorizeLeaseHandle(l, id, secret); err != nil {
+		return nil, err
+	}
+	return g.replayCall(existing, leaseID, resource, tool, params)
+}
+
 // dispatchCall 下发一次调用：先校验租约句柄与已存在的调用 ID，再校验设备声明、
 // 能力与文件字段，随后锁内复核租约、写去重行、推租约并下发节点。waitResult=false
 // 时下发后立即返回 RUNNING
@@ -83,8 +98,9 @@ func (g *Gateway) dispatchCall(ctx context.Context, id *identity, waitResult boo
 	if err != nil {
 		return nil, err
 	}
-	// 重放同样必须出示句柄（句柄是调用租约的持有凭证）；新调用保持主干
-	// 错误优先级：声明与能力闸先于持有者校验。
+	// 重放同样必须出示句柄（句柄是调用租约的持有凭证）。锁外首次命中与
+	// 持锁二次命中都走 replayAuthorizedCall。新调用保持主干错误优先级：
+	// 声明与能力闸先于持有者校验。
 	l, err := g.getLease(leaseID)
 	if err != nil {
 		return nil, err
@@ -94,11 +110,8 @@ func (g *Gateway) dispatchCall(ctx context.Context, id *identity, waitResult boo
 		return nil, err
 	}
 	if existing != nil {
-		if err := authorizeLeaseHandle(l, id, secret); err != nil {
-			return nil, err
-		}
 		// 重放返回已存终态，不下发：不重查声明与能力（主干语义）。
-		return g.replayCall(existing, leaseID, resource, tool, params)
+		return g.replayAuthorizedCall(l, id, secret, existing, leaseID, resource, tool, params)
 	}
 	device := l.Device
 	if !g.knownAction(device, resource, tool) {
@@ -119,6 +132,15 @@ func (g *Gateway) dispatchCall(ctx context.Context, id *identity, waitResult boo
 	}
 	fingerprint := callFingerprint(g.auditSecretKey(), leaseID, resource, tool, params)
 
+	// 测试暂停点在加锁之前：另一个请求可以先插入，本请求再持锁二次命中。
+	// nil 时直接继续，生产路径不暂停。
+	callRelookupPauseMu.Lock()
+	relookupPause := callRelookupPause
+	callRelookupPauseMu.Unlock()
+	if relookupPause != nil {
+		relookupPause(existing)
+	}
+
 	g.mu.Lock()
 	existing, err = g.getCall(id.tokenID, callID)
 	if err != nil {
@@ -127,7 +149,7 @@ func (g *Gateway) dispatchCall(ctx context.Context, id *identity, waitResult boo
 	}
 	if existing != nil {
 		g.mu.Unlock()
-		return g.replayCall(existing, leaseID, resource, tool, params)
+		return g.replayAuthorizedCall(l, id, secret, existing, leaseID, resource, tool, params)
 	}
 
 	// 锁内复核租约仍存在且授权仍成立（release/到期与并发调用的窗口）：

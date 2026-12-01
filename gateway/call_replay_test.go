@@ -8,6 +8,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"io"
 	"net"
 	"net/http"
 	"strings"
@@ -309,4 +310,162 @@ func TestLegacyFingerprintRowReplayConflicts(t *testing.T) {
 	if out := h.do(t, agent, "GET", "/v1/calls/c_legacy", nil, http.StatusOK); !bytes.Contains(out, []byte(`"done":true`)) {
 		t.Fatalf("legacy row call result unreadable: %s", out)
 	}
+}
+
+// 持锁二次命中与锁外首次命中必须同一句柄校验。两个同 call_id 请求在首次
+// 查询未命中后停在加锁前，第三个请求先插入；错误 secret 的那个接着走二次
+// 命中时必须 401，不能拿到已存结果。正确 secret 的那个仍重放原响应，且
+// 不再下发。删掉二次命中对 replayAuthorizedCall 的调用、改回直接 replayCall
+// 时，错误 secret 会拿到 200 SUCCEEDED。
+func TestSecondLookupReplayRequiresLeaseHandle(t *testing.T) {
+	h := startGateway(t)
+	agent := h.createAgent(t, "mac1:echo")
+	nodeTok := h.addDevice(t, "mac1")
+	inv := &countInv{}
+	cancelNode := runNodeAdapters(t, h, nodeTok, map[string]node.Invoker{"echo": inv})
+	defer cancelNode()
+
+	var acquired struct {
+		LeaseID string `json:"lease"`
+	}
+	if err := json.Unmarshal(h.do(t, agent, "POST", "/v1/leases", map[string]string{"holder": "t", "device": "mac1", "resource": "echo"}, http.StatusOK), &acquired); err != nil {
+		t.Fatal(err)
+	}
+	tid, err := h.g.lookupToken(agent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	params := json.RawMessage(`{"message":"second-lookup-marker"}`)
+	bodyFor := func(handle string) map[string]any {
+		return callBody("c_relookup", handle, "echo", "echo", params)
+	}
+
+	var pauseMu sync.Mutex
+	pauseCond := sync.NewCond(&pauseMu)
+	parked := 0
+	releasePause := false
+	var sawNil atomic.Int32
+	var badFirst atomic.Bool
+	setCallRelookupPause(func(first *callRow) {
+		pauseMu.Lock()
+		defer pauseMu.Unlock()
+		if parked >= 2 {
+			return
+		}
+		if first == nil {
+			sawNil.Add(1)
+		} else {
+			badFirst.Store(true)
+		}
+		parked++
+		pauseCond.Broadcast()
+		for !releasePause {
+			pauseCond.Wait()
+		}
+	})
+	t.Cleanup(func() {
+		setCallRelookupPause(nil)
+		pauseMu.Lock()
+		releasePause = true
+		pauseCond.Broadcast()
+		pauseMu.Unlock()
+	})
+
+	type callHTTP struct {
+		status int
+		body   []byte
+		err    error
+	}
+	post := func(handle string) callHTTP {
+		b, err := json.Marshal(bodyFor(handle))
+		if err != nil {
+			return callHTTP{err: err}
+		}
+		req, err := http.NewRequest(http.MethodPost, h.url+"/v1/calls", bytes.NewReader(b))
+		if err != nil {
+			return callHTTP{err: err}
+		}
+		req.Header.Set("Authorization", "Bearer "+agent)
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := (&http.Client{Timeout: 20 * time.Second}).Do(req)
+		if err != nil {
+			return callHTTP{err: err}
+		}
+		defer resp.Body.Close()
+		raw, err := io.ReadAll(resp.Body)
+		if err != nil {
+			return callHTTP{err: err}
+		}
+		return callHTTP{status: resp.StatusCode, body: raw}
+	}
+	wrongCh := make(chan callHTTP, 1)
+	rightCh := make(chan callHTTP, 1)
+	go func() { wrongCh <- post(leaseRawID(acquired.LeaseID) + ".wrong-secret") }()
+	go func() { rightCh <- post(acquired.LeaseID) }()
+
+	pauseMu.Lock()
+	for parked < 2 {
+		pauseCond.Wait()
+	}
+	pauseMu.Unlock()
+	if badFirst.Load() || sawNil.Load() != 2 {
+		t.Fatalf("pause did not observe two first-lookup misses: nil=%d bad=%v", sawNil.Load(), badFirst.Load())
+	}
+	if row, err := h.g.getCall(tid.tokenID, "c_relookup"); err != nil || row != nil {
+		t.Fatalf("call row visible while both requests are paused before the lock: row=%v err=%v", row, err)
+	}
+
+	first := h.do(t, agent, "POST", "/v1/calls", bodyFor(acquired.LeaseID), http.StatusOK)
+	var inserted struct {
+		Status string `json:"status"`
+	}
+	if err := json.Unmarshal(first, &inserted); err != nil || inserted.Status != proto.CallSucceeded {
+		t.Fatalf("inserter status=%s err=%v body=%s", inserted.Status, err, first)
+	}
+	row, err := h.g.getCall(tid.tokenID, "c_relookup")
+	if err != nil || row == nil || row.Status != proto.CallSucceeded {
+		t.Fatalf("inserted row before release: %+v err=%v", row, err)
+	}
+	select {
+	case got := <-wrongCh:
+		t.Fatalf("wrong-secret request finished before relookup release: %+v", got)
+	default:
+	}
+	select {
+	case got := <-rightCh:
+		t.Fatalf("correct-secret relookup finished before release: %+v", got)
+	default:
+	}
+
+	pauseMu.Lock()
+	releasePause = true
+	pauseCond.Broadcast()
+	pauseMu.Unlock()
+
+	wrong := <-wrongCh
+	right := <-rightCh
+	if wrong.err != nil || right.err != nil {
+		t.Fatalf("paused calls: wrong=%v right=%v", wrong.err, right.err)
+	}
+	if wrong.status != http.StatusUnauthorized {
+		t.Fatalf("second lookup with wrong lease secret: status=%d body=%s, want 401 and not the replayed call", wrong.status, wrong.body)
+	}
+	if code := errCode(t, wrong.body); code != proto.UNAUTHORIZED {
+		t.Fatalf("wrong secret code=%s, want UNAUTHORIZED", code)
+	}
+	if bytes.Contains(wrong.body, []byte(proto.CallSucceeded)) || bytes.Contains(wrong.body, []byte(`"result"`)) {
+		t.Fatalf("wrong secret returned the stored call: %s", wrong.body)
+	}
+	if right.status != http.StatusOK || !bytes.Equal(bytes.TrimSpace(first), bytes.TrimSpace(right.body)) {
+		t.Fatalf("correct secret on second lookup did not replay: status=%d first=%s second=%s", right.status, first, right.body)
+	}
+	if inv.calls.Load() != 1 {
+		t.Fatalf("relookup dispatched upstream again: %d", inv.calls.Load())
+	}
+}
+
+func setCallRelookupPause(hook func(*callRow)) {
+	callRelookupPauseMu.Lock()
+	callRelookupPause = hook
+	callRelookupPauseMu.Unlock()
 }
