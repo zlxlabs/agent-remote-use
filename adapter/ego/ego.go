@@ -429,6 +429,8 @@ func (a *Adapter) startInstance(ctx context.Context, in Internal) error {
 	if err := os.MkdirAll(filepath.Dir(dir), 0o700); err != nil {
 		return proto.NewError(proto.TOOL_UNAVAILABLE, "ego profile directory unavailable")
 	}
+	// Both orphan helpers emit private diagnostics at the source and return
+	// only caller-safe reasons (including labels for actual PID-file I/O).
 	if err := recoverOrphanProcess(dir, in); err != nil {
 		return proto.NewError(proto.TOOL_UNAVAILABLE, "ego orphan PID recovery failed: "+err.Error())
 	}
@@ -449,7 +451,7 @@ func (a *Adapter) startInstance(ctx context.Context, in Internal) error {
 	if err != nil {
 		return proto.NewError(proto.TOOL_UNAVAILABLE, "ego app failed to start")
 	}
-	if err := recordOrphanIdentity(dir, cmd.Process.Pid); err != nil {
+	if err := recordOrphanIdentity(dir, cmd.Process.Pid, in); err != nil {
 		_ = tree.Close()
 		return proto.NewError(proto.TOOL_UNAVAILABLE, "ego instance identity could not be recorded: "+err.Error())
 	}
