@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -107,6 +108,7 @@ func TestJSWorkerExitAtReplyBoundary(t *testing.T) {
 					})
 					result, err := a.invokeJS(info, map[string]any{"code": "first"}, 30000, s, w)
 					if !tc.exitReady {
+						synctest.Wait()
 						select {
 						case <-s.idle:
 							t.Error("stdout closed but worker has not exited: lease must stay busy")
@@ -385,8 +387,11 @@ func TestWorkerExitImmediatelyAfterHandshakeTriggersOnLost(t *testing.T) {
 
 func TestFailedWorkerHandshakeDoesNotReportLoss(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		a, capture := newTestAdapter(t, "session", "LCU_EXIT_BEFORE_LIST_REPLY", "1", "GORACE", "atexit_sleep_ms=0")
+		dir := t.TempDir()
+		capture := filepath.Join(dir, "frames.jsonl")
+		bin, _ := helperBinary(t, dir, capture, []string{"LCU_EXIT_BEFORE_LIST_REPLY", "1"})
 		lost := make(chan string, 1)
+		a := &Adapter{cfg: Config{Bin: bin}}
 		a.opts.onLost = func(resource, lease string) { lost <- resource + ":" + lease }
 		w, err := a.startWorker(&leaseSession{leaseID: "failed-handshake"}, true)
 		if w != nil || !errors.Is(err, io.EOF) || !strings.Contains(err.Error(), "LCU MCP startup handshake") {
