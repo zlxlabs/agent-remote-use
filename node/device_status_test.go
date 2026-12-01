@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/zlxlabs/agent-remote-use/lease"
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
 
@@ -568,6 +569,80 @@ func TestServeStopsStatusLoopAcrossReconnects(t *testing.T) {
 			t.Fatal("status loop consumed tick after serve returned")
 		default:
 		}
+	}
+}
+
+func TestSessionReportsGatewayRequestedReadinessAfterUnlock(t *testing.T) {
+	accepted := make(chan *websocket.Conn, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, nil)
+		if err == nil {
+			accepted <- conn
+		}
+	}))
+	defer srv.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	ticks := make(chan struct{}, 1)
+	var locked atomic.Bool
+	locked.Store(true)
+	n, err := New(Config{
+		GatewayURL: srv.URL, Token: "t", Device: "mac1", DataDir: t.TempDir(), StatusTicks: ticks,
+		Adapters: map[string]Invoker{lease.ResourceDesktop: &countingInv{}, "desktop:cua": &recoveringHealthInvoker{}},
+		Probe: &Probe{
+			SessionState:  func() (sessionState, error) { return sessionState{Interactive: true}, nil },
+			Locked:        func() (bool, error) { return locked.Load(), nil },
+			DesktopHealth: func() error { return nil },
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() { defer close(done); _ = n.session(ctx) }()
+	defer func() { cancel(); <-done }()
+	var conn *websocket.Conn
+	select {
+	case conn = <-accepted:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	defer conn.CloseNow()
+	read := func() proto.WSMessage {
+		t.Helper()
+		var msg proto.WSMessage
+		if err := readWS(ctx, conn, &msg); err != nil {
+			t.Fatal(err)
+		}
+		return msg
+	}
+	hello := read()
+	if hello.Type != "hello" || hello.ProtocolVersion != "5" || hello.BootID == "" || len(hello.ResourceReadiness) != 0 {
+		t.Fatalf("new node hello=%+v, want v5 with no startup failures", hello)
+	}
+	// 与网关测试 TestReclaimUnreadyBlocksDesktopUntilNewBootReadyWS 断言的真实回包形状一致。
+	if err := conn.Write(ctx, websocket.MessageText, []byte(`{"type":"hello_ok","protocol_version":"5","resource_readiness":[{"resource":"desktop:agent-desktop","ready":false}]}`)); err != nil {
+		t.Fatal(err)
+	}
+	assertStatus := func(status string) []proto.ResourceReadiness {
+		t.Helper()
+		msg := read()
+		if msg.Type != proto.WSDeviceStatus || msg.Status != status || msg.BootID != hello.BootID {
+			t.Fatalf("status frame=%+v, want %s on new boot %s", msg, status, hello.BootID)
+		}
+		return msg.ResourceReadiness
+	}
+	if got := assertStatus(proto.DeviceLocked); len(got) != 0 {
+		t.Fatalf("locked readiness=%+v, want no resource proof", got)
+	}
+	locked.Store(false)
+	ticks <- struct{}{}
+	if got := assertStatus(proto.DeviceOnline); len(got) != 1 || got[0].Resource != lease.ResourceDesktop || !got[0].Ready || got[0].Seq <= 0 {
+		t.Fatalf("unlock readiness=%+v, want only ready desktop for this boot", got)
+	}
+	ticks <- struct{}{}
+	if got := assertStatus(proto.DeviceOnline); len(got) != 0 {
+		t.Fatalf("readiness after proof=%+v, want no duplicate", got)
 	}
 }
 
