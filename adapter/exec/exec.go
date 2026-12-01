@@ -477,15 +477,33 @@ func (a *Adapter) run(parent context.Context, p *execdecl.Internal, timeout time
 	}()
 
 	waitCh := make(chan error, 1)
-	go func() { waitCh <- cmd.Wait() }()
+	go func() {
+		var err error
+		if waiter, ok := starter.(interface{ waitForExit() error }); ok && !retained {
+			err = waiter.waitForExit()
+			if err == nil {
+				// Share termination ownership with cancellation. On Linux the
+				// leader stays unreaped until this group check finishes.
+				terminationCtx, stop := invocationTerminationContext(ctx)
+				err = terminate(terminationCtx)
+				stop()
+			}
+		}
+		waitErr := cmd.Wait()
+		if cmd.ProcessState == nil {
+			err = errors.Join(err, waitErr)
+		}
+		waitCh <- err
+	}()
 
+	var waitErr error
 	timedOut := false
 	canceled := false
 	waitDone := false
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()
 	select {
-	case <-waitCh:
+	case waitErr = <-waitCh:
 		waitDone = true
 		canceled = ctx.Err() != nil
 	case <-timer.C:
@@ -499,7 +517,7 @@ func (a *Adapter) run(parent context.Context, p *execdecl.Internal, timeout time
 		terminateErr = terminate(terminationCtx)
 		stop()
 		select {
-		case <-waitCh:
+		case waitErr = <-waitCh:
 			waitDone = true
 		case <-time.After(10 * time.Second):
 			proto.Log(p.DispatchID, p.LeaseID, "-", "exec process tree did not exit after kill")
@@ -545,6 +563,14 @@ func (a *Adapter) run(parent context.Context, p *execdecl.Internal, timeout time
 	if !waitDone {
 		// 终止后 10 秒仍未等到进程退出：无法给出可信结果，如实失败。
 		return nil, proto.NewError(proto.INTERNAL, "exec process did not exit after termination")
+	}
+	if waitErr != nil {
+		return nil, proto.NewError(proto.INTERNAL, "exec process wait/cleanup: "+waitErr.Error())
+	}
+	if !retained {
+		if err := finishLeaseProc(procPath, starter); err != nil {
+			return nil, proto.NewError(proto.INTERNAL, "exec process record: "+err.Error())
+		}
 	}
 	res := execdecl.Result{ExitCode: cmd.ProcessState.ExitCode()}
 	if sig := starter.signalOf(cmd.ProcessState); sig != "" {

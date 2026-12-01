@@ -62,6 +62,9 @@ func TestPidfdGroupSignalsOnlyOwnedMembers(t *testing.T) {
 	}
 
 	old, staleFD := start(0)
+	staleIdentity, err := openProcIdentity(old.Process.Pid)
+	must(t, err)
+	t.Cleanup(func() { _ = staleIdentity.Close() })
 	must(t, old.Process.Kill())
 	_ = old.Wait()
 	leader, leaderFD := start(0)
@@ -74,9 +77,9 @@ func TestPidfdGroupSignalsOnlyOwnedMembers(t *testing.T) {
 	defer cancel()
 	identity, err := readProcStat(leader.Process.Pid)
 	must(t, err)
-	// Stand in for a reused number without forcing the kernel PID allocator:
-	// numeric lookups see the new group, but the retained pidfd is the old one.
-	err = terminatePidfdGroup(ctx, leader.Process.Pid, staleFD, identity.start, checkLeaderlessGroup)
+	// Numeric lookups see a different group but both handles point to the
+	// reaped leader. The pinned stat must not resolve the replacement.
+	err = terminatePidfdGroup(ctx, leader.Process.Pid, staleFD, identity.start, staleIdentity)
 	if err == nil || !strings.Contains(err.Error(), "without leader") || !live(leaderFD) || !live(memberFD) {
 		t.Fatalf("unverified replacement group was not rejected intact: %v", err)
 	}

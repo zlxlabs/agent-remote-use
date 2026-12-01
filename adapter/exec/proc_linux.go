@@ -38,18 +38,26 @@ func newLinuxProcStarter(openPidfd func(int, int) (int, error)) (*posixProcStart
 }
 
 func (p *posixProcStarter) afterStart(cmd *exec.Cmd) error {
-	// Wait has not started, so even a child that has exited still owns its PID.
-	fd, err := unix.PidfdOpen(cmd.Process.Pid, 0)
+	// Wait has not started, so both handles identify the same child even
+	// if it has already exited. Keep the proc directory, not just its name.
+	pid := cmd.Process.Pid
+	identity, err := openProcIdentity(pid)
 	if err != nil {
+		return fmt.Errorf("open exec leader identity: %w", err)
+	}
+	fd, err := unix.PidfdOpen(pid, 0)
+	if err != nil {
+		_ = identity.Close()
 		return fmt.Errorf("open exec leader pidfd: %w", err)
 	}
-	p.pid, p.leader = cmd.Process.Pid, os.NewFile(uintptr(fd), "exec leader pidfd")
+	p.pid, p.identity, p.leader = pid, identity, os.NewFile(uintptr(fd), "exec leader pidfd")
 	return nil
 }
 
 func (p *posixProcStarter) release() {
 	if p.leader != nil {
 		_ = p.leader.Close()
+		_ = p.identity.Close()
 	}
 }
 
@@ -63,7 +71,7 @@ func (p *posixProcStarter) terminate(ctx context.Context) error {
 	}
 	var terminateErr error
 	err = conn.Control(func(fd uintptr) {
-		terminateErr = terminatePidfdGroup(ctx, p.pid, int(fd), "", waitLeaderlessGroup)
+		terminateErr = terminatePidfdGroup(ctx, p.pid, int(fd), "", p.identity)
 	})
 	return errors.Join(err, terminateErr)
 }
@@ -103,39 +111,43 @@ func openAndTerminateGroup(ctx context.Context, pid int, start string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	identity, err := openProcIdentity(pid)
+	if procStatGone(err) {
+		return checkLeaderlessGroup(ctx, pid)
+	}
+	if err != nil {
+		return fmt.Errorf("open group leader identity: %w", err)
+	}
+	defer identity.Close()
 	fd, err := unix.PidfdOpen(pid, 0)
-	if errors.Is(err, unix.ESRCH) {
+	if errors.Is(err, unix.ESRCH) || errors.Is(err, unix.EINVAL) {
 		return checkLeaderlessGroup(ctx, pid)
 	}
 	if err != nil {
 		return fmt.Errorf("open group leader pidfd: %w", err)
 	}
 	defer unix.Close(fd)
-	return terminatePidfdGroup(ctx, pid, fd, start, checkLeaderlessGroup)
+	return terminatePidfdGroup(ctx, pid, fd, start, identity)
 }
 
-func terminatePidfdGroup(ctx context.Context, pid, leader int, start string, leaderless func(context.Context, int) error) error {
+// The identity directory was opened before the pidfd. Reading stat through
+// it after the snapshot proves the original leader was never reaped during
+// capture, even if it had already exited and was a zombie throughout.
+func terminatePidfdGroup(ctx context.Context, pid, leader int, start string, identity *os.Root) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	exited, err := pidfdExited(leader)
-	if err != nil {
-		return err
-	}
-	if exited {
-		return leaderless(ctx, pid)
-	}
-	identity, err := readProcStat(pid)
+	stat, err := readPinnedProcStat(identity, pid)
 	if procStatGone(err) {
-		return leaderless(ctx, pid)
+		return checkLeaderlessGroup(ctx, pid)
 	}
 	if err != nil {
 		return err
 	}
-	if start != "" && identity.start != start {
+	if start != "" && stat.start != start {
 		return fmt.Errorf("pid %d reused (start time mismatch)", pid)
 	}
-	if identity.group != pid {
+	if stat.group != pid {
 		return fmt.Errorf("pid %d is not the recorded group leader", pid)
 	}
 	fds, err := snapshotGroup(ctx, pid, readProcStat)
@@ -147,15 +159,13 @@ func terminatePidfdGroup(ctx context.Context, pid, leader int, start string, lea
 	if err != nil {
 		return err
 	}
-	// pidfd_open does NOT reserve the numeric PID after exit. Prove that the
-	// leader was still alive through the entire snapshot. From here onward
-	// send signals only through the captured handles, never through the PGID.
-	exited, err = pidfdExited(leader)
-	if err != nil {
+	// A numeric PID can be reused after reap, even while its pidfd and
+	// proc directory are open. The pinned stat would then no longer read.
+	if _, err := readPinnedProcStat(identity, pid); err != nil {
+		if procStatGone(err) {
+			return checkLeaderlessGroup(ctx, pid)
+		}
 		return err
-	}
-	if exited {
-		return leaderless(ctx, pid)
 	}
 	for _, fd := range append([]int{leader}, fds...) {
 		if err := ctx.Err(); err != nil {
@@ -222,21 +232,6 @@ func snapshotGroup(ctx context.Context, pgid int, readStat func(int) (procStat, 
 	return fds, nil
 }
 
-func pidfdExited(fd int) (bool, error) {
-	ready, err := unix.Poll([]unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}}, 0)
-	return ready != 0, err
-}
-
-// A tree we started may have a short-lived member still finishing after the
-// leader exits. Only observe the group within the existing deadline; its
-// numeric ID no longer authorizes a signal.
-func waitLeaderlessGroup(ctx context.Context, pgid int) error {
-	if err := waitProcessGroup(ctx, pgid); err != nil {
-		return fmt.Errorf("cannot confirm exit of process group %d without leader: %w", pgid, err)
-	}
-	return nil
-}
-
 func checkLeaderlessGroup(ctx context.Context, pgid int) error {
 	live, err := processGroupHasLiveMembers(ctx, pgid)
 	if err == nil && live {
@@ -256,6 +251,10 @@ func readProcStat(pid int) (procStat, error) {
 	if err != nil {
 		return procStat{}, err
 	}
+	return parseProcStat(pid, b)
+}
+
+func parseProcStat(pid int, b []byte) (procStat, error) {
 	// comm can contain parentheses; after its last ')' come state (3),
 	// ppid (4), pgrp (5), ... starttime (22).
 	s := string(b)
@@ -272,7 +271,7 @@ func readProcStat(pid int) (procStat, error) {
 }
 
 func (p *posixProcStarter) leaseProcJSON() string {
-	stat, err := readProcStat(p.pid)
+	stat, err := readPinnedProcStat(p.identity, p.pid)
 	if err != nil {
 		return ""
 	}

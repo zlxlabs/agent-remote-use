@@ -61,8 +61,9 @@ func processGroupHasLiveMembers(ctx context.Context, pgid int) (bool, error) {
 
 // 孤立的进程组以 leader 的 PID 命名；Linux 额外持有 leader 的 pidfd。
 type posixProcStarter struct {
-	pid    int
-	leader *os.File
+	pid      int
+	leader   *os.File
+	identity *os.Root
 }
 
 func (p *posixProcStarter) beforeStart(cmd *exec.Cmd) error {
