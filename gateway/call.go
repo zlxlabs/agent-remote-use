@@ -200,6 +200,11 @@ func (g *Gateway) dispatchCall(ctx context.Context, id *identity, waitResult boo
 		g.mu.Unlock()
 		return nil, err
 	}
+	var ch chan proto.WSMessage
+	if waitResult {
+		ch = g.watchCallLocked(dispatchID)
+		defer g.unwatchCall(dispatchID)
+	}
 	g.mu.Unlock()
 
 	proto.Log(callID, leaseID, renewed.Device, "call accepted")
@@ -221,10 +226,8 @@ func (g *Gateway) dispatchCall(ctx context.Context, id *identity, waitResult boo
 		}
 		return &callResponse{CallID: callID, Status: proto.CallRunning}, nil
 	}
-	ch := sess.watch(dispatchID)
-	defer sess.unwatch(dispatchID)
 	if err := sess.write(msg); err != nil {
-		return g.abandonCall(sess, dispatchID, id.tokenID, callID, ch)
+		return g.abandonCall(dispatchID, id.tokenID, callID, ch)
 	}
 	timeout, err := g.callTimeoutFor(renewed.Device, resource, tool)
 	if err != nil {
@@ -236,16 +239,47 @@ func (g *Gateway) dispatchCall(ctx context.Context, id *identity, waitResult boo
 	case result := <-ch:
 		return g.finishCall(id.tokenID, callID, result)
 	case <-timer.C:
-		return g.abandonCall(sess, dispatchID, id.tokenID, callID, ch)
+		return g.abandonCall(dispatchID, id.tokenID, callID, ch)
 	case <-ctx.Done():
-		return g.abandonCall(sess, dispatchID, id.tokenID, callID, ch)
+		return g.abandonCall(dispatchID, id.tokenID, callID, ch)
 	}
 }
 
-// abandonCall 先摘除等待者，再读缓冲通道。deliver 若先取得同一把锁，
+func (g *Gateway) watchCallLocked(dispatchID string) chan proto.WSMessage {
+	if g.callWaiters == nil {
+		g.callWaiters = make(map[string]chan proto.WSMessage)
+	}
+	ch := make(chan proto.WSMessage, 1)
+	g.callWaiters[dispatchID] = ch
+	if g.callWatched != nil {
+		g.callWatched <- dispatchID
+	}
+	return ch
+}
+
+func (g *Gateway) unwatchCall(dispatchID string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	delete(g.callWaiters, dispatchID)
+}
+
+// deliverCallLocked 与 unwatchCall 共用 g.mu。找到等待者之后，原始帧入
+// 缓冲通道前不能让等待者离开；大 PARTIAL 无法从库恢复正文。
+func (g *Gateway) deliverCallLocked(msg proto.WSMessage) {
+	ch := g.callWaiters[msg.DispatchID]
+	if ch == nil {
+		return
+	}
+	if g.beforeResultSend != nil {
+		g.beforeResultSend()
+	}
+	ch <- msg // 条件迁移保证每个 dispatch 最多交付一次终态。
+}
+
+// abandonCall 先摘除等待者，再读缓冲通道。若结果已先取得同一把锁，
 // 原始帧已在通道内；若摘除先完成，后续查询仍可读到落库的终态和原因。
-func (g *Gateway) abandonCall(sess *wsSession, dispatchID, tokenID, callID string, ch chan proto.WSMessage) (*callResponse, error) {
-	sess.unwatch(dispatchID)
+func (g *Gateway) abandonCall(dispatchID, tokenID, callID string, ch chan proto.WSMessage) (*callResponse, error) {
+	g.unwatchCall(dispatchID)
 	select {
 	case result := <-ch:
 		return g.finishCall(tokenID, callID, result)
@@ -255,8 +289,8 @@ func (g *Gateway) abandonCall(sess *wsSession, dispatchID, tokenID, callID strin
 }
 
 func (g *Gateway) markCallUnknown(tokenID, callID string) (*callResponse, error) {
-	if _, err := g.db.Exec(`UPDATE calls SET status = ?, result = NULL, error = ? WHERE token_id = ? AND call_id = ? AND status = ?`,
-		proto.CallUnknown, proto.CallUnknown, tokenID, callID, proto.CallRunning); err != nil {
+	if _, err := transitionCalls(g.db, proto.CallUnknown, "", proto.CallUnknown, []string{proto.CallRunning},
+		`token_id = ? AND call_id = ?`, tokenID, callID); err != nil {
 		return nil, err
 	}
 	return g.finishCall(tokenID, callID, proto.WSMessage{})

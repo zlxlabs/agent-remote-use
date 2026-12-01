@@ -112,7 +112,7 @@ func TestWSHelloRejectsUnknownOrMismatchedResourcePerResource(t *testing.T) {
 			h := startGateway(t)
 			nodeTok := h.addDevice(t, "mac1")
 			reply := dialHello(t, h, nodeTok, proto.WSMessage{
-				Type: "hello", ProtocolVersion: proto.ProtocolVersion, Device: "mac1", BootID: "boot_per_resource",
+				Type: "hello", ProtocolVersion: proto.ProtocolVersion, Device: "mac1", BootID: "boot_per_resource", InflightDispatchIDs: []string{},
 				ResourceAdapters: map[string]string{tc.resource: tc.adapter},
 			})
 			if reply.Type != "hello_ok" {
@@ -147,7 +147,7 @@ func TestWSHelloDigestMismatchRejectsSingleResource(t *testing.T) {
 		wrong = "f" + wrong[1:]
 	}
 	reply := dialHello(t, h, nodeTok, proto.WSMessage{
-		Type: "hello", ProtocolVersion: proto.ProtocolVersion, Device: "mac1", BootID: "boot_digest",
+		Type: "hello", ProtocolVersion: proto.ProtocolVersion, Device: "mac1", BootID: "boot_digest", InflightDispatchIDs: []string{},
 		ResourceAdapters: map[string]string{"echo": "echo", "exec": "exec"},
 		AdapterDigests:   map[string]string{"echo": wrong, "exec": proto.DeclDigest(execdecl.Declaration)},
 	})
@@ -174,7 +174,7 @@ func TestWSHelloWithoutDigestsBackwardCompatible(t *testing.T) {
 	h := startGateway(t)
 	nodeTok := h.addDevice(t, "mac1")
 	reply := dialHello(t, h, nodeTok, proto.WSMessage{
-		Type: "hello", ProtocolVersion: proto.ProtocolVersion, Device: "mac1", BootID: "boot_legacy",
+		Type: "hello", ProtocolVersion: proto.ProtocolVersion, Device: "mac1", BootID: "boot_legacy", InflightDispatchIDs: []string{},
 		ResourceAdapters: map[string]string{"echo": "echo"},
 	})
 	if reply.Type != "hello_ok" {
@@ -325,7 +325,7 @@ func TestWSConsumeFailureDoesNotPublishDeviceOnline(t *testing.T) {
 		t.Fatal(err)
 	}
 	hello, err := json.Marshal(proto.WSMessage{
-		Type: "hello", ProtocolVersion: proto.ProtocolVersion, Device: "pair-node", BootID: "boot_pair",
+		Type: "hello", ProtocolVersion: proto.ProtocolVersion, Device: "pair-node", BootID: "boot_pair", InflightDispatchIDs: []string{},
 		ResourceAdapters: map[string]string{"echo": "echo"},
 	})
 	if err != nil {
@@ -376,7 +376,7 @@ func TestWSRejectsPairingTokenAfterCollectDeadline(t *testing.T) {
 		t.Fatal(err)
 	}
 	hello, err := json.Marshal(proto.WSMessage{
-		Type: "hello", ProtocolVersion: proto.ProtocolVersion, Device: "late-node", BootID: "boot_late",
+		Type: "hello", ProtocolVersion: proto.ProtocolVersion, Device: "late-node", BootID: "boot_late", InflightDispatchIDs: []string{},
 		ResourceAdapters: map[string]string{"echo": "echo"},
 	})
 	if err != nil {

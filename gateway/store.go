@@ -498,16 +498,6 @@ func (g *Gateway) getCall(tokenID, callID string) (*callRow, error) {
 	return &c, nil
 }
 
-func (g *Gateway) updateCall(tokenID, callID, status, result, errText string) error {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	_, err := g.db.Exec(
-		`UPDATE calls SET status = ?, result = ?, error = ? WHERE token_id = ? AND call_id = ?`,
-		status, nullIfEmpty(result), nullIfEmpty(errText), tokenID, callID,
-	)
-	return err
-}
-
 // listCallsByLease 返回租约名下的全部调用行（evidence 导出的操作列表）。
 func (g *Gateway) listCallsByLease(leaseID string) ([]*callRow, error) {
 	rows, err := g.db.Query(
@@ -592,46 +582,8 @@ func (g *Gateway) listFilesByLease(leaseID string) ([]*fileRow, error) {
 	return out, rows.Err()
 }
 
-// cancelRunningCall 条件取消：只在调用仍 RUNNING 时标 FAILED(CANCELED)，
-// 结果已落库（终态）后不覆盖。返回是否命中。唯一消费者是 call cancel 端点。
-func (g *Gateway) cancelRunningCall(tokenID, callID string) (bool, error) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	res, err := g.db.Exec(
-		`UPDATE calls SET status = ?, result = NULL, error = ? WHERE token_id = ? AND call_id = ? AND status = ?`,
-		proto.CallFailed, "CANCELED", tokenID, callID, proto.CallRunning,
-	)
-	if err != nil {
-		return false, err
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return false, err
-	}
-	return n > 0, nil
-}
-
-// updateCallByDispatchLocked 记录回收中止带来的真实终态；只恢复未落库的调用
-// 或节点重启时推断的 LOST，不覆盖已持久化的 call_result 终态。
-func (g *Gateway) updateCallByDispatchLocked(dispatchID, status string) (bool, error) {
-	res, err := g.db.Exec(
-		`UPDATE calls SET status = ?, result = NULL, error = NULL WHERE dispatch_id = ? AND (status IN (?, ?) OR (status = ? AND error = ?))`,
-		status, dispatchID, proto.CallUnknown, proto.CallRunning, proto.LOST, proto.LOST,
-	)
-	if err != nil {
-		return false, err
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return false, err
-	}
-	return n > 0, nil
-}
-
-// persistCallResult 只允许报告该认证设备自己的调用。条件 UPDATE 提交后
-// 才可确认。大 PARTIAL 遵循结果大小上限：只保存终态和原因，原始帧
-// 由调用方交给仍在等待的请求。重复报告只确认已有终态。节点重启时
-// 标的 LOST/LOST 是待恢复的推断，区别于已接受 ResultExpired 的终态 LOST。
+// persistCallResult 只允许报告该认证设备自己的调用。先提交终态，再把
+// 原始帧交给全局等待者；重复报告只确认已有终态。大 PARTIAL 只保存原因。
 func (g *Gateway) persistCallResult(device string, msg proto.WSMessage) (accepted, updated bool, err error) {
 	if msg.DispatchID == "" {
 		return false, false, nil
@@ -663,29 +615,18 @@ func (g *Gateway) persistCallResult(device string, msg proto.WSMessage) (accepte
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	res, err := g.db.Exec(`UPDATE calls SET status = ?, result = ?, error = ?
-		WHERE device = ? AND dispatch_id = ? AND (status IN (?, ?) OR (status = ? AND error = ?))`,
-		status, nullIfEmpty(string(result)), nullIfEmpty(errText), device, msg.DispatchID,
-		proto.CallRunning, proto.CallUnknown, proto.LOST, proto.LOST)
+	ids, err := transitionCalls(g.db, status, string(result), errText, []string{proto.CallRunning, proto.CallUnknown},
+		`device = ? AND dispatch_id = ?`, device, msg.DispatchID)
 	if err != nil {
 		return false, false, err
 	}
-	if n, err := res.RowsAffected(); err != nil || n != 0 {
-		return n != 0, n != 0, err
+	if len(ids) > 0 {
+		g.deliverCallLocked(msg)
+		return true, true, nil
 	}
 	err = g.db.QueryRow(`SELECT EXISTS (SELECT 1 FROM calls WHERE device = ? AND dispatch_id = ? AND status IN (?, ?, ?, ?))`,
 		device, msg.DispatchID, proto.CallSucceeded, proto.CallFailed, proto.PARTIAL, proto.LOST).Scan(&accepted)
 	return accepted, false, err
-}
-
-// markUnknownLost 把一台设备上全部 RESULT_UNKNOWN 的调用定为终态 LOST
-// （节点重启时缓存丢失，结果无法恢复）。
-func (g *Gateway) markUnknownLost(device string) error {
-	_, err := g.db.Exec(
-		`UPDATE calls SET status = ?, error = ? WHERE device = ? AND status = ?`,
-		proto.LOST, proto.LOST, device, proto.CallUnknown,
-	)
-	return err
 }
 
 func nullIfEmpty(s string) any {

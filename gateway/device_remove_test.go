@@ -96,6 +96,33 @@ func TestDeviceRemoveRejectsActiveLeaseWithoutPartialChanges(t *testing.T) {
 	}
 }
 
+func TestDeviceRemoveSettlesOnlyItsUnfinishedCalls(t *testing.T) {
+	h := startGateway(t)
+	h.addDevice(t, "mac1")
+	agent := h.createAgent(t, "mac1:echo")
+	token, err := h.g.lookupToken(agent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct{ id, device, status, want string }{
+		{"c_running", "mac1", proto.CallRunning, proto.LOST},
+		{"c_unknown", "mac1", proto.CallUnknown, proto.LOST},
+		{"c_succeeded", "mac1", proto.CallSucceeded, proto.CallSucceeded},
+		{"c_other_device", "mac2", proto.CallRunning, proto.CallRunning},
+	}
+	for _, tc := range cases {
+		if err := h.g.insertCall(callRow{TokenID: token.tokenID, CallID: tc.id, DispatchID: "d_" + tc.id,
+			LeaseID: "L1", Device: tc.device, Resource: "echo", Tool: "echo", Params: "{}", Status: tc.status,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h.do(t, h.admin, http.MethodPost, "/v1/admin/devices/remove", map[string]string{"name": "mac1"}, http.StatusOK)
+	for _, tc := range cases {
+		callStatusIs(t, h, h.admin, tc.id, tc.want)
+	}
+}
+
 func TestAdminDeviceRemoveUsesSameRemovalPath(t *testing.T) {
 	h := startGateway(t)
 	nodeToken := h.addDevice(t, "admin-remove")
