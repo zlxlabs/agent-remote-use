@@ -263,6 +263,7 @@ MCP 用固定的一组工具，不依赖动态工具列表，能力和命令行�
 
 - Windows：任务计划程序，用户登录时启动。
 - macOS：LaunchAgent 在用户登录时启动节点，节点运行在已登录用户的桌面会话中。macOS 的 TCC 授权对象是 aru 本体，而不是其子进程 `agent-desktop`；aru 升级或重签名后，系统可能要求重新授权。
+- Linux：使用 `exec` 适配器需内核 ≥ 5.3，且运行环境须允许 `pidfd_open`。系统不支持时，在启动子进程之前拒绝执行，不降级到按数字 PID 发送信号。
 
 节点启动时自检，把缺失项报到设备状态。`aru node doctor` 给出修复步骤，并检查系统是否会自动休眠或锁屏。#261 增加了 WebBridge 配置契约检查：节点只接受 profile 参数中明确给出的回环 `--addr`，取不到绑定地址或发现外绑都会让该资源 not ready；它不是进程到 socket 的系统级检查。ego、agent-device、cua-driver 与 agent-desktop 的监听行为没有由此检查覆盖，部署仍需单独确认。macOS 上由节点进程实跑一次窗口列表和截图，失败报 `permission_missing`：这条启动链依赖 macOS 没有写入文档的行为，系统更新后可能失效，不能只看 `agent-desktop permissions` 的输出，也不能在 SSH 下判断。
 
