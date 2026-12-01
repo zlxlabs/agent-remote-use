@@ -44,7 +44,7 @@ const (
 // →cleaning 拒新登记；→done 失败保留待重执行），inflight 计数启动窗口内的 run。
 type leaseLifecycle struct {
 	state    int
-	starters []procStarter
+	starters []leaseStarter
 	inflight int
 	done     chan struct{}
 	err      error
@@ -180,14 +180,7 @@ func (a *Adapter) CleanupSessionContext(ctx context.Context, leaseID, _ string) 
 		batch := rec.starters
 		rec.starters = nil
 		a.mu.Unlock()
-		var batchErr error
-		for _, starter := range batch {
-			if ctx.Err() != nil {
-				batchErr = errors.Join(batchErr, ctx.Err())
-				break
-			}
-			batchErr = errors.Join(batchErr, starter.cleanup(ctx))
-		}
+		batchErr := cleanupLeaseStarters(ctx, batch)
 		cleanupErr = errors.Join(cleanupErr, batchErr)
 		a.mu.Lock()
 		if batchErr != nil {
@@ -442,10 +435,11 @@ func (a *Adapter) run(parent context.Context, p *execdecl.Internal, timeout time
 		a.mu.Lock()
 		if cleanupErr != nil {
 			rec.err = errors.Join(rec.err, cleanupErr)
-			rec.starters = append(rec.starters, starter)
+			rec.starters = append(rec.starters, leaseStarter{starter: starter, procPath: procPath})
 		}
 		a.mu.Unlock()
-		if publishErr != nil && cleanupErr == nil {
+		if cleanupErr == nil {
+			// 组已证明为空：记录不得指向已释放的 leader。
 			cleanupErr = removeLeaseProc(procPath)
 		}
 		a.endLeaseRun(p.LeaseID)
@@ -458,7 +452,7 @@ func (a *Adapter) run(parent context.Context, p *execdecl.Internal, timeout time
 		return nil, proto.NewError(proto.LEASE_EXPIRED, "exec call aborted: lease cleanup already started")
 	}
 	if retained {
-		rec.starters = append(rec.starters, starter)
+		rec.starters = append(rec.starters, leaseStarter{starter: starter, procPath: procPath})
 	}
 	a.running[p.DispatchID] = rp
 	rec.endStart()
@@ -477,15 +471,30 @@ func (a *Adapter) run(parent context.Context, p *execdecl.Internal, timeout time
 	}()
 
 	waitCh := make(chan error, 1)
-	go func() { waitCh <- cmd.Wait() }()
+	keeper, keepsLeader := starter.(groupKeeper)
+	go func() {
+		if keepsLeader {
+			// Observe the leader exit without reaping it: the zombie keeps the
+			// process group number reserved until the lease ends.
+			waitCh <- keeper.observeExit()
+			return
+		}
+		waitErr := cmd.Wait()
+		var err error
+		if cmd.ProcessState == nil {
+			err = waitErr
+		}
+		waitCh <- err
+	}()
 
+	var waitErr error
 	timedOut := false
 	canceled := false
 	waitDone := false
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()
 	select {
-	case <-waitCh:
+	case waitErr = <-waitCh:
 		waitDone = true
 		canceled = ctx.Err() != nil
 	case <-timer.C:
@@ -499,7 +508,7 @@ func (a *Adapter) run(parent context.Context, p *execdecl.Internal, timeout time
 		terminateErr = terminate(terminationCtx)
 		stop()
 		select {
-		case <-waitCh:
+		case waitErr = <-waitCh:
 			waitDone = true
 		case <-time.After(10 * time.Second):
 			proto.Log(p.DispatchID, p.LeaseID, "-", "exec process tree did not exit after kill")
@@ -546,9 +555,29 @@ func (a *Adapter) run(parent context.Context, p *execdecl.Internal, timeout time
 		// 终止后 10 秒仍未等到进程退出：无法给出可信结果，如实失败。
 		return nil, proto.NewError(proto.INTERNAL, "exec process did not exit after termination")
 	}
-	res := execdecl.Result{ExitCode: cmd.ProcessState.ExitCode()}
-	if sig := starter.signalOf(cmd.ProcessState); sig != "" {
-		res.Signal = sig
+	if waitErr != nil {
+		return nil, proto.NewError(proto.INTERNAL, "exec process wait/cleanup: "+waitErr.Error())
+	}
+	if !retained {
+		if err := finishLeaseProc(procPath, starter); err != nil {
+			return nil, proto.NewError(proto.INTERNAL, "exec process record: "+err.Error())
+		}
+	}
+	if keepsLeader {
+		if err := keeper.settle(procPath); err != nil {
+			return nil, proto.NewError(proto.INTERNAL, "exec process record: "+err.Error())
+		}
+	}
+	exitCode, signal := 0, ""
+	if keepsLeader {
+		exitCode, signal = keeper.status()
+	} else {
+		exitCode = cmd.ProcessState.ExitCode()
+		signal = starter.signalOf(cmd.ProcessState)
+	}
+	res := execdecl.Result{ExitCode: exitCode}
+	if signal != "" {
+		res.Signal = signal
 	}
 	res.Stdout = stdoutW.inlineText()
 	res.Stderr = stderrW.inlineText()

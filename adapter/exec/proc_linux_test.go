@@ -62,6 +62,9 @@ func TestPidfdGroupSignalsOnlyOwnedMembers(t *testing.T) {
 	}
 
 	old, staleFD := start(0)
+	staleIdentity, err := openProcIdentity(old.Process.Pid)
+	must(t, err)
+	t.Cleanup(func() { _ = staleIdentity.Close() })
 	must(t, old.Process.Kill())
 	_ = old.Wait()
 	leader, leaderFD := start(0)
@@ -74,9 +77,11 @@ func TestPidfdGroupSignalsOnlyOwnedMembers(t *testing.T) {
 	defer cancel()
 	identity, err := readProcStat(leader.Process.Pid)
 	must(t, err)
-	// Stand in for a reused number without forcing the kernel PID allocator:
-	// numeric lookups see the new group, but the retained pidfd is the old one.
-	err = terminatePidfdGroup(ctx, leader.Process.Pid, staleFD, identity.start, checkLeaderlessGroup, readProcStat)
+	// Numeric lookups see a different group but both handles point to the
+	// reaped leader. The pinned stat must not resolve the replacement.
+	err = terminatePidfdGroup(ctx, leader.Process.Pid, staleFD, identity.start, checkLeaderlessGroup, func() (procStat, error) {
+		return readPinnedProcStat(staleIdentity, leader.Process.Pid)
+	})
 	if err == nil || !strings.Contains(err.Error(), "without leader") || !live(leaderFD) || !live(memberFD) {
 		t.Fatalf("unverified replacement group was not rejected intact: %v", err)
 	}
@@ -131,10 +136,9 @@ func TestPidfdGroupSignalsOnlyOwnedMembers(t *testing.T) {
 	}
 }
 
-// The leader stat read is the only proof that the numeric PID still belongs to
-// the recorded group. A leader that vanished between the pidfd check and the
-// stat read must fall into the leaderless confirmation, not be reported as a
-// plain inspection failure.
+// A pinned stat read proves that the group leader has not been reaped.
+// A vanished entry must enter leaderless confirmation; a failed inspection
+// must still be reported as an error.
 func TestTerminatePidfdGroupTreatsVanishedLeaderStatAsLeaderless(t *testing.T) {
 	cmd := exec.Command("sleep", "60")
 	cmd.Dir = t.TempDir()
@@ -167,7 +171,7 @@ func TestTerminatePidfdGroupTreatsVanishedLeaderStatAsLeaderless(t *testing.T) {
 				calls++
 				return sentinel
 			}
-			err := terminatePidfdGroup(ctx, cmd.Process.Pid, fd, "", leaderless, func(int) (procStat, error) {
+			err := terminatePidfdGroup(ctx, cmd.Process.Pid, fd, "", leaderless, func() (procStat, error) {
 				return procStat{}, tc.err
 			})
 			if tc.wantLeaderless {
