@@ -185,8 +185,9 @@ func TestNodeUploadRevalidatesAtInsert(t *testing.T) {
 						return
 					}
 					if transition == "result unknown" {
-						if _, err := h.g.markCallUnknown(l.HolderTokenID, "c_call"); err != nil {
-							t.Fatal(err)
+						resp, err := h.g.markCallUnknown(l.HolderTokenID, "c_call")
+						if err != nil || resp.Status != proto.CallUnknown {
+							t.Fatalf("mark call unknown resp=%+v err=%v", resp, err)
 						}
 					} else if _, updated, err := h.g.persistCallResult(l.Device, proto.WSMessage{
 						DispatchID: "d_call", Status: proto.CallSucceeded,
