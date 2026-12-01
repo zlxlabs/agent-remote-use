@@ -8,6 +8,8 @@ import (
 
 // CallContext contains node-trusted values that must never be taken from caller parameters.
 type CallContext struct {
+	CallID     string
+	Device     string
 	LeaseID    string
 	DispatchID string
 	LeaseDir   string
@@ -64,7 +66,7 @@ func callAdapterFor(inv Invoker, resource string) callAdapter {
 
 func callContext(env *callEnv) CallContext {
 	return CallContext{
-		LeaseID: env.LeaseID, DispatchID: env.DispatchID,
+		CallID: env.CallID, Device: env.Device, LeaseID: env.LeaseID, DispatchID: env.DispatchID,
 		LeaseDir: env.n.leaseDir(env.LeaseID), AllowExec: env.n.cfg.AllowExec,
 		DataDir: env.n.cfg.DataDir, FSRoots: env.n.cfg.FSRoots, ctx: env.callCtx(),
 	}
