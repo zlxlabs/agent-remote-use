@@ -183,15 +183,15 @@ func TestValidateResource(t *testing.T) {
 	}
 }
 
-func TestCompanionResourcesOnlyConflictWithSameName(t *testing.T) {
+func TestCompanionResourcesNeverConflict(t *testing.T) {
 	if !IsCompanion(ResourceFS) || IsCompanion("echo") || IsCompanion("fs:other") {
 		t.Fatalf("IsCompanion mismatch for ResourceFS=%q", ResourceFS)
 	}
 	for _, held := range []string{"fs", "browser:webbridge:p1", "desktop:agent-desktop", "echo"} {
 		for _, want := range []string{"fs", "browser:webbridge:p2", "desktop:agent-desktop", "echo"} {
-			if want == ResourceFS || held == ResourceFS {
-				if Conflicts(want, held) != (want == held) {
-					t.Errorf("companion must conflict only with itself: want=%q held=%q", want, held)
+			if want == "fs" || held == "fs" {
+				if Conflicts(want, held) {
+					t.Errorf("companion must not conflict: want=%q held=%q", want, held)
 				}
 			}
 		}
@@ -200,17 +200,12 @@ func TestCompanionResourcesOnlyConflictWithSameName(t *testing.T) {
 		t.Fatal("ordinary same-resource and desktop conflicts must remain")
 	}
 	holdings := []Holding{hold("l1", "mac1", "t1", "browser:webbridge:p1", ResourceFS)}
-	if err := CheckAcquire("mac1", []string{"browser:webbridge:p2", ResourceFS}, holdings, nil); !proto.Is(err, proto.BUSY) {
-		t.Fatalf("occupied fs must block the entire acquisition, got %v", err)
+	if err := CheckAcquire("mac1", []string{"browser:webbridge:p2", ResourceFS}, holdings, nil); err != nil {
+		t.Fatalf("parallel browser + fs acquisition blocked: %v", err)
 	}
-	if err := CheckAcquire("mac1", []string{"browser:webbridge:p2"}, holdings, nil); err != nil {
-		t.Fatalf("fs must not block other resources: %v", err)
-	}
-	for _, state := range []string{StateQuarantined, StateDraining, StateToolUnavail} {
-		states := []ResourceState{{Device: "mac1", Resource: ResourceFS, State: state}}
-		if err := CheckAcquire("mac1", []string{ResourceFS}, nil, states); err != nil {
-			t.Fatalf("stale companion state %s must not block acquisition: %v", state, err)
-		}
+	states := []ResourceState{{Device: "mac1", Resource: ResourceFS, State: StateQuarantined}}
+	if err := CheckAcquire("mac1", []string{ResourceFS}, nil, states); err != nil {
+		t.Fatalf("stale companion quarantine must not block acquisition: %v", err)
 	}
 }
 

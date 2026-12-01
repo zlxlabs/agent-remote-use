@@ -76,7 +76,7 @@ type ResourceState struct {
 	State    string
 }
 
-// IsCompanion 报告资源是否为伴随资源；伴随资源只与同名资源互斥。
+// IsCompanion 报告资源是否为伴随资源；伴随资源不参与设备级互斥。
 func IsCompanion(resource string) bool { return resource == ResourceFS }
 
 // IsDesktop 对 desktop:<后端> 为真（含默认的 desktop:agent-desktop），互斥/防饿死/排队把桌面类一视同仁。
@@ -157,13 +157,13 @@ func DeclarationMatches(declared, resource string) bool {
 }
 
 // Conflicts 报告 want 与 held 是否不能由不同持有者在同一设备上同时持有。
-// 同名资源唯一持有者；桌面与非伴随资源互斥；其他不同资源可并行。
+// 同名资源唯一持有者；桌面与一切互斥；浏览器 profile 之间、其他资源之间可并行。
 func Conflicts(want, held string) bool {
-	if want == held {
-		return true
-	}
 	if IsCompanion(want) || IsCompanion(held) {
 		return false
+	}
+	if want == held {
+		return true
 	}
 	if IsDesktop(want) || IsDesktop(held) {
 		return true
@@ -214,15 +214,12 @@ func CheckAcquire(device string, wants []string, holdings []Holding, states []Re
 	}
 	statesByResource := make(map[string]string, len(states))
 	for _, s := range states {
-		if IsCompanion(s.Resource) {
-			continue // 伴随资源的占用只由持有行决定，不继承旧资源状态。
-		}
 		if s.Device == device {
 			statesByResource[s.Resource] = s.State
 		}
 	}
 	for _, w := range wants {
-		if StateBlocksResource(statesByResource[w]) {
+		if !IsCompanion(w) && StateBlocksResource(statesByResource[w]) {
 			return proto.NewError(proto.DEVICE_UNAVAILABLE, "resource "+w+" is "+statesByResource[w])
 		}
 	}

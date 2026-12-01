@@ -182,18 +182,19 @@ func TestLeaseExtendResourceWhitelist(t *testing.T) {
 	}
 }
 
-func TestExtendRejectsOccupiedCompanionInLogic(t *testing.T) {
+func TestExtendRejectsDesktopConflictingWithOtherLease(t *testing.T) {
 	h := startGateway(t)
-	dialFakeNode(t, h, "mac1", h.addDevice(t, "mac1"), map[string]string{"echo": "echo", "fs": "fs"})
-	a, b := h.createAgent(t, "mac1:fs"), h.createAgent(t, "mac1:echo", "mac1:fs")
-	fs := leaseRawID(leaseIDFrom(t, acquireBody(t, h, a, map[string]any{"device": "mac1", "resource": "fs"}, http.StatusOK)))
+	const browser, desktop = "browser:webbridge:p1", lease.ResourceDesktop
+	dialFakeNode(t, h, "mac1", h.addDevice(t, "mac1"), map[string]string{browser: "webbridge", "echo": "echo", desktop: "desktop"})
+	a, b := h.createAgent(t, "mac1:"+browser), h.createAgent(t, "mac1:echo", "mac1:"+desktop)
+	blocker := leaseRawID(leaseIDFrom(t, acquireBody(t, h, a, map[string]any{"device": "mac1", "resource": browser}, http.StatusOK)))
 	before := acquireBody(t, h, b, map[string]any{"device": "mac1", "resource": "echo"}, http.StatusOK)
 	handle := leaseIDFrom(t, before)
 	raw := h.do(t, b, http.MethodPost, "/v1/leases/extend", map[string]any{
-		"lease_id": handle, "add_resources": []string{"fs"}, "ttl_seconds": 30,
+		"lease_id": handle, "add_resources": []string{desktop}, "ttl_seconds": 30,
 	}, http.StatusConflict)
-	if errCode(t, raw) != proto.BUSY || !strings.Contains(string(raw), "held by lease "+fs) {
-		t.Fatalf("extend must reject the occupied fs in the logic layer: %s", raw)
+	if errCode(t, raw) != proto.BUSY || !strings.Contains(string(raw), "held by lease "+blocker) {
+		t.Fatalf("extend must reject cross-resource desktop conflict in the logic layer: %s", raw)
 	}
 	after := h.do(t, b, http.MethodGet, "/v1/leases/"+handle, nil, http.StatusOK)
 	var original, unchanged map[string]json.RawMessage
