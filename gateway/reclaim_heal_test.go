@@ -195,7 +195,9 @@ func TestE2EInflightReturnSelfHealsThroughGatewayAndNode(t *testing.T) {
 		t.Fatalf("initial resource state=%q/%q/%q/%q err=%v", state, reason, owner, detail, err)
 	}
 	var dispatchID, bootID string
-	if err := h.g.db.QueryRow(`SELECT dispatch_id, boot_id FROM reclaim_stuck_calls WHERE lease_id = ? AND resource = 'echo'`, owner).
+	if err := h.g.db.QueryRow(`SELECT s.dispatch_id, s.boot_id FROM reclaim_stuck_calls s
+		JOIN calls c ON c.dispatch_id = s.dispatch_id AND c.lease_id = s.lease_id
+		WHERE s.lease_id = ? AND s.resource = 'echo' AND c.call_id = 'c_self_heal_e2e'`, owner).
 		Scan(&dispatchID, &bootID); err != nil || dispatchID == "" || bootID == "" {
 		t.Fatalf("initial stuck call=%q boot=%q err=%v", dispatchID, bootID, err)
 	}
@@ -266,11 +268,15 @@ func TestApplyReclaimHealRequiresReturnedProof(t *testing.T) {
 			if err := h.g.persistQuarantine(h.g.db, "mac1", "echo", quarantineReclaimFailed, "L_proof", inflightQuarantineDetail, tc.stateBoot, false); err != nil {
 				t.Fatal(err)
 			}
-			if err := h.g.saveReclaimStuckCallsLocked("L_proof", tc.stuckBoot, []proto.ReclaimStuckCall{
-				{DispatchID: "d_one", Resource: "echo", Tool: "echo"},
-				{DispatchID: "d_two", Resource: "echo", Tool: "echo"},
-			}); err != nil {
-				t.Fatal(err)
+			// 缺字段用无卡死行检验，不能被当作合法的空集合。
+			if tc.ids != nil {
+				if err := h.g.saveReclaimStuckCallsLocked("L_proof", tc.stuckBoot, []proto.ReclaimStuckCall{
+					{DispatchID: "d_one", Resource: "echo", Tool: "echo"},
+					{DispatchID: "d_two", Resource: "echo", Tool: "echo"},
+					{DispatchID: "d_other", Resource: "echo2", Tool: "echo"},
+				}); err != nil {
+					t.Fatal(err)
+				}
 			}
 			verdict := make(chan bool, 1)
 			previous := log.Writer()

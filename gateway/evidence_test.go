@@ -259,7 +259,7 @@ func TestEvidenceExportIncludesReclaimStuckCalls(t *testing.T) {
 	}
 }
 
-// old-reclaim-result-empty-stuck-calls：旧 JSON 保留 inflight 隔离详情、自愈匹配，并导出空数组。
+// old-reclaim-result-empty-stuck-calls：旧 JSON 保留 inflight 隔离详情并导出空数组；未知启动代不得自愈。
 func TestEvidenceExportLegacyReclaimResultHasEmptyStuckCalls(t *testing.T) {
 	h := fileFixture(t)
 	const detail = "inflight: inflight calls did not return during reclaim"
@@ -294,14 +294,9 @@ func TestEvidenceExportLegacyReclaimResultHasEmptyStuckCalls(t *testing.T) {
 	}
 	assertOccupancy(t, h.g.db, h.leaseID, "echo", false, true)
 	h.g.applyReclaimHeal("mac1", proto.WSMessage{
-		Device: "mac1", LeaseID: h.leaseID, Resources: []string{"echo"}, OriginalReason: detail,
+		Type: proto.WSReclaimHealed, Device: "mac1", LeaseID: h.leaseID, BootID: "boot_current",
+		Resources: []string{"echo"}, OriginalReason: detail, ReturnedDispatchIDs: &[]string{},
 	})
-	var remaining int
-	if err := h.g.db.QueryRow(`SELECT COUNT(1) FROM resource_states WHERE device = ? AND resource = ?`, "mac1", "echo").Scan(&remaining); err != nil {
-		t.Fatal(err)
-	}
-	if remaining != 0 {
-		t.Fatalf("legacy inflight detail did not match existing self-heal path, resource state rows=%d", remaining)
-	}
-	assertOccupancy(t, h.g.db, h.leaseID, "echo", false, false)
+	assertResourceState(t, h.harness, "mac1", "echo", "quarantined")
+	assertOccupancy(t, h.g.db, h.leaseID, "echo", false, true)
 }
