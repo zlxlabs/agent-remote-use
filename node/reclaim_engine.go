@@ -17,16 +17,17 @@ import (
 // inflightCall 是一次已通过租约校验的调用；启动上游（started）与进入回收
 // 用 opsMu 互斥：启动前被回收标记的调用不再启动上游，返回 LEASE_EXPIRED。
 type inflightCall struct {
-	dispatchID     string
-	leaseID        string
-	resource       string
-	tool           string
-	startedAt      int64
-	started        bool
-	returned       bool
-	cancel         context.CancelCauseFunc
-	upstreamCancel context.CancelCauseFunc
-	done           chan struct{}
+	dispatchID          string
+	leaseID             string
+	resource            string
+	tool                string
+	startedAt           int64
+	started             bool
+	returned            bool
+	fsPushCommitClaimed bool // guarded by opsMu; late cancellation cannot stop publication
+	cancel              context.CancelCauseFunc
+	upstreamCancel      context.CancelCauseFunc
+	done                chan struct{}
 }
 
 // SessionCleaner 由有会话概念的适配器实现（WebBridge 的 close_session；

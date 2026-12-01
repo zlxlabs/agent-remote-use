@@ -1,6 +1,7 @@
 package node
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
@@ -9,6 +10,7 @@ import (
 	"runtime"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/zlxlabs/agent-remote-use/adapter/desktop"
@@ -377,33 +379,49 @@ func TestReclaimExecCleanerFailureQuarantines(t *testing.T) {
 	h.n.cfg.DrainTimeout = 10 * time.Millisecond
 	h.n.cfg.AbortGrace = 10 * time.Millisecond
 	h.n.inv[execResource] = h.up
-	h.grant("L_exec_fail", "echo", 0, 1)
-	h.n.mu.Lock()
-	entry := h.n.leases["L_exec_fail"]
-	entry.wire.Resources = append(entry.wire.Resources, execResource)
-	h.n.mu.Unlock()
-	done := make(chan struct{})
-	h.n.opsMu.Lock()
-	h.n.inflight["d_exec_fail"] = &inflightCall{dispatchID: "d_exec_fail", leaseID: "L_exec_fail", resource: execResource, tool: "exec", started: true, done: done}
-	h.n.opsMu.Unlock()
-	h.up.mu.Lock()
-	h.up.cleanupErrors = map[string]error{execResource: errors.New("cleanup failed")}
-	h.up.mu.Unlock()
-	result := h.runReclaim("L_exec_fail", nil, proto.ReclaimRelease)
-	if result.Status != proto.ReclaimQuarantine {
-		t.Fatalf("exec cleaner failure status=%s error=%s, want quarantine", result.Status, result.Error)
+	h.n.applyLease(proto.WSMessage{Type: proto.WSLeaseUpdate, Op: "grant", Lease: &proto.LeaseWire{
+		ID: "L_exec_fail", Device: "mac1", Resources: []string{"echo", execResource}, Seq: 1,
+	}})
+	const cleanupFailure = "exec cleanup failed"
+	h.up.cleanupErrors = map[string]error{execResource: errors.New(cleanupFailure)}
+	conn, peer := newStatusLoopTestConns(t)
+	defer conn.CloseNow()
+	defer peer.CloseNow()
+
+	// 等在途超时进入 exec 清理，但不让宿主调度延迟耗掉清理阶段的硬截止预算。
+	synctest.Test(t, func(t *testing.T) {
+		done := make(chan struct{})
+		defer close(done)
+		h.n.inflight["d_exec_fail"] = &inflightCall{dispatchID: "d_exec_fail", leaseID: "L_exec_fail", resource: execResource, tool: "exec", started: true, done: done}
+		h.n.runReclaim(proto.WSMessage{
+			Type: proto.WSReclaim, LeaseID: "L_exec_fail", Device: "mac1", ReclaimID: "rcl_exec_fail",
+			LeaseResources: []string{"echo", execResource}, Reason: proto.ReclaimRelease,
+		}, func(msg proto.WSMessage) error { return writeWS(conn, msg) })
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	var result proto.WSMessage
+	if err := readWS(ctx, peer, &result); err != nil {
+		t.Fatalf("read exec reclaim result frame: %v", err)
 	}
-	for _, v := range result.ResourceVerdicts {
-		if v.FailedStep != proto.ReclaimStepProcs {
-			t.Fatalf("verdict for %s step=%s, want procs", v.Resource, v.FailedStep)
-		}
+	if result.Type != proto.WSReclaimResult || result.LeaseID != "L_exec_fail" || result.ReclaimID != "rcl_exec_fail" || result.Status != proto.ReclaimQuarantine {
+		t.Fatalf("exec cleaner failure frame=%+v, want quarantine for rcl_exec_fail/L_exec_fail", result)
 	}
-	// 证明隔离确实来自 cleaner 失败，而不是分支没走到 cleaner 就放弃。
+	// 证明隔离确实来自 cleaner 失败，而不是硬截止先到，两者都可能报 procs。
 	if got := h.up.cleanupCalls(); len(got) != 1 || got[0] != "L_exec_fail/exec" {
 		t.Fatalf("exec cleaner calls=%v, want [L_exec_fail/exec]", got)
 	}
-	// 隔离不动在途现场：调用仍挂起，放行后应能正常返回。
-	close(done)
+	if result.Error != cleanupFailure {
+		t.Fatalf("exec cleaner failure error=%q, want %q", result.Error, cleanupFailure)
+	}
+	if len(result.ResourceVerdicts) != 2 {
+		t.Fatalf("exec cleaner failure verdicts=%+v, want two resource verdicts", result.ResourceVerdicts)
+	}
+	for _, v := range result.ResourceVerdicts {
+		if v.FailedStep != proto.ReclaimStepProcs || v.Ready {
+			t.Fatalf("verdict for %s: step=%s ready=%t, want procs and not ready", v.Resource, v.FailedStep, v.Ready)
+		}
+	}
 }
 
 // #178 第一条：没有磁盘进程记录时（如 macOS / Windows），仍必须经

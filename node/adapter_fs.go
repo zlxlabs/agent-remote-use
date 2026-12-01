@@ -1,6 +1,7 @@
 package node
 
 import (
+	"context"
 	"encoding/json"
 
 	"github.com/zlxlabs/agent-remote-use/adapter/fs"
@@ -60,6 +61,10 @@ func (fsCallAdapter) PrepareCall(_ *callEnv, ctx CallContext, _ string, params [
 }
 
 func (fsCallAdapter) InvokeWithContext(inv Invoker, ctx CallContext, tool string, params []byte) ([]byte, error) {
+	return invokeFS(inv, ctx, tool, params, nil)
+}
+
+func invokeFS(inv Invoker, ctx CallContext, tool string, params []byte, claimCommit func() error) ([]byte, error) {
 	wrapped, err := json.Marshal(fsdecl.Internal{
 		Params: params, LeaseDir: ctx.LeaseDir, LeaseID: ctx.LeaseID, DispatchID: ctx.DispatchID,
 		DataDir: ctx.DataDir, Roots: ctx.FSRoots,
@@ -67,5 +72,11 @@ func (fsCallAdapter) InvokeWithContext(inv Invoker, ctx CallContext, tool string
 	if err != nil {
 		return nil, err
 	}
-	return inv.Invoke(tool, wrapped)
+	upstream, ok := inv.(interface {
+		InvokeContext(context.Context, string, []byte, func() error) ([]byte, error)
+	})
+	if !ok {
+		return nil, proto.NewError(proto.INTERNAL, "fs adapter requires context-aware invocation")
+	}
+	return upstream.InvokeContext(ctx.ctx, tool, wrapped, claimCommit)
 }
