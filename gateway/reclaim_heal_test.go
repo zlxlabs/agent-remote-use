@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"log"
 	"net/http"
 	"strings"
 	"sync/atomic"
@@ -37,10 +38,16 @@ func (i *e2eHealInvoker) CleanupSession(string, string) error {
 
 func (i *e2eHealInvoker) Decl() proto.AdapterDecl { return echodecl.Declaration }
 
-// E2E：真实网关与 node.Run 通过 WebSocket 完成「在途隔离→调用返回→共用 clear 清理→
-// 自愈通知→资源空闲+持久审计」。改坏 node 的自愈 producer、网关 WS 路由或 SQL
-// 状态/审计事务任一边界都会红。
+// E2E：真实节点发送自愈通知，但已记录卡死调用时网关保留隔离且不写成功审计。
 func TestE2EInflightReturnSelfHealsThroughGatewayAndNode(t *testing.T) {
+	rejected := make(chan struct{}, 1)
+	previous := log.Writer()
+	log.SetOutput(testLogSink(func(p []byte) {
+		if strings.Contains(string(p), "reclaim-self-heal rejected reclaim_stuck_calls present resource=echo") {
+			rejected <- struct{}{}
+		}
+	}))
+	t.Cleanup(func() { log.SetOutput(previous) })
 	h := startGateway(t)
 	nodeToken := h.addDevice(t, "mac1")
 	inv := &e2eHealInvoker{entered: make(chan struct{}, 1), release: make(chan struct{})}
@@ -136,26 +143,19 @@ func TestE2EInflightReturnSelfHealsThroughGatewayAndNode(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("gateway call did not finish after releasing the upstream")
 	}
-	waitFor(t, "self-heal clears resource and writes its audit", func() bool {
-		var stateCount, auditCount int
-		if err := h.g.db.QueryRow(`SELECT COUNT(1) FROM resource_states WHERE device = ? AND resource = ?`, "mac1", "echo").Scan(&stateCount); err != nil {
-			return false
-		}
-		if err := h.g.db.QueryRow(`SELECT COUNT(1) FROM reclaim_self_heal_audit WHERE device = ? AND lease_id = ? AND resource = ?`,
-			"mac1", leaseRawID(leaseID), "echo").Scan(&auditCount); err != nil {
-			return false
-		}
-		return stateCount == 0 && auditCount == 1 && inv.cleanups.Load() == 1
-	})
-	var originalReason string
-	var healedAt int64
-	if err := h.g.db.QueryRow(`SELECT original_reason, healed_at FROM reclaim_self_heal_audit WHERE device = ? AND lease_id = ? AND resource = ?`,
-		"mac1", leaseRawID(leaseID), "echo").Scan(&originalReason, &healedAt); err != nil {
+	select {
+	case <-rejected:
+	case <-time.After(5 * time.Second):
+		t.Fatal("gateway did not reject the heal sent by the node")
+	}
+	assertResourceState(t, h, "mac1", "echo", lease.StateQuarantined)
+	var audits int
+	if err := h.g.db.QueryRow(`SELECT COUNT(1) FROM reclaim_self_heal_audit WHERE lease_id = ?`,
+		leaseRawID(leaseID)).Scan(&audits); err != nil {
 		t.Fatal(err)
 	}
-	wantReason := quarantineReclaimFailed + ": " + inflightQuarantineDetail
-	if originalReason != wantReason || healedAt <= 0 {
-		t.Fatalf("audit original_reason=%q healed_at=%d want reason=%q and positive timestamp", originalReason, healedAt, wantReason)
+	if audits != 0 || inv.cleanups.Load() != 1 {
+		t.Fatalf("audit rows=%d, cleanups=%d, want 0/1", audits, inv.cleanups.Load())
 	}
 }
 

@@ -338,19 +338,13 @@ func (g *Gateway) loadResourceStates() ([]lease.ResourceState, error) {
 	return out, nil
 }
 
-// setResourceState 落一行资源状态（draining/quarantined）；恢复可用用
-// clearResourceState 删行表达（无行即可授）。
+// setResourceState 落一行资源状态（draining/quarantined）。
 func (g *Gateway) setResourceState(device, resource, state string) error {
 	_, err := g.db.Exec(
 		`INSERT INTO resource_states(device, resource, state, updated_at) VALUES (?, ?, ?, ?)
 		 ON CONFLICT(device, resource) DO UPDATE SET state = excluded.state, updated_at = excluded.updated_at`,
 		device, resource, state, g.clock.Now().Unix(),
 	)
-	return err
-}
-
-func (g *Gateway) clearResourceState(device, resource string) error {
-	_, err := g.db.Exec(`DELETE FROM resource_states WHERE device = ? AND resource = ?`, device, resource)
 	return err
 }
 

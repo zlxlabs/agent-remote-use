@@ -297,8 +297,13 @@ func (g *Gateway) readLoop(ctx context.Context, sess *wsSession) {
 				return
 			}
 		}
-		if msg.Type == proto.WSReclaimResult {
-			go g.applyReclaimResult(msg)
+		if msg.Type == proto.WSReclaimResult && msg.Device == sess.device {
+			if msg.ErrorCode == proto.BUSY {
+				// Register the original ID before processing the next wire frame.
+				g.applyReclaimResult(msg)
+			} else {
+				go g.applyReclaimResult(msg)
+			}
 		}
 		if msg.Type == proto.WSReclaimHealed {
 			go g.applyReclaimHeal(sess.device, msg)

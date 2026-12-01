@@ -71,9 +71,11 @@ func reclaimPendingResource(r lease.ResourceHeld) bool {
 // finishResourceOccupancy 是唯一解除资源占用的运行时写端。
 // 仅在清洁已证明且状态已落库后调用，限制为原租约中已放手的行。
 // 普通回收/clear 由 g.mu 串行化，自愈也在自身审计事务中复用。
-func finishResourceOccupancy(db interface {
+type sqlExecer interface {
 	Exec(string, ...any) (sql.Result, error)
-}, leaseID, device, resource string, at int64) error {
+}
+
+func finishResourceOccupancy(db sqlExecer, leaseID, device, resource string, at int64) error {
 	_, err := db.Exec(`UPDATE lease_resources SET released_at = ?
 		WHERE lease_id = ? AND device = ? AND resource = ? AND holder_released_at IS NOT NULL AND released_at IS NULL`,
 		at, leaseID, device, resource)
@@ -94,13 +96,13 @@ func (g *Gateway) clearCompletedReclaim(leaseID string) error {
 
 // commitReclaimResultLocked 只接受本次下发过且仍待回收的资源。整租回执的
 // Resources 为 nil，实际范围由登记的 ReclaimID 还原，不能回收历史已释放行。
-func (g *Gateway) commitReclaimResultLocked(msg proto.WSMessage, failed map[string]struct{}) (string, bool, error) {
+func (g *Gateway) commitReclaimResultLocked(msg proto.WSMessage, failed map[string]struct{}) (string, bool, []*lease.Lease, error) {
 	if !g.reclaimResultCurrentLocked(msg) {
-		return "", false, nil
+		return "", false, nil, nil
 	}
 	l, err := g.getLease(msg.LeaseID)
 	if err != nil || l.Device != msg.Device {
-		return "", false, err
+		return "", false, nil, err
 	}
 	full := len(msg.Resources) == 0
 	var targets []string
@@ -122,7 +124,7 @@ func (g *Gateway) commitReclaimResultLocked(msg proto.WSMessage, failed map[stri
 		}
 	}
 	if len(targets) == 0 {
-		return "", false, nil
+		return "", false, nil, nil
 	}
 	if reason == "" {
 		reason = l.ReclaimReason
@@ -130,17 +132,18 @@ func (g *Gateway) commitReclaimResultLocked(msg proto.WSMessage, failed map[stri
 	if reason == "" || full && l.ReclaimReason == "" {
 		for _, resource := range targets {
 			if err := g.writeQuarantined(msg.Device, resource, quarantineReasonMissing, msg.LeaseID, "", false); err != nil {
-				return "", false, err
+				return "", false, nil, err
 			}
 		}
-		return "", false, nil
+		return "", false, nil, nil
 	}
 	msg.Op = reason
-	if err := g.applyReclaimResourceStates(msg, targets, failed); err != nil {
-		return "", false, err
+	granted, err := g.applyReclaimResourceStates(msg, targets, failed)
+	if err != nil {
+		return "", false, granted, err
 	}
 	if full {
-		return reason, false, g.clearCompletedReclaim(l.ID)
+		return reason, false, granted, g.clearCompletedReclaim(l.ID)
 	}
 	// 只有本次部分回收已达终态才推进同租约的下一个待回收资源。
 	// 若本次还没证明清洁（例如 draining 或过时 verdict），不自行重发。
@@ -151,11 +154,11 @@ func (g *Gateway) commitReclaimResultLocked(msg proto.WSMessage, failed map[stri
 			AND s.lease_id = r.lease_id AND s.state = ? AND s.reason != ?)
 			FROM lease_resources r WHERE r.lease_id = ? AND r.resource = ?`,
 			lease.StateQuarantined, quarantineReasonMissing, l.ID, resource).Scan(&settled); err != nil {
-			return "", false, err
+			return "", false, granted, err
 		}
 		if !settled {
-			return reason, false, nil
+			return reason, false, granted, nil
 		}
 	}
-	return reason, true, nil
+	return reason, true, granted, nil
 }

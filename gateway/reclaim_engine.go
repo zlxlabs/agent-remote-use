@@ -42,6 +42,10 @@ func truncateQuarantineDetail(s string) string {
 // draining→quarantined 条件语义）。重复写 quarantined 不刷新 since。
 // 写库失败时日志含字面量 quarantine-write-failed。
 func (g *Gateway) writeQuarantined(device, resource, reason, leaseID, detail string, onlyIfDraining bool) error {
+	return g.persistQuarantine(g.db, device, resource, reason, leaseID, detail, onlyIfDraining)
+}
+
+func (g *Gateway) persistQuarantine(db sqlExecer, device, resource, reason, leaseID, detail string, onlyIfDraining bool) error {
 	if lease.IsCompanion(resource) {
 		return nil
 	}
@@ -54,7 +58,7 @@ func (g *Gateway) writeQuarantined(device, resource, reason, leaseID, detail str
 	now := g.clock.Now().Unix()
 	var err error
 	if onlyIfDraining {
-		_, err = g.db.Exec(
+		_, err = db.Exec(
 			`UPDATE resource_states SET state = ?, reason = ?, lease_id = ?, detail = ?, updated_at = ?,
 			 since = CASE WHEN state = ? AND since != 0 THEN since ELSE ? END
 			 WHERE device = ? AND resource = ? AND state = ?`,
@@ -63,7 +67,7 @@ func (g *Gateway) writeQuarantined(device, resource, reason, leaseID, detail str
 			device, resource, lease.StateDraining,
 		)
 	} else {
-		_, err = g.db.Exec(
+		_, err = db.Exec(
 			`INSERT INTO resource_states(device, resource, state, reason, since, lease_id, detail, updated_at)
 			 VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 			 ON CONFLICT(device, resource) DO UPDATE SET
@@ -127,6 +131,8 @@ func companionReclaimKey(resource, reclaimID string) string {
 }
 
 func leaseReclaimKey(leaseID string) string { return "\x00lease:" + leaseID }
+
+func previousReclaimKey(reclaimID string) string { return "\x00previous:" + reclaimID }
 
 func (g *Gateway) unregisterReclaimInFlightByID(device, reclaimID string) {
 	if reclaimID == "" {
@@ -330,6 +336,21 @@ func (g *Gateway) resumePendingReclaims(device string) {
 //   - draining：健康检查因设备级原因失败，保持 draining，设备恢复后重验。
 func (g *Gateway) applyReclaimResult(msg proto.WSMessage) {
 	g.mu.Lock()
+	flight := g.reclaimInFlight[msg.Device]
+	leaseID := flight[leaseReclaimKey(msg.LeaseID)]
+	if msg.ErrorCode == proto.BUSY {
+		if msg.LeaseID != "" && leaseID == msg.ReclaimID && g.reclaimResultCurrentLocked(msg) &&
+			msg.PreviousReclaimID != "" && msg.PreviousReclaimID != msg.ReclaimID {
+			flight[previousReclaimKey(msg.PreviousReclaimID)] = msg.ReclaimID
+			proto.Log("-", msg.LeaseID, msg.Device, "reclaim-result busy; awaiting original reclaim_id="+msg.PreviousReclaimID)
+		}
+		g.mu.Unlock()
+		return
+	}
+	if currentID := flight[previousReclaimKey(msg.ReclaimID)]; currentID != "" && currentID == leaseID {
+		// Resolve against the resent command's registered targets and occupancy.
+		msg.ReclaimID = currentID
+	}
 	current := g.reclaimResultCurrentLocked(msg)
 	g.mu.Unlock()
 	if !current {
@@ -373,22 +394,23 @@ func (g *Gateway) applyReclaimResult(msg proto.WSMessage) {
 		failedResources[r] = struct{}{}
 	}
 	if msg.Op == proto.ReclaimRevalidate || msg.Op == "clear" {
+		var granted []*lease.Lease
 		g.mu.Lock()
 		if g.reclaimResultCurrentLocked(msg) {
-			if err := g.applyReclaimResourceStates(msg, msg.Resources, failedResources); err != nil {
+			var err error
+			granted, err = g.applyReclaimResourceStates(msg, msg.Resources, failedResources)
+			if err == nil {
+				err = g.clearCompletedReclaim(msg.LeaseID)
+			}
+			if err != nil {
 				proto.Log("-", msg.LeaseID, msg.Device, "reclaim state persist: "+err.Error())
-				g.mu.Unlock()
-				return
+			} else {
+				advance = msg.LeaseID != "" && msg.Status == proto.ReclaimOK
+				proto.Log("-", msg.LeaseID, msg.Device, msg.Op+" done status="+msg.Status+" "+msg.Error)
 			}
-			if err := g.clearCompletedReclaim(msg.LeaseID); err != nil {
-				proto.Log("-", msg.LeaseID, msg.Device, "reclaim clear pending: "+err.Error())
-				g.mu.Unlock()
-				return
-			}
-			advance = msg.LeaseID != "" && msg.Status == proto.ReclaimOK
-			proto.Log("-", msg.LeaseID, msg.Device, msg.Op+" done status="+msg.Status+" "+msg.Error)
 		}
 		g.mu.Unlock()
+		g.pushLeaseGrants(granted)
 		return
 	}
 	if msg.LeaseID == "" {
@@ -402,8 +424,9 @@ func (g *Gateway) applyReclaimResult(msg proto.WSMessage) {
 		}
 	}
 	g.mu.Lock()
-	reason, advance, err := g.commitReclaimResultLocked(msg, failedResources)
+	reason, advance, granted, err := g.commitReclaimResultLocked(msg, failedResources)
 	g.mu.Unlock()
+	g.pushLeaseGrants(granted)
 	if err != nil {
 		proto.Log("-", msg.LeaseID, msg.Device, "reclaim state persist: "+err.Error())
 		return
@@ -418,28 +441,6 @@ func (g *Gateway) applyReclaimResult(msg proto.WSMessage) {
 			proto.Log("-", msg.LeaseID, msg.Device, "reclaim ok reason="+reason)
 		} else {
 			proto.Log("-", msg.LeaseID, msg.Device, "reclaim ok reason="+reason+" failed_resources="+strings.Join(msg.FailedResources, ",")+" error="+msg.Error)
-		}
-		g.mu.Lock()
-		granted, err := g.pumpLocked(g.clock.Now().UTC(), msg.Device)
-		g.mu.Unlock()
-		if err != nil {
-			proto.Log("-", msg.LeaseID, msg.Device, "reclaim pump: "+err.Error())
-			return
-		}
-		g.mu.Lock()
-		type push struct {
-			sess *wsSession
-			gl   *lease.Lease
-		}
-		var pushes []push
-		for _, gl := range granted {
-			pushes = append(pushes, push{sess: g.conns[gl.Device], gl: gl})
-		}
-		g.mu.Unlock()
-		for _, p := range pushes {
-			if p.sess != nil {
-				g.pushLeaseTo(p.sess, p.gl, "grant")
-			}
 		}
 	case proto.ReclaimDraining:
 		proto.Log("-", msg.LeaseID, msg.Device, "reclaim draining: "+msg.Error)
