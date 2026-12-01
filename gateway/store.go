@@ -119,6 +119,12 @@ func (g *Gateway) persistDeviceStatus(db sqlExecer, name, status, version, bootI
 	return err
 }
 
+func (g *Gateway) markDeviceVersionMismatch(name string) error {
+	_, err := g.db.Exec(`UPDATE devices SET reported_status = ?, status = CASE WHEN disabled = 1 THEN ? ELSE ? END WHERE name = ?`,
+		proto.DeviceVersionMismatch, proto.DeviceDisabled, proto.DeviceVersionMismatch, name)
+	return err
+}
+
 func (g *Gateway) markOffline(name string) error {
 	_, err := g.db.Exec(`UPDATE devices SET reported_status = ?, status = CASE WHEN disabled = 1 THEN ? ELSE ? END, last_seen = ? WHERE name = ?`,
 		proto.DeviceOffline, proto.DeviceDisabled, proto.DeviceOffline, g.clock.Now().Unix(), name)
