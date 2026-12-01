@@ -251,7 +251,7 @@ func (a *Adapter) invokeSlot(parent context.Context, i int, tool string, raw []b
 	if ctx.Err() != nil {
 		return marshalContextResult(ctx.Err())
 	}
-	if err := a.ensureReady(ctx); err != nil {
+	if err := a.ensureReady(ctx, in); err != nil {
 		if ctx.Err() != nil {
 			if a.slotCount() == 1 { // slots=1 保持原行为；多槽共享实例不因单次取消终止。
 				if stopErr := a.stopInstance(); stopErr != nil {
@@ -382,7 +382,7 @@ func marshalContextResult(ctxErr error) ([]byte, error) {
 	return json.Marshal(result)
 }
 
-func (a *Adapter) ensureReady(ctx context.Context) error {
+func (a *Adapter) ensureReady(ctx context.Context, in Internal) error {
 	a.startMu.Lock()
 	defer a.startMu.Unlock()
 	if err := ctx.Err(); err != nil {
@@ -420,20 +420,18 @@ func (a *Adapter) ensureReady(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	return a.startInstance(ctx)
+	return a.startInstance(ctx, in)
 }
 
 // startInstance is called under startMu, after the previous instance (if any) is retired.
-func (a *Adapter) startInstance(ctx context.Context) error {
+func (a *Adapter) startInstance(ctx context.Context, in Internal) error {
 	dir := a.profileDir()
 	if err := os.MkdirAll(filepath.Dir(dir), 0o700); err != nil {
 		return proto.NewError(proto.TOOL_UNAVAILABLE, "ego profile directory unavailable")
 	}
-	if err := recoverOrphanProcess(dir); err != nil {
-		var pathErr *os.PathError
-		if errors.As(err, &pathErr) {
-			err = fmt.Errorf("%s %s: %w", pathErr.Op, orphanPIDFile, pathErr.Err)
-		}
+	// Both orphan helpers emit private diagnostics at the source and return
+	// only caller-safe reasons (including labels for actual PID-file I/O).
+	if err := recoverOrphanProcess(dir, in); err != nil {
 		return proto.NewError(proto.TOOL_UNAVAILABLE, "ego orphan PID recovery failed: "+err.Error())
 	}
 	if err := a.Health(); err != nil {
@@ -453,9 +451,9 @@ func (a *Adapter) startInstance(ctx context.Context) error {
 	if err != nil {
 		return proto.NewError(proto.TOOL_UNAVAILABLE, "ego app failed to start")
 	}
-	if err := recordOrphanIdentity(dir, cmd.Process.Pid); err != nil {
+	if err := recordOrphanIdentity(dir, cmd.Process.Pid, in); err != nil {
 		_ = tree.Close()
-		return proto.NewError(proto.TOOL_UNAVAILABLE, "ego instance identity could not be recorded")
+		return proto.NewError(proto.TOOL_UNAVAILABLE, "ego instance identity could not be recorded: "+err.Error())
 	}
 	inst := &instance{tree: tree, dir: dir, done: make(chan struct{})}
 	a.mu.Lock()

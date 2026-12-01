@@ -3,9 +3,11 @@
 package ego
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -32,9 +34,19 @@ func TestLegacyPIDFileWithLiveProcessRefusesStartupWithoutKilling(t *testing.T) 
 	t.Cleanup(func() { _ = consumer.Close() })
 	consumer.LeaseGranted("L2")
 	raw := []byte(mustJSON(Internal{Params: json.RawMessage(`{"script":"MUST_NOT_START_LEGACY"}`), LeaseID: "L2", DispatchID: "D-legacy-live"}))
+	var logs bytes.Buffer
+	previousLogOutput := log.Writer()
+	log.SetOutput(&logs)
 	_, err = consumer.Invoke("run_script", raw)
-	if !proto.Is(err, proto.TOOL_UNAVAILABLE) || !strings.Contains(err.Error(), fmt.Sprintf("legacy PID file exists and PID %d is still running", pid)) {
-		t.Errorf("startup error = %v, want TOOL_UNAVAILABLE explaining that the legacy PID is still running", err)
+	log.SetOutput(previousLogOutput)
+	if !proto.Is(err, proto.TOOL_UNAVAILABLE) || !strings.Contains(err.Error(), "process from legacy PID record is still running; refusing to terminate without a start time") {
+		t.Errorf("startup error = %v, want TOOL_UNAVAILABLE explaining why the live legacy process cannot be terminated", err)
+	}
+	if err != nil && strings.Contains(err.Error(), legacy) {
+		t.Error("startup error exposes the host PID")
+	}
+	if !strings.Contains(logs.String(), `call_id=- lease_id=L2 device=- ego_legacy_pid_live dispatch_id="D-legacy-live" pid=`+legacy+"\n") {
+		t.Error("node log did not record the refused PID with its call context")
 	}
 	if !processAlive(pid) {
 		t.Fatal("recovery killed a live PID from a legacy record")
@@ -73,6 +85,20 @@ func TestLegacyPIDFileWithDeadProcessIsRemovedBeforeStartup(t *testing.T) {
 	invokeScript(t, OpenSlots(a)[0], "L1", "D-legacy-dead", "console.log('started')")
 	if newPID := assertLivePIDRecord(t, dir, a.profileDir()); !checked || newPID == pid {
 		t.Fatalf("startup did not replace the dead legacy record: old=%d new=%d", pid, newPID)
+	}
+}
+
+func TestStartupLabelsPIDFileWriteFailure(t *testing.T) {
+	a, dir, _ := newFixtureAdapter(t, "")
+	must(t, os.MkdirAll(a.profileDir(), 0o700))
+	// Reading the dangling marker reports ENOENT, but writing cannot create
+	// its target because the target's parent does not exist.
+	must(t, os.Symlink(filepath.Join(dir, "absent", "marker"), filepath.Join(a.profileDir(), orphanPIDFile)))
+	a.LeaseGranted("L1")
+	raw := []byte(mustJSON(Internal{Params: json.RawMessage(`{"script":"must not run"}`), LeaseID: "L1", DispatchID: "D-pid-write"}))
+	_, err := a.Invoke("run_script", raw)
+	if !proto.Is(err, proto.TOOL_UNAVAILABLE) || !strings.Contains(err.Error(), "ego instance identity could not be recorded: open aru-ego.pid:") || strings.Contains(err.Error(), dir) {
+		t.Fatalf("startup error = %v, want a labeled PID-file write failure without its host directory", err)
 	}
 }
 

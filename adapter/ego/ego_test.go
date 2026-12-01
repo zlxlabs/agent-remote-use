@@ -321,7 +321,7 @@ func TestReadinessWaitsForRandomTokenEvenWhenCLIExitsZero(t *testing.T) {
 
 func TestKillingOnlyCLILeavesAppHeartbeatRunning(t *testing.T) {
 	a, dir, paths := newFixtureAdapter(t, "")
-	if err := a.ensureReady(context.Background()); err != nil {
+	if err := a.ensureReady(context.Background(), Internal{}); err != nil {
 		t.Fatal(err)
 	}
 	profileDir := filepath.Join(dir, ProfilesDir, "work")
@@ -550,7 +550,7 @@ func TestUnixRestartKillsOnlyAnOrphanWhoseCommandLineOwnsProfile(t *testing.T) {
 	// recovery consumer checks and terminates the process.
 	a.mu.Lock()
 	inst := a.current
-	err := recoverOrphanProcess(profileDir)
+	err := recoverOrphanProcess(profileDir, Internal{})
 	a.mu.Unlock()
 	must(t, err)
 	select {
