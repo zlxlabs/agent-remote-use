@@ -56,28 +56,35 @@ func TestReclaimUnreadyBlocksDesktopUntilNewBootReadyWS(t *testing.T) {
 		t.Fatalf("frame=%+v, want desktop/exec reclaim", reclaim)
 	}
 
-	// 回收回执在网关异步落库；exec 的排队授予帧是提交后的屏障。
-	waiter, err := h.g.lookupToken(h.createAgent(t, "mac1:exec"))
+	// 回收回执在网关异步落库；桌面排队在 draining 时保留，提交
+	// tool_unavailable 后才收到 DEVICE_UNAVAILABLE，不产生第二份租约。
+	waiter, err := h.g.lookupToken(a)
 	if err != nil {
 		t.Fatal(err)
 	}
+	queued := make(chan queueResult, 1)
 	h.g.mu.Lock()
 	h.g.enqueueLocked(&queueEntry{
-		devices: []string{"mac1"}, tokenID: waiter.tokenID, wants: []string{"exec"},
-		ttl: time.Minute, deadline: h.g.clock.Now().Add(time.Minute), ch: make(chan queueResult, 1),
+		devices: []string{"mac1"}, tokenID: waiter.tokenID, wants: []string{desktop},
+		ttl: time.Minute, deadline: h.g.clock.Now().Add(time.Minute), ch: queued,
 	})
 	h.g.mu.Unlock()
 	old.send(t, proto.WSMessage{
 		Type: proto.WSReclaimResult, Op: reclaim.Reason, Device: "mac1", LeaseID: reclaim.LeaseID,
 		ReclaimID: reclaim.ReclaimID, BootID: "boot_inflight", Status: proto.ReclaimOK,
+		Error: "health check: screen locked", FailedResources: []string{desktop},
 		ResourceVerdicts: []proto.ResourceVerdict{
-			{Resource: desktop, Clean: proto.CleanProven, FailedStep: proto.ReclaimStepHealth, Reason: "screen locked", Seq: 50},
+			{Resource: desktop, Clean: proto.CleanProven, FailedStep: proto.ReclaimStepHealth, Reason: "health check: screen locked", Seq: 50},
 			{Resource: "exec", Clean: proto.CleanProven, Ready: true, Seq: 50},
 		},
 	})
-	if grant := old.readFrame(t, "exec grant after reclaim"); grant.Type != proto.WSLeaseUpdate || grant.Op != "grant" ||
-		grant.Lease == nil || !slices.Contains(grant.Lease.Resources, "exec") {
-		t.Fatalf("frame=%+v, want queued exec grant", grant)
+	select {
+	case result := <-queued:
+		if result.l != nil || !proto.Is(result.err, proto.DEVICE_UNAVAILABLE) {
+			t.Fatalf("queued desktop received lease=%v error=%v, want DEVICE_UNAVAILABLE", result.l != nil, result.err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("queued desktop did not receive the reclaim outcome")
 	}
 	assertResourceState(t, h, "mac1", desktop, lease.StateToolUnavail)
 	if err := old.conn.Close(websocket.StatusNormalClosure, "restart"); err != nil {
