@@ -95,6 +95,7 @@ type Node struct {
 
 	// resultPending 跨会话保留，只有网关确认可以移除结果。
 	resultsMu     sync.Mutex
+	receivedCalls map[string]struct{} // 已收调用帧到结果入队之间；不随租约或会话清理。
 	resultPending []*cachedResult
 	resultNotify  chan struct{}
 
@@ -144,6 +145,7 @@ func New(cfg Config) (*Node, error) {
 		reclaiming:         make(map[string]bool),
 		reclaimActive:      make(map[string]*reclaimRound),
 		pendingCalls:       make(map[string]pendingCall),
+		receivedCalls:      make(map[string]struct{}),
 		resultNotify:       make(chan struct{}, 1),
 		httpClient:         httpClient,
 		fetchTimeout:       proto.FileFetchTimeout,
@@ -243,13 +245,14 @@ func (n *Node) session(ctx context.Context) error {
 	defer conn.Close(websocket.StatusNormalClosure, "")
 
 	hello := proto.WSMessage{
-		Type:              "hello",
-		ProtocolVersion:   n.version,
-		Device:            n.cfg.Device,
-		BootID:            n.bootID,
-		ResourceAdapters:  resourceAdaptersOf(n.inv),
-		AdapterDigests:    resourceDigestsOf(n.inv),
-		ResourceReadiness: n.adapterStartReadiness(),
+		Type:                "hello",
+		ProtocolVersion:     n.version,
+		Device:              n.cfg.Device,
+		BootID:              n.bootID,
+		ResourceAdapters:    resourceAdaptersOf(n.inv),
+		AdapterDigests:      resourceDigestsOf(n.inv),
+		ResourceReadiness:   n.adapterStartReadiness(),
+		InflightDispatchIDs: n.unfinishedDispatchIDs(),
 	}
 	if err := writeWS(conn, hello); err != nil {
 		return err
@@ -330,6 +333,9 @@ func (n *Node) serve(ctx context.Context, conn *websocket.Conn, write func(proto
 			if err := n.reserveCallFrame(msg); err != nil {
 				return err
 			}
+			n.resultsMu.Lock()
+			n.receivedCalls[msg.DispatchID] = struct{}{}
+			n.resultsMu.Unlock()
 			go func(msg proto.WSMessage) {
 				n.cacheResult(n.handleCall(msg))
 			}(msg)

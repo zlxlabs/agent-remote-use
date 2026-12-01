@@ -59,7 +59,7 @@ func TestCallCancelRowNotOverwrittenByLateResult(t *testing.T) {
 	assertCanceled("after finishCall")
 
 	// 放弃等待路径同样不得覆盖已取消的行。
-	resp, err = h.g.abandonCall(&wsSession{}, "d_cancel", tok.tokenID, "c_cancel", make(chan proto.WSMessage, 1))
+	resp, err = h.g.abandonCall("d_cancel", tok.tokenID, "c_cancel", make(chan proto.WSMessage, 1))
 	if err != nil {
 		t.Fatal(err)
 	}

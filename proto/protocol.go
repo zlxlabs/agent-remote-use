@@ -148,6 +148,9 @@ type WSMessage struct {
 	// 声明的一致性核对，不接受节点上传或覆盖声明；旧节点省略该字段（键缺失
 	// 或空值）时网关跳过摘要核对，只做适配器名与资源模式校验。
 	AdapterDigests map[string]string `json:"adapter_digests,omitempty"`
+	// InflightDispatchIDs 是 v5 hello 必填的数组（空集发 []，而非 null）。
+	// 包含已接收但尚未完成的调用，以及 outbox 中尚未收到 ack 的结果。
+	InflightDispatchIDs []string `json:"inflight_dispatch_ids,omitzero"`
 }
 
 const (

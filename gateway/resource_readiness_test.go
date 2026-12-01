@@ -55,7 +55,7 @@ func TestHelloReadinessIsStoredBeforeOnlineAndSurvivesBootReset(t *testing.T) {
 	}
 	defer conn.Close(websocket.StatusNormalClosure, "")
 	hello := proto.WSMessage{
-		Type: "hello", ProtocolVersion: proto.ProtocolVersion, Device: "mac1", BootID: "boot_start_failed",
+		Type: "hello", ProtocolVersion: proto.ProtocolVersion, Device: "mac1", BootID: "boot_start_failed", InflightDispatchIDs: []string{},
 		ResourceAdapters: map[string]string{"echo": "echo"},
 		ResourceReadiness: []proto.ResourceReadiness{{
 			Resource: "echo", Ready: false, Reason: "current boot start failure", Seq: 1,
@@ -267,7 +267,7 @@ func TestDeviceStatusWSAppliesResourceReadiness(t *testing.T) {
 	}
 	defer conn.Close(websocket.StatusNormalClosure, "")
 	hello, err := json.Marshal(proto.WSMessage{
-		Type: "hello", ProtocolVersion: proto.ProtocolVersion, Device: "mac1", BootID: "boot_ready",
+		Type: "hello", ProtocolVersion: proto.ProtocolVersion, Device: "mac1", BootID: "boot_ready", InflightDispatchIDs: []string{},
 		ResourceAdapters: map[string]string{"echo": "echo"},
 	})
 	if err != nil {
@@ -341,7 +341,7 @@ func TestNewBootReadyFrameRestoresAfterHighSeq(t *testing.T) {
 		t.Fatal(err)
 	}
 	hello1, err := json.Marshal(proto.WSMessage{
-		Type: "hello", ProtocolVersion: proto.ProtocolVersion, Device: "mac1", BootID: "boot_old",
+		Type: "hello", ProtocolVersion: proto.ProtocolVersion, Device: "mac1", BootID: "boot_old", InflightDispatchIDs: []string{},
 		ResourceAdapters: map[string]string{"echo": "echo"},
 	})
 	if err != nil {
@@ -370,7 +370,7 @@ func TestNewBootReadyFrameRestoresAfterHighSeq(t *testing.T) {
 	}
 	defer conn2.Close(websocket.StatusNormalClosure, "")
 	hello2, err := json.Marshal(proto.WSMessage{
-		Type: "hello", ProtocolVersion: proto.ProtocolVersion, Device: "mac1", BootID: "boot_new",
+		Type: "hello", ProtocolVersion: proto.ProtocolVersion, Device: "mac1", BootID: "boot_new", InflightDispatchIDs: []string{},
 		ResourceAdapters: map[string]string{"echo": "echo"},
 	})
 	if err != nil {
@@ -420,7 +420,7 @@ func TestNewBootClearsLeftoverToolUnavailable(t *testing.T) {
 	hello := func(conn *websocket.Conn, bootID string) {
 		t.Helper()
 		raw, err := json.Marshal(proto.WSMessage{
-			Type: "hello", ProtocolVersion: proto.ProtocolVersion, Device: "mac1", BootID: bootID,
+			Type: "hello", ProtocolVersion: proto.ProtocolVersion, Device: "mac1", BootID: bootID, InflightDispatchIDs: []string{},
 			ResourceAdapters: map[string]string{"echo": "echo", "desktop:cua": "cua"},
 		})
 		if err != nil {

@@ -40,8 +40,11 @@ func TestEvidenceExportRequiresAllLeaseResourceGrants(t *testing.T) {
 	if err := json.Unmarshal(raw, &put); err != nil {
 		t.Fatal(err)
 	}
-	if err := h.g.updateCall(l.HolderTokenID, "c_echo", proto.CallSucceeded, `{"path":"aru-file:`+put.FileID+`"}`, ""); err != nil {
-		t.Fatal(err)
+	if _, updated, err := h.g.persistCallResult("mac1", proto.WSMessage{
+		DispatchID: "d_echo", Status: proto.CallSucceeded,
+		Result: json.RawMessage(`{"path":"aru-file:` + put.FileID + `"}`),
+	}); err != nil || !updated {
+		t.Fatalf("persist echo result updated=%v err=%v", updated, err)
 	}
 	// 已归还的资源仍有历史调用及产物，不能只检查活跃资源。
 	// B1 占用模型：经真实归还入口交还 echo，租约仍持有 desktop、继续进行中。

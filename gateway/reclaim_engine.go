@@ -280,8 +280,7 @@ func (g *Gateway) pendingReclaimLeases() ([]*lease.Lease, error) {
 }
 
 // reconcileOnHello 在节点连上后做断连/重启对账：以网关记录为准。
-//   - 启动 ID 与记录不符：设备重启过，活跃租约判丢失，标待回收（restart）；
-//     该设备全部 RESULT_UNKNOWN 的调用缓存已随进程丢失，定为终态 LOST。
+//   - 启动 ID 与记录不符：设备重启过，活跃租约判丢失，标待回收（restart）。
 //   - 相同启动 ID：只是断线重连，离线期间标记的待回收由连接注册后的
 //     resumePendingReclaims 补发。
 func (g *Gateway) reconcileOnHello(device, bootID string) {
@@ -310,9 +309,6 @@ func (g *Gateway) reconcileOnHello(device, bootID string) {
 			continue
 		}
 		proto.Log("-", l.ID, device, "boot id changed, lease lost, pending reclaim")
-	}
-	if err := g.markUnknownLost(device); err != nil {
-		proto.Log("-", "-", device, "reconcile mark lost: "+err.Error())
 	}
 }
 

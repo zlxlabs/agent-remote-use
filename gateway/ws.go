@@ -28,13 +28,10 @@ type wsSession struct {
 	device       string
 	tokenID      string
 	bootID       string
-	results      map[string]chan proto.WSMessage
-	watched      chan string
 	writeEntered chan struct{}
 	blockWrite   chan struct{}
 	gen          int64
-
-	beforeResultSend func() // 测试暂停点：找到等待者，但尚未向通道投递。
+	superseded   atomic.Bool // hello 已接管，不再向旧会话发新调用。
 }
 
 func (s *wsSession) write(msg proto.WSMessage) error {
@@ -43,6 +40,15 @@ func (s *wsSession) write(msg proto.WSMessage) error {
 		<-s.blockWrite
 		return nil
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.writeLocked(msg)
+}
+
+func (s *wsSession) writeLocked(msg proto.WSMessage) error {
+	if msg.Type == "call" && s.superseded.Load() {
+		return proto.NewError(proto.DEVICE_UNAVAILABLE, "node session replaced")
+	}
 	b, err := json.Marshal(msg)
 	if err != nil {
 		return err
@@ -50,8 +56,6 @@ func (s *wsSession) write(msg proto.WSMessage) error {
 	if len(b) > proto.MaxWSMessage {
 		return proto.NewError(proto.BAD_REQUEST, "websocket message exceeds 16MiB")
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	return s.conn.Write(context.Background(), websocket.MessageText, b)
 }
 
@@ -61,44 +65,6 @@ func (s *wsSession) close(reason string) {
 	s.mu.Unlock()
 	if conn != nil {
 		_ = conn.Close(websocket.StatusGoingAway, reason)
-	}
-}
-
-func (s *wsSession) watch(callID string) chan proto.WSMessage {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.results == nil {
-		s.results = make(map[string]chan proto.WSMessage)
-	}
-	ch := make(chan proto.WSMessage, 1)
-	s.results[callID] = ch
-	if s.watched != nil {
-		s.watched <- callID
-	}
-	return ch
-}
-
-func (s *wsSession) unwatch(callID string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	delete(s.results, callID)
-}
-
-// deliver 与 unwatch 共用同一临界区。若找到等待者，离开路径必须在帧
-// 已入缓冲通道后才能摘除等待者并检查通道；大 PARTIAL 无法从库恢复正文。
-func (s *wsSession) deliver(msg proto.WSMessage) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	ch := s.results[msg.DispatchID]
-	if ch == nil {
-		return
-	}
-	if s.beforeResultSend != nil {
-		s.beforeResultSend()
-	}
-	select {
-	case ch <- msg:
-	default:
 	}
 }
 
@@ -152,7 +118,7 @@ func (g *Gateway) handleWS(w http.ResponseWriter, r *http.Request) {
 		_ = conn.Close(websocket.StatusPolicyViolation, "device mismatch")
 		return
 	}
-	sess := &wsSession{conn: conn, device: id.device, tokenID: id.tokenID, bootID: hello.BootID, results: make(map[string]chan proto.WSMessage)}
+	sess := &wsSession{conn: conn, device: id.device, tokenID: id.tokenID, bootID: hello.BootID}
 	if testWSRegisterHold != nil && atomic.CompareAndSwapUint32(&testWSRegisterClaim, 0, 1) {
 		if testWSRegisterEntered != nil {
 			testWSRegisterEntered <- struct{}{}
@@ -185,6 +151,18 @@ func (g *Gateway) handleWS(w http.ResponseWriter, r *http.Request) {
 		proto.Log("-", "-", id.device, "version_mismatch node="+hello.ProtocolVersion+" gateway="+proto.ProtocolVersion)
 		_ = conn.Close(websocket.StatusPolicyViolation, proto.DeviceVersionMismatch)
 		return
+	}
+	if hello.InflightDispatchIDs == nil {
+		g.mu.Unlock()
+		_ = conn.Close(websocket.StatusPolicyViolation, "inflight_dispatch_ids array required")
+		return
+	}
+	for _, dispatchID := range hello.InflightDispatchIDs {
+		if dispatchID == "" {
+			g.mu.Unlock()
+			_ = conn.Close(websocket.StatusPolicyViolation, "empty inflight dispatch ID")
+			return
+		}
 	}
 	// 逐资源校验：未知适配器、资源不匹配或声明摘要漂移只拒绝该资源（不写入
 	// 授予映射、写 tool_unavailable 原因），不再整台 hello_reject 拒掉设备。
@@ -231,12 +209,28 @@ func (g *Gateway) handleWS(w http.ResponseWriter, r *http.Request) {
 		proto.Log("-", "-", id.device, "status: "+err.Error())
 		return
 	}
+	// 调用对账与派发登记、新会话发布共用 g.mu：无论 boot ID 是否变化，
+	// 只保留节点确认还在途的调用。回收对账仍按 boot ID 独立处理。
+	lost, err := reconcileCallStatuses(g.db, id.device, hello.InflightDispatchIDs)
+	if err != nil {
+		g.mu.Unlock()
+		proto.Log("-", "-", id.device, "hello call reconciliation: "+err.Error())
+		_ = conn.Close(websocket.StatusInternalError, "call reconciliation failed")
+		return
+	}
+	for _, dispatchID := range lost {
+		g.deliverCallLocked(proto.WSMessage{DispatchID: dispatchID, Status: proto.LOST})
+	}
 	old := g.conns[id.device]
 	if old != nil {
+		old.superseded.Store(true)
 		sess.gen = old.gen + 1
 	} else {
 		sess.gen = 1
 	}
+	// 会话在锁内发布，但只锁本会话的 writer 直到 hello_ok 发完。
+	// 并发派发不能抢在 hello_ok 前写帧，也不会用网络写阻塞 g.mu。
+	sess.mu.Lock()
 	g.conns[id.device] = sess
 	// 新会话接管：旧连接的回收/重验结果不会再被消费，清掉在飞登记，
 	// 由下面的补发与重连后的上报重建。
@@ -245,10 +239,12 @@ func (g *Gateway) handleWS(w http.ResponseWriter, r *http.Request) {
 	g.leaseSeqs[id.device] = 0
 	leases, _ := g.loadActiveLeases()
 	g.mu.Unlock()
-	if old != nil && old != sess {
+	err = sess.writeLocked(proto.WSMessage{Type: "hello_ok", ProtocolVersion: proto.ProtocolVersion})
+	sess.mu.Unlock()
+	if old != nil {
 		old.close("replaced")
 	}
-	if err := sess.write(proto.WSMessage{Type: "hello_ok", ProtocolVersion: proto.ProtocolVersion}); err != nil {
+	if err != nil {
 		proto.Log("-", "-", id.device, "hello_ok: "+err.Error())
 		g.dropConn(id.device, sess)
 		return
@@ -281,7 +277,7 @@ func (g *Gateway) readLoop(ctx context.Context, sess *wsSession) {
 			continue
 		}
 		if msg.Type == proto.WSCallResult {
-			accepted, updated, err := g.persistCallResult(sess.device, msg)
+			accepted, _, err := g.persistCallResult(sess.device, msg)
 			if err != nil {
 				proto.Log(msg.CallID, msg.LeaseID, sess.device, "call result persist: "+err.Error())
 				return
@@ -289,9 +285,6 @@ func (g *Gateway) readLoop(ctx context.Context, sess *wsSession) {
 			if !accepted {
 				proto.Log(msg.CallID, msg.LeaseID, sess.device, "call result without matching dispatch")
 				continue
-			}
-			if updated {
-				sess.deliver(msg)
 			}
 			if err := sess.write(proto.WSMessage{Type: proto.WSCallResultAck, DispatchID: msg.DispatchID}); err != nil {
 				proto.Log(msg.CallID, msg.LeaseID, sess.device, "call result ack: "+err.Error())
