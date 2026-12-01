@@ -40,6 +40,17 @@ func Main() {
 		// perm 模拟普通拒绝，不回放 AX -25211 专属的详情和重试标记。
 		_, _ = os.Stdout.WriteString(`{"command":"list-windows","error":{"code":"PERM_DENIED"},"ok":false,"version":"2.5"}` + "\n")
 		os.Exit(1)
+	case "probe-error-file":
+		data, err := os.ReadFile(os.Getenv("ARU_DESKTOP_PROBE_ERROR_FILE"))
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(2)
+		}
+		if _, err := os.Stdout.Write(data); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(2)
+		}
+		os.Exit(1)
 	case "offscreen":
 		_, _ = os.Stdout.WriteString(`{"ok":false,"code":"ACTION_FAILED","reason":"offscreen"}`)
 	case "big":
