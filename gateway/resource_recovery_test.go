@@ -51,11 +51,18 @@ func TestResourceRecoveryGrantsQueuedHolderBeforeImmediateAcquire(t *testing.T) 
 				if mode == "holder clear" {
 					reason = proto.ReclaimExpired
 				}
-				if err := h.g.writeQuarantined("mac1", "echo", reason, lid, inflightQuarantineDetail, false); err != nil {
+				bootID := ""
+				if mode == "self heal" {
+					bootID = "boot_inflight" // dialFakeNode 的握手启动代。
+				}
+				if err := h.g.persistQuarantine(h.g.db, "mac1", "echo", reason, lid, inflightQuarantineDetail, bootID, false); err != nil {
 					t.Fatal(err)
 				}
 				if mode == "self heal" {
-					h.g.applyReclaimHeal("mac1", proto.WSMessage{Type: proto.WSReclaimHealed, LeaseID: lid, Device: "mac1", Resources: []string{"echo"}, OriginalReason: inflightQuarantineDetail})
+					h.g.applyReclaimHeal("mac1", proto.WSMessage{
+						Type: proto.WSReclaimHealed, LeaseID: lid, Device: "mac1", BootID: bootID,
+						Resources: []string{"echo"}, OriginalReason: inflightQuarantineDetail, ReturnedDispatchIDs: &[]string{},
+					})
 					var originalReason string
 					if err := h.g.db.QueryRow(`SELECT original_reason FROM reclaim_self_heal_audit WHERE lease_id = ? AND resource = 'echo'`, lid).Scan(&originalReason); err != nil || originalReason != quarantineReclaimFailed+": "+inflightQuarantineDetail {
 						t.Fatalf("self-heal audit reason=%q err=%v", originalReason, err)

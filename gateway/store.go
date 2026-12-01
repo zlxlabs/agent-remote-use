@@ -530,17 +530,18 @@ func (g *Gateway) listCallsByLease(leaseID string) ([]*callRow, error) {
 }
 
 // saveReclaimStuckCallsLocked 持久化节点回收失败时仍在运行的调用身份；不存工具参数。
-func (g *Gateway) saveReclaimStuckCallsLocked(leaseID string, calls []proto.ReclaimStuckCall) error {
+func (g *Gateway) saveReclaimStuckCallsLocked(leaseID, bootID string, calls []proto.ReclaimStuckCall) error {
 	tx, err := g.db.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
 	for _, call := range calls {
-		if _, err := tx.Exec(`INSERT INTO reclaim_stuck_calls(lease_id, dispatch_id, resource, tool, started_at)
-			VALUES (?, ?, ?, ?, ?) ON CONFLICT(lease_id, dispatch_id) DO UPDATE SET
+		// 保留首次记录的启动代，不让后续结果重新归属历史调用。
+		if _, err := tx.Exec(`INSERT INTO reclaim_stuck_calls(lease_id, dispatch_id, resource, tool, started_at, boot_id)
+			VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(lease_id, dispatch_id) DO UPDATE SET
 			resource = excluded.resource, tool = excluded.tool, started_at = excluded.started_at`,
-			leaseID, call.DispatchID, call.Resource, call.Tool, call.StartedAt); err != nil {
+			leaseID, call.DispatchID, call.Resource, call.Tool, call.StartedAt, bootID); err != nil {
 			return err
 		}
 	}

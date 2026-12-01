@@ -184,7 +184,7 @@ func (g *Gateway) applyReclaimResourceState(tx *sql.Tx, msg proto.WSMessage, res
 			if failedResource && msg.Status == proto.ReclaimOK {
 				proto.Log("-", msg.LeaseID, msg.Device, "reclaim failed resource="+resource+" error="+msg.Error)
 			}
-			return false, g.persistQuarantine(tx, msg.Device, resource, quarantineReclaimFailed, msg.LeaseID, msg.Error, onlyIfDraining)
+			return false, g.persistQuarantine(tx, msg.Device, resource, quarantineReclaimFailed, msg.LeaseID, msg.Error, "", onlyIfDraining)
 		}
 	} else {
 		v, ok := verdicts[resource]
@@ -197,7 +197,11 @@ func (g *Gateway) applyReclaimResourceState(tx *sql.Tx, msg proto.WSMessage, res
 		}
 		if v.Clean != proto.CleanProven {
 			proto.Log("-", msg.LeaseID, msg.Device, "reclaim failed_step="+v.FailedStep+" resource="+resource+" "+v.Reason)
-			return false, g.persistQuarantine(tx, msg.Device, resource, quarantineReclaimFailed, msg.LeaseID, verdictDetail(v), onlyIfDraining)
+			bootID := ""
+			if v.FailedStep == proto.ReclaimStepInflight {
+				bootID = msg.BootID
+			}
+			return false, g.persistQuarantine(tx, msg.Device, resource, quarantineReclaimFailed, msg.LeaseID, verdictDetail(v), bootID, onlyIfDraining)
 		}
 	}
 	if msg.Status == proto.ReclaimDraining {
@@ -210,7 +214,7 @@ func (g *Gateway) applyReclaimResourceState(tx *sql.Tx, msg proto.WSMessage, res
 		return false, nil
 	}
 	if forceDesk {
-		return false, g.persistQuarantine(tx, msg.Device, resource, msg.Op, msg.LeaseID, "", false)
+		return false, g.persistQuarantine(tx, msg.Device, resource, msg.Op, msg.LeaseID, "", "", false)
 	}
 	if v, ok := verdicts[resource]; ok && !v.Ready {
 		proto.Log("-", msg.LeaseID, msg.Device, "reclaim failed_step="+v.FailedStep+" resource="+resource+" "+v.Reason)

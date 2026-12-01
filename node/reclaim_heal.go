@@ -1,6 +1,7 @@
 package node
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/zlxlabs/agent-remote-use/proto"
@@ -26,9 +27,12 @@ func (n *Node) healInflightReclaim(leaseID string, pending []*inflightCall, reso
 }
 
 func (n *Node) cleanInflightReclaim(leaseID string, pending []*inflightCall, resources []string, originalReason string) (proto.WSMessage, proto.WSMessage, bool) {
+	returned := make([]string, 0, len(pending))
 	for _, call := range pending {
 		<-call.done
+		returned = append(returned, call.dispatchID)
 	}
+	slices.Sort(returned)
 	result := n.clearResult(proto.WSMessage{
 		Type: proto.WSReclaimClear, Op: proto.ReclaimSelfHeal,
 		LeaseID: leaseID, Device: n.cfg.Device,
@@ -45,6 +49,7 @@ func (n *Node) cleanInflightReclaim(leaseID string, pending []*inflightCall, res
 	healed := proto.WSMessage{
 		Type: proto.WSReclaimHealed, LeaseID: leaseID, Device: n.cfg.Device,
 		BootID: n.bootID, Resources: resources, OriginalReason: originalReason,
+		ReturnedDispatchIDs: &returned,
 	}
 	return result, healed, true
 }
