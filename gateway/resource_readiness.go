@@ -90,6 +90,8 @@ func (g *Gateway) persistToolUnavailable(db sqlExecer, device, resource, reason 
 		detail = reclaimReadinessDetail
 	}
 	now := g.clock.Now().Unix()
+	// 回收写入（fromReclaim=true）无条件覆盖 state/reason/detail：已有启动代
+	// 故障行被升级为回收行（detail=reclaim_readiness），跨新启动代保留。
 	_, err := db.Exec(
 		`INSERT INTO resource_states(device, resource, state, reason, since, lease_id, detail, updated_at)
 		 VALUES (?, ?, ?, ?, ?, '', ?, ?)
