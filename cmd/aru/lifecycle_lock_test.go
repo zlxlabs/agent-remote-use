@@ -120,6 +120,15 @@ func TestLeavePauseBlocksJoinZeroHTTP(t *testing.T) {
 			remove: func(string, string, string) error { return nil },
 		}, io.Discard, io.Discard)
 	}()
+	t.Cleanup(func() {
+		// Keep leave paused through the assertions; once resumed it can remove node.json.
+		close(resume)
+		select {
+		case <-leaveDone:
+		case <-time.After(5 * time.Second):
+			t.Fatal("leave did not finish")
+		}
+	})
 	select {
 	case <-paused:
 	case <-time.After(5 * time.Second):
@@ -135,7 +144,6 @@ func TestLeavePauseBlocksJoinZeroHTTP(t *testing.T) {
 	code := runJoin([]string{"--data-dir", dir, "--device-name", "busy", "--no-service"})
 	restoreErr()
 	restoreStdin()
-	close(resume)
 	if code != 1 || !strings.Contains(errBuf.String(), "node-lifecycle-busy") {
 		t.Fatalf("join code=%d stderr=%q, want node-lifecycle-busy", code, errBuf.String())
 	}
@@ -144,11 +152,6 @@ func TestLeavePauseBlocksJoinZeroHTTP(t *testing.T) {
 	}
 	if _, err := os.Stat(config); err != nil {
 		t.Fatalf("leave materials lost while join was busy: %v", err)
-	}
-	select {
-	case <-leaveDone:
-	case <-time.After(5 * time.Second):
-		t.Fatal("leave did not finish")
 	}
 }
 
