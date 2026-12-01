@@ -478,7 +478,8 @@ func (a *Adapter) run(parent context.Context, p *execdecl.Internal, timeout time
 			rec.starters = append(rec.starters, leaseStarter{starter: starter, procPath: procPath})
 		}
 		a.mu.Unlock()
-		if publishErr != nil && cleanupErr == nil {
+		if cleanupErr == nil {
+			// 组已证明为空：记录不得指向已释放的 leader。
 			cleanupErr = removeLeaseProc(procPath)
 		}
 		a.endLeaseRun(p.LeaseID)
