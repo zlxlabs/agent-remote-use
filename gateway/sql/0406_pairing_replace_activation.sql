@@ -1,5 +1,5 @@
 -- A replacement credential is staged against the current node token until hello.
--- Keep only hashes in tokens; even a later collect must not invalidate an
+-- Keep only hashes in tokens. Even a later collect must not invalidate an
 -- already delivered credential before some node has proved possession.
 ALTER TABLE tokens ADD COLUMN replaces_node_token_id TEXT REFERENCES tokens(id);
 ALTER TABLE tokens ADD COLUMN replacement_pairing_id TEXT REFERENCES pairings(id);
