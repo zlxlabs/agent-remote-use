@@ -21,7 +21,7 @@ func (a *Adapter) invokeJS(info CallInfo, params map[string]any, timeout int, s 
 		select {
 		case reply, ok = <-replies:
 			if !ok {
-				err = w.client.failureError()
+				err = proto.NewError(proto.TOOL_UNAVAILABLE, "lcu worker channel closed during js: "+w.client.failureError().Error())
 			}
 		case <-w.wait:
 			// Prefer a matching reply already delivered by MCP, but don't

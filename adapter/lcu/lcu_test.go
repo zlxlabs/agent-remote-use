@@ -74,6 +74,9 @@ func TestLCUHelperProcess(t *testing.T) {
 			}
 		case "notifications/initialized":
 		case "tools/list":
+			if os.Getenv("LCU_EXIT_BEFORE_LIST_REPLY") == "1" {
+				os.Exit(0) // Do not let the Go test runner write PASS to MCP stdout.
+			}
 			if helperReply(output, fixture["tools_list_response"], req["id"]) != nil {
 				os.Exit(97)
 			}
