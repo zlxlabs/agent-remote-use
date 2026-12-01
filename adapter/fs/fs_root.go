@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 
+	fsdecl "github.com/zlxlabs/agent-remote-use/adapter/fs/decl"
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
 
@@ -28,6 +29,19 @@ type boundPath struct {
 	lstatPath string
 	readPath  string
 	owns      bool
+	readInfo  os.FileInfo
+	linkInfo  os.FileInfo
+}
+
+func bindReadPath(path string, in *fsdecl.Internal) (*boundPath, error) {
+	b, err := bindPath(path, in.Roots)
+	if err != nil || in.DataDir == "" {
+		return b, err
+	}
+	if err := b.guardRead(in.DataDir, in.LeaseDir); err != nil {
+		return nil, errors.Join(err, b.Close())
+	}
+	return b, nil
 }
 
 func bindPath(path string, roots []string) (*boundPath, error) {
@@ -152,7 +166,18 @@ func (b *boundPath) ioName() string {
 }
 
 func (b *boundPath) open() (*os.File, error) {
-	return b.openFile(b.ioName(), os.O_RDONLY, 0)
+	f, err := b.openFile(b.ioName(), os.O_RDONLY, 0)
+	if err != nil || b.readInfo == nil {
+		return f, err
+	}
+	info, err := f.Stat()
+	if err == nil {
+		err = checkReadIdentity(b.readInfo, info)
+	}
+	if err != nil {
+		return nil, errors.Join(err, f.Close())
+	}
+	return f, nil
 }
 
 func (b *boundPath) openFile(name string, flag int, perm os.FileMode) (*os.File, error) {
@@ -184,7 +209,7 @@ func (b *boundPath) stat() (os.FileInfo, error) {
 	if err != nil {
 		return nil, mapRootEscape(err)
 	}
-	return info, nil
+	return info, checkReadIdentity(b.readInfo, info)
 }
 
 func (b *boundPath) lstat() (os.FileInfo, error) {
@@ -200,7 +225,14 @@ func (b *boundPath) lstat() (os.FileInfo, error) {
 	if err != nil {
 		return nil, mapRootEscape(err)
 	}
-	return info, nil
+	return info, checkReadIdentity(b.linkInfo, info)
+}
+
+func checkReadIdentity(expected, actual os.FileInfo) error {
+	if expected != nil && !os.SameFile(expected, actual) {
+		return proto.NewError(proto.FS_ROOT_ESCAPE, "fs path changed after DataDir check")
+	}
+	return nil
 }
 
 func (b *boundPath) readDir() ([]os.DirEntry, error) {
@@ -308,19 +340,113 @@ func leafError(err error) error {
 }
 
 func dataDirError() error {
-	return proto.NewError(proto.BAD_REQUEST, "push target is inside ARU DataDir")
+	return proto.NewError(proto.BAD_REQUEST, "fs path is inside ARU DataDir")
+}
+
+// resolveDataDir shares the resolved-path check between reads and push.
+// Push never passes a lease exemption.
+func resolveDataDir(target, dataDir, leaseDir string) (string, error) {
+	_, canonicalData, err := canonicalPath(dataDir)
+	if err != nil || !within(canonicalData, target) {
+		return canonicalData, err
+	}
+	if leaseDir != "" {
+		_, canonicalLease, err := canonicalPath(leaseDir)
+		if err != nil {
+			return "", err
+		}
+		if within(canonicalLease, target) {
+			return canonicalData, nil
+		}
+	}
+	return "", dataDirError()
+}
+
+func (b *boundPath) guardRead(dataDir, leaseDir string) error {
+	canonicalData, err := resolveDataDir(b.resolved, dataDir, leaseDir)
+	if err != nil {
+		return err
+	}
+	// Capture the target from a checked directory handle, then keep the
+	// original os.Root lookup rules when opening it for the caller.
+	parentPath := filepath.Dir(b.resolved)
+	name := filepath.Base(b.resolved)
+	if parentPath == b.resolved {
+		name = "."
+	}
+	parent, err := os.OpenRoot(parentPath)
+	if err != nil {
+		return pathError(err)
+	}
+	defer parent.Close()
+	info, err := parent.Lstat(name)
+	if err != nil {
+		return pathError(err)
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return proto.NewError(proto.FS_ROOT_ESCAPE, "resolved fs path changed before DataDir check")
+	}
+	dir, err := parent.Open(".")
+	if err != nil {
+		return pathError(err)
+	}
+	defer dir.Close()
+	if err := guardReadDir(dir, info, canonicalData, leaseDir); err != nil {
+		return err
+	}
+	b.readInfo, b.linkInfo = info, info
+	if b.clean != b.resolved {
+		link, err := os.Lstat(b.clean)
+		if err != nil {
+			return pathError(err)
+		}
+		if link.Mode()&os.ModeSymlink != 0 {
+			b.linkInfo = link
+		}
+	}
+	return nil
+}
+
+func guardReadDir(dir *os.File, target os.FileInfo, dataDir, leaseDir string) error {
+	data, err := os.Open(dataDir)
+	if err != nil {
+		return pathError(err)
+	}
+	defer data.Close()
+	inside, err := containsReadTarget(dir, target, data, nil)
+	if err != nil || !inside {
+		return err
+	}
+	lease, err := os.Open(leaseDir)
+	if err != nil {
+		return dataDirError() // No usable lease directory means no exemption.
+	}
+	defer lease.Close()
+	own, err := containsReadTarget(dir, target, lease, data)
+	if err != nil {
+		return err
+	}
+	if !own {
+		return dataDirError()
+	}
+	return nil
+}
+
+func containsReadTarget(parent *os.File, target os.FileInfo, boundary, stop *os.File) (bool, error) {
+	info, err := boundary.Stat()
+	if err != nil || os.SameFile(target, info) {
+		return err == nil, err
+	}
+	return dirInDataDir(parent, boundary, stop)
 }
 
 func guardDataDir(target *boundPath, dataDir string) error {
 	if dataDir == "" {
 		return nil
 	}
-	_, canonicalData, err := canonicalPath(dataDir)
+	canonicalData, err := resolveDataDir(target.resolved, dataDir, "")
 	if err != nil {
 		return err
-	}
-	if within(canonicalData, target.resolved) {
-		return dataDirError()
 	}
 	if target.root == nil {
 		return guardUnrootedDataDir(target, canonicalData)

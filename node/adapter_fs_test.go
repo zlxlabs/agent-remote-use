@@ -222,6 +222,33 @@ func TestFSPullRejectsPathOutsideRoots(t *testing.T) {
 	}
 }
 
+func TestFSPullRejectsNodeDataWithoutArtifact(t *testing.T) {
+	fg := newFakeGateway(t)
+	dataDir := t.TempDir()
+	source := filepath.Join(dataDir, "node.token")
+	if err := os.WriteFile(source, []byte("synthetic-fixture"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	n := newFSNodeForTest(t, true, fg.srv.URL, dataDir, nil)
+	grantFSLease(n, "L-read", lease.ResourceFS)
+	params, err := json.Marshal(fsdecl.PullParams{Path: source})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp := n.handleCall(proto.WSMessage{
+		CallID: "c-data", DispatchID: "d-data", LeaseID: "L-read", Resource: lease.ResourceFS, Tool: "pull", Params: params,
+	})
+	if resp.Status != proto.CallFailed || !strings.HasPrefix(resp.Error, proto.BAD_REQUEST+": ") || len(resp.Result) != 0 {
+		t.Errorf("status=%s error=%s result=%s", resp.Status, resp.Error, resp.Result)
+	}
+	if _, err := os.Stat(filepath.Join(dataDir, "leases", "L-read", "out", "d-data", "file")); !os.IsNotExist(err) {
+		t.Errorf("denied pull left a snapshot: %v", err)
+	}
+	if len(fg.artifacts) != 0 {
+		t.Errorf("denied pull uploaded %d artifacts", len(fg.artifacts))
+	}
+}
+
 // fs push 全链路：aru-file 输入引用由 prepareStage 拉取替换为租约目录内
 // 绝对路径，适配器把文件原子写入目标路径。改坏输入替换或推送会红。
 func TestFSPushWritesUploadedInputToTarget(t *testing.T) {
