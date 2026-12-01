@@ -167,8 +167,17 @@ func TestFSPushCancelAtPublication(t *testing.T) {
 			if got.Type != proto.WSCallResult || got.CallID != call.CallID || got.DispatchID != call.DispatchID || got.Status != wantStatus {
 				t.Errorf("push result: %+v; want %s", got, wantStatus)
 			}
-			if tc.beforeCommit && !errorCodeMatches(got.Error, "CANCELED") || !tc.beforeCommit && got.Error != "" {
-				t.Errorf("push error=%q for %s", got.Error, tc.name)
+			if tc.beforeCommit {
+				if !errorCodeMatches(got.Error, "CANCELED") || len(got.Result) != 0 {
+					t.Errorf("canceled push returned error=%q result=%s", got.Error, got.Result)
+				}
+			} else {
+				var result fsdecl.PushResult
+				wantHash := fmt.Sprintf("%x", sha256.Sum256([]byte(newBytes)))
+				if err := json.Unmarshal(got.Result, &result); err != nil || got.Error != "" || result.Path != target ||
+					result.Size != int64(len(newBytes)) || result.SHA256 != wantHash || result.Version != "sha256:"+wantHash {
+					t.Errorf("published push returned error=%q result=%s (decode: %v)", got.Error, got.Result, err)
+				}
 			}
 			checkTarget(wantBytes)
 			entries, err := os.ReadDir(root)

@@ -372,9 +372,7 @@ func TestFSPushFailRemovesTargetWhenStreamingFails(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer targetBound.Close()
-	if _, err := stagePush(context.Background(), source, info, targetBound, func() error { return nil }, func(tmpName string) error {
-		return publishExclusive(targetBound, tmpName)
-	}); err == nil {
+	if _, err := stagePush(context.Background(), source, info, targetBound, false, func() error { return nil }); err == nil {
 		t.Fatal("closed source unexpectedly streamed")
 	}
 	if _, err := os.Stat(target); !os.IsNotExist(err) {
