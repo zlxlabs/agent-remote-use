@@ -282,21 +282,21 @@ func TestE2EPairingExplicitReplacementRotatesLiveDeviceCredential(t *testing.T) 
 	if !equalPairingE2EStrings(before, after) {
 		t.Fatalf("token_resources changed: before=%q after=%q", before, after)
 	}
-	if got := e2eDeviceTokenID(t, dir, device); got == oldID {
-		t.Fatalf("device still points to old token %s", got)
+	if got := e2eDeviceTokenID(t, dir, device); got != oldID || e2eTokenRevoked(t, dir, oldID) {
+		t.Fatalf("collect changed the current credential before hello: current=%s old=%s", got, oldID)
 	}
-	if !e2eTokenRevoked(t, dir, oldID) {
-		t.Fatalf("old token %s was not revoked", oldID)
+
+	newConn := e2ePairingHello(t, gwURL, pin, collected.NodeToken, device, "boot-new")
+	defer newConn.Close(websocket.StatusNormalClosure, "test done")
+	if got := e2eDeviceTokenID(t, dir, device); got == oldID || !e2eTokenRevoked(t, dir, oldID) {
+		t.Fatalf("hello did not commit credential cutover: current=%s old=%s", got, oldID)
 	}
 	readCtx, cancelRead := context.WithTimeout(context.Background(), 5*time.Second)
 	_, _, readErr := oldConn.Read(readCtx)
 	cancelRead()
-	if readErr == nil {
-		t.Fatal("old live WebSocket was not disconnected by replacement")
+	if websocket.CloseStatus(readErr) != websocket.StatusGoingAway {
+		t.Fatalf("old live WebSocket was not disconnected by replacement hello: %v", readErr)
 	}
-
-	newConn := e2ePairingHello(t, gwURL, pin, collected.NodeToken, device, "boot-new")
-	_ = newConn.Close(websocket.StatusNormalClosure, "test done")
 	oldHTTP, err := tlspin.PinnedHTTPClient(gwURL, pin, 5*time.Second)
 	if err != nil {
 		t.Fatal(err)

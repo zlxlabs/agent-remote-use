@@ -70,21 +70,21 @@ func (s *wsSession) close(reason string) {
 }
 
 func (g *Gateway) handleWS(w http.ResponseWriter, r *http.Request) {
-	id, err := g.authenticate(r, []string{proto.KindNode})
+	id, err := g.authenticateBearer(r)
 	if err != nil {
 		writeErr(w, err)
 		return
 	}
-	dev, err := g.getDevice(id.device)
+	if id.kind != proto.KindNode {
+		writeErr(w, proto.NewError(proto.UNAUTHORIZED, "token kind not allowed"))
+		return
+	}
+	allowed, _, err := g.nodeTokenAdmission(id.tokenID, id.device)
 	if err != nil {
-		if proto.Is(err, proto.NO_MATCH) {
-			writeErr(w, proto.NewError(proto.UNAUTHORIZED, "token is not the current node token"))
-			return
-		}
 		writeErr(w, err)
 		return
 	}
-	if dev.NodeTokenID != id.tokenID {
+	if !allowed {
 		writeErr(w, proto.NewError(proto.UNAUTHORIZED, "token is not the current node token"))
 		return
 	}
@@ -128,20 +128,20 @@ func (g *Gateway) handleWS(w http.ResponseWriter, r *http.Request) {
 		atomic.StoreUint32(&testWSRegisterClaim, 0)
 	}
 	g.mu.Lock()
-	current, err := g.nodeTokenCurrent(id.tokenID, id.device)
+	allowed, replacementPairingID, err := g.nodeTokenAdmission(id.tokenID, id.device)
 	if err != nil {
 		g.mu.Unlock()
 		proto.Log("-", "-", id.device, "ws register token check: "+err.Error())
 		return
 	}
-	if !current {
+	if !allowed {
 		g.mu.Unlock()
 		_ = conn.Close(websocket.StatusPolicyViolation, "token revoked")
 		return
 	}
 	if hello.ProtocolVersion != proto.ProtocolVersion {
 		// 被拒绝的 hello 不是会话接管：不替换启动代，也不污染当前会话的设备状态。
-		if g.conns[id.device] == nil {
+		if replacementPairingID == "" && g.conns[id.device] == nil {
 			if err := g.markDeviceVersionMismatch(id.device); err != nil {
 				proto.Log("-", "-", id.device, "version_mismatch status: "+err.Error())
 			}
@@ -176,11 +176,15 @@ func (g *Gateway) handleWS(w http.ResponseWriter, r *http.Request) {
 	for _, r := range rejectedDecls {
 		proto.Log("-", "-", id.device, "resource_adapter_rejected resource="+r.Resource+" reason="+r.Reason)
 	}
-	pendingReadiness, leases, lost, err := g.reconcileWSHelloLocked(id.tokenID, hello, accepted, rejectedDecls)
+	pendingReadiness, leases, lost, err := g.reconcileWSHelloLocked(id.tokenID, replacementPairingID, hello, accepted, rejectedDecls)
 	if err != nil {
 		g.mu.Unlock()
 		proto.Log("-", "-", id.device, "hello reconciliation: "+err.Error())
-		_ = conn.Close(websocket.StatusInternalError, "hello reconciliation failed")
+		if proto.Is(err, proto.CONFLICT) {
+			_ = conn.Close(websocket.StatusPolicyViolation, "replacement device busy")
+		} else {
+			_ = conn.Close(websocket.StatusInternalError, "hello reconciliation failed")
+		}
 		return
 	}
 	for _, dispatchID := range lost {
@@ -227,7 +231,7 @@ func (g *Gateway) handleWS(w http.ResponseWriter, r *http.Request) {
 
 // reconcileWSHelloLocked 在 g.mu 内暂存所有握手副作用。事务提交之后才发布
 // 声明与启动代；握手失败时旧连接继续使用原有数据库状态和序号。
-func (g *Gateway) reconcileWSHelloLocked(tokenID string, hello proto.WSMessage, accepted map[string]string, rejected []proto.ResourceReadiness) ([]proto.ResourceReadiness, []*lease.Lease, []string, error) {
+func (g *Gateway) reconcileWSHelloLocked(tokenID, replacementPairingID string, hello proto.WSMessage, accepted map[string]string, rejected []proto.ResourceReadiness) ([]proto.ResourceReadiness, []*lease.Lease, []string, error) {
 	device, bootID := hello.Device, hello.BootID
 	b := &g.readiness
 	b.mu.Lock()
@@ -237,17 +241,24 @@ func (g *Gateway) reconcileWSHelloLocked(tokenID string, hello proto.WSMessage, 
 		return nil, nil, nil, err
 	}
 	defer tx.Rollback()
-	pairingID, expired, err := g.stagePairingConsume(tx, tokenID)
-	if err != nil {
-		return nil, nil, nil, fmt.Errorf("pairing consume: %w", err)
-	}
-	if expired {
-		// 过期拒绝不是握手接管，只提交既有的配对过期和令牌吊销语义。
-		if err := tx.Commit(); err != nil {
-			return nil, nil, nil, err
+	var pairingID string
+	if replacementPairingID == "" {
+		var expired bool
+		pairingID, expired, err = g.stagePairingConsume(tx, tokenID)
+		if err != nil {
+			return nil, nil, nil, fmt.Errorf("pairing consume: %w", err)
 		}
-		proto.Log("-", "-", device, "pairing expired before consume pairing_id="+pairingID)
-		return nil, nil, nil, pairingRejectedErr
+		if expired {
+			// 过期拒绝不是握手接管，只提交既有的配对过期和令牌吊销语义。
+			if err := tx.Commit(); err != nil {
+				return nil, nil, nil, err
+			}
+			proto.Log("-", "-", device, "pairing expired before consume pairing_id="+pairingID)
+			return nil, nil, nil, pairingRejectedErr
+		}
+	} else if err := checkReplacementDeviceBusyTx(tx, device); err != nil {
+		// Collect 后旧会话仍可获租；与授予共用 g.mu，在任何对账写入之前复查。
+		return nil, nil, nil, fmt.Errorf("pairing replacement busy check: %w", err)
 	}
 	leases, restarted, err := g.reconcileOnHello(tx, device, bootID)
 	if err != nil {
@@ -286,12 +297,21 @@ func (g *Gateway) reconcileWSHelloLocked(tokenID string, hello proto.WSMessage, 
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("call reconciliation: %w", err)
 	}
+	var oldTokenID string
+	if replacementPairingID != "" {
+		oldTokenID, err = activateReplacementNodeTokenTx(tx, device, tokenID, replacementPairingID, g.clock.Now().Unix())
+		if err != nil {
+			return nil, nil, nil, fmt.Errorf("pairing replacement activation: %w", err)
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		return nil, nil, nil, err
 	}
 	b.publishHelloReadinessLocked(device, bootID, sameBoot, seq)
 	g.resourceAdapters[device] = accepted
-	if pairingID != "" {
+	if replacementPairingID != "" {
+		proto.Log("-", "-", device, "pairing replacement activated pairing_id="+replacementPairingID+" old_token_id="+oldTokenID+" new_token_id="+tokenID)
+	} else if pairingID != "" {
 		proto.Log("-", "-", device, "pairing consumed pairing_id="+pairingID)
 	}
 	if restarted {
@@ -308,6 +328,9 @@ func (g *Gateway) readLoop(ctx context.Context, sess *wsSession) {
 		typ, data, err := sess.conn.Read(ctx)
 		if err != nil {
 			proto.Log("-", "-", sess.device, "ws read: "+err.Error())
+			return
+		}
+		if sess.superseded.Load() {
 			return
 		}
 		if typ != websocket.MessageText {
@@ -362,10 +385,7 @@ func (g *Gateway) readLoop(ctx context.Context, sess *wsSession) {
 			go g.handleResourceLost(sess.device, msg)
 		}
 		if msg.Type == proto.WSDeviceStatus {
-			if err := g.applyDeviceStatus(sess.device, msg.Status, msg.Reason, msg.DesktopOnly); err != nil {
-				proto.Log("-", "-", sess.device, "device_status: "+err.Error())
-			}
-			if err := g.applyResourceReadiness(sess.device, sess.bootID, msg.ResourceReadiness); err != nil {
+			if err := g.applyWSDeviceStatus(sess, msg); err != nil {
 				proto.Log("-", "-", sess.device, "device_status readiness: "+err.Error())
 				// 不能把发包成功当成落库成功。重连 hello_ok 会从持久行恢复探活追踪。
 				_ = sess.conn.Close(websocket.StatusInternalError, "resource readiness failed")
