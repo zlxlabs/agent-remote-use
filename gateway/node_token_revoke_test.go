@@ -148,7 +148,7 @@ func TestNodeWSRegisterRejectsRevokeDuringHandshake(t *testing.T) {
 		}
 		defer conn.Close(websocket.StatusNormalClosure, "")
 		hello, marshalErr := json.Marshal(proto.WSMessage{
-			Type: "hello", ProtocolVersion: proto.ProtocolVersion, Device: "mac1",
+			Type: "hello", ProtocolVersion: proto.ProtocolVersion, Device: "mac1", InflightDispatchIDs: []string{},
 			BootID: "boot_race", ResourceAdapters: map[string]string{"echo": "echo"},
 		})
 		if marshalErr != nil {
@@ -233,7 +233,7 @@ func TestNodeWSRegisterRejectsRevokedHelloDoesNotMutateOnlineDevice(t *testing.T
 		}
 		defer conn.Close(websocket.StatusNormalClosure, "")
 		hello, marshalErr := json.Marshal(proto.WSMessage{
-			Type: "hello", ProtocolVersion: proto.ProtocolVersion, Device: "mac1",
+			Type: "hello", ProtocolVersion: proto.ProtocolVersion, Device: "mac1", InflightDispatchIDs: []string{},
 			BootID: "boot_stale", ResourceAdapters: map[string]string{"echo": "echo"},
 		})
 		if marshalErr != nil {

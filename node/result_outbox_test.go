@@ -17,6 +17,62 @@ import (
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
 
+type helloSnapshotInvoker struct {
+	stallInv
+	calls atomic.Int32
+}
+
+func (i *helloSnapshotInvoker) Invoke(tool string, params []byte) ([]byte, error) {
+	if i.calls.Add(1) == 2 {
+		return i.stallInv.Invoke(tool, params)
+	}
+	return []byte(`{"n":1}`), nil
+}
+
+func TestHelloSnapshotContainsActiveAndUnacknowledgedCalls(t *testing.T) {
+	inv := &helloSnapshotInvoker{stallInv: stallInv{enter: make(chan struct{}, 1), rel: make(chan struct{})}}
+	defer close(inv.rel)
+	ctx, _, connect := resultSessionFixture(t, Config{Adapters: map[string]Invoker{"echo": inv}}, nil)
+	disconnect := func(conn *websocket.Conn, done <-chan error) {
+		t.Helper()
+		if err := conn.CloseNow(); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-done:
+		case <-ctx.Done():
+			t.Fatal("old node session did not exit")
+		}
+	}
+	first, firstDone := connect(`[]`)
+	sendResultTestCall(t, first, "d_queued")
+	if got := readResultTestFrame(t, ctx, first); got.DispatchID != "d_queued" {
+		t.Fatalf("first result dispatch=%q", got.DispatchID)
+	}
+	sendResultTestCall(t, first, "d_active")
+	select {
+	case <-inv.enter:
+	case <-ctx.Done():
+		t.Fatal("active call did not enter its pause point")
+	}
+	disconnect(first, firstDone)
+
+	second, secondDone := connect(`["d_active","d_queued"]`)
+	if got := readResultTestFrame(t, ctx, second); got.DispatchID != "d_queued" {
+		t.Fatalf("second session did not replay queued result, dispatch=%q", got.DispatchID)
+	}
+	if err := writeWS(second, proto.WSMessage{Type: proto.WSCallResultAck, DispatchID: "d_queued"}); err != nil {
+		t.Fatal(err)
+	}
+	// 收到 fence 的真实结果证明节点先处理了同一连接上的 ack。
+	sendResultTestCall(t, second, "d_fence")
+	if got := readResultTestFrame(t, ctx, second); got.DispatchID != "d_fence" {
+		t.Fatalf("ack fence returned dispatch=%q", got.DispatchID)
+	}
+	disconnect(second, secondDone)
+	connect(`["d_active","d_fence"]`)
+}
+
 func TestCallFinishingAfterReconnectUsesActiveSession(t *testing.T) {
 	enter, release := make(chan struct{}, 1), make(chan struct{})
 	t.Cleanup(func() {
@@ -297,7 +353,7 @@ func (s *resultFailSocket) Write(p []byte) (int, error) {
 
 // resultSessionFixture serves only the gateway side; the real node session
 // performs the upgrade, handshake, and publishes results as JSON text frames.
-func resultSessionFixture(t *testing.T, cfg Config, upload http.HandlerFunc) (context.Context, *Node, func() (*websocket.Conn, <-chan error)) {
+func resultSessionFixture(t *testing.T, cfg Config, upload http.HandlerFunc) (context.Context, *Node, func(...string) (*websocket.Conn, <-chan error)) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	t.Cleanup(cancel)
@@ -325,7 +381,7 @@ func resultSessionFixture(t *testing.T, cfg Config, upload http.HandlerFunc) (co
 	if err != nil {
 		t.Fatal(err)
 	}
-	connect := func() (*websocket.Conn, <-chan error) {
+	connect := func(wantSnapshot ...string) (*websocket.Conn, <-chan error) {
 		t.Helper()
 		done := make(chan error, 1)
 		go func() { done <- n.session(ctx) }()
@@ -338,9 +394,19 @@ func resultSessionFixture(t *testing.T, cfg Config, upload http.HandlerFunc) (co
 			t.Fatal("no WebSocket upgrade")
 		}
 		t.Cleanup(func() { _ = conn.CloseNow() })
-		var hello proto.WSMessage
-		if err := readWS(ctx, conn, &hello); err != nil || hello.Type != "hello" {
+		typ, raw, err := conn.Read(ctx)
+		var hello struct {
+			Type string          `json:"type"`
+			IDs  json.RawMessage `json:"inflight_dispatch_ids"`
+		}
+		if err != nil || typ != websocket.MessageText {
+			t.Fatalf("read hello frame type=%v: %v", typ, err)
+		}
+		if err := json.Unmarshal(raw, &hello); err != nil || hello.Type != "hello" {
 			t.Fatalf("want hello, got type %q: %v", hello.Type, err)
+		}
+		if len(wantSnapshot) != 0 && string(hello.IDs) != wantSnapshot[0] {
+			t.Fatalf("hello inflight_dispatch_ids bytes = %q, want %q", hello.IDs, wantSnapshot[0])
 		}
 		if err := writeWS(conn, proto.WSMessage{Type: "hello_ok", ProtocolVersion: proto.ProtocolVersion}); err != nil {
 			t.Fatal(err)

@@ -147,7 +147,7 @@ func TestDesktopOnlyStatusRevalidatesBrowserAndMobileDraining(t *testing.T) {
 	}
 	defer conn.Close(websocket.StatusNormalClosure, "")
 	helloRequest, err := json.Marshal(proto.WSMessage{
-		Type: "hello", ProtocolVersion: proto.ProtocolVersion, Device: "mac1", BootID: "boot_desktop_only_revalidate",
+		Type: "hello", ProtocolVersion: proto.ProtocolVersion, Device: "mac1", BootID: "boot_desktop_only_revalidate", InflightDispatchIDs: []string{},
 		ResourceAdapters: map[string]string{
 			"desktop:agent-desktop": "desktop", "browser:webbridge:work": "webbridge",
 			"ios-sim": "agentdevice", "android-phone": "agentdevice",
@@ -243,7 +243,7 @@ func TestDeviceStatusFromNode(t *testing.T) {
 	}
 	defer conn.Close(websocket.StatusNormalClosure, "")
 	hello, err := json.Marshal(proto.WSMessage{
-		Type: "hello", ProtocolVersion: proto.ProtocolVersion, Device: "mac1", BootID: "boot_status",
+		Type: "hello", ProtocolVersion: proto.ProtocolVersion, Device: "mac1", BootID: "boot_status", InflightDispatchIDs: []string{},
 	})
 	if err != nil {
 		t.Fatal(err)

@@ -111,8 +111,15 @@ func (g *Gateway) removeDevice(name, expectedNodeTokenID string) error {
 	if _, err := tx.Exec(`DELETE FROM devices WHERE name = ?`, name); err != nil {
 		return err
 	}
+	lost, err := reconcileCallStatuses(tx, name, nil)
+	if err != nil {
+		return err
+	}
 	if err := tx.Commit(); err != nil {
 		return err
+	}
+	for _, dispatchID := range lost {
+		g.deliverCallLocked(proto.WSMessage{DispatchID: dispatchID, Status: proto.LOST})
 	}
 
 	// 数据库提交后关闭既有 WebSocket。节点令牌已被撤销，任何重连都会在

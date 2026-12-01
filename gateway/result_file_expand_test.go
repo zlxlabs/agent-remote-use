@@ -69,10 +69,7 @@ func TestResultFileRefRequiresCallBinding(t *testing.T) {
 		if err := h.g.insertCall(row); err != nil {
 			t.Fatal(err)
 		}
-		// insertCall 不写 result 列，结果经 updateCall 落库（finishCall 同路径）。
-		if err := h.g.updateCall(tokenID, callID, proto.CallSucceeded, `{"result_file":"f_secret"}`, ""); err != nil {
-			t.Fatal(err)
-		}
+		persistResultFileFixture(t, h, row.DispatchID, "f_secret")
 	}
 	insertCallRow(tok2.tokenID, "c_steal")
 	insertCallRow(tok1.tokenID, "c_own")
@@ -99,6 +96,14 @@ func TestResultFileRefRequiresCallBinding(t *testing.T) {
 	raw = h.do(t, u1, "GET", "/v1/calls/c_own", nil, http.StatusOK)
 	if !bytes.Contains(raw, []byte("SECRET-PAYLOAD")) {
 		t.Fatalf("bound result_file must be expanded, got %s", raw)
+	}
+}
+
+func persistResultFileFixture(t *testing.T, h *harness, dispatchID, fileID string) {
+	t.Helper()
+	msg := proto.WSMessage{DispatchID: dispatchID, Status: proto.CallSucceeded, Result: json.RawMessage(`{"result_file":"` + fileID + `"}`)}
+	if accepted, updated, err := h.g.persistCallResult("mac1", msg); !accepted || !updated || err != nil {
+		t.Fatalf("persist result file: accepted=%v updated=%v err=%v", accepted, updated, err)
 	}
 }
 
@@ -133,10 +138,8 @@ func TestExpandResultFileSizeCap(t *testing.T) {
 	if err := h.g.insertCall(row); err != nil {
 		t.Fatal(err)
 	}
-	// insertCall 不写 result 列，结果经 updateCall 落库（finishCall 同路径）。
-	if err := h.g.updateCall(tok.tokenID, "c_huge", proto.CallSucceeded, `{"result_file":"f_huge"}`, ""); err != nil {
-		t.Fatal(err)
-	}
+	// insertCall 不写 result 列，结果经节点回报路径落库。
+	persistResultFileFixture(t, h, "d_huge", "f_huge")
 	raw := h.do(t, agent, "GET", "/v1/calls/c_huge", nil, http.StatusOK)
 	if bytes.Contains(raw, []byte("TINY-ON-DISK")) {
 		t.Fatalf("oversize result_file must not be read into the response, got %s", raw)
@@ -293,14 +296,14 @@ func TestForgedResultFileRefNotExpanded(t *testing.T) {
 	fake := &fakeUpstream{}
 	h, agent, nodeTok, leaseID := fakeEchoFixture(t, fake)
 	// 本调用的真实结果文件 c_callA：按节点回传线格式经真实 HTTP 上传并落库
-	//（updateCall 与 finishCall 同一路径），绑定关系由上传入口建立。
+	// 后的结果回报把文件 ID 写入调用行；绑定关系由上传入口建立。
 	var tid string
 	if err := h.g.db.QueryRow(`SELECT id FROM tokens WHERE hash = ?`, hashToken(agent)).Scan(&tid); err != nil {
 		t.Fatal(err)
 	}
 	fp := callFingerprint(h.g.auditSecretKey(), leaseRawID(leaseID), "echo", "echo", []byte(`{}`))
 	if err := h.g.insertCall(callRow{
-		TokenID: tid, CallID: "c_callA", ParamsHash: fp,
+		TokenID: tid, CallID: "c_callA", DispatchID: "d_callA", ParamsHash: fp,
 		LeaseID: leaseRawID(leaseID), Device: "mac1", Resource: "echo", Tool: "echo",
 		Params: `{}`, Status: proto.CallRunning,
 	}); err != nil {
@@ -313,9 +316,7 @@ func TestForgedResultFileRefNotExpanded(t *testing.T) {
 	if err := json.Unmarshal(raw, &pr); err != nil {
 		t.Fatal(err, string(raw))
 	}
-	if err := h.g.updateCall(tid, "c_callA", proto.CallSucceeded, `{"result_file":"`+pr.FileID+`"}`, ""); err != nil {
-		t.Fatal(err)
-	}
+	persistResultFileFixture(t, h, "d_callA", pr.FileID)
 	// sanity：绑定成立的引用照常展开。
 	bound := h.do(t, agent, "GET", "/v1/calls/c_callA", nil, http.StatusOK)
 	if !bytes.Contains(bound, []byte("A-RESULT-PAYLOAD")) {

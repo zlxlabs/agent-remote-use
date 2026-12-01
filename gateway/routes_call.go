@@ -31,8 +31,7 @@ func callRoutes() []route {
 // handleCallCancel 终止一个在途调用（aru call cancel / MCP call_cancel）。
 // RUNNING → 标 FAILED(CANCELED) 并推送 call_cancel 给节点终止进程树；
 // 其他状态幂等返回现状。客户端取消不影响租约；节点断连时进程照跑，
-// 上报的真实结果不会覆盖已定的 FAILED（updateCallByDispatch 只更新
-// RESULT_UNKNOWN）。
+// 上报的真实结果不会覆盖已定的 FAILED。
 func handleCallCancel(g *Gateway, id *identity, w http.ResponseWriter, r *http.Request) {
 	callID := r.PathValue("id")
 	if callID == "" {
@@ -76,14 +75,6 @@ func handleCallCancel(g *Gateway, id *identity, w http.ResponseWriter, r *http.R
 			sess := g.conns[row.Device]
 			g.mu.Unlock()
 			if sess != nil {
-				// 先唤醒等待方（伪造终态消息，与已落库的 FAILED 一致），再
-				// 通知节点终止进程树：节点回的结果若先到，等待方会拿到真实
-				// 结果并试图覆盖 FAILED(CANCELED)（cancel 竞态，P1）。
-				sess.deliver(proto.WSMessage{
-					DispatchID: row.DispatchID,
-					Status:     proto.CallFailed,
-					Error:      "CANCELED",
-				})
 				cancelMsg := proto.WSMessage{
 					Type:       proto.WSCallCancel,
 					DispatchID: row.DispatchID,

@@ -577,7 +577,7 @@ func TestLargeResultRoundTrip(t *testing.T) {
 	}
 	fingerprint := callFingerprint(h.g.auditSecretKey(), h.leaseID, "echo", "echo", []byte(`{}`))
 	if err := h.g.insertCall(callRow{
-		TokenID: tid, CallID: "c_big", ParamsHash: fingerprint,
+		TokenID: tid, CallID: "c_big", DispatchID: "d_big", ParamsHash: fingerprint,
 		LeaseID: h.leaseID, Device: "mac1", Resource: "echo", Tool: "echo",
 		Params: `{}`, Status: proto.CallRunning,
 	}); err != nil {
@@ -596,9 +596,7 @@ func TestLargeResultRoundTrip(t *testing.T) {
 	if _, err := h.g.getFile(pr.FileID); err != nil {
 		t.Fatal(err)
 	}
-	if err := h.g.updateCall(tid, "c_big", proto.CallSucceeded, `{"result_file":"`+pr.FileID+`"}`, ""); err != nil {
-		t.Fatal(err)
-	}
+	persistResultFileFixture(t, h.harness, "d_big", pr.FileID)
 	// 幂等重查时展开为原始字节
 	b, _ := json.Marshal(map[string]any{
 		"call_id": "c_big", "lease_id": h.lease, "resource": "echo", "tool": "echo",
