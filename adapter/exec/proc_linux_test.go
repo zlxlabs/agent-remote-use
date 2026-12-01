@@ -76,7 +76,7 @@ func TestPidfdGroupSignalsOnlyOwnedMembers(t *testing.T) {
 	must(t, err)
 	// Stand in for a reused number without forcing the kernel PID allocator:
 	// numeric lookups see the new group, but the retained pidfd is the old one.
-	err = terminatePidfdGroup(ctx, leader.Process.Pid, staleFD, identity.start, checkLeaderlessGroup)
+	err = terminatePidfdGroup(ctx, leader.Process.Pid, staleFD, identity.start, checkLeaderlessGroup, readProcStat)
 	if err == nil || !strings.Contains(err.Error(), "without leader") || !live(leaderFD) || !live(memberFD) {
 		t.Fatalf("unverified replacement group was not rejected intact: %v", err)
 	}
@@ -128,5 +128,57 @@ func TestPidfdGroupSignalsOnlyOwnedMembers(t *testing.T) {
 	must(t, TerminateRecordedProcessGroup(ctx, leader.Process.Pid, identity.start, boot))
 	if live(leaderFD) || live(memberFD) || !live(unrelatedFD) {
 		t.Fatal("termination must kill the verified leader and member and leave the unrelated group alive")
+	}
+}
+
+// The leader stat read is the only proof that the numeric PID still belongs to
+// the recorded group. A leader that vanished between the pidfd check and the
+// stat read must fall into the leaderless confirmation, not be reported as a
+// plain inspection failure.
+func TestTerminatePidfdGroupTreatsVanishedLeaderStatAsLeaderless(t *testing.T) {
+	cmd := exec.Command("sleep", "60")
+	cmd.Dir = t.TempDir()
+	must(t, cmd.Start())
+	t.Cleanup(func() {
+		_ = cmd.Process.Kill()
+		if cmd.ProcessState == nil {
+			_ = cmd.Wait()
+		}
+	})
+	fd, err := unix.PidfdOpen(cmd.Process.Pid, 0)
+	must(t, err)
+	t.Cleanup(func() { _ = unix.Close(fd) })
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	for _, tc := range []struct {
+		name           string
+		err            error
+		wantLeaderless bool
+	}{
+		{name: "leader entry vanished", err: &os.PathError{Op: "read", Path: "/proc/stat-fixture", Err: os.ErrNotExist}, wantLeaderless: true},
+		{name: "leader task exited", err: &os.PathError{Op: "read", Path: "/proc/stat-fixture", Err: unix.ESRCH}, wantLeaderless: true},
+		{name: "inspection denied", err: &os.PathError{Op: "read", Path: "/proc/stat-fixture", Err: unix.EACCES}, wantLeaderless: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sentinel := errors.New("leaderless confirmation requested")
+			calls := 0
+			leaderless := func(context.Context, int) error {
+				calls++
+				return sentinel
+			}
+			err := terminatePidfdGroup(ctx, cmd.Process.Pid, fd, "", leaderless, func(int) (procStat, error) {
+				return procStat{}, tc.err
+			})
+			if tc.wantLeaderless {
+				if !errors.Is(err, sentinel) || calls != 1 {
+					t.Fatalf("leader stat failure %v did not enter the leaderless branch: err=%v calls=%d", tc.err, err, calls)
+				}
+				return
+			}
+			if calls != 0 || !errors.Is(err, tc.err) {
+				t.Fatalf("leader stat failure %v was not reported as an inspection failure: err=%v calls=%d", tc.err, err, calls)
+			}
+		})
 	}
 }
