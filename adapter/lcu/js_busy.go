@@ -21,7 +21,7 @@ func (a *Adapter) invokeJS(info CallInfo, params map[string]any, timeout int, s 
 		select {
 		case reply, ok = <-replies:
 			if !ok {
-				err = w.client.failureError()
+				err = jsWorkerExitError()
 			}
 		case <-w.wait:
 			// Prefer a matching reply already delivered by MCP, but don't
@@ -34,7 +34,7 @@ func (a *Adapter) invokeJS(info CallInfo, params map[string]any, timeout int, s 
 				w.client.forgetCall(key)
 				s.endJS()
 				a.releaseCall(s)
-				return nil, proto.NewError(proto.TOOL_UNAVAILABLE, "lcu worker exited during js")
+				return nil, jsWorkerExitError()
 			}
 		case <-ctx.Done():
 			err = ctx.Err()
@@ -66,6 +66,10 @@ func (a *Adapter) invokeJS(info CallInfo, params map[string]any, timeout int, s 
 		a.releaseCall(s)
 	}()
 	return nil, err
+}
+
+func jsWorkerExitError() error {
+	return proto.NewError(proto.TOOL_UNAVAILABLE, "lcu worker exited during js")
 }
 
 func (s *leaseSession) endJS() {
