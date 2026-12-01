@@ -324,8 +324,9 @@ func TestReleaseResource(t *testing.T) {
 	if _, _, err := ReleaseResource(base, out, "echo"); !proto.Is(err, proto.NOT_FOUND) {
 		t.Fatalf("unknown resource=%v", err)
 	}
-	if _, _, err := ReleaseResource(base, out, "desktop:agent-desktop"); !proto.Is(err, proto.NOT_FOUND) {
-		t.Fatalf("double release=%v", err)
+	again, done, err := ReleaseResource(base.Add(2*time.Second), out, "desktop:agent-desktop")
+	if err != nil || done || !again.Resources[0].HolderReleasedAt.Equal(base.Add(time.Second)) {
+		t.Fatalf("double release must preserve first release time and keep lease active: done=%v err=%v", done, err)
 	}
 	full, done, err := ReleaseResource(base.Add(2*time.Second), out, "browser:webbridge:work")
 	if err != nil || !done {

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/zlxlabs/agent-remote-use/lease"
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
 
@@ -40,12 +41,7 @@ func (n *Node) reclaimStep(ctx context.Context, resources []string, operation fu
 			err = operation()
 		}
 		n.opsMu.Lock()
-		for _, r := range resources {
-			delete(n.reclaimStragglers[r], done)
-			if len(n.reclaimStragglers[r]) == 0 {
-				delete(n.reclaimStragglers, r)
-			}
-		}
+		n.clearReclaimStragglerLocked(n.reclaimLeaseID(ctx), resources, done)
 		done <- err
 		n.opsMu.Unlock()
 	}()
@@ -57,15 +53,7 @@ func (n *Node) reclaimStep(ctx context.Context, resources []string, operation fu
 		select {
 		case <-done:
 		default:
-			if n.reclaimStragglers == nil {
-				n.reclaimStragglers = make(map[string]map[<-chan error]struct{})
-			}
-			for _, r := range resources {
-				if n.reclaimStragglers[r] == nil {
-					n.reclaimStragglers[r] = make(map[<-chan error]struct{})
-				}
-				n.reclaimStragglers[r][done] = struct{}{}
-			}
+			n.noteReclaimStragglerLocked(n.reclaimLeaseID(ctx), resources, done)
 		}
 		n.opsMu.Unlock()
 	case err := <-done:
@@ -78,23 +66,90 @@ func (n *Node) reclaimStep(ctx context.Context, resources []string, operation fu
 
 // beginReclaimLocked reserves the resources for the entire round, including all
 // waits. The caller holds opsMu while detecting and handling duplicates.
+// Companion fs is keyed by lease: parallel browser leases share the resource
+// name but each reclaim only cleans its own lease directory.
 func (n *Node) beginReclaimLocked(resources []string, round *reclaimRound) error {
+	leaseID := ""
+	if round != nil {
+		leaseID = round.command.LeaseID
+	}
 	for _, r := range resources {
-		if n.reclaimActive[r] != nil || len(n.reclaimStragglers[r]) != 0 {
+		key := n.reclaimSlot(leaseID, r)
+		if n.reclaimActive[key] != nil || len(n.reclaimStragglers[key]) != 0 {
 			return proto.NewError(proto.BUSY, "previous reclaim operation is still running for "+r)
 		}
 	}
 	for _, r := range resources {
-		n.reclaimActive[r] = round
+		n.reclaimActive[n.reclaimSlot(leaseID, r)] = round
 	}
 	return nil
 }
 
-func (n *Node) endReclaimLocked(resources []string) {
+func (n *Node) endReclaimLocked(resources []string, leaseID string) {
 	// A timed-out step registers its worker before returning to the round,
 	// so dropping active here never leaves a still-running worker unguarded.
 	for _, r := range resources {
-		delete(n.reclaimActive, r)
+		delete(n.reclaimActive, n.reclaimSlot(leaseID, r))
+	}
+}
+
+// reclaimSlot keeps non-companion occupancy on the resource name. fs cleanup
+// removes only this lease's directory, so another lease's fs reclaim must not
+// see it as busy. The second consumer is the straggler map written by the
+// same round.
+func (n *Node) reclaimSlot(leaseID, resource string) string {
+	if lease.IsCompanion(resource) && leaseID != "" {
+		return "\x00lease:" + leaseID + ":" + resource
+	}
+	return resource
+}
+
+func (n *Node) noteReclaimStragglerLocked(leaseID string, resources []string, done <-chan error) {
+	if n.reclaimStragglers == nil {
+		n.reclaimStragglers = make(map[string]map[<-chan error]struct{})
+	}
+	for _, r := range resources {
+		key := n.reclaimSlot(leaseID, r)
+		if n.reclaimStragglers[key] == nil {
+			n.reclaimStragglers[key] = make(map[<-chan error]struct{})
+		}
+		n.reclaimStragglers[key][done] = struct{}{}
+	}
+}
+
+func (n *Node) clearReclaimStragglerLocked(leaseID string, resources []string, done <-chan error) {
+	for _, r := range resources {
+		key := n.reclaimSlot(leaseID, r)
+		delete(n.reclaimStragglers[key], done)
+		if len(n.reclaimStragglers[key]) == 0 {
+			delete(n.reclaimStragglers, key)
+		}
+	}
+}
+
+type reclaimLeaseKey struct{}
+
+// withReclaimLease pins the round's lease onto every step context. A timed-out
+// fs worker must publish its straggler under that lease, not under whichever
+// other lease happens to hold the shared resource name.
+func withReclaimLease(ctx context.Context, leaseID string) context.Context {
+	return context.WithValue(ctx, reclaimLeaseKey{}, leaseID)
+}
+
+func (n *Node) reclaimLeaseID(ctx context.Context) string {
+	id, _ := ctx.Value(reclaimLeaseKey{}).(string)
+	return id
+}
+
+// holdReclaimForTest parks one round after its slot is reserved. The field is
+// read under opsMu and is nil outside tests, so two leases can overlap without
+// a package-global hook or a sleep.
+func (n *Node) holdReclaimForTest(leaseID string) {
+	n.opsMu.Lock()
+	pause := n.reclaimPause
+	n.opsMu.Unlock()
+	if pause != nil {
+		pause(leaseID)
 	}
 }
 
