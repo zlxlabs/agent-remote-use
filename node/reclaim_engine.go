@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -247,6 +248,35 @@ func (n *Node) clearResource(ctx context.Context, leaseID, resource string) erro
 	return n.cleanupResourceUntil(ctx, leaseID, resource)
 }
 
+type reclaimRound struct {
+	command proto.WSMessage
+	reply   func(proto.WSMessage) error // guarded by opsMu until the round ends
+}
+
+// redirectReclaimLocked handles only another ID for exactly the same work.
+// A straggler or an overlapping clear has no matching terminal result to relay.
+func (n *Node) redirectReclaimLocked(msg proto.WSMessage, resources []string, reply func(proto.WSMessage) error) (string, func(error)) {
+	old := n.reclaimActive[resources[0]]
+	if old == nil || old.command.ReclaimID == "" || old.command.ReclaimID == msg.ReclaimID || msg.ReclaimID == "" ||
+		old.command.LeaseID != msg.LeaseID || old.command.Reason != msg.Reason ||
+		!slices.Equal(old.command.Resources, msg.Resources) || !slices.Equal(old.command.LeaseResources, msg.LeaseResources) {
+		return "", nil
+	}
+	busySent := make(chan struct{})
+	var sendErr error
+	old.reply = func(terminal proto.WSMessage) error {
+		<-busySent
+		if sendErr != nil {
+			return sendErr
+		}
+		return reply(terminal)
+	}
+	return old.command.ReclaimID, func(err error) {
+		sendErr = err
+		close(busySent)
+	}
+}
+
 // runReclaim 执行回收序列：拒绝新调用（锁内移除租约）、等在途最多
 // drainTimeout、超时走中止分支、终止进程树、适配器清理、删租约目录、
 // 健康检查，然后把结果回报网关。健康检查因设备级原因失败停在 draining。
@@ -263,12 +293,27 @@ func (n *Node) runReclaim(msg proto.WSMessage, reply func(proto.WSMessage) error
 		reclaimResources = msg.LeaseResources
 	}
 	msg.Op = msg.Reason
-	if err := n.beginReclaim(reclaimResources); err != nil {
-		n.replyReclaim("reclaim", n.busyReclaimResult(msg, reclaimResources, err), reply)
+	round := &reclaimRound{command: msg, reply: reply}
+	n.opsMu.Lock()
+	if err := n.beginReclaimLocked(reclaimResources, round); err != nil {
+		previous, sent := n.redirectReclaimLocked(msg, reclaimResources, reply)
+		n.opsMu.Unlock()
+		if sent != nil {
+			// BUSY must be on the wire before the original result, whose ID is unchanged.
+			busy := proto.WSMessage{Type: proto.WSReclaimResult, Op: msg.Op, LeaseID: leaseID, Device: n.cfg.Device,
+				BootID: n.bootID, Resources: msg.Resources, ReclaimID: msg.ReclaimID,
+				ErrorCode: proto.BUSY, Error: err.Error(), PreviousReclaimID: previous}
+			sendErr := reply(busy)
+			sent(sendErr)
+			if sendErr != nil {
+				proto.Log("-", leaseID, n.cfg.Device, "reclaim_result BUSY write: "+sendErr.Error())
+			}
+		} else {
+			n.replyReclaim("reclaim", n.busyReclaimResult(msg, reclaimResources, err), reply)
+		}
 		return
 	}
 
-	n.opsMu.Lock()
 	n.reclaiming[leaseID] = true
 	n.mu.Lock()
 	entry, hadLease := n.leases[leaseID]
@@ -492,7 +537,10 @@ func (n *Node) runReclaim(msg proto.WSMessage, reply func(proto.WSMessage) error
 	if len(abortedDispatchIDs) > 0 {
 		res.AbortedResult = &proto.AbortedResult{DispatchIDs: abortedDispatchIDs, Status: proto.CallFailed}
 	}
-	n.endReclaim(reclaimResources)
+	n.opsMu.Lock()
+	n.endReclaimLocked(reclaimResources)
+	reply = round.reply
+	n.opsMu.Unlock()
 	n.replyReclaim("reclaim", res, reply)
 	var healResources []string
 	for _, verdict := range res.ResourceVerdicts {
@@ -527,10 +575,17 @@ func (n *Node) clearResult(msg proto.WSMessage) proto.WSMessage {
 	defer cancel()
 	// Process and directory steps are shared by the entire clear batch.
 	// Claim it before doing any work, including lease-less revalidation.
-	if err := n.beginReclaim(msg.Resources); err != nil {
+	n.opsMu.Lock()
+	err := n.beginReclaimLocked(msg.Resources, &reclaimRound{})
+	n.opsMu.Unlock()
+	if err != nil {
 		return n.busyReclaimResult(msg, msg.Resources, err)
 	}
-	defer n.endReclaim(msg.Resources)
+	defer func() {
+		n.opsMu.Lock()
+		n.endReclaimLocked(msg.Resources)
+		n.opsMu.Unlock()
+	}()
 	acc := newVerdictAcc(msg.Resources)
 	status, errMsg := n.clearSteps(ctx, msg, acc)
 	return n.reclaimResult(msg, acc, status, errMsg)
