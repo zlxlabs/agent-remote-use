@@ -1,6 +1,7 @@
 package node
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -258,7 +259,11 @@ type recordingFS struct {
 	envelopes [][]byte
 }
 
-func (r *recordingFS) Invoke(_ string, params []byte) ([]byte, error) {
+func (r *recordingFS) Invoke(tool string, params []byte) ([]byte, error) {
+	return r.InvokeContext(context.Background(), tool, params, nil)
+}
+
+func (r *recordingFS) InvokeContext(_ context.Context, _ string, params []byte, _ func() error) ([]byte, error) {
 	r.envelopes = append(r.envelopes, append([]byte(nil), params...))
 	return []byte(`{"ok":true}`), nil
 }
