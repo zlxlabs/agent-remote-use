@@ -165,17 +165,42 @@ func pairingReplacementGrantDiff(tx *sql.Tx, p *pairingRow) (*pairingGrantDiff, 
 	return diff, nil
 }
 
-func collectReplacementPairingTx(tx *sql.Tx, p *pairingRow, now int64) (plain, newTokenID, oldTokenID string, err error) {
+// stageReplacementNodeToken 签发绑定到当前令牌的一枚候选，不改变当前会话。
+// 已签发的凭据不再受邀请收集期限约束：节点可能已写盘但尚未连上网关。
+func stageReplacementNodeToken(tx *sql.Tx, p *pairingRow, now int64) (plain, oldTokenID string, err error) {
 	device := p.Device.String
 	if err := checkReplacementDeviceBusyTx(tx, device); err != nil {
-		return "", "", "", err
+		return "", "", err
 	}
 	if err := tx.QueryRow(`SELECT node_token_id FROM devices WHERE name = ?`, device).Scan(&oldTokenID); err != nil {
-		return "", "", "", err
+		return "", "", err
 	}
-	plain, rec, err := issueNodeTokenInTx(tx, device, oldTokenID, now)
+	plain, rec, err := newToken(proto.KindNode, "", device)
 	if err != nil {
-		return "", "", "", err
+		return "", "", err
 	}
-	return plain, rec.id, oldTokenID, nil
+	if err := insertTokenRow(tx, rec, now); err != nil {
+		return "", "", err
+	}
+	if _, err := tx.Exec(`UPDATE tokens SET replaces_node_token_id = ?, replacement_pairing_id = ? WHERE id = ?`,
+		oldTokenID, p.ID, rec.id); err != nil {
+		return "", "", err
+	}
+	return plain, oldTokenID, nil
+}
+
+// activateReplacementNodeTokenTx 在 g.mu 和已复核的候选准入下，随 hello 对账原子接管。
+// hello_ok 丢失也安全：新令牌已经由节点出示。
+func activateReplacementNodeTokenTx(tx *sql.Tx, device, tokenID, pairingID string, now int64) (string, error) {
+	var oldID string
+	if err := tx.QueryRow(`SELECT replaces_node_token_id FROM tokens WHERE id = ?`, tokenID).Scan(&oldID); err != nil {
+		return "", err
+	}
+	if err := installNodeTokenInTx(tx, device, tokenID, oldID, now); err != nil {
+		return "", err
+	}
+	if _, err := tx.Exec(`UPDATE pairings SET state = ?, node_token_id = ? WHERE id = ?`, pairingConsumed, tokenID, pairingID); err != nil {
+		return "", err
+	}
+	return oldID, nil
 }

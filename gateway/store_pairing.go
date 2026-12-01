@@ -142,15 +142,20 @@ func issueNodeTokenInTx(tx *sql.Tx, device, oldID string, now int64) (plain stri
 	if err := insertTokenRow(tx, rec, now); err != nil {
 		return "", tokenRow{}, err
 	}
-	if _, err := tx.Exec(`UPDATE devices SET node_token_id = ? WHERE name = ?`, rec.id, device); err != nil {
+	if err := installNodeTokenInTx(tx, device, rec.id, oldID, now); err != nil {
 		return "", tokenRow{}, err
 	}
-	if oldID != "" {
-		if _, err := tx.Exec(`UPDATE tokens SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL`, now, oldID); err != nil {
-			return "", tokenRow{}, err
-		}
-	}
 	return plain, rec, nil
+}
+
+// installNodeTokenInTx 同时结束旧代令牌和未胜出的替换候选。
+func installNodeTokenInTx(tx *sql.Tx, device, newID, oldID string, now int64) error {
+	if _, err := tx.Exec(`UPDATE devices SET node_token_id = ? WHERE name = ?`, newID, device); err != nil {
+		return err
+	}
+	_, err := tx.Exec(`UPDATE tokens SET revoked_at = ? WHERE revoked_at IS NULL AND id != ?
+		AND (id = ? OR replaces_node_token_id = ?)`, now, newID, oldID, oldID)
+	return err
 }
 
 func parseExactGrants(items []string) ([]resourceGrant, error) {
@@ -456,36 +461,34 @@ func (g *Gateway) collectPairing(id, sessionKey string) (state, device, nodeToke
 		return pairingPending, "", "", "", nil
 	case pairingApproved:
 		device = p.Device.String
-		var oldID string
-		replaced := p.ReplaceDevice.Valid && p.ReplaceDevice.String != ""
-		var plain string
-		var newTokenID string
-		if replaced {
-			plain, newTokenID, oldID, err = collectReplacementPairingTx(tx, p, now)
-		} else {
-			// 管理端可能已独立换发；摘除的必须是设备当前令牌，而不是配对上次签发的令牌。
-			if err := tx.QueryRow(`SELECT node_token_id FROM devices WHERE name = ?`, device).Scan(&oldID); err != nil {
+		if p.ReplaceDevice.Valid && p.ReplaceDevice.String != "" {
+			plain, oldID, err := stageReplacementNodeToken(tx, p, now)
+			if err != nil {
 				return "", "", "", "", err
 			}
-			var rec tokenRow
-			plain, rec, err = issueNodeTokenInTx(tx, device, oldID, now)
-			newTokenID = rec.id
+			if err := tx.Commit(); err != nil {
+				return "", "", "", "", err
+			}
+			proto.Log("-", "-", device, "pairing replacement credential staged pairing_id="+id)
+			return pairingApproved, device, plain, oldID, nil
 		}
+		// 管理端可能已独立换发；摘除的必须是设备当前令牌，而不是配对上次签发的令牌。
+		var oldID string
+		if err := tx.QueryRow(`SELECT node_token_id FROM devices WHERE name = ?`, device).Scan(&oldID); err != nil {
+			return "", "", "", "", err
+		}
+		plain, rec, err := issueNodeTokenInTx(tx, device, oldID, now)
 		if err != nil {
 			return "", "", "", "", err
 		}
-		if _, err := tx.Exec(`UPDATE pairings SET node_token_id = ? WHERE id = ?`, newTokenID, id); err != nil {
+		if _, err := tx.Exec(`UPDATE pairings SET node_token_id = ? WHERE id = ?`, rec.id, id); err != nil {
 			return "", "", "", "", err
 		}
 		detached, err = g.commitNodeTokenChangeLocked(tx, device, oldID)
 		if err != nil {
 			return "", "", "", "", err
 		}
-		if replaced {
-			proto.Log("-", "-", device, "pairing replaced device pairing_id="+id+" old_token_id="+oldID+" new_token_id="+newTokenID)
-		} else {
-			proto.Log("-", "-", device, "pairing collect pairing_id="+id)
-		}
+		proto.Log("-", "-", device, "pairing collect pairing_id="+id)
 		return pairingApproved, device, plain, oldID, nil
 	default:
 		return "", "", "", "", pairingRejectedErr
