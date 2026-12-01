@@ -9,8 +9,10 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/zlxlabs/agent-remote-use/proto"
@@ -54,6 +56,81 @@ func helperJSGate(addr string, input *json.Decoder) bool {
 	_, _ = io.ReadFull(conn, action[:])
 	return false
 }
+
+func TestJSWorkerExitAtReplyBoundary(t *testing.T) {
+	data, err := os.ReadFile("testdata/macos-lcu-0.15.0/recorded_frames.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fixture map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fixture); err != nil {
+		t.Fatal(err)
+	}
+	recordedReply, err := json.Marshal(cloneReply(fixture["js_image_response_shape"], json.RawMessage(`1`)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name       string
+		stdout     string
+		exitReady  bool
+		iterations int
+	}{
+		{name: "stdout closes before wait", iterations: 1},
+		{name: "both ready without reply", exitReady: true, iterations: 64},
+		{name: "both ready with queued reply", stdout: string(recordedReply), exitReady: true, iterations: 64},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				info := CallInfo{DispatchID: "exit", LeaseDir: t.TempDir()}
+				for i := 0; i < tc.iterations; i++ {
+					a := &Adapter{}
+					s := &leaseSession{busy: true, idle: make(chan struct{})}
+					c := &mcpClient{
+						reader:  json.NewDecoder(strings.NewReader(tc.stdout)),
+						pending: make(map[string]chan rpcReply),
+						closed:  make(chan struct{}),
+					}
+					w := &lcuWorker{client: c, wait: make(chan struct{})}
+					c.writer = jsRequestWriter(func(p []byte) (int, error) {
+						const request = `{"id":1,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"code":"first"},"name":"js"}}` + "\n"
+						if string(p) != request {
+							t.Fatalf("request=%q want %q", p, request)
+						}
+						// Run the real MCP reader before sendCall returns so reply
+						// or EOF is already observable when the select begins.
+						c.readLoop()
+						if tc.exitReady {
+							w.publishExit(nil)
+						}
+						return len(p), nil
+					})
+					result, err := a.invokeJS(info, map[string]any{"code": "first"}, 30000, s, w)
+					if !tc.exitReady {
+						select {
+						case <-s.idle:
+							t.Error("stdout closed but worker has not exited: lease must stay busy")
+						default:
+						}
+						w.publishExit(nil)
+					}
+					awaitLCU(t, s.idle)
+					if tc.stdout == "" {
+						if !proto.Is(err, proto.TOOL_UNAVAILABLE) {
+							t.Fatalf("iteration %d: JS error=%v want TOOL_UNAVAILABLE", i, err)
+						}
+					} else if err != nil || !strings.Contains(string(result), `"text":"ok"`) {
+						t.Fatalf("iteration %d: JS result=%s error=%v want recorded reply", i, result, err)
+					}
+				}
+			})
+		})
+	}
+}
+
+type jsRequestWriter func([]byte) (int, error)
+
+func (w jsRequestWriter) Write(p []byte) (int, error) { return w(p) }
 
 func TestJSTimeoutKeepsLeaseBusyUntilReplyOrExit(t *testing.T) {
 	for _, exit := range []bool{false, true} {
@@ -227,10 +304,17 @@ func testLauncherExitWithInheritedStreams(t *testing.T, foreground bool) {
 	if _, err := a.InvokeCall(info, "js", []byte(args)); !proto.Is(err, proto.BUSY) {
 		t.Fatalf("JS before launcher exit error=%v want BUSY", err)
 	}
-	assertJSCapture(t, capture, args)
+	key := assertJSCapture(t, capture, args)
 	a.mu.Lock()
-	idle := a.sessions[info.LeaseID].idle
+	s := a.sessions[info.LeaseID]
+	idle, client := s.idle, s.worker.client
 	a.mu.Unlock()
+	client.pendingMu.Lock()
+	_, pending := client.pending[key]
+	client.pendingMu.Unlock()
+	if !pending {
+		t.Fatalf("JS request %s is not pending before launcher exit", key)
+	}
 	if err := launcher.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -248,6 +332,14 @@ func testLauncherExitWithInheritedStreams(t *testing.T, foreground bool) {
 		}
 	}
 	awaitLCU(t, idle)
+	// The child still holds stdout open, so the MCP reader cannot have
+	// removed this unanswered request on reply or EOF.
+	client.pendingMu.Lock()
+	_, pending = client.pending[key]
+	client.pendingMu.Unlock()
+	if pending {
+		t.Fatalf("JS request %s is still pending after launcher exit", key)
+	}
 	cleaned := make(chan error, 1)
 	go func() { cleaned <- a.CleanupSession(info.LeaseID, resourceName) }()
 	if err := awaitLCU(t, cleaned); err == nil || !strings.Contains(err.Error(), "LCU-CLEANUP-FAILED") {
@@ -291,6 +383,30 @@ func TestWorkerExitImmediatelyAfterHandshakeTriggersOnLost(t *testing.T) {
 	}
 }
 
+func TestFailedWorkerHandshakeDoesNotReportLoss(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		a, capture := newTestAdapter(t, "session", "LCU_EXIT_BEFORE_LIST_REPLY", "1", "GORACE", "atexit_sleep_ms=0")
+		lost := make(chan string, 1)
+		a.opts.onLost = func(resource, lease string) { lost <- resource + ":" + lease }
+		w, err := a.startWorker(&leaseSession{leaseID: "failed-handshake"}, true)
+		if w != nil || !errors.Is(err, io.EOF) || !strings.Contains(err.Error(), "LCU MCP startup handshake") {
+			t.Fatalf("startWorker returned worker=%v error=%v, want handshake EOF", w != nil, err)
+		}
+		frames := readCapturedFrames(t, capture)
+		if len(frames) == 0 || string(frames[len(frames)-1]["method"]) != `"tools/list"` {
+			t.Fatalf("worker did not capture tools/list before exiting: %v", frames)
+		}
+		// startWorker has waited for process exit; let any incorrectly started
+		// onLost observer run before checking that no notification was sent.
+		synctest.Wait()
+		select {
+		case got := <-lost:
+			t.Fatalf("failed handshake reported resource loss: %s", got)
+		default:
+		}
+	})
+}
+
 func awaitLCU[T any](t *testing.T, ch <-chan T) T {
 	t.Helper()
 	select {
@@ -303,7 +419,7 @@ func awaitLCU[T any](t *testing.T, ch <-chan T) T {
 	}
 }
 
-func assertJSCapture(t *testing.T, capture string, want ...string) {
+func assertJSCapture(t *testing.T, capture string, want ...string) string {
 	t.Helper()
 	calls := 0
 	var previous uint64
@@ -334,4 +450,5 @@ func assertJSCapture(t *testing.T, capture string, want ...string) {
 	if calls != len(want) {
 		t.Fatalf("captured %d js requests, want %d", calls, len(want))
 	}
+	return strconv.FormatUint(previous, 10)
 }

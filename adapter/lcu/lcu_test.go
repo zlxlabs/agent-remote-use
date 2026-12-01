@@ -74,6 +74,9 @@ func TestLCUHelperProcess(t *testing.T) {
 			}
 		case "notifications/initialized":
 		case "tools/list":
+			if os.Getenv("LCU_EXIT_BEFORE_LIST_REPLY") == "1" {
+				return
+			}
 			if helperReply(output, fixture["tools_list_response"], req["id"]) != nil {
 				os.Exit(97)
 			}
