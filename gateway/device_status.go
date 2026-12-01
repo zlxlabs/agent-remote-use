@@ -17,7 +17,39 @@ var deviceStatuses = map[string]bool{
 	proto.DeviceVersionMismatch:   true,
 }
 
+func (g *Gateway) applyWSDeviceStatus(sess *wsSession, msg proto.WSMessage) error {
+	device := sess.device
+	seenAt := g.clock.Now().Unix()
+	g.mu.Lock()
+	// A frame may already have passed readLoop's superseded check before takeover.
+	if g.conns[device] != sess {
+		g.mu.Unlock()
+		return nil
+	}
+	statusErr := g.persistReportedDeviceStatusLocked(device, msg.Status, msg.Reason, msg.DesktopOnly, seenAt)
+	readinessErr := g.applyResourceReadiness(device, sess.bootID, msg.ResourceReadiness)
+	g.mu.Unlock()
+	if statusErr != nil {
+		proto.Log("-", "-", device, "device_status: "+statusErr.Error())
+	} else {
+		g.advanceDeviceRecovery(device, msg.Status, msg.DesktopOnly)
+	}
+	return readinessErr
+}
+
 func (g *Gateway) applyDeviceStatus(device, status, reason string, desktopOnly bool) error {
+	seenAt := g.clock.Now().Unix()
+	g.mu.Lock()
+	err := g.persistReportedDeviceStatusLocked(device, status, reason, desktopOnly, seenAt)
+	g.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	g.advanceDeviceRecovery(device, status, desktopOnly)
+	return nil
+}
+
+func (g *Gateway) persistReportedDeviceStatusLocked(device, status, reason string, desktopOnly bool, seenAt int64) error {
 	if status == "" {
 		return proto.NewError(proto.BAD_REQUEST, "device status required")
 	}
@@ -26,15 +58,15 @@ func (g *Gateway) applyDeviceStatus(device, status, reason string, desktopOnly b
 	}
 	proto.Log("-", "-", device, "device_status "+status+" "+reason)
 	_, err := g.db.Exec(`UPDATE devices SET reported_status = ?, status = CASE WHEN disabled = 1 THEN ? ELSE ? END,
-		last_seen = ? WHERE name = ?`, status, proto.DeviceDisabled, status, g.clock.Now().Unix(), device)
+		last_seen = ? WHERE name = ?`, status, proto.DeviceDisabled, status, seenAt, device)
 	if err != nil {
 		return err
 	}
-	g.mu.Lock()
 	g.desktopOnly[device] = desktopOnly
-	g.mu.Unlock()
-	// 设备 online 时重验全部 draining 资源；DesktopOnly 时只重验仍可用的
-	// 浏览器资源，桌面与 exec 保持 draining 等待桌面探活恢复。
+	return nil
+}
+
+func (g *Gateway) advanceDeviceRecovery(device, status string, desktopOnly bool) {
 	if status == proto.DeviceOnline {
 		// 设备恢复 online：先推进待回收租约（locked、tool_unavailable 等期间
 		// 归还的租约，节点连接未断不产生 hello，等不到补发），再重验 draining
@@ -48,7 +80,6 @@ func (g *Gateway) applyDeviceStatus(device, status, reason string, desktopOnly b
 	if status == proto.DeviceOnline || desktopOnly {
 		g.revalidateDraining(device)
 	}
-	return nil
 }
 
 // deviceAllowsResource 是设备状态闸：online 全放；locked、tool_unavailable、

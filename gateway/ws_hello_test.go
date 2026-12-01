@@ -2,9 +2,12 @@ package gateway
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -177,6 +180,228 @@ func TestReplacementHelloErrorLeavesOldSessionAndStateIntact(t *testing.T) {
 			leaseIDFrom(t, acquireBody(t, h, agent, map[string]any{"device": "mac1", "resource": "echo"}, http.StatusOK))
 		})
 	}
+}
+
+func TestReplacementHelloRechecksLeaseAndReclaimAfterCollect(t *testing.T) {
+	h := startGateway(t)
+	const device = "mac1"
+	oldToken := h.addDevice(t, device)
+	old := dialReconcilePeer(t, h, oldToken, encodeReconcileHello("old-boot"))
+	if msg := old.readFrame(t, "old hello"); msg.Type != "hello_ok" {
+		t.Fatalf("old hello reply=%+v", msg)
+	}
+	agent := h.createAgent(t, device+":echo")
+	pairingID, candidate := collectReplacementForHello(t, h, agent, device)
+	before, err := h.g.getDevice(device)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	handle := leaseIDFrom(t, acquireBody(t, h, agent, map[string]any{"device": device, "resource": "echo"}, http.StatusOK))
+	leaseID := leaseRawID(handle)
+	if grant := old.readFrame(t, "active lease grant"); grant.Type != proto.WSLeaseUpdate || grant.Op != "grant" || grant.Lease == nil || grant.Lease.ID != leaseID {
+		t.Fatalf("grant=%+v, want lease %s", grant, leaseID)
+	}
+	const callID = "replacement-busy-call"
+	h.do(t, agent, http.MethodPost, "/v1/calls", map[string]any{
+		"call_id": callID, "lease_id": handle, "resource": "echo", "tool": "echo", "params": json.RawMessage(`{}`), "wait": false,
+	}, http.StatusOK)
+	if renewal := old.readFrame(t, "call lease renewal"); renewal.Type != proto.WSLeaseUpdate || renewal.Op != "grant" || renewal.Lease == nil || renewal.Lease.ID != leaseID {
+		t.Fatalf("unexpected lease renewal: %+v", renewal)
+	}
+	call := old.readFrame(t, "active call dispatch")
+	if call.Type != "call" || call.CallID != callID || call.DispatchID == "" {
+		t.Fatalf("unexpected call dispatch: %+v", call)
+	}
+	candidateHello := encodeReconcileHello("candidate-boot")
+	requireBusyClose := func(stage string) {
+		t.Helper()
+		peer := dialReconcilePeer(t, h, candidate, candidateHello)
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		if _, _, err := peer.conn.Read(ctx); websocket.CloseStatus(err) != websocket.StatusPolicyViolation {
+			t.Errorf("%s: candidate hello got %v, want policy-violation close before hello_ok", stage, err)
+		}
+		after, err := h.g.getDevice(device)
+		if err != nil || *after != *before {
+			t.Fatalf("%s: busy hello changed device: before=%+v after=%+v err=%v", stage, before, after, err)
+		}
+		if _, err := h.g.lookupToken(oldToken); err != nil {
+			t.Fatalf("%s: old token was revoked: %v", stage, err)
+		}
+		if state, err := h.g.pairingState(pairingID); err != nil || state != pairingApproved {
+			t.Fatalf("%s: pairing state=%q err=%v, want approved", stage, state, err)
+		}
+	}
+	requireBusyClose("active lease")
+	l, err := h.g.getLease(leaseID)
+	if err != nil || l.ReleasedAt != nil || l.ReclaimPendingAt != nil || l.ReclaimReason != "" {
+		t.Fatalf("busy hello changed active lease: %+v err=%v", l, err)
+	}
+	assertOccupancy(t, h.g.db, leaseID, "echo", true, true)
+	callStatusIs(t, h, agent, callID, proto.CallRunning)
+	old.send(t, proto.WSMessage{Type: proto.WSCallResult, DispatchID: call.DispatchID, Status: proto.CallSucceeded, Result: json.RawMessage(`{"ok":true}`)})
+	if ack := old.readFrame(t, "call result ack"); ack.Type != proto.WSCallResultAck || ack.DispatchID != call.DispatchID {
+		t.Fatalf("unexpected call result ack: %+v", ack)
+	}
+	callStatusIs(t, h, agent, callID, proto.CallSucceeded)
+
+	h.do(t, agent, http.MethodPost, "/v1/leases/release", map[string]string{"lease_id": handle}, http.StatusOK)
+	if release := old.readFrame(t, "lease release"); release.Type != proto.WSLeaseUpdate || release.Op != "release" || release.Lease == nil || release.Lease.ID != leaseID {
+		t.Fatalf("unexpected lease release: %+v", release)
+	}
+	reclaim := old.readFrame(t, "lease reclaim")
+	if reclaim.Type != proto.WSReclaim || reclaim.LeaseID != leaseID || reclaim.ReclaimID == "" || reclaim.Reason != proto.ReclaimRelease {
+		t.Fatalf("unexpected reclaim: %+v", reclaim)
+	}
+	assertOccupancy(t, h.g.db, leaseID, "echo", false, true)
+	requireBusyClose("pending reclaim")
+	old.send(t, proto.WSMessage{
+		Type: proto.WSReclaimResult, Device: device, LeaseID: leaseID, Op: reclaim.Reason,
+		ReclaimID: reclaim.ReclaimID, BootID: "old-boot", Status: proto.ReclaimOK,
+	})
+	// The gateway persists this wire result asynchronously; wait for the actual completion.
+	waitFor(t, "release reclaim committed", func() bool {
+		l, err := h.g.getLease(leaseID)
+		return err == nil && l.ReleasedAt != nil && l.ReclaimPendingAt == nil
+	})
+	assertOccupancy(t, h.g.db, leaseID, "echo", false, false)
+	peer := dialReconcilePeer(t, h, candidate, candidateHello)
+	if reply := peer.readFrame(t, "unblocked candidate hello"); reply.Type != "hello_ok" {
+		t.Fatalf("candidate reply=%+v after reclaim", reply)
+	}
+	after, err := h.g.getDevice(device)
+	if err != nil || after.NodeTokenID == before.NodeTokenID || after.BootID != "candidate-boot" {
+		t.Fatalf("successful hello did not take over: device=%+v err=%v", after, err)
+	}
+	if _, err := h.g.lookupToken(oldToken); !proto.Is(err, proto.UNAUTHORIZED) {
+		t.Fatalf("old token lookup=%v after takeover, want unauthorized", err)
+	}
+}
+
+func TestWSDeviceStatusInFlightCannotCrossReplacementHello(t *testing.T) {
+	clock := &pausingDeviceStatusClock{stepClock: newStepClock(), entered: make(chan struct{}), resume: make(chan struct{})}
+	h := startGatewayClock(t, clock)
+	const device, boot = "mac1", "same-boot"
+	oldToken := h.addDevice(t, device)
+	agent := h.createAgent(t, device+":echo")
+	_, candidate := collectReplacementForHello(t, h, agent, device)
+
+	// Observe the old handler actually finishing, not merely a close frame from the new handler.
+	exited := make(chan struct{}, 2)
+	handler := h.g.Handler()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer func() { exited <- struct{}{} }()
+		handler.ServeHTTP(w, r)
+	}))
+	t.Cleanup(server.Close)
+	ws := &harness{url: server.URL}
+	old := dialReconcilePeer(t, ws, oldToken, encodeReconcileHello(boot))
+	if reply := old.readFrame(t, "old hello"); reply.Type != "hello_ok" {
+		t.Fatalf("old hello reply=%+v", reply)
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	resume := sync.OnceFunc(func() { close(clock.resume) })
+	defer resume()
+	clock.pause.Store(true)
+	// The permission_missing / desktop_only wire fields are recorded in node/desktop_permission_health_test.go.
+	late := []byte(`{"type":"device_status","status":"permission_missing","desktop_only":true,"boot_id":"same-boot","resource_readiness":[{"resource":"echo","ready":false,"seq":9,"reason":"old session"}]}`)
+	if err := old.conn.Write(ctx, websocket.MessageText, late); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-clock.entered:
+	case <-ctx.Done():
+		t.Fatal("old status frame did not reach the pre-write pause")
+	}
+	clock.Add(time.Second)
+	current := dialReconcilePeer(t, ws, candidate, encodeReconcileHello(boot))
+	if reply := current.readFrame(t, "replacement hello while old status is paused"); reply.Type != "hello_ok" {
+		t.Fatalf("replacement hello reply=%+v", reply)
+	}
+	before, err := h.g.getDevice(device)
+	if err != nil || before.Status != proto.DeviceOnline {
+		t.Fatalf("replacement device=%+v err=%v, want online", before, err)
+	}
+	resume()
+	if _, _, err := old.conn.Read(ctx); websocket.CloseStatus(err) != websocket.StatusGoingAway {
+		t.Fatalf("old connection close=%v, want going away", err)
+	}
+	waitExit := func() {
+		t.Helper()
+		select {
+		case <-exited:
+		case <-ctx.Done():
+			t.Fatal("WebSocket handler did not finish")
+		}
+	}
+	waitExit()
+
+	after, err := h.g.getDevice(device)
+	if err != nil || *after != *before {
+		t.Errorf("stale status changed device: before=%+v after=%+v err=%v", before, after, err)
+	}
+	h.g.mu.Lock()
+	desktopOnly := h.g.desktopOnly[device]
+	h.g.mu.Unlock()
+	if desktopOnly {
+		t.Error("stale status overwrote the replacement's desktopOnly=false")
+	}
+	// Same-boot takeover: the boot-ID check alone cannot reject the old frame's readiness.
+	if state, _, _ := readResourceRow(t, h, device, "echo"); state != lease.StateAvailable {
+		t.Errorf("stale readiness changed echo to %s", state)
+	}
+	if err := current.conn.CloseNow(); err != nil {
+		t.Fatal(err)
+	}
+	waitExit()
+}
+
+type pausingDeviceStatusClock struct {
+	*stepClock
+	pause   atomic.Bool
+	entered chan struct{}
+	resume  chan struct{}
+}
+
+func (c *pausingDeviceStatusClock) Now() time.Time {
+	now := c.stepClock.Now()
+	if c.pause.Swap(false) {
+		close(c.entered)
+		<-c.resume
+	}
+	return now
+}
+
+func collectReplacementForHello(t *testing.T, h *harness, agent, device string) (id, token string) {
+	t.Helper()
+	grant, err := h.g.lookupToken(agent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, secret, _, err := h.g.createPairingWithReplace(grant.tokenID, 600, device)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const session = "replace-session"
+	if err := h.g.redeemPairing(id, secret, session, device, "linux", []string{"echo"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.g.approvePairing(id, nil); err != nil {
+		t.Fatal(err)
+	}
+	raw := pairPOSTStatus(t, h, "/v1/pair/collect", map[string]string{"pairing_id": id, "session_key": session}, http.StatusOK)
+	var issued struct {
+		Device    string `json:"device"`
+		NodeToken string `json:"node_token"`
+		State     string `json:"state"`
+	}
+	if err := json.Unmarshal(raw, &issued); err != nil || issued.State != pairingApproved || issued.Device != device || issued.NodeToken == "" {
+		t.Fatalf("invalid collect response: state=%s device=%s decode=%v", issued.State, issued.Device, err)
+	}
+	return id, issued.NodeToken
 }
 
 func TestFailedHelloDoesNotConsumeApprovedPairing(t *testing.T) {
