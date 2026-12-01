@@ -512,9 +512,9 @@ func TestEvidenceFileRefsCollectArrayReferences(t *testing.T) {
 
 func TestNodeArtifactRoundTrip(t *testing.T) {
 	h := fileFixture(t)
+	seedUploadCall(t, h.harness, h.leaseID, "echo", "c_art", "d_art")
 	q := url.Values{}
-	q.Set("lease", leaseRawID(h.lease))
-	q.Set("resource", "echo")
+	q.Set("dispatch_id", "d_art")
 	q.Set("name", "out.png")
 	_, raw := h.doRaw(t, h.node, "POST", "/v1/node/files?"+q.Encode(), []byte("artifact-bytes"), http.StatusOK)
 	var pr proto.FilePutResponse
@@ -530,11 +530,10 @@ func TestNodeArtifactRoundTrip(t *testing.T) {
 	_, _ = h.doRaw(t, h.user2Token(t), "GET", "/v1/files/"+pr.FileID+"?lease="+url.QueryEscape(h.lease), nil, http.StatusUnauthorized)
 	// 跨设备节点回传被拒
 	node2 := h.addDevice(t, "mac2")
-	_, _ = h.doRaw(t, node2, "POST", "/v1/node/files?"+q.Encode(), []byte("x"), http.StatusUnauthorized)
+	_, _ = h.doRaw(t, node2, "POST", "/v1/node/files?"+q.Encode(), []byte("x"), http.StatusNotFound)
 	// 非法产物名被拒
 	bad := url.Values{}
-	bad.Set("lease", h.lease)
-	bad.Set("resource", "echo")
+	bad.Set("dispatch_id", "d_art")
 	bad.Set("name", "../escape")
 	_, br := h.doRaw(t, h.node, "POST", "/v1/node/files?"+bad.Encode(), []byte("x"), http.StatusBadRequest)
 	if !bytes.Contains(br, []byte(proto.INVALID_FILE_NAME)) {
@@ -577,7 +576,7 @@ func TestLargeResultRoundTrip(t *testing.T) {
 	}
 	fingerprint := callFingerprint(h.g.auditSecretKey(), h.leaseID, "echo", "echo", []byte(`{}`))
 	if err := h.g.insertCall(callRow{
-		TokenID: tid, CallID: "c_big", ParamsHash: fingerprint,
+		TokenID: tid, CallID: "c_big", DispatchID: "d_big", ParamsHash: fingerprint,
 		LeaseID: h.leaseID, Device: "mac1", Resource: "echo", Tool: "echo",
 		Params: `{}`, Status: proto.CallRunning,
 	}); err != nil {
@@ -586,7 +585,7 @@ func TestLargeResultRoundTrip(t *testing.T) {
 	// 结果本体是合法 JSON：超限结果落文件存储，读取时展开
 	big := append([]byte(`{"data":"`), append(bytes.Repeat([]byte("R"), 128<<10), []byte(`"}`)...)...)
 	q := url.Values{}
-	q.Set("call_id", "c_big")
+	q.Set("dispatch_id", "d_big")
 	_, raw := h.doRaw(t, h.node, "POST", "/v1/node/results?"+q.Encode(), big, http.StatusOK)
 	var pr proto.FilePutResponse
 	if err := json.Unmarshal(raw, &pr); err != nil {
@@ -640,9 +639,9 @@ func TestCleanupExpiredFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	young := putFileOK(t, h, agent, lo.LeaseID, "young.txt", []byte("keep"))
+	seedUploadCall(t, h, leaseRawID(lo.LeaseID), "echo", "c_art", "d_art")
 	nq := url.Values{}
-	nq.Set("lease", leaseRawID(lo.LeaseID))
-	nq.Set("resource", "echo")
+	nq.Set("dispatch_id", "d_art")
 	nq.Set("name", "art.bin")
 	_, araw := h.doRaw(t, nodeTok, "POST", "/v1/node/files?"+nq.Encode(), []byte("artifact"), http.StatusOK)
 	var apr proto.FilePutResponse

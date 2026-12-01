@@ -282,8 +282,7 @@ func (n *Node) uploadArtifact(env *callEnv, path string) (string, error) {
 		return "", proto.NewError(proto.INVALID_FILE_NAME, "artifact name invalid: "+name)
 	}
 	q := url.Values{}
-	q.Set("lease", env.LeaseID)
-	q.Set("resource", env.Resource)
+	q.Set("dispatch_id", env.DispatchID)
 	q.Set("name", name)
 	ctx, cancel := context.WithTimeout(env.callCtx(), n.fetchTimeout)
 	defer cancel()
@@ -318,8 +317,7 @@ func (n *Node) uploadArtifact(env *callEnv, path string) (string, error) {
 // 不占 WebSocket），返回 {"result_file":"<id>"} 引用。
 func (n *Node) uploadLargeResult(env *callEnv, result []byte) (json.RawMessage, error) {
 	q := url.Values{}
-	q.Set("call_id", env.CallID)
-	q.Set("resource", env.Resource)
+	q.Set("dispatch_id", env.DispatchID)
 	ctx, cancel := context.WithTimeout(context.Background(), n.fetchTimeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, n.gatewayAPI("/v1/node/results?"+q.Encode()), bytes.NewReader(result))

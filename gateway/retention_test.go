@@ -28,9 +28,8 @@ func TestRetentionSweepViaSweeper(t *testing.T) {
 
 	leaseA := acquireEcho(t, h, agent)
 	temp := putFileOK(t, h, agent, leaseA, "temp.txt", []byte("temp-bytes"))
-	nq := leaseQuery(leaseRawID(leaseA), "art.bin")
-	nq.Set("resource", "echo")
-	_, araw := h.doRaw(t, nodeTok, "POST", "/v1/node/files?"+nq.Encode(), []byte("artifact"), http.StatusOK)
+	seedUploadCall(t, h, leaseRawID(leaseA), "echo", "c_art", "d_art")
+	_, araw := h.doRaw(t, nodeTok, "POST", "/v1/node/files?dispatch_id=d_art&name=art.bin", []byte("artifact"), http.StatusOK)
 	var art proto.FilePutResponse
 	if err := json.Unmarshal(araw, &art); err != nil {
 		t.Fatal(err)

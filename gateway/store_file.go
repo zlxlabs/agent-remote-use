@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/zlxlabs/agent-remote-use/proto"
@@ -14,7 +15,7 @@ import (
 
 // fileRow 是 files 表的一行，也是文件存储的元数据。
 // kind: input（Agent 上传）、output（节点回传的租约产物）、result（超限调用结果）。
-// CallID 只在 kind=result 时非空：节点经 /v1/node/results?call_id= 上传时写入，
+// CallID 只在 kind=result 时非空：节点上传时由 dispatch ID 查得，
 // 是「文件就是节点为本次调用上传的结果文件」的绑定证据。
 type fileRow struct {
 	ID         string
@@ -34,12 +35,14 @@ type fileRow struct {
 
 func (g *Gateway) filesDir() string { return filepath.Join(g.dir, "files") }
 
+const fileInsert = `INSERT INTO files(id, user_id, name, sha256, size, executable, device, resource, lease_id, call_id, kind, created_at, expire_at)`
+
+func (f fileRow) insertArgs() []any {
+	return []any{f.ID, f.UserID, f.Name, f.SHA256, f.Size, boolInt(f.Executable), f.Device, f.Resource, f.LeaseID, f.CallID, f.Kind, f.CreatedAt, f.ExpireAt}
+}
+
 func (g *Gateway) insertFile(f fileRow) error {
-	_, err := g.db.Exec(
-		`INSERT INTO files(id, user_id, name, sha256, size, executable, device, resource, lease_id, call_id, kind, created_at, expire_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		f.ID, f.UserID, f.Name, f.SHA256, f.Size, boolInt(f.Executable), f.Device, f.Resource, f.LeaseID, f.CallID, f.Kind, f.CreatedAt, f.ExpireAt,
-	)
+	_, err := g.db.Exec(fileInsert+` VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, f.insertArgs()...)
 	return err
 }
 
@@ -175,22 +178,67 @@ func (g *Gateway) tokenUser(tokenID string) (string, error) {
 	return u, err
 }
 
-// getCallByDevice 按调用 ID 与设备唯一定位调用行：产物/结果回传只有节点令牌，
-// 不知道调用者的 token_id，用节点设备收窄。
-func (g *Gateway) getCallByDevice(callID, device string) (*callRow, error) {
-	row := g.db.QueryRow(
-		`SELECT token_id, call_id, params_hash, lease_id, device, resource, tool, params, status, result, error, created_at
-		 FROM calls WHERE call_id = ? AND device = ? ORDER BY created_at DESC LIMIT 1`,
-		callID, device,
-	)
-	var c callRow
-	if err := row.Scan(&c.TokenID, &c.CallID, &c.ParamsHash, &c.LeaseID, &c.Device, &c.Resource, &c.Tool, &c.Params, &c.Status, &c.Result, &c.Err, &c.CreatedAt); err != nil {
-		if err == sql.ErrNoRows {
-			return nil, proto.NewError(proto.NOT_FOUND, "call not found")
-		}
-		return nil, err
+// nodeUploadCall 按网关生成的 dispatch ID 定位节点所属的调用，不按持有者
+// 可重用的 call_id 猜测。调用方持 g.mu。
+func (g *Gateway) nodeUploadCall(dispatchID, device string) (*callRow, error) {
+	if dispatchID == "" {
+		return nil, proto.NewError(proto.BAD_REQUEST, "dispatch_id required")
 	}
-	return &c, nil
+	var c callRow
+	c.Device, c.DispatchID = device, dispatchID
+	err := g.db.QueryRow(`SELECT token_id, call_id, lease_id, resource, status
+		FROM calls WHERE dispatch_id = ? AND device = ?`, dispatchID, device).
+		Scan(&c.TokenID, &c.CallID, &c.LeaseID, &c.Resource, &c.Status)
+	if err == sql.ErrNoRows {
+		return nil, proto.NewError(proto.NOT_FOUND, "call not found on node")
+	}
+	return &c, err
+}
+
+// checkUploadOccupancyLocked 复用授予/排队使用的 B1 占用来源。这里必须
+// 匹配调用原租约：资源被别的租约重新占用也不能继续上传。
+func (g *Gateway) checkUploadOccupancyLocked(c *callRow) error {
+	holdings, err := g.loadHoldings()
+	if err != nil {
+		return err
+	}
+	for _, h := range holdings {
+		if h.LeaseID == c.LeaseID && h.Device == c.Device && slices.Contains(h.Resources, c.Resource) {
+			return nil
+		}
+	}
+	return proto.NewError(proto.LEASE_EXPIRED, "call lease no longer occupies this resource")
+}
+
+// insertCallUploadLocked 在占用复核同锁内插入。调用取消和 WS 结果可不经
+// g.mu 落库，故把调用状态复核与 INSERT 放在同一条 SQLite 语句内。
+func (g *Gateway) insertCallUploadLocked(f fileRow, c *callRow) error {
+	if err := g.checkUploadOccupancyLocked(c); err != nil {
+		return err
+	}
+	l, err := g.getLease(c.LeaseID)
+	if err != nil {
+		return err
+	}
+	end := l.ExpiresAt
+	if l.ReleasedAt != nil {
+		end = *l.ReleasedAt
+	}
+	f.ExpireAt = end.Unix() + int64(proto.ArtifactRetention/time.Second)
+	res, err := g.db.Exec(fileInsert+` SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+		WHERE EXISTS (SELECT 1 FROM calls WHERE token_id = ? AND call_id = ? AND status IN (?, ?))`,
+		append(f.insertArgs(), c.TokenID, c.CallID, proto.CallRunning, proto.CallUnknown)...)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return proto.NewError(proto.LEASE_EXPIRED, "upload call is no longer in flight")
+	}
+	return nil
 }
 
 // writeFileContent 把上传内容流式写入文件存储并计算 SHA-256。
