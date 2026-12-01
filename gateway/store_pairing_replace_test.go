@@ -90,6 +90,9 @@ func TestPairingReplacementApprovalPreconditions(t *testing.T) {
 			name: "pending reclaim lease",
 			want: "replace device has active or pending-reclaim lease",
 			setupBlock: func(t *testing.T, h *harness, device, agentID string) {
+				if err := h.g.grantExactResources(agentID, []resourceGrant{{device: device, resource: "echo"}}); err != nil {
+					t.Fatal(err)
+				}
 				now := h.g.clock.Now().UTC()
 				l := lease.Acquire(now, "replace-lease", device, agentID, []string{"echo"}, time.Minute)
 				if err := h.g.insertLease(l); err != nil {

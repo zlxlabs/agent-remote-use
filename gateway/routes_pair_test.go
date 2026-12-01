@@ -401,7 +401,7 @@ func TestPairingReplacementLostCollectResponseKeepsOldCredentialUntilHello(t *te
 	res, err := node.Join(node.JoinOptions{
 		Addrs: []string{relay.URL}, Pin: pin, PairingID: id, Secret: secret, SessionKey: session,
 		DeviceName: device, Platform: "linux", Offered: []string{"echo"}, DataDir: t.TempDir(),
-		EnvPathSet: true, NoService: true, Out: io.Discard,
+		EnvPath: t.TempDir(), EnvPathSet: true, NoService: true, Out: io.Discard,
 	})
 	if res != nil || !errors.Is(err, io.EOF) || collects.Load() != 1 {
 		t.Fatalf("join must fail on the first lost collect response without retry: collects=%d err=%v", collects.Load(), err)
