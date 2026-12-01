@@ -181,15 +181,32 @@ risk-tier: internal。基线 `da1efb7`（origin/main）。上一份分诊 `docs/
 | W-node | 节点流水线 + exec/fs | grok-pi（codex-pi-sol 拒后改派） | **P1×2**：#446、#447（主脑在主干 `0dd7467` 核对代码仍在）；P2×1 → #449 |
 | W-adapters | 桌面/浏览器适配器与客户端 | kimi-pi（codex-pi-sol 拒后改派） | 无 P1；P2×2、P3×4 → #449 |
 
-### 第 6 批实现卡
+### 第 6 批实现卡与第二轮深审（2026-12-01 ～ 2026-12-02）
 
-| 卡 | 覆盖 | 依赖 / 说明 |
-|---|---|---|
-| X-443 | #443（V1 终审 P2：ego 残留墙钟、组长 ESRCH 防回退测试） | V1 合并后；codex 池满走 `--class big`（minimax-pi） |
-| U2-411 | PR #438 grok 终审 P2：节点回收对共享 fs 按租约占位 | 以 #438 head 为底；`--class big`（cursor-pi） |
-| Y-446 | #446 P1 exec 后台子进程孤儿 | 无 |
-| Y-447 | #447 P1 fs push 取消后已写入 | 无 |
-| Y-445 | #445（V3 终审 P2：无探活假就绪、旧行解除入口、hello 原子性） | V3 合并后；E2 也改 `gateway/ws.go` |
+| 卡 | 覆盖 | 最终 PR / 合并提交 | 结论 |
+|---|---|---|---|
+| X-443 | #443（V1 终审 P2：ego 残留墙钟、组长 ESRCH 防回退测试） | PR #448 → `494b4eca` | 已合并关单 |
+| U-411 / U2-411 | #411 #381（伴随 fs 共享、0407 迁移、证据 `ended_normally`） | PR #438 → `83139ff6` | 已合并关单 |
+| Y-445 | #445（V3 终审 P2：无探活假就绪、旧行解除入口、hello 原子性） | PR #452 → `82bbde5d` | 已合并关单 |
+| Y-447 | #447（P1 fs push 取消后已写入） | PR #451 → `b89f0da4` | 已合并关单 |
+| Z-453 | #453（exec 回收清理失败测试 flaky） | PR #454 → `12676c03` | 已合并关单 |
+| Y-446 / Y-446-clean | #446（P1 Linux exec 后台子进程孤儿） | PR #463（接续 PR #450）→ `a6cbe225` | 已合并关单 |
+| Y-455 | #455（P1 fs 读动作拒绝节点 DataDir） | PR #456 → `5531c446` | 已合并关单 |
+| Y-457 / Y-457b | #457（P1 部分归还在途隔离自愈无条件 `LeaseEnded=true`） | PR #460 → `726876e6` | 已合并关单 |
+| Y-458 | #458（P1 协议版本不匹配 hello 改写设备 `boot_id`） | PR #459 → `e90192dc` | 已合并关单 |
+| Y-461 | #461（P1 `aru leave` 将 `*url.Error` 包装的 `GATEWAY_PIN_MISMATCH` 误判为不可达） | PR #462 → `4f1093ed` | 已合并关单 |
+| E2 / E2-clean / E2-fix1 | #341 #374 #360（替换配对两阶段交接、0408 迁移，收口 #348 #344） | PR #464（接续 PR #433）→ `66d9b1b3` | 已合并关单 |
+
+#### 第二轮只读深审（主干 `b89f0da`，6 张按模块切）
+
+| 卡 | 范围 | 执行器 | 结论 |
+|---|---|---|---|
+| D-gw-lease | 网关租约/回收/占用/队列 | grok-pi | 无 P1；P2×4、P3×2 → #449 |
+| D-exec-fs | exec 与 fs 适配器 | grok-pi | **P1×1**：#455（已由 PR #456 合并关单） |
+| D-gw-call | 网关调用/文件/审计/证据 | kimi-pi | 无新 P1/P2；P3×4 → #449 |
+| D-node-core | 节点流水线与回收引擎 | grok-pi | **P1×1**：#457（已由 PR #460 合并关单）；P2×1 → #449 |
+| D-gw-ws | 网关 WS 握手/就绪/状态帧 | grok-pi | **P1×1**：#458（已由 PR #459 合并关单）；P2×2、P3×2 → #449 |
+| D-adapters-client | 桌面/浏览器/ego/lcu 与客户端 CLI | grok-pi（codex-pi-sol `cyber_policy` 拒后改派） | **P1×1**：#461（已由 PR #462 合并关单）；P2×1、P3×1 → #449 |
 
 ## 打回明细
 
@@ -220,6 +237,10 @@ risk-tier: internal。基线 `da1efb7`（origin/main）。上一份分诊 `docs/
 | U-411 #411 | 草稿 CI 红：`TestFSCompanionAllowsParallelBrowserLeasesAndReclaim` | **主脑判据错**：卡面要求 fs 伴随资源与普通资源一致互斥，违背设计（`lease/lease.go:159-160` 伴随资源由并行浏览器租约共享）；真缺陷是 0405 占用唯一约束对 fs 强制单持有。resume 一轮改为约束与 `lease.Conflicts` 一致 |
 | V3 #397 | 完整 gate 主审 major：回收写入不更新来源标记、新启动代重置误删 | **主审误报**：主脑一次性副本实测回收写入后 detail=reclaim_readiness、新启动代重置后行仍在（`detail = excluded.detail` + `WHERE fromReclaim`）。resume 一轮只补回归测试锁该场景并加注释，不改生产逻辑 |
 | Y-446 #446 | 主脑验收打回：调用返回前即终止同组后台进程，违反设计 `docs/designs/agent-remote-use.md:535`（后台进程活到回收）与 :118（节点不自行杀进程） | **主脑卡面失误**：目标 1 写了「例如调用返回前」选项而未核对设计。resume 一轮改为保留僵尸组长维持组身份，回收/clear 时按已核实成员终止 |
+| Y-446-merge | #450 | 2 | gate 主审（primary） | 语义：测试完整性 | `adapter/exec/lease_procs_test.go:88` 删去短命调用持久化进程身份字段断言后，未在存活进程组路径补回等价断言 | 改写新卡 Y-446-fix-test（禁 resume）补存活组 JSON 身份断言 |
+| Y-446-clean | #450→#463 | 3 | 合并预检（`pr_merge_ready.py`） | 机械：署名闸 | PR #450 两亲合并主干引入无署名 GitHub 合并提交，触发 `MERGE-RECEIPT-IDENTITY-PREMERGE` | 改写新卡 Y-446-clean（基于主干单提交逐字节重放）开 PR #463，关 #450 |
+| Y-457 | #460 | 1 | 原生 codex 终审（被 `cyber_policy` 中断前实测抓出） | 语义：并发/断连竞态 | `cleanInflightReclaim` 查易失内存表 `n.leases[leaseID]` 推断 `leaseEnded`，断连调用 `resetLeases()` 后误判 `true` 删活跃租约目录 | 改写新卡 Y-457b 改为由 `runReclaim` 权威 `!partial` 传入并补断连回归 |
+| E2-clean | #464 | 1 | 原生 codex 终审（`dlg-20261201-210823-2313ff`） | 语义：并发/状态覆写 | ① 候选 hello 接管事务前未复查 `checkReplacementDeviceBusyTx`，collect 后新借租约会被换证中断标 `restart`/调用标 `LOST`；② 旧会话 `device_status` 帧越过锁外检查后可能排在接管提交后覆写新会话状态 | 改写新卡 E2-fix1 事务内复查占用 + `applyWSDeviceStatus` 锁内会话指针守卫 |
 
 ### 终审执行器偏离记录
 
@@ -228,23 +249,31 @@ risk-tier: internal。基线 `da1efb7`（origin/main）。上一份分诊 `docs/
 - 盯守纠偏后：grok 结论只作参考；以上五张合并前补一轮原生 `--executor codex` 终审（卡面改 default 执行档 + `Verify-Command: git diff --exit-code HEAD` 约束不改仓）。
 - 2026-12-01 冲线期：V2（PR #442）、V4（PR #441）终审派原生 `--executor codex` 被 `executor_inflight_limit(30/30,pool=codex)` 挡下，改由 kimi-pi 单家终审。**这不是简报允许的降级情形**（简报只允许安全过滤拒审时降级）；盯守认可仅限只改测试的卡。改动业务代码的卡终审仍等原生 codex 名额，期间先推进别的卡。
 - 2026-12-01 冲线期：V5（PR #444，只加 packaging 测试）原生 codex 终审同样被 `executor_inflight_limit(30/30,pool=codex)` 挡下，改 kimi-pi 单家终审，理由同上（仅限只改测试的卡）。
-- 2026-12-01：U-411（PR #438）原生 codex 终审 `cyber_policy` 拒（报告 20261201-072116），按裁决改 grok-pi + kimi-pi 交叉终审（允许的降级情形）。
+- 2026-12-01：U-411（PR #438）、Y-446（PR #450）原生 codex 终审 `cyber_policy` 拒，按裁决改 grok-pi + kimi-pi 交叉终审（允许的降级情形）。
+- 2026-12-02（AGY 主脑接手段）：Y-455（PR #456，`dlg-20261201-162138-db23e8`）与 Y-457（PR #460，`dlg-20261201-165136-7abe84`）原生 codex 终审均触发 `cyber_policy` 拒审，按裁决改 grok-pi + kimi-pi 双审（其中 Y-457 原生 codex 在中断前实测抓出断连 P1 竞态，主脑已采纳并派 Y-457b 根治后交双审零 finding 通过）。Y-458（PR #459）、Y-461（PR #462）、E2-clean（PR #464 首轮与 E2-fix1 复审）均由原生 `--executor codex` 独立完成终审。
 
-## 待用户批准
+## 待用户决定（含原「待用户批准」）
 
-（用户离线期间攒批；PR 保持全绿不合并，用户回来一次性确认）
+（2026-12-02 凌晨用户睡眠期间按盯守规则不执行生产部署与实机操作，全部 PR 已合并进主干，以下两项待用户醒来拍板后执行）
 
-| 事项 | PR | head SHA | 一句话风险 |
+| 事项 | 关联 PR / 主干 SHA | 证据与风险 | 推荐选项 |
 |---|---|---|---|
-| #410 第 2 条需 Windows 真机验证（`NtCreateFile` + `..` 父目录打开语义） | — | — | 只有交叉编译；未经用户同意不在用户设备上运行 |
-| 网关部署时机（先备份网关数据库；主干已含迁移 0405、0406，U-411 将加 0407） | — | — | 迁移不可逆，部署前须备份 |
+| **生产部署与发版（protocol 4 → 5 + 迁移 0405–0408）** | 主干 `66d9b1b3f2cc788eb62ed6e06504a2c0e761a88c`（含本批全部缺陷修复 PR #432–#464） | 本机实测现网 `aru version` = `0.1.0-rc.30 protocol 4`。主干含协议升版（WS v5，版本不等节点退出）及 4 项不可逆 SQLite 迁移（`0405_lease_occupancy`、`0406_reclaim_heal_boot`、`0407_lease_end_reason`、`0408_pairing_replace_activation`），须网关与全部节点（含 dev02 控制端）同批切换。 | **推荐（由用户确认窗口后执行）**：① 先读 `deploy-ops` 检查清单并备份网关 SQLite DB；② 打新 `v0.1.0-rc.31` tag 触发 release 构建；③ 升级网关并核验 0408 迁移；④ 同批升级各真实设备节点与 dev02 控制端，逐台 `aru version` / `aru status` 回读验证。 |
+| **#410 第 2 条 Windows 真机验证** | #410（`adapter/fs/fs_parent_windows.go`） | `NtCreateFile` + `..` 父目录打开语义目前仅有 `GOOS=windows` 交叉编译，缺少 Windows 交互会话实机验证（公司机器屏幕/页面内容不回显）。 | **推荐**：随上述同批 Windows 节点升级后，在 Windows 交互会话跑一次 `fs.push` 相对父目录用例，只输出状态与退出码；通过即附证据关闭 #410。 |
 
 ### 用户裁决记录
 
-- 2026-12-01（用户原话「给你授权，自行去验证和部署都没问题。」）：真机验证（含 #410-2 Windows）与网关/节点部署授权主脑自行执行；部署前仍先备份网关数据库，公司机器屏幕与页面内容不回显。
+- 2026-12-01（用户原话「给你授权，自行去验证和部署都没问题。」）：真机验证（含 #410-2 Windows）与网关/节点部署授权主脑自行执行；部署前仍先备份网关数据库，公司机器屏幕与页面内容不回显。（注：2026-12-02 凌晨因跨 protocol 4→5 全网同批切换且用户睡眠中，经盯守提醒改为写入「待用户决定」清单待白天窗口执行。）
 
 - 2026-12-01（经盯守转达，用户原话「按你建议吧」）：B1 #399 批准合并（交叉终审 grok+kimi 通过、完整 gate 含主审全绿）。合并后**不部署网关**；网关升级前须先备份网关数据库，部署时机另问用户。已合并：#399 → d4a3ba66ac43c529a3d7a644609dbfdab91944d3（已从待批表移除）。合并前主脑在临时树对「B1 + 最新主干 5fb6d5d」跑 make lint && make test 复核语义冲突，全绿。
 
 ## 流程摩擦记录
 
-（收尾时写）
+1. **OpenAI `cyber_policy` 安全过滤大面积拒审（最高耗时摩擦）**：codex / codex-pi-sol 对涉及进程回收、令牌权限、fs 数据目录越权、只读深审「找缺陷」类任务大面积触发 `cyber_policy` 拒审（两轮深审与 #438/#450/#456/#460 终审均中招），每次白耗 3–8 分钟等待后再改派 grok-pi + kimi-pi 双审。上游已有 open lesson issue `agent-config#8206` 跟踪。
+2. **两亲合并主干引入无署名提交触发 `pr_merge_ready.py` 拦截**：PR #450（`Y-446-merge`）采用 `git merge --no-ff` 追平主干后，GitHub PR commits 列表把主干的 GitHub Web 合并提交（无 `Dispatch-Id`/`Agent-Session` trailer）一并算入 PR 历史，不仅使 PR 体积预检膨胀到 5001 行，还被 `MERGE-RECEIPT-IDENTITY-PREMERGE` 拦下；改用基于最新主干的干净单提交重放（PR #463、PR #464）彻底解决。建议后续遇冲突或长尾分支统一基于最新主干重放单提交而非反向合并旧主干。
+3. **跨工具主脑交接（Claude Code → AGY）与 `delegate collect` 会话归属校验**：AGY 主脑接手上一会话已封账的 8 张派发时，`delegate collect` 校验 `owner_session` 拒绝跨会话回收（仅能收集本会话新派发的卡），属可预期但需在交接指引中明示。
+4. **宿主 `/tmp` 不传播进 Docker 与宿主 inotify 配额耗尽**：多个执行器与审查器在 `/tmp` 下建一次性副本挂载进 Docker 均读到空目录，挪到 `$HOME` 下解决；`node` 包 `TestReclaimAllExecProcessGroupsAfterRestart` 多次因宿主 inotify 实例上限报 `too many open files`（对照 base 同败确认非回归）。
+5. **两家顾问改变的关键决策**：
+   - **CC fable5**：① 将 R1 根治从「加 draining 补丁」推进到底层数据模型（`released_at` 仅由唯一出口写，唯一索引继续充当物理互斥）并补齐 `handleResourceLost` 漏写端；② 提出 C2 协议 v5 + 唯一调用状态迁移函数；③ 给出 E2 复用已有 `markPairingConsumed` 消费点的两阶段替换方案；④ 建议 R5 授权下沉到写端同事务校验、并把 #324 与证据查询拆卡减少 `store.go` 争用。
+   - **Codex astra**：① 将 R2 拆为无协议变更的 C1（outbox）与协议 v5 的 C2（对账），删去「网关重启时 RUNNING 一刀切降级」；② 补充 E2 替换配对与显式吊销的权限边界约束；③ 推动 G 卡证据解包改为整包临时目录校验后原子替换、F-lcu 超时保持 busy 须确认迟到回复释放者；④ 将 #326 留在高优先。
+   - **本轮原生 codex 终审的价值**：虽然安全类卡受 `cyber_policy` 影响，但原生 codex 在 E1、F-lcu、G、Y-457（断连 `resetLeases` 误删目录）、E2-clean（接管前漏查 busy + 旧会话状态帧覆写）连续抓出其他审查器漏掉的真实 P1，证明高风险逻辑卡坚持原生 codex 终审极具价值。
