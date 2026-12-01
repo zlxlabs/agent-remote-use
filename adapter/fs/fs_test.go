@@ -2,6 +2,7 @@ package fs
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -371,11 +372,16 @@ func TestFSPushFailRemovesTargetWhenStreamingFails(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer targetBound.Close()
-	if _, err := pushExclusive(source, info, targetBound); err == nil {
+	if _, err := stagePush(context.Background(), source, info, targetBound, func() error { return nil }, func(tmpName string) error {
+		return publishExclusive(targetBound, tmpName)
+	}); err == nil {
 		t.Fatal("closed source unexpectedly streamed")
 	}
 	if _, err := os.Stat(target); !os.IsNotExist(err) {
 		t.Fatalf("partial exclusive target remains after stream failure: %v", err)
+	}
+	if entries, err := os.ReadDir(filepath.Dir(target)); err != nil || len(entries) != 0 {
+		t.Fatalf("failed stream left temporary files: entries=%v err=%v", entries, err)
 	}
 }
 
