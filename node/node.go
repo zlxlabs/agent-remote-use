@@ -266,6 +266,7 @@ func (n *Node) session(ctx context.Context) error {
 		if reply.ProtocolVersion != n.version {
 			return proto.NewError(proto.VERSION_MISMATCH, "gateway hello_ok protocol version differs from node")
 		}
+		n.trackPendingReadiness(reply.ResourceReadiness)
 		n.permissionGuideRequestOnce.Do(func() { n.permissionGuideStartRequest(ctx) })
 		n.resetLeases()
 		write := func(msg proto.WSMessage) error {
