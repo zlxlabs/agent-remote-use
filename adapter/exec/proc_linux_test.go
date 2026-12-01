@@ -66,7 +66,7 @@ func TestPidfdGroupSignalsOnlyOwnedMembers(t *testing.T) {
 	_ = old.Wait()
 	leader, leaderFD := start(0)
 	_, memberFD := start(leader.Process.Pid)
-	_, unrelatedFD := start(0)
+	unrelated, unrelatedFD := start(0)
 	if live(staleFD) || !live(leaderFD) || !live(memberFD) || !live(unrelatedFD) {
 		t.Fatal("invalid process fixture")
 	}
@@ -80,6 +80,49 @@ func TestPidfdGroupSignalsOnlyOwnedMembers(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "without leader") || !live(leaderFD) || !live(memberFD) {
 		t.Fatalf("unverified replacement group was not rejected intact: %v", err)
 	}
+	for _, tc := range []struct {
+		name      string
+		afterOpen bool
+		err       error
+	}{
+		{name: "stat entry disappears", err: unix.ESRCH},
+		{name: "opened entry disappears", afterOpen: true, err: unix.ESRCH},
+		{name: "inspection denied", err: unix.EACCES},
+		{name: "recheck denied", afterOpen: true, err: unix.EACCES},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reads := 0
+			pgid := leader.Process.Pid
+			fds, err := snapshotGroup(ctx, pgid, func(pid int) (procStat, error) {
+				if pid != unrelated.Process.Pid {
+					return readProcStat(pid)
+				}
+				reads++
+				if tc.afterOpen && reads == 1 {
+					// Make the first observation select this entry for a pidfd
+					// open, then simulate disappearance/failure at recheck.
+					return procStat{group: pgid}, nil
+				}
+				return procStat{}, &os.PathError{Op: "read", Path: "/proc/stat-fixture", Err: tc.err}
+			})
+			defer func() {
+				for _, fd := range fds {
+					_ = unix.Close(fd)
+				}
+			}()
+			if reads == 0 || (tc.afterOpen && reads != 2) {
+				t.Fatalf("stat fault was not reached: reads=%d", reads)
+			}
+			if tc.err == unix.ESRCH {
+				if err != nil || len(fds) != 1 {
+					t.Fatalf("snapshot after vanished entry: got %d members, err=%v; want just the live member", len(fds), err)
+				}
+			} else if !errors.Is(err, tc.err) {
+				t.Fatalf("snapshot error = %v, want real inspection failure %v", err, tc.err)
+			}
+		})
+	}
+
 	boot, err := processBootID()
 	must(t, err)
 	must(t, TerminateRecordedProcessGroup(ctx, leader.Process.Pid, identity.start, boot))
