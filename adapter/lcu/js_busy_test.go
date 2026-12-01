@@ -47,11 +47,20 @@ func helperJSGate(addr string, input *json.Decoder) bool {
 		_, _ = io.ReadFull(conn, action[:])
 		os.Exit(0)
 	}
-	if action[0] != 'c' || os.Stdout.Close() != nil {
+	switch action[0] {
+	case 'c':
+		if os.Stdout.Close() != nil {
+			os.Exit(109)
+		}
+	case 'm':
+		if _, err := io.WriteString(os.Stdout, "}\n"); err != nil {
+			os.Exit(109)
+		}
+	default:
 		os.Exit(109)
 	}
-	// Tell the test that stdout is gone, but stay alive until the gate closes.
-	if _, err := conn.Write([]byte{'c'}); err != nil {
+	// Acknowledge the action, but stay alive until the gate closes.
+	if _, err := conn.Write(action[:]); err != nil {
 		os.Exit(110)
 	}
 	_, _ = io.ReadFull(conn, action[:])
@@ -121,6 +130,9 @@ func TestJSWorkerExitAtReplyBoundary(t *testing.T) {
 						if !proto.Is(err, proto.TOOL_UNAVAILABLE) {
 							t.Fatalf("iteration %d: JS error=%v want TOOL_UNAVAILABLE", i, err)
 						}
+						if !tc.exitReady && !strings.Contains(err.Error(), "channel closed during js: EOF") {
+							t.Fatalf("JS error=%v want channel EOF, not worker exit", err)
+						}
 					} else if err != nil || !strings.Contains(string(result), `"text":"ok"`) {
 						t.Fatalf("iteration %d: JS result=%s error=%v want recorded reply", i, result, err)
 					}
@@ -133,6 +145,63 @@ func TestJSWorkerExitAtReplyBoundary(t *testing.T) {
 type jsRequestWriter func([]byte) (int, error)
 
 func (w jsRequestWriter) Write(p []byte) (int, error) { return w(p) }
+
+func TestJSMalformedReplyWhileWorkerIsAlive(t *testing.T) {
+	listener, err := net.ListenTCP("tcp", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	a, capture := newTestAdapter(t, "session", "LCU_JS_GATE", listener.Addr().String(), "GORACE", "atexit_sleep_ms=0")
+	info := CallInfo{LeaseID: "lease-malformed", DispatchID: "malformed", LeaseDir: t.TempDir()}
+	const args = `{"code":"first","timeout_ms":30000}`
+	done := make(chan error, 1)
+	go func() {
+		_, err := a.InvokeCall(info, "js", []byte(args))
+		done <- err
+	}()
+	if err := listener.SetDeadline(time.Now().Add(15 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	gate, err := listener.AcceptTCP()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer gate.Close()
+	if err := gate.SetDeadline(time.Now().Add(15 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	assertJSCapture(t, capture, args)
+	if _, err := gate.Write([]byte{'m'}); err != nil {
+		t.Fatal(err)
+	}
+	var ack [1]byte
+	if _, err := io.ReadFull(gate, ack[:]); err != nil || ack[0] != 'm' {
+		t.Fatalf("worker malformed-frame ack=%q err=%v", ack, err)
+	}
+	var toolErr *proto.Error
+	if err := awaitLCU(t, done); !errors.As(err, &toolErr) || toolErr.Code != proto.TOOL_UNAVAILABLE ||
+		!strings.Contains(toolErr.Message, "decode LCU MCP frame: invalid character '}'") || strings.Contains(toolErr.Message, "worker exited") {
+		t.Fatalf("JS error=%v want TOOL_UNAVAILABLE with the MCP decode cause, not worker exit", err)
+	}
+	a.mu.Lock()
+	s := a.sessions[info.LeaseID]
+	wait, idle := s.worker.wait, s.idle
+	a.mu.Unlock()
+	select {
+	case <-wait:
+		t.Fatal("worker exited before the test released it")
+	default:
+	}
+	if _, err := a.InvokeCall(info, "js", []byte(args)); !proto.Is(err, proto.BUSY) {
+		t.Fatalf("JS while worker still holds the lease error=%v want BUSY", err)
+	}
+	if err := gate.Close(); err != nil {
+		t.Fatal(err)
+	}
+	awaitLCU(t, idle)
+	assertJSCapture(t, capture, args)
+}
 
 func TestJSTimeoutKeepsLeaseBusyUntilReplyOrExit(t *testing.T) {
 	for _, exit := range []bool{false, true} {
@@ -326,21 +395,29 @@ func testLauncherExitWithInheritedStreams(t *testing.T, foreground bool) {
 	if foreground {
 		// The child is still gated with stdout open. The await bound is
 		// shorter than the 35 s local deadline for this request.
-		if err := awaitLCU(t, first); !proto.Is(err, proto.TOOL_UNAVAILABLE) {
-			t.Fatalf("foreground JS error=%v want TOOL_UNAVAILABLE", err)
-		}
-		if _, err := a.InvokeCall(info, "js", []byte(args)); err == nil || proto.Is(err, proto.BUSY) {
-			t.Fatalf("next JS after foreground returned error=%v want worker failure, not BUSY", err)
+		var toolErr *proto.Error
+		if err := awaitLCU(t, first); !errors.As(err, &toolErr) || toolErr.Code != proto.TOOL_UNAVAILABLE || toolErr.Message != "lcu worker exited during js" {
+			t.Fatalf("foreground JS error=%v want TOOL_UNAVAILABLE reporting worker exit", err)
 		}
 	}
 	awaitLCU(t, idle)
-	// The child still holds stdout open, so the MCP reader cannot have
-	// removed this unanswered request on reply or EOF.
+	// Inspect before any follow-up write: writing to closed stdin would fail
+	// the client and could clear pending even without the exit path's cleanup.
 	client.pendingMu.Lock()
 	_, pending = client.pending[key]
 	client.pendingMu.Unlock()
+	select {
+	case <-client.closed:
+		t.Fatal("MCP transport closed before checking exit cleanup")
+	default:
+	}
 	if pending {
 		t.Fatalf("JS request %s is still pending after launcher exit", key)
+	}
+	if foreground {
+		if _, err := a.InvokeCall(info, "js", []byte(args)); err == nil || proto.Is(err, proto.BUSY) {
+			t.Fatalf("next JS after foreground returned error=%v want worker failure, not BUSY", err)
+		}
 	}
 	cleaned := make(chan error, 1)
 	go func() { cleaned <- a.CleanupSession(info.LeaseID, resourceName) }()
