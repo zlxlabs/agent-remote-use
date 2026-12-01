@@ -44,11 +44,17 @@ const (
 // →cleaning 拒新登记；→done 失败保留待重执行），inflight 计数启动窗口内的 run。
 type leaseLifecycle struct {
 	state    int
-	starters []procStarter
+	starters []leaseStarter
 	inflight int
 	done     chan struct{}
 	err      error
 	changed  chan struct{}
+}
+
+// leaseStarter pairs a retained starter with the process record it published.
+type leaseStarter struct {
+	starter  procStarter
+	procPath string
 }
 
 const processExitTimeout = 5 * time.Second
@@ -62,6 +68,22 @@ type procStarter interface {
 	retainForLease() bool
 	signalOf(*os.ProcessState) string
 	leaseProcJSON() string
+}
+
+// groupKeeper is implemented by the Linux starter: it observes the leader's
+// exit without reaping it, so the process group number stays reserved and the
+// members that survive the call stay verifiable until the lease ends.
+type groupKeeper interface {
+	// observeExit blocks until the leader exits and records its status.
+	observeExit() error
+	// status returns the observed exit code and signal name.
+	status() (exitCode int, signal string)
+	// settle finalizes the call: an empty group drops the process record and
+	// releases the leader, a group with live members keeps both for the
+	// lease reclaim.
+	settle(procPath string) error
+	// closeOut reaps the unreaped leader once the record is gone.
+	closeOut() error
 }
 
 type runningProc struct {
@@ -181,12 +203,23 @@ func (a *Adapter) CleanupSessionContext(ctx context.Context, leaseID, _ string) 
 		rec.starters = nil
 		a.mu.Unlock()
 		var batchErr error
-		for _, starter := range batch {
+		for _, s := range batch {
 			if ctx.Err() != nil {
 				batchErr = errors.Join(batchErr, ctx.Err())
 				break
 			}
-			batchErr = errors.Join(batchErr, starter.cleanup(ctx))
+			if err := s.starter.cleanup(ctx); err != nil {
+				batchErr = errors.Join(batchErr, err)
+				continue
+			}
+			// The group is empty now: the record must not outlive it.
+			if err := removeLeaseProc(s.procPath); err != nil {
+				batchErr = errors.Join(batchErr, err)
+				continue
+			}
+			if keeper, ok := s.starter.(groupKeeper); ok {
+				batchErr = errors.Join(batchErr, keeper.closeOut())
+			}
 		}
 		cleanupErr = errors.Join(cleanupErr, batchErr)
 		a.mu.Lock()
@@ -442,7 +475,7 @@ func (a *Adapter) run(parent context.Context, p *execdecl.Internal, timeout time
 		a.mu.Lock()
 		if cleanupErr != nil {
 			rec.err = errors.Join(rec.err, cleanupErr)
-			rec.starters = append(rec.starters, starter)
+			rec.starters = append(rec.starters, leaseStarter{starter: starter, procPath: procPath})
 		}
 		a.mu.Unlock()
 		if publishErr != nil && cleanupErr == nil {
@@ -458,7 +491,7 @@ func (a *Adapter) run(parent context.Context, p *execdecl.Internal, timeout time
 		return nil, proto.NewError(proto.LEASE_EXPIRED, "exec call aborted: lease cleanup already started")
 	}
 	if retained {
-		rec.starters = append(rec.starters, starter)
+		rec.starters = append(rec.starters, leaseStarter{starter: starter, procPath: procPath})
 	}
 	a.running[p.DispatchID] = rp
 	rec.endStart()
@@ -477,21 +510,18 @@ func (a *Adapter) run(parent context.Context, p *execdecl.Internal, timeout time
 	}()
 
 	waitCh := make(chan error, 1)
+	keeper, keepsLeader := starter.(groupKeeper)
 	go func() {
-		var err error
-		if waiter, ok := starter.(interface{ waitForExit() error }); ok && !retained {
-			err = waiter.waitForExit()
-			if err == nil {
-				// Share termination ownership with cancellation. On Linux the
-				// leader stays unreaped until this group check finishes.
-				terminationCtx, stop := invocationTerminationContext(ctx)
-				err = terminate(terminationCtx)
-				stop()
-			}
+		if keepsLeader {
+			// Observe the leader exit without reaping it: the zombie keeps the
+			// process group number reserved until the lease ends.
+			waitCh <- keeper.observeExit()
+			return
 		}
 		waitErr := cmd.Wait()
+		var err error
 		if cmd.ProcessState == nil {
-			err = errors.Join(err, waitErr)
+			err = waitErr
 		}
 		waitCh <- err
 	}()
@@ -572,9 +602,21 @@ func (a *Adapter) run(parent context.Context, p *execdecl.Internal, timeout time
 			return nil, proto.NewError(proto.INTERNAL, "exec process record: "+err.Error())
 		}
 	}
-	res := execdecl.Result{ExitCode: cmd.ProcessState.ExitCode()}
-	if sig := starter.signalOf(cmd.ProcessState); sig != "" {
-		res.Signal = sig
+	if keepsLeader {
+		if err := keeper.settle(procPath); err != nil {
+			return nil, proto.NewError(proto.INTERNAL, "exec process record: "+err.Error())
+		}
+	}
+	exitCode, signal := 0, ""
+	if keepsLeader {
+		exitCode, signal = keeper.status()
+	} else {
+		exitCode = cmd.ProcessState.ExitCode()
+		signal = starter.signalOf(cmd.ProcessState)
+	}
+	res := execdecl.Result{ExitCode: exitCode}
+	if signal != "" {
+		res.Signal = signal
 	}
 	res.Stdout = stdoutW.inlineText()
 	res.Stderr = stderrW.inlineText()

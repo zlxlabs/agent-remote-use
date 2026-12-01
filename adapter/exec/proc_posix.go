@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -64,14 +65,19 @@ type posixProcStarter struct {
 	pid      int
 	leader   *os.File
 	identity *os.Root
+	mu       sync.Mutex
+	// Linux：登记给租约清理后句柄不随调用结束关闭，僵尸 leader 直到
+	// 租约结束才回收，进程组号在此期间不可被复用。
+	retained bool
+	released bool
+	exitCode int
+	signal   string
 }
 
 func (p *posixProcStarter) beforeStart(cmd *exec.Cmd) error {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	return nil
 }
-
-func (p *posixProcStarter) retainForLease() bool { return false }
 
 func (p *posixProcStarter) signalOf(ps *os.ProcessState) string {
 	ws, ok := ps.Sys().(syscall.WaitStatus)

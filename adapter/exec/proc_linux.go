@@ -50,18 +50,43 @@ func (p *posixProcStarter) afterStart(cmd *exec.Cmd) error {
 		_ = identity.Close()
 		return fmt.Errorf("open exec leader pidfd: %w", err)
 	}
-	p.pid, p.identity, p.leader = pid, identity, os.NewFile(uintptr(fd), "exec leader pidfd")
+	p.pid = pid
+	p.mu.Lock()
+	p.identity, p.leader = identity, os.NewFile(uintptr(fd), "exec leader pidfd")
+	p.mu.Unlock()
 	return nil
 }
 
+// release drops the leader handles. A retained starter keeps them until the
+// lease cleanup proves the group empty.
 func (p *posixProcStarter) release() {
-	if p.leader != nil {
-		_ = p.leader.Close()
-		_ = p.identity.Close()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.leader == nil {
+		return
 	}
+	if p.retained && !p.released {
+		return
+	}
+	_ = p.leader.Close()
+	_ = p.identity.Close()
+	p.leader, p.identity = nil, nil
 }
 
+// retainForLease keeps the leader identity until the lease ends: group
+// members that survive the call must stay verifiable until the reclaim.
+func (p *posixProcStarter) retainForLease() bool {
+	p.mu.Lock()
+	p.retained = true
+	p.mu.Unlock()
+	return true
+}
+
+// terminate kills the verified members of the group through their own
+// handles. The lock keeps the leader handles alive for the whole operation.
 func (p *posixProcStarter) terminate(ctx context.Context) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	if p.leader == nil {
 		return nil
 	}
@@ -76,7 +101,17 @@ func (p *posixProcStarter) terminate(ctx context.Context) error {
 	return errors.Join(err, terminateErr)
 }
 
-func (p *posixProcStarter) cleanup(ctx context.Context) error { return p.terminate(ctx) }
+// cleanup terminates the group that survived the call. The unreaped leader is
+// released by closeOut once the process record is gone.
+func (p *posixProcStarter) cleanup(ctx context.Context) error {
+	p.mu.Lock()
+	released := p.released
+	p.mu.Unlock()
+	if released {
+		return nil
+	}
+	return p.terminate(ctx)
+}
 
 // TerminateRecordedProcessGroup terminates a group from a persisted Linux identity.
 // A missing leader is not sufficient evidence that its descendants are gone.
