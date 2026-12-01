@@ -2,6 +2,7 @@ package ego
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -72,6 +73,15 @@ func (a *Adapter) completeClose(inst *instance, err error) error {
 	}
 	close(inst.closing)
 	a.mu.Unlock()
+	return err
+}
+
+// labelPIDFileError is only for results of operations on the PID file itself.
+// Keep the operation and cause without exposing the local profile directory.
+func labelPIDFileError(err error) error {
+	if pathErr, ok := err.(*os.PathError); ok {
+		return fmt.Errorf("%s %s: %w", pathErr.Op, orphanPIDFile, pathErr.Err)
+	}
 	return err
 }
 
