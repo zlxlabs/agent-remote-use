@@ -273,7 +273,7 @@ func startFakeDeclarationNode(t *testing.T, h *harness, device, token string, re
 	}
 	t.Cleanup(func() { _ = conn.Close(websocket.StatusNormalClosure, "test finished") })
 	hello, err := json.Marshal(proto.WSMessage{
-		Type: "hello", ProtocolVersion: proto.ProtocolVersion, Device: device,
+		Type: "hello", ProtocolVersion: proto.ProtocolVersion, Device: device, InflightDispatchIDs: []string{},
 		BootID: "boot_" + device, ResourceAdapters: resourceAdapters,
 	})
 	if err != nil {

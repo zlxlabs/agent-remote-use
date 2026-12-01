@@ -278,7 +278,7 @@ func dialStatusNode(t *testing.T, h *harness, device, token, bootID string, adap
 	}
 	t.Cleanup(func() { _ = conn.Close(websocket.StatusNormalClosure, "") })
 	hello, err := json.Marshal(proto.WSMessage{
-		Type: "hello", ProtocolVersion: proto.ProtocolVersion, Device: device,
+		Type: "hello", ProtocolVersion: proto.ProtocolVersion, Device: device, InflightDispatchIDs: []string{},
 		BootID: bootID, ResourceAdapters: adapters,
 	})
 	if err != nil {

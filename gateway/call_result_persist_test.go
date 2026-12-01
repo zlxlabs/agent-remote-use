@@ -38,15 +38,17 @@ func TestLargePartialHandoffAndAcknowledgment(t *testing.T) {
 			defer cancel()
 			const device, callID, dispatchID = "mac1", "c_partial_race", "d_partial_race"
 			sess := &wsSession{device: device}
-			waiter := sess.watch(dispatchID)
+			g.mu.Lock()
+			waiter := g.watchCallLocked(dispatchID)
 			found, resume := make(chan struct{}), make(chan struct{})
 			release := sync.OnceFunc(func() { close(resume) })
 			if !tc.leavesFirst {
-				sess.beforeResultSend = func() {
+				g.beforeResultSend = func() {
 					close(found)
 					<-resume
 				}
 			}
+			g.mu.Unlock()
 			mux := http.NewServeMux()
 			mux.Handle("/", g.Handler())
 			mux.HandleFunc("GET /result-ws", func(w http.ResponseWriter, r *http.Request) {
@@ -75,7 +77,7 @@ func TestLargePartialHandoffAndAcknowledgment(t *testing.T) {
 				t.Fatal(err)
 			}
 			if tc.leavesFirst {
-				resp, err := g.abandonCall(sess, dispatchID, tok.tokenID, callID, waiter)
+				resp, err := g.abandonCall(dispatchID, tok.tokenID, callID, waiter)
 				if err != nil || resp.Status != proto.CallUnknown {
 					t.Fatalf("waiter did not leave before delivery: response=%+v error=%v", resp, err)
 				}
@@ -107,15 +109,15 @@ func TestLargePartialHandoffAndAcknowledgment(t *testing.T) {
 					t.Fatal("delivery did not reach the pause after finding the waiter")
 				}
 				// 此刻还没投递。若锁可取得，unwatch 就能抢在发送前摘除等待方。
-				if sess.mu.TryLock() {
-					sess.mu.Unlock()
+				if g.mu.TryLock() {
+					g.mu.Unlock()
 					t.Fatal("waiter can leave between lookup and enqueue")
 				}
 				leaving := make(chan struct{})
 				finished := make(chan error, 1)
 				go func() {
 					close(leaving)
-					resp, err := g.abandonCall(sess, dispatchID, tok.tokenID, callID, waiter)
+					resp, err := g.abandonCall(dispatchID, tok.tokenID, callID, waiter)
 					if err != nil {
 						finished <- err
 						return

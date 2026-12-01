@@ -595,9 +595,7 @@ func TestLargeResultRoundTrip(t *testing.T) {
 	if _, err := h.g.getFile(pr.FileID); err != nil {
 		t.Fatal(err)
 	}
-	if err := h.g.updateCall(tid, "c_big", proto.CallSucceeded, `{"result_file":"`+pr.FileID+`"}`, ""); err != nil {
-		t.Fatal(err)
-	}
+	persistResultFileFixture(t, h.harness, "d_big", pr.FileID)
 	// 幂等重查时展开为原始字节
 	b, _ := json.Marshal(map[string]any{
 		"call_id": "c_big", "lease_id": h.lease, "resource": "echo", "tool": "echo",
