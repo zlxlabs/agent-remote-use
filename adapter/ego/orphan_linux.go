@@ -8,8 +8,10 @@ import (
 	"strings"
 )
 
+var readProcFile = os.ReadFile
+
 func processArgs(pid int) ([]string, error) {
-	b, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "cmdline"))
+	b, err := readProcFile(filepath.Join("/proc", strconv.Itoa(pid), "cmdline"))
 	if err != nil {
 		return nil, err
 	}
@@ -17,7 +19,7 @@ func processArgs(pid int) ([]string, error) {
 }
 
 func processStartTime(pid int) (string, error) {
-	b, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "stat"))
+	b, err := readProcFile(filepath.Join("/proc", strconv.Itoa(pid), "stat"))
 	if err != nil {
 		return "", err
 	}

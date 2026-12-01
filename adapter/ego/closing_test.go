@@ -134,7 +134,7 @@ func TestPIDFileRemovalFailureDoesNotStickToProfile(t *testing.T) {
 	slot.LeaseGranted("L2")
 	params := json.RawMessage(`{"script":"console.log('retry')"}`)
 	_, err = slot.Invoke("run_script", []byte(mustJSON(Internal{Params: params, LeaseID: "L2", DispatchID: "D-blocked"})))
-	if !proto.Is(err, proto.TOOL_UNAVAILABLE) || !strings.Contains(err.Error(), "ego orphan PID recovery failed: read aru-ego.pid") {
+	if !proto.Is(err, proto.TOOL_UNAVAILABLE) || !strings.Contains(err.Error(), "ego orphan PID recovery failed: read aru-ego.pid") || strings.Contains(err.Error(), pidPath) {
 		t.Errorf("blocked startup returned %v, want a fresh PID-file read error", err)
 	}
 
@@ -145,6 +145,31 @@ func TestPIDFileRemovalFailureDoesNotStickToProfile(t *testing.T) {
 	invokeScript(t, slot, "L2", "D-recovered", "console.log('replacement')")
 	if newPID := assertLivePIDRecord(t, dir, a.profileDir()); newPID == oldPID {
 		t.Fatalf("replacement reused the old PID record: %d", newPID)
+	}
+}
+
+func TestEnsureReadyRefusesReplacementAfterUnconfirmedExit(t *testing.T) {
+	a, dir, paths := newFixtureAdapter(t, "")
+	leaderDone := make(chan struct{})
+	close(leaderDone) // the leader has exited, but the rest of the tree is unconfirmed
+	closeErr := errors.New("injected process tree exit confirmation failure")
+	a.current = &instance{tree: &controlledProcessTree{done: leaderDone, closeErr: closeErr}, dir: a.profileDir()}
+	if err := a.Close(); !errors.Is(err, closeErr) {
+		t.Fatalf("closing returned %v, want tree exit confirmation failure", err)
+	}
+
+	a.LeaseGranted("L2")
+	raw := []byte(mustJSON(Internal{Params: json.RawMessage(`{"script":"must not start a replacement"}`), LeaseID: "L2", DispatchID: "D-unconfirmed"}))
+	_, err := a.Invoke("run_script", raw)
+	if !proto.Is(err, proto.TOOL_UNAVAILABLE) || !strings.Contains(err.Error(), "ego instance termination could not be confirmed") {
+		t.Errorf("new call returned %v, want TOOL_UNAVAILABLE for the unconfirmed exit", err)
+	}
+	// startInstance creates this directory before checking startup prerequisites.
+	if _, err := os.Stat(filepath.Join(dir, ProfilesDir)); !os.IsNotExist(err) {
+		t.Errorf("startup reached profile setup after unconfirmed exit: %v", err)
+	}
+	if _, err := os.Stat(paths.appArgv); !os.IsNotExist(err) {
+		t.Errorf("replacement app started after unconfirmed exit: %v", err)
 	}
 }
 
@@ -182,6 +207,7 @@ func TestSameCallWaitsForCloseAndRunsOnceOnReplacement(t *testing.T) {
 			t.Fatal("old process exited before Browser.close")
 		}
 
+		oldTrace := readTestFile(t, logPath)
 		slots[1].LeaseGranted("L2")
 		const script = "console.log('same-dispatch-across-close')"
 		raw := []byte(mustJSON(Internal{Params: json.RawMessage(mustJSON(Params{Script: script, TimeoutSeconds: 60})), LeaseID: "L2", DispatchID: "D-waiting"}))
@@ -202,8 +228,11 @@ func TestSameCallWaitsForCloseAndRunsOnceOnReplacement(t *testing.T) {
 			t.Fatalf("same call returned before close: %s, %v", got.body, got.err)
 		default:
 		}
-		if strings.Contains(readTestFile(t, logPath), script) {
-			t.Fatal("script reached the old instance while close was paused")
+		if got := readTestFile(t, logPath); got != oldTrace {
+			t.Fatal("new call sent input to the CLI while close was paused")
+		}
+		if got := assertLivePIDRecord(t, dir, a.profileDir()); got != oldPID {
+			t.Fatal("replacement PID record was published before closure was confirmed")
 		}
 
 		unpause()
