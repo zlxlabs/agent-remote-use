@@ -188,9 +188,7 @@ func TestNodeUploadRevalidatesAtInsert(t *testing.T) {
 						if _, err := h.g.markCallUnknown(l.HolderTokenID, "c_call"); err != nil {
 							t.Fatal(err)
 						}
-						return
-					}
-					if _, updated, err := h.g.persistCallResult(l.Device, proto.WSMessage{
+					} else if _, updated, err := h.g.persistCallResult(l.Device, proto.WSMessage{
 						DispatchID: "d_call", Status: proto.CallSucceeded,
 					}); err != nil || !updated {
 						t.Fatalf("persist call result updated=%v err=%v", updated, err)
