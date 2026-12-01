@@ -28,16 +28,19 @@ func TestEvidenceExportRequiresAllLeaseResourceGrants(t *testing.T) {
 	l := h.insertLeaseForToken(t, holder, "mac1", lease.ResourceDesktop, "echo")
 
 	const artifact = "echo-artifact"
-	raw := h.doNodeUpload(t, nodeToken, "/v1/node/files?lease="+l.ID+"&resource=echo&name=artifact.bin", []byte(artifact))
+	if err := h.g.insertCall(callRow{
+		TokenID: l.HolderTokenID, CallID: "c_echo", DispatchID: "d_echo", ParamsHash: "fingerprint",
+		LeaseID: l.ID, Device: "mac1", Resource: "echo", Tool: "echo",
+		Params: `{"text":"echo-audit"}`, Status: proto.CallRunning,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	raw := h.doNodeUpload(t, nodeToken, "/v1/node/files?dispatch_id=d_echo&name=artifact.bin", []byte(artifact))
 	var put proto.FilePutResponse
 	if err := json.Unmarshal(raw, &put); err != nil {
 		t.Fatal(err)
 	}
-	if err := h.g.insertCall(callRow{
-		TokenID: l.HolderTokenID, CallID: "c_echo", ParamsHash: "fingerprint",
-		LeaseID: l.ID, Device: "mac1", Resource: "echo", Tool: "echo",
-		Params: `{"text":"echo-audit"}`, Status: proto.CallSucceeded,
-	}); err != nil {
+	if err := h.g.updateCall(l.HolderTokenID, "c_echo", proto.CallSucceeded, `{"path":"aru-file:`+put.FileID+`"}`, ""); err != nil {
 		t.Fatal(err)
 	}
 	// 已归还的资源仍有历史调用及产物，不能只检查活跃资源。

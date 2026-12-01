@@ -124,10 +124,10 @@ func (n *Node) cancelInflight(ic *inflightCall, reason error) callCanceler {
 	return c
 }
 
-// pendingCall 只活在 WebSocket 收帧和 beginInflight 之间。取消先于 call 帧
-// 时网关没有发 lease_id：未匹配项保留到同一会话结束，收到 call 帧后即归入租约。
+// pendingCall 保留早到取消，或跟踪已收帧但尚未准入的调用。
 type pendingCall struct {
 	leaseID  string
+	framed   bool
 	canceled bool
 }
 
@@ -140,7 +140,10 @@ func (n *Node) reserveCallFrame(msg proto.WSMessage) error {
 	if !ok && len(n.pendingCalls) >= maxPendingCalls {
 		return proto.NewError(proto.INTERNAL, "too many calls awaiting node registration")
 	}
-	p.leaseID = msg.LeaseID
+	if ok && p.leaseID != msg.LeaseID {
+		return proto.NewError(proto.BAD_REQUEST, "call frame does not match cancellation lease")
+	}
+	p.leaseID, p.framed = msg.LeaseID, true
 	n.pendingCalls[msg.DispatchID] = p
 	return nil
 }
@@ -148,14 +151,29 @@ func (n *Node) reserveCallFrame(msg proto.WSMessage) error {
 func (n *Node) handleCallCancel(msg proto.WSMessage) error {
 	n.opsMu.Lock()
 	ic := n.inflight[msg.DispatchID]
-	if ic == nil && msg.DispatchID != "" {
+	if ic == nil && msg.DispatchID != "" && msg.LeaseID != "" {
+		n.mu.Lock()
+		l := n.leases[msg.LeaseID]
+		var completed bool
+		if l != nil {
+			_, completed = l.completed[msg.DispatchID]
+		}
+		n.mu.Unlock()
+		if l == nil || completed {
+			n.opsMu.Unlock()
+			return nil
+		}
 		p, ok := n.pendingCalls[msg.DispatchID]
+		if ok && p.leaseID != msg.LeaseID {
+			n.opsMu.Unlock()
+			return proto.NewError(proto.BAD_REQUEST, "cancel frame does not match call lease")
+		}
 		if !ok && len(n.pendingCalls) >= maxPendingCalls {
 			n.opsMu.Unlock()
 			// 不丢弃取消再收后续 call 帧；让会话失败并按既有机制重连。
 			return proto.NewError(proto.INTERNAL, "too many cancellations awaiting node registration")
 		}
-		p.canceled = true
+		p.leaseID, p.canceled = msg.LeaseID, true
 		n.pendingCalls[msg.DispatchID] = p
 	}
 	n.opsMu.Unlock()
@@ -167,10 +185,10 @@ func (n *Node) handleCallCancel(msg proto.WSMessage) error {
 	return nil
 }
 
-// clearPendingCallsLocked 清除租约已结束的登记；空 leaseID 指会话结束的未匹配项。
+// clearPendingCallsLocked 清除租约已结束的登记；会话结束只清除从未收帧的项。
 func (n *Node) clearPendingCallsLocked(leaseID string) {
 	for dispatch, p := range n.pendingCalls {
-		if p.leaseID == leaseID {
+		if p.leaseID == leaseID || (leaseID == "" && !p.framed) {
 			delete(n.pendingCalls, dispatch)
 		}
 	}
@@ -179,10 +197,21 @@ func (n *Node) clearPendingCallsLocked(leaseID string) {
 func (n *Node) finishInflight(dispatchID string) {
 	n.opsMu.Lock()
 	defer n.opsMu.Unlock()
+	leaseID := n.pendingCalls[dispatchID].leaseID
 	delete(n.pendingCalls, dispatchID)
 	if ic := n.inflight[dispatchID]; ic != nil {
+		leaseID = ic.leaseID
 		delete(n.inflight, dispatchID)
 		ic.cancel(nil)
 		close(ic.done)
+	}
+	// 注销与记下完成同锁，覆盖 result 仍未入 outbox 的窗口。
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if l := n.leases[leaseID]; l != nil {
+		if l.completed == nil {
+			l.completed = make(map[string]struct{})
+		}
+		l.completed[dispatchID] = struct{}{}
 	}
 }

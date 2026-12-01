@@ -300,14 +300,14 @@ func TestForgedResultFileRefNotExpanded(t *testing.T) {
 	}
 	fp := callFingerprint(h.g.auditSecretKey(), leaseRawID(leaseID), "echo", "echo", []byte(`{}`))
 	if err := h.g.insertCall(callRow{
-		TokenID: tid, CallID: "c_callA", ParamsHash: fp,
+		TokenID: tid, CallID: "c_callA", DispatchID: "d_callA", ParamsHash: fp,
 		LeaseID: leaseRawID(leaseID), Device: "mac1", Resource: "echo", Tool: "echo",
 		Params: `{}`, Status: proto.CallRunning,
 	}); err != nil {
 		t.Fatal(err)
 	}
 	q := url.Values{}
-	q.Set("call_id", "c_callA")
+	q.Set("dispatch_id", "d_callA")
 	_, raw := h.doRaw(t, nodeTok, "POST", "/v1/node/results?"+q.Encode(), []byte(`{"owned":"A-RESULT-PAYLOAD"}`), http.StatusOK)
 	var pr proto.FilePutResponse
 	if err := json.Unmarshal(raw, &pr); err != nil {
@@ -366,9 +366,9 @@ func TestForgedResultFileRefNotExpanded(t *testing.T) {
 	assertPassThrough("another call's result file (call result)", gv, pr.FileID)
 
 	// 2) kind=output 的产物文件（同 User）：不是结果文件，引用原样。
+	seedUploadCall(t, h, leaseRawID(leaseID), "echo", "c_art", "d_art")
 	fq := url.Values{}
-	fq.Set("lease", leaseRawID(leaseID))
-	fq.Set("resource", "echo")
+	fq.Set("dispatch_id", "d_art")
 	fq.Set("name", "art.bin")
 	_, araw := h.doRaw(t, nodeTok, "POST", "/v1/node/files?"+fq.Encode(), []byte("artifact-bytes"), http.StatusOK)
 	var apr proto.FilePutResponse

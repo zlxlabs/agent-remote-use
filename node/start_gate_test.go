@@ -197,8 +197,7 @@ func TestWebSocketCancelBeforeInflightRegistration(t *testing.T) {
 				}
 				return msg
 			}
-			// The gateway's real cancel payload has no lease_id.
-			stop := proto.WSMessage{Type: proto.WSCallCancel, CallID: call.CallID, DispatchID: call.DispatchID, Device: "mac1"}
+			stop := proto.WSMessage{Type: proto.WSCallCancel, CallID: call.CallID, DispatchID: call.DispatchID, LeaseID: call.LeaseID, Device: "mac1"}
 			if name == "call frame first" {
 				write(call)
 				awaitGate(t, pause.entered, "call before beginInflight")
@@ -222,6 +221,39 @@ func TestWebSocketCancelBeforeInflightRegistration(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestLateCancelDoesNotRegisterPendingCall(t *testing.T) {
+	n := newNodeForTest(t, "http://127.0.0.1:1", &echo.Adapter{})
+	grantLease(n, "L1")
+	call := callMsg("completed", "L1", `{}`)
+	result := n.handleCall(call) // 注销已完成，刻意停在 outbox 入队之前。
+	if result.Status != proto.CallSucceeded {
+		t.Fatalf("call did not complete: %+v", result)
+	}
+	cancel := proto.WSMessage{Type: proto.WSCallCancel, DispatchID: call.DispatchID, LeaseID: call.LeaseID}
+	assertNoPending := func(stage string) {
+		t.Helper()
+		if err := n.handleCallCancel(cancel); err != nil || len(n.pendingCalls) != 0 {
+			t.Fatalf("%s: cancel err=%v pending=%v, want no registration", stage, err, n.pendingCalls)
+		}
+	}
+	assertNoPending("before outbox")
+	n.cacheResult(result)
+	assertNoPending("in outbox")
+	n.ackCallResult(result.DispatchID)
+	n.applyLease(proto.WSMessage{Op: "grant", Lease: &proto.LeaseWire{
+		ID: call.LeaseID, Device: "mac1", Resources: []string{"echo"}, RemainingSeconds: 60,
+	}})
+	assertNoPending("after acknowledgment and renewal")
+	// 真正早到的取消归属租约；无调用帧时也随租约结束删除。
+	early := cancel
+	early.DispatchID = "not-yet-delivered"
+	if err := n.handleCallCancel(early); err != nil || len(n.pendingCalls) != 1 {
+		t.Fatalf("early cancel err=%v pending=%v", err, n.pendingCalls)
+	}
+	n.applyLease(proto.WSMessage{Op: "release", Lease: &proto.LeaseWire{ID: call.LeaseID}})
+	assertNoPending("after lease release")
 }
 
 type pausedExecInvoke struct {

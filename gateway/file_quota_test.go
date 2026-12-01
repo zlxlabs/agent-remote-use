@@ -139,7 +139,7 @@ func TestNodeResultPutRechecksActualWrittenSize(t *testing.T) {
 	}
 	fingerprint := callFingerprint(h.g.auditSecretKey(), h.leaseID, "echo", "echo", []byte(`{}`))
 	if err := h.g.insertCall(callRow{
-		TokenID: agent.tokenID, CallID: "c_quota", ParamsHash: fingerprint,
+		TokenID: agent.tokenID, CallID: "c_quota", DispatchID: "d_quota", ParamsHash: fingerprint,
 		LeaseID: h.leaseID, Device: "mac1", Resource: "echo", Tool: "echo",
 		Params: `{}`, Status: proto.CallRunning,
 	}); err != nil {
@@ -151,7 +151,7 @@ func TestNodeResultPutRechecksActualWrittenSize(t *testing.T) {
 		t.Fatal(err)
 	}
 	q := url.Values{}
-	q.Set("call_id", "c_quota")
+	q.Set("dispatch_id", "d_quota")
 	r := httptest.NewRequest(http.MethodPost, "/v1/node/results?"+q.Encode(), strings.NewReader("more-than-eight"))
 	r.ContentLength = 1
 	response := httptest.NewRecorder()
