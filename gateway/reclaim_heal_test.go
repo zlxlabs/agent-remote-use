@@ -90,7 +90,11 @@ func TestE2EInflightReturnSelfHealsThroughGatewayAndNode(t *testing.T) {
 						return
 					}
 					if frame.Type == "reclaim_healed" {
-						healFrame <- payload
+						select {
+						case healFrame <- payload:
+						case <-ctx.Done():
+							return
+						}
 					}
 				}
 				if err := to.Write(ctx, typ, payload); err != nil {
@@ -242,21 +246,23 @@ func TestE2EInflightReturnSelfHealsThroughGatewayAndNode(t *testing.T) {
 
 // #337: 仅已返回集合覆盖目标资源的所有卡死调用、且启动代一致时才放行。
 func TestApplyReclaimHealRequiresReturnedProof(t *testing.T) {
+	const connectedBoot = "boot_inflight" // dialFakeNode 的真实 hello。
 	for _, tc := range []struct {
-		name, stateBoot, stuckBoot string
-		ids                        *[]string
-		accepted                   bool
+		name, stateBoot, stuckBoot, healBoot string
+		ids                                  *[]string
+		accepted                             bool
 	}{
-		{"complete proof", "boot", "boot", &[]string{"d_one", "d_two"}, true},
-		{"one call still unproven", "boot", "boot", &[]string{"d_one"}, false},
-		{"missing field", "boot", "boot", nil, false},
-		{"restarted since quarantine", "old", "old", &[]string{"d_one", "d_two"}, false},
-		{"recorded in another boot", "boot", "old", &[]string{"d_one", "d_two"}, false},
-		{"legacy stuck record", "boot", "", &[]string{"d_one", "d_two"}, false},
+		{"complete proof", connectedBoot, connectedBoot, connectedBoot, &[]string{"d_one", "d_two"}, true},
+		{"one call still unproven", connectedBoot, connectedBoot, connectedBoot, &[]string{"d_one"}, false},
+		{"missing field", connectedBoot, connectedBoot, connectedBoot, nil, false},
+		{"restarted since quarantine", "old", "old", connectedBoot, &[]string{"d_one", "d_two"}, false},
+		{"frame impersonates old boot", "old", "old", "old", &[]string{"d_one", "d_two"}, false},
+		{"recorded in another boot", connectedBoot, "old", connectedBoot, &[]string{"d_one", "d_two"}, false},
+		{"legacy stuck record", connectedBoot, "", connectedBoot, &[]string{"d_one", "d_two"}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := startGateway(t)
-			h.addDevice(t, "mac1")
+			peer := dialFakeNode(t, h, "mac1", h.addDevice(t, "mac1"), map[string]string{"echo": "echo"})
 			if err := h.g.persistQuarantine(h.g.db, "mac1", "echo", quarantineReclaimFailed, "L_proof", inflightQuarantineDetail, tc.stateBoot, false); err != nil {
 				t.Fatal(err)
 			}
@@ -266,18 +272,29 @@ func TestApplyReclaimHealRequiresReturnedProof(t *testing.T) {
 			}); err != nil {
 				t.Fatal(err)
 			}
-			var acceptedLog atomic.Bool
+			verdict := make(chan bool, 1)
 			previous := log.Writer()
 			log.SetOutput(testLogSink(func(p []byte) {
-				if strings.Contains(string(p), "reclaim-self-heal accepted resource=echo") {
-					acceptedLog.Store(true)
+				switch {
+				case strings.Contains(string(p), "reclaim-self-heal accepted resource=echo"):
+					verdict <- true
+				case strings.Contains(string(p), "reclaim-self-heal rejected"):
+					verdict <- false
 				}
 			}))
 			t.Cleanup(func() { log.SetOutput(previous) })
-			h.g.applyReclaimHeal("mac1", proto.WSMessage{
-				Type: proto.WSReclaimHealed, Device: "mac1", LeaseID: "L_proof", BootID: "boot",
+			peer.send(t, proto.WSMessage{
+				Type: proto.WSReclaimHealed, Device: "mac1", LeaseID: "L_proof", BootID: tc.healBoot,
 				Resources: []string{"echo"}, OriginalReason: inflightQuarantineDetail, ReturnedDispatchIDs: tc.ids,
 			})
+			select {
+			case got := <-verdict:
+				if got != tc.accepted {
+					t.Errorf("acceptance log=%t, want %t", got, tc.accepted)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("gateway did not process the heal frame")
+			}
 			wantAudits := 0
 			if tc.accepted {
 				wantAudits = 1
@@ -289,8 +306,8 @@ func TestApplyReclaimHealRequiresReturnedProof(t *testing.T) {
 				assertResourceState(t, h, "mac1", "echo", lease.StateQuarantined)
 			}
 			var audits int
-			if err := h.g.db.QueryRow(`SELECT COUNT(*) FROM reclaim_self_heal_audit WHERE lease_id = 'L_proof'`).Scan(&audits); err != nil || audits != wantAudits || acceptedLog.Load() != tc.accepted {
-				t.Fatalf("acceptance log=%t, audits=%d err=%v; want %t/%d", acceptedLog.Load(), audits, err, tc.accepted, wantAudits)
+			if err := h.g.db.QueryRow(`SELECT COUNT(*) FROM reclaim_self_heal_audit WHERE lease_id = 'L_proof'`).Scan(&audits); err != nil || audits != wantAudits {
+				t.Fatalf("audits=%d err=%v; want %d", audits, err, wantAudits)
 			}
 		})
 	}
