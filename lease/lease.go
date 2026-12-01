@@ -18,7 +18,7 @@ const (
 	desktopPrefix   = "desktop:"
 	browserPrefix   = "browser:"
 
-	ReclaimExpired = "expired"
+	ReclaimExpired = proto.ReclaimExpired
 	ReclaimOffline = "release_offline"
 )
 
@@ -388,7 +388,10 @@ func ReleaseResource(now time.Time, l *Lease, resource string) (*Lease, bool, er
 	copy(out.Resources, l.Resources)
 	found := false
 	for i := range out.Resources {
-		if out.Resources[i].Name == resource && out.Resources[i].HolderReleasedAt == nil {
+		if out.Resources[i].Name == resource {
+			if out.Resources[i].HolderReleasedAt != nil {
+				return l, false, nil
+			}
 			t := now
 			out.Resources[i].HolderReleasedAt = &t
 			found = true

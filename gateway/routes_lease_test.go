@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/zlxlabs/agent-remote-use/lease"
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
 
@@ -178,6 +179,74 @@ func TestLeaseExtendResourceWhitelist(t *testing.T) {
 				t.Fatalf("extended frame resources=%v want %v", got, tc.wantRows)
 			}
 		})
+	}
+}
+
+func TestExtendRejectsDesktopConflictingWithOtherLease(t *testing.T) {
+	h := startGateway(t)
+	const browser, desktop = "browser:webbridge:p1", lease.ResourceDesktop
+	dialFakeNode(t, h, "mac1", h.addDevice(t, "mac1"), map[string]string{browser: "webbridge", "echo": "echo", desktop: "desktop"})
+	a, b := h.createAgent(t, "mac1:"+browser), h.createAgent(t, "mac1:echo", "mac1:"+desktop)
+	blocker := leaseRawID(leaseIDFrom(t, acquireBody(t, h, a, map[string]any{"device": "mac1", "resource": browser}, http.StatusOK)))
+	before := acquireBody(t, h, b, map[string]any{"device": "mac1", "resource": "echo"}, http.StatusOK)
+	handle := leaseIDFrom(t, before)
+	raw := h.do(t, b, http.MethodPost, "/v1/leases/extend", map[string]any{
+		"lease_id": handle, "add_resources": []string{desktop}, "ttl_seconds": 30,
+	}, http.StatusConflict)
+	if errCode(t, raw) != proto.BUSY || !strings.Contains(string(raw), "held by lease "+blocker) {
+		t.Fatalf("extend must reject cross-resource desktop conflict in the logic layer: %s", raw)
+	}
+	after := h.do(t, b, http.MethodGet, "/v1/leases/"+handle, nil, http.StatusOK)
+	var original, unchanged map[string]json.RawMessage
+	if err := json.Unmarshal(before, &original); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(after, &unchanged); err != nil || !bytes.Equal(original["expires_at"], unchanged["expires_at"]) ||
+		!slices.Equal(resourcesFrom(t, after), []string{"echo"}) {
+		t.Fatalf("rejected extend changed the lease: before=%s after=%s err=%v", before, after, err)
+	}
+}
+
+func TestPartialReleaseCanResumeAfterFailedReclaimStart(t *testing.T) {
+	clock := newStepClock()
+	h := startGatewayClock(t, clock)
+	node := dialFakeNode(t, h, "mac1", h.addDevice(t, "mac1"), map[string]string{"echo": "echo", "fs": "fs"})
+	a := h.createAgent(t, "mac1:echo", "mac1:fs")
+	handle := leaseIDFrom(t, acquireBody(t, h, a, map[string]any{"device": "mac1", "resources": []string{"echo", "fs"}}, http.StatusOK))
+	id := leaseRawID(handle)
+	node.readFrame(t, "original grant")
+	if _, err := h.g.db.Exec(`CREATE TRIGGER abort_partial_drain BEFORE INSERT ON resource_states
+		WHEN NEW.state = 'draining' BEGIN SELECT RAISE(ABORT, 'partial drain denied'); END`); err != nil {
+		t.Fatal(err)
+	}
+	first := clock.Now().Unix()
+	request := map[string]string{"lease_id": handle, "resource": "echo"}
+	for range 2 {
+		raw := h.do(t, a, http.MethodPost, "/v1/leases/release", request, http.StatusInternalServerError)
+		if !strings.Contains(string(raw), "partial drain denied") {
+			t.Fatalf("want actual reclaim start failure: %s", raw)
+		}
+		node.readFrame(t, "partial release update")
+		assertOccupancy(t, h.g.db, id, "echo", false, true)
+		clock.Add(time.Second)
+	}
+	if _, err := h.g.db.Exec(`DROP TRIGGER abort_partial_drain`); err != nil {
+		t.Fatal(err)
+	}
+	raw := h.do(t, a, http.MethodPost, "/v1/leases/release", request, http.StatusOK)
+	if !slices.Equal(resourcesFrom(t, raw), []string{lease.ResourceFS}) {
+		t.Fatalf("the sibling must remain held: %s", raw)
+	}
+	node.readFrame(t, "partial release update")
+	order := node.readFrame(t, "restarted partial reclaim")
+	if order.Type != proto.WSReclaim || order.LeaseID != id || order.Reason != proto.ReclaimRelease ||
+		!slices.Equal(order.Resources, []string{"echo"}) || order.ReclaimID == "" {
+		t.Fatalf("partial reclaim=%+v", order)
+	}
+	assertOccupancy(t, h.g.db, id, "echo", false, true)
+	var stored int64
+	if err := h.g.db.QueryRow(`SELECT holder_released_at FROM lease_resources WHERE lease_id = ? AND resource = 'echo'`, id).Scan(&stored); err != nil || stored != first {
+		t.Fatalf("first release timestamp changed: stored=%d want=%d err=%v", stored, first, err)
 	}
 }
 

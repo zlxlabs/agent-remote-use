@@ -375,23 +375,44 @@ func TestOccupancyFullReleaseWaitsForPartialReclaim(t *testing.T) {
 	assertOccupancy(t, h.g.db, id, sibling, false, true)
 }
 
-func TestOccupancyUniqueConflictIsBusy(t *testing.T) {
+func TestCompanionFSSharedAcrossHTTPLeases(t *testing.T) {
 	h := startGateway(t)
-	node := dialFakeNode(t, h, "mac1", h.addDevice(t, "mac1"), map[string]string{"fs": "fs"})
-	a := h.createAgent(t, "mac1:fs")
-	b := h.createAgent(t, "mac1:fs")
-	request := map[string]any{"device": "mac1", "resource": "fs"}
-	handle := leaseIDFrom(t, acquireBody(t, h, a, request, http.StatusOK))
-	node.readFrame(t, "original fs grant")
-	if raw := acquireBody(t, h, b, request, http.StatusConflict); errCode(t, raw) != proto.BUSY {
-		t.Fatalf("same-name fs unique conflict must be BUSY: %s", raw)
+	const p1, p2, fs = "browser:webbridge:p1", "browser:webbridge:p2", lease.ResourceFS
+	node := dialFakeNode(t, h, "mac1", h.addDevice(t, "mac1"), map[string]string{p1: "webbridge", p2: "webbridge", fs: "fs"})
+	a, b := h.createAgent(t, "mac1:"+p1, "mac1:"+fs), h.createAgent(t, "mac1:"+p2, "mac1:"+fs)
+	first := leaseIDFrom(t, acquireBody(t, h, a, map[string]any{"device": "mac1", "resources": []string{p1, fs}}, http.StatusOK))
+	node.readFrame(t, "first browser and fs grant")
+	second := leaseIDFrom(t, acquireBody(t, h, b, map[string]any{"device": "mac1", "resources": []string{p2, fs}, "wait_seconds": 0}, http.StatusOK))
+	x, y := leaseRawID(first), leaseRawID(second)
+	grant := node.readFrame(t, "second browser and fs grant")
+	if grant.Type != proto.WSLeaseUpdate || grant.Lease == nil || grant.Lease.ID != y || !slices.Equal(grant.Lease.Resources, []string{p2, fs}) {
+		t.Fatalf("second grant=%+v lease=%+v", grant, grant.Lease)
 	}
-	assertOccupancy(t, h.g.db, leaseRawID(handle), "fs", true, true)
+	assertOccupancy(t, h.g.db, x, fs, true, true)
+	assertOccupancy(t, h.g.db, y, fs, true, true)
+	h.do(t, a, http.MethodPost, "/v1/leases/release", map[string]string{"lease_id": first}, http.StatusOK)
+	node.readFrame(t, "first release update")
+	order := node.readFrame(t, "first reclaim dispatch")
+	if order.Type != proto.WSReclaim || order.LeaseID != x || order.ReclaimID == "" || !slices.Equal(order.LeaseResources, []string{p1, fs}) {
+		t.Fatalf("first reclaim=%+v", order)
+	}
+	assertOccupancy(t, h.g.db, x, fs, false, true)
+	assertOccupancy(t, h.g.db, y, fs, true, true)
+	node.send(t, proto.WSMessage{Type: proto.WSReclaimResult, Device: "mac1", LeaseID: x, Op: order.Reason,
+		Status: proto.ReclaimOK, ReclaimID: order.ReclaimID})
+	waitFor(t, "first fs reclaim completed", func() bool {
+		var released bool
+		return h.g.db.QueryRow(`SELECT released_at IS NOT NULL FROM lease_resources WHERE lease_id = ? AND resource = ?`, x, fs).
+			Scan(&released) == nil && released
+	})
+	assertOccupancy(t, h.g.db, y, fs, true, true)
+	if raw := h.do(t, b, http.MethodGet, "/v1/leases/"+second, nil, http.StatusOK); !slices.Equal(resourcesFrom(t, raw), []string{p2, fs}) {
+		t.Fatalf("reclaim affected the second holder: %s", raw)
+	}
 }
 
-func TestOccupancyMigrationReopensLegacyPendingRows(t *testing.T) {
-	dir := t.TempDir()
-	db := occupancyDB(t, dir)
+func seedLegacyPendingOccupancy(t *testing.T, db *sql.DB) (id, nodeToken, agent string) {
+	t.Helper()
 	if _, err := db.Exec(`CREATE TABLE schema_migrations (id TEXT PRIMARY KEY, applied_at INTEGER NOT NULL)`); err != nil {
 		t.Fatal(err)
 	}
@@ -424,7 +445,7 @@ func TestOccupancyMigrationReopensLegacyPendingRows(t *testing.T) {
 		}
 	}
 	old := &Gateway{db: db, clock: lease.SystemClock{}}
-	plain, token, err := newToken(proto.KindAgent, "migration", "")
+	agent, token, err := newToken(proto.KindAgent, "migration", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -443,7 +464,7 @@ func TestOccupancyMigrationReopensLegacyPendingRows(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := old.clock.Now().UTC()
-	const id = "l_legacy_pending"
+	id = "l_legacy_pending"
 	if err := old.insertLease(lease.Acquire(now, id, "mac1", token.id, []string{"echo"}, 0)); err != nil {
 		t.Fatal(err)
 	}
@@ -466,6 +487,13 @@ func TestOccupancyMigrationReopensLegacyPendingRows(t *testing.T) {
 	if _, err := db.Exec(`UPDATE leases SET reclaim_pending_at = ?, reclaim_reason = ? WHERE id = ?`, now.Unix(), proto.ReclaimRelease, id); err != nil {
 		t.Fatal(err)
 	}
+	return id, nodeToken, agent
+}
+
+func TestOccupancyMigrationReopensLegacyPendingRows(t *testing.T) {
+	dir := t.TempDir()
+	db := occupancyDB(t, dir)
+	id, nodeToken, agent := seedLegacyPendingOccupancy(t, db)
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -478,7 +506,17 @@ func TestOccupancyMigrationReopensLegacyPendingRows(t *testing.T) {
 		len(order.Resources) != 0 || !slices.Equal(order.LeaseResources, []string{"echo"}) {
 		t.Fatalf("legacy pending replay = %+v", order)
 	}
-	if raw := acquireBody(t, h, plain, map[string]any{"device": "mac1", "resource": "echo"}, http.StatusConflict); errCode(t, raw) != proto.BUSY {
+	request := map[string]any{"device": "mac1", "resource": "echo"}
+	if raw := acquireBody(t, h, agent, request, http.StatusConflict); errCode(t, raw) != proto.BUSY {
 		t.Fatalf("legacy occupied resource want BUSY: %s", raw)
 	}
+	var reason string
+	if err := h.g.db.QueryRow(`SELECT end_reason FROM leases WHERE id = ?`, id).Scan(&reason); err != nil || reason != "unknown" {
+		t.Fatalf("legacy end_reason=%q err=%v, want unknown even with transient release reason", reason, err)
+	}
+	node.send(t, proto.WSMessage{Type: proto.WSReclaimResult, Device: "mac1", LeaseID: id, Op: order.Reason,
+		Status: proto.ReclaimOK, ReclaimID: order.ReclaimID})
+	request["wait_seconds"] = 10
+	current := leaseIDFrom(t, acquireBody(t, h, agent, request, http.StatusOK))
+	assertPreviousLeaseEvidence(t, h, agent, current, "echo", id, "unknown", false)
 }
