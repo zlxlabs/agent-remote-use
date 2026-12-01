@@ -3,12 +3,20 @@ package exec
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
 
 	"golang.org/x/sys/unix"
+
+	execdecl "github.com/zlxlabs/agent-remote-use/adapter/exec/decl"
 )
 
 func TestRecordedExecGroupWithUnreapedLeader(t *testing.T) {
@@ -67,4 +75,136 @@ func TestRecordedExecGroupWithUnreapedLeader(t *testing.T) {
 			}
 		})
 	}
+}
+
+// 设计验收：exec 启动的后台进程活到回收，回收后进程消失。后台子进程必须
+// 在调用返回后仍然存活（leader 保留为僵尸以保住进程组号），并由租约回收
+// 终止；删除回收时的终止逻辑或调用返回时的终止逻辑都会红。
+func TestExecKeepsBackgroundGroupUntilLeaseCleanup(t *testing.T) {
+	dir := t.TempDir()
+	a := New(dir)
+	out, err := a.Invoke("exec", testParams(dir, "sh", "-c", `sleep 120 & echo "$$ $!"`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var res execdecl.Result
+	if err := json.Unmarshal(out, &res); err != nil {
+		t.Fatal(err, string(out))
+	}
+	fields := strings.Fields(res.Stdout)
+	if len(fields) != 2 {
+		t.Fatalf("unexpected shell output %q", res.Stdout)
+	}
+	leader, err := strconv.Atoi(fields[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	child, err := strconv.Atoi(fields[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if processRunning(child) {
+			_ = syscall.Kill(child, syscall.SIGKILL)
+		}
+	})
+	if !processRunning(child) {
+		t.Fatal("background child died with the call; it must survive until the lease ends")
+	}
+	if state := processState(t, leader); state != "Z" {
+		t.Fatalf("leader state = %q, want the unreaped zombie that reserves the group number", state)
+	}
+	record := filepath.Join(dir, "leases", "L1", "procs", "d_1.json")
+	if _, err := os.Stat(record); err != nil {
+		t.Fatalf("process record of the live group must stay until the reclaim: %v", err)
+	}
+	if err := a.CleanupSession("L1", "exec"); err != nil {
+		t.Fatal(err)
+	}
+	if processRunning(child) {
+		t.Fatal("background child survived the lease cleanup")
+	}
+	if _, err := os.Stat(record); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("process record after the cleanup: %v; want absent", err)
+	}
+}
+
+// 退出状态必须在不回收 leader 的前提下取到：回收发生在租约结束，调用结果
+// 不能等那时才有。改坏 siginfo 解码（偏移或状态码）会红。
+func TestExecReportsExitStatusWithoutReaping(t *testing.T) {
+	dir := t.TempDir()
+	a := New(dir)
+	invoke := func(dispatch, script string) execdecl.Result {
+		t.Helper()
+		params, err := json.Marshal(execdecl.Internal{
+			Params:   execdecl.Params{Argv: []string{"sh", "-c", script}},
+			LeaseDir: dir, LeaseID: "L1", DispatchID: dispatch,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, err := a.Invoke("exec", params)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var res execdecl.Result
+		if err := json.Unmarshal(out, &res); err != nil {
+			t.Fatal(err, string(out))
+		}
+		return res
+	}
+	// 后台成员让组保持非空：leader 必须留作僵尸（进程组号不被复用），
+	// 退出状态仍要在调用返回时给出。
+	res := invoke("d_exit", `sleep 120 & echo "$$ $!"; exit 7`)
+	fields := strings.Fields(res.Stdout)
+	if len(fields) != 2 {
+		t.Fatalf("unexpected shell output %q", res.Stdout)
+	}
+	leader, err := strconv.Atoi(fields[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	child, err := strconv.Atoi(fields[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if processRunning(child) {
+			_ = syscall.Kill(child, syscall.SIGKILL)
+		}
+	})
+	if state := processState(t, leader); state != "Z" {
+		t.Fatalf("leader state = %q, want the unreaped zombie that reserves the group number", state)
+	}
+	if res.ExitCode != 7 || res.Signal != "" {
+		t.Fatalf("exit status = %+v, want exit code 7", res)
+	}
+	if res := invoke("d_signal", "kill -TERM $$"); res.ExitCode != -1 || res.Signal != "terminated" {
+		t.Fatalf("signal status = %+v, want terminated", res)
+	}
+	if err := a.CleanupSession("L1", "exec"); err != nil {
+		t.Fatal(err)
+	}
+	if processRunning(child) {
+		t.Fatal("background child survived the lease cleanup")
+	}
+}
+
+// processRunning 报告进程是否还能运行：僵尸不能运行，且可能被 init 收养后
+// 迟迟不消失，不能用「pid 还在」判断存活。
+func processRunning(pid int) bool {
+	stat, err := readProcStat(pid)
+	if err != nil {
+		return false
+	}
+	return stat.state != "Z"
+}
+
+func processState(t *testing.T, pid int) string {
+	t.Helper()
+	stat, err := readProcStat(pid)
+	if err != nil {
+		return fmt.Sprintf("gone (%v)", err)
+	}
+	return stat.state
 }
