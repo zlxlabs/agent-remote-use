@@ -326,17 +326,22 @@ func TestKillingOnlyCLILeavesAppHeartbeatRunning(t *testing.T) {
 	}
 	heartbeat := filepath.Join(dir, ProfilesDir, "work", "heartbeat")
 	waitForHeartbeatGrowth(t, heartbeat, 0)
-	cli := exec.Command(a.cfg.Profile.CLI, "--ego-server-name=aru-work", "nodejs")
+	cli := exec.CommandContext(t.Context(), a.cfg.Profile.CLI, "--ego-server-name=aru-work", "nodejs")
 	cli.Stdin = strings.NewReader("RUN_HANG")
 	if err := cli.Start(); err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() {
+		if cli.ProcessState == nil {
+			_ = cli.Wait() // t.Context is canceled before cleanup.
+		}
+	})
 	waitForFileContent(t, paths.cliStdin, "RUN_HANG")
 	if err := cli.Process.Kill(); err != nil {
 		t.Fatal(err)
 	}
-	if err := cli.Wait(); err == nil {
-		t.Fatal("fake CLI kill returned success")
+	if err := cli.Wait(); err == nil || cli.ProcessState.Sys().(syscall.WaitStatus).Signal() != syscall.SIGKILL {
+		t.Fatalf("fake CLI did not exit by SIGKILL: %v", err)
 	}
 	afterKill, err := os.Stat(heartbeat)
 	must(t, err)

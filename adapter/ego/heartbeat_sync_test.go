@@ -3,6 +3,7 @@
 package ego
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -12,11 +13,11 @@ import (
 	"time"
 )
 
-// waitForFileContent blocks until the fixture wrote content into path. The
-// wait ends on the file content itself; the only bound is the test's own
-// deadline, so a loaded runner cannot turn a slow fixture into a failure.
+// waitForFileContent reads back the fixture's marker for up to five seconds.
 func waitForFileContent(t *testing.T, path, content string) {
 	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
 	ticker := time.NewTicker(5 * time.Millisecond)
 	defer ticker.Stop()
 	for {
@@ -25,18 +26,20 @@ func waitForFileContent(t *testing.T, path, content string) {
 		}
 		select {
 		case <-ticker.C:
-		case <-t.Context().Done():
-			t.Fatalf("gave up waiting for %q in %s: %v", content, path, t.Context().Err())
+		case <-ctx.Done():
+			t.Fatalf("gave up waiting for %q in %s: %v", content, path, ctx.Err())
 		}
 	}
 }
 
 // waitForHeartbeatGrowth blocks until the app fixture published a heartbeat
 // tick that is newer than the observed size. The fixture appends the
-// heartbeat byte first and publishes the counter afterwards, so the wait ends
-// on the fixture's observable event and never on elapsed time.
+// heartbeat byte first and publishes the counter afterwards. Elapsed time
+// only bounds the wait; success requires the fixture's observable event.
 func waitForHeartbeatGrowth(t *testing.T, path string, initial int64) {
 	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
 	dir := filepath.Dir(path)
 	ticker := time.NewTicker(5 * time.Millisecond)
 	defer ticker.Stop()
@@ -55,15 +58,14 @@ func waitForHeartbeatGrowth(t *testing.T, path string, initial int64) {
 		}
 		select {
 		case <-ticker.C:
-		case <-t.Context().Done():
-			t.Fatalf("heartbeat %s stopped before tick %d: %v", path, initial+1, t.Context().Err())
+		case <-ctx.Done():
+			t.Fatalf("heartbeat %s did not reach tick %d (last read: tick=%d, valid=%t): %v", path, initial+1, tick, ok, ctx.Err())
 		}
 	}
 }
 
-// readHeartbeatTick reads the tick counter the app fixture publishes beside
-// the heartbeat file. The fixture replaces the counter atomically, so a
-// missing counter only means the first heartbeat was not written yet.
+// readHeartbeatTick reads the counter the app fixture publishes beside the
+// heartbeat file. A read can miss the first tick or overlap a counter write.
 func readHeartbeatTick(dir string) (int64, bool) {
 	b, err := os.ReadFile(filepath.Join(dir, "heartbeat.tick"))
 	if err != nil {
