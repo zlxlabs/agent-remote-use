@@ -220,126 +220,39 @@ func handleNodeFileGet(g *Gateway, id *identity, w http.ResponseWriter, r *http.
 	_, _ = io.Copy(w, file)
 }
 
-// handleNodeFilePut 回传租约产物：产物归属租约所属 User，保留到租约结束后
-// 7 天（与证据导出窗口一致；PR #8 收口：保留期从租约结束起算而非写入时）。
-// 节点必须声明产物所属的调用资源，且租约确实持有它；存储满返回
-// STORAGE_FULL，节点把该调用记为 PARTIAL 而不是失败。
+// handleNodeFilePut 回传调用产物；存储满由节点记为 PARTIAL。
 func handleNodeFilePut(g *Gateway, id *identity, w http.ResponseWriter, r *http.Request) {
-	q := r.URL.Query()
-	name := q.Get("name")
+	name := r.URL.Query().Get("name")
 	if !proto.ValidFileName(name) {
 		writeErr(w, proto.NewError(proto.INVALID_FILE_NAME, "invalid file name"))
 		return
 	}
-	if r.ContentLength < 0 {
-		writeErr(w, proto.NewError(proto.BAD_REQUEST, "content-length required"))
-		return
-	}
-	g.mu.Lock()
-	l, err := g.getLease(q.Get("lease"))
-	if err != nil {
-		g.mu.Unlock()
-		writeErr(w, err)
-		return
-	}
-	if l.Device != id.device {
-		g.mu.Unlock()
-		writeErr(w, proto.NewError(proto.UNAUTHORIZED, "lease belongs to another device"))
-		return
-	}
-	resource := q.Get("resource")
-	if !heldResource(l, resource) {
-		g.mu.Unlock()
-		writeErr(w, proto.NewError(proto.UNAUTHORIZED, "lease does not hold this resource"))
-		return
-	}
-	user, err := g.tokenUser(l.HolderTokenID)
-	if err != nil {
-		g.mu.Unlock()
-		writeErr(w, err)
-		return
-	}
-	fileID, err := proto.NewID("f_")
-	if err != nil {
-		g.mu.Unlock()
-		writeErr(w, err)
-		return
-	}
-	if err := g.reserveFileLocked(fileID, r.ContentLength); err != nil {
-		g.mu.Unlock()
-		writeErr(w, err)
-		return
-	}
-	defer g.releaseFileReservation(fileID)
-	g.mu.Unlock()
-	sha, size, err := g.writeFileContent(fileID, r.Body)
-	defer r.Body.Close()
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	now := g.clock.Now().Unix()
-	rec := fileRow{
-		ID:        fileID,
-		UserID:    user,
-		Name:      name,
-		SHA256:    sha,
-		Size:      size,
-		Device:    l.Device,
-		Resource:  resource,
-		LeaseID:   l.ID,
-		Kind:      "output",
-		CreatedAt: now,
-		// 保留期锚定租约结束：租约结束 + 7 天，与证据导出窗口一致。
-		ExpireAt: l.ExpiresAt.Unix() + int64(proto.ArtifactRetention/time.Second),
-	}
-	g.mu.Lock()
-	if err := g.checkReservedFileSizeLocked(fileID, size); err != nil {
-		g.mu.Unlock()
-		_ = g.removeFileContent(fileID)
-		writeErr(w, err)
-		return
-	}
-	// 入库与租约复核同一把锁：内容写盘期间租约可能已释放/回收资源，
-	// 不复核会把产物挂到不再持有资源的租约上。
-	l2, err := g.getLease(q.Get("lease"))
-	if err != nil {
-		g.mu.Unlock()
-		_ = g.removeFileContent(fileID)
-		writeErr(w, err)
-		return
-	}
-	if !heldResource(l2, resource) {
-		g.mu.Unlock()
-		_ = g.removeFileContent(fileID)
-		writeErr(w, proto.NewError(proto.LEASE_EXPIRED, "lease no longer holds this resource"))
-		return
-	}
-	if err := g.insertFile(rec); err != nil {
-		g.mu.Unlock()
-		_ = g.removeFileContent(fileID)
-		writeErr(w, err)
-		return
-	}
-	g.releaseFileReservationLocked(fileID)
-	g.mu.Unlock()
-	writeJSON(w, http.StatusOK, proto.FilePutResponse{
-		FileID: fileID, SHA256: sha, Size: size, Name: name,
-	})
+	handleNodeUpload(g, id, w, r, "output", name)
 }
 
-// handleNodeResultPut 回传超过 64 KiB 的调用结果：结果存文件存储，
-// WS call_result 里只带文件 ID 引用。结果归属调用者 User，保留到租约
-// 结束后 7 天（与证据导出窗口一致）。
+// handleNodeResultPut 回传超过 64 KiB 的调用结果，WS 只带文件引用。
 func handleNodeResultPut(g *Gateway, id *identity, w http.ResponseWriter, r *http.Request) {
-	q := r.URL.Query()
+	handleNodeUpload(g, id, w, r, "result", "")
+}
+
+func handleNodeUpload(g *Gateway, id *identity, w http.ResponseWriter, r *http.Request, kind, name string) {
 	if r.ContentLength < 0 {
 		writeErr(w, proto.NewError(proto.BAD_REQUEST, "content-length required"))
 		return
 	}
 	g.mu.Lock()
-	c, err := g.getCallByDevice(q.Get("call_id"), id.device)
+	c, err := g.nodeUploadCall(r.URL.Query().Get("dispatch_id"), id.device)
 	if err != nil {
+		g.mu.Unlock()
+		writeErr(w, err)
+		return
+	}
+	if c.Status != proto.CallRunning && c.Status != proto.CallUnknown {
+		g.mu.Unlock()
+		writeErr(w, proto.NewError(proto.LEASE_EXPIRED, "upload call is no longer in flight"))
+		return
+	}
+	if err := g.checkUploadOccupancyLocked(c); err != nil {
 		g.mu.Unlock()
 		writeErr(w, err)
 		return
@@ -350,17 +263,6 @@ func handleNodeResultPut(g *Gateway, id *identity, w http.ResponseWriter, r *htt
 		writeErr(w, err)
 		return
 	}
-	l, err := g.getLease(c.LeaseID)
-	if err != nil {
-		g.mu.Unlock()
-		writeErr(w, err)
-		return
-	}
-	if !heldResource(l, c.Resource) {
-		g.mu.Unlock()
-		writeErr(w, proto.NewError(proto.UNAUTHORIZED, "lease no longer holds the call resource"))
-		return
-	}
 	fileID, err := proto.NewID("f_")
 	if err != nil {
 		g.mu.Unlock()
@@ -374,30 +276,31 @@ func handleNodeResultPut(g *Gateway, id *identity, w http.ResponseWriter, r *htt
 	}
 	defer g.releaseFileReservation(fileID)
 	g.mu.Unlock()
+
 	sha, size, err := g.writeFileContent(fileID, r.Body)
 	defer r.Body.Close()
 	if err != nil {
 		writeErr(w, err)
 		return
 	}
-	now := g.clock.Now().Unix()
 	rec := fileRow{
-		ID:       fileID,
-		UserID:   user,
-		Name:     "result-" + c.CallID,
-		SHA256:   sha,
-		Size:     size,
-		Device:   l.Device,
-		Resource: c.Resource,
-		LeaseID:  c.LeaseID,
-		// 绑定证据：引用展开只认这份文件是节点为本次调用上传的结果文件。
-		CallID:    c.CallID,
-		Kind:      "result",
-		CreatedAt: now,
-		// 保留期锚定租约结束：租约结束 + 7 天，与证据导出窗口一致。
-		ExpireAt: l.ExpiresAt.Unix() + int64(proto.ArtifactRetention/time.Second),
+		ID:        fileID,
+		UserID:    user,
+		Name:      name,
+		SHA256:    sha,
+		Size:      size,
+		Device:    c.Device,
+		Resource:  c.Resource,
+		LeaseID:   c.LeaseID,
+		Kind:      kind,
+		CreatedAt: g.clock.Now().Unix(),
 	}
-	// 入库前复核真实写入量，并与租约复核保持同锁。
+	if kind == "result" {
+		rec.Name = "result-" + c.CallID
+		// 引用展开只认节点为本次调用上传的结果文件。
+		rec.CallID = c.CallID
+	}
+	// 内容写盘期间资源可能已回到可授予，或调用已落终态。
 	g.mu.Lock()
 	if err := g.checkReservedFileSizeLocked(fileID, size); err != nil {
 		g.mu.Unlock()
@@ -405,20 +308,7 @@ func handleNodeResultPut(g *Gateway, id *identity, w http.ResponseWriter, r *htt
 		writeErr(w, err)
 		return
 	}
-	l, err = g.getLease(c.LeaseID)
-	if err != nil {
-		g.mu.Unlock()
-		_ = g.removeFileContent(fileID)
-		writeErr(w, err)
-		return
-	}
-	if !heldResource(l, c.Resource) {
-		g.mu.Unlock()
-		_ = g.removeFileContent(fileID)
-		writeErr(w, proto.NewError(proto.LEASE_EXPIRED, "lease no longer holds the call resource"))
-		return
-	}
-	if err := g.insertFile(rec); err != nil {
+	if err := g.insertCallUploadLocked(rec, c); err != nil {
 		g.mu.Unlock()
 		_ = g.removeFileContent(fileID)
 		writeErr(w, err)

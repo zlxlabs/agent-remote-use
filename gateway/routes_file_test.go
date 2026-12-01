@@ -25,8 +25,8 @@ func TestArtifactRetentionAnchoredToLeaseEnd(t *testing.T) {
 	if err := h.g.updateLeaseTimes(l); err != nil {
 		t.Fatal(err)
 	}
-	// 节点令牌需要 resource grant 检查：heldResource 只查租约资源，OK。
-	q := "/v1/node/files?lease=" + l.ID + "&resource=desktop:agent-desktop&name=app.bin"
+	seedUploadCall(t, h, l.ID, "desktop:agent-desktop", "c_art", "d_art")
+	q := "/v1/node/files?dispatch_id=d_art&name=app.bin"
 	raw := h.doNodeUpload(t, nodeTok, q, []byte("artifact-bytes"))
 	var out proto.FilePutResponse
 	if err := json.Unmarshal(raw, &out); err != nil {
@@ -43,6 +43,22 @@ func TestArtifactRetentionAnchoredToLeaseEnd(t *testing.T) {
 	// 写入时刻 + 7 天 早于 租约结束 + 7 天：确认锚点确实从租约结束起算。
 	if f.ExpireAt <= h.g.clock.Now().Unix()+int64(proto.ArtifactRetention/time.Second) {
 		t.Fatalf("expire_at %d not anchored past lease end", f.ExpireAt)
+	}
+}
+
+// seedUploadCall 为非派发测试准备节点可以上传的真实调用行。
+func seedUploadCall(t *testing.T, h *harness, leaseID, resource, callID, dispatchID string) {
+	t.Helper()
+	l, err := h.g.getLease(leaseID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.g.insertCall(callRow{
+		TokenID: l.HolderTokenID, CallID: callID, DispatchID: dispatchID, ParamsHash: "test",
+		LeaseID: l.ID, Device: l.Device, Resource: resource, Tool: resource,
+		Params: "{}", Status: proto.CallRunning,
+	}); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -95,7 +111,7 @@ func TestResultRetentionAnchoredToLeaseEnd(t *testing.T) {
 	if err := h.g.insertCall(row); err != nil {
 		t.Fatal(err)
 	}
-	raw := h.doNodeUpload(t, nodeTok, "/v1/node/results?call_id=c_res", []byte(strings.Repeat("R", 70<<10)))
+	raw := h.doNodeUpload(t, nodeTok, "/v1/node/results?dispatch_id=d_res", []byte(strings.Repeat("R", 70<<10)))
 	var out proto.FilePutResponse
 	if err := json.Unmarshal(raw, &out); err != nil {
 		t.Fatal(err, string(raw))
@@ -123,7 +139,8 @@ func TestArtifactRetentionReanchoredAtLeaseRelease(t *testing.T) {
 	if err := h.g.updateLeaseTimes(l); err != nil {
 		t.Fatal(err)
 	}
-	q := "/v1/node/files?lease=" + l.ID + "&resource=desktop:agent-desktop&name=app.bin"
+	seedUploadCall(t, h, l.ID, "desktop:agent-desktop", "c_art", "d_art")
+	q := "/v1/node/files?dispatch_id=d_art&name=app.bin"
 	raw := h.doNodeUpload(t, nodeTok, q, []byte("artifact-bytes"))
 	var out proto.FilePutResponse
 	if err := json.Unmarshal(raw, &out); err != nil {

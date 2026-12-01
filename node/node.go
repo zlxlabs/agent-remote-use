@@ -114,8 +114,9 @@ type Node struct {
 // leaseEntry 是节点侧的租约记录：线格式 + 本地单调倒计时锚点。
 // 收到推送时以本地时间锚定剩余秒数，调用校验用本地单调时钟，避开时钟偏差。
 type leaseEntry struct {
-	wire   proto.LeaseWire
-	expiry time.Time
+	wire      proto.LeaseWire
+	expiry    time.Time
+	completed map[string]struct{} // 受 n.mu 保护；续租保留，租约移除时销毁。
 }
 
 func New(cfg Config) (*Node, error) {
@@ -473,6 +474,9 @@ func (n *Node) applyLease(msg proto.WSMessage) {
 	// 避开时钟偏差。剩余秒数为 0（旧推送无此字段）时不做倒计时，
 	// 只响应网关的 release 指令。
 	entry := &leaseEntry{wire: *msg.Lease}
+	if old := n.leases[msg.Lease.ID]; old != nil {
+		entry.completed = old.completed
+	}
 	if msg.Lease.RemainingSeconds > 0 {
 		entry.expiry = n.now().Add(time.Duration(msg.Lease.RemainingSeconds) * time.Second)
 	}
