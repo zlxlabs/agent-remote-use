@@ -172,9 +172,13 @@ func TestFSPushCancelAtPublication(t *testing.T) {
 					t.Errorf("canceled push returned error=%q result=%s", got.Error, got.Result)
 				}
 			} else {
+				wantPath, err := filepath.EvalSymlinks(target)
+				if err != nil {
+					t.Fatal(err)
+				}
 				var result fsdecl.PushResult
 				wantHash := fmt.Sprintf("%x", sha256.Sum256([]byte(newBytes)))
-				if err := json.Unmarshal(got.Result, &result); err != nil || got.Error != "" || result.Path != target ||
+				if err := json.Unmarshal(got.Result, &result); err != nil || got.Error != "" || result.Path != wantPath ||
 					result.Size != int64(len(newBytes)) || result.SHA256 != wantHash || result.Version != "sha256:"+wantHash {
 					t.Errorf("published push returned error=%q result=%s (decode: %v)", got.Error, got.Result, err)
 				}
