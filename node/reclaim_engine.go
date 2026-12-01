@@ -553,7 +553,9 @@ func (n *Node) runReclaim(msg proto.WSMessage, reply func(proto.WSMessage) error
 	}
 	if status == proto.ReclaimQuarantine && len(healResources) > 0 {
 		originalReason := proto.ReclaimStepInflight + ": " + errMsg
-		go n.healInflightReclaim(leaseID, pending, healResources, originalReason, reply)
+		// 断连会清空本地租约表，终局清理仍以网关的回收范围为准。
+		leaseEnded := !partial
+		go n.healInflightReclaim(leaseID, pending, healResources, leaseEnded, originalReason, reply)
 	}
 }
 

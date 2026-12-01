@@ -1,6 +1,7 @@
 package node
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -8,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -218,6 +220,165 @@ func TestReclaimInflightReturnCleansAndSendsSelfHealFrame(t *testing.T) {
 	}
 }
 
+// 部分归还自愈不能动仍持有资源的文件和进程，即使断连清空了租约缓存；
+// 整租回收仍须补完这两步。
+func TestInflightReclaimHealRespectsRemainingLeaseResources(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("needs a Linux process group with a persisted ownership record")
+	}
+	for _, tc := range []struct {
+		name             string
+		partial          bool
+		disconnect       bool
+		wantResources    string
+		wantCleanupCalls []string
+	}{
+		{"partial release", true, false, `["echo"]`, []string{"L1/echo"}},
+		{"full release", false, false, `["echo","exec"]`, []string{"L1/echo", "L1/exec"}},
+		{"partial release after disconnect", true, true, `["echo"]`, []string{"L1/echo"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			h := newNodeHarness(t, dir)
+			h.n.inv[execResource] = h.up
+			h.n.cfg.AbortGrace = 5 * time.Second
+			leaseResources := []string{"echo", execResource}
+			h.n.applyLease(proto.WSMessage{Type: proto.WSLeaseUpdate, Op: "grant", Lease: &proto.LeaseWire{
+				ID: "L1", Device: "mac1", Resources: leaseResources,
+			}})
+
+			// cat 由管道阻塞，不靠睡眠保活；部分归还后仍应能经 EOF 正常退出。
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, "cat")
+			cmd.SysProcAttr = setPgidAttr(cmd)
+			stdin, err := cmd.StdinPipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			defer func() {
+				if cmd.ProcessState == nil {
+					_ = cmd.Process.Kill()
+					_ = cmd.Wait()
+				}
+			}()
+			start, running, ok := procStartTime(cmd.Process.Pid)
+			if !ok || !running {
+				t.Fatal("cannot establish process ownership for reclaim fixture")
+			}
+			leaseDir := filepath.Join(dir, "leases", "L1")
+			if err := os.MkdirAll(leaseDir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			// 沿用节点真实消费的历史 lease.json 形态，PID 和启动时间取自真实子进程。
+			record, err := json.Marshal(leaseProc{PID: cmd.Process.Pid, StartTime: start})
+			if err != nil {
+				t.Fatal(err)
+			}
+			files := map[string][]byte{"lease.json": record, "exec-state": []byte("still held")}
+			for name, b := range files {
+				if err := os.WriteFile(filepath.Join(leaseDir, name), b, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			assertFilesIntact := func(t *testing.T) {
+				t.Helper()
+				for name, want := range files {
+					if b, err := os.ReadFile(filepath.Join(leaseDir, name)); err != nil || !bytes.Equal(b, want) {
+						t.Errorf("lease file %s changed: got %q, err=%v; want %q", name, b, err, want)
+					}
+				}
+			}
+
+			synctest.Test(t, func(t *testing.T) {
+				h.up.hold = make(chan struct{})
+				h.up.enter = make(chan struct{}, 1)
+				defer h.up.releaseHold()
+				go h.call("c_heal", "L1", "hold")
+				synctest.Wait()
+				if len(h.up.enter) != 1 {
+					t.Fatal("call did not enter the blocking upstream")
+				}
+				msg := proto.WSMessage{Type: proto.WSReclaim, LeaseID: "L1", Device: "mac1",
+					LeaseResources: leaseResources, Reason: proto.ReclaimRelease}
+				if tc.partial {
+					msg.Resources = []string{"echo"}
+				}
+				var replies [][]byte
+				h.n.runReclaim(msg, func(msg proto.WSMessage) error {
+					payload, err := marshalWSMessage(msg)
+					if err == nil {
+						replies = append(replies, payload)
+					}
+					return err
+				})
+				synctest.Wait()
+				if len(replies) != 1 {
+					t.Fatalf("while call is blocked got %d frames, want only reclaim_result", len(replies))
+				}
+				var quarantine proto.WSMessage
+				if err := json.Unmarshal(replies[0], &quarantine); err != nil {
+					t.Fatal(err)
+				}
+				if quarantine.Type != proto.WSReclaimResult || quarantine.Status != proto.ReclaimQuarantine ||
+					len(quarantine.ResourceVerdicts) == 0 || quarantine.ResourceVerdicts[0].Resource != "echo" ||
+					quarantine.ResourceVerdicts[0].FailedStep != proto.ReclaimStepInflight {
+					t.Fatalf("expected inflight quarantine for echo, got %s", replies[0])
+				}
+				assertFilesIntact(t)
+				if tc.disconnect {
+					// 模拟断连清空租约缓存，且尚未收到重连后的 grant。
+					entry, ok := h.n.lookupLease("L1")
+					if !ok || !slices.Equal(wireResources(&entry.wire), []string{execResource}) {
+						t.Fatalf("before disconnect lease entry=%+v, want only exec still held", entry)
+					}
+					h.n.resetLeases()
+					if _, ok := h.n.lookupLease("L1"); ok {
+						t.Fatal("lease cache still contains L1 after disconnect")
+					}
+				}
+				h.up.releaseHold()
+				synctest.Wait()
+				if len(replies) != 2 {
+					t.Fatalf("after call returns got %d frames, want exactly one additional reclaim_healed", len(replies))
+				}
+				want := `{"type":"reclaim_healed","device":"mac1","boot_id":"` + h.n.bootID + `","lease_id":"L1","resources":` + tc.wantResources + `,"original_reason":"inflight: inflight calls did not return during reclaim","returned_dispatch_ids":["d_c_heal"]}`
+				if string(replies[1]) != want {
+					t.Errorf("self-heal payload=%s want=%s", replies[1], want)
+				}
+				if got := h.up.cleanupCalls(); !slices.Equal(got, tc.wantCleanupCalls) {
+					t.Errorf("cleanup calls=%v want=%v", got, tc.wantCleanupCalls)
+				}
+			})
+			if tc.partial {
+				assertFilesIntact(t)
+				if !tc.disconnect {
+					entry, ok := h.n.lookupLease("L1")
+					if !ok || !slices.Equal(wireResources(&entry.wire), []string{execResource}) {
+						t.Errorf("lease entry=%+v, want only exec still held", entry)
+					}
+				}
+				if err := stdin.Close(); err != nil {
+					t.Fatal(err)
+				}
+				if err := cmd.Wait(); err != nil {
+					t.Errorf("retained process did not survive until EOF: %v", err)
+				}
+				return
+			}
+			if _, err := os.Stat(leaseDir); !os.IsNotExist(err) {
+				t.Fatalf("ended lease directory still present or inaccessible: %v", err)
+			}
+			if err := cmd.Wait(); err == nil || cmd.ProcessState.ExitCode() != -1 || ctx.Err() != nil {
+				t.Errorf("expected reclaim to kill the ended lease's process, got %v (context: %v)", err, ctx.Err())
+			}
+		})
+	}
+}
+
 // 清理结果存在任一步失败时，cleanInflightReclaim 必须拒绝生成 healed 消息；
 // 改坏 AdapterCleanup verdict 检查会把隔离资源误报为空闲。
 func TestCleanInflightReclaimCleanupFailureDoesNotHeal(t *testing.T) {
@@ -227,7 +388,7 @@ func TestCleanInflightReclaimCleanupFailureDoesNotHeal(t *testing.T) {
 	h.up.mu.Unlock()
 	done := make(chan struct{})
 	close(done)
-	result, healed, ok := h.n.cleanInflightReclaim("L1", []*inflightCall{{done: done}}, []string{"echo"},
+	result, healed, ok := h.n.cleanInflightReclaim("L1", []*inflightCall{{done: done}}, []string{"echo"}, true,
 		proto.ReclaimStepInflight+": inflight calls did not return during reclaim")
 	if ok || healed.Type != "" {
 		t.Fatalf("cleanup failure returned heal=%t frame=%+v, want no healed frame", ok, healed)
@@ -325,7 +486,7 @@ func TestCleanInflightReclaimRejectsProcessAndHealthFailures(t *testing.T) {
 		}
 		done := make(chan struct{})
 		close(done)
-		result, healed, ok := h.n.cleanInflightReclaim("L1", []*inflightCall{{done: done}}, []string{"echo"},
+		result, healed, ok := h.n.cleanInflightReclaim("L1", []*inflightCall{{done: done}}, []string{"echo"}, true,
 			proto.ReclaimStepInflight+": inflight calls did not return during reclaim")
 		if ok || healed.Type != "" || result.Status != proto.ReclaimQuarantine ||
 			result.ResourceVerdicts[0].FailedStep != proto.ReclaimStepProcs {
@@ -339,7 +500,7 @@ func TestCleanInflightReclaimRejectsProcessAndHealthFailures(t *testing.T) {
 		h.up.mu.Unlock()
 		done := make(chan struct{})
 		close(done)
-		result, healed, ok := h.n.cleanInflightReclaim("L1", []*inflightCall{{done: done}}, []string{"echo"},
+		result, healed, ok := h.n.cleanInflightReclaim("L1", []*inflightCall{{done: done}}, []string{"echo"}, true,
 			proto.ReclaimStepInflight+": inflight calls did not return during reclaim")
 		if ok || healed.Type != "" || len(result.ResourceVerdicts) != 1 ||
 			result.ResourceVerdicts[0].FailedStep != proto.ReclaimStepHealth {
