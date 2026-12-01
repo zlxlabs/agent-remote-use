@@ -178,13 +178,13 @@ func TestSingleSlotCancellationKeepsTerminationDiagnosticPrivate(t *testing.T) {
 	const diagnostic = "cannot confirm process group 43821 exit: operation not permitted"
 	for _, phase := range []string{"waiting for readiness", "entering CLI"} {
 		t.Run(phase, func(t *testing.T) {
-			a, _, _ := newFixtureAdapter(t, "")
 			var logs bytes.Buffer
 			oldOutput := log.Writer()
 			log.SetOutput(&logs)
 			defer log.SetOutput(oldOutput)
 
 			synctest.Test(t, func(t *testing.T) {
+				a, _, _ := newFixtureAdapter(t, "")
 				closeErr := errors.New(diagnostic)
 				tree := &controlledProcessTree{done: make(chan struct{}), closeErr: closeErr}
 				a.current = &instance{tree: tree, dir: a.profileDir(), done: make(chan struct{}), ready: true}
