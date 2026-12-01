@@ -125,3 +125,49 @@ func TestReclaimUnreadyBlocksDesktopUntilNewBootReadyWS(t *testing.T) {
 	}
 	leaseIDFrom(t, h.do(t, a, "POST", "/v1/leases", request, http.StatusOK))
 }
+
+func TestReadyDeleteFailureClosesSessionAndReissuesHint(t *testing.T) {
+	h := startGateway(t)
+	token := h.addDevice(t, "mac1")
+	adapters := map[string]string{"echo": "echo"}
+	peer := dialFakeNode(t, h, "mac1", token, adapters)
+	// 同代 boot 行也要重新提示，否则失败后重连仍会漏掉它。
+	if err := h.g.writeToolUnavailable("mac1", "echo", "health failed"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.g.db.Exec(`CREATE TRIGGER fail_ready_delete BEFORE DELETE ON resource_states
+		WHEN OLD.device = 'mac1' AND OLD.resource = 'echo'
+		BEGIN SELECT RAISE(ABORT, 'test readiness delete failure'); END`); err != nil {
+		t.Fatal(err)
+	}
+	ready := proto.WSMessage{
+		Type: proto.WSDeviceStatus, Status: proto.DeviceOnline, BootID: "boot_inflight",
+		ResourceReadiness: []proto.ResourceReadiness{{Resource: "echo", Ready: true, Seq: 1}},
+	}
+	peer.send(t, ready)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	if _, _, err := peer.conn.Read(ctx); websocket.CloseStatus(err) != websocket.StatusInternalError {
+		t.Fatalf("ready deletion failure did not close the node with 1011: %v", err)
+	}
+	assertResourceState(t, h, "mac1", "echo", lease.StateToolUnavail)
+	if _, err := h.g.db.Exec(`DROP TRIGGER fail_ready_delete`); err != nil {
+		t.Fatal(err)
+	}
+	peer, reply := dialReadinessBoot(t, h, token, proto.WSMessage{
+		Type: "hello", ProtocolVersion: proto.ProtocolVersion, Device: "mac1", BootID: "boot_inflight",
+		ResourceAdapters: adapters, InflightDispatchIDs: []string{},
+	})
+	if !slices.Equal(reply.ResourceReadiness, []proto.ResourceReadiness{{Resource: "echo"}}) {
+		t.Fatalf("reconnect hello_ok=%+v, want still-unavailable echo hint", reply)
+	}
+	ready.ResourceReadiness[0].Seq++
+	peer.send(t, ready)
+	if err := peer.conn.Ping(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var count int
+	if err := h.g.db.QueryRow(`SELECT count(*) FROM resource_states WHERE device = 'mac1' AND resource = 'echo'`).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("echo rows after fresh proof: count=%d err=%v", count, err)
+	}
+}

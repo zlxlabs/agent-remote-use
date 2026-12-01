@@ -107,7 +107,11 @@ func hasAllTags(deviceTags string, want []string) bool {
 }
 
 func (g *Gateway) setDeviceStatus(name, status, version, bootID string) error {
-	_, err := g.db.Exec(
+	return g.persistDeviceStatus(g.db, name, status, version, bootID)
+}
+
+func (g *Gateway) persistDeviceStatus(db sqlExecer, name, status, version, bootID string) error {
+	_, err := db.Exec(
 		`UPDATE devices SET reported_status = ?, status = CASE WHEN disabled = 1 THEN ? ELSE ? END,
 		 protocol_version = ?, boot_id = ?, last_seen = ? WHERE name = ?`,
 		status, proto.DeviceDisabled, status, version, bootID, g.clock.Now().Unix(), name,
@@ -221,7 +225,13 @@ func attachResources(leases []*lease.Lease, rows []leaseResourceRow) {
 }
 
 func (g *Gateway) queryLeases(where string, args ...any) ([]*lease.Lease, error) {
-	rows, err := g.db.Query(`SELECT `+leaseColumns+` FROM leases `+where, args...)
+	return queryLeases(g.db, where, args...)
+}
+
+func queryLeases(db interface {
+	Query(string, ...any) (*sql.Rows, error)
+}, where string, args ...any) ([]*lease.Lease, error) {
+	rows, err := db.Query(`SELECT `+leaseColumns+` FROM leases `+where, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -237,7 +247,7 @@ func (g *Gateway) queryLeases(where string, args ...any) ([]*lease.Lease, error)
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	resRows, err := g.db.Query(`SELECT lease_id, resource, released_at, holder_released_at, reclaim_reason FROM lease_resources ORDER BY lease_id, resource`)
+	resRows, err := db.Query(`SELECT lease_id, resource, released_at, holder_released_at, reclaim_reason FROM lease_resources ORDER BY lease_id, resource`)
 	if err != nil {
 		return nil, err
 	}
