@@ -3,6 +3,7 @@ package fs
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -27,7 +28,7 @@ const (
 )
 
 type targetLock struct {
-	mu   sync.Mutex
+	held chan struct{}
 	refs int
 }
 
@@ -38,7 +39,7 @@ type Adapter struct {
 
 // lockTarget serializes writes for a cleaned canonical target within this node
 // process's Adapter instance; it does not coordinate other processes.
-func (a *Adapter) lockTarget(target string) func() {
+func (a *Adapter) lockTarget(ctx context.Context, target string) (func(), error) {
 	key := filepath.Clean(target)
 	a.targetLocksMu.Lock()
 	if a.targetLocks == nil {
@@ -46,21 +47,29 @@ func (a *Adapter) lockTarget(target string) func() {
 	}
 	lock := a.targetLocks[key]
 	if lock == nil {
-		lock = &targetLock{}
+		lock = &targetLock{held: make(chan struct{}, 1)}
 		a.targetLocks[key] = lock
 	}
 	lock.refs++
 	a.targetLocksMu.Unlock()
 
-	lock.mu.Lock()
-	return func() {
-		lock.mu.Unlock()
+	unref := func() {
 		a.targetLocksMu.Lock()
+		defer a.targetLocksMu.Unlock()
 		lock.refs--
 		if lock.refs == 0 {
 			delete(a.targetLocks, key)
 		}
-		a.targetLocksMu.Unlock()
+	}
+	select {
+	case <-ctx.Done():
+		unref()
+		return nil, context.Cause(ctx)
+	case lock.held <- struct{}{}:
+		return func() {
+			<-lock.held
+			unref()
+		}, nil
 	}
 }
 
@@ -69,6 +78,16 @@ func (*Adapter) NoSessionCleanupReason() string { return "fs adapter is stateles
 
 // Invoke 执行 fs 动作。params 是节点注入的 Internal JSON 信封，而非裸调用方参数。
 func (a *Adapter) Invoke(tool string, params []byte) ([]byte, error) {
+	return a.InvokeContext(context.Background(), tool, params, func() error { return nil })
+}
+
+// InvokeContext executes an FS call. Push requires claimCommit to arbitrate with
+// the caller's cancellation immediately before publication. A successful claim
+// makes the publication attempt non-cancelable, not necessarily successful.
+func (a *Adapter) InvokeContext(ctx context.Context, tool string, params []byte, claimCommit func() error) ([]byte, error) {
+	if tool == "push" && claimCommit == nil {
+		return nil, proto.NewError(proto.INTERNAL, "fs push requires commit arbitration")
+	}
 	var in fsdecl.Internal
 	if err := decodeStrict(params, &in); err != nil {
 		return nil, proto.NewError(proto.BAD_REQUEST, "fs params must be an internal JSON envelope: "+err.Error())
@@ -89,27 +108,27 @@ func (a *Adapter) Invoke(tool string, params []byte) ([]byte, error) {
 	case "stat":
 		var p fsdecl.StatParams
 		if err = decodeAction(in.Params, &p); err == nil {
-			out, err = statPath(p.Path, in.Roots)
+			out, err = statPath(ctx, p.Path, in.Roots)
 		}
 	case "list":
 		var p fsdecl.ListParams
 		if err = decodeAction(in.Params, &p); err == nil {
-			out, err = listPath(p, in.Roots)
+			out, err = listPath(ctx, p, in.Roots)
 		}
 	case "pull":
 		var p fsdecl.PullParams
 		if err = decodeAction(in.Params, &p); err == nil {
-			out, err = pullFile(p, &in)
+			out, err = pullFile(ctx, p, &in)
 		}
 	case "push":
 		var p fsdecl.PushParams
 		if err = decodeAction(in.Params, &p); err == nil {
-			out, err = a.pushFile(p, in.Roots, in.DataDir)
+			out, err = a.pushFile(ctx, p, in.Roots, in.DataDir, claimCommit)
 		}
 	case "wait":
 		var p fsdecl.WaitParams
 		if err = decodeAction(in.Params, &p); err == nil {
-			out, err = waitFiles(p, in.Roots)
+			out, err = waitFiles(ctx, p, in.Roots)
 		}
 	default:
 		return nil, proto.NewError(proto.BAD_REQUEST, "unknown fs tool")
@@ -221,7 +240,19 @@ func fileVersion(info os.FileInfo) string {
 	return fmt.Sprintf("%d:%d", info.ModTime().UnixNano(), info.Size())
 }
 
-func versionForPath(b *boundPath, info os.FileInfo) (string, error) {
+type contextReader struct {
+	ctx context.Context
+	r   io.Reader
+}
+
+func (r contextReader) Read(p []byte) (int, error) {
+	if err := context.Cause(r.ctx); err != nil {
+		return 0, err
+	}
+	return r.r.Read(p)
+}
+
+func versionForPath(ctx context.Context, b *boundPath, info os.FileInfo) (string, error) {
 	if !info.Mode().IsRegular() {
 		return fileVersion(info), nil
 	}
@@ -237,7 +268,7 @@ func versionForPath(b *boundPath, info os.FileInfo) (string, error) {
 		return "", errors.Join(proto.NewError(proto.CONFLICT, "file type changed while computing version"), f.Close())
 	}
 	digest := sha256.New()
-	read, readErr := io.Copy(digest, f)
+	read, readErr := io.Copy(digest, contextReader{ctx, f})
 	after, statErr := f.Stat()
 	closeErr := f.Close()
 	if err := errors.Join(readErr, statErr, closeErr); err != nil {
@@ -249,7 +280,7 @@ func versionForPath(b *boundPath, info os.FileInfo) (string, error) {
 	return "sha256:" + hex.EncodeToString(digest.Sum(nil)), nil
 }
 
-func statPath(path string, roots []string) (result fsdecl.StatResult, err error) {
+func statPath(ctx context.Context, path string, roots []string) (result fsdecl.StatResult, err error) {
 	b, err := bindPath(path, roots)
 	if err != nil {
 		return fsdecl.StatResult{}, err
@@ -267,7 +298,7 @@ func statPath(path string, roots []string) (result fsdecl.StatResult, err error)
 	if err != nil {
 		return fsdecl.StatResult{}, pathError(err)
 	}
-	version, err := versionForPath(b, info)
+	version, err := versionForPath(ctx, b, info)
 	if err != nil {
 		return fsdecl.StatResult{}, err
 	}
@@ -277,7 +308,7 @@ func statPath(path string, roots []string) (result fsdecl.StatResult, err error)
 	}, nil
 }
 
-func listPath(p fsdecl.ListParams, roots []string) (result fsdecl.ListResult, err error) {
+func listPath(ctx context.Context, p fsdecl.ListParams, roots []string) (result fsdecl.ListResult, err error) {
 	if p.Path == "" {
 		return fsdecl.ListResult{}, proto.NewError(proto.BAD_REQUEST, "list requires path")
 	}
@@ -343,7 +374,7 @@ func listPath(p fsdecl.ListParams, roots []string) (result fsdecl.ListResult, er
 		var version string
 		var versionErr error
 		if infoErr == nil {
-			version, versionErr = versionForPath(entryBound, entryInfo)
+			version, versionErr = versionForPath(ctx, entryBound, entryInfo)
 		}
 		closeErr := entryBound.Close()
 		if err := errors.Join(infoErr, versionErr, closeErr); err != nil {
@@ -362,7 +393,7 @@ func listPath(p fsdecl.ListParams, roots []string) (result fsdecl.ListResult, er
 	return result, nil
 }
 
-func pullFile(p fsdecl.PullParams, in *fsdecl.Internal) (result fsdecl.PullResult, retErr error) {
+func pullFile(ctx context.Context, p fsdecl.PullParams, in *fsdecl.Internal) (result fsdecl.PullResult, retErr error) {
 	if p.Path == "" {
 		return fsdecl.PullResult{}, proto.NewError(proto.BAD_REQUEST, "pull requires path")
 	}
@@ -428,7 +459,7 @@ func pullFile(p fsdecl.PullParams, in *fsdecl.Internal) (result fsdecl.PullResul
 		}
 	}()
 	digest := sha256.New()
-	written, copyErr := io.Copy(io.MultiWriter(dest, digest), io.LimitReader(source, before.Size()))
+	written, copyErr := io.Copy(io.MultiWriter(dest, digest), contextReader{ctx, io.LimitReader(source, before.Size())})
 	if copyErr != nil {
 		return fsdecl.PullResult{}, copyErr
 	}
@@ -444,6 +475,9 @@ func pullFile(p fsdecl.PullParams, in *fsdecl.Internal) (result fsdecl.PullResul
 	if err != nil {
 		return fsdecl.PullResult{}, err
 	}
+	if err := context.Cause(ctx); err != nil {
+		return fsdecl.PullResult{}, err
+	}
 	changed := pullSourceChanged(before, after, written)
 	preserve = true
 	return fsdecl.PullResult{
@@ -456,7 +490,7 @@ func pullSourceChanged(before, after os.FileInfo, written int64) bool {
 	return written != before.Size() || after.Size() != before.Size() || !after.ModTime().Equal(before.ModTime())
 }
 
-func (a *Adapter) pushFile(p fsdecl.PushParams, roots []string, dataDir string) (result fsdecl.PushResult, retErr error) {
+func (a *Adapter) pushFile(ctx context.Context, p fsdecl.PushParams, roots []string, dataDir string, claimCommit func() error) (result fsdecl.PushResult, retErr error) {
 	if p.Source == "" || p.Path == "" {
 		return fsdecl.PushResult{}, proto.NewError(proto.BAD_REQUEST, "push requires source and path")
 	}
@@ -482,7 +516,10 @@ func (a *Adapter) pushFile(p fsdecl.PushParams, roots []string, dataDir string) 
 	if err := guardDataDir(target, dataDir); err != nil {
 		return fsdecl.PushResult{}, err
 	}
-	unlockTarget := a.lockTarget(target.resolved)
+	unlockTarget, err := a.lockTarget(ctx, target.resolved)
+	if err != nil {
+		return fsdecl.PushResult{}, err
+	}
 	defer unlockTarget()
 	source, err := os.Open(p.Source)
 	if err != nil {
@@ -501,29 +538,51 @@ func (a *Adapter) pushFile(p fsdecl.PushParams, roots []string, dataDir string) 
 		return fsdecl.PushResult{}, proto.NewError(proto.BAD_REQUEST, "push source must be a regular file")
 	}
 	if mode == "fail" {
-		return pushExclusive(source, sourceInfo, target)
+		return stagePush(ctx, source, sourceInfo, target, false, claimCommit)
 	}
-	var current os.FileInfo
-	current, err = target.stat()
+	current, err := target.stat()
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fsdecl.PushResult{}, err
 	}
 	existedAtCheck := err == nil
-	if err == nil {
+	if existedAtCheck {
 		if !current.Mode().IsRegular() {
 			return fsdecl.PushResult{}, proto.NewError(proto.BAD_REQUEST, "push target must be a regular file")
 		}
-		currentVersion, err := versionForPath(target, current)
+		currentVersion, err := versionForPath(ctx, target, current)
 		if err != nil {
 			return fsdecl.PushResult{}, err
 		}
 		if p.ExpectedVersion == "" || p.ExpectedVersion != currentVersion {
 			return fsdecl.PushResult{}, proto.NewError(proto.CONFLICT, "push expected_version does not match current target")
 		}
-	}
-	if current == nil && p.ExpectedVersion != "" {
+	} else if p.ExpectedVersion != "" {
 		return fsdecl.PushResult{}, proto.NewError(proto.CONFLICT, "push expected_version supplied for a missing target")
 	}
+	return stagePush(ctx, source, sourceInfo, target, true, func() error {
+		currentNow, statErr := target.stat()
+		if statErr == nil {
+			if !currentNow.Mode().IsRegular() {
+				return proto.NewError(proto.CONFLICT, "push target changed before replacement")
+			}
+			version, err := versionForPath(ctx, target, currentNow)
+			if err != nil {
+				return err
+			}
+			if !existedAtCheck || version != p.ExpectedVersion {
+				return proto.NewError(proto.CONFLICT, "push target changed before replacement")
+			}
+		} else if !errors.Is(statErr, os.ErrNotExist) {
+			return statErr
+		} else if existedAtCheck {
+			return proto.NewError(proto.CONFLICT, "push target disappeared before replacement")
+		}
+		return claimCommit()
+	})
+}
+
+// Both push modes stage, sync, and verify before claiming the publication slot.
+func stagePush(ctx context.Context, source *os.File, sourceInfo os.FileInfo, target *boundPath, replace bool, claimCommit func() error) (result fsdecl.PushResult, retErr error) {
 	tmpName, err := target.tempIOName()
 	if err != nil {
 		return fsdecl.PushResult{}, err
@@ -532,10 +591,9 @@ func (a *Adapter) pushFile(p fsdecl.PushParams, roots []string, dataDir string) 
 	if err != nil {
 		return fsdecl.PushResult{}, err
 	}
-	keep := false
-	tmpClosed := false
+	tmpClosed, renamed := false, false
 	defer func() {
-		if !keep {
+		if !renamed {
 			if err := target.remove(tmpName); err != nil && !errors.Is(err, os.ErrNotExist) {
 				retErr = errors.Join(retErr, err)
 			}
@@ -549,7 +607,7 @@ func (a *Adapter) pushFile(p fsdecl.PushParams, roots []string, dataDir string) 
 		}
 	}()
 	copyHash := sha256.New()
-	written, err := io.Copy(io.MultiWriter(tmp, copyHash), source)
+	written, err := io.Copy(io.MultiWriter(tmp, copyHash), contextReader{ctx, source})
 	if err != nil {
 		return fsdecl.PushResult{}, err
 	}
@@ -570,7 +628,7 @@ func (a *Adapter) pushFile(p fsdecl.PushParams, roots []string, dataDir string) 
 		return fsdecl.PushResult{}, err
 	}
 	verifyHash := sha256.New()
-	verified, err := io.Copy(verifyHash, tmp)
+	verified, err := io.Copy(verifyHash, contextReader{ctx, tmp})
 	if err != nil {
 		return fsdecl.PushResult{}, err
 	}
@@ -582,102 +640,34 @@ func (a *Adapter) pushFile(p fsdecl.PushParams, roots []string, dataDir string) 
 	if closeErr != nil {
 		return fsdecl.PushResult{}, closeErr
 	}
-	currentNow, statErr := target.stat()
-	if statErr != nil && !errors.Is(statErr, os.ErrNotExist) {
-		return fsdecl.PushResult{}, statErr
+	if err := claimCommit(); err != nil {
+		return fsdecl.PushResult{}, err
 	}
-	if statErr == nil {
-		if !currentNow.Mode().IsRegular() {
-			return fsdecl.PushResult{}, proto.NewError(proto.CONFLICT, "push target changed before replacement")
-		}
-		currentVersion, err := versionForPath(target, currentNow)
-		if err != nil {
+	if replace {
+		if err := target.rename(tmpName, target.ioName()); err != nil {
 			return fsdecl.PushResult{}, err
 		}
-		if !existedAtCheck || currentVersion != p.ExpectedVersion {
-			return fsdecl.PushResult{}, proto.NewError(proto.CONFLICT, "push target changed before replacement")
-		}
-	} else if existedAtCheck {
-		return fsdecl.PushResult{}, proto.NewError(proto.CONFLICT, "push target disappeared before replacement")
-	}
-	if err := target.rename(tmpName, target.ioName()); err != nil {
+		renamed = true
+	} else if err := publishExclusive(target, tmpName); err != nil {
 		return fsdecl.PushResult{}, err
 	}
-	keep = true
-	info, err := target.stat()
-	if err != nil {
-		return fsdecl.PushResult{}, err
-	}
-	version, err := versionForPath(target, info)
-	if err != nil {
-		return fsdecl.PushResult{}, err
-	}
-	return fsdecl.PushResult{
-		Path: target.resolved, Size: written, SHA256: hex.EncodeToString(copyHash.Sum(nil)), Version: version,
-	}, nil
+	sum := hex.EncodeToString(copyHash.Sum(nil))
+	return fsdecl.PushResult{Path: target.resolved, Size: written, SHA256: sum, Version: "sha256:" + sum}, nil
 }
 
-func pushExclusive(source *os.File, sourceInfo os.FileInfo, target *boundPath) (result fsdecl.PushResult, retErr error) {
-	destName := target.ioName()
-	dest, err := target.openFile(destName, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
-	if err != nil {
-		if os.IsExist(err) {
-			return fsdecl.PushResult{}, proto.NewError(proto.CONFLICT, "push target already exists")
-		}
-		return fsdecl.PushResult{}, err
+// Link publishes the verified file without replacing a name created by another
+// writer. Unlike writing with O_EXCL, it never exposes a partial target.
+func publishExclusive(target *boundPath, tmpName string) error {
+	var err error
+	if target.root == nil {
+		err = os.Link(tmpName, target.ioName())
+	} else {
+		err = target.root.Link(tmpName, target.ioName())
 	}
-	keep := false
-	destClosed := false
-	defer func() {
-		if !keep {
-			if err := target.remove(destName); err != nil && !errors.Is(err, os.ErrNotExist) {
-				retErr = errors.Join(retErr, err)
-			}
-		}
-	}()
-	defer func() {
-		if !destClosed {
-			if err := dest.Close(); err != nil {
-				retErr = errors.Join(retErr, err)
-			}
-		}
-	}()
-	digest := sha256.New()
-	written, err := io.Copy(io.MultiWriter(dest, digest), source)
-	if err != nil {
-		return fsdecl.PushResult{}, err
+	if errors.Is(err, os.ErrExist) {
+		return proto.NewError(proto.CONFLICT, "push target already exists")
 	}
-	if written != sourceInfo.Size() {
-		return fsdecl.PushResult{}, proto.NewError(proto.CONFLICT, "push source size changed while copying")
-	}
-	sourceAfter, err := source.Stat()
-	if err != nil {
-		return fsdecl.PushResult{}, err
-	}
-	if sourceAfter.Size() != sourceInfo.Size() || !sourceAfter.ModTime().Equal(sourceInfo.ModTime()) {
-		return fsdecl.PushResult{}, proto.NewError(proto.CONFLICT, "push source changed while copying")
-	}
-	if err := dest.Sync(); err != nil {
-		return fsdecl.PushResult{}, err
-	}
-	closeErr := dest.Close()
-	destClosed = true
-	if closeErr != nil {
-		return fsdecl.PushResult{}, closeErr
-	}
-	info, err := target.stat()
-	if err != nil {
-		return fsdecl.PushResult{}, err
-	}
-	version, err := versionForPath(target, info)
-	if err != nil {
-		return fsdecl.PushResult{}, err
-	}
-	if version != "sha256:"+hex.EncodeToString(digest.Sum(nil)) {
-		return fsdecl.PushResult{}, proto.NewError(proto.FILE_HASH_MISMATCH, "push target verification failed")
-	}
-	keep = true
-	return fsdecl.PushResult{Path: target.resolved, Size: written, SHA256: hex.EncodeToString(digest.Sum(nil)), Version: version}, nil
+	return mapRootEscape(err)
 }
 
 func equalHash(a, b []byte) bool { return bytes.Equal(a, b) }

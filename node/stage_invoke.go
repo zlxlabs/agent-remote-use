@@ -19,7 +19,11 @@ func (invokeStage) run(env *callEnv) error {
 	}
 	ctx.ctx = upstreamCtx
 	var out []byte
-	if adapter != nil {
+	if _, isFS := adapter.(fsCallAdapter); isFS && env.Tool == "push" {
+		out, err = invokeFS(inv, ctx, env.Tool, env.Params, func() error {
+			return env.n.claimFSPushCommit(env.DispatchID, upstreamCtx)
+		})
+	} else if adapter != nil {
 		out, err = adapter.InvokeWithContext(inv, ctx, env.Tool, env.Params)
 	} else {
 		out, err = inv.Invoke(env.Tool, env.Params)
