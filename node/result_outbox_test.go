@@ -1,6 +1,7 @@
 package node
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -137,8 +138,9 @@ func TestResultBatchSurvivesPartialWebSocketWrite(t *testing.T) {
 	}
 }
 
+const resultNotRetained = "PARTIAL: result not retained (INTERNAL)"
+
 func TestNearLimitResultUploadFailureDoesNotBlockOutbox(t *testing.T) {
-	const notRetained = "PARTIAL: result not retained (INTERNAL)"
 	for _, tc := range []struct {
 		name       string
 		payload    string
@@ -149,58 +151,19 @@ func TestNearLimitResultUploadFailureDoesNotBlockOutbox(t *testing.T) {
 			// The raw result fits; the envelope and JSON escaping push the frame over.
 			name:      "oversized-frame",
 			payload:   `"<` + strings.Repeat("x", proto.MaxWSMessage-4) + `"`,
-			wantError: notRetained,
+			wantError: resultNotRetained,
 		},
 		{
 			// The raw result does not fit, but json.Marshal compacts the whitespace.
 			name:       "compacted-frame",
 			payload:    `{"n":1` + strings.Repeat(" ", proto.MaxWSMessage) + `}`,
 			wantResult: `{"n":1}`,
-			wantError:  notRetained + "; inline attached",
+			wantError:  resultNotRetained + "; inline attached",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			inv := &nearLimitResultInvoker{payload: []byte(tc.payload)}
-			uploaded := make(chan int64, 1)
-			ctx, _, connect := resultSessionFixture(t, Config{
-				Adapters: map[string]Invoker{"echo": inv},
-				DataDir:  t.TempDir(),
-			}, func(w http.ResponseWriter, r *http.Request) {
-				n, err := io.Copy(io.Discard, r.Body)
-				if err == nil {
-					uploaded <- n
-				}
-				w.WriteHeader(http.StatusInternalServerError)
-				_ = json.NewEncoder(w).Encode(proto.NewError(proto.INTERNAL, "injected upload failure"))
-			})
-			conn, _ := connect()
-			conn.SetReadLimit(2 * proto.MaxWSMessage) // Assert the wire size instead of relying on the peer's limit.
-			sendResultTestCall(t, conn, "near-limit")
-			select {
-			case n := <-uploaded:
-				if n != int64(len(tc.payload)) {
-					t.Fatalf("upload sent %d bytes, want %d", n, len(tc.payload))
-				}
-			case <-ctx.Done():
-				t.Fatal("node did not try to upload the near-limit result")
-			}
-			typ, frame, err := conn.Read(ctx)
-			if err != nil {
-				t.Fatalf("read failure result: %v", err)
-			}
-			if typ != websocket.MessageText || len(frame) > proto.MaxWSMessage {
-				t.Fatalf("want text frame of at most %d bytes, got type=%v size=%d", proto.MaxWSMessage, typ, len(frame))
-			}
-			var got proto.WSMessage
-			if err := json.Unmarshal(frame, &got); err != nil {
-				t.Fatalf("decode failure result: %v", err)
-			}
-			if got.Type != "call_result" || got.CallID != "near-limit" || got.DispatchID != "near-limit" || got.Status != proto.PARTIAL ||
-				string(got.Result) != tc.wantResult || got.Error != tc.wantError {
-				t.Fatalf("want bounded PARTIAL result (result bytes=%d, error=%q), got type=%s call=%s dispatch=%s status=%s result bytes=%d error=%q",
-					len(tc.wantResult), tc.wantError, got.Type, got.CallID, got.DispatchID, got.Status, len(got.Result), got.Error)
-			}
-			if err := writeWS(conn, proto.WSMessage{Type: proto.WSCallResultAck, DispatchID: got.DispatchID}); err != nil {
+			ctx, conn, _ := requireUploadFailureResult(t, "near-limit", tc.payload, tc.wantResult, tc.wantError)
+			if err := writeWS(conn, proto.WSMessage{Type: proto.WSCallResultAck, DispatchID: "near-limit"}); err != nil {
 				t.Fatal(err)
 			}
 			sendResultTestCall(t, conn, "small")
@@ -209,6 +172,86 @@ func TestNearLimitResultUploadFailureDoesNotBlockOutbox(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestPartialInlineReservesResultExpiredSpace(t *testing.T) {
+	const id = "reserve-expiry"
+	candidate := proto.WSMessage{
+		Type: "call_result", CallID: id, DispatchID: id, Status: proto.PARTIAL,
+		Result: json.RawMessage(`""`), Error: resultNotRetained + "; inline attached",
+	}
+	empty, err := marshalWSMessage(candidate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload := `"` + strings.Repeat("x", proto.MaxWSMessage-len(empty)) + `"`
+	candidate.Result = json.RawMessage(payload)
+	unmarked, err := marshalWSMessage(candidate)
+	if err != nil || len(unmarked) != proto.MaxWSMessage {
+		t.Fatalf("unmarked candidate: size=%d, err=%v; want exactly %d bytes", len(unmarked), err, proto.MaxWSMessage)
+	}
+	candidate.ResultExpired = true
+	// Use json.Marshal here to measure the frame that the size-checked writer would reject.
+	marked, err := json.Marshal(candidate)
+	if err != nil || len(marked) <= proto.MaxWSMessage {
+		t.Fatalf("marked candidate: size=%d, err=%v; want over %d bytes", len(marked), err, proto.MaxWSMessage)
+	}
+
+	requireUploadFailureResult(t, id, payload, "", resultNotRetained)
+}
+
+func TestPartialInlineFirstFrameOmitsResultExpired(t *testing.T) {
+	payload := `"` + strings.Repeat("x", proto.ResultFileThreshold) + `"`
+	_, _, frame := requireUploadFailureResult(t, "fresh-inline", payload, payload, resultNotRetained+"; inline attached")
+	if bytes.Contains(frame, []byte(`"result_expired"`)) {
+		t.Fatal("first inline PARTIAL frame contains result_expired; want the field omitted")
+	}
+}
+
+func requireUploadFailureResult(t *testing.T, id, payload, wantResult, wantError string) (context.Context, *websocket.Conn, []byte) {
+	t.Helper()
+	inv := &nearLimitResultInvoker{payload: []byte(payload)}
+	uploaded := make(chan int64, 1)
+	ctx, _, connect := resultSessionFixture(t, Config{
+		Adapters: map[string]Invoker{"echo": inv},
+		DataDir:  t.TempDir(),
+		Now:      func() time.Time { return time.Unix(1000, 0) },
+	}, func(w http.ResponseWriter, r *http.Request) {
+		n, err := io.Copy(io.Discard, r.Body)
+		if err == nil {
+			uploaded <- n
+		}
+		w.WriteHeader(http.StatusInternalServerError)
+		_ = json.NewEncoder(w).Encode(proto.NewError(proto.INTERNAL, "injected upload failure"))
+	})
+	conn, _ := connect()
+	conn.SetReadLimit(2 * proto.MaxWSMessage) // Assert the wire size instead of relying on the peer's limit.
+	sendResultTestCall(t, conn, id)
+	select {
+	case n := <-uploaded:
+		if n != int64(len(payload)) {
+			t.Fatalf("upload sent %d bytes, want %d", n, len(payload))
+		}
+	case <-ctx.Done():
+		t.Fatal("node did not try to upload the large result")
+	}
+	typ, frame, err := conn.Read(ctx)
+	if err != nil {
+		t.Fatalf("read failure result: %v", err)
+	}
+	if typ != websocket.MessageText || len(frame) > proto.MaxWSMessage {
+		t.Fatalf("want text frame of at most %d bytes, got type=%v size=%d", proto.MaxWSMessage, typ, len(frame))
+	}
+	var got proto.WSMessage
+	if err := json.Unmarshal(frame, &got); err != nil {
+		t.Fatalf("decode failure result: %v", err)
+	}
+	if got.Type != "call_result" || got.CallID != id || got.DispatchID != id || got.Status != proto.PARTIAL ||
+		string(got.Result) != wantResult || got.Error != wantError {
+		t.Fatalf("want bounded PARTIAL result (result bytes=%d, error=%q), got type=%s call=%s dispatch=%s status=%s result bytes=%d error=%q",
+			len(wantResult), wantError, got.Type, got.CallID, got.DispatchID, got.Status, len(got.Result), got.Error)
+	}
+	return ctx, conn, frame
 }
 
 type nearLimitResultInvoker struct {
