@@ -115,8 +115,17 @@ func TestExecKeepsBackgroundGroupUntilLeaseCleanup(t *testing.T) {
 		t.Fatalf("leader state = %q, want the unreaped zombie that reserves the group number", state)
 	}
 	record := filepath.Join(dir, "leases", "L1", "procs", "d_1.json")
-	if _, err := os.Stat(record); err != nil {
-		t.Fatalf("process record of the live group must stay until the reclaim: %v", err)
+	b, err := os.ReadFile(record)
+	if err != nil {
+		t.Fatalf("read persisted process record of the live group: %v", err)
+	}
+	var rec leaseProc
+	if err := json.Unmarshal(b, &rec); err != nil {
+		t.Fatalf("decode persisted process record: %v", err)
+	}
+	if rec.PID != leader || rec.StartTime == "" || rec.BootID == "" {
+		t.Fatalf("persisted process identity: PID=%d StartTime=%q BootID=%q; want PID=%d and non-empty StartTime and BootID",
+			rec.PID, rec.StartTime, rec.BootID, leader)
 	}
 	if err := a.CleanupSession("L1", "exec"); err != nil {
 		t.Fatal(err)
