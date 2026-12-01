@@ -7,8 +7,10 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -61,8 +63,16 @@ func processGroupHasLiveMembers(ctx context.Context, pgid int) (bool, error) {
 
 // 孤立的进程组以 leader 的 PID 命名；Linux 额外持有 leader 的 pidfd。
 type posixProcStarter struct {
-	pid    int
-	leader *os.File
+	pid      int
+	leader   *os.File
+	identity *os.Root
+	mu       sync.Mutex
+	// Linux：登记给租约清理后句柄不随调用结束关闭，僵尸 leader 直到
+	// 租约结束才回收，进程组号在此期间不可被复用。
+	retained bool
+	released bool
+	exitCode int
+	signal   string
 }
 
 func (p *posixProcStarter) beforeStart(cmd *exec.Cmd) error {
@@ -70,7 +80,18 @@ func (p *posixProcStarter) beforeStart(cmd *exec.Cmd) error {
 	return nil
 }
 
-func (p *posixProcStarter) retainForLease() bool { return false }
+// retainForLease 报告 starter 是否交给租约持有。Linux 把 leader 身份留到
+// 租约结束（组内成员要活到回收），其他平台没有可证明的成员身份，调用结束
+// 即释放。
+func (p *posixProcStarter) retainForLease() bool {
+	if runtime.GOOS != "linux" {
+		return false
+	}
+	p.mu.Lock()
+	p.retained = true
+	p.mu.Unlock()
+	return true
+}
 
 func (p *posixProcStarter) signalOf(ps *os.ProcessState) string {
 	ws, ok := ps.Sys().(syscall.WaitStatus)
