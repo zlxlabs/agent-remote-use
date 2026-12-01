@@ -202,6 +202,7 @@ risk-tier: internal。基线 `da1efb7`（origin/main）。上一份分诊 `docs/
 - 补审实测（2026-11-30 16:44 UTC）：原生 `--executor codex`（gpt-6.2-sol）对 C1、A2、F-fs 终审卡同样 `turn.failed`：「This content was flagged for possible cybersecurity risk」，零产出（报告目录 20261130-164200 / 164246 及 F-fs 对应目录）。codex 与 codex-pi 同模型同过滤，被拒卡在 Codex 家无可用终审通道。
 - 盯守纠偏后：grok 结论只作参考；以上五张合并前补一轮原生 `--executor codex` 终审（卡面改 default 执行档 + `Verify-Command: git diff --exit-code HEAD` 约束不改仓）。
 - 2026-12-01 冲线期：V2（PR #442）、V4（PR #441）终审派原生 `--executor codex` 被 `executor_inflight_limit(30/30,pool=codex)` 挡下，改由 kimi-pi 单家终审。**这不是简报允许的降级情形**（简报只允许安全过滤拒审时降级）；盯守认可仅限只改测试的卡。改动业务代码的卡终审仍等原生 codex 名额，期间先推进别的卡。
+- 2026-12-01 冲线期：V5（PR #444，只加 packaging 测试）原生 codex 终审同样被 `executor_inflight_limit(30/30,pool=codex)` 挡下，改 kimi-pi 单家终审，理由同上（仅限只改测试的卡）。
 - 2026-12-01：U-411（PR #438）原生 codex 终审 `cyber_policy` 拒（报告 20261201-072116），按裁决改 grok-pi + kimi-pi 交叉终审（允许的降级情形）。
 
 ## 待用户批准
