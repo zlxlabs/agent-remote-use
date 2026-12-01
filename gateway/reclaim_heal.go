@@ -82,6 +82,10 @@ func (g *Gateway) applyReclaimHeal(device string, msg proto.WSMessage) {
 			reject("resource state changed during heal resource=" + state.Resource)
 			return
 		}
+		if err := finishResourceOccupancy(tx, state.LeaseID, device, state.Resource, healedAt); err != nil {
+			reject("resource occupancy release resource=" + state.Resource + ": " + err.Error())
+			return
+		}
 		if _, err := tx.Exec(`INSERT INTO reclaim_self_heal_audit
 			(device, lease_id, resource, original_reason, healed_at) VALUES (?, ?, ?, ?, ?)`,
 			device, msg.LeaseID, state.Resource, originalReason, healedAt); err != nil {

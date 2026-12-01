@@ -21,8 +21,22 @@ func TestFSCompanionAllowsParallelBrowserLeasesAndReclaim(t *testing.T) {
 		t.Fatalf("first browser + fs lease blocked by second: %v", err)
 	}
 
-	first := lease.Acquire(h.g.clock.Now().UTC(), "lease-one", "mac1", "holder-one", p1, 0)
-	h.g.startReclaim(first, proto.ReclaimRelease, nil)
+	h.addDevice(t, "mac1")
+	a := h.createAgent(t, "mac1:browser:webbridge:p1", "mac1:fs")
+	first := h.insertLeaseForToken(t, a, "mac1", p1...)
+	markLeasePending(t, h, first.ID, proto.ReclaimRelease)
+	unblocked := make(chan struct{})
+	close(unblocked)
+	h.g.mu.Lock()
+	h.g.conns["mac1"] = &wsSession{blockWrite: unblocked, writeEntered: make(chan struct{}, 1)}
+	h.g.mu.Unlock()
+	if err := h.g.startReclaim("mac1", first.ID); err != nil {
+		t.Fatal(err)
+	}
+	h.g.mu.Lock()
+	delete(h.g.conns, "mac1")
+	delete(h.g.reclaimInFlight, "mac1")
+	h.g.mu.Unlock()
 	var state string
 	if err := h.g.db.QueryRow(`SELECT state FROM resource_states WHERE device = ? AND resource = ?`, "mac1", lease.ResourceFS).Scan(&state); err != sql.ErrNoRows {
 		t.Fatalf("fs got resource state during reclaim: state=%q err=%v", state, err)

@@ -177,9 +177,11 @@ func scanLease(s rowScanner) (*lease.Lease, error) {
 }
 
 type leaseResourceRow struct {
-	LeaseID    string
-	Resource   string
-	ReleasedAt sql.NullInt64
+	LeaseID          string
+	Resource         string
+	ReleasedAt       sql.NullInt64
+	HolderReleasedAt sql.NullInt64
+	ReclaimReason    string
 }
 
 func scanLeaseResources(rows *sql.Rows) ([]leaseResourceRow, error) {
@@ -187,7 +189,7 @@ func scanLeaseResources(rows *sql.Rows) ([]leaseResourceRow, error) {
 	var out []leaseResourceRow
 	for rows.Next() {
 		var r leaseResourceRow
-		if err := rows.Scan(&r.LeaseID, &r.Resource, &r.ReleasedAt); err != nil {
+		if err := rows.Scan(&r.LeaseID, &r.Resource, &r.ReleasedAt, &r.HolderReleasedAt, &r.ReclaimReason); err != nil {
 			return nil, err
 		}
 		out = append(out, r)
@@ -205,7 +207,11 @@ func attachResources(leases []*lease.Lease, rows []leaseResourceRow) {
 		if l == nil {
 			continue
 		}
-		rh := lease.ResourceHeld{Name: r.Resource}
+		rh := lease.ResourceHeld{Name: r.Resource, ReclaimReason: r.ReclaimReason}
+		if r.HolderReleasedAt.Valid {
+			t := time.Unix(r.HolderReleasedAt.Int64, 0).UTC()
+			rh.HolderReleasedAt = &t
+		}
 		if r.ReleasedAt.Valid {
 			t := time.Unix(r.ReleasedAt.Int64, 0).UTC()
 			rh.ReleasedAt = &t
@@ -231,7 +237,7 @@ func (g *Gateway) queryLeases(where string, args ...any) ([]*lease.Lease, error)
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	resRows, err := g.db.Query(`SELECT lease_id, resource, released_at FROM lease_resources ORDER BY lease_id, resource`)
+	resRows, err := g.db.Query(`SELECT lease_id, resource, released_at, holder_released_at, reclaim_reason FROM lease_resources ORDER BY lease_id, resource`)
 	if err != nil {
 		return nil, err
 	}
@@ -265,12 +271,11 @@ func (g *Gateway) getLease(id string) (*lease.Lease, error) {
 	return leases[0], nil
 }
 
-// loadHoldings 汇总互斥判定用的占用：未归还或待回收租约的未归还资源。
-// 待回收租约保留占用是设计要求：清理完成前互斥继续有效。
+// loadHoldings 汇总互斥判定用的占用，与唯一索引使用同一个释放条件。
 func (g *Gateway) loadHoldings() ([]lease.Holding, error) {
 	rows, err := g.db.Query(`SELECT l.id, l.holder_token_id, l.device, l.expires_at, IFNULL(l.holder_label, ''), r.resource
 		FROM leases l JOIN lease_resources r ON r.lease_id = l.id
-		WHERE (l.released_at IS NULL OR l.reclaim_pending_at IS NOT NULL) AND r.released_at IS NULL
+		WHERE r.released_at IS NULL
 		ORDER BY l.created_at, l.id, r.resource`)
 	if err != nil {
 		return nil, err
@@ -369,10 +374,7 @@ func (g *Gateway) insertLease(l *lease.Lease) error {
 		return err
 	}
 	for _, r := range l.Resources {
-		if _, err := tx.Exec(
-			`INSERT INTO lease_resources(lease_id, device, resource, released_at) VALUES (?, ?, ?, NULL)`,
-			l.ID, l.Device, r.Name,
-		); err != nil {
+		if err := insertLeaseResource(tx, l, r.Name); err != nil {
 			return err
 		}
 	}
@@ -412,72 +414,11 @@ func (g *Gateway) extendLease(l *lease.Lease, adds []string) error {
 		return err
 	}
 	for _, a := range adds {
-		if _, err := tx.Exec(
-			`INSERT INTO lease_resources(lease_id, device, resource, released_at) VALUES (?, ?, ?, NULL)`,
-			l.ID, l.Device, a,
-		); err != nil {
+		if err := insertLeaseResource(tx, l, a); err != nil {
 			return err
 		}
 	}
 	return tx.Commit()
-}
-
-func (g *Gateway) updateReclaim(l *lease.Lease) error {
-	var pending any
-	if l.ReclaimPendingAt != nil {
-		pending = l.ReclaimPendingAt.Unix()
-	}
-	_, err := g.db.Exec(`UPDATE leases SET reclaim_pending_at = ?, reclaim_reason = ? WHERE id = ?`,
-		pending, l.ReclaimReason, l.ID)
-	return err
-}
-
-// clearReclaimPending 清除租约的待回收标记（回收已到终态）。
-func (g *Gateway) clearReclaimPending(leaseID string) error {
-	_, err := g.db.Exec(`UPDATE leases SET reclaim_pending_at = NULL, reclaim_reason = '' WHERE id = ?`, leaseID)
-	return err
-}
-
-// saveReleased 全量归还：租约行与全部资源行同时打上归还时间；产物与结果
-// 的保留期重锚到实际租约结束（设计：保留到租约结束后 7 天，与证据导出
-// 窗口一致）——写入时锚的 ExpiresAt 在续期超出后会在窗口内提前过期。
-func (g *Gateway) saveReleased(l *lease.Lease) error {
-	if l.ReleasedAt == nil {
-		return proto.NewError(proto.INTERNAL, "released_at missing")
-	}
-	tx, err := g.db.Begin()
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	if _, err := tx.Exec(`UPDATE leases SET released_at = ? WHERE id = ?`, l.ReleasedAt.Unix(), l.ID); err != nil {
-		return err
-	}
-	if _, err := tx.Exec(`UPDATE lease_resources SET released_at = ? WHERE lease_id = ? AND released_at IS NULL`, l.ReleasedAt.Unix(), l.ID); err != nil {
-		return err
-	}
-	if _, err := tx.Exec(`UPDATE files SET expire_at = ? WHERE lease_id = ? AND kind IN ('output', 'result')`,
-		l.ReleasedAt.Unix()+int64(proto.ArtifactRetention/time.Second), l.ID); err != nil {
-		return err
-	}
-	return tx.Commit()
-}
-
-// saveResourceReleased 部分归还：只释放一个资源。
-func (g *Gateway) saveResourceReleased(leaseID, resource string, at time.Time) error {
-	res, err := g.db.Exec(`UPDATE lease_resources SET released_at = ? WHERE lease_id = ? AND resource = ? AND released_at IS NULL`,
-		at.Unix(), leaseID, resource)
-	if err != nil {
-		return err
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return err
-	}
-	if n == 0 {
-		return proto.NewError(proto.NOT_FOUND, "resource not held by lease")
-	}
-	return nil
 }
 
 // sweepExpired 把过期的进行中租约标记为待回收，返回被标记的租约。

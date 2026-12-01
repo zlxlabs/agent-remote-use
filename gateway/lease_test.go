@@ -489,19 +489,19 @@ func TestPartialRelease(t *testing.T) {
 	if code := errCode(t, raw); code != proto.NOT_FOUND {
 		t.Fatalf("partial release of foreign resource want NOT_FOUND got %s (%s)", code, raw)
 	}
-	// 全量归还释放全部资源行。
+	// 全量归还记放手；回收完成后才释放全部资源行。
 	h.do(t, a, "POST", "/v1/leases/release", map[string]string{"lease_id": l}, http.StatusOK)
-	var unstamped int
-	if err := h.g.db.QueryRow(`SELECT COUNT(1) FROM lease_resources WHERE lease_id = ? AND released_at IS NULL`, l).Scan(&unstamped); err != nil {
-		t.Fatal(err)
-	}
-	if unstamped != 0 {
-		t.Fatalf("full release left %d unstamped resource rows", unstamped)
-	}
 	// 回收完成后 browser:webbridge:work 可被他人获得；b 仍持有 echo（防死锁不排队），
 	// 用无持有的 c 带 --wait 排队等 draining 解除。
 	c := h.createAgent(t, "mac1:browser:webbridge:work")
 	acquireBody(t, h, c, map[string]any{"device": "mac1", "resources": []string{"browser:webbridge:work"}, "wait_seconds": 30}, http.StatusOK)
+	var unstamped int
+	if err := h.g.db.QueryRow(`SELECT COUNT(1) FROM lease_resources WHERE lease_id = ? AND released_at IS NULL`, leaseRawID(l)).Scan(&unstamped); err != nil {
+		t.Fatal(err)
+	}
+	if unstamped != 0 {
+		t.Fatalf("completed reclaim left %d unstamped resource rows", unstamped)
+	}
 }
 
 func TestGatewayRestartExtension(t *testing.T) {

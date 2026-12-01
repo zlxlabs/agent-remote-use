@@ -4,28 +4,46 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/zlxlabs/agent-remote-use/lease"
+	"github.com/zlxlabs/agent-remote-use/proto"
 )
 
 func TestEvidenceExportFindsPreviousLeaseForResource(t *testing.T) {
 	clock := newStepClock()
 	h := startGatewayClock(t, clock)
-	h.addDevice(t, "mac1")
+	node := dialFakeNode(t, h, "mac1", h.addDevice(t, "mac1"), map[string]string{
+		"echo": "echo", lease.ResourceDesktop: "desktop",
+	})
 	const desktop = "mac1:" + lease.ResourceDesktop
-	first := h.insertLeaseForToken(t, h.createAgent(t, desktop), "mac1", lease.ResourceDesktop)
+	// B1 占用模型下过期经 updateReclaim 连带写租约 released_at，已结束前约的
+	// ended_normally 恒为真；保留「上一租约未正常结束」的断言语义，前约经真实
+	// 资源级归还交还 desktop，回收 OK 解除占用后租约仍持有 echo、保持进行中。
+	firstAgent := h.createAgent(t, desktop, "mac1:echo")
+	first := h.insertLeaseForToken(t, firstAgent, "mac1", lease.ResourceDesktop, "echo")
 	clock.Add(time.Second)
-	// 先经资源级归还解除桌面互斥，租约本身未整租归还，随后过期。
-	if err := h.g.saveResourceReleased(first.ID, lease.ResourceDesktop, clock.Now()); err != nil {
-		t.Fatal(err)
+	h.do(t, firstAgent, http.MethodPost, "/v1/leases/release", map[string]string{
+		"lease_id": first.ID + ".handle-secret", "resource": lease.ResourceDesktop,
+	}, http.StatusOK)
+	if update := node.readFrame(t, "release pushes remaining grants"); update.Type != proto.WSLeaseUpdate ||
+		update.Lease == nil || update.Lease.ID != first.ID {
+		t.Fatalf("release update=%+v, want lease_update for %s", update, first.ID)
 	}
-	clock.Add(first.TTL)
-	if expired, err := h.g.sweepExpired(clock.Now()); err != nil || len(expired) != 1 || expired[0].ID != first.ID {
-		t.Fatalf("expired=%v err=%v, want first desktop lease", expired, err)
+	order := node.readFrame(t, "desktop reclaim dispatch")
+	if order.Type != proto.WSReclaim || order.LeaseID != first.ID || order.ReclaimID == "" ||
+		!slices.Equal(order.Resources, []string{lease.ResourceDesktop}) {
+		t.Fatalf("desktop reclaim=%+v, want partial reclaim of %s", order, lease.ResourceDesktop)
 	}
-	h.insertLeaseForToken(t, h.createAgent(t, "mac1:echo"), "mac1", "echo")
+	node.send(t, proto.WSMessage{Type: proto.WSReclaimResult, Device: "mac1", LeaseID: first.ID,
+		Op: order.Reason, Resources: order.Resources, Status: proto.ReclaimOK, ReclaimID: order.ReclaimID})
+	waitFor(t, "desktop occupancy released", func() bool {
+		var released bool
+		return h.g.db.QueryRow(`SELECT released_at IS NOT NULL FROM lease_resources
+			WHERE lease_id = ? AND resource = ?`, first.ID, lease.ResourceDesktop).Scan(&released) == nil && released
+	})
 	clock.Add(time.Second)
 	agent := h.createAgent(t, desktop)
 	current := h.insertLeaseForToken(t, agent, "mac1", lease.ResourceDesktop)

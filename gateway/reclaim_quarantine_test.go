@@ -26,10 +26,7 @@ func TestRevalidateSkipsResourceWithPendingReclaimLease(t *testing.T) {
 	leaseID := leaseIDFrom(t, acquireBody(t, h, a, map[string]any{
 		"device": "mac1", "resource": "desktop:agent-desktop",
 	}, http.StatusOK))
-	if _, err := h.g.db.Exec(`UPDATE leases SET released_at = ?, reclaim_pending_at = ?, reclaim_reason = ? WHERE id = ?`,
-		h.g.clock.Now().Unix(), h.g.clock.Now().Unix(), proto.ReclaimRestart, leaseRawID(leaseID)); err != nil {
-		t.Fatal(err)
-	}
+	markLeasePending(t, h, leaseRawID(leaseID), proto.ReclaimRestart)
 	if err := h.g.setResourceState("mac1", "desktop:agent-desktop", lease.StateDraining); err != nil {
 		t.Fatal(err)
 	}
@@ -62,10 +59,7 @@ func TestReclaimOKFailedResourcesLogsFailure(t *testing.T) {
 	leaseID := leaseIDFrom(t, acquireBody(t, h, a, map[string]any{
 		"device": "mac1", "resource": "browser:ego:work#1",
 	}, http.StatusOK))
-	if _, err := h.g.db.Exec(`UPDATE leases SET released_at = ?, reclaim_pending_at = ?, reclaim_reason = ? WHERE id = ?`,
-		h.g.clock.Now().Unix(), h.g.clock.Now().Unix(), proto.ReclaimRelease, leaseRawID(leaseID)); err != nil {
-		t.Fatal(err)
-	}
+	markLeasePending(t, h, leaseRawID(leaseID), proto.ReclaimRelease)
 	seedReclaimID(t, h, "mac1", "rcl_fail_log", "browser:ego:work#1")
 	var buf bytes.Buffer
 	log.SetOutput(&buf)
@@ -202,10 +196,7 @@ func TestRevalidateResultCannotClearQuarantine(t *testing.T) {
 	if err := json.Unmarshal(payload, &request); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := h.g.db.Exec(`UPDATE leases SET released_at = ?, reclaim_pending_at = ?, reclaim_reason = ? WHERE id = ?`,
-		h.g.clock.Now().Unix(), h.g.clock.Now().Unix(), proto.ReclaimRestart, leaseRawID(leaseID)); err != nil {
-		t.Fatal(err)
-	}
+	markLeasePending(t, h, leaseRawID(leaseID), proto.ReclaimRestart)
 	h.g.unregisterReclaimInFlightByID("mac1", request.ReclaimID)
 	seedReclaimID(t, h, "mac1", "rcl_restart", "desktop:agent-desktop")
 	h.g.applyReclaimResult(proto.WSMessage{

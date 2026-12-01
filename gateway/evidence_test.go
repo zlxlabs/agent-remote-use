@@ -19,7 +19,8 @@ import (
 
 func TestEvidenceExportRequiresAllLeaseResourceGrants(t *testing.T) {
 	h := startGateway(t)
-	node := h.addDevice(t, "mac1")
+	nodeToken := h.addDevice(t, "mac1")
+	node := dialFakeNode(t, h, "mac1", nodeToken, map[string]string{"echo": "echo", lease.ResourceDesktop: "desktop"})
 	const desktop = "mac1:" + lease.ResourceDesktop
 	holder := h.createAgent(t, desktop, "mac1:echo")
 	full := h.createAgent(t, desktop, "mac1:echo")
@@ -27,7 +28,7 @@ func TestEvidenceExportRequiresAllLeaseResourceGrants(t *testing.T) {
 	l := h.insertLeaseForToken(t, holder, "mac1", lease.ResourceDesktop, "echo")
 
 	const artifact = "echo-artifact"
-	raw := h.doNodeUpload(t, node, "/v1/node/files?lease="+l.ID+"&resource=echo&name=artifact.bin", []byte(artifact))
+	raw := h.doNodeUpload(t, nodeToken, "/v1/node/files?lease="+l.ID+"&resource=echo&name=artifact.bin", []byte(artifact))
 	var put proto.FilePutResponse
 	if err := json.Unmarshal(raw, &put); err != nil {
 		t.Fatal(err)
@@ -40,9 +41,14 @@ func TestEvidenceExportRequiresAllLeaseResourceGrants(t *testing.T) {
 		t.Fatal(err)
 	}
 	// 已归还的资源仍有历史调用及产物，不能只检查活跃资源。
-	if err := h.g.saveResourceReleased(l.ID, "echo", h.g.clock.Now()); err != nil {
-		t.Fatal(err)
-	}
+	// B1 占用模型：经真实归还入口交还 echo，租约仍持有 desktop、继续进行中。
+	h.do(t, holder, http.MethodPost, "/v1/leases/release", map[string]string{
+		"lease_id": l.ID + ".handle-secret", "resource": "echo",
+	}, http.StatusOK)
+	node.readFrame(t, "release pushes remaining grants")
+	order := node.readFrame(t, "echo reclaim dispatch")
+	node.send(t, proto.WSMessage{Type: proto.WSReclaimResult, Device: "mac1", LeaseID: l.ID,
+		Op: order.Reason, Resources: order.Resources, Status: proto.ReclaimOK, ReclaimID: order.ReclaimID})
 
 	for _, tc := range []struct {
 		name, token string
@@ -254,6 +260,7 @@ func TestEvidenceExportIncludesReclaimStuckCalls(t *testing.T) {
 func TestEvidenceExportLegacyReclaimResultHasEmptyStuckCalls(t *testing.T) {
 	h := fileFixture(t)
 	const detail = "inflight: inflight calls did not return during reclaim"
+	markLeasePending(t, h.harness, h.leaseID, proto.ReclaimRelease)
 	h.g.registerReclaimInFlight("mac1", "rcl_legacy", []string{"echo"})
 	legacy := []byte(`{"type":"reclaim_result","op":"release","lease_id":"` + h.leaseID + `","device":"mac1","resources":["echo"],"resource_verdicts":[{"resource":"echo","clean":"unknown","failed_step":"inflight","ready":false,"reason":"inflight calls did not return during reclaim"}],"status":"quarantined","error":"inflight calls did not return during reclaim","reclaim_id":"rcl_legacy"}`)
 	var msg proto.WSMessage
@@ -282,6 +289,7 @@ func TestEvidenceExportLegacyReclaimResultHasEmptyStuckCalls(t *testing.T) {
 	if len(stuck) != 0 || string(record["reclaim_stuck_calls"]) != "[]" {
 		t.Fatalf("legacy reclaim_stuck_calls=%s, want []", record["reclaim_stuck_calls"])
 	}
+	assertOccupancy(t, h.g.db, h.leaseID, "echo", false, true)
 	h.g.applyReclaimHeal("mac1", proto.WSMessage{
 		Device: "mac1", LeaseID: h.leaseID, Resources: []string{"echo"}, OriginalReason: detail,
 	})
@@ -292,4 +300,5 @@ func TestEvidenceExportLegacyReclaimResultHasEmptyStuckCalls(t *testing.T) {
 	if remaining != 0 {
 		t.Fatalf("legacy inflight detail did not match existing self-heal path, resource state rows=%d", remaining)
 	}
+	assertOccupancy(t, h.g.db, h.leaseID, "echo", false, false)
 }

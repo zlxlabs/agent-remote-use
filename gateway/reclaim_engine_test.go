@@ -448,9 +448,7 @@ func TestPendingReclaimWithoutReasonQuarantines(t *testing.T) {
 	node := dialFakeNode(t, h, "mac1", nodeTok, map[string]string{"echo": "echo"})
 	a := h.createAgent(t, "mac1:echo")
 	leaseID := leaseIDFrom(t, acquireBody(t, h, a, map[string]any{"device": "mac1", "resource": "echo"}, http.StatusOK))
-	if _, err := h.g.db.Exec(`UPDATE leases SET reclaim_pending_at = ?, reclaim_reason = '' WHERE id = ?`, h.g.clock.Now().Unix(), leaseRawID(leaseID)); err != nil {
-		t.Fatal(err)
-	}
+	markLeasePending(t, h, leaseRawID(leaseID), "")
 
 	if f := node.readFrame(t, "acquire grant"); f.Type != proto.WSLeaseUpdate {
 		t.Fatalf("frame=%+v want lease_update", f)

@@ -113,7 +113,7 @@ func TestResultRetentionAnchoredToLeaseEnd(t *testing.T) {
 // reliability-evidence-expire-before-lease-end：保留期按实际租约结束时间
 // 加 7 天，不用写入时的 ExpiresAt——租约续期超出写入时锚点后，产物会在
 // 证据导出窗口内提前过期。租约结束（released_at 落库）时重锚。
-// 改坏 store.go saveReleased 的重锚会红。
+// 改坏 store_occupancy.go updateReclaim 的重锚会红。
 func TestArtifactRetentionReanchoredAtLeaseRelease(t *testing.T) {
 	h := startGateway(t)
 	nodeTok := h.addDevice(t, "mac1")
@@ -136,8 +136,8 @@ func TestArtifactRetentionReanchoredAtLeaseRelease(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	released := lease.Release(releaseAt, l2)
-	if err := h.g.saveReleased(released); err != nil {
+	released := lease.MarkReclaimPending(releaseAt, l2, proto.ReclaimRelease)
+	if err := h.g.updateReclaim(released); err != nil {
 		t.Fatal(err)
 	}
 	f, err := h.g.getFile(out.FileID)
