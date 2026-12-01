@@ -26,12 +26,19 @@ func insertLeaseResource(tx *sql.Tx, l *lease.Lease, resource string) error {
 // updateReclaim 原子结束持有者租约、记录整租待回收并重锚产物保留期。
 // 不解除任何资源占用。调用方在 g.mu 内写入，或在启动恢复阶段调用。
 func (g *Gateway) updateReclaim(l *lease.Lease) error {
-	at := l.ReclaimPendingAt.Unix()
 	tx, err := g.db.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	if err := persistReclaim(tx, l); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func persistReclaim(tx *sql.Tx, l *lease.Lease) error {
+	at := l.ReclaimPendingAt.Unix()
 	if _, err := tx.Exec(`UPDATE leases SET released_at = COALESCE(released_at, ?), reclaim_pending_at = ?, reclaim_reason = ? WHERE id = ?`,
 		at, at, l.ReclaimReason, l.ID); err != nil {
 		return err
@@ -44,7 +51,7 @@ func (g *Gateway) updateReclaim(l *lease.Lease) error {
 		at+int64(proto.ArtifactRetention/time.Second), l.ID); err != nil {
 		return err
 	}
-	return tx.Commit()
+	return nil
 }
 
 // relinquishResource 共用部分归还与节点报告丢失的持久化边界。

@@ -279,37 +279,27 @@ func (g *Gateway) pendingReclaimLeases() ([]*lease.Lease, error) {
 		AND r.holder_released_at IS NOT NULL AND r.released_at IS NULL) ORDER BY created_at, id`)
 }
 
-// reconcileOnHello 在节点连上后做断连/重启对账：以网关记录为准。
-//   - 启动 ID 与记录不符：设备重启过，活跃租约判丢失，标待回收（restart）。
-//   - 相同启动 ID：只是断线重连，离线期间标记的待回收由连接注册后的
-//     resumePendingReclaims 补发。
-func (g *Gateway) reconcileOnHello(device, bootID string) {
-	prev, err := g.getDevice(device)
+// reconcileOnHello 读取旧启动代和本设备活跃租约；若已重启，则在 hello 的
+// 事务中将这些租约标待回收。原占用保留，注册完成后由 resumePendingReclaims 补发。
+func (g *Gateway) reconcileOnHello(tx *sql.Tx, device, bootID string) ([]*lease.Lease, bool, error) {
+	var previousBoot string
+	if err := tx.QueryRow(`SELECT boot_id FROM devices WHERE name = ?`, device).Scan(&previousBoot); err != nil {
+		return nil, false, err
+	}
+	leases, err := queryLeases(tx, `WHERE device = ? AND released_at IS NULL AND reclaim_pending_at IS NULL ORDER BY created_at, id`, device)
 	if err != nil {
-		proto.Log("-", "-", device, "reconcile get device: "+err.Error())
-		return
+		return nil, false, err
 	}
-	if prev.BootID == "" || prev.BootID == bootID {
-		return
+	if previousBoot == "" || previousBoot == bootID {
+		return leases, false, nil
 	}
-	// 设备重启过：活跃租约判丢失，走非正常回收（restart）。
 	now := g.clock.Now().UTC()
-	leases, err := g.queryLeases(`WHERE released_at IS NULL AND reclaim_pending_at IS NULL`)
-	if err != nil {
-		proto.Log("-", "-", device, "reconcile load leases: "+err.Error())
-		return
-	}
 	for _, l := range leases {
-		if l.Device != device {
-			continue
+		if err := persistReclaim(tx, lease.MarkReclaimPending(now, l, proto.ReclaimRestart)); err != nil {
+			return nil, false, err
 		}
-		m := lease.MarkReclaimPending(now, l, proto.ReclaimRestart)
-		if err := g.updateReclaim(m); err != nil {
-			proto.Log("-", l.ID, device, "reconcile mark restart: "+err.Error())
-			continue
-		}
-		proto.Log("-", l.ID, device, "boot id changed, lease lost, pending reclaim")
 	}
+	return leases, true, nil
 }
 
 // resumePendingReclaims 供节点 hello 和设备恢复 online 共用。
