@@ -219,6 +219,7 @@ risk-tier: internal。基线 `da1efb7`（origin/main）。上一份分诊 `docs/
 | F-fs | — | 0 | 其他（执行器安全过滤） | 其他：执行器拒绝 | codex-pi-sol 对符号链接逃逸修复卡触发 cyber_policy，零提交 | 改写派单换执行器（grok-pi） |
 | U-411 #411 | 草稿 CI 红：`TestFSCompanionAllowsParallelBrowserLeasesAndReclaim` | **主脑判据错**：卡面要求 fs 伴随资源与普通资源一致互斥，违背设计（`lease/lease.go:159-160` 伴随资源由并行浏览器租约共享）；真缺陷是 0405 占用唯一约束对 fs 强制单持有。resume 一轮改为约束与 `lease.Conflicts` 一致 |
 | V3 #397 | 完整 gate 主审 major：回收写入不更新来源标记、新启动代重置误删 | **主审误报**：主脑一次性副本实测回收写入后 detail=reclaim_readiness、新启动代重置后行仍在（`detail = excluded.detail` + `WHERE fromReclaim`）。resume 一轮只补回归测试锁该场景并加注释，不改生产逻辑 |
+| Y-446 #446 | 主脑验收打回：调用返回前即终止同组后台进程，违反设计 `docs/designs/agent-remote-use.md:535`（后台进程活到回收）与 :118（节点不自行杀进程） | **主脑卡面失误**：目标 1 写了「例如调用返回前」选项而未核对设计。resume 一轮改为保留僵尸组长维持组身份，回收/clear 时按已核实成员终止 |
 
 ### 终审执行器偏离记录
 
