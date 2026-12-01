@@ -30,6 +30,7 @@ func dialFakeNodeE2E(t *testing.T, gwURL, nodeTok, device string) *websocket.Con
 	hello, err := json.Marshal(proto.WSMessage{
 		Type: "hello", ProtocolVersion: proto.ProtocolVersion, Device: device,
 		BootID: "boot_e2e_locked", ResourceAdapters: map[string]string{"echo": "echo"},
+		InflightDispatchIDs: []string{},
 	})
 	if err != nil {
 		t.Fatal(err)
