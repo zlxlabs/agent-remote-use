@@ -42,10 +42,10 @@ func truncateQuarantineDetail(s string) string {
 // draining→quarantined 条件语义）。重复写 quarantined 不刷新 since。
 // 写库失败时日志含字面量 quarantine-write-failed。
 func (g *Gateway) writeQuarantined(device, resource, reason, leaseID, detail string, onlyIfDraining bool) error {
-	return g.persistQuarantine(g.db, device, resource, reason, leaseID, detail, onlyIfDraining)
+	return g.persistQuarantine(g.db, device, resource, reason, leaseID, detail, "", onlyIfDraining)
 }
 
-func (g *Gateway) persistQuarantine(db sqlExecer, device, resource, reason, leaseID, detail string, onlyIfDraining bool) error {
+func (g *Gateway) persistQuarantine(db sqlExecer, device, resource, reason, leaseID, detail, bootID string, onlyIfDraining bool) error {
 	if lease.IsCompanion(resource) {
 		return nil
 	}
@@ -59,26 +59,27 @@ func (g *Gateway) persistQuarantine(db sqlExecer, device, resource, reason, leas
 	var err error
 	if onlyIfDraining {
 		_, err = db.Exec(
-			`UPDATE resource_states SET state = ?, reason = ?, lease_id = ?, detail = ?, updated_at = ?,
+			`UPDATE resource_states SET state = ?, reason = ?, lease_id = ?, detail = ?, reclaim_boot_id = ?, updated_at = ?,
 			 since = CASE WHEN state = ? AND since != 0 THEN since ELSE ? END
 			 WHERE device = ? AND resource = ? AND state = ?`,
-			lease.StateQuarantined, reason, leaseID, detail, now,
+			lease.StateQuarantined, reason, leaseID, detail, bootID, now,
 			lease.StateQuarantined, now,
 			device, resource, lease.StateDraining,
 		)
 	} else {
 		_, err = db.Exec(
-			`INSERT INTO resource_states(device, resource, state, reason, since, lease_id, detail, updated_at)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+			`INSERT INTO resource_states(device, resource, state, reason, since, lease_id, detail, reclaim_boot_id, updated_at)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 			 ON CONFLICT(device, resource) DO UPDATE SET
 			   state = excluded.state,
 			   reason = excluded.reason,
 			   lease_id = excluded.lease_id,
 			   detail = excluded.detail,
+			   reclaim_boot_id = excluded.reclaim_boot_id,
 			   updated_at = excluded.updated_at,
 			   since = CASE WHEN resource_states.state = ? AND resource_states.since != 0
 			     THEN resource_states.since ELSE excluded.since END`,
-			device, resource, lease.StateQuarantined, reason, now, leaseID, detail, now,
+			device, resource, lease.StateQuarantined, reason, now, leaseID, detail, bootID, now,
 			lease.StateQuarantined,
 		)
 	}
@@ -415,7 +416,7 @@ func (g *Gateway) applyReclaimResult(msg proto.WSMessage) {
 		return
 	}
 	if len(msg.ReclaimStuckCalls) > 0 {
-		if err := g.saveReclaimStuckCallsLocked(msg.LeaseID, msg.ReclaimStuckCalls); err != nil {
+		if err := g.saveReclaimStuckCallsLocked(msg.LeaseID, msg.BootID, msg.ReclaimStuckCalls); err != nil {
 			proto.Log("-", msg.LeaseID, msg.Device, "reclaim stuck calls persist: "+err.Error())
 			return
 		}
