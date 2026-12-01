@@ -63,7 +63,7 @@ func (p *posixProcStarter) terminate(ctx context.Context) error {
 	}
 	var terminateErr error
 	err = conn.Control(func(fd uintptr) {
-		terminateErr = terminatePidfdGroup(ctx, p.pid, int(fd), "", waitLeaderlessGroup)
+		terminateErr = terminatePidfdGroup(ctx, p.pid, int(fd), "", waitLeaderlessGroup, readProcStat)
 	})
 	return errors.Join(err, terminateErr)
 }
@@ -111,10 +111,12 @@ func openAndTerminateGroup(ctx context.Context, pid int, start string) error {
 		return fmt.Errorf("open group leader pidfd: %w", err)
 	}
 	defer unix.Close(fd)
-	return terminatePidfdGroup(ctx, pid, fd, start, checkLeaderlessGroup)
+	return terminatePidfdGroup(ctx, pid, fd, start, checkLeaderlessGroup, readProcStat)
 }
 
-func terminatePidfdGroup(ctx context.Context, pid, leader int, start string, leaderless func(context.Context, int) error) error {
+// terminatePidfdGroup reads the leader identity through readStat so that the
+// leader-stat failure modes stay injectable at the call site.
+func terminatePidfdGroup(ctx context.Context, pid, leader int, start string, leaderless func(context.Context, int) error, readStat func(int) (procStat, error)) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -125,7 +127,7 @@ func terminatePidfdGroup(ctx context.Context, pid, leader int, start string, lea
 	if exited {
 		return leaderless(ctx, pid)
 	}
-	identity, err := readProcStat(pid)
+	identity, err := readStat(pid)
 	if procStatGone(err) {
 		return leaderless(ctx, pid)
 	}
