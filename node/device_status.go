@@ -201,6 +201,21 @@ func (n *Node) recordReadinessFrame(items []proto.ResourceReadiness) {
 	}
 }
 
+// trackPendingReadiness 接收 hello_ok 里的上一启动代未就绪资源。
+// 同启动重连也可能收到提示，保留本地序号，只重新启用该资源的既有探活。
+func (n *Node) trackPendingReadiness(items []proto.ResourceReadiness) {
+	n.readinessMu.Lock()
+	defer n.readinessMu.Unlock()
+	for _, it := range items {
+		if _, ok := n.inv[it.Resource]; !ok || it.Ready {
+			continue
+		}
+		state := n.readinessStates[it.Resource]
+		state.probe = true
+		n.readinessStates[it.Resource] = state
+	}
+}
+
 func (n *Node) hasReadinessSource() bool {
 	n.adapterFailuresMu.RLock()
 	hasAdapterFailures := len(n.adapterFailures) > 0
@@ -208,16 +223,16 @@ func (n *Node) hasReadinessSource() bool {
 	if hasAdapterFailures || n.cfg.Probe != nil {
 		return true
 	}
-	for _, inv := range n.inv {
-		if _, ok := inv.(interface{ Health() error }); ok {
+	for resource, inv := range n.inv {
+		if _, ok := inv.(interface{ Health() error }); ok || n.shouldProbeReadiness(resource) {
 			return true
 		}
 	}
 	return false
 }
 
-// collectReadiness 只探节点自己上报过未就绪的资源（回收判定 clean=proven
-// 且 ready=false、之后还没恢复）。desktop:agent-desktop 由设备级 Probe
+// collectReadiness 只探已标记未就绪的资源（本代回收判定或 hello_ok 提示）。
+// desktop:agent-desktop 由设备级 Probe
 // 管辖：只有设备状态为 online（Evaluate 的 DesktopHealth 已通过）时才报
 // 一次 ready 解除 tool_unavailable；锁屏、缺权限、设备级 tool_unavailable
 // 一律不发条目——桌面永远不经由就绪通道上报 not ready。

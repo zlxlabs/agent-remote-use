@@ -153,7 +153,11 @@ func TestReadyFrameDoesNotClearQuarantined(t *testing.T) {
 	if err := h.g.writeQuarantined("mac1", "echo", quarantineReclaimFailed, "lse_q", "boom", false); err != nil {
 		t.Fatal(err)
 	}
-	h.g.noteReadinessSeq("mac1", "", "echo", 1)
+	if err := h.g.applyResourceReadiness("mac1", "", []proto.ResourceReadiness{{
+		Resource: "echo", Ready: false, Seq: 1,
+	}}); err != nil {
+		t.Fatal(err)
+	}
 	h.g.applyResourceReadiness("mac1", "", []proto.ResourceReadiness{{
 		Resource: "echo", Ready: true, Seq: 4,
 	}})
@@ -169,10 +173,11 @@ func TestReadyFrameRestoresToolUnavailable(t *testing.T) {
 	setOnline(t, h, "mac1")
 	h.declareResources(t, "mac1", "echo")
 	a := h.createAgent(t, "mac1:echo")
-	if err := h.g.writeToolUnavailable("mac1", "echo", "daemon down"); err != nil {
+	if err := h.g.applyResourceReadiness("mac1", "", []proto.ResourceReadiness{{
+		Resource: "echo", Ready: false, Reason: "daemon down", Seq: 2,
+	}}); err != nil {
 		t.Fatal(err)
 	}
-	h.g.noteReadinessSeq("mac1", "", "echo", 2)
 	raw := h.do(t, a, "POST", "/v1/leases", map[string]any{"holder": "t", "device": "mac1", "resource": "echo"}, http.StatusServiceUnavailable)
 	if got := errCode(t, raw); got != proto.DEVICE_UNAVAILABLE {
 		t.Fatalf("blocked acquire error=%s want %s", got, proto.DEVICE_UNAVAILABLE)
@@ -254,10 +259,11 @@ func TestLegacyFailedResourcesStillQuarantine(t *testing.T) {
 func TestDeviceStatusWSAppliesResourceReadiness(t *testing.T) {
 	h := startGateway(t)
 	nodeTok := h.addDevice(t, "mac1")
-	if err := h.g.writeToolUnavailable("mac1", "echo", "daemon down"); err != nil {
+	if err := h.g.applyResourceReadiness("mac1", "", []proto.ResourceReadiness{{
+		Resource: "echo", Ready: false, Reason: "daemon down", Seq: 1,
+	}}); err != nil {
 		t.Fatal(err)
 	}
-	h.g.noteReadinessSeq("mac1", "", "echo", 1)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	header := http.Header{"Authorization": []string{"Bearer " + nodeTok}}
@@ -404,65 +410,65 @@ func TestNewBootReadyFrameRestoresAfterHighSeq(t *testing.T) {
 	t.Fatalf("after new boot seq=1 ready state=%q want available", state)
 }
 
-// 新启动 ID 连上后，网关清掉上一进程遗留的 tool_unavailable，但绝不动
-// quarantined。tool_unavailable 只在清洁已证明时写入，所以清掉它是安全
-// 的；若工具仍然坏着，下一次调用会返回 TOOL_UNAVAILABLE，回收时重新判定。
-func TestNewBootClearsLeftoverToolUnavailable(t *testing.T) {
-	h := startGateway(t)
-	nodeTok := h.addDevice(t, "mac1")
-	if err := h.g.writeQuarantined("mac1", "echo", quarantineReclaimFailed, "lse_q", "boom", false); err != nil {
+// 真实回收与 hello 写出的同类状态，在网关重启后仍按持久化来源区别处理。
+func TestNewBootClearsOnlyBootScopedToolUnavailable(t *testing.T) {
+	dir := t.TempDir()
+	admin, err := Init(dir)
+	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	header := http.Header{"Authorization": []string{"Bearer " + nodeTok}}
-	wsURL := "ws://" + strings.TrimPrefix(h.url, "http://") + "/v1/node/ws"
-	hello := func(conn *websocket.Conn, bootID string) {
+	h := startGatewayAt(t, dir)
+	h.admin = admin
+	token := h.addDevice(t, "mac1")
+	const desktop = "desktop:cua"
+	hello := func(h *harness, boot string, failures ...proto.ResourceReadiness) {
 		t.Helper()
-		raw, err := json.Marshal(proto.WSMessage{
-			Type: "hello", ProtocolVersion: proto.ProtocolVersion, Device: "mac1", BootID: bootID, InflightDispatchIDs: []string{},
-			ResourceAdapters: map[string]string{"echo": "echo", "desktop:cua": "cua"},
+		dialReadinessBoot(t, h, token, proto.WSMessage{
+			Type: "hello", ProtocolVersion: proto.ProtocolVersion, Device: "mac1", BootID: boot, InflightDispatchIDs: []string{},
+			ResourceAdapters: map[string]string{
+				desktop: "cua", "echo": "echo", "exec": "exec", lease.ResourceDesktop: "desktop",
+			},
+			ResourceReadiness: failures,
 		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := conn.Write(ctx, websocket.MessageText, raw); err != nil {
-			t.Fatal(err)
-		}
-		if _, _, err := conn.Read(ctx); err != nil {
-			t.Fatal(err)
-		}
 	}
-	conn1, _, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{HTTPHeader: header})
-	if err != nil {
+	hello(h, "boot_old",
+		proto.ResourceReadiness{Resource: "echo", Reason: "old echo failure", Seq: 1},
+		proto.ResourceReadiness{Resource: "exec", Reason: "old exec failure", Seq: 1},
+	)
+	a := h.createAgent(t, "mac1:"+desktop)
+	id := pendingLease(t, h, a, desktop, proto.ReclaimRelease, "rcl_boot")
+	h.g.applyReclaimResult(proto.WSMessage{
+		Type: proto.WSReclaimResult, Op: proto.ReclaimRelease, Device: "mac1", BootID: "boot_old",
+		LeaseID: leaseRawID(id), ReclaimID: "rcl_boot", Resources: []string{desktop}, Status: proto.ReclaimOK,
+		ResourceVerdicts: []proto.ResourceVerdict{{Resource: desktop, Clean: proto.CleanProven, Reason: "surface_read", Seq: 9}},
+	})
+	if err := h.g.writeQuarantined("mac1", lease.ResourceDesktop, quarantineReclaimFailed, "lse_q", "boom", false); err != nil {
 		t.Fatal(err)
 	}
-	hello(conn1, "boot_old")
-	// 旧 boot 期间写入 tool_unavailable，模拟上一进程遗留的状态。
-	if err := h.g.writeToolUnavailable("mac1", "desktop:cua", "surface_read"); err != nil {
-		t.Fatal(err)
-	}
-	_ = conn1.Close(websocket.StatusNormalClosure, "")
-	conn2, _, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{HTTPHeader: header})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn2.Close(websocket.StatusNormalClosure, "")
-	hello(conn2, "boot_new")
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		state, _, _ := readResourceRow(t, h, "mac1", "desktop:cua")
-		if state == lease.StateAvailable {
-			qstate, _, _ := readResourceRow(t, h, "mac1", "echo")
-			if qstate != lease.StateQuarantined {
-				t.Fatalf("quarantined echo state=%q, boot reset must not touch it", qstate)
-			}
-			return
+	assertState := func(h *harness, resource, wantState, wantReason string) {
+		t.Helper()
+		state, reason, _ := readResourceRow(t, h, "mac1", resource)
+		if state != wantState || reason != wantReason {
+			t.Fatalf("%s state=%q reason=%q, want %q/%q", resource, state, reason, wantState, wantReason)
 		}
-		time.Sleep(20 * time.Millisecond)
 	}
-	state, _, _ := readResourceRow(t, h, "mac1", "desktop:cua")
-	t.Fatalf("leftover tool_unavailable state=%q, want cleared on new boot", state)
+	assertState(h, desktop, lease.StateToolUnavail, "surface_read")
+	assertState(h, "echo", lease.StateToolUnavail, "old echo failure")
+	assertState(h, "exec", lease.StateToolUnavail, "old exec failure")
+	closeGateway(t, h)
+
+	h = startGatewayAt(t, dir)
+	hello(h, "boot_new",
+		proto.ResourceReadiness{Resource: desktop, Reason: "adapter start failure", Seq: 1},
+		proto.ResourceReadiness{Resource: "exec", Reason: "new exec failure", Seq: 1},
+	)
+	assertState(h, desktop, lease.StateToolUnavail, "surface_read")
+	assertState(h, "echo", lease.StateAvailable, "")
+	assertState(h, "exec", lease.StateToolUnavail, "new exec failure")
+	assertState(h, lease.ResourceDesktop, lease.StateQuarantined, quarantineReclaimFailed)
+	hello(h, "boot_next")
+	assertState(h, desktop, lease.StateToolUnavail, "surface_read")
+	assertState(h, "exec", lease.StateAvailable, "")
 }
 
 func TestLockedDeviceDoesNotWriteDesktopToolUnavailable(t *testing.T) {
@@ -531,6 +537,45 @@ func TestDesktopToolUnavailableRecoversOnReadyFrame(t *testing.T) {
 		t.Fatalf("desktop state=%q want available after ready frame", state)
 	}
 	acquireBody(t, h, a, map[string]any{"device": "mac1", "resource": "desktop:agent-desktop"}, http.StatusOK)
+}
+
+// 启动代故障行被回收判定覆盖后升级为回收行（detail=reclaim_readiness）：
+// 新启动代的 resetReadiness 不得清除该行，资源在新就绪帧前不可授予。
+func TestReclaimWriteOverBootRowSurvivesNewBoot(t *testing.T) {
+	h := startGateway(t)
+	h.addDevice(t, "mac1")
+	setOnline(t, h, "mac1")
+	h.declareResources(t, "mac1", "echo")
+	a := h.createAgent(t, "mac1:echo")
+	leaseID := pendingLease(t, h, a, "echo", proto.ReclaimRelease, "rcl_over")
+	if err := h.g.writeToolUnavailable("mac1", "echo", "boot failure"); err != nil {
+		t.Fatal(err)
+	}
+	h.g.applyReclaimResult(proto.WSMessage{
+		Type: proto.WSReclaimResult, Op: proto.ReclaimRelease, LeaseID: leaseRawID(leaseID),
+		Device: "mac1", Resources: []string{"echo"}, Status: proto.ReclaimOK,
+		ReclaimID: "rcl_over",
+		ResourceVerdicts: []proto.ResourceVerdict{{
+			Resource: "echo", Clean: proto.CleanProven, Ready: false,
+			FailedStep: proto.ReclaimStepHealth, Reason: "surface_read", Seq: 1,
+		}},
+	})
+	state, _, detail := readResourceRow(t, h, "mac1", "echo")
+	if state != lease.StateToolUnavail || detail != reclaimReadinessDetail {
+		t.Fatalf("reclaim over boot row state=%q detail=%q want %s/%s",
+			state, detail, lease.StateToolUnavail, reclaimReadinessDetail)
+	}
+	if err := h.g.resetReadiness("mac1", "boot_new"); err != nil {
+		t.Fatal(err)
+	}
+	state, _, _ = readResourceRow(t, h, "mac1", "echo")
+	if state != lease.StateToolUnavail {
+		t.Fatalf("after new boot reset state=%q want %s", state, lease.StateToolUnavail)
+	}
+	raw := h.do(t, a, "POST", "/v1/leases", map[string]any{"holder": "t", "device": "mac1", "resource": "echo"}, http.StatusServiceUnavailable)
+	if got := errCode(t, raw); got != proto.DEVICE_UNAVAILABLE {
+		t.Fatalf("acquire after new boot error=%s want %s body=%s", got, proto.DEVICE_UNAVAILABLE, raw)
+	}
 }
 
 func TestResourceReadinessDiscardsOldBootFrameBeforeComparingSequence(t *testing.T) {
