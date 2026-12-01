@@ -23,7 +23,7 @@ func TestUnixRestartRejectsNeighborProfileAndReusedPID(t *testing.T) {
 	must(t, os.MkdirAll(work, 0o700))
 	stale := filepath.Join(work, "aru-ego.pid")
 	must(t, os.WriteFile(stale, []byte(record), 0o600))
-	if err := recoverOrphanProcess(work); err == nil || !strings.Contains(err.Error(), "profile directory") {
+	if err := recoverOrphanProcess(work, Internal{}); err == nil || !strings.Contains(err.Error(), "profile directory") {
 		t.Fatalf("neighbor PID record was not rejected for profile mismatch: %v", err)
 	}
 	if got := readTestFile(t, stale); got != record {
@@ -37,7 +37,7 @@ func TestUnixRestartRejectsNeighborProfileAndReusedPID(t *testing.T) {
 	}
 	// Now argv matches, but the record represents a previous use of this PID.
 	must(t, os.WriteFile(neighborRecord, []byte(strconv.Itoa(pid)+" 0\n"), 0o600))
-	if err := recoverOrphanProcess(neighbor); err == nil || !strings.Contains(err.Error(), "start time does not match") {
+	if err := recoverOrphanProcess(neighbor, Internal{}); err == nil || !strings.Contains(err.Error(), "start time does not match") {
 		t.Fatalf("reused PID was not rejected for start time mismatch: %v", err)
 	}
 	heartbeat := filepath.Join(neighbor, "heartbeat")
