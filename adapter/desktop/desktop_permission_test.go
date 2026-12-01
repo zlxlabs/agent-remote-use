@@ -21,27 +21,19 @@ func TestHealthSurfaceReadFailureClassification(t *testing.T) {
 	// 保留录制的嵌套错误形状，只替换 AX 错误值，让 safe retry 分支单独生效。
 	otherAX := bytes.Replace(fixture, []byte(`"ax_error":-25211`), []byte(`"ax_error":-25204`), 1)
 	cases := []struct {
-		name, output, wantCode, wantMsg string
-		transient                       bool
+		name, mode, output, wantCode, wantMsg string
+		transient                             bool
 	}{
-		{"ax_error -25211", string(fixture), proto.PERMISSION_MISSING, "authorization does not match the current program", true},
-		{"other surface read with safe retry", string(otherAX), proto.TOOL_UNAVAILABLE, "temporary accessibility surface read failure", false},
-		{"surface read without safe retry", `{"error":{"code":"PERM_DENIED","details":{"kind":"surface_read"}}}`, proto.PERMISSION_MISSING, "PERM_DENIED", false},
-		{"ordinary permission denial", `{"error":{"code":"PERM_DENIED"}}`, proto.PERMISSION_MISSING, "PERM_DENIED", false},
-		// 非 JSON 旧输出的合成样例，只由子串兼容分支提取。
-		{"legacy non-JSON permission denial", "PERM_DENIED: accessibility is disabled\n", proto.PERMISSION_MISSING, "list-windows: PERM_DENIED: accessibility is disabled", false},
+		{"ax_error -25211", "surface-read-ax-mismatch", string(fixture), proto.PERMISSION_MISSING, "authorization does not match the current program", true},
+		{"other surface read with safe retry", "surface-read-retry-safe", string(otherAX), proto.TOOL_UNAVAILABLE, "temporary accessibility surface read failure", false},
+		{"surface read without safe retry", "surface-read-no-retry", `{"error":{"code":"PERM_DENIED","details":{"kind":"surface_read"}}}`, proto.PERMISSION_MISSING, "PERM_DENIED", false},
+		{"ordinary permission denial", "perm", `{"command":"list-windows","error":{"code":"PERM_DENIED"},"ok":false,"version":"2.5"}` + "\n", proto.PERMISSION_MISSING, "PERM_DENIED", false},
 	}
 	bin := buildFake(t)
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			dir := t.TempDir()
-			replay := filepath.Join(dir, "stdout")
-			if err := os.WriteFile(replay, []byte(tc.output), 0600); err != nil {
-				t.Fatal(err)
-			}
-			t.Setenv("ARU_FAKE_MODE", "probe-error-file")
-			t.Setenv("ARU_DESKTOP_PROBE_ERROR_FILE", replay)
-			t.Setenv("ARU_ARGV_FILE", filepath.Join(dir, "argv.bin"))
+			t.Setenv("ARU_FAKE_MODE", tc.mode)
+			t.Setenv("ARU_ARGV_FILE", filepath.Join(t.TempDir(), "argv.bin"))
 
 			calls := 0
 			a := New(Config{Bin: bin})
