@@ -97,7 +97,10 @@ func TestNodeReportDoesNotOverwriteTerminalCall(t *testing.T) {
 		t.Fatal(err)
 	}
 	report(proto.WSMessage{DispatchID: "d_lost", Status: proto.CallSucceeded}, false)
-	if changed, err := h.g.updateCallByDispatch("d_lost", proto.CallFailed); changed || err != nil {
+	h.g.mu.Lock()
+	changed, err := h.g.updateCallByDispatchLocked("d_lost", proto.CallFailed)
+	h.g.mu.Unlock()
+	if changed || err != nil {
 		t.Fatalf("late aborted result changed=%v err=%v", changed, err)
 	}
 	if got := statusOf("d_lost"); got != proto.LOST {
