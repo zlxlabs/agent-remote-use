@@ -588,7 +588,7 @@ func TestSessionReportsGatewayRequestedReadinessAfterUnlock(t *testing.T) {
 	locked.Store(true)
 	n, err := New(Config{
 		GatewayURL: srv.URL, Token: "t", Device: "mac1", DataDir: t.TempDir(), StatusTicks: ticks,
-		Adapters: map[string]Invoker{lease.ResourceDesktop: &countingInv{}, "desktop:cua": &recoveringHealthInvoker{}},
+		Adapters: map[string]Invoker{lease.ResourceDesktop: &countingInv{}, "desktop:cua": &recoveringHealthInvoker{}, "android-phone": &countingInv{}},
 		Probe: &Probe{
 			SessionState:  func() (sessionState, error) { return sessionState{Interactive: true}, nil },
 			Locked:        func() (bool, error) { return locked.Load(), nil },
@@ -620,8 +620,9 @@ func TestSessionReportsGatewayRequestedReadinessAfterUnlock(t *testing.T) {
 	if hello.Type != "hello" || hello.ProtocolVersion != "5" || hello.BootID == "" || len(hello.ResourceReadiness) != 0 {
 		t.Fatalf("new node hello=%+v, want v5 with no startup failures", hello)
 	}
-	// 与网关测试 TestReclaimUnreadyBlocksDesktopUntilNewBootReadyWS 断言的真实回包形状一致。
-	if err := conn.Write(ctx, websocket.MessageText, []byte(`{"type":"hello_ok","protocol_version":"5","resource_readiness":[{"resource":"desktop:agent-desktop","ready":false}]}`)); err != nil {
+	// 同一真实 hello_ok 形状里，桌面有设备级探活，手机没有 Health；未提示的 cua 也不能出现在回帧。
+	hints := []byte(`{"type":"hello_ok","protocol_version":"5","resource_readiness":[{"resource":"android-phone","ready":false},{"resource":"desktop:agent-desktop","ready":false}]}`)
+	if err := conn.Write(ctx, websocket.MessageText, hints); err != nil {
 		t.Fatal(err)
 	}
 	assertStatus := func(status string) []proto.ResourceReadiness {
@@ -637,12 +638,42 @@ func TestSessionReportsGatewayRequestedReadinessAfterUnlock(t *testing.T) {
 	}
 	locked.Store(false)
 	ticks <- struct{}{}
-	if got := assertStatus(proto.DeviceOnline); len(got) != 1 || got[0].Resource != lease.ResourceDesktop || !got[0].Ready || got[0].Seq <= 0 {
-		t.Fatalf("unlock readiness=%+v, want only ready desktop for this boot", got)
+	proof := assertStatus(proto.DeviceOnline)
+	if len(proof) != 1 || proof[0].Resource != lease.ResourceDesktop || !proof[0].Ready || proof[0].Seq <= 0 {
+		t.Fatalf("unlock readiness=%+v, want only ready desktop for this boot", proof)
 	}
 	ticks <- struct{}{}
 	if got := assertStatus(proto.DeviceOnline); len(got) != 0 {
 		t.Fatalf("readiness after proof=%+v, want no duplicate", got)
+	}
+
+	// 网关落库失败的真实回包边界由 TestReadyDeleteFailureClosesSessionAndReissuesHint 锁住。
+	// 同一个进程重连收到提示，必须重新探活，而不是沿用“已发过”的本地记录。
+	if err := conn.Close(websocket.StatusInternalError, "resource readiness failed"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-done:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	done = make(chan struct{})
+	go func() { defer close(done); _ = n.session(ctx) }()
+	select {
+	case conn = <-accepted:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	defer conn.CloseNow()
+	if nextHello := read(); nextHello.Type != "hello" || nextHello.BootID != hello.BootID {
+		t.Fatalf("reconnect hello=%+v, want same boot %s", nextHello, hello.BootID)
+	}
+	if err := conn.Write(ctx, websocket.MessageText, hints); err != nil {
+		t.Fatal(err)
+	}
+	got := assertStatus(proto.DeviceOnline)
+	if len(got) != 1 || got[0].Resource != lease.ResourceDesktop || !got[0].Ready || got[0].Seq <= proof[0].Seq {
+		t.Fatalf("reconnect readiness=%+v, want fresh desktop proof after seq %d", got, proof[0].Seq)
 	}
 }
 

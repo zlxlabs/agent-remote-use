@@ -540,10 +540,10 @@ func TestDesktopToolUnavailableRecoversOnReadyFrame(t *testing.T) {
 }
 
 // 启动代故障行被回收判定覆盖后升级为回收行（detail=reclaim_readiness）：
-// 新启动代的 resetReadiness 不得清除该行，资源在新就绪帧前不可授予。
+// 新启动代的 hello 不得清除该行，资源在新就绪帧前不可授予。
 func TestReclaimWriteOverBootRowSurvivesNewBoot(t *testing.T) {
 	h := startGateway(t)
-	h.addDevice(t, "mac1")
+	token := h.addDevice(t, "mac1")
 	setOnline(t, h, "mac1")
 	h.declareResources(t, "mac1", "echo")
 	a := h.createAgent(t, "mac1:echo")
@@ -565,9 +565,10 @@ func TestReclaimWriteOverBootRowSurvivesNewBoot(t *testing.T) {
 		t.Fatalf("reclaim over boot row state=%q detail=%q want %s/%s",
 			state, detail, lease.StateToolUnavail, reclaimReadinessDetail)
 	}
-	if err := h.g.resetReadiness("mac1", "boot_new"); err != nil {
-		t.Fatal(err)
-	}
+	dialReadinessBoot(t, h, token, proto.WSMessage{
+		Type: "hello", ProtocolVersion: proto.ProtocolVersion, Device: "mac1", BootID: "boot_new",
+		ResourceAdapters: map[string]string{"echo": "echo"}, InflightDispatchIDs: []string{},
+	})
 	state, _, _ = readResourceRow(t, h, "mac1", "echo")
 	if state != lease.StateToolUnavail {
 		t.Fatalf("after new boot reset state=%q want %s", state, lease.StateToolUnavail)
@@ -580,9 +581,13 @@ func TestReclaimWriteOverBootRowSurvivesNewBoot(t *testing.T) {
 
 func TestResourceReadinessDiscardsOldBootFrameBeforeComparingSequence(t *testing.T) {
 	h := startGateway(t)
-	h.addDevice(t, "mac1")
-	h.g.resetReadiness("mac1", "old-boot")
-	h.g.resetReadiness("mac1", "new-boot")
+	token := h.addDevice(t, "mac1")
+	for _, boot := range []string{"old-boot", "new-boot"} {
+		dialReadinessBoot(t, h, token, proto.WSMessage{
+			Type: "hello", ProtocolVersion: proto.ProtocolVersion, Device: "mac1", BootID: boot,
+			ResourceAdapters: map[string]string{"echo": "echo"}, InflightDispatchIDs: []string{},
+		})
+	}
 	report := func(boot string, ready bool, seq int64) {
 		t.Helper()
 		if err := h.g.applyResourceReadiness("mac1", boot, []proto.ResourceReadiness{{Resource: "echo", Ready: ready, Seq: seq}}); err != nil {

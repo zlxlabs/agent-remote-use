@@ -26,27 +26,30 @@ const (
 	reclaimReadinessDetail = "reclaim_readiness"
 )
 
-// resetReadiness 在新的节点启动 ID 连上时清掉该设备的序号与启动代内故障。
-// 同一次启动内的重连保留序号。回收判定和来源未知的旧行要等资源重新就绪。
-func (g *Gateway) resetReadiness(device, bootID string) error {
-	b := &g.readiness
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if bootID != "" && b.boot[device] == bootID {
-		return nil
-	}
-	if _, err := g.db.Exec(`DELETE FROM resource_states WHERE device = ? AND state = ? AND detail = ?`,
-		device, lease.StateToolUnavail, bootReadinessDetail); err != nil {
-		return err
-	}
-	prefix := device + "\x1f"
-	for k := range b.seq {
-		if strings.HasPrefix(k, prefix) {
-			delete(b.seq, k)
+func clearBootReadiness(db sqlExecer, device string) error {
+	_, err := db.Exec(`DELETE FROM resource_states WHERE device = ? AND state = ? AND detail = ?`,
+		device, lease.StateToolUnavail, bootReadinessDetail)
+	return err
+}
+
+// publishHelloReadinessLocked 只在 hello 事务提交后更新内存启动代和序号。
+func (b *readinessGate) publishHelloReadinessLocked(device, bootID string, sameBoot bool, seq map[string]int64) {
+	if !sameBoot {
+		prefix := device + "\x1f"
+		for k := range b.seq {
+			if strings.HasPrefix(k, prefix) {
+				delete(b.seq, k)
+			}
 		}
 	}
 	b.boot[device] = bootID
-	return nil
+	for k, v := range seq {
+		b.seq[k] = v
+	}
+}
+
+func validReadinessSeq(cur, seq int64) bool {
+	return seq > cur || seq <= 0 && cur == 0
 }
 
 // noteReadinessSeqLocked 记录并比较代际，调用方持有 readiness.mu 直到状态落库。
@@ -56,14 +59,12 @@ func (b *readinessGate) noteReadinessSeqLocked(device, bootID, resource string, 
 	if bootID != "" && b.boot[device] != "" && bootID != b.boot[device] {
 		return false
 	}
-	cur := b.seq[key]
-	if seq <= 0 {
-		return cur == 0
-	}
-	if seq <= cur {
+	if !validReadinessSeq(b.seq[key], seq) {
 		return false
 	}
-	b.seq[key] = seq
+	if seq > 0 {
+		b.seq[key] = seq
+	}
 	return true
 }
 
@@ -115,8 +116,8 @@ func (g *Gateway) persistToolUnavailable(db sqlExecer, device, resource, reason 
 	return err
 }
 
-func (g *Gateway) clearToolUnavailable(device, resource string) error {
-	_, err := g.db.Exec(
+func clearToolUnavailable(db sqlExecer, device, resource string) error {
+	_, err := db.Exec(
 		`DELETE FROM resource_states WHERE device = ? AND resource = ? AND state = ?`,
 		device, resource, lease.StateToolUnavail,
 	)
@@ -126,12 +127,11 @@ func (g *Gateway) clearToolUnavailable(device, resource string) error {
 	return err
 }
 
-// pendingReclaimReadiness 给 hello_ok 列出重连节点应探活的资源。
-// 只发本次接纳的资源；网关拒绝的适配器不能靠自报就绪绕过声明检查。
-func (g *Gateway) pendingReclaimReadiness(device string, accepted map[string]string) ([]proto.ResourceReadiness, error) {
-	rows, err := g.db.Query(`SELECT resource FROM resource_states
-		WHERE device = ? AND state = ? AND detail <> ? ORDER BY resource`,
-		device, lease.StateToolUnavail, bootReadinessDetail)
+// 重连时重新提示仍未清除的故障（包括同启动代行）。如果 ready 写库失败，
+// 网关断开会话，节点由这些持久行恢复追踪，而不是重发旧帧。
+func pendingReadinessHints(tx *sql.Tx, device string, accepted map[string]string) ([]proto.ResourceReadiness, error) {
+	rows, err := tx.Query(`SELECT resource FROM resource_states
+		WHERE device = ? AND state = ? ORDER BY resource`, device, lease.StateToolUnavail)
 	if err != nil {
 		return nil, err
 	}
@@ -161,22 +161,30 @@ func (g *Gateway) applyResourceReadiness(device, bootID string, items []proto.Re
 		proto.Log("-", "-", device, "stale resource_readiness discarded boot_id="+bootID)
 		return nil
 	}
+	return g.persistResourceReadiness(g.db, device, items, b.seq)
+}
+
+// persistResourceReadiness 给状态帧和 hello 事务共用。序号仅在写入成功后接受；
+// hello 传入私有序号表，事务失败时不会对已登记会话产生影响。
+func (g *Gateway) persistResourceReadiness(db sqlExecer, device string, items []proto.ResourceReadiness, seq map[string]int64) error {
 	for _, it := range items {
 		if it.Resource == "" {
 			continue
 		}
-		if !b.noteReadinessSeqLocked(device, bootID, it.Resource, it.Seq) {
+		key := readinessKey(device, it.Resource)
+		if !validReadinessSeq(seq[key], it.Seq) {
 			proto.Log("-", "-", device, "stale resource_readiness discarded resource="+it.Resource)
 			continue
 		}
 		if it.Ready {
-			if err := g.clearToolUnavailable(device, it.Resource); err != nil {
+			if err := clearToolUnavailable(db, device, it.Resource); err != nil {
 				return err
 			}
-			continue
-		}
-		if err := g.writeToolUnavailable(device, it.Resource, it.Reason); err != nil {
+		} else if err := g.persistToolUnavailable(db, device, it.Resource, it.Reason, false); err != nil {
 			return err
+		}
+		if it.Seq > 0 {
+			seq[key] = it.Seq
 		}
 	}
 	return nil

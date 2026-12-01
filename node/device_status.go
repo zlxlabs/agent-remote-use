@@ -155,12 +155,20 @@ func (n *Node) resourceHealth(resource string) error {
 	if reason, failed := n.adapterStartFailure(resource); failed {
 		return proto.NewError(proto.TOOL_UNAVAILABLE, reason)
 	}
+	if health := n.readinessHealth(resource); health != nil {
+		return health()
+	}
+	return nil
+}
+
+// 缺少 Health 在普通调用路径上不是故障，但不是解除回收判定的证据。
+func (n *Node) readinessHealth(resource string) func() error {
 	if resource == lease.ResourceDesktop && n.cfg.Probe != nil && n.cfg.Probe.DesktopHealth != nil {
-		return n.cfg.Probe.DesktopHealth()
+		return n.cfg.Probe.DesktopHealth
 	}
 	if inv, ok := n.invoker(resource); ok {
 		if h, ok := inv.(interface{ Health() error }); ok {
-			return h.Health()
+			return h.Health
 		}
 	}
 	return nil
@@ -201,13 +209,13 @@ func (n *Node) recordReadinessFrame(items []proto.ResourceReadiness) {
 	}
 }
 
-// trackPendingReadiness 接收 hello_ok 里的上一启动代未就绪资源。
-// 同启动重连也可能收到提示，保留本地序号，只重新启用该资源的既有探活。
+// trackPendingReadiness 接收 hello_ok 里的未就绪资源。只启用有证明能力的探活。
+// 同启动重连也可能收到提示，保留本地序号。
 func (n *Node) trackPendingReadiness(items []proto.ResourceReadiness) {
 	n.readinessMu.Lock()
 	defer n.readinessMu.Unlock()
 	for _, it := range items {
-		if _, ok := n.inv[it.Resource]; !ok || it.Ready {
+		if _, ok := n.inv[it.Resource]; !ok || it.Ready || n.readinessHealth(it.Resource) == nil {
 			continue
 		}
 		state := n.readinessStates[it.Resource]
@@ -223,8 +231,8 @@ func (n *Node) hasReadinessSource() bool {
 	if hasAdapterFailures || n.cfg.Probe != nil {
 		return true
 	}
-	for resource, inv := range n.inv {
-		if _, ok := inv.(interface{ Health() error }); ok || n.shouldProbeReadiness(resource) {
+	for resource := range n.inv {
+		if n.readinessHealth(resource) != nil {
 			return true
 		}
 	}
@@ -248,8 +256,12 @@ func (n *Node) collectReadiness(seq int64, deviceStatus StatusSnap) []proto.Reso
 		if !n.shouldProbeReadiness(resource) {
 			continue
 		}
-		if resource == lease.ResourceDesktop {
-			if deviceStatus.Status == "" || deviceStatus.Status == proto.DeviceOnline {
+		health := n.readinessHealth(resource)
+		if health == nil {
+			continue
+		}
+		if resource == lease.ResourceDesktop && n.cfg.Probe != nil && n.cfg.Probe.DesktopHealth != nil {
+			if deviceStatus.Status == proto.DeviceOnline {
 				out = append(out, proto.ResourceReadiness{Resource: resource, Ready: true, Seq: seq})
 			}
 			continue
@@ -259,7 +271,7 @@ func (n *Node) collectReadiness(seq int64, deviceStatus StatusSnap) []proto.Reso
 			continue
 		}
 		item := proto.ResourceReadiness{Resource: resource, Ready: true, Seq: seq}
-		if healthErr := n.resourceHealth(resource); healthErr != nil {
+		if healthErr := health(); healthErr != nil {
 			item.Ready = false
 			if pe, ok := healthErr.(*proto.Error); ok && pe.Message != "" {
 				item.Reason = pe.Message
