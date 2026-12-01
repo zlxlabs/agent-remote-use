@@ -184,12 +184,15 @@ func TestNodeUploadRevalidatesAtInsert(t *testing.T) {
 						}
 						return
 					}
-					status := proto.CallSucceeded
 					if transition == "result unknown" {
-						status = proto.CallUnknown
-					}
-					if err := h.g.updateCall(l.HolderTokenID, "c_call", status, "", ""); err != nil {
-						t.Fatal(err)
+						resp, err := h.g.markCallUnknown(l.HolderTokenID, "c_call")
+						if err != nil || resp.Status != proto.CallUnknown {
+							t.Fatalf("mark call unknown resp=%+v err=%v", resp, err)
+						}
+					} else if _, updated, err := h.g.persistCallResult(l.Device, proto.WSMessage{
+						DispatchID: "d_call", Status: proto.CallSucceeded,
+					}); err != nil || !updated {
+						t.Fatalf("persist call result updated=%v err=%v", updated, err)
 					}
 				}}
 				rec := httptest.NewRecorder()
