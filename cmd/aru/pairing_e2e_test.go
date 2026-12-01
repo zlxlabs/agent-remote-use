@@ -327,7 +327,8 @@ func e2ePairingHello(t *testing.T, gwURL, pin, token, device, bootID string) *we
 	}
 	hello, err := json.Marshal(proto.WSMessage{
 		Type: "hello", ProtocolVersion: proto.ProtocolVersion, Device: device, BootID: bootID,
-		ResourceAdapters: map[string]string{"echo": "echo"},
+		ResourceAdapters:    map[string]string{"echo": "echo"},
+		InflightDispatchIDs: []string{},
 	})
 	if err != nil {
 		t.Fatal(err)
