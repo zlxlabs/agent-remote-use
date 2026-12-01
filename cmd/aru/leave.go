@@ -126,6 +126,13 @@ func runLeaveWithDeps(args []string, deps leaveDeps, stdout, stderr io.Writer) (
 			removeErr = nil
 		} else if removeErr != nil && !leaveGatewayUnreachable(removeErr) {
 			fmt.Fprintln(stderr, removeErr.Error())
+			// Windows 必须先封存以拒绝迟到启动；明确拒绝时只撤销本次封存，
+			// 不解封上一次中断留下的令牌。恢复仍在生命周期锁内。
+			if deps.goos == "windows" && !sealed {
+				if err := os.Rename(cfg.TokenFile+node.NodeTokenLeavingSuffix, cfg.TokenFile); err != nil {
+					fmt.Fprintf(stderr, "restore node token %s: %v\n", cfg.TokenFile, err)
+				}
+			}
 			return 1
 		}
 	}
@@ -260,6 +267,11 @@ func leaveLocateConfig(deps leaveDeps, explicit string) (string, error) {
 }
 
 func leaveGatewayUnreachable(err error) bool {
+	// HTTP 客户端的 *url.Error 即使包装协议错误也实现 net.Error。
+	var protocolErr *proto.Error
+	if errors.As(err, &protocolErr) {
+		return false
+	}
 	var netErr net.Error
 	return errors.As(err, &netErr) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)
 }
