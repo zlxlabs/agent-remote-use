@@ -71,7 +71,9 @@ func (egoCallAdapter) PrepareCall(_ *callEnv, _ CallContext, _ string, params []
 }
 
 func (egoCallAdapter) InvokeWithContext(inv Invoker, ctx CallContext, tool string, params []byte) ([]byte, error) {
-	wrapped, err := json.Marshal(ego.Internal{Params: params, LeaseID: ctx.LeaseID, DispatchID: ctx.DispatchID})
+	wrapped, err := json.Marshal(ego.Internal{
+		Params: params, CallID: ctx.CallID, Device: ctx.Device, LeaseID: ctx.LeaseID, DispatchID: ctx.DispatchID,
+	})
 	if err != nil {
 		return nil, err
 	}
