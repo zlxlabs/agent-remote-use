@@ -19,18 +19,25 @@ func readinessKey(device, resource string) string {
 	return device + "\x1f" + resource
 }
 
-// resetReadiness 在新的节点启动 ID 连上时清掉该设备的序号。同一次启动内
-// 的重连保留序号。序号只在同一次节点启动内比较。
-// 跨启动恢复由网关负责：资源级 tool_unavailable 只在清洁已证明时写入，
-// 新启动 ID 连上时条件删除该设备全部 tool_unavailable 行是安全的；绝不
-// 动 quarantined / draining。若工具仍然坏着，下一次调用会返回
-// TOOL_UNAVAILABLE，回收时会重新判定。
-func (g *Gateway) resetReadiness(device, bootID string) {
+// detail 的含义随 state 而定。tool_unavailable 只清理由当前实现明确标为
+// 启动代内有效的行；旧版本没记录来源的行按回收保护保留，等节点证明就绪。
+const (
+	bootReadinessDetail    = "boot_readiness"
+	reclaimReadinessDetail = "reclaim_readiness"
+)
+
+// resetReadiness 在新的节点启动 ID 连上时清掉该设备的序号与启动代内故障。
+// 同一次启动内的重连保留序号。回收判定和来源未知的旧行要等资源重新就绪。
+func (g *Gateway) resetReadiness(device, bootID string) error {
 	b := &g.readiness
 	b.mu.Lock()
+	defer b.mu.Unlock()
 	if bootID != "" && b.boot[device] == bootID {
-		b.mu.Unlock()
-		return
+		return nil
+	}
+	if _, err := g.db.Exec(`DELETE FROM resource_states WHERE device = ? AND state = ? AND detail = ?`,
+		device, lease.StateToolUnavail, bootReadinessDetail); err != nil {
+		return err
 	}
 	prefix := device + "\x1f"
 	for k := range b.seq {
@@ -39,21 +46,13 @@ func (g *Gateway) resetReadiness(device, bootID string) {
 		}
 	}
 	b.boot[device] = bootID
-	b.mu.Unlock()
-	if _, err := g.db.Exec(`DELETE FROM resource_states WHERE device = ? AND state = ?`,
-		device, lease.StateToolUnavail); err != nil {
-		proto.Log("-", "-", device, "readiness boot reset: "+err.Error())
-	}
+	return nil
 }
 
-// noteReadinessSeq 记录并比较代际。seq<=0 只在尚未见过带序号的写入时放行
-// （旧节点）。bootID 与当前启动不一致的帧直接丢弃。较新的回收结果挡住
-// 迟到的旧就绪帧。
-func (g *Gateway) noteReadinessSeq(device, bootID, resource string, seq int64) bool {
-	b := &g.readiness
+// noteReadinessSeqLocked 记录并比较代际，调用方持有 readiness.mu 直到状态落库。
+// seq<=0 只在尚未见过带序号的写入时放行（旧节点）。较新的回收结果挡住迟到的旧就绪帧。
+func (b *readinessGate) noteReadinessSeqLocked(device, bootID, resource string, seq int64) bool {
 	key := readinessKey(device, resource)
-	b.mu.Lock()
-	defer b.mu.Unlock()
 	if bootID != "" && b.boot[device] != "" && bootID != b.boot[device] {
 		return false
 	}
@@ -86,10 +85,16 @@ func (g *Gateway) persistToolUnavailable(db sqlExecer, device, resource, reason 
 	if reason == "" {
 		reason = lease.StateToolUnavail
 	}
+	detail := bootReadinessDetail
+	if fromReclaim {
+		detail = reclaimReadinessDetail
+	}
 	now := g.clock.Now().Unix()
+	// 回收写入（fromReclaim=true）无条件覆盖 state/reason/detail：已有启动代
+	// 故障行被升级为回收行（detail=reclaim_readiness），跨新启动代保留。
 	_, err := db.Exec(
 		`INSERT INTO resource_states(device, resource, state, reason, since, lease_id, detail, updated_at)
-		 VALUES (?, ?, ?, ?, ?, '', '', ?)
+		 VALUES (?, ?, ?, ?, ?, '', ?, ?)
 		 ON CONFLICT(device, resource) DO UPDATE SET
 		   state = excluded.state,
 		   reason = excluded.reason,
@@ -98,10 +103,11 @@ func (g *Gateway) persistToolUnavailable(db sqlExecer, device, resource, reason 
 		   updated_at = excluded.updated_at,
 		   since = CASE WHEN resource_states.state = ? AND resource_states.since != 0
 		     THEN resource_states.since ELSE excluded.since END
-		 WHERE resource_states.state IN (?, ?) OR ?`,
-		device, resource, lease.StateToolUnavail, reason, now, now,
+		 WHERE ? OR resource_states.state = ?
+		    OR (resource_states.state = ? AND resource_states.detail = ?)`,
+		device, resource, lease.StateToolUnavail, reason, now, detail, now,
 		lease.StateToolUnavail,
-		lease.StateToolUnavail, lease.StateAvailable, fromReclaim,
+		fromReclaim, lease.StateAvailable, lease.StateToolUnavail, bootReadinessDetail,
 	)
 	if err != nil {
 		proto.Log("-", "-", device, "readiness-write-failed "+err.Error())
@@ -120,13 +126,46 @@ func (g *Gateway) clearToolUnavailable(device, resource string) error {
 	return err
 }
 
+// pendingReclaimReadiness 给 hello_ok 列出重连节点应探活的资源。
+// 只发本次接纳的资源；网关拒绝的适配器不能靠自报就绪绕过声明检查。
+func (g *Gateway) pendingReclaimReadiness(device string, accepted map[string]string) ([]proto.ResourceReadiness, error) {
+	rows, err := g.db.Query(`SELECT resource FROM resource_states
+		WHERE device = ? AND state = ? AND detail <> ? ORDER BY resource`,
+		device, lease.StateToolUnavail, bootReadinessDetail)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []proto.ResourceReadiness
+	for rows.Next() {
+		var resource string
+		if err := rows.Scan(&resource); err != nil {
+			return nil, err
+		}
+		if _, ok := accepted[resource]; ok {
+			out = append(out, proto.ResourceReadiness{Resource: resource})
+		}
+	}
+	return out, rows.Err()
+}
+
 // applyResourceReadiness 只在 available 与 tool_unavailable 之间切换。
 func (g *Gateway) applyResourceReadiness(device, bootID string, items []proto.ResourceReadiness) error {
+	if len(items) == 0 {
+		return nil
+	}
+	b := &g.readiness
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if current, ok := b.boot[device]; ok && current != bootID {
+		proto.Log("-", "-", device, "stale resource_readiness discarded boot_id="+bootID)
+		return nil
+	}
 	for _, it := range items {
 		if it.Resource == "" {
 			continue
 		}
-		if !g.noteReadinessSeq(device, bootID, it.Resource, it.Seq) {
+		if !b.noteReadinessSeqLocked(device, bootID, it.Resource, it.Seq) {
 			proto.Log("-", "-", device, "stale resource_readiness discarded resource="+it.Resource)
 			continue
 		}
@@ -149,6 +188,8 @@ func (g *Gateway) applyReclaimResourceStates(msg proto.WSMessage, resources []st
 	default:
 		return nil, proto.NewError(proto.BAD_REQUEST, "unknown reclaim status "+msg.Status)
 	}
+	g.readiness.mu.Lock()
+	defer g.readiness.mu.Unlock()
 	tx, err := g.db.Begin()
 	if err != nil {
 		return nil, err
@@ -191,7 +232,7 @@ func (g *Gateway) applyReclaimResourceState(tx *sql.Tx, msg proto.WSMessage, res
 		if !ok {
 			return false, nil
 		}
-		if !g.noteReadinessSeq(msg.Device, msg.BootID, resource, v.Seq) {
+		if !g.readiness.noteReadinessSeqLocked(msg.Device, msg.BootID, resource, v.Seq) {
 			proto.Log("-", msg.LeaseID, msg.Device, "stale reclaim_verdict discarded resource="+resource)
 			return false, nil
 		}
