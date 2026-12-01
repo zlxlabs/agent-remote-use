@@ -150,7 +150,7 @@ func TestRevalidateResultCannotClearQuarantine(t *testing.T) {
 	}
 	defer conn.Close(websocket.StatusNormalClosure, "")
 	hello, err := json.Marshal(proto.WSMessage{
-		Type: "hello", ProtocolVersion: proto.ProtocolVersion, Device: "mac1", BootID: "boot_quarantine",
+		Type: "hello", ProtocolVersion: proto.ProtocolVersion, Device: "mac1", BootID: "boot_quarantine", InflightDispatchIDs: []string{},
 		ResourceAdapters: map[string]string{"desktop:agent-desktop": "desktop"},
 	})
 	if err != nil {

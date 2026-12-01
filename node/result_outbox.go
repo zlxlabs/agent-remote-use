@@ -24,12 +24,29 @@ func (n *Node) cachedResultTTL() time.Duration {
 
 func (n *Node) cacheResult(msg proto.WSMessage) {
 	n.resultsMu.Lock()
+	delete(n.receivedCalls, msg.DispatchID)
 	n.resultPending = append(n.resultPending, &cachedResult{msg: msg, at: n.now()})
 	n.resultsMu.Unlock()
 	select {
 	case n.resultNotify <- struct{}{}:
 	default:
 	}
+}
+
+// unfinishedDispatchIDs 拍摄调用与 outbox 的同一份快照。cacheResult 在同一把锁下
+// 交接，避免重连恰好发生在调用注销之后、结果入队之前而漏报 dispatch。
+func (n *Node) unfinishedDispatchIDs() []string {
+	n.resultsMu.Lock()
+	defer n.resultsMu.Unlock()
+	ids := make([]string, 0, len(n.receivedCalls)+len(n.resultPending))
+	for id := range n.receivedCalls {
+		ids = append(ids, id)
+	}
+	for _, entry := range n.resultPending {
+		ids = append(ids, entry.msg.DispatchID)
+	}
+	slices.Sort(ids)
+	return slices.Compact(ids)
 }
 
 func (n *Node) ackCallResult(dispatchID string) {

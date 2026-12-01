@@ -30,7 +30,7 @@ func dialFakeNode(t *testing.T, h *harness, device, token string, adapters map[s
 	}
 	t.Cleanup(func() { _ = conn.Close(websocket.StatusNormalClosure, "") })
 	hello, err := json.Marshal(proto.WSMessage{
-		Type: "hello", ProtocolVersion: proto.ProtocolVersion, Device: device,
+		Type: "hello", ProtocolVersion: proto.ProtocolVersion, Device: device, InflightDispatchIDs: []string{},
 		BootID: "boot_inflight", ResourceAdapters: adapters,
 	})
 	if err != nil {
