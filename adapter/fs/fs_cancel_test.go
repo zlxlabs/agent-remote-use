@@ -10,7 +10,53 @@ import (
 	"time"
 
 	fsdecl "github.com/zlxlabs/agent-remote-use/adapter/fs/decl"
+	"github.com/zlxlabs/agent-remote-use/proto"
 )
+
+func TestFSPushRequiresCommitArbitration(t *testing.T) {
+	root, leaseDir := t.TempDir(), t.TempDir()
+	source := filepath.Join(leaseDir, "source")
+	if err := os.WriteFile(source, []byte("downloaded bytes"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// A fixed mtime detects even a staging file that was created and then removed.
+	stamp := time.Unix(1_000_000_000, 0)
+	if err := os.Chtimes(root, stamp, stamp); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.Stat(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	params, err := json.Marshal(fsdecl.PushParams{Path: filepath.Join(root, "target"), Source: source})
+	if err != nil {
+		t.Fatal(err)
+	}
+	in, err := json.Marshal(fsdecl.Internal{
+		Params: params, LeaseDir: leaseDir, LeaseID: "lease", DispatchID: "push", Roots: []string{root},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := (&Adapter{}).InvokeContext(t.Context(), "push", in, nil)
+	if !proto.Is(err, proto.INTERNAL) || len(result) != 0 {
+		t.Errorf("push result=%s err=%v, want INTERNAL with no result", result, err)
+	}
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Errorf("rejected push left entries in destination: %v", entries)
+	}
+	after, err := os.Stat(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !after.ModTime().Equal(before.ModTime()) {
+		t.Errorf("rejected push modified destination directory: mtime %v -> %v", before.ModTime(), after.ModTime())
+	}
+}
 
 func TestFSPullCancelDiscardsSnapshot(t *testing.T) {
 	root, leaseDir := t.TempDir(), t.TempDir()

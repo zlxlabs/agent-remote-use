@@ -81,10 +81,13 @@ func (a *Adapter) Invoke(tool string, params []byte) ([]byte, error) {
 	return a.InvokeContext(context.Background(), tool, params, func() error { return nil })
 }
 
-// InvokeContext executes an FS call. For push, claimCommit arbitrates with the
-// caller's cancellation immediately before publication. A successful claim
+// InvokeContext executes an FS call. Push requires claimCommit to arbitrate with
+// the caller's cancellation immediately before publication. A successful claim
 // makes the publication attempt non-cancelable, not necessarily successful.
 func (a *Adapter) InvokeContext(ctx context.Context, tool string, params []byte, claimCommit func() error) ([]byte, error) {
+	if tool == "push" && claimCommit == nil {
+		return nil, proto.NewError(proto.INTERNAL, "fs push requires commit arbitration")
+	}
 	var in fsdecl.Internal
 	if err := decodeStrict(params, &in); err != nil {
 		return nil, proto.NewError(proto.BAD_REQUEST, "fs params must be an internal JSON envelope: "+err.Error())
