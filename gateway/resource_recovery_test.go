@@ -47,7 +47,11 @@ func TestResourceRecoveryGrantsQueuedHolderBeforeImmediateAcquire(t *testing.T) 
 				cmd = n.readFrame(t, "revalidate")
 			default:
 				markLeasePending(t, h, lid, proto.ReclaimRelease)
-				if err := h.g.writeQuarantined("mac1", "echo", quarantineReclaimFailed, lid, inflightQuarantineDetail, false); err != nil {
+				reason := quarantineReclaimFailed
+				if mode == "holder clear" {
+					reason = proto.ReclaimExpired
+				}
+				if err := h.g.writeQuarantined("mac1", "echo", reason, lid, inflightQuarantineDetail, false); err != nil {
 					t.Fatal(err)
 				}
 				if mode == "self heal" {
