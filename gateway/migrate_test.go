@@ -12,13 +12,14 @@ import (
 func TestMigration0405RejectsLegacyDoubleOccupation(t *testing.T) {
 	dir := t.TempDir()
 	db := occupancyDB(t, dir)
-	first, _ := seedLegacyPendingOccupancy(t, db)
+	first, _, _ := seedLegacyPendingOccupancy(t, db)
 	// 0404 允许在旧租约待回收时授予其已标 released_at 的资源。
 	old := &Gateway{db: db, clock: lease.SystemClock{}}
 	_, token, err := newToken(proto.KindAgent, "second-holder", "")
 	if err != nil {
 		t.Fatal(err)
 	}
+	token.resources = []resourceGrant{{device: "mac1", resource: "echo"}}
 	if err := old.insertToken(token); err != nil {
 		t.Fatal(err)
 	}
