@@ -188,8 +188,9 @@ func TestNodeUploadRevalidatesAtInsert(t *testing.T) {
 					if transition == "result unknown" {
 						status = proto.CallUnknown
 					}
-					if err := h.g.updateCall(l.HolderTokenID, "c_call", status, "", ""); err != nil {
-						t.Fatal(err)
+					changed, err := transitionCalls(h.g.db, status, "", "", []string{proto.CallRunning}, `dispatch_id = ?`, "d_call")
+					if err != nil || len(changed) != 1 || changed[0] != "d_call" {
+						t.Fatalf("fixture did not change d_call to %s: changed=%v err=%v", status, changed, err)
 					}
 				}}
 				rec := httptest.NewRecorder()
