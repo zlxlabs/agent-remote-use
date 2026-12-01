@@ -3,6 +3,7 @@ package gateway
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"slices"
 	"sync"
@@ -170,64 +171,11 @@ func (g *Gateway) handleWS(w http.ResponseWriter, r *http.Request) {
 	for _, r := range rejectedDecls {
 		proto.Log("-", "-", id.device, "resource_adapter_rejected resource="+r.Resource+" reason="+r.Reason)
 	}
-	// 声明先于 online 发布（授予谓词读声明在 g.mu 内、读设备状态走库）：
-	// 保证 online 可见时声明必然可见，重连换声明的空窗内不会按旧声明授予。
-	g.resourceAdapters[id.device] = accepted
-	// 断连/重启对账以网关记录为准，必须在 setDeviceStatus 覆盖 boot_id 之前：
-	// boot 变更判丢失租约走非正常回收（标待回收），与离线期间标记的待回收
-	// 一起由连接注册后的 resumePendingReclaims 补发。
-	// reconcileOnHello 只走库、不取 g.mu，必须留在本锁内：放锁后再对账
-	// 会让已换发令牌的新 hello 先登记，旧连接仍能按旧 boot_id 标待回收。
-	g.reconcileOnHello(id.device, hello.BootID)
-	if err := g.markPairingConsumed(id.tokenID, id.device); err != nil {
-		g.mu.Unlock()
-		proto.Log("-", "-", id.device, "pairing consume: "+err.Error())
-		_ = conn.Close(websocket.StatusInternalError, "pairing consume failed")
-		return
-	}
-	// 只清除上一启动代内的故障；回收判定保留下来。新 hello 的失败
-	// 和待探活提示必须在 online 可见前处理完。
-	if err := g.resetReadiness(id.device, hello.BootID); err != nil {
-		g.mu.Unlock()
-		proto.Log("-", "-", id.device, "hello readiness boot reset: "+err.Error())
-		_ = conn.Close(websocket.StatusInternalError, "resource readiness reset failed")
-		return
-	}
-	if err := g.applyResourceReadiness(id.device, hello.BootID, hello.ResourceReadiness); err != nil {
-		g.mu.Unlock()
-		proto.Log("-", "-", id.device, "hello resource_readiness: "+err.Error())
-		_ = conn.Close(websocket.StatusInternalError, "resource readiness failed")
-		return
-	}
-	// 被拒资源在节点就绪帧之后落库：网关的逐资源裁决是权威，覆盖节点自报的
-	// 同资源就绪状态；writeToolUnavailable 的条件更新不碰 quarantined/draining。
-	for _, r := range rejectedDecls {
-		if err := g.writeToolUnavailable(id.device, r.Resource, r.Reason); err != nil {
-			g.mu.Unlock()
-			proto.Log("-", "-", id.device, "hello adapter rejection readiness: "+err.Error())
-			_ = conn.Close(websocket.StatusInternalError, "resource readiness failed")
-			return
-		}
-	}
-	pendingReadiness, err := g.pendingReclaimReadiness(id.device, accepted)
+	pendingReadiness, leases, lost, err := g.reconcileWSHelloLocked(id.tokenID, hello, accepted, rejectedDecls)
 	if err != nil {
 		g.mu.Unlock()
-		proto.Log("-", "-", id.device, "hello pending readiness: "+err.Error())
-		_ = conn.Close(websocket.StatusInternalError, "pending readiness failed")
-		return
-	}
-	if err := g.setDeviceStatus(id.device, proto.DeviceOnline, hello.ProtocolVersion, hello.BootID); err != nil {
-		g.mu.Unlock()
-		proto.Log("-", "-", id.device, "status: "+err.Error())
-		return
-	}
-	// 调用对账与派发登记、新会话发布共用 g.mu：无论 boot ID 是否变化，
-	// 只保留节点确认还在途的调用。回收对账仍按 boot ID 独立处理。
-	lost, err := reconcileCallStatuses(g.db, id.device, hello.InflightDispatchIDs)
-	if err != nil {
-		g.mu.Unlock()
-		proto.Log("-", "-", id.device, "hello call reconciliation: "+err.Error())
-		_ = conn.Close(websocket.StatusInternalError, "call reconciliation failed")
+		proto.Log("-", "-", id.device, "hello reconciliation: "+err.Error())
+		_ = conn.Close(websocket.StatusInternalError, "hello reconciliation failed")
 		return
 	}
 	for _, dispatchID := range lost {
@@ -249,7 +197,6 @@ func (g *Gateway) handleWS(w http.ResponseWriter, r *http.Request) {
 	delete(g.reclaimInFlight, id.device)
 	g.desktopOnly[id.device] = false
 	g.leaseSeqs[id.device] = 0
-	leases, _ := g.loadActiveLeases()
 	g.mu.Unlock()
 	err = sess.writeLocked(proto.WSMessage{Type: "hello_ok", ProtocolVersion: proto.ProtocolVersion, ResourceReadiness: pendingReadiness})
 	sess.mu.Unlock()
@@ -271,6 +218,84 @@ func (g *Gateway) handleWS(w http.ResponseWriter, r *http.Request) {
 	proto.Log("-", "-", id.device, "node online boot_id="+hello.BootID)
 	g.readLoop(r.Context(), sess)
 	g.dropConn(id.device, sess)
+}
+
+// reconcileWSHelloLocked 在 g.mu 内暂存所有握手副作用。事务提交之后才发布
+// 声明与启动代；握手失败时旧连接继续使用原有数据库状态和序号。
+func (g *Gateway) reconcileWSHelloLocked(tokenID string, hello proto.WSMessage, accepted map[string]string, rejected []proto.ResourceReadiness) ([]proto.ResourceReadiness, []*lease.Lease, []string, error) {
+	device, bootID := hello.Device, hello.BootID
+	b := &g.readiness
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	tx, err := g.db.Begin()
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	defer tx.Rollback()
+	pairingID, expired, err := g.stagePairingConsume(tx, tokenID)
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("pairing consume: %w", err)
+	}
+	if expired {
+		// 过期拒绝不是握手接管，只提交既有的配对过期和令牌吊销语义。
+		if err := tx.Commit(); err != nil {
+			return nil, nil, nil, err
+		}
+		proto.Log("-", "-", device, "pairing expired before consume pairing_id="+pairingID)
+		return nil, nil, nil, pairingRejectedErr
+	}
+	leases, restarted, err := g.reconcileOnHello(tx, device, bootID)
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("lease reconciliation: %w", err)
+	}
+	sameBoot := bootID != "" && b.boot[device] == bootID
+	seq := make(map[string]int64, len(hello.ResourceReadiness))
+	if sameBoot {
+		for _, it := range hello.ResourceReadiness {
+			key := readinessKey(device, it.Resource)
+			if current := b.seq[key]; current > 0 {
+				seq[key] = current
+			}
+		}
+	} else if err := clearBootReadiness(tx, device); err != nil {
+		return nil, nil, nil, fmt.Errorf("readiness boot reset: %w", err)
+	}
+	if err := g.persistResourceReadiness(tx, device, hello.ResourceReadiness, seq); err != nil {
+		return nil, nil, nil, fmt.Errorf("resource readiness: %w", err)
+	}
+	// 网关声明裁决是权威，后写入；不得覆盖 quarantined/draining。
+	for _, it := range rejected {
+		if err := g.persistToolUnavailable(tx, device, it.Resource, it.Reason, false); err != nil {
+			return nil, nil, nil, fmt.Errorf("adapter rejection readiness: %w", err)
+		}
+	}
+	pending, err := pendingReadinessHints(tx, device, accepted)
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("pending readiness: %w", err)
+	}
+	if err := g.persistDeviceStatus(tx, device, proto.DeviceOnline, hello.ProtocolVersion, bootID); err != nil {
+		return nil, nil, nil, fmt.Errorf("device status: %w", err)
+	}
+	// 与派发登记共用 g.mu：无论 boot ID 是否变化，只保留节点确认还在途的调用。
+	lost, err := reconcileCallStatuses(tx, device, hello.InflightDispatchIDs)
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("call reconciliation: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, nil, nil, err
+	}
+	b.publishHelloReadinessLocked(device, bootID, sameBoot, seq)
+	g.resourceAdapters[device] = accepted
+	if pairingID != "" {
+		proto.Log("-", "-", device, "pairing consumed pairing_id="+pairingID)
+	}
+	if restarted {
+		for _, l := range leases {
+			proto.Log("-", l.ID, device, "boot id changed, lease lost, pending reclaim")
+		}
+		leases = nil // 新节点不接收已失效租约的 grant，只等回收派发。
+	}
+	return pending, leases, lost, nil
 }
 
 func (g *Gateway) readLoop(ctx context.Context, sess *wsSession) {
@@ -337,6 +362,9 @@ func (g *Gateway) readLoop(ctx context.Context, sess *wsSession) {
 			}
 			if err := g.applyResourceReadiness(sess.device, sess.bootID, msg.ResourceReadiness); err != nil {
 				proto.Log("-", "-", sess.device, "device_status readiness: "+err.Error())
+				// 不能把发包成功当成落库成功。重连 hello_ok 会从持久行恢复探活追踪。
+				_ = sess.conn.Close(websocket.StatusInternalError, "resource readiness failed")
+				return
 			}
 		}
 	}

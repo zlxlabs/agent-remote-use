@@ -3,6 +3,7 @@ package gateway
 import (
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/zlxlabs/agent-remote-use/lease"
@@ -89,8 +90,8 @@ func handleLeaseRevoke(g *Gateway, _ *identity, w http.ResponseWriter, r *http.R
 	writeJSON(w, http.StatusOK, leaseJSON(l))
 }
 
-// handleDeviceClear 解除隔离（aru admin device clear）：重跑失败的回收步骤
-// 与健康检查，全部通过才放回可用；离线设备跳过并列出。
+// handleDeviceClear 显式解除 tool_unavailable（无需节点在线）；隔离与回收中
+// 的资源仍要求重跑清理与健康检查，不能绕过节点的回收判定。
 // 节点结果是异步回报的（reclaim_result），下发后未回前只能报 pending，
 // 不能提前回报 cleared（reclaim_result quarantined 时资源仍隔离）。
 func handleDeviceClear(g *Gateway, _ *identity, w http.ResponseWriter, r *http.Request) {
@@ -116,12 +117,34 @@ func handleDeviceClear(g *Gateway, _ *identity, w http.ResponseWriter, r *http.R
 			writeErr(w, err)
 			return
 		}
-		c, p, s, err := g.clearDeviceResult(name, targets, deferred, inflight, available)
+		rows, err := g.db.Query(`DELETE FROM resource_states WHERE device = ? AND state = ? RETURNING resource`, name, lease.StateToolUnavail)
 		if err != nil {
 			writeErr(w, err)
 			return
 		}
-		cleared = append(cleared, c...)
+		var removed []string
+		for rows.Next() {
+			var resource string
+			if err := rows.Scan(&resource); err != nil {
+				rows.Close()
+				writeErr(w, err)
+				return
+			}
+			removed = append(removed, resource)
+		}
+		if err := rows.Err(); err != nil {
+			writeErr(w, err)
+			return
+		}
+		if len(removed) > 0 {
+			slices.Sort(removed)
+			cleared = append(cleared, map[string]any{"device": name, "resources": removed})
+		}
+		_, p, s, err := g.clearDeviceResult(name, targets, deferred, inflight, available)
+		if err != nil {
+			writeErr(w, err)
+			return
+		}
 		pending = append(pending, p...)
 		skipped = append(skipped, s...)
 	}
