@@ -53,11 +53,9 @@ func TestReclaimResultCarriesAbortedCallStatus(t *testing.T) {
 	}
 }
 
-// 节点重连上报的真实结果可以覆盖 LOST（markunknownlost-slow-update-race）：
-// 网关在节点重启时先把 RESULT_UNKNOWN 批量定为 LOST，节点 hello 后上报的
-// 缓存真实结果（未过缓存寿命）必须能改回真实结果；其他终态不被覆盖。
-// 改坏 store.go updateCallByDispatch 的状态白名单会红。
-func TestNodeReportOverwritesLostWithRealResult(t *testing.T) {
+// hello 已把不在集合内的调用定为终态 LOST。此后迟到的 call_result
+// 只能收到确认，不能恢复已判定的终态；回收结果也不能覆盖。
+func TestNodeReportDoesNotOverwriteTerminalCall(t *testing.T) {
 	h := startGateway(t)
 	agent := h.createAgent(t, "mac1:echo")
 	tok, err := h.g.lookupToken(agent)
@@ -94,14 +92,16 @@ func TestNodeReportOverwritesLostWithRealResult(t *testing.T) {
 		}
 	}
 
-	// 节点重启推断 LOST 的旧路径，收到从未落库的新鲜上报时仍可恢复。
 	insert("d_lost", proto.CallUnknown)
-	if err := h.g.markUnknownLost("mac1"); err != nil {
+	if _, err := reconcileCallStatuses(h.g.db, "mac1", []string{}); err != nil {
 		t.Fatal(err)
 	}
-	report(proto.WSMessage{DispatchID: "d_lost", CallID: "c_d_lost", Status: proto.CallFailed, Error: proto.INTERNAL + ": aborted by close_session"}, true)
-	if got := statusOf("d_lost"); got != proto.CallFailed {
-		t.Fatalf("fresh node report must overwrite LOST with the real result, got %s", got)
+	report(proto.WSMessage{DispatchID: "d_lost", Status: proto.CallSucceeded}, false)
+	if changed, err := h.g.updateCallByDispatch("d_lost", proto.CallFailed); changed || err != nil {
+		t.Fatalf("late aborted result changed=%v err=%v", changed, err)
+	}
+	if got := statusOf("d_lost"); got != proto.LOST {
+		t.Fatalf("reconciled LOST must remain terminal, got %s", got)
 	}
 
 	// 过期缓存上报不改已终态：LOST 保持 LOST（ResultExpired 通道）。
