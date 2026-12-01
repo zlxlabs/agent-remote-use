@@ -183,15 +183,15 @@ func TestValidateResource(t *testing.T) {
 	}
 }
 
-func TestCompanionResourcesNeverConflict(t *testing.T) {
+func TestCompanionResourcesOnlyConflictWithSameName(t *testing.T) {
 	if !IsCompanion(ResourceFS) || IsCompanion("echo") || IsCompanion("fs:other") {
 		t.Fatalf("IsCompanion mismatch for ResourceFS=%q", ResourceFS)
 	}
 	for _, held := range []string{"fs", "browser:webbridge:p1", "desktop:agent-desktop", "echo"} {
 		for _, want := range []string{"fs", "browser:webbridge:p2", "desktop:agent-desktop", "echo"} {
-			if want == "fs" || held == "fs" {
-				if Conflicts(want, held) {
-					t.Errorf("companion must not conflict: want=%q held=%q", want, held)
+			if want == ResourceFS || held == ResourceFS {
+				if Conflicts(want, held) != (want == held) {
+					t.Errorf("companion must conflict only with itself: want=%q held=%q", want, held)
 				}
 			}
 		}
@@ -200,12 +200,17 @@ func TestCompanionResourcesNeverConflict(t *testing.T) {
 		t.Fatal("ordinary same-resource and desktop conflicts must remain")
 	}
 	holdings := []Holding{hold("l1", "mac1", "t1", "browser:webbridge:p1", ResourceFS)}
-	if err := CheckAcquire("mac1", []string{"browser:webbridge:p2", ResourceFS}, holdings, nil); err != nil {
-		t.Fatalf("parallel browser + fs acquisition blocked: %v", err)
+	if err := CheckAcquire("mac1", []string{"browser:webbridge:p2", ResourceFS}, holdings, nil); !proto.Is(err, proto.BUSY) {
+		t.Fatalf("occupied fs must block the entire acquisition, got %v", err)
 	}
-	states := []ResourceState{{Device: "mac1", Resource: ResourceFS, State: StateQuarantined}}
-	if err := CheckAcquire("mac1", []string{ResourceFS}, nil, states); err != nil {
-		t.Fatalf("stale companion quarantine must not block acquisition: %v", err)
+	if err := CheckAcquire("mac1", []string{"browser:webbridge:p2"}, holdings, nil); err != nil {
+		t.Fatalf("fs must not block other resources: %v", err)
+	}
+	for _, state := range []string{StateQuarantined, StateDraining, StateToolUnavail} {
+		states := []ResourceState{{Device: "mac1", Resource: ResourceFS, State: state}}
+		if err := CheckAcquire("mac1", []string{ResourceFS}, nil, states); err != nil {
+			t.Fatalf("stale companion state %s must not block acquisition: %v", state, err)
+		}
 	}
 }
 
@@ -324,8 +329,9 @@ func TestReleaseResource(t *testing.T) {
 	if _, _, err := ReleaseResource(base, out, "echo"); !proto.Is(err, proto.NOT_FOUND) {
 		t.Fatalf("unknown resource=%v", err)
 	}
-	if _, _, err := ReleaseResource(base, out, "desktop:agent-desktop"); !proto.Is(err, proto.NOT_FOUND) {
-		t.Fatalf("double release=%v", err)
+	again, done, err := ReleaseResource(base.Add(2*time.Second), out, "desktop:agent-desktop")
+	if err != nil || done || !again.Resources[0].HolderReleasedAt.Equal(base.Add(time.Second)) {
+		t.Fatalf("double release must preserve first release time and keep lease active: done=%v err=%v", done, err)
 	}
 	full, done, err := ReleaseResource(base.Add(2*time.Second), out, "browser:webbridge:work")
 	if err != nil || !done {

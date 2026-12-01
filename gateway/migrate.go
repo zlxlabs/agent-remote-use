@@ -3,6 +3,7 @@ package gateway
 import (
 	"database/sql"
 	"embed"
+	"fmt"
 	"io/fs"
 	"sort"
 	"strings"
@@ -43,7 +44,7 @@ func migrate(db *sql.DB) error {
 		}
 		if err := execScript(tx, string(body)); err != nil {
 			_ = tx.Rollback()
-			return err
+			return fmt.Errorf("migration %s: %w", id, err)
 		}
 		if _, err := tx.Exec(`INSERT INTO schema_migrations(id, applied_at) VALUES (?, ?)`, id, time.Now().Unix()); err != nil {
 			_ = tx.Rollback()
