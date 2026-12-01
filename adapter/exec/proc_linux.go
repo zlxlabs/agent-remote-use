@@ -73,15 +73,6 @@ func (p *posixProcStarter) release() {
 	p.leader, p.identity = nil, nil
 }
 
-// retainForLease keeps the leader identity until the lease ends: group
-// members that survive the call must stay verifiable until the reclaim.
-func (p *posixProcStarter) retainForLease() bool {
-	p.mu.Lock()
-	p.retained = true
-	p.mu.Unlock()
-	return true
-}
-
 // terminate kills the verified members of the group through their own
 // handles. The lock keeps the leader handles alive for the whole operation.
 func (p *posixProcStarter) terminate(ctx context.Context) error {

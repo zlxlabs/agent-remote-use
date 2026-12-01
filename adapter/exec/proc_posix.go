@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -77,6 +78,19 @@ type posixProcStarter struct {
 func (p *posixProcStarter) beforeStart(cmd *exec.Cmd) error {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	return nil
+}
+
+// retainForLease 报告 starter 是否交给租约持有。Linux 把 leader 身份留到
+// 租约结束（组内成员要活到回收），其他平台没有可证明的成员身份，调用结束
+// 即释放。
+func (p *posixProcStarter) retainForLease() bool {
+	if runtime.GOOS != "linux" {
+		return false
+	}
+	p.mu.Lock()
+	p.retained = true
+	p.mu.Unlock()
+	return true
 }
 
 func (p *posixProcStarter) signalOf(ps *os.ProcessState) string {
