@@ -36,8 +36,12 @@ func (g *Gateway) applyReclaimHeal(device string, msg proto.WSMessage) {
 		seen[resource] = struct{}{}
 	}
 
+	var granted []*lease.Lease
 	g.mu.Lock()
-	defer g.mu.Unlock()
+	defer func() {
+		g.mu.Unlock()
+		g.pushLeaseGrants(granted)
+	}()
 	tx, err := g.db.Begin()
 	if err != nil {
 		reject("transaction begin: " + err.Error())
@@ -60,32 +64,21 @@ func (g *Gateway) applyReclaimHeal(device string, msg proto.WSMessage) {
 			reject("resource state mismatch resource=" + resource)
 			return
 		}
+		var stuck bool
+		if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM reclaim_stuck_calls WHERE lease_id = ? AND resource = ?)`,
+			msg.LeaseID, resource).Scan(&stuck); err != nil {
+			reject("reclaim_stuck_calls lookup resource=" + resource + ": " + err.Error())
+			return
+		}
+		if stuck {
+			reject("reclaim_stuck_calls present resource=" + resource)
+			return
+		}
 		states = append(states, state)
 	}
 	healedAt := g.clock.Now().UTC().Unix()
 	for _, state := range states {
 		originalReason := state.Reason + ": " + state.Detail
-		result, err := tx.Exec(`DELETE FROM resource_states
-			WHERE device = ? AND resource = ? AND state = ? AND reason = ? AND lease_id = ? AND detail = ?`,
-			state.Device, state.Resource, lease.StateQuarantined, quarantineReclaimFailed,
-			msg.LeaseID, msg.OriginalReason)
-		if err != nil {
-			reject("resource state clear resource=" + state.Resource + ": " + err.Error())
-			return
-		}
-		cleared, err := result.RowsAffected()
-		if err != nil {
-			reject("resource state clear count resource=" + state.Resource + ": " + err.Error())
-			return
-		}
-		if cleared != 1 {
-			reject("resource state changed during heal resource=" + state.Resource)
-			return
-		}
-		if err := finishResourceOccupancy(tx, state.LeaseID, device, state.Resource, healedAt); err != nil {
-			reject("resource occupancy release resource=" + state.Resource + ": " + err.Error())
-			return
-		}
 		if _, err := tx.Exec(`INSERT INTO reclaim_self_heal_audit
 			(device, lease_id, resource, original_reason, healed_at) VALUES (?, ?, ?, ?, ?)`,
 			device, msg.LeaseID, state.Resource, originalReason, healedAt); err != nil {
@@ -93,8 +86,9 @@ func (g *Gateway) applyReclaimHeal(device string, msg proto.WSMessage) {
 			return
 		}
 	}
-	if err := tx.Commit(); err != nil {
-		reject("transaction commit: " + err.Error())
+	granted, err = g.restoreResourcesLocked(tx, device, msg.LeaseID, lease.StateQuarantined, msg.Resources)
+	if err != nil {
+		reject("resource recovery: " + err.Error())
 		return
 	}
 	for _, state := range states {

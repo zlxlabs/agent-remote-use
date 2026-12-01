@@ -116,13 +116,6 @@ func (g *Gateway) tryGrantLocked(now time.Time, e *queueEntry) (*lease.Lease, er
 	var busy, unavailable error
 	anyTemp := false
 	for _, name := range e.candidates() {
-		if g.queueBlocksDeviceLocked(e, name) {
-			anyTemp = true
-			if busy == nil {
-				busy = proto.NewError(proto.BUSY, "queued request ahead")
-			}
-			continue
-		}
 		dev, err := g.getDevice(name)
 		if err != nil {
 			if proto.Is(err, proto.NO_MATCH) {
@@ -136,6 +129,13 @@ func (g *Gateway) tryGrantLocked(now time.Time, e *queueEntry) (*lease.Lease, er
 		if dev.Status == proto.DeviceDisabled {
 			if unavailable == nil {
 				unavailable = proto.NewError(proto.DEVICE_UNAVAILABLE, "device "+name+" is "+dev.Status)
+			}
+			continue
+		}
+		if g.queueBlocksDeviceLocked(e, name) {
+			anyTemp = true
+			if busy == nil {
+				busy = proto.NewError(proto.BUSY, "queued request ahead")
 			}
 			continue
 		}
