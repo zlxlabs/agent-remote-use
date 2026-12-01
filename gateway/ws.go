@@ -180,7 +180,11 @@ func (g *Gateway) handleWS(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		g.mu.Unlock()
 		proto.Log("-", "-", id.device, "hello reconciliation: "+err.Error())
-		_ = conn.Close(websocket.StatusInternalError, "hello reconciliation failed")
+		if proto.Is(err, proto.CONFLICT) {
+			_ = conn.Close(websocket.StatusPolicyViolation, "replacement device busy")
+		} else {
+			_ = conn.Close(websocket.StatusInternalError, "hello reconciliation failed")
+		}
 		return
 	}
 	for _, dispatchID := range lost {
@@ -252,6 +256,9 @@ func (g *Gateway) reconcileWSHelloLocked(tokenID, replacementPairingID string, h
 			proto.Log("-", "-", device, "pairing expired before consume pairing_id="+pairingID)
 			return nil, nil, nil, pairingRejectedErr
 		}
+	} else if err := checkReplacementDeviceBusyTx(tx, device); err != nil {
+		// Collect 后旧会话仍可获租；与授予共用 g.mu，在任何对账写入之前复查。
+		return nil, nil, nil, fmt.Errorf("pairing replacement busy check: %w", err)
 	}
 	leases, restarted, err := g.reconcileOnHello(tx, device, bootID)
 	if err != nil {
@@ -378,10 +385,7 @@ func (g *Gateway) readLoop(ctx context.Context, sess *wsSession) {
 			go g.handleResourceLost(sess.device, msg)
 		}
 		if msg.Type == proto.WSDeviceStatus {
-			if err := g.applyDeviceStatus(sess.device, msg.Status, msg.Reason, msg.DesktopOnly); err != nil {
-				proto.Log("-", "-", sess.device, "device_status: "+err.Error())
-			}
-			if err := g.applyResourceReadiness(sess.device, sess.bootID, msg.ResourceReadiness); err != nil {
+			if err := g.applyWSDeviceStatus(sess, msg); err != nil {
 				proto.Log("-", "-", sess.device, "device_status readiness: "+err.Error())
 				// 不能把发包成功当成落库成功。重连 hello_ok 会从持久行恢复探活追踪。
 				_ = sess.conn.Close(websocket.StatusInternalError, "resource readiness failed")
