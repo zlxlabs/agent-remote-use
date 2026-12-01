@@ -96,6 +96,8 @@ type Params struct {
 
 type Internal struct {
 	Params     json.RawMessage `json:"params"`
+	CallID     string          `json:"call_id"`
+	Device     string          `json:"device"`
 	LeaseID    string          `json:"lease_id"`
 	DispatchID string          `json:"dispatch_id"`
 }
@@ -254,8 +256,8 @@ func (a *Adapter) invokeSlot(parent context.Context, i int, tool string, raw []b
 	if err := a.ensureReady(ctx, in); err != nil {
 		if ctx.Err() != nil {
 			if a.slotCount() == 1 { // slots=1 保持原行为；多槽共享实例不因单次取消终止。
-				if stopErr := a.stopInstance(); stopErr != nil {
-					return nil, proto.NewError(proto.TOOL_UNAVAILABLE, "ego instance termination failed: "+stopErr.Error())
+				if stopErr := a.stopCanceledInstance(in); stopErr != nil {
+					return nil, stopErr
 				}
 			}
 			return marshalContextResult(ctx.Err())
@@ -266,8 +268,8 @@ func (a *Adapter) invokeSlot(parent context.Context, i int, tool string, raw []b
 	ctxErr := ctx.Err()
 	if ctxErr != nil {
 		if a.slotCount() == 1 { // slots=1 旧行为；多槽超时只杀本次 CLI，空间归还时清。
-			if err := a.stopInstance(); err != nil {
-				return nil, proto.NewError(proto.TOOL_UNAVAILABLE, "ego instance termination failed: "+err.Error())
+			if err := a.stopCanceledInstance(in); err != nil {
+				return nil, err
 			}
 		}
 		result.Timeout = errors.Is(ctxErr, context.DeadlineExceeded)

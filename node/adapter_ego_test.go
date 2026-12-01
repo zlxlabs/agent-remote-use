@@ -1,11 +1,14 @@
 package node
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"log"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -110,6 +113,75 @@ func TestEgoRunScriptTraversesNodePipelineWithoutSessionInjection(t *testing.T) 
 	}
 	if err := adapter.CleanupSession("L1", "browser:ego:work"); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestEgoStartupFailureLogsNodeCallIdentity(t *testing.T) {
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+		t.Skip("Unix PID record recovery")
+	}
+	dir := t.TempDir()
+	writeEgoNodeConfigs(t, dir, "work", "")
+	profileDir := filepath.Join(dir, ego.ProfilesDir, "work")
+	t.Setenv("EGO_APP_ARGV", filepath.Join(dir, "app.argv"))
+	t.Setenv("EGO_CLI_ARGV", filepath.Join(dir, "cli.argv"))
+	t.Setenv("EGO_CLI_STDIN", filepath.Join(dir, "cli.stdin"))
+	t.Setenv("EGO_FAKE_PROFILE_DIR", profileDir)
+	t.Setenv("EGO_CLI_MODE", "")
+	if err := os.MkdirAll(filepath.Join(dir, ego.TemplateDir), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	const resource = "browser:ego:work"
+	cfg := Config{GatewayURL: "http://127.0.0.1:1", Token: "t", Device: "actual-device", DataDir: dir, AllowExec: true}
+	grant := proto.WSMessage{Op: "grant", Lease: &proto.LeaseWire{ID: "L1", Device: cfg.Device, Resources: []string{resource}}}
+	producer, err := New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := producer.inv[resource].(*ego.Slot).Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	producer.applyLease(grant)
+	msg := proto.WSMessage{CallID: "warm", DispatchID: "d_warm", LeaseID: "L1", Resource: resource, Tool: "run_script",
+		Params: json.RawMessage(`{"script":"console.log('warm')"}`)}
+	if got := producer.handleCall(msg); got.Status != proto.CallSucceeded {
+		t.Fatalf("PID record producer: %+v", got)
+	}
+	pidPath := filepath.Join(profileDir, "aru-ego.pid")
+	record, err := os.ReadFile(pidPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fields := strings.Fields(string(record))
+	if len(fields) != 2 {
+		t.Fatalf("producer PID record = %q, want PID and start time", record)
+	}
+	// Keep the real producer's live PID and argv, but model a stale start time.
+	if err := os.WriteFile(pidPath, []byte(fields[0]+" stale-start\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	n, err := New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n.applyLease(grant)
+	msg.CallID, msg.DispatchID, msg.Device = "actual-call", "d_startup", "frame-device"
+	msg.Params = json.RawMessage(`{"script":"must not run","call_id":"forged-call","device":"forged-device"}`)
+
+	var logs bytes.Buffer
+	oldOutput := log.Writer()
+	log.SetOutput(&logs)
+	defer log.SetOutput(oldOutput)
+	got := n.handleCall(msg)
+	const reason = "orphan process start time does not match record"
+	if got.Status != proto.CallFailed || got.Error != "TOOL_UNAVAILABLE: ego orphan PID recovery failed: "+reason {
+		t.Errorf("startup result=%+v, want only the fixed startup reason", got)
+	}
+	wantLog := `call_id=actual-call lease_id=L1 device=actual-device ego_process_startup_failed dispatch_id="d_startup" pid=` + fields[0] + ` error="` + reason + `"`
+	if !strings.Contains(logs.String(), wantLog+"\n") {
+		t.Errorf("missing startup diagnostic %q in %q", wantLog, logs.String())
 	}
 }
 
