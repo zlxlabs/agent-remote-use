@@ -463,7 +463,7 @@ func (a *Adapter) startInstance(ctx context.Context, in Internal) error {
 	a.mu.Unlock()
 	go a.monitor(inst)
 	if err := a.waitReady(ctx, inst); err != nil {
-		if stopErr := a.stopSpecific(inst); stopErr != nil {
+		if stopErr := a.stopSpecific(inst, in); stopErr != nil {
 			return proto.NewError(proto.TOOL_UNAVAILABLE, "ego browser did not become ready; instance termination failed")
 		}
 		if proto.Is(err, proto.TOOL_UNAVAILABLE) {
@@ -560,7 +560,7 @@ func (a *Adapter) monitor(inst *instance) {
 	close(inst.done)
 	a.mu.Unlock()
 	if unexpected {
-		_ = a.completeClose(inst, a.closeTree(inst))
+		_ = a.completeClose(inst, a.closeTree(inst), Internal{})
 		if a.cfg.OnLost != nil {
 			for _, l := range lost {
 				a.cfg.OnLost(l.resource, l.leaseID)
@@ -569,17 +569,9 @@ func (a *Adapter) monitor(inst *instance) {
 	}
 }
 
-func (a *Adapter) stopInstance() error {
-	a.mu.Lock()
-	inst := a.current
-	a.mu.Unlock()
-	if inst == nil {
-		return nil
-	}
-	return a.stopSpecific(inst)
-}
+func (a *Adapter) stopInstance() error { return a.stopInstanceFor(Internal{}) }
 
-func (a *Adapter) stopSpecific(inst *instance) error {
+func (a *Adapter) stopSpecific(inst *instance, in Internal) error {
 	a.mu.Lock()
 	if a.current != inst {
 		a.mu.Unlock()
@@ -600,7 +592,7 @@ func (a *Adapter) stopSpecific(inst *instance) error {
 	}
 	inst.closing = make(chan struct{})
 	a.mu.Unlock()
-	return a.completeClose(inst, a.closeTree(inst))
+	return a.completeClose(inst, a.closeTree(inst), in)
 }
 
 func (a *Adapter) CleanupSession(leaseID, resource string) error {
@@ -714,7 +706,7 @@ func (a *Adapter) cleanupSlot(i int, leaseID string) error {
 	// The last-holder check and retirement are atomic with respect to grants.
 	inst.closing = make(chan struct{})
 	a.mu.Unlock()
-	return a.completeClose(inst, a.closeBrowser(inst, i, leaseID))
+	return a.completeClose(inst, a.closeBrowser(inst, i, leaseID), Internal{LeaseID: leaseID})
 }
 
 func (a *Adapter) profileDir() string {

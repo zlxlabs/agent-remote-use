@@ -113,7 +113,7 @@ func TestCloseFailureDoesNotWaitForInstanceDone(t *testing.T) {
 		name string
 		run  func(*Adapter, *instance) error
 	}{
-		{name: "stopSpecific", run: func(a *Adapter, inst *instance) error { return a.stopSpecific(inst) }},
+		{name: "stopSpecific", run: func(a *Adapter, inst *instance) error { return a.stopSpecific(inst, Internal{}) }},
 		{name: "CleanupSession", run: func(a *Adapter, _ *instance) error { return a.CleanupSession("L1", "browser:ego:work") }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -324,12 +324,8 @@ func TestKillingOnlyCLILeavesAppHeartbeatRunning(t *testing.T) {
 	if err := a.ensureReady(context.Background(), Internal{}); err != nil {
 		t.Fatal(err)
 	}
-	profileDir := filepath.Join(dir, ProfilesDir, "work")
-	heartbeat := filepath.Join(profileDir, "heartbeat")
-	before, err := os.Stat(heartbeat)
-	if err != nil {
-		t.Fatal(err)
-	}
+	heartbeat := filepath.Join(dir, ProfilesDir, "work", "heartbeat")
+	waitForHeartbeatGrowth(t, heartbeat, 0)
 	cli := exec.Command(a.cfg.Profile.CLI, "--ego-server-name=aru-work", "nodejs")
 	cli.Stdin = strings.NewReader("RUN_HANG")
 	if err := cli.Start(); err != nil {
@@ -342,7 +338,9 @@ func TestKillingOnlyCLILeavesAppHeartbeatRunning(t *testing.T) {
 	if err := cli.Wait(); err == nil {
 		t.Fatal("fake CLI kill returned success")
 	}
-	waitForHeartbeatGrowth(t, heartbeat, before.Size())
+	afterKill, err := os.Stat(heartbeat)
+	must(t, err)
+	waitForHeartbeatGrowth(t, heartbeat, afterKill.Size())
 	if err := a.CleanupSession("L1", "browser:ego:work"); err != nil {
 		t.Fatal(err)
 	}
@@ -373,55 +371,74 @@ func TestTimeoutKillsAppProcessTree(t *testing.T) {
 	}
 }
 
+// deadlineSignalContext lets the test deliver a deadline only after the external
+// CLI fixture confirms that its descendant has inherited stdout.
+type deadlineSignalContext struct {
+	context.Context
+	expired <-chan struct{}
+}
+
+func (ctx deadlineSignalContext) Done() <-chan struct{} { return ctx.expired }
+
+func (ctx deadlineSignalContext) Err() error {
+	select {
+	case <-ctx.expired:
+		return context.DeadlineExceeded
+	default:
+		return nil
+	}
+}
+
 func TestTimeoutBoundsCLIWithDescendantHoldingStdout(t *testing.T) {
 	a, dir, paths := newFixtureAdapter(t, "")
 	holdPIDPath := filepath.Join(dir, "hold.pid")
 	t.Setenv("EGO_HOLD_PID", holdPIDPath)
 	a.LeaseGranted("L1")
-	params, _ := json.Marshal(Params{Script: "RUN_HOLD_STDOUT", TimeoutSeconds: 1})
+	params, _ := json.Marshal(Params{Script: "RUN_HOLD_STDOUT"})
 	internal, _ := json.Marshal(Internal{Params: params, LeaseID: "L1", DispatchID: "D-hold-stdout"})
 	type callResult struct {
 		result []byte
 		err    error
 	}
+	expired := make(chan struct{})
+	ctx := deadlineSignalContext{Context: context.Background(), expired: expired}
 	done := make(chan callResult, 1)
-	started := time.Now()
 	go func() {
-		result, err := a.Invoke("run_script", internal)
+		result, err := a.InvokeContext(ctx, "run_script", internal)
 		done <- callResult{result: result, err: err}
 	}()
-	waitForFileContent(t, paths.cliStdin, "RUN_HOLD_STDOUT")
-	waitForFileContent(t, holdPIDPath, "\n")
-	var completed callResult
-	select {
-	case completed = <-done:
-	case <-time.After(3 * time.Second):
-		if pidBytes, err := os.ReadFile(holdPIDPath); err == nil {
-			if pid, parseErr := strconv.Atoi(strings.TrimSpace(string(pidBytes))); parseErr == nil {
-				_ = syscall.Kill(pid, syscall.SIGKILL)
-			}
+	t.Cleanup(func() {
+		if ctx.Err() == nil {
+			close(expired)
+			<-done
 		}
-		completed = <-done
-		t.Fatalf("CLI descendant holding stdout blocked past 3 seconds; call err=%v", completed.err)
+	})
+	waitForFileContent(t, holdPIDPath, "\n")
+	pid, err := strconv.Atoi(strings.TrimSpace(readTestFile(t, holdPIDPath)))
+	if err != nil || pid <= 0 {
+		t.Fatalf("invalid stdout holder PID: %d (%v)", pid, err)
 	}
-	pidBytes, err := os.ReadFile(holdPIDPath)
-	if err != nil {
-		t.Fatal(err)
+	holder, err := os.FindProcess(pid)
+	must(t, err)
+	defer func() {
+		_ = holder.Kill()
+		_ = holder.Release()
+	}()
+	if got := readTestFile(t, paths.cliStdin); !strings.HasSuffix(got, "RUN_HOLD_STDOUT") {
+		t.Fatalf("unexpected CLI stdin: %q", got)
 	}
-	pid, err := strconv.Atoi(strings.TrimSpace(string(pidBytes)))
-	if err != nil {
-		t.Fatal(err)
-	}
-	_ = syscall.Kill(pid, syscall.SIGKILL)
-	if completed.err != nil {
-		t.Fatal(completed.err)
-	}
+	close(expired)
+	completed := <-done
+	must(t, completed.err)
 	var result Result
-	if err := json.Unmarshal(completed.result, &result); err != nil || !result.Timeout {
+	if err := json.Unmarshal(completed.result, &result); err != nil || !result.Timeout || result.Canceled {
 		t.Fatalf("bounded timeout result=%+v err=%v", result, err)
 	}
-	if time.Since(started) >= 3*time.Second {
-		t.Fatalf("CLI WaitDelay exceeded bound: %s", time.Since(started))
+	// A missing WaitDelay also returns eventually, when the fixture's sleep
+	// exits. That is not a return while the inherited stdout is still open.
+	stat, err := exec.Command("ps", "-o", "stat=", "-p", strconv.Itoa(pid)).Output()
+	if state := strings.TrimSpace(string(stat)); err != nil || state == "" || strings.HasPrefix(state, "Z") {
+		t.Fatalf("call did not return while the stdout holder was alive: state=%q err=%v", stat, err)
 	}
 }
 

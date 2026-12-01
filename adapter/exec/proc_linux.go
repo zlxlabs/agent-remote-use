@@ -126,7 +126,7 @@ func terminatePidfdGroup(ctx context.Context, pid, leader int, start string, lea
 		return leaderless(ctx, pid)
 	}
 	identity, err := readProcStat(pid)
-	if os.IsNotExist(err) {
+	if procStatGone(err) {
 		return leaderless(ctx, pid)
 	}
 	if err != nil {
@@ -138,7 +138,7 @@ func terminatePidfdGroup(ctx context.Context, pid, leader int, start string, lea
 	if identity.group != pid {
 		return fmt.Errorf("pid %d is not the recorded group leader", pid)
 	}
-	fds, err := snapshotGroup(ctx, pid)
+	fds, err := snapshotGroup(ctx, pid, readProcStat)
 	defer func() {
 		for _, fd := range fds {
 			_ = unix.Close(fd)
@@ -170,7 +170,13 @@ func terminatePidfdGroup(ctx context.Context, pid, leader int, start string, lea
 	return waitProcessGroup(ctx, pid)
 }
 
-func snapshotGroup(ctx context.Context, pgid int) (fds []int, err error) {
+// Opening a vanished /proc entry can fail with ENOENT; reading an already
+// opened stat file can instead fail with ESRCH if its task exited meanwhile.
+func procStatGone(err error) bool {
+	return errors.Is(err, os.ErrNotExist) || errors.Is(err, unix.ESRCH)
+}
+
+func snapshotGroup(ctx context.Context, pgid int, readStat func(int) (procStat, error)) (fds []int, err error) {
 	entries, err := os.ReadDir("/proc")
 	if err != nil {
 		return nil, err
@@ -183,8 +189,8 @@ func snapshotGroup(ctx context.Context, pgid int) (fds []int, err error) {
 		if err != nil || pid <= 0 || pid == pgid {
 			continue
 		}
-		stat, err := readProcStat(pid)
-		if os.IsNotExist(err) {
+		stat, err := readStat(pid)
+		if procStatGone(err) {
 			continue
 		}
 		if err != nil {
@@ -203,13 +209,13 @@ func snapshotGroup(ctx context.Context, pgid int) (fds []int, err error) {
 		// Recheck after opening the handle. If the handle's task exited
 		// before this read, any subsequent signal can only reach that dead
 		// task, not the PID's new occupant.
-		stat, err = readProcStat(pid)
+		stat, err = readStat(pid)
 		if err == nil && stat.group == pgid {
 			fds = append(fds, fd)
 			continue
 		}
 		_ = unix.Close(fd)
-		if err != nil && !os.IsNotExist(err) {
+		if err != nil && !procStatGone(err) {
 			return fds, err
 		}
 	}
