@@ -34,8 +34,10 @@ const (
 )
 
 type ResourceHeld struct {
-	Name       string
-	ReleasedAt *time.Time
+	Name             string
+	HolderReleasedAt *time.Time
+	ReleasedAt       *time.Time // 清理解除占用的时间，不是持有者放手的时间。
+	ReclaimReason    string     // 部分归还/资源丢失的回收原因。
 }
 
 type Lease struct {
@@ -320,10 +322,14 @@ func Acquire(now time.Time, id, device, holder string, wants []string, ttl time.
 	}
 }
 
+// ActiveResources 返回租约持有者仍可用的资源（不用于授予互斥）。
 func ActiveResources(l *Lease) []string {
+	if l.ReleasedAt != nil || l.ReclaimPendingAt != nil {
+		return nil
+	}
 	var out []string
 	for _, r := range l.Resources {
-		if r.ReleasedAt == nil {
+		if r.HolderReleasedAt == nil {
 			out = append(out, r.Name)
 		}
 	}
@@ -382,9 +388,9 @@ func ReleaseResource(now time.Time, l *Lease, resource string) (*Lease, bool, er
 	copy(out.Resources, l.Resources)
 	found := false
 	for i := range out.Resources {
-		if out.Resources[i].Name == resource && out.Resources[i].ReleasedAt == nil {
+		if out.Resources[i].Name == resource && out.Resources[i].HolderReleasedAt == nil {
 			t := now
-			out.Resources[i].ReleasedAt = &t
+			out.Resources[i].HolderReleasedAt = &t
 			found = true
 			break
 		}

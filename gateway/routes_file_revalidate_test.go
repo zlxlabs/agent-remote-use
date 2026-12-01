@@ -5,7 +5,6 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/zlxlabs/agent-remote-use/lease"
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
 
@@ -41,11 +40,8 @@ func TestNodeArtifactPutRevalidatesLeaseBeforeInsert(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	out, _, err := lease.ReleaseResource(now, l2, "desktop:agent-desktop")
+	_, err = h.g.relinquishResource(now, l2, "desktop:agent-desktop", proto.ReclaimRelease)
 	if err != nil {
-		t.Fatal(err)
-	}
-	if err := h.g.saveReleased(out); err != nil {
 		t.Fatal(err)
 	}
 	_ = pw.Close()
@@ -104,11 +100,8 @@ func TestNodeResultPutRevalidatesLeaseBeforeInsert(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	out, _, err := lease.ReleaseResource(now, l2, "echo")
+	_, err = h.g.relinquishResource(now, l2, "echo", proto.ReclaimRelease)
 	if err != nil {
-		t.Fatal(err)
-	}
-	if err := h.g.saveReleased(out); err != nil {
 		t.Fatal(err)
 	}
 	_ = pw.Close()

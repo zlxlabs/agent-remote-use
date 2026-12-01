@@ -80,9 +80,9 @@ func (g *Gateway) removeDevice(name, expectedNodeTokenID string) error {
 
 	now := g.clock.Now().Unix()
 	var holder string
-	err = tx.QueryRow(`SELECT COALESCE(holder_label, '') FROM leases
-		WHERE device = ? AND ((released_at IS NULL AND expires_at >= ?) OR reclaim_pending_at IS NOT NULL)
-		ORDER BY created_at, id LIMIT 1`, name, now).Scan(&holder)
+	err = tx.QueryRow(`SELECT COALESCE(l.holder_label, '') FROM leases l
+		WHERE EXISTS (SELECT 1 FROM lease_resources r WHERE r.device = ? AND r.lease_id = l.id AND r.released_at IS NULL)
+		ORDER BY l.created_at, l.id LIMIT 1`, name).Scan(&holder)
 	if err == nil {
 		if holder == "" {
 			holder = "unknown"
@@ -93,16 +93,6 @@ func (g *Gateway) removeDevice(name, expectedNodeTokenID string) error {
 		return err
 	}
 
-	// 已自然过期、尚未被后台清扫的租约不再阻止退出；同事务释放资源行，
-	// 避免它们的活动唯一索引妨碍同名设备重新加入后的租约申请。
-	if _, err := tx.Exec(`UPDATE leases SET released_at = ? WHERE device = ? AND released_at IS NULL AND expires_at < ?`, now, name, now); err != nil {
-		return err
-	}
-	if _, err := tx.Exec(`UPDATE lease_resources SET released_at = ? WHERE device = ? AND released_at IS NULL AND lease_id IN (
-		SELECT id FROM leases WHERE device = ? AND released_at = ?
-	)`, now, name, name, now); err != nil {
-		return err
-	}
 	if _, err := tx.Exec(`UPDATE tokens SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL`, now, tokenID); err != nil {
 		return err
 	}
