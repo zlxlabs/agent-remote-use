@@ -140,7 +140,12 @@ func (g *Gateway) handleWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if hello.ProtocolVersion != proto.ProtocolVersion {
-		_ = g.setDeviceStatus(id.device, proto.DeviceVersionMismatch, hello.ProtocolVersion, hello.BootID)
+		// 被拒绝的 hello 不是会话接管：不替换启动代，也不污染当前会话的设备状态。
+		if g.conns[id.device] == nil {
+			if err := g.markDeviceVersionMismatch(id.device); err != nil {
+				proto.Log("-", "-", id.device, "version_mismatch status: "+err.Error())
+			}
+		}
 		g.mu.Unlock()
 		reject := proto.WSMessage{
 			Type:           "hello_reject",

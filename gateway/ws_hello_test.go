@@ -3,6 +3,7 @@ package gateway
 import (
 	"context"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -11,6 +12,96 @@ import (
 	"github.com/zlxlabs/agent-remote-use/lease"
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
+
+func TestVersionMismatchHelloPreservesBootAndLease(t *testing.T) {
+	for _, tc := range []struct {
+		name, before, after string
+	}{
+		{"online", proto.DeviceOnline, proto.DeviceOnline},
+		{"offline", proto.DeviceOffline, proto.DeviceVersionMismatch},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := startGateway(t)
+			t.Cleanup(func() { _ = h.srv.Close() })
+			token := h.addDevice(t, "mac1")
+			agent := h.createAgent(t, "mac1:echo")
+			const boot = "boot_original"
+			hello := encodeReconcileHello(boot)
+
+			// The client closing its socket does not prove dropConn finished.
+			// Observe the original handler returning before testing the offline case.
+			originalDone := make(chan struct{})
+			handler := h.g.Handler()
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				defer close(originalDone)
+				handler.ServeHTTP(w, r)
+			}))
+			t.Cleanup(server.Close)
+			old := dialReconcilePeer(t, &harness{url: server.URL}, token, hello)
+			if msg := old.readFrame(t, "original hello"); msg.Type != "hello_ok" || msg.ProtocolVersion != "5" {
+				t.Fatalf("original hello reply=%+v, want hello_ok for protocol 5", msg)
+			}
+			id := leaseRawID(leaseIDFrom(t, acquireBody(t, h, agent, map[string]any{
+				"device": "mac1", "resource": "echo",
+			}, http.StatusOK)))
+			checkGrant := func(peer *fakeNodeConn, stage string) {
+				t.Helper()
+				msg := peer.readFrame(t, stage)
+				if msg.Type != proto.WSLeaseUpdate || msg.Op != "grant" || msg.Lease == nil || msg.Lease.ID != id {
+					t.Fatalf("%s: frame=%+v, want grant for lease %s", stage, msg, id)
+				}
+			}
+			checkGrant(old, "initial grant")
+			disconnectOriginal := func() {
+				t.Helper()
+				if err := old.conn.CloseNow(); err != nil {
+					t.Fatal(err)
+				}
+				select {
+				case <-originalDone:
+				case <-time.After(5 * time.Second):
+					t.Fatal("original WebSocket handler did not finish")
+				}
+			}
+			if tc.before == proto.DeviceOffline {
+				disconnectOriginal()
+			}
+			before, err := h.g.getDevice("mac1")
+			if err != nil || before.Status != tc.before || before.BootID != boot || before.ProtocolVersion != "5" {
+				t.Fatalf("device before reject=%+v err=%v, want %s/%s/5", before, err, tc.before, boot)
+			}
+
+			wrong := dialReconcilePeer(t, h, token, []byte(`{"type":"hello","protocol_version":"4","device":"mac1","boot_id":"boot_other"}`))
+			if msg := wrong.readFrame(t, "version mismatch"); msg.Type != "hello_reject" || msg.Reason != proto.DeviceVersionMismatch || msg.GatewayVersion != "5" || msg.NodeVersion != "4" {
+				t.Fatalf("version mismatch reply=%+v", msg)
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			if _, _, err := wrong.conn.Read(ctx); websocket.CloseStatus(err) != websocket.StatusPolicyViolation {
+				t.Fatalf("version mismatch close=%v, want policy violation", err)
+			}
+			after, err := h.g.getDevice("mac1")
+			want := *before
+			want.Status = tc.after
+			if err != nil || *after != want {
+				t.Errorf("device after reject=%+v err=%v, want %+v", after, err, want)
+			}
+
+			if tc.before == proto.DeviceOnline {
+				disconnectOriginal()
+			}
+			peer := dialReconcilePeer(t, h, token, hello)
+			if msg := peer.readFrame(t, "same-boot reconnect"); msg.Type != "hello_ok" {
+				t.Fatalf("reconnect reply=%+v, want hello_ok", msg)
+			}
+			l, err := h.g.getLease(id)
+			if err != nil || l.ReleasedAt != nil || l.ReclaimPendingAt != nil || l.ReclaimReason != "" {
+				t.Fatalf("same-boot reconnect changed active lease: %+v err=%v", l, err)
+			}
+			checkGrant(peer, "same-boot grant")
+		})
+	}
+}
 
 func TestReplacementHelloErrorLeavesOldSessionAndStateIntact(t *testing.T) {
 	for _, stage := range []string{"pending readiness query", "call reconciliation"} {
