@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/zlxlabs/agent-remote-use/lease"
@@ -147,30 +146,49 @@ func TestHolderClearQuarantineHandleChecks(t *testing.T) {
 // 解除，返回 CONFLICT；admin device clear 对同一资源仍可下发。改坏 reason
 // 白名单或 admin clear 路径本测试红。
 func TestHolderClearQuarantineRevokedNeedsAdmin(t *testing.T) {
+	const desktop = "desktop:agent-desktop"
 	h := startGateway(t)
 	nodeTok := h.addDevice(t, "mac1")
-	node := dialStatusNode(t, h, "mac1", nodeTok, "boot_revoked", map[string]string{"desktop:agent-desktop": "desktop"})
-	a := h.createAgent(t, "mac1:desktop:agent-desktop")
+	node := dialStatusNode(t, h, "mac1", nodeTok, "boot_revoked", map[string]string{desktop: "desktop"})
+	a := h.createAgent(t, "mac1:"+desktop)
 	handle := leaseIDFrom(t, acquireBody(t, h, a, map[string]any{
-		"device": "mac1", "holder": "t", "resources": []string{"desktop:agent-desktop"},
+		"device": "mac1", "holder": "t", "resources": []string{desktop},
 	}, http.StatusOK))
-	node.readFrame(t, "grant")
 	rawID := leaseRawID(handle)
-	markLeasePending(t, h, rawID, proto.ReclaimRevoke)
-	if err := h.g.writeQuarantined("mac1", "desktop:agent-desktop", proto.ReclaimRevoke, rawID, "", false); err != nil {
-		t.Fatal(err)
+	if grant := node.readFrame(t, "grant"); grant.Type != proto.WSLeaseUpdate || grant.Op != "grant" || grant.Lease == nil || grant.Lease.ID != rawID {
+		t.Fatalf("grant frame=%+v lease=%+v want lease_update grant for %s", grant, grant.Lease, rawID)
 	}
+	// 先消费真实撤销帧，再同步提交节点回执。直接造待回收和隔离两笔数据会
+	// 暴露一个可被 hello 补发抢到的中间状态，留下未回执的回收帧和在飞登记。
+	h.do(t, h.admin, "POST", "/v1/admin/leases/revoke", map[string]string{"lease_id": rawID}, http.StatusOK)
+	revoke := node.readFrame(t, "revoke dispatch")
+	if revoke.Type != proto.WSReclaim || revoke.Reason != proto.ReclaimRevoke || revoke.Device != "mac1" ||
+		revoke.LeaseID != rawID || revoke.ReclaimID == "" || !slices.Equal(revoke.LeaseResources, []string{desktop}) || len(revoke.Resources) != 0 {
+		t.Fatalf("revoke frame=%+v want whole-lease desktop reclaim for %s", revoke, rawID)
+	}
+	h.g.applyReclaimResult(proto.WSMessage{
+		Type: proto.WSReclaimResult, Op: proto.ReclaimRevoke, LeaseID: rawID, Device: "mac1",
+		Status: proto.ReclaimOK, ReclaimID: revoke.ReclaimID,
+	})
+	status := h.do(t, h.admin, "GET", "/v1/status", nil, http.StatusOK)
+	row := statusResourceJSON(t, status, "mac1", desktop)
+	if row["state"] != lease.StateQuarantined || row["reason"] != proto.ReclaimRevoke || row["caused_by_lease"] != rawID {
+		t.Fatalf("desktop status=%v want revoke quarantine for %s", row, rawID)
+	}
+
 	raw := h.do(t, a, "POST", "/v1/leases/clear-quarantine", map[string]any{"lease": handle}, http.StatusConflict)
 	if got := errCode(t, raw); got != proto.CONFLICT {
 		t.Fatalf("revoked err=%s want CONFLICT body=%s", got, raw)
 	}
 	raw = h.do(t, h.admin, "POST", "/v1/admin/devices/clear", map[string]any{"name": "mac1"}, http.StatusOK)
-	if !strings.Contains(string(raw), `"pending"`) || !strings.Contains(string(raw), "desktop:agent-desktop") {
-		t.Fatalf("admin clear response=%s want pending desktop", raw)
+	device, resources := decodePending(t, raw)
+	if device != "mac1" || !slices.Equal(resources, []string{desktop}) {
+		t.Fatalf("admin clear response=%s want pending desktop on mac1", raw)
 	}
 	frame := node.readFrame(t, "admin clear dispatch")
-	if frame.Type != proto.WSReclaimClear || !slices.Equal(frame.Resources, []string{"desktop:agent-desktop"}) {
-		t.Fatalf("admin clear frame=%+v want desktop resource", frame)
+	if frame.Type != proto.WSReclaimClear || frame.Op != "clear" || frame.Device != "mac1" || frame.LeaseID != rawID ||
+		frame.ReclaimID == "" || frame.ReclaimID == revoke.ReclaimID || !frame.LeaseEnded || !slices.Equal(frame.Resources, []string{desktop}) {
+		t.Fatalf("admin clear frame=%+v want desktop clear with new reclaim ID for ended lease %s", frame, rawID)
 	}
 }
 
