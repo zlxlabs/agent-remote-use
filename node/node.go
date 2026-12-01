@@ -76,6 +76,7 @@ type Node struct {
 	pendingCalls      map[string]pendingCall               // 收帧到在途登记之间，受 opsMu 保护
 	reclaimActive     map[string]*reclaimRound             // 本轮回收或清理持有的资源，受 opsMu 保护
 	reclaimStragglers map[string]map[<-chan error]struct{} // 超时且尚未排空，受 opsMu 保护
+	reclaimPause      func(leaseID string)                 // 测试在占位之后挂住本轮；生产为 nil
 
 	// lastLeaseSeq 是本会话已见的最大租约更新序号；旧序号丢弃（grant 与
 	// release 可能因锁外写乱序到达）。resetLeases 在新会话清零。
