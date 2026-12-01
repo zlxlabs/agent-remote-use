@@ -85,8 +85,11 @@ func Main() {
 	case "fail":
 		_, _ = os.Stderr.WriteString("upstream backend crashed on startup")
 		os.Exit(3)
-	default:
+	case "":
 		_, _ = os.Stdout.WriteString(`{"ok":true}`)
+	default:
+		fmt.Fprintf(os.Stderr, "unknown ARU_FAKE_MODE %q\n", mode)
+		os.Exit(2)
 	}
 }
 
