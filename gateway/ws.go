@@ -68,21 +68,21 @@ func (s *wsSession) close(reason string) {
 }
 
 func (g *Gateway) handleWS(w http.ResponseWriter, r *http.Request) {
-	id, err := g.authenticate(r, []string{proto.KindNode})
+	id, err := g.authenticateBearer(r)
 	if err != nil {
 		writeErr(w, err)
 		return
 	}
-	dev, err := g.getDevice(id.device)
+	if id.kind != proto.KindNode {
+		writeErr(w, proto.NewError(proto.UNAUTHORIZED, "token kind not allowed"))
+		return
+	}
+	allowed, _, err := g.nodeTokenAdmission(id.tokenID, id.device)
 	if err != nil {
-		if proto.Is(err, proto.NO_MATCH) {
-			writeErr(w, proto.NewError(proto.UNAUTHORIZED, "token is not the current node token"))
-			return
-		}
 		writeErr(w, err)
 		return
 	}
-	if dev.NodeTokenID != id.tokenID {
+	if !allowed {
 		writeErr(w, proto.NewError(proto.UNAUTHORIZED, "token is not the current node token"))
 		return
 	}
@@ -126,19 +126,21 @@ func (g *Gateway) handleWS(w http.ResponseWriter, r *http.Request) {
 		atomic.StoreUint32(&testWSRegisterClaim, 0)
 	}
 	g.mu.Lock()
-	current, err := g.nodeTokenCurrent(id.tokenID, id.device)
+	allowed, replacementPairingID, err := g.nodeTokenAdmission(id.tokenID, id.device)
 	if err != nil {
 		g.mu.Unlock()
 		proto.Log("-", "-", id.device, "ws register token check: "+err.Error())
 		return
 	}
-	if !current {
+	if !allowed {
 		g.mu.Unlock()
 		_ = conn.Close(websocket.StatusPolicyViolation, "token revoked")
 		return
 	}
 	if hello.ProtocolVersion != proto.ProtocolVersion {
-		_ = g.setDeviceStatus(id.device, proto.DeviceVersionMismatch, hello.ProtocolVersion, hello.BootID)
+		if replacementPairingID == "" {
+			_ = g.setDeviceStatus(id.device, proto.DeviceVersionMismatch, hello.ProtocolVersion, hello.BootID)
+		}
 		g.mu.Unlock()
 		reject := proto.WSMessage{
 			Type:           "hello_reject",
@@ -178,11 +180,13 @@ func (g *Gateway) handleWS(w http.ResponseWriter, r *http.Request) {
 	// reconcileOnHello 只走库、不取 g.mu，必须留在本锁内：放锁后再对账
 	// 会让已换发令牌的新 hello 先登记，旧连接仍能按旧 boot_id 标待回收。
 	g.reconcileOnHello(id.device, hello.BootID)
-	if err := g.markPairingConsumed(id.tokenID, id.device); err != nil {
-		g.mu.Unlock()
-		proto.Log("-", "-", id.device, "pairing consume: "+err.Error())
-		_ = conn.Close(websocket.StatusInternalError, "pairing consume failed")
-		return
+	if replacementPairingID == "" {
+		if err := g.markPairingConsumed(id.tokenID, id.device); err != nil {
+			g.mu.Unlock()
+			proto.Log("-", "-", id.device, "pairing consume: "+err.Error())
+			_ = conn.Close(websocket.StatusInternalError, "pairing consume failed")
+			return
+		}
 	}
 	// 新 boot 的 reset 必须先清理旧 tool_unavailable，再写本次 hello 的
 	// 初始故障；这样 readiness 在 online 可见前已落库，且不会被 reset 抹掉。
@@ -219,6 +223,14 @@ func (g *Gateway) handleWS(w http.ResponseWriter, r *http.Request) {
 	}
 	for _, dispatchID := range lost {
 		g.deliverCallLocked(proto.WSMessage{DispatchID: dispatchID, Status: proto.LOST})
+	}
+	if replacementPairingID != "" {
+		if err := g.activateReplacementNodeToken(id.device, id.tokenID, replacementPairingID); err != nil {
+			g.mu.Unlock()
+			proto.Log("-", "-", id.device, "pairing replacement activation: "+err.Error())
+			_ = conn.Close(websocket.StatusInternalError, "pairing replacement activation failed")
+			return
+		}
 	}
 	old := g.conns[id.device]
 	if old != nil {
@@ -265,6 +277,9 @@ func (g *Gateway) readLoop(ctx context.Context, sess *wsSession) {
 		typ, data, err := sess.conn.Read(ctx)
 		if err != nil {
 			proto.Log("-", "-", sess.device, "ws read: "+err.Error())
+			return
+		}
+		if sess.superseded.Load() {
 			return
 		}
 		if typ != websocket.MessageText {

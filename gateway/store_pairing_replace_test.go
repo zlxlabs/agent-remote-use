@@ -1,9 +1,12 @@
 package gateway
 
 import (
+	"database/sql"
+	"net/http"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/zlxlabs/agent-remote-use/lease"
 	"github.com/zlxlabs/agent-remote-use/proto"
@@ -46,8 +49,8 @@ func TestPairingReplacementApprovalReportsGrantDiffWithoutChangingGrants(t *test
 	if err != nil || state != pairingApproved || deviceName != "replace-me" || nodeToken == "" || oldID == "" {
 		t.Fatalf("collect state=%s device=%s token_empty=%v old=%q err=%v", state, deviceName, nodeToken == "", oldID, err)
 	}
-	if _, err := h.g.lookupToken(oldToken); err == nil {
-		t.Fatal("old node token still authenticates after collect")
+	if _, err := h.g.lookupToken(oldToken); err != nil {
+		t.Fatalf("old node token must remain valid until replacement hello: %v", err)
 	}
 }
 
@@ -87,13 +90,25 @@ func TestPairingReplacementApprovalPreconditions(t *testing.T) {
 			name: "pending reclaim lease",
 			want: "replace device has active or pending-reclaim lease",
 			setupBlock: func(t *testing.T, h *harness, device, agentID string) {
-				_, err := h.g.db.Exec(`INSERT INTO leases(id, device, holder_token_id, ttl_seconds, created_at, expires_at, reclaim_pending_at, reclaim_reason) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-					"replace-lease", device, agentID, 60, 1, 2, 1, "pending")
-				if err != nil {
+				now := h.g.clock.Now().UTC()
+				l := lease.Acquire(now, "replace-lease", device, agentID, []string{"echo"}, time.Minute)
+				if err := h.g.insertLease(l); err != nil {
 					t.Fatal(err)
 				}
-				if _, err := h.g.db.Exec(`INSERT INTO lease_resources(lease_id, device, resource) VALUES (?, ?, ?)`, "replace-lease", device, "echo"); err != nil {
+				// 使用生产回收写端：持有者已结束，资源占用尚未释放。
+				at := now.Add(time.Second)
+				if err := h.g.updateReclaim(lease.MarkReclaimPending(at, l, proto.ReclaimRelease)); err != nil {
 					t.Fatal(err)
+				}
+				var ended, pending, holderReleased, occupancyReleased sql.NullInt64
+				if err := h.g.db.QueryRow(`SELECT l.released_at, l.reclaim_pending_at, r.holder_released_at, r.released_at
+					FROM leases l JOIN lease_resources r ON r.lease_id = l.id WHERE l.id = ? AND r.resource = 'echo'`, l.ID).
+					Scan(&ended, &pending, &holderReleased, &occupancyReleased); err != nil {
+					t.Fatal(err)
+				}
+				want := sql.NullInt64{Int64: at.Unix(), Valid: true}
+				if ended != want || pending != want || holderReleased != want || occupancyReleased.Valid {
+					t.Fatalf("not a production pending-reclaim lease: %v %v %v %v", ended, pending, holderReleased, occupancyReleased)
 				}
 			},
 		},
@@ -137,6 +152,52 @@ func TestPairingReplacementApprovalPreconditions(t *testing.T) {
 				t.Fatalf("failed precondition mutated pairing state=%q err=%v", state, err)
 			}
 		})
+	}
+}
+
+func TestPairingReplacementApprovalRejectsRevokedGrantToken(t *testing.T) {
+	h := startGateway(t)
+	const device = "replace-me"
+	agentID, _ := createAgentID(t, h)
+	oldToken := h.addDevice(t, device)
+	if err := h.g.grantExactResources(agentID, []resourceGrant{{device: device, resource: "echo"}}); err != nil {
+		t.Fatal(err)
+	}
+	id, secret, _, err := h.g.createPairingWithReplace(agentID, 600, device)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.g.redeemPairing(id, secret, "replace-session", device, "linux", []string{"echo"}); err != nil {
+		t.Fatal(err)
+	}
+	h.do(t, h.admin, http.MethodPost, "/v1/admin/tokens/revoke", map[string]string{"id": agentID}, http.StatusOK)
+	before, err := scanPairing(h.g.db.QueryRow(`SELECT `+pairingColumns+` FROM pairings WHERE id = ?`, id))
+	if err != nil || before.State != pairingPending {
+		t.Fatalf("expected pending pairing before approval: %v", err)
+	}
+	grants := pairingDeviceGrantRows(t, h, device)
+	oldID, err := h.g.lookupToken(oldToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	raw := h.do(t, h.admin, http.MethodPost, "/v1/admin/pairings/approve", map[string]string{"pairing_id": id}, http.StatusBadRequest)
+	if !strings.Contains(string(raw), "grant token is not an active agent token") {
+		t.Fatalf("approve did not reject the revoked grant token: %s", raw)
+	}
+	after, err := scanPairing(h.g.db.QueryRow(`SELECT `+pairingColumns+` FROM pairings WHERE id = ?`, id))
+	if err != nil || !reflect.DeepEqual(before, after) {
+		t.Fatalf("failed approval changed pending pairing: %v", err)
+	}
+	if got := pairingDeviceGrantRows(t, h, device); !reflect.DeepEqual(grants, got) {
+		t.Fatalf("failed approval changed grants: before=%q after=%q", grants, got)
+	}
+	if current, err := h.g.nodeTokenCurrent(oldID.tokenID, device); err != nil || !current {
+		t.Fatalf("failed approval changed old credential: current=%v err=%v", current, err)
+	}
+	var tokens int
+	if err := h.g.db.QueryRow(`SELECT COUNT(*) FROM tokens WHERE device = ?`, device).Scan(&tokens); err != nil || tokens != 1 {
+		t.Fatalf("failed approval changed token rows: count=%d err=%v", tokens, err)
 	}
 }
 

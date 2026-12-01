@@ -189,14 +189,18 @@ func (g *Gateway) authenticate(r *http.Request, kinds []string) (*identity, erro
 	if len(kinds) == 1 && kinds[0] == kindPairPublic {
 		return &identity{kind: kindPairPublic}, nil
 	}
-	h := r.Header.Get("Authorization")
-	const prefix = "Bearer "
-	if !strings.HasPrefix(h, prefix) {
-		return nil, proto.NewError(proto.UNAUTHORIZED, "bearer token required")
-	}
-	id, err := g.lookupToken(strings.TrimPrefix(h, prefix))
+	id, err := g.authenticateBearer(r)
 	if err != nil {
 		return nil, err
+	}
+	if id.kind == proto.KindNode {
+		current, err := g.nodeTokenCurrent(id.tokenID, id.device)
+		if err != nil {
+			return nil, err
+		}
+		if !current {
+			return nil, proto.NewError(proto.UNAUTHORIZED, "token is not the current node token")
+		}
 	}
 	if len(kinds) == 0 {
 		return id, nil
@@ -207,6 +211,15 @@ func (g *Gateway) authenticate(r *http.Request, kinds []string) (*identity, erro
 		}
 	}
 	return nil, proto.NewError(proto.UNAUTHORIZED, "token kind not allowed")
+}
+
+func (g *Gateway) authenticateBearer(r *http.Request) (*identity, error) {
+	h := r.Header.Get("Authorization")
+	const prefix = "Bearer "
+	if !strings.HasPrefix(h, prefix) {
+		return nil, proto.NewError(proto.UNAUTHORIZED, "bearer token required")
+	}
+	return g.lookupToken(strings.TrimPrefix(h, prefix))
 }
 
 func (g *Gateway) revokeToken(id string) error {
@@ -266,22 +279,33 @@ func (s *wsSession) closeRevokedToken() {
 	}
 }
 
-// nodeTokenCurrent 报告 tokenID 未吊销且仍是 device 的当前节点令牌。
-// 与 conns 登记配对时由调用方持有 g.mu。
 func (g *Gateway) nodeTokenCurrent(tokenID, device string) (bool, error) {
-	var revoked sql.NullInt64
+	allowed, pairingID, err := g.nodeTokenAdmission(tokenID, device)
+	return allowed && pairingID == "", err
+}
+
+// nodeTokenAdmission 区分当前令牌（可访问节点接口）与只准发 hello 的替换候选。
+// 候选绑定到原令牌代际；删除/重建同名设备也不能复活它。
+// 与 conns 登记配对时由调用方持有 g.mu。
+func (g *Gateway) nodeTokenAdmission(tokenID, device string) (allowed bool, pairingID string, err error) {
 	var current string
-	err := g.db.QueryRow(
-		`SELECT t.revoked_at, d.node_token_id FROM tokens t JOIN devices d ON d.name = t.device WHERE t.id = ? AND d.name = ?`,
-		tokenID, device,
-	).Scan(&revoked, &current)
-	if err != nil {
-		if err == sql.ErrNoRows {
-			return false, nil
-		}
-		return false, err
+	var predecessor, replacement sql.NullString
+	err = g.db.QueryRow(`SELECT d.node_token_id, t.replaces_node_token_id, t.replacement_pairing_id
+		FROM tokens t JOIN devices d ON d.name = t.device WHERE t.id = ? AND d.name = ? AND t.revoked_at IS NULL`,
+		tokenID, device).Scan(&current, &predecessor, &replacement)
+	if err == sql.ErrNoRows {
+		return false, "", nil
 	}
-	return !revoked.Valid && current == tokenID, nil
+	if err != nil {
+		return false, "", err
+	}
+	if current == tokenID {
+		return true, "", nil
+	}
+	if predecessor.Valid && predecessor.String == current && replacement.Valid {
+		return true, replacement.String, nil
+	}
+	return false, "", nil
 }
 
 func (g *Gateway) hasResourceGrant(tokenID, device, resource string) (bool, error) {
