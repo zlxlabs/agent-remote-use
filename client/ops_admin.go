@@ -199,7 +199,7 @@ func init() {
 	Register(Op{
 		Name:    "admin.device.clear",
 		Use:     "admin device clear",
-		Summary: "Clear leftover files and state on a device.",
+		Summary: "Clear unavailable resource state and ask the node to recheck quarantined resources.",
 		Params: []Param{
 			{Name: "name", Flag: "name", Schema: "string", Help: "device name"},
 			{Name: "all", Flag: "all", Schema: "bool", Help: "clear every device"},
