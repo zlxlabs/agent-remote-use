@@ -135,6 +135,39 @@ risk-tier: internal。基线 `da1efb7`（origin/main）。上一份分诊 `docs/
 
 #346→#350 #351 #352 #353；#347→#354 #355 #356；#348→#357 #358 #359 #360 #361；#349→#366 #362 #363 #364 #365。#343/#344/#345 在派出对应卡时按卡建子 issue（A、D 以 `Issue-Claim: #344` 认领各自条目）。
 
+## 第 6 步：补轮分诊（2026-12-01，盯守纠偏后）
+
+盯守指出 12 条 open 缺陷未入表。逐条在最新主干 `b68055bba578e44586fd9c858be1def4ed2ebff2` 上用 `git show`/`git grep` 核对缺陷代码或测试仍在，结论如下。
+
+| issue | 主干核实 | 处置 | 批次 / 卡 |
+|---|---|---|---|
+| #374 | 仍在（S-audit 核对表；属 #344-5 测试缺口） | 纳入 | 在途 E2（与 #341 #360 同卡） |
+| #375 | 部分已修：空监听、文档假开关已修且有测试锁；compose 环境行、网关 plist 日志键删掉不会让任何测试变红；systemd 单元 `${ARU_LISTEN}` 无 `:?` | 纳入（剩余项） | 第 5 批 V5（packaging/deploy 测试锁） |
+| #381 | 仍在：`gateway/evidence_query.go` 只看 `released_at` 非空 | 纳入 | 在途 U-411 → PR #438 |
+| #383 | 已修 | 已关（附证据） | T-383 → PR #436 合并 `b68055bba578e44586fd9c858be1def4ed2ebff2` |
+| #397 | 仍在：`gateway/resource_readiness.go:43` 新启动代无条件删全部 `tool_unavailable`，`TestNewBootClearsLeftoverToolUnavailable`（`resource_readiness_test.go:410`）把「清掉」锁成期望；B2 未改这段 | 纳入 | 第 5 批 V3 |
+| #410 | 部分已修：第 1 条有回归锁；第 2 条 `adapter/fs/fs_parent_windows.go` 的 `NtCreateFile` 只有交叉编译 | 第 2 条**不纳入：需真机**（Windows 交互会话） | 待用户（见「待用户批准」） |
+| #411 | 仍在（四项） | 纳入 | 在途 U-411 → PR #438 |
+| #421 | 仍在：`gateway/quarantine_clear_test.go:149` 读帧不按类型过滤 | 纳入（先定性：确认非生产重复下发） | 第 5 批 V2 |
+| #430 | 第 1 条仍在：`gateway/routes_status_test.go:354` 无锁改写 `h.g.clock`；第 2 条（排队饿死）根因窗口已随 B3（#432）收进同一临界区 | 第 1 条纳入；第 2 条 **flaky 跟踪**，主干观察 | 第 5 批 V2 |
+| #431 | 仍在：`adapter/ego/closing.go:74` 诊断日志 `call_id=- lease_id=- device=-` | 纳入 | 第 5 批 V1 |
+| #435 | 仍在：`adapter/ego/ego_test.go:329` 就绪后立即 `os.Stat(heartbeat)` | 纳入 | 第 5 批 V1 |
+| #437 | 两条均仍在：ego `TestTimeoutBoundsCLIWithDescendantHoldingStdout`（`ego_test.go:376`）墙钟 3 秒上界；`TestLeavePauseBlocksJoinZeroHTTP`（`cmd/aru/lifecycle_lock_test.go:106`）node.json 丢失，可能是真竞态 | 纳入 | ego 条 → V1；lifecycle 条 → V4（先确定性复现再定性） |
+
+### 第 5 批（按文件切，互不重叠）
+
+| 卡 | 覆盖 | 文件边界 | 依赖 | 验收判据 |
+|---|---|---|---|---|
+| **V1** ego 收尾 | #431 #435 #437-1 | `adapter/ego/**` | 无 | 删除失败诊断带真实 call/lease/device；心跳与超时测试改可控同步点，无墙钟上界；原断言保留 |
+| **V2** 网关测试同步 | #430-1 #421 | `gateway/routes_status_test.go`、`gateway/quarantine_clear_test.go`（若需改时钟读法再申请） | 无 | `-race` 下无 DATA RACE；读帧按类型断言；#421 写明生产侧是否存在重复下发 |
+| **V3** 新启动代保留回收判定 | #397 | `gateway/resource_readiness.go`、`resource_readiness_test.go`，必要时 `node/` hello | U-411 无重叠，可并行 | 新启动代不清掉回收写入的 `tool_unavailable`，直到节点对该资源报就绪；空窗内桌面租约不授出；改写原锁定「清掉」的测试 |
+| **V4** 节点生命周期锁 | #437-2 | `cmd/aru/leave*.go`、`cmd/aru/lifecycle_lock*.go` | 无 | 确定性复现 leave 暂停期间 node.json 丢失；真竞态则修生产，测试问题则改同步 |
+| **V5** 装配测试锁 | #375 剩余 | `packaging/**`、`deploy/**` 及其测试 | 无 | 删 compose 环境行 / plist 日志键测试变红；systemd 空 `ARU_LISTEN` 单元级失败 |
+
+派发顺序（在途上限 4，现有 E2、U-411 两张）：V3、V1 先派；V2、V4、V5 有卡合并即补。
+
+汇总单收口：#348 待 E2（#360）合并后关；#344 待 E2（#374）合并后关；#345 待 V5（#375）合并后关。
+
 ## 打回明细
 
 | 卡号 | PR | 第几轮 | 打回来源 | 问题类型 | 一句话原因 | 返修方式 |
@@ -159,6 +192,7 @@ risk-tier: internal。基线 `da1efb7`（origin/main）。上一份分诊 `docs/
 | J2 | #415 | 1 | 交叉终审（grok-pi P1；kimi 记范围外） | 并发/重入 | 重连重发 reclaim 在首轮未超时时通过 reclaimBusy，并发清理并可报可用；主脑裁定按 P1 | delegate resume（开始即登记 active） |
 | C2 | — | 0 | 派发闸（scope_conflict_active_dispatch） | 调度：主脑拆卡失误 | B2 卡 Scope-Globs 写成 gateway/**，独占网关目录，C2（及 P-398）的 gateway 测试 glob 与之冲突被拒；应按文件切 glob | B2 完成后再派 C2/P-398 |
 | C2 | — | 0 | 派发闸（scope_conflict_active_dispatch） | 调度：主脑拆卡失误 | 重派时与 P-398 的 gateway/*_test.go 测试 glob 冲突（同类失误第二次：测试 glob 未按文件前缀切） | P-398 完成后再派 C2 |
+| B2 | #424 | 2 | gate 主审 fail（ready 后完整 gate） | 判据错 | 为 #337 加「卡死记录存在即拒自愈」，但自愈只用于 inflight 隔离、该隔离必有卡死记录且记录无删除路径 → 自愈永远被拒，在途返回自愈功能失效；两家交叉终审都把改写的测试期望认作 #337 合规而放过 | 新卡 B3：放行条件改为卡死集合 ⊆ 节点声明已返回集合（同启动代），恢复原 e2e |
 | F-fs | — | 0 | 其他（执行器安全过滤） | 其他：执行器拒绝 | codex-pi-sol 对符号链接逃逸修复卡触发 cyber_policy，零提交 | 改写派单换执行器（grok-pi） |
 
 
@@ -175,6 +209,8 @@ risk-tier: internal。基线 `da1efb7`（origin/main）。上一份分诊 `docs/
 
 | 事项 | PR | head SHA | 一句话风险 |
 |---|---|---|---|
+| #410 第 2 条需 Windows 真机验证（`NtCreateFile` + `..` 父目录打开语义） | — | — | 只有交叉编译；未经用户同意不在用户设备上运行 |
+| 网关部署时机（先备份网关数据库；主干已含迁移 0405、0406，U-411 将加 0407） | — | — | 迁移不可逆，部署前须备份 |
 
 ### 用户裁决记录
 
