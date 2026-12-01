@@ -3,6 +3,7 @@ package gateway
 import (
 	"fmt"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/zlxlabs/agent-remote-use/lease"
@@ -538,9 +539,11 @@ func handleLeaseRelease(g *Gateway, id *identity, w http.ResponseWriter, r *http
 		writeErr(w, err)
 		return
 	}
-	if req.Resource != "" && !g.deviceAllowsResource(dev, req.Resource) {
-		// 目标资源不可用时无法确认资源侧清理点；持有者可等设备恢复，
-		// 或整租归还并标记待回收。
+	if req.Resource != "" && !g.deviceAllowsResource(dev, req.Resource) &&
+		!slices.ContainsFunc(l.Resources, func(held lease.ResourceHeld) bool {
+			return held.Name == req.Resource && held.HolderReleasedAt != nil
+		}) {
+		// 第一次归还需要设备可用；已放手的资源不再走此门槛，可显式推进待回收。
 		g.mu.Unlock()
 		writeErr(w, proto.NewError(proto.DEVICE_UNAVAILABLE, "partial release requires available resource"))
 		return

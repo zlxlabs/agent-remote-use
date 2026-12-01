@@ -257,7 +257,7 @@ type reclaimRound struct {
 // redirectReclaimLocked handles only another ID for exactly the same work.
 // A straggler or an overlapping clear has no matching terminal result to relay.
 func (n *Node) redirectReclaimLocked(msg proto.WSMessage, resources []string, reply func(proto.WSMessage) error) (string, func(error)) {
-	old := n.reclaimActive[resources[0]]
+	old := n.reclaimActive[n.reclaimSlot(msg.LeaseID, resources[0])]
 	if old == nil || old.command.ReclaimID == "" || old.command.ReclaimID == msg.ReclaimID || msg.ReclaimID == "" ||
 		old.command.LeaseID != msg.LeaseID || old.command.Reason != msg.Reason ||
 		!slices.Equal(old.command.Resources, msg.Resources) || !slices.Equal(old.command.LeaseResources, msg.LeaseResources) {
@@ -288,6 +288,7 @@ func (n *Node) runReclaim(msg proto.WSMessage, reply func(proto.WSMessage) error
 	ctx, cancel := n.reclaimDeadline(start)
 	defer cancel()
 	leaseID := msg.LeaseID
+	ctx = withReclaimLease(ctx, leaseID)
 	partial := len(msg.Resources) > 0
 	reclaimResources := msg.Resources
 	if !partial {
@@ -355,6 +356,7 @@ func (n *Node) runReclaim(msg proto.WSMessage, reply func(proto.WSMessage) error
 		pending = append(pending, ic)
 	}
 	n.opsMu.Unlock()
+	n.holdReclaimForTest(leaseID)
 	status := proto.ReclaimOK
 	errMsg := ""
 	acc := newVerdictAcc(reclaimResources)
@@ -539,7 +541,7 @@ func (n *Node) runReclaim(msg proto.WSMessage, reply func(proto.WSMessage) error
 		res.AbortedResult = &proto.AbortedResult{DispatchIDs: abortedDispatchIDs, Status: proto.CallFailed}
 	}
 	n.opsMu.Lock()
-	n.endReclaimLocked(reclaimResources)
+	n.endReclaimLocked(reclaimResources, leaseID)
 	reply = round.reply
 	n.opsMu.Unlock()
 	n.replyReclaim("reclaim", res, reply)
@@ -574,17 +576,18 @@ func (n *Node) replyReclaim(operation string, res proto.WSMessage, reply func(pr
 func (n *Node) clearResult(msg proto.WSMessage) proto.WSMessage {
 	ctx, cancel := n.reclaimDeadline(time.Now())
 	defer cancel()
+	ctx = withReclaimLease(ctx, msg.LeaseID)
 	// Process and directory steps are shared by the entire clear batch.
 	// Claim it before doing any work, including lease-less revalidation.
 	n.opsMu.Lock()
-	err := n.beginReclaimLocked(msg.Resources, &reclaimRound{})
+	err := n.beginReclaimLocked(msg.Resources, &reclaimRound{command: proto.WSMessage{LeaseID: msg.LeaseID}})
 	n.opsMu.Unlock()
 	if err != nil {
 		return n.busyReclaimResult(msg, msg.Resources, err)
 	}
 	defer func() {
 		n.opsMu.Lock()
-		n.endReclaimLocked(msg.Resources)
+		n.endReclaimLocked(msg.Resources, msg.LeaseID)
 		n.opsMu.Unlock()
 	}()
 	acc := newVerdictAcc(msg.Resources)
