@@ -10,6 +10,9 @@ import (
 	"strings"
 )
 
+// 从 adapter/desktop/testdata/surface_read_retry_safe.json 复制，消费方测试逐字节核对。
+const surfaceReadRecording = `{"command":"list-windows","error":{"code":"PERM_DENIED","details":{"attribute":"AXFrontmost","ax_error":-25211,"kind":"surface_read"},"disposition":{"delivery":"not_delivered","retry":"safe"},"message":"Accessibility surface read failed for AXFrontmost","suggestion":"Retry after the application finishes updating its accessibility surfaces"},"ok":false,"version":"2.5"}` + "\n"
+
 // Main 按 argv 写 capture 文件并按 ARU_FAKE_MODE 回放 stdout。argv 允许带
 // 测试二进制包装前缀（-test.run=^$ --）。
 func Main() {
@@ -34,11 +37,33 @@ func Main() {
 	}
 	_ = f.Close()
 
-	switch os.Getenv("ARU_FAKE_MODE") {
+	mode := os.Getenv("ARU_FAKE_MODE")
+	switch mode {
 	case "perm":
 		// 取自 adapter/desktop/testdata/surface_read_retry_safe.json 的嵌套错误形状；
 		// perm 模拟普通拒绝，不回放 AX -25211 专属的详情和重试标记。
 		_, _ = os.Stdout.WriteString(`{"command":"list-windows","error":{"code":"PERM_DENIED"},"ok":false,"version":"2.5"}` + "\n")
+		os.Exit(1)
+	case "surface-read-ax-mismatch", "surface-read-retry-safe", "surface-read-no-retry":
+		if len(argv) != 1 || argv[0] != "list-windows" {
+			fmt.Fprintln(os.Stderr, "surface-read replay requires list-windows without options")
+			os.Exit(2)
+		}
+		var data string
+		switch mode {
+		case "surface-read-ax-mismatch":
+			data = surfaceReadRecording
+		case "surface-read-retry-safe":
+			// 沿用基线探针测试声明的另一个 AX 错误码。
+			data = strings.Replace(surfaceReadRecording, `"ax_error":-25211`, `"ax_error":-25204`, 1)
+		case "surface-read-no-retry":
+			// 沿用基线探针测试声明的最小结构化应答。
+			data = `{"error":{"code":"PERM_DENIED","details":{"kind":"surface_read"}}}`
+		}
+		if _, err := os.Stdout.WriteString(data); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(2)
+		}
 		os.Exit(1)
 	case "offscreen":
 		_, _ = os.Stdout.WriteString(`{"ok":false,"code":"ACTION_FAILED","reason":"offscreen"}`)
