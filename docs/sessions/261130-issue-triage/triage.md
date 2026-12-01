@@ -155,6 +155,10 @@ risk-tier: internal。基线 `da1efb7`（origin/main）。上一份分诊 `docs/
 | C1b | #405 | 1 | gate 主审（primary） | 违反设计契约 | 大 PARTIAL 一律入库违反设计 :161「不落库只留原因」；与上轮主审 major 方向相反，按设计权威改为同一临界区判定+投递 | delegate resume |
 | F-fs | #386 | 4 | gate 主审（primary） | 安全：TOCTOU | 未配置 Roots 分支 DataDir 仍按路径判定，replace 可覆盖 DataDir；上溯 256 跳硬上限 | grok 续修轮用尽，新卡 F-fs2（codex-pi-sol，主干为基线并入 F-fs） |
 | F-fs2 | — | 0 | 派发 | 执行器拒绝 | codex-pi-sol 实现卡被 cyber_policy 拒（分支仅有合并 F-fs 的 5bdf80f），改派 grok-pi | 改派 |
+| J-reclaim | #409 | 2 | gate 主审（primary） | 资源生命周期 | 回收步骤超时后遗留执行体仍在跑，clear 可并发新一轮清理；pidfd 未声明最低内核 | 续修轮用尽，新卡 J2（codex-pi-sol，主干为基线并入 J） |
+| J2 | #415 | 1 | 交叉终审（grok-pi P1；kimi 记范围外） | 并发/重入 | 重连重发 reclaim 在首轮未超时时通过 reclaimBusy，并发清理并可报可用；主脑裁定按 P1 | delegate resume（开始即登记 active） |
+| C2 | — | 0 | 派发闸（scope_conflict_active_dispatch） | 调度：主脑拆卡失误 | B2 卡 Scope-Globs 写成 gateway/**，独占网关目录，C2（及 P-398）的 gateway 测试 glob 与之冲突被拒；应按文件切 glob | B2 完成后再派 C2/P-398 |
+| C2 | — | 0 | 派发闸（scope_conflict_active_dispatch） | 调度：主脑拆卡失误 | 重派时与 P-398 的 gateway/*_test.go 测试 glob 冲突（同类失误第二次：测试 glob 未按文件前缀切） | P-398 完成后再派 C2 |
 | F-fs | — | 0 | 其他（执行器安全过滤） | 其他：执行器拒绝 | codex-pi-sol 对符号链接逃逸修复卡触发 cyber_policy，零提交 | 改写派单换执行器（grok-pi） |
 
 
@@ -171,7 +175,10 @@ risk-tier: internal。基线 `da1efb7`（origin/main）。上一份分诊 `docs/
 
 | 事项 | PR | head SHA | 一句话风险 |
 |---|---|---|---|
-| B1 资源占用数据模型（新迁移 0405） | #399 | 3620a2d47336d6ada93e0919b4d8ff77fb038050（交叉终审 grok+kimi 通过、完整 gate 含主审全绿） | 新增 SQL 迁移改 lease_resources 释放语义；已部署网关升级时迁移不可逆回退 |
+
+### 用户裁决记录
+
+- 2026-12-01（经盯守转达，用户原话「按你建议吧」）：B1 #399 批准合并（交叉终审 grok+kimi 通过、完整 gate 含主审全绿）。合并后**不部署网关**；网关升级前须先备份网关数据库，部署时机另问用户。已合并：#399 → d4a3ba66ac43c529a3d7a644609dbfdab91944d3（已从待批表移除）。合并前主脑在临时树对「B1 + 最新主干 5fb6d5d」跑 make lint && make test 复核语义冲突，全绿。
 
 ## 流程摩擦记录
 
