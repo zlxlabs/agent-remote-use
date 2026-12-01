@@ -9,8 +9,8 @@ import (
 
 // healInflightReclaim 在本进程的在途调用全部返回后，复用 runClear 的清理结果
 // 生成逻辑；清理任一步未证明成功就保持隔离，且不重试。
-func (n *Node) healInflightReclaim(leaseID string, pending []*inflightCall, resources []string, originalReason string, reply func(proto.WSMessage) error) {
-	result, healed, ok := n.cleanInflightReclaim(leaseID, pending, resources, originalReason)
+func (n *Node) healInflightReclaim(leaseID string, pending []*inflightCall, resources []string, leaseEnded bool, originalReason string, reply func(proto.WSMessage) error) {
+	result, healed, ok := n.cleanInflightReclaim(leaseID, pending, resources, leaseEnded, originalReason)
 	if !ok {
 		proto.Log("-", leaseID, n.cfg.Device, "reclaim-self-heal failed status="+result.Status+" "+result.Error)
 		for _, verdict := range result.ResourceVerdicts {
@@ -26,7 +26,7 @@ func (n *Node) healInflightReclaim(leaseID string, pending []*inflightCall, reso
 	}
 }
 
-func (n *Node) cleanInflightReclaim(leaseID string, pending []*inflightCall, resources []string, originalReason string) (proto.WSMessage, proto.WSMessage, bool) {
+func (n *Node) cleanInflightReclaim(leaseID string, pending []*inflightCall, resources []string, leaseEnded bool, originalReason string) (proto.WSMessage, proto.WSMessage, bool) {
 	returned := make([]string, 0, len(pending))
 	for _, call := range pending {
 		<-call.done
@@ -36,7 +36,7 @@ func (n *Node) cleanInflightReclaim(leaseID string, pending []*inflightCall, res
 	result := n.clearResult(proto.WSMessage{
 		Type: proto.WSReclaimClear, Op: proto.ReclaimSelfHeal,
 		LeaseID: leaseID, Device: n.cfg.Device,
-		Resources: resources, LeaseEnded: true,
+		Resources: resources, LeaseEnded: leaseEnded,
 	})
 	if result.Status != proto.ReclaimOK || len(result.ResourceVerdicts) != len(resources) {
 		return result, proto.WSMessage{}, false
