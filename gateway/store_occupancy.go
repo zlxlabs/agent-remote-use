@@ -13,7 +13,7 @@ import (
 )
 
 // insertLeaseResource 将数据库互斥冲突按 BUSY 返回给立即授予和排队授予。
-// 伴随资源 fs 在逻辑层不与其他资源互斥，但同名 fs 也受现有唯一索引约束。
+// 逻辑层先拒绝同名占用；唯一索引仍是存储层的最后约束。
 func insertLeaseResource(tx *sql.Tx, l *lease.Lease, resource string) error {
 	_, err := tx.Exec(`INSERT INTO lease_resources(lease_id, device, resource) VALUES (?, ?, ?)`, l.ID, l.Device, resource)
 	var dbErr *sqlite.Error
@@ -32,8 +32,13 @@ func (g *Gateway) updateReclaim(l *lease.Lease) error {
 		return err
 	}
 	defer tx.Rollback()
-	if _, err := tx.Exec(`UPDATE leases SET released_at = COALESCE(released_at, ?), reclaim_pending_at = ?, reclaim_reason = ? WHERE id = ?`,
-		at, at, l.ReclaimReason, l.ID); err != nil {
+	endReason := l.ReclaimReason
+	if endReason == lease.ReclaimOffline {
+		endReason = proto.ReclaimRelease // 离线影响清理时机，不改变主动归还的事实。
+	}
+	if _, err := tx.Exec(`UPDATE leases SET end_reason = CASE WHEN released_at IS NULL THEN ? ELSE end_reason END,
+		released_at = COALESCE(released_at, ?), reclaim_pending_at = ?, reclaim_reason = ? WHERE id = ?`,
+		endReason, at, at, l.ReclaimReason, l.ID); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(`UPDATE lease_resources SET holder_released_at = COALESCE(holder_released_at, ?)
@@ -53,6 +58,9 @@ func (g *Gateway) relinquishResource(now time.Time, l *lease.Lease, resource, re
 	out, last, err := lease.ReleaseResource(now, l, resource)
 	if err != nil {
 		return nil, err
+	}
+	if out == l {
+		return out, nil // 已放手；不改写时间、原原因或占用，调用方仍可启动待回收。
 	}
 	if last {
 		out = lease.MarkReclaimPending(now, out, reason)

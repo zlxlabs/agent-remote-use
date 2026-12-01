@@ -3,7 +3,6 @@ package gateway
 import (
 	"encoding/json"
 	"net/http"
-	"net/http/httptest"
 	"slices"
 	"testing"
 	"time"
@@ -19,9 +18,7 @@ func TestEvidenceExportFindsPreviousLeaseForResource(t *testing.T) {
 		"echo": "echo", lease.ResourceDesktop: "desktop",
 	})
 	const desktop = "mac1:" + lease.ResourceDesktop
-	// B1 占用模型下过期经 updateReclaim 连带写租约 released_at，已结束前约的
-	// ended_normally 恒为真；保留「上一租约未正常结束」的断言语义，前约经真实
-	// 资源级归还交还 desktop，回收 OK 解除占用后租约仍持有 echo、保持进行中。
+	// 前约仅归还 desktop，仍持有 echo；证据应区分进行中与原因未知的已结束租约。
 	firstAgent := h.createAgent(t, desktop, "mac1:echo")
 	first := h.insertLeaseForToken(t, firstAgent, "mac1", lease.ResourceDesktop, "echo")
 	clock.Add(time.Second)
@@ -48,23 +45,64 @@ func TestEvidenceExportFindsPreviousLeaseForResource(t *testing.T) {
 	agent := h.createAgent(t, desktop)
 	current := h.insertLeaseForToken(t, agent, "mac1", lease.ResourceDesktop)
 
-	req := httptest.NewRequest(http.MethodGet, "/v1/leases/"+current.ID+"/evidence", nil)
-	req.Header.Set("Authorization", "Bearer "+agent)
-	resp := httptest.NewRecorder()
-	h.g.Handler().ServeHTTP(resp, req)
-	if resp.Code != http.StatusOK {
-		t.Fatalf("evidence status=%d, want 200", resp.Code)
+	assertPreviousLeaseEvidence(t, h, agent, current.ID, lease.ResourceDesktop, first.ID, "", false)
+}
+
+func TestEvidenceExportUsesPersistedLeaseEndReason(t *testing.T) {
+	for _, reason := range []string{"expired", "release"} {
+		t.Run(reason, func(t *testing.T) {
+			clock := newStepClock()
+			h := startGatewayClock(t, clock)
+			h.g.stopSweeper()
+			node := dialFakeNode(t, h, "mac1", h.addDevice(t, "mac1"), map[string]string{"echo": "echo"})
+			agent := h.createAgent(t, "mac1:echo")
+			request := map[string]any{"device": "mac1", "resource": "echo", "ttl_seconds": 1}
+			first := leaseIDFrom(t, acquireBody(t, h, agent, request, http.StatusOK))
+			id := leaseRawID(first)
+			node.readFrame(t, "original grant")
+			if reason == "expired" {
+				clock.Add(2 * time.Second)
+				h.g.sweepExpiredNow()
+			} else {
+				h.do(t, agent, http.MethodPost, "/v1/leases/release", map[string]string{"lease_id": first}, http.StatusOK)
+			}
+			node.readFrame(t, "end lease update")
+			order := node.readFrame(t, "reclaim dispatch")
+			if order.Type != proto.WSReclaim || order.LeaseID != id || order.Reason != reason {
+				t.Fatalf("reclaim=%+v, want reason %q for %s", order, reason, id)
+			}
+			node.send(t, proto.WSMessage{Type: proto.WSReclaimResult, Device: "mac1", LeaseID: id, Op: order.Reason,
+				Status: proto.ReclaimOK, ReclaimID: order.ReclaimID})
+			waitFor(t, "reclaim finalized and transient reason cleared", func() bool {
+				var done bool
+				return h.g.db.QueryRow(`SELECT released_at IS NOT NULL AND reclaim_pending_at IS NULL AND reclaim_reason = ''
+					FROM leases WHERE id = ?`, id).Scan(&done) == nil && done
+			})
+			var stored string
+			if err := h.g.db.QueryRow(`SELECT end_reason FROM leases WHERE id = ?`, id).Scan(&stored); err != nil || stored != reason {
+				t.Fatalf("stored end_reason=%q err=%v, want %q", stored, err, reason)
+			}
+			clock.Add(time.Second)
+			current := leaseIDFrom(t, acquireBody(t, h, agent, request, http.StatusOK))
+			assertPreviousLeaseEvidence(t, h, agent, current, "echo", id, reason, reason == "release")
+		})
 	}
-	record := evidenceJSONFromTar(t, resp.Body.Bytes())
+}
+
+func assertPreviousLeaseEvidence(t *testing.T, h *harness, agent, current, resource, first, reason string, normal bool) {
+	t.Helper()
+	raw := h.do(t, agent, http.MethodGet, "/v1/leases/"+current+"/evidence", nil, http.StatusOK)
+	record := evidenceJSONFromTar(t, raw)
 	var previous map[string]struct {
 		LeaseID       string `json:"lease_id"`
 		EndedNormally *bool  `json:"ended_normally"`
+		EndReason     string `json:"end_reason"`
 	}
 	if err := json.Unmarshal(record["previous_lease_ended_normally"], &previous); err != nil {
 		t.Fatal(err)
 	}
-	p := previous[lease.ResourceDesktop]
-	if p.LeaseID != first.ID || p.EndedNormally == nil || *p.EndedNormally {
-		t.Fatalf("previous_lease_ended_normally=%s, want %s with ended_normally=false", record["previous_lease_ended_normally"], first.ID)
+	p := previous[resource]
+	if p.LeaseID != first || p.EndedNormally == nil || *p.EndedNormally != normal || p.EndReason != reason {
+		t.Fatalf("previous=%s, want %s with ended_normally=%v end_reason=%q", record["previous_lease_ended_normally"], first, normal, reason)
 	}
 }
