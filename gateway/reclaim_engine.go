@@ -140,6 +140,10 @@ func (g *Gateway) unregisterReclaimInFlightByID(device, reclaimID string) {
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	g.unregisterReclaimInFlightByIDLocked(device, reclaimID)
+}
+
+func (g *Gateway) unregisterReclaimInFlightByIDLocked(device, reclaimID string) {
 	for r, id := range g.reclaimInFlight[device] {
 		if id == reclaimID {
 			delete(g.reclaimInFlight[device], r)
@@ -351,21 +355,20 @@ func (g *Gateway) applyReclaimResult(msg proto.WSMessage) {
 		// Resolve against the resent command's registered targets and occupancy.
 		msg.ReclaimID = currentID
 	}
-	current := g.reclaimResultCurrentLocked(msg)
-	g.mu.Unlock()
-	if !current {
+	if !g.reclaimResultCurrentLocked(msg) {
+		g.mu.Unlock()
 		proto.Log("-", msg.LeaseID, msg.Device, "stale reclaim_result discarded reclaim_id="+msg.ReclaimID)
 		return
 	}
-	// 解除在飞登记延迟到本函数返回（defer）：readLoop 同步处理状态帧，与本
-	// goroutine 并发；入口立即解除会在资源状态落库、队列驱动完成之前开窗，
-	// 窗口内的重验/clear 会抢在仍在跑的旧回收前面下发。提前返回（status
-	// 缺失、getLease 失败等）同样由 defer 覆盖；节点至多一次回执，不会有
-	// 第二条结果。注销按操作身份比较：新一轮覆盖后旧回执不能摘掉新身份。
+	// 状态落库、pump 与注销必须同锁。队列 HTTP 响应可早于节点通知；
+	// 新持有者归还时，已结束的旧回收不能再挡住新回收下发。
+	var granted []*lease.Lease
 	advance := false
 	revalidate := false
 	defer func() {
-		g.unregisterReclaimInFlightByID(msg.Device, msg.ReclaimID)
+		g.unregisterReclaimInFlightByIDLocked(msg.Device, msg.ReclaimID)
+		g.mu.Unlock()
+		g.pushLeaseGrants(granted)
 		if revalidate {
 			// online 帧可能比 draining 回执先到，此时不能丢掉设备恢复触发。
 			g.revalidateDraining(msg.Device)
@@ -380,7 +383,7 @@ func (g *Gateway) applyReclaimResult(msg proto.WSMessage) {
 	// 不依赖可能已丢失的单独 call_result（结果丢失后会被误定 LOST）。
 	if msg.AbortedResult != nil {
 		for _, dispatchID := range msg.AbortedResult.DispatchIDs {
-			if _, err := g.updateCallByDispatch(dispatchID, msg.AbortedResult.Status); err != nil {
+			if _, err := g.updateCallByDispatchLocked(dispatchID, msg.AbortedResult.Status); err != nil {
 				proto.Log("-", msg.LeaseID, msg.Device, "reclaim aborted result: "+err.Error())
 			}
 		}
@@ -394,23 +397,17 @@ func (g *Gateway) applyReclaimResult(msg proto.WSMessage) {
 		failedResources[r] = struct{}{}
 	}
 	if msg.Op == proto.ReclaimRevalidate || msg.Op == "clear" {
-		var granted []*lease.Lease
-		g.mu.Lock()
-		if g.reclaimResultCurrentLocked(msg) {
-			var err error
-			granted, err = g.applyReclaimResourceStates(msg, msg.Resources, failedResources)
-			if err == nil {
-				err = g.clearCompletedReclaim(msg.LeaseID)
-			}
-			if err != nil {
-				proto.Log("-", msg.LeaseID, msg.Device, "reclaim state persist: "+err.Error())
-			} else {
-				advance = msg.LeaseID != "" && msg.Status == proto.ReclaimOK
-				proto.Log("-", msg.LeaseID, msg.Device, msg.Op+" done status="+msg.Status+" "+msg.Error)
-			}
+		var err error
+		granted, err = g.applyReclaimResourceStates(msg, msg.Resources, failedResources)
+		if err == nil {
+			err = g.clearCompletedReclaim(msg.LeaseID)
 		}
-		g.mu.Unlock()
-		g.pushLeaseGrants(granted)
+		if err != nil {
+			proto.Log("-", msg.LeaseID, msg.Device, "reclaim state persist: "+err.Error())
+			return
+		}
+		advance = msg.LeaseID != "" && msg.Status == proto.ReclaimOK
+		proto.Log("-", msg.LeaseID, msg.Device, msg.Op+" done status="+msg.Status+" "+msg.Error)
 		return
 	}
 	if msg.LeaseID == "" {
@@ -418,15 +415,14 @@ func (g *Gateway) applyReclaimResult(msg proto.WSMessage) {
 		return
 	}
 	if len(msg.ReclaimStuckCalls) > 0 {
-		if err := g.saveReclaimStuckCalls(msg.LeaseID, msg.ReclaimStuckCalls); err != nil {
+		if err := g.saveReclaimStuckCallsLocked(msg.LeaseID, msg.ReclaimStuckCalls); err != nil {
 			proto.Log("-", msg.LeaseID, msg.Device, "reclaim stuck calls persist: "+err.Error())
 			return
 		}
 	}
-	g.mu.Lock()
-	reason, advance, granted, err := g.commitReclaimResultLocked(msg, failedResources)
-	g.mu.Unlock()
-	g.pushLeaseGrants(granted)
+	var reason string
+	var err error
+	reason, advance, granted, err = g.commitReclaimResultLocked(msg, failedResources)
 	if err != nil {
 		proto.Log("-", msg.LeaseID, msg.Device, "reclaim state persist: "+err.Error())
 		return
