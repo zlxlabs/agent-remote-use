@@ -10,7 +10,6 @@ import (
 	"io"
 	"io/fs"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -376,52 +375,39 @@ func TestOccupancyFullReleaseWaitsForPartialReclaim(t *testing.T) {
 	assertOccupancy(t, h.g.db, id, sibling, false, true)
 }
 
-func TestOccupiedCompanionQueuesUntilReclaimed(t *testing.T) {
+func TestCompanionFSSharedAcrossHTTPLeases(t *testing.T) {
 	h := startGateway(t)
-	node := dialFakeNode(t, h, "mac1", h.addDevice(t, "mac1"), map[string]string{"fs": "fs"})
-	a := h.createAgent(t, "mac1:fs")
-	b := h.createAgent(t, "mac1:fs")
-	request := map[string]any{"device": "mac1", "resource": "fs"}
-	handle := leaseIDFrom(t, acquireBody(t, h, a, request, http.StatusOK))
-	node.readFrame(t, "original fs grant")
-	id := leaseRawID(handle)
-	if raw := acquireBody(t, h, b, request, http.StatusConflict); errCode(t, raw) != proto.BUSY || !strings.Contains(string(raw), "held by lease "+id) {
-		t.Fatalf("same-name fs must be BUSY in the occupancy check: %s", raw)
+	const p1, p2, fs = "browser:webbridge:p1", "browser:webbridge:p2", lease.ResourceFS
+	node := dialFakeNode(t, h, "mac1", h.addDevice(t, "mac1"), map[string]string{p1: "webbridge", p2: "webbridge", fs: "fs"})
+	a, b := h.createAgent(t, "mac1:"+p1, "mac1:"+fs), h.createAgent(t, "mac1:"+p2, "mac1:"+fs)
+	first := leaseIDFrom(t, acquireBody(t, h, a, map[string]any{"device": "mac1", "resources": []string{p1, fs}}, http.StatusOK))
+	node.readFrame(t, "first browser and fs grant")
+	second := leaseIDFrom(t, acquireBody(t, h, b, map[string]any{"device": "mac1", "resources": []string{p2, fs}, "wait_seconds": 0}, http.StatusOK))
+	x, y := leaseRawID(first), leaseRawID(second)
+	grant := node.readFrame(t, "second browser and fs grant")
+	if grant.Type != proto.WSLeaseUpdate || grant.Lease == nil || grant.Lease.ID != y || !slices.Equal(grant.Lease.Resources, []string{p2, fs}) {
+		t.Fatalf("second grant=%+v lease=%+v", grant, grant.Lease)
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1/leases", strings.NewReader(`{"device":"mac1","resource":"fs","wait_seconds":30,"holder":"queued"}`))
-	req.Header.Set("Authorization", "Bearer "+b)
-	queued := make(chan *httptest.ResponseRecorder, 1)
-	go func() {
-		res := httptest.NewRecorder()
-		h.g.Handler().ServeHTTP(res, req)
-		queued <- res
-	}()
-	waitForQueueLen(t, h, "mac1", 1)
-	h.do(t, a, http.MethodPost, "/v1/leases/release", map[string]string{"lease_id": handle}, http.StatusOK)
-	node.readFrame(t, "fs release update")
-	order := node.readFrame(t, "fs reclaim dispatch")
-	if order.Type != proto.WSReclaim || order.LeaseID != id || !slices.Equal(order.LeaseResources, []string{"fs"}) {
-		t.Fatalf("fs reclaim=%+v", order)
+	assertOccupancy(t, h.g.db, x, fs, true, true)
+	assertOccupancy(t, h.g.db, y, fs, true, true)
+	h.do(t, a, http.MethodPost, "/v1/leases/release", map[string]string{"lease_id": first}, http.StatusOK)
+	node.readFrame(t, "first release update")
+	order := node.readFrame(t, "first reclaim dispatch")
+	if order.Type != proto.WSReclaim || order.LeaseID != x || order.ReclaimID == "" || !slices.Equal(order.LeaseResources, []string{p1, fs}) {
+		t.Fatalf("first reclaim=%+v", order)
 	}
-	assertOccupancy(t, h.g.db, id, "fs", false, true)
-	node.send(t, proto.WSMessage{Type: proto.WSReclaimResult, Device: "mac1", LeaseID: id, Op: order.Reason,
+	assertOccupancy(t, h.g.db, x, fs, false, true)
+	assertOccupancy(t, h.g.db, y, fs, true, true)
+	node.send(t, proto.WSMessage{Type: proto.WSReclaimResult, Device: "mac1", LeaseID: x, Op: order.Reason,
 		Status: proto.ReclaimOK, ReclaimID: order.ReclaimID})
-	select {
-	case res := <-queued:
-		if res.Code != http.StatusOK || !slices.Equal(resourcesFrom(t, res.Body.Bytes()), []string{"fs"}) {
-			t.Fatalf("queued HTTP status=%d body=%s", res.Code, res.Body)
-		}
-		newID := leaseRawID(leaseIDFrom(t, res.Body.Bytes()))
-		grant := node.readFrame(t, "queued fs grant")
-		if grant.Type != proto.WSLeaseUpdate || grant.Lease == nil || grant.Lease.ID != newID {
-			t.Fatalf("queued fs grant=%+v, want lease %s", grant, newID)
-		}
-		assertOccupancy(t, h.g.db, id, "fs", false, false)
-		assertOccupancy(t, h.g.db, newID, "fs", true, true)
-	case <-time.After(10 * time.Second):
-		t.Fatal("fs reclaim did not grant queued request")
+	waitFor(t, "first fs reclaim completed", func() bool {
+		var released bool
+		return h.g.db.QueryRow(`SELECT released_at IS NOT NULL FROM lease_resources WHERE lease_id = ? AND resource = ?`, x, fs).
+			Scan(&released) == nil && released
+	})
+	assertOccupancy(t, h.g.db, y, fs, true, true)
+	if raw := h.do(t, b, http.MethodGet, "/v1/leases/"+second, nil, http.StatusOK); !slices.Equal(resourcesFrom(t, raw), []string{p2, fs}) {
+		t.Fatalf("reclaim affected the second holder: %s", raw)
 	}
 }
 

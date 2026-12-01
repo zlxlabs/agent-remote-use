@@ -12,12 +12,11 @@ import (
 	sqlite3 "modernc.org/sqlite/lib"
 )
 
-// insertLeaseResource 将数据库互斥冲突按 BUSY 返回给立即授予和排队授予。
-// 逻辑层先拒绝同名占用；唯一索引仍是存储层的最后约束。
+// insertLeaseResource 只把独占资源的唯一约束冲突映射为 BUSY；共享资源无设备级占用约束。
 func insertLeaseResource(tx *sql.Tx, l *lease.Lease, resource string) error {
 	_, err := tx.Exec(`INSERT INTO lease_resources(lease_id, device, resource) VALUES (?, ?, ?)`, l.ID, l.Device, resource)
 	var dbErr *sqlite.Error
-	if errors.As(err, &dbErr) && dbErr.Code() == sqlite3.SQLITE_CONSTRAINT_UNIQUE {
+	if !lease.IsCompanion(resource) && errors.As(err, &dbErr) && dbErr.Code() == sqlite3.SQLITE_CONSTRAINT_UNIQUE {
 		return proto.NewError(proto.BUSY, "resource "+resource+" is occupied")
 	}
 	return err
