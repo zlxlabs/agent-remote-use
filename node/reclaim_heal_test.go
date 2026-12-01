@@ -220,7 +220,8 @@ func TestReclaimInflightReturnCleansAndSendsSelfHealFrame(t *testing.T) {
 	}
 }
 
-// 部分归还自愈不能动仍持有资源的文件和进程；整租回收仍须补完这两步。
+// 部分归还自愈不能动仍持有资源的文件和进程，即使断连清空了租约缓存；
+// 整租回收仍须补完这两步。
 func TestInflightReclaimHealRespectsRemainingLeaseResources(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("needs a Linux process group with a persisted ownership record")
@@ -228,13 +229,13 @@ func TestInflightReclaimHealRespectsRemainingLeaseResources(t *testing.T) {
 	for _, tc := range []struct {
 		name             string
 		partial          bool
-		emptyBeforeHeal  bool
+		disconnect       bool
 		wantResources    string
 		wantCleanupCalls []string
 	}{
 		{"partial release", true, false, `["echo"]`, []string{"L1/echo"}},
 		{"full release", false, false, `["echo","exec"]`, []string{"L1/echo", "L1/exec"}},
-		{"empty lease entry", true, true, `["echo"]`, []string{"L1/echo"}},
+		{"partial release after disconnect", true, true, `["echo"]`, []string{"L1/echo"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -328,11 +329,16 @@ func TestInflightReclaimHealRespectsRemainingLeaseResources(t *testing.T) {
 					t.Fatalf("expected inflight quarantine for echo, got %s", replies[0])
 				}
 				assertFilesIntact(t)
-				if tc.emptyBeforeHeal {
-					// runReclaim 正常会删掉空表项；单独构造空表项，锁定返回瞬间的判定。
-					h.n.mu.Lock()
-					h.n.leases["L1"] = &leaseEntry{wire: proto.LeaseWire{ID: "L1", Device: "mac1"}}
-					h.n.mu.Unlock()
+				if tc.disconnect {
+					// 模拟断连清空租约缓存，且尚未收到重连后的 grant。
+					entry, ok := h.n.lookupLease("L1")
+					if !ok || !slices.Equal(wireResources(&entry.wire), []string{execResource}) {
+						t.Fatalf("before disconnect lease entry=%+v, want only exec still held", entry)
+					}
+					h.n.resetLeases()
+					if _, ok := h.n.lookupLease("L1"); ok {
+						t.Fatal("lease cache still contains L1 after disconnect")
+					}
 				}
 				h.up.releaseHold()
 				synctest.Wait()
@@ -347,11 +353,13 @@ func TestInflightReclaimHealRespectsRemainingLeaseResources(t *testing.T) {
 					t.Errorf("cleanup calls=%v want=%v", got, tc.wantCleanupCalls)
 				}
 			})
-			if tc.partial && !tc.emptyBeforeHeal {
+			if tc.partial {
 				assertFilesIntact(t)
-				entry, ok := h.n.lookupLease("L1")
-				if !ok || !slices.Equal(wireResources(&entry.wire), []string{execResource}) {
-					t.Errorf("lease entry=%+v, want only exec still held", entry)
+				if !tc.disconnect {
+					entry, ok := h.n.lookupLease("L1")
+					if !ok || !slices.Equal(wireResources(&entry.wire), []string{execResource}) {
+						t.Errorf("lease entry=%+v, want only exec still held", entry)
+					}
 				}
 				if err := stdin.Close(); err != nil {
 					t.Fatal(err)
@@ -380,7 +388,7 @@ func TestCleanInflightReclaimCleanupFailureDoesNotHeal(t *testing.T) {
 	h.up.mu.Unlock()
 	done := make(chan struct{})
 	close(done)
-	result, healed, ok := h.n.cleanInflightReclaim("L1", []*inflightCall{{done: done}}, []string{"echo"},
+	result, healed, ok := h.n.cleanInflightReclaim("L1", []*inflightCall{{done: done}}, []string{"echo"}, true,
 		proto.ReclaimStepInflight+": inflight calls did not return during reclaim")
 	if ok || healed.Type != "" {
 		t.Fatalf("cleanup failure returned heal=%t frame=%+v, want no healed frame", ok, healed)
@@ -478,7 +486,7 @@ func TestCleanInflightReclaimRejectsProcessAndHealthFailures(t *testing.T) {
 		}
 		done := make(chan struct{})
 		close(done)
-		result, healed, ok := h.n.cleanInflightReclaim("L1", []*inflightCall{{done: done}}, []string{"echo"},
+		result, healed, ok := h.n.cleanInflightReclaim("L1", []*inflightCall{{done: done}}, []string{"echo"}, true,
 			proto.ReclaimStepInflight+": inflight calls did not return during reclaim")
 		if ok || healed.Type != "" || result.Status != proto.ReclaimQuarantine ||
 			result.ResourceVerdicts[0].FailedStep != proto.ReclaimStepProcs {
@@ -492,7 +500,7 @@ func TestCleanInflightReclaimRejectsProcessAndHealthFailures(t *testing.T) {
 		h.up.mu.Unlock()
 		done := make(chan struct{})
 		close(done)
-		result, healed, ok := h.n.cleanInflightReclaim("L1", []*inflightCall{{done: done}}, []string{"echo"},
+		result, healed, ok := h.n.cleanInflightReclaim("L1", []*inflightCall{{done: done}}, []string{"echo"}, true,
 			proto.ReclaimStepInflight+": inflight calls did not return during reclaim")
 		if ok || healed.Type != "" || len(result.ResourceVerdicts) != 1 ||
 			result.ResourceVerdicts[0].FailedStep != proto.ReclaimStepHealth {
