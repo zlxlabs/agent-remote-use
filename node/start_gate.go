@@ -89,6 +89,18 @@ func (n *Node) markStarted(env *callEnv) (context.Context, error) {
 	return ctx, nil
 }
 
+// claimFSPushCommit orders publication against cancelInflight, without holding
+// opsMu across filesystem I/O. A claim permits an attempt, not a success.
+func (n *Node) claimFSPushCommit(dispatchID string, upstreamCtx context.Context) error {
+	n.opsMu.Lock()
+	defer n.opsMu.Unlock()
+	if err := callContextError(upstreamCtx); err != nil {
+		return err
+	}
+	n.inflight[dispatchID].fsPushCommitClaimed = true
+	return nil
+}
+
 func (n *Node) markReturned(env *callEnv) error {
 	n.opsMu.Lock()
 	defer n.opsMu.Unlock()
@@ -105,7 +117,7 @@ type callCanceler interface{ CancelCall(dispatchID string) bool }
 func (n *Node) cancelInflight(ic *inflightCall, reason error) callCanceler {
 	n.opsMu.Lock()
 	defer n.opsMu.Unlock()
-	if n.inflight[ic.dispatchID] != ic {
+	if n.inflight[ic.dispatchID] != ic || ic.fsPushCommitClaimed {
 		return nil
 	}
 	// 显式取消可以放弃上传。回收只取消 prepare 或仍在执行的上游；

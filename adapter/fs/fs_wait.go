@@ -1,6 +1,7 @@
 package fs
 
 import (
+	"context"
 	"encoding/base64"
 	"errors"
 	"os"
@@ -55,7 +56,7 @@ func cursorAfter(a, b fileCursor) bool {
 	return a.Name > b.Name
 }
 
-func waitFiles(p fsdecl.WaitParams, roots []string) (result fsdecl.WaitResult, err error) {
+func waitFiles(ctx context.Context, p fsdecl.WaitParams, roots []string) (result fsdecl.WaitResult, err error) {
 	if p.Dir == "" {
 		return fsdecl.WaitResult{}, proto.NewError(proto.BAD_REQUEST, "wait requires dir")
 	}
@@ -101,6 +102,9 @@ func waitFiles(p fsdecl.WaitParams, roots []string) (result fsdecl.WaitResult, e
 	deadline := time.Now().Add(time.Duration(timeoutSeconds) * time.Second)
 	previous := make(map[string]os.FileInfo)
 	for {
+		if err := context.Cause(ctx); err != nil {
+			return fsdecl.WaitResult{}, err
+		}
 		entries, err := directory.readDir()
 		if err != nil {
 			return fsdecl.WaitResult{}, err
@@ -109,6 +113,9 @@ func waitFiles(p fsdecl.WaitParams, roots []string) (result fsdecl.WaitResult, e
 		var candidates []fsdecl.WaitCandidate
 		latestStable := fileCursor{}
 		for _, entry := range entries {
+			if err := context.Cause(ctx); err != nil {
+				return fsdecl.WaitResult{}, err
+			}
 			matched, err := filepath.Match(pattern, entry.Name())
 			if err != nil {
 				return fsdecl.WaitResult{}, proto.NewError(proto.BAD_REQUEST, "invalid wait glob: "+err.Error())
@@ -131,7 +138,7 @@ func waitFiles(p fsdecl.WaitParams, roots []string) (result fsdecl.WaitResult, e
 			}
 			prior, ok := previous[entry.Name()]
 			if ok && prior.Size() == entryInfo.Size() && prior.ModTime().Equal(entryInfo.ModTime()) {
-				version, err := versionForPath(child, entryInfo)
+				version, err := versionForPath(ctx, child, entryInfo)
 				if err != nil {
 					return fsdecl.WaitResult{}, err
 				}
@@ -148,16 +155,20 @@ func waitFiles(p fsdecl.WaitParams, roots []string) (result fsdecl.WaitResult, e
 			sort.Slice(candidates, func(i, j int) bool { return candidates[i].Name < candidates[j].Name })
 			return fsdecl.WaitResult{Candidates: candidates, Cursor: encodeCursor(latestStable)}, nil
 		}
-		now := time.Now()
-		if !now.Before(deadline) {
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
 			return fsdecl.WaitResult{Candidates: []fsdecl.WaitCandidate{}, Cursor: p.AfterCursor}, nil
 		}
 		previous = current
-		remaining := time.Until(deadline)
+		timer := time.NewTimer(min(remaining, interval))
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return fsdecl.WaitResult{}, context.Cause(ctx)
+		case <-timer.C:
+		}
 		if remaining < interval {
-			time.Sleep(remaining)
 			return fsdecl.WaitResult{Candidates: []fsdecl.WaitCandidate{}, Cursor: p.AfterCursor}, nil
 		}
-		time.Sleep(interval)
 	}
 }
