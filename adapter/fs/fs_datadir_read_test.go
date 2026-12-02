@@ -70,14 +70,22 @@ func TestFSListRejectsProtectedChildWithoutRelaxingRoots(t *testing.T) {
 	if err := os.Mkdir(data, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(t.TempDir(), filepath.Join(root, "outside")); err != nil {
+	outside := t.TempDir()
+	if err := os.Symlink(outside, filepath.Join(root, "outside")); err != nil {
 		t.Fatal(err)
 	}
-	for glob, reason := range map[string]string{"data": "DataDir", "outside": "outside allowed roots"} {
-		out, err := invokeFS(t, "list", fsdecl.ListParams{Path: root, Glob: glob}, t.TempDir(), "list", data, []string{root})
-		if !proto.Is(err, proto.BAD_REQUEST) || !strings.Contains(err.Error(), reason) || out != nil {
-			t.Errorf("list %s: result=%s err=%v; want %s denial", glob, out, err, reason)
-		}
+	out, err := invokeFS(t, "list", fsdecl.ListParams{Path: root, Glob: "data"}, t.TempDir(), "list", data, []string{root})
+	if !proto.Is(err, proto.BAD_REQUEST) || !strings.Contains(err.Error(), "DataDir") || out != nil {
+		t.Errorf("list data: result=%s err=%v; want DataDir denial", out, err)
+	}
+	// 根外符号链接只按本体列出，不解引用，也不让整表失败；根边界本身不能放松。
+	raw, err := invokeFS(t, "list", fsdecl.ListParams{Path: root, Glob: "outside"}, t.TempDir(), "list", data, []string{root})
+	listed := invokeResult[fsdecl.ListResult](t, raw, err)
+	if len(listed.Entries) != 1 || listed.Entries[0].Type != "symlink" || listed.Entries[0].ResolvedPath != filepath.Join(root, "outside") {
+		t.Fatalf("outside symlink list = %+v; want the link itself, not its target", listed)
+	}
+	if _, err := invokeFS(t, "list", fsdecl.ListParams{Path: outside}, t.TempDir(), "list", data, []string{root}); !proto.Is(err, proto.BAD_REQUEST) || !strings.Contains(err.Error(), "outside allowed roots") {
+		t.Errorf("list outside target: err=%v; want root denial", err)
 	}
 }
 

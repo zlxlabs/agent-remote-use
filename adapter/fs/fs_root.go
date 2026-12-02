@@ -21,6 +21,9 @@ var fsPushGate func()
 // fsPushPinnedGate 在 retarget 把写入钉到已判定的父句柄之后、调用方创建文件之前运行。
 var fsPushPinnedGate func()
 
+// fsPushPublishedGate 在目标名发布（link/rename）成功之后、清理临时名之前运行。
+var fsPushPublishedGate func()
+
 type boundPath struct {
 	root      *os.Root
 	rel       string
@@ -273,12 +276,29 @@ func (b *boundPath) tempIOName() (string, error) {
 	if _, err := rand.Read(buf[:]); err != nil {
 		return "", err
 	}
-	name := ".aru-fs-push-" + hex.EncodeToString(buf[:])
+	name := pushTempPrefix + hex.EncodeToString(buf[:])
 	dir := filepath.Dir(b.ioName())
 	if b.root != nil && dir == "." {
 		return name, nil
 	}
 	return filepath.Join(dir, name), nil
+}
+
+// pushTempPrefix 是 push 暂存名的固定前缀：遗留的暂存名不是用户产物。
+const pushTempPrefix = ".aru-fs-push-"
+
+// isPushTempName 判断名字是否为 push 生成的暂存名（前缀加 32 位小写十六进制）。
+func isPushTempName(name string) bool {
+	rest, ok := strings.CutPrefix(name, pushTempPrefix)
+	if !ok || len(rest) != 32 {
+		return false
+	}
+	for _, c := range rest {
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
 }
 
 func mapRootEscape(err error) error {
@@ -554,6 +574,12 @@ func firePushGate() {
 func firePushPinnedGate() {
 	if fsPushPinnedGate != nil {
 		fsPushPinnedGate()
+	}
+}
+
+func firePushPublishedGate() {
+	if fsPushPublishedGate != nil {
+		fsPushPublishedGate()
 	}
 }
 

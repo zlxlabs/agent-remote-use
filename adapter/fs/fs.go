@@ -123,7 +123,7 @@ func (a *Adapter) InvokeContext(ctx context.Context, tool string, params []byte,
 	case "push":
 		var p fsdecl.PushParams
 		if err = decodeAction(in.Params, &p); err == nil {
-			out, err = a.pushFile(ctx, p, in.Roots, in.DataDir, claimCommit)
+			out, err = a.pushFile(ctx, p, &in, claimCommit)
 		}
 	case "wait":
 		var p fsdecl.WaitParams
@@ -368,7 +368,15 @@ func listPath(ctx context.Context, p fsdecl.ListParams, in *fsdecl.Internal) (re
 		// 只对即将返回的条目做映射。DirEntry.Info 会按路径重新 lstat，不能用。
 		entryBound, err := bindReadPath(filepath.Join(dir.resolved, entry.Name()), in)
 		if err != nil {
-			return fsdecl.ListResult{}, err
+			unbound, ok, listErr := listUnboundLink(ctx, dir.child(entry.Name()), in)
+			if listErr != nil {
+				return fsdecl.ListResult{}, listErr
+			}
+			if !ok {
+				return fsdecl.ListResult{}, err
+			}
+			matched = append(matched, unbound)
+			continue
 		}
 		entryInfo, infoErr := entryBound.lstat()
 		var version string
@@ -391,6 +399,34 @@ func listPath(ctx context.Context, p fsdecl.ListParams, in *fsdecl.Internal) (re
 		result.NextCursor = matched[len(matched)-1].Name
 	}
 	return result, nil
+}
+
+// listUnboundLink 把无法绑定的条目降级为「只列本体」：仅当条目自身是符号链接时降级，
+// 不解引用目标、不读目标元数据，因此根外或悬空的链接不会让整张目录列表失败。
+// 指向 DataDir 的链接仍按 DataDir 拒绝整表失败，保持该边界不放松。
+func listUnboundLink(ctx context.Context, entry *boundPath, in *fsdecl.Internal) (fsdecl.ListEntry, bool, error) {
+	info, err := entry.lstat()
+	if err != nil {
+		return fsdecl.ListEntry{}, false, err
+	}
+	if info.Mode()&os.ModeSymlink == 0 {
+		return fsdecl.ListEntry{}, false, nil
+	}
+	if in.DataDir != "" {
+		if target, resolveErr := filepath.EvalSymlinks(entry.resolved); resolveErr == nil {
+			if _, dataErr := resolveDataDir(target, in.DataDir, in.LeaseDir); dataErr != nil {
+				return fsdecl.ListEntry{}, false, nil
+			}
+		}
+	}
+	version, err := versionForPath(ctx, entry, info)
+	if err != nil {
+		return fsdecl.ListEntry{}, false, err
+	}
+	return fsdecl.ListEntry{
+		Name: filepath.Base(entry.resolved), Type: fileType(info.Mode()), Size: info.Size(),
+		Mtime: info.ModTime().Format(time.RFC3339Nano), ResolvedPath: entry.resolved, Version: version,
+	}, true, nil
 }
 
 func pullFile(ctx context.Context, p fsdecl.PullParams, in *fsdecl.Internal) (result fsdecl.PullResult, retErr error) {
@@ -490,7 +526,7 @@ func pullSourceChanged(before, after os.FileInfo, written int64) bool {
 	return written != before.Size() || after.Size() != before.Size() || !after.ModTime().Equal(before.ModTime())
 }
 
-func (a *Adapter) pushFile(ctx context.Context, p fsdecl.PushParams, roots []string, dataDir string, claimCommit func() error) (result fsdecl.PushResult, retErr error) {
+func (a *Adapter) pushFile(ctx context.Context, p fsdecl.PushParams, in *fsdecl.Internal, claimCommit func() error) (result fsdecl.PushResult, retErr error) {
 	if p.Source == "" || p.Path == "" {
 		return fsdecl.PushResult{}, proto.NewError(proto.BAD_REQUEST, "push requires source and path")
 	}
@@ -504,7 +540,7 @@ func (a *Adapter) pushFile(ctx context.Context, p fsdecl.PushParams, roots []str
 	if mode != "fail" && mode != "replace" {
 		return fsdecl.PushResult{}, proto.NewError(proto.BAD_REQUEST, "if_exists must be fail or replace")
 	}
-	target, err := bindPath(p.Path, roots)
+	target, err := bindPath(p.Path, in.Roots)
 	if err != nil {
 		return fsdecl.PushResult{}, err
 	}
@@ -513,7 +549,7 @@ func (a *Adapter) pushFile(ctx context.Context, p fsdecl.PushParams, roots []str
 			retErr = errors.Join(retErr, cerr)
 		}
 	}()
-	if err := guardDataDir(target, dataDir); err != nil {
+	if err := guardDataDir(target, in.DataDir); err != nil {
 		return fsdecl.PushResult{}, err
 	}
 	unlockTarget, err := a.lockTarget(ctx, target.resolved)
@@ -538,7 +574,7 @@ func (a *Adapter) pushFile(ctx context.Context, p fsdecl.PushParams, roots []str
 		return fsdecl.PushResult{}, proto.NewError(proto.BAD_REQUEST, "push source must be a regular file")
 	}
 	if mode == "fail" {
-		return stagePush(ctx, source, sourceInfo, target, false, claimCommit)
+		return stagePush(ctx, source, sourceInfo, target, false, in, claimCommit)
 	}
 	current, err := target.stat()
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -559,7 +595,7 @@ func (a *Adapter) pushFile(ctx context.Context, p fsdecl.PushParams, roots []str
 	} else if p.ExpectedVersion != "" {
 		return fsdecl.PushResult{}, proto.NewError(proto.CONFLICT, "push expected_version supplied for a missing target")
 	}
-	return stagePush(ctx, source, sourceInfo, target, true, func() error {
+	return stagePush(ctx, source, sourceInfo, target, true, in, func() error {
 		currentNow, statErr := target.stat()
 		if statErr == nil {
 			if !currentNow.Mode().IsRegular() {
@@ -582,7 +618,7 @@ func (a *Adapter) pushFile(ctx context.Context, p fsdecl.PushParams, roots []str
 }
 
 // Both push modes stage, sync, and verify before claiming the publication slot.
-func stagePush(ctx context.Context, source *os.File, sourceInfo os.FileInfo, target *boundPath, replace bool, claimCommit func() error) (result fsdecl.PushResult, retErr error) {
+func stagePush(ctx context.Context, source *os.File, sourceInfo os.FileInfo, target *boundPath, replace bool, in *fsdecl.Internal, claimCommit func() error) (result fsdecl.PushResult, retErr error) {
 	tmpName, err := target.tempIOName()
 	if err != nil {
 		return fsdecl.PushResult{}, err
@@ -591,12 +627,18 @@ func stagePush(ctx context.Context, source *os.File, sourceInfo os.FileInfo, tar
 	if err != nil {
 		return fsdecl.PushResult{}, err
 	}
-	tmpClosed, renamed := false, false
+	tmpClosed, renamed, published := false, false, false
 	defer func() {
-		if !renamed {
-			if err := target.remove(tmpName); err != nil && !errors.Is(err, os.ErrNotExist) {
+		if renamed {
+			return
+		}
+		if err := target.remove(tmpName); err != nil && !errors.Is(err, os.ErrNotExist) {
+			if !published {
 				retErr = errors.Join(retErr, err)
+				return
 			}
+			// 目标已经发布：清理临时名失败只留诊断，不能把成功结果改写成失败。
+			proto.Log(in.DispatchID, in.LeaseID, "", "fs push published but temporary name cleanup failed: "+err.Error())
 		}
 	}()
 	defer func() {
@@ -651,6 +693,8 @@ func stagePush(ctx context.Context, source *os.File, sourceInfo os.FileInfo, tar
 	} else if err := publishExclusive(target, tmpName); err != nil {
 		return fsdecl.PushResult{}, err
 	}
+	published = true
+	firePushPublishedGate()
 	sum := hex.EncodeToString(copyHash.Sum(nil))
 	return fsdecl.PushResult{Path: target.resolved, Size: written, SHA256: sum, Version: "sha256:" + sum}, nil
 }

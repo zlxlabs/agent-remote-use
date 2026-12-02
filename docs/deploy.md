@@ -1009,6 +1009,29 @@ explicitly. When you need the file loop, run `aru file put --help` first, use th
 per the call result after uploading, and finish the download before releasing; never
 substitute WebBridge's `fileCount` for a byte or SHA-256 check.
 
+## fs companion resource
+
+`fs` (`stat`, `list`, `pull`, `push`, `wait`) reads and writes absolute paths on the
+node. Every path must resolve inside the node's configured fs roots and outside the
+node's DataDir (`$DATA`); only the current lease's own output directory is exempt.
+
+`fs push` publishes atomically: it writes a hidden staging file
+`.aru-fs-push-<32 hex>` next to the target, syncs it, re-reads it for a SHA-256 check,
+then claims the target name with `link` (default, `if_exists=fail`, never replaces) or
+`rename` (`if_exists=replace`, after re-checking `expected_version`). The target
+directory therefore must support hard links on the same volume: NTFS, APFS, ext4, XFS
+and btrfs do; FAT32/exFAT do not, and a default push into such a volume fails with
+`INTERNAL` plus the filesystem reason instead of falling back to a non-atomic copy.
+Once the target name is published, a failure to remove the staging name is logged as a
+diagnostic only and does not turn the call into `FAILED`, because the bytes are already
+in place.
+
+`fs wait` ignores leftover `.aru-fs-push-*` staging names, so a push killed by SIGKILL
+cannot be reported as a newly arrived file; do not use that prefix for user files.
+`fs list` reports a symlink entry that dangles or points outside the roots as the link
+itself (`type=symlink`) instead of failing the whole listing, and never dereferences
+it; `stat`, `pull` and `wait` still reject such paths.
+
 ## Upgrades
 
 Gateway, nodes, and clients use the same Release and upgrade as a group; version
