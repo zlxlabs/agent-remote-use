@@ -305,6 +305,8 @@ func (g *Gateway) reconcileOnHello(tx *sql.Tx, device, bootID string) (leases []
 }
 
 // resumePendingReclaims 供节点 hello 和设备恢复 online 共用。
+// 遍历待回收租约时单条失败记日志并继续（#449 A8）：首错中断会让
+// 后面的待回收租约全部失去本轮派发机会。
 func (g *Gateway) resumePendingReclaims(device string) {
 	pending, err := g.pendingReclaimLeases()
 	if err != nil {
@@ -315,8 +317,27 @@ func (g *Gateway) resumePendingReclaims(device string) {
 		if l.Device == device {
 			if err := g.startReclaim(device, l.ID); err != nil {
 				proto.Log("-", l.ID, device, "resume pending dispatch: "+err.Error())
-				return
+				continue
 			}
+		}
+	}
+}
+
+// reconcilePendingReclaims 从数据库对账推进全部已提交的待回收意图：
+// 查出资源仍占用的待回收租约，逐台设备补发回收（#449 A8）。startReclaim
+// 幂等：在飞租约直接跳过；资源已到终态（隔离）不重复派发；设备离线
+// （无会话）返回 nil 自然跳过，等 hello 或设备恢复推进。单条失败记日志
+// 继续，不因首错中断整批。由周期清扫每拍调用，与事件驱动的
+// resumePendingReclaims 共同保证「落库即必有派发路径」。
+func (g *Gateway) reconcilePendingReclaims() {
+	pending, err := g.pendingReclaimLeases()
+	if err != nil {
+		proto.Log("-", "-", "-", "reconcile pending load: "+err.Error())
+		return
+	}
+	for _, l := range pending {
+		if err := g.startReclaim(l.Device, l.ID); err != nil {
+			proto.Log("-", l.ID, l.Device, "reconcile pending dispatch: "+err.Error())
 		}
 	}
 }
