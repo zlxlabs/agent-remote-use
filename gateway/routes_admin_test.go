@@ -56,3 +56,25 @@ func TestTokenCreateKindRules(t *testing.T) {
 		t.Fatalf("kind=%s", out.Kind)
 	}
 }
+
+func TestTokenCreateRejectsEmptyOrLocalAgentUser(t *testing.T) {
+	h := startGateway(t)
+	for _, user := range []string{"", "   ", "\t\n", "local", "LOCAL", " Local "} {
+		raw := h.do(t, h.admin, "POST", "/v1/admin/tokens", map[string]string{
+			"kind": proto.KindAgent, "user": user, "resources": "mac1:echo",
+		}, http.StatusBadRequest)
+		if code := errCode(t, raw); code != proto.BAD_REQUEST {
+			t.Fatalf("agent token create user=%q want BAD_REQUEST got %s (%s)", user, code, raw)
+		}
+	}
+	// admin 令牌不要求 user（现有行为不变）。
+	raw := h.do(t, h.admin, "POST", "/v1/admin/tokens", map[string]string{
+		"kind": proto.KindAdmin,
+	}, http.StatusOK)
+	var out struct {
+		Kind string `json:"kind"`
+	}
+	if err := json.Unmarshal(raw, &out); err != nil || out.Kind != proto.KindAdmin {
+		t.Fatalf("admin create without user=%s err=%v", raw, err)
+	}
+}
