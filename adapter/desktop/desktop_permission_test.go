@@ -68,3 +68,26 @@ func TestHealthSurfaceReadFailureClassification(t *testing.T) {
 		})
 	}
 }
+
+// 成功响应的 stdout 里有用户数据：窗口标题含 PERM_DENIED 只是标题，不是权限
+// 缺失。探活只读结构化错误码（#449 C5）。改坏 healthProbeFailure 让它重新对
+// 整段 stdout 做子串扫描会红。假上游回放真实录制 testdata/list_windows.json，
+// 只把窗口标题换成 PERM_DENIED。
+func TestHealthIgnoresPermDeniedInWindowTitles(t *testing.T) {
+	recording, err := os.ReadFile("testdata/list_windows.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload := bytes.ReplaceAll(recording, []byte(`"title":""`), []byte(`"title":"PERM_DENIED"`))
+	if bytes.Equal(payload, recording) {
+		t.Fatal("recording has no empty title to replace")
+	}
+	bin := filepath.Join(t.TempDir(), "agent-desktop")
+	script := "#!/bin/sh\ncat <<'ARU_REPLAY_EOF'\n" + string(payload) + "\nARU_REPLAY_EOF\n"
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := New(Config{Bin: bin, SessionInteractive: func() (bool, error) { return true, nil }}).Health(); err != nil {
+		t.Fatalf("health probe of a window titled PERM_DENIED: %v", err)
+	}
+}
