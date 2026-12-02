@@ -1,6 +1,7 @@
 package client
 
 import (
+	"context"
 	"encoding/json"
 	"time"
 
@@ -39,8 +40,8 @@ func init() {
 				}
 				callID = id
 			}
+			// call_id 由 submitCall 统一写入 body；响应丢失时错误保留它。
 			body := map[string]any{
-				"call_id":  callID,
 				"lease_id": args["lease"],
 				"resource": args["resource"],
 				"tool":     args["tool"],
@@ -51,7 +52,7 @@ func init() {
 			if cerr != nil {
 				return cerr
 			}
-			if err := c.Do("POST", "/v1/calls", body, &out); err != nil {
+			if err := submitCall(context.Background(), c, callID, body, &out); err != nil {
 				return err
 			}
 			return printJSON(env, out)
