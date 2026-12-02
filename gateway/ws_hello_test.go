@@ -2,9 +2,11 @@ package gateway
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -455,5 +457,57 @@ func requireHelloInternalClose(t *testing.T, h *harness, token string, hello pro
 	(&fakeNodeConn{conn: conn}).send(t, hello)
 	if _, _, err := conn.Read(ctx); websocket.CloseStatus(err) != websocket.StatusInternalError {
 		t.Fatalf("hello got %v, want 1011", err)
+	}
+}
+
+// 网关重启（内存 readiness.boot 清空、SQLite 保留）后，节点以相同 boot_id 重连：
+// 既有 boot_readiness 故障行必须保留并在 hello_ok 里重新提示，未释放租约不得被
+// 标待回收。同启动代的唯一真源是 devices.boot_id 持久化旧值，不是易失内存。
+func TestGatewayRestartSameBootHelloKeepsBootReadiness(t *testing.T) {
+	dir := t.TempDir()
+	admin, err := Init(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := startGatewayAt(t, dir)
+	h.admin = admin
+	token := h.addDevice(t, "mac1")
+	agent := h.createAgent(t, "mac1:echo")
+	// 未释放且未过期的租约：同代重连不得被重启恢复或 hello 对账标待回收。
+	if _, err := h.g.db.Exec(`INSERT INTO leases(id, device, holder_token_id, ttl_seconds, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?)`,
+		"lse_same_boot", "mac1", agent, 3600, time.Now().Unix()-60, time.Now().Add(time.Hour).Unix()); err != nil {
+		t.Fatal(err)
+	}
+	const boot = "boot_same_gen"
+	dialReadinessBoot(t, h, token, proto.WSMessage{
+		Type: "hello", ProtocolVersion: proto.ProtocolVersion, Device: "mac1", BootID: boot,
+		InflightDispatchIDs: []string{}, ResourceAdapters: map[string]string{"echo": "echo"},
+		ResourceReadiness: []proto.ResourceReadiness{{Resource: "echo", Ready: false, Reason: "probe failed", Seq: 1}},
+	})
+	if _, reason, detail := readResourceRow(t, h, "mac1", "echo"); reason != "probe failed" || detail != bootReadinessDetail {
+		t.Fatalf("before restart reason=%q detail=%q; want boot_readiness fault row", reason, detail)
+	}
+	closeGateway(t, h)
+
+	// 重启后同代重连：节点未重启，不发新的 readiness 条目。
+	h = startGatewayAt(t, dir)
+	h.admin = admin
+	_, reply := dialReadinessBoot(t, h, token, proto.WSMessage{
+		Type: "hello", ProtocolVersion: proto.ProtocolVersion, Device: "mac1", BootID: boot,
+		InflightDispatchIDs: []string{}, ResourceAdapters: map[string]string{"echo": "echo"},
+	})
+	state, reason, _ := readResourceRow(t, h, "mac1", "echo")
+	if state != lease.StateToolUnavail || reason != "probe failed" {
+		t.Fatalf("after restart same-boot hello state=%q reason=%q; want fault row preserved", state, reason)
+	}
+	if !slices.ContainsFunc(reply.ResourceReadiness, func(it proto.ResourceReadiness) bool { return it.Resource == "echo" }) {
+		t.Fatalf("hello_ok readiness=%+v; want echo re-hinted after restart", reply.ResourceReadiness)
+	}
+	var pending sql.NullInt64
+	if err := h.g.db.QueryRow(`SELECT reclaim_pending_at FROM leases WHERE id = 'lse_same_boot'`).Scan(&pending); err != nil {
+		t.Fatal(err)
+	}
+	if pending.Valid {
+		t.Fatalf("same-boot hello marked lease reclaim-pending at %d; must not", pending.Int64)
 	}
 }
