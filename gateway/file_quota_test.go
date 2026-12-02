@@ -2,8 +2,10 @@ package gateway
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -183,7 +185,7 @@ func TestCleanupOrphanFilesAndPreservesInFlightFiles(t *testing.T) {
 	}
 	flightID := "f_reserved_test"
 	h.g.mu.Lock()
-	if err := h.g.reserveFileLocked(flightID, 5); err != nil {
+	if _, err := h.g.reserveFileLocked(flightID, 5); err != nil {
 		h.g.mu.Unlock()
 		t.Fatal(err)
 	}
@@ -232,5 +234,102 @@ func TestOpenCleansOrphanFilesAtStartup(t *testing.T) {
 	defer g.Close()
 	if _, err := os.Stat(orphan); !os.IsNotExist(err) {
 		t.Fatalf("startup left orphan file: %v", err)
+	}
+}
+
+type quotaTrackingReader struct {
+	remaining int
+	readBytes int
+}
+
+func (r *quotaTrackingReader) Read(p []byte) (int, error) {
+	if r.remaining <= 0 {
+		return 0, io.EOF
+	}
+	n := len(p)
+	if n > r.remaining {
+		n = r.remaining
+	}
+	for i := 0; i < n; i++ {
+		p[i] = 'x'
+	}
+	r.remaining -= n
+	r.readBytes += n
+	return n, nil
+}
+
+func TestFileQuotaRejectsInt64Overflow(t *testing.T) {
+	h := fileFixture(t)
+	h.g.storageLimit = 64
+
+	// 1) HTTP 入口传 Content-Length = math.MaxInt64（含已有磁盘占用与在途预留叠加）：
+	// 在 reserve 阶段立即返回 507 STORAGE_FULL，绝不回绕通过，且不读取请求体。
+	putFileOK(t, h.harness, h.agent, h.lease, "seed.bin", []byte("0123456789"))
+	h.g.mu.Lock()
+	if _, err := h.g.reserveFileLocked("f_other_flight", 5); err != nil {
+		h.g.mu.Unlock()
+		t.Fatal(err)
+	}
+	h.g.mu.Unlock()
+
+	overflowBody := &quotaCountReader{data: bytes.NewReader([]byte("overflow"))}
+	req := quotaUploadRequest(t, h.lease, "maxint.bin", overflowBody, math.MaxInt64)
+	req.Header.Set("Authorization", "Bearer "+h.agent)
+	resp := httptest.NewRecorder()
+	h.g.Handler().ServeHTTP(resp, req)
+	if resp.Code != http.StatusInsufficientStorage || !strings.Contains(resp.Body.String(), proto.STORAGE_FULL) {
+		t.Fatalf("MaxInt64 upload status=%d body=%s, want 507 STORAGE_FULL", resp.Code, resp.Body.String())
+	}
+	if overflowBody.reads != 0 {
+		t.Fatalf("MaxInt64 upload read body %d times past reserve", overflowBody.reads)
+	}
+
+	// 2) 直接检查 reserveFileLocked / checkReservedFileSizeLocked 边界：
+	// size < 0、used > limit、超大预留叠加、actual = math.MaxInt64 均不得溢出通过。
+	h.g.mu.Lock()
+	if _, err := h.g.reserveFileLocked("f_neg", -1); !proto.Is(err, proto.BAD_REQUEST) {
+		h.g.mu.Unlock()
+		t.Fatalf("negative size want BAD_REQUEST, got %v", err)
+	}
+	h.g.reservedBytes = math.MaxInt64 - 2
+	if _, err := h.g.reserveFileLocked("f_res_overflow", 10); !proto.Is(err, proto.STORAGE_FULL) {
+		h.g.mu.Unlock()
+		t.Fatalf("reservedBytes overflow want STORAGE_FULL, got %v", err)
+	}
+	h.g.releaseFileReservationLocked("f_other_flight")
+	h.g.reservedBytes = 0
+	if _, err := h.g.reserveFileLocked("f_recheck", 4); err != nil {
+		h.g.mu.Unlock()
+		t.Fatal(err)
+	}
+	if err := h.g.checkReservedFileSizeLocked("f_recheck", math.MaxInt64); !proto.Is(err, proto.STORAGE_FULL) {
+		h.g.mu.Unlock()
+		t.Fatalf("checkReservedFileSizeLocked MaxInt64 want STORAGE_FULL, got %v", err)
+	}
+	h.g.releaseFileReservationLocked("f_recheck")
+	h.g.mu.Unlock()
+
+	// 3) 声明小 Content-Length 但实际正文超过剩余配额：必须在 limit+1 处截断拒收，
+	// 既不写满磁盘也不把剩余流耗尽，且不留磁盘文件或数据库行。
+	h.g.storageLimit = 20 // seed.bin 已占 10 字节，剩余配额 10 字节
+	stream := &quotaTrackingReader{remaining: 4096}
+	spoofed := quotaUploadRequest(t, h.lease, "spoofed.bin", stream, 2)
+	spoofed.Header.Set("Authorization", "Bearer "+h.agent)
+	spoofResp := httptest.NewRecorder()
+	h.g.Handler().ServeHTTP(spoofResp, spoofed)
+	var failure proto.Error
+	if err := json.Unmarshal(spoofResp.Body.Bytes(), &failure); spoofResp.Code != http.StatusInsufficientStorage || err != nil || failure.Code != proto.STORAGE_FULL {
+		t.Fatalf("spoofed oversized body status=%d body=%s decode=%v, want 507 STORAGE_FULL", spoofResp.Code, spoofResp.Body.String(), err)
+	}
+	if stream.readBytes > 11 {
+		t.Fatalf("upload body was not truncated at limit+1 (11): read %d bytes", stream.readBytes)
+	}
+	used, err := h.g.storageUsed()
+	if err != nil || used != 10 {
+		t.Fatalf("storageUsed=%d err=%v, want only seed.bin (10 bytes)", used, err)
+	}
+	var rows int
+	if err := h.g.db.QueryRow(`SELECT COUNT(1) FROM files`).Scan(&rows); err != nil || rows != 1 {
+		t.Fatalf("files count=%d err=%v, want 1", rows, err)
 	}
 }
