@@ -3,6 +3,7 @@ package gateway
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -263,5 +264,111 @@ func TestExpiredLeaseRenewLEASE_EXPIRED(t *testing.T) {
 	raw := h.do(t, a, "POST", "/v1/leases/renew", map[string]any{"lease_id": lid}, http.StatusConflict)
 	if code := errCode(t, raw); code != proto.LEASE_EXPIRED {
 		t.Fatalf("expired renew want LEASE_EXPIRED got %s (%s)", code, raw)
+	}
+}
+
+// extend 重加本租约已回收完成的资源（#449 A2）：重激活已释放行而非撞主键，
+// 响应 resources 无重复，行上失败终态字段一并清空。
+func TestExtendReactivatesReclaimedResource(t *testing.T) {
+	h := startGateway(t)
+	node := dialFakeNode(t, h, "mac1", h.addDevice(t, "mac1"), map[string]string{"echo": "echo", lease.ResourceFS: "fs"})
+	a := h.createAgent(t, "mac1:echo", "mac1:"+lease.ResourceFS)
+	handle := leaseIDFrom(t, acquireBody(t, h, a, map[string]any{
+		"device": "mac1", "resources": []string{"echo", lease.ResourceFS},
+	}, http.StatusOK))
+	id := leaseRawID(handle)
+	node.readFrame(t, "original grant")
+
+	// 部分归还 fs 并回收完成。
+	h.do(t, a, http.MethodPost, "/v1/leases/release", map[string]string{"lease_id": handle, "resource": lease.ResourceFS}, http.StatusOK)
+	node.readFrame(t, "partial release update")
+	order := node.readFrame(t, "partial reclaim")
+	if order.Type != proto.WSReclaim || !slices.Equal(order.Resources, []string{lease.ResourceFS}) {
+		t.Fatalf("partial reclaim=%+v", order)
+	}
+	node.send(t, proto.WSMessage{Type: proto.WSReclaimResult, Device: "mac1", LeaseID: id,
+		Op: order.Reason, Status: proto.ReclaimOK, ReclaimID: order.ReclaimID, Resources: order.Resources})
+	waitFor(t, "fs occupancy released", func() bool {
+		var released bool
+		return h.g.db.QueryRow(`SELECT released_at IS NOT NULL FROM lease_resources
+			WHERE lease_id = ? AND resource = ?`, id, lease.ResourceFS).Scan(&released) == nil && released
+	})
+
+	// extend 重加 fs：200 且 resources 无重复，库里恰好一行、已重持且干净。
+	ext := h.do(t, a, http.MethodPost, "/v1/leases/extend", map[string]any{
+		"lease_id": handle, "add_resources": []string{lease.ResourceFS},
+	}, http.StatusOK)
+	got := resourcesFrom(t, ext)
+	slices.Sort(got)
+	if !slices.Equal(got, []string{"echo", lease.ResourceFS}) {
+		t.Fatalf("extend resources=%v, want [echo fs] without duplicates", got)
+	}
+	var rows int
+	if err := h.g.db.QueryRow(`SELECT COUNT(*) FROM lease_resources WHERE lease_id = ? AND resource = ?`,
+		id, lease.ResourceFS).Scan(&rows); err != nil || rows != 1 {
+		t.Fatalf("fs rows=%d err=%v, want exactly one reactivated row", rows, err)
+	}
+	var holderReleased, released bool
+	var failed sql.NullInt64
+	if err := h.g.db.QueryRow(`SELECT holder_released_at IS NULL, released_at IS NULL, reclaim_failed_at
+		FROM lease_resources WHERE lease_id = ? AND resource = ?`, id, lease.ResourceFS).Scan(&holderReleased, &released, &failed); err != nil {
+		t.Fatal(err)
+	}
+	if !holderReleased || !released || failed.Valid {
+		t.Fatalf("reactivated row must be re-held and clean: holder_released=%v released=%v failed=%v", holderReleased, released, failed)
+	}
+}
+
+// extend 重加已被他租约占用的独占资源：BUSY 且申请原子回滚（#449 A2）。
+// 租约靠仍持有的 fs 保持存活：整租已释放的租约走 LEASE_EXPIRED，到不了
+// 资源互斥检查。
+func TestExtendBusyWhenResourceOccupiedByOtherLease(t *testing.T) {
+	h := startGateway(t)
+	node := dialFakeNode(t, h, "mac1", h.addDevice(t, "mac1"), map[string]string{"echo": "echo", lease.ResourceFS: "fs"})
+	a := h.createAgent(t, "mac1:echo", "mac1:"+lease.ResourceFS)
+	b := h.createAgent(t, "mac1:echo")
+	handle := leaseIDFrom(t, acquireBody(t, h, a, map[string]any{
+		"device": "mac1", "resources": []string{"echo", lease.ResourceFS},
+	}, http.StatusOK))
+	id := leaseRawID(handle)
+	node.readFrame(t, "a grant")
+
+	// 部分归还 echo 并回收完成，租约靠 fs 保持存活。
+	h.do(t, a, http.MethodPost, "/v1/leases/release", map[string]string{"lease_id": handle, "resource": "echo"}, http.StatusOK)
+	node.readFrame(t, "a partial release update")
+	order := node.readFrame(t, "a partial reclaim")
+	if order.Type != proto.WSReclaim || !slices.Equal(order.Resources, []string{"echo"}) || order.ReclaimID == "" {
+		t.Fatalf("partial reclaim=%+v", order)
+	}
+	node.send(t, proto.WSMessage{Type: proto.WSReclaimResult, Device: "mac1", LeaseID: id,
+		Op: order.Reason, Status: proto.ReclaimOK, ReclaimID: order.ReclaimID, Resources: order.Resources})
+	waitFor(t, "a echo occupancy released", func() bool {
+		var released bool
+		return h.g.db.QueryRow(`SELECT released_at IS NOT NULL FROM lease_resources
+			WHERE lease_id = ? AND resource = 'echo'`, id).Scan(&released) == nil && released
+	})
+
+	// 他租约占用 echo 后，a 的 extend 必须 BUSY。
+	leaseIDFrom(t, acquireBody(t, h, b, map[string]any{"device": "mac1", "resource": "echo"}, http.StatusOK))
+	node.readFrame(t, "b grant")
+	var expiry int64
+	if err := h.g.db.QueryRow(`SELECT expires_at FROM leases WHERE id = ?`, id).Scan(&expiry); err != nil {
+		t.Fatal(err)
+	}
+	raw := h.do(t, a, http.MethodPost, "/v1/leases/extend", map[string]any{
+		"lease_id": handle, "add_resources": []string{"echo"}, "ttl_seconds": 30,
+	}, http.StatusConflict)
+	if code := errCode(t, raw); code != proto.BUSY {
+		t.Fatalf("extend occupied resource want BUSY got %s (%s)", code, raw)
+	}
+	var rows int
+	var released bool
+	if err := h.g.db.QueryRow(`SELECT COUNT(*), released_at IS NOT NULL FROM lease_resources
+		WHERE lease_id = ? AND resource = 'echo'`, id).Scan(&rows, &released); err != nil || rows != 1 || !released {
+		t.Fatalf("busy extend must leave the released row intact: rows=%d released=%v err=%v", rows, released, err)
+	}
+	var after int64
+	if err := h.g.db.QueryRow(`SELECT expires_at FROM leases WHERE id = ?`, id).Scan(&after); err != nil || after != expiry {
+		t.Fatalf("busy extend must not change expiry: before=%d after=%d err=%v", expiry, after, err)
 	}
 }
