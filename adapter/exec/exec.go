@@ -418,6 +418,12 @@ func (a *Adapter) run(parent context.Context, p *execdecl.Internal, timeout time
 		a.endLeaseRun(p.LeaseID)
 		return nil, errors.Join(err, killErr)
 	}
+	// Linux 用 pidfd 自己回收 leader（observeExit 的 waitid + settle 的 Wait4），
+	// 从不调 cmd.Wait；os.Process 在 Start 时拿到的 pidfd 只有 Wait/Release 会关，
+	// 不在每条返回路径释放就是每次调用漏一个 fd（#449 C6）。
+	if _, keepsLeader := starter.(groupKeeper); keepsLeader {
+		defer func() { _ = cmd.Process.Release() }()
+	}
 	publishErr := publishLeaseProc(procPath, starter)
 	// 在身份发布后登记。认领已开始或发布失败，宁可终止本调用也不交付结果。
 	retained := starter.retainForLease()
@@ -429,9 +435,6 @@ func (a *Adapter) run(parent context.Context, p *execdecl.Internal, timeout time
 		cleanupCtx, stop := context.WithTimeout(context.Background(), processExitTimeout)
 		cleanupErr := starter.cleanup(cleanupCtx)
 		stop()
-		if cleanupErr == nil {
-			_ = cmd.Wait()
-		}
 		a.mu.Lock()
 		if cleanupErr != nil {
 			rec.err = errors.Join(rec.err, cleanupErr)
@@ -439,8 +442,8 @@ func (a *Adapter) run(parent context.Context, p *execdecl.Internal, timeout time
 		}
 		a.mu.Unlock()
 		if cleanupErr == nil {
-			// 组已证明为空：记录不得指向已释放的 leader。
-			cleanupErr = removeLeaseProc(procPath)
+			// 组已证明为空：记录不得指向已释放的 leader，句柄也必须随记录关闭。
+			cleanupErr = abortStartedCall(procPath, starter, cmd.Wait)
 		}
 		a.endLeaseRun(p.LeaseID)
 		if publishErr != nil {
