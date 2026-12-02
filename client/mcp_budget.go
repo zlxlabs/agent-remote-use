@@ -77,7 +77,6 @@ func deviceCallMCPUntil(env *Env, args map[string]string, deadline time.Time, in
 		callID = id
 	}
 	body := map[string]any{
-		"call_id":  callID,
 		"lease_id": args["lease"],
 		"resource": args["resource"],
 		"tool":     args["tool"],
@@ -88,12 +87,12 @@ func deviceCallMCPUntil(env *Env, args map[string]string, deadline time.Time, in
 	ctx, cancel := context.WithDeadline(context.Background(), deadline)
 	defer cancel()
 	var out map[string]any
-	if err := c.DoContext(ctx, "POST", "/v1/calls", body, &out); err != nil {
-		var pe *proto.Error
-		if errors.As(err, &pe) {
-			return mcpToolError(err), nil
+	if err := submitCall(ctx, c, callID, body, &out); err != nil {
+		var uce *UncertainCallError
+		if errors.As(err, &uce) {
+			return mcpCallResultUnknown(callID), nil
 		}
-		return mcpCallResultUnknown(callID), nil
+		return mcpToolError(err), nil
 	}
 	status, _ := out["status"].(string)
 	ticker := time.NewTicker(interval)

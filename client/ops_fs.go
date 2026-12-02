@@ -63,8 +63,9 @@ func fsCallSync(env *Env, leaseHandle, tool string, params map[string]any) (json
 	if err != nil {
 		return nil, err
 	}
+	// call_id 由 submitCall 统一写入 body；响应丢失时错误保留它。
 	body := map[string]any{
-		"call_id": callID, "lease_id": leaseHandle,
+		"lease_id": leaseHandle,
 		"resource": fsdecl.Resource, "tool": tool, "params": params,
 	}
 	var out fsCallResponse
@@ -72,7 +73,7 @@ func fsCallSync(env *Env, leaseHandle, tool string, params map[string]any) (json
 	if cerr != nil {
 		return nil, cerr
 	}
-	if err := c.Do("POST", "/v1/calls", body, &out); err != nil {
+	if err := submitCall(context.Background(), c, callID, body, &out); err != nil {
 		return nil, err
 	}
 	if out.Status != proto.CallSucceeded {
@@ -268,7 +269,7 @@ func fsCallUntil(env *Env, leaseHandle, tool string, params map[string]any, dead
 		return fsCallResponse{}, err
 	}
 	body := map[string]any{
-		"call_id": callID, "lease_id": leaseHandle,
+		"lease_id": leaseHandle,
 		"resource": fsdecl.Resource, "tool": tool, "params": params,
 		"wait": false,
 	}
@@ -276,12 +277,12 @@ func fsCallUntil(env *Env, leaseHandle, tool string, params map[string]any, dead
 	ctx, cancel := context.WithDeadline(context.Background(), deadline)
 	defer cancel()
 	var out fsCallResponse
-	if err := c.DoContext(ctx, "POST", "/v1/calls", body, &out); err != nil {
-		var pe *proto.Error
-		if errors.As(err, &pe) {
-			return fsCallResponse{}, err
+	if err := submitCall(ctx, c, callID, body, &out); err != nil {
+		var uce *UncertainCallError
+		if errors.As(err, &uce) {
+			return fsCallResponse{CallID: callID, Status: proto.RESULT_UNKNOWN}, nil
 		}
-		return fsCallResponse{CallID: callID, Status: proto.RESULT_UNKNOWN}, nil
+		return fsCallResponse{}, err
 	}
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
