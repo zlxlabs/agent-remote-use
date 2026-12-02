@@ -126,6 +126,11 @@ func (g *Gateway) sweepExpiredNow() {
 			proto.Log("-", l.ID, l.Device, "lease expired, pending reclaim")
 		}
 	}
+	// 每拍从数据库对账推进已提交的待回收意图（#449 A8）：release/清扫
+	// 只写 reclaim_pending_at 而派发失败（写帧失败、循环中断）的租约，
+	// 不能等下一次 hello 才补发。startReclaim 幂等（在飞键）且对已终态
+	// （隔离）资源不重复派发；设备离线的租约 sess==nil 自然跳过。
+	g.reconcilePendingReclaims()
 	g.retentionSweep(now)
 }
 
