@@ -72,7 +72,7 @@ type Node struct {
 	// opsMu 实现设计要求：节点启动上游与进入回收用同一把锁互斥。
 	opsMu             sync.Mutex
 	inflight          map[string]*inflightCall
-	reclaiming        map[string]bool
+	reclaiming        map[string]*reclaimScope             // 回收窗口的准入封锁范围，受 opsMu 保护
 	pendingCalls      map[string]pendingCall               // 收帧到在途登记之间，受 opsMu 保护
 	reclaimActive     map[string]*reclaimRound             // 本轮回收或清理持有的资源，受 opsMu 保护
 	reclaimStragglers map[string]map[<-chan error]struct{} // 超时且尚未排空，受 opsMu 保护
@@ -143,7 +143,7 @@ func New(cfg Config) (*Node, error) {
 		leases:             make(map[string]*leaseEntry),
 		inv:                make(map[string]Invoker),
 		inflight:           make(map[string]*inflightCall),
-		reclaiming:         make(map[string]bool),
+		reclaiming:         make(map[string]*reclaimScope),
 		reclaimActive:      make(map[string]*reclaimRound),
 		pendingCalls:       make(map[string]pendingCall),
 		receivedCalls:      make(map[string]struct{}),
