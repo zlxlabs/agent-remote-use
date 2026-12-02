@@ -300,8 +300,7 @@ func (a *Adapter) startWorker(s *leaseSession, monitor bool) (*lcuWorker, error)
 		}
 	}
 	if err != nil {
-		_ = w.stdin.Close()
-		<-w.wait
+		_ = w.close()
 		return nil, fmt.Errorf("LCU MCP startup handshake: %w", err)
 	}
 	if init.Instructions == "" { // Empty instructions can be a valid upstream response; retained exactly.

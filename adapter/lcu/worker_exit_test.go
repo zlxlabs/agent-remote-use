@@ -2,8 +2,11 @@ package lcu
 
 import (
 	"context"
+	"errors"
 	"io"
+	"os"
 	"os/exec"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -70,4 +73,36 @@ func (s observedWorkerStdin) Close() error {
 	err := s.WriteCloser.Close()
 	close(s.closed)
 	return err
+}
+
+// 上游忽略 stdin 关闭时 close 必须有界：节点回收与管理员 clear 都等这条路径，
+// 无限阻塞就是把两者一起锁死到重启节点（#449 C2）。改坏 close 的有界等待
+// （例如改回裸 <-w.wait）会红：close 不再返回。
+func TestCloseKillsWorkerThatIgnoresStdinClose(t *testing.T) {
+	cmd := exec.Command("sh", "-c", "while read -r line; do :; done; sleep 60")
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	w := &lcuWorker{cmd: cmd, stdin: stdin, wait: make(chan struct{})}
+	go func() { w.publishExit(cmd.Wait()) }()
+
+	closed := make(chan error, 1)
+	go func() { closed <- w.close() }()
+	select {
+	case err := <-closed:
+		if err != nil {
+			t.Fatalf("close of a worker that ignores stdin EOF: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		_ = cmd.Process.Kill()
+		t.Fatal("close blocked on a worker that ignores stdin EOF")
+	}
+	// 进程必须真的不在了：SIGKILL 之后 Signal(0) 报 ErrProcessDone。
+	if err := cmd.Process.Signal(syscall.Signal(0)); !errors.Is(err, os.ErrProcessDone) {
+		t.Fatalf("worker still running after close: %v", err)
+	}
 }
