@@ -417,7 +417,8 @@ func TestRenewExpiryAndCallRenewal(t *testing.T) {
 		t.Fatalf("db expires=%d response=%d", dbExpires, out.ExpiresAt)
 	}
 
-	// 到期后续期与调用都返回 LEASE_EXPIRED，且租约被标记待回收。
+	// 到期后续期与调用都返回 LEASE_EXPIRED；renew 只拒绝不落半套状态，
+	// 转态与派发统一归清扫（#449 A3）。
 	if _, err := h.g.db.Exec(`UPDATE leases SET expires_at = ? WHERE id = ?`, h.g.clock.Now().Unix()-10, leaseRawID(l)); err != nil {
 		t.Fatal(err)
 	}
@@ -425,13 +426,21 @@ func TestRenewExpiryAndCallRenewal(t *testing.T) {
 	if code := errCode(t, raw); code != proto.LEASE_EXPIRED {
 		t.Fatalf("expired renew want LEASE_EXPIRED got %s (%s)", code, raw)
 	}
+	var unmarked int
+	if err := h.g.db.QueryRow(`SELECT reclaim_pending_at IS NULL FROM leases WHERE id = ?`, leaseRawID(l)).Scan(&unmarked); err != nil {
+		t.Fatal(err)
+	}
+	if unmarked != 1 {
+		t.Fatal("expired renew must not write reclaim_pending_at; sweeping owns the transition")
+	}
+	h.g.sweepExpiredNow()
 	var pending int64
 	var reason string
 	if err := h.g.db.QueryRow(`SELECT reclaim_pending_at, reclaim_reason FROM leases WHERE id = ?`, leaseRawID(l)).Scan(&pending, &reason); err != nil {
 		t.Fatal(err)
 	}
 	if pending == 0 || reason != lease.ReclaimExpired {
-		t.Fatalf("expired lease not marked pending: pending=%d reason=%q", pending, reason)
+		t.Fatalf("sweep did not mark expired lease pending: pending=%d reason=%q", pending, reason)
 	}
 	raw = h.do(t, a, "POST", "/v1/calls", map[string]any{
 		"call_id": "c_expired", "lease_id": l, "resource": "echo", "tool": "echo", "params": json.RawMessage(`{}`),
