@@ -74,6 +74,13 @@ func TestFSPushCancelAtPublication(t *testing.T) {
 			fg := newFakeGateway(t)
 			fg.setFile([]byte(newBytes), "payload.txt")
 			root := t.TempDir()
+			// TMPDIR 经符号链接（如 macOS 的 /var -> /private/var）时，适配器返回的是
+			// 规范化路径；目标路径先从源头规范化，两侧才能直接比较。
+			resolved, err := filepath.EvalSymlinks(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			root = resolved
 			target := filepath.Join(root, "target.txt")
 			params := fsdecl.PushParams{Path: target, Source: "aru-file:f_x"}
 			if tc.replace {
@@ -172,13 +179,9 @@ func TestFSPushCancelAtPublication(t *testing.T) {
 					t.Errorf("canceled push returned error=%q result=%s", got.Error, got.Result)
 				}
 			} else {
-				wantPath, err := filepath.EvalSymlinks(target)
-				if err != nil {
-					t.Fatal(err)
-				}
 				var result fsdecl.PushResult
 				wantHash := fmt.Sprintf("%x", sha256.Sum256([]byte(newBytes)))
-				if err := json.Unmarshal(got.Result, &result); err != nil || got.Error != "" || result.Path != wantPath ||
+				if err := json.Unmarshal(got.Result, &result); err != nil || got.Error != "" || result.Path != target ||
 					result.Size != int64(len(newBytes)) || result.SHA256 != wantHash || result.Version != "sha256:"+wantHash {
 					t.Errorf("published push returned error=%q result=%s (decode: %v)", got.Error, got.Result, err)
 				}
