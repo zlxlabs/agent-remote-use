@@ -14,6 +14,10 @@ type pairingGrantDiff struct {
 	GrantedNotOffered []string `json:"granted_not_offered"`
 }
 
+// replaceNoTokenReason 是替换配对在「目标设备尚无当前节点令牌」时的统一
+// 领域错误文案；批准与 collect 两处拦截共用同一句话，客户端只需识别一条。
+const replaceNoTokenReason = "replace device has no current node token; complete its first pairing collect before replace"
+
 func (g *Gateway) approvePairingDetailed(id string, resources []string) (device string, replaced bool, diff *pairingGrantDiff, err error) {
 	if id == "" {
 		return "", false, nil, proto.NewError(proto.BAD_REQUEST, "pairing_id required")
@@ -61,13 +65,18 @@ func (g *Gateway) approveReplacementPairing(id string, resources []string) (devi
 		return "", nil, proto.NewError(proto.BAD_REQUEST, "replace keeps existing grants; resources must be empty")
 	}
 	device = p.ReplaceDevice.String
-	var platform string
-	err = tx.QueryRow(`SELECT platform FROM devices WHERE name = ?`, device).Scan(&platform)
+	var platform, currentToken string
+	err = tx.QueryRow(`SELECT platform, node_token_id FROM devices WHERE name = ?`, device).Scan(&platform, &currentToken)
 	if err == sql.ErrNoRows {
 		return "", nil, proto.NewError(proto.CONFLICT, "replace device not found")
 	}
 	if err != nil {
 		return "", nil, err
+	}
+	if currentToken == "" {
+		// 设备尚未完成首次凭证签发（普通配对已批准未 collect）：没有当前
+		// 节点令牌可替换，放行会在 stageReplacementNodeToken 写空外键撞 500。
+		return "", nil, proto.NewError(proto.CONFLICT, replaceNoTokenReason)
 	}
 	if platform != "" && platform != p.Platform.String {
 		return "", nil, proto.NewError(proto.CONFLICT, "replace platform must match existing device platform")
@@ -174,6 +183,11 @@ func stageReplacementNodeToken(tx *sql.Tx, p *pairingRow, now int64) (plain, old
 	}
 	if err := tx.QueryRow(`SELECT node_token_id FROM devices WHERE name = ?`, device).Scan(&oldTokenID); err != nil {
 		return "", "", err
+	}
+	if oldTokenID == "" {
+		// 替换的外键指向被替换令牌：设备从未完成首次 collect 时没有可指向的
+		// 当前行，写空串必撞 0408 外键约束。在这里拦截为领域错误，不碰外键。
+		return "", "", proto.NewError(proto.CONFLICT, replaceNoTokenReason)
 	}
 	plain, rec, err := newToken(proto.KindNode, "", device)
 	if err != nil {
