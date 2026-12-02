@@ -192,6 +192,8 @@ type leaseResourceRow struct {
 	ReleasedAt       sql.NullInt64
 	HolderReleasedAt sql.NullInt64
 	ReclaimReason    string
+	ReclaimFailedAt  sql.NullInt64
+	ReclaimError     string
 }
 
 func scanLeaseResources(rows *sql.Rows) ([]leaseResourceRow, error) {
@@ -199,7 +201,7 @@ func scanLeaseResources(rows *sql.Rows) ([]leaseResourceRow, error) {
 	var out []leaseResourceRow
 	for rows.Next() {
 		var r leaseResourceRow
-		if err := rows.Scan(&r.LeaseID, &r.Resource, &r.ReleasedAt, &r.HolderReleasedAt, &r.ReclaimReason); err != nil {
+		if err := rows.Scan(&r.LeaseID, &r.Resource, &r.ReleasedAt, &r.HolderReleasedAt, &r.ReclaimReason, &r.ReclaimFailedAt, &r.ReclaimError); err != nil {
 			return nil, err
 		}
 		out = append(out, r)
@@ -217,7 +219,7 @@ func attachResources(leases []*lease.Lease, rows []leaseResourceRow) {
 		if l == nil {
 			continue
 		}
-		rh := lease.ResourceHeld{Name: r.Resource, ReclaimReason: r.ReclaimReason}
+		rh := lease.ResourceHeld{Name: r.Resource, ReclaimReason: r.ReclaimReason, ReclaimError: r.ReclaimError}
 		if r.HolderReleasedAt.Valid {
 			t := time.Unix(r.HolderReleasedAt.Int64, 0).UTC()
 			rh.HolderReleasedAt = &t
@@ -225,6 +227,10 @@ func attachResources(leases []*lease.Lease, rows []leaseResourceRow) {
 		if r.ReleasedAt.Valid {
 			t := time.Unix(r.ReleasedAt.Int64, 0).UTC()
 			rh.ReleasedAt = &t
+		}
+		if r.ReclaimFailedAt.Valid {
+			t := time.Unix(r.ReclaimFailedAt.Int64, 0).UTC()
+			rh.ReclaimFailedAt = &t
 		}
 		l.Resources = append(l.Resources, rh)
 	}
@@ -253,7 +259,7 @@ func queryLeases(db interface {
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	resRows, err := db.Query(`SELECT lease_id, resource, released_at, holder_released_at, reclaim_reason FROM lease_resources ORDER BY lease_id, resource`)
+	resRows, err := db.Query(`SELECT lease_id, resource, released_at, holder_released_at, reclaim_reason, reclaim_failed_at, reclaim_error FROM lease_resources ORDER BY lease_id, resource`)
 	if err != nil {
 		return nil, err
 	}
@@ -424,7 +430,7 @@ func (g *Gateway) extendLease(l *lease.Lease, adds []string) error {
 		return err
 	}
 	for _, a := range adds {
-		if err := insertLeaseResource(tx, l, a); err != nil {
+		if err := reactivateLeaseResource(tx, l, a); err != nil {
 			return err
 		}
 	}

@@ -38,6 +38,11 @@ type ResourceHeld struct {
 	HolderReleasedAt *time.Time
 	ReleasedAt       *time.Time // 清理解除占用的时间，不是持有者放手的时间。
 	ReclaimReason    string     // 部分归还/资源丢失的回收原因。
+	// ReclaimFailedAt 非空是伴随资源的回收失败终态（租约级，0409）：占用
+	// 保留到 admin clear 重清验证通过。独占资源的失败终态在设备级
+	// resource_states，不落这两个字段。
+	ReclaimFailedAt *time.Time
+	ReclaimError    string
 }
 
 type Lease struct {
