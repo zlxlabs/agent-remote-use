@@ -372,7 +372,7 @@ func TestFSPushFailRemovesTargetWhenStreamingFails(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer targetBound.Close()
-	if _, err := stagePush(context.Background(), source, info, targetBound, false, func() error { return nil }); err == nil {
+	if _, err := stagePush(context.Background(), source, info, targetBound, false, &fsdecl.Internal{}, func() error { return nil }); err == nil {
 		t.Fatal("closed source unexpectedly streamed")
 	}
 	if _, err := os.Stat(target); !os.IsNotExist(err) {
@@ -484,25 +484,25 @@ func TestFSPushReplaceSerializesExpectedVersion(t *testing.T) {
 }
 
 func TestFSListDoesNotValidateOrHashBeyondCurrentPage(t *testing.T) {
-	root, outside := t.TempDir(), t.TempDir()
+	root := t.TempDir()
+	dataDir := filepath.Join(root, "data")
+	if err := os.Mkdir(dataDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dataDir, "node.token"), []byte("token"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	firstPath := filepath.Join(root, "a.txt")
 	if err := os.WriteFile(firstPath, []byte("first page"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	outsideFile := filepath.Join(outside, "outside.txt")
-	if err := os.WriteFile(outsideFile, []byte("outside root"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(outsideFile, filepath.Join(root, "b-link")); err != nil {
-		t.Skipf("symlink not available in this test environment: %v", err)
-	}
-	firstRaw, err := invokeFS(t, "list", fsdecl.ListParams{Path: root, Limit: 1}, t.TempDir(), "list-page-1", "", []string{root})
+	firstRaw, err := invokeFS(t, "list", fsdecl.ListParams{Path: root, Limit: 1}, t.TempDir(), "list-page-1", dataDir, []string{root})
 	first := invokeResult[fsdecl.ListResult](t, firstRaw, err)
 	if len(first.Entries) != 1 || first.Entries[0].Name != "a.txt" || first.NextCursor != "a.txt" {
 		t.Fatalf("first page=%+v", first)
 	}
-	if _, err := invokeFS(t, "list", fsdecl.ListParams{Path: root, Limit: 1, Cursor: first.NextCursor}, t.TempDir(), "list-page-2", "", []string{root}); err == nil {
-		t.Fatal("next page did not validate its out-of-root entry")
+	if _, err := invokeFS(t, "list", fsdecl.ListParams{Path: root, Limit: 1, Cursor: first.NextCursor}, t.TempDir(), "list-page-2", dataDir, []string{root}); err == nil {
+		t.Fatal("next page did not validate its DataDir entry")
 	}
 }
 
