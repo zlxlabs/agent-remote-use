@@ -123,6 +123,10 @@ func waitFiles(ctx context.Context, p fsdecl.WaitParams, in *fsdecl.Internal) (r
 			if !matched {
 				continue
 			}
+			if isPushTempName(entry.Name()) {
+				// push 被强杀后遗留的暂存名不是用户产物，通配符不能把它当候选。
+				continue
+			}
 			child := directory.child(entry.Name())
 			entryInfo, err := child.lstat()
 			if err != nil {
