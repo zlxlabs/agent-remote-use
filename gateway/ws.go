@@ -23,6 +23,15 @@ var (
 	testWSRegisterClaim   uint32
 )
 
+// 测试暂停点：device_status 帧已从连接读出、尚未开始处理。生产路径保持
+// nil。不借共享网关时钟做一次性暂停：任何路径的 Now() 调用（如 hello 后
+// 的队列 pump）都可能抢占时钟暂停点，让暂停落在错误 goroutine 上。
+var (
+	testWSDeviceStatusEntered chan struct{}
+	testWSDeviceStatusHold    chan struct{}
+	testWSDeviceStatusClaim   uint32
+)
+
 type wsSession struct {
 	mu           sync.Mutex
 	conn         *websocket.Conn
@@ -224,6 +233,17 @@ func (g *Gateway) handleWS(w http.ResponseWriter, r *http.Request) {
 	}
 	g.resumePendingReclaims(id.device)
 	g.revalidateDraining(id.device)
+	// 设备恢复可授予后唤醒排队等待者（#449 A4）：离线期间资源已空闲的
+	// 排队申请不再白等至 deadline。tryGrantLocked 自判可授予性；基础设施
+	// 错误（非 BUSY）已把对应条目出队并通知，这里只留 fail-loud 日志。
+	now := g.clock.Now().UTC()
+	g.mu.Lock()
+	granted, err := g.pumpLocked(now, id.device)
+	g.mu.Unlock()
+	if err != nil {
+		proto.Log("-", "-", id.device, "queue pump after hello: "+err.Error())
+	}
+	g.pushLeaseGrants(granted)
 	proto.Log("-", "-", id.device, "node online boot_id="+hello.BootID)
 	g.readLoop(r.Context(), sess)
 	g.dropConn(id.device, sess)
@@ -387,6 +407,13 @@ func (g *Gateway) readLoop(ctx context.Context, sess *wsSession) {
 			go g.handleResourceLost(sess.device, msg)
 		}
 		if msg.Type == proto.WSDeviceStatus {
+			if testWSDeviceStatusHold != nil && atomic.CompareAndSwapUint32(&testWSDeviceStatusClaim, 0, 1) {
+				if testWSDeviceStatusEntered != nil {
+					testWSDeviceStatusEntered <- struct{}{}
+				}
+				<-testWSDeviceStatusHold
+				atomic.StoreUint32(&testWSDeviceStatusClaim, 0)
+			}
 			if err := g.applyWSDeviceStatus(sess, msg); err != nil {
 				proto.Log("-", "-", sess.device, "device_status readiness: "+err.Error())
 				// 不能把发包成功当成落库成功。重连 hello_ok 会从持久行恢复探活追踪。

@@ -282,8 +282,7 @@ func TestReplacementHelloRechecksLeaseAndReclaimAfterCollect(t *testing.T) {
 }
 
 func TestWSDeviceStatusInFlightCannotCrossReplacementHello(t *testing.T) {
-	clock := &pausingDeviceStatusClock{stepClock: newStepClock(), entered: make(chan struct{}), resume: make(chan struct{})}
-	h := startGatewayClock(t, clock)
+	h := startGateway(t)
 	const device, boot = "mac1", "same-boot"
 	oldToken := h.addDevice(t, device)
 	agent := h.createAgent(t, device+":echo")
@@ -305,20 +304,35 @@ func TestWSDeviceStatusInFlightCannotCrossReplacementHello(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	resume := sync.OnceFunc(func() { close(clock.resume) })
+	// 暂停点归因于旧会话的状态帧本身：帧已读出、处理未开始（ws.go readLoop）。
+	// 不借共享网关时钟做一次性暂停——其它路径的 Now() 调用（如 hello 后的
+	// 队列 pump）可能抢占时钟暂停点，让暂停落在错误 goroutine 上。
+	entered := make(chan struct{}, 1)
+	hold := make(chan struct{})
+	testWSDeviceStatusEntered = entered
+	testWSDeviceStatusHold = hold
+	t.Cleanup(func() {
+		testWSDeviceStatusEntered = nil
+		testWSDeviceStatusHold = nil
+		atomic.StoreUint32(&testWSDeviceStatusClaim, 0)
+		select {
+		case <-hold:
+		default:
+			close(hold)
+		}
+	})
+	resume := sync.OnceFunc(func() { close(hold) })
 	defer resume()
-	clock.pause.Store(true)
 	// The permission_missing / desktop_only wire fields are recorded in node/desktop_permission_health_test.go.
 	late := []byte(`{"type":"device_status","status":"permission_missing","desktop_only":true,"boot_id":"same-boot","resource_readiness":[{"resource":"echo","ready":false,"seq":9,"reason":"old session"}]}`)
 	if err := old.conn.Write(ctx, websocket.MessageText, late); err != nil {
 		t.Fatal(err)
 	}
 	select {
-	case <-clock.entered:
+	case <-entered:
 	case <-ctx.Done():
 		t.Fatal("old status frame did not reach the pre-write pause")
 	}
-	clock.Add(time.Second)
 	current := dialReconcilePeer(t, ws, candidate, encodeReconcileHello(boot))
 	if reply := current.readFrame(t, "replacement hello while old status is paused"); reply.Type != "hello_ok" {
 		t.Fatalf("replacement hello reply=%+v", reply)
@@ -359,22 +373,6 @@ func TestWSDeviceStatusInFlightCannotCrossReplacementHello(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitExit()
-}
-
-type pausingDeviceStatusClock struct {
-	*stepClock
-	pause   atomic.Bool
-	entered chan struct{}
-	resume  chan struct{}
-}
-
-func (c *pausingDeviceStatusClock) Now() time.Time {
-	now := c.stepClock.Now()
-	if c.pause.Swap(false) {
-		close(c.entered)
-		<-c.resume
-	}
-	return now
 }
 
 func collectReplacementForHello(t *testing.T, h *harness, agent, device string) (id, token string) {
