@@ -281,25 +281,27 @@ func (g *Gateway) pendingReclaimLeases() ([]*lease.Lease, error) {
 
 // reconcileOnHello 读取旧启动代和本设备活跃租约；若已重启，则在 hello 的
 // 事务中将这些租约标待回收。原占用保留，注册完成后由 resumePendingReclaims 补发。
-func (g *Gateway) reconcileOnHello(tx *sql.Tx, device, bootID string) ([]*lease.Lease, bool, error) {
-	var previousBoot string
+// 返回改写前的持久化 boot_id（persistDeviceStatus 在同一事务更晚处才更新它），
+// 它是「是否同启动代」的唯一真源：网关进程重启只丢内存 b.boot，设备没有换
+// 启动代，不能据此清 boot_readiness（#449 A5）。
+func (g *Gateway) reconcileOnHello(tx *sql.Tx, device, bootID string) (leases []*lease.Lease, previousBoot string, restarted bool, err error) {
 	if err := tx.QueryRow(`SELECT boot_id FROM devices WHERE name = ?`, device).Scan(&previousBoot); err != nil {
-		return nil, false, err
+		return nil, "", false, err
 	}
-	leases, err := queryLeases(tx, `WHERE device = ? AND released_at IS NULL AND reclaim_pending_at IS NULL ORDER BY created_at, id`, device)
+	leases, err = queryLeases(tx, `WHERE device = ? AND released_at IS NULL AND reclaim_pending_at IS NULL ORDER BY created_at, id`, device)
 	if err != nil {
-		return nil, false, err
+		return nil, "", false, err
 	}
 	if previousBoot == "" || previousBoot == bootID {
-		return leases, false, nil
+		return leases, previousBoot, false, nil
 	}
 	now := g.clock.Now().UTC()
 	for _, l := range leases {
 		if err := persistReclaim(tx, lease.MarkReclaimPending(now, l, proto.ReclaimRestart)); err != nil {
-			return nil, false, err
+			return nil, "", false, err
 		}
 	}
-	return leases, true, nil
+	return leases, previousBoot, true, nil
 }
 
 // resumePendingReclaims 供节点 hello 和设备恢复 online 共用。
@@ -409,7 +411,8 @@ func (g *Gateway) applyReclaimResult(msg proto.WSMessage) {
 	}
 	var reason string
 	var err error
-	reason, advance, granted, err = g.commitReclaimResultLocked(msg, failedResources)
+	var complete bool
+	reason, advance, complete, granted, err = g.commitReclaimResultLocked(msg, failedResources)
 	if err != nil {
 		proto.Log("-", msg.LeaseID, msg.Device, "reclaim state persist: "+err.Error())
 		return
@@ -420,6 +423,12 @@ func (g *Gateway) applyReclaimResult(msg proto.WSMessage) {
 	revalidate = msg.Status == proto.ReclaimDraining
 	switch msg.Status {
 	case proto.ReclaimOK:
+		if !complete {
+			// 按实际落库结果报告：有目标仍留在 draining（判定被丢弃或未提交），
+			// 租约仍待回收，不打 reclaim ok（#449 A6）。
+			proto.Log("-", msg.LeaseID, msg.Device, "reclaim incomplete reason="+reason+" resources left draining")
+			break
+		}
 		if len(msg.FailedResources) == 0 {
 			proto.Log("-", msg.LeaseID, msg.Device, "reclaim ok reason="+reason)
 		} else {

@@ -260,11 +260,13 @@ func (g *Gateway) reconcileWSHelloLocked(tokenID, replacementPairingID string, h
 		// Collect 后旧会话仍可获租；与授予共用 g.mu，在任何对账写入之前复查。
 		return nil, nil, nil, fmt.Errorf("pairing replacement busy check: %w", err)
 	}
-	leases, restarted, err := g.reconcileOnHello(tx, device, bootID)
+	leases, previousBoot, restarted, err := g.reconcileOnHello(tx, device, bootID)
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("lease reconciliation: %w", err)
 	}
-	sameBoot := bootID != "" && b.boot[device] == bootID
+	// 同启动代以数据库持久化的旧 boot_id 为唯一真源：内存 b.boot 在网关重启
+	// 后为空，节点同代重连不得被误判为新启动代而清掉 boot_readiness（#449 A5）。
+	sameBoot := bootID != "" && previousBoot == bootID
 	seq := make(map[string]int64, len(hello.ResourceReadiness))
 	if sameBoot {
 		for _, it := range hello.ResourceReadiness {
