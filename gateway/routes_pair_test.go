@@ -533,3 +533,41 @@ func pairPOSTStatus(t *testing.T, h *harness, path string, in any, want int) []b
 	}
 	return raw
 }
+
+// B4：普通配对已批准但从未 collect 的设备（node_token_id 为空串）没有可替换的
+// 当前令牌；替换批准必须返回 409 领域错误，而不是放行到 collect 撞 0408 外键
+// 返回 500。被拒的替换配对保持 pending，未消费。
+func TestPairingReplaceApproveRejectsDeviceWithoutNodeToken(t *testing.T) {
+	h := startGateway(t)
+	agentID, _ := createAgentID(t, h)
+	id, secret, _, err := h.g.createPairing(agentID, 600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.g.redeemPairing(id, secret, "fresh-session", "fresh-device", "linux", []string{"echo"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.g.approvePairing(id, []string{"echo"}); err != nil {
+		t.Fatal(err)
+	}
+	var nodeToken string
+	if err := h.g.db.QueryRow(`SELECT node_token_id FROM devices WHERE name = 'fresh-device'`).Scan(&nodeToken); err != nil || nodeToken != "" {
+		t.Fatalf("fresh device node_token_id=%q err=%v; want empty before first collect", nodeToken, err)
+	}
+	rid, rsecret, _, err := h.g.createPairingWithReplace(agentID, 600, "fresh-device")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.g.redeemPairing(rid, rsecret, "replace-session", "fresh-device", "linux", []string{"echo"}); err != nil {
+		t.Fatal(err)
+	}
+	raw := h.do(t, h.admin, http.MethodPost, "/v1/admin/pairings/approve", map[string]any{
+		"pairing_id": rid, "resources": []string{},
+	}, http.StatusConflict)
+	if !bytes.Contains(raw, []byte(proto.CONFLICT)) || !bytes.Contains(raw, []byte("replace device has no current node token")) {
+		t.Fatalf("replace approve on token-less device=%s", raw)
+	}
+	if state, err := h.g.pairingState(rid); err != nil || state != pairingPending {
+		t.Fatalf("rejected replace pairing state=%q err=%v; want pending", state, err)
+	}
+}

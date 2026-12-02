@@ -46,10 +46,13 @@ func TestDeviceRemoveOnlyRevokesApprovedPairingsForTargetDevice(t *testing.T) {
 	agentID := createDeviceRemovalAgent(t, h)
 	const removedDevice, keptDevice = "remove-pairing-target", "keep-pairing-target"
 
+	// B4 起替换配对批准要求目标设备已有当前节点令牌：先给 removedDevice 直发
+	// 令牌，两条替换配对（过期控制行与待回收的 approved 行）才有可替换对象。
 	// pending 只有 device_name；另外通过真实过期路径留下同设备且非 approved 的行，
 	// 确保仅丢失 state 谓词时（device 谓词仍在）也有一行会被错误改写。
-	expiredID, expiredKey := redeemDeviceRemovalPairing(t, h, agentID, removedDevice, "")
-	approveDeviceRemovalPairing(t, h, expiredID, []string{"echo"})
+	h.addDevice(t, removedDevice)
+	expiredID, expiredKey := redeemDeviceRemovalPairing(t, h, agentID, removedDevice, removedDevice)
+	approveDeviceRemovalPairing(t, h, expiredID, nil)
 	clock.Add(30 * time.Minute)
 	assertDeviceRemovalCollectRejected(t, h, expiredID, expiredKey)
 

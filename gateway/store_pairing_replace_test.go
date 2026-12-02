@@ -224,3 +224,29 @@ func pairingDeviceGrantRows(t *testing.T, h *harness, device string) []string {
 	}
 	return grants
 }
+
+// B4：stageReplacementNodeToken 对 node_token_id 为空的设备返回领域错误，
+// 不签发候选令牌，也不把空串写进 replaces_node_token_id（那会撞 0408 外键）。
+func TestStageReplacementNodeTokenRejectsEmptyCurrentToken(t *testing.T) {
+	h := startGateway(t)
+	tx, err := h.g.db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if err := insertDeviceRow(tx, "never-collected", "", 1); err != nil {
+		t.Fatal(err)
+	}
+	p := &pairingRow{ID: "p_stage_unit", Device: sql.NullString{String: "never-collected", Valid: true}}
+	_, _, err = stageReplacementNodeToken(tx, p, 2)
+	if !proto.Is(err, proto.CONFLICT) || !strings.Contains(err.Error(), "replace device has no current node token") {
+		t.Fatalf("stage error=%v; want CONFLICT with no-current-token reason", err)
+	}
+	var tokens int
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM tokens WHERE device = 'never-collected'`).Scan(&tokens); err != nil {
+		t.Fatal(err)
+	}
+	if tokens != 0 {
+		t.Fatalf("staged %d token rows despite rejection; want none", tokens)
+	}
+}

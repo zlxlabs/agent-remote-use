@@ -1,10 +1,13 @@
 package gateway
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
+	"log"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -600,5 +603,145 @@ func TestResourceReadinessDiscardsOldBootFrameBeforeComparingSequence(t *testing
 	report("new-boot", true, 2)
 	if state, _, _ := readResourceRow(t, h, "mac1", "echo"); state != lease.StateAvailable {
 		t.Fatalf("new-boot ready frame did not restore availability: %q", state)
+	}
+}
+
+// releaseEchoInFlight 通过真实 WS 流程把 echo 租约整租归还并推进到回收在飞
+// （echo 已置 draining、ReclaimID 已登记、回执未回），返回租约 ID 与回收下发帧。
+func releaseEchoInFlight(t *testing.T, h *harness, a, token string, node *fakeNodeConn) (string, proto.WSMessage) {
+	t.Helper()
+	leaseID := leaseIDFrom(t, acquireBody(t, h, a, map[string]any{
+		"device": "mac1", "resource": "echo",
+	}, http.StatusOK))
+	if grant := node.readFrame(t, "acquire grant"); grant.Type != proto.WSLeaseUpdate || grant.Op != "grant" {
+		t.Fatalf("frame=%+v want grant lease_update", grant)
+	}
+	h.do(t, a, "POST", "/v1/leases/release", map[string]string{"lease_id": leaseID}, http.StatusOK)
+	if release := node.readFrame(t, "release"); release.Type != proto.WSLeaseUpdate || release.Op != "release" {
+		t.Fatalf("frame=%+v want release lease_update", release)
+	}
+	reclaim := node.readFrame(t, "reclaim dispatch")
+	if reclaim.Type != proto.WSReclaim || reclaim.ReclaimID == "" || reclaim.LeaseID != leaseRawID(leaseID) ||
+		!slices.Equal(reclaim.LeaseResources, []string{"echo"}) {
+		t.Fatalf("frame=%+v want reclaim [echo] for %s", reclaim, leaseRawID(leaseID))
+	}
+	assertResourceState(t, h, "mac1", "echo", lease.StateDraining)
+	return leaseID, reclaim
+}
+
+// A6：回收在飞（draining）期间穿插的普通 device_status 帧（序号更高）不得推进
+// 就绪序号，否则异步应用的清洁回收判定（打点序号较小）会被当过期帧丢弃，
+// 资源卡死 draining 而回收日志仍报 ok。判定通过后资源必须回到 available、
+// 占用解除、租约不再待回收、资源可立即重新申请。
+func TestStatusFrameDuringReclaimDoesNotVetoCleanVerdict(t *testing.T) {
+	h := startGateway(t)
+	token := h.addDevice(t, "mac1")
+	node := dialFakeNode(t, h, "mac1", token, map[string]string{"echo": "echo"})
+	a := h.createAgent(t, "mac1:echo")
+	leaseID, reclaim := releaseEchoInFlight(t, h, a, token, node)
+	// 节点共享就绪序号：状态帧 10 在回收判定 9 打点之后由节点发出，但网关对
+	// reclaim_result 异步应用，状态帧（同步处理）可以先落库。
+	node.send(t, proto.WSMessage{
+		Type: proto.WSDeviceStatus, Status: proto.DeviceOnline,
+		ResourceReadiness: []proto.ResourceReadiness{{Resource: "echo", Ready: true, Seq: 10}},
+	})
+	node.sendStatusBarrier(t, h, "mac1")
+	assertResourceState(t, h, "mac1", "echo", lease.StateDraining)
+	h.g.applyReclaimResult(proto.WSMessage{
+		Type: proto.WSReclaimResult, Op: reclaim.Reason, LeaseID: reclaim.LeaseID, Device: "mac1",
+		ReclaimID: reclaim.ReclaimID, Status: proto.ReclaimOK,
+		ResourceVerdicts: []proto.ResourceVerdict{{Resource: "echo", Clean: proto.CleanProven, Ready: true, Seq: 9}},
+	})
+	if state, _, _ := readResourceRow(t, h, "mac1", "echo"); state != lease.StateAvailable {
+		t.Fatalf("after clean verdict state=%q; want available", state)
+	}
+	var pending, released sql.NullInt64
+	if err := h.g.db.QueryRow(`SELECT l.reclaim_pending_at, r.released_at FROM leases l
+		JOIN lease_resources r ON r.lease_id = l.id AND r.resource = 'echo' WHERE l.id = ?`,
+		leaseRawID(leaseID)).Scan(&pending, &released); err != nil {
+		t.Fatal(err)
+	}
+	if pending.Valid || !released.Valid {
+		t.Fatalf("after clean verdict reclaim_pending=%v released=%v; want occupancy finished", pending, released)
+	}
+	// sendStatusBarrier 留下的 locked 设备状态会让授予闸拒绝；恢复 online 后
+	// 再验证资源可立即重新申请。waitStatus 轮询即 online 帧处理完的同步点。
+	node.send(t, proto.WSMessage{Type: proto.WSDeviceStatus, Status: proto.DeviceOnline})
+	waitStatus(t, h, h.admin, "mac1", proto.DeviceOnline)
+	acquireBody(t, h, a, map[string]any{"device": "mac1", "resource": "echo"}, http.StatusOK)
+}
+
+// A6 反向：draining 行上的普通状态帧同样不得推进序号挡住「清洁未证明」的
+// 回收判定；判定接受后资源进隔离，不得留在 draining。
+func TestStatusFrameDuringReclaimDoesNotVetoFailedVerdict(t *testing.T) {
+	h := startGateway(t)
+	token := h.addDevice(t, "mac1")
+	node := dialFakeNode(t, h, "mac1", token, map[string]string{"echo": "echo"})
+	a := h.createAgent(t, "mac1:echo")
+	_, reclaim := releaseEchoInFlight(t, h, a, token, node)
+	node.send(t, proto.WSMessage{
+		Type: proto.WSDeviceStatus, Status: proto.DeviceOnline,
+		ResourceReadiness: []proto.ResourceReadiness{{Resource: "echo", Ready: false, Reason: "probe flake", Seq: 10}},
+	})
+	node.sendStatusBarrier(t, h, "mac1")
+	assertResourceState(t, h, "mac1", "echo", lease.StateDraining)
+	h.g.applyReclaimResult(proto.WSMessage{
+		Type: proto.WSReclaimResult, Op: reclaim.Reason, LeaseID: reclaim.LeaseID, Device: "mac1",
+		ReclaimID: reclaim.ReclaimID, Status: proto.ReclaimOK,
+		ResourceVerdicts: []proto.ResourceVerdict{{
+			Resource: "echo", Clean: proto.CleanUnknown, Ready: false,
+			FailedStep: proto.ReclaimStepAdapterCleanup, Reason: "cleanup failed", Seq: 9,
+		}},
+	})
+	assertResourceState(t, h, "mac1", "echo", lease.StateQuarantined)
+}
+
+// A6：回收完成日志按实际落库结果输出。判定缺失的目标（webbridge work 未出现在
+// ResourceVerdicts）残留 draining、租约仍待回收时，日志必须报 reclaim incomplete
+// 而不是 reclaim ok。
+func TestReclaimLogReflectsResourcesLeftDraining(t *testing.T) {
+	h := startGateway(t)
+	const work = "browser:webbridge:work"
+	token := h.addDevice(t, "mac1")
+	node := dialFakeNode(t, h, "mac1", token, map[string]string{work: "webbridge", "echo": "echo"})
+	a := h.createAgent(t, "mac1:"+work, "mac1:echo")
+	leaseID := leaseIDFrom(t, acquireBody(t, h, a, map[string]any{
+		"device": "mac1", "resources": []string{work, "echo"},
+	}, http.StatusOK))
+	if grant := node.readFrame(t, "acquire grant"); grant.Type != proto.WSLeaseUpdate || grant.Op != "grant" {
+		t.Fatalf("frame=%+v want grant lease_update", grant)
+	}
+	h.do(t, a, "POST", "/v1/leases/release", map[string]string{"lease_id": leaseID}, http.StatusOK)
+	if release := node.readFrame(t, "release"); release.Type != proto.WSLeaseUpdate || release.Op != "release" {
+		t.Fatalf("frame=%+v want release lease_update", release)
+	}
+	reclaim := node.readFrame(t, "reclaim dispatch")
+	if reclaim.Type != proto.WSReclaim || reclaim.ReclaimID == "" ||
+		!slices.Equal(reclaim.LeaseResources, []string{work, "echo"}) {
+		t.Fatalf("frame=%+v want reclaim [%s echo]", reclaim, work)
+	}
+	logBuf := &bytes.Buffer{}
+	prev := log.Writer()
+	log.SetOutput(logBuf)
+	h.g.applyReclaimResult(proto.WSMessage{
+		Type: proto.WSReclaimResult, Op: reclaim.Reason, LeaseID: reclaim.LeaseID, Device: "mac1",
+		ReclaimID: reclaim.ReclaimID, Status: proto.ReclaimOK,
+		ResourceVerdicts: []proto.ResourceVerdict{{Resource: "echo", Clean: proto.CleanProven, Ready: true, Seq: 2}},
+	})
+	log.SetOutput(prev)
+	logs := logBuf.String()
+	if !strings.Contains(logs, "reclaim incomplete") || strings.Contains(logs, "reclaim ok") {
+		t.Fatalf("reclaim log=%q; want incomplete without reclaim ok", logs)
+	}
+	assertResourceState(t, h, "mac1", work, lease.StateDraining)
+	if state, _, _ := readResourceRow(t, h, "mac1", "echo"); state != lease.StateAvailable {
+		t.Fatalf("echo state=%q; want available", state)
+	}
+	var pending sql.NullInt64
+	if err := h.g.db.QueryRow(`SELECT reclaim_pending_at FROM leases WHERE id = ?`, leaseRawID(leaseID)).Scan(&pending); err != nil {
+		t.Fatal(err)
+	}
+	if !pending.Valid {
+		t.Fatal("lease reclaim-pending cleared although a resource is left draining")
 	}
 }
