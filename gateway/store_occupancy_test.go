@@ -520,3 +520,57 @@ func TestOccupancyMigrationReopensLegacyPendingRows(t *testing.T) {
 	current := leaseIDFrom(t, acquireBody(t, h, agent, request, http.StatusOK))
 	assertPreviousLeaseEvidence(t, h, agent, current, "echo", id, "unknown", false)
 }
+
+// extendLease 重激活本租约已释放的行（#449 A2）：清空失败终态字段并恢复持有。
+func TestExtendLeaseReactivatesReleasedRow(t *testing.T) {
+	h := startGateway(t)
+	h.addDevice(t, "mac1")
+	a := h.createAgent(t, "mac1:echo", "mac1:"+lease.ResourceFS)
+	l := h.insertLeaseForToken(t, a, "mac1", "echo", lease.ResourceFS)
+	if _, err := h.g.db.Exec(`UPDATE lease_resources SET holder_released_at = 1700000000, released_at = 1700000001,
+		reclaim_reason = 'release', reclaim_failed_at = 1700000002, reclaim_error = 'boom'
+		WHERE lease_id = ? AND resource = 'echo'`, l.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.g.extendLease(l, []string{"echo"}); err != nil {
+		t.Fatalf("extend must reactivate the released row: %v", err)
+	}
+	var holderReleased, released, clean bool
+	var reason string
+	if err := h.g.db.QueryRow(`SELECT holder_released_at IS NULL, released_at IS NULL,
+		reclaim_failed_at IS NULL AND reclaim_error = '', reclaim_reason
+		FROM lease_resources WHERE lease_id = ? AND resource = 'echo'`, l.ID).Scan(&holderReleased, &released, &clean, &reason); err != nil {
+		t.Fatal(err)
+	}
+	if !holderReleased || !released || !clean || reason != "" {
+		t.Fatalf("reactivated row must be re-held and clean: holder=%v released=%v clean=%v reason=%q", holderReleased, released, clean, reason)
+	}
+}
+
+// 重激活撞 lease_resources_active 唯一索引（他租约并发占用）映射 BUSY，
+// 行保持已释放+失败终态不变（#449 A2）。
+func TestExtendLeaseUniqueCollisionMapsBusy(t *testing.T) {
+	h := startGateway(t)
+	h.addDevice(t, "mac1")
+	a := h.createAgent(t, "mac1:echo", "mac1:"+lease.ResourceFS)
+	l := h.insertLeaseForToken(t, a, "mac1", "echo", lease.ResourceFS)
+	if _, err := h.g.db.Exec(`UPDATE lease_resources SET holder_released_at = 1700000000, released_at = 1700000001,
+		reclaim_failed_at = 1700000002, reclaim_error = 'boom'
+		WHERE lease_id = ? AND resource = 'echo'`, l.ID); err != nil {
+		t.Fatal(err)
+	}
+	b := h.createAgent(t, "mac1:echo")
+	h.insertLeaseForToken(t, b, "mac1", "echo")
+	err := h.g.extendLease(l, []string{"echo"})
+	if !proto.Is(err, proto.BUSY) {
+		t.Fatalf("unique collision on reactivation must map to BUSY, got %v", err)
+	}
+	var released, failed bool
+	if err := h.g.db.QueryRow(`SELECT released_at IS NOT NULL, reclaim_failed_at IS NOT NULL
+		FROM lease_resources WHERE lease_id = ? AND resource = 'echo'`, l.ID).Scan(&released, &failed); err != nil {
+		t.Fatal(err)
+	}
+	if !released || !failed {
+		t.Fatalf("busy extend must leave the row released+failed: released=%v failed=%v", released, failed)
+	}
+}
