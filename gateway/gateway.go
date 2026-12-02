@@ -371,6 +371,13 @@ func writeErr(w http.ResponseWriter, err error) {
 		writeJSON(w, status, pe)
 		return
 	}
+	var pathErr *os.PathError
+	var linkErr *os.LinkError
+	if errors.As(err, &pathErr) || errors.As(err, &linkErr) {
+		proto.Log("-", "-", "-", "internal path error: "+err.Error())
+		writeJSON(w, http.StatusInternalServerError, proto.NewError(proto.INTERNAL, "internal storage error"))
+		return
+	}
 	writeJSON(w, http.StatusInternalServerError, proto.NewError(proto.INTERNAL, err.Error()))
 }
 

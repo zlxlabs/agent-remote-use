@@ -130,8 +130,8 @@ func (g *Gateway) lookupTokenByID(id string) (*identity, error) {
 
 // findCallForIdentity 按调用 ID 找当前身份可见的调用：去重键是
 // （令牌 + call_id），同 User 的多令牌可能各有一条同名行——先用完整调用
-// 标识定位调用者自己令牌名下的行；跨令牌可见时跳过无白名单的无关候选行，
-// 全部不可见才拒绝，避免被无关行误拒或取错行；管理员不受限。
+// 标识定位调用者自己令牌名下的行；跨令牌查找时校验全部可见候选，
+// 恰好一条返回该行，多于一条报歧义错误；lookupTokenByID 失败直接上抛。
 func (g *Gateway) findCallForIdentity(callID string, id *identity) (*callRow, error) {
 	rows, err := g.db.Query(
 		`SELECT token_id, call_id, dispatch_id, params_hash, lease_id, device, resource, tool, params, status, result, error, created_at FROM calls WHERE call_id = ?`,
@@ -159,10 +159,11 @@ func (g *Gateway) findCallForIdentity(callID string, id *identity) (*callRow, er
 		}
 	}
 	denied := false
+	var visible []*callRow
 	for _, c := range candidates {
 		owner, err := g.lookupTokenByID(c.TokenID)
 		if err != nil {
-			continue
+			return nil, err
 		}
 		if id.kind != proto.KindAdmin && owner.user != id.user {
 			continue
@@ -177,7 +178,13 @@ func (g *Gateway) findCallForIdentity(callID string, id *identity) (*callRow, er
 				continue
 			}
 		}
-		return c, nil
+		visible = append(visible, c)
+	}
+	if len(visible) == 1 {
+		return visible[0], nil
+	}
+	if len(visible) > 1 {
+		return nil, proto.NewError(proto.BAD_REQUEST, "ambiguous call_id across multiple tokens")
 	}
 	if denied {
 		return nil, proto.NewError(proto.UNAUTHORIZED, "token has no grant for the call resource")

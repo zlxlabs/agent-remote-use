@@ -296,12 +296,23 @@ func handleTokenCreate(g *Gateway, _ *identity, w http.ResponseWriter, r *http.R
 		writeErr(w, proto.NewError(proto.BAD_REQUEST, "kind must be agent or admin"))
 		return
 	}
+	user := strings.TrimSpace(req.User)
+	if req.Kind == proto.KindAgent {
+		if user == "" {
+			writeErr(w, proto.NewError(proto.BAD_REQUEST, "user required for agent token"))
+			return
+		}
+		if strings.EqualFold(user, "local") {
+			writeErr(w, proto.NewError(proto.BAD_REQUEST, "user \"local\" is reserved"))
+			return
+		}
+	}
 	caps, err := parseCapabilities(req.Capabilities)
 	if err != nil {
 		writeErr(w, err)
 		return
 	}
-	plain, rec, err := newToken(req.Kind, req.User, "")
+	plain, rec, err := newToken(req.Kind, user, "")
 	if err != nil {
 		writeErr(w, err)
 		return
