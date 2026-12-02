@@ -531,68 +531,12 @@ func (a *Adapter) LeaseReleased(leaseID string) {
 	a.mu.Unlock()
 }
 
-func (a *Adapter) CleanupSession(leaseID, resource string) error {
-	profile, ok := ProfileFromResource(resource)
-	if !ok || profile != a.cfg.Profile.Name {
-		return proto.NewError(proto.BAD_REQUEST, "WebBridge cleanup resource does not match profile")
-	}
-	return a.cleanupOwnedSession(leaseID, profile)
-}
-
-func (a *Adapter) cleanupOwnedSession(leaseID, slotName string) error {
-	session := leaseID + ":" + slotName
-	a.mu.Lock()
-	lost := a.lost[session]
-	a.mu.Unlock()
-	if lost {
-		return proto.NewError(proto.TOOL_UNAVAILABLE, "WebBridge session lost with daemon")
-	}
-	params, err := json.Marshal(map[string]string{sessionField: session})
-	if err != nil {
-		return err
-	}
-	_, err = a.Invoke("close_session", params)
-	return err
-}
-
-// ClearSession is called only after an administrator explicitly clears a quarantined resource.
-// A session lost with the daemon is not cleared by health alone: the close_session is
-// re-issued to the current daemon and its result is reported as-is — only a confirmed
-// close removes the stale session record (重新探活成功不算回收完成).
-func (a *Adapter) ClearSession(leaseID, resource string) error {
-	profile, ok := ProfileFromResource(resource)
-	if !ok || profile != a.cfg.Profile.Name {
-		return proto.NewError(proto.BAD_REQUEST, "WebBridge clear resource does not match profile")
-	}
-	return a.clearOwnedSession(leaseID, profile)
-}
-
-func (a *Adapter) clearOwnedSession(leaseID, slotName string) error {
-	session := leaseID + ":" + slotName
-	a.mu.Lock()
-	lost := a.lost[session]
-	a.mu.Unlock()
-	if !lost {
-		return a.cleanupOwnedSession(leaseID, slotName)
-	}
-	if err := a.Health(); err != nil {
-		return err
-	}
-	// 丢失会话不走 Invoke（它对 lost 会话直接拒绝），直接向守护进程重发
-	// close_session：守护进程拒绝时如实上报失败（资源仍隔离）。
-	if _, err := a.postCommand("close_session", map[string]json.RawMessage{}, session); err != nil {
-		return err
-	}
-	a.mu.Lock()
-	delete(a.lost, session)
-	delete(a.sessions, session)
-	a.mu.Unlock()
-	return nil
-}
-
 // postCommand 向守护进程发一次 /command 请求，session 由调用方给定
-// （Invoke 的正常调用与 ClearSession 的丢失会话重发共用）。
-func (a *Adapter) postCommand(tool string, args map[string]json.RawMessage, session string) ([]byte, error) {
+// （Invoke 的正常调用与 ClearSession 的丢失会话重发共用）。请求受 ctx 截止
+// 约束；单次传输/超时错误只返回给本次调用方，不写 a.lastError——该共享字段
+// 仅由守护进程生命周期与后台探活维护，单次调用失败不代表守护进程不可用
+// （#465）。
+func (a *Adapter) postCommand(ctx context.Context, tool string, args map[string]json.RawMessage, session string) ([]byte, error) {
 	body, err := json.Marshal(struct {
 		Action  string                     `json:"action"`
 		Args    map[string]json.RawMessage `json:"args"`
@@ -605,16 +549,13 @@ func (a *Adapter) postCommand(tool string, args map[string]json.RawMessage, sess
 	if err != nil {
 		return nil, err
 	}
-	req, err := http.NewRequest(http.MethodPost, addr+"/command", bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, addr+"/command", bytes.NewReader(body))
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := a.client.Do(req)
 	if err != nil {
-		a.mu.Lock()
-		a.lastError = proto.NewError(proto.TOOL_UNAVAILABLE, "WebBridge command failed")
-		a.mu.Unlock()
 		return nil, proto.NewError(proto.TOOL_UNAVAILABLE, "WebBridge command failed")
 	}
 	defer resp.Body.Close()
@@ -676,6 +617,12 @@ func (a *Adapter) Health() error {
 }
 
 func (a *Adapter) Invoke(tool string, params []byte) ([]byte, error) {
+	return a.invokeContext(context.Background(), tool, params)
+}
+
+// invokeContext 是 Invoke 的带上下文版本：清理路径经它把节点回收截止传给
+// close_session 的 HTTP 请求（#465）。
+func (a *Adapter) invokeContext(ctx context.Context, tool string, params []byte) ([]byte, error) {
 	if _, ok := declaredAction(tool); !ok {
 		return nil, proto.NewError(proto.BAD_REQUEST, "WebBridge action is not declared: "+tool+" is not in the adapter declaration; use device_tools to list available actions and parameters")
 	}
@@ -708,17 +655,12 @@ func (a *Adapter) Invoke(tool string, params []byte) ([]byte, error) {
 		a.mu.Unlock()
 		return nil, proto.NewError(proto.LEASE_EXPIRED, "WebBridge session lost with daemon")
 	}
-	if a.lastError != nil {
-		err := a.lastError
-		a.mu.Unlock()
-		return nil, err
-	}
 	a.mu.Unlock()
 	if err := a.probeExtension(); err != nil {
 		return nil, proto.NewError(proto.TOOL_UNAVAILABLE, err.Error())
 	}
 
-	result, err := a.postCommand(tool, values, session)
+	result, err := a.postCommand(ctx, tool, values, session)
 	if err != nil {
 		return nil, err
 	}

@@ -1,6 +1,7 @@
 package webbridge
 
 import (
+	"context"
 	"strconv"
 	"strings"
 
@@ -51,10 +52,16 @@ func (s *Slot) LeaseReleased(leaseID string) {
 }
 
 func (s *Slot) CleanupSession(leaseID, resource string) error {
+	return s.CleanupSessionContext(context.Background(), leaseID, resource)
+}
+
+// CleanupSessionContext 实现节点回收的 contextSessionCleaner：把回收截止
+// 带到本槽位 close_session 的 HTTP 请求上（#465）。
+func (s *Slot) CleanupSessionContext(ctx context.Context, leaseID, resource string) error {
 	if resource != s.Resource() {
 		return proto.NewError(proto.BAD_REQUEST, "WebBridge cleanup resource does not match profile")
 	}
-	return s.daemon.cleanupOwnedSession(leaseID, s.slotName)
+	return s.daemon.cleanupOwnedSession(ctx, leaseID, s.slotName)
 }
 
 func (s *Slot) ClearSession(leaseID, resource string) error {
