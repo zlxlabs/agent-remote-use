@@ -186,3 +186,61 @@ func TestTerminatePidfdGroupTreatsVanishedLeaderStatAsLeaderless(t *testing.T) {
 		})
 	}
 }
+
+// 中止分支（身份发布失败或回收抢跑且清理成功）必须关掉 Linux 启动器持有的
+// pidfd 与 /proc 身份两个 fd：retained 让 release() 不再兜底，漏关就是每次
+// 中止调用漏 2 个 fd（#449 C6）。改坏 exec.go 的中止分支（改回只删记录、
+// 不 closeOut）会红：调用前后打开的 fd 数不再相等。
+func TestAbortedCallClosesStarterHandles(t *testing.T) {
+	dir := t.TempDir()
+	a := New(dir)
+	a.starterFactory = func() (procStarter, error) {
+		starter, err := newProcStarter()
+		if err != nil {
+			return nil, err
+		}
+		// 身份发布失败：真实启动器已持有 leader 句柄。
+		return &unidentifiedStarter{posixProcStarter: starter}, nil
+	}
+	before := openFDCount(t)
+	for i := 0; i < 3; i++ {
+		_, err := a.Invoke("exec", testParams(dir, "sh", "-c", "exit 0"))
+		if !proto.Is(err, proto.INTERNAL) || !strings.Contains(err.Error(), "publish process record") {
+			t.Fatalf("aborted call error = %v, want publish failure", err)
+		}
+	}
+	if after := openFDCount(t); after != before {
+		t.Fatalf("open fds %d -> %d after aborted calls, want no leak", before, after)
+	}
+}
+
+// 正常返回路径同样不得漏 fd：Linux 全程用 pidfd 回收 leader，从不调 cmd.Wait，
+// 所以 os.Process 在 Start 时拿到的 pidfd 必须显式释放（#449 C6）。改坏
+// exec.go 的 defer Release 会红：每次调用多出一个 fd。
+func TestCompletedCallClosesStarterHandles(t *testing.T) {
+	dir := t.TempDir()
+	a := New(dir)
+	before := openFDCount(t)
+	for i := 0; i < 3; i++ {
+		if _, err := a.Invoke("exec", testParams(dir, "sh", "-c", "exit 0")); err != nil {
+			t.Fatalf("call %d: %v", i, err)
+		}
+	}
+	if after := openFDCount(t); after != before {
+		t.Fatalf("open fds %d -> %d after completed calls, want no leak", before, after)
+	}
+}
+
+// unidentifiedStarter 让身份发布失败，句柄打开与关闭仍走真实 Linux 启动器。
+type unidentifiedStarter struct{ *posixProcStarter }
+
+func (s *unidentifiedStarter) leaseProcJSON() string { return "" }
+
+func openFDCount(t *testing.T) int {
+	t.Helper()
+	entries, err := os.ReadDir("/proc/self/fd")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return len(entries)
+}

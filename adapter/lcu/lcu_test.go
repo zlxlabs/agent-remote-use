@@ -47,6 +47,16 @@ func TestLCUHelperProcess(t *testing.T) {
 		var raw json.RawMessage
 		if err := input.Decode(&raw); err != nil {
 			if err == io.EOF {
+				// 标记文件存在时模拟不响应 stdin 关闭的上游：真的挂着不退出。
+				// 用文件而非环境变量，测试才能让 Start 的探针正常退出、只挂住
+				// 租约会话的 worker。
+				if path := os.Getenv("LCU_IGNORE_EOF_FILE"); path != "" {
+					if _, statErr := os.Stat(path); statErr == nil {
+						for {
+							time.Sleep(time.Minute)
+						}
+					}
+				}
 				if didJS && os.Getenv("LCU_EXIT_CODE") != "" {
 					code, _ := strconv.Atoi(os.Getenv("LCU_EXIT_CODE"))
 					os.Exit(code)
@@ -728,4 +738,44 @@ func readCapturedFrames(t *testing.T, path string) []map[string]json.RawMessage 
 		t.Fatal(err)
 	}
 	return frames
+}
+
+// 上游忽略 stdin 关闭时 CleanupSession 必须有界返回：它在节点回收与管理员
+// clear 的关键路径上，卡住就把两者一起锁死到重启节点（#449 C2）。改坏 worker
+// close 的有界等待会红：清理不再返回。
+func TestCleanupSessionKillsUnresponsiveWorker(t *testing.T) {
+	ignoreEOF := filepath.Join(t.TempDir(), "ignore-stdin-close")
+	a, _ := newTestAdapter(t, "session", "LCU_IGNORE_EOF_FILE", ignoreEOF)
+	if err := os.WriteFile(ignoreEOF, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	leaseID := "lease-unresponsive"
+	if _, err := a.InvokeCall(CallInfo{LeaseID: leaseID, DispatchID: "dispatch-unresponsive", LeaseDir: t.TempDir()}, "instructions", []byte(`{}`)); err != nil {
+		t.Fatal(err)
+	}
+	cleaned := make(chan error, 1)
+	go func() { cleaned <- a.CleanupSession(leaseID, resourceName) }()
+	select {
+	case err := <-cleaned:
+		if err != nil {
+			t.Fatalf("cleanup of a worker that ignores stdin EOF: %v", err)
+		}
+	case <-time.After(15 * time.Second):
+		// 卡住的是被测代码：先杀掉假上游收尸，否则整个包测试挂死。
+		a.mu.Lock()
+		s := a.sessions[leaseID]
+		delete(a.sessions, leaseID)
+		a.mu.Unlock()
+		if s != nil && s.worker != nil {
+			_ = s.worker.cmd.Process.Kill()
+		}
+		<-cleaned
+		t.Fatal("CleanupSession blocked on a worker that ignores stdin EOF")
+	}
+	a.mu.Lock()
+	_, kept := a.sessions[leaseID]
+	a.mu.Unlock()
+	if kept {
+		t.Fatal("session survived a successful cleanup")
+	}
 }

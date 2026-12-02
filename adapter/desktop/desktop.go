@@ -380,6 +380,8 @@ func (a *Adapter) emptyDesktopVerdict() error {
 // surface_read 且 ax_error=-25211 是授权对不上当前程序，开关显示开着也可能无效；
 // 它带 transient 标记，供 ProbeDebounce 去抖（#273），其他失败立即生效。
 // 其他 surface_read 加 retry=safe 以及 TIMEOUT 映射为工具不可用。
+// 只读结构化响应：成功响应（ok:true）的 stdout 里有用户数据，窗口标题出现
+// PERM_DENIED 字样不代表权限缺失（#449 C5）。
 func healthProbeFailure(tool string, out []byte, err error) probeOutcome {
 	var response struct {
 		Error struct {
@@ -407,9 +409,6 @@ func healthProbeFailure(tool string, out []byte, err error) probeOutcome {
 		return probeOutcome{err: proto.NewError(proto.PERMISSION_MISSING, tool+": "+excerpt(out))}
 	case "TIMEOUT":
 		return probeOutcome{err: proto.NewError(proto.TOOL_UNAVAILABLE, tool+": upstream TIMEOUT")}
-	}
-	if bytes.Contains(out, []byte("PERM_DENIED")) {
-		return probeOutcome{err: proto.NewError(proto.PERMISSION_MISSING, tool+": "+excerpt(out))}
 	}
 	if err != nil {
 		return probeOutcome{err: healthProbeError(tool, err)}
