@@ -10,6 +10,8 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -708,4 +710,39 @@ func TestExpiredFilesCountUntilCleanup(t *testing.T) {
 		t.Fatal(err)
 	}
 	putFileOK(t, h, agent, leaseID, "next.bin", body)
+}
+
+// TestFileGetMissingDiskContentDoesNotLeakHostPath 锁定 B5：
+// 数据库行存在但磁盘文件缺失或不可读时，GET /v1/files/{id} 与 GET /v1/node/files/{id}
+// 返回稳定领域错误（NOT_FOUND / INTERNAL），响应体不得泄露宿主绝对路径。
+func TestFileGetMissingDiskContentDoesNotLeakHostPath(t *testing.T) {
+	h := fileFixture(t)
+	put := putFileOK(t, h.harness, h.agent, h.lease, "gone.txt", []byte("payload"))
+	diskPath := filepath.Join(h.g.filesDir(), put.FileID)
+	if err := os.Remove(diskPath); err != nil {
+		t.Fatal(err)
+	}
+
+	assertSafeErr := func(method, path, token string, wantStatus int, wantCode string) {
+		t.Helper()
+		_, raw := h.doRaw(t, token, method, path, nil, wantStatus)
+		if code := errCode(t, raw); code != wantCode {
+			t.Fatalf("%s %s code=%s want=%s body=%s", method, path, code, wantCode, raw)
+		}
+		if bytes.Contains(raw, []byte(h.dir)) {
+			t.Fatalf("%s %s leaked host dir %q in response: %s", method, path, h.dir, raw)
+		}
+	}
+
+	agentPath := "/v1/files/" + put.FileID + "?lease=" + url.QueryEscape(h.lease)
+	nodePath := "/v1/node/files/" + put.FileID
+	assertSafeErr("GET", agentPath, h.agent, http.StatusNotFound, proto.NOT_FOUND)
+	assertSafeErr("GET", nodePath, h.node, http.StatusNotFound, proto.NOT_FOUND)
+
+	// 磁盘路径被替换成目录（不可读）时返回 500 INTERNAL 且同样不泄露宿主绝对路径。
+	if err := os.Mkdir(diskPath, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	assertSafeErr("GET", agentPath, h.agent, http.StatusInternalServerError, proto.INTERNAL)
+	assertSafeErr("GET", nodePath, h.node, http.StatusInternalServerError, proto.INTERNAL)
 }

@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"testing"
@@ -302,4 +303,92 @@ func TestEvidenceExportLegacyReclaimResultHasEmptyStuckCalls(t *testing.T) {
 	})
 	assertResourceState(t, h.harness, "mac1", "echo", "quarantined")
 	assertOccupancy(t, h.g.db, h.leaseID, "echo", false, true)
+}
+
+// TestEvidenceExportSanitizesResultAndInvalidFileNames 锁定 B5：
+// call_id 含路径分隔符或 Windows 非法字符时，result-<call_id> 产物名与
+// 证据清单均必须满足 proto.ValidFileName 与 filepath.IsLocal，不被客户端校验拒收。
+func TestEvidenceExportSanitizesResultAndInvalidFileNames(t *testing.T) {
+	h := fileFixture(t)
+	tok, err := h.g.lookupToken(h.agent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	badCallID := "job/1:step*2?x"
+	if err := h.g.insertCall(callRow{
+		TokenID: tok.tokenID, CallID: badCallID, DispatchID: "d_bad_call", ParamsHash: "fp",
+		LeaseID: h.leaseID, Device: "mac1", Resource: "echo", Tool: "echo",
+		Params: "{}", Status: proto.CallRunning,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	q := url.Values{}
+	q.Set("dispatch_id", "d_bad_call")
+	raw := h.doNodeUpload(t, h.node, "/v1/node/results?"+q.Encode(), []byte(`{"ok":true}`))
+	var put proto.FilePutResponse
+	if err := json.Unmarshal(raw, &put); err != nil {
+		t.Fatal(err)
+	}
+	if !proto.ValidFileName(put.Name) || !filepath.IsLocal(put.Name) {
+		t.Fatalf("result upload name %q failed ValidFileName/IsLocal", put.Name)
+	}
+
+	// 同时写入一条历史坏文件名（如 Windows 保留名 CON）以验证导出端兜底。
+	sha, size, err := h.g.writeFileContent("f_legacy_bad", bytes.NewReader([]byte("legacy")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := h.g.clock.Now().Unix()
+	if err := h.g.insertFile(fileRow{
+		ID: "f_legacy_bad", UserID: tok.user, Name: "CON", SHA256: sha, Size: size,
+		Device: "mac1", Resource: "echo", LeaseID: h.leaseID, Kind: "output",
+		CreatedAt: now, ExpireAt: now + 3600,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	_, tarBytes := h.doRaw(t, h.agent, "GET", "/v1/leases/"+h.leaseID+"/evidence", nil, http.StatusOK)
+	members := map[string][]byte{}
+	tr := tar.NewReader(bytes.NewReader(tarBytes))
+	for {
+		hdr, err := tr.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, err := io.ReadAll(tr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		members[hdr.Name] = b
+	}
+	var manifest struct {
+		Files []struct {
+			FileID string `json:"file_id"`
+			Name   string `json:"name"`
+			SHA256 string `json:"sha256"`
+			Size   int64  `json:"size"`
+		} `json:"files"`
+	}
+	if err := json.Unmarshal(members["evidence.json"], &manifest); err != nil {
+		t.Fatal(err)
+	}
+	if len(manifest.Files) != 2 {
+		t.Fatalf("manifest files=%d want 2", len(manifest.Files))
+	}
+	for _, f := range manifest.Files {
+		if !filepath.IsLocal(f.Name) || !proto.ValidFileName(f.Name) {
+			t.Fatalf("evidence manifest file %s has invalid name %q", f.FileID, f.Name)
+		}
+		memberPath := "files/" + f.FileID + "/" + f.Name
+		data, ok := members[memberPath]
+		if !ok {
+			t.Fatalf("tar missing member %q matching manifest", memberPath)
+		}
+		if int64(len(data)) != f.Size {
+			t.Fatalf("%s size=%d want=%d", memberPath, len(data), f.Size)
+		}
+	}
 }

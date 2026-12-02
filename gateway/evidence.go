@@ -157,9 +157,12 @@ func handleEvidenceExport(g *Gateway, id *identity, w http.ResponseWriter, r *ht
 		stuckCallList = append(stuckCallList, record)
 	}
 	fileList := make([]map[string]any, 0, len(files))
-	for _, f := range files {
+	fileNames := make([]string, len(files))
+	for i, f := range files {
+		name := safeFileName(f.Name, "file-"+f.ID)
+		fileNames[i] = name
 		fileList = append(fileList, map[string]any{
-			"file_id": f.ID, "name": f.Name, "sha256": f.SHA256,
+			"file_id": f.ID, "name": name, "sha256": f.SHA256,
 			"size": f.Size, "kind": f.Kind, "device": f.Device, "resource": f.Resource,
 		})
 	}
@@ -208,7 +211,7 @@ func handleEvidenceExport(g *Gateway, id *identity, w http.ResponseWriter, r *ht
 	}
 	for i, f := range files {
 		hdr := &tar.Header{
-			Name: "files/" + f.ID + "/" + f.Name, Mode: 0o600,
+			Name: "files/" + f.ID + "/" + fileNames[i], Mode: 0o600,
 			Size: f.Size, ModTime: time.Unix(f.CreatedAt, 0),
 		}
 		if err := tw.WriteHeader(hdr); err != nil {

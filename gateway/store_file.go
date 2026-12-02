@@ -5,9 +5,11 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/zlxlabs/agent-remote-use/proto"
@@ -106,27 +108,47 @@ func (g *Gateway) diskUsageLocked(excludeInFlight bool) (int64, error) {
 				return nil
 			}
 		}
-		used += info.Size()
+		sz := info.Size()
+		if sz < 0 || sz > math.MaxInt64-used {
+			return proto.NewError(proto.STORAGE_FULL, "storage limit exceeded")
+		}
+		used += sz
 		return nil
 	})
 	return used, err
 }
 
-// reserveFileLocked 原子检查磁盘占用和所有在途字节并登记清理豁免，调用方持 g.mu。
-func (g *Gateway) reserveFileLocked(id string, size int64) error {
-	used, err := g.quotaUsedLocked()
-	if err != nil {
-		return err
+func checkQuotaFits(limit, used, reserved, size int64) error {
+	if size < 0 {
+		return proto.NewError(proto.BAD_REQUEST, "file size must be non-negative")
 	}
-	if used+g.reservedBytes+size > g.storageLimit {
+	if limit < 0 || used < 0 || reserved < 0 || used > limit {
 		return proto.NewError(proto.STORAGE_FULL, "storage limit exceeded")
 	}
+	rem := limit - used
+	if reserved > rem || size > rem-reserved {
+		return proto.NewError(proto.STORAGE_FULL, "storage limit exceeded")
+	}
+	return nil
+}
+
+// reserveFileLocked 原子检查磁盘占用和所有在途字节并登记清理豁免，调用方持 g.mu。
+// 返回本次上传允许写入磁盘的最大剩余配额字节数。
+func (g *Gateway) reserveFileLocked(id string, size int64) (int64, error) {
+	used, err := g.quotaUsedLocked()
+	if err != nil {
+		return 0, err
+	}
+	if err := checkQuotaFits(g.storageLimit, used, g.reservedBytes, size); err != nil {
+		return 0, err
+	}
+	allowed := g.storageLimit - used - g.reservedBytes
 	if g.inFlightFiles == nil {
 		g.inFlightFiles = make(map[string]int64)
 	}
 	g.reservedBytes += size
 	g.inFlightFiles[id] = size
-	return nil
+	return allowed, nil
 }
 
 // checkReservedFileSizeLocked reconciles the reservation with the written byte count before insert.
@@ -142,10 +164,7 @@ func (g *Gateway) checkReservedFileSizeLocked(id string, actual int64) error {
 	if reserved < 0 {
 		return proto.NewError(proto.INTERNAL, "file quota reservation underflow")
 	}
-	if used+reserved+actual > g.storageLimit {
-		return proto.NewError(proto.STORAGE_FULL, "storage limit exceeded")
-	}
-	return nil
+	return checkQuotaFits(g.storageLimit, used, reserved, actual)
 }
 
 // releaseFileReservationLocked releases a reservation exactly once; caller holds g.mu.
@@ -267,11 +286,43 @@ func (g *Gateway) writeFileContent(id string, r io.Reader) (string, int64, error
 }
 
 func (g *Gateway) openFileContent(id string) (*os.File, error) {
-	return os.Open(filepath.Join(g.filesDir(), id))
+	f, err := os.Open(filepath.Join(g.filesDir(), id))
+	if err != nil {
+		return nil, err
+	}
+	info, err := f.Stat()
+	if err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		_ = f.Close()
+		return nil, proto.NewError(proto.INTERNAL, "file content unreadable")
+	}
+	return f, nil
 }
 
 func (g *Gateway) removeFileContent(id string) error {
 	return os.Remove(filepath.Join(g.filesDir(), id))
+}
+
+func safeFileName(name, fallback string) string {
+	if proto.ValidFileName(name) {
+		return name
+	}
+	sanitized := strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f || strings.ContainsRune(`/\<>:"|?*`, r) {
+			return '_'
+		}
+		return r
+	}, name)
+	if proto.ValidFileName(sanitized) {
+		return sanitized
+	}
+	if sanitized != "" && sanitized != "." && sanitized != ".." && proto.ValidFileName("file-"+sanitized) {
+		return "file-" + sanitized
+	}
+	return fallback
 }
 
 // cleanupExpiredFiles 删除过期记录及 files/ 中无数据库记录的孤儿文件。Windows
