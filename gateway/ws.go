@@ -224,6 +224,17 @@ func (g *Gateway) handleWS(w http.ResponseWriter, r *http.Request) {
 	}
 	g.resumePendingReclaims(id.device)
 	g.revalidateDraining(id.device)
+	// 设备恢复可授予后唤醒排队等待者（#449 A4）：离线期间资源已空闲的
+	// 排队申请不再白等至 deadline。tryGrantLocked 自判可授予性；基础设施
+	// 错误（非 BUSY）已把对应条目出队并通知，这里只留 fail-loud 日志。
+	now := g.clock.Now().UTC()
+	g.mu.Lock()
+	granted, err := g.pumpLocked(now, id.device)
+	g.mu.Unlock()
+	if err != nil {
+		proto.Log("-", "-", id.device, "queue pump after hello: "+err.Error())
+	}
+	g.pushLeaseGrants(granted)
 	proto.Log("-", "-", id.device, "node online boot_id="+hello.BootID)
 	g.readLoop(r.Context(), sess)
 	g.dropConn(id.device, sess)
