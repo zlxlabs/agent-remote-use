@@ -785,3 +785,67 @@ func TestCachedResultsReportedOnReconnect(t *testing.T) {
 		t.Fatalf("reported=%v want expired d1", reported)
 	}
 }
+
+// 对照 #449 C1：全量回收封锁整份租约——窗口内该租约下的每个资源都拒绝启动，
+// 且封锁不依赖本次信封里点名的资源列表。
+func TestFullReclaimBlocksEveryResourceOfLease(t *testing.T) {
+	h := newNodeHarness(t, t.TempDir())
+	h.n.inv["echo2"] = h.up
+	h.n.applyLease(proto.WSMessage{Type: proto.WSLeaseUpdate, Op: "grant", Lease: &proto.LeaseWire{
+		ID: "L1", Device: "mac1", Resources: []string{"echo", "echo2"},
+	}})
+	entered, release := make(chan struct{}), make(chan struct{})
+	h.n.reclaimPause = func(leaseID string) {
+		if leaseID != "L1" {
+			return
+		}
+		close(entered)
+		<-release
+	}
+	done := make(chan proto.WSMessage, 1)
+	go func() { done <- h.runReclaim("L1", nil, proto.ReclaimRelease) }()
+	awaitGate(t, entered, "full reclaim pause after registering the scope")
+	if scope := h.n.reclaiming["L1"]; scope == nil || !scope.blocks("desktop:agent-desktop") {
+		t.Fatalf("full reclaim must block the whole lease, scope = %+v", scope)
+	}
+	for _, resource := range []string{"echo", "echo2"} {
+		got := h.n.handleCall(proto.WSMessage{Type: "call", CallID: "c_" + resource, DispatchID: "d_" + resource,
+			LeaseID: "L1", Device: "mac1", Resource: resource, Tool: "evaluate", Params: json.RawMessage(`{"k":"v"}`)})
+		if got.Status != proto.CallFailed || !errorCodeMatches(got.Error, proto.LEASE_EXPIRED) {
+			t.Fatalf("%s call during full reclaim = %s %s, want LEASE_EXPIRED", resource, got.Status, got.Error)
+		}
+	}
+	if got := h.up.invokedTools(); len(got) != 0 {
+		t.Fatalf("full reclaim let calls reach upstream: %v", got)
+	}
+	close(release)
+	if got := awaitGate(t, done, "full reclaim result"); got.Status != proto.ReclaimOK {
+		t.Fatalf("full reclaim = %s %s", got.Status, got.Error)
+	}
+}
+
+// 封锁按登记解除：同一租约上两路部分回收并发时，先结束的一路只撤自己的资源，
+// 另一路的封锁保留到它自己结束。
+func TestReclaimScopeReleasedPerRegistration(t *testing.T) {
+	n := &Node{reclaiming: make(map[string]*reclaimScope)}
+	n.registerReclaimLocked("L1", []string{"echo"}, false)
+	n.registerReclaimLocked("L1", []string{"echo2"}, false)
+	n.registerReclaimLocked("L2", nil, true)
+	n.releaseReclaimLocked("L1", []string{"echo"}, false)
+	if n.reclaiming["L1"].blocks("echo") {
+		t.Fatal("finished partial reclaim still blocks its own resource")
+	}
+	if !n.reclaiming["L1"].blocks("echo2") {
+		t.Fatal("concurrent partial reclaim on the same lease lost its block")
+	}
+	if !n.reclaiming["L2"].blocks("echo") || !n.reclaiming["L2"].blocks("desktop:agent-desktop") {
+		t.Fatalf("full reclaim must block every resource of its lease, scope = %+v", n.reclaiming["L2"])
+	}
+	n.releaseReclaimLocked("L1", []string{"echo2"}, false)
+	if scope := n.reclaiming["L1"]; scope != nil {
+		t.Fatalf("scope must disappear with its last registration, got %+v", scope)
+	}
+	if !n.reclaiming["L2"].blocks("echo2") {
+		t.Fatal("releasing L1 must not clear L2's full reclaim block")
+	}
+}

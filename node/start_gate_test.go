@@ -308,3 +308,47 @@ func TestExecCancelBetweenStartGateAndHandleRegistration(t *testing.T) {
 		t.Fatalf("exec touched the marker despite cancel: stat err=%v", err)
 	}
 }
+
+// #449 C1：部分回收只封锁本次归还的资源。同一租约下仍持有的资源在回收
+// 窗口内继续通过启动闸并真正执行，不再被整份租约的布尔封锁误杀。
+func TestPartialReclaimKeepsRetainedResourceStartable(t *testing.T) {
+	h := newNodeHarness(t, t.TempDir())
+	h.n.inv["echo2"] = h.up
+	h.n.applyLease(proto.WSMessage{Type: proto.WSLeaseUpdate, Op: "grant", Lease: &proto.LeaseWire{
+		ID: "L1", Device: "mac1", Resources: []string{"echo", "echo2"},
+	}})
+	entered, release := make(chan struct{}), make(chan struct{})
+	h.n.reclaimPause = func(leaseID string) {
+		if leaseID != "L1" {
+			return
+		}
+		close(entered)
+		<-release
+	}
+	done := make(chan proto.WSMessage, 1)
+	go func() { done <- h.runReclaim("L1", []string{"echo"}, proto.ReclaimRelease) }()
+	awaitGate(t, entered, "reclaim pause after registering the scope")
+	call := func(callID, resource string) proto.WSMessage {
+		return h.n.handleCall(proto.WSMessage{Type: "call", CallID: callID, DispatchID: "d_" + callID,
+			LeaseID: "L1", Device: "mac1", Resource: resource, Tool: "evaluate", Params: json.RawMessage(`{"k":"v"}`)})
+	}
+	if got := call("c_retained", "echo2"); got.Status != proto.CallSucceeded {
+		t.Fatalf("retained resource call during partial reclaim = %s %s, want succeeded", got.Status, got.Error)
+	}
+	if got := h.up.invokedTools(); len(got) != 1 || got[0] != "evaluate" {
+		t.Fatalf("upstream tools = %v, want only the retained resource call", got)
+	}
+	if got := call("c_reclaimed", "echo"); got.Status != proto.CallFailed || !errorCodeMatches(got.Error, proto.LEASE_EXPIRED) {
+		t.Fatalf("reclaimed resource call during partial reclaim = %s %s, want LEASE_EXPIRED", got.Status, got.Error)
+	}
+	if got := h.up.invokedTools(); len(got) != 1 {
+		t.Fatalf("reclaimed resource must not reach upstream, tools = %v", got)
+	}
+	close(release)
+	if got := awaitGate(t, done, "partial reclaim result"); got.Status != proto.ReclaimOK {
+		t.Fatalf("partial reclaim = %s %s", got.Status, got.Error)
+	}
+	if scope := h.n.reclaiming["L1"]; scope != nil {
+		t.Fatalf("partial reclaim left its scope behind: full=%d resources=%v", scope.full, scope.resources)
+	}
+}
