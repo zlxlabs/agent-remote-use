@@ -47,7 +47,13 @@ func (g *Gateway) writeQuarantined(device, resource, reason, leaseID, detail str
 
 func (g *Gateway) persistQuarantine(db sqlExecer, device, resource, reason, leaseID, detail, bootID string, onlyIfDraining bool) error {
 	if lease.IsCompanion(resource) {
-		return nil
+		// 伴随资源生命周期是租约级（#449 A1）：失败终态写 lease_resources 自身，
+		// 不写设备级 resource_states（主键 (device, resource) 不能被共享的 fs
+		// 独占，否则阻塞其他租约申请/使用）。
+		if err := persistCompanionReclaimFailed(db, leaseID, device, resource, detail, g.clock.Now().Unix()); err != nil {
+			return err
+		}
+		return clearCompletedReclaimOn(db, leaseID)
 	}
 	if reason == "" {
 		err := proto.NewError(proto.INTERNAL, "quarantine reason required")
@@ -224,7 +230,9 @@ func (g *Gateway) prepareReclaimLocked(device, leaseID string, sess *wsSession) 
 	reason := l.ReclaimReason
 	var targets []string
 	for _, r := range l.Resources {
-		if !reclaimPendingResource(r) || deferred[r.Name] {
+		// reclaim_failed_at 非空是伴随资源的回收失败终态（0409）：不再重发，
+		// 等 admin clear 重清验证（#449 A1）。
+		if !reclaimPendingResource(r) || deferred[r.Name] || r.ReclaimFailedAt != nil {
 			continue
 		}
 		if flight[r.Name] != "" {
@@ -276,7 +284,8 @@ func (g *Gateway) prepareReclaimLocked(device, leaseID string, sess *wsSession) 
 
 func (g *Gateway) pendingReclaimLeases() ([]*lease.Lease, error) {
 	return g.queryLeases(`WHERE EXISTS (SELECT 1 FROM lease_resources r WHERE r.lease_id = leases.id
-		AND r.holder_released_at IS NOT NULL AND r.released_at IS NULL) ORDER BY created_at, id`)
+		AND r.holder_released_at IS NOT NULL AND r.released_at IS NULL AND r.reclaim_failed_at IS NULL)
+		ORDER BY created_at, id`)
 }
 
 // reconcileOnHello 读取旧启动代和本设备活跃租约；若已重启，则在 hello 的
@@ -529,6 +538,24 @@ func (g *Gateway) dispatchClearWithOp(device string, targets []clearTarget, op s
 				g.mu.Unlock()
 				return false
 			}
+			if op == "clear" && lease.IsCompanion(resource) {
+				// 伴随资源的失败终态在 lease_resources（0409），设备级
+				// resource_states 没有它的行；按租约行核对，不查
+				// lastLeaseForResource（fs 可被多租约同时持有，最近租约
+				// 不一定是失败行的归属）。
+				var failed bool
+				err := g.db.QueryRow(`SELECT reclaim_failed_at IS NOT NULL AND released_at IS NULL
+					FROM lease_resources WHERE lease_id = ? AND device = ? AND resource = ?`,
+					group.leaseID, device, resource).Scan(&failed)
+				if err != nil || !failed {
+					g.mu.Unlock()
+					if err != nil && err != sql.ErrNoRows {
+						proto.Log("-", group.leaseID, device, "clear companion lookup: "+err.Error())
+					}
+					return false
+				}
+				continue
+			}
 			var state string
 			err := g.db.QueryRow(`SELECT state FROM resource_states WHERE device = ? AND resource = ?`, device, resource).Scan(&state)
 			if err != nil || state != lease.StateDraining && (op != "clear" || state != lease.StateQuarantined) {
@@ -631,6 +658,28 @@ func (g *Gateway) clearTargetsForDeviceFiltered(device string, keep func(resourc
 			continue
 		}
 		targets = append(targets, clearTarget{resource: s.Resource, leaseID: lid})
+	}
+	if keep == nil {
+		// admin clear 额外收集租约级回收失败终态的伴随资源行：它们不在
+		// 设备级 resource_states（0409），持有者自解除（keep != nil）不涉及。
+		// 在飞检查只看租约键：伴随资源的在飞身份按回收身份隔离，普通资源键
+		// 查不到它们，也不该挡住其他租约的共享 fs。
+		failed, err := g.failedCompanionReclaims(device)
+		if err != nil {
+			g.mu.Unlock()
+			return nil, nil, nil, false, err
+		}
+		for _, f := range failed {
+			if !g.deviceAllowsResource(dev, f.resource) {
+				deferred = append(deferred, f.resource)
+				continue
+			}
+			if g.reclaimInFlight[device][leaseReclaimKey(f.leaseID)] != "" {
+				inflight = append(inflight, f.resource)
+				continue
+			}
+			targets = append(targets, f)
+		}
 	}
 	available := dev.Status == proto.DeviceOnline || len(targets) > 0
 	g.mu.Unlock()

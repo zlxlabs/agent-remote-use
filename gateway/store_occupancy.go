@@ -85,12 +85,16 @@ func reclaimPendingResource(r lease.ResourceHeld) bool {
 // finishResourceOccupancy 是唯一解除资源占用的运行时写端。
 // 仅在清洁已证明且状态已落库后调用，限制为原租约中已放手的行。
 // 普通回收/clear 由 g.mu 串行化，自愈也在自身审计事务中复用。
+// 解除占用的同时清空伴随资源的回收失败终态（0409）：admin clear 重清
+// 验证通过后 released_at 落库、reclaim_failed_at/reclaim_error 归零，
+// removeDevice 与 approveReplacementPairing 恢复畅通（#449 A1）。
 type sqlExecer interface {
 	Exec(string, ...any) (sql.Result, error)
 }
 
 func finishResourceOccupancy(db sqlExecer, leaseID, device, resource string, at int64) error {
-	_, err := db.Exec(`UPDATE lease_resources SET released_at = ?
+	_, err := db.Exec(`UPDATE lease_resources SET released_at = ?,
+		reclaim_failed_at = NULL, reclaim_error = ''
 		WHERE lease_id = ? AND device = ? AND resource = ? AND holder_released_at IS NOT NULL AND released_at IS NULL`,
 		at, leaseID, device, resource)
 	return err
@@ -98,14 +102,96 @@ func finishResourceOccupancy(db sqlExecer, leaseID, device, resource string, at 
 
 // 隔离是回收终态，但不是占用终态。隔离行保留占用，clear/自愈仍可核对其归属。
 func (g *Gateway) clearCompletedReclaim(leaseID string) error {
-	_, err := g.db.Exec(`UPDATE leases SET reclaim_pending_at = NULL, reclaim_reason = ''
+	return clearCompletedReclaimOn(g.db, leaseID)
+}
+
+// clearCompletedReclaimOn 在传入的执行器（g.db 或调用方事务）上把全部待回收
+// 资源已到终态的租约的 reclaim_pending_at 清零。终态有三类：独占资源的
+// quarantined（设备级 resource_states）、伴随资源的 reclaim_failed_at 非空
+// （租约级，0409）、占用已解除（released_at 非空）。
+func clearCompletedReclaimOn(db sqlExecer, leaseID string) error {
+	_, err := db.Exec(`UPDATE leases SET reclaim_pending_at = NULL, reclaim_reason = ''
 		WHERE id = ? AND reclaim_pending_at IS NOT NULL AND NOT EXISTS (
 			SELECT 1 FROM lease_resources r LEFT JOIN resource_states s
 			ON s.device = r.device AND s.resource = r.resource AND s.lease_id = r.lease_id AND s.state = ?
 			WHERE r.lease_id = leases.id AND r.holder_released_at IS NOT NULL AND r.released_at IS NULL
+			AND r.reclaim_failed_at IS NULL
 			AND s.state IS NULL
 		)`, leaseID, lease.StateQuarantined)
 	return err
+}
+
+// persistCompanionReclaimFailed 把伴随资源的回收失败终态写进租约级行
+// （#449 A1）：reclaim_failed_at 非空即回收终态，占用保留到 admin clear
+// 验证通过。不写设备级 resource_states：共享的 fs 不能独占 (device, resource)
+// 主键，否则阻塞其他租约申请/使用。写完尝试清 reclaim_pending_at（同事务），
+// 让缺 reason 分支不再依赖下一轮对账。调用方必须持有 g.mu（普通回收/clear
+// 路径）或在自身事务内（applyReclaimResourceStates）。
+func persistCompanionReclaimFailed(db sqlExecer, leaseID, device, resource, detail string, at int64) error {
+	if leaseID == "" {
+		return proto.NewError(proto.INTERNAL, "companion reclaim failure requires lease_id")
+	}
+	res, err := db.Exec(`UPDATE lease_resources SET reclaim_failed_at = ?, reclaim_error = ?
+		WHERE lease_id = ? AND device = ? AND resource = ? AND holder_released_at IS NOT NULL AND released_at IS NULL`,
+		at, truncateQuarantineDetail(detail), leaseID, device, resource)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return proto.NewError(proto.INTERNAL, "companion reclaim failure row not pending: lease="+leaseID+" resource="+resource)
+	}
+	return clearCompletedReclaimOn(db, leaseID)
+}
+
+// failedCompanionReclaims 返回设备上处于回收失败终态的伴随资源占用行
+// （admin clear 的恢复目标）。这些行不在设备级 resource_states，只能从这里找。
+func (g *Gateway) failedCompanionReclaims(device string) ([]clearTarget, error) {
+	rows, err := g.db.Query(`SELECT lease_id, resource FROM lease_resources
+		WHERE device = ? AND reclaim_failed_at IS NOT NULL AND released_at IS NULL
+		ORDER BY lease_id, resource`, device)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []clearTarget
+	for rows.Next() {
+		var t clearTarget
+		if err := rows.Scan(&t.leaseID, &t.resource); err != nil {
+			return nil, err
+		}
+		out = append(out, t)
+	}
+	return out, rows.Err()
+}
+
+// reactivateLeaseResource 重激活本租约已回收完成的资源行（#449 A2）：行仍在
+// （PRIMARY KEY lease_id+resource），直接 INSERT 撞主键报 500。独占资源重激活
+// 撞 lease_resources_active 唯一索引（并发已被他租约占用）时与
+// insertLeaseResource 同语义映射 BUSY；没有已释放行时回落到插入新行。
+func reactivateLeaseResource(tx *sql.Tx, l *lease.Lease, resource string) error {
+	res, err := tx.Exec(`UPDATE lease_resources SET holder_released_at = NULL, released_at = NULL,
+		reclaim_reason = '', reclaim_failed_at = NULL, reclaim_error = ''
+		WHERE lease_id = ? AND device = ? AND resource = ? AND released_at IS NOT NULL`,
+		l.ID, l.Device, resource)
+	var dbErr *sqlite.Error
+	if !lease.IsCompanion(resource) && errors.As(err, &dbErr) && dbErr.Code() == sqlite3.SQLITE_CONSTRAINT_UNIQUE {
+		return proto.NewError(proto.BUSY, "resource "+resource+" is occupied")
+	}
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n > 0 {
+		return nil
+	}
+	return insertLeaseResource(tx, l, resource)
 }
 
 // commitReclaimResultLocked 收敛已核对在飞身份且仍待回收的资源。整租回执的
@@ -171,9 +257,10 @@ func (g *Gateway) commitReclaimResultLocked(msg proto.WSMessage, failed map[stri
 	}
 	// 只有本次部分回收已达终态才推进同租约的下一个待回收资源。
 	// 若本次还没证明清洁（例如 draining 或过时 verdict），不自行重发。
+	// reclaim_failed_at 非空是伴随资源的回收失败终态（0409），与隔离对称。
 	for _, resource := range targets {
 		var settled bool
-		if err := g.db.QueryRow(`SELECT r.released_at IS NOT NULL OR EXISTS (
+		if err := g.db.QueryRow(`SELECT r.released_at IS NOT NULL OR r.reclaim_failed_at IS NOT NULL OR EXISTS (
 			SELECT 1 FROM resource_states s WHERE s.device = r.device AND s.resource = r.resource
 			AND s.lease_id = r.lease_id AND s.state = ? AND s.reason != ?)
 			FROM lease_resources r WHERE r.lease_id = ? AND r.resource = ?`,
