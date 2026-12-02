@@ -1,9 +1,12 @@
 package gateway
 
 import (
+	"errors"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
+	"os"
 	"strconv"
 	"time"
 
@@ -76,7 +79,8 @@ func handleFilePut(g *Gateway, id *identity, w http.ResponseWriter, r *http.Requ
 		writeErr(w, err)
 		return
 	}
-	if err := g.reserveFileLocked(fileID, r.ContentLength); err != nil {
+	allowed, err := g.reserveFileLocked(fileID, r.ContentLength)
+	if err != nil {
 		g.mu.Unlock()
 		writeErr(w, err)
 		return
@@ -84,8 +88,7 @@ func handleFilePut(g *Gateway, id *identity, w http.ResponseWriter, r *http.Requ
 	defer g.releaseFileReservation(fileID)
 	g.mu.Unlock()
 
-	sha, size, err := g.writeFileContent(fileID, r.Body)
-	defer r.Body.Close()
+	sha, size, err := g.writeUploadedContent(fileID, r.Body, allowed)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -164,7 +167,7 @@ func handleFileGet(g *Gateway, id *identity, w http.ResponseWriter, r *http.Requ
 	}
 	file, err := g.openFileContent(f.ID)
 	if err != nil {
-		writeErr(w, err)
+		writeErr(w, fileOpenError(err))
 		return
 	}
 	defer file.Close()
@@ -211,7 +214,7 @@ func handleNodeFileGet(g *Gateway, id *identity, w http.ResponseWriter, r *http.
 	}
 	file, err := g.openFileContent(f.ID)
 	if err != nil {
-		writeErr(w, err)
+		writeErr(w, fileOpenError(err))
 		return
 	}
 	defer file.Close()
@@ -269,7 +272,8 @@ func handleNodeUpload(g *Gateway, id *identity, w http.ResponseWriter, r *http.R
 		writeErr(w, err)
 		return
 	}
-	if err := g.reserveFileLocked(fileID, r.ContentLength); err != nil {
+	allowed, err := g.reserveFileLocked(fileID, r.ContentLength)
+	if err != nil {
 		g.mu.Unlock()
 		writeErr(w, err)
 		return
@@ -277,8 +281,7 @@ func handleNodeUpload(g *Gateway, id *identity, w http.ResponseWriter, r *http.R
 	defer g.releaseFileReservation(fileID)
 	g.mu.Unlock()
 
-	sha, size, err := g.writeFileContent(fileID, r.Body)
-	defer r.Body.Close()
+	sha, size, err := g.writeUploadedContent(fileID, r.Body, allowed)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -296,7 +299,7 @@ func handleNodeUpload(g *Gateway, id *identity, w http.ResponseWriter, r *http.R
 		CreatedAt: g.clock.Now().Unix(),
 	}
 	if kind == "result" {
-		rec.Name = "result-" + c.CallID
+		rec.Name = safeFileName("result-"+c.CallID, "result-"+fileID)
 		// 引用展开只认节点为本次调用上传的结果文件。
 		rec.CallID = c.CallID
 	}
@@ -329,4 +332,28 @@ func setFileHeaders(w http.ResponseWriter, f *fileRow) {
 	if f.Executable {
 		w.Header().Set("X-ARU-Executable", "1")
 	}
+}
+
+func (g *Gateway) writeUploadedContent(id string, body io.ReadCloser, limit int64) (string, int64, error) {
+	defer body.Close()
+	readLimit := limit
+	if readLimit < math.MaxInt64 {
+		readLimit++
+	}
+	sha, size, err := g.writeFileContent(id, io.LimitReader(body, readLimit))
+	if err != nil {
+		return "", 0, err
+	}
+	if limit < math.MaxInt64 && size > limit {
+		_ = g.removeFileContent(id)
+		return "", 0, proto.NewError(proto.STORAGE_FULL, "storage limit exceeded")
+	}
+	return sha, size, nil
+}
+
+func fileOpenError(err error) error {
+	if errors.Is(err, os.ErrNotExist) {
+		return proto.NewError(proto.NOT_FOUND, "file content not found")
+	}
+	return proto.NewError(proto.INTERNAL, "file content unreadable")
 }
