@@ -49,3 +49,22 @@ func cleanupLeaseStarters(ctx context.Context, batch []leaseStarter) error {
 	}
 	return batchErr
 }
+
+// abortStartedCall 收尾被中止的调用（身份发布失败或回收抢跑）：组已证明为空
+// 后先删进程记录，再释放启动句柄。Linux 的 leader 没被 cmd.Wait 回收，且
+// retained 让 release() 不再兜底，必须由 closeOut 一并关掉 pidfd 与 /proc
+// 身份两个 fd（#449 C6）；其他平台由 cmd.Wait 回收。Wait 的错误照旧丢弃：
+// 被终止的进程本来就以非零状态退出，那不是调用结果。
+func abortStartedCall(procPath string, starter procStarter, wait func() error) error {
+	keeper, keepsLeader := starter.(groupKeeper)
+	if !keepsLeader {
+		_ = wait()
+	}
+	if err := removeLeaseProc(procPath); err != nil {
+		return err
+	}
+	if keepsLeader {
+		return keeper.closeOut()
+	}
+	return nil
+}
