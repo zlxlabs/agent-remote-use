@@ -493,6 +493,12 @@ func handleLeaseExtend(g *Gateway, id *identity, w http.ResponseWriter, r *http.
 			return
 		}
 		for _, a := range adds {
+			if i := slices.IndexFunc(out.Resources, func(r lease.ResourceHeld) bool { return r.Name == a }); i >= 0 {
+				// 原位替换已释放的同名行（#449 A2）：内存模型一行一资源，
+				// 重复 append 会让按名匹配的消费方看到两行。
+				out.Resources[i] = lease.ResourceHeld{Name: a}
+				continue
+			}
 			out.Resources = append(out.Resources, lease.ResourceHeld{Name: a})
 		}
 	} else if err := g.updateLeaseTimes(out); err != nil {
