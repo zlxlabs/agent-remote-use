@@ -278,6 +278,58 @@ func (n *Node) redirectReclaimLocked(msg proto.WSMessage, resources []string, re
 	}
 }
 
+// reclaimScope 是回收窗口内对某个租约的准入封锁范围。全量回收封锁整份租约，
+// 部分回收只封锁本次归还的资源：同一租约下仍持有的其他资源继续放行。
+// 受 opsMu 保护，与 inflightCall 的启动闸互斥。
+type reclaimScope struct {
+	full      int // 在途全量回收数；非零封锁该租约下的全部资源
+	resources map[string]struct{}
+}
+
+func (s *reclaimScope) blocks(resource string) bool {
+	if s == nil {
+		return false
+	}
+	if s.full > 0 {
+		return true
+	}
+	_, ok := s.resources[resource]
+	return ok
+}
+
+// registerReclaimLocked 按真实回收范围登记封锁；调用者持有 opsMu。
+func (n *Node) registerReclaimLocked(leaseID string, resources []string, full bool) {
+	scope := n.reclaiming[leaseID]
+	if scope == nil {
+		scope = &reclaimScope{resources: make(map[string]struct{})}
+		n.reclaiming[leaseID] = scope
+	}
+	if full {
+		scope.full++
+	}
+	for _, resource := range resources {
+		scope.resources[resource] = struct{}{}
+	}
+}
+
+// releaseReclaimLocked 只解除本次登记的封锁；同一租约上并发的其他回收
+// 保留各自的范围。调用者持有 opsMu。
+func (n *Node) releaseReclaimLocked(leaseID string, resources []string, full bool) {
+	scope := n.reclaiming[leaseID]
+	if scope == nil {
+		return
+	}
+	if full && scope.full > 0 {
+		scope.full--
+	}
+	for _, resource := range resources {
+		delete(scope.resources, resource)
+	}
+	if scope.full == 0 && len(scope.resources) == 0 {
+		delete(n.reclaiming, leaseID)
+	}
+}
+
 // runReclaim 执行回收序列：拒绝新调用（锁内移除租约）、等在途最多
 // drainTimeout、超时走中止分支、终止进程树、适配器清理、删租约目录、
 // 健康检查，然后把结果回报网关。健康检查因设备级原因失败停在 draining。
@@ -316,7 +368,7 @@ func (n *Node) runReclaim(msg proto.WSMessage, reply func(proto.WSMessage) error
 		return
 	}
 
-	n.reclaiming[leaseID] = true
+	n.registerReclaimLocked(leaseID, reclaimResources, !partial)
 	n.mu.Lock()
 	entry, hadLease := n.leases[leaseID]
 	var leaseResources []string
@@ -529,7 +581,7 @@ func (n *Node) runReclaim(msg proto.WSMessage, reply func(proto.WSMessage) error
 	}
 
 	n.opsMu.Lock()
-	delete(n.reclaiming, leaseID)
+	n.releaseReclaimLocked(leaseID, reclaimResources, !partial)
 	n.opsMu.Unlock()
 
 	res := n.reclaimResult(msg, acc, status, errMsg)

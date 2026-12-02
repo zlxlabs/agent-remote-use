@@ -25,7 +25,7 @@ func callContextError(ctx context.Context) error {
 
 // leaseStartError 调用者同时持有 opsMu 和 mu，与回收、租约更新和重连重置互斥。
 func (n *Node) leaseStartError(leaseID, resource string, now time.Time) error {
-	if n.reclaiming[leaseID] {
+	if n.reclaiming[leaseID].blocks(resource) {
 		return proto.NewError(proto.LEASE_EXPIRED, "lease is being reclaimed")
 	}
 	l := n.leases[leaseID]
