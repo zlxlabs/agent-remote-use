@@ -432,6 +432,8 @@ func (g *Gateway) extendLease(l *lease.Lease, adds []string) error {
 }
 
 // sweepExpired 把过期的进行中租约标记为待回收，返回被标记的租约。
+// 单条写失败记日志继续：已提交的前序租约不能丢失本轮派发（#449 A8），
+// 失败那条下拍重查（reclaim_pending_at 仍为 NULL）会再试。
 func (g *Gateway) sweepExpired(now time.Time) ([]*lease.Lease, error) {
 	leases, err := g.queryLeases(`WHERE released_at IS NULL AND reclaim_pending_at IS NULL AND expires_at < ?`, now.Unix())
 	if err != nil {
@@ -444,7 +446,8 @@ func (g *Gateway) sweepExpired(now time.Time) ([]*lease.Lease, error) {
 			continue
 		}
 		if err := g.updateReclaim(m); err != nil {
-			return nil, err
+			proto.Log("-", l.ID, l.Device, "sweep mark expired: "+err.Error())
+			continue
 		}
 		marked = append(marked, m)
 	}
