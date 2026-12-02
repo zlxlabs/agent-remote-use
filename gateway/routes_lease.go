@@ -71,7 +71,10 @@ func respondLeaseGranted(w http.ResponseWriter, l *lease.Lease, secret string) {
 	writeJSON(w, http.StatusOK, m)
 }
 
-// markExpiredLocked 在到期路径上把租约标记为待回收（幂等）。
+// markExpiredLocked 把到期租约标记为待回收（幂等）。仅供调用路径
+// （call.go，卡 #449 S1 边界外）在命中过期时持久化回收意图；renew/extend
+// 已改为只拒绝（A3），持久化后的派发由清扫对账 reconcilePendingReclaims
+// 每拍推进（A8），不再是断链的半套状态。
 func (g *Gateway) markExpiredLocked(now time.Time, l *lease.Lease) {
 	if m, changed := lease.MarkExpired(now, l); changed {
 		if err := g.updateReclaim(m); err != nil {
@@ -336,11 +339,10 @@ func handleLeaseRenew(g *Gateway, id *identity, w http.ResponseWriter, r *http.R
 		return
 	}
 	now := g.clock.Now().UTC()
+	// 到期窗命中只拒绝（#449 A3）：不在这里写 reclaim_pending_at——半套迁移
+	// 无人派发会留孤儿；转态与派发统一由清扫入口按到期条件推进。
 	out, err := lease.Renew(now, l, time.Duration(req.TTLSeconds)*time.Second)
 	if err != nil {
-		if proto.Is(err, proto.LEASE_EXPIRED) {
-			g.markExpiredLocked(now, l)
-		}
 		g.mu.Unlock()
 		writeErr(w, err)
 		return
@@ -428,9 +430,7 @@ func handleLeaseExtend(g *Gateway, id *identity, w http.ResponseWriter, r *http.
 	}
 	out, err := lease.Renew(now, l, time.Duration(req.TTLSeconds)*time.Second)
 	if err != nil {
-		if proto.Is(err, proto.LEASE_EXPIRED) {
-			g.markExpiredLocked(now, l)
-		}
+		// 同 renew：过期只拒绝，转态交给清扫（#449 A3）。
 		g.mu.Unlock()
 		writeErr(w, err)
 		return
