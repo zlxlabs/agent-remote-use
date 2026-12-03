@@ -1,6 +1,6 @@
 # agent-remote-use (aru)
 
-**Status:** alpha / pre-release · **License:** [FSL-1.1-MIT](LICENSE) · **[中文说明](README.zh-CN.md)**
+**Status:** 0.x · **License:** [FSL-1.1-MIT](LICENSE) · **[中文说明](README.zh-CN.md)**
 
 `aru` is a thin gateway that lets several AI agents share a few real Windows, macOS,
 and Linux machines safely. Agents borrow a device through a lease, drive its desktop
@@ -60,9 +60,8 @@ Codex Computer Use runtime, and supports Apple Silicon macOS only.
 - A single local computer: the Agent and the desktop already share loopback; do not
   install `aru`.
 - Public-internet exposure.
-- Headless machines: nodes must run inside a logged-in, unlocked desktop session.
-  Devices need auto-login and must not auto-lock; on Windows/macOS a locked screen
-  reports the device unavailable, while the Linux node does not detect
+- Headless Linux machines can run gateway and client roles. Nodes that use desktop tools
+  must run inside a logged-in, unlocked desktop session; Linux nodes do not detect
   lock/non-interactive sessions.
 - OIDC/SSO, a web console, live screen viewing or human takeover, gateway
   high-availability, VM snapshot rollback, session handover, fine-grained policy
@@ -122,7 +121,9 @@ full trust model and accepted risks.
 
 ## Status and adapters
 
-Alpha / pre-release. The desktop, browser (WebBridge and ego), and cua-driver paths
+For agent integration, see [Connect an agent](skills/aru/SKILL.md) and the [upgrade guide](docs/deploy.md#upgrades).
+
+0.x software. The desktop, browser (WebBridge and ego), and cua-driver paths
 have been exercised on real macOS and Windows machines; per-release details live on the
 [Releases page](https://github.com/zlxlabs/agent-remote-use/releases). Single binaries
 build for linux/darwin/windows on amd64/arm64.
@@ -157,7 +158,7 @@ docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -e GOFLAGS=-buildvcs=fal
   -e GOOS=<host-goos> -e GOARCH=<host-goarch> \
   -v "$PWD":/src -w /src golang:1.25 \
   bash -ec 'CGO_ENABLED=0 go build -o aru ./cmd/aru'
-./aru version   # → aru dev protocol 4
+./aru version   # → aru dev protocol 5
 ```
 
 Initialize and start a gateway (terminal 1):
@@ -192,13 +193,14 @@ Run the loop (terminal 2, agent token):
 
 ```bash
 export ARU_GATEWAY=http://127.0.0.1:8090 ARU_TOKEN=<agent token>
-./aru lease acquire --device dev1 --resource echo
-# {"lease_id":"l_…","resources":["echo"],"ttl_seconds":900,…}
-./aru call --lease <lease-id> --resource echo --tool echo \
+./aru lease acquire --device dev1 --resource echo --holder demo-a
+# {"lease_id":"l_…","lease":"…","resources":["echo"],"ttl_seconds":900,…}
+# lease_id is the trace identifier; lease is the handle used by call/release.
+./aru call --lease <lease-handle> --resource echo --tool echo \
   --params '{"message":"hello from aru"}'
 # {"call_id":"c_…","result":{"params":{"message":"hello from aru"},"tool":"echo"},
 #  "status":"SUCCEEDED"}
-./aru lease release --lease <lease-id>
+./aru lease release --lease <lease-handle>
 # {…"reclaim_pending":true,"reclaim_reason":"release"…}
 ./aru status
 # dev1 shows status "online"
@@ -289,9 +291,9 @@ access, install Tailscale on every machine that needs to reach the gateway.
    seconds; in a pipe or with `--json`, it outputs JSON. CLI lease and call example:
 
    ```bash
-   aru lease acquire --device <device-name> --resource desktop:agent-desktop
-   aru call --lease <lease-id> --resource desktop:agent-desktop --tool list-windows --params '{}'
-   aru lease release --lease <lease-id>
+   aru lease acquire --device <device-name> --resource desktop:agent-desktop --holder demo-a
+   aru call --lease <lease-handle> --resource desktop:agent-desktop --tool list-windows --params '{}'
+   aru lease release --lease <lease-handle>
    ```
 
    For MCP clients, `aru mcp install` registers `aru mcp` as a stdio MCP server

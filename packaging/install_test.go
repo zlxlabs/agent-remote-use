@@ -78,6 +78,46 @@ func TestInstallScriptControlRoleSkipsDesktopAndSigningRequests(t *testing.T) {
 	})
 }
 
+func TestInstallScriptClientRoleSkipsDesktopAndSigningRequests(t *testing.T) {
+	fixture := newInstallFixture(t, false, false)
+	binDir := filepath.Join(fixture.root, "install-bin")
+	home := filepath.Join(fixture.root, "home")
+	output, err := runInstallScriptResultEnv(fixture, binDir, home, []string{"ARU_ROLE=client"})
+	if err != nil {
+		t.Fatalf("client installer failed: %v: %s", err, output)
+	}
+	if output != "Next step: aru join\n" {
+		t.Fatalf("client next-step output = %q, want %q", output, "Next step: aru join\n")
+	}
+	assertFileBytes(t, filepath.Join(binDir, "aru"), fixture.aruBytes)
+	if _, err := os.Stat(filepath.Join(binDir, "agent-desktop")); !os.IsNotExist(err) {
+		t.Fatalf("client install agent-desktop stat error = %v, want not-exist", err)
+	}
+	assertSignerCalls(t, home, nil)
+	assertCurlRequests(t, home, []string{
+		fixture.releaseURL + "/SHA256SUMS",
+		fixture.releaseURL + "/aru_0.4.0_darwin_arm64",
+	})
+}
+
+func TestInstallScriptLinuxClientSkipsUpstreamLock(t *testing.T) {
+	fixture := newInstallFixture(t, false, false)
+	binDir := filepath.Join(fixture.root, "install-bin")
+	home := filepath.Join(fixture.root, "home")
+	output, err := runInstallScriptResultEnv(fixture, binDir, home, []string{
+		"ARU_ROLE=client", "ARU_FAKE_UNAME_OS=Linux", "ARU_FAKE_UNAME_ARCH=x86_64",
+	})
+	if err != nil {
+		t.Fatalf("Linux client installer failed: %v: %s", err, output)
+	}
+	assertFileBytes(t, filepath.Join(binDir, "aru"), fixture.linuxBytes)
+	assertCurlRequests(t, home, []string{
+		fixture.releaseURL + "/SHA256SUMS",
+		fixture.releaseURL + "/aru_0.4.0_linux_amd64",
+	})
+	assertSignerCalls(t, home, nil)
+}
+
 func TestInstallScriptLinuxUsesRepositoryLockForNodeAndControl(t *testing.T) {
 	locked, err := os.ReadFile("upstream.lock.json")
 	if err != nil {
@@ -358,6 +398,12 @@ func TestInstallPowerShellContract(t *testing.T) {
 	}
 	if strings.Contains(text, "'Machine'") || strings.Contains(text, "'Machine\"") {
 		t.Error("install.ps1 must not modify machine PATH")
+	}
+	if !strings.Contains(text, "[ValidateSet('node', 'control', 'client')]") || !strings.Contains(text, "$Role = 'node'") || !strings.Contains(text, "if ($Role -ne 'client')") {
+		t.Error("install.ps1 must expose client role while keeping node as default")
+	}
+	if strings.Contains(text, "aru-signing.zsh") {
+		t.Error("install.ps1 client/node flow must not include macOS signing")
 	}
 	checksumCheck := strings.Index(text, "Assert-Checksum -Path $desktopArchive")
 	replacement := strings.Index(text, "Install-AtomicFile -Stage $aruStage")
