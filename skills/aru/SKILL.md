@@ -7,7 +7,14 @@ description: Use aru CLI or MCP only when a task requires a real device—for ex
 
 # aru Agent Guide
 
-## Decide whether aru is needed
+## Bootstrap & Operator Handoff
+
+When asked to set up a control machine, the Agent may inspect the host and repository, install aru with `ARU_ROLE=control`, run `aru up --install`, install MCP with `aru mcp install`, run `aru doctor --test`, and create a least-privilege agent token with `aru admin token create`. Never expose tokens in chat, logs, or committed files.
+
+The Agent must not invoke `aru pair`: it waits for stdin approval and represents a human trust decision. Do not run `aru join` on the user's behalf or click through OS trust prompts. Stop and give the user explicit steps to approve the pairing request, run `aru join` with the invitation, trust macOS signing and grant Accessibility/Screen Recording (TCC), or handle Windows SmartScreen/UAC and interactive-desktop prompts. Do not bypass or automate those trust-root actions.
+
+After the user confirms completion, resume with `aru doctor --test` and `aru status`; report any missing permission or offline device without claiming success. For the complete handoff and post-pairing usage reference, see [daily use](../../docs/usage.md) and [deployment](../../docs/deploy.md).
+
 
 aru uses real devices and leases. Prefer the lightest viable option, in order, and stop when one works:
 

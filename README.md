@@ -209,6 +209,18 @@ export ARU_GATEWAY=http://127.0.0.1:8090 ARU_TOKEN=<agent token>
 Ctrl-C stops the gateway and node; `rm -rf "$HOME/aru-demo"` cleans up. Tokens are
 shown once — save them before moving on.
 
+## Let your Agent set it up
+
+Ask Claude Code, Codex, or Cursor to handle the control-machine work. Keep the trust-root steps in your hands:
+
+> Set up aru as a control machine using the official deployment guide. Inspect the repository and current machine first; use placeholders for device names and never expose tokens. You may install and start the gateway, install aru MCP, run diagnostics, and create a least-privilege agent token. Stop before `aru pair` waits for approval or any `aru join`/OS trust prompt. Tell me exactly what to run and which macOS permissions or Windows prompts to approve. Wait for my confirmation, then verify with `aru doctor --test` and show me how to use it. Do not bypass certificate pinning or security prompts.
+
+| Agent can do | You must do |
+|---|---|
+| Install/control gateway, configure MCP, run diagnostics, create scoped tokens | Approve `aru pair`; run `aru join` with the one-time invitation; approve macOS signing/TCC (Accessibility and Screen Recording) and Windows SmartScreen/UAC or interactive-desktop prompts |
+
+After setup, see the [daily-use quick reference](docs/usage.md). Full deployment steps: [Real deployment](docs/deploy.md).
+
 ## Real deployment
 
 Use five steps across the control machine, target device, and client; install the

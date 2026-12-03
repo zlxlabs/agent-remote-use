@@ -5,6 +5,14 @@ description: 只在任务必须用到真实设备时使用 aru CLI：设备上�
 
 # aru Agent 使用说明
 
+## 首次部署与人机交接
+
+用户要求配置控制机时，Agent 可以检查主机和仓库、用 `ARU_ROLE=control` 安装 aru、运行 `aru up --install`、用 `aru mcp install` 安装 MCP、运行 `aru doctor --test`，并通过 `aru admin token create` 创建最小权限 Agent 令牌。令牌不得出现在聊天、日志或提交文件中。
+
+Agent 严禁调用 `aru pair`：该命令会等待 stdin 审批，代表必须由人作出的信任决策。不得代替用户运行 `aru join`，也不得替用户点击操作系统信任提示。此时必须停下，明确告诉用户如何批准配对请求、如何携带邀请运行 `aru join`、如何信任 macOS 签名并授予辅助功能/屏幕录制（TCC），以及如何处理 Windows SmartScreen/UAC 和交互桌面提示。不得绕过或自动化这些信任根授权。
+
+用户确认完成后，再继续运行 `aru doctor --test` 和 `aru status`；有权限缺失或设备离线时如实报告，不得宣称验收成功。完整交接与配对后速查见[日常使用](../../docs/usage.zh-CN.md)和[部署指南](../../docs/deploy.zh-CN.md)。
+
 ## 先判断要不要用 aru
 
 aru 消耗真实设备和租约，能用更轻的手段就不要用。按从轻到重逐档判断，命中即停：
