@@ -1,7 +1,8 @@
 <!-- The PR description is machine-read by automated review: the five section
      headings below are parsed, and the quality of the review you get depends
-     directly on what you write here. State the goal, the behavioral contract,
-     the blast radius, how you verified the change, and how to revert it. -->
+     directly on what you write here. Complete every section in English. State
+     the goal, the behavioral contract, the blast radius, how you verified the
+     change, and how to revert it. -->
 
 ## 目标
 

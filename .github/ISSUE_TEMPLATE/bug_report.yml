@@ -1,0 +1,52 @@
+name: Bug report
+description: Report a reproducible problem with aru
+title: "bug: "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Before submitting, redact sensitive information. Do not paste tokens,
+        real private-network IP addresses, or logs containing plaintext parameters.
+        For security vulnerabilities, use the private reporting instructions in SECURITY.md.
+  - type: input
+    id: aru-version
+    attributes:
+      label: aru version
+      description: Paste the output of `aru version`.
+      placeholder: "aru version ..."
+    validations:
+      required: true
+  - type: dropdown
+    id: role
+    attributes:
+      label: Role
+      description: Which aru component is involved?
+      options:
+        - gateway
+        - node
+        - client
+    validations:
+      required: true
+  - type: input
+    id: os-arch
+    attributes:
+      label: Operating system and architecture
+      placeholder: "e.g. Linux amd64, macOS arm64, Windows amd64"
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Reproduction steps
+      description: Include the expected result and what happened instead.
+      placeholder: Steps to reproduce...
+    validations:
+      required: true
+  - type: textarea
+    id: doctor
+    attributes:
+      label: Redacted aru doctor --json output
+      description: Run `aru doctor --json`, review the output, and remove sensitive data before pasting it.
+      render: json
+    validations:
+      required: true

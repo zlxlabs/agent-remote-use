@@ -1,7 +1,8 @@
 # Contributing to agent-remote-use
 
 Thanks for your interest in contributing! This document describes the
-tooling, process, and conventions used in this repository.
+project, tooling, process, and conventions for human contributors and
+coding agents. Follow the guidance below when opening an issue or pull request.
 
 ## Project overview
 
@@ -32,6 +33,16 @@ inside the Docker image `golang:1.25` (see the `Makefile`):
 
 Both `make lint` and `make test` must pass before every commit that
 you intend to be reviewed.
+
+## Issues
+
+Use the public Bug Report form for reproducible bugs. Include the output of
+`aru version` and a **redacted** `aru doctor --json` report, along with your
+role (`gateway`, `node`, or `client`), operating system and architecture, and
+reproduction steps. Remove tokens, real private-network IP addresses, and logs
+containing plaintext parameters before posting. Report security vulnerabilities
+privately as described in [SECURITY.md](SECURITY.md); do not post them as public
+issues.
 
 ## Pull requests
 
