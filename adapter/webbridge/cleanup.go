@@ -65,6 +65,16 @@ func formatTabIDs(ids []int) string {
 	return "[" + strings.Join(parts, ",") + "]"
 }
 
+// sortedTabIDs 把标签页集合排序列出（错误串确定性）。
+func sortedTabIDs(set map[int]bool) []int {
+	ids := make([]int, 0, len(set))
+	for id := range set {
+		ids = append(ids, id)
+	}
+	sort.Ints(ids)
+	return ids
+}
+
 // CleanupSession 实现节点回收序列的会话清理：委托给 CleanupSessionContext
 // 并自带不设截止；回收路径应直接调 CleanupSessionContext 把回收截止带到
 // close_session 的 HTTP 请求上（#465）。
@@ -117,6 +127,11 @@ func (a *Adapter) trackSessionCall(session, tool string, result []byte) {
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if response.Data.WorkID == "" && !a.tabLifecycle {
+		// 旧版守护进程（无 tab_lifecycle 也无 workId）：navigate 的 tabId
+		// 无从对账，不追踪，避免新证明对旧版流量造成假隔离（主审 Finding 1）。
+		return
+	}
 	track := a.tracks[session]
 	if track == nil {
 		track = &sessionTrack{createdTabs: map[int]bool{}}
@@ -140,10 +155,12 @@ func (a *Adapter) trackSessionCall(session, tool string, result []byte) {
 //  1. workIdChanged：租约内上游扩展会话被重置（扩展重载清空 session 存储）；
 //  2. 响应 stale / success=false / failedTabs、remainingTabIds、
 //     releasedTabIds、handoffTabIds 任一非空（标签页未真正关闭）；
-//  3. 响应支持标签页对账（closedTabIds 或 missingTabIds 字段存在）而
-//     createdTabs 存在未落入 closedTabIds ∪ missingTabIds 的 tabId
-//     （覆盖「扩展重载后未再发业务调用直接归还」与「同 profile 多槽位
+//  3. 已追踪到本租约打开的标签页时（createdTabs 非空）无条件对账：响应
+//     缺失对账字段（closedTabIds/missingTabIds 丢失或 null）或存在未落入
+//     closedTabIds ∪ missingTabIds 的 tabId，均不放行（覆盖「字段丢失
+//     静默放行」「扩展重载后未再发业务调用直接归还」与「同 profile 多槽位
 //     静默失忆」）。
+//  4. 响应 data 无法解码时按无法证明处理，不删除任何状态。
 //
 // 证明通过才删除该 session 的追踪记录与会话登记。agent 手动
 // Invoke("close_session") 走同一条路径，证明未过同样不得抹记录。
@@ -151,7 +168,12 @@ func (a *Adapter) settleCloseSession(session string, result []byte) error {
 	var response struct {
 		Data closeSessionProof `json:"data"`
 	}
-	_ = json.Unmarshal(result, &response)
+	if err := json.Unmarshal(result, &response); err != nil {
+		// 顶层 ok 已由 postCommand 验证，data 无法解码说明守护进程行为异常：
+		// 零值结构不能当「无失败信号」放行，不删除任何追踪状态（主审 Finding 2）。
+		return proto.NewError(proto.TOOL_UNAVAILABLE,
+			"WebBridge reclaim failed: close_session response is malformed and cannot be proven clean; inspect for leftover tabs and use admin clear")
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	track := a.tracks[session]
@@ -176,14 +198,18 @@ func (a *Adapter) settleCloseSession(session string, result []byte) error {
 		return proto.NewError(proto.TOOL_UNAVAILABLE,
 			"WebBridge reclaim failed: upstream_tabs_unclosed: close_session released tabs without closing them; inspect and close leftover tabs, then use admin clear")
 	}
-	if proof.ClosedTabIds != nil || proof.MissingTabIds != nil {
+	if track != nil && len(track.createdTabs) > 0 {
+		if proof.ClosedTabIds == nil && proof.MissingTabIds == nil {
+			// 已追踪到本租约打开的标签页，但响应缺失对账字段（字段丢失或
+			// null）：无法证明已关闭，不放行（主审 Finding 1）。
+			return proto.NewError(proto.TOOL_UNAVAILABLE,
+				"WebBridge reclaim failed: upstream_tabs_unclosed: close_session response lacks tab reconciliation while this lease opened tabs "+formatTabIDs(sortedTabIDs(track.createdTabs))+"; inspect and close leftover tabs, then use admin clear")
+		}
 		accounted := proof.accountTabs()
 		var unaccounted []int
-		if track != nil {
-			for id := range track.createdTabs {
-				if !accounted[id] {
-					unaccounted = append(unaccounted, id)
-				}
+		for id := range track.createdTabs {
+			if !accounted[id] {
+				unaccounted = append(unaccounted, id)
 			}
 		}
 		if len(unaccounted) > 0 {
@@ -249,12 +275,16 @@ func (a *Adapter) clearOwnedSession(leaseID, slotName string) error {
 
 // adminCloseProof 只评估管理员解除时本次 close_session 自身的失败信号
 // （stale、success=false、failedTabs、remainingTabIds）；标签页对账由管理员
-// 人工核实替代，不再要求扩展记得本租约的标签页。
+// 人工核实替代，不再要求扩展记得本租约的标签页。data 无法解码时按失败
+// 处理，不删除任何隔离状态（主审 Finding 2）。
 func adminCloseProof(result []byte) error {
 	var response struct {
 		Data closeSessionProof `json:"data"`
 	}
-	_ = json.Unmarshal(result, &response)
+	if err := json.Unmarshal(result, &response); err != nil {
+		return proto.NewError(proto.TOOL_UNAVAILABLE,
+			"WebBridge admin clear failed: close_session response is malformed and cannot be proven clean; close leftover tabs and retry admin clear")
+	}
 	proof := response.Data
 	if proof.Stale || (proof.Success != nil && !*proof.Success) || len(proof.FailedTabs) > 0 || len(proof.RemainingTabIds) > 0 {
 		return proto.NewError(proto.TOOL_UNAVAILABLE,

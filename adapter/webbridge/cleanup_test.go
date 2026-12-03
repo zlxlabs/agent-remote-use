@@ -560,3 +560,95 @@ func TestClearSessionLiftsUpstreamSessionReset(t *testing.T) {
 		requireTrackKept(t, adapter, "lease-f:work")
 	})
 }
+
+// 主审 Finding 1 回归：已追踪到本租约打开的标签页而 close_session 响应缺失
+// 对账字段（字段丢失或 null）时，回收不得静默放行——必须报
+// upstream_tabs_unclosed 并保留追踪记录。改坏 settleCloseSession 的无条件
+// 对账分支（恢复仅在有对账字段时才对账）会红。
+func TestCleanupSessionFailsWhenReconciliationFieldsMissing(t *testing.T) {
+	adapter := startScriptedDaemon(t, statusV39Shape, func(action string, _ []byte) string {
+		if action == "close_session" {
+			return `{"ok":true,"data":{"success":true}}`
+		}
+		return `{"ok":true,"data":{"success":true,"tabId":101,"workId":"work-A"}}`
+	})
+	slot := OpenSlots(adapter)[0]
+	params, err := BindSession([]byte(`{"url":"https://203.0.113.8/"}`), "lease-n", "work")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := slot.Invoke("navigate", params); err != nil {
+		t.Fatal(err)
+	}
+	err = slot.CleanupSession("lease-n", slot.Resource())
+	if err == nil || !proto.Is(err, proto.TOOL_UNAVAILABLE) || !strings.Contains(err.Error(), "upstream_tabs_unclosed") {
+		t.Fatalf("cleanup without reconciliation fields error=%v want TOOL_UNAVAILABLE with upstream_tabs_unclosed", err)
+	}
+	track := trackOf(t, adapter, "lease-n:work")
+	if track == nil || !track.createdTabs[101] {
+		t.Fatalf("failed proof must keep tracking, track=%+v", track)
+	}
+}
+
+// 旧版守护进程（无 tab_lifecycle 也无 workId）：navigate 返回的 tabId 无从
+// 对账，不得追踪，回收按旧版语义放行（避免新证明对旧版流量假隔离）。
+// 改坏 trackSessionCall 的能力门控会红。
+func TestTrackSessionCallIgnoresTabsOnLegacyDaemon(t *testing.T) {
+	adapter := startScriptedDaemon(t, statusV32Shape, func(action string, _ []byte) string {
+		if action == "close_session" {
+			return `{"ok":true,"data":{"success":true}}`
+		}
+		return `{"ok":true,"data":{"success":true,"tabId":101}}`
+	})
+	slot := OpenSlots(adapter)[0]
+	params, err := BindSession([]byte(`{"url":"https://203.0.113.8/"}`), "legacy-l", "work")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := slot.Invoke("navigate", params); err != nil {
+		t.Fatal(err)
+	}
+	if track := trackOf(t, adapter, "legacy-l:work"); track != nil {
+		t.Fatalf("legacy daemon (no tab_lifecycle, no workId) must not be tracked, track=%+v", track)
+	}
+	if err := slot.CleanupSession("legacy-l", slot.Resource()); err != nil {
+		t.Fatalf("legacy cleanup error=%v want nil", err)
+	}
+}
+
+// 主审 Finding 2 回归：close_session 顶层 ok:true 但 data 畸形时，证明评估
+// 不得把零值结构当「无失败信号」放行——回收与管理员解除都必须如实失败且
+// 不删除任何追踪/隔离状态。改坏 settleCloseSession/adminCloseProof 的解码
+// 错误检查会红。
+func TestProofRejectsUnparseableCloseSessionData(t *testing.T) {
+	for _, tc := range []struct{ name, response string }{
+		{name: "malformed_field_type", response: `{"ok":true,"data":{"closedTabIds":"bad"}}`},
+		{name: "data_not_object", response: `{"ok":true,"data":"bad"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			adapter := startScriptedDaemon(t, statusV39Shape, func(action string, _ []byte) string {
+				if action == "close_session" {
+					return tc.response
+				}
+				return `{"ok":true,"data":{"success":true,"tabId":101,"workId":"work-A"}}`
+			})
+			slot := OpenSlots(adapter)[0]
+			params, err := BindSession([]byte(`{"url":"https://203.0.113.8/"}`), "lease-u", "work")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := slot.Invoke("navigate", params); err != nil {
+				t.Fatal(err)
+			}
+			err = slot.CleanupSession("lease-u", slot.Resource())
+			if err == nil || !proto.Is(err, proto.TOOL_UNAVAILABLE) {
+				t.Fatalf("cleanup with malformed data error=%v want TOOL_UNAVAILABLE", err)
+			}
+			requireTrackKept(t, adapter, "lease-u:work")
+			if err := adapter.ClearSession("lease-u", slot.Resource()); err == nil || !proto.Is(err, proto.TOOL_UNAVAILABLE) {
+				t.Fatalf("admin clear with malformed data error=%v want TOOL_UNAVAILABLE", err)
+			}
+			requireTrackKept(t, adapter, "lease-u:work")
+		})
+	}
+}
