@@ -213,7 +213,11 @@ shown once — save them before moving on.
 
 Ask Claude Code, Codex, or Cursor to handle the control-machine work. Keep the trust-root steps in your hands:
 
-> Set up aru as a control machine using the official deployment guide. Inspect the repository and current machine first; use placeholders for device names and never expose tokens. You may install and start the gateway, install aru MCP, run diagnostics, and create a least-privilege agent token. Stop before `aru pair` waits for approval or any `aru join`/OS trust prompt. Tell me exactly what to run and which macOS permissions or Windows prompts to approve. Wait for my confirmation, then verify with `aru doctor --test` and show me how to use it. Do not bypass certificate pinning or security prompts.
+```text
+Set up aru as a control machine for me. Start by reading the deployment guide at https://raw.githubusercontent.com/zlxlabs/agent-remote-use/main/docs/deploy.md and the Agent Skill at https://raw.githubusercontent.com/zlxlabs/agent-remote-use/main/skills/aru/SKILL.md. The public repository is https://github.com/zlxlabs/agent-remote-use. Install the control role with:
+curl -fsSL https://github.com/zlxlabs/agent-remote-use/releases/latest/download/install.sh | ARU_ROLE=control sh
+Then help me inspect this machine and install and start the aru control endpoint and its MCP/Skill integration. If I need to approve `aru pair`, run `aru join` on another device, or respond to an operating-system permission prompt, stop and give me the exact command or approval needed. After I confirm, help me verify with `aru doctor --device <name> --test`. Do not bypass certificate pinning or security prompts.
+```
 
 | Agent can do | You must do |
 |---|---|

@@ -184,7 +184,11 @@ Ctrl-C 停掉网关和节点；`rm -rf "$HOME/aru-demo"` 清理现场。令牌�
 
 让 Claude Code、Codex 或 Cursor 代办控制机上的操作，但信任根授权必须由你亲自完成：
 
-> 请按官方部署指南把 aru 配置为控制机。先检查仓库和当前机器；设备名使用占位符，绝不泄露令牌。你可以安装并启动网关、安装 aru MCP、运行诊断、创建最小权限 Agent 令牌。遇到会等待审批的 `aru pair`，或任何 `aru join`/操作系统信任提示时必须停下，明确告诉我该运行什么命令、需要批准哪些 macOS 权限或 Windows 提示。等待我确认后再继续验收，运行 `aru doctor --test` 并说明日常用法。不要绕过证书 pin 或安全提示。
+```text
+请帮我把 aru 配置为控制端。先阅读部署指南 https://raw.githubusercontent.com/zlxlabs/agent-remote-use/main/docs/deploy.zh-CN.md 和 Agent Skill https://raw.githubusercontent.com/zlxlabs/agent-remote-use/main/skills/aru/SKILL.zh-CN.md。公开仓库地址是 https://github.com/zlxlabs/agent-remote-use。使用下面的命令安装控制端：
+curl -fsSL https://github.com/zlxlabs/agent-remote-use/releases/latest/download/install.sh | ARU_ROLE=control sh
+然后帮我检查当前机器，并安装、启动 aru 控制端及 MCP/Skill 集成。如果需要我批准 `aru pair`、在另一台设备运行 `aru join`，或点击操作系统权限弹窗，请先停下来，明确告诉我需要执行的命令或批准事项。等我确认后，再帮我运行 `aru doctor --device <name> --test` 验收。不要绕过证书 pin 或安全提示。
+```
 
 | Agent 可以代劳 | 必须由你亲自操作 |
 |---|---|
