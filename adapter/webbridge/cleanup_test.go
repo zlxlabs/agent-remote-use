@@ -616,14 +616,19 @@ func TestTrackSessionCallIgnoresTabsOnLegacyDaemon(t *testing.T) {
 	}
 }
 
-// 主审 Finding 2 回归：close_session 顶层 ok:true 但 data 畸形时，证明评估
-// 不得把零值结构当「无失败信号」放行——回收与管理员解除都必须如实失败且
-// 不删除任何追踪/隔离状态。改坏 settleCloseSession/adminCloseProof 的解码
-// 错误检查会红。
+// 主审 Finding 2 回归（R2 收口）：close_session 顶层 ok:true 但 data 畸形、
+// 缺失、null、空对象或 success:null 时，共享证明 parseCloseSessionProof
+// 不得把零值/缺确认结构当「无失败信号」放行——回收与管理员解除都必须
+// 如实失败且不删除任何追踪/隔离状态。改坏 parseCloseSessionProof 的解码
+// 检查或正向成功判据会红。
 func TestProofRejectsUnparseableCloseSessionData(t *testing.T) {
 	for _, tc := range []struct{ name, response string }{
 		{name: "malformed_field_type", response: `{"ok":true,"data":{"closedTabIds":"bad"}}`},
 		{name: "data_not_object", response: `{"ok":true,"data":"bad"}`},
+		{name: "data_missing", response: `{"ok":true}`},
+		{name: "data_null", response: `{"ok":true,"data":null}`},
+		{name: "data_empty_object", response: `{"ok":true,"data":{}}`},
+		{name: "success_null", response: `{"ok":true,"data":{"success":null}}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			adapter := startScriptedDaemon(t, statusV39Shape, func(action string, _ []byte) string {
@@ -649,6 +654,52 @@ func TestProofRejectsUnparseableCloseSessionData(t *testing.T) {
 				t.Fatalf("admin clear with malformed data error=%v want TOOL_UNAVAILABLE", err)
 			}
 			requireTrackKept(t, adapter, "lease-u:work")
+		})
+	}
+}
+
+// 主审 R2 correctness.admin_clear_ignores_released_tabs 回归：管理员解除时
+// close_session 返回 releasedTabIds/handoffTabIds 非空（标签页被放过未关）
+// 必须如实失败且不删除 a.tracks / a.lost；基础证明由共享
+// parseCloseSessionProof 承担，覆盖两条解除路径（lost 与 tracked）。
+// 改坏 parseCloseSessionProof 的标签页信号检查会红。
+func TestClearSessionRejectsReleasedAndHandoffTabs(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		response string
+	}{
+		{name: "released_tabs", response: `{"ok":true,"data":{"success":true,"closed":0,"closedTabIds":[],"releasedTabIds":[101],"handoffTabIds":[],"missingTabIds":[],"failedTabs":[],"remainingTabIds":[]}}`},
+		{name: "handoff_tabs", response: `{"ok":true,"data":{"success":true,"closed":0,"closedTabIds":[],"releasedTabIds":[],"handoffTabIds":[102],"missingTabIds":[],"failedTabs":[],"remainingTabIds":[]}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			adapter := startScriptedDaemon(t, statusV39Shape, func(action string, _ []byte) string {
+				if action == "close_session" {
+					return tc.response
+				}
+				return `{"ok":true,"data":{"success":true,"tabId":101,"workId":"work-A"}}`
+			})
+			slot := OpenSlots(adapter)[0]
+			params, err := BindSession([]byte(`{"url":"https://203.0.113.8/"}`), "lease-h", "work")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := slot.Invoke("navigate", params); err != nil {
+				t.Fatal(err)
+			}
+			adapter.mu.Lock()
+			adapter.lost["lease-h:work"] = true
+			adapter.mu.Unlock()
+			err = adapter.ClearSession("lease-h", slot.Resource())
+			if err == nil || !proto.Is(err, proto.TOOL_UNAVAILABLE) || !strings.Contains(err.Error(), "upstream_tabs_unclosed") {
+				t.Fatalf("admin clear with %s error=%v want TOOL_UNAVAILABLE with upstream_tabs_unclosed", tc.name, err)
+			}
+			adapter.mu.Lock()
+			_, stillLost := adapter.lost["lease-h:work"]
+			_, stillTracked := adapter.tracks["lease-h:work"]
+			adapter.mu.Unlock()
+			if !stillLost || !stillTracked {
+				t.Fatalf("failed admin clear must keep lost/tracked state, lost=%v tracked=%v", stillLost, stillTracked)
+			}
 		})
 	}
 }

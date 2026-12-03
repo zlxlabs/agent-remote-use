@@ -149,61 +149,74 @@ func (a *Adapter) trackSessionCall(session, tool string, result []byte) {
 	}
 }
 
+// parseCloseSessionProof 是 close_session 响应的唯一解析与基础证明入口
+// （回收证明与管理员解除共用，消除两处手写分叉）：顶层 ok 已由 postCommand
+// 验证，但以下任一情况都返回 TOOL_UNAVAILABLE，调用方不得删除任何追踪/
+// 隔离状态——data 无法解码或缺失（缺失/null）；stale（upstream_session_reset）；
+// 缺乏正向成功确认（success 缺失或 false，如 data:{} / success:null，
+// upstream_tabs_unclosed）；failedTabs/remainingTabIds/releasedTabIds/
+// handoffTabIds 任一非空（upstream_tabs_unclosed）。错误串把可 grep 标识
+// 前移到首部：网关持久化隔离详情截断至 200 字节。
+func parseCloseSessionProof(result []byte) (*closeSessionProof, error) {
+	var response struct {
+		Data *closeSessionProof `json:"data"`
+	}
+	if err := json.Unmarshal(result, &response); err != nil {
+		return nil, proto.NewError(proto.TOOL_UNAVAILABLE,
+			"upstream_tabs_unclosed: close_session response is malformed and cannot be proven clean; inspect for leftover tabs and use admin clear")
+	}
+	if response.Data == nil {
+		return nil, proto.NewError(proto.TOOL_UNAVAILABLE,
+			"upstream_tabs_unclosed: close_session response lacks a data payload to prove the cleanup; inspect for leftover tabs and use admin clear")
+	}
+	proof := response.Data
+	if proof.Stale {
+		return nil, proto.NewError(proto.TOOL_UNAVAILABLE,
+			"upstream_session_reset: close_session reported the upstream session stale; inspect for leftover tabs and use admin clear")
+	}
+	if proof.Success == nil || !*proof.Success {
+		return nil, proto.NewError(proto.TOOL_UNAVAILABLE,
+			"upstream_tabs_unclosed: close_session did not confirm success (success missing or false); inspect and close leftover tabs, then use admin clear")
+	}
+	if len(proof.FailedTabs) > 0 || len(proof.RemainingTabIds) > 0 || len(proof.ReleasedTabIds) > 0 || len(proof.HandoffTabIds) > 0 {
+		return nil, proto.NewError(proto.TOOL_UNAVAILABLE,
+			"upstream_tabs_unclosed: close_session left tabs failed, remaining, released or handed off; inspect and close leftover tabs, then use admin clear")
+	}
+	return proof, nil
+}
+
 // settleCloseSession 在 close_session 响应顶层 ok 之后评估回收清理证明
-// （#481）：以下任一情况返回 TOOL_UNAVAILABLE 且不删除追踪记录（节点隔离
+// （#481）：基础证明由 parseCloseSessionProof 承担；在此之上仅叠加回收期
+// 独有证明，以下任一命中返回 TOOL_UNAVAILABLE 且不删除追踪记录（节点隔离
 // 资源，管理员核实后解除）——
-//  1. workIdChanged：租约内上游扩展会话被重置（扩展重载清空 session 存储）；
-//  2. 响应 stale / success=false / failedTabs、remainingTabIds、
-//     releasedTabIds、handoffTabIds 任一非空（标签页未真正关闭）；
-//  3. 已追踪到本租约打开的标签页时（createdTabs 非空）无条件对账：响应
+//  1. workIdChanged：租约内上游扩展会话被重置（扩展重载清空 session 存储），
+//     即使本次响应本身正常也不放行；
+//  2. 已追踪到本租约打开的标签页时（createdTabs 非空）无条件对账：响应
 //     缺失对账字段（closedTabIds/missingTabIds 丢失或 null）或存在未落入
 //     closedTabIds ∪ missingTabIds 的 tabId，均不放行（覆盖「字段丢失
 //     静默放行」「扩展重载后未再发业务调用直接归还」与「同 profile 多槽位
 //     静默失忆」）。
-//  4. 响应 data 无法解码时按无法证明处理，不删除任何状态。
 //
-// 证明通过才删除该 session 的追踪记录与会话登记。agent 手动
-// Invoke("close_session") 走同一条路径，证明未过同样不得抹记录。
+// 全部通过才在同一 a.mu 临界区内删除该 session 的追踪记录与会话登记。
+// agent 手动 Invoke("close_session") 走同一条路径，证明未过同样不得抹记录。
 func (a *Adapter) settleCloseSession(session string, result []byte) error {
-	var response struct {
-		Data closeSessionProof `json:"data"`
-	}
-	if err := json.Unmarshal(result, &response); err != nil {
-		// 顶层 ok 已由 postCommand 验证，data 无法解码说明守护进程行为异常：
-		// 零值结构不能当「无失败信号」放行，不删除任何追踪状态（主审 Finding 2）。
-		return proto.NewError(proto.TOOL_UNAVAILABLE,
-			"WebBridge reclaim failed: close_session response is malformed and cannot be proven clean; inspect for leftover tabs and use admin clear")
+	proof, err := parseCloseSessionProof(result)
+	if err != nil {
+		return err
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	track := a.tracks[session]
 	if track != nil && track.workIdChanged {
 		return proto.NewError(proto.TOOL_UNAVAILABLE,
-			"WebBridge reclaim failed: upstream_session_reset: the upstream extension session was reset during the lease (extension reload wipes its session storage); inspect for leftover tabs and use admin clear")
-	}
-	proof := response.Data
-	if proof.Stale {
-		return proto.NewError(proto.TOOL_UNAVAILABLE,
-			"WebBridge reclaim failed: upstream_session_reset: close_session reported the upstream session stale; inspect for leftover tabs and use admin clear")
-	}
-	if proof.Success != nil && !*proof.Success {
-		return proto.NewError(proto.TOOL_UNAVAILABLE,
-			"WebBridge reclaim failed: upstream_tabs_unclosed: close_session reported success=false; inspect and close leftover tabs, then use admin clear")
-	}
-	if len(proof.FailedTabs) > 0 || len(proof.RemainingTabIds) > 0 {
-		return proto.NewError(proto.TOOL_UNAVAILABLE,
-			"WebBridge reclaim failed: upstream_tabs_unclosed: close_session left tabs failed or remaining; inspect and close leftover tabs, then use admin clear")
-	}
-	if len(proof.ReleasedTabIds) > 0 || len(proof.HandoffTabIds) > 0 {
-		return proto.NewError(proto.TOOL_UNAVAILABLE,
-			"WebBridge reclaim failed: upstream_tabs_unclosed: close_session released tabs without closing them; inspect and close leftover tabs, then use admin clear")
+			"upstream_session_reset: the upstream extension session was reset during the lease (extension reload wipes its session storage); inspect for leftover tabs and use admin clear")
 	}
 	if track != nil && len(track.createdTabs) > 0 {
 		if proof.ClosedTabIds == nil && proof.MissingTabIds == nil {
 			// 已追踪到本租约打开的标签页，但响应缺失对账字段（字段丢失或
-			// null）：无法证明已关闭，不放行（主审 Finding 1）。
+			// null）：无法证明已关闭，不放行。
 			return proto.NewError(proto.TOOL_UNAVAILABLE,
-				"WebBridge reclaim failed: upstream_tabs_unclosed: close_session response lacks tab reconciliation while this lease opened tabs "+formatTabIDs(sortedTabIDs(track.createdTabs))+"; inspect and close leftover tabs, then use admin clear")
+				"upstream_tabs_unclosed: close_session response lacks tab reconciliation while this lease opened tabs "+formatTabIDs(sortedTabIDs(track.createdTabs))+"; inspect and close leftover tabs, then use admin clear")
 		}
 		accounted := proof.accountTabs()
 		var unaccounted []int
@@ -215,7 +228,7 @@ func (a *Adapter) settleCloseSession(session string, result []byte) error {
 		if len(unaccounted) > 0 {
 			sort.Ints(unaccounted)
 			return proto.NewError(proto.TOOL_UNAVAILABLE,
-				"WebBridge reclaim failed: upstream_session_reset: the upstream extension no longer tracks lease-opened tabs "+formatTabIDs(unaccounted)+" (extension reload wipes its session storage); inspect and close leftover tabs, then use admin clear")
+				"upstream_session_reset: upstream no longer tracks lease-opened tabs "+formatTabIDs(unaccounted)+" (extension reload wipes its session storage); inspect and close leftover tabs, then use admin clear")
 		}
 	}
 	delete(a.tracks, session)
@@ -257,12 +270,14 @@ func (a *Adapter) clearOwnedSession(leaseID, slotName string) error {
 		args[closeSessionModeField] = json.RawMessage(`"explicit"`)
 	}
 	// lost 会话不能走 Invoke（它对 lost 会话直接拒绝）；重置/未验证会话不走
-	// 回收证明（由管理员人工核实替代）。只按本次 close_session 自身结果放行。
+	// 回收期独有证明（workIdChanged/createdTabs 对账由管理员人工核实替代），
+	// 但基础证明（data 完整、success 确认、无未关闭标签页信号）由共享
+	// parseCloseSessionProof 承担，只按本次 close_session 自身结果放行。
 	result, err := a.postCommand(context.Background(), "close_session", args, session)
 	if err != nil {
 		return err
 	}
-	if err := adminCloseProof(result); err != nil {
+	if _, err := parseCloseSessionProof(result); err != nil {
 		return err
 	}
 	a.mu.Lock()
@@ -270,25 +285,5 @@ func (a *Adapter) clearOwnedSession(leaseID, slotName string) error {
 	delete(a.sessions, session)
 	delete(a.tracks, session)
 	a.mu.Unlock()
-	return nil
-}
-
-// adminCloseProof 只评估管理员解除时本次 close_session 自身的失败信号
-// （stale、success=false、failedTabs、remainingTabIds）；标签页对账由管理员
-// 人工核实替代，不再要求扩展记得本租约的标签页。data 无法解码时按失败
-// 处理，不删除任何隔离状态（主审 Finding 2）。
-func adminCloseProof(result []byte) error {
-	var response struct {
-		Data closeSessionProof `json:"data"`
-	}
-	if err := json.Unmarshal(result, &response); err != nil {
-		return proto.NewError(proto.TOOL_UNAVAILABLE,
-			"WebBridge admin clear failed: close_session response is malformed and cannot be proven clean; close leftover tabs and retry admin clear")
-	}
-	proof := response.Data
-	if proof.Stale || (proof.Success != nil && !*proof.Success) || len(proof.FailedTabs) > 0 || len(proof.RemainingTabIds) > 0 {
-		return proto.NewError(proto.TOOL_UNAVAILABLE,
-			"WebBridge admin clear failed: the daemon-side close_session still reports stale or unclosed tabs; close leftover tabs and retry admin clear")
-	}
 	return nil
 }
