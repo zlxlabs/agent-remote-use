@@ -104,6 +104,30 @@ func (n *Node) reclaimSlot(leaseID, resource string) string {
 	return resource
 }
 
+// hasBlockingInflightLocked 报告 n.inflight 中仍有匹配在途调用、clear 必须
+// 停在隔离的情形：全量结束清理保护租约目录与归属进程树不被提前删除或终止；
+// 独占资源上的在途调用一律阻塞（覆盖带 LeaseID 的 clear 与不带 LeaseID 的
+// revalidate）；伴生资源按租约区分，不误伤其他活跃租约的伴生调用。
+// 调用者持有 opsMu。
+func (n *Node) hasBlockingInflightLocked(msg proto.WSMessage) bool {
+	for _, ic := range n.inflight {
+		if msg.LeaseEnded && msg.LeaseID != "" && ic.leaseID == msg.LeaseID {
+			return true
+		}
+		if !containsStr(msg.Resources, ic.resource) {
+			continue
+		}
+		if lease.IsCompanion(ic.resource) {
+			if msg.LeaseID != "" && ic.leaseID == msg.LeaseID {
+				return true
+			}
+			continue
+		}
+		return true
+	}
+	return false
+}
+
 func (n *Node) noteReclaimStragglerLocked(leaseID string, resources []string, done <-chan error) {
 	if n.reclaimStragglers == nil {
 		n.reclaimStragglers = make(map[string]map[<-chan error]struct{})
