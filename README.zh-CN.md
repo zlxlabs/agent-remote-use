@@ -180,6 +180,18 @@ export ARU_GATEWAY=http://127.0.0.1:8090 ARU_TOKEN=<Agent 令牌>
 Ctrl-C 停掉网关和节点；`rm -rf "$HOME/aru-demo"` 清理现场。令牌只显示一次，
 往下走之前先保存。
 
+## 让你的 Agent 带你装
+
+让 Claude Code、Codex 或 Cursor 代办控制机上的操作，但信任根授权必须由你亲自完成：
+
+> 请按官方部署指南把 aru 配置为控制机。先检查仓库和当前机器；设备名使用占位符，绝不泄露令牌。你可以安装并启动网关、安装 aru MCP、运行诊断、创建最小权限 Agent 令牌。遇到会等待审批的 `aru pair`，或任何 `aru join`/操作系统信任提示时必须停下，明确告诉我该运行什么命令、需要批准哪些 macOS 权限或 Windows 提示。等待我确认后再继续验收，运行 `aru doctor --test` 并说明日常用法。不要绕过证书 pin 或安全提示。
+
+| Agent 可以代劳 | 必须由你亲自操作 |
+|---|---|
+| 安装/管理网关、配置 MCP、运行诊断、创建资源受限令牌 | 批准 `aru pair`；携带一次性邀请运行 `aru join`；批准 macOS 签名/TCC（辅助功能与屏幕录制）以及 Windows SmartScreen/UAC 或交互桌面提示 |
+
+部署完成后查看[日常使用速查](docs/usage.zh-CN.md)。完整步骤见[真实部署](docs/deploy.zh-CN.md)。
+
 ## 真实部署
 
 控制端、目标机和客户端按五步接入；配对前先让三台机器安装同一 Release。**控制端**（Mac
