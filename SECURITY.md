@@ -2,8 +2,8 @@
 
 ## Supported versions
 
-This project is in an alpha, pre-release state. Only the latest
-pre-release (or the latest commit on the default branch) is supported.
+This project is in the v0.1.x series. Only the latest
+release (or the latest commit on the default branch) is supported.
 Older builds do not receive security fixes; please upgrade to the
 latest version before reporting an issue.
 
@@ -26,9 +26,9 @@ wish to be credited once a fix is released.
 It assumes the following boundaries. Violating them is out of threat
 model:
 
-- **Private network only.** The gateway has no TLS and is meant to be
-  reachable only over a private overlay network (for example a
-  tailnet), with ACLs restricting which clients can reach it. The
+- **Private network only.** Keep the gateway reachable only over a private overlay
+  (for example a tailnet), with ACLs restricting which clients can reach it.
+  `aru up` enables self-signed TLS by default and pins the gateway SPKI in clients and nodes.
   listen address and data directory must be configured explicitly;
   the gateway refuses to start with defaults instead of binding to
   all interfaces (`cmd/aru/main.go`, `gateway.Run`; deployment guide:

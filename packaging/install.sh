@@ -8,7 +8,7 @@ fi
 
 role=${ARU_ROLE-node}
 case "$role" in
-	node|control) ;;
+	node|control|client) ;;
 	*) printf 'install-unsupported-role: %s\n' "$role" >&2; exit 2 ;;
 esac
 
@@ -42,9 +42,11 @@ cleanup() {
 }
 trap cleanup EXIT HUP INT TERM
 
-curl -fsSL "$release_url/upstream.lock.json" -o "$tmp_dir/upstream.lock.json"
-curl -fsSL "$release_url/SHA256SUMS" -o "$tmp_dir/SHA256SUMS"
 platform="$release_os-$arch"
+if [ "$role" != client ]; then
+	curl -fsSL "$release_url/upstream.lock.json" -o "$tmp_dir/upstream.lock.json"
+fi
+curl -fsSL "$release_url/SHA256SUMS" -o "$tmp_dir/SHA256SUMS"
 if [ "$release_os" = darwin ] && [ "$role" = node ]; then
 	if entry=$(awk -v platform="$platform" '$0 ~ "^[[:space:]]*\"" platform "\"[[:space:]]*:" { print; count++ } END { if (count != 1) exit 1 }' "$tmp_dir/upstream.lock.json"); then
 		:

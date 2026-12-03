@@ -44,7 +44,7 @@ Mac. 24-hour always-on still uses Linux systemd.
   Linux node does not detect lock/non-interactive sessions, so keep Linux devices
   logged into the graphical session.
 - Gateway, nodes, and clients use the same GitHub Release and upgrade as a group;
-  version mismatch is unsupported. Grab the latest pre-release from
+  version mismatch is unsupported. Grab the latest v0.1.x release from
   [Releases](https://github.com/zlxlabs/agent-remote-use/releases) and replace
   `<version>` below with that version number.
 - Download the single-file binary and attachments from that Release. Asset names are
@@ -1032,11 +1032,31 @@ cannot be reported as a newly arrived file; do not use that prefix for user file
 itself (`type=symlink`) instead of failing the whole listing, and never dereferences
 it; `stat`, `pull` and `wait` still reject such paths.
 
+## Independent client configuration and TLS pin
+
+For a standalone Agent/client machine, create `~/.config/aru/config.json` with mode `0600`
+and keep the token in a separate mode-`0600` file. Pin is the gateway SPKI SHA-256:
+
+```json
+{
+  "gateway": "https://<gateway-address>:8080",
+  "gateway_pin": "sha256:<64-hex-SPKI-sha256>",
+  "token_file": "agent.token"
+}
+```
+
+Place the token bytes in `~/.config/aru/agent.token`; relative `token_file` paths resolve
+from the config directory. `client/config.go` skips disk config (including `gateway_pin`)
+when both gateway address and token are supplied explicitly (flags or environment), so use
+config-only connection settings when relying on this pin.
+
 ## Upgrades
 
 Gateway, nodes, and clients use the same Release and upgrade as a group; version
 mismatch is unsupported. A protocol version mismatch puts the device into
-`version_mismatch`. From protocol 4 on, reclaim receipts carry an operation identity;
+`version_mismatch`. Protocol changes require a coordinated gateway/node/client upgrade;
+back up the complete data directory before changing protocol versions and use the rollback
+steps below if verification fails. From protocol 4 on, reclaim receipts carry an operation identity;
 the `lease_ended` marker on reclaim clear frames also belongs to protocol 4 and does
 not bump the version on its own. Seeing `version_mismatch` on devices during the
 upgrade window is expected. Never automatically re-send a call that may already have
@@ -1044,13 +1064,15 @@ executed.
 
 Order:
 
-1. **Stop the services first.** Gateway: `sudo systemctl stop aru-gateway.service`.
-   Mac node:
+1. **Stop the services first.** Gateway installed with `aru up --install`: stop its
+   user service (`systemctl --user stop aru-gateway.service` on Linux); manually managed
+   gateway: `sudo systemctl stop aru-gateway.service`. Managed Linux nodes: stop the
+   `aru-node` user service (check with `systemctl --user list-units 'aru-node*'`). Mac node:
    `launchctl bootout "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.zlxlabs.aru-node.plist"`.
-   Windows node: `Stop-ScheduledTask -TaskName aru-node`, then kill leftover processes
+   Windows node: stop its path-derived task, `aru-node-<16-hex>` (find the exact name with
+   `Get-ScheduledTask | Where-Object TaskName -like 'aru-node-*'`), then kill leftover processes
    by path (do not kill by process name across the board — you would take out
-   agent-side CLIs):
-   `Get-Process aru -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq (Join-Path $env:USERPROFILE 'aru\aru.exe') } | Stop-Process -Force`.
+   agent-side CLIs): `Get-Process aru -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq (Join-Path $env:USERPROFILE 'aru\aru.exe') } | Stop-Process -Force`.
 2. **Back up the data directory completely.** SQLite runs in WAL mode and cannot be
    copied while running. Gateway: back up `/var/lib/aru`; Mac:
    `$HOME/Library/Application Support/aru/data`; Windows: `%USERPROFILE%\aru\data`.
@@ -1059,12 +1081,14 @@ Order:
    asset you use, and replace the single-file binaries in place. On Mac run
    `zsh aru-signing.zsh install <new-aru> <new-agent-desktop>` again — it re-signs
    `$HOME/.aru-signing/bin/` with the same local certificate, no re-granting needed.
-4. **Explicitly restart what should keep running.** Gateway:
-   `sudo systemctl start aru-gateway.service`. Mac: bootstrap the same plist with
+4. **Explicitly restart what should keep running.** Gateway installed with `aru up --install`:
+   `systemctl --user start aru-gateway.service`; manually managed gateway:
+   `sudo systemctl start aru-gateway.service`. Linux nodes: start their `aru-node` user service.
+   Mac: bootstrap the same plist with
    `launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.zlxlabs.aru-node.plist"`;
    after re-signing, force a restart with
    `launchctl kickstart -k "gui/$(id -u)/com.zlxlabs.aru-node"`. Windows:
-   `Start-ScheduledTask -TaskName aru-node`.
+   `Start-ScheduledTask -TaskName aru-node-<16-hex>` using the exact derived name found above.
 5. **Verify.** `aru version` confirms all three ends run the same version; `aru status`
    confirms devices are online. Run top-level `aru doctor` on the Mac under its LaunchAgent
    session; `aru node doctor` remains available for a direct node check. On Windows, watch

@@ -25,7 +25,7 @@ aru 由网关、每台设备一个节点、Agent 侧客户端组成：网关负�
 
 - 节点和 Agent 都能到达的网络。推荐私有 overlay（如 Tailscale）：先配 ACL，只放行预期客户端访问网关端口。`aru up --install` 在私网地址提供带 pin 的 HTTPS。下文手动配置网关时，不带 `--tls` 的 `gateway run` 是明文 HTTP：只放在私有 overlay 内，或在前面放 TLS 反向代理；绝不直接监听公网。24 小时常开用一台持续在线的 Linux 主机（见「网关」）。交互式使用跑 Agent 的 Mac 执行 `aru up --install`（见「Mac 网关」）。
 - 待用设备已安装上游 `agent-desktop`（以及需要时的 WebBridge），并能保持登录桌面会话；节点不能作为系统服务或容器运行。Windows、macOS、Linux 都是受支持的节点平台；Linux 节点不探测锁屏和非交互会话，需保持图形会话登录且不锁屏。
-- 网关、节点、客户端使用同一 GitHub Release，成组升级；版本错配不受支持。到 [Releases](https://github.com/zlxlabs/agent-remote-use/releases) 取最新 pre-release，把下文 `<version>` 换成该版本号。
+- 网关、节点、客户端使用同一 GitHub Release，成组升级；版本错配不受支持。到 [Releases](https://github.com/zlxlabs/agent-remote-use/releases) 取最新 v0.1.x 版本，把下文 `<version>` 换成该版本号。
 - 从该 Release 下载单文件与附件。资产名为 `aru_<version>_<linux|darwin|windows>_<amd64|arm64>`（Windows 带 `.exe`），共六种，另有 `SHA256SUMS`。`aru version` 输出单行 `aru <version> protocol <ProtocolVersion>`，未注入时为 `aru dev protocol <ProtocolVersion>`。
 
 Release 附件与 `.github/workflows/release.yml` 的 `gh release create` 逐字一致：
@@ -659,16 +659,30 @@ printf '%s\n' \
 
 `aru status` 可查看设备状态。租约可含多个资源；多资源租约的 `aru file put <path> --lease <id>` 必须显式加 `--resource desktop:agent-desktop` 或 `--resource browser:webbridge:<profile>` / `--resource browser:ego:<profile>`。需要文件闭环时，先 `aru file put --help`、上传后按调用结果使用，再在释放前完成下载；不要以 WebBridge 返回的 `fileCount` 代替对字节或 SHA-256 的核对。
 
+## 独立客户端配置与 TLS pin
+
+独立 Agent/客户端机器上创建权限为 `0600` 的 `~/.config/aru/config.json`，令牌单独存入同样权限的文件。pin 是网关 SPKI 的 SHA-256：
+
+```json
+{
+  "gateway": "https://<网关地址>:8080",
+  "gateway_pin": "sha256:<64位十六进制SPKI-SHA-256>",
+  "token_file": "agent.token"
+}
+```
+
+将令牌内容写入 `~/.config/aru/agent.token`；相对 `token_file` 路径以配置文件目录为基准。`client/config.go` 在同时显式提供网关地址和令牌（命令行标志或环境变量）时会跳过磁盘配置，包括 `gateway_pin`；依赖此 pin 时请只从配置文件读取连接信息。
+
 ## 升级
 
-网关、节点、客户端使用同一 Release，成组升级；版本错配不受支持。协议版本不一致会使设备进入 `version_mismatch`。协议 4 起回收回执带操作身份；回收 clear 帧的 `lease_ended` 标记同属协议 4，不单独升版本。升级窗口内设备显示 `version_mismatch` 属预期。不要自动重发已执行的调用。
+网关、节点、客户端使用同一 Release，成组升级；版本错配不受支持。协议版本不一致会使设备进入 `version_mismatch`。协议变更必须协调升级网关、节点和客户端；变更协议版本前先完整备份数据目录，验证失败时按下方回滚步骤恢复。协议 4 起回收回执带操作身份；回收 clear 帧的 `lease_ended` 标记同属协议 4，不单独升版本。升级窗口内设备显示 `version_mismatch` 属预期。不要自动重发已执行的调用。
 
 顺序：
 
-1. **先停服务。** 网关：`sudo systemctl stop aru-gateway.service`。Mac 节点：`launchctl bootout "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.zlxlabs.aru-node.plist"`。Windows 节点：`Stop-ScheduledTask -TaskName aru-node`，再按路径结束残留进程（不要按进程名全杀，避免误杀 Agent 侧 CLI）：`Get-Process aru -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq (Join-Path $env:USERPROFILE 'aru\aru.exe') } | Stop-Process -Force`。
+1. **先停服务。** `aru up --install` 安装的网关：Linux 用 `systemctl --user stop aru-gateway.service` 停止用户服务；手工管理的网关用 `sudo systemctl stop aru-gateway.service`。托管 Linux 节点停止 `aru-node` 用户服务（可用 `systemctl --user list-units 'aru-node*'` 检查）。Mac 节点：`launchctl bootout "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.zlxlabs.aru-node.plist"`。Windows 节点停止按路径派生的任务名 `aru-node-<16位十六进制>`（用 `Get-ScheduledTask | Where-Object TaskName -like 'aru-node-*'` 查询准确名称），再按路径结束残留进程（不要按进程名全杀，避免误杀 Agent 侧 CLI）：`Get-Process aru -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq (Join-Path $env:USERPROFILE 'aru\aru.exe') } | Stop-Process -Force`。
 2. **再完整备份数据目录。** SQLite 处于 WAL 模式，不能在运行中复制。网关备份 `/var/lib/aru`；Mac 备份 `$HOME/Library/Application Support/aru/data`；Windows 备份 `%USERPROFILE%\aru\data`。确认文件存储有足够空间。
 3. **替换二进制。** 下载新 Release，校验所用资产的 SHA-256，原位替换单文件。Mac 再跑 `zsh aru-signing.zsh install <新aru> <新agent-desktop>`，用同一张本地证书覆盖 `$HOME/.aru-signing/bin/`，无需重新授权。
-4. **明确重启仍要跑的进程。** 网关：`sudo systemctl start aru-gateway.service`。Mac：bootstrap 同一个 plist：`launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.zlxlabs.aru-node.plist"`；重签后用 `launchctl kickstart -k "gui/$(id -u)/com.zlxlabs.aru-node"` 强制重启。Windows：`Start-ScheduledTask -TaskName aru-node`。
+4. **明确重启仍要跑的进程。** `aru up --install` 安装的网关用 `systemctl --user start aru-gateway.service`；手工网关用 `sudo systemctl start aru-gateway.service`。Linux 节点启动对应 `aru-node` 用户服务。Mac：bootstrap 同一个 plist：`launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.zlxlabs.aru-node.plist"`；重签后用 `launchctl kickstart -k "gui/$(id -u)/com.zlxlabs.aru-node"` 强制重启。Windows：`Start-ScheduledTask -TaskName aru-node-<16位十六进制>`，使用上一步查到的准确派生名。
 5. **核验。** `aru version` 确认三端是同一版本；`aru status` 确认设备在线。Mac 在 LaunchAgent 会话下运行顶层 `aru doctor`；`aru node doctor` 仍可直接检查节点。Windows 检查 SmartScreen 提示及节点状态。
 
 ### 回滚

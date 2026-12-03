@@ -1,3 +1,7 @@
+param(
+    [ValidateSet('node', 'control', 'client')]
+    [string]$Role = 'node'
+)
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 
@@ -22,22 +26,24 @@ $downloadDir = Join-Path ([System.IO.Path]::GetTempPath()) ('aru-install-' + [Gu
 [System.IO.Directory]::CreateDirectory($downloadDir) | Out-Null
 $lockPath = Join-Path $downloadDir 'upstream.lock.json'
 $sumsPath = Join-Path $downloadDir 'SHA256SUMS'
-Invoke-WebRequest -Uri "$releaseUrl/upstream.lock.json" -OutFile $lockPath -UseBasicParsing
+if ($Role -ne 'client') {
+    Invoke-WebRequest -Uri "$releaseUrl/upstream.lock.json" -OutFile $lockPath -UseBasicParsing
+    $lock = Get-Content -LiteralPath $lockPath -Raw | ConvertFrom-Json
+    $version = [string]$lock.version
+    if ($version -notmatch '^\d+\.\d+\.\d+([+-][0-9A-Za-z.-]+)?$') {
+        throw 'Invalid upstream version in upstream.lock.json.'
+    }
+    $platformKey = "windows-$architecture"
+    $platformProperty = $lock.platforms.PSObject.Properties[$platformKey]
+    if ($null -eq $platformProperty) {
+        throw "No locked agent-desktop package for $platformKey."
+    }
+    $upstream = $platformProperty.Value
+    if ($upstream.archive -ne 'tar.gz') {
+        throw 'Unsupported agent-desktop archive format.'
+    }
+}
 Invoke-WebRequest -Uri "$releaseUrl/SHA256SUMS" -OutFile $sumsPath -UseBasicParsing
-$lock = Get-Content -LiteralPath $lockPath -Raw | ConvertFrom-Json
-$version = [string]$lock.version
-if ($version -notmatch '^\d+\.\d+\.\d+([+-][0-9A-Za-z.-]+)?$') {
-    throw 'Invalid upstream version in upstream.lock.json.'
-}
-$platformKey = "windows-$architecture"
-$platformProperty = $lock.platforms.PSObject.Properties[$platformKey]
-if ($null -eq $platformProperty) {
-    throw "No locked agent-desktop package for $platformKey."
-}
-$upstream = $platformProperty.Value
-if ($upstream.archive -ne 'tar.gz') {
-    throw 'Unsupported agent-desktop archive format.'
-}
 
 function Get-ReleaseHash([string]$Name) {
     $pattern = '^([0-9a-fA-F]{64})\s+\*?' + [regex]::Escape($Name) + '$'
@@ -68,27 +74,32 @@ $aruPath = Join-Path $downloadDir $aruAsset
 $desktopArchive = Join-Path $downloadDir 'agent-desktop.tar.gz'
 Invoke-WebRequest -Uri "$releaseUrl/$aruAsset" -OutFile $aruPath -UseBasicParsing
 Assert-Checksum -Path $aruPath -Expected (Get-ReleaseHash $aruAsset) -Name $aruAsset
-Invoke-WebRequest -Uri ([string]$upstream.url) -OutFile $desktopArchive -UseBasicParsing
-Assert-Checksum -Path $desktopArchive -Expected ([string]$upstream.sha256) -Name 'agent-desktop archive'
+if ($Role -ne 'client') {
+    $desktopArchive = Join-Path $downloadDir 'agent-desktop.tar.gz'
+    Invoke-WebRequest -Uri ([string]$upstream.url) -OutFile $desktopArchive -UseBasicParsing
+    Assert-Checksum -Path $desktopArchive -Expected ([string]$upstream.sha256) -Name 'agent-desktop archive'
 
-$extractDir = Join-Path $downloadDir 'desktop'
-[System.IO.Directory]::CreateDirectory($extractDir) | Out-Null
-& tar.exe -xzf $desktopArchive -C $extractDir | Out-Null
-if ($LASTEXITCODE -ne 0) {
-    throw 'Could not extract the locked agent-desktop archive.'
-}
-$desktopFiles = @(Get-ChildItem -LiteralPath $extractDir -Filter ([string]$upstream.binary) -File -Recurse)
-if ($desktopFiles.Count -ne 1) {
-    throw "Locked agent-desktop archive must contain exactly one $($upstream.binary)."
+    $extractDir = Join-Path $downloadDir 'desktop'
+    [System.IO.Directory]::CreateDirectory($extractDir) | Out-Null
+    & tar.exe -xzf $desktopArchive -C $extractDir | Out-Null
+    if ($LASTEXITCODE -ne 0) {
+        throw 'Could not extract the locked agent-desktop archive.'
+    }
+    $desktopFiles = @(Get-ChildItem -LiteralPath $extractDir -Filter ([string]$upstream.binary) -File -Recurse)
+    if ($desktopFiles.Count -ne 1) {
+        throw "Locked agent-desktop archive must contain exactly one $($upstream.binary)."
+    }
 }
 
 $binDir = Join-Path (Join-Path $env:LOCALAPPDATA 'aru') 'bin'
 [System.IO.Directory]::CreateDirectory($binDir) | Out-Null
 $nonce = [Guid]::NewGuid().ToString('N')
 $aruStage = Join-Path $binDir ".aru.exe.$nonce"
-$desktopStage = Join-Path $binDir ".agent-desktop.exe.$nonce"
 Copy-Item -LiteralPath $aruPath -Destination $aruStage
-Copy-Item -LiteralPath $desktopFiles[0].FullName -Destination $desktopStage
+if ($Role -ne 'client') {
+    $desktopStage = Join-Path $binDir ".agent-desktop.exe.$nonce"
+    Copy-Item -LiteralPath $desktopFiles[0].FullName -Destination $desktopStage
+}
 
 function Install-AtomicFile([string]$Stage, [string]$Destination) {
     if ([System.IO.File]::Exists($Destination)) {
@@ -99,7 +110,9 @@ function Install-AtomicFile([string]$Stage, [string]$Destination) {
 }
 
 Install-AtomicFile -Stage $aruStage -Destination (Join-Path $binDir 'aru.exe')
-Install-AtomicFile -Stage $desktopStage -Destination (Join-Path $binDir 'agent-desktop.exe')
+if ($Role -ne 'client') {
+    Install-AtomicFile -Stage $desktopStage -Destination (Join-Path $binDir 'agent-desktop.exe')
+}
 $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
 $pathEntries = @($userPath -split ';' | Where-Object { $_ -ne '' })
 if (-not ($pathEntries | Where-Object { $_.TrimEnd('\') -ieq $binDir.TrimEnd('\') })) {

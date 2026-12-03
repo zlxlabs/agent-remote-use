@@ -1,6 +1,6 @@
 # agent-remote-use（aru）
 
-**状态：** alpha / 预发布 · **许可证：** [FSL-1.1-MIT](LICENSE) · **[English](README.md)**
+**状态：** 0.x · **许可证：** [FSL-1.1-MIT](LICENSE) · **[English](README.md)**
 
 `aru` 是一个薄网关，让多个 AI Agent 安全共用少量真实的 Windows、macOS 和 Linux 设备。
 Agent 通过租约借用设备，操作它的桌面或已登录的浏览器 profile，传输文件，然后归还——
@@ -43,8 +43,7 @@ Codex Computer Use 运行时），且仅支持 Apple Silicon macOS。
 
 - 只有一台本机：Agent 和桌面已经共用回环地址，不必装 `aru`。
 - 面向公网暴露。
-- 无头机器：节点必须跑在已登录、未锁屏的桌面会话里。设备要保持自动登录、不自动锁屏；
-  Windows/macOS 锁屏会把设备报为不可用，而 Linux 节点不探测锁屏和非交互会话。
+- 无头 Linux 可运行网关和客户端角色。使用桌面工具的节点必须运行在已登录且未锁定的桌面会话中；Linux 节点不检测锁屏或非交互会话。
 - OIDC/SSO、Web 控制台、实时画面与人工接管、网关高可用、虚拟机快照回滚、
   现场交接、细粒度策略引擎都明确不在第一版范围。
 
@@ -90,7 +89,9 @@ flowchart LR
 
 ## 状态与适配器
 
-Alpha / 预发布。桌面、浏览器（WebBridge 与 ego）和 cua-driver 链路已在真实的
+接入 Agent 请看 [Agent 接入指南](skills/aru/SKILL.md)；升级步骤见[部署升级指南](docs/deploy.zh-CN.md#升级)。
+
+0.x 软件。桌面、浏览器（WebBridge 与 ego）和 cua-driver 链路已在真实的
 macOS 与 Windows 机器上实测；每个预发布版本的细节见
 [Releases 页](https://github.com/zlxlabs/agent-remote-use/releases)。单文件二进制
 覆盖 linux/darwin/windows 的 amd64/arm64 六个平台。
@@ -108,7 +109,7 @@ macOS 与 Windows 机器上实测；每个预发布版本的细节见
 
 ## 快速试用：不需要真实设备
 
-用内置回显适配器，在一台机器上跑通完整闭环——申请、调用、归还。
+运行 `aru call` 与 `aru lease release` 时使用 JSON 中的 `lease` 句柄（`--lease <lease-handle>`），不要把跟踪用的 `lease_id` 当句柄。
 全程不涉及桌面、浏览器或任何上游工具。下面的 `--platform linux` 节点只是
 echo 演示用的标签，不涉及真实桌面节点。
 
@@ -124,7 +125,7 @@ docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -e GOFLAGS=-buildvcs=fal
   -e GOOS=<host-goos> -e GOARCH=<host-goarch> \
   -v "$PWD":/src -w /src golang:1.25 \
   bash -ec 'CGO_ENABLED=0 go build -o aru ./cmd/aru'
-./aru version   # → aru dev protocol 4
+./aru version   # → aru dev protocol 5
 ```
 
 初始化并启动网关（终端 1）：
@@ -159,13 +160,14 @@ export ARU_GATEWAY=http://127.0.0.1:8090 ARU_TOKEN=<管理员令牌>
 
 ```bash
 export ARU_GATEWAY=http://127.0.0.1:8090 ARU_TOKEN=<Agent 令牌>
-./aru lease acquire --device dev1 --resource echo
-# {"lease_id":"l_…","resources":["echo"],"ttl_seconds":900,…}
-./aru call --lease <租约ID> --resource echo --tool echo \
+./aru lease acquire --device dev1 --resource echo --holder demo-a
+# {"lease_id":"l_…","lease":"…","resources":["echo"],"ttl_seconds":900,…}
+# lease_id 是跟踪标识；lease 才是 call/release 使用的句柄。
+./aru call --lease <lease-handle> --resource echo --tool echo \
   --params '{"message":"hello from aru"}'
 # {"call_id":"c_…","result":{"params":{"message":"hello from aru"},"tool":"echo"},
 #  "status":"SUCCEEDED"}
-./aru lease release --lease <租约ID>
+./aru lease release --lease <lease-handle>
 # {…"reclaim_pending":true,"reclaim_reason":"release"…}
 ./aru status
 # dev1 显示 status "online"
@@ -237,9 +239,9 @@ Ctrl-C 停掉网关和节点；`rm -rf "$HOME/aru-demo"` 清理现场。令牌�
    CLI 租约与调用示例：
 
    ```bash
-   aru lease acquire --device <device-name> --resource desktop:agent-desktop
-   aru call --lease <lease-id> --resource desktop:agent-desktop --tool list-windows --params '{}'
-   aru lease release --lease <lease-id>
+   aru lease acquire --device <device-name> --resource desktop:agent-desktop --holder demo-a
+   aru call --lease <lease-handle> --resource desktop:agent-desktop --tool list-windows --params '{}'
+   aru lease release --lease <lease-handle>
    ```
 
    MCP 客户端可用 `aru mcp install` 把 `aru mcp` 注册为 stdio MCP 服务器（Claude Code；写配置前会预览）。
