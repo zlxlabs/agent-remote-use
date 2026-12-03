@@ -379,6 +379,32 @@ func TestInflightReclaimHealRespectsRemainingLeaseResources(t *testing.T) {
 	}
 }
 
+// #487 回归：自动 self_heal 必须强制完整 CleanupSession 证明，绝不走管理员
+// 专用的 ClearSession 历史豁免。CleanupSession 失败时保持隔离且不发
+// reclaim_healed；改回 clearResource 分派会让 ClearSession（nil）静默放行，
+// 本测试变红。
+func TestCleanInflightSelfHealForcesCleanupSession(t *testing.T) {
+	h := newNodeHarness(t, t.TempDir())
+	dual := &dualSessionAdapter{cleanupErr: errors.New("session reset evidence missing")}
+	h.n.inv["echo"] = dual
+	done := make(chan struct{})
+	close(done)
+	result, healed, ok := h.n.cleanInflightReclaim("L1", []*inflightCall{{done: done}}, []string{"echo"}, true,
+		proto.ReclaimStepInflight+": inflight calls did not return during reclaim")
+	if ok || healed.Type != "" {
+		t.Fatalf("self-heal with failing cleanup returned heal=%t frame=%+v, want no healed frame", ok, healed)
+	}
+	if len(result.ResourceVerdicts) != 1 || result.ResourceVerdicts[0].FailedStep != proto.ReclaimStepAdapterCleanup {
+		t.Fatalf("self-heal verdicts=%+v want adapter_cleanup failure", result.ResourceVerdicts)
+	}
+	if log := dual.cleanupLog(); !slices.Equal(log, []string{"L1/echo"}) {
+		t.Fatalf("self-heal cleanup calls=%v want [L1/echo]", log)
+	}
+	if log := dual.clearLog(); len(log) != 0 {
+		t.Fatalf("self-heal must never call ClearSession, got %v", log)
+	}
+}
+
 // 清理结果存在任一步失败时，cleanInflightReclaim 必须拒绝生成 healed 消息；
 // 改坏 AdapterCleanup verdict 检查会把隔离资源误报为空闲。
 func TestCleanInflightReclaimCleanupFailureDoesNotHeal(t *testing.T) {

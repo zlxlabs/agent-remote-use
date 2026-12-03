@@ -635,13 +635,32 @@ func (n *Node) clearResult(msg proto.WSMessage) proto.WSMessage {
 	// Claim it before doing any work, including lease-less revalidation.
 	n.opsMu.Lock()
 	err := n.beginReclaimLocked(msg.Resources, &reclaimRound{command: proto.WSMessage{LeaseID: msg.LeaseID}})
+	blocked := err == nil && n.hasBlockingInflightLocked(msg)
+	if err == nil {
+		if blocked {
+			// 在途调用尚未返回，命中即隔离；先释放本轮槽位再解锁，
+			// 绝不泄漏 reclaimActive。
+			n.endReclaimLocked(msg.Resources, msg.LeaseID)
+		} else if msg.LeaseID != "" {
+			// 清理窗口内封锁同租约的新调用启动，与 runReclaim 的准入封锁一致。
+			n.registerReclaimLocked(msg.LeaseID, msg.Resources, msg.LeaseEnded)
+		}
+	}
 	n.opsMu.Unlock()
 	if err != nil {
 		return n.busyReclaimResult(msg, msg.Resources, err)
 	}
+	if blocked {
+		// 与 runReclaim 的 inflight verdict 细节保持一致，网关兼容后续
+		// WSReclaimHealed；清理步骤一律不执行。
+		acc := newVerdictAcc(msg.Resources)
+		acc.failAll(proto.ReclaimStepInflight, errInflightReclaim.Error())
+		return n.reclaimResult(msg, acc, proto.ReclaimQuarantine, errInflightReclaim.Error())
+	}
 	defer func() {
 		n.opsMu.Lock()
 		n.endReclaimLocked(msg.Resources, msg.LeaseID)
+		n.releaseReclaimLocked(msg.LeaseID, msg.Resources, msg.LeaseEnded)
 		n.opsMu.Unlock()
 	}()
 	acc := newVerdictAcc(msg.Resources)
@@ -678,7 +697,16 @@ func (n *Node) clearSteps(ctx context.Context, msg proto.WSMessage, acc *verdict
 	status = proto.ReclaimOK
 	for _, r := range msg.Resources {
 		if msg.LeaseID != "" {
-			if err := n.clearResource(ctx, msg.LeaseID, r); err != nil {
+			// 白名单分派：仅显式人工 clear（管理员确认后的解除隔离入口）
+			// 保留 ClearSession 的历史证明豁免；自动 self_heal/revalidate
+			// 一律走完整 CleanupSession 证明，禁止静默放行隔离资源。
+			var err error
+			if msg.Op == "clear" {
+				err = n.clearResource(ctx, msg.LeaseID, r)
+			} else {
+				err = n.cleanupResourceUntil(ctx, msg.LeaseID, r)
+			}
+			if err != nil {
 				if ctx.Err() != nil {
 					status, errMsg = proto.ReclaimQuarantine, err.Error()
 					acc.failAll(proto.ReclaimStepAdapterCleanup, errMsg)
