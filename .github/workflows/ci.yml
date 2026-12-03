@@ -1,0 +1,32 @@
+# 公共 CI —— 面向外部贡献者与 fork 的开箱即用检查（ubuntu-latest）。
+# 与 main-verify.yml 的分工：本 workflow 跑 GitHub 托管 runner，fork 上不依赖
+# 自托管 runner 池；main-verify.yml 仅在上游仓 zlxlabs/agent-remote-use 生效，
+# 继续产出 MAIN-VERIFY-TESTED-EVIDENCE-V1 收据。
+#
+# make lint / make test 经 Makefile 调 docker run golang:1.25（宿主 PATH 无
+# go）；ubuntu-latest 自带 Docker 守护进程，可直接运行。
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.sha }}
+  cancel-in-progress: true
+
+jobs:
+  ci:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 1
+      - name: make lint
+        run: make lint
+      - name: make test
+        run: make test
