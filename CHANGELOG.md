@@ -5,11 +5,16 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-The project is in an alpha, pre-release state; there are no stable releases yet.
+The project is in `0.x` early development; APIs and protocol versions may evolve between minor releases.
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-03
+
 ### Added
+
+- End-to-end onboarding across macOS, Windows, and Linux: `aru up` initializes a TLS gateway with SPKI pinning, `aru pair` issues one-time invite strings with local confirmation, `aru join` installs a persistent user service (`LaunchAgent`, Windows Task Scheduler, or `systemd --user`) and guides macOS permissions, `aru doctor` runs read-only diagnostics plus `--test` closed-loop probes (`desktop:agent-desktop`, or `echo` on headless nodes), and `aru leave` cleanly revokes and uninstalls the node.
+- Companion filesystem resource `fs` (`aru fs pull` / `push` / `list` / `wait` and MCP tools) with lease-scoped isolation, atomic publish, and per-lease reclaim.
 
 - Single `aru` binary with three run modes: gateway, node, and client
   (CLI plus MCP). The gateway covers authentication, leases,
@@ -53,10 +58,7 @@ The project is in an alpha, pre-release state; there are no stable releases yet.
 
 - Removed the legacy manual node-install attachments; use `install.sh` / `install.ps1`
   and `aru join` instead.
-- Protocol version 4: reclaim and clear receipts carry an operation
-  identity. The gateway and node must be upgraded as a pair; a node
-  on a mismatched protocol version is rejected and its device shows
-  `version_mismatch` instead of serving calls.
+- Protocol version 5: hello handshake carries adapter declaration digests and per-resource rejection, reclaim and clear receipts carry an operation identity, and active session loss is generalized to `resource_lost`. The gateway and node must be upgraded as a pair; a node on a mismatched protocol version is rejected and its device shows `version_mismatch` instead of serving calls.
 - Adapter declarations are resolved per device, so different devices
   can serve different resources for the same adapter ([#49](https://github.com/zlxlabs/agent-remote-use/pull/49)).
 - Audit records an HMAC of tool parameters by default; adapters
@@ -101,3 +103,5 @@ The project is in an alpha, pre-release state; there are no stable releases yet.
 - Tokens grant only resources the node actually declared ([#17](https://github.com/zlxlabs/agent-remote-use/issues/17)).
 - A desktop liveness failure no longer blocks browser resources on
   the same device.
+- Windows node lifetime hardening: path-derived Task Scheduler names, single-layer `conhost --headless` launch chain, `node.lock` mutual exclusion, and Windows `fs` parent-directory resolution via `GetFinalPathNameByHandle`.
+- Gateway, node, and adapter reliability hardening: file quota and stream cap enforcement, cross-token `call_id` disambiguation, per-resource partial reclaim gates, sweep-driven reclaim reconciliation, `fs` companion reclaim-failure terminal state with `aru admin device clear` recovery, and bounded adapter teardown for WebBridge, desktop, exec, and LCU.
