@@ -8,6 +8,10 @@ or logged-in browser profiles, exchange files, and return it — and every step 
 authenticated and auditable. "Verified on a real Windows box" stops being a verbal
 claim and becomes evidence you can check.
 
+https://github.com/user-attachments/assets/7c5720c7-59cb-4893-84f4-94fa19864445
+
+<sub>60-second overview. The animation illustrates the flow; it is not a live demo. [Download MP4](https://github.com/zlxlabs/agent-remote-use/releases/download/v0.1.0/aru-intro-en.mp4)</sub>
+
 ## Why
 
 Teams running AI agents need real desktops and real logged-in browsers for verification

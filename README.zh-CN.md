@@ -6,6 +6,10 @@
 Agent 通过租约借用设备，操作它的桌面或已登录的浏览器 profile，传输文件，然后归还——
 每一步都有认证、可审计。「在真实 Windows 上验证过」从一句口头话变成一份能核查的证据。
 
+https://github.com/user-attachments/assets/d63fafed-16ab-4ca5-a325-91a3a96dc78c
+
+<sub>60 秒介绍。动画是流程示意，不是真机演示。[下载 MP4](https://github.com/zlxlabs/agent-remote-use/releases/download/v0.1.0/aru-intro-zh.mp4)</sub>
+
 ## 解决什么问题
 
 跑 AI Agent 的团队需要真实桌面和真实已登录浏览器做验证和日常工作。接入 `aru` 前，
