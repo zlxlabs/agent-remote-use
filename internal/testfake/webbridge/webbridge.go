@@ -29,6 +29,13 @@ func Main() {
 	extensionState := fs.String("extension-state", "", "file containing the current extension connection state")
 	failAction := fs.String("fail-action", "", "action returning an ok:false response")
 	screenshotPath := fs.String("screenshot-path", "", "path returned by successful screenshot action")
+	// --tab-lifecycle 模拟 kimi-webbridge v2.0.39：/status 声明
+	// capabilities.tab_lifecycle，非 close_session 响应带 data.workId
+	// （navigate 另带 data.tabId），close_session 带标签页对账数组。
+	tabLifecycle := fs.Bool("tab-lifecycle", false, "advertise capabilities.tab_lifecycle and speak the v2.0.39 response shape")
+	// --extension-reload 指向内容可变的文件：内容变化即清空按 session 记忆
+	// 的 workId/createdTabs，模拟扩展重载清空 chrome.storage.session（#481）。
+	extensionReload := fs.String("extension-reload", "", "file whose content change wipes per-session extension state")
 	if err := fs.Parse(args); err != nil {
 		log.Fatal(err)
 	}
@@ -54,6 +61,7 @@ func Main() {
 	if err := os.WriteFile(*capture+".env", metadata, 0o600); err != nil {
 		log.Fatal(err)
 	}
+	extensionMemory := &fakeExtensionMemory{sessions: map[string]*fakeSessionMemory{}, reloadPath: *extensionReload}
 	var mu sync.Mutex
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /status", func(w http.ResponseWriter, _ *http.Request) {
@@ -71,7 +79,11 @@ func Main() {
 			}
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = fmt.Fprintf(w, `{"extension_connected":%t,"extension_id":"","extension_version":"","port":%s,"running":true,"skills":[],"tab_id_arg":true,"uptime_seconds":1,"version":"v2.0.32"}`, connected, port)
+		status := fmt.Sprintf(`{"extension_connected":%t,"extension_id":"","extension_version":"","port":%s,"running":true,"skills":[],"tab_id_arg":true,"uptime_seconds":1,"version":"v2.0.32"}`, connected, port)
+		if *tabLifecycle {
+			status = fmt.Sprintf(`{"extension_connected":%t,"extension_id":"","extension_version":"2.0.37","port":%s,"running":true,"skills":[],"tab_id_arg":true,"uptime_seconds":1,"version":"v2.0.39","capabilities":{"tab_lifecycle":1}}`, connected, port)
+		}
+		_, _ = io.WriteString(w, status)
 	})
 	mux.HandleFunc("POST /command", func(w http.ResponseWriter, r *http.Request) {
 		body, err := io.ReadAll(r.Body)
@@ -143,6 +155,10 @@ func Main() {
 			_, _ = io.WriteString(w, `{"data":{"success":true}}`)
 			return
 		}
+		if *tabLifecycle {
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "data": extensionMemory.response(request.Action, request.Session)})
+			return
+		}
 		var data any = map[string]bool{"success": true}
 		if request.Action == "screenshot" && *screenshotPath != "" {
 			if err := os.WriteFile(*screenshotPath, []byte("fake-png"), 0o600); err != nil {
@@ -165,4 +181,69 @@ func unwrapHelperArgs(args []string) []string {
 		}
 	}
 	return args
+}
+
+// fakeSessionMemory 是扩展侧按 session 记忆的 workId 与本 session navigate
+// 打开的 tabId（kimi-webbridge 用 chrome.storage.session 的
+// task_created_tabs:<session> 存储，形状来自上游实测）。
+type fakeSessionMemory struct {
+	workID      string
+	createdTabs []int
+}
+
+// fakeExtensionMemory 模拟扩展侧的 chrome.storage.session：--extension-reload
+// 文件内容一变即清空全部 session 记忆，模拟扩展重载（#481）。close_session
+// 返回真实 v2.0.39 的标签页对账数组；nil createdTabs 必须编码为 [] 而不是
+// null，保证对账字段存在语义。
+type fakeExtensionMemory struct {
+	mu         sync.Mutex
+	sessions   map[string]*fakeSessionMemory
+	nextWork   int
+	nextTab    int
+	reloadSeen string
+	reloadPath string
+}
+
+func (m *fakeExtensionMemory) response(action, session string) map[string]any {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.reloadPath != "" {
+		if content, err := os.ReadFile(m.reloadPath); err == nil {
+			if seen := strings.TrimSpace(string(content)); seen != m.reloadSeen {
+				m.reloadSeen = seen
+				m.sessions = map[string]*fakeSessionMemory{}
+			}
+		}
+	}
+	mem := m.sessions[session]
+	if mem == nil {
+		m.nextWork++
+		mem = &fakeSessionMemory{workID: fmt.Sprintf("work-%d", m.nextWork)}
+		m.sessions[session] = mem
+	}
+	if action == "close_session" {
+		closed := mem.createdTabs
+		if closed == nil {
+			closed = []int{}
+		}
+		mem.createdTabs = nil
+		return map[string]any{
+			"success":         true,
+			"closed":          len(closed),
+			"closedTabIds":    closed,
+			"releasedTabIds":  []int{},
+			"handoffTabIds":   []int{},
+			"missingTabIds":   []int{},
+			"failedTabs":      []any{},
+			"remainingTabIds": []int{},
+		}
+	}
+	data := map[string]any{"success": true, "workId": mem.workID}
+	if action == "navigate" {
+		m.nextTab++
+		tabID := 700000 + m.nextTab
+		mem.createdTabs = append(mem.createdTabs, tabID)
+		data["tabId"] = tabID
+	}
+	return data
 }

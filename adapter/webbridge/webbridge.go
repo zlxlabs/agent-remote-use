@@ -67,6 +67,8 @@ type Adapter struct {
 	lastError      error
 	sessions       map[string]struct{}
 	lost           map[string]bool
+	tracks         map[string]*sessionTrack
+	tabLifecycle   bool
 	stop           chan struct{}
 	stopped        chan struct{}
 	started        bool
@@ -104,6 +106,7 @@ func New(cfg Config) (*Adapter, error) {
 		client:   cfg.Client,
 		sessions: make(map[string]struct{}),
 		lost:     make(map[string]bool),
+		tracks:   make(map[string]*sessionTrack),
 		stop:     make(chan struct{}),
 		stopped:  make(chan struct{}),
 	}, nil
@@ -344,6 +347,14 @@ func (a *Adapter) waitReady() error {
 func (a *Adapter) probeDaemon() error    { return a.probe(false) }
 func (a *Adapter) probeExtension() error { return a.probe(true) }
 
+// tabLifecycleSupported 读回 probe 缓存的 capabilities.tab_lifecycle 标志：
+// 支持时 close_session 需带 mode explicit（#481），旧版守护进程默认不发。
+func (a *Adapter) tabLifecycleSupported() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.tabLifecycle
+}
+
 func (a *Adapter) probe(requireExtension bool) error {
 	addr, err := a.address()
 	if err != nil {
@@ -370,10 +381,16 @@ func (a *Adapter) probe(requireExtension bool) error {
 	var health struct {
 		Running            bool `json:"running"`
 		ExtensionConnected bool `json:"extension_connected"`
+		Capabilities       struct {
+			TabLifecycle int `json:"tab_lifecycle"`
+		} `json:"capabilities"`
 	}
 	if err := json.Unmarshal(body, &health); err != nil {
 		return err
 	}
+	a.mu.Lock()
+	a.tabLifecycle = health.Capabilities.TabLifecycle >= 1
+	a.mu.Unlock()
 	if !health.Running {
 		return fmt.Errorf("WebBridge daemon is not running")
 	}
@@ -659,18 +676,24 @@ func (a *Adapter) invokeContext(ctx context.Context, tool string, params []byte)
 	if err := a.probeExtension(); err != nil {
 		return nil, proto.NewError(proto.TOOL_UNAVAILABLE, err.Error())
 	}
+	if tool == "close_session" && a.tabLifecycleSupported() {
+		// tab_lifecycle 能力下必须显式关闭：否则上游把聚焦窗口活跃标签页
+		// 放入 releasedTabIds 放过，回收后标签页残留（#481）。
+		values[closeSessionModeField] = json.RawMessage(`"explicit"`)
+	}
 
 	result, err := a.postCommand(ctx, tool, values, session)
 	if err != nil {
 		return nil, err
 	}
-	a.mu.Lock()
 	if tool == "close_session" {
-		delete(a.sessions, session)
-		delete(a.lost, session)
-	} else {
-		a.sessions[session] = struct{}{}
+		// 回收清理证明：只有确认关闭才抹会话登记与追踪记录（#481）；
+		// 手动 close_session 未过证明同样如实失败并保留记录。
+		return result, a.settleCloseSession(session, result)
 	}
+	a.trackSessionCall(session, tool, result)
+	a.mu.Lock()
+	a.sessions[session] = struct{}{}
 	a.mu.Unlock()
 	return result, nil
 }

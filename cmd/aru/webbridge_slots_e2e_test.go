@@ -162,3 +162,109 @@ func capturedSessions(t *testing.T, path, action string) map[string]int {
 	}
 	return out
 }
+
+// TestWebBridgeExtensionReloadQuarantinesOnRelease（#481）：扩展静默重载
+// （chrome.storage.session 被清空）后租约内归还，节点不得静默报干净——
+// workId 中途变化必须使资源落入 quarantined 而非 available，原持有者无法
+// 自解，管理员 admin device clear 解除后可重新申请并调用成功；
+// tab_lifecycle 能力下节点实际发往守护进程的 close_session 请求体必须带
+// args.mode="explicit"。旧实现只看外层 ok:true 会放回 available，改坏证明
+// 即红。
+func TestWebBridgeExtensionReloadQuarantinesOnRelease(t *testing.T) {
+	dir := t.TempDir()
+	admin := strings.TrimSpace(string(runCLI(t, aruBin, "gateway", "init", "--data-dir", dir)))
+	gwURL := startGatewayProc(t, dir)
+	agent := mustAgentToken(t, gwURL, admin, "webbridge-reload", "mac1:browser:webbridge:work", "")
+	device := mustDeviceToken(t, gwURL, admin, "mac1")
+
+	fake := filepath.Join(t.TempDir(), "fake-webbridge")
+	writeFakeWebBridge(t, fake)
+	nodeDir := t.TempDir()
+	capture := filepath.Join(t.TempDir(), "commands.jsonl")
+	reload := filepath.Join(t.TempDir(), "extension-reload.txt")
+	config, err := json.Marshal(map[string]any{"profiles": []any{map[string]any{
+		"name": "work", "command": fake, "args": []string{
+			"--addr", "127.0.0.1:{port}", "--capture", capture,
+			"--tab-lifecycle", "--extension-reload", reload,
+		},
+	}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(nodeDir, "webbridge.json"), config, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	node := exec.Command(aruBin, "node", "run", "--gateway", gwURL, "--token", device, "--device", "mac1", "--data-dir", nodeDir)
+	node.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	startAndWait(t, node, "connected boot_id=")
+	waitCLIStatus(t, gwURL, admin, "mac1", "online")
+
+	lease := acquireSlotLease(t, gwURL, agent, "webbridge:work")
+	navigated := runCLI(t, aruBin, "call", "--lease", lease, "--resource", "browser:webbridge:work",
+		"--tool", "navigate", "--params", `{"url":"https://203.0.113.8/"}`, "--call-id", "c_reload_nav",
+		"--gateway", gwURL, "--token", agent)
+	if !strings.Contains(string(navigated), `"status":"SUCCEEDED"`) {
+		t.Fatalf("navigate call=%s", navigated)
+	}
+	// 模拟扩展重载：清空扩展侧 session 记忆，下一次业务调用拿到新 workId
+	// （适配器标 workIdChanged）。
+	if err := os.WriteFile(reload, []byte("reload-1"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	snapshotted := runCLI(t, aruBin, "call", "--lease", lease, "--resource", "browser:webbridge:work",
+		"--tool", "snapshot", "--params", `{}`, "--call-id", "c_reload_snap",
+		"--gateway", gwURL, "--token", agent)
+	if !strings.Contains(string(snapshotted), `"status":"SUCCEEDED"`) {
+		t.Fatalf("snapshot after reload call=%s", snapshotted)
+	}
+
+	runCLI(t, aruBin, "lease", "release", "--lease", lease, "--gateway", gwURL, "--token", agent)
+	waitWebBridgeResourceState(t, gwURL, admin, "mac1", "browser:webbridge:work", "quarantined")
+	assertCloseSessionMode(t, capture, bareLeaseID(lease)+":work", `"explicit"`)
+
+	// 原持有者无法自解：release 原因的隔离不在 restart/expired 自解白名单。
+	runCLIErr(t, "CONFLICT", "lease", "clear-quarantine", "--lease", lease, "--gateway", gwURL, "--token", agent)
+
+	clearRaw := runCLI(t, aruBin, "admin", "device", "clear", "--name", "mac1", "--gateway", gwURL, "--token", admin)
+	if !strings.Contains(string(clearRaw), "browser:webbridge:work") {
+		t.Fatalf("admin clear=%s", clearRaw)
+	}
+	waitWebBridgeResourceState(t, gwURL, admin, "mac1", "browser:webbridge:work", "")
+	again := waitAvailableAgain(t, gwURL, agent, "mac1", "browser:webbridge:work")
+	reheld := runCLI(t, aruBin, "call", "--lease", again, "--resource", "browser:webbridge:work",
+		"--tool", "snapshot", "--params", `{}`, "--call-id", "c_reload_rehold",
+		"--gateway", gwURL, "--token", agent)
+	if !strings.Contains(string(reheld), `"status":"SUCCEEDED"`) {
+		t.Fatalf("re-acquired call=%s", reheld)
+	}
+	runCLI(t, aruBin, "lease", "release", "--lease", again, "--gateway", gwURL, "--token", agent)
+	waitWebBridgeResourceState(t, gwURL, admin, "mac1", "browser:webbridge:work", "")
+}
+
+// assertCloseSessionMode 断言捕获文件中指定 session 的 close_session 请求体
+// args.mode 等于 want（跨发布边界：节点实际发往守护进程的 JSON）。
+func assertCloseSessionMode(t *testing.T, capture, session, want string) {
+	t.Helper()
+	body, err := os.ReadFile(capture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, line := range strings.Split(strings.TrimSpace(string(body)), "\n") {
+		var req struct {
+			Action  string                     `json:"action"`
+			Args    map[string]json.RawMessage `json:"args"`
+			Session string                     `json:"session"`
+		}
+		if json.Unmarshal([]byte(line), &req) != nil || req.Action != "close_session" || req.Session != session {
+			continue
+		}
+		found = true
+		if got := string(req.Args["mode"]); got != want {
+			t.Fatalf("close_session args.mode=%s want %s (captured body %s)", got, want, line)
+		}
+	}
+	if !found {
+		t.Fatalf("no close_session for session %s in %s", session, capture)
+	}
+}

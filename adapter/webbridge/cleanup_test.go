@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -256,4 +257,306 @@ func TestCleanupSessionReportsUpstreamRejectionAfterTransportError(t *testing.T)
 	if !stillHeld {
 		t.Fatal("unconfirmed close_session must keep the session record (resource stays quarantined)")
 	}
+}
+
+// 卡面 #481 单测共用的 /status 形状：v2.0.32（旧版，无 capabilities）与
+// v2.0.39（声明 capabilities.tab_lifecycle）。
+const (
+	statusV32Shape = `{"extension_connected":true,"extension_id":"","extension_version":"","port":10187,"running":true,"skills":[],"tab_id_arg":true,"uptime_seconds":1,"version":"v2.0.32"}`
+	statusV39Shape = `{"extension_connected":true,"extension_id":"","extension_version":"2.0.37","port":10187,"running":true,"skills":[],"tab_id_arg":true,"uptime_seconds":1,"version":"v2.0.39","capabilities":{"tab_lifecycle":1}}`
+)
+
+// startScriptedDaemon 起一个按 action 脚本应答的假守护进程并挂 parked
+// 适配器（不拉子进程、不启 monitor）；respond 返回完整响应体。
+func startScriptedDaemon(t *testing.T, status string, respond func(action string, body []byte) string) *Adapter {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/status":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, status)
+		case "/command":
+			body, err := io.ReadAll(r.Body)
+			_ = r.Body.Close()
+			if err != nil {
+				http.Error(w, "read body", http.StatusBadRequest)
+				return
+			}
+			action, _, _, derr := decodeDaemonCommand(body)
+			if derr != nil {
+				http.Error(w, "invalid WebBridge command", http.StatusBadRequest)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, respond(action, body))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
+	return startParkedAdapter(t, server, 1, server.Client())
+}
+
+func trackOf(t *testing.T, adapter *Adapter, session string) *sessionTrack {
+	t.Helper()
+	adapter.mu.Lock()
+	defer adapter.mu.Unlock()
+	return adapter.tracks[session]
+}
+
+func requireTrackKept(t *testing.T, adapter *Adapter, session string) {
+	t.Helper()
+	if trackOf(t, adapter, session) == nil {
+		t.Fatal("failed reclaim proof must keep the session tracking record")
+	}
+}
+
+// card ①：workId A→B 后回收必须报 upstream_session_reset；agent 手动
+// close_session 未过证明同样报错且不得抹追踪记录。改坏 settleCloseSession
+// 的 workIdChanged 分支或手动 close_session 的记录保护会红。
+func TestCleanupSessionDetectsUpstreamWorkIDReset(t *testing.T) {
+	var mu sync.Mutex
+	calls := 0
+	adapter := startScriptedDaemon(t, statusV32Shape, func(action string, _ []byte) string {
+		if action == "close_session" {
+			return `{"ok":true,"data":{"success":true,"closed":0,"closedTabIds":[],"missingTabIds":[]}}`
+		}
+		mu.Lock()
+		workID := "work-A"
+		if calls > 0 {
+			workID = "work-B"
+		}
+		calls++
+		mu.Unlock()
+		return fmt.Sprintf(`{"ok":true,"data":{"success":true,"workId":%q}}`, workID)
+	})
+	slot := OpenSlots(adapter)[0]
+	params, err := BindSession([]byte(`{}`), "lease-w", "work")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range 2 {
+		if _, err := slot.Invoke("snapshot", params); err != nil {
+			t.Fatalf("snapshot %d: %v", i, err)
+		}
+	}
+	if track := trackOf(t, adapter, "lease-w:work"); track == nil || !track.workIdChanged {
+		t.Fatalf("workId A→B must mark workIdChanged, track=%+v", track)
+	}
+	err = slot.CleanupSession("lease-w", slot.Resource())
+	if err == nil || !proto.Is(err, proto.TOOL_UNAVAILABLE) || !strings.Contains(err.Error(), "upstream_session_reset") {
+		t.Fatalf("cleanup after workId A→B error=%v want TOOL_UNAVAILABLE with upstream_session_reset", err)
+	}
+	requireTrackKept(t, adapter, "lease-w:work")
+	if _, err := adapter.Invoke("close_session", params); err == nil || !strings.Contains(err.Error(), "upstream_session_reset") {
+		t.Fatalf("manual close_session error=%v want upstream_session_reset", err)
+	}
+	requireTrackKept(t, adapter, "lease-w:work")
+}
+
+// card ②：navigate 打开 tab 后扩展静默重载（无后续业务调用直接归还），
+// close_session 返回空 closedTabIds/missingTabIds——createdTabs 未对账，
+// 回收必须报 upstream_session_reset。改坏对账分支会红。
+func TestCleanupSessionDetectsSilentlyResetTabs(t *testing.T) {
+	adapter := startScriptedDaemon(t, statusV39Shape, func(action string, _ []byte) string {
+		if action == "close_session" {
+			return `{"ok":true,"data":{"success":true,"closed":0,"closedTabIds":[],"releasedTabIds":[],"handoffTabIds":[],"missingTabIds":[],"failedTabs":[],"remainingTabIds":[]}}`
+		}
+		if action == "navigate" {
+			return `{"ok":true,"data":{"success":true,"url":"https://203.0.113.8/","tabId":101,"workId":"work-A"}}`
+		}
+		return `{"ok":true,"data":{"success":true,"workId":"work-A"}}`
+	})
+	slot := OpenSlots(adapter)[0]
+	params, err := BindSession([]byte(`{"url":"https://203.0.113.8/"}`), "lease-s", "work")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := slot.Invoke("navigate", params); err != nil {
+		t.Fatal(err)
+	}
+	if track := trackOf(t, adapter, "lease-s:work"); track == nil || !track.createdTabs[101] {
+		t.Fatalf("navigate tabId must be tracked, track=%+v", track)
+	}
+	err = slot.CleanupSession("lease-s", slot.Resource())
+	if err == nil || !strings.Contains(err.Error(), "upstream_session_reset") {
+		t.Fatalf("cleanup after silent extension reload error=%v want upstream_session_reset", err)
+	}
+	requireTrackKept(t, adapter, "lease-s:work")
+}
+
+// card ③：close_session 把标签页放入 releasedTabIds（不传 mode explicit 时
+// 聚焦窗口活跃标签页被放过）→ 回收必须报 upstream_tabs_unclosed。
+func TestCleanupSessionDetectsReleasedTabs(t *testing.T) {
+	adapter := startScriptedDaemon(t, statusV32Shape, func(action string, _ []byte) string {
+		if action == "close_session" {
+			return `{"ok":true,"data":{"success":true,"closed":0,"closedTabIds":[],"releasedTabIds":[101],"handoffTabIds":[],"missingTabIds":[],"failedTabs":[],"remainingTabIds":[]}}`
+		}
+		return `{"ok":true,"data":{"success":true,"workId":"work-A"}}`
+	})
+	slot := OpenSlots(adapter)[0]
+	slot.LeaseGranted("lease-r2")
+	err := slot.CleanupSession("lease-r2", slot.Resource())
+	if err == nil || !strings.Contains(err.Error(), "upstream_tabs_unclosed") {
+		t.Fatalf("cleanup with releasedTabIds error=%v want upstream_tabs_unclosed", err)
+	}
+	if strings.Contains(err.Error(), "upstream_session_reset") {
+		t.Fatalf("releasedTabIds must map to upstream_tabs_unclosed, got %v", err)
+	}
+}
+
+// card ④：/status 声明 capabilities.tab_lifecycle:1 时 close_session 请求体
+// 必须带 args.mode="explicit"；旧版守护进程不发 mode。断言节点实际发往
+// /command 的 JSON 请求体（跨发布边界）。
+func TestCloseSessionSendsExplicitModeOnlyWithTabLifecycle(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		status   string
+		wantMode bool
+	}{
+		{name: "tab_lifecycle_advertised", status: statusV39Shape, wantMode: true},
+		{name: "legacy_daemon", status: statusV32Shape, wantMode: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var mu sync.Mutex
+			var closeBody []byte
+			adapter := startScriptedDaemon(t, tc.status, func(action string, body []byte) string {
+				if action == "close_session" {
+					mu.Lock()
+					closeBody = append([]byte(nil), body...)
+					mu.Unlock()
+				}
+				return `{"ok":true,"data":{"success":true,"closed":0,"closedTabIds":[],"missingTabIds":[]}}`
+			})
+			slot := OpenSlots(adapter)[0]
+			slot.LeaseGranted("lease-m")
+			if err := slot.CleanupSession("lease-m", slot.Resource()); err != nil {
+				t.Fatalf("cleanup: %v", err)
+			}
+			mu.Lock()
+			body := closeBody
+			mu.Unlock()
+			var payload struct {
+				Action string                     `json:"action"`
+				Args   map[string]json.RawMessage `json:"args"`
+			}
+			if err := json.Unmarshal(body, &payload); err != nil {
+				t.Fatalf("actual close_session body %s: %v", body, err)
+			}
+			if tc.wantMode {
+				if string(payload.Args[closeSessionModeField]) != `"explicit"` {
+					t.Fatalf("close_session args.mode=%s want \"explicit\" when tab_lifecycle is advertised", payload.Args[closeSessionModeField])
+				}
+			} else if _, ok := payload.Args[closeSessionModeField]; ok {
+				t.Fatalf("legacy daemon must not receive mode, args=%v", payload.Args)
+			}
+		})
+	}
+}
+
+// card ⑤：正常关闭——createdTabs 全部落入 closedTabIds 或 missingTabIds，
+// 回收干净（nil），追踪记录与会话登记删除。
+func TestCleanupSessionPassesWhenLeaseTabsAccounted(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		response string
+	}{
+		{name: "closed", response: `{"ok":true,"data":{"success":true,"closed":1,"closedTabIds":[101],"releasedTabIds":[],"handoffTabIds":[],"missingTabIds":[],"failedTabs":[],"remainingTabIds":[]}}`},
+		{name: "missing", response: `{"ok":true,"data":{"success":true,"closed":0,"closedTabIds":[],"releasedTabIds":[],"handoffTabIds":[],"missingTabIds":[101],"failedTabs":[],"remainingTabIds":[]}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			adapter := startScriptedDaemon(t, statusV39Shape, func(action string, _ []byte) string {
+				if action == "close_session" {
+					return tc.response
+				}
+				return `{"ok":true,"data":{"success":true,"tabId":101,"workId":"work-A"}}`
+			})
+			slot := OpenSlots(adapter)[0]
+			params, err := BindSession([]byte(`{"url":"https://203.0.113.8/"}`), "lease-p", "work")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := slot.Invoke("navigate", params); err != nil {
+				t.Fatal(err)
+			}
+			if err := slot.CleanupSession("lease-p", slot.Resource()); err != nil {
+				t.Fatalf("clean reclaim error=%v want nil", err)
+			}
+			if trackOf(t, adapter, "lease-p:work") != nil {
+				t.Fatal("passed proof must drop the tracking record")
+			}
+			adapter.mu.Lock()
+			_, held := adapter.sessions["lease-p:work"]
+			_, lost := adapter.lost["lease-p:work"]
+			adapter.mu.Unlock()
+			if held || lost {
+				t.Fatalf("passed proof must drop session records, held=%v lost=%v", held, lost)
+			}
+		})
+	}
+}
+
+// card ⑥：隔离解除闭环——workIdChanged 隔离后，管理员 ClearSession 在守护
+// 进程健康且本次 close_session 无新失败时放行并清记录；close_session 仍报
+// 失败时解除必须失败且记录保留（防吞错误放行）。
+func TestClearSessionLiftsUpstreamSessionReset(t *testing.T) {
+	t.Run("clears_after_healthy_close_session", func(t *testing.T) {
+		var mu sync.Mutex
+		calls := 0
+		adapter := startScriptedDaemon(t, statusV39Shape, func(action string, _ []byte) string {
+			if action == "close_session" {
+				return `{"ok":true,"data":{"success":true,"closed":0,"closedTabIds":[],"releasedTabIds":[],"handoffTabIds":[],"missingTabIds":[],"failedTabs":[],"remainingTabIds":[]}}`
+			}
+			mu.Lock()
+			workID := "work-A"
+			if calls > 0 {
+				workID = "work-B"
+			}
+			calls++
+			mu.Unlock()
+			return fmt.Sprintf(`{"ok":true,"data":{"success":true,"workId":%q}}`, workID)
+		})
+		slot := OpenSlots(adapter)[0]
+		params, err := BindSession([]byte(`{}`), "lease-c", "work")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for range 2 {
+			if _, err := slot.Invoke("snapshot", params); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := slot.CleanupSession("lease-c", slot.Resource()); err == nil || !strings.Contains(err.Error(), "upstream_session_reset") {
+			t.Fatalf("cleanup error=%v want upstream_session_reset", err)
+		}
+		if err := adapter.ClearSession("lease-c", slot.Resource()); err != nil {
+			t.Fatalf("admin clear after healthy close_session: %v", err)
+		}
+		if trackOf(t, adapter, "lease-c:work") != nil {
+			t.Fatal("admin clear must drop the tracking record")
+		}
+		if err := slot.CleanupSession("lease-c", slot.Resource()); err != nil {
+			t.Fatalf("cleanup after admin clear error=%v want nil", err)
+		}
+	})
+	t.Run("fails_while_close_session_reports_failures", func(t *testing.T) {
+		adapter := startScriptedDaemon(t, statusV39Shape, func(action string, _ []byte) string {
+			if action == "close_session" {
+				return `{"ok":true,"data":{"success":false,"closed":0,"closedTabIds":[],"releasedTabIds":[],"handoffTabIds":[],"missingTabIds":[],"failedTabs":[{"tabId":101,"error":"close failed"}],"remainingTabIds":[101]}}`
+			}
+			return `{"ok":true,"data":{"success":true,"tabId":101,"workId":"work-A"}}`
+		})
+		slot := OpenSlots(adapter)[0]
+		params, err := BindSession([]byte(`{"url":"https://203.0.113.8/"}`), "lease-f", "work")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := slot.Invoke("navigate", params); err != nil {
+			t.Fatal(err)
+		}
+		if err := adapter.ClearSession("lease-f", slot.Resource()); err == nil || !proto.Is(err, proto.TOOL_UNAVAILABLE) {
+			t.Fatalf("admin clear with failing close_session error=%v want TOOL_UNAVAILABLE", err)
+		}
+		requireTrackKept(t, adapter, "lease-f:work")
+	})
 }
