@@ -133,12 +133,13 @@ type doctorE2EReport struct {
 		Next   string `json:"next"`
 	} `json:"checks"`
 	Test *struct {
-		Device  string `json:"device"`
-		LeaseID string `json:"lease_id"`
-		Stage   string `json:"stage"`
-		OK      bool   `json:"ok"`
-		Windows *int   `json:"windows"`
-		Detail  string `json:"detail"`
+		Device   string `json:"device"`
+		Resource string `json:"resource"`
+		LeaseID  string `json:"lease_id"`
+		Stage    string `json:"stage"`
+		OK       bool   `json:"ok"`
+		Windows  *int   `json:"windows"`
+		Detail   string `json:"detail"`
 	} `json:"test"`
 	Failed int `json:"failed_count"`
 }
@@ -258,6 +259,65 @@ func TestDoctorE2EDeviceTestFirstLoop(t *testing.T) {
 	}
 	if released, state := doctorE2ELeaseReleased(t, gwURL, pin, agent, rep.Test.LeaseID); !released {
 		t.Fatalf("lease %s not released on gateway after doctor --test: %+v", rep.Test.LeaseID, state)
+	}
+}
+
+func TestDoctorE2EHeadlessEchoDeviceTest(t *testing.T) {
+	dir := t.TempDir()
+	admin := strings.TrimSpace(string(runCLI(t, aruBin, "gateway", "init", "--data-dir", dir)))
+	gwCmd := exec.Command(aruBin, "gateway", "run", "--listen", "127.0.0.1:0", "--tls", "--data-dir", dir)
+	addr := startAndWait(t, gwCmd, "listening on ")
+	gwURL := "https://" + addr
+	pin := strings.TrimSpace(string(runCLI(t, aruBin, "gateway", "tls-pin", "--data-dir", dir)))
+	agRaw := runCLI(t, aruBin, "admin", "token", "create", "--kind", "agent",
+		"--user", "u1", "--resources", "linux1:echo",
+		"--gateway", gwURL, "--gateway-pin", pin, "--token", admin)
+	var agentOut struct {
+		Token string `json:"token"`
+	}
+	if err := json.Unmarshal(agRaw, &agentOut); err != nil || agentOut.Token == "" {
+		t.Fatalf("agent token: %v %s", err, agRaw)
+	}
+	devRaw := runCLI(t, aruBin, "admin", "device", "add", "--name", "linux1",
+		"--gateway", gwURL, "--gateway-pin", pin, "--token", admin)
+	var devOut struct {
+		Token string `json:"token"`
+	}
+	if err := json.Unmarshal(devRaw, &devOut); err != nil || devOut.Token == "" {
+		t.Fatalf("device token: %v %s", err, devRaw)
+	}
+	nodeDir := t.TempDir()
+	nd := exec.Command(aruBin, "node", "run",
+		"--gateway", gwURL, "--gateway-pin", pin,
+		"--device", "linux1", "--token", devOut.Token, "--data-dir", nodeDir, "--enable-echo")
+	startAndWait(t, nd, "connected boot_id=")
+	deadline := time.Now().Add(15 * time.Second)
+	for time.Now().Before(deadline) {
+		out, err := exec.Command(aruBin, "status", "--gateway", gwURL, "--gateway-pin", pin,
+			"--token", admin).CombinedOutput()
+		if err == nil && bytes.Contains(out, []byte(`"name":"linux1"`)) &&
+			bytes.Contains(out, []byte(`"status":"online"`)) {
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+
+	xdg := writeDoctorE2EControlConfig(t, gwURL, pin, agentOut.Token)
+	cmd := exec.Command(aruBin, "doctor", "--device", "linux1", "--test", "--json")
+	cmd.Env = append(os.Environ(), "XDG_CONFIG_HOME="+xdg, "XDG_DATA_HOME="+t.TempDir())
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("doctor exit=%v\n%s", err, out)
+	}
+	rep := parseDoctorE2EReport(t, out)
+	if rep.Test == nil || !rep.Test.OK || rep.Test.Resource != "echo" || rep.Test.Stage != "done" || rep.Test.LeaseID == "" {
+		t.Fatalf("test result=%+v, want ok echo probe\n%s", rep.Test, out)
+	}
+	if rep.Failed != 0 {
+		t.Fatalf("failed=%d\n%s", rep.Failed, out)
+	}
+	if released, state := doctorE2ELeaseReleased(t, gwURL, pin, agentOut.Token, rep.Test.LeaseID); !released {
+		t.Fatalf("lease %s not released on gateway after echo doctor --test: %+v", rep.Test.LeaseID, state)
 	}
 }
 

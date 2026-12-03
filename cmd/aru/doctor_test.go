@@ -451,7 +451,7 @@ func TestDoctorTestReleasesLeaseOnEveryFailurePath(t *testing.T) {
 	t.Run("acquire busy: no release", func(t *testing.T) {
 		calls := 0
 		deps := newDoctorDeps()
-		deps.hooks.acquire = func(g, p, tok, d string) (string, error) {
+		deps.hooks.acquire = func(g, p, tok, d, res string) (string, error) {
 			calls++
 			return "", &proto.Error{Code: proto.BUSY, Message: "held"}
 		}
@@ -459,7 +459,7 @@ func TestDoctorTestReleasesLeaseOnEveryFailurePath(t *testing.T) {
 			t.Fatal("release must not run when acquire failed")
 			return nil
 		}
-		res := runDoctorTest(deps, &cfg, controlPath, device)
+		res := runDoctorTest(deps, &cfg, controlPath, device, nil)
 		if calls != 1 || res.OK || res.Stage != "acquire" || res.LeaseID != "" {
 			t.Fatalf("res=%+v calls=%d", res, calls)
 		}
@@ -471,7 +471,7 @@ func TestDoctorTestReleasesLeaseOnEveryFailurePath(t *testing.T) {
 	t.Run("call permission missing: released", func(t *testing.T) {
 		var released []string
 		deps := newDoctorDeps()
-		deps.hooks.acquire = func(g, p, tok, d string) (string, error) { return "l_1", nil }
+		deps.hooks.acquire = func(g, p, tok, d, res string) (string, error) { return "l_1", nil }
 		deps.hooks.callWindows = func(g, p, tok, id string) (json.RawMessage, error) {
 			return nil, &proto.Error{Code: proto.PERMISSION_MISSING, Message: "tcc"}
 		}
@@ -479,7 +479,7 @@ func TestDoctorTestReleasesLeaseOnEveryFailurePath(t *testing.T) {
 			released = append(released, id)
 			return nil
 		}
-		res := runDoctorTest(deps, &cfg, controlPath, device)
+		res := runDoctorTest(deps, &cfg, controlPath, device, nil)
 		if res.OK || res.Stage != "call" || res.LeaseID != "l_1" {
 			t.Fatalf("res=%+v", res)
 		}
@@ -497,12 +497,12 @@ func TestDoctorTestReleasesLeaseOnEveryFailurePath(t *testing.T) {
 	t.Run("malformed call result: released", func(t *testing.T) {
 		released := 0
 		deps := newDoctorDeps()
-		deps.hooks.acquire = func(g, p, tok, d string) (string, error) { return "l_2", nil }
+		deps.hooks.acquire = func(g, p, tok, d, res string) (string, error) { return "l_2", nil }
 		deps.hooks.callWindows = func(g, p, tok, id string) (json.RawMessage, error) {
 			return json.RawMessage(`{"status":"SUCCEEDED"}`), nil
 		}
 		deps.hooks.release = func(g, p, tok, id string) error { released++; return nil }
-		res := runDoctorTest(deps, &cfg, controlPath, device)
+		res := runDoctorTest(deps, &cfg, controlPath, device, nil)
 		if res.OK || res.Stage != "call" || released != 1 {
 			t.Fatalf("res=%+v released=%d", res, released)
 		}
@@ -510,14 +510,14 @@ func TestDoctorTestReleasesLeaseOnEveryFailurePath(t *testing.T) {
 
 	t.Run("release itself fails: reported", func(t *testing.T) {
 		deps := newDoctorDeps()
-		deps.hooks.acquire = func(g, p, tok, d string) (string, error) { return "l_3", nil }
+		deps.hooks.acquire = func(g, p, tok, d, res string) (string, error) { return "l_3", nil }
 		deps.hooks.callWindows = func(g, p, tok, id string) (json.RawMessage, error) {
 			return doctorRealListWindowsFixture(t), nil
 		}
 		deps.hooks.release = func(g, p, tok, id string) error {
 			return &proto.Error{Code: proto.INTERNAL, Message: "gateway gone"}
 		}
-		res := runDoctorTest(deps, &cfg, controlPath, device)
+		res := runDoctorTest(deps, &cfg, controlPath, device, nil)
 		if res.OK || res.Stage != "release" || !strings.Contains(res.Next, "aru lease release --lease l_3") {
 			t.Fatalf("res=%+v", res)
 		}
@@ -525,9 +525,9 @@ func TestDoctorTestReleasesLeaseOnEveryFailurePath(t *testing.T) {
 
 	t.Run("happy path counts windows", func(t *testing.T) {
 		deps := newDoctorDeps()
-		deps.hooks.acquire = func(g, p, tok, d string) (string, error) {
-			if g != gw || p != pin || tok != "aru-agent-secret-token" || d != device {
-				t.Fatalf("acquire args gateway=%s pin=%s token=%q device=%s", g, p, tok, d)
+		deps.hooks.acquire = func(g, p, tok, d, res string) (string, error) {
+			if g != gw || p != pin || tok != "aru-agent-secret-token" || d != device || res != "desktop:agent-desktop" {
+				t.Fatalf("acquire args gateway=%s pin=%s token=%q device=%s resource=%s", g, p, tok, d, res)
 			}
 			return "l_4", nil
 		}
@@ -535,9 +535,61 @@ func TestDoctorTestReleasesLeaseOnEveryFailurePath(t *testing.T) {
 			return doctorRealListWindowsFixture(t), nil
 		}
 		deps.hooks.release = func(g, p, tok, id string) error { return nil }
-		res := runDoctorTest(deps, &cfg, controlPath, device)
-		if !res.OK || res.Stage != "done" || res.Windows == nil || *res.Windows != 2 {
+		devices := []doctorDevice{{
+			Name: device, Status: "online",
+			Resources: []map[string]any{{"resource": "echo"}, {"resource": "desktop:agent-desktop"}},
+		}}
+		res := runDoctorTest(deps, &cfg, controlPath, device, devices)
+		if !res.OK || res.Stage != "done" || res.Resource != "desktop:agent-desktop" || res.Windows == nil || *res.Windows != 2 {
 			t.Fatalf("res=%+v", res)
+		}
+	})
+
+	t.Run("headless echo-only device selects echo probe", func(t *testing.T) {
+		released := 0
+		deps := newDoctorDeps()
+		deps.hooks.acquire = func(g, p, tok, d, res string) (string, error) {
+			if res != "echo" {
+				t.Fatalf("resource=%q, want echo", res)
+			}
+			return "l_echo_1", nil
+		}
+		deps.hooks.callWindows = func(string, string, string, string) (json.RawMessage, error) {
+			t.Fatal("callWindows must not run on echo-only device")
+			return nil, nil
+		}
+		deps.hooks.callEcho = func(g, p, tok, id string) (json.RawMessage, error) {
+			return json.RawMessage(`{"status":"SUCCEEDED","result":{"tool":"echo","params":{"message":"aru-doctor"}}}`), nil
+		}
+		deps.hooks.release = func(g, p, tok, id string) error { released++; return nil }
+		devices := []doctorDevice{{
+			Name: device, Status: "online",
+			Resources: []map[string]any{{"resource": "echo"}},
+		}}
+		res := runDoctorTest(deps, &cfg, controlPath, device, devices)
+		if !res.OK || res.Stage != "done" || res.Resource != "echo" || res.Windows != nil || released != 1 {
+			t.Fatalf("res=%+v released=%d", res, released)
+		}
+		if !strings.Contains(res.Detail, "echo 调用正常") {
+			t.Fatalf("detail=%q", res.Detail)
+		}
+	})
+
+	t.Run("echo mismatch releases lease", func(t *testing.T) {
+		released := 0
+		deps := newDoctorDeps()
+		deps.hooks.acquire = func(g, p, tok, d, res string) (string, error) { return "l_echo_2", nil }
+		deps.hooks.callEcho = func(g, p, tok, id string) (json.RawMessage, error) {
+			return json.RawMessage(`{"status":"SUCCEEDED","result":{"tool":"echo","params":{"message":"wrong"}}}`), nil
+		}
+		deps.hooks.release = func(g, p, tok, id string) error { released++; return nil }
+		devices := []doctorDevice{{
+			Name: device, Status: "online",
+			Resources: []map[string]any{{"resource": "echo"}},
+		}}
+		res := runDoctorTest(deps, &cfg, controlPath, device, devices)
+		if res.OK || res.Stage != "call" || released != 1 || !strings.Contains(res.Detail, "echo 回显不匹配") {
+			t.Fatalf("res=%+v released=%d", res, released)
 		}
 	})
 }

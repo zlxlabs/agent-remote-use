@@ -52,13 +52,14 @@ type doctorDevice struct {
 }
 
 type doctorTestResult struct {
-	Device  string `json:"device"`
-	LeaseID string `json:"lease_id,omitempty"`
-	Stage   string `json:"stage"` // acquire | call | release | done
-	OK      bool   `json:"ok"`
-	Windows *int   `json:"windows,omitempty"`
-	Detail  string `json:"detail"`
-	Next    string `json:"next,omitempty"`
+	Device   string `json:"device"`
+	Resource string `json:"resource,omitempty"`
+	LeaseID  string `json:"lease_id,omitempty"`
+	Stage    string `json:"stage"` // acquire | call | release | done
+	OK       bool   `json:"ok"`
+	Windows  *int   `json:"windows,omitempty"`
+	Detail   string `json:"detail"`
+	Next     string `json:"next,omitempty"`
 }
 
 type doctorReport struct {
@@ -75,8 +76,9 @@ var errNoDoctorRole = errors.New("先 aru up 或 aru join：本机没有控制�
 // doctorTestHooks 是 --test 闭环的三个远端动作；注入后单测断言调用次序与
 // 失败路径必归还，真实实现走 client 包的租约/调用 API。
 type doctorTestHooks struct {
-	acquire     func(gateway, pin, token, device string) (string, error)
+	acquire     func(gateway, pin, token, device, resource string) (string, error)
 	callWindows func(gateway, pin, token, leaseID string) (json.RawMessage, error)
+	callEcho    func(gateway, pin, token, leaseID string) (json.RawMessage, error)
 	release     func(gateway, pin, token, leaseID string) error
 }
 
@@ -105,6 +107,7 @@ func newDoctorDeps() doctorDeps {
 		hooks: doctorTestHooks{
 			acquire:     doctorAcquireLease,
 			callWindows: doctorCallListWindows,
+			callEcho:    doctorCallEcho,
 			release:     doctorReleaseLease,
 		},
 	}
@@ -142,45 +145,11 @@ func doctorReachGateway(gateway, pin string) error {
 	return resp.Body.Close()
 }
 
-func doctorAcquireLease(gateway, pin, token, device string) (string, error) {
-	body := map[string]any{"device": device, "resources": []string{lease.ResourceDesktop}, "holder": "aru-doctor"}
-	var out struct {
-		Lease string `json:"lease"`
-	}
-	if err := doctorClient(gateway, pin, token).Do(http.MethodPost, "/v1/leases", body, &out); err != nil {
-		return "", err
-	}
-	if out.Lease == "" {
-		return "", proto.NewError(proto.INTERNAL, "acquire response missing lease handle")
-	}
-	return out.Lease, nil
-}
-
-func doctorCallListWindows(gateway, pin, token, leaseHandle string) (json.RawMessage, error) {
-	callID, err := proto.NewID("c_")
-	if err != nil {
-		return nil, err
-	}
-	body := map[string]any{
-		"call_id": callID, "lease_id": leaseHandle, "resource": lease.ResourceDesktop,
-		"tool": "list-windows", "params": map[string]any{},
-	}
-	var out json.RawMessage
-	err = doctorClient(gateway, pin, token).Do(http.MethodPost, "/v1/calls", body, &out)
-	return out, err
-}
-
-func doctorReleaseLease(gateway, pin, token, leaseHandle string) error {
-	body := map[string]any{"lease_id": leaseHandle}
-	var out json.RawMessage
-	return doctorClient(gateway, pin, token).Do(http.MethodPost, "/v1/leases/release", body, &out)
-}
-
 func runDoctor(args []string) int {
 	fs := flag.NewFlagSet("doctor", flag.ContinueOnError)
 	device := fs.String("device", "", "device name for --test (controller role)")
 	config := fs.String("config", "", "explicit node.json path (default: installed node service, then default data dir)")
-	runTest := fs.Bool("test", false, "one first closed loop: acquire desktop:agent-desktop, call list-windows, release")
+	runTest := fs.Bool("test", false, "one first closed loop: acquire desktop:agent-desktop (or echo on headless nodes), probe it, release")
 	asJSON := fs.Bool("json", false, "print the structured report as JSON")
 	if code := parseOrHelp(fs, "doctor", extraHelpOps()[len(extraHelpOps())-1].Summary, args); code >= 0 {
 		return code
@@ -300,7 +269,7 @@ func runDoctorReport(deps doctorDeps, opts doctorOptions) (*doctorReport, error)
 	if controlExists {
 		runControllerChecks(deps, &control, controlPath, rep)
 		if opts.test {
-			rep.Test = runDoctorTest(deps, &control, controlPath, opts.device)
+			rep.Test = runDoctorTest(deps, &control, controlPath, opts.device, rep.Devices)
 		}
 	}
 	if nodeExists {
@@ -574,84 +543,6 @@ func checkNodeSleep(deps doctorDeps) doctorCheck {
 			Next:   "sudo pmset -a sleep 0"}
 	}
 	return doctorCheck{Status: "ok", Name: "node-sleep", Detail: "系统不休眠（sleep=0）"}
-}
-
-// runDoctorTest 走一次首次闭环：申请 desktop:agent-desktop 租约 → 调
-// list-windows → 只取窗口数量 → 归还。申请成功后的任何失败路径都必须归还
-// 租约；不重试、不重发。
-func runDoctorTest(deps doctorDeps, cfg *controlConfigFile, controlPath, device string) *doctorTestResult {
-	res := &doctorTestResult{Device: device, Stage: "acquire"}
-	token, err := readDoctorToken(resolvedTokenPath(controlPath, cfg.TokenFile))
-	if err != nil {
-		res.Detail = "Agent 令牌文件读取失败：" + err.Error()
-		return res
-	}
-	gw, pin := cfg.Gateway, cfg.GatewayPin
-	leaseID, err := deps.hooks.acquire(gw, pin, token, device)
-	if err != nil {
-		res.Detail = doctorDescribeErr(err)
-		res.Next = doctorTestNext(err, device)
-		return res
-	}
-	res.LeaseID = leaseID
-	result, callErr := deps.hooks.callWindows(gw, pin, token, leaseID)
-	if callErr == nil {
-		var count int
-		count, callErr = doctorWindowCount(result)
-		if callErr == nil {
-			res.Windows = &count
-		}
-	}
-	if callErr != nil {
-		res.Stage = "call"
-		res.Detail = doctorDescribeErr(callErr)
-		res.Next = doctorTestNext(callErr, device)
-		if relErr := deps.hooks.release(gw, pin, token, leaseID); relErr != nil {
-			res.Stage = "release"
-			res.Detail += "；归还租约失败：" + relErr.Error()
-			res.Next = "aru lease release --lease " + leaseID
-		} else {
-			res.Detail += "；租约已归还"
-		}
-		return res
-	}
-	if err := deps.hooks.release(gw, pin, token, leaseID); err != nil {
-		res.Stage = "release"
-		res.Detail = "归还租约失败：" + err.Error()
-		res.Next = "aru lease release --lease " + leaseID
-		return res
-	}
-	res.Stage = "done"
-	res.OK = true
-	res.Detail = fmt.Sprintf("list-windows 返回 %d 个窗口；租约已归还", *res.Windows)
-	return res
-}
-
-// doctorWindowCount 从调用响应取窗口数量：只认 SUCCEEDED，工具输出须为
-// 上游 list-windows 形状（顶层带 data 数组，与 adapter/desktop 的录制一致），
-// 不读任何标题。
-func doctorWindowCount(result json.RawMessage) (int, error) {
-	var body struct {
-		Status string          `json:"status"`
-		Error  string          `json:"error"`
-		Result json.RawMessage `json:"result"`
-	}
-	if err := json.Unmarshal(result, &body); err != nil {
-		return 0, fmt.Errorf("调用结果不是 JSON：%w", err)
-	}
-	if body.Status != proto.CallSucceeded {
-		if body.Error != "" {
-			return 0, fmt.Errorf("list-windows 失败（%s）", body.Error)
-		}
-		return 0, fmt.Errorf("list-windows 状态 %s，无结果", body.Status)
-	}
-	var tool struct {
-		Data []json.RawMessage `json:"data"`
-	}
-	if err := json.Unmarshal(body.Result, &tool); err != nil {
-		return 0, fmt.Errorf("list-windows 输出不是预期的 JSON 对象：%w", err)
-	}
-	return len(tool.Data), nil
 }
 
 // doctorDescribeErr 把错误翻成到达层级的说明；pin 族优先，协议错误取错误码，
