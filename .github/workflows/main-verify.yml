@@ -3,6 +3,9 @@
 # 本 workflow 给每个 main SHA 自带全量测试收据。不跑模型主审：主审已在 PR
 # 合并前完成。
 #
+# verify job 限定上游仓生效：fork 上没有自托管 runner 池，push main 会让
+# job 无限排队；fork 贡献者由 ci.yml（ubuntu-latest）覆盖。
+#
 # 不抄 gate-hub main-verify 的 host Git mirror 预热：那是 gate 平台的流量优化/
 # 计量设施（依赖 runner 上 git-source-prepare 客户端与 consume.lock 协议），
 # 非正确性依赖。本仓用 actions/checkout（与 fd-satisfaction-survey
@@ -26,6 +29,7 @@ jobs:
     # 与本仓 gate.yml quality job 同池（run 43846882667 job "gate / quality"
     # labels=["self-hosted","linux","ci"]）。make lint / make test 经 Makefile
     # 调 docker run golang:1.25（宿主 PATH 无 go）；该池 quality 已绿，docker 可用。
+    if: github.repository == 'zlxlabs/agent-remote-use'
     runs-on: [self-hosted, linux, ci]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
