@@ -1,180 +1,174 @@
 ---
 name: aru
-description: 只在任务必须用到真实设备时使用 aru CLI：设备上的桌面应用、手机或模拟器上的 App、设备上才有的登录态或文件、在真实 Windows/Mac/Linux 上安装并验证程序。能用官方 CLI、API、curl 或本机工具完成时不要用 aru。
+description: Use aru CLI or MCP only when a task requires a real device—for example, a desktop app, a mobile app or emulator, device-only login state or files, or installing and validating software on a real Windows/Mac/Linux device. Prefer an official CLI, API, curl, or local tools when they suffice.
 ---
 
-# aru Agent 使用说明
+[中文版](SKILL.zh-CN.md)
 
-## 先判断要不要用 aru
+# aru Agent Guide
 
-aru 消耗真实设备和租约，能用更轻的手段就不要用。按从轻到重逐档判断，命中即停：
+## Decide whether aru is needed
 
-1. 官方 CLI 或 API：如飞书 `lark-cli`、GitHub `gh`。
-2. `curl` 或普通 HTTP 抓取：公开页面和不需要登录的接口。
-3. 本机无头浏览器：需要渲染但不需要真实登录态。
-4. aru `browser:webbridge:<profile>` 或 `browser:ego:<profile>`：必须用设备上真实的登录态或扩展。申请时 CLI 必须写后端，例如 `--browser webbridge:work` 或 `--browser ego:work#2`，不要猜测后端。
-5. aru `desktop:agent-desktop`：目标只有桌面应用、要用 agent-desktop 动作集，或确实没有网页和 API。同一设备若还挂了 `desktop:cua`（cua-driver），二者互斥——同一时刻只有一个持有者能拿到这台设备的桌面。cua 适合后台操作、不抢前台。CLI `--desktop` 只借 `desktop:agent-desktop`；借 cua 用 `--resource desktop:cua`。
-6. aru 手机/模拟器资源：必须在 iOS 模拟器、安卓模拟器或 USB 真机上操作 App（打开、读界面、点按、填表、截图）时使用。资源名以 `aru status` 为准，如 `ios-sim`；安卓形如 `android-emu` / `android-phone`。
+aru uses real devices and leases. Prefer the lightest viable option, in order, and stop when one works:
 
-反例：读公开网页不要申请租约；能用 API 读的飞书文档不要开浏览器；不要为了「看一眼」占桌面租约。申请租约前先确认前几档确实不行，且失败原因具体（例如「接口没有这个字段」「需要设备上的登录态」），不要凭「可能方便」就占用设备。
+1. Official CLI or API (for example, `lark-cli` or `gh`).
+2. `curl` or ordinary HTTP for public pages and unauthenticated endpoints.
+3. A local headless browser when rendering is needed but real login state is not.
+4. `aru browser:webbridge:<profile>` or `aru browser:ego:<profile>` only when device login state or an extension is required. Specify the backend when acquiring: `--browser webbridge:work` or `--browser ego:work#2`; never guess it.
+5. `aru desktop:agent-desktop` for desktop apps, its action set, or work with no suitable web/API alternative. If the device also has `desktop:cua` (cua-driver), these desktop resources are mutually exclusive. CUA is suitable for background interaction without taking the foreground. `--desktop` leases `desktop:agent-desktop`; use `--resource desktop:cua` for CUA.
+6. Phone/emulator resources only for app interaction on iOS/Android simulators or USB devices. Use resource names from `aru status`, such as `ios-sim`, `android-emu`, or `android-phone`.
 
-你通过网关借用真实设备。先确认设备状态，申请租约，在租约内操作，取回证据，最后归还。只调用已授权的设备和资源；不要猜测设备、应用或浏览器 profile 名称。确认要用后，若存在 `~/.config/aru/devices.md`，先读它确定设备和资源名。各资源的动作与参数以 `device_tools` 返回为准（CLI：`aru device tools --device <设备名> --resource <资源>`）；动作或参数不被声明时会被拒绝，报错会提示改用 `device_tools`。
+Do not lease a device just to inspect a public page or an API-accessible document. Before acquiring a lease, establish why the earlier options cannot work (for example, “the API lacks this field” or “device login state is required”). If `~/.config/aru/devices.md` exists, read it to identify authorized devices and resources. Use `device_tools` (CLI: `aru device tools --device <device> --resource <resource>`) for supported actions and parameters; undeclared actions/parameters are rejected.
 
-## 连接与查看设备
-客户端连接参数可写成 `--gateway`、`--token`，也可通过 `ARU_GATEWAY`、`ARU_TOKEN` 环境变量提供；显式参数优先。令牌由任务提供，勿把令牌写进输出、证据说明或提交的配置文件。
+## Connect and inspect devices
+
+Provide connection settings with `--gateway` and `--token`, or `ARU_GATEWAY` and `ARU_TOKEN` environment variables. Explicit flags take precedence. A standalone `config.json` can keep `token_file` separate from non-secret settings; environment variables are also supported. Never print or commit tokens.
+
 ```sh
-export ARU_GATEWAY="<网关地址>"
-export ARU_TOKEN="<分配给你的令牌>"
+export ARU_GATEWAY="<gateway address>"
+export ARU_TOKEN="<assigned token>"
 aru status
 ```
 
-`aru status` 查看设备、资源和状态。若资源为 `quarantined`，先看 `reason` 和隔离行里的 `caused by`（触发隔离的租约号与持有者标签，那是历史租约，不是「还有人占着」）：
+`aru status` shows devices, resources, and state. For `quarantined`, inspect `reason` and `caused by` (the triggering historical lease and holder, not proof of current occupancy):
 
-- 在途调用卡住导致的隔离通常在调用结束后自愈，不要反复申请。
-- `restart` 或 `expired`（设备重启、租约过期回收）导致的隔离不会自愈；若触发租约是你的（持有者标签对得上），确认桌面干净后执行 `aru lease clear-quarantine --lease "$ARU_LEASE"` 解除，响应里资源从 `pending` 变为恢复可用。
-- `revoked`（管理员回收）或触发租约不是你的：把设备名、资源名和原因报告给人。
+- A stuck in-flight call may self-recover when it finishes; do not repeatedly acquire.
+- `restart` or `expired` quarantine does not self-clear. If the triggering lease is yours, confirm the desktop is clean and run `aru lease clear-quarantine --lease "$ARU_LEASE"`; the response should show the resource moving from `pending` to available.
+- For `revoked` or a lease that is not yours, report device, resource, and reason.
 
-桌面资源隔离期间整台设备申请不到新租约（桌面与所有资源互斥）；受影响的 Agent 应改用其他设备或等待解除。
+Desktop quarantine prevents new leases for the device. Use another authorized device or wait for resolution. `aru version` prints `aru <version> protocol <ProtocolVersion>`; the version is `dev` if not injected.
 
-`aru version` 输出一行 `aru <version> protocol <ProtocolVersion>`；版本未注入时 `<version>` 为 `dev`。
+## Acquire, renew, and release leases
 
-## 申请、续期、归还
 ```sh
-aru lease acquire --device <设备名> --holder <会话标识> --desktop --ttl 15m
-aru lease acquire --device <设备名> --holder <会话标识> --browser webbridge:<profile> --ttl 15m
-aru lease acquire --device <设备名> --holder <会话标识> --browser ego:<profile> --ttl 15m
+aru lease acquire --device <device> --holder <session-id> --desktop --ttl 15m
+aru lease acquire --device <device> --holder <session-id> --browser webbridge:<profile> --ttl 15m
+aru lease acquire --device <device> --holder <session-id> --browser ego:<profile> --ttl 15m
 ```
 
-`--holder` 必填：填本次会话或派发 ID，排查时用它认领隔离与占用。也可用 `--platform` 或 `--tag` 选择设备；一次申请可带多个资源（如 `--desktop` 与 `--browser webbridge:<profile>`）。`--browser` 必须带后端，不要写裸 profile。`exec` 不能单独申请：租约必须同时含桌面类资源（`--desktop --resource exec`），只申请 exec 会被网关拒绝。
+`--holder` is required; use the session or dispatch ID so occupancy and quarantine can be attributed. `--platform` or `--tag` can also select a device. One lease may include multiple resources. `--browser` must include a backend, not a bare profile. The `exec` resource can be leased by itself (`--resource exec`) or together with a desktop resource (`--desktop --resource exec`).
 
-申请响应的 `lease` 字段是租约句柄（`<租约号>.<随机串>`）。后续所有 `--lease` 参数一律用这个句柄，不要用 `aru status` 里的裸租约号——句柄才能证明持有者身份（续期、解除隔离都靠它）。保留句柄，可设为 `ARU_LEASE`；支持 `--lease` 的命令会读取它。
+The acquire response's `lease` is the lease handle (`<lease-number>.<random>`). Use this handle—not the bare lease number shown by `aru status`—for every `--lease` argument. Save it as `ARU_LEASE` if useful. Commands supporting `--lease` read that environment variable.
 
-CLI 没有后台续期：每次工具调用会续期租约。长时间思考、等待或与人确认期间没有工具调用时，主动续期：
+The CLI does not renew in the background; tool calls renew the lease. During long periods without calls, renew explicitly:
 
 ```sh
 aru lease renew --lease "$ARU_LEASE"
 ```
 
-默认 TTL 为 15 分钟，租约总寿命上限为 4 小时。结束时必须归还；多资源租约可用 `--resource` 部分归还，全部工作结束后仍要归还剩余资源：
+Default TTL is 15 minutes and maximum lease lifetime is 4 hours. Release all resources when finished; `--resource` can release part of a multi-resource lease.
 
 ```sh
 aru lease release --lease "$ARU_LEASE"
 ```
 
-## 传文件与运行程序
-上传文件会返回文件 ID。工具输入中必须使用 `aru-file:<id>`，不能传设备上的字面路径。租约含多个资源时，上传时用 `--resource` 指明文件归属的资源：
+## Files and process execution
+
+Uploads return a file ID. Tool inputs must use `aru-file:<id>`, never a device path. Specify `--resource` when a lease has multiple resources:
 
 ```sh
-aru file put <本地文件> --lease "$ARU_LEASE" --resource desktop:agent-desktop
-aru file get <文件ID> --out <本地输出文件>
+aru file put <local-file> --lease "$ARU_LEASE" --resource desktop:agent-desktop
+aru file get <file-id> --out <local-output-file>
 ```
 
-需要让上传文件带执行权限时，`file put` 加 `--executable`。
-
-`exec` 将命令及参数作为 argv 传递，不经过 shell。连接参数和租约参数必须放在 `--` 之前；其后才是设备上的命令。令牌需要 `exec` 能力，节点也须允许 `exec`，且租约须同时持有任一桌面类资源（申请时就要一起申请）：
+Use `file put --executable` to grant execute permission. `exec` passes command and arguments as argv; it does not invoke a shell. Put connection and lease flags before `--`; the device command follows it. The token needs `exec` capability and the node must allow `exec`.
 
 ```sh
-aru exec --gateway "$ARU_GATEWAY" --token "$ARU_TOKEN" --lease "$ARU_LEASE" -- <程序及参数>
+aru exec --gateway "$ARU_GATEWAY" --token "$ARU_TOKEN" --lease "$ARU_LEASE" -- <program> <arguments>
 ```
 
-Windows 上可用 `cmd /c start "" <程序>` 启动 GUI 程序；该进程可在 `exec` 调用返回后继续运行，直到租约回收。回收会终止租约内仍归属该进程组/Job 的进程；软件安装本身不会自动回滚。
+On Windows, `cmd /c start "" <program>` can launch a GUI process that continues after `exec` returns. Lease reclamation terminates processes still belonging to the lease's process group/Job; software installation is not rolled back.
 
-## 不会报错的坑
+## Important behavior
 
-以下失败没有专门的报错提醒，先记住再开始调用：
+Calls are at-most-once; aru never automatically retries. On a disconnect or `RESULT_UNKNOWN`, do not resend. Query the original call, inspect device state/evidence, and decide whether a new call is safe; a redo must use a new call ID.
 
-- 调用至多一次，aru 不自动重试。断线或收到 `RESULT_UNKNOWN` 不要重发：调用可能已发生，先查结果、设备状态和证据再判断是否重做；重做用新调用 ID。
-- cua 动作结果 `effect: unverifiable` 表示上游没能验证动作是否生效，必须回读窗口或字段确认后再继续，不能当成功。
-- Windows 上 cua 后台键入（`type_text`）常返回 `effect: unverifiable`，不读回字段确认就继续，可能重复输入。
-- WebBridge 多数动作的 schema 为空：空 `properties` 不代表动作无参数，按动作的实际输入要求填写参数，不要从空 schema 推断可省略。`evaluate` 用 `code`，`click` 用 `selector`（`@eN` ref 也放在 `selector`）。
-- WebBridge 的 `evaluate` 有单次时限。长任务在页面内启动后台任务，再用短 `evaluate` 轮询状态。超时后接下来几次调用可能返回 `TOOL_UNAVAILABLE`；先等，再查页面状态，不要重发长脚本。
-- ego 脚本里等待用 `page.waitForTimeout(n)`，不要 `await new Promise(r => setTimeout(r, n))`：Windows 版 ego 实测它不返回，直至调用超时。
-- 手机复用旧租约或旧 snapshot 的 ref 不一定报错：编号在新界面树里恰好存在时会静默绑定到别的元素；每次界面变化后重新 snapshot，ref 只从本租约最新的 snapshot 拿。
-- 手机 `type` 是追加不是替换：想改已有内容却用 `type` 会得到叠加文本且不报错；替换用 `fill`。
-- 手机 `open` 的 stderr 会带提示文本，属正常成功路径的一部分，不要当失败。
+- CUA `effect: unverifiable` means the upstream tool could not verify whether the action took effect. Read back the window or field before continuing.
+- Windows CUA background `type_text` may return `effect: unverifiable`; read back the field before proceeding.
+- WebBridge schemas may have empty `properties`; this does not mean the action has no parameters. Follow the action's real inputs: `evaluate` uses `code`; `click` uses `selector` (including `@eN` refs).
+- WebBridge `evaluate` has a per-call time limit. Start long work in the page and poll with short evaluations. After timeout, later calls may return `TOOL_UNAVAILABLE`; wait and inspect page state rather than resending the long script.
+- In ego scripts, wait with `page.waitForTimeout(n)`, not `await new Promise(r => setTimeout(r, n))` (the latter may not return on Windows).
+- Phone refs can silently point to a different element after a UI change. Take a fresh snapshot after every change; use refs only from the latest snapshot. `type` appends; use `fill` to replace. Phone `open` may emit normal success text on stderr.
 
-## 操作桌面
-先列窗口，用返回的窗口 ID 与 ref 定位目标，不猜应用名：
+## Desktop interaction
+
+List windows, then use returned window IDs and refs; do not guess app names:
 
 ```sh
 aru call --lease "$ARU_LEASE" --resource desktop:agent-desktop --tool list-windows --params '{}'
-aru call --lease "$ARU_LEASE" --resource desktop:agent-desktop --tool snapshot --params '{"window-id":"<窗口ID>"}'
-aru call --lease "$ARU_LEASE" --resource desktop:agent-desktop --tool click --params '{"ref":"<snapshot返回的ref>"}'
+aru call --lease "$ARU_LEASE" --resource desktop:agent-desktop --tool snapshot --params '{"window-id":"<window-id>"}'
+aru call --lease "$ARU_LEASE" --resource desktop:agent-desktop --tool click --params '{"ref":"<snapshot-ref>"}'
 ```
 
-### 提权与授权弹窗
+For elevation, use `sudo -n installer -pkg <pkg> -target /` on Mac; if it fails, stop and report that passwordless sudo is unavailable. On Windows, use `Start-Process -Verb RunAs -Wait` for MSI; if it hangs or the device becomes `locked`, stop and report that silent UAC is unavailable. Handle only privacy prompts caused by this task. On Mac, use `desktop:cua` with `UserNotificationCenter`, inspect element tokens (`tree_format: "elements"`), and click the `Allow` button. If the click is unverifiable, read back to confirm the prompt disappeared and the original command returned. Do not interact with unrelated prompts. `desktop:agent-desktop` cannot see these prompts.
 
-- Mac 安装 `.pkg` 用 `sudo -n installer -pkg <pkg> -target /`；失败表示节点未配置免密 sudo，停止并报告给人，不要尝试输入密码。
-- Windows 安装 `.msi` 用 `Start-Process -Verb RunAs -Wait`；若卡住或设备变为 `locked`，说明 UAC 未配置静默，停止并报告给人。
-- Mac 隐私弹窗只处理本任务触发的提示：用 `desktop:cua` 对 `UserNotificationCenter` 列窗口，再读窗口状态拿逐元素 token（`tree_format: "elements"`），对 label 为「允许」/`Allow` 的按钮执行 `click`。
-- 点击结果若为 `effect: unverifiable`，回读确认窗口消失且原命令返回；不要点击无关弹窗。`desktop:agent-desktop` 的窗口列表看不到这类弹窗。
+## Browser interaction
 
-## 操作浏览器
-浏览器资源名带后端：WebBridge 为 `browser:webbridge:<profile>`，ego 为 `browser:ego:<profile>`。同一 profile 配了多个槽（`#1` 起）时，任选一个空闲槽，不要在一个任务里占多个槽；调用时 `--resource` 必须是租约实际持有的该资源。归还租约会关闭本租约打开的标签页并结束会话。
+Browser resources include the backend: `browser:webbridge:<profile>` or `browser:ego:<profile>`. If a profile has numbered slots (`#1`, etc.), use one available slot, not multiple slots for one task. Calls must use a resource actually held by the lease. Releasing the lease closes tabs opened by it and ends its session.
 
-### ego 脚本调用
+### ego scripts
 
-`browser:ego:<profile>` 的动作只有 `run_script`：一次调用内完成多步操作，脚本先用节点注入的空间名建本租约的任务 Space：
+`browser:ego:<profile>` supports `run_script`. Use the injected space name to create a task-specific space:
 
 ```sh
 aru call --lease "$ARU_LEASE" --resource "browser:ego:<profile>" --tool run_script --params '{"script":"const space = await taskSpace(aru.space); console.log(\"ready\");"}'
 ```
 
-必须用 `taskSpace(aru.space)`，写固定空间名会直接报错——多个 Agent 共用同一 ego 实例（profile 配了多个槽）时，固定名会把所有 Agent 带进同一空间。脚本等同在设备本机执行（exec 权限级）。profile 未配多槽时，`run_script` 超时或取消会终止整个 ego 实例，Space 与页面状态不保留，Cookie 可能丢失最近约 30 秒内的写入；配了多槽只终止本次调用进程，正常归还租约保留 Cookie。
+Always use `taskSpace(aru.space)`. A fixed space name can make agents share the same space. Scripts execute on the device with `exec`-level privilege. With a single-slot profile, timeout/cancellation can terminate the whole ego instance, lose space/page state, and lose roughly the last 30 seconds of cookie writes. With multiple slots only the current call process is terminated; normal lease release preserves cookies.
 
-## 操作手机/模拟器
-手机类资源名不带冒号：iOS 模拟器如 `ios-sim`，安卓模拟器与真机形如 `android-emu`、`android-phone`，以 `aru status` 返回为准。申请没有专门 flag，用 `--resource` 指明资源名：
+## Phone and emulator interaction
+
+Phone resource names have no colon (for example `ios-sim`, `android-emu`, `android-phone`); trust `aru status`. Acquire with `--resource`:
 
 ```sh
-aru lease acquire --device <设备名> --resource ios-sim --ttl 15m
+aru lease acquire --device <device> --resource ios-sim --ttl 15m
 ```
 
-动作集：`open`（按 bundle id 打开 App）、`snapshot`（读界面元素树，返回 ref）、`get`（读元素文本）、`is`（查元素是否可见，只收 selector 表达式如 `label="添加"`，不收裸 ref）、`press`（点按 ref）、`fill`（向 ref 填文本，替换现有值）、`type`（向焦点元素键入，追加）、`scroll`（方向只有 down，amount 是 0 到 1 的比例）、`back`（应用内返回）、`wait`（毫秒，上限 30000）、`screenshot`。会话与设备由节点按租约注入，传入会被拒绝；各动作的参数以 `device_tools` 返回为准。典型顺序是 open → snapshot → 用返回的 ref press/fill：
+Actions include `open` (bundle ID), `snapshot`, `get`, `is` (selector expressions such as `label="Add"`, not bare refs), `press`, `fill` (replace), `type` (append), `scroll` (down only; amount 0–1), `back`, `wait` (up to 30000 ms), and `screenshot`. The node injects session and device from the lease; passing them is rejected. Follow `device_tools` for exact inputs. Typical flow:
 
 ```sh
 aru call --lease "$ARU_LEASE" --resource ios-sim --tool open --params '{"bundle_id":"com.apple.MobileAddressBook"}'
 aru call --lease "$ARU_LEASE" --resource ios-sim --tool snapshot --params '{}'
-aru call --lease "$ARU_LEASE" --resource ios-sim --tool press --params '{"ref":"<snapshot返回的ref>"}'
+aru call --lease "$ARU_LEASE" --resource ios-sim --tool press --params '{"ref":"<snapshot-ref>"}'
 ```
 
-ref 只在本租约最新 snapshot 内有效，原样传入；界面变化后旧 ref 会报过期，重新 snapshot 再取。不要写上游文档里带代数的 pin 形式（如 `@e12~s4`），节点会拒绝，只认 snapshot 返回的 `@e<N>`。`screenshot` 结果里的 path 是 ARU 文件 ID，用 `file get` 取回：
+Refs are valid only in the latest snapshot for this lease. After a UI change, snapshot again. Do not use generation-qualified upstream refs such as `@e12~s4`; use the returned `@e<N>`. A `screenshot` path is an ARU file ID; retrieve it with `aru file get <file-id> --out <local-file>`.
+
+## Evidence and completion
+
+The tested build must have a unique, visible identifier (such as a build number). After operating it, verify that identifier in a screenshot or snapshot; upload records or hashes alone do not prove which build is running.
 
 ```sh
-aru file get <文件ID> --out <本地输出文件>
+aru evidence "$ARU_LEASE" --out <evidence-directory>
 ```
 
-## 取证据并结束
-被测构建必须带界面上可见且唯一的标识（如构建号）。操作后用截图或快照核对界面显示的标识确实与上传的构建相符；文件上传记录或哈希本身不能证明界面运行的就是该构建。
+The evidence bundle includes system records and artifacts; optionally supply `--commit` and `--notes` for agent-reported information. Release all lease resources after collecting evidence.
 
-```sh
-aru evidence "$ARU_LEASE" --out <证据目录>
-```
+## Error handling
 
-证据包包含系统记录和产物；可选 `--commit`、`--notes` 提交 Agent 自报信息。取完证据后归还所有租约资源。
+Use a new call ID for every new invocation; never reuse an ID with different parameters.
 
-## 错误处理
-重新执行任何调用都用新的调用 ID，不要把不同参数复用到旧 ID。
-
-| aru 错误码 | 建议动作 |
+| aru error | Response |
 |---|---|
-| `BUSY` | 资源正被占用；等待或选择已授权的其他设备，不要密集重试。 |
-| `DEVICE_UNAVAILABLE` | 检查 `aru status`；资源为 `quarantined` 时按隔离行分类处理：在途调用卡住的自愈；`restart`/`expired` 且触发租约是你的，确认干净后用 `aru lease clear-quarantine --lease "$ARU_LEASE"` 解除；否则报告设备名、资源名和原因，不要反复申请。 |
-| `LEASE_EXPIRED` | 该租约不能继续使用；重新申请租约后再决定是否重做。 |
-| `CAPABILITY_DENIED` | 当前令牌没有该动作能力；停止调用，申请具有正确授权的令牌。 |
-| `UNAUTHORIZED` | 检查令牌是否正确、是否有权访问目标设备/资源；不要输出令牌。 |
-| `INVALID_FILE_REF` / `INVALID_FILE_NAME` | 重新用 `file put` 上传并引用 `aru-file:<id>`；文件名不要包含路径分隔符。 |
-| `INVALID_URL` | 改用安全的 `http` 或 `https` 地址；不要尝试回环或链路本地地址。 |
-| `CALL_ID_CONFLICT` | 调用 ID 已绑定另一组参数；为新调用生成新的 ID。 |
-| `RESULT_UNKNOWN` | 不要直接重发；用 `aru call result --id <调用ID>` 查询，并结合设备状态判断。界面动作（press/fill 等）也可能返回此码：动作可能已派发到设备但结果未确认，先 snapshot 看当前界面再判断。 |
-| `STALE` | 动作肯定没执行：引用的元素 ref 已因界面变化失效；重新 snapshot 拿新 ref 后再决定。 |
-| `TOOL_UNAVAILABLE` / `PERMISSION_MISSING` | 上游工具或设备权限不可用；停止盲目重试，修复环境或联系设备维护者。 |
-| `PARTIAL` | 工具可能已执行但部分产物未送达；先读取返回结果、文件 ID 和证据，再决定如何补取。 |
+| `BUSY` | Resource is occupied; wait or select another authorized device. Do not poll aggressively. |
+| `DEVICE_UNAVAILABLE` | Check `aru status`. For quarantine, distinguish a stuck in-flight call from `restart`/`expired`; clear only your own restart/expired quarantine after confirming the device is clean. Otherwise report device, resource, and reason. |
+| `LEASE_EXPIRED` | The lease cannot be reused. Acquire a new lease, then decide whether repeating the action is safe. |
+| `CAPABILITY_DENIED` | Stop and request a token with the required capability. |
+| `UNAUTHORIZED` | Check authorization without printing the token. |
+| `INVALID_FILE_REF` / `INVALID_FILE_NAME` | Upload again and use `aru-file:<id>`; filenames must not contain path separators. |
+| `INVALID_URL` | Use a safe `http` or `https` URL; do not try loopback or link-local addresses. |
+| `CALL_ID_CONFLICT` | The ID is bound to different parameters; generate a new ID. |
+| `RESULT_UNKNOWN` | Do not resend. Query `aru call result --id <call-id>` and inspect device state. For UI actions such as press/fill, snapshot the current UI before deciding. |
+| `STALE` | The action did not execute; take a fresh snapshot and use a current ref. |
+| `TOOL_UNAVAILABLE` / `PERMISSION_MISSING` | Stop blind retries; repair the upstream tool or device permissions. |
+| `PARTIAL` | Inspect returned data, file IDs, and evidence before deciding whether/how to retrieve missing artifacts. |
 
-Windows 窗口截图接近上游 5 秒上限，可能超时。先查调用结果和设备状态；若确认值得再试，一次有判断的重发是合理的，并使用新的调用 ID（同一 ID 会被去重）。其他调用不要自动重试。上表只列 aru 自己定义的错误码；`POLICY_DENIED`、`STALE_REF` 等是上游桌面工具可能返回的代码，不在表中。
+Windows screenshots may approach the upstream 5-second limit. Query call results and device state first; if another attempt is justified, use a new call ID. Other calls must not be automatically retried. `POLICY_DENIED` and `STALE_REF` are upstream tool codes, not aru-defined errors.
 
-## 本地 MCP
-在 Agent 宿主的 MCP 配置中，将 aru 作为 **stdio 子进程**启动：`command` 指向 aru 二进制，参数为 `mcp`；通过宿主进程环境提供 `ARU_GATEWAY` 和 `ARU_TOKEN`（也可在 `aru mcp` 后传 `--gateway`、`--token`）。宿主配置文件格式各不相同，敏感令牌由宿主的密钥注入机制提供，不要提交明文令牌。
+## MCP
 
-`lease_acquire` 成功后，后续调用可省略 lease 参数：MCP 进程记住最近一次申请的租约，显式参数优先，全部归还后清除。用 `device_tools` 查看某设备资源支持的动作及每个动作的 `input_schema`。`file_get` 对 5 MB 以内的图片以内联图片返回；其他文件写入 MCP 客户端本机临时文件并返回路径。
+Configure aru as an MCP stdio child process: `command` points to the aru binary and arguments include `mcp`. Supply `ARU_GATEWAY` and `ARU_TOKEN` in the host process environment, or pass `--gateway` and `--token` to `aru mcp`. Host config formats vary; inject secrets through the host's secret mechanism and never commit plaintext tokens.
 
-每个 MCP 工具调用最多阻塞 45 秒：`lease_acquire` 的排队等待 `wait` 超过 45 秒会被截断为 45 秒，到点未排到则网关返回 `BUSY`；`device_call` 以非阻塞方式发起，45 秒内未完成时返回 `{"call_id","status":"RUNNING"}`，此时用 `call_result`（id=call_id）续查结果，调用本身只发起一次、不要重发。
+After `lease_acquire` succeeds, later calls may omit the lease: the MCP process remembers its latest lease; explicit values take precedence, and releasing all resources clears it. Use `device_tools` to discover supported actions and each action's `input_schema`. `file_get` returns images up to 5 MB inline; other files are written to a temporary file on the MCP client and returned as a path.
+
+Each MCP tool call blocks for at most 45 seconds. `lease_acquire` wait is capped at 45 seconds and returns `BUSY` if not acquired. `device_call` is submitted once; if it remains incomplete after 45 seconds, it returns `{"call_id","status":"RUNNING"}`. Poll with `call_result` using that call ID; do not submit the action again.

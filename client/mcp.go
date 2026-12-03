@@ -34,6 +34,8 @@ func init() {
 
 const mcpProtocolVersion = "2024-11-05"
 
+const mcpInitializeInstructions = "Use device_tools to discover available actions and parameters. On RESULT_UNKNOWN, inspect the original call with call_result and check device state; never resend automatically. Use aru-file:<id> for file inputs, and release the lease when finished."
+
 const mcpInlineImageLimit = 5 << 20
 
 // mcpReturnBudget 是每个 MCP 工具调用的返回预算（issue #224：Cursor、
@@ -712,6 +714,7 @@ func serveOne(enc *json.Encoder, raw json.RawMessage, env *Env, initialized *boo
 			"protocolVersion": mcpProtocolVersion,
 			"capabilities":    map[string]any{"tools": map[string]any{}},
 			"serverInfo":      map[string]any{"name": "aru", "version": proto.ProtocolVersion},
+			"instructions":    mcpInitializeInstructions,
 		}, nil)
 	}
 	if !*initialized {
