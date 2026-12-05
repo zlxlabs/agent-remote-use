@@ -30,6 +30,7 @@ aru admin token create --kind agent --user <agent-name> \
 先运行 `aru status`，只申请任务所需资源。holder 使用唯一会话/派发 ID，完成后归还。CLI 与 MCP 操作流程见 [Agent 指南](../skills/aru/SKILL.zh-CN.md)。
 
 - **桌面：** `desktop:agent-desktop` 要求节点运行在已登录、未锁定的桌面会话中，并已授予所需系统权限。`desktop:cua` 是可选替代后端，与其他桌面后端互斥。
+- **移动设备：** `ios-sim`、`ios-device`（USB iPad/iPhone 真机）、`android-emu`、`android-phone` 驱动 macOS 节点上的专用设备；各资源的工具集不同（`ios-device` 没有 `type`——文本输入用 `fill`），真机签名类失败会在错误文案里给出修复路径。安装与前置条件见[部署文档](deploy.zh-CN.md)。
 - **文件（`fs`）：** 只能在节点配置的文件系统根目录内使用，并且需要相应授权资源和租约。检查节点的 `fs` 配置与声明工具，不要假定任意路径已开放。
 - **浏览器：** WebBridge 需要已配置的 Chrome/profile 和扩展；profile 参数必须将 `--addr` 绑定到回环地址。Ego 要求节点启用 `--allow-exec`，Agent 令牌带 `exec` 能力。按 `aru status` 显示的后端/profile 精确选择。
 - **`exec`：** 节点侧（`aru join --allow-exec` 或等效节点配置）与 Agent 令牌（`--capabilities exec`）必须同时启用。它会在远端运行进程，只对可信 Agent 按需授权。

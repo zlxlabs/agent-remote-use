@@ -396,9 +396,9 @@ ChatGPT App 更新可能改变 LCU 使用的签名运行时。请关闭自动更
 
 确认没有活跃租约后，删除 `lcu.json` 并重启节点。`desktop:lcu` 会消失；其他已配置的 `desktop:agent-desktop`、`desktop:cua` 等资源仍可用。沿用原节点数据目录迁移到 join 时，上文的手工节点迁移流程会保留 `lcu.json`。
 
-## agentdevice（iOS 模拟器 / 安卓模拟器 / 安卓真手机，可选）
+## agentdevice（iOS 模拟器 / iOS 真机 / 安卓模拟器 / 安卓真手机，可选）
 
-设备的 `ios-sim`、`android-emu`、`android-phone` 资源由上游 agent-device 适配器提供：节点驱动本机专用移动设备（一台 iOS 模拟器、一台安卓模拟器、一台 USB 安卓真手机），对它打开 app、读界面、点按、填写、截图，经租约互斥使用。仅支持 macOS 节点；前置条件是 Xcode 与恰好一个可用的 iOS 模拟器 runtime、Node.js ≥ 22.12（agent-device 入口是 `#!/usr/bin/env node` 脚本）。上游版本钉死 `agent-device@0.21.37`；节点在启用时执行 `--version` 并要求输出逐字相等（版本闸），不符时整个节点启动失败（见下文「启用顺序与版本闸」）。节点逐调用 exec 固定绝对路径的 CLI，daemon 只在本机，不开放设备端口。适配器名仍是 `agentdevice`；资源名无冒号（原 `agentdevice` 资源名已删除，不留别名）。
+设备的 `ios-sim`、`ios-device`、`android-emu`、`android-phone` 资源由上游 agent-device 适配器提供：节点驱动本机专用移动设备（一台 iOS 模拟器、一台 USB iPad/iPhone 真机、一台安卓模拟器、一台 USB 安卓真手机），对它打开 app、读界面、点按、填写、截图，经租约互斥使用。仅支持 macOS 节点；前置条件是 Xcode 与恰好一个可用的 iOS 模拟器 runtime、Node.js ≥ 22.12（agent-device 入口是 `#!/usr/bin/env node` 脚本）。上游版本钉死 `agent-device@0.21.37`；节点在启用时执行 `--version` 并要求输出逐字相等（版本闸），不符时整个节点启动失败（见下文「启用顺序与版本闸」）。节点逐调用 exec 固定绝对路径的 CLI，daemon 只在本机，不开放设备端口。适配器名仍是 `agentdevice`；资源名无冒号（原 `agentdevice` 资源名已删除，不留别名）。
 
 ### 安装 agent-device（固定版本、固定路径）
 
@@ -439,6 +439,18 @@ xcrun simctl list devices | grep aru-agentdevice
 ```
 
 记录 UDID（写配置用，不要写进仓库或文档）。模拟器应保持 Booted；宿主重启后需重新 `xcrun simctl boot "$UDID"`（shutdown 态下 open 是否自动 boot 未验证）。
+
+### USB iPad/iPhone（ios-device）
+
+只接一台 USB iPad/iPhone，设备上开启开发者模式（设置 → 隐私与安全性 → 开发者模式），记录 UDID（不要写进仓库或文档）。与模拟器不同，真机的 XCTest runner 必须签名并安装到设备，首次界面调用能成功前必须满足三项宿主/设备前置条件；节点不重试、不自动修复任何一项，失败时返回带对应修复路径的 `PERMISSION_MISSING` 错误：
+
+1. **宿主 Mac 开启 DevToolsSecurity**：执行一次 `sudo DevToolsSecurity -enable`。未开启时所有界面调用以 `details.reason` `devtools_security_developer_mode_disabled` 失败。
+2. **设备登记到签名团队**：Personal Team 下设备 UDID 必须在描述文件里。在 Mac 上用 Xcode 登记（`xcodebuild build-for-testing -destination id=<UDID> -allowProvisioningUpdates -allowProvisioningDeviceRegistration DEVELOPMENT_TEAM=<TEAM-ID>`），或在 Xcode 里点 Register Device。未登记（或 `ios_team_id` 配错）时界面调用以 `signing_provisioning_profile_missing` 失败。
+3. **iPad/iPhone 上信任开发者证书**：在设备上接受开发者证书（设置 → 通用 → VPN 与设备管理 → 信任 Apple Development 证书）。未信任时首次界面调用在 runner 无法启动处失败，错误文案指向本步。
+
+免费（Personal Team）描述文件 **7 天过期**；过期后所有界面调用重新以 `signing_provisioning_profile_missing` 失败，需要人在 Xcode 里续签（打开 runner 工程、对真机执行带 `-allowProvisioningUpdates` 的构建）。续签是明确的人工步骤；节点不会自行续签或重建描述文件。
+
+`ios-device` 行为差异：文本输入只有 `fill`（不开放 `type`——真机上 `type` 必失败且会重启 runner）；`fill` 优先英文/ASCII（中文输入法可能回读不一致而失败）；`is` 优先用 `id=` selector；iPad 分栏布局下应用内 `back` 滑动常无效，改用 ref 点可见的返回/关闭控件。`open` 受 target 的 `allowed_apps` 白名单约束；白名单 App 内部的点按（包括系统设置里的危险项）由调用方自负。
 
 ### 安卓模拟器（常驻 LaunchAgent）
 
@@ -507,12 +519,12 @@ launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.zlxlabs.aru-a
 
 ### 写配置并启用
 
-节点数据目录写 `agentdevice.json`（0600）。`bin`/`state_dir`/`claims_dir` 必填绝对路径，`targets` 非空；未知字段拒绝。每项 target 的 `resource` 必须是已声明资源名（`ios-sim`、`android-emu`、`android-phone`）。`ios` target 必须有 `udid`、不得有 `serial`/`allowed_apps`；`android` target 必须有 `serial`、不得有 `udid`；`android-phone` 还必须有非空 `allowed_apps`（反向域名包名）。`state_dir` 同时作为上游的 `--state-dir` 与 `AGENT_DEVICE_HOME`，`claims_dir` 是 claim 记录目录（两个目录建议 0700）。一份 daemon 服务全部 target：
+节点数据目录写 `agentdevice.json`（0600）。`bin`/`state_dir`/`claims_dir` 必填绝对路径，`targets` 非空；未知字段拒绝。每项 target 的 `resource` 必须是已声明资源名（`ios-sim`、`ios-device`、`android-emu`、`android-phone`）。`ios` target 必须有 `udid`、不得有 `serial`。`ios-sim` target 不得有 `allowed_apps`/`ios_team_id`/`ios_bundle_id`。`ios-device` target 还必须有非空 `allowed_apps`（反向域名 bundle id，或唯一元素 `"*"`）、10 位大写字母数字的 `ios_team_id`、可选 `ios_bundle_id`（描述文件须放行的 runner bundle id；节点把两者作为 `AGENT_DEVICE_IOS_TEAM_ID`/`AGENT_DEVICE_IOS_BUNDLE_ID` 注入 producer 环境）。`android` target 必须有 `serial`、不得有 `udid`/`ios_team_id`/`ios_bundle_id`；`android-phone` 还必须有非空 `allowed_apps`（反向域名包名）。target 非法时节点启动失败（无兼容读取、无降级）。`state_dir` 同时作为上游的 `--state-dir` 与 `AGENT_DEVICE_HOME`，`claims_dir` 是 claim 记录目录（两个目录建议 0700）。一份 daemon 服务全部 target：
 
 ```sh
 DATA="$HOME/Library/Application Support/aru/data"
 cat > "$DATA/agentdevice.json" <<EOF
-{"bin":"$HOME/.aru-agentdevice/node_modules/.bin/agent-device","state_dir":"$HOME/.aru-agentdevice/state","claims_dir":"$HOME/.aru-agentdevice/claims","targets":[{"resource":"ios-sim","platform":"ios","udid":"<UDID>"},{"resource":"android-emu","platform":"android","serial":"<SERIAL>"},{"resource":"android-phone","platform":"android","serial":"<SERIAL>","allowed_apps":["com.android.settings"]}]}
+{"bin":"$HOME/.aru-agentdevice/node_modules/.bin/agent-device","state_dir":"$HOME/.aru-agentdevice/state","claims_dir":"$HOME/.aru-agentdevice/claims","targets":[{"resource":"ios-sim","platform":"ios","udid":"<UDID>"},{"resource":"ios-device","platform":"ios","udid":"<UDID>","allowed_apps":["com.apple.Preferences"],"ios_team_id":"<TEAM-ID>","ios_bundle_id":"<RUNNER-BUNDLE-ID>"},{"resource":"android-emu","platform":"android","serial":"<SERIAL>"},{"resource":"android-phone","platform":"android","serial":"<SERIAL>","allowed_apps":["com.android.settings"]}]}
 EOF
 chmod 0600 "$DATA/agentdevice.json"
 ```
@@ -521,9 +533,9 @@ chmod 0600 "$DATA/agentdevice.json"
 
 只有 iOS 模拟器的节点可以省略安卓 target。
 
-**先网关后节点**：网关必须先升级到含 agentdevice 声明的版本，否则节点注册被拒 `VERSION_MISMATCH: unknown adapter "agentdevice"`（与 cua 同理）。然后重启节点（Mac 重新 `launchctl bootstrap`，或对已加载的 LaunchAgent 用 `launchctl kickstart -k "gui/$(id -u)/com.zlxlabs.aru-node"`）；节点重启会让该设备所有资源短暂离线，选无租约的窗口操作。启用后 `aru device tools --device <设备名> --resource ios-sim`（以及已配置的 `android-emu` / `android-phone`）的 `adapter` 应显示 `agentdevice`。Agent 令牌需含各资源（`<设备>:ios-sim`；这些资源名不带 `desktop:`/`browser:` 前缀）。
+**先网关后节点**：网关必须先升级到含 agentdevice 声明的版本，否则节点注册被拒 `VERSION_MISMATCH: unknown adapter "agentdevice"`（与 cua 同理）。然后重启节点（Mac 重新 `launchctl bootstrap`，或对已加载的 LaunchAgent 用 `launchctl kickstart -k "gui/$(id -u)/com.zlxlabs.aru-node"`）；节点重启会让该设备所有资源短暂离线，选无租约的窗口操作。启用后 `aru device tools --device <设备名> --resource ios-sim`（以及已配置的 `ios-device` / `android-emu` / `android-phone`）的 `adapter` 应显示 `agentdevice`。Agent 令牌需含各资源（`<设备>:ios-sim`；这些资源名不带 `desktop:`/`browser:` 前缀）。
 
-**配置迁移（rc.13 起）**：旧单设备形状（顶层 `udid`、没有 `targets`）会被拒绝，节点启动失败，该设备全部资源离线。升级到 rc.13 之前必须改成 `targets` 结构，不做兼容读取。令牌白名单里的 `<设备>:agentdevice` 换成 `<设备>:ios-sim`（以及实际启用的 `android-emu` / `android-phone`）。
+**配置迁移（rc.13 起）**：旧单设备形状（顶层 `udid`、没有 `targets`）会被拒绝，节点启动失败，该设备全部资源离线。升级到 rc.13 之前必须改成 `targets` 结构，不做兼容读取。令牌白名单里的 `<设备>:agentdevice` 换成 `<设备>:ios-sim`（以及实际启用的 `ios-device` / `android-emu` / `android-phone`）。
 
 升级前（会被拒）：
 

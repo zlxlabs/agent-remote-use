@@ -30,6 +30,7 @@ Alternatively, inject `ARU_GATEWAY` and `ARU_TOKEN` through the client's secret 
 Check `aru status` and acquire only the resource needed. Use a unique session/dispatch ID as holder; release when done. See [Agent guide](../skills/aru/SKILL.md) for CLI and MCP workflows.
 
 - **Desktop:** `desktop:agent-desktop` needs the node running in an unlocked, logged-in desktop session and the required OS permissions. `desktop:cua` is an optional alternative; it is mutually exclusive with other desktop backends.
+- **Mobile devices:** `ios-sim`, `ios-device` (USB iPad/iPhone), `android-emu`, and `android-phone` drive dedicated devices on a macOS node; the tool set differs per resource (`ios-device` has no `type` — use `fill`), and signing failures on `ios-device` return the fix in the error text. Setup and prerequisites: [deployment](deploy.md).
 - **Files (`fs`):** use only the filesystem roots configured for that node, with an authorized resource and lease. Check the node's `fs` configuration and declared tools; do not assume arbitrary paths are exposed.
 - **Browser:** WebBridge needs its configured Chrome/profile and extension; its profile arguments must bind `--addr` to loopback. Ego requires node `--allow-exec` and an agent token with `exec` capability. Select the exact backend/profile shown by `aru status`.
 - **`exec`:** opt-in on both node (`aru join --allow-exec` or equivalent node configuration) and agent token (`--capabilities exec`). It runs remote processes; grant only to trusted agents and only where needed.

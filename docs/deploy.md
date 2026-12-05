@@ -570,11 +570,11 @@ With no active lease, remove `lcu.json` and restart the node. `desktop:lcu` disa
 The manual-to-join migration above preserves `lcu.json` when the existing node data
 directory is reused.
 
-## agentdevice (iOS simulator, Android emulator, Android phone, optional)
+## agentdevice (iOS simulator, iOS device, Android emulator, Android phone, optional)
 
-A device's `ios-sim`, `android-emu`, and `android-phone` resources are provided by
+A device's `ios-sim`, `ios-device`, `android-emu`, and `android-phone` resources are provided by
 the agentdevice adapter wrapping upstream agent-device: the node drives dedicated
-mobile devices on the Mac (one iOS simulator, one Android emulator, one USB Android
+mobile devices on the Mac (one iOS simulator, one USB iPad/iPhone, one Android emulator, one USB Android
 phone) and opens apps, reads the UI, taps, fills fields, and takes screenshots in
 them, with lease-based mutual exclusion. The adapter name remains `agentdevice`;
 resource names are colon-free (the old `agentdevice` resource name is removed, with
@@ -635,6 +635,43 @@ xcrun simctl list devices | grep aru-agentdevice
 Record the UDID (for the config below; never commit it to the repository or docs).
 Keep the simulator Booted; after a host reboot run `xcrun simctl boot "$UDID"` again
 (whether open auto-boots a shutdown simulator is unverified).
+
+### USB iPad or iPhone (ios-device)
+
+Attach exactly one USB iPad/iPhone with Developer Mode enabled on the device
+(Settings → Privacy & Security → Developer Mode) and record its UDID (never commit
+it). Unlike the simulator, the XCTest runner must be code-signed and installed on
+the device, so three host/device prerequisites must hold before the first UI call
+succeeds; the node does not retry or auto-repair any of them, it reports a
+`PERMISSION_MISSING` error with the matching fix:
+
+1. **Mac `DevToolsSecurity` enabled**: run `sudo DevToolsSecurity -enable` once.
+   Without it every UI call fails with `details.reason`
+   `devtools_security_developer_mode_disabled`.
+2. **Device registered to the signing team**: under a Personal Team the device
+   UDID must be in the provisioning profile. Register it from the Mac with Xcode
+   (`xcodebuild build-for-testing -destination id=<UDID> -allowProvisioningUpdates
+   -allowProvisioningDeviceRegistration DEVELOPMENT_TEAM=<TEAM-ID>`), or press
+   Register Device in Xcode. Without registration (or with a wrong `ios_team_id`)
+   UI calls fail with `signing_provisioning_profile_missing`.
+3. **Developer certificate trusted on the device**: on the iPad/iPhone accept the
+   developer certificate (Settings → General → VPN & Device Management → trust the
+   Apple Development certificate). Without trust the first UI call fails while the
+   runner cannot launch; the error text points at this step.
+
+Free (Personal Team) profiles expire after **7 days**; after expiry every UI call
+fails with `signing_provisioning_profile_missing` again until a human renews the
+profile in Xcode (open the runner project and build for the device with
+`-allowProvisioningUpdates`). Renewal is a deliberate manual step; the node never
+renews or rebuilds profiles on its own.
+
+`ios-device` behavior notes: text input is `fill` only (`type` is not exposed —
+on real devices it always fails and restarts the runner); prefer ASCII text for
+`fill` (Chinese input methods can fail read-back matching); use `id=` selectors
+with `is`; on iPad split views the in-app `back` swipe is often a no-op, tap a
+visible back/close control by ref instead. `open` is restricted to the target's
+`allowed_apps` list; taps inside an allowed app (including destructive system
+settings entries) are the caller's responsibility.
 
 ### Android emulator (resident LaunchAgent)
 
@@ -729,17 +766,24 @@ Record the serial as `<SERIAL>`. `android-phone` requires a non-empty
 Write `agentdevice.json` into the node data directory (0600). `bin`/`state_dir`/
 `claims_dir` are required absolute paths; `targets` must be non-empty; unknown
 fields are rejected. Each target's `resource` must be a declared resource name
-(`ios-sim`, `android-emu`, `android-phone`). An `ios` target must have `udid` and
-must not have `serial`/`allowed_apps`. An `android` target must have `serial` and
-must not have `udid`; `android-phone` must also have a non-empty `allowed_apps`
-list (reverse-DNS package names). `state_dir` serves as both the upstream
+(`ios-sim`, `ios-device`, `android-emu`, `android-phone`). An `ios` target must
+have `udid` and must not have `serial`. An `ios-sim` target must not have
+`allowed_apps`, `ios_team_id`, or `ios_bundle_id`. An `ios-device` target must
+also have a non-empty `allowed_apps` list (reverse-DNS bundle ids, or the single
+entry `"*"`), a 10-character uppercase alphanumeric `ios_team_id`, and optional
+`ios_bundle_id` (the runner bundle id the profile must allow; the node injects
+both as `AGENT_DEVICE_IOS_TEAM_ID`/`AGENT_DEVICE_IOS_BUNDLE_ID` into the producer
+environment). An `android` target must have `serial` and must not have `udid`/
+`ios_team_id`/`ios_bundle_id`; `android-phone` must also have a non-empty
+`allowed_apps` list (reverse-DNS package names). Invalid targets fail the node
+startup (no compatible reader, no fallback). `state_dir` serves as both the upstream
 `--state-dir` and `AGENT_DEVICE_HOME`; `claims_dir` holds the claim records (both
 directories should be 0700). One daemon serves every target:
 
 ```sh
 DATA="$HOME/Library/Application Support/aru/data"
 cat > "$DATA/agentdevice.json" <<EOF
-{"bin":"$HOME/.aru-agentdevice/node_modules/.bin/agent-device","state_dir":"$HOME/.aru-agentdevice/state","claims_dir":"$HOME/.aru-agentdevice/claims","targets":[{"resource":"ios-sim","platform":"ios","udid":"<UDID>"},{"resource":"android-emu","platform":"android","serial":"<SERIAL>"},{"resource":"android-phone","platform":"android","serial":"<SERIAL>","allowed_apps":["com.android.settings"]}]}
+{"bin":"$HOME/.aru-agentdevice/node_modules/.bin/agent-device","state_dir":"$HOME/.aru-agentdevice/state","claims_dir":"$HOME/.aru-agentdevice/claims","targets":[{"resource":"ios-sim","platform":"ios","udid":"<UDID>"},{"resource":"ios-device","platform":"ios","udid":"<UDID>","allowed_apps":["com.apple.Preferences"],"ios_team_id":"<TEAM-ID>","ios_bundle_id":"<RUNNER-BUNDLE-ID>"},{"resource":"android-emu","platform":"android","serial":"<SERIAL>"},{"resource":"android-phone","platform":"android","serial":"<SERIAL>","allowed_apps":["com.android.settings"]}]}
 EOF
 chmod 0600 "$DATA/agentdevice.json"
 ```
@@ -758,7 +802,7 @@ node (re-run `launchctl bootstrap` on Mac, or use `launchctl kickstart -k
 "gui/$(id -u)/com.zlxlabs.aru-node"` on an already loaded LaunchAgent); a node
 restart takes every resource on the device briefly offline, so pick a window with no
 leases. After enabling, `aru device tools --device <device> --resource ios-sim`
-(and `android-emu` / `android-phone` when those targets are configured) should
+(and `ios-device` / `android-emu` / `android-phone` when those targets are configured) should
 report `adapter` as `agentdevice`. The agent token must include each resource
 (`<device>:ios-sim`; note these names carry no `desktop:`/`browser:` prefix).
 
@@ -766,8 +810,8 @@ report `adapter` as `agentdevice`. The agent token must include each resource
 no `targets`) is rejected; the node fails to start and every resource on the device
 goes offline. Rewrite to the `targets` structure **before** upgrading to rc.13;
 there is no compatible reader. Replace `<device>:agentdevice` in token allowlists
-with `<device>:ios-sim` (plus `android-emu` / `android-phone` when those targets
-are enabled).
+with `<device>:ios-sim` (plus `ios-device` / `android-emu` / `android-phone` when those
+targets are enabled).
 
 Before the upgrade (rejected):
 
