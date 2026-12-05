@@ -1,0 +1,26 @@
+{
+  "success": true,
+  "data": {
+    "ref": "e12",
+    "text": "通用",
+    "node": {
+      "depth": 6,
+      "index": 11,
+      "parentIndex": 2,
+      "rect": {
+        "height": 52.5,
+        "y": 470.5,
+        "width": 288,
+        "x": 16
+      },
+      "type": "Cell",
+      "selected": true,
+      "enabled": true,
+      "label": "通用",
+      "hittable": true,
+      "identifier": "com.apple.settings.general",
+      "ref": "e12",
+      "kind": "cell"
+    }
+  }
+}

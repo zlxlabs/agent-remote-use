@@ -1,0 +1,23 @@
+{
+  "success": true,
+  "data": {
+    "x": 280,
+    "y": 108,
+    "message": "Tapped @e108 (280, 108)",
+    "runnerMainThreadBusy": false,
+    "referenceWidth": 1133,
+    "referenceHeight": 744,
+    "targetKind": "ref",
+    "ref": "e108",
+    "refLabel": "清除文本",
+    "selectorChain": [
+      "role=\"button\" label=\"清除文本\"",
+      "label=\"清除文本\""
+    ],
+    "resolution": {
+      "source": "ref",
+      "phase": "pre-action",
+      "kind": "exact"
+    }
+  }
+}

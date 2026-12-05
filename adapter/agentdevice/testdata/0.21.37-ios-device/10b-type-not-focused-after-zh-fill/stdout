@@ -1,0 +1,37 @@
+{
+  "success": false,
+  "error": {
+    "code": "TEXT_INPUT_NOT_FOCUSED",
+    "message": "No focused text input was available for typing.",
+    "hint": "Focus a visible text input, then retry type or fill. If the input is not exposed by accessibility, use a coordinate focus command before typing.",
+    "diagnosticId": "mxa5nnaz-9f93eb3f",
+    "logPath": "<HOME>/.aru-agentdevice-ios-device-probe/state/sessions/aru-probe-1/runner.log",
+    "diagnosticsRecord": {
+      "session": "aru-probe-1",
+      "requestId": "214e128fda61bf95"
+    },
+    "details": {
+      "runner": {
+        "ok": false,
+        "error": {
+          "code": "TEXT_INPUT_NOT_FOCUSED",
+          "hint": "Focus a visible text input, then retry type or fill. If the input is not exposed by accessibility, use a coordinate focus command before typing.",
+          "message": "No focused text input was available for typing."
+        }
+      },
+      "runnerErrorCode": "TEXT_INPUT_NOT_FOCUSED",
+      "dispatched": "unknown",
+      "xcodebuild": {
+        "exitCode": 1,
+        "stdout": "",
+        "stderr": ""
+      },
+      "runnerRestarted": true,
+      "runnerRestartReason": "runner_readiness_preflight_failed_before_command_send",
+      "runnerRestartCommand": "type",
+      "runnerRestartCommandId": "runner-8ba07a97-c1ee-4a8e-a1af-9429c261d932",
+      "runnerInvalidatedSessionId": "<UDID>:49758:1796459487313",
+      "runnerRestartSessionId": "<UDID>:49910:1796459591418"
+    }
+  }
+}

@@ -1,0 +1,31 @@
+{
+  "success": false,
+  "error": {
+    "code": "TEXT_INPUT_NOT_FOCUSED",
+    "message": "No focused text input was available for typing.",
+    "hint": "Focus a visible text input, then retry type or fill. If the input is not exposed by accessibility, use a coordinate focus command before typing.",
+    "diagnosticId": "mxa5or7s-d1a99534",
+    "logPath": "<HOME>/.aru-agentdevice-ios-device-probe/state/sessions/aru-probe-1/runner.log",
+    "diagnosticsRecord": {
+      "session": "aru-probe-1",
+      "requestId": "150b31004f64260c"
+    },
+    "details": {
+      "runner": {
+        "error": {
+          "message": "No focused text input was available for typing.",
+          "hint": "Focus a visible text input, then retry type or fill. If the input is not exposed by accessibility, use a coordinate focus command before typing.",
+          "code": "TEXT_INPUT_NOT_FOCUSED"
+        },
+        "ok": false
+      },
+      "runnerErrorCode": "TEXT_INPUT_NOT_FOCUSED",
+      "dispatched": "unknown",
+      "xcodebuild": {
+        "exitCode": 1,
+        "stdout": "",
+        "stderr": ""
+      }
+    }
+  }
+}

@@ -1,0 +1,2769 @@
+{
+  "success": true,
+  "data": {
+    "nodes": [
+      {
+        "hittable": false,
+        "type": "Application",
+        "label": "设置",
+        "enabled": true,
+        "rect": {
+          "height": 744,
+          "y": 0,
+          "x": 0,
+          "width": 1133
+        },
+        "index": 0,
+        "depth": 0,
+        "ref": "e1",
+        "kind": "application"
+      },
+      {
+        "hittable": true,
+        "type": "Other",
+        "parentIndex": 0,
+        "enabled": true,
+        "rect": {
+          "height": 55,
+          "y": 296,
+          "x": 0,
+          "width": 1133
+        },
+        "index": 1,
+        "depth": 1,
+        "identifier": "inputAssistantView",
+        "ref": "e2",
+        "kind": "other"
+      },
+      {
+        "hittable": true,
+        "type": "Other",
+        "parentIndex": 1,
+        "label": "撤销",
+        "enabled": true,
+        "rect": {
+          "height": 49,
+          "y": 296,
+          "x": 0,
+          "width": 178
+        },
+        "index": 2,
+        "depth": 2,
+        "identifier": "LeftButtonBar",
+        "ref": "e3",
+        "kind": "other"
+      },
+      {
+        "hittable": true,
+        "type": "Button",
+        "parentIndex": 2,
+        "label": "撤销",
+        "enabled": true,
+        "rect": {
+          "height": 49,
+          "y": 297,
+          "x": 28,
+          "width": 22
+        },
+        "index": 3,
+        "depth": 6,
+        "identifier": "assistantUndo",
+        "ref": "e4",
+        "kind": "button"
+      },
+      {
+        "hittable": false,
+        "type": "Button",
+        "parentIndex": 2,
+        "label": "重做",
+        "enabled": false,
+        "rect": {
+          "height": 49,
+          "y": 297,
+          "x": 74,
+          "width": 22
+        },
+        "index": 4,
+        "depth": 6,
+        "identifier": "assistantRedo",
+        "ref": "e5",
+        "kind": "button"
+      },
+      {
+        "index": 5,
+        "type": "Button",
+        "depth": 6,
+        "parentIndex": 2,
+        "label": "粘贴",
+        "hittable": true,
+        "enabled": true,
+        "rect": {
+          "height": 49,
+          "y": 297,
+          "x": 120,
+          "width": 22
+        },
+        "identifier": "assistantPaste:forEvent:",
+        "ref": "e6",
+        "kind": "button"
+      },
+      {
+        "index": 6,
+        "type": "Other",
+        "depth": 2,
+        "parentIndex": 1,
+        "hittable": true,
+        "enabled": true,
+        "rect": {
+          "height": 49,
+          "y": 302,
+          "x": 178,
+          "width": 777
+        },
+        "identifier": "CenterPageView",
+        "ref": "e7",
+        "kind": "other"
+      },
+      {
+        "type": "ScrollView",
+        "depth": 3,
+        "parentIndex": 6,
+        "hittable": true,
+        "enabled": true,
+        "rect": {
+          "y": 302,
+          "width": 777,
+          "height": 49,
+          "x": 178
+        },
+        "index": 7,
+        "ref": "e8",
+        "kind": "scroll-area"
+      },
+      {
+        "type": "CollectionView",
+        "depth": 4,
+        "parentIndex": 6,
+        "label": "is",
+        "hittable": true,
+        "enabled": true,
+        "rect": {
+          "height": 49,
+          "y": 302,
+          "x": 178,
+          "width": 777
+        },
+        "index": 8,
+        "ref": "e9",
+        "kind": "collection"
+      },
+      {
+        "enabled": true,
+        "type": "Cell",
+        "depth": 5,
+        "parentIndex": 8,
+        "label": "is",
+        "hittable": true,
+        "rect": {
+          "width": 60,
+          "x": 178,
+          "y": 302,
+          "height": 49
+        },
+        "index": 9,
+        "identifier": "is",
+        "ref": "e10",
+        "kind": "cell"
+      },
+      {
+        "type": "Other",
+        "depth": 6,
+        "parentIndex": 9,
+        "label": "is",
+        "hittable": true,
+        "rect": {
+          "width": 60,
+          "x": 178,
+          "y": 302,
+          "height": 49
+        },
+        "index": 10,
+        "enabled": true,
+        "ref": "e11",
+        "kind": "other"
+      },
+      {
+        "enabled": true,
+        "type": "Cell",
+        "depth": 5,
+        "parentIndex": 8,
+        "label": "your",
+        "hittable": true,
+        "rect": {
+          "width": 78,
+          "x": 238,
+          "y": 302,
+          "height": 49
+        },
+        "index": 11,
+        "identifier": "your",
+        "ref": "e12",
+        "kind": "cell"
+      },
+      {
+        "type": "Other",
+        "depth": 6,
+        "parentIndex": 11,
+        "label": "your",
+        "hittable": true,
+        "rect": {
+          "width": 78,
+          "x": 238,
+          "y": 302,
+          "height": 49
+        },
+        "index": 12,
+        "enabled": true,
+        "ref": "e13",
+        "kind": "other"
+      },
+      {
+        "enabled": true,
+        "type": "Cell",
+        "depth": 5,
+        "parentIndex": 8,
+        "label": "I'm, II",
+        "hittable": true,
+        "rect": {
+          "width": 66,
+          "x": 316,
+          "y": 302,
+          "height": 49
+        },
+        "index": 13,
+        "identifier": "I'm",
+        "ref": "e14",
+        "kind": "cell"
+      },
+      {
+        "type": "Other",
+        "depth": 6,
+        "parentIndex": 13,
+        "label": "I'm",
+        "hittable": true,
+        "rect": {
+          "width": 66,
+          "x": 316,
+          "y": 302,
+          "height": 49
+        },
+        "index": 14,
+        "enabled": true,
+        "ref": "e15",
+        "kind": "other"
+      },
+      {
+        "enabled": true,
+        "type": "Cell",
+        "depth": 5,
+        "parentIndex": 8,
+        "label": "just",
+        "hittable": true,
+        "rect": {
+          "width": 71,
+          "x": 382,
+          "y": 302,
+          "height": 49
+        },
+        "index": 15,
+        "identifier": "just",
+        "ref": "e16",
+        "kind": "cell"
+      },
+      {
+        "type": "Other",
+        "depth": 6,
+        "parentIndex": 15,
+        "label": "just",
+        "hittable": true,
+        "rect": {
+          "width": 71,
+          "x": 382,
+          "y": 302,
+          "height": 49
+        },
+        "index": 16,
+        "enabled": true,
+        "ref": "e17",
+        "kind": "other"
+      },
+      {
+        "enabled": true,
+        "type": "Cell",
+        "depth": 5,
+        "parentIndex": 8,
+        "label": "my",
+        "hittable": true,
+        "rect": {
+          "width": 65,
+          "x": 453,
+          "y": 302,
+          "height": 49
+        },
+        "index": 17,
+        "identifier": "my",
+        "ref": "e18",
+        "kind": "cell"
+      },
+      {
+        "type": "Other",
+        "depth": 6,
+        "parentIndex": 17,
+        "label": "my",
+        "hittable": true,
+        "rect": {
+          "width": 65,
+          "x": 453,
+          "y": 302,
+          "height": 49
+        },
+        "index": 18,
+        "enabled": true,
+        "ref": "e19",
+        "kind": "other"
+      },
+      {
+        "enabled": true,
+        "type": "Cell",
+        "depth": 5,
+        "parentIndex": 8,
+        "label": "we",
+        "hittable": true,
+        "rect": {
+          "width": 64,
+          "x": 518,
+          "y": 302,
+          "height": 49
+        },
+        "index": 19,
+        "identifier": "we",
+        "ref": "e20",
+        "kind": "cell"
+      },
+      {
+        "index": 20,
+        "hittable": true,
+        "type": "Other",
+        "parentIndex": 19,
+        "enabled": true,
+        "depth": 6,
+        "rect": {
+          "width": 64,
+          "x": 518,
+          "y": 302,
+          "height": 49
+        },
+        "label": "we",
+        "ref": "e21",
+        "kind": "other"
+      },
+      {
+        "index": 21,
+        "hittable": true,
+        "type": "Cell",
+        "parentIndex": 8,
+        "enabled": true,
+        "depth": 5,
+        "rect": {
+          "width": 72,
+          "x": 582,
+          "y": 302,
+          "height": 49
+        },
+        "identifier": "and",
+        "label": "and",
+        "ref": "e22",
+        "kind": "cell"
+      },
+      {
+        "index": 22,
+        "hittable": true,
+        "type": "Other",
+        "parentIndex": 21,
+        "enabled": true,
+        "depth": 6,
+        "rect": {
+          "width": 72,
+          "x": 582,
+          "y": 302,
+          "height": 49
+        },
+        "label": "and",
+        "ref": "e23",
+        "kind": "other"
+      },
+      {
+        "index": 23,
+        "hittable": true,
+        "type": "Cell",
+        "parentIndex": 8,
+        "enabled": true,
+        "depth": 5,
+        "rect": {
+          "width": 83,
+          "x": 654,
+          "y": 302,
+          "height": 49
+        },
+        "identifier": "what",
+        "label": "what",
+        "ref": "e24",
+        "kind": "cell"
+      },
+      {
+        "index": 24,
+        "hittable": true,
+        "type": "Other",
+        "parentIndex": 23,
+        "enabled": true,
+        "depth": 6,
+        "rect": {
+          "width": 83,
+          "x": 654,
+          "y": 302,
+          "height": 49
+        },
+        "label": "what",
+        "ref": "e25",
+        "kind": "other"
+      },
+      {
+        "index": 25,
+        "hittable": true,
+        "type": "Cell",
+        "parentIndex": 8,
+        "enabled": true,
+        "depth": 5,
+        "rect": {
+          "width": 67,
+          "x": 737,
+          "y": 302,
+          "height": 49
+        },
+        "identifier": "the",
+        "label": "the",
+        "ref": "e26",
+        "kind": "cell"
+      },
+      {
+        "index": 26,
+        "hittable": true,
+        "type": "Other",
+        "parentIndex": 25,
+        "enabled": true,
+        "depth": 6,
+        "rect": {
+          "width": 67,
+          "x": 737,
+          "y": 302,
+          "height": 49
+        },
+        "label": "the",
+        "ref": "e27",
+        "kind": "other"
+      },
+      {
+        "index": 27,
+        "hittable": true,
+        "type": "Cell",
+        "parentIndex": 8,
+        "enabled": true,
+        "depth": 5,
+        "rect": {
+          "width": 71,
+          "x": 804,
+          "y": 302,
+          "height": 49
+        },
+        "identifier": "you",
+        "label": "you",
+        "ref": "e28",
+        "kind": "cell"
+      },
+      {
+        "index": 28,
+        "hittable": true,
+        "type": "Other",
+        "parentIndex": 27,
+        "enabled": true,
+        "depth": 6,
+        "rect": {
+          "width": 71,
+          "x": 804,
+          "y": 302,
+          "height": 49
+        },
+        "label": "you",
+        "ref": "e29",
+        "kind": "other"
+      },
+      {
+        "index": 29,
+        "hittable": true,
+        "type": "Other",
+        "parentIndex": 1,
+        "enabled": true,
+        "depth": 2,
+        "rect": {
+          "width": 178,
+          "x": 955,
+          "y": 296,
+          "height": 49
+        },
+        "identifier": "RightButtonBar",
+        "ref": "e30",
+        "kind": "other"
+      },
+      {
+        "index": 30,
+        "hittable": true,
+        "type": "Other",
+        "parentIndex": 0,
+        "enabled": true,
+        "depth": 1,
+        "rect": {
+          "width": 1133,
+          "x": 0,
+          "y": 351,
+          "height": 373
+        },
+        "identifier": "inputView",
+        "ref": "e31",
+        "kind": "other"
+      },
+      {
+        "index": 31,
+        "hittable": true,
+        "type": "Other",
+        "parentIndex": 30,
+        "enabled": true,
+        "depth": 2,
+        "rect": {
+          "width": 1133,
+          "x": 0,
+          "y": 0,
+          "height": 373
+        },
+        "label": "kb toolbar menu",
+        "ref": "e32",
+        "kind": "other"
+      },
+      {
+        "index": 32,
+        "hittable": false,
+        "type": "Button",
+        "parentIndex": 31,
+        "enabled": true,
+        "depth": 4,
+        "rect": {
+          "width": 34,
+          "x": 12,
+          "y": 17,
+          "height": 34
+        },
+        "label": "kb toolbar menu",
+        "interactionBlocked": "covered",
+        "coveredBy": {
+          "kind": "navigation-bar",
+          "label": "通用",
+          "rect": {
+            "x": 0,
+            "y": 32,
+            "width": 1133,
+            "height": 54
+          }
+        },
+        "presentationHints": [
+          "covered"
+        ],
+        "ref": "e33",
+        "kind": "button"
+      },
+      {
+        "index": 33,
+        "hittable": false,
+        "type": "CollectionView",
+        "parentIndex": 31,
+        "enabled": true,
+        "depth": 4,
+        "rect": {
+          "width": 1025,
+          "x": 54,
+          "y": 13,
+          "height": 42
+        },
+        "label": "垂直滚动条, 1页",
+        "interactionBlocked": "covered",
+        "coveredBy": {
+          "kind": "navigation-bar",
+          "label": "通用",
+          "rect": {
+            "x": 0,
+            "y": 32,
+            "width": 1133,
+            "height": 54
+          }
+        },
+        "presentationHints": [
+          "covered"
+        ],
+        "ref": "e34",
+        "kind": "collection"
+      },
+      {
+        "index": 34,
+        "hittable": false,
+        "type": "Cell",
+        "parentIndex": 33,
+        "enabled": true,
+        "depth": 5,
+        "rect": {
+          "height": 34,
+          "y": 17,
+          "width": 112,
+          "x": 733
+        },
+        "label": "点击说话",
+        "interactionBlocked": "covered",
+        "coveredBy": {
+          "kind": "navigation-bar",
+          "label": "通用",
+          "rect": {
+            "x": 0,
+            "y": 32,
+            "width": 1133,
+            "height": 54
+          }
+        },
+        "presentationHints": [
+          "covered"
+        ],
+        "ref": "e35",
+        "kind": "cell"
+      },
+      {
+        "depth": 6,
+        "index": 35,
+        "parentIndex": 34,
+        "rect": {
+          "height": 34,
+          "y": 17,
+          "width": 112,
+          "x": 733
+        },
+        "type": "Other",
+        "enabled": true,
+        "hittable": false,
+        "label": "点击说话",
+        "interactionBlocked": "covered",
+        "coveredBy": {
+          "kind": "navigation-bar",
+          "label": "通用",
+          "rect": {
+            "x": 0,
+            "y": 32,
+            "width": 1133,
+            "height": 54
+          }
+        },
+        "presentationHints": [
+          "covered"
+        ],
+        "ref": "e36",
+        "kind": "other"
+      },
+      {
+        "identifier": "kb_toolbar_speech_mini",
+        "index": 36,
+        "depth": 8,
+        "parentIndex": 35,
+        "rect": {
+          "height": 22,
+          "y": 23,
+          "width": 22,
+          "x": 746
+        },
+        "type": "Image",
+        "enabled": true,
+        "hittable": false,
+        "interactionBlocked": "covered",
+        "coveredBy": {
+          "kind": "navigation-bar",
+          "label": "通用",
+          "rect": {
+            "x": 0,
+            "y": 32,
+            "width": 1133,
+            "height": 54
+          }
+        },
+        "presentationHints": [
+          "covered"
+        ],
+        "ref": "e37",
+        "kind": "image"
+      },
+      {
+        "depth": 5,
+        "index": 37,
+        "parentIndex": 33,
+        "rect": {
+          "height": 34,
+          "y": 17,
+          "width": 34,
+          "x": 857
+        },
+        "type": "Cell",
+        "enabled": true,
+        "hittable": false,
+        "interactionBlocked": "covered",
+        "coveredBy": {
+          "kind": "navigation-bar",
+          "label": "通用",
+          "rect": {
+            "x": 0,
+            "y": 32,
+            "width": 1133,
+            "height": 54
+          }
+        },
+        "presentationHints": [
+          "covered"
+        ],
+        "ref": "e38",
+        "kind": "cell"
+      },
+      {
+        "identifier": "kb_toolbar_one_handed",
+        "index": 38,
+        "depth": 6,
+        "parentIndex": 37,
+        "rect": {
+          "height": 22,
+          "y": 23,
+          "width": 22,
+          "x": 863
+        },
+        "type": "Image",
+        "enabled": true,
+        "hittable": false,
+        "interactionBlocked": "covered",
+        "coveredBy": {
+          "kind": "navigation-bar",
+          "label": "通用",
+          "rect": {
+            "x": 0,
+            "y": 32,
+            "width": 1133,
+            "height": 54
+          }
+        },
+        "presentationHints": [
+          "covered"
+        ],
+        "ref": "e39",
+        "kind": "image"
+      },
+      {
+        "depth": 5,
+        "index": 39,
+        "parentIndex": 33,
+        "rect": {
+          "height": 34,
+          "y": 17,
+          "width": 34,
+          "x": 903
+        },
+        "type": "Cell",
+        "enabled": true,
+        "hittable": false,
+        "interactionBlocked": "covered",
+        "coveredBy": {
+          "kind": "navigation-bar",
+          "label": "通用",
+          "rect": {
+            "x": 0,
+            "y": 32,
+            "width": 1133,
+            "height": 54
+          }
+        },
+        "presentationHints": [
+          "covered"
+        ],
+        "ref": "e40",
+        "kind": "cell"
+      },
+      {
+        "identifier": "kb_toolbar_expression",
+        "index": 40,
+        "depth": 6,
+        "parentIndex": 39,
+        "rect": {
+          "height": 22,
+          "y": 23,
+          "width": 22,
+          "x": 909
+        },
+        "type": "Image",
+        "enabled": true,
+        "hittable": false,
+        "interactionBlocked": "covered",
+        "coveredBy": {
+          "kind": "navigation-bar",
+          "label": "通用",
+          "rect": {
+            "x": 0,
+            "y": 32,
+            "width": 1133,
+            "height": 54
+          }
+        },
+        "presentationHints": [
+          "covered"
+        ],
+        "ref": "e41",
+        "kind": "image"
+      },
+      {
+        "depth": 5,
+        "index": 41,
+        "parentIndex": 33,
+        "rect": {
+          "height": 34,
+          "y": 17,
+          "width": 34,
+          "x": 949
+        },
+        "type": "Cell",
+        "enabled": true,
+        "hittable": false,
+        "interactionBlocked": "covered",
+        "coveredBy": {
+          "kind": "navigation-bar",
+          "label": "通用",
+          "rect": {
+            "x": 0,
+            "y": 32,
+            "width": 1133,
+            "height": 54
+          }
+        },
+        "presentationHints": [
+          "covered"
+        ],
+        "ref": "e42",
+        "kind": "cell"
+      },
+      {
+        "identifier": "kb_toolbar_clipboard",
+        "index": 42,
+        "depth": 6,
+        "parentIndex": 41,
+        "rect": {
+          "height": 22,
+          "y": 23,
+          "width": 22,
+          "x": 955
+        },
+        "type": "Image",
+        "enabled": true,
+        "hittable": false,
+        "interactionBlocked": "covered",
+        "coveredBy": {
+          "kind": "navigation-bar",
+          "label": "通用",
+          "rect": {
+            "x": 0,
+            "y": 32,
+            "width": 1133,
+            "height": 54
+          }
+        },
+        "presentationHints": [
+          "covered"
+        ],
+        "ref": "e43",
+        "kind": "image"
+      },
+      {
+        "depth": 5,
+        "index": 43,
+        "parentIndex": 33,
+        "rect": {
+          "height": 34,
+          "y": 17,
+          "width": 34,
+          "x": 995
+        },
+        "type": "Cell",
+        "enabled": true,
+        "hittable": false,
+        "interactionBlocked": "covered",
+        "coveredBy": {
+          "kind": "navigation-bar",
+          "label": "通用",
+          "rect": {
+            "x": 0,
+            "y": 32,
+            "width": 1133,
+            "height": 54
+          }
+        },
+        "presentationHints": [
+          "covered"
+        ],
+        "ref": "e44",
+        "kind": "cell"
+      },
+      {
+        "identifier": "kb_toobar_common_phrase",
+        "index": 44,
+        "depth": 6,
+        "parentIndex": 43,
+        "rect": {
+          "height": 22,
+          "y": 23,
+          "width": 22,
+          "x": 1001
+        },
+        "type": "Image",
+        "enabled": true,
+        "hittable": false,
+        "interactionBlocked": "covered",
+        "coveredBy": {
+          "kind": "navigation-bar",
+          "label": "通用",
+          "rect": {
+            "x": 0,
+            "y": 32,
+            "width": 1133,
+            "height": 54
+          }
+        },
+        "presentationHints": [
+          "covered"
+        ],
+        "ref": "e45",
+        "kind": "image"
+      },
+      {
+        "depth": 5,
+        "index": 45,
+        "parentIndex": 33,
+        "rect": {
+          "height": 34,
+          "y": 17,
+          "width": 34,
+          "x": 1041
+        },
+        "type": "Cell",
+        "enabled": true,
+        "hittable": false,
+        "interactionBlocked": "covered",
+        "coveredBy": {
+          "kind": "navigation-bar",
+          "label": "通用",
+          "rect": {
+            "x": 0,
+            "y": 32,
+            "width": 1133,
+            "height": 54
+          }
+        },
+        "presentationHints": [
+          "covered"
+        ],
+        "ref": "e46",
+        "kind": "cell"
+      },
+      {
+        "identifier": "kb_toolbar_t26_merge",
+        "index": 46,
+        "depth": 6,
+        "parentIndex": 45,
+        "rect": {
+          "height": 22,
+          "y": 23,
+          "width": 22,
+          "x": 1047
+        },
+        "type": "Image",
+        "enabled": true,
+        "hittable": false,
+        "interactionBlocked": "covered",
+        "coveredBy": {
+          "kind": "navigation-bar",
+          "label": "通用",
+          "rect": {
+            "x": 0,
+            "y": 32,
+            "width": 1133,
+            "height": 54
+          }
+        },
+        "presentationHints": [
+          "covered"
+        ],
+        "ref": "e47",
+        "kind": "image"
+      },
+      {
+        "depth": 5,
+        "index": 47,
+        "value": "0%",
+        "rect": {
+          "height": 42,
+          "y": 13,
+          "width": 30,
+          "x": 57
+        },
+        "type": "Other",
+        "parentIndex": 33,
+        "enabled": true,
+        "label": "垂直滚动条, 1页",
+        "hittable": false,
+        "interactionBlocked": "covered",
+        "coveredBy": {
+          "kind": "navigation-bar",
+          "label": "通用",
+          "rect": {
+            "x": 0,
+            "y": 32,
+            "width": 1133,
+            "height": 54
+          }
+        },
+        "presentationHints": [
+          "covered"
+        ],
+        "ref": "e48",
+        "kind": "other"
+      },
+      {
+        "depth": 4,
+        "index": 48,
+        "parentIndex": 31,
+        "rect": {
+          "height": 34,
+          "y": 17,
+          "width": 34,
+          "x": 1087
+        },
+        "type": "Button",
+        "enabled": true,
+        "hittable": false,
+        "label": "kb toolbar close",
+        "interactionBlocked": "covered",
+        "coveredBy": {
+          "kind": "navigation-bar",
+          "label": "通用",
+          "rect": {
+            "x": 0,
+            "y": 32,
+            "width": 1133,
+            "height": 54
+          }
+        },
+        "presentationHints": [
+          "covered"
+        ],
+        "ref": "e49",
+        "kind": "button"
+      },
+      {
+        "depth": 3,
+        "index": 49,
+        "parentIndex": 31,
+        "rect": {
+          "height": 310,
+          "y": 63,
+          "width": 1133,
+          "x": 0
+        },
+        "type": "Other",
+        "enabled": true,
+        "hittable": true,
+        "label": "1",
+        "ref": "e50",
+        "kind": "other"
+      },
+      {
+        "depth": 5,
+        "index": 50,
+        "parentIndex": 49,
+        "rect": {
+          "height": 25.5,
+          "y": 90.375,
+          "width": 81.7,
+          "x": 3
+        },
+        "type": "Other",
+        "enabled": true,
+        "hittable": true,
+        "label": "Q",
+        "ref": "e51",
+        "kind": "other"
+      },
+      {
+        "depth": 4,
+        "hittable": true,
+        "parentIndex": 49,
+        "rect": {
+          "height": 66.25,
+          "y": 68,
+          "width": 81.70000000000002,
+          "x": 90.70000000000002
+        },
+        "type": "Other",
+        "label": "2",
+        "index": 51,
+        "enabled": true,
+        "ref": "e52",
+        "kind": "other"
+      },
+      {
+        "depth": 5,
+        "hittable": true,
+        "parentIndex": 51,
+        "rect": {
+          "height": 25.5,
+          "y": 90.375,
+          "width": 81.70000000000002,
+          "x": 90.70000000000002
+        },
+        "type": "Other",
+        "label": "W",
+        "index": 52,
+        "enabled": true,
+        "ref": "e53",
+        "kind": "other"
+      },
+      {
+        "depth": 4,
+        "hittable": true,
+        "parentIndex": 49,
+        "rect": {
+          "height": 66.25,
+          "y": 68,
+          "width": 81.70000000000002,
+          "x": 178.4
+        },
+        "type": "Other",
+        "label": "3",
+        "index": 53,
+        "enabled": true,
+        "ref": "e54",
+        "kind": "other"
+      },
+      {
+        "depth": 5,
+        "hittable": true,
+        "parentIndex": 53,
+        "rect": {
+          "height": 25.5,
+          "y": 90.375,
+          "width": 81.70000000000002,
+          "x": 178.4
+        },
+        "type": "Other",
+        "label": "E",
+        "index": 54,
+        "enabled": true,
+        "ref": "e55",
+        "kind": "other"
+      },
+      {
+        "depth": 4,
+        "hittable": true,
+        "parentIndex": 49,
+        "rect": {
+          "height": 66.25,
+          "y": 68,
+          "width": 81.69999999999999,
+          "x": 266.1
+        },
+        "type": "Other",
+        "label": "4",
+        "index": 55,
+        "enabled": true,
+        "ref": "e56",
+        "kind": "other"
+      },
+      {
+        "depth": 5,
+        "hittable": true,
+        "parentIndex": 55,
+        "rect": {
+          "y": 90.375,
+          "width": 81.69999999999999,
+          "height": 25.5,
+          "x": 266.1
+        },
+        "type": "Other",
+        "label": "R",
+        "index": 56,
+        "enabled": true,
+        "ref": "e57",
+        "kind": "other"
+      },
+      {
+        "depth": 4,
+        "hittable": true,
+        "parentIndex": 49,
+        "rect": {
+          "y": 68,
+          "width": 81.69999999999999,
+          "height": 66.25,
+          "x": 353.8
+        },
+        "type": "Other",
+        "label": "5",
+        "index": 57,
+        "enabled": true,
+        "ref": "e58",
+        "kind": "other"
+      },
+      {
+        "depth": 5,
+        "hittable": true,
+        "parentIndex": 57,
+        "rect": {
+          "y": 90.375,
+          "width": 81.69999999999999,
+          "height": 25.5,
+          "x": 353.8
+        },
+        "type": "Other",
+        "label": "T",
+        "index": 58,
+        "enabled": true,
+        "ref": "e59",
+        "kind": "other"
+      },
+      {
+        "enabled": true,
+        "rect": {
+          "y": 68,
+          "width": 81.70000000000005,
+          "height": 66.25,
+          "x": 697.4999999999998
+        },
+        "hittable": true,
+        "depth": 4,
+        "index": 59,
+        "label": "6",
+        "parentIndex": 49,
+        "type": "Other",
+        "ref": "e60",
+        "kind": "other"
+      },
+      {
+        "enabled": true,
+        "rect": {
+          "y": 90.375,
+          "width": 81.70000000000005,
+          "height": 25.5,
+          "x": 697.4999999999998
+        },
+        "hittable": true,
+        "depth": 5,
+        "index": 60,
+        "label": "Y",
+        "parentIndex": 59,
+        "type": "Other",
+        "ref": "e61",
+        "kind": "other"
+      },
+      {
+        "enabled": true,
+        "rect": {
+          "y": 68,
+          "width": 81.70000000000005,
+          "height": 66.25,
+          "x": 785.1999999999998
+        },
+        "hittable": true,
+        "depth": 4,
+        "index": 61,
+        "label": "7",
+        "parentIndex": 49,
+        "type": "Other",
+        "ref": "e62",
+        "kind": "other"
+      },
+      {
+        "enabled": true,
+        "rect": {
+          "y": 90.375,
+          "width": 81.70000000000005,
+          "height": 25.5,
+          "x": 785.1999999999998
+        },
+        "hittable": true,
+        "depth": 5,
+        "index": 62,
+        "label": "U",
+        "parentIndex": 61,
+        "type": "Other",
+        "ref": "e63",
+        "kind": "other"
+      },
+      {
+        "enabled": true,
+        "rect": {
+          "y": 68,
+          "width": 81.70000000000005,
+          "height": 66.25,
+          "x": 872.8999999999999
+        },
+        "hittable": true,
+        "depth": 4,
+        "index": 63,
+        "label": "8",
+        "parentIndex": 49,
+        "type": "Other",
+        "ref": "e64",
+        "kind": "other"
+      },
+      {
+        "enabled": true,
+        "rect": {
+          "y": 90.375,
+          "width": 81.70000000000005,
+          "height": 25.5,
+          "x": 872.8999999999999
+        },
+        "hittable": true,
+        "depth": 5,
+        "index": 64,
+        "label": "I",
+        "parentIndex": 63,
+        "type": "Other",
+        "ref": "e65",
+        "kind": "other"
+      },
+      {
+        "enabled": true,
+        "rect": {
+          "y": 68,
+          "width": 81.70000000000005,
+          "height": 66.25,
+          "x": 960.5999999999999
+        },
+        "hittable": true,
+        "depth": 4,
+        "index": 65,
+        "label": "9",
+        "parentIndex": 49,
+        "type": "Other",
+        "ref": "e66",
+        "kind": "other"
+      },
+      {
+        "enabled": true,
+        "rect": {
+          "y": 90.375,
+          "width": 81.70000000000005,
+          "height": 25.5,
+          "x": 960.5999999999999
+        },
+        "hittable": true,
+        "depth": 5,
+        "index": 66,
+        "label": "O",
+        "parentIndex": 65,
+        "type": "Other",
+        "ref": "e67",
+        "kind": "other"
+      },
+      {
+        "enabled": true,
+        "rect": {
+          "y": 68,
+          "width": 81.70000000000005,
+          "height": 66.25,
+          "x": 1048.3
+        },
+        "hittable": true,
+        "depth": 4,
+        "index": 67,
+        "label": "0",
+        "parentIndex": 49,
+        "type": "Other",
+        "ref": "e68",
+        "kind": "other"
+      },
+      {
+        "label": "P",
+        "hittable": true,
+        "index": 68,
+        "enabled": true,
+        "depth": 5,
+        "rect": {
+          "y": 90.375,
+          "width": 81.70000000000005,
+          "height": 25.5,
+          "x": 1048.3
+        },
+        "type": "Other",
+        "parentIndex": 67,
+        "ref": "e69",
+        "kind": "other"
+      },
+      {
+        "label": "-",
+        "hittable": true,
+        "index": 69,
+        "enabled": true,
+        "depth": 4,
+        "rect": {
+          "y": 146.25,
+          "width": 81.69999999999999,
+          "height": 66.25,
+          "x": 34.00000000000002
+        },
+        "type": "Other",
+        "parentIndex": 49,
+        "ref": "e70",
+        "kind": "other"
+      },
+      {
+        "label": "A",
+        "hittable": true,
+        "index": 70,
+        "enabled": true,
+        "depth": 5,
+        "rect": {
+          "y": 168.625,
+          "width": 81.69999999999999,
+          "height": 25.5,
+          "x": 34.00000000000002
+        },
+        "type": "Other",
+        "parentIndex": 69,
+        "ref": "e71",
+        "kind": "other"
+      },
+      {
+        "label": "/",
+        "index": 71,
+        "hittable": true,
+        "enabled": true,
+        "depth": 4,
+        "rect": {
+          "height": 66.25,
+          "y": 146.25,
+          "x": 121.70000000000005,
+          "width": 81.69999999999999
+        },
+        "type": "Other",
+        "parentIndex": 49,
+        "ref": "e72",
+        "kind": "other"
+      },
+      {
+        "label": "S",
+        "index": 72,
+        "hittable": true,
+        "enabled": true,
+        "depth": 5,
+        "rect": {
+          "height": 25.5,
+          "y": 168.625,
+          "x": 121.70000000000005,
+          "width": 81.69999999999999
+        },
+        "type": "Other",
+        "parentIndex": 71,
+        "ref": "e73",
+        "kind": "other"
+      },
+      {
+        "label": "：",
+        "index": 73,
+        "hittable": true,
+        "enabled": true,
+        "depth": 4,
+        "rect": {
+          "height": 66.25,
+          "y": 146.25,
+          "x": 209.40000000000003,
+          "width": 81.69999999999999
+        },
+        "type": "Other",
+        "parentIndex": 49,
+        "ref": "e74",
+        "kind": "other"
+      },
+      {
+        "label": "D",
+        "index": 74,
+        "hittable": true,
+        "enabled": true,
+        "depth": 5,
+        "rect": {
+          "height": 25.5,
+          "y": 168.625,
+          "x": 209.40000000000003,
+          "width": 81.69999999999999
+        },
+        "type": "Other",
+        "parentIndex": 73,
+        "ref": "e75",
+        "kind": "other"
+      },
+      {
+        "label": "；",
+        "index": 75,
+        "hittable": true,
+        "enabled": true,
+        "depth": 4,
+        "rect": {
+          "height": 66.25,
+          "y": 146.25,
+          "x": 297.1,
+          "width": 81.69999999999999
+        },
+        "type": "Other",
+        "parentIndex": 49,
+        "ref": "e76",
+        "kind": "other"
+      },
+      {
+        "index": 76,
+        "parentIndex": 75,
+        "depth": 5,
+        "label": "F",
+        "type": "Other",
+        "enabled": true,
+        "hittable": true,
+        "rect": {
+          "height": 25.5,
+          "y": 168.625,
+          "x": 297.1,
+          "width": 81.69999999999999
+        },
+        "ref": "e77",
+        "kind": "other"
+      },
+      {
+        "index": 77,
+        "parentIndex": 49,
+        "depth": 4,
+        "label": "（",
+        "type": "Other",
+        "enabled": true,
+        "hittable": true,
+        "rect": {
+          "height": 66.25,
+          "y": 146.25,
+          "x": 384.8,
+          "width": 81.69999999999999
+        },
+        "ref": "e78",
+        "kind": "other"
+      },
+      {
+        "index": 78,
+        "parentIndex": 77,
+        "depth": 5,
+        "label": "G",
+        "type": "Other",
+        "enabled": true,
+        "hittable": true,
+        "rect": {
+          "height": 25.5,
+          "y": 168.625,
+          "x": 384.8,
+          "width": 81.69999999999999
+        },
+        "ref": "e79",
+        "kind": "other"
+      },
+      {
+        "index": 79,
+        "parentIndex": 49,
+        "depth": 4,
+        "label": "（",
+        "type": "Other",
+        "enabled": true,
+        "hittable": true,
+        "rect": {
+          "height": 66.25,
+          "y": 146.25,
+          "x": 666.5,
+          "width": 81.70000000000005
+        },
+        "ref": "e80",
+        "kind": "other"
+      },
+      {
+        "index": 80,
+        "parentIndex": 79,
+        "depth": 5,
+        "label": "G",
+        "type": "Other",
+        "enabled": true,
+        "hittable": true,
+        "rect": {
+          "height": 25.5,
+          "y": 168.625,
+          "x": 666.5,
+          "width": 81.70000000000005
+        },
+        "ref": "e81",
+        "kind": "other"
+      },
+      {
+        "index": 81,
+        "parentIndex": 49,
+        "depth": 4,
+        "label": "）",
+        "type": "Other",
+        "enabled": true,
+        "hittable": true,
+        "rect": {
+          "height": 66.25,
+          "y": 146.25,
+          "x": 754.2,
+          "width": 81.70000000000005
+        },
+        "ref": "e82",
+        "kind": "other"
+      },
+      {
+        "index": 82,
+        "parentIndex": 81,
+        "depth": 5,
+        "label": "H",
+        "type": "Other",
+        "enabled": true,
+        "hittable": true,
+        "rect": {
+          "height": 25.5,
+          "y": 168.625,
+          "x": 754.2,
+          "width": 81.70000000000005
+        },
+        "ref": "e83",
+        "kind": "other"
+      },
+      {
+        "index": 83,
+        "parentIndex": 49,
+        "depth": 4,
+        "label": "～",
+        "type": "Other",
+        "enabled": true,
+        "hittable": true,
+        "rect": {
+          "height": 66.25,
+          "y": 146.25,
+          "x": 841.9000000000001,
+          "width": 81.70000000000005
+        },
+        "ref": "e84",
+        "kind": "other"
+      },
+      {
+        "parentIndex": 83,
+        "type": "Other",
+        "hittable": true,
+        "index": 84,
+        "label": "J",
+        "depth": 5,
+        "enabled": true,
+        "rect": {
+          "height": 25.5,
+          "x": 841.9000000000001,
+          "y": 168.625,
+          "width": 81.70000000000005
+        },
+        "ref": "e85",
+        "kind": "other"
+      },
+      {
+        "parentIndex": 49,
+        "type": "Other",
+        "hittable": true,
+        "index": 85,
+        "label": "“",
+        "depth": 4,
+        "enabled": true,
+        "rect": {
+          "y": 146.25,
+          "height": 66.25,
+          "width": 81.70000000000005,
+          "x": 929.6000000000001
+        },
+        "ref": "e86",
+        "kind": "other"
+      },
+      {
+        "parentIndex": 85,
+        "type": "Other",
+        "hittable": true,
+        "index": 86,
+        "label": "K",
+        "depth": 5,
+        "enabled": true,
+        "rect": {
+          "y": 168.625,
+          "height": 25.5,
+          "width": 81.70000000000005,
+          "x": 929.6000000000001
+        },
+        "ref": "e87",
+        "kind": "other"
+      },
+      {
+        "parentIndex": 49,
+        "type": "Other",
+        "hittable": true,
+        "index": 87,
+        "label": "”",
+        "depth": 4,
+        "enabled": true,
+        "rect": {
+          "y": 146.25,
+          "height": 66.25,
+          "width": 81.69999999999993,
+          "x": 1017.3000000000001
+        },
+        "ref": "e88",
+        "kind": "other"
+      },
+      {
+        "parentIndex": 87,
+        "type": "Other",
+        "hittable": true,
+        "index": 88,
+        "label": "L",
+        "depth": 5,
+        "enabled": true,
+        "rect": {
+          "y": 168.625,
+          "height": 25.5,
+          "width": 81.69999999999993,
+          "x": 1017.3000000000001
+        },
+        "ref": "e89",
+        "kind": "other"
+      },
+      {
+        "identifier": "arrowshape_up",
+        "parentIndex": 49,
+        "type": "Image",
+        "hittable": true,
+        "index": 89,
+        "depth": 4,
+        "enabled": true,
+        "rect": {
+          "y": 247.625,
+          "height": 20,
+          "width": 20,
+          "x": 49.349999999999994
+        },
+        "ref": "e90",
+        "kind": "image"
+      },
+      {
+        "parentIndex": 49,
+        "type": "Other",
+        "hittable": true,
+        "index": 90,
+        "label": "@",
+        "depth": 4,
+        "enabled": true,
+        "rect": {
+          "y": 224.5,
+          "height": 66.25,
+          "width": 81.69999999999999,
+          "x": 121.69999999999999
+        },
+        "ref": "e91",
+        "kind": "other"
+      },
+      {
+        "parentIndex": 90,
+        "type": "Other",
+        "hittable": true,
+        "index": 91,
+        "label": "Z",
+        "depth": 5,
+        "enabled": true,
+        "rect": {
+          "y": 246.875,
+          "height": 25.5,
+          "width": 81.69999999999999,
+          "x": 121.69999999999999
+        },
+        "ref": "e92",
+        "kind": "other"
+      },
+      {
+        "parentIndex": 49,
+        "type": "Other",
+        "hittable": true,
+        "index": 92,
+        "label": ".",
+        "depth": 4,
+        "enabled": true,
+        "rect": {
+          "y": 224.5,
+          "height": 66.25,
+          "width": 81.69999999999999,
+          "x": 209.39999999999998
+        },
+        "ref": "e93",
+        "kind": "other"
+      },
+      {
+        "hittable": true,
+        "enabled": true,
+        "parentIndex": 92,
+        "index": 93,
+        "label": "X",
+        "depth": 5,
+        "type": "Other",
+        "rect": {
+          "y": 246.875,
+          "height": 25.5,
+          "width": 81.69999999999999,
+          "x": 209.39999999999998
+        },
+        "ref": "e94",
+        "kind": "other"
+      },
+      {
+        "hittable": true,
+        "enabled": true,
+        "parentIndex": 49,
+        "index": 94,
+        "label": "#",
+        "depth": 4,
+        "type": "Other",
+        "rect": {
+          "y": 224.5,
+          "height": 66.25,
+          "width": 81.69999999999999,
+          "x": 297.09999999999997
+        },
+        "ref": "e95",
+        "kind": "other"
+      },
+      {
+        "hittable": true,
+        "enabled": true,
+        "parentIndex": 94,
+        "index": 95,
+        "label": "C",
+        "depth": 5,
+        "type": "Other",
+        "rect": {
+          "y": 246.875,
+          "height": 25.5,
+          "width": 81.69999999999999,
+          "x": 297.09999999999997
+        },
+        "ref": "e96",
+        "kind": "other"
+      },
+      {
+        "hittable": true,
+        "enabled": true,
+        "parentIndex": 49,
+        "index": 96,
+        "label": "、",
+        "depth": 4,
+        "type": "Other",
+        "rect": {
+          "y": 224.5,
+          "height": 66.25,
+          "width": 81.69999999999999,
+          "x": 384.79999999999995
+        },
+        "ref": "e97",
+        "kind": "other"
+      },
+      {
+        "hittable": true,
+        "enabled": true,
+        "parentIndex": 96,
+        "index": 97,
+        "label": "V",
+        "depth": 5,
+        "type": "Other",
+        "rect": {
+          "y": 246.875,
+          "height": 25.5,
+          "width": 81.69999999999999,
+          "x": 384.79999999999995
+        },
+        "ref": "e98",
+        "kind": "other"
+      },
+      {
+        "hittable": true,
+        "enabled": true,
+        "parentIndex": 49,
+        "index": 98,
+        "label": "、",
+        "depth": 4,
+        "type": "Other",
+        "rect": {
+          "y": 224.5,
+          "height": 66.25,
+          "width": 81.70000000000005,
+          "x": 666.4999999999997
+        },
+        "ref": "e99",
+        "kind": "other"
+      },
+      {
+        "hittable": true,
+        "enabled": true,
+        "parentIndex": 98,
+        "index": 99,
+        "label": "V",
+        "depth": 5,
+        "type": "Other",
+        "rect": {
+          "y": 246.875,
+          "height": 25.5,
+          "width": 81.70000000000005,
+          "x": 666.4999999999997
+        },
+        "ref": "e100",
+        "kind": "other"
+      },
+      {
+        "enabled": true,
+        "hittable": true,
+        "parentIndex": 49,
+        "index": 100,
+        "label": "？",
+        "depth": 4,
+        "type": "Other",
+        "rect": {
+          "width": 81.70000000000005,
+          "height": 66.25,
+          "x": 754.1999999999997,
+          "y": 224.5
+        },
+        "ref": "e101",
+        "kind": "other"
+      },
+      {
+        "enabled": true,
+        "hittable": true,
+        "parentIndex": 100,
+        "index": 101,
+        "label": "B",
+        "depth": 5,
+        "type": "Other",
+        "rect": {
+          "width": 81.70000000000005,
+          "height": 25.5,
+          "x": 754.1999999999997,
+          "y": 246.875
+        },
+        "ref": "e102",
+        "kind": "other"
+      },
+      {
+        "depth": 4,
+        "label": "！",
+        "hittable": true,
+        "rect": {
+          "width": 81.70000000000005,
+          "height": 66.25,
+          "x": 841.8999999999997,
+          "y": 224.5
+        },
+        "type": "Other",
+        "index": 102,
+        "enabled": true,
+        "parentIndex": 49,
+        "ref": "e103",
+        "kind": "other"
+      },
+      {
+        "depth": 5,
+        "label": "N",
+        "hittable": true,
+        "rect": {
+          "width": 81.70000000000005,
+          "height": 25.5,
+          "x": 841.8999999999997,
+          "y": 246.875
+        },
+        "type": "Other",
+        "index": 103,
+        "enabled": true,
+        "parentIndex": 102,
+        "ref": "e104",
+        "kind": "other"
+      },
+      {
+        "depth": 4,
+        "label": "…",
+        "hittable": true,
+        "rect": {
+          "width": 81.70000000000005,
+          "height": 66.25,
+          "x": 929.5999999999998,
+          "y": 224.5
+        },
+        "type": "Other",
+        "index": 104,
+        "enabled": true,
+        "parentIndex": 49,
+        "ref": "e105",
+        "kind": "other"
+      },
+      {
+        "depth": 5,
+        "label": "M",
+        "hittable": true,
+        "rect": {
+          "width": 81.70000000000005,
+          "height": 25.5,
+          "x": 929.5999999999998,
+          "y": 246.875
+        },
+        "type": "Other",
+        "index": 105,
+        "enabled": true,
+        "parentIndex": 104,
+        "ref": "e106",
+        "kind": "other"
+      },
+      {
+        "depth": 4,
+        "hittable": true,
+        "rect": {
+          "width": 24,
+          "height": 24,
+          "x": 1061.6499999999999,
+          "y": 245.625
+        },
+        "type": "Image",
+        "identifier": "delete_left",
+        "index": 106,
+        "enabled": true,
+        "parentIndex": 49,
+        "ref": "e107",
+        "kind": "image"
+      },
+      {
+        "depth": 4,
+        "label": "123",
+        "hittable": true,
+        "rect": {
+          "width": 112.69999999999999,
+          "height": 66.25,
+          "x": 3,
+          "y": 302.75
+        },
+        "type": "Other",
+        "index": 107,
+        "enabled": true,
+        "parentIndex": 49,
+        "ref": "e108",
+        "kind": "other"
+      },
+      {
+        "depth": 4,
+        "hittable": true,
+        "rect": {
+          "width": 24,
+          "height": 24,
+          "x": 150.54999999999998,
+          "y": 323.875
+        },
+        "type": "Image",
+        "identifier": "keyboard_earth",
+        "index": 108,
+        "enabled": true,
+        "parentIndex": 49,
+        "ref": "e109",
+        "kind": "image"
+      },
+      {
+        "depth": 4,
+        "label": "。",
+        "hittable": true,
+        "rect": {
+          "width": 81.69999999999999,
+          "height": 66.25,
+          "x": 209.39999999999998,
+          "y": 302.75
+        },
+        "type": "Other",
+        "index": 109,
+        "enabled": true,
+        "parentIndex": 49,
+        "ref": "e110",
+        "kind": "other"
+      },
+      {
+        "depth": 5,
+        "label": "，",
+        "hittable": true,
+        "rect": {
+          "width": 81.5,
+          "height": 20,
+          "x": 209.39999999999998,
+          "y": 336.75
+        },
+        "type": "Other",
+        "index": 110,
+        "enabled": true,
+        "parentIndex": 109,
+        "ref": "e111",
+        "kind": "other"
+      },
+      {
+        "depth": 4,
+        "hittable": true,
+        "rect": {
+          "width": 23,
+          "height": 14,
+          "x": 370.29999999999995,
+          "y": 328.875
+        },
+        "type": "Image",
+        "identifier": "audio_wave",
+        "index": 111,
+        "enabled": true,
+        "parentIndex": 49,
+        "ref": "e112",
+        "kind": "image"
+      },
+      {
+        "identifier": "audio_wave",
+        "hittable": true,
+        "type": "Image",
+        "enabled": true,
+        "depth": 4,
+        "parentIndex": 49,
+        "index": 112,
+        "rect": {
+          "width": 23,
+          "height": 14,
+          "x": 735.5844927536232,
+          "y": 328.875
+        },
+        "ref": "e113",
+        "kind": "image"
+      },
+      {
+        "identifier": "lang_switch_zh_shuangpin",
+        "hittable": true,
+        "type": "Image",
+        "enabled": true,
+        "depth": 4,
+        "parentIndex": 49,
+        "index": 113,
+        "rect": {
+          "width": 24,
+          "height": 24,
+          "x": 866.0711594202899,
+          "y": 323.875
+        },
+        "ref": "e114",
+        "kind": "image"
+      },
+      {
+        "hittable": true,
+        "type": "Other",
+        "enabled": true,
+        "depth": 4,
+        "parentIndex": 49,
+        "rect": {
+          "width": 201.52666666666664,
+          "height": 66.25,
+          "x": 928.4733333333334,
+          "y": 302.75
+        },
+        "index": 114,
+        "label": "搜索",
+        "ref": "e115",
+        "kind": "other"
+      },
+      {
+        "identifier": "inputView",
+        "hittable": true,
+        "type": "Other",
+        "enabled": true,
+        "depth": 1,
+        "parentIndex": 0,
+        "index": 115,
+        "rect": {
+          "width": 1133,
+          "height": 448,
+          "x": 0,
+          "y": 296
+        },
+        "ref": "e116",
+        "kind": "other"
+      },
+      {
+        "hittable": true,
+        "type": "Other",
+        "enabled": true,
+        "depth": 1,
+        "parentIndex": 0,
+        "rect": {
+          "width": 1133,
+          "height": 744,
+          "x": 0,
+          "y": 0
+        },
+        "index": 116,
+        "label": "工具栏",
+        "ref": "e117",
+        "kind": "other"
+      },
+      {
+        "identifier": "com.apple.settings.sidebar.collectionView",
+        "hittable": true,
+        "type": "CollectionView",
+        "enabled": true,
+        "depth": 5,
+        "parentIndex": 116,
+        "index": 117,
+        "rect": {
+          "y": 0,
+          "height": 744,
+          "width": 320,
+          "x": 0
+        },
+        "label": "边栏",
+        "ref": "e118",
+        "kind": "collection"
+      },
+      {
+        "hittable": true,
+        "type": "Other",
+        "enabled": true,
+        "depth": 6,
+        "parentIndex": 117,
+        "value": "0%",
+        "index": 118,
+        "rect": {
+          "y": 140,
+          "height": 156,
+          "x": 287,
+          "width": 30
+        },
+        "label": "垂直滚动条, 1页",
+        "ref": "e119",
+        "kind": "other"
+      },
+      {
+        "hittable": true,
+        "type": "ScrollView",
+        "enabled": true,
+        "depth": 5,
+        "parentIndex": 116,
+        "index": 119,
+        "rect": {
+          "y": 0,
+          "height": 744,
+          "x": 0,
+          "width": 320
+        },
+        "label": "未找到“Aru Probe”的相关结果",
+        "ref": "e120",
+        "kind": "scroll-area"
+      },
+      {
+        "hittable": true,
+        "type": "Cell",
+        "enabled": true,
+        "depth": 6,
+        "parentIndex": 119,
+        "index": 120,
+        "rect": {
+          "y": 140,
+          "height": 138,
+          "x": 0,
+          "width": 320
+        },
+        "label": "未找到“Aru Probe”的相关结果",
+        "ref": "e121",
+        "kind": "cell"
+      },
+      {
+        "hittable": true,
+        "type": "StaticText",
+        "enabled": true,
+        "depth": 7,
+        "parentIndex": 120,
+        "index": 121,
+        "rect": {
+          "y": 208,
+          "height": 24,
+          "x": 49.75,
+          "width": 220.5
+        },
+        "label": "检查拼写或尝试新搜索词。",
+        "ref": "e122",
+        "kind": "text"
+      },
+      {
+        "identifier": "设置",
+        "hittable": false,
+        "type": "NavigationBar",
+        "enabled": true,
+        "depth": 4,
+        "parentIndex": 116,
+        "rect": {
+          "y": 32,
+          "height": 108,
+          "x": 0,
+          "width": 320
+        },
+        "index": 122,
+        "label": "搜索",
+        "interactionBlocked": "covered",
+        "coveredBy": {
+          "kind": "navigation-bar",
+          "label": "通用",
+          "rect": {
+            "x": 0,
+            "y": 32,
+            "width": 1133,
+            "height": 54
+          }
+        },
+        "presentationHints": [
+          "covered"
+        ],
+        "ref": "e123",
+        "kind": "navigation-bar"
+      },
+      {
+        "hittable": true,
+        "type": "SearchField",
+        "enabled": true,
+        "depth": 5,
+        "focused": true,
+        "parentIndex": 122,
+        "placeholder": "搜索",
+        "value": "Aru Probe",
+        "rect": {
+          "y": 86,
+          "height": 44,
+          "x": 16,
+          "width": 288
+        },
+        "index": 123,
+        "label": "搜索",
+        "password": false,
+        "editable": true,
+        "ref": "e124",
+        "kind": "search"
+      },
+      {
+        "identifier": "magnifyingglass",
+        "hittable": true,
+        "type": "Image",
+        "enabled": true,
+        "depth": 6,
+        "parentIndex": 123,
+        "rect": {
+          "y": 97.5,
+          "height": 20,
+          "x": 28,
+          "width": 20.5
+        },
+        "index": 124,
+        "label": "搜索",
+        "ref": "e125",
+        "kind": "image"
+      },
+      {
+        "hittable": true,
+        "type": "Button",
+        "enabled": true,
+        "depth": 6,
+        "parentIndex": 123,
+        "index": 125,
+        "rect": {
+          "y": 97.5,
+          "height": 20.5,
+          "x": 269.5,
+          "width": 20.5
+        },
+        "label": "清除文本",
+        "ref": "e126",
+        "kind": "button"
+      },
+      {
+        "identifier": "Toolbar",
+        "hittable": true,
+        "type": "Toolbar",
+        "enabled": true,
+        "depth": 4,
+        "parentIndex": 116,
+        "rect": {
+          "y": 0,
+          "height": 744,
+          "x": 0,
+          "width": 320
+        },
+        "index": 126,
+        "label": "工具栏",
+        "ref": "e127",
+        "kind": "toolbar"
+      },
+      {
+        "label": "通用",
+        "index": 127,
+        "hittable": true,
+        "depth": 3,
+        "rect": {
+          "y": 0,
+          "height": 744,
+          "x": 0,
+          "width": 1133
+        },
+        "parentIndex": 116,
+        "enabled": true,
+        "type": "Other",
+        "ref": "e128",
+        "kind": "other"
+      },
+      {
+        "label": "通用",
+        "index": 128,
+        "hittable": true,
+        "depth": 4,
+        "rect": {
+          "y": 32,
+          "height": 54,
+          "x": 0,
+          "width": 1133
+        },
+        "identifier": "通用",
+        "enabled": true,
+        "parentIndex": 127,
+        "type": "NavigationBar",
+        "ref": "e129",
+        "kind": "navigation-bar"
+      },
+      {
+        "label": "垂直滚动条, 8页",
+        "index": 129,
+        "hittable": true,
+        "depth": 5,
+        "rect": {
+          "y": 0,
+          "height": 744,
+          "x": 0,
+          "width": 1133
+        },
+        "parentIndex": 127,
+        "enabled": true,
+        "type": "CollectionView",
+        "ref": "e130",
+        "kind": "collection"
+      },
+      {
+        "label": "后台App刷新",
+        "index": 130,
+        "hittable": false,
+        "depth": 6,
+        "rect": {
+          "y": 0,
+          "height": 24,
+          "x": 340,
+          "width": 773
+        },
+        "parentIndex": 129,
+        "enabled": true,
+        "type": "Cell",
+        "identifier": "com.apple.settings.general.backgroundAppRefresh",
+        "ref": "e131",
+        "kind": "cell"
+      },
+      {
+        "label": "键盘",
+        "index": 131,
+        "hittable": true,
+        "depth": 6,
+        "rect": {
+          "y": 24,
+          "height": 52.5,
+          "x": 340,
+          "width": 773
+        },
+        "parentIndex": 129,
+        "enabled": true,
+        "type": "Cell",
+        "identifier": "com.apple.settings.general.keyboard",
+        "ref": "e132",
+        "kind": "cell"
+      },
+      {
+        "label": "日期与时间",
+        "index": 132,
+        "hittable": true,
+        "depth": 6,
+        "rect": {
+          "y": 76.5,
+          "height": 52.5,
+          "x": 340,
+          "width": 773
+        },
+        "parentIndex": 129,
+        "enabled": true,
+        "type": "Cell",
+        "identifier": "com.apple.settings.general.dateAndTime",
+        "ref": "e133",
+        "kind": "cell"
+      },
+      {
+        "depth": 6,
+        "type": "Cell",
+        "label": "语言与地区",
+        "hittable": true,
+        "index": 133,
+        "rect": {
+          "y": 129,
+          "height": 52.5,
+          "x": 340,
+          "width": 773
+        },
+        "enabled": true,
+        "parentIndex": 129,
+        "identifier": "com.apple.settings.general.languageAndRegion",
+        "ref": "e134",
+        "kind": "cell"
+      },
+      {
+        "depth": 6,
+        "type": "Cell",
+        "label": "字体",
+        "index": 134,
+        "hittable": true,
+        "rect": {
+          "x": 340,
+          "y": 181.5,
+          "height": 52.5,
+          "width": 773
+        },
+        "enabled": true,
+        "parentIndex": 129,
+        "identifier": "com.apple.settings.general.fonts",
+        "ref": "e135",
+        "kind": "cell"
+      },
+      {
+        "depth": 6,
+        "type": "Cell",
+        "label": "自动填充与密码",
+        "index": 135,
+        "hittable": true,
+        "rect": {
+          "x": 340,
+          "y": 234,
+          "height": 52.5,
+          "width": 773
+        },
+        "enabled": true,
+        "parentIndex": 129,
+        "identifier": "com.apple.settings.general.autoFillAndPasswords",
+        "ref": "e136",
+        "kind": "cell"
+      },
+      {
+        "depth": 6,
+        "type": "Cell",
+        "label": "电视提供商",
+        "index": 136,
+        "hittable": true,
+        "rect": {
+          "x": 340,
+          "y": 321.5,
+          "height": 52.5,
+          "width": 773
+        },
+        "enabled": true,
+        "parentIndex": 129,
+        "identifier": "com.apple.settings.general.tvProvider",
+        "ref": "e137",
+        "kind": "cell"
+      },
+      {
+        "index": 137,
+        "label": "VPN与设备管理",
+        "type": "Cell",
+        "depth": 6,
+        "enabled": true,
+        "rect": {
+          "x": 340,
+          "y": 409,
+          "height": 52.5,
+          "width": 773
+        },
+        "parentIndex": 129,
+        "hittable": true,
+        "identifier": "com.apple.settings.general.vpnAndDeviceManagement",
+        "ref": "e138",
+        "kind": "cell"
+      },
+      {
+        "index": 138,
+        "label": "法律与监管",
+        "type": "Cell",
+        "depth": 6,
+        "enabled": true,
+        "rect": {
+          "x": 340,
+          "y": 496.5,
+          "height": 52.5,
+          "width": 773
+        },
+        "parentIndex": 129,
+        "hittable": true,
+        "identifier": "com.apple.settings.general.legalAndRegulatory",
+        "ref": "e139",
+        "kind": "cell"
+      },
+      {
+        "index": 139,
+        "label": "传输或还原iPad",
+        "type": "Cell",
+        "depth": 6,
+        "enabled": true,
+        "rect": {
+          "x": 340,
+          "y": 584,
+          "height": 52.5,
+          "width": 773
+        },
+        "parentIndex": 129,
+        "hittable": true,
+        "identifier": "com.apple.settings.general.transferOrResetDevice",
+        "ref": "e140",
+        "kind": "cell"
+      },
+      {
+        "index": 140,
+        "label": "关机",
+        "type": "Cell",
+        "depth": 6,
+        "enabled": true,
+        "rect": {
+          "x": 340,
+          "y": 671.5,
+          "height": 52.5,
+          "width": 773
+        },
+        "parentIndex": 129,
+        "hittable": true,
+        "identifier": "com.apple.settings.general.shutDown",
+        "ref": "e141",
+        "kind": "cell"
+      },
+      {
+        "index": 141,
+        "value": "66%",
+        "label": "垂直滚动条, 8页",
+        "type": "Other",
+        "depth": 6,
+        "enabled": true,
+        "rect": {
+          "y": 86,
+          "height": 210,
+          "x": 1100,
+          "width": 30
+        },
+        "parentIndex": 129,
+        "hittable": true,
+        "ref": "e142",
+        "kind": "other"
+      },
+      {
+        "index": 142,
+        "label": "工具栏",
+        "type": "Toolbar",
+        "depth": 4,
+        "enabled": true,
+        "identifier": "Toolbar",
+        "rect": {
+          "x": 0,
+          "y": 0,
+          "width": 1133,
+          "height": 744
+        },
+        "parentIndex": 127,
+        "hittable": true,
+        "ref": "e143",
+        "kind": "toolbar"
+      }
+    ],
+    "truncated": false,
+    "appName": "com.apple.Preferences",
+    "appBundleId": "com.apple.Preferences",
+    "visibility": {
+      "partial": false,
+      "visibleNodeCount": 143,
+      "totalNodeCount": 143,
+      "reasons": []
+    },
+    "keyboard": {
+      "kind": "absent",
+      "treeBound": true
+    },
+    "viewport": {
+      "width": 1133,
+      "height": 744
+    },
+    "presentedSurface": "unknown",
+    "snapshotQuality": {
+      "state": "healthy",
+      "backend": "tree",
+      "timing": {
+        "acquisitionMs": 1190.3499364852905,
+        "presentationMs": 2.7120113372802734
+      }
+    },
+    "snapshotQualityNotes": [
+      {
+        "code": "regular-geometry-clipped",
+        "clippedNodeCount": 45,
+        "droppedNodeCount": 0
+      }
+    ],
+    "snapshotDiagnostics": {
+      "stats": {
+        "count": 11,
+        "p50Ms": 651,
+        "p95Ms": 16471,
+        "maxMs": 16471,
+        "slowThresholdMs": 1500,
+        "platform": "ios",
+        "backends": {
+          "apple-runner": 11
+        }
+      }
+    },
+    "refsGeneration": 551022
+  }
+}

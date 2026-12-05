@@ -1,0 +1,24 @@
+{
+  "success": true,
+  "data": {
+    "x": 160,
+    "y": 108,
+    "text": "Aru",
+    "message": "Filled 3 chars",
+    "delayMs": 0,
+    "referenceWidth": 1133,
+    "referenceHeight": 744,
+    "targetKind": "ref",
+    "ref": "e17",
+    "refLabel": "搜索",
+    "selectorChain": [
+      "role=\"searchfield\" label=\"搜索\" editable=true",
+      "label=\"搜索\" editable=true"
+    ],
+    "resolution": {
+      "source": "ref",
+      "phase": "pre-action",
+      "kind": "exact"
+    }
+  }
+}

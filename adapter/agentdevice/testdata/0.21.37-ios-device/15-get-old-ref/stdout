@@ -1,0 +1,30 @@
+{
+  "success": true,
+  "data": {
+    "ref": "e106",
+    "text": "Aru",
+    "node": {
+      "index": 105,
+      "value": "Aru",
+      "enabled": true,
+      "focused": true,
+      "parentIndex": 104,
+      "rect": {
+        "y": 86,
+        "x": 16,
+        "width": 288,
+        "height": 44
+      },
+      "hittable": true,
+      "label": "搜索",
+      "placeholder": "搜索",
+      "type": "SearchField",
+      "depth": 5,
+      "password": false,
+      "editable": true,
+      "ref": "e106",
+      "kind": "search"
+    },
+    "warning": "The UI may have changed since these refs were issued, so they no longer represent current device state. Take a new snapshot before relying on or interacting with them."
+  }
+}

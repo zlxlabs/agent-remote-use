@@ -1,0 +1,32 @@
+{
+  "success": false,
+  "error": {
+    "code": "COMMAND_FAILED",
+    "message": "The back swipe changed nothing.",
+    "hint": "Press the visible back or close control by its ref from a fresh snapshot.",
+    "diagnosticId": "mxa5mnlg-6acb886a",
+    "logPath": "<HOME>/.aru-agentdevice-ios-device-probe/state/sessions/aru-probe-1/runner.log",
+    "diagnosticsRecord": {
+      "session": "aru-probe-1",
+      "requestId": "b5921bb56e51a7ff"
+    },
+    "details": {
+      "runner": {
+        "error": {
+          "message": "The back swipe changed nothing.",
+          "code": "BACK_SWIPE_NO_CHANGE",
+          "hint": "Press the visible back or close control by its ref from a fresh snapshot."
+        },
+        "ok": false
+      },
+      "runnerErrorCode": "BACK_SWIPE_NO_CHANGE",
+      "reason": "back_swipe_no_change",
+      "dispatched": "unknown",
+      "xcodebuild": {
+        "exitCode": 1,
+        "stdout": "",
+        "stderr": ""
+      }
+    }
+  }
+}

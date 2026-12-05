@@ -1,0 +1,18 @@
+[
+  "<HOME>/.aru-agentdevice/node_modules/.bin/agent-device",
+  "open",
+  "com.apple.Preferences",
+  "--timeout",
+  "180000",
+  "--session",
+  "aru-probe-3",
+  "--udid",
+  "<UDID>",
+  "--platform",
+  "ios",
+  "--json",
+  "--daemon-transport",
+  "socket",
+  "--state-dir",
+  "<HOME>/.aru-agentdevice-ios-device-probe/state"
+]

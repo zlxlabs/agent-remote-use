@@ -1,0 +1,28 @@
+{
+  "success": true,
+  "data": {
+    "claims": [
+      {
+        "deviceKey": "local:apple:ipados:<UDID>",
+        "classification": "live",
+        "device": {
+          "id": "<UDID>",
+          "appleOs": "ipados",
+          "kind": "device",
+          "target": "mobile",
+          "iosPhysicalDeviceBackend": "coredevice",
+          "name": "<DEVICE_NAME>",
+          "platform": "ios"
+        },
+        "owner": {
+          "session": "aru-probe-1",
+          "workspace": "<HOME>/.aru-agentdevice-ios-device-probe/work",
+          "stateDir": "<HOME>/.aru-agentdevice-ios-device-probe/state",
+          "pid": 54139,
+          "startTime": "Sat Dec  5 16:31:24 2026"
+        }
+      }
+    ],
+    "hiddenStaleClaims": 0
+  }
+}

@@ -1,0 +1,149 @@
+{
+  "success": true,
+  "data": {
+    "x": 160,
+    "y": 497,
+    "message": "Tapped @e12 (160, 497)",
+    "runnerMainThreadBusy": false,
+    "referenceWidth": 1133,
+    "referenceHeight": 744,
+    "targetKind": "ref",
+    "ref": "e12",
+    "refLabel": "通用",
+    "selectorChain": [
+      "id=\"com.apple.settings.general\"",
+      "role=\"cell\" label=\"通用\"",
+      "label=\"通用\""
+    ],
+    "settle": {
+      "settled": true,
+      "waitedMs": 2561,
+      "captures": 3,
+      "quietMs": 500,
+      "timeoutMs": 10000,
+      "diff": {
+        "summary": {
+          "additions": 15,
+          "removals": 15,
+          "unchanged": 24
+        },
+        "lines": [
+          {
+            "kind": "removed",
+            "text": "@e24 [navigation-bar] \"VPN与设备管理\""
+          },
+          {
+            "kind": "removed",
+            "text": "@e25 [button] \"VPN与设备管理\""
+          },
+          {
+            "kind": "removed",
+            "text": "@e26 [text] \"<APPLE_ID>\""
+          },
+          {
+            "kind": "removed",
+            "text": "@e27 [other] \"垂直滚动条, 1页\""
+          },
+          {
+            "kind": "removed",
+            "text": "@e28 [table] \"来自开发者“Apple Development: <APPLE_ID> (<CERT_ID>)”的App在此iPad上已受信任，在删除该开发者的全部App之前将继续信任。\""
+          },
+          {
+            "kind": "removed",
+            "text": "@e29 [other] \"来自开发者“Apple Development: <APPLE_ID> (<CERT_ID>)”的App在此iPad上已受信任，在删除该开发者的全部App之前将继续信任。\""
+          },
+          {
+            "kind": "removed",
+            "text": "@e30 [cell] \"删除App\""
+          },
+          {
+            "kind": "removed",
+            "text": "@e31 [text] \"删除App\""
+          },
+          {
+            "kind": "added",
+            "text": "@e24 [other] \"通用\"",
+            "ref": "e24"
+          },
+          {
+            "kind": "added",
+            "text": "@e25 [navigation-bar] \"通用\"",
+            "ref": "e25"
+          },
+          {
+            "kind": "added",
+            "text": "@e26 [collection] \"垂直滚动条, 3页\"",
+            "ref": "e26"
+          },
+          {
+            "kind": "added",
+            "text": "@e27 [cell] \"后台App刷新\"",
+            "ref": "e27"
+          },
+          {
+            "kind": "added",
+            "text": "@e28 [cell] \"键盘\"",
+            "ref": "e28"
+          },
+          {
+            "kind": "added",
+            "text": "@e29 [cell] \"日期与时间\"",
+            "ref": "e29"
+          },
+          {
+            "kind": "added",
+            "text": "@e30 [cell] \"语言与地区\"",
+            "ref": "e30"
+          },
+          {
+            "kind": "added",
+            "text": "@e31 [cell] \"字体\"",
+            "ref": "e31"
+          },
+          {
+            "kind": "added",
+            "text": "@e32 [cell] \"自动填充与密码\"",
+            "ref": "e32"
+          },
+          {
+            "kind": "added",
+            "text": "@e33 [cell] \"电视提供商\"",
+            "ref": "e33"
+          },
+          {
+            "kind": "added",
+            "text": "@e34 [cell] \"VPN与设备管理\"",
+            "ref": "e34"
+          },
+          {
+            "kind": "added",
+            "text": "@e35 [cell] \"法律与监管\"",
+            "ref": "e35"
+          },
+          {
+            "kind": "added",
+            "text": "@e36 [cell] \"传输或还原iPad\"",
+            "ref": "e36"
+          },
+          {
+            "kind": "added",
+            "text": "@e37 [cell] \"关机\"",
+            "ref": "e37"
+          },
+          {
+            "kind": "added",
+            "text": "@e38 [other] \"垂直滚动条, 3页\"",
+            "ref": "e38"
+          }
+        ],
+        "truncated": true
+      },
+      "refsGeneration": 551019
+    },
+    "resolution": {
+      "source": "ref",
+      "phase": "pre-action",
+      "kind": "exact"
+    }
+  }
+}

@@ -1,0 +1,8 @@
+{
+  "success": true,
+  "data": {
+    "predicate": "visible",
+    "pass": true,
+    "selector": "id=\"com.apple.settings.battery\""
+  }
+}

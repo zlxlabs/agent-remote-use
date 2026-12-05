@@ -1,0 +1,31 @@
+{
+  "success": false,
+  "error": {
+    "code": "TEXT_ENTRY_MISMATCH",
+    "message": "text entry read-back did not match the requested text",
+    "hint": "The app may have formatted, filtered, or consumed the entry. Inspect the field or resulting screen before retrying. If it needs correction, retry fill with the full text and --delay-ms 80.",
+    "diagnosticId": "mxa5n7t6-651da52f",
+    "logPath": "<HOME>/.aru-agentdevice-ios-device-probe/state/sessions/aru-probe-1/runner.log",
+    "diagnosticsRecord": {
+      "session": "aru-probe-1",
+      "requestId": "a7c2564d752de0dc"
+    },
+    "details": {
+      "runner": {
+        "ok": false,
+        "error": {
+          "hint": "The app may have formatted, filtered, or consumed the entry. Inspect the field or resulting screen before retrying. If it needs correction, retry fill with the full text and --delay-ms 80.",
+          "message": "text entry read-back did not match the requested text",
+          "code": "TEXT_ENTRY_MISMATCH"
+        }
+      },
+      "runnerErrorCode": "TEXT_ENTRY_MISMATCH",
+      "dispatched": "unknown",
+      "xcodebuild": {
+        "exitCode": 1,
+        "stdout": "",
+        "stderr": ""
+      }
+    }
+  }
+}

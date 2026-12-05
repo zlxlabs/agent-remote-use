@@ -1,0 +1,716 @@
+{
+  "success": true,
+  "data": {
+    "nodes": [
+      {
+        "depth": 0,
+        "index": 0,
+        "type": "Application",
+        "rect": {
+          "x": 0,
+          "height": 744,
+          "y": 0,
+          "width": 1133
+        },
+        "label": "设置",
+        "hittable": false,
+        "enabled": true,
+        "ref": "e1",
+        "kind": "application"
+      },
+      {
+        "parentIndex": 0,
+        "depth": 1,
+        "index": 1,
+        "type": "Other",
+        "rect": {
+          "x": 0,
+          "height": 744,
+          "y": 0,
+          "width": 1133
+        },
+        "label": "工具栏",
+        "hittable": true,
+        "enabled": true,
+        "ref": "e2",
+        "kind": "other"
+      },
+      {
+        "identifier": "com.apple.settings.sidebar.collectionView",
+        "parentIndex": 1,
+        "depth": 5,
+        "index": 2,
+        "rect": {
+          "x": 0,
+          "height": 744,
+          "y": 0,
+          "width": 320
+        },
+        "type": "CollectionView",
+        "label": "边栏",
+        "hittable": true,
+        "enabled": true,
+        "ref": "e3",
+        "kind": "collection"
+      },
+      {
+        "parentIndex": 2,
+        "depth": 6,
+        "index": 3,
+        "type": "Cell",
+        "rect": {
+          "x": 16,
+          "height": 82,
+          "y": 140,
+          "width": 288
+        },
+        "label": "<PERSON_NAME>、Apple账户、iCloud+等",
+        "hittable": true,
+        "enabled": true,
+        "identifier": "com.apple.settings.primaryAppleAccount",
+        "ref": "e4",
+        "kind": "cell"
+      },
+      {
+        "parentIndex": 2,
+        "depth": 6,
+        "index": 4,
+        "type": "Cell",
+        "rect": {
+          "x": 16,
+          "height": 52.5,
+          "y": 222,
+          "width": 288
+        },
+        "label": "家人共享",
+        "hittable": true,
+        "enabled": true,
+        "identifier": "com.apple.settings.family",
+        "ref": "e5",
+        "kind": "cell"
+      },
+      {
+        "parentIndex": 2,
+        "depth": 6,
+        "index": 5,
+        "type": "Cell",
+        "rect": {
+          "x": 16,
+          "height": 52.5,
+          "y": 284.5,
+          "width": 288
+        },
+        "label": "正在优化搜索和Siri",
+        "hittable": true,
+        "enabled": true,
+        "identifier": "com.apple.settings.spotlightIndexingProgress",
+        "ref": "e6",
+        "kind": "cell"
+      },
+      {
+        "identifier": "com.apple.settings.airplaneMode",
+        "parentIndex": 2,
+        "depth": 8,
+        "index": 6,
+        "rect": {
+          "x": 16,
+          "height": 52.5,
+          "y": 347,
+          "width": 288
+        },
+        "type": "Switch",
+        "label": "飞行模式",
+        "hittable": true,
+        "enabled": true,
+        "value": "0",
+        "checked": false,
+        "ref": "e7",
+        "kind": "switch"
+      },
+      {
+        "parentIndex": 2,
+        "depth": 6,
+        "index": 7,
+        "type": "Cell",
+        "rect": {
+          "x": 16,
+          "height": 52.5,
+          "y": 399.5,
+          "width": 288
+        },
+        "label": "Wi-Fi、<WIFI_SSID>",
+        "hittable": true,
+        "enabled": true,
+        "identifier": "com.apple.settings.wifi",
+        "ref": "e8",
+        "kind": "cell"
+      },
+      {
+        "parentIndex": 2,
+        "depth": 6,
+        "index": 8,
+        "type": "Cell",
+        "rect": {
+          "x": 16,
+          "height": 52.5,
+          "y": 452,
+          "width": 288
+        },
+        "label": "蓝牙、打开",
+        "hittable": true,
+        "enabled": true,
+        "identifier": "com.apple.settings.bluetooth",
+        "ref": "e9",
+        "kind": "cell"
+      },
+      {
+        "parentIndex": 2,
+        "depth": 6,
+        "index": 9,
+        "type": "Cell",
+        "rect": {
+          "x": 16,
+          "height": 52.5,
+          "y": 504.5,
+          "width": 288
+        },
+        "label": "电池",
+        "hittable": true,
+        "enabled": true,
+        "identifier": "com.apple.settings.battery",
+        "ref": "e10",
+        "kind": "cell"
+      },
+      {
+        "parentIndex": 2,
+        "depth": 6,
+        "index": 10,
+        "type": "Cell",
+        "rect": {
+          "x": 16,
+          "height": 52.5,
+          "y": 557,
+          "width": 288
+        },
+        "label": "VPN、未连接",
+        "hittable": true,
+        "enabled": true,
+        "identifier": "com.apple.settings.vpn",
+        "ref": "e11",
+        "kind": "cell"
+      },
+      {
+        "parentIndex": 2,
+        "depth": 6,
+        "index": 11,
+        "type": "Cell",
+        "rect": {
+          "x": 16,
+          "height": 52.5,
+          "y": 619.5,
+          "width": 288
+        },
+        "label": "通用",
+        "hittable": true,
+        "selected": true,
+        "enabled": true,
+        "identifier": "com.apple.settings.general",
+        "ref": "e12",
+        "kind": "cell"
+      },
+      {
+        "parentIndex": 2,
+        "depth": 6,
+        "index": 12,
+        "type": "Cell",
+        "rect": {
+          "x": 16,
+          "height": 52.5,
+          "y": 672,
+          "width": 288
+        },
+        "label": "无障碍",
+        "hittable": true,
+        "enabled": true,
+        "identifier": "com.apple.settings.accessibility",
+        "ref": "e13",
+        "kind": "cell"
+      },
+      {
+        "parentIndex": 2,
+        "depth": 6,
+        "index": 13,
+        "type": "Cell",
+        "rect": {
+          "x": 16,
+          "height": 19.5,
+          "y": 724.5,
+          "width": 288
+        },
+        "label": "多任务与手势",
+        "hittable": false,
+        "enabled": true,
+        "identifier": "com.apple.settings.multitaskingAndGestures",
+        "ref": "e14",
+        "kind": "cell"
+      },
+      {
+        "parentIndex": 2,
+        "depth": 6,
+        "index": 14,
+        "rect": {
+          "x": 287,
+          "height": 604,
+          "y": 140,
+          "width": 30
+        },
+        "type": "Other",
+        "label": "垂直滚动条, 3页",
+        "hittable": true,
+        "enabled": true,
+        "value": "0%",
+        "ref": "e15",
+        "kind": "other"
+      },
+      {
+        "identifier": "设置",
+        "parentIndex": 1,
+        "depth": 4,
+        "index": 15,
+        "rect": {
+          "x": 0,
+          "height": 108,
+          "y": 32,
+          "width": 320
+        },
+        "type": "NavigationBar",
+        "label": "搜索",
+        "hittable": false,
+        "enabled": true,
+        "interactionBlocked": "covered",
+        "coveredBy": {
+          "kind": "navigation-bar",
+          "label": "通用",
+          "rect": {
+            "x": 0,
+            "y": 32,
+            "width": 1133,
+            "height": 54
+          }
+        },
+        "presentationHints": [
+          "covered"
+        ],
+        "ref": "e16",
+        "kind": "navigation-bar"
+      },
+      {
+        "parentIndex": 15,
+        "depth": 5,
+        "index": 16,
+        "rect": {
+          "x": 16,
+          "height": 44,
+          "y": 86,
+          "width": 288
+        },
+        "type": "SearchField",
+        "placeholder": "搜索",
+        "label": "搜索",
+        "hittable": true,
+        "enabled": true,
+        "password": false,
+        "editable": true,
+        "ref": "e17",
+        "kind": "search"
+      },
+      {
+        "identifier": "magnifyingglass",
+        "parentIndex": 16,
+        "depth": 6,
+        "index": 17,
+        "rect": {
+          "x": 28,
+          "height": 20,
+          "y": 97.5,
+          "width": 20.5
+        },
+        "type": "Image",
+        "label": "搜索",
+        "hittable": true,
+        "enabled": true,
+        "ref": "e18",
+        "kind": "image"
+      },
+      {
+        "identifier": "Dictate",
+        "parentIndex": 16,
+        "depth": 6,
+        "index": 18,
+        "rect": {
+          "x": 270,
+          "height": 22.5,
+          "y": 97,
+          "width": 18
+        },
+        "type": "Button",
+        "label": "听写",
+        "hittable": true,
+        "enabled": true,
+        "ref": "e19",
+        "kind": "button"
+      },
+      {
+        "identifier": "Toolbar",
+        "parentIndex": 1,
+        "depth": 4,
+        "index": 19,
+        "rect": {
+          "x": 0,
+          "height": 744,
+          "y": 0,
+          "width": 320
+        },
+        "type": "Toolbar",
+        "label": "工具栏",
+        "hittable": true,
+        "enabled": true,
+        "ref": "e20",
+        "kind": "toolbar"
+      },
+      {
+        "parentIndex": 1,
+        "depth": 3,
+        "index": 20,
+        "type": "Other",
+        "rect": {
+          "x": 0,
+          "height": 744,
+          "y": 0,
+          "width": 1133
+        },
+        "label": "通用",
+        "hittable": true,
+        "enabled": true,
+        "ref": "e21",
+        "kind": "other"
+      },
+      {
+        "identifier": "通用",
+        "parentIndex": 20,
+        "depth": 4,
+        "index": 21,
+        "rect": {
+          "x": 0,
+          "height": 54,
+          "y": 32,
+          "width": 1133
+        },
+        "type": "NavigationBar",
+        "label": "通用",
+        "hittable": true,
+        "enabled": true,
+        "ref": "e22",
+        "kind": "navigation-bar"
+      },
+      {
+        "parentIndex": 20,
+        "depth": 5,
+        "index": 22,
+        "type": "CollectionView",
+        "rect": {
+          "x": 0,
+          "height": 744,
+          "y": 0,
+          "width": 1133
+        },
+        "label": "垂直滚动条, 3页",
+        "hittable": true,
+        "enabled": true,
+        "ref": "e23",
+        "kind": "collection"
+      },
+      {
+        "parentIndex": 22,
+        "depth": 6,
+        "index": 23,
+        "type": "Cell",
+        "rect": {
+          "x": 340,
+          "height": 24,
+          "y": 0,
+          "width": 773
+        },
+        "label": "后台App刷新",
+        "hittable": false,
+        "enabled": true,
+        "identifier": "com.apple.settings.general.backgroundAppRefresh",
+        "ref": "e24",
+        "kind": "cell"
+      },
+      {
+        "parentIndex": 22,
+        "depth": 6,
+        "index": 24,
+        "type": "Cell",
+        "rect": {
+          "x": 340,
+          "height": 52.5,
+          "y": 24,
+          "width": 773
+        },
+        "label": "键盘",
+        "hittable": true,
+        "enabled": true,
+        "identifier": "com.apple.settings.general.keyboard",
+        "ref": "e25",
+        "kind": "cell"
+      },
+      {
+        "parentIndex": 22,
+        "depth": 6,
+        "index": 25,
+        "type": "Cell",
+        "rect": {
+          "x": 340,
+          "height": 52.5,
+          "y": 76.5,
+          "width": 773
+        },
+        "label": "日期与时间",
+        "hittable": true,
+        "enabled": true,
+        "identifier": "com.apple.settings.general.dateAndTime",
+        "ref": "e26",
+        "kind": "cell"
+      },
+      {
+        "parentIndex": 22,
+        "depth": 6,
+        "index": 26,
+        "type": "Cell",
+        "rect": {
+          "x": 340,
+          "height": 52.5,
+          "y": 129,
+          "width": 773
+        },
+        "label": "语言与地区",
+        "hittable": true,
+        "enabled": true,
+        "identifier": "com.apple.settings.general.languageAndRegion",
+        "ref": "e27",
+        "kind": "cell"
+      },
+      {
+        "parentIndex": 22,
+        "depth": 6,
+        "index": 27,
+        "type": "Cell",
+        "rect": {
+          "x": 340,
+          "height": 52.5,
+          "y": 181.5,
+          "width": 773
+        },
+        "label": "字体",
+        "hittable": true,
+        "enabled": true,
+        "identifier": "com.apple.settings.general.fonts",
+        "ref": "e28",
+        "kind": "cell"
+      },
+      {
+        "parentIndex": 22,
+        "depth": 6,
+        "index": 28,
+        "type": "Cell",
+        "rect": {
+          "x": 340,
+          "height": 52.5,
+          "y": 234,
+          "width": 773
+        },
+        "label": "自动填充与密码",
+        "hittable": true,
+        "enabled": true,
+        "identifier": "com.apple.settings.general.autoFillAndPasswords",
+        "ref": "e29",
+        "kind": "cell"
+      },
+      {
+        "parentIndex": 22,
+        "depth": 6,
+        "index": 29,
+        "type": "Cell",
+        "rect": {
+          "x": 340,
+          "height": 52.5,
+          "y": 321.5,
+          "width": 773
+        },
+        "label": "电视提供商",
+        "hittable": true,
+        "enabled": true,
+        "identifier": "com.apple.settings.general.tvProvider",
+        "ref": "e30",
+        "kind": "cell"
+      },
+      {
+        "parentIndex": 22,
+        "depth": 6,
+        "index": 30,
+        "type": "Cell",
+        "rect": {
+          "x": 340,
+          "height": 52.5,
+          "y": 409,
+          "width": 773
+        },
+        "label": "VPN与设备管理",
+        "hittable": true,
+        "enabled": true,
+        "identifier": "com.apple.settings.general.vpnAndDeviceManagement",
+        "ref": "e31",
+        "kind": "cell"
+      },
+      {
+        "parentIndex": 22,
+        "depth": 6,
+        "index": 31,
+        "type": "Cell",
+        "rect": {
+          "x": 340,
+          "height": 52.5,
+          "y": 496.5,
+          "width": 773
+        },
+        "label": "法律与监管",
+        "hittable": true,
+        "enabled": true,
+        "identifier": "com.apple.settings.general.legalAndRegulatory",
+        "ref": "e32",
+        "kind": "cell"
+      },
+      {
+        "parentIndex": 22,
+        "depth": 6,
+        "index": 32,
+        "type": "Cell",
+        "rect": {
+          "x": 340,
+          "height": 52.5,
+          "y": 584,
+          "width": 773
+        },
+        "label": "传输或还原iPad",
+        "hittable": true,
+        "enabled": true,
+        "identifier": "com.apple.settings.general.transferOrResetDevice",
+        "ref": "e33",
+        "kind": "cell"
+      },
+      {
+        "parentIndex": 22,
+        "depth": 6,
+        "index": 33,
+        "type": "Cell",
+        "rect": {
+          "x": 340,
+          "height": 52.5,
+          "y": 671.5,
+          "width": 773
+        },
+        "label": "关机",
+        "hittable": true,
+        "enabled": true,
+        "identifier": "com.apple.settings.general.shutDown",
+        "ref": "e34",
+        "kind": "cell"
+      },
+      {
+        "parentIndex": 22,
+        "depth": 6,
+        "index": 34,
+        "rect": {
+          "x": 1100,
+          "height": 636.5,
+          "y": 86,
+          "width": 30
+        },
+        "type": "Other",
+        "label": "垂直滚动条, 3页",
+        "hittable": true,
+        "enabled": true,
+        "value": "98%",
+        "ref": "e35",
+        "kind": "other"
+      },
+      {
+        "identifier": "Toolbar",
+        "parentIndex": 20,
+        "depth": 4,
+        "index": 35,
+        "rect": {
+          "x": 0,
+          "height": 744,
+          "y": 0,
+          "width": 1133
+        },
+        "type": "Toolbar",
+        "label": "工具栏",
+        "hittable": true,
+        "enabled": true,
+        "ref": "e36",
+        "kind": "toolbar"
+      }
+    ],
+    "truncated": false,
+    "appName": "com.apple.Preferences",
+    "appBundleId": "com.apple.Preferences",
+    "visibility": {
+      "partial": false,
+      "visibleNodeCount": 36,
+      "totalNodeCount": 36,
+      "reasons": []
+    },
+    "keyboard": {
+      "kind": "absent",
+      "treeBound": true
+    },
+    "viewport": {
+      "width": 1133,
+      "height": 744
+    },
+    "presentedSurface": "unknown",
+    "snapshotQuality": {
+      "state": "healthy",
+      "backend": "tree",
+      "timing": {
+        "acquisitionMs": 446.8039274215698,
+        "presentationMs": 2.3920536041259766
+      }
+    },
+    "snapshotQualityNotes": [
+      {
+        "code": "regular-geometry-clipped",
+        "clippedNodeCount": 23,
+        "droppedNodeCount": 0
+      }
+    ],
+    "snapshotDiagnostics": {
+      "stats": {
+        "count": 13,
+        "p50Ms": 651,
+        "p95Ms": 16471,
+        "maxMs": 16471,
+        "slowThresholdMs": 1500,
+        "platform": "ios",
+        "backends": {
+          "apple-runner": 13
+        }
+      }
+    },
+    "refsGeneration": 551024
+  }
+}
