@@ -39,6 +39,9 @@ const (
 	ResourceAndroidEmu = "android-emu"
 	// ResourceAndroidPhone 是 USB 安卓真手机资源名；open 受 allowed_apps 约束。
 	ResourceAndroidPhone = "android-phone"
+	// ResourceIOSDevice 是 USB iPad/iPhone 真机资源名；open 受 allowed_apps 约束，
+	// 签名变量（ios_team_id/ios_bundle_id）由节点注入 producer env。
+	ResourceIOSDevice = "ios-device"
 )
 
 // agentdeviceNote 是各动作共有的 ARU 差异：会话、设备与状态目录由节点注入。
@@ -91,8 +94,56 @@ var Declaration = proto.AdapterDecl{
 	},
 }
 
+// DeclarationIOSDevice 是 ios-device（USB iPad/iPhone 真机）资源声明。
+// 动作表不含 type：真机录制 10/10b/10e 三次尝试均 TEXT_INPUT_NOT_FOCUSED
+// 且触发 runner 重启（契约红线 4），文本输入只走 fill。
+var DeclarationIOSDevice = proto.AdapterDecl{
+	Name: "agentdevice", Resource: ResourceIOSDevice,
+	Actions: []proto.ActionDecl{
+		{Name: "open", Capability: "ui", InputSchema: proto.ObjectSchema(map[string]any{
+			"bundle_id": map[string]any{"type": "string", "pattern": BundleIDPattern},
+		}, []string{"bundle_id"}, false),
+			Description: "在 USB 连接的 iPad/iPhone 上打开指定 app（bundle id，如 com.apple.Preferences）。ARU 差异：" + agentdeviceNote + " 包名必须在该 target 的 allowed_apps 白名单内；bundle id 不进审计明文；命令 stderr 的提示不算失败。"},
+		{Name: "snapshot", Capability: "ui", InputSchema: proto.ObjectSchema(map[string]any{}, nil, false),
+			Description: "读取真机当前界面的可访问性元素树，返回 @e<N> ref 供后续动作引用。ARU 差异：" + agentdeviceNote + " 无参数（节点固定带 -i）；iPad 分栏布局下侧栏与右栏都在树里；软键盘展开时节点数约为首页 3 倍以上。"},
+		{Name: "get", Capability: "ui", InputSchema: proto.ObjectSchema(map[string]any{
+			"ref": map[string]any{"type": "string", "pattern": RefPattern},
+		}, []string{"ref"}, false), AuditPlainFields: []string{"ref"},
+			Description: "读取元素的文本（固定 get text）。ARU 差异：" + agentdeviceNote + " ref 来自本租约最新 snapshot；过期 ref 的成功+warning 形状按失败返回。"},
+		{Name: "is", Capability: "ui", InputSchema: proto.ObjectSchema(map[string]any{
+			"selector": strType,
+		}, []string{"selector"}, false),
+			Description: "检查 selector 匹配的元素是否可见（固定 predicate visible）。ARU 差异：" + agentdeviceNote + " 只收 selector 表达式，不收裸 ref；优先用 id=\"<identifier>\"（label= 可能命中多个被拒）；selector 命令之后请重新 snapshot 再用 ref。"},
+		{Name: "press", Capability: "ui", InputSchema: proto.ObjectSchema(map[string]any{
+			"ref": map[string]any{"type": "string", "pattern": RefPattern},
+		}, []string{"ref"}, false), AuditPlainFields: []string{"ref"},
+			Description: "点按元素。ARU 差异：" + agentdeviceNote + " 固定带 --settle，上游等到界面稳定并返回 diff；ref 来自本租约最新 snapshot；系统设置内的「关机」「传输或还原 iPad」等危险项不会被节点拦截，点按由调用方自负。"},
+		{Name: "fill", Capability: "ui", InputSchema: proto.ObjectSchema(map[string]any{
+			"ref":  map[string]any{"type": "string", "pattern": RefPattern},
+			"text": strType,
+		}, []string{"ref", "text"}, false), AuditPlainFields: []string{"ref"},
+			Description: "向元素填写文本（替换现有值）。ARU 差异：" + agentdeviceNote + " ref 来自本租约最新 snapshot；中文文本在中文输入法下可能回读不一致而失败，优先英文/ASCII；text 不进审计明文。"},
+		{Name: "scroll", Capability: "ui", InputSchema: proto.ObjectSchema(map[string]any{
+			"direction": enum("down"),
+			"amount":    map[string]any{"type": "number", "exclusiveMinimum": 0, "maximum": 1},
+		}, []string{"direction", "amount"}, false), AuditPlainFields: []string{"direction", "amount"},
+			Description: "按视口比例滚动（amount 是 0 到 1 之间的比例，录制值 0.4）。ARU 差异：" + agentdeviceNote + " 方向目前只开放 down（唯一录制的方向）。"},
+		{Name: "back", Capability: "ui", InputSchema: proto.ObjectSchema(map[string]any{}, nil, false),
+			Description: "应用内返回（iOS 为左缘滑动，屏幕没变化时上游报失败）。ARU 差异：" + agentdeviceNote + " 无参数（节点固定带 --in-app）；iPad 分栏布局常无可返回层级，改用 ref 点可见的返回/关闭控件。"},
+		{Name: "home", Capability: "ui", InputSchema: proto.ObjectSchema(map[string]any{}, nil, false),
+			Description: "回到主屏幕。ARU 差异：" + agentdeviceNote + " 无参数。"},
+		{Name: "wait", Capability: "ui", InputSchema: proto.ObjectSchema(map[string]any{
+			"ms": map[string]any{"type": "integer", "minimum": 1, "maximum": 30000},
+		}, []string{"ms"}, false), AuditPlainFields: []string{"ms"},
+			Description: "等待指定毫秒（上限 30000，保证在调用超时内完成）。ARU 差异：" + agentdeviceNote},
+		{Name: "screenshot", Capability: "ui", InputSchema: proto.ObjectSchema(map[string]any{}, nil, false),
+			FileFields:  proto.FileFieldDecl{Output: []string{"path"}},
+			Description: "截取真机屏幕（走 Xcode 截图管线，首次调用会先构建/安装 runner）。ARU 差异：" + agentdeviceNote + " 落盘路径由节点按租约分配；结果里的 path 是 ARU 文件 ID，用 aru file get 取回。"},
+	},
+}
+
 // Declarations 是本适配器当前对外声明的资源闭集。网关 init 遍历本切片注册。
-var Declarations = []proto.AdapterDecl{Declaration, DeclarationAndroidEmu, DeclarationAndroidPhone}
+var Declarations = []proto.AdapterDecl{Declaration, DeclarationAndroidEmu, DeclarationAndroidPhone, DeclarationIOSDevice}
 
 // ForResource 返回指定资源名的声明。未知名仍返回 ios 声明改 resource，
 // 避免节点 Decl() 在配置已校验后落到空 Actions。

@@ -9,6 +9,10 @@ The project is in `0.x` early development; APIs and protocol versions may evolve
 
 ## [Unreleased]
 
+### Added
+
+- `ios-device` agentdevice resource for USB iPad/iPhone: target requires `udid`, non-empty `allowed_apps`, and a 10-character `ios_team_id` (optional `ios_bundle_id`), injected as `AGENT_DEVICE_IOS_TEAM_ID`/`AGENT_DEVICE_IOS_BUNDLE_ID` into the producer environment; action table excludes `type` (fails and restarts the runner on real devices) and adds `home`; untrusted-certificate, missing-provisioning-profile, and disabled-DevToolsSecurity failures map to `PERMISSION_MISSING` with the fix in the message. Contract recordings in `adapter/agentdevice/testdata/0.21.37-ios-device/` (Refs #218).
+
 ## [0.1.0] - 2026-12-03
 
 ### Added

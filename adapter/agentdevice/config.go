@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 
 	"github.com/zlxlabs/agent-remote-use/adapter/agentdevice/decl"
@@ -27,16 +28,23 @@ const (
 	platformAndroid = "android"
 )
 
+// iosTeamIDRe 是 Apple Team ID 形状：10 位大写字母数字（录制值 YLZ2C6U7CH）。
+var iosTeamIDRe = regexp.MustCompile(`^[A-Z0-9]{10}$`)
+
 // Target 是一份 daemon 下的一台设备：resource 是对外资源名，platform 决定
-// 用 udid 还是 serial。ios 必须有 udid、不得有 serial/allowed_apps；
-// android 必须有 serial、不得有 udid；android-phone 还必须有非空
-// allowed_apps（每项过包名正则，或唯一元素 "*" 表示全放开）。
+// 用 udid 还是 serial。ios 必须有 udid、不得有 serial；ios-sim 不得有
+// allowed_apps/签名变量，ios-device（USB 真机）必须有非空 allowed_apps 与
+// 10 位 ios_team_id、可选 ios_bundle_id。android 必须有 serial、不得有
+// udid/ios_*；android-phone 还必须有非空 allowed_apps（每项过包名正则，
+// 或唯一元素 "*" 表示全放开）。
 type Target struct {
 	Resource    string   `json:"resource"`
 	Platform    string   `json:"platform"`
 	Udid        string   `json:"udid,omitempty"`
 	Serial      string   `json:"serial,omitempty"`
 	AllowedApps []string `json:"allowed_apps,omitempty"`
+	IosTeamID   string   `json:"ios_team_id,omitempty"`
+	IosBundleID string   `json:"ios_bundle_id,omitempty"`
 }
 
 // Config 是 agentdevice.json 的形状。Bin/StateDir/ClaimsDir 均必填绝对路径：
@@ -144,7 +152,7 @@ func validateTarget(t Target, keys map[string]json.RawMessage) error {
 
 func platformForResource(resource string) string {
 	switch resource {
-	case decl.ResourceIOSSim:
+	case decl.ResourceIOSSim, decl.ResourceIOSDevice:
 		return platformIOS
 	case decl.ResourceAndroidEmu, decl.ResourceAndroidPhone:
 		return platformAndroid
@@ -157,11 +165,34 @@ func validateIOSTarget(t Target, keys map[string]json.RawMessage) error {
 	if _, ok := keys["serial"]; ok {
 		return proto.NewError(proto.BAD_REQUEST, ConfigFile+" ios target must not have serial")
 	}
-	if _, ok := keys["allowed_apps"]; ok {
-		return proto.NewError(proto.BAD_REQUEST, ConfigFile+" ios target must not have allowed_apps")
-	}
 	if t.Udid == "" {
 		return proto.NewError(proto.BAD_REQUEST, ConfigFile+" ios target udid is required")
+	}
+	if t.Resource != decl.ResourceIOSDevice {
+		// ios-sim：不放开 allowed_apps 与签名变量（锁定决策 2，fail fast）。
+		if _, ok := keys["allowed_apps"]; ok {
+			return proto.NewError(proto.BAD_REQUEST, ConfigFile+" ios target must not have allowed_apps")
+		}
+		if _, ok := keys["ios_team_id"]; ok {
+			return proto.NewError(proto.BAD_REQUEST, ConfigFile+" ios-sim target must not have ios_team_id")
+		}
+		if _, ok := keys["ios_bundle_id"]; ok {
+			return proto.NewError(proto.BAD_REQUEST, ConfigFile+" ios-sim target must not have ios_bundle_id")
+		}
+		return nil
+	}
+	// ios-device：allowed_apps 与签名三元组全部必填校验（锁定决策 2）。
+	if _, ok := keys["allowed_apps"]; !ok || len(t.AllowedApps) == 0 {
+		return proto.NewError(proto.BAD_REQUEST, ConfigFile+" ios-device target allowed_apps is required and must not be empty")
+	}
+	if err := validateAllowedApps(t); err != nil {
+		return err
+	}
+	if !iosTeamIDRe.MatchString(t.IosTeamID) {
+		return proto.NewError(proto.BAD_REQUEST, ConfigFile+" ios-device target ios_team_id is required and must be a 10-character uppercase alphanumeric Team ID")
+	}
+	if t.IosBundleID != "" && !bundleIDRe.MatchString(t.IosBundleID) {
+		return proto.NewError(proto.BAD_REQUEST, ConfigFile+" ios-device target ios_bundle_id must be a reverse-DNS bundle id like com.apple.Preferences")
 	}
 	return nil
 }

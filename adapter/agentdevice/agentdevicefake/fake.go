@@ -438,6 +438,7 @@ func normalizeStateToken(a string) string {
 		"<HOME>/.aru-agentdevice-probe/state",
 		"<HOME>/.aru-agentdevice-android-phone-probe/state",
 		"<HOME>/.aru-agentdevice-android-probe/state",
+		"<HOME>/.aru-agentdevice-ios-device-probe/state",
 		"<HOME>/.aru-agentdevice-pin-probe/emu/state",
 		"<HOME>/.aru-agentdevice-pin-probe/ios/state",
 	}
