@@ -4,11 +4,11 @@
     "code": "DEVICE_IN_USE",
     "message": "Device is already in use by session \"aru-probe-1\".",
     "hint": "The holding session may belong to another agent or user. Run agent-device devices and open another device with a device selector. To wait for the device to free up, run the same open with --wait <ms>. Only if that session is yours: reuse --session aru-probe-1, or run agent-device close --session aru-probe-1 first.",
-    "diagnosticId": "mxa3y9uh-fb4d99c1",
-    "logPath": "<HOME>/.aru-agentdevice-ios-device-probe/state/sessions/aru-probe-2/requests/0ceae8e7dda6c8e4.ndjson",
+    "diagnosticId": "mxa59o5r-18f1189f",
+    "logPath": "<HOME>/.aru-agentdevice-ios-device-probe/state/sessions/aru-probe-2/requests/0be9bdf5d0039cb8.ndjson",
     "diagnosticsRecord": {
       "session": "aru-probe-2",
-      "requestId": "0ceae8e7dda6c8e4"
+      "requestId": "0be9bdf5d0039cb8"
     },
     "retriable": true,
     "details": {

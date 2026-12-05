@@ -4,11 +4,11 @@
     "code": "SESSION_NOT_FOUND",
     "message": "No active session \"aru-probe-1\". Run agent-device open <app> --session aru-probe-1 first, or omit --session to run against a device selector.",
     "hint": "Run agent-device session list to see the sessions this daemon holds. A daemon that was replaced or restarted starts without its predecessor's sessions.",
-    "diagnosticId": "mxa3yj3t-8a55fa3d",
-    "logPath": "<HOME>/.aru-agentdevice-ios-device-probe/state/sessions/aru-probe-1/requests/2d8acb6be4b00f06.ndjson",
+    "diagnosticId": "mxa59s7o-ecf48e50",
+    "logPath": "<HOME>/.aru-agentdevice-ios-device-probe/state/sessions/aru-probe-1/requests/6422d810ff4940ed.ndjson",
     "diagnosticsRecord": {
       "session": "aru-probe-1",
-      "requestId": "2d8acb6be4b00f06"
+      "requestId": "6422d810ff4940ed"
     },
     "details": {
       "reason": "named_session_not_found",

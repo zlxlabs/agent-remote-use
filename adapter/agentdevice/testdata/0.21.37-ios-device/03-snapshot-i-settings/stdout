@@ -2,17 +2,57 @@
   "success": false,
   "error": {
     "code": "COMMAND_FAILED",
-    "message": "Developer mode is disabled for Apple development tools",
-    "hint": "Run `sudo DevToolsSecurity -enable`, then retry the iOS runner. UI test runners start suspended until Xcode/testmanagerd can attach.",
-    "diagnosticId": "mxa3xwuo-59b6b3a6",
-    "logPath": "<HOME>/.aru-agentdevice-ios-device-probe/state/sessions/aru-probe-1/requests/3483a7d56dda90f4.ndjson",
+    "message": "xcodebuild build-for-testing failed",
+    "hint": "Install/select a valid iOS provisioning profile, or set AGENT_DEVICE_IOS_PROVISIONING_PROFILE.",
+    "diagnosticId": "mxa58zcl-77a34598",
+    "logPath": "<HOME>/.aru-agentdevice-ios-device-probe/state/sessions/aru-probe-1/runner.log",
     "diagnosticsRecord": {
       "session": "aru-probe-1",
-      "requestId": "3483a7d56dda90f4"
+      "requestId": "58cadeb436ab0340"
     },
     "details": {
-      "reason": "devtools_security_developer_mode_disabled",
-      "devToolsSecurityStatus": "Developer mode is currently disabled.",
+      "reason": "signing_provisioning_profile_missing",
+      "error": "xcodebuild exited with code 65",
+      "details": {
+        "stdout": "Command line invocation:\n    /Applications/Xcode.app/Contents/Developer/usr/bin/xcodebuild build-for-testing -project <HOME>/.aru-agentdevice/node_modules/agent-device/dist/apple/runner/AgentDeviceRunner/AgentDeviceRunner.xcodeproj -scheme AgentDeviceRunner -parallel-testing-enabled NO -maximum-concurrent-test-device-destinations 1 -destination generic/platform=iOS -deriv...<truncated>",
+        "stderr": "2026-12-05 16:21:56.040 xcodebuild[48454:58544765] [MT] IDESchemeActionsInvocationRecord: Device <DVTiPhonePlaceholder: 0xc771e6580 (Any iOS Device | undefined_arch)> is missing operatingSystemVersion, operatingSystemVersionWithBuildNumber.\n** TEST BUILD FAILED **\n\n\nThe following build commands failed:\n\tBuilding project AgentDeviceRunner for testing with scheme AgentDeviceRunner\n(1 failure)",
+        "exitCode": 65,
+        "processExitError": true,
+        "cmd": "xcodebuild",
+        "args": [
+          "build-for-testing",
+          "-project",
+          "<HOME>/.aru-agentdevice/node_modules/agent-device/dist/apple/runner/AgentDeviceRunner/AgentDeviceRunner.xcodeproj",
+          "-scheme",
+          "AgentDeviceRunner",
+          "-parallel-testing-enabled",
+          "NO",
+          "-maximum-concurrent-test-device-destinations",
+          "1",
+          "-destination",
+          "generic/platform=iOS",
+          "-derivedDataPath",
+          "<HOME>/.agent-device/apple-runner/derived/ios-device/cache-a91fd0a6f663d476",
+          "SYMROOT=<HOME>/.agent-device/apple-runner/derived/ios-device/cache-a91fd0a6f663d476/Build/Products",
+          "OBJROOT=<HOME>/.agent-device/apple-runner/derived/ios-device/cache-a91fd0a6f663d476/Build/Intermediates.noindex",
+          "SHARED_PRECOMPS_DIR=<HOME>/.agent-device/apple-runner/derived/ios-device/cache-a91fd0a6f663d476/Build/Intermediates.noindex/PrecompiledHeaders",
+          "COMPILER_INDEX_STORE_ENABLE=NO",
+          "ENABLE_CODE_COVERAGE=NO",
+          "ONLY_ACTIVE_ARCH=YES",
+          "ENABLE_PREVIEWS=NO",
+          "ENABLE_DEBUG_DYLIB=NO",
+          "-IDEPackageSupportDisableManifestSandbox=1",
+          "-IDEPackageSupportDisablePluginExecutionSandbox=1",
+          "ENABLE_USER_SCRIPT_SANDBOXING=NO",
+          "OTHER_SWIFT_FLAGS=$(inherited) -disable-sandbox -D AGENT_DEVICE_RUNNER_ISOLATION_CANARY",
+          "AGENT_DEVICE_IOS_RUNNER_APP_BUNDLE_ID=com.zlxlabs.aru.agentdevice.runner",
+          "AGENT_DEVICE_IOS_RUNNER_TEST_BUNDLE_ID=com.zlxlabs.aru.agentdevice.runner.uitests",
+          "-allowProvisioningUpdates",
+          "CODE_SIGN_STYLE=Automatic",
+          "DEVELOPMENT_TEAM=YLZ2C6U7CH"
+        ]
+      },
+      "developerDiskImage": "available",
       "dispatched": "no"
     }
   }

@@ -4,7 +4,7 @@
     "session": "aru-probe-1",
     "sessionStateDir": "<HOME>/.aru-agentdevice-ios-device-probe/state/sessions/aru-probe-1",
     "runnerLogPath": "<HOME>/.aru-agentdevice-ios-device-probe/state/sessions/aru-probe-1/runner.log",
-    "requestLogPath": "<HOME>/.aru-agentdevice-ios-device-probe/state/sessions/aru-probe-1/requests/5624c6635b50ea9d.ndjson",
+    "requestLogPath": "<HOME>/.aru-agentdevice-ios-device-probe/state/sessions/aru-probe-1/requests/e72fb1e3b22f8a9c.ndjson",
     "eventLogPath": "<HOME>/.aru-agentdevice-ios-device-probe/state/sessions/aru-probe-1/events.ndjson",
     "appName": "com.apple.Preferences",
     "appBundleId": "com.apple.Preferences",
@@ -15,8 +15,8 @@
       "bootOccurred": false
     },
     "startup": {
-      "durationMs": 367,
-      "measuredAt": "2026-12-05T07:45:06.027Z",
+      "durationMs": 911,
+      "measuredAt": "2026-12-05T08:21:45.806Z",
       "method": "open-command-roundtrip",
       "appTarget": "com.apple.Preferences",
       "appBundleId": "com.apple.Preferences"

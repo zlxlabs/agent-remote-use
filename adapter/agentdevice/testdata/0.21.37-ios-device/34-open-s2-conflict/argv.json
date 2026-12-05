@@ -1,7 +1,7 @@
 [
   "<HOME>/.aru-agentdevice/node_modules/.bin/agent-device",
   "open",
-  "com.example.nonexistent",
+  "com.apple.Preferences",
   "--timeout",
   "180000",
   "--session",

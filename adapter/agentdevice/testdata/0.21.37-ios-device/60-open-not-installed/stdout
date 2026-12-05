@@ -4,15 +4,15 @@
     "code": "COMMAND_FAILED",
     "message": "Failed to launch iOS app: The application failed to launch. (com.apple.dt.CoreDeviceError error 10002 (0x2712))",
     "hint": "Ensure the iOS device is unlocked, trusted, and available in Xcode > Devices, then retry.",
-    "diagnosticId": "mxa3yet8-9315fbed",
-    "logPath": "<HOME>/.aru-agentdevice-ios-device-probe/state/sessions/aru-probe-1/requests/f1cb5c74c166f803.ndjson",
+    "diagnosticId": "mxa59r98-bdae7e18",
+    "logPath": "<HOME>/.aru-agentdevice-ios-device-probe/state/sessions/aru-probe-1/requests/d83cbefd54482b42.ndjson",
     "diagnosticsRecord": {
       "session": "aru-probe-1",
-      "requestId": "f1cb5c74c166f803"
+      "requestId": "d83cbefd54482b42"
     },
     "details": {
       "stdout": "",
-      "stderr": "ERROR: The application failed to launch. (com.apple.dt.CoreDeviceError error 10002 (0x2712))\n       NSLocalizedRecoverySuggestion = Provide a valid bundle identifier.\n       BundleIdentifier = com.example.nonexistent\n       NSLocalizedFailureReason = The requested application com.example.nonexistent is not installed.\n       ----------------------------------------\n           The operation couldn?t be completed. (OSStatus error -10814.) (NSOSStatusErrorDomain error -10814 (0xFFFFD5C2))\n           _LSFunction = runEvaluator\n           _LSFile = LSBindingEvaluator.mm\n           _LSLine = 1938",
+      "stderr": "ERROR: The application failed to launch. (com.apple.dt.CoreDeviceError error 10002 (0x2712))\n       NSLocalizedRecoverySuggestion = Provide a valid bundle identifier.\n       NSLocalizedFailureReason = The requested application com.example.nonexistent is not installed.\n       BundleIdentifier = com.example.nonexistent\n       ----------------------------------------\n           The operation couldn?t be completed. (OSStatus error -10814.) (NSOSStatusErrorDomain error -10814 (0xFFFFD5C2))\n           _LSFile = LSBindingEvaluator.mm\n           _LSLine = 1998\n           _LSFunction = runEvaluator",
       "exitCode": 1,
       "processExitError": true,
       "cmd": "xcrun",
