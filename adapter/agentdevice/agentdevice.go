@@ -286,7 +286,8 @@ func (a *Adapter) Invoke(tool string, params []byte) ([]byte, error) {
 //     （press 固定 --settle、is 固定 visible、get 固定 text、back 固定
 //     --in-app、snapshot 固定 -i；iOS open 不带 --timeout（录制 01 有而
 //     38/42/51/34 均无，按多数形状），安卓 open 固定 --timeout 180000，
-//     位置跟本资源主成功录制）；
+//     ios-device open 固定 --timeout 600000，位置各跟本资源主成功录制；
+//     ios-device 设备选择只在 open（invokeDeviceArgs），其余命令不带）；
 //   - screenshot 由节点生成本次调用专属的落盘路径（调用方不给路径）。
 func (a *Adapter) buildCall(tool string, params []byte) (*call, error) {
 	spec, ok := a.actionTable()[tool]
@@ -347,7 +348,7 @@ func (a *Adapter) buildCall(tool string, params []byte) (*call, error) {
 		return nil, err
 	}
 	argv = append(argv, "--session", session)
-	argv = append(argv, target.deviceArgs()...)
+	argv = append(argv, target.invokeDeviceArgs(tool)...)
 	argv = append(argv, "--json", "--daemon-transport", "socket", "--state-dir", a.cfg.StateDir)
 	// 模拟器 01-open-settings 把 --timeout 放在 --state-dir 之后（与真机
 	// 01 的位置不同，各跟本资源主成功录制）。
@@ -477,21 +478,23 @@ func mustNumber(v json.RawMessage) string {
 
 // childEnv 组装子进程环境：固定四个 agent-device 变量，继承节点进程的其余
 // 环境但清除继承的 AGENT_DEVICE_*（防止上一环节变量渗入调用）与 CI（固定 1，
-// 不随节点进程波动）。HOME/PATH/TMPDIR 按录制白名单继承。
+// 不随节点进程波动）；ios-device 追加签名变量（iosEnv，录制 env.json 为证），
+// 其它资源不注入。HOME/PATH/TMPDIR 按录制白名单继承。
 func (a *Adapter) childEnv() []string {
-	env := make([]string, 0, len(os.Environ())+4)
+	env := make([]string, 0, len(os.Environ())+6)
 	for _, kv := range os.Environ() {
 		if strings.HasPrefix(kv, "AGENT_DEVICE_") || strings.HasPrefix(kv, "CI=") {
 			continue
 		}
 		env = append(env, kv)
 	}
-	return append(env,
+	env = append(env,
 		"AGENT_DEVICE_NO_UPDATE_NOTIFIER=1",
 		"CI=1",
 		"AGENT_DEVICE_HOME="+a.cfg.StateDir,
 		"AGENT_DEVICE_CLAIMS_DIR="+a.cfg.ClaimsDir,
 	)
+	return append(env, iosEnv(a)...)
 }
 
 func (a *Adapter) run(bin string, argv []string) ([]byte, error) {
@@ -577,6 +580,10 @@ func mapFailureEnvelope(m map[string]json.RawMessage) error {
 	}
 	if json.Unmarshal(m["error"], &e) != nil || e.Code == "" {
 		return nil
+	}
+	// ios-device 签名/信任类失败（03a/71 等形状）先按专用映射，其余走通用规则。
+	if mapped := mapIOSDeviceFailure(m["error"]); mapped != nil {
+		return mapped
 	}
 	// COMMAND_FAILED + dispatched:"unknown"（录制 14/07b，带 dispatchedSteps）：
 	// 动作可能已派发到设备但结果未确认，调用方不能断言没执行——与被杀进程

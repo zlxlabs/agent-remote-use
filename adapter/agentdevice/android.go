@@ -25,6 +25,13 @@ func validateAndroidTarget(t Target, keys map[string]json.RawMessage) error {
 	if _, ok := keys["udid"]; ok {
 		return proto.NewError(proto.BAD_REQUEST, ConfigFile+" android target must not have udid")
 	}
+	// iOS 签名变量只属于 ios-device；android target 带上一律 BAD_REQUEST。
+	if _, ok := keys["ios_team_id"]; ok {
+		return proto.NewError(proto.BAD_REQUEST, ConfigFile+" android target must not have ios_team_id")
+	}
+	if _, ok := keys["ios_bundle_id"]; ok {
+		return proto.NewError(proto.BAD_REQUEST, ConfigFile+" android target must not have ios_bundle_id")
+	}
 	if t.Serial == "" {
 		return proto.NewError(proto.BAD_REQUEST, ConfigFile+" android target serial is required")
 	}
@@ -33,6 +40,14 @@ func validateAndroidTarget(t Target, keys map[string]json.RawMessage) error {
 			return proto.NewError(proto.BAD_REQUEST, ConfigFile+" android-phone target allowed_apps is required and must not be empty")
 		}
 	}
+	// 条目形状校验对所有 android target 生效（android-emu 带 allowed_apps 时
+	// 同样按反向 DNS/唯一 "*" 校验，既有期望不变）。
+	return validateAllowedApps(t)
+}
+
+// validateAllowedApps 校验 allowed_apps 语义（android-phone 与 ios-device
+// 同语义，锁定决策 2）：每项反向 DNS bundle id，或唯一元素 "*" 全放开。
+func validateAllowedApps(t Target) error {
 	if len(t.AllowedApps) == 1 && t.AllowedApps[0] == "*" {
 		return nil
 	}
@@ -48,6 +63,9 @@ func validateAndroidTarget(t Target, keys map[string]json.RawMessage) error {
 }
 
 func (a *Adapter) actionTable() map[string]actionSpec {
+	if a.resource == decl.ResourceIOSDevice {
+		return iosDeviceActions
+	}
 	if a.resource == decl.ResourceAndroidPhone {
 		return androidPhoneActions
 	}
@@ -73,6 +91,11 @@ var androidPhoneActions = func() map[string]actionSpec {
 }()
 
 func (t Target) deviceArgs() []string {
+	// ios-device 的 close 等非 open 命令不带设备参数（录制 35）；设备选择只在
+	// open（invokeDeviceArgs）与 device status（statusDeviceArgs）。
+	if t.Resource == decl.ResourceIOSDevice {
+		return nil
+	}
 	if t.Platform == platformAndroid {
 		return []string{"--serial", t.Serial, "--platform", "android"}
 	}
@@ -80,6 +103,10 @@ func (t Target) deviceArgs() []string {
 }
 
 func (t Target) statusDeviceArgs() []string {
+	// ios-device 的 device status 带 --udid/--platform（录制 32/37）。
+	if t.Resource == decl.ResourceIOSDevice {
+		return []string{"--udid", t.Udid, "--platform", platformIOS}
+	}
 	if t.Platform == platformAndroid {
 		return []string{"--serial", t.Serial}
 	}
@@ -112,6 +139,10 @@ func (a *Adapter) appendCommandArgs(tool string, argv []string, clean map[string
 		// 真机 01-open-settings 把 --timeout 放在包名之后、--session 之前。
 		if a.resource == decl.ResourceAndroidPhone {
 			argv = append(argv, "--timeout", androidOpenTimeout)
+		}
+		// ios-device 钉住主成功录制 01 的 600000（34/60/70 用 180000，不一致）。
+		if a.resource == decl.ResourceIOSDevice {
+			argv = append(argv, "--timeout", iosOpenTimeout)
 		}
 	case "snapshot":
 		argv = append(argv, "-i")

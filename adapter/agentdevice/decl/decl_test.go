@@ -65,7 +65,7 @@ func TestResourceNameIsIOSSim(t *testing.T) {
 	if KnownResource("agentdevice") {
 		t.Fatal("resource name agentdevice must not stay declared")
 	}
-	want := []string{"ios-sim", "android-emu", "android-phone"}
+	want := []string{"ios-sim", "android-emu", "android-phone", "ios-device"}
 	if len(Declarations) != len(want) {
 		t.Fatalf("Declarations len=%d want %d", len(Declarations), len(want))
 	}
