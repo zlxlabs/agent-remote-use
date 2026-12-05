@@ -1,0 +1,32 @@
+{
+  "success": true,
+  "data": {
+    "session": "aru-probe-1",
+    "sessionStateDir": "<HOME>/.aru-agentdevice-ios-device-probe/state/sessions/aru-probe-1",
+    "runnerLogPath": "<HOME>/.aru-agentdevice-ios-device-probe/state/sessions/aru-probe-1/runner.log",
+    "requestLogPath": "<HOME>/.aru-agentdevice-ios-device-probe/state/sessions/aru-probe-1/requests/5624c6635b50ea9d.ndjson",
+    "eventLogPath": "<HOME>/.aru-agentdevice-ios-device-probe/state/sessions/aru-probe-1/events.ndjson",
+    "appName": "com.apple.Preferences",
+    "appBundleId": "com.apple.Preferences",
+    "selection": {
+      "reason": "explicit-selector",
+      "source": "local",
+      "candidateCount": 1,
+      "bootOccurred": false
+    },
+    "startup": {
+      "durationMs": 367,
+      "measuredAt": "2026-12-05T07:45:06.027Z",
+      "method": "open-command-roundtrip",
+      "appTarget": "com.apple.Preferences",
+      "appBundleId": "com.apple.Preferences"
+    },
+    "platform": "ios",
+    "target": "mobile",
+    "device": "<DEVICE_NAME>",
+    "id": "<UDID>",
+    "device_udid": "<UDID>",
+    "ios_simulator_device_set": null,
+    "message": "Opened: com.apple.Preferences"
+  }
+}

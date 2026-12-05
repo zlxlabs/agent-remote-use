@@ -1,0 +1,19 @@
+{
+  "success": false,
+  "error": {
+    "code": "COMMAND_FAILED",
+    "message": "Developer mode is disabled for Apple development tools",
+    "hint": "Run `sudo DevToolsSecurity -enable`, then retry the iOS runner. UI test runners start suspended until Xcode/testmanagerd can attach.",
+    "diagnosticId": "mxa3xwuo-59b6b3a6",
+    "logPath": "<HOME>/.aru-agentdevice-ios-device-probe/state/sessions/aru-probe-1/requests/3483a7d56dda90f4.ndjson",
+    "diagnosticsRecord": {
+      "session": "aru-probe-1",
+      "requestId": "3483a7d56dda90f4"
+    },
+    "details": {
+      "reason": "devtools_security_developer_mode_disabled",
+      "devToolsSecurityStatus": "Developer mode is currently disabled.",
+      "dispatched": "no"
+    }
+  }
+}

@@ -1,0 +1,11 @@
+[
+  "<HOME>/.aru-agentdevice/node_modules/.bin/agent-device",
+  "close",
+  "--session",
+  "aru-probe-1",
+  "--json",
+  "--daemon-transport",
+  "socket",
+  "--state-dir",
+  "<HOME>/.aru-agentdevice-ios-device-probe/state"
+]
