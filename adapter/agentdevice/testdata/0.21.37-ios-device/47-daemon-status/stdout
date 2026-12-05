@@ -3,7 +3,7 @@
   "data": {
     "state": "running",
     "stateDir": "<HOME>/.aru-agentdevice-ios-device-probe/state",
-    "pid": 51772,
+    "pid": 54139,
     "ownership": "detached",
     "version": "0.21.37",
     "transport": "socket",

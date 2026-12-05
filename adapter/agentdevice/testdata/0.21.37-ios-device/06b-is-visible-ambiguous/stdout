@@ -1,0 +1,28 @@
+{
+  "success": false,
+  "error": {
+    "code": "AMBIGUOUS_MATCH",
+    "message": "Selector matched 4 elements: label=\"通用\"",
+    "hint": "Narrow the selector with role/id/longer text, or act on a printed candidate with a command that takes refs, such as press.",
+    "diagnosticId": "mxa5m4th-fa0107c8",
+    "logPath": "<HOME>/.aru-agentdevice-ios-device-probe/state/sessions/aru-probe-1/requests/0fad947f9aa654a9.ndjson",
+    "diagnosticsRecord": {
+      "session": "aru-probe-1",
+      "requestId": "0fad947f9aa654a9"
+    },
+    "details": {
+      "predicate": "visible",
+      "selector": "label=\"通用\"",
+      "matches": 4,
+      "candidates": [
+        "@e44 [cell] \"通用\" [selected]",
+        "@e45 [other] \"通用\"",
+        "@e46 [button] \"通用\" [selected]",
+        "@e47 [text] \"通用\""
+      ],
+      "command": "is",
+      "refsGeneration": 551013,
+      "dispatched": "no"
+    }
+  }
+}

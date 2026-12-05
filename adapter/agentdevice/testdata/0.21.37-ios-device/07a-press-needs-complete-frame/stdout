@@ -1,0 +1,26 @@
+{
+  "success": false,
+  "error": {
+    "code": "COMMAND_FAILED",
+    "message": "Ref @e12 needs a complete snapshot — the current frame only authorizes its emitted refs",
+    "hint": "Capture a fresh interactive snapshot (snapshot -i) or use a stable selector, then retry.",
+    "diagnosticId": "mxa5m5gq-002d59d7",
+    "logPath": "<HOME>/.aru-agentdevice-ios-device-probe/state/sessions/aru-probe-1/requests/b61f2df177d58d8e.ndjson",
+    "diagnosticsRecord": {
+      "session": "aru-probe-1",
+      "requestId": "b61f2df177d58d8e"
+    },
+    "details": {
+      "reason": "plain_ref_requires_complete_frame",
+      "ref": "@e12",
+      "currentGeneration": 551013,
+      "scope": [
+        "e44",
+        "e45",
+        "e46",
+        "e47"
+      ],
+      "dispatched": "no"
+    }
+  }
+}

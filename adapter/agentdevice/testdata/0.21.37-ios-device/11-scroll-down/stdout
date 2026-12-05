@@ -1,0 +1,17 @@
+{
+  "success": true,
+  "data": {
+    "direction": "down",
+    "amount": 0.4,
+    "x1": 567,
+    "y1": 521,
+    "x2": 567,
+    "y2": 223,
+    "referenceWidth": 1133,
+    "referenceHeight": 744,
+    "pixels": 298,
+    "durationMs": 400,
+    "movement": "unobserved",
+    "message": "Scrolled down by 0.4 of the viewport (298px)"
+  }
+}

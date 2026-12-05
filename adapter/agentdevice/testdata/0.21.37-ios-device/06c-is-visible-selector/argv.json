@@ -1,0 +1,13 @@
+[
+  "<HOME>/.aru-agentdevice/node_modules/.bin/agent-device",
+  "is",
+  "visible",
+  "id=\"com.apple.settings.battery\"",
+  "--session",
+  "aru-probe-1",
+  "--json",
+  "--daemon-transport",
+  "socket",
+  "--state-dir",
+  "<HOME>/.aru-agentdevice-ios-device-probe/state"
+]
