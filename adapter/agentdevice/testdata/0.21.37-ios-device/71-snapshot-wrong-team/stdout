@@ -4,18 +4,18 @@
     "code": "COMMAND_FAILED",
     "message": "xcodebuild build-for-testing failed",
     "hint": "Install/select a valid iOS provisioning profile, or set AGENT_DEVICE_IOS_PROVISIONING_PROFILE.",
-    "diagnosticId": "mxa59vvn-d1a55140",
+    "diagnosticId": "mxa5gi8e-63d0d36a",
     "logPath": "<HOME>/.aru-agentdevice-ios-device-probe/state/sessions/aru-probe-3/runner.log",
     "diagnosticsRecord": {
       "session": "aru-probe-3",
-      "requestId": "97e9fb703198ff73"
+      "requestId": "b8c6b2b6b7e89724"
     },
     "details": {
       "reason": "signing_provisioning_profile_missing",
       "error": "xcodebuild exited with code 65",
       "details": {
         "stdout": "Command line invocation:\n    /Applications/Xcode.app/Contents/Developer/usr/bin/xcodebuild build-for-testing -project <HOME>/.aru-agentdevice/node_modules/agent-device/dist/apple/runner/AgentDeviceRunner/AgentDeviceRunner.xcodeproj -scheme AgentDeviceRunner -parallel-testing-enabled NO -maximum-concurrent-test-device-destinations 1 -destination generic/platform=iOS -deriv...<truncated>",
-        "stderr": "2026-12-05 16:22:32.662 xcodebuild[49044:58546668] [MT] IDESchemeActionsInvocationRecord: Device <DVTiPhonePlaceholder: 0x84f21a580 (Any iOS Device | undefined_arch)> is missing operatingSystemVersion, operatingSystemVersionWithBuildNumber.\n** TEST BUILD FAILED **\n\n\nThe following build commands failed:\n\tBuilding project AgentDeviceRunner for testing with scheme AgentDeviceRunner\n(1 failure)",
+        "stderr": "2026-12-05 16:27:44.132 xcodebuild[52507:58558420] [MT] IDESchemeActionsInvocationRecord: Device <DVTiPhonePlaceholder: 0x7d1116440 (Any iOS Device | undefined_arch)> is missing operatingSystemVersion, operatingSystemVersionWithBuildNumber.\n** TEST BUILD FAILED **\n\n\nThe following build commands failed:\n\tBuilding project AgentDeviceRunner for testing with scheme AgentDeviceRunner\n(1 failure)",
         "exitCode": 65,
         "processExitError": true,
         "cmd": "xcodebuild",
