@@ -152,6 +152,10 @@ type leaseProc struct {
 	PID       int    `json:"pid"`
 	StartTime string `json:"start_time"`
 	BootID    string `json:"boot_id"`
+	// Mode/PGID 是 darwin 的显式观察记录：{"mode":"observe_only","pgid":N}。
+	// 空 Mode 仍走 Linux 强身份终止路径。
+	Mode string `json:"mode,omitempty"`
+	PGID int    `json:"pgid,omitempty"`
 }
 
 // terminateLeaseProcs 回收所有已发布的组；任何一条归属或终止失败都阻止删目录。
@@ -201,9 +205,15 @@ func (n *Node) terminateLeaseProcs(ctx context.Context, leaseID string) error {
 }
 
 func terminateLeaseProcRecord(ctx context.Context, path string, b []byte, legacy bool) error {
+	if err := rejectUnpublishedProcRecord(path, b); err != nil {
+		return err
+	}
 	var lp leaseProc
 	if err := json.Unmarshal(b, &lp); err != nil {
 		return fmt.Errorf("unreadable process record %s: %w", path, err)
+	}
+	if lp.Mode != "" {
+		return terminateObserveOnlyProc(ctx, path, lp)
 	}
 	if legacy && lp.PID <= 0 {
 		return nil // 历史格式允许无进程占位；新格式的未完成意图必须隔离。
