@@ -151,9 +151,9 @@ func TestReclaimObserveOnlyRejectsBadRecords(t *testing.T) {
 	}
 }
 
-// TestReclaimConsumesRealDarwinProducerBytes 是跨发布边界验收：真实
-// posixProcStarter（darwin 构建）或与其同一 Marshal 形状的生产者字节，交给
-// terminateLeaseProcRecord 解析。字段名错位会无法识别 observe_only。
+// TestReclaimConsumesRealDarwinProducerBytes 是跨发布边界验收：消费
+// execadapter.ObserveOnlyLeaseProcJSON 的真实编码字节，交给 terminateLeaseProcRecord
+// 解析。字段名错位会无法识别 observe_only。
 func TestReclaimConsumesRealDarwinProducerBytes(t *testing.T) {
 	raw := darwinObserveOnlyPayload(t)
 	var lp leaseProc
@@ -181,18 +181,12 @@ func TestReclaimConsumesRealDarwinProducerBytes(t *testing.T) {
 	}
 }
 
-// darwinObserveOnlyPayload 取 adapter/exec 唯一编码函数发出的字节。
-// darwin 上再与真实 starter.leaseProcJSON 对照，两份字节必须相同。
+// darwinObserveOnlyPayload 消费 execadapter.ObserveOnlyLeaseProcJSON 的真实编码字节。
 func darwinObserveOnlyPayload(t *testing.T) string {
 	t.Helper()
 	raw, err := execadapter.ObserveOnlyLeaseProcJSON(4242)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if starterRaw := realDarwinStarterPayload(t); starterRaw != "" && starterRaw != raw {
-		t.Fatalf("starter payload %q != ObserveOnlyLeaseProcJSON %q", starterRaw, raw)
-	}
 	return raw
 }
-
-func realDarwinStarterPayload(t *testing.T) string { return "" }
