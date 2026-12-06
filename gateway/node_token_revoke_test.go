@@ -92,7 +92,7 @@ func TestNodeTokenRevokeDisconnectsLiveSession(t *testing.T) {
 	waitStatus(t, h, h.admin, "mac1", proto.DeviceOnline)
 	closed := watchConnClose(t, n.conn)
 	agent := h.createAgent(t, "mac1:echo")
-	leaseRaw := h.do(t, agent, "POST", "/v1/leases", map[string]any{"holder": "t", "device": "mac1", "resource": "echo"}, http.StatusOK)
+	leaseRaw := acquireBody(t, h, agent, map[string]any{"holder": "t", "device": "mac1", "resource": "echo"}, http.StatusOK)
 	var acquired struct {
 		ID string `json:"lease"`
 	}
@@ -271,7 +271,7 @@ func TestNodeWSRegisterRejectsRevokedHelloDoesNotMutateOnlineDevice(t *testing.T
 	_ = dialFakeNode(t, h, "mac1", rotated.Token, map[string]string{"echo": "echo", "exec": "exec"})
 	waitStatus(t, h, h.admin, "mac1", proto.DeviceOnline)
 	agent := h.createAgent(t, "mac1:echo")
-	leaseRaw := h.do(t, agent, "POST", "/v1/leases", map[string]any{"holder": "t", "device": "mac1", "resource": "echo"}, http.StatusOK)
+	leaseRaw := acquireBody(t, h, agent, map[string]any{"holder": "t", "device": "mac1", "resource": "echo"}, http.StatusOK)
 	var acquired struct {
 		ID string `json:"lease"`
 	}

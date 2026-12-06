@@ -157,7 +157,7 @@ func TestCallIdentitySurvivesRestartAndDeclarationChange(t *testing.T) {
 	var lo struct {
 		LeaseID string `json:"lease"`
 	}
-	_ = json.Unmarshal(h.do(t, agent, "POST", "/v1/leases", map[string]any{"holder": "t", "device": "mac1", "resources": []string{"desktop:agent-desktop", "exec", "browser:ego:work"}}, http.StatusOK), &lo)
+	_ = json.Unmarshal(acquireBody(t, h, agent, map[string]any{"holder": "t", "device": "mac1", "resources": []string{"desktop:agent-desktop", "exec", "browser:ego:work"}}, http.StatusOK), &lo)
 	execParams := json.RawMessage(`{"argv":["tool","--flag"],"secrets":{"TOKEN":"sekret-exec-plain"}}`)
 	egoParams := json.RawMessage(`{"script":"print('sekret-ego-plain')"}`)
 	execRaw := h.do(t, agent, "POST", "/v1/calls", callBody("c_exec", lo.LeaseID, "exec", "exec", execParams), http.StatusOK)
@@ -328,7 +328,7 @@ func TestSecondLookupReplayRequiresLeaseHandle(t *testing.T) {
 	var acquired struct {
 		LeaseID string `json:"lease"`
 	}
-	if err := json.Unmarshal(h.do(t, agent, "POST", "/v1/leases", map[string]string{"holder": "t", "device": "mac1", "resource": "echo"}, http.StatusOK), &acquired); err != nil {
+	if err := json.Unmarshal(acquireBody(t, h, agent, map[string]any{"holder": "t", "device": "mac1", "resource": "echo"}, http.StatusOK), &acquired); err != nil {
 		t.Fatal(err)
 	}
 	tid, err := h.g.lookupToken(agent)

@@ -17,6 +17,9 @@ type queueResult struct {
 }
 
 type queueEntry struct {
+	// leaseID 是客户端前置生成的租约号（#494）：入队时即冻结，出队授予
+	// 直接用它落库；同号在队内唯一（acquire 入口拒绝重复）。
+	leaseID string
 	// devices 是入队时冻结的候选集合。device 留给只填单台的既有构造；
 	// 到达序就是 g.queue 下标，不另编号、不按设备复制。
 	devices  []string
@@ -26,11 +29,10 @@ type queueEntry struct {
 	ttl      time.Duration
 	deadline time.Time
 	ch       chan queueResult
-	// 持有凭证（#215）：排队授予的租约同样签发；secret 明文只在内存
-	// 与 acquire 响应中出现，不落日志。
+	// 持有凭证（#215/#494）：排队授予的租约同样落客户端哈希；secret
+	// 明文只在客户端，网关只见 holder_key_hash，不落日志。
 	holderLabel   string
 	holderKeyHash string
-	holderSecret  string
 }
 
 func (e *queueEntry) candidates() []string {
@@ -174,11 +176,7 @@ func (g *Gateway) tryGrantLocked(now time.Time, e *queueEntry) (*lease.Lease, er
 			}
 			continue
 		}
-		lid, err := proto.NewID("l_")
-		if err != nil {
-			return nil, err
-		}
-		l := lease.Acquire(now, lid, name, e.tokenID, e.wants, e.ttl)
+		l := lease.Acquire(now, e.leaseID, name, e.tokenID, e.wants, e.ttl)
 		l.HolderKeyHash = e.holderKeyHash
 		l.HolderLabel = e.holderLabel
 		if err := g.insertLease(l); err != nil {

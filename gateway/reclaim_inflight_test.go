@@ -209,7 +209,7 @@ func TestReclaimHandoffAllowsNextReleaseWhileGrantNotificationBlocks(t *testing.
 		t.Fatal(err)
 	}
 	secret := "successor-test-secret"
-	entry := &queueEntry{device: "mac1", tokenID: id.tokenID, wants: []string{"browser:webbridge:work"}, ttl: time.Minute,
+	entry := &queueEntry{leaseID: mustLeaseID(t), device: "mac1", tokenID: id.tokenID, wants: []string{"browser:webbridge:work"}, ttl: time.Minute,
 		ch: make(chan queueResult, 1), holderKeyHash: hashToken(secret)}
 	block := make(chan struct{})
 	blocking := &wsSession{device: "mac1", blockWrite: block, writeEntered: make(chan struct{}, 8)}

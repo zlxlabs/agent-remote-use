@@ -136,7 +136,7 @@ func fileFixture(t *testing.T) *fileHarness {
 	h.agent = h.createAgent(t, "mac1:echo")
 	h.node = h.addDevice(t, "mac1")
 	startFileNode(t, h.harness, "mac1", h.node)
-	leaseRaw := h.do(t, h.agent, "POST", "/v1/leases", map[string]string{"holder": "t", "device": "mac1", "resource": "echo"}, http.StatusOK)
+	leaseRaw := acquireBody(t, h.harness, h.agent, map[string]any{"holder": "t", "device": "mac1", "resource": "echo"}, http.StatusOK)
 	var lo struct {
 		LeaseID string `json:"lease"`
 	}
@@ -360,7 +360,7 @@ func TestFilePutMultiResourceRequiresResource(t *testing.T) {
 	h.do(t, h.agent, "POST", "/v1/leases/release", map[string]string{"lease_id": h.lease}, http.StatusOK)
 	waitResourceClean(t, h.harness, "mac1", "echo")
 	h.declareResources(t, "mac1", "browser:webbridge:work")
-	leaseRaw := h.do(t, h.agent, "POST", "/v1/leases", map[string]any{"holder": "t", "device": "mac1", "resources": []string{"echo", "browser:webbridge:work"}}, http.StatusOK)
+	leaseRaw := acquireBody(t, h.harness, h.agent, map[string]any{"holder": "t", "device": "mac1", "resources": []string{"echo", "browser:webbridge:work"}}, http.StatusOK)
 	var lo struct {
 		LeaseID string `json:"lease"`
 	}
@@ -412,7 +412,7 @@ func TestFileExpired(t *testing.T) {
 	agent := h.createAgent(t, "mac1:echo")
 	nodeTok := h.addDevice(t, "mac1")
 	startFileNode(t, h, "mac1", nodeTok)
-	leaseRaw := h.do(t, agent, "POST", "/v1/leases", map[string]string{"holder": "t", "device": "mac1", "resource": "echo"}, http.StatusOK)
+	leaseRaw := acquireBody(t, h, agent, map[string]any{"holder": "t", "device": "mac1", "resource": "echo"}, http.StatusOK)
 	var lo struct {
 		LeaseID string `json:"lease"`
 	}
@@ -484,7 +484,7 @@ func TestCheckFileRefsViaCall(t *testing.T) {
 	h.do(t, h.agent, "POST", "/v1/leases/release", map[string]string{"lease_id": h.lease}, http.StatusOK)
 	waitResourceClean(t, h.harness, "mac1", "echo")
 	u2 := h.user2Token(t)
-	lease2Raw := h.do(t, u2, "POST", "/v1/leases", map[string]string{"holder": "t", "device": "mac1", "resource": "echo"}, http.StatusOK)
+	lease2Raw := acquireBody(t, h.harness, u2, map[string]any{"holder": "t", "device": "mac1", "resource": "echo"}, http.StatusOK)
 	var l2 struct {
 		LeaseID string `json:"lease"`
 	}
@@ -548,7 +548,7 @@ func TestNodeFileGetRejectsCrossDevice(t *testing.T) {
 	token := h.createAgent(t, "mac1:echo", "mac2:echo")
 	node2 := h.addDevice(t, "mac2")
 	startFileNode(t, h.harness, "mac2", node2)
-	leaseRaw := h.do(t, token, "POST", "/v1/leases", map[string]any{"holder": "t", "device": "mac2", "resource": "echo"}, http.StatusOK)
+	leaseRaw := acquireBody(t, h.harness, token, map[string]any{"holder": "t", "device": "mac2", "resource": "echo"}, http.StatusOK)
 	var lo struct {
 		LeaseID string `json:"lease"`
 	}
@@ -631,7 +631,7 @@ func TestCleanupExpiredFiles(t *testing.T) {
 	agent := h.createAgent(t, "mac1:echo")
 	nodeTok := h.addDevice(t, "mac1")
 	startFileNode(t, h, "mac1", nodeTok)
-	leaseRaw := h.do(t, agent, "POST", "/v1/leases", map[string]string{"holder": "t", "device": "mac1", "resource": "echo"}, http.StatusOK)
+	leaseRaw := acquireBody(t, h, agent, map[string]any{"holder": "t", "device": "mac1", "resource": "echo"}, http.StatusOK)
 	var lo struct {
 		LeaseID string `json:"lease"`
 	}

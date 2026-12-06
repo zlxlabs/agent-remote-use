@@ -22,17 +22,17 @@ func TestQuarantinedMutexContinuation(t *testing.T) {
 	if _, err := h.g.db.Exec(`INSERT INTO resource_states(device, resource, state, updated_at) VALUES ('mac1', 'desktop:agent-desktop', 'quarantined', 0)`); err != nil {
 		t.Fatal(err)
 	}
-	raw := h.do(t, a, "POST", "/v1/leases", map[string]any{"holder": "t", "device": "mac1", "resources": []string{"browser:webbridge:work"}}, http.StatusServiceUnavailable)
+	raw := acquireBody(t, h, a, map[string]any{"holder": "t", "device": "mac1", "resources": []string{"browser:webbridge:work"}}, http.StatusServiceUnavailable)
 	if code := errCode(t, raw); code != proto.DEVICE_UNAVAILABLE {
 		t.Fatalf("desktop quarantined -> browser want DEVICE_UNAVAILABLE got %s (%s)", code, raw)
 	}
 	// 桌面本身也不可授。
-	raw = h.do(t, a, "POST", "/v1/leases", map[string]any{"holder": "t", "device": "mac1", "resources": []string{"desktop:agent-desktop"}}, http.StatusServiceUnavailable)
+	raw = acquireBody(t, h, a, map[string]any{"holder": "t", "device": "mac1", "resources": []string{"desktop:agent-desktop"}}, http.StatusServiceUnavailable)
 	if code := errCode(t, raw); code != proto.DEVICE_UNAVAILABLE {
 		t.Fatalf("quarantined resource want DEVICE_UNAVAILABLE got %s (%s)", code, raw)
 	}
 	// 桌面隔离时不授任何浏览器（设计：桌面不干净，旧进程可能还在操作整个会话）。
-	raw = h.do(t, a, "POST", "/v1/leases", map[string]any{"holder": "t", "device": "mac1", "resources": []string{"browser:webbridge:personal"}}, http.StatusServiceUnavailable)
+	raw = acquireBody(t, h, a, map[string]any{"holder": "t", "device": "mac1", "resources": []string{"browser:webbridge:personal"}}, http.StatusServiceUnavailable)
 	if code := errCode(t, raw); code != proto.DEVICE_UNAVAILABLE {
 		t.Fatalf("desktop quarantined -> sibling browser also blocked want DEVICE_UNAVAILABLE got %s (%s)", code, raw)
 	}
@@ -46,7 +46,7 @@ func TestQuarantinedMutexContinuation(t *testing.T) {
 	if _, err := h.g.db.Exec(`INSERT INTO resource_states(device, resource, state, updated_at) VALUES ('mac2', 'browser:webbridge:work', 'draining', 0)`); err != nil {
 		t.Fatal(err)
 	}
-	raw = h.do(t, c, "POST", "/v1/leases", map[string]any{"holder": "t", "device": "mac2", "resources": []string{"desktop:agent-desktop"}}, http.StatusConflict)
+	raw = acquireBody(t, h, c, map[string]any{"holder": "t", "device": "mac2", "resources": []string{"desktop:agent-desktop"}}, http.StatusConflict)
 	if code := errCode(t, raw); code != proto.BUSY {
 		t.Fatalf("browser draining -> desktop want BUSY (queueable) got %s (%s)", code, raw)
 	}
@@ -108,7 +108,7 @@ func TestOfflineRenewDeniedAndReleasePending(t *testing.T) {
 	b := h.createAgent(t, "mac1:echo")
 	// 设备重新在线后（节点未连回也无妨，租约互斥看网关侧占用）验证互斥延续。
 	setOnline(t, h, "mac1")
-	raw = h.do(t, b, "POST", "/v1/leases", map[string]any{"holder": "t", "device": "mac1", "resource": "echo"}, http.StatusConflict)
+	raw = acquireBody(t, h, b, map[string]any{"holder": "t", "device": "mac1", "resource": "echo"}, http.StatusConflict)
 	if code := errCode(t, raw); code != proto.BUSY {
 		t.Fatalf("pending-reclaim resource must stay occupied want BUSY got %s (%s)", code, raw)
 	}

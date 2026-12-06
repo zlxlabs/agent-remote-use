@@ -202,7 +202,7 @@ func insertUnreleasedCall(t *testing.T, g *Gateway, now time.Time) string {
 
 func acquireEcho(t *testing.T, h *harness, agent string) string {
 	t.Helper()
-	raw := h.do(t, agent, "POST", "/v1/leases", map[string]any{"holder": "t",
+	raw := acquireBody(t, h, agent, map[string]any{"holder": "t",
 		"device": "mac1", "resource": "echo", "ttl_seconds": 3600,
 	}, http.StatusOK)
 	var lo struct {

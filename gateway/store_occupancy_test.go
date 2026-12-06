@@ -237,9 +237,9 @@ func TestOccupancySurvivesGatewayCrash(t *testing.T) {
 			}
 			assertOccupancy(t, db, id, "echo", false, true)
 			assertOccupancyIndex(t, db, id, "echo")
-			queuedDone := startOccupancyRequest(t, h, b, "/v1/leases", map[string]any{
+			queuedDone := startOccupancyRequest(t, h, b, "/v1/leases", queuedBody(t, map[string]any{
 				"device": "mac1", "resource": "echo", "holder": "queued", "wait_seconds": 60,
-			})
+			}))
 			if _, err := io.WriteString(control, "pump\n"); err != nil {
 				t.Fatal(err)
 			}
@@ -314,7 +314,8 @@ func TestOccupancySurvivesGatewayCrash(t *testing.T) {
 			} else {
 				request["wait_seconds"] = 4
 			}
-			newID := leaseRawID(leaseIDFrom(t, acquireBody(t, h, b, request, http.StatusOK)))
+			// 复用 request 会撞已注入的 lease_id（#494），第二次申请用新 body。
+			newID := leaseRawID(leaseIDFrom(t, acquireBody(t, h, b, map[string]any{"device": "mac1", "resource": "echo", "holder": "t", "wait_seconds": 4}, http.StatusOK)))
 			assertOccupancy(t, db, id, "echo", false, false)
 			assertOccupancy(t, db, newID, "echo", true, true)
 		})
@@ -337,7 +338,7 @@ func TestOccupancySurvivesDrainingWriteFailure(t *testing.T) {
 		t.Fatalf("want original write failure, got %s", raw)
 	}
 	assertOccupancy(t, h.g.db, leaseRawID(handle), "echo", false, true)
-	if raw := acquireBody(t, h, a, request, http.StatusConflict); errCode(t, raw) != proto.BUSY {
+	if raw := acquireBody(t, h, a, map[string]any{"device": "mac1", "resource": "echo", "holder": "t"}, http.StatusConflict); errCode(t, raw) != proto.BUSY {
 		t.Fatalf("without draining row want BUSY: %s", raw)
 	}
 	if f := node.readFrame(t, "release push"); f.Type != proto.WSLeaseUpdate || f.Op != "release" {
@@ -516,8 +517,8 @@ func TestOccupancyMigrationReopensLegacyPendingRows(t *testing.T) {
 	}
 	node.send(t, proto.WSMessage{Type: proto.WSReclaimResult, Device: "mac1", LeaseID: id, Op: order.Reason,
 		Status: proto.ReclaimOK, ReclaimID: order.ReclaimID})
-	request["wait_seconds"] = 10
-	current := leaseIDFrom(t, acquireBody(t, h, agent, request, http.StatusOK))
+	// 复用 request 会撞已注入的 lease_id（#494），第二次申请用新 body。
+	current := leaseIDFrom(t, acquireBody(t, h, agent, map[string]any{"device": "mac1", "resource": "echo", "holder": "t", "wait_seconds": 10}, http.StatusOK))
 	assertPreviousLeaseEvidence(t, h, agent, current, "echo", id, "unknown", false)
 }
 

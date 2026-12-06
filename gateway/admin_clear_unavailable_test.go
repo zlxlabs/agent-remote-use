@@ -29,8 +29,8 @@ func TestAdminDeviceClearReportsOnlyDeletedUnavailableRows(t *testing.T) {
 		t.Fatal(err)
 	}
 	agent := h.createAgent(t, "mac1:echo")
-	request := map[string]string{"device": "mac1", "resource": "echo", "holder": "t"}
-	if raw := h.do(t, agent, "POST", "/v1/leases", request, http.StatusServiceUnavailable); errCode(t, raw) != proto.DEVICE_UNAVAILABLE {
+	request := map[string]any{"device": "mac1", "resource": "echo", "holder": "t"}
+	if raw := acquireBody(t, h, agent, request, http.StatusServiceUnavailable); errCode(t, raw) != proto.DEVICE_UNAVAILABLE {
 		t.Fatalf("legacy row did not block lease: %s", raw)
 	}
 	clear := map[string]string{"name": "mac1"}
@@ -61,7 +61,8 @@ func TestAdminDeviceClearReportsOnlyDeletedUnavailableRows(t *testing.T) {
 	}
 	assertResourceState(t, h, "mac1", quarantined, lease.StateQuarantined)
 	assertResourceState(t, h, "mac2", "echo", lease.StateToolUnavail)
-	leaseIDFrom(t, h.do(t, agent, "POST", "/v1/leases", request, http.StatusOK))
+	// 第二次申请用新 body（第一次已注入前置句柄字段，复用会撞 lease_id）。
+	leaseIDFrom(t, acquireBody(t, h, agent, map[string]any{"device": "mac1", "resource": "echo", "holder": "t"}, http.StatusOK))
 	raw = h.do(t, h.admin, "POST", endpoint, clear, http.StatusOK)
 	if err := json.Unmarshal(raw, &out); err != nil || len(out.Cleared) != 0 {
 		t.Fatalf("second clear reported removals: %s err=%v", raw, err)

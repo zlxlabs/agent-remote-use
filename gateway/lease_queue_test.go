@@ -17,7 +17,7 @@ func TestQueuedRequestRejectsDisabledDeviceInsteadOfWaiting(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	entry := &queueEntry{device: "mac1", tokenID: id.tokenID, wants: []string{"echo"}, ttl: time.Minute, ch: make(chan queueResult, 1)}
+	entry := &queueEntry{leaseID: mustLeaseID(t), device: "mac1", tokenID: id.tokenID, wants: []string{"echo"}, ttl: time.Minute, ch: make(chan queueResult, 1)}
 	h.g.mu.Lock()
 	h.g.enqueueLocked(entry)
 	h.g.mu.Unlock()
@@ -53,8 +53,9 @@ func TestImmediateAcquireCannotDelayEarlierConflictingRequest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	waitingID := mustLeaseID(t)
 	h.g.mu.Lock()
-	h.g.enqueueLocked(&queueEntry{device: "mac1", tokenID: id.tokenID, wants: []string{"echo", "exec"}, ttl: time.Minute, ch: make(chan queueResult, 1)})
+	h.g.enqueueLocked(&queueEntry{leaseID: waitingID, device: "mac1", tokenID: id.tokenID, wants: []string{"echo", "exec"}, ttl: time.Minute, ch: make(chan queueResult, 1)})
 	h.g.mu.Unlock()
 	body := acquireBody(t, h, newcomer, map[string]any{"device": "mac1", "resource": "exec"}, http.StatusConflict)
 	if got := errCode(t, body); got != proto.BUSY {

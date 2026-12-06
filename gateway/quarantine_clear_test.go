@@ -19,7 +19,7 @@ func TestAcquireExecRequiresDesktop(t *testing.T) {
 	setOnline(t, h, "mac1")
 	h.declareResources(t, "mac1", "exec", "desktop:agent-desktop")
 	a := h.createAgent(t, "mac1:exec", "mac1:desktop:agent-desktop")
-	execOnly := h.do(t, a, "POST", "/v1/leases", map[string]any{
+	execOnly := acquireBody(t, h, a, map[string]any{
 		"holder": "t", "device": "mac1", "resources": []string{"exec"},
 	}, http.StatusOK)
 	if got := errCode(t, execOnly); got != "" {
@@ -31,7 +31,7 @@ func TestAcquireExecRequiresDesktop(t *testing.T) {
 	seedReclaimID(t, h, "mac1", "rcl_exec", "exec")
 	h.g.applyReclaimResult(proto.WSMessage{Type: proto.WSReclaimResult, Device: "mac1", LeaseID: leaseRawID(leaseID),
 		ReclaimID: "rcl_exec", Op: proto.ReclaimRelease, Status: proto.ReclaimOK})
-	h.do(t, a, "POST", "/v1/leases", map[string]any{
+	acquireBody(t, h, a, map[string]any{
 		"holder": "t", "device": "mac1", "resources": []string{"exec", "desktop:agent-desktop"},
 	}, http.StatusOK)
 }

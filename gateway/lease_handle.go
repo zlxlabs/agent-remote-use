@@ -1,31 +1,19 @@
 package gateway
 
 import (
-	"crypto/rand"
 	"crypto/subtle"
-	"encoding/hex"
 	"strings"
 
 	"github.com/zlxlabs/agent-remote-use/lease"
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
 
-// 租约持有凭证（#215）：申请租约时网关签发 128 位随机 secret，只存哈希；
-// 客户端出示句柄 <lease_id>.<secret> 才能以持有者身份操作租约。租约号保持
-// 公开标识（status、BUSY、审计、admin 回收），secret 不进日志、审计、status、
-// BUSY、发给节点的帧。
+// 租约持有凭证（#215/#494）：secret 由客户端前置生成，网关只在
+// POST /v1/leases 收 holder_key_hash（secret 的 SHA-256 hex，proto.HashLeaseSecret）
+// 并落库；客户端出示句柄 <lease_id>.<secret> 才能以持有者身份操作租约。
+// 租约号保持公开标识（status、BUSY、审计、admin 回收），secret 不进日志、
+// 审计、status、BUSY、发给节点的帧。
 const errLeaseHandleMsg = "lease handle required"
-
-// newLeaseSecret 生成 128 位随机 secret（hex 编码）与其哈希（与令牌同一
-// 哈希方式）。明文只出现在 acquire 响应与 queueEntry 内存里。
-func newLeaseSecret() (secret, hash string, err error) {
-	var raw [16]byte
-	if _, err = rand.Read(raw[:]); err != nil {
-		return "", "", err
-	}
-	secret = hex.EncodeToString(raw[:])
-	return secret, hashToken(secret), nil
-}
 
 // parseLeaseHandle 拆出 lease_id 与 secret；不是句柄形状时返回
 // UNAUTHORIZED lease handle required（裸租约号与缺 secret 同样拒绝）。
@@ -39,9 +27,10 @@ func parseLeaseHandle(raw string) (id, secret string, err error) {
 
 // authorizeLeaseHandle 校验持有者出示的 secret：旧租约（holder_key_hash
 // 为 NULL）一律拒绝，不做兼容；令牌一致与 secret 哈希一致（常数时间比较）。
+// 哈希统一走 proto.HashLeaseSecret（与令牌哈希同一算法，#494）。
 func authorizeLeaseHandle(l *lease.Lease, id *identity, secret string) error {
 	if l.HolderKeyHash == "" || l.HolderTokenID != id.tokenID ||
-		subtle.ConstantTimeCompare([]byte(hashToken(secret)), []byte(l.HolderKeyHash)) != 1 {
+		subtle.ConstantTimeCompare([]byte(proto.HashLeaseSecret(secret)), []byte(l.HolderKeyHash)) != 1 {
 		return proto.NewError(proto.UNAUTHORIZED, errLeaseHandleMsg)
 	}
 	return nil

@@ -1,6 +1,9 @@
 package client
 
 import (
+	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -30,6 +33,51 @@ func parseDurationFlag(s string) (time.Duration, error) {
 	return d, nil
 }
 
+// writeHandleFileAtomic 把句柄原子落盘：同目录临时文件（0600）+ rename，
+// 发请求前调用（#494）；中途失败时清理临时文件并 fail fast，不发请求。
+func writeHandleFileAtomic(path, handle string) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".aru-lease-handle-*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	defer func() {
+		if tmpName != "" {
+			_ = os.Remove(tmpName)
+		}
+	}()
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if _, err := tmp.WriteString(handle); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		return err
+	}
+	tmpName = "" // 已移入目标位置，不再清理
+	return nil
+}
+
+// emitLeaseHandleHint 在请求已发出后的失败路径上向 stderr 输出一行句柄
+// 恢复指引（#494）：结果不明时调用方可直接凭前置句柄 GET/release，不会
+// 被自己 BUSY 自锁。Stderr 是可选字段（部分嵌入环境不设），为空时跳过。
+func emitLeaseHandleHint(env *Env, handle string) {
+	if env.Stderr == nil {
+		return
+	}
+	fmt.Fprintf(env.Stderr, "lease handle %s was generated before this request; the gateway may have created the lease - recover with: aru lease get --lease %s or aru lease release --lease %s\n", handle, handle, handle)
+}
+
 func init() {
 	Register(Op{
 		Name:    "lease.acquire",
@@ -45,6 +93,7 @@ func init() {
 			{Name: "resource", Flag: "resource", Schema: "string", Help: "extra resource names, comma-separated"},
 			{Name: "ttl", Flag: "ttl", Schema: "string", Help: "lease TTL duration, for example 30m"},
 			{Name: "wait", Flag: "wait", Schema: "string", Help: "queue wait duration, for example 60s"},
+			{Name: "handle-file", Flag: "handle-file", Schema: "string", Help: "write the lease handle to this file (0600) before sending the request"},
 		},
 		Run: func(env *Env, args map[string]string) error {
 			// 设备选择器：设备名、平台或标签三选一。
@@ -96,6 +145,20 @@ func init() {
 			if wait > 0 {
 				body["wait_seconds"] = int64(wait / time.Second)
 			}
+			// #494 客户端前置生成句柄：请求发出前句柄已在调用方手里；
+			// 请求体只带 lease_id 与 secret 哈希，网关不再生成、不返回 secret。
+			leaseID, secret, err := proto.NewLeaseHandle()
+			if err != nil {
+				return err
+			}
+			handle := leaseID + "." + secret
+			if path := args["handle-file"]; path != "" {
+				if err := writeHandleFileAtomic(path, handle); err != nil {
+					return err
+				}
+			}
+			body["lease_id"] = leaseID
+			body["holder_key_hash"] = proto.HashLeaseSecret(secret)
 			timeout := 60 * time.Second
 			if wait > 0 {
 				// 排队是长连接，不受默认 60 秒客户端超时影响（排队上限由
@@ -114,9 +177,19 @@ func init() {
 				requestErr = c.Do("POST", "/v1/leases", body, &out)
 			}
 			if requestErr != nil {
+				// 请求已发出：网关可能已建租约。句柄在本地（前置生成），
+				// 输出一行恢复指引，调用方可直接凭句柄 GET/release 认领（#494）。
+				emitLeaseHandleHint(env, handle)
 				return requestErr
 			}
-			return printJSON(env, out)
+			// 对外 JSON 形状向后一致：网关响应不再含 lease，客户端本地填入
+			// 前置句柄（#494）。
+			out["lease"] = handle
+			if err := printJSON(env, out); err != nil {
+				emitLeaseHandleHint(env, handle)
+				return err
+			}
+			return nil
 		},
 	})
 	Register(Op{

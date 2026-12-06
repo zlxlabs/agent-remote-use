@@ -150,15 +150,18 @@ func TestE2EReclaimResultJSONContainsResourceVerdicts(t *testing.T) {
 		t.Fatal("node did not connect")
 	}
 
-	var leaseOut struct {
-		LeaseID string `json:"lease"`
-	}
-	if err := json.Unmarshal(e2eJSON(t, "POST", gwURL+"/v1/leases", agent, map[string]any{
-		"device": "mac1", "holder": "aru-test", "resource": "echo",
-	}), &leaseOut); err != nil {
+	// #494 客户端前置生成句柄：请求体带 lease_id 与 holder_key_hash，
+	// 句柄来自本地生成值（网关响应不含 lease 字段）。
+	leaseID, secret, err := proto.NewLeaseHandle()
+	if err != nil {
 		t.Fatal(err)
 	}
-	e2eJSON(t, "POST", gwURL+"/v1/leases/release", agent, map[string]string{"lease_id": leaseOut.LeaseID})
+	e2eJSON(t, "POST", gwURL+"/v1/leases", agent, map[string]any{
+		"device": "mac1", "holder": "aru-test", "resource": "echo",
+		"lease_id": leaseID, "holder_key_hash": proto.HashLeaseSecret(secret),
+	})
+	leaseOut := leaseID + "." + secret
+	e2eJSON(t, "POST", gwURL+"/v1/leases/release", agent, map[string]string{"lease_id": leaseOut})
 
 	var raw []byte
 	select {

@@ -1,10 +1,11 @@
 package gateway
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 	"time"
 
@@ -26,7 +27,7 @@ func TestQueuedGrantRechecksResourceWhitelist(t *testing.T) {
 	g := h.g
 	now := g.clock.Now().UTC()
 	entry := &queueEntry{
-		devices: []string{"mac1"}, tokenID: id.tokenID, wants: []string{"echo", desktop},
+		leaseID: mustLeaseID(t), devices: []string{"mac1"}, tokenID: id.tokenID, wants: []string{"echo", desktop},
 		ttl: time.Minute, deadline: now.Add(time.Minute), ch: make(chan queueResult, 1),
 	}
 	g.mu.Lock()
@@ -75,8 +76,19 @@ func TestQueuedLeaseDeniedAfterPublicTokenRevoke(t *testing.T) {
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	waiterID, waiterSecret, err := proto.NewLeaseHandle()
+	if err != nil {
+		t.Fatal(err)
+	}
+	waiterBody, err := json.Marshal(map[string]any{
+		"device": "mac1", "resource": "echo", "holder": "waiting", "wait_seconds": 30,
+		"lease_id": waiterID, "holder_key_hash": proto.HashLeaseSecret(waiterSecret),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1/leases",
-		strings.NewReader(`{"device":"mac1","resource":"echo","holder":"waiting","wait_seconds":30}`))
+		bytes.NewReader(waiterBody))
 	req.Header.Set("Authorization", "Bearer "+waiting)
 	req.Header.Set("Content-Type", "application/json")
 	res := httptest.NewRecorder()

@@ -201,7 +201,8 @@ func TestLeaseAcquireHolderValidation(t *testing.T) {
 			if holder != nil {
 				body["holder"] = holder
 			}
-			raw := h.do(t, token, "POST", "/v1/leases", body, http.StatusBadRequest)
+			// #494：补齐合法前置句柄字段，焦点在 holder 校验而非凭证校验。
+			raw := h.do(t, token, "POST", "/v1/leases", queuedBody(t, body), http.StatusBadRequest)
 			if code := errCode(t, raw); code != proto.BAD_REQUEST || !strings.Contains(string(raw), "holder required") {
 				t.Fatalf("holder=%v want BAD_REQUEST holder required got (%s)", holder, raw)
 			}
@@ -297,6 +298,134 @@ func TestLeaseSecretNotLeaked(t *testing.T) {
 	if !strings.Contains(string(acquireRaw), secret) {
 		t.Fatalf("acquire response must carry the handle secret: %s", acquireRaw)
 	}
+}
+
+// acquire-credential-validation：POST /v1/leases 缺少或非法 lease_id/
+// holder_key_hash 返回 BAD_REQUEST；重复 lease_id（库中已存在或已在
+// 排队中）返回 CONFLICT（#494 fail fast）。改坏入口校验或冲突检查会红。
+func TestLeaseAcquireHandleCredentialValidation(t *testing.T) {
+	h := startGateway(t)
+	h.addDevice(t, "mac1")
+	h.declareResources(t, "mac1", "echo")
+	token := h.createAgent(t, "mac1:echo")
+	setOnline(t, h, "mac1")
+
+	goodID, goodSecret, err := proto.NewLeaseHandle()
+	if err != nil {
+		t.Fatal(err)
+	}
+	goodHash := proto.HashLeaseSecret(goodSecret)
+	for name, body := range map[string]map[string]any{
+		"missing lease_id":   {"holder": "t", "device": "mac1", "resource": "echo"},
+		"bad lease_id":       {"holder": "t", "device": "mac1", "resource": "echo", "lease_id": "lease-1", "holder_key_hash": goodHash},
+		"missing key hash":   {"holder": "t", "device": "mac1", "resource": "echo", "lease_id": goodID},
+		"bad key hash":       {"holder": "t", "device": "mac1", "resource": "echo", "lease_id": goodID, "holder_key_hash": "deadbeef"},
+		"uppercase key hash": {"holder": "t", "device": "mac1", "resource": "echo", "lease_id": goodID, "holder_key_hash": strings.ToUpper(goodHash)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			raw := h.do(t, token, "POST", "/v1/leases", body, http.StatusBadRequest)
+			if code := errCode(t, raw); code != proto.BAD_REQUEST {
+				t.Fatalf("want BAD_REQUEST got (%s)", raw)
+			}
+			if !strings.Contains(string(raw), "lease_id required") && !strings.Contains(string(raw), "holder_key_hash required") {
+				t.Fatalf("error must name the missing credential: %s", raw)
+			}
+		})
+	}
+
+	// 合法凭证正常授予；同 lease_id 在库中 → CONFLICT；在排队中 → CONFLICT。
+	handle, _ := acquireWithHolder(t, h, token, map[string]any{"device": "mac1", "resource": "echo"})
+	firstID := leaseRawID(handle)
+	other := h.createAgent(t, "mac1:echo")
+	_, dupSecret, err := proto.NewLeaseHandle()
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := map[string]any{"holder": "t", "device": "mac1", "resource": "echo",
+		"lease_id": firstID, "holder_key_hash": proto.HashLeaseSecret(dupSecret)}
+	raw := h.do(t, token, "POST", "/v1/leases", body, http.StatusConflict)
+	if code := errCode(t, raw); code != proto.CONFLICT || !strings.Contains(string(raw), firstID) {
+		t.Fatalf("existing lease_id want CONFLICT naming lease: %s (%s)", code, raw)
+	}
+
+	// 排队中：token 持有 echo，other 用 wait_seconds 排队；再用排队条目的
+	// lease_id 发请求 → CONFLICT already queued。
+	qDone := make(chan []byte, 1)
+	go func() {
+		qDone <- postAcquire(t, h.url, other, map[string]any{"holder": "t", "device": "mac1",
+			"resources": []string{"echo"}, "wait_seconds": 2})
+	}()
+	waitFor(t, "other enters queue", func() bool {
+		h.g.mu.Lock()
+		defer h.g.mu.Unlock()
+		return len(h.g.queue) == 1
+	})
+	h.g.mu.Lock()
+	queuedID := h.g.queue[0].leaseID
+	h.g.mu.Unlock()
+	if queuedID == "" {
+		t.Fatal("queue entry must carry the client-generated lease_id")
+	}
+	raw = h.do(t, other, "POST", "/v1/leases", map[string]any{"holder": "t", "device": "mac1",
+		"resource": "echo", "lease_id": queuedID, "holder_key_hash": proto.HashLeaseSecret("x")}, http.StatusConflict)
+	if code := errCode(t, raw); code != proto.CONFLICT || !strings.Contains(string(raw), "already queued") {
+		t.Fatalf("queued lease_id want CONFLICT already queued: %s (%s)", code, raw)
+	}
+	<-qDone // 排队超时自然返回，避免 goroutine 泄漏
+}
+
+// busy-same-token-hint：同令牌再次申请被自己租约阻塞时，BUSY 消息带同
+// 令牌恢复提示；不同令牌即使 holder 标签相同也不触发提示（#494：只看
+// HolderTokenID，不看展示标签）。改坏判定依据（如改用 HolderLabel）会红。
+func TestLeaseBusySameTokenHint(t *testing.T) {
+	h := startGateway(t)
+	h.addDevice(t, "mac1")
+	h.declareResources(t, "mac1", "echo")
+	owner := h.createAgent(t, "mac1:echo")
+	other := h.createAgent(t, "mac1:echo")
+	setOnline(t, h, "mac1")
+
+	handle, _ := acquireWithHolder(t, h, owner, map[string]any{"device": "mac1", "resource": "echo"})
+	_ = handle
+
+	// 同令牌、同标签：BUSY 带同令牌恢复提示。
+	raw := acquireBody(t, h, owner, map[string]any{"device": "mac1", "resource": "echo"}, http.StatusConflict)
+	if code := errCode(t, raw); code != proto.BUSY || !strings.Contains(string(raw), "your own agent token") {
+		t.Fatalf("same-token BUSY must carry recovery hint: %s (%s)", code, raw)
+	}
+	// 不同令牌、相同标签：BUSY 无提示。
+	raw = acquireBody(t, h, other, map[string]any{"device": "mac1", "resource": "echo", "holder": "t"}, http.StatusConflict)
+	if code := errCode(t, raw); code != proto.BUSY || strings.Contains(string(raw), "your own agent token") {
+		t.Fatalf("different token with same label must not carry hint: %s (%s)", code, raw)
+	}
+}
+
+// acquire-response-no-secret（跨发布边界）：网关实际响应体不含明文 secret，
+// 不含 lease 字段；调用方凭前置句柄 GET 成功。改坏响应投影会红。
+func TestLeaseAcquireResponseCarriesNoSecret(t *testing.T) {
+	h := startGateway(t)
+	h.addDevice(t, "mac1")
+	h.declareResources(t, "mac1", "echo")
+	setOnline(t, h, "mac1")
+	token := h.createAgent(t, "mac1:echo")
+
+	id, secret, err := proto.NewLeaseHandle()
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw := h.do(t, token, "POST", "/v1/leases", map[string]any{
+		"holder": "t", "device": "mac1", "resource": "echo",
+		"lease_id": id, "holder_key_hash": proto.HashLeaseSecret(secret),
+	}, http.StatusOK)
+	if bytes.Contains(raw, []byte(secret)) {
+		t.Fatalf("gateway response must not carry the plain secret: %s", raw)
+	}
+	if bytes.Contains(raw, []byte(`"lease"`)) {
+		t.Fatalf("gateway response must not carry a lease handle field: %s", raw)
+	}
+	handle := id + "." + secret
+	h.do(t, token, "GET", "/v1/leases/"+handle, nil, http.StatusOK)
+	h.do(t, token, "POST", "/v1/leases/release", map[string]string{"lease_id": handle}, http.StatusOK)
 }
 
 // legacy-lease-rejected：直接写库构造 holder_key_hash 为 NULL 的旧租约，

@@ -195,7 +195,7 @@ func fakeEchoFixture(t *testing.T, inv *fakeUpstream) (*harness, string, string,
 	agent := h.createAgent(t, "mac1:echo")
 	nodeTok := h.addDevice(t, "mac1")
 	startNodeInvoker(t, h, "mac1", nodeTok, inv)
-	leaseRaw := h.do(t, agent, "POST", "/v1/leases", map[string]string{"holder": "t", "device": "mac1", "resource": "echo"}, http.StatusOK)
+	leaseRaw := acquireBody(t, h, agent, map[string]any{"holder": "t", "device": "mac1", "resource": "echo"}, http.StatusOK)
 	var lo struct {
 		LeaseID string `json:"lease"`
 	}

@@ -25,7 +25,7 @@ func TestResourceRecoveryGrantsQueuedHolderBeforeImmediateAcquire(t *testing.T) 
 			}
 			// The waiter arrived while the original holder still had the resource.
 			// Quarantine itself rejects new, rather than already queued, requests.
-			entry := &queueEntry{device: "mac1", tokenID: id.tokenID, wants: []string{"echo"}, ttl: time.Minute, ch: make(chan queueResult, 1)}
+			entry := &queueEntry{leaseID: mustLeaseID(t), device: "mac1", tokenID: id.tokenID, wants: []string{"echo"}, ttl: time.Minute, ch: make(chan queueResult, 1)}
 			h.g.mu.Lock()
 			h.g.enqueueLocked(entry)
 			h.g.mu.Unlock()

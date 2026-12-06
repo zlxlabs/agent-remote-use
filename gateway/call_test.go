@@ -85,7 +85,7 @@ func TestCallIDReplayAndConflict(t *testing.T) {
 		t.Fatal("node did not connect")
 	}
 
-	raw := h.do(t, agent, "POST", "/v1/leases", map[string]string{"holder": "t", "device": "mac1", "resource": "echo"}, http.StatusOK)
+	raw := acquireBody(t, h, agent, map[string]any{"holder": "t", "device": "mac1", "resource": "echo"}, http.StatusOK)
 	var leaseOut struct {
 		LeaseID string `json:"lease"`
 	}
@@ -190,8 +190,8 @@ func TestCallIDIsolatedAcrossTokens(t *testing.T) {
 	var o1, o2 struct {
 		ID string `json:"lease"`
 	}
-	_ = json.Unmarshal(h.do(t, a1, "POST", "/v1/leases", map[string]string{"holder": "t", "device": "mac1", "resource": "echo"}, 200), &o1)
-	_ = json.Unmarshal(h.do(t, a2, "POST", "/v1/leases", map[string]string{"holder": "t", "device": "mac1", "resource": "echo2"}, 200), &o2)
+	_ = json.Unmarshal(acquireBody(t, h, a1, map[string]any{"holder": "t", "device": "mac1", "resource": "echo"}, 200), &o1)
+	_ = json.Unmarshal(acquireBody(t, h, a2, map[string]any{"holder": "t", "device": "mac1", "resource": "echo2"}, 200), &o2)
 	id1, _ := h.g.lookupToken(a1)
 	id2, _ := h.g.lookupToken(a2)
 	p1, p2 := json.RawMessage(`{"message":"alpha"}`), json.RawMessage(`{"message":"beta"}`)
@@ -325,7 +325,7 @@ func TestCallCancelTerminatesRunningCall(t *testing.T) {
 	var l struct {
 		LeaseID string `json:"lease"`
 	}
-	_ = json.Unmarshal(h.do(t, agent, "POST", "/v1/leases", map[string]any{"holder": "t", "device": "mac1", "resources": []string{"desktop:agent-desktop", "exec"}}, 200), &l)
+	_ = json.Unmarshal(acquireBody(t, h, agent, map[string]any{"holder": "t", "device": "mac1", "resources": []string{"desktop:agent-desktop", "exec"}}, 200), &l)
 
 	type callResp struct {
 		CallID string `json:"call_id"`

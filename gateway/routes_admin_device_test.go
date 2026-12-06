@@ -21,7 +21,7 @@ func TestDeviceDisableBlocksNewUseAndPreservesLease(t *testing.T) {
 	defer stopNode()
 	waitStatus(t, h, h.admin, "mac1", proto.DeviceOnline)
 	agent := h.createAgent(t, "mac1:echo")
-	leaseRaw := h.do(t, agent, "POST", "/v1/leases", map[string]any{"holder": "t", "device": "mac1", "resource": "echo"}, http.StatusOK)
+	leaseRaw := acquireBody(t, h, agent, map[string]any{"holder": "t", "device": "mac1", "resource": "echo"}, http.StatusOK)
 	var acquired struct {
 		ID string `json:"lease"`
 	}
@@ -57,7 +57,7 @@ func TestDeviceDisableBlocksNewUseAndPreservesLease(t *testing.T) {
 	if completed.Status != proto.CallSucceeded {
 		t.Fatalf("in-flight call status=%q want %q", completed.Status, proto.CallSucceeded)
 	}
-	if got := errCode(t, h.do(t, agent, "POST", "/v1/leases", map[string]any{"holder": "t", "device": "mac1", "resource": "echo"}, http.StatusServiceUnavailable)); got != proto.DEVICE_UNAVAILABLE {
+	if got := errCode(t, acquireBody(t, h, agent, map[string]any{"holder": "t", "device": "mac1", "resource": "echo"}, http.StatusServiceUnavailable)); got != proto.DEVICE_UNAVAILABLE {
 		t.Fatalf("new lease error=%s want %s", got, proto.DEVICE_UNAVAILABLE)
 	}
 	if got := errCode(t, h.do(t, agent, "POST", "/v1/calls", map[string]any{

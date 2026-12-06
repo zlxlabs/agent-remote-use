@@ -84,7 +84,8 @@ func TestEvidenceExportUsesPersistedLeaseEndReason(t *testing.T) {
 				t.Fatalf("stored end_reason=%q err=%v, want %q", stored, err, reason)
 			}
 			clock.Add(time.Second)
-			current := leaseIDFrom(t, acquireBody(t, h, agent, request, http.StatusOK))
+			// 第二次申请用新 body（第一次已注入前置句柄字段，复用会撞 lease_id）。
+			current := leaseIDFrom(t, acquireBody(t, h, agent, map[string]any{"device": "mac1", "resource": "echo", "ttl_seconds": 1}, http.StatusOK))
 			assertPreviousLeaseEvidence(t, h, agent, current, "echo", id, reason, reason == "release")
 		})
 	}

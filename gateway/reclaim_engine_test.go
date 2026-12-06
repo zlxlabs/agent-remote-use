@@ -346,7 +346,7 @@ func TestRevokeForcesReclaim(t *testing.T) {
 		return false
 	})
 	// 桌面隔离延续互斥：浏览器申请立即 DEVICE_UNAVAILABLE（反例 26）。
-	raw = h.do(t, a, "POST", "/v1/leases", map[string]any{"holder": "t", "device": "mac1", "resource": "browser:webbridge:work"}, http.StatusServiceUnavailable)
+	raw = acquireBody(t, h, a, map[string]any{"holder": "t", "device": "mac1", "resource": "browser:webbridge:work"}, http.StatusServiceUnavailable)
 	if code := errCode(t, raw); code != proto.DEVICE_UNAVAILABLE {
 		t.Fatalf("desktop quarantined -> browser want DEVICE_UNAVAILABLE got %s (%s)", code, raw)
 	}

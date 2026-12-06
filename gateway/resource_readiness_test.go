@@ -83,7 +83,7 @@ func TestHelloReadinessIsStoredBeforeOnlineAndSurvivesBootReset(t *testing.T) {
 	if state != lease.StateToolUnavail || reason != "current boot start failure" {
 		t.Fatalf("hello readiness state=%q reason=%q; want tool_unavailable with current hello reason", state, reason)
 	}
-	acquire := h.do(t, agent, "POST", "/v1/leases", map[string]any{
+	acquire := acquireBody(t, h, agent, map[string]any{
 		"holder": "t", "device": "mac1", "resource": "echo",
 	}, http.StatusServiceUnavailable)
 	if got := errCode(t, acquire); got != proto.DEVICE_UNAVAILABLE {
@@ -119,7 +119,7 @@ func TestCleanProvenHealthFailWritesToolUnavailable(t *testing.T) {
 		t.Fatalf("desktop state=%q want available", desk)
 	}
 	acquireBody(t, h, a, map[string]any{"device": "mac1", "resource": "desktop:agent-desktop"}, http.StatusOK)
-	raw := h.do(t, a, "POST", "/v1/leases", map[string]any{"holder": "t", "device": "mac1", "resource": "desktop:cua"}, http.StatusServiceUnavailable)
+	raw := acquireBody(t, h, a, map[string]any{"holder": "t", "device": "mac1", "resource": "desktop:cua"}, http.StatusServiceUnavailable)
 	if got := errCode(t, raw); got != proto.DEVICE_UNAVAILABLE {
 		t.Fatalf("cua acquire error=%s want %s body=%s", got, proto.DEVICE_UNAVAILABLE, raw)
 	}
@@ -181,7 +181,7 @@ func TestReadyFrameRestoresToolUnavailable(t *testing.T) {
 	}}); err != nil {
 		t.Fatal(err)
 	}
-	raw := h.do(t, a, "POST", "/v1/leases", map[string]any{"holder": "t", "device": "mac1", "resource": "echo"}, http.StatusServiceUnavailable)
+	raw := acquireBody(t, h, a, map[string]any{"holder": "t", "device": "mac1", "resource": "echo"}, http.StatusServiceUnavailable)
 	if got := errCode(t, raw); got != proto.DEVICE_UNAVAILABLE {
 		t.Fatalf("blocked acquire error=%s want %s", got, proto.DEVICE_UNAVAILABLE)
 	}
@@ -528,7 +528,7 @@ func TestDesktopToolUnavailableRecoversOnReadyFrame(t *testing.T) {
 	if state != lease.StateToolUnavail {
 		t.Fatalf("desktop state=%q want %s", state, lease.StateToolUnavail)
 	}
-	raw := h.do(t, a, "POST", "/v1/leases", map[string]any{"holder": "t", "device": "mac1", "resource": "desktop:agent-desktop"}, http.StatusServiceUnavailable)
+	raw := acquireBody(t, h, a, map[string]any{"holder": "t", "device": "mac1", "resource": "desktop:agent-desktop"}, http.StatusServiceUnavailable)
 	if got := errCode(t, raw); got != proto.DEVICE_UNAVAILABLE {
 		t.Fatalf("blocked acquire error=%s want %s", got, proto.DEVICE_UNAVAILABLE)
 	}
@@ -576,7 +576,7 @@ func TestReclaimWriteOverBootRowSurvivesNewBoot(t *testing.T) {
 	if state != lease.StateToolUnavail {
 		t.Fatalf("after new boot reset state=%q want %s", state, lease.StateToolUnavail)
 	}
-	raw := h.do(t, a, "POST", "/v1/leases", map[string]any{"holder": "t", "device": "mac1", "resource": "echo"}, http.StatusServiceUnavailable)
+	raw := acquireBody(t, h, a, map[string]any{"holder": "t", "device": "mac1", "resource": "echo"}, http.StatusServiceUnavailable)
 	if got := errCode(t, raw); got != proto.DEVICE_UNAVAILABLE {
 		t.Fatalf("acquire after new boot error=%s want %s body=%s", got, proto.DEVICE_UNAVAILABLE, raw)
 	}

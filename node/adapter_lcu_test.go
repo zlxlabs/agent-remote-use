@@ -401,13 +401,21 @@ type lcuLease struct {
 
 func lcuAcquire(t *testing.T, serverURL, agent string) lcuLease {
 	t.Helper()
+	// #494 客户端前置生成句柄：请求体带 lease_id 与 holder_key_hash，网关
+	// 响应不含 lease 字段，句柄取本地生成值。
+	id, secret, err := proto.NewLeaseHandle()
+	if err != nil {
+		t.Fatal(err)
+	}
 	raw := lcuDo(t, serverURL, agent, http.MethodPost, "/v1/leases", map[string]any{
 		"holder": "lcu-test", "device": "mac1", "resource": "desktop:lcu",
+		"lease_id": id, "holder_key_hash": proto.HashLeaseSecret(secret),
 	}, http.StatusOK)
 	var out lcuLease
 	if err := json.Unmarshal(raw, &out); err != nil {
 		t.Fatal(err)
 	}
+	out.Handle = id + "." + secret
 	return out
 }
 
