@@ -9,9 +9,35 @@ The project is in `0.x` early development; APIs and protocol versions may evolve
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-06
+
+### Breaking
+
+- Client-side pre-generated lease handles ([#494](https://github.com/zlxlabs/agent-remote-use/issues/494), [#498](https://github.com/zlxlabs/agent-remote-use/pull/498)): callers now generate `<lease_id>.<secret>` locally before calling `POST /v1/leases` and send `lease_id` (`l_` + 32 lowercase hex) and `holder_key_hash` (SHA-256 hex of `secret`) in the request body. The gateway no longer generates secrets or returns `lease` in the acquire response; missing or invalid credentials fail with `BAD_REQUEST`, and duplicate `lease_id` values return `CONFLICT`. Upgrade clients and gateways together; `aru lease acquire` adds `--handle-file` (`0600` atomic write before sending the request) and prints a recovery hint to `stderr` if a failure occurs after the request was sent.
+
 ### Added
 
-- `ios-device` agentdevice resource for USB iPad/iPhone: target requires `udid`, non-empty `allowed_apps`, and a 10-character `ios_team_id` (optional `ios_bundle_id`), injected as `AGENT_DEVICE_IOS_TEAM_ID`/`AGENT_DEVICE_IOS_BUNDLE_ID` into the producer environment; action table excludes `type` (fails and restarts the runner on real devices) and adds `home`; untrusted-certificate, missing-provisioning-profile, and disabled-DevToolsSecurity failures map to `PERMISSION_MISSING` with the fix in the message. Contract recordings in `adapter/agentdevice/testdata/0.21.37-ios-device/` (Refs #218).
+- `ios-device` agentdevice resource for USB iPad/iPhone: target requires `udid`, non-empty `allowed_apps`, and a 10-character `ios_team_id` (optional `ios_bundle_id`), injected as `AGENT_DEVICE_IOS_TEAM_ID`/`AGENT_DEVICE_IOS_BUNDLE_ID` into the producer environment; action table excludes `type` (fails and restarts the runner on real devices) and adds `home`; untrusted-certificate, missing-provisioning-profile, and disabled-DevToolsSecurity failures map to `PERMISSION_MISSING` with the fix in the message. Contract recordings in `adapter/agentdevice/testdata/0.21.37-ios-device/` (Refs [#218](https://github.com/zlxlabs/agent-remote-use/issues/218), [#493](https://github.com/zlxlabs/agent-remote-use/pull/493)).
+
+### Fixed
+
+- Queue disconnect orphan handling and same-token BUSY self-lock hint ([#494](https://github.com/zlxlabs/agent-remote-use/issues/494), [#498](https://github.com/zlxlabs/agent-remote-use/pull/498)): `waitForQueue` drains and logs leases granted right as the client disconnects, and BUSY self-lock hints match by `HolderTokenID` instead of display holder label.
+- macOS (`darwin`) `exec` lease process reclaim ([#491](https://github.com/zlxlabs/agent-remote-use/issues/491), [#497](https://github.com/zlxlabs/agent-remote-use/pull/497)): `publishLeaseProc` atomically records `{"mode":"observe_only","pgid":N}` instead of skipping on macOS; node reclaim checks whether the process group is empty without killing across restarts, quarantining if live members remain, observation fails, or the record is empty or corrupt.
+- Pairing consumption handshake boundary coverage and WebBridge active-tab documentation ([#490](https://github.com/zlxlabs/agent-remote-use/issues/490), [#496](https://github.com/zlxlabs/agent-remote-use/pull/496)): added handshake boundary tests in `gateway/ws_hello_test.go` and updated `docs/deploy.md` and `docs/deploy.zh-CN.md` to clarify that borrowing a user's existing tab is not currently supported.
+- Eliminated the background reclaim sweep race in `gateway/quarantine_clear_test.go` by placing quarantined test leases into ended post-reclaim state instead of pending-reclaim state.
+
+## [0.1.1] - 2026-12-03
+
+### Added
+
+- Public `ubuntu-latest` CI workflow (`gate.yml`) and upstream-gated `main-verify.yml` ([#480](https://github.com/zlxlabs/agent-remote-use/pull/480)).
+- Agent-assisted onboarding and usage guides (`docs/usage.md`, `docs/usage.zh-CN.md`, `skills/aru/SKILL.md`, `skills/aru/SKILL.zh-CN.md`), copyable agent setup prompts in `README.md` / `README.zh-CN.md`, and unified public contribution guidance ([#478](https://github.com/zlxlabs/agent-remote-use/pull/478), [#479](https://github.com/zlxlabs/agent-remote-use/pull/479), [#482](https://github.com/zlxlabs/agent-remote-use/pull/482), [#484](https://github.com/zlxlabs/agent-remote-use/pull/484), [#485](https://github.com/zlxlabs/agent-remote-use/pull/485)).
+
+### Fixed
+
+- Node self-heal forces cleanup proof and gates clear on inflight calls ([#489](https://github.com/zlxlabs/agent-remote-use/pull/489)).
+- WebBridge reclaim proves session cleanup via `close_session` with a positive success gate ([#481](https://github.com/zlxlabs/agent-remote-use/issues/481), [#486](https://github.com/zlxlabs/agent-remote-use/pull/486)).
+- Node installers (`packaging/install.sh`, `packaging/install.ps1`) add the `client` role and refresh onboarding docs ([#483](https://github.com/zlxlabs/agent-remote-use/pull/483)).
 
 ## [0.1.0] - 2026-12-03
 

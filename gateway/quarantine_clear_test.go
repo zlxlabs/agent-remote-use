@@ -53,7 +53,7 @@ func TestHolderClearQuarantineRestart(t *testing.T) {
 		t.Fatalf("frame=%+v want lease_update", grant)
 	}
 	rawID := leaseRawID(handle)
-	markLeasePending(t, h, rawID, proto.ReclaimRestart)
+	markLeaseEndedForQuarantine(t, h, rawID, proto.ReclaimRestart)
 	if err := h.g.writeQuarantined("mac1", "desktop:agent-desktop", proto.ReclaimRestart, rawID, "", false); err != nil {
 		t.Fatal(err)
 	}
@@ -114,7 +114,7 @@ func TestHolderClearQuarantineHandleChecks(t *testing.T) {
 		idA.tokenID, h.g.clock.Now().Unix(), h.g.clock.Now().Unix()+300, hashToken("secret-2")); err != nil {
 		t.Fatal(err)
 	}
-	markLeasePending(t, h, rawID, proto.ReclaimRestart)
+	markLeaseEndedForQuarantine(t, h, rawID, proto.ReclaimRestart)
 	if err := h.g.writeQuarantined("mac1", "desktop:agent-desktop", proto.ReclaimRestart, rawID, "", false); err != nil {
 		t.Fatal(err)
 	}
@@ -207,7 +207,7 @@ func TestHolderClearQuarantineScopesTargetsToLease(t *testing.T) {
 	}, http.StatusOK))
 	node.readFrame(t, "grant")
 	rawID := leaseRawID(handle)
-	markLeasePending(t, h, rawID, proto.ReclaimRestart)
+	markLeaseEndedForQuarantine(t, h, rawID, proto.ReclaimRestart)
 	if err := h.g.writeQuarantined("mac1", "desktop:agent-desktop", proto.ReclaimRestart, rawID, "", false); err != nil {
 		t.Fatal(err)
 	}
@@ -252,4 +252,21 @@ func decodePending(t *testing.T, raw []byte) (device string, resources []string)
 		t.Fatalf("pending=%+v want one entry, body=%s", out.Pending, raw)
 	}
 	return out.Pending[0].Device, out.Pending[0].Resources
+}
+
+func markLeaseEndedForQuarantine(t *testing.T, h *harness, rawID, reason string) {
+	t.Helper()
+	now := h.g.clock.Now().UTC().Unix()
+	if _, err := h.g.db.Exec(
+		`UPDATE leases SET end_reason = COALESCE(NULLIF(end_reason, ''), ?), released_at = ?, reclaim_pending_at = NULL, reclaim_reason = ? WHERE id = ?`,
+		reason, now, reason, rawID,
+	); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.g.db.Exec(
+		`UPDATE lease_resources SET holder_released_at = COALESCE(holder_released_at, ?), released_at = ? WHERE lease_id = ?`,
+		now, now, rawID,
+	); err != nil {
+		t.Fatal(err)
+	}
 }
