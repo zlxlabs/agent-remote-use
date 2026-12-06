@@ -63,9 +63,10 @@ func TestReclaimUnreadyBlocksDesktopUntilNewBootReadyWS(t *testing.T) {
 		t.Fatal(err)
 	}
 	queued := make(chan queueResult, 1)
+	queuedLeaseID := mustLeaseID(t)
 	h.g.mu.Lock()
 	h.g.enqueueLocked(&queueEntry{
-		devices: []string{"mac1"}, tokenID: waiter.tokenID, wants: []string{desktop},
+		leaseID: queuedLeaseID, devices: []string{"mac1"}, tokenID: waiter.tokenID, wants: []string{desktop},
 		ttl: time.Minute, deadline: h.g.clock.Now().Add(time.Minute), ch: queued,
 	})
 	h.g.mu.Unlock()
@@ -97,7 +98,7 @@ func TestReclaimUnreadyBlocksDesktopUntilNewBootReadyWS(t *testing.T) {
 	})
 	request := map[string]any{"device": "mac1", "resource": desktop, "holder": "t"}
 	// 必须在首个设备状态帧之前测，避免被锁屏设备闸挡住而假绿。
-	if raw := h.do(t, a, "POST", "/v1/leases", request, http.StatusServiceUnavailable); errCode(t, raw) != proto.DEVICE_UNAVAILABLE {
+	if raw := acquireBody(t, h, a, request, http.StatusServiceUnavailable); errCode(t, raw) != proto.DEVICE_UNAVAILABLE {
 		t.Fatalf("blocked acquire response=%s, want DEVICE_UNAVAILABLE", raw)
 	}
 	assertResourceState(t, h, "mac1", desktop, lease.StateToolUnavail)
@@ -123,7 +124,8 @@ func TestReclaimUnreadyBlocksDesktopUntilNewBootReadyWS(t *testing.T) {
 	if state, _, _ := readResourceRow(t, h, "mac1", desktop); state != lease.StateAvailable {
 		t.Fatalf("desktop state=%q after ready, want available", state)
 	}
-	leaseIDFrom(t, h.do(t, a, "POST", "/v1/leases", request, http.StatusOK))
+	// 复用 request 会撞已注入的 lease_id（#494），第二次申请用新 body。
+	leaseIDFrom(t, acquireBody(t, h, a, map[string]any{"device": "mac1", "resource": desktop, "holder": "t"}, http.StatusOK))
 }
 
 func TestReadyDeleteFailureClosesSessionAndReissuesHint(t *testing.T) {

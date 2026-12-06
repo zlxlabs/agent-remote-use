@@ -39,7 +39,7 @@ func TestUnknownToolHintOverHTTP(t *testing.T) {
 		t.Fatal("node did not connect")
 	}
 
-	leaseRaw := h.do(t, agent, "POST", "/v1/leases", map[string]string{"holder": "t", "device": "mac1", "resource": "echo"}, http.StatusOK)
+	leaseRaw := acquireBody(t, h, agent, map[string]any{"holder": "t", "device": "mac1", "resource": "echo"}, http.StatusOK)
 	var leaseOut struct {
 		LeaseID string `json:"lease"`
 	}

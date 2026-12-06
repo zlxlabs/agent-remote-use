@@ -15,17 +15,21 @@ const (
 )
 
 func doctorAcquireLease(gateway, pin, token, device, resource string) (string, error) {
-	body := map[string]any{"device": device, "resources": []string{resource}, "holder": "aru-doctor"}
-	var out struct {
-		Lease string `json:"lease"`
-	}
-	if err := doctorClient(gateway, pin, token).Do(http.MethodPost, "/v1/leases", body, &out); err != nil {
+	// #494 客户端前置生成句柄：请求体带 lease_id 与 secret 哈希，网关
+	// 响应不再含 lease 字段，句柄来自本地生成值。
+	leaseID, secret, err := proto.NewLeaseHandle()
+	if err != nil {
 		return "", err
 	}
-	if out.Lease == "" {
-		return "", proto.NewError(proto.INTERNAL, "acquire response missing lease handle")
+	handle := leaseID + "." + secret
+	body := map[string]any{
+		"device": device, "resources": []string{resource}, "holder": "aru-doctor",
+		"lease_id": leaseID, "holder_key_hash": proto.HashLeaseSecret(secret),
 	}
-	return out.Lease, nil
+	if err := doctorClient(gateway, pin, token).Do(http.MethodPost, "/v1/leases", body, nil); err != nil {
+		return "", err
+	}
+	return handle, nil
 }
 
 func doctorCallListWindows(gateway, pin, token, leaseHandle string) (json.RawMessage, error) {

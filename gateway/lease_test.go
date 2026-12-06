@@ -16,6 +16,30 @@ import (
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
 
+// queuedBody 给手工构造的排队申请注入前置句柄字段（#494 客户端行为），
+// 供绕过 postAcquire 的测试复用。
+func queuedBody(t *testing.T, body map[string]any) map[string]any {
+	t.Helper()
+	id, secret, err := proto.NewLeaseHandle()
+	if err != nil {
+		t.Fatal(err)
+	}
+	body["lease_id"] = id
+	body["holder_key_hash"] = proto.HashLeaseSecret(secret)
+	return body
+}
+
+// mustLeaseID 生成测试用前置租约号（#494：queueEntry 授予用 entry.leaseID
+// 落库，直接构造条目的测试须补唯一号）。
+func mustLeaseID(t *testing.T) string {
+	t.Helper()
+	id, _, err := proto.NewLeaseHandle()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
 // manualClock 用于停机顺延的接线测试。
 type manualClock struct {
 	mu sync.Mutex
@@ -93,6 +117,10 @@ func waitFor(t *testing.T, desc string, fn func() bool) {
 	t.Fatalf("never: %s", desc)
 }
 
+// acquireBody 模拟真实客户端发 POST /v1/leases（#494 客户端前置生成句柄）：
+// 注入 lease_id 与 holder_key_hash；测试显式传入（校验/冲突用例）时不覆盖。
+// 成功响应由本辅助补 lease 字段，与真实客户端行为一致（网关响应不含句柄），
+// 供 leaseIDFrom 等既有断言继续使用。
 func acquireBody(t *testing.T, h *harness, token string, body map[string]any, wantStatus int) []byte {
 	t.Helper()
 	// holder 是申请的必填字段（#215）；测试统一用固定标签，缺省时补齐，
@@ -100,14 +128,48 @@ func acquireBody(t *testing.T, h *harness, token string, body map[string]any, wa
 	if _, ok := body["holder"]; !ok {
 		body["holder"] = "t"
 	}
-	return h.do(t, token, "POST", "/v1/leases", body, wantStatus)
+	handle := ""
+	if _, ok := body["lease_id"]; !ok {
+		id, secret, err := proto.NewLeaseHandle()
+		if err != nil {
+			t.Fatal(err)
+		}
+		body["lease_id"] = id
+		body["holder_key_hash"] = proto.HashLeaseSecret(secret)
+		handle = id + "." + secret
+	}
+	raw := h.do(t, token, "POST", "/v1/leases", body, wantStatus)
+	if handle != "" && wantStatus == http.StatusOK {
+		var out map[string]any
+		if err := json.Unmarshal(raw, &out); err != nil {
+			t.Fatalf("acquire response not JSON: %s", raw)
+		}
+		out["lease"] = handle
+		b, err := json.Marshal(out)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw = b
+	}
+	return raw
 }
 
-// postAcquire 发起带 --wait 语义的长连接申请，返回响应体；供后台 goroutine 使用。
+// postAcquire 发起带 --wait 语义的长连接申请（#494：注入前置句柄字段，
+// 成功响应补 lease 字段），返回响应体；供后台 goroutine 使用。
 func postAcquire(t *testing.T, url, token string, body map[string]any) []byte {
 	t.Helper()
 	if _, ok := body["holder"]; !ok {
 		body["holder"] = "t"
+	}
+	handle := ""
+	if _, ok := body["lease_id"]; !ok {
+		id, secret, err := proto.NewLeaseHandle()
+		if err != nil {
+			return []byte(err.Error())
+		}
+		body["lease_id"] = id
+		body["holder_key_hash"] = proto.HashLeaseSecret(secret)
+		handle = id + "." + secret
 	}
 	reqBody, err := json.Marshal(body)
 	if err != nil {
@@ -126,7 +188,20 @@ func postAcquire(t *testing.T, url, token string, body map[string]any) []byte {
 	defer resp.Body.Close()
 	buf := &bytes.Buffer{}
 	_, _ = buf.ReadFrom(resp.Body)
-	return buf.Bytes()
+	raw := buf.Bytes()
+	if handle != "" && resp.StatusCode == http.StatusOK {
+		var out map[string]any
+		if err := json.Unmarshal(raw, &out); err != nil {
+			return raw
+		}
+		out["lease"] = handle
+		b, err := json.Marshal(out)
+		if err != nil {
+			return raw
+		}
+		raw = b
+	}
+	return raw
 }
 
 // leaseIDFrom 取 acquire 响应里的 lease 句柄（#215 起 holder 操作都用句柄）。
@@ -161,13 +236,13 @@ func resourcesFrom(t *testing.T, raw []byte) []string {
 func TestAcquireDeviceSelector(t *testing.T) {
 	h := startGateway(t)
 	ghost := h.createAgent(t, "ghost:desktop:agent-desktop")
-	raw := h.do(t, ghost, "POST", "/v1/leases", map[string]any{"holder": "t", "device": "ghost", "resources": []string{"desktop:agent-desktop"}}, http.StatusNotFound)
+	raw := acquireBody(t, h, ghost, map[string]any{"holder": "t", "device": "ghost", "resources": []string{"desktop:agent-desktop"}}, http.StatusNotFound)
 	if code := errCode(t, raw); code != proto.NO_MATCH {
 		t.Fatalf("unknown device want NO_MATCH got %s (%s)", code, raw)
 	}
 	offline := h.createAgent(t, "mac1:desktop:agent-desktop", "mac1:browser:webbridge:work")
 	h.addDevice(t, "mac1")
-	raw = h.do(t, offline, "POST", "/v1/leases", map[string]any{"holder": "t", "device": "mac1", "resources": []string{"desktop:agent-desktop"}}, http.StatusServiceUnavailable)
+	raw = acquireBody(t, h, offline, map[string]any{"holder": "t", "device": "mac1", "resources": []string{"desktop:agent-desktop"}}, http.StatusServiceUnavailable)
 	if code := errCode(t, raw); code != proto.DEVICE_UNAVAILABLE {
 		t.Fatalf("offline device want DEVICE_UNAVAILABLE got %s (%s)", code, raw)
 	}
@@ -200,15 +275,15 @@ func TestLeaseMutexMatrixHTTP(t *testing.T) {
 
 	// 一个租约同时拿桌面与浏览器是合法形态。
 	l1 := leaseIDFrom(t, acquireBody(t, h, a, map[string]any{"device": "mac1", "resources": []string{"desktop:agent-desktop", "browser:webbridge:work"}}, http.StatusOK))
-	raw := h.do(t, b, "POST", "/v1/leases", map[string]any{"holder": "t", "device": "mac1", "resources": []string{"desktop:agent-desktop"}}, http.StatusConflict)
+	raw := acquireBody(t, h, b, map[string]any{"holder": "t", "device": "mac1", "resources": []string{"desktop:agent-desktop"}}, http.StatusConflict)
 	if code := errCode(t, raw); code != proto.BUSY {
 		t.Fatalf("second desktop want BUSY got %s (%s)", code, raw)
 	}
-	raw = h.do(t, b, "POST", "/v1/leases", map[string]any{"holder": "t", "device": "mac1", "resources": []string{"browser:webbridge:work"}}, http.StatusConflict)
+	raw = acquireBody(t, h, b, map[string]any{"holder": "t", "device": "mac1", "resources": []string{"browser:webbridge:work"}}, http.StatusConflict)
 	if code := errCode(t, raw); code != proto.BUSY {
 		t.Fatalf("browser vs desktop want BUSY got %s (%s)", code, raw)
 	}
-	raw = h.do(t, b, "POST", "/v1/leases", map[string]any{"holder": "t", "device": "mac1", "resources": []string{"browser:webbridge:personal"}}, http.StatusConflict)
+	raw = acquireBody(t, h, b, map[string]any{"holder": "t", "device": "mac1", "resources": []string{"browser:webbridge:personal"}}, http.StatusConflict)
 	if code := errCode(t, raw); code != proto.BUSY {
 		t.Fatalf("any browser vs desktop want BUSY got %s (%s)", code, raw)
 	}
@@ -220,7 +295,7 @@ func TestLeaseMutexMatrixHTTP(t *testing.T) {
 	}
 	l3 := leaseIDFrom(t, acquireBody(t, h, b, map[string]any{"device": "mac1", "resources": []string{"browser:webbridge:personal"}, "wait_seconds": 30}, http.StatusOK))
 	// 同一令牌的两份租约互为其他持有者：b 持 browser:webbridge:personal 时拿不到桌面。
-	raw = h.do(t, b, "POST", "/v1/leases", map[string]any{"holder": "t", "device": "mac1", "resources": []string{"desktop:agent-desktop"}}, http.StatusConflict)
+	raw = acquireBody(t, h, b, map[string]any{"holder": "t", "device": "mac1", "resources": []string{"desktop:agent-desktop"}}, http.StatusConflict)
 	if code := errCode(t, raw); code != proto.BUSY {
 		t.Fatalf("own second lease desktop want BUSY got %s (%s)", code, raw)
 	}
@@ -230,7 +305,7 @@ func TestLeaseMutexMatrixHTTP(t *testing.T) {
 	l4 := leaseIDFrom(t, acquireBody(t, h, b, map[string]any{"device": "mac1", "resources": []string{"desktop:agent-desktop"}, "wait_seconds": 30}, http.StatusOK))
 
 	// 全拿或全不拿：b 自己的 l4 持有 desktop，申请 [echo, desktop] 全部失败且不留行。
-	raw = h.do(t, b, "POST", "/v1/leases", map[string]any{"holder": "t", "device": "mac1", "resources": []string{"echo", "desktop:agent-desktop"}}, http.StatusConflict)
+	raw = acquireBody(t, h, b, map[string]any{"holder": "t", "device": "mac1", "resources": []string{"echo", "desktop:agent-desktop"}}, http.StatusConflict)
 	if code := errCode(t, raw); code != proto.BUSY {
 		t.Fatalf("all-or-nothing want BUSY got %s (%s)", code, raw)
 	}
@@ -260,25 +335,7 @@ func TestLeaseQueueAndFairness(t *testing.T) {
 	// B 带 --wait 排队等桌面。
 	bDone := make(chan []byte, 1)
 	go func() {
-		raw, err := func() ([]byte, error) {
-			reqBody, _ := json.Marshal(map[string]any{"holder": "t", "device": "mac1", "resources": []string{"desktop:agent-desktop"}, "wait_seconds": 20})
-			req, _ := http.NewRequest("POST", h.url+"/v1/leases", bytes.NewReader(reqBody))
-			req.Header.Set("Authorization", "Bearer "+b)
-			req.Header.Set("Content-Type", "application/json")
-			resp, err := http.DefaultClient.Do(req)
-			if err != nil {
-				return nil, err
-			}
-			defer resp.Body.Close()
-			buf := &bytes.Buffer{}
-			_, _ = buf.ReadFrom(resp.Body)
-			return buf.Bytes(), nil
-		}()
-		if err != nil {
-			bDone <- []byte(err.Error())
-			return
-		}
-		bDone <- raw
+		bDone <- postAcquire(t, h.url, b, map[string]any{"holder": "t", "device": "mac1", "resources": []string{"desktop:agent-desktop"}, "wait_seconds": 20})
 	}()
 	waitFor(t, "b enters queue", func() bool {
 		h.g.mu.Lock()
@@ -287,7 +344,7 @@ func TestLeaseQueueAndFairness(t *testing.T) {
 	})
 
 	// 互斥：桌面在队（被 A 持有）时，浏览器申请被矩阵直接拒绝。
-	raw := h.do(t, c, "POST", "/v1/leases", map[string]any{"holder": "t", "device": "mac1", "resources": []string{"browser:webbridge:work"}}, http.StatusConflict)
+	raw := acquireBody(t, h, c, map[string]any{"holder": "t", "device": "mac1", "resources": []string{"browser:webbridge:work"}}, http.StatusConflict)
 	if code := errCode(t, raw); code != proto.BUSY {
 		t.Fatalf("browser must not jump queued desktop want BUSY got %s (%s)", code, raw)
 	}
@@ -295,19 +352,7 @@ func TestLeaseQueueAndFairness(t *testing.T) {
 	// C 也排队；A 归还后按到达顺序先给 B（桌面），C 继续等。
 	cDone := make(chan []byte, 1)
 	go func() {
-		reqBody, _ := json.Marshal(map[string]any{"holder": "t", "device": "mac1", "resources": []string{"browser:webbridge:work"}, "wait_seconds": 20})
-		req, _ := http.NewRequest("POST", h.url+"/v1/leases", bytes.NewReader(reqBody))
-		req.Header.Set("Authorization", "Bearer "+c)
-		req.Header.Set("Content-Type", "application/json")
-		resp, err := http.DefaultClient.Do(req)
-		if err != nil {
-			cDone <- []byte(err.Error())
-			return
-		}
-		defer resp.Body.Close()
-		buf := &bytes.Buffer{}
-		_, _ = buf.ReadFrom(resp.Body)
-		cDone <- buf.Bytes()
+		cDone <- postAcquire(t, h.url, c, map[string]any{"holder": "t", "device": "mac1", "resources": []string{"browser:webbridge:work"}, "wait_seconds": 20})
 	}()
 	waitFor(t, "c enters queue", func() bool {
 		h.g.mu.Lock()
@@ -353,7 +398,7 @@ func TestAntiDeadlockNoQueueForHolder(t *testing.T) {
 	// 反例 9：已持有租约的令牌排队申请新资源被拒绝（立即 BUSY，不入队）。
 	// 桌面申请同时被对手的 browser:webbridge:work（互斥）与自己的 echo 租约（桌面与一切互斥）拦下。
 	start := time.Now()
-	raw := h.do(t, a, "POST", "/v1/leases", map[string]any{"holder": "t", "device": "mac1", "resources": []string{"desktop:agent-desktop"}, "wait_seconds": 30}, http.StatusConflict)
+	raw := acquireBody(t, h, a, map[string]any{"holder": "t", "device": "mac1", "resources": []string{"desktop:agent-desktop"}, "wait_seconds": 30}, http.StatusConflict)
 	if elapsed := time.Since(start); elapsed > 2*time.Second {
 		t.Fatalf("holder request waited %v instead of failing immediately", elapsed)
 	}
@@ -489,7 +534,7 @@ func TestPartialRelease(t *testing.T) {
 		t.Fatalf("after partial release resources=%v (%s)", got, raw)
 	}
 	acquireBody(t, h, b, map[string]any{"device": "mac1", "resources": []string{"echo"}, "wait_seconds": 30}, http.StatusOK)
-	raw = h.do(t, b, "POST", "/v1/leases", map[string]any{"holder": "t", "device": "mac1", "resources": []string{"browser:webbridge:work"}}, http.StatusConflict)
+	raw = acquireBody(t, h, b, map[string]any{"holder": "t", "device": "mac1", "resources": []string{"browser:webbridge:work"}}, http.StatusConflict)
 	if code := errCode(t, raw); code != proto.BUSY {
 		t.Fatalf("held browser:webbridge:work must stay occupied want BUSY got %s (%s)", code, raw)
 	}
@@ -637,7 +682,7 @@ func TestFairnessQueueNoJump(t *testing.T) {
 	})
 
 	// Z 无 --wait 申请空闲的 browser:webbridge:personal：防饿死拦下，立即 BUSY。
-	raw := h.do(t, z, "POST", "/v1/leases", map[string]any{"holder": "t", "device": "mac1", "resources": []string{"browser:webbridge:personal"}}, http.StatusConflict)
+	raw := acquireBody(t, h, z, map[string]any{"holder": "t", "device": "mac1", "resources": []string{"browser:webbridge:personal"}}, http.StatusConflict)
 	if code := errCode(t, raw); code != proto.BUSY {
 		t.Fatalf("z must not jump queued desktop want BUSY got %s (%s)", code, raw)
 	}
@@ -687,7 +732,7 @@ func TestNoMatchAndBusyForSelector(t *testing.T) {
 	leaseIDFrom(t, acquireBody(t, h, a, map[string]any{"device": "mac1", "resource": "echo"}, http.StatusOK))
 	// 全忙：同资源第二个申请者。
 	b := h.createAgent(t, "mac1:echo")
-	raw := h.do(t, b, "POST", "/v1/leases", map[string]any{"holder": "t", "device": "mac1", "resource": "echo"}, http.StatusConflict)
+	raw := acquireBody(t, h, b, map[string]any{"holder": "t", "device": "mac1", "resource": "echo"}, http.StatusConflict)
 	if code := errCode(t, raw); code != proto.BUSY {
 		t.Fatalf("all busy want BUSY got %s (%s)", code, raw)
 	}

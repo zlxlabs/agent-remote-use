@@ -247,7 +247,7 @@ func TestStatusDesktopOnlyMatchesAcquireAvailability(t *testing.T) {
 				if tc.wantOK {
 					wantStatus = http.StatusOK
 				}
-				acquire := h.do(t, agent, http.MethodPost, "/v1/leases", map[string]any{
+				acquire := acquireBody(t, h, agent, map[string]any{
 					"holder": "status-equivalence", "device": "mac1", "resources": wants,
 				}, wantStatus)
 				if tc.wantOK {

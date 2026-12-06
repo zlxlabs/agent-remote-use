@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -108,6 +109,21 @@ func TestLeaseExtendResourceWhitelist(t *testing.T) {
 			handler := h.g.Handler()
 			post := func(path string, payload any, status int) []byte {
 				t.Helper()
+				// #494：acquire 请求带前置句柄字段，成功响应补 lease（客户端行为）。
+				handle := ""
+				if path == "/v1/leases" {
+					m, ok := payload.(map[string]any)
+					if !ok {
+						t.Fatalf("acquire payload must be map[string]any, got %T", payload)
+					}
+					id, secret, err := proto.NewLeaseHandle()
+					if err != nil {
+						t.Fatal(err)
+					}
+					m["lease_id"] = id
+					m["holder_key_hash"] = proto.HashLeaseSecret(secret)
+					handle = id + "." + secret
+				}
 				body, err := json.Marshal(payload)
 				if err != nil {
 					t.Fatal(err)
@@ -119,6 +135,18 @@ func TestLeaseExtendResourceWhitelist(t *testing.T) {
 				handler.ServeHTTP(res, req)
 				if res.Code != status {
 					t.Fatalf("POST %s status=%d want=%d: %s", path, res.Code, status, res.Body)
+				}
+				if handle != "" && status == http.StatusOK {
+					var out map[string]any
+					if err := json.Unmarshal(res.Body.Bytes(), &out); err != nil {
+						t.Fatalf("acquire response not JSON: %s", res.Body.String())
+					}
+					out["lease"] = handle
+					b, err := json.Marshal(out)
+					if err != nil {
+						t.Fatal(err)
+					}
+					return b
 				}
 				return res.Body.Bytes()
 			}
@@ -370,5 +398,94 @@ func TestExtendBusyWhenResourceOccupiedByOtherLease(t *testing.T) {
 	var after int64
 	if err := h.g.db.QueryRow(`SELECT expires_at FROM leases WHERE id = ?`, id).Scan(&after); err != nil || after != expiry {
 		t.Fatalf("busy extend must not change expiry: before=%d after=%d err=%v", expiry, after, err)
+	}
+}
+
+// wait-queue-grant-on-disconnect（#494）：排队请求断开时若租约已在断开与
+// 出队之间被授予（pumpLocked 先出队再投递），waitForQueue 必须排空 entry.ch
+// 并留 LEASE-GRANTED-BEFORE-DISCONNECT 可 grep 日志；句柄在调用方手里
+// （前置生成），租约可凭句柄 GET/release，不得静默变孤儿。
+// 同步方式：goroutine 持锁完成 insertLease+出队后才放主线程进 waitForQueue，
+// select 时 ch 必空、Done 已就绪 → 必走 Done 分支；dequeueLocked 必返回
+// false。改坏 Done 分支的返回值检查或排空逻辑，日志永不出现，重试穷尽后红。
+func TestWaitForQueueDrainsGrantedOnDisconnect(t *testing.T) {
+	h := startGateway(t)
+	h.addDevice(t, "mac1")
+	h.declareResources(t, "mac1", "echo")
+	token := h.createAgent(t, "mac1:echo")
+	id, err := h.g.lookupToken(token)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	logBuf := &bytes.Buffer{}
+	prev := log.Writer()
+	log.SetOutput(logBuf)
+	defer log.SetOutput(prev)
+
+	hit := false
+	var prevID string
+	for attempt := 0; attempt < 40 && !hit; attempt++ {
+		// 清掉上一轮插入的租约行：echo 的活跃行有唯一索引，残留会让本轮
+		// insertLease 失败并把断言变成假失败。
+		if prevID != "" {
+			if _, err := h.g.db.Exec(`DELETE FROM lease_resources WHERE lease_id = ?`, prevID); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := h.g.db.Exec(`DELETE FROM leases WHERE id = ?`, prevID); err != nil {
+				t.Fatal(err)
+			}
+		}
+		handleID, secret, err := proto.NewLeaseHandle()
+		if err != nil {
+			t.Fatal(err)
+		}
+		prevID = handleID
+		l := lease.Acquire(h.g.clock.Now().UTC(), handleID, "mac1", id.tokenID, []string{"echo"}, time.Minute)
+		l.HolderKeyHash = proto.HashLeaseSecret(secret)
+		l.HolderLabel = "t"
+		entry := &queueEntry{
+			leaseID: handleID, device: "mac1", tokenID: id.tokenID, wants: []string{"echo"},
+			ttl: time.Minute, ch: make(chan queueResult, 1), holderKeyHash: l.HolderKeyHash, holderLabel: "t",
+		}
+		h.g.mu.Lock()
+		h.g.enqueueLocked(entry)
+		h.g.mu.Unlock()
+
+		// 模拟 pumpLocked 授予：插入租约（持锁）→ 出队 → 放行主线程 → 投递。
+		// 失败路径同样放行并投递空结果，主线程永不悬挂。
+		ack := make(chan struct{})
+		go func() {
+			h.g.mu.Lock()
+			insertErr := h.g.insertLease(l)
+			h.g.dequeueLocked(entry)
+			close(ack) // 持锁放行：主线程进 select 时 ch 必空、锁必被占
+			h.g.mu.Unlock()
+			if insertErr != nil {
+				t.Errorf("insertLease: %v", insertErr)
+				entry.ch <- queueResult{err: insertErr}
+				return
+			}
+			entry.ch <- queueResult{l: l}
+		}()
+		ctx, cancel := context.WithCancel(context.Background())
+		req := httptest.NewRequest(http.MethodPost, "/v1/leases", nil).WithContext(ctx)
+		rec := httptest.NewRecorder()
+		cancel()
+		<-ack
+		waitForQueue(h.g, rec, req, entry, time.Minute)
+		cancel()
+
+		if !strings.Contains(logBuf.String(), "lease granted before client disconnect") {
+			continue // select 随机选中 ch 分支的极小概率轮次，重试
+		}
+		hit = true
+		// 调用方凭前置句柄认领租约：GET 与 release 都成功。
+		handle := handleID + "." + secret
+		h.do(t, token, "GET", "/v1/leases/"+handle, nil, http.StatusOK)
+		h.do(t, token, "POST", "/v1/leases/release", map[string]string{"lease_id": handle}, http.StatusOK)
+	}
+	if !hit {
+		t.Fatalf("disconnect branch never observed the granted lease (log=%q)", logBuf.String())
 	}
 }

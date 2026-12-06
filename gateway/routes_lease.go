@@ -42,14 +42,16 @@ func leaseJSON(l *lease.Lease) map[string]any {
 }
 
 type acquireRequest struct {
-	Device      string   `json:"device"`
-	Platform    string   `json:"platform"`
-	Tags        []string `json:"tags"`
-	Resource    string   `json:"resource"`
-	Resources   []string `json:"resources"`
-	TTLSeconds  int64    `json:"ttl_seconds"`
-	WaitSeconds int64    `json:"wait_seconds"`
-	Holder      string   `json:"holder"`
+	LeaseID       string   `json:"lease_id"`
+	HolderKeyHash string   `json:"holder_key_hash"`
+	Device        string   `json:"device"`
+	Platform      string   `json:"platform"`
+	Tags          []string `json:"tags"`
+	Resource      string   `json:"resource"`
+	Resources     []string `json:"resources"`
+	TTLSeconds    int64    `json:"ttl_seconds"`
+	WaitSeconds   int64    `json:"wait_seconds"`
+	Holder        string   `json:"holder"`
 }
 
 // acquireWants 归一请求资源：resources 列表优先，兼容单资源时期的 resource 字段。
@@ -63,13 +65,8 @@ func acquireWants(req *acquireRequest) []string {
 	return nil
 }
 
-// respondLeaseGranted 写 acquire 成功响应：leaseJSON 加 lease 句柄字段
-// （<lease_id>.<secret>）；secret 只出现在这个响应里。
-func respondLeaseGranted(w http.ResponseWriter, l *lease.Lease, secret string) {
-	m := leaseJSON(l)
-	m["lease"] = l.ID + "." + secret
-	writeJSON(w, http.StatusOK, m)
-}
+// respondLeaseGranted 已删（#494）：网关不再在 acquire 响应里返回句柄，
+// 客户端在发请求前已持有前置生成的 <lease_id>.<secret>。
 
 // markExpiredLocked 把到期租约标记为待回收（幂等）。仅供调用路径
 // （call.go，卡 #449 S1 边界外）在命中过期时持久化回收意图；renew/extend
@@ -89,6 +86,16 @@ func handleLeaseAcquire(g *Gateway, id *identity, w http.ResponseWriter, r *http
 		writeErr(w, err)
 		return
 	}
+	// #494 客户端前置生成句柄：lease_id 与 holder_key_hash（secret 的哈希）
+	// 必填且形状合法，缺失或非法一律 BAD_REQUEST；网关不生成 secret。
+	if !proto.ValidLeaseID(req.LeaseID) {
+		writeErr(w, proto.NewError(proto.BAD_REQUEST, "lease_id required, l_ followed by 32 lowercase hex"))
+		return
+	}
+	if !proto.ValidSecretHash(req.HolderKeyHash) {
+		writeErr(w, proto.NewError(proto.BAD_REQUEST, "holder_key_hash required, 64 lowercase hex"))
+		return
+	}
 	// 设备选择器：设备名、平台或标签三选一（设计「### 租约」）。
 	if req.Device == "" && req.Platform == "" && len(req.Tags) == 0 {
 		writeErr(w, proto.NewError(proto.BAD_REQUEST, "device, platform or tags required"))
@@ -100,11 +107,6 @@ func handleLeaseAcquire(g *Gateway, id *identity, w http.ResponseWriter, r *http
 	}
 	if !validHolderLabel(req.Holder) {
 		writeErr(w, proto.NewError(proto.BAD_REQUEST, "holder required"))
-		return
-	}
-	secret, secretHash, err := newLeaseSecret()
-	if err != nil {
-		writeErr(w, err)
 		return
 	}
 	wants := acquireWants(&req)
@@ -125,6 +127,23 @@ func handleLeaseAcquire(g *Gateway, id *identity, w http.ResponseWriter, r *http
 
 	g.mu.Lock()
 	now := g.clock.Now().UTC()
+	// lease_id 唯一（#494）：库中已存在或已在排队中一律 CONFLICT，fail fast。
+	if _, err := g.getLease(req.LeaseID); err == nil {
+		g.mu.Unlock()
+		writeErr(w, proto.NewError(proto.CONFLICT, "lease_id "+req.LeaseID+" already exists"))
+		return
+	} else if !proto.Is(err, proto.NOT_FOUND) {
+		g.mu.Unlock()
+		writeErr(w, err)
+		return
+	}
+	for _, q := range g.queue {
+		if q.leaseID == req.LeaseID {
+			g.mu.Unlock()
+			writeErr(w, proto.NewError(proto.CONFLICT, "lease_id already queued"))
+			return
+		}
+	}
 	candidates, err := g.selectorCandidates(req.Device, req.Platform, req.Tags)
 	if err != nil {
 		g.mu.Unlock()
@@ -206,14 +225,9 @@ candidate:
 		checkErr := lease.CheckAcquire(dev.Name, wants, holdings, states)
 		fairBlocked := g.queueBlocksDeviceLocked(request, dev.Name) || lease.FairnessBlocked(wants, g.queuedWantsLocked(dev.Name))
 		if checkErr == nil && !fairBlocked {
-			lid, err := proto.NewID("l_")
-			if err != nil {
-				g.mu.Unlock()
-				writeErr(w, err)
-				return
-			}
-			l := lease.Acquire(now, lid, dev.Name, id.tokenID, wants, time.Duration(req.TTLSeconds)*time.Second)
-			l.HolderKeyHash = secretHash
+			// 租约号用客户端前置生成的 lease_id（#494），不再服务端生成。
+			l := lease.Acquire(now, req.LeaseID, dev.Name, id.tokenID, wants, time.Duration(req.TTLSeconds)*time.Second)
+			l.HolderKeyHash = req.HolderKeyHash
 			l.HolderLabel = req.Holder
 			if err := g.insertLease(l); err != nil {
 				g.mu.Unlock()
@@ -225,7 +239,8 @@ candidate:
 			if sess != nil {
 				g.pushLeaseTo(sess, l, "grant")
 			}
-			respondLeaseGranted(w, l, secret)
+			// 响应不含句柄：客户端发请求前已持有前置句柄（#494）。
+			writeJSON(w, http.StatusOK, leaseJSON(l))
 			return
 		}
 		// 记住每类失败的第一台，全部失败时按类报错（BUSY 保留具体原因）。
@@ -259,12 +274,19 @@ candidate:
 	}
 	queueable := wait > 0 && !hasActive
 	if !queueable {
+		// #494：同令牌自锁提示只看冲突租约的 HolderTokenID（= 请求方
+		// tokenID），不看 holder 展示标签——标签可同名，令牌才是身份。
+		if proto.Is(busyReason, proto.BUSY) && busySameToken(holdings, wants, id.tokenID) {
+			busyReason = proto.NewError(proto.BUSY, busyReason.Error()+
+				"; a blocking lease appears to be held by your own agent token - use your saved handle to GET or release it (aru lease get --lease <lease_id>.<secret>)")
+		}
 		g.mu.Unlock()
 		writeErr(w, busyReason)
 		return
 	}
 	// 一个请求一个条目：候选在入队时按选择器+授权+已上报资源冻结。
 	entry := &queueEntry{
+		leaseID:       req.LeaseID,
 		devices:       frozen,
 		device:        busyDevs[0].Name,
 		tokenID:       id.tokenID,
@@ -273,8 +295,7 @@ candidate:
 		deadline:      now.Add(wait),
 		ch:            make(chan queueResult, 1),
 		holderLabel:   req.Holder,
-		holderKeyHash: secretHash,
-		holderSecret:  secret,
+		holderKeyHash: req.HolderKeyHash,
 	}
 	g.enqueueLocked(entry)
 	proto.Log("-", "-", req.Device, fmt.Sprintf("lease queued wait_seconds=%d queue_len=%d", waitSeconds, len(g.queue)))
@@ -297,16 +318,25 @@ func waitForQueue(g *Gateway, w http.ResponseWriter, r *http.Request, entry *que
 			writeErr(w, res.err)
 			return
 		}
-		respondLeaseGranted(w, res.l, entry.holderSecret)
+		// 响应不含句柄：句柄由客户端前置生成（#494）。
+		writeJSON(w, http.StatusOK, leaseJSON(res.l))
 	}
 	select {
 	case res := <-entry.ch:
 		respond(res)
 	case <-r.Context().Done():
-		// 连接断开立即出队，不再应答。
+		// 连接断开立即出队。#494：dequeueLocked 返回 false 说明租约已在
+		// 断开与出队之间被授予（pumpLocked 先出队再投递），必须排空
+		// entry.ch 并留一条可 grep 日志——调用方手里有前置句柄，租约
+		// 不能静默变孤儿。
 		g.mu.Lock()
-		g.dequeueLocked(entry)
+		removed := g.dequeueLocked(entry)
 		g.mu.Unlock()
+		if !removed {
+			if res := <-entry.ch; res.l != nil {
+				proto.Log("-", res.l.ID, res.l.Device, "lease granted before client disconnect")
+			}
+		}
 	case <-timer.C:
 		g.mu.Lock()
 		removed := g.dequeueLocked(entry)
@@ -594,6 +624,24 @@ func handleLeaseRelease(g *Gateway, id *identity, w http.ResponseWriter, r *http
 		}
 	}
 	writeJSON(w, http.StatusOK, leaseJSON(out))
+}
+
+// busySameToken 判定 BUSY 冲突是否来自请求方同令牌持有的租约：只看
+// Holding.Holder（即库里的 holder_token_id），不看 holder 展示标签（#494）。
+func busySameToken(holdings []lease.Holding, wants []string, tokenID string) bool {
+	for _, h := range holdings {
+		if h.Holder != tokenID {
+			continue
+		}
+		for _, hr := range h.Resources {
+			for _, w := range wants {
+				if lease.Conflicts(w, hr) {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 // handleLeaseGet 查询单个租约：agent 必须出示句柄；管理员仍用裸租约号。

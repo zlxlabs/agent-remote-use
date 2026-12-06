@@ -91,7 +91,7 @@ func TestQueueRechecksDesktopOnlyResources(t *testing.T) {
 		h.bindResourceAdapter(t, "mac1", resource, "agentdevice")
 	}
 
-	desktop := &queueEntry{device: "mac1", tokenID: tokenID, wants: []string{"desktop:agent-desktop"}, ttl: time.Minute, ch: make(chan queueResult, 1)}
+	desktop := &queueEntry{leaseID: mustLeaseID(t), device: "mac1", tokenID: tokenID, wants: []string{"desktop:agent-desktop"}, ttl: time.Minute, ch: make(chan queueResult, 1)}
 	h.g.mu.Lock()
 	h.g.enqueueLocked(desktop)
 	_, err := h.g.pumpLocked(h.g.clock.Now(), "mac1")
@@ -103,7 +103,7 @@ func TestQueueRechecksDesktopOnlyResources(t *testing.T) {
 		t.Fatalf("queued desktop result=%+v, want DEVICE_UNAVAILABLE", result)
 	}
 
-	browser := &queueEntry{device: "mac1", tokenID: tokenID, wants: []string{"browser:webbridge:work"}, ttl: time.Minute, ch: make(chan queueResult, 1)}
+	browser := &queueEntry{leaseID: mustLeaseID(t), device: "mac1", tokenID: tokenID, wants: []string{"browser:webbridge:work"}, ttl: time.Minute, ch: make(chan queueResult, 1)}
 	h.g.mu.Lock()
 	h.g.enqueueLocked(browser)
 	granted, err := h.g.pumpLocked(h.g.clock.Now(), "mac1")
@@ -118,7 +118,7 @@ func TestQueueRechecksDesktopOnlyResources(t *testing.T) {
 		t.Fatalf("queued browser result=%+v, want granted lease", result)
 	}
 	for _, resource := range []string{"ios-sim", "android-emu", "android-phone"} {
-		entry := &queueEntry{device: "mac1", tokenID: tokenID, wants: []string{resource}, ttl: time.Minute, ch: make(chan queueResult, 1)}
+		entry := &queueEntry{leaseID: mustLeaseID(t), device: "mac1", tokenID: tokenID, wants: []string{resource}, ttl: time.Minute, ch: make(chan queueResult, 1)}
 		h.g.mu.Lock()
 		h.g.enqueueLocked(entry)
 		granted, err := h.g.pumpLocked(h.g.clock.Now(), "mac1")

@@ -131,7 +131,7 @@ func TestAcquireNotBlockedByPeerWrite(t *testing.T) {
 	h.g.mu.Unlock()
 	done := make(chan struct{})
 	go func() {
-		h.do(t, ag, "POST", "/v1/leases", map[string]string{"holder": "t", "device": "a", "resource": "echo"}, 200)
+		acquireBody(t, h, ag, map[string]any{"holder": "t", "device": "a", "resource": "echo"}, 200)
 		close(done)
 	}()
 	select {
@@ -139,7 +139,7 @@ func TestAcquireNotBlockedByPeerWrite(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("stall")
 	}
-	if raw := h.do(t, ag, "POST", "/v1/leases", map[string]string{"holder": "t", "device": "b", "resource": "echo"}, 200); !bytes.Contains(raw, []byte("lease_id")) {
+	if raw := acquireBody(t, h, ag, map[string]any{"holder": "t", "device": "b", "resource": "echo"}, 200); !bytes.Contains(raw, []byte("lease_id")) {
 		t.Fatal(string(raw))
 	}
 	close(bl)
@@ -181,8 +181,8 @@ func TestAgentResourceWhitelist(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.declareResources(t, "mac1", "echo")
-	h.do(t, allowed, "POST", "/v1/leases", map[string]string{"holder": "t", "device": "mac1", "resource": "echo"}, 200)
-	denied := h.do(t, allowed, "POST", "/v1/leases", map[string]string{"holder": "t", "device": "mac2", "resource": "echo"}, http.StatusUnauthorized)
+	acquireBody(t, h, allowed, map[string]any{"holder": "t", "device": "mac1", "resource": "echo"}, 200)
+	denied := acquireBody(t, h, allowed, map[string]any{"holder": "t", "device": "mac2", "resource": "echo"}, http.StatusUnauthorized)
 	var deniedErr proto.Error
 	if err := json.Unmarshal(denied, &deniedErr); err != nil {
 		t.Fatal(err)
@@ -199,7 +199,7 @@ func TestAgentResourceWhitelist(t *testing.T) {
 	}
 
 	empty := create("")
-	emptyDenied := h.do(t, empty, "POST", "/v1/leases", map[string]string{"holder": "t", "device": "mac1", "resource": "echo"}, http.StatusUnauthorized)
+	emptyDenied := acquireBody(t, h, empty, map[string]any{"holder": "t", "device": "mac1", "resource": "echo"}, http.StatusUnauthorized)
 	if err := json.Unmarshal(emptyDenied, &deniedErr); err != nil {
 		t.Fatal(err)
 	}
@@ -219,9 +219,9 @@ func TestAgentResourceWhitelist(t *testing.T) {
 	}
 	cuaTok := create("mac-studio:desktop:cua")
 	h.declareResources(t, "mac-studio", "desktop:cua")
-	h.do(t, cuaTok, "POST", "/v1/leases", map[string]string{"holder": "t", "device": "mac-studio", "resource": "desktop:cua"}, 200)
+	acquireBody(t, h, cuaTok, map[string]any{"holder": "t", "device": "mac-studio", "resource": "desktop:cua"}, 200)
 	desktopOnly := create("mac-studio:desktop:agent-desktop")
-	deniedCua := h.do(t, desktopOnly, "POST", "/v1/leases", map[string]string{"holder": "t", "device": "mac-studio", "resource": "desktop:cua"}, http.StatusUnauthorized)
+	deniedCua := acquireBody(t, h, desktopOnly, map[string]any{"holder": "t", "device": "mac-studio", "resource": "desktop:cua"}, http.StatusUnauthorized)
 	if err := json.Unmarshal(deniedCua, &deniedErr); err != nil {
 		t.Fatal(err)
 	}
@@ -352,7 +352,15 @@ func TestConcurrentLeaseAcquireNo500(t *testing.T) {
 			defer wg.Done()
 			client := &http.Client{Timeout: 10 * time.Second}
 			for r := 0; r < rounds; r++ {
-				b, _ := json.Marshal(map[string]string{"device": "mac1", "resource": "echo", "holder": "t"})
+				// #494：并发 worker 也走客户端前置句柄（同体 worker 内唯一）。
+				id, secret, err := proto.NewLeaseHandle()
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				body := map[string]any{"device": "mac1", "resource": "echo", "holder": "t",
+					"lease_id": id, "holder_key_hash": proto.HashLeaseSecret(secret)}
+				b, _ := json.Marshal(body)
 				req, err := http.NewRequest(http.MethodPost, h.url+"/v1/leases", bytes.NewReader(b))
 				if err != nil {
 					t.Error(err)

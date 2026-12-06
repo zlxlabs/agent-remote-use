@@ -142,7 +142,8 @@ func TestNodeUploadsAcrossLeaseRelease(t *testing.T) {
 		}
 	}
 	assertRejected()
-	newHandle := leaseIDFrom(t, acquireBody(t, h, agent, request, http.StatusOK))
+	// 复用 request 会撞已注入的 lease_id（#494），第二次申请用新 body。
+	newHandle := leaseIDFrom(t, acquireBody(t, h, agent, map[string]any{"holder": "test", "device": "mac1", "resource": "exec"}, http.StatusOK))
 	assertOccupancy(t, h.g.db, leaseRawID(newHandle), "exec", true, true)
 	assertRejected()
 	select {

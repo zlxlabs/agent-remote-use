@@ -217,7 +217,7 @@ func TestNodeHelloDigestsGrantEcho(t *testing.T) {
 		t.Fatal("node did not connect")
 	}
 	ag := h.createAgent(t, "mac1:echo")
-	raw := h.do(t, ag, "POST", "/v1/leases", map[string]string{"holder": "t", "device": "mac1", "resource": "echo"}, http.StatusOK)
+	raw := acquireBody(t, h, ag, map[string]any{"holder": "t", "device": "mac1", "resource": "echo"}, http.StatusOK)
 	if !bytes.Contains(raw, []byte("lease_id")) {
 		t.Fatalf("echo lease with matching digests: %s", raw)
 	}
@@ -535,7 +535,8 @@ func TestReclaimResendBusyThenOriginalResultOnNewConnection(t *testing.T) {
 	if finished, err := h.g.getLease(lid); err != nil || finished.ReclaimPendingAt != nil {
 		t.Fatalf("original result did not settle the lease: %v, err=%v", finished, err)
 	}
-	acquireBody(t, h, agent, request, http.StatusOK)
+	// 复用 request 会撞已注入的 lease_id（#494），第二次申请用新 body。
+	acquireBody(t, h, agent, map[string]any{"device": "mac1", "resource": "echo", "holder": "t"}, http.StatusOK)
 }
 
 type pauseReclaimCleanup struct {

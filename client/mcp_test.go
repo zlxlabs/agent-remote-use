@@ -610,8 +610,21 @@ func TestMCPRememberedLeaseBeatsEnv(t *testing.T) {
 	t.Setenv("ARU_LEASE", "env-lease")
 	var gotLease string
 	mux := http.NewServeMux()
-	mux.HandleFunc("POST /v1/leases", func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte(`{"lease_id":"L-mem","lease":"L-mem.s","resources":["echo"]}`))
+	var acquireLeaseID string
+	mux.HandleFunc("POST /v1/leases", func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		var req map[string]any
+		if err := json.Unmarshal(b, &req); err != nil {
+			t.Errorf("acquire body=%s: %v", b, err)
+		}
+		// #494：请求必须带前置句柄字段（跨发布边界：客户端实际发出的 payload）。
+		id, _ := req["lease_id"].(string)
+		if id == "" || req["holder_key_hash"] == "" {
+			t.Errorf("acquire body missing lease_id/holder_key_hash: %s", b)
+		}
+		acquireLeaseID = id
+		// 网关响应不含 lease 句柄（#494），客户端本地填入前置句柄。
+		_, _ = w.Write([]byte(`{"lease_id":"` + id + `","resources":["echo"]}`))
 	})
 	mux.HandleFunc("POST /v1/calls", func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
@@ -632,8 +645,8 @@ func TestMCPRememberedLeaseBeatsEnv(t *testing.T) {
 		mcpToolCall(2, "lease_acquire", map[string]any{"device": "mac1", "holder": "sess-a", "resource": "echo"}),
 		mcpToolCall(3, "device_call", mcpCallArgs("c_env", nil)),
 	)
-	if gotLease != "L-mem.s" {
-		t.Fatalf("omitted lease filled %q want remembered L-mem.s over ARU_LEASE", gotLease)
+	if gotLease == "" || !strings.HasPrefix(gotLease, acquireLeaseID+".") {
+		t.Fatalf("omitted lease filled %q want remembered handle (prefix %s) over ARU_LEASE env", gotLease, acquireLeaseID)
 	}
 }
 
@@ -641,23 +654,42 @@ func TestMCPRememberedLease(t *testing.T) {
 	var mu sync.Mutex
 	var acquireN int
 	var callLeaseIDs []string
+	var acquireLeaseID string
 	mux := http.NewServeMux()
-	mux.HandleFunc("POST /v1/leases", func(w http.ResponseWriter, _ *http.Request) {
+	mux.HandleFunc("POST /v1/leases", func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		var req map[string]any
+		if err := json.Unmarshal(b, &req); err != nil {
+			t.Errorf("acquire body=%s: %v", b, err)
+		}
 		mu.Lock()
 		acquireN++
 		n := acquireN
+		// #494：请求必须带前置句柄字段（跨发布边界：客户端实际发出的 payload）。
+		id, _ := req["lease_id"].(string)
+		ok := id != "" && req["holder_key_hash"] != ""
 		mu.Unlock()
+		if !ok {
+			t.Errorf("acquire body missing lease_id/holder_key_hash: %s", b)
+		}
 		if n >= 2 {
 			w.WriteHeader(http.StatusConflict)
 			_, _ = w.Write([]byte(`{"code":"BUSY","message":"busy"}`))
 			return
 		}
-		_, _ = w.Write([]byte(`{"lease_id":"L-mem","lease":"L-mem.s","resources":["echo"]}`))
+		mu.Lock()
+		acquireLeaseID = id
+		mu.Unlock()
+		// 网关响应不含 lease 句柄（#494），客户端本地填入前置句柄。
+		_, _ = w.Write([]byte(`{"lease_id":"` + id + `","resources":["echo"]}`))
 	})
 	mux.HandleFunc("POST /v1/leases/release", func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
-		if !bytes.Contains(b, []byte(`"lease_id":"L-mem.s"`)) {
-			t.Errorf("release body=%s", b)
+		mu.Lock()
+		want := acquireLeaseID + "."
+		mu.Unlock()
+		if !bytes.Contains(b, []byte(`"lease_id":"`+want)) {
+			t.Errorf("release body=%s want remembered handle prefix %s", b, want)
 		}
 		_, _ = w.Write([]byte(`{"released":true}`))
 	})
@@ -695,7 +727,7 @@ func TestMCPRememberedLease(t *testing.T) {
 	if len(resps) != 10 {
 		t.Fatalf("responses=%d", len(resps))
 	}
-	if got := mcpResultText(t, resps[1]); !strings.Contains(got, `"lease_id":"L-mem"`) {
+	if got := mcpResultText(t, resps[1]); !strings.Contains(got, `"lease_id":"`+func() string { mu.Lock(); defer mu.Unlock(); return acquireLeaseID }()+`"`) {
 		t.Fatalf("acquire=%s", got)
 	}
 	var failAcquire struct {
@@ -713,13 +745,21 @@ func TestMCPRememberedLease(t *testing.T) {
 	mu.Lock()
 	got := append([]string(nil), callLeaseIDs...)
 	mu.Unlock()
-	want := []string{"L-mem.s", "L-other.s", "L-mem.s", "L-mem.s"}
-	if len(got) != len(want) {
-		t.Fatalf("gateway lease_ids=%v want=%v", got, want)
+	mu.Lock()
+	handlePrefix := acquireLeaseID + "."
+	mu.Unlock()
+	want := []func(string) bool{
+		func(s string) bool { return strings.HasPrefix(s, handlePrefix) },
+		func(s string) bool { return s == "L-other.s" },
+		func(s string) bool { return strings.HasPrefix(s, handlePrefix) },
+		func(s string) bool { return strings.HasPrefix(s, handlePrefix) },
 	}
-	for i := range want {
-		if got[i] != want[i] {
-			t.Fatalf("gateway lease_ids=%v want=%v", got, want)
+	if len(got) != len(want) {
+		t.Fatalf("gateway lease_ids=%v want=%d calls matching remembered handle/explicit", got, len(want))
+	}
+	for i, match := range want {
+		if !match(got[i]) {
+			t.Fatalf("gateway lease_ids=%v: call %d must be remembered handle (prefix %s) or explicit", got, i, handlePrefix)
 		}
 	}
 }

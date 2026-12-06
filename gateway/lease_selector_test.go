@@ -31,7 +31,7 @@ func selectorAcquire(t *testing.T, h *harness, token string, body map[string]any
 	if _, ok := body["holder"]; !ok {
 		body["holder"] = "t"
 	}
-	return h.do(t, token, "POST", "/v1/leases", body, wantStatus)
+	return acquireBody(t, h, token, body, wantStatus)
 }
 
 func deviceFrom(t *testing.T, raw []byte) string {
