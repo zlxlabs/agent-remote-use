@@ -340,11 +340,22 @@ func TestSharedFSReclaimPersistsOtherBrowserAvailable(t *testing.T) {
 	// A distinct token for each profile waits in the gateway queue. The
 	// profiles do not conflict, so pumpLocked delivers each one when that
 	// reclaim_result commits. The HTTP response is the finished signal.
+	// #494：排队请求同样带客户端前置句柄字段。
+	waitA, waitASecret, err := proto.NewLeaseHandle()
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitB, waitBSecret, err := proto.NewLeaseHandle()
+	if err != nil {
+		t.Fatal(err)
+	}
 	waitingA := companionPostAsync(base, agentA2, "/v1/leases", map[string]any{
 		"holder": "t", "device": "mac1", "resources": []string{p1, lease.ResourceFS}, "wait_seconds": 30,
+		"lease_id": waitA, "holder_key_hash": proto.HashLeaseSecret(waitASecret),
 	})
 	waitingB := companionPostAsync(base, agentB2, "/v1/leases", map[string]any{
 		"holder": "t", "device": "mac1", "resources": []string{p2, lease.ResourceFS}, "wait_seconds": 30,
+		"lease_id": waitB, "holder_key_hash": proto.HashLeaseSecret(waitBSecret),
 	})
 	companionPost(t, base, agentB, "/v1/leases/release", map[string]any{"lease_id": second})
 	if _, ok := awaitCompanion(t, waitingB); !ok {
@@ -434,16 +445,17 @@ func companionTokenFrom(t *testing.T, raw json.RawMessage) string {
 
 func companionAcquire(t *testing.T, base, token string, resources []string, wait int) string {
 	t.Helper()
-	raw := companionPost(t, base, token, "/v1/leases", map[string]any{
+	// #494 客户端前置生成句柄：请求体带 lease_id 与 holder_key_hash，
+	// 句柄取本地生成值（网关响应不含 lease 字段）。
+	id, secret, err := proto.NewLeaseHandle()
+	if err != nil {
+		t.Fatal(err)
+	}
+	companionPost(t, base, token, "/v1/leases", map[string]any{
 		"holder": "t", "device": "mac1", "resources": resources, "wait_seconds": wait,
+		"lease_id": id, "holder_key_hash": proto.HashLeaseSecret(secret),
 	})
-	var decoded struct {
-		Lease string `json:"lease"`
-	}
-	if err := json.Unmarshal(raw, &decoded); err != nil || decoded.Lease == "" {
-		t.Fatalf("acquire response %s: %v", raw, err)
-	}
-	return decoded.Lease
+	return id + "." + secret
 }
 
 func writeOwned(t *testing.T, dataDir, leaseID string) {
