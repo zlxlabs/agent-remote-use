@@ -2,12 +2,29 @@ package exec
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
 )
+
+// ObserveOnlyLeaseProcJSON 是 darwin 进程记录的唯一编码。节点回收按同样的
+// mode/pgid 字段消费；改字段名会让回收认不出观察记录。
+func ObserveOnlyLeaseProcJSON(pgid int) (string, error) {
+	if pgid <= 0 {
+		return "", fmt.Errorf("observe_only process group %d", pgid)
+	}
+	b, err := json.Marshal(struct {
+		Mode string `json:"mode"`
+		PGID int    `json:"pgid"`
+	}{Mode: "observe_only", PGID: pgid})
+	if err != nil {
+		return "", err
+	}
+	return string(b), nil
+}
 
 // reserveLeaseProc 发布启动意图（空文件）。节点若在 Start 与身份发布间退出，
 // 回收看见未完成的记录会隔离，不会把可能仍活着的进程当作不存在。
@@ -29,10 +46,11 @@ func (a *Adapter) reserveLeaseProc(leaseID, dispatchID string) (string, error) {
 
 // publishLeaseProc 在 leader 尚未被 Wait 回收时取得身份，并原子替换启动意图。
 // 临时文件放在租约目录而非记录目录，异常退出时只有意图参与回收。
+// darwin 没有跨重启可证明的组身份，发布的是显式观察记录
+// {"mode":"observe_only","pgid":<pid>}：回收只判空。组仍在时 PGID 不会被复用，
+// 绝不凭数值跨重启杀进程组。
 func publishLeaseProc(path string, starter procStarter) error {
-	// macOS has no restart-safe group identity. Keep the intent until the
-	// originating node can observe an empty group; otherwise reclaim isolates.
-	if path == "" || runtime.GOOS == "darwin" {
+	if path == "" {
 		return nil
 	}
 	content := starter.leaseProcJSON()
