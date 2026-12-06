@@ -1,4 +1,4 @@
-//go:build linux
+//go:build linux || darwin
 
 package exec
 
@@ -8,6 +8,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
+	"syscall"
 	"testing"
 	"time"
 
@@ -38,6 +40,9 @@ func (s *pausedProcIdentity) leaseProcJSON() string {
 }
 
 func TestExecProcessStartIntentBeforePublishingIdentity(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("pidfd identity publish is linux-only")
+	}
 	for _, fail := range []bool{false, true} {
 		name := "publish"
 		if fail {
@@ -155,3 +160,99 @@ func (jsonPublisher) cleanup(context.Context) error    { return nil }
 func (jsonPublisher) retainForLease() bool             { return false }
 func (jsonPublisher) signalOf(*os.ProcessState) string { return "" }
 func (p jsonPublisher) leaseProcJSON() string          { return p.raw }
+
+// TestDarwinLeaseProcJSONIsObserveOnly 锁死 darwin 发布契约：真实 starter
+// 在 afterStart 之后产出 {"mode":"observe_only","pgid":<pid>}，且不携带
+// Linux 强身份字段。改回空字符串或改字段名会红。
+func TestDarwinLeaseProcJSONIsObserveOnly(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("observe_only producer is the darwin starter")
+	}
+	cmd := exec.Command("sleep", "30")
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		_, _ = cmd.Process.Wait()
+	})
+	s, err := newProcStarter()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.afterStart(cmd); err != nil {
+		t.Fatal(err)
+	}
+	raw := s.leaseProcJSON()
+	want, err := ObserveOnlyLeaseProcJSON(cmd.Process.Pid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if raw != want {
+		t.Fatalf("starter payload %q != ObserveOnlyLeaseProcJSON %q", raw, want)
+	}
+	var got struct {
+		Mode      string `json:"mode"`
+		PGID      int    `json:"pgid"`
+		PID       int    `json:"pid"`
+		StartTime string `json:"start_time"`
+		BootID    string `json:"boot_id"`
+	}
+	if err := json.Unmarshal([]byte(raw), &got); err != nil {
+		t.Fatalf("leaseProcJSON = %q: %v", raw, err)
+	}
+	if got.Mode != "observe_only" || got.PGID != cmd.Process.Pid || got.PID != 0 || got.StartTime != "" || got.BootID != "" {
+		t.Fatalf("record = %+v, want observe_only pgid=%d and no strong identity", got, cmd.Process.Pid)
+	}
+}
+
+// TestDarwinPublishLeaseProcReplacesEmptyIntent 锁死 darwin 不再跳过发布：
+// 真实 starter 的 JSON 经临时文件 + os.Rename 替换 0 字节启动意图。
+// 旧的 darwin 早退会让文件保持 0 字节，本测试变红。
+func TestDarwinPublishLeaseProcReplacesEmptyIntent(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("darwin publish skip is the behavior under test")
+	}
+	cmd := exec.Command("sleep", "30")
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	pgid := cmd.Process.Pid
+	t.Cleanup(func() {
+		_ = syscall.Kill(-pgid, syscall.SIGKILL)
+		_, _ = cmd.Process.Wait()
+	})
+	s, err := newProcStarter()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.afterStart(cmd); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	procs := filepath.Join(dir, "procs")
+	if err := os.MkdirAll(procs, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(procs, "d_1.json")
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := publishLeaseProc(path, s); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := s.leaseProcJSON()
+	if string(got) != want || len(got) == 0 {
+		t.Fatalf("published %q, want producer payload %q", got, want)
+	}
+}
