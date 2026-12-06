@@ -404,6 +404,101 @@ func collectReplacementForHello(t *testing.T, h *harness, agent, device string) 
 	return id, issued.NodeToken
 }
 
+// 契约 §2.4（agent-config#7621）：节点首次以该令牌成功建立 WebSocket 时，配对 state=`consumed`。
+func TestApprovedPairingConsumedOnlyAfterHello(t *testing.T) {
+	h := startGateway(t)
+	agentID, _ := createAgentID(t, h)
+	id, secret, _, err := h.g.createPairing(agentID, 600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.g.redeemPairing(id, secret, "session", "mac1", "linux", []string{"echo"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.g.approvePairing(id, []string{"echo"}); err != nil {
+		t.Fatal(err)
+	}
+	_, _, token, _, err := h.g.collectPairing(id, "session")
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(want string) {
+		t.Helper()
+		if state, err := h.g.pairingState(id); err != nil || state != want {
+			t.Fatalf("pairing=%q err=%v, want %s", state, err, want)
+		}
+	}
+	check(pairingApproved)
+	done := make(chan struct{}, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer func() { done <- struct{}{} }()
+		h.g.Handler().ServeHTTP(w, r)
+	}))
+	defer server.Close()
+	wait := func() {
+		t.Helper()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Fatal("handler did not finish")
+		}
+	}
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, server.URL+"/v1/node/ws", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := resp.Body.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode == http.StatusSwitchingProtocols {
+		t.Fatal("unexpected upgrade")
+	}
+	wait()
+	check(pairingApproved)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	dial := func() *websocket.Conn {
+		t.Helper()
+		conn, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(server.URL, "http")+"/v1/node/ws", &websocket.DialOptions{HTTPHeader: http.Header{"Authorization": []string{"Bearer " + token}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return conn
+	}
+	conn := dial()
+	if err := conn.CloseNow(); err != nil {
+		t.Fatal(err)
+	}
+	wait()
+	check(pairingApproved)
+	for _, payload := range []string{
+		`{"type":"hello","protocol_version":"5","device":"other"}`,
+		`{"type":"hello","protocol_version":"4","device":"mac1"}`,
+		`{"type":"device_status"}`,
+	} {
+		conn := dial()
+		if err := conn.Write(ctx, websocket.MessageText, []byte(payload)); err != nil {
+			t.Fatal(err)
+		}
+		for {
+			if _, _, err := conn.Read(ctx); err != nil {
+				break
+			}
+		}
+		conn.CloseNow()
+		wait()
+		check(pairingApproved)
+	}
+	hello := proto.WSMessage{Type: "hello", ProtocolVersion: proto.ProtocolVersion, Device: "mac1", BootID: "first-boot", InflightDispatchIDs: []string{}, ResourceAdapters: map[string]string{"echo": "echo"}}
+	dialReadinessBoot(t, h, token, hello)
+	check(pairingConsumed)
+}
+
 func TestFailedHelloDoesNotConsumeApprovedPairing(t *testing.T) {
 	h := startGateway(t)
 	agentID, _ := createAgentID(t, h)

@@ -879,7 +879,7 @@ one, for example
 `mac1:browser:webbridge:work#1,mac1:browser:webbridge:work#2`; acquire with
 `--browser webbridge:work#1`. Slots share one Chrome login state: if one agent logs out
 or switches accounts, all slots are affected, and the risk is yours to take.
-`find_tab` with `active:true` borrows the user's current tab. Example:
+Borrowing a user's existing tab is not currently supported (see [#495](https://github.com/zlxlabs/agent-remote-use/issues/495)). Example:
 `{"profiles":[{"name":"work","port":10086,"command":"/absolute/path/to/kimi-webbridge","args":["run","--addr","127.0.0.1:{port}"],"health_path":"/status","slots":4}]}`;
 the `{port}` in `args` is replaced by the node with that entry's `port`.
 
