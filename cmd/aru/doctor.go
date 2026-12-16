@@ -204,13 +204,7 @@ func doctorLocateNodeConfig(deps doctorDeps, explicit string) (string, error) {
 		}
 		return absolute, nil
 	}
-	home, err := deps.home()
-	if err != nil {
-		return "", err
-	}
-	path, err := node.InstalledNodeConfigPath(node.ServiceLocator{
-		Goos: deps.goos, HomeDir: home, Runner: deps.run,
-	})
+	path, err := doctorInstalledNodeConfigPath(deps)
 	if err == nil {
 		return path, nil
 	}
@@ -218,6 +212,18 @@ func doctorLocateNodeConfig(deps doctorDeps, explicit string) (string, error) {
 		return doctorDefaultNodeConfigPath()
 	}
 	return "", err
+}
+
+// doctorInstalledNodeConfigPath is shared by both doctor entry points so they
+// inspect the same installed service definition.
+func doctorInstalledNodeConfigPath(deps doctorDeps) (string, error) {
+	home, err := deps.home()
+	if err != nil {
+		return "", err
+	}
+	return node.InstalledNodeConfigPath(node.ServiceLocator{
+		Goos: deps.goos, HomeDir: home, Runner: deps.run,
+	})
 }
 
 func doctorDefaultNodeConfigPath() (string, error) {

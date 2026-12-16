@@ -1,11 +1,11 @@
 package main
 
 import (
+	"bytes"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
-	"strings"
 	"testing"
 
 	"github.com/zlxlabs/agent-remote-use/node"
@@ -41,7 +41,9 @@ func TestRequestPermissionsPassesThroughArgvAndExit(t *testing.T) {
 				"ARU_FAKE_BODY="+tc.body,
 				"ARU_FAKE_EXIT="+strconv.Itoa(tc.exit),
 			)
-			out, err := cmd.CombinedOutput()
+			var stderr bytes.Buffer
+			cmd.Stderr = &stderr
+			out, err := cmd.Output()
 			if tc.exit == 0 {
 				if err != nil {
 					t.Fatalf("exit=%v output=%s, want 0", err, out)
@@ -52,8 +54,12 @@ func TestRequestPermissionsPassesThroughArgvAndExit(t *testing.T) {
 					t.Fatalf("err=%v output=%s, want exit %d", err, out, tc.exit)
 				}
 			}
-			if !strings.Contains(string(out), tc.body) || !strings.Contains(string(out), "desktop_source=node.json") {
+			if string(out) != tc.body+"\n" {
 				t.Fatalf("stdout=%q, want upstream JSON %q", out, tc.body)
+			}
+			wantPath := filepath.Join(dir, "bin", "agent-desktop")
+			if stderr.String() != "desktop_path="+wantPath+" desktop_source=node.json\n" {
+				t.Fatalf("stderr=%q, want path %q and node.json source", stderr.String(), wantPath)
 			}
 			argv, err := os.ReadFile(argvLog)
 			if err != nil {

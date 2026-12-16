@@ -19,6 +19,21 @@ import (
 	"github.com/zlxlabs/agent-remote-use/node"
 )
 
+// nodeDoctorConfigPath refuses an ambiguous Windows service lookup: the task
+// name is derived from its configuration path, so a custom install may exist.
+func nodeDoctorConfigPath(goos, dataDir, installedPath string, locateErr error) (string, error) {
+	if dataDir != "" {
+		return filepath.Abs(filepath.Join(dataDir, node.NodeConfigFilename))
+	}
+	if errors.Is(locateErr, node.ErrNodeServiceNotFound) {
+		if goos == "windows" {
+			return "", errors.New("node-config-unresolved: specify --data-dir for the node data directory or --desktop-bin for the desktop program")
+		}
+		return doctorDefaultNodeConfigPath()
+	}
+	return installedPath, locateErr
+}
+
 func main() {
 	os.Exit(run(os.Args[1:]))
 }
@@ -592,14 +607,14 @@ func runNode(args []string) int {
 		}
 		source := "argument"
 		if *bin == "" {
-			var cfgPath string
-			var err error
-			if *dataDir != "" {
-				cfgPath, err = filepath.Abs(filepath.Join(*dataDir, node.NodeConfigFilename))
-			} else {
-				// Share the top-level doctor locator, including node.InstalledNodeConfigPath.
-				cfgPath, err = doctorLocateNodeConfig(newDoctorDeps(), "")
+			deps := newDoctorDeps()
+			var installedPath string
+			var locateErr error
+			if *dataDir == "" {
+				// The shared locator uses node.InstalledNodeConfigPath without discarding errors.
+				installedPath, locateErr = doctorInstalledNodeConfigPath(deps)
 			}
+			cfgPath, err := nodeDoctorConfigPath(deps.goos, *dataDir, installedPath, locateErr)
 			if err != nil {
 				fmt.Fprintln(os.Stderr, err.Error())
 				return 1

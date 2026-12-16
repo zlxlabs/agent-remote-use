@@ -641,3 +641,41 @@ func TestDoctorBothRolesRunBothGroups(t *testing.T) {
 		t.Fatalf("checks=%v, want %v", names, want)
 	}
 }
+
+func TestNodeDoctorConfigPath(t *testing.T) {
+	doctorTestEnv(t)
+	defaultPath, err := doctorDefaultNodeConfigPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	custom := filepath.Join(t.TempDir(), "custom data")
+	installed := filepath.Join(t.TempDir(), "node.json")
+	broken := errors.New("broken service")
+	cases := []struct {
+		name, goos, dataDir, installed string
+		locateErr                      error
+		want, wantError                string
+	}{
+		{"windows service not found", "windows", "", "", node.ErrNodeServiceNotFound, "", "node-config-unresolved"},
+		{"windows installed", "windows", "", installed, nil, installed, ""},
+		{"windows explicit data directory", "windows", custom, "", node.ErrNodeServiceNotFound, filepath.Join(custom, node.NodeConfigFilename), ""},
+		{"linux service not found", "linux", "", "", node.ErrNodeServiceNotFound, defaultPath, ""},
+		{"darwin service not found", "darwin", "", "", node.ErrNodeServiceNotFound, defaultPath, ""},
+		{"windows broken service", "windows", "", "", broken, "", "broken service"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := nodeDoctorConfigPath(tc.goos, tc.dataDir, tc.installed, tc.locateErr)
+			if tc.wantError != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantError) || got != "" {
+					t.Fatalf("path=%q err=%v, want error %q", got, err, tc.wantError)
+				}
+				if tc.goos == "windows" && errors.Is(tc.locateErr, node.ErrNodeServiceNotFound) && (!strings.Contains(err.Error(), "--data-dir") || !strings.Contains(err.Error(), "--desktop-bin")) {
+					t.Fatalf("missing guidance: %v", err)
+				}
+			} else if err != nil || got != tc.want {
+				t.Fatalf("path=%q err=%v, want %q", got, err, tc.want)
+			}
+		})
+	}
+}
