@@ -703,3 +703,29 @@ func TestClearSessionRejectsReleasedAndHandoffTabs(t *testing.T) {
 		})
 	}
 }
+
+func TestOfflineUnsentLeaseCleanup(t *testing.T) {
+	var commands int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/command" {
+			commands++
+			t.Errorf("unexpected command: %s", r.URL.Path)
+			return
+		}
+		_, _ = w.Write([]byte(`{"running":true,"extension_connected":false}`))
+	}))
+	defer server.Close()
+	a := startParkedAdapter(t, server, 1, nil)
+	slot := OpenSlots(a)[0]
+	slot.LeaseGranted("lease-empty")
+	if _, err := slot.Invoke("screenshot", []byte(`{"session":"lease-empty:work"}`)); err == nil {
+		t.Fatal("offline invocation unexpectedly succeeded")
+	}
+	slot.LeaseReleased("lease-empty")
+	if err := slot.CleanupSession("lease-empty", slot.Resource()); err != nil {
+		t.Fatalf("untouched lease cleanup: %v", err)
+	}
+	if commands != 0 {
+		t.Fatalf("received %d commands, want none", commands)
+	}
+}
