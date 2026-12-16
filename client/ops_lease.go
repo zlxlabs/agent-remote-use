@@ -210,7 +210,7 @@ func init() {
 				body["ttl_seconds"] = int64(ttl / time.Second)
 			}
 			var out map[string]any
-			c := &Client{Gateway: env.Gateway, Token: env.Token, Pin: env.Pin}
+			c := env.client()
 			if err := c.Do("POST", "/v1/leases/renew", body, &out); err != nil {
 				return err
 			}
@@ -240,7 +240,7 @@ func init() {
 				body["ttl_seconds"] = int64(ttl / time.Second)
 			}
 			var out map[string]any
-			c := &Client{Gateway: env.Gateway, Token: env.Token, Pin: env.Pin}
+			c := env.client()
 			if err := c.Do("POST", "/v1/leases/extend", body, &out); err != nil {
 				return err
 			}
@@ -261,7 +261,7 @@ func init() {
 				body["resource"] = args["resource"]
 			}
 			var out map[string]any
-			c := &Client{Gateway: env.Gateway, Token: env.Token, Pin: env.Pin}
+			c := env.client()
 			if err := c.Do("POST", "/v1/leases/release", body, &out); err != nil {
 				return err
 			}
@@ -278,7 +278,7 @@ func init() {
 		Run: func(env *Env, args map[string]string) error {
 			body := map[string]any{"lease": args["lease"]}
 			var out map[string]any
-			c := &Client{Gateway: env.Gateway, Token: env.Token, Pin: env.Pin}
+			c := env.client()
 			if err := c.Do("POST", "/v1/leases/clear-quarantine", body, &out); err != nil {
 				return err
 			}
@@ -294,7 +294,7 @@ func init() {
 		},
 		Run: func(env *Env, args map[string]string) error {
 			var out map[string]any
-			c := &Client{Gateway: env.Gateway, Token: env.Token, Pin: env.Pin}
+			c := env.client()
 			if err := c.Do("GET", "/v1/leases/"+args["lease"], nil, &out); err != nil {
 				return err
 			}
