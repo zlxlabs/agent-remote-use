@@ -519,7 +519,7 @@ func TestOccupancyMigrationReopensLegacyPendingRows(t *testing.T) {
 		Status: proto.ReclaimOK, ReclaimID: order.ReclaimID})
 	// 复用 request 会撞已注入的 lease_id（#494），第二次申请用新 body。
 	current := leaseIDFrom(t, acquireBody(t, h, agent, map[string]any{"device": "mac1", "resource": "echo", "holder": "t", "wait_seconds": 10}, http.StatusOK))
-	assertPreviousLeaseEvidence(t, h, agent, current, "echo", id, "unknown", false)
+	assertPreviousLeaseEvidence(t, h, agent, current, "echo", id, proto.ReclaimRelease, true)
 }
 
 // extendLease 重激活本租约已释放的行（#449 A2）：清空失败终态字段并恢复持有。
