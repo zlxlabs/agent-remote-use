@@ -491,6 +491,14 @@ func TestReclaimHealAcceptsTruncatedDetail(t *testing.T) {
 	if state != lease.StateQuarantined {
 		t.Fatalf("late heal from prior round changed state to %s", state)
 	}
+	if _, err := h.g.db.Exec(`INSERT INTO reclaim_self_heal_audit(device, lease_id, resource, original_reason, healed_at) VALUES ('mac1', 'L_next_round', 'echo', ?, 1)`, inflightQuarantineDetail); err != nil {
+		t.Fatal(err)
+	}
+	h.g.applyReclaimHeal("mac1", proto.WSMessage{Type: proto.WSReclaimHealed, Device: "mac1", LeaseID: "L_next_round", BootID: "boot", Resources: []string{"echo"}, OriginalReason: inflightQuarantineDetail, ReturnedDispatchIDs: &[]string{"d_new"}})
+	state, _, _ = readResourceRow(t, h, "mac1", "echo")
+	if state != lease.StateAvailable {
+		t.Fatalf("current heal blocked by retained evidence from prior round: %s", state)
+	}
 }
 
 func TestReclaimHealPreservesRevokedDesktop(t *testing.T) {
