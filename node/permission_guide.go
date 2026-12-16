@@ -55,6 +55,7 @@ type permissionRequestMark struct {
 // the handshake-triggered request and the existing observation loop; it is not
 // persisted, so a restart never reopens a settings page automatically.
 type permissionGuideProgress struct {
+	observationMu  sync.Mutex
 	active         bool
 	item           string
 	observing      bool
@@ -130,11 +131,11 @@ type permissionGuideDeps struct {
 func runPermissionGuide(ctx context.Context, d permissionGuideDeps) {
 	target, err := d.executable()
 	if err != nil {
-		lockGuideState(d.stateMu)
 		if d.progress != nil {
+			d.progress.observationMu.Lock()
 			d.progress.observationErr = fmt.Errorf("permission-guide-executable-unresolved: %w", err)
+			d.progress.observationMu.Unlock()
 		}
-		unlockGuideState(d.stateMu)
 		d.log(fmt.Sprintf("permission-guide-executable-unresolved err=%v; permission guide stopped", err))
 		return
 	}
@@ -142,9 +143,13 @@ func runPermissionGuide(ctx context.Context, d permissionGuideDeps) {
 	for ctx.Err() == nil {
 		lockGuideState(d.stateMu)
 		previous, err := refreshPermissionState(d, path, target)
-		if d.progress != nil && d.progress.observing {
-			d.progress.observationErr = err
-			d.progress.items = previous.Items
+		if d.progress != nil {
+			d.progress.observationMu.Lock()
+			if d.progress.observing {
+				d.progress.observationErr = err
+				d.progress.items = previous.Items
+			}
+			d.progress.observationMu.Unlock()
 		}
 		if err == nil {
 			advancePermissionGuide(d, previous)
@@ -181,9 +186,13 @@ func runPermissionRequest(ctx context.Context, d permissionGuideDeps) {
 	lockGuideState(d.stateMu)
 	defer unlockGuideState(d.stateMu)
 	previous, err := refreshPermissionState(d, path, target)
-	if d.progress != nil && d.progress.observing {
-		d.progress.observationErr = err
-		d.progress.items = previous.Items
+	if d.progress != nil {
+		d.progress.observationMu.Lock()
+		if d.progress.observing {
+			d.progress.observationErr = err
+			d.progress.items = previous.Items
+		}
+		d.progress.observationMu.Unlock()
 	}
 	if err != nil {
 		d.log("permission-state-refresh-failed " + err.Error())
