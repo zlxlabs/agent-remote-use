@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"io"
 	"os"
+	"strings"
 
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
@@ -36,7 +37,7 @@ func (g *Gateway) fileFields(device, resource, tool string) (proto.FileFieldDecl
 // 输出字段由节点填路径，Agent 传值拒绝。
 func (g *Gateway) checkFileRefs(id *identity, device, resource, tool string, params json.RawMessage) error {
 	fields, ok := g.fileFields(device, resource, tool)
-	if !ok || (len(fields.Input) == 0 && len(fields.Output) == 0) {
+	if !ok || (len(fields.Input) == 0 && len(fields.MixedInput) == 0 && len(fields.Output) == 0) {
 		return nil
 	}
 	if len(params) == 0 || string(params) == "null" {
@@ -51,6 +52,7 @@ func (g *Gateway) checkFileRefs(id *identity, device, resource, tool string, par
 			return proto.NewError(proto.INVALID_FILE_REF, "output field "+field+" is filled by node")
 		}
 	}
+	var fileIDs []string
 	for _, field := range fields.Input {
 		raw, ok := m[field]
 		if !ok || string(raw) == "null" {
@@ -60,27 +62,45 @@ func (g *Gateway) checkFileRefs(id *identity, device, resource, tool string, par
 		if !valid {
 			return proto.NewError(proto.INVALID_FILE_REF, "input field "+field+" only accepts "+proto.FileRefPrefix+"<id>")
 		}
-		for _, fileID := range refs.IDs {
-			f, err := g.getFile(fileID)
-			if err != nil {
-				return err
-			}
-			if f.ExpireAt <= g.clock.Now().Unix() {
-				return proto.NewError(proto.NOT_FOUND, "file expired")
-			}
-			if id.kind == proto.KindAdmin {
+		fileIDs = append(fileIDs, refs.IDs...)
+	}
+	for _, field := range fields.MixedInput {
+		for key, raw := range m {
+			// encoding/json 匹配节点参数结构体字段时不区分大小写。
+			if !strings.EqualFold(key, field) {
 				continue
 			}
-			if f.UserID != id.user {
-				return proto.NewError(proto.UNAUTHORIZED, "file belongs to another user")
+			var values []string
+			if err := json.Unmarshal(raw, &values); err != nil {
+				continue // 节点解码非字符串数组时会报错。
 			}
-			allowed, err := g.fileResourceGranted(id.tokenID, f)
-			if err != nil {
-				return err
+			for _, value := range values {
+				if fileID, ok := proto.ParseFileRef(value); ok {
+					fileIDs = append(fileIDs, fileID)
+				}
 			}
-			if !allowed {
-				return proto.NewError(proto.UNAUTHORIZED, "file resource is not in token whitelist")
-			}
+		}
+	}
+	for _, fileID := range fileIDs {
+		f, err := g.getFile(fileID)
+		if err != nil {
+			return err
+		}
+		if f.ExpireAt <= g.clock.Now().Unix() {
+			return proto.NewError(proto.NOT_FOUND, "file expired")
+		}
+		if id.kind == proto.KindAdmin {
+			continue
+		}
+		if f.UserID != id.user {
+			return proto.NewError(proto.UNAUTHORIZED, "file belongs to another user")
+		}
+		allowed, err := g.fileResourceGranted(id.tokenID, f)
+		if err != nil {
+			return err
+		}
+		if !allowed {
+			return proto.NewError(proto.UNAUTHORIZED, "file resource is not in token whitelist")
 		}
 	}
 	return nil
