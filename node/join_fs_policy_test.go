@@ -15,29 +15,37 @@ import (
 
 func TestJoinRejectsLegacyFSRootsBeforeRedeem(t *testing.T) {
 	for _, platform := range []string{"linux", "windows"} {
-		for _, explicit := range []bool{false, true} {
-			t.Run(platform+map[bool]string{false: "/implicit", true: "/explicit"}[explicit], func(t *testing.T) {
-				hits := newHitCounter()
-				url, pin := newApprovedJoinServer(t, hits)
-				dir := t.TempDir()
-				path := filepath.Join(dir, NodeConfigFilename)
-				original := []byte(`{"fs_roots":["/restricted"]}`)
-				if err := os.WriteFile(path, original, 0600); err != nil {
-					t.Fatal(err)
-				}
-				lock := &joinLockFake{}
-				_, err := Join(JoinOptions{Addrs: []string{url}, Pin: pin, PairingID: "p", Secret: "s", DeviceName: "device", Offered: []string{"echo"}, DataDir: dir, Platform: platform, AllowFS: true, EnvPathSet: explicit, EnvPath: "/bin", NoService: false, InstallService: func(ServiceInstallOptions) (*ServiceInstallResult, error) { return &ServiceInstallResult{}, nil }, PublishWindowsTask: func(ServiceInstallOptions, *WindowsTaskOwnership) (*ServiceInstallResult, bool, error) {
-					return &ServiceInstallResult{}, true, nil
-				}, Runner: registeredJoinRunner(t, path), LockAcquire: lock.acquire, PollInterval: time.Millisecond, PollDeadline: time.Second})
-				if err == nil || !strings.Contains(err.Error(), "fs-roots-legacy-location") || !strings.Contains(err.Error(), filepath.Join(dir, "fs.json")) {
-					t.Errorf("error = %v; want migration error and target", err)
-				}
-				assertNoJoinHTTP(t, hits)
-				got, readErr := os.ReadFile(path)
-				if readErr != nil || !bytes.Equal(got, original) {
-					t.Fatalf("old config changed: %v", readErr)
-				}
-			})
+		for _, tc := range []struct {
+			key   string
+			allow bool
+		}{{"fs_roots", true}, {"fs_roots", false}, {"FS_ROOTS", true}, {"FS_ROOTS", false}, {"Fs_Roots", true}, {"Fs_Roots", false}} {
+			for _, explicit := range []bool{false, true} {
+				t.Run(platform+"/"+tc.key+map[bool]string{false: "/disabled", true: "/enabled"}[tc.allow]+map[bool]string{false: "/implicit", true: "/explicit"}[explicit], func(t *testing.T) {
+					hits := newHitCounter()
+					url, pin := newApprovedJoinServer(t, hits)
+					dir := t.TempDir()
+					path := filepath.Join(dir, NodeConfigFilename)
+					original, err := json.Marshal(map[string]any{tc.key: []string{t.TempDir()}})
+					if err != nil {
+						t.Fatal(err)
+					}
+					if err := os.WriteFile(path, original, 0600); err != nil {
+						t.Fatal(err)
+					}
+					lock := &joinLockFake{}
+					_, err = Join(JoinOptions{Addrs: []string{url}, Pin: pin, PairingID: "p", Secret: "s", DeviceName: "device", Offered: []string{"echo"}, DataDir: dir, Platform: platform, AllowFS: tc.allow, EnvPathSet: explicit, EnvPath: "/bin", NoService: false, InstallService: func(ServiceInstallOptions) (*ServiceInstallResult, error) { return &ServiceInstallResult{}, nil }, PublishWindowsTask: func(ServiceInstallOptions, *WindowsTaskOwnership) (*ServiceInstallResult, bool, error) {
+						return &ServiceInstallResult{}, true, nil
+					}, Runner: registeredJoinRunner(t, path), LockAcquire: lock.acquire, PollInterval: time.Millisecond, PollDeadline: time.Second})
+					if err == nil || !strings.Contains(err.Error(), "fs-roots-legacy-location") || !strings.Contains(err.Error(), filepath.Join(dir, "fs.json")) {
+						t.Errorf("error = %v; want migration error and target", err)
+					}
+					assertNoJoinHTTP(t, hits)
+					got, readErr := os.ReadFile(path)
+					if readErr != nil || !bytes.Equal(got, original) {
+						t.Fatalf("old config changed: %v", readErr)
+					}
+				})
+			}
 		}
 	}
 }
@@ -51,7 +59,7 @@ func TestJoinFSPolicyPreflightAndPreservation(t *testing.T) {
 				dir := t.TempDir()
 				configPath, _, _ := writeOldJoinMaterials(t, dir)
 				path := filepath.Join(dir, "fs.json")
-				data := []byte(`{"roots":["/restricted"]}`)
+				data, _ := json.Marshal(map[string]any{"roots": []string{t.TempDir()}})
 				if err := os.WriteFile(path, data, 0600); err != nil {
 					t.Fatal(err)
 				}
@@ -92,6 +100,18 @@ func TestJoinFSPolicyPreflightAndPreservation(t *testing.T) {
 		}
 
 	}
+	t.Run("disabled fs malformed old config explicit env path", func(t *testing.T) {
+		hits := newHitCounter()
+		url, pin := newApprovedJoinServer(t, hits)
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, NodeConfigFilename), []byte("{"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		_, err := Join(JoinOptions{Addrs: []string{url}, Pin: pin, PairingID: "p", Secret: "s", DeviceName: "device", Offered: []string{"echo"}, DataDir: dir, Platform: "linux", AllowFS: false, EnvPathSet: true, EnvPath: "/bin", NoService: true, PollInterval: time.Millisecond, PollDeadline: time.Second})
+		if err != nil || hits.count("/v1/pair/redeem") != 1 {
+			t.Fatalf("err=%v redeem=%d", err, hits.count("/v1/pair/redeem"))
+		}
+	})
 	checkWindows()
 	for _, tc := range []struct {
 		name, old, policy string
@@ -106,14 +126,18 @@ func TestJoinFSPolicyPreflightAndPreservation(t *testing.T) {
 			url, pin := newApprovedJoinServer(t, hits)
 			dir := t.TempDir()
 			path := filepath.Join(dir, "fs.json")
-			data := []byte(strings.ReplaceAll(tc.policy, "/restricted", t.TempDir()))
+			rootJSON, err := json.Marshal(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			data := []byte(strings.ReplaceAll(tc.policy, `"/restricted"`, string(rootJSON)))
 			if err := os.WriteFile(path, data, 0600); err != nil {
 				t.Fatal(err)
 			}
 			if err := os.WriteFile(filepath.Join(dir, NodeConfigFilename), []byte(tc.old), 0600); err != nil {
 				t.Fatal(err)
 			}
-			_, err := Join(JoinOptions{Addrs: []string{url}, Pin: pin, PairingID: "p", Secret: "s", DeviceName: "device", Offered: []string{"echo"}, DataDir: dir, Platform: "linux", AllowFS: true, EnvPathSet: true, EnvPath: "/bin", NoService: true, PollInterval: time.Millisecond, PollDeadline: time.Second})
+			_, err = Join(JoinOptions{Addrs: []string{url}, Pin: pin, PairingID: "p", Secret: "s", DeviceName: "device", Offered: []string{"echo"}, DataDir: dir, Platform: "linux", AllowFS: true, EnvPathSet: true, EnvPath: "/bin", NoService: true, PollInterval: time.Millisecond, PollDeadline: time.Second})
 			if (err != nil) != tc.wantErr {
 				t.Fatalf("err=%v", err)
 			}

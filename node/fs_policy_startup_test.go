@@ -1,12 +1,19 @@
 package node
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
 )
 
 func TestFSConfigCorruptionFailsNodeStartup(t *testing.T) {
+	root, err := json.Marshal(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, tc := range []struct{ name, content, kind string }{
 		{"unknown", `{"roots":["/allowed"],"extra":true}`, "file"},
 		{"trailing", `{"roots":["/allowed"]} {}`, "file"},
@@ -15,8 +22,8 @@ func TestFSConfigCorruptionFailsNodeStartup(t *testing.T) {
 		{"dangling", "", "symlink"}, {"unreadable", `{"roots":["/allowed"]}`, "unreadable"}, {"directory", "", "directory"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if tc.kind == "unreadable" && os.Geteuid() == 0 {
-				t.Skip("root bypasses file read permissions")
+			if tc.kind == "unreadable" && (runtime.GOOS == "windows" || os.Geteuid() == 0) {
+				t.Skip("mode bits do not reliably deny reads on Windows or as root")
 			}
 			dir := t.TempDir()
 			path := filepath.Join(dir, "fs.json")
@@ -31,9 +38,12 @@ func TestFSConfigCorruptionFailsNodeStartup(t *testing.T) {
 				if tc.kind == "unreadable" {
 					mode = 0
 				}
-				err = os.WriteFile(path, []byte(tc.content), mode)
+				err = os.WriteFile(path, []byte(strings.ReplaceAll(tc.content, `"/allowed"`, string(root))), mode)
 			}
 			if err != nil {
+				if tc.kind == "symlink" && runtime.GOOS == "windows" && os.IsPermission(err) {
+					t.Skipf("symlink privilege unavailable: %v", err)
+				}
 				t.Fatal(err)
 			}
 			_, err = New(Config{GatewayURL: "http://127.0.0.1:1", Token: "t", Device: "device", DataDir: dir, AllowFS: true})

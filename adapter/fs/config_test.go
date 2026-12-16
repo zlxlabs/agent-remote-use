@@ -1,12 +1,20 @@
 package fs
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
 )
 
 func TestLoadConfigStrict(t *testing.T) {
+	root := t.TempDir()
+	encoded, err := json.Marshal(root)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, tc := range []struct {
 		name, content string
 		valid         bool
@@ -20,11 +28,11 @@ func TestLoadConfigStrict(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
-			if err := os.WriteFile(filepath.Join(dir, ConfigFile), []byte(tc.content), 0600); err != nil {
+			if err := os.WriteFile(filepath.Join(dir, ConfigFile), []byte(strings.ReplaceAll(tc.content, `"/allowed"`, string(encoded))), 0600); err != nil {
 				t.Fatal(err)
 			}
 			cfg, err := LoadConfig(dir)
-			if (err == nil) != tc.valid || (tc.valid && (cfg == nil || cfg.Roots[0] != "/allowed")) {
+			if (err == nil) != tc.valid || (tc.valid && (cfg == nil || cfg.Roots[0] != root)) {
 				t.Fatalf("cfg=%+v err=%v", cfg, err)
 			}
 		})
@@ -32,6 +40,9 @@ func TestLoadConfigStrict(t *testing.T) {
 	t.Run("dangling", func(t *testing.T) {
 		dir := t.TempDir()
 		if err := os.Symlink(filepath.Join(dir, "absent"), filepath.Join(dir, ConfigFile)); err != nil {
+			if runtime.GOOS == "windows" && os.IsPermission(err) {
+				t.Skipf("symlink privilege unavailable: %v", err)
+			}
 			t.Fatal(err)
 		}
 		if _, err := LoadConfig(dir); err == nil {

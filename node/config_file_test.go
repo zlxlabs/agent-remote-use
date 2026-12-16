@@ -2,6 +2,7 @@ package node
 
 import (
 	"bytes"
+	"encoding/json"
 	"log"
 	"os"
 	"path/filepath"
@@ -387,7 +388,12 @@ func TestDefaultNodeDataDir(t *testing.T) {
 func TestLegacyFSRootsMigrationNotice(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, NodeConfigFilename)
-	data := `{"gateway":"https://example.test","gateway_pin":"pin","device":"device","token_file":"token","allow_fs":true,"fs_roots":["/restricted"]}`
+	root := t.TempDir()
+	rootJSON, err := json.Marshal(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := `{"gateway":"https://example.test","gateway_pin":"pin","device":"device","token_file":"token","allow_fs":true,"fs_roots":[` + string(rootJSON) + `]}`
 	if err := os.WriteFile(path, []byte(data), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -406,7 +412,7 @@ func TestLegacyFSRootsMigrationNotice(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(cfg.FSRoots) != 1 || cfg.FSRoots[0] != "/restricted" || !strings.Contains(buf.String(), filepath.Join(dir, "fs.json")) {
+	if len(cfg.FSRoots) != 1 || cfg.FSRoots[0] != root || !strings.Contains(buf.String(), filepath.Join(dir, "fs.json")) {
 		t.Fatalf("cfg=%+v log=%q", cfg, buf.String())
 	}
 }

@@ -142,8 +142,10 @@ func Join(opts JoinOptions) (*JoinResult, error) {
 		if _, err := fs.LoadConfig(opts.DataDir); err != nil {
 			return nil, err
 		}
-		raw, err := os.ReadFile(configPath)
-		if err != nil {
+	}
+	raw, err := os.ReadFile(configPath)
+	if err != nil {
+		if opts.AllowFS {
 			if !os.IsNotExist(err) {
 				return nil, fmt.Errorf("read existing node config: %w", err)
 			}
@@ -152,13 +154,18 @@ func Join(opts JoinOptions) (*JoinResult, error) {
 			} else if !os.IsNotExist(statErr) {
 				return nil, statErr
 			}
-		} else {
-			var keys map[string]json.RawMessage
-			if err := json.Unmarshal(raw, &keys); err != nil || keys == nil {
+		}
+	} else {
+		var keys map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &keys); err != nil || keys == nil {
+			if opts.AllowFS {
 				return nil, fmt.Errorf("existing node config is not valid JSON object")
 			}
-			if _, ok := keys["fs_roots"]; ok {
-				return nil, fmt.Errorf("fs-roots-legacy-location: move node.json fs_roots to %s before pairing", filepath.Join(opts.DataDir, fs.ConfigFile))
+		} else {
+			for key := range keys {
+				if strings.EqualFold(key, "fs_roots") {
+					return nil, fmt.Errorf("fs-roots-legacy-location: move node.json fs_roots to %s before pairing", filepath.Join(opts.DataDir, fs.ConfigFile))
+				}
 			}
 		}
 	}
