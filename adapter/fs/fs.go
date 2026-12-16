@@ -253,6 +253,10 @@ func (r contextReader) Read(p []byte) (int, error) {
 }
 
 func versionForPath(ctx context.Context, b *boundPath, info os.FileInfo) (string, error) {
+	return versionForPathChecked(ctx, b, info, false)
+}
+
+func versionForPathChecked(ctx context.Context, b *boundPath, info os.FileInfo, push bool) (string, error) {
 	if !info.Mode().IsRegular() {
 		return fileVersion(info), nil
 	}
@@ -263,6 +267,15 @@ func versionForPath(ctx context.Context, b *boundPath, info os.FileInfo) (string
 	before, err := f.Stat()
 	if err != nil {
 		return "", errors.Join(err, f.Close())
+	}
+	if push {
+		entry, err := b.lstat()
+		if err != nil {
+			return "", errors.Join(err, f.Close())
+		}
+		if entry.Mode()&os.ModeSymlink != 0 || !os.SameFile(entry, before) {
+			return "", errors.Join(proto.NewError(proto.CONFLICT, "file changed before computing version"), f.Close())
+		}
 	}
 	if !before.Mode().IsRegular() || !os.SameFile(info, before) {
 		return "", errors.Join(proto.NewError(proto.CONFLICT, "file changed before computing version"), f.Close())
@@ -585,7 +598,7 @@ func (a *Adapter) pushFile(ctx context.Context, p fsdecl.PushParams, in *fsdecl.
 		if !current.Mode().IsRegular() {
 			return fsdecl.PushResult{}, proto.NewError(proto.BAD_REQUEST, "push target must be a regular file")
 		}
-		currentVersion, err := versionForPath(ctx, target, current)
+		currentVersion, err := versionForPathChecked(ctx, target, current, true)
 		if err != nil {
 			return fsdecl.PushResult{}, err
 		}
@@ -596,18 +609,12 @@ func (a *Adapter) pushFile(ctx context.Context, p fsdecl.PushParams, in *fsdecl.
 		return fsdecl.PushResult{}, proto.NewError(proto.CONFLICT, "push expected_version supplied for a missing target")
 	}
 	return stagePush(ctx, source, sourceInfo, target, true, in, func() error {
-		if err := claimCommit(); err != nil {
-			return err
-		}
-		if err := rejectPushSymlink(target); err != nil {
-			return err
-		}
 		currentNow, statErr := target.stat()
 		if statErr == nil {
 			if !currentNow.Mode().IsRegular() {
 				return proto.NewError(proto.CONFLICT, "push target changed before replacement")
 			}
-			version, err := versionForPath(context.WithoutCancel(ctx), target, currentNow)
+			version, err := versionForPathChecked(ctx, target, currentNow, true)
 			if err != nil {
 				return err
 			}
@@ -619,7 +626,7 @@ func (a *Adapter) pushFile(ctx context.Context, p fsdecl.PushParams, in *fsdecl.
 		} else if existedAtCheck {
 			return proto.NewError(proto.CONFLICT, "push target disappeared before replacement")
 		}
-		return nil
+		return claimCommit()
 	})
 }
 
@@ -703,6 +710,9 @@ func stagePush(ctx context.Context, source *os.File, sourceInfo os.FileInfo, tar
 		return fsdecl.PushResult{}, closeErr
 	}
 	if err := claimCommit(); err != nil {
+		return fsdecl.PushResult{}, err
+	}
+	if err := rejectPushSymlink(target); err != nil {
 		return fsdecl.PushResult{}, err
 	}
 	if replace {

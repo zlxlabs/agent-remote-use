@@ -653,7 +653,7 @@ printf '%s\n' \
 ## fs push 目标路径
 
 `fs push` 以暂存文件和原子发布写入目标；默认不覆盖已有文件，
-`if_exists=replace` 会检查 `expected_version`。目标路径末段若为符号链接
+`if_exists=replace` 会检查 `expected_version`。检查时若目标路径末段为符号链接
 （包括悬空链接），请求以 `BAD_REQUEST` 和 `push-target-symlink` 拒绝；
 请改用链接指向的真实路径。父目录中的链接按配置的 fs 根目录规则解析，
 返回路径使用解析后的父目录。

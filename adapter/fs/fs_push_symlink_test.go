@@ -3,9 +3,12 @@ package fs
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 
 	fsdecl "github.com/zlxlabs/agent-remote-use/adapter/fs/decl"
@@ -34,9 +37,7 @@ func TestFSPushRejectsFinalSymlink(t *testing.T) {
 					link = "."
 				}
 				if kind != "late" {
-					if err := os.Symlink(link, target); err != nil {
-						t.Fatal(err)
-					}
+					makePushSymlink(t, link, target)
 				} else if err := os.WriteFile(target, []byte("old"), 0600); err != nil {
 					t.Fatal(err)
 				}
@@ -62,9 +63,7 @@ func TestFSPushRejectsFinalSymlink(t *testing.T) {
 						if err := os.Remove(target); err != nil {
 							t.Fatal(err)
 						}
-						if err := os.Symlink(link, target); err != nil {
-							t.Fatal(err)
-						}
+						makePushSymlink(t, link, target)
 					}
 					return nil
 				})
@@ -115,7 +114,10 @@ func TestFSPushRejectsFinalSymlink(t *testing.T) {
 		}
 	})
 	t.Run("parent-and-root-boundaries", func(t *testing.T) {
-		root := t.TempDir()
+		root, err := filepath.EvalSymlinks(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
 		source := filepath.Join(t.TempDir(), "source")
 		if err := os.WriteFile(source, []byte("new"), 0o600); err != nil {
 			t.Fatal(err)
@@ -125,9 +127,7 @@ func TestFSPushRejectsFinalSymlink(t *testing.T) {
 			t.Fatal(err)
 		}
 		parentLink := filepath.Join(root, "parent-link")
-		if err := os.Symlink("real", parentLink); err != nil {
-			t.Fatal(err)
-		}
+		makePushSymlink(t, "real", parentLink)
 		raw, err := invokeFS(t, "push", fsdecl.PushParams{Source: source, Path: filepath.Join(parentLink, "new")}, t.TempDir(), "parent-link", t.TempDir(), []string{root})
 		result := invokeResult[fsdecl.PushResult](t, raw, err)
 		if result.Path != filepath.Join(dir, "new") || string(mustRead(t, result.Path)) != "new" {
@@ -135,9 +135,7 @@ func TestFSPushRejectsFinalSymlink(t *testing.T) {
 		}
 		outside := t.TempDir()
 		link := filepath.Join(outside, "link")
-		if err := os.Symlink(result.Path, link); err != nil {
-			t.Fatal(err)
-		}
+		makePushSymlink(t, result.Path, link)
 		_, err = invokeFS(t, "push", fsdecl.PushParams{Source: source, Path: link, IfExists: "replace", ExpectedVersion: result.Version}, t.TempDir(), "outside-link", t.TempDir(), []string{root})
 		if !proto.Is(err, proto.BAD_REQUEST) || strings.Contains(err.Error(), "push-target-symlink") {
 			t.Fatalf("outside link error=%v", err)
@@ -145,13 +143,23 @@ func TestFSPushRejectsFinalSymlink(t *testing.T) {
 		if got, err := os.Readlink(link); err != nil || got != result.Path || string(mustRead(t, result.Path)) != "new" {
 			t.Fatalf("outside link=%q err=%v", got, err)
 		}
-		for _, path := range []string{root, string(filepath.Separator)} {
+		for _, path := range []string{root, filepath.VolumeName(root) + string(filepath.Separator)} {
 			_, err := invokeFS(t, "push", fsdecl.PushParams{Source: source, Path: path, IfExists: "replace"}, t.TempDir(), "root-target", "", []string{path})
 			if !proto.Is(err, proto.BAD_REQUEST) || !strings.Contains(err.Error(), "push target must be a regular file") {
 				t.Errorf("root %q error=%v", path, err)
 			}
 		}
 	})
+}
+
+func makePushSymlink(t *testing.T, oldname, newname string) {
+	t.Helper()
+	if err := os.Symlink(oldname, newname); err != nil {
+		if runtime.GOOS == "windows" && errors.Is(err, syscall.Errno(1314)) {
+			t.Skipf("symlink privilege unavailable: %v", err)
+		}
+		t.Fatal(err)
+	}
 }
 
 func fmtPushCase(rooted bool, kind string) string {
