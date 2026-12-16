@@ -106,11 +106,16 @@ func envParams() []Param {
 // envClient 用 CLI/MCP 环境的网关与 pin 构造带超时的客户端，操作表 Run
 // 共用这一个构造点（唯一的例外入口都在 tlspin.PinnedHTTPClient）。
 func envClient(env *Env, timeout time.Duration) (*Client, error) {
+	c := &Client{Gateway: env.Gateway, Token: env.Token, Pin: env.Pin}
+	if err := c.missingConnection(); err != nil {
+		return nil, err
+	}
 	hc, err := tlspin.PinnedHTTPClient(env.Gateway, env.Pin, timeout)
 	if err != nil {
 		return nil, err
 	}
-	return &Client{Gateway: env.Gateway, Token: env.Token, Pin: env.Pin, HTTP: hc}, nil
+	c.HTTP = hc
+	return c, nil
 }
 
 func flagTakesValue(op *Op, name string) (known, takes bool) {

@@ -236,7 +236,7 @@ func doctorDefaultNodeConfigPath() (string, error) {
 // 配置文件存在但损坏/权限错时整体报错（fail fast），不降级成检查项。
 func runDoctorReport(deps doctorDeps, opts doctorOptions) (*doctorReport, error) {
 	rep := &doctorReport{}
-	controlPath, err := controlConfigPath()
+	controlPath, err := client.ConfigFilePathFor(deps.goos, os.Getenv, os.UserHomeDir)
 	if err != nil {
 		return nil, err
 	}

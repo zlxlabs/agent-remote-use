@@ -18,6 +18,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/zlxlabs/agent-remote-use/client"
 	"github.com/zlxlabs/agent-remote-use/gateway"
 )
 
@@ -87,7 +88,7 @@ func runUpWithHooks(args []string, candidateIPv4s func() ([]netip.Addr, error), 
 		listen = append(listen, hostPort)
 		addrs = append(addrs, "https://"+hostPort)
 	}
-	configPath, err := controlConfigPath()
+	configPath, err := client.ConfigFilePath()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err.Error())
 		return 1
@@ -184,17 +185,6 @@ func defaultGatewayDataDir() (string, error) {
 		base = filepath.Join(home, ".local", "share")
 	}
 	return filepath.Join(base, "aru", "gateway"), nil
-}
-
-func controlConfigPath() (string, error) {
-	if base := os.Getenv("XDG_CONFIG_HOME"); base != "" {
-		return filepath.Join(base, "aru", "config.json"), nil
-	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(home, ".config", "aru", "config.json"), nil
 }
 
 func readControlConfig(path string) (controlConfigFile, bool, error) {
