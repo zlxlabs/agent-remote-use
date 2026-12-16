@@ -270,7 +270,7 @@ func Join(opts JoinOptions) (*JoinResult, error) {
 			return nil, err
 		}
 	}
-	addr, device, token, err := joinPairing(opts, interval, deadlineDur)
+	addr, device, token, sessionPath, err := joinPairing(opts, interval, deadlineDur)
 	if err != nil {
 		return nil, err
 	}
@@ -285,6 +285,11 @@ func Join(opts JoinOptions) (*JoinResult, error) {
 		// config 再 install」正是 #303 的根因窗口（旧动作读新令牌），Windows
 		// 不得再走那条路径。
 		result, err = joinWindowsCommit(opts, configPath, existingTokenFile, cfg, token)
+		if result != nil {
+			if removeErr := os.Remove(sessionPath); removeErr != nil {
+				err = errors.Join(err, fmt.Errorf("配置已写好但会话文件未删除: %w", removeErr))
+			}
+		}
 		if err != nil {
 			return result, err
 		}
@@ -297,6 +302,9 @@ func Join(opts JoinOptions) (*JoinResult, error) {
 		return nil, err
 	}
 	result = &JoinResult{Gateway: addr, GatewayPin: opts.Pin, Device: device, ConfigPath: configPath, TokenPath: cfg.TokenFile}
+	if err := os.Remove(sessionPath); err != nil {
+		return result, fmt.Errorf("配置已写好但会话文件未删除: %w", err)
+	}
 	if opts.NoService {
 		joinPrintf(opts.Out, "aru node run --config %s\n", configPath)
 		return result, nil
@@ -340,7 +348,7 @@ func joinPairingConsumed(err error) error {
 	if err == nil {
 		return nil
 	}
-	return fmt.Errorf("join-pairing-consumed: 配对已消费，处理后需要新邀请: %w", err)
+	return fmt.Errorf("join-pairing-consumed: 配对已消费，会话已保留；处理后重新运行同一条命令可继续: %w", err)
 }
 
 // joinLeavingSeals 返回 join 必须检查的两处封存：新凭据的默认写入目的地
@@ -773,17 +781,17 @@ func collectLoop(opts JoinOptions, addr, sessionKey string, interval, deadlineDu
 			NodeToken string `json:"node_token"`
 		}
 		if err := json.Unmarshal(body, &out); err != nil {
-			return "", "", fmt.Errorf("unexpected collect response: %s", body)
+			return "", "", fmt.Errorf("unexpected collect response: %w", err)
 		}
 		switch out.State {
 		case "approved":
 			if out.Device == "" || out.NodeToken == "" {
-				return "", "", fmt.Errorf("collect response missing device or node_token: %s", body)
+				return "", "", errors.New("collect response missing device or node_token")
 			}
 			return out.Device, out.NodeToken, nil
 		case "pending":
 		default:
-			return "", "", fmt.Errorf("unexpected collect state %q", out.State)
+			return "", "", errors.New("unexpected collect state")
 		}
 		if time.Now().Add(interval).After(deadline) {
 			return "", "", fmt.Errorf("timed out waiting for approval of pairing %s", opts.PairingID)
@@ -818,7 +826,7 @@ func postPairJSON(hc *http.Client, addr, path string, payload any) ([]byte, erro
 		if json.Unmarshal(body, &pe) == nil && pe.Code != "" {
 			return nil, &pe
 		}
-		return nil, proto.NewError(proto.INTERNAL, fmt.Sprintf("gateway http %d: %s", resp.StatusCode, body))
+		return nil, proto.NewError(proto.INTERNAL, fmt.Sprintf("gateway http %d", resp.StatusCode))
 	}
 	return body, nil
 }
