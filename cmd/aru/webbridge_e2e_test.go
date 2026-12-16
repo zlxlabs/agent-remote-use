@@ -390,3 +390,100 @@ func waitWebBridgeReady(t *testing.T, metadataPath string, oldPID int) {
 		}
 	}
 }
+
+func TestWebBridgeOfflineUnsentLeaseReclaim(t *testing.T) {
+	dir := t.TempDir()
+	admin := strings.TrimSpace(string(runCLI(t, aruBin, "gateway", "init", "--data-dir", dir)))
+	gwURL := startGatewayProc(t, dir)
+	agent := mustAgentToken(t, gwURL, admin, "webbridge-unsent", "mac1:browser:webbridge:work", "")
+	device := mustDeviceToken(t, gwURL, admin, "mac1")
+	fake := filepath.Join(t.TempDir(), "fake-webbridge")
+	writeFakeWebBridge(t, fake)
+	nodeDir := t.TempDir()
+	capture := filepath.Join(t.TempDir(), "requests.jsonl")
+	state := filepath.Join(t.TempDir(), "extension")
+	if err := os.WriteFile(state, []byte("false"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	config, err := json.Marshal(map[string]any{"profiles": []any{map[string]any{
+		"name": "work", "command": fake, "args": []string{"--addr", "127.0.0.1:{port}", "--capture", capture, "--extension-state", state},
+	}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(nodeDir, "webbridge.json"), config, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	node := exec.Command(aruBin, "node", "run", "--gateway", gwURL, "--token", device, "--device", "mac1", "--data-dir", nodeDir)
+	startAndWait(t, node, "connected boot_id=")
+	waitCLIStatus(t, gwURL, admin, "mac1", "online")
+	lease := acquireSlotLease(t, gwURL, agent, "webbridge:work")
+	raw := runCLI(t, aruBin, "call", "--lease", lease, "--resource", "browser:webbridge:work", "--tool", "screenshot", "--params", `{}`, "--call-id", "c_unsent", "--gateway", gwURL, "--token", agent)
+	var call struct{ Status, Error string }
+	if err := json.Unmarshal(raw, &call); err != nil || call.Status != "FAILED" || !strings.Contains(call.Error, "extension is not connected") {
+		t.Fatalf("offline call=%s err=%v", raw, err)
+	}
+	if _, err := os.Stat(capture); !os.IsNotExist(err) {
+		t.Fatalf("offline command reached daemon: %v", err)
+	}
+	runCLI(t, aruBin, "lease", "release", "--lease", lease, "--gateway", gwURL, "--token", agent)
+	// The explicit tool_unavailable state proves reclaim completed cleanly but
+	// the extension health check failed; the baseline ends quarantined instead.
+	waitWebBridgeResourceState(t, gwURL, admin, "mac1", "browser:webbridge:work", "tool_unavailable")
+	if _, err := os.Stat(capture); !os.IsNotExist(err) {
+		t.Fatalf("cleanup sent /command: %v", err)
+	}
+
+	t.Run("node restart loses proof", func(t *testing.T) {
+		dir := t.TempDir()
+		admin := strings.TrimSpace(string(runCLI(t, aruBin, "gateway", "init", "--data-dir", dir)))
+		gwURL := startGatewayProc(t, dir)
+		agent := mustAgentToken(t, gwURL, admin, "webbridge-restart", "mac1:browser:webbridge:work", "")
+		device := mustDeviceToken(t, gwURL, admin, "mac1")
+		fake := filepath.Join(t.TempDir(), "fake-webbridge")
+		writeFakeWebBridge(t, fake)
+		nodeDir, state, capture := t.TempDir(), filepath.Join(t.TempDir(), "extension"), filepath.Join(t.TempDir(), "commands.jsonl")
+		if err := os.WriteFile(state, []byte("true"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		config, err := json.Marshal(map[string]any{"profiles": []any{map[string]any{
+			"name": "work", "command": fake, "args": []string{"--addr", "127.0.0.1:{port}", "--capture", capture, "--extension-state", state},
+		}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(nodeDir, "webbridge.json"), config, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		newNode := func() *exec.Cmd {
+			return exec.Command(aruBin, "node", "run", "--gateway", gwURL, "--token", device, "--device", "mac1", "--data-dir", nodeDir)
+		}
+		first := newNode()
+		boot := startAndWait(t, first, "connected boot_id=")
+		waitCLIStatus(t, gwURL, admin, "mac1", "online")
+		lease := acquireSlotLease(t, gwURL, agent, "webbridge:work")
+		raw := runCLI(t, aruBin, "call", "--lease", lease, "--resource", "browser:webbridge:work", "--tool", "snapshot", "--params", `{}`, "--call-id", "c_before_restart", "--gateway", gwURL, "--token", agent)
+		var call struct{ Status string }
+		if err := json.Unmarshal(raw, &call); err != nil || call.Status != "SUCCEEDED" {
+			t.Fatalf("before restart call=%s err=%v", raw, err)
+		}
+		if got := capturedSessions(t, capture, "snapshot"); len(got) != 1 || got[bareLeaseID(lease)+":work"] != 1 {
+			t.Fatalf("actual snapshot requests=%v", got)
+		}
+		if err := os.WriteFile(state, []byte("false"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := syscall.Kill(-first.Process.Pid, syscall.SIGKILL); err != nil {
+			t.Fatal(err)
+		}
+		_, _ = first.Process.Wait()
+		second := newNode()
+		if next := startAndWait(t, second, "connected boot_id="); next == boot {
+			t.Fatalf("node restart reused boot id %q", boot)
+		}
+		waitWebBridgeResourceState(t, gwURL, admin, "mac1", "browser:webbridge:work", "quarantined")
+		if got := capturedSessions(t, capture, "close_session"); len(got) != 0 {
+			t.Fatalf("offline restart sent close_session: %v", got)
+		}
+	})
+}
