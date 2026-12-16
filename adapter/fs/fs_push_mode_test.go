@@ -16,6 +16,54 @@ import (
 )
 
 func TestFSPushPreservesExistingMode(t *testing.T) {
+	t.Run("staging-inherits-setgid", func(t *testing.T) {
+		root := t.TempDir()
+		if runtime.GOOS != "windows" {
+			if err := os.Chmod(root, 0o700|os.ModeSetgid); err != nil {
+				t.Fatal(err)
+			}
+			info, err := os.Stat(root)
+			if err != nil || info.Mode()&os.ModeSetgid == 0 {
+				t.Fatalf("filesystem did not retain parent setgid: info=%v err=%v", info, err)
+			}
+		}
+		source := filepath.Join(t.TempDir(), "source")
+		target := filepath.Join(root, "target")
+		if err := os.WriteFile(source, []byte("new"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(target, []byte("old"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		err := pushReplaceErrorClaim(t, source, target, "", contentVersionForTest(t, target), []string{root}, context.Background(), func() error {
+			entries, err := os.ReadDir(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var staging os.FileInfo
+			for _, entry := range entries {
+				if isPushTempName(entry.Name()) {
+					staging, err = entry.Info()
+					if err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			if staging == nil || !staging.IsDir() {
+				t.Fatalf("missing staging directory: %v", staging)
+			}
+			if runtime.GOOS != "windows" && staging.Mode()&os.ModeSetgid == 0 {
+				t.Errorf("staging directory lost setgid: %v", staging.Mode())
+			}
+			if runtime.GOOS == "windows" && staging.Mode().Perm()&0o200 == 0 {
+				t.Errorf("staging directory is read-only: %v", staging.Mode())
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	})
 	t.Run("new-and-conflict", func(t *testing.T) {
 		root := t.TempDir()
 		source := filepath.Join(t.TempDir(), "source")
@@ -138,6 +186,9 @@ func TestFSPushPreservesExistingMode(t *testing.T) {
 			info, err = files[0].Info()
 			if err != nil {
 				t.Fatal(err)
+			}
+			if files[0].Name() != "payload" || !info.Mode().IsRegular() {
+				t.Fatalf("staged entry=%s mode=%v; want regular payload file", files[0].Name(), info.Mode())
 			}
 			if runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
 				t.Fatalf("staged mode=%v", info.Mode())

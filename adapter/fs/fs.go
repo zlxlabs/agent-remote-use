@@ -664,9 +664,6 @@ func stagePush(ctx context.Context, source *os.File, sourceInfo os.FileInfo, tar
 			}
 		}
 	}()
-	if err := target.chmod(tmpDir, 0o700); err != nil {
-		return fsdecl.PushResult{}, err
-	}
 	dir, err := target.openFile(tmpDir, os.O_RDONLY, 0)
 	if err != nil {
 		return fsdecl.PushResult{}, err
