@@ -55,11 +55,11 @@ type permissionRequestMark struct {
 // the handshake-triggered request and the existing observation loop; it is not
 // persisted, so a restart never reopens a settings page automatically.
 type permissionGuideProgress struct {
-	active bool
-	item   string
-	observing bool
+	active         bool
+	item           string
+	observing      bool
 	observationErr error
-	items map[string]string
+	items          map[string]string
 }
 
 // openSettingsBin 与 permissionSettingsURL 是 open 引导的固定形状（#237）：
@@ -131,7 +131,9 @@ func runPermissionGuide(ctx context.Context, d permissionGuideDeps) {
 	target, err := d.executable()
 	if err != nil {
 		lockGuideState(d.stateMu)
-		if d.progress != nil { d.progress.observationErr = fmt.Errorf("permission-guide-executable-unresolved: %w", err) }
+		if d.progress != nil {
+			d.progress.observationErr = fmt.Errorf("permission-guide-executable-unresolved: %w", err)
+		}
 		unlockGuideState(d.stateMu)
 		d.log(fmt.Sprintf("permission-guide-executable-unresolved err=%v; permission guide stopped", err))
 		return
