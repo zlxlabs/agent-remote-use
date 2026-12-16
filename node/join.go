@@ -100,22 +100,25 @@ type JoinResult struct {
 	TokenPath  string
 }
 
-// hasLegacyFSRoots also matches string values; a conservative false rejection is
-// preferable to losing a legacy policy during replacement pairing.
-func hasLegacyFSRoots(raw []byte) bool {
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	for {
-		token, err := dec.Token()
-		if err != nil {
-			if err != io.EOF || !json.Valid(raw) {
-				return strings.Contains(strings.ToLower(string(raw)), "fs_roots")
-			}
-			return false
-		}
-		if value, ok := token.(string); ok && strings.EqualFold(value, "fs_roots") {
-			return true
+// hasLegacyFSRoots checks only top-level keys in valid objects. Damaged input
+// cannot reliably reveal escaped keys; reject unicode escapes rather than overwrite
+// a possible policy. Configurations written by this program do not escape underscores.
+func hasLegacyFSRoots(raw []byte) (bool, bool) {
+	trimmed := bytes.TrimSpace(raw)
+	if !json.Valid(raw) || len(trimmed) == 0 || trimmed[0] != '{' {
+		lower := strings.ToLower(string(raw))
+		return strings.Contains(lower, "fs_roots") || strings.Contains(lower, `\u`), true
+	}
+	var object map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &object); err != nil {
+		panic(err) // json.Valid and the object check guarantee successful decoding.
+	}
+	for key := range object {
+		if strings.EqualFold(key, "fs_roots") {
+			return true, false
 		}
 	}
+	return false, false
 }
 
 // Join 走 M1 配对契约的设备端流程：自检（redeem 前完成，不消耗 TTL）→
@@ -172,7 +175,11 @@ func Join(opts JoinOptions) (*JoinResult, error) {
 			return nil, statErr
 		}
 	} else {
-		if hasLegacyFSRoots(raw) {
+		legacy, damaged := hasLegacyFSRoots(raw)
+		if legacy {
+			if damaged {
+				return nil, fmt.Errorf("fs-roots-legacy-location: node.json is damaged and may contain legacy filesystem restrictions; confirm the restrictions are in %s, then move the damaged node.json away", filepath.Join(opts.DataDir, fs.ConfigFile))
+			}
 			return nil, fmt.Errorf("fs-roots-legacy-location: move node.json fs_roots to %s before pairing", filepath.Join(opts.DataDir, fs.ConfigFile))
 		}
 		trimmed := bytes.TrimSpace(raw)

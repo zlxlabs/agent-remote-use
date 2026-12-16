@@ -137,7 +137,7 @@ func TestJoinFSPolicyPreflightAndPreservation(t *testing.T) {
 		{"escaped malformed", `{"fs\u005froots":`},
 		{"escaped valid", `{"fs\u005froots":[]}`},
 		{"after corruption", `{"broken":, "FS_ROOTS":[]}`},
-		{"string value", `{"other":"fs\u005froots"}`},
+		{"escaped after corruption", `{"broken":, "fs\u005froots":[]}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			hits := newHitCounter()
@@ -155,6 +155,20 @@ func TestJoinFSPolicyPreflightAndPreservation(t *testing.T) {
 			got, readErr := os.ReadFile(path)
 			if readErr != nil || string(got) != tc.raw {
 				t.Fatalf("old config changed: %v", readErr)
+			}
+		})
+	}
+	for _, raw := range []string{`{"other":"fs_roots"}`, `{"other":"fs\u005froots"}`, `{"nested":{"fs_roots":[]}}`} {
+		t.Run("valid non-key "+raw, func(t *testing.T) {
+			hits := newHitCounter()
+			url, pin := newApprovedJoinServer(t, hits)
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, NodeConfigFilename), []byte(raw), 0600); err != nil {
+				t.Fatal(err)
+			}
+			_, err := Join(JoinOptions{Addrs: []string{url}, Pin: pin, PairingID: "p", Secret: "s", DeviceName: "device", Offered: []string{"echo"}, DataDir: dir, Platform: "linux", EnvPathSet: true, EnvPath: "/bin", NoService: true, PollInterval: time.Millisecond, PollDeadline: time.Second})
+			if err != nil || hits.count("/v1/pair/redeem") != 1 {
+				t.Fatalf("err=%v redeem=%d", err, hits.count("/v1/pair/redeem"))
 			}
 		})
 	}
