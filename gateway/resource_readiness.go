@@ -157,25 +157,21 @@ func pendingReadinessHints(tx *sql.Tx, device string, accepted map[string]string
 }
 
 // applyResourceReadiness 只在 available 与 tool_unavailable 之间切换。
-func (g *Gateway) applyResourceReadiness(device, bootID string, items []proto.ResourceReadiness, restored ...*bool) error {
+func (g *Gateway) applyResourceReadiness(device, bootID string, items []proto.ResourceReadiness) (bool, error) {
 	if len(items) == 0 {
-		return nil
+		return false, nil
 	}
 	b := &g.readiness
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if current, ok := b.boot[device]; ok && current != bootID {
 		proto.Log("-", "-", device, "stale resource_readiness discarded boot_id="+bootID)
-		return nil
+		return false, nil
 	}
-	changed, err := g.persistResourceReadinessChanged(g.db, device, items, b.seq)
-	if len(restored) > 0 {
-		*restored[0] = changed
-	}
-	return err
+	return g.persistResourceReadinessChanged(g.db, device, items, b.seq)
 }
 
-// persistResourceReadiness 给状态帧和 hello 事务共用。变更写入成功或状态未变时接受序号；
+// persistResourceReadiness 给状态帧和 hello 事务共用。序号仅在写入成功后接受；
 // hello 传入私有序号表，事务失败时不会对已登记会话产生影响。
 func (g *Gateway) persistResourceReadiness(db readinessStore, device string, items []proto.ResourceReadiness, seq map[string]int64) error {
 	_, err := g.persistResourceReadinessChanged(db, device, items, seq)
@@ -193,28 +189,16 @@ func (g *Gateway) persistResourceReadinessChanged(db readinessStore, device stri
 			proto.Log("-", "-", device, "stale resource_readiness discarded resource="+it.Resource)
 			continue
 		}
-		// draining/quarantined 行对普通就绪写入免疫（clear 与 persist 的 WHERE
-		// 都不命中，普通帧改不动它们）。受保护的帧不得推进序号：否则
-		// 回收在飞期间穿插的普通状态帧会把稍后到达、序号更小的已核验 ReclaimID
-		// 清洁判定当作过期帧丢弃，资源卡死 draining（#449 A6）。
-		var state, reason, detail string
-		err := db.QueryRow(`SELECT state, reason, detail FROM resource_states WHERE device = ? AND resource = ?`, device, it.Resource).Scan(&state, &reason, &detail)
+		// draining/quarantined 行对普通就绪写入免疫。受保护的帧不得推进序号，
+		// 以免挡住稍后到达、序号更小的回收结果（#449 A6）。
+		var state string
+		err := db.QueryRow(`SELECT state FROM resource_states WHERE device = ? AND resource = ?`, device, it.Resource).Scan(&state)
 		hasRow := err == nil
 		if err != nil && err != sql.ErrNoRows {
 			return false, err
 		}
 		if hasRow && (state == lease.StateDraining || state == lease.StateQuarantined) {
-			continue
-		}
-		wantReason := it.Reason
-		if wantReason == "" {
-			wantReason = lease.StateToolUnavail
-		}
-		unchanged := it.Ready && (!hasRow || state == lease.StateAvailable) || !it.Ready && hasRow && state == lease.StateToolUnavail && reason == wantReason
-		if unchanged {
-			if it.Seq > 0 {
-				seq[key] = it.Seq
-			}
+			proto.Log("-", "-", device, "readiness seq held resource="+it.Resource+" state="+state)
 			continue
 		}
 		if it.Ready {
@@ -222,11 +206,6 @@ func (g *Gateway) persistResourceReadinessChanged(db readinessStore, device stri
 				return false, err
 			}
 			restored = hasRow && state == lease.StateToolUnavail || restored
-		} else if hasRow && state == lease.StateToolUnavail && detail == reclaimReadinessDetail {
-			_, err := db.Exec(`UPDATE resource_states SET reason = ?, updated_at = ? WHERE device = ? AND resource = ?`, wantReason, g.clock.Now().Unix(), device, it.Resource)
-			if err != nil {
-				return false, err
-			}
 		} else if err := g.persistToolUnavailable(db, device, it.Resource, it.Reason, false); err != nil {
 			return false, err
 		}

@@ -27,8 +27,7 @@ func (g *Gateway) applyWSDeviceStatus(sess *wsSession, msg proto.WSMessage) erro
 		return nil
 	}
 	statusErr := g.persistReportedDeviceStatusLocked(device, msg.Status, msg.Reason, msg.DesktopOnly, seenAt)
-	var restored bool
-	readinessErr := g.applyResourceReadiness(device, sess.bootID, msg.ResourceReadiness, &restored)
+	restored, readinessErr := g.applyResourceReadiness(device, sess.bootID, msg.ResourceReadiness)
 	var granted []*lease.Lease
 	if readinessErr == nil && restored {
 		granted, readinessErr = g.pumpLocked(g.clock.Now().UTC(), device)

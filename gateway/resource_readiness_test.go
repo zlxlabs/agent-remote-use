@@ -156,7 +156,7 @@ func TestReadyFrameDoesNotClearQuarantined(t *testing.T) {
 	if err := h.g.writeQuarantined("mac1", "echo", quarantineReclaimFailed, "lse_q", "boom", false); err != nil {
 		t.Fatal(err)
 	}
-	if err := h.g.applyResourceReadiness("mac1", "", []proto.ResourceReadiness{{
+	if _, err := h.g.applyResourceReadiness("mac1", "", []proto.ResourceReadiness{{
 		Resource: "echo", Ready: false, Seq: 1,
 	}}); err != nil {
 		t.Fatal(err)
@@ -176,7 +176,7 @@ func TestReadyFrameRestoresToolUnavailable(t *testing.T) {
 	setOnline(t, h, "mac1")
 	h.declareResources(t, "mac1", "echo")
 	a := h.createAgent(t, "mac1:echo")
-	if err := h.g.applyResourceReadiness("mac1", "", []proto.ResourceReadiness{{
+	if _, err := h.g.applyResourceReadiness("mac1", "", []proto.ResourceReadiness{{
 		Resource: "echo", Ready: false, Reason: "daemon down", Seq: 2,
 	}}); err != nil {
 		t.Fatal(err)
@@ -262,7 +262,7 @@ func TestLegacyFailedResourcesStillQuarantine(t *testing.T) {
 func TestDeviceStatusWSAppliesResourceReadiness(t *testing.T) {
 	h := startGateway(t)
 	nodeTok := h.addDevice(t, "mac1")
-	if err := h.g.applyResourceReadiness("mac1", "", []proto.ResourceReadiness{{
+	if _, err := h.g.applyResourceReadiness("mac1", "", []proto.ResourceReadiness{{
 		Resource: "echo", Ready: false, Reason: "daemon down", Seq: 1,
 	}}); err != nil {
 		t.Fatal(err)
@@ -593,7 +593,7 @@ func TestResourceReadinessDiscardsOldBootFrameBeforeComparingSequence(t *testing
 	}
 	report := func(boot string, ready bool, seq int64) {
 		t.Helper()
-		if err := h.g.applyResourceReadiness("mac1", boot, []proto.ResourceReadiness{{Resource: "echo", Ready: ready, Seq: seq}}); err != nil {
+		if _, err := h.g.applyResourceReadiness("mac1", boot, []proto.ResourceReadiness{{Resource: "echo", Ready: ready, Seq: seq}}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -746,62 +746,32 @@ func TestReclaimLogReflectsResourcesLeftDraining(t *testing.T) {
 	}
 }
 
-func TestUnchangedReadinessDoesNotWriteAndPreservesSequence(t *testing.T) {
+func TestReadinessWaitsForReclaimAndDiscardsOldFrames(t *testing.T) {
 	h := startGateway(t)
-	h.addDevice(t, "mac1")
-	if err := h.g.applyResourceReadiness("mac1", "", []proto.ResourceReadiness{{Resource: "echo", Reason: "offline", Seq: 1}}); err != nil {
+	token := h.addDevice(t, "mac1")
+	node := dialFakeNode(t, h, "mac1", token, map[string]string{"echo": "echo"})
+	agent := h.createAgent(t, "mac1:echo")
+	leaseID, reclaim := releaseEchoInFlight(t, h, agent, token, node)
+	if _, err := h.g.applyResourceReadiness("mac1", "boot_inflight", []proto.ResourceReadiness{{Resource: "echo", Ready: true, Seq: 20}}); err != nil {
 		t.Fatal(err)
 	}
-	for _, q := range []string{
-		`CREATE TABLE readiness_writes (n INTEGER)`,
-		`CREATE TRIGGER readiness_update AFTER UPDATE ON resource_states BEGIN INSERT INTO readiness_writes VALUES (1); END`,
-		`CREATE TRIGGER readiness_delete AFTER DELETE ON resource_states BEGIN INSERT INTO readiness_writes VALUES (1); END`,
-		`CREATE TRIGGER readiness_insert AFTER INSERT ON resource_states BEGIN INSERT INTO readiness_writes VALUES (1); END`,
-	} {
-		if _, err := h.g.db.Exec(q); err != nil {
-			t.Fatal(err)
-		}
-	}
-	for seq := int64(2); seq < 12; seq++ {
-		if err := h.g.applyResourceReadiness("mac1", "", []proto.ResourceReadiness{{Resource: "echo", Reason: "offline", Seq: seq}}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	var writes int
-	if err := h.g.db.QueryRow(`SELECT count(*) FROM readiness_writes`).Scan(&writes); err != nil || writes != 0 {
-		t.Fatalf("unchanged writes=%d err=%v", writes, err)
-	}
-	if err := h.g.applyResourceReadiness("mac1", "", []proto.ResourceReadiness{{Resource: "echo", Ready: true, Seq: 10}}); err != nil {
+	assertResourceState(t, h, "mac1", "echo", lease.StateDraining)
+	// The ignored frame must not veto this earlier, verified reclaim result.
+	h.g.applyReclaimResult(proto.WSMessage{
+		Type: proto.WSReclaimResult, Op: reclaim.Reason, LeaseID: leaseRawID(leaseID),
+		Device: "mac1", Resources: []string{"echo"}, ReclaimID: reclaim.ReclaimID,
+		BootID: "boot_inflight", Status: proto.ReclaimOK,
+		ResourceVerdicts: []proto.ResourceVerdict{{Resource: "echo", Clean: proto.CleanProven, Ready: false, FailedStep: proto.ReclaimStepHealth, Reason: "offline", Seq: 11}},
+	})
+	assertResourceState(t, h, "mac1", "echo", lease.StateToolUnavail)
+	if _, err := h.g.applyResourceReadiness("mac1", "boot_inflight", []proto.ResourceReadiness{{Resource: "echo", Ready: true, Seq: 10}}); err != nil {
 		t.Fatal(err)
 	}
-	state, _, _ := readResourceRow(t, h, "mac1", "echo")
-	if state != lease.StateToolUnavail {
-		t.Fatalf("stale ready changed state=%s", state)
-	}
-	if err := h.g.setResourceState("mac1", "echo", lease.StateDraining); err != nil {
+	assertResourceState(t, h, "mac1", "echo", lease.StateToolUnavail)
+	if _, err := h.g.applyResourceReadiness("mac1", "boot_inflight", []proto.ResourceReadiness{{Resource: "echo", Ready: true, Seq: 12}}); err != nil {
 		t.Fatal(err)
 	}
-	if err := h.g.applyResourceReadiness("mac1", "", []proto.ResourceReadiness{{Resource: "echo", Ready: true, Seq: 20}}); err != nil {
-		t.Fatal(err)
-	}
-	state, _, _ = readResourceRow(t, h, "mac1", "echo")
-	if state != lease.StateDraining {
-		t.Fatalf("draining changed state=%s", state)
-	}
-	if err := h.g.writeToolUnavailable("mac1", "echo", "offline"); err != nil {
-		t.Fatal(err)
-	}
-	// The reclaim result is older than the ignored frame but newer than the last accepted one.
-	if err := h.g.setResourceState("mac1", "echo", lease.StateToolUnavail); err != nil {
-		t.Fatal(err)
-	}
-	if err := h.g.applyResourceReadiness("mac1", "", []proto.ResourceReadiness{{Resource: "echo", Ready: true, Seq: 12}}); err != nil {
-		t.Fatal(err)
-	}
-	state, _, _ = readResourceRow(t, h, "mac1", "echo")
-	if state != lease.StateAvailable {
-		t.Fatalf("next ready state=%s", state)
-	}
+	assertResourceState(t, h, "mac1", "echo", lease.StateAvailable)
 }
 
 func TestReadinessRecoveryPumpsWaitingQueue(t *testing.T) {
