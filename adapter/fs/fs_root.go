@@ -280,13 +280,7 @@ func (b *boundPath) readDir() ([]os.DirEntry, error) {
 	if err := errors.Join(readErr, closeErr); err != nil {
 		return nil, err
 	}
-	visible := entries[:0]
-	for _, entry := range entries {
-		if !isPushTempName(entry.Name()) {
-			visible = append(visible, entry)
-		}
-	}
-	return visible, nil
+	return entries, nil
 }
 
 func (b *boundPath) rename(oldName, newName string) error {

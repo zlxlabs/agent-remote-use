@@ -1055,9 +1055,12 @@ then claims the target name with `link` (default, `if_exists=fail`, never replac
 directory must support hard links on the same volume: NTFS, APFS, ext4, XFS
 and btrfs do; FAT32/exFAT do not, and a default push into such a volume fails with
 `INTERNAL` plus the filesystem reason instead of falling back to a non-atomic copy.
-The target directory must allow creation of a subdirectory. On Unix the staging
-directory is private; on Windows it inherits the parent ACL, as the previous
-sibling staging file did, and Unix permission bits do not isolate it from other users.
+The target directory must allow creation of a subdirectory. The staging directory is
+created with permission bits 0700, isolating users not authorized by ACLs. Inheritable
+parent ACLs still apply (including on macOS and Windows), as they did for the previous
+staging file and do for the published file. An extreme umask removing owner write or
+execute permission causes push to fail. List may show the staging directory name, but
+is not recursive; wait ignores it.
 If a symbolic link
 is detected as the final target component during the initial check, the request is rejected with `BAD_REQUEST` and
 `push-target-symlink`; use the link's real target path instead. Parent directory
@@ -1065,7 +1068,9 @@ links are resolved subject to the configured roots, and the returned path uses t
 resolved parent. A link detected during version verification causes `CONFLICT`.
 For an existing regular file, replacement preserves its ordinary permission bits as
 observed just before publication; ownership, ACLs, extended attributes and special
-mode bits are not preserved. Windows preserves the meaningful read-only setting.
+mode bits are not preserved. Replacement of read-only files on Windows has not been
+verified on a real machine and may be rejected by the system; if rejected, the target
+remains unchanged.
 Concurrent changes after the final check, including chmod, are outside this guarantee,
 as with `expected_version`.
 Once the target name is published, a failure to remove the staging name is logged as a

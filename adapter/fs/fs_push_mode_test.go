@@ -15,6 +15,19 @@ import (
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
 
+func TestListPreservesPushLikeName(t *testing.T) {
+	root := t.TempDir()
+	name := ".aru-fs-push-0123456789abcdef0123456789abcdef"
+	if err := os.WriteFile(filepath.Join(root, name), []byte("real"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := invokeFS(t, "list", fsdecl.ListParams{Path: root}, t.TempDir(), "list", "", []string{root})
+	listed := invokeResult[fsdecl.ListResult](t, raw, err)
+	if len(listed.Entries) != 1 || listed.Entries[0].Name != name {
+		t.Fatalf("list entries=%+v", listed.Entries)
+	}
+}
+
 func TestFSPushPreservesExistingMode(t *testing.T) {
 	t.Run("staging-inherits-setgid", func(t *testing.T) {
 		root := t.TempDir()
@@ -200,7 +213,7 @@ func TestFSPushPreservesExistingMode(t *testing.T) {
 			inspect()
 			listRaw, listErr := invokeFS(t, "list", fsdecl.ListParams{Path: root}, t.TempDir(), "list", "", []string{root})
 			listed := invokeResult[fsdecl.ListResult](t, listRaw, listErr)
-			if len(listed.Entries) != 1 || listed.Entries[0].Name != "target" {
+			if len(listed.Entries) != 2 || !isPushTempName(listed.Entries[0].Name) || listed.Entries[1].Name != "target" {
 				t.Fatalf("list entries=%+v", listed.Entries)
 			}
 			waitRaw, waitErr := invokeFS(t, "wait", fsdecl.WaitParams{Dir: root, StableMS: 1, TimeoutSeconds: 2}, t.TempDir(), "wait", "", []string{root})
