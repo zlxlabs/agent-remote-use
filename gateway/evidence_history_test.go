@@ -573,6 +573,12 @@ func TestEvidenceLegacyPriorUnknownForNewLease(t *testing.T) {
 	if _, err := h.g.db.Exec(`UPDATE leases SET released_at = ? WHERE id = ?`, now, l.ID); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := h.g.db.Exec(`UPDATE lease_resources SET released_at = ? WHERE lease_id = 'l_0409_active'`, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.g.db.Exec(`UPDATE leases SET released_at = ? WHERE id = 'l_0409_active'`, now); err != nil {
+		t.Fatal(err)
+	}
 	h.do(t, h.admin, http.MethodPost, "/v1/admin/devices/remove", map[string]string{"name": "mac1"}, http.StatusOK)
 	if after := check("device generation unknown"); !bytes.Equal(before, after) {
 		t.Fatalf("before=%s after=%s", before, after)
