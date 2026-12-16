@@ -97,8 +97,12 @@ func (a *Adapter) CleanupSessionContext(ctx context.Context, leaseID, resource s
 func (a *Adapter) cleanupOwnedSession(ctx context.Context, leaseID, slotName string, allowUnsent bool) error {
 	session := leaseID + ":" + slotName
 	a.mu.Lock()
+	reclaimed := a.sent[session] == reclaimedUnsent
 	lost := a.lost[session]
 	a.mu.Unlock()
+	if reclaimed {
+		return nil
+	}
 	if lost {
 		return proto.NewError(proto.TOOL_UNAVAILABLE, "WebBridge session lost with daemon")
 	}
@@ -267,9 +271,13 @@ func (a *Adapter) ClearSession(leaseID, resource string) error {
 func (a *Adapter) clearOwnedSession(leaseID, slotName string) error {
 	session := leaseID + ":" + slotName
 	a.mu.Lock()
+	reclaimed := a.sent[session] == reclaimedUnsent
 	lost := a.lost[session]
 	_, tracked := a.tracks[session]
 	a.mu.Unlock()
+	if reclaimed {
+		return nil
+	}
 	if !lost && !tracked {
 		return a.cleanupOwnedSession(context.Background(), leaseID, slotName, false)
 	}

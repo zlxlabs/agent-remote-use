@@ -893,6 +893,56 @@ func TestUnsentProofAcrossReplayAndCommands(t *testing.T) {
 	}
 }
 
+func TestClearReclaimedUnsent(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		reclaim, online bool
+	}{
+		{"reclaimed-online", true, true},
+		{"reclaimed-offline", true, false},
+		{"unsent-offline", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var mu sync.Mutex
+			online := false
+			commands := 0
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				defer mu.Unlock()
+				if r.URL.Path == "/status" {
+					_, _ = fmt.Fprintf(w, `{"running":true,"extension_connected":%t}`, online)
+					return
+				}
+				if r.URL.Path == "/command" {
+					commands++
+				}
+				_, _ = io.WriteString(w, `{"ok":true,"data":{"success":true}}`)
+			}))
+			defer server.Close()
+			a := startParkedAdapter(t, server, 1, server.Client())
+			slot := OpenSlots(a)[0]
+			slot.LeaseGranted("lease-clear")
+			if tc.reclaim {
+				if err := slot.CleanupSession("lease-clear", slot.Resource()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			mu.Lock()
+			online = tc.online
+			mu.Unlock()
+			err := slot.ClearSession("lease-clear", slot.Resource())
+			if tc.reclaim && err != nil || !tc.reclaim && !proto.Is(err, proto.TOOL_UNAVAILABLE) {
+				t.Fatalf("ClearSession error=%v, reclaimed=%t", err, tc.reclaim)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if commands != 0 {
+				t.Fatalf("daemon received %d /command requests", commands)
+			}
+		})
+	}
+}
+
 func TestSentProofSurvivesManualCloseAndReplay(t *testing.T) {
 	var mu sync.Mutex
 	online := true

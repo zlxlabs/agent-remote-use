@@ -366,9 +366,6 @@ func (a *Adapter) cleanupUnsentOffline(ctx context.Context, session string) (boo
 	a.mu.Lock()
 	state, known := a.sent[session]
 	a.mu.Unlock()
-	if known && state == reclaimedUnsent {
-		return true, nil
-	}
 	if !known || state != unsent {
 		return false, nil
 	}
