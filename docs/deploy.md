@@ -1072,8 +1072,17 @@ is detected as the final target component during the initial check, the request 
 `push-target-symlink`; use the link's real target path instead. Parent directory
 links are resolved subject to the configured roots, and the returned path uses the
 resolved parent. A link detected during version verification causes `CONFLICT`.
-Concurrent modifications during a push are outside this guarantee. The target
-directory therefore must support hard links on the same volume: NTFS, APFS, ext4, XFS
+Concurrent modifications during a push are outside this guarantee.
+On Unix, replacing an existing regular file preserves its ordinary permission bits
+as observed at the last check; the staging file stays `0600` until publication.
+The replacement is briefly `0600` before permissions are restored, and a crash in
+that interval leaves it `0600`. A concurrent `chmod` after the last check is not
+covered. If restoration fails, `push-mode-preserve-failed` reports that the content
+was already replaced and the published file remains `0600`. Ownership, ACLs,
+extended attributes, and special permission bits are not preserved. This permission
+behavior does not apply on Windows; newly created files retain their existing policy.
+
+The target directory must support hard links on the same volume: NTFS, APFS, ext4, XFS
 and btrfs do; FAT32/exFAT do not, and a default push into such a volume fails with
 `INTERNAL` plus the filesystem reason instead of falling back to a non-atomic copy.
 Once the target name is published, a failure to remove the staging name is logged as a

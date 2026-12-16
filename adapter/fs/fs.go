@@ -12,6 +12,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -26,6 +27,9 @@ const (
 	maxListLimit     = 1000
 	defaultPullLimit = int64(2 << 30)
 )
+
+// fsPushModeGate lets tests inspect the staging handle at publication boundaries.
+var fsPushModeGate func(string, *os.File)
 
 type targetLock struct {
 	held chan struct{}
@@ -671,7 +675,11 @@ func stagePush(ctx context.Context, source *os.File, sourceInfo os.FileInfo, tar
 	defer func() {
 		if !tmpClosed {
 			if err := tmp.Close(); err != nil {
-				retErr = errors.Join(retErr, err)
+				if published {
+					proto.Log(in.DispatchID, in.LeaseID, "", "fs push published but temporary file close failed: "+err.Error())
+				} else {
+					retErr = errors.Join(retErr, err)
+				}
 			}
 		}
 	}()
@@ -704,24 +712,61 @@ func stagePush(ctx context.Context, source *os.File, sourceInfo os.FileInfo, tar
 	if verified != written || !equalHash(copyHash.Sum(nil), verifyHash.Sum(nil)) {
 		return fsdecl.PushResult{}, proto.NewError(proto.FILE_HASH_MISMATCH, "push temporary file verification failed")
 	}
-	closeErr := tmp.Close()
-	tmpClosed = true
-	if closeErr != nil {
-		return fsdecl.PushResult{}, closeErr
+	preserveMode := replace && runtime.GOOS != "windows"
+	if preserveMode {
+		if fsPushModeGate != nil {
+			fsPushModeGate("precheck", tmp)
+		}
+		if err := tmp.Chmod(0o600); err != nil {
+			return fsdecl.PushResult{}, err
+		}
+	} else {
+		closeErr := tmp.Close()
+		tmpClosed = true
+		if closeErr != nil {
+			return fsdecl.PushResult{}, closeErr
+		}
 	}
 	if err := claimCommit(); err != nil {
 		return fsdecl.PushResult{}, err
 	}
 	if replace {
+		var mode os.FileMode
+		var exists bool
+		if preserveMode {
+			if fsPushModeGate != nil {
+				fsPushModeGate("before-rename", tmp)
+			}
+			current, err := target.lstat()
+			if err == nil {
+				if !current.Mode().IsRegular() {
+					return fsdecl.PushResult{}, proto.NewError(proto.CONFLICT, "push target changed before replacement")
+				}
+				mode, exists = current.Mode().Perm(), true
+			} else if !errors.Is(err, os.ErrNotExist) {
+				return fsdecl.PushResult{}, err
+			}
+		}
 		if err := target.rename(tmpName, target.ioName()); err != nil {
 			return fsdecl.PushResult{}, err
 		}
 		renamed = true
+		published = true
+		firePushPublishedGate()
+		if preserveMode && exists {
+			if fsPushModeGate != nil {
+				fsPushModeGate("published", tmp)
+			}
+			if err := tmp.Chmod(mode); err != nil {
+				return fsdecl.PushResult{}, fmt.Errorf("push-mode-preserve-failed: content already replaced; target mode is 0600: %w", err)
+			}
+		}
 	} else if err := publishExclusive(target, tmpName); err != nil {
 		return fsdecl.PushResult{}, err
+	} else {
+		published = true
+		firePushPublishedGate()
 	}
-	published = true
-	firePushPublishedGate()
 	sum := hex.EncodeToString(copyHash.Sum(nil))
 	return fsdecl.PushResult{Path: target.resolved, Size: written, SHA256: sum, Version: "sha256:" + sum}, nil
 }
