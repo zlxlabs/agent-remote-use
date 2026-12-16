@@ -771,7 +771,9 @@ func TestReadinessWaitsForReclaimAndDiscardsOldFrames(t *testing.T) {
 	if _, err := h.g.applyResourceReadiness("mac1", "boot_inflight", []proto.ResourceReadiness{{Resource: "echo", Ready: true, Seq: 12}}); err != nil {
 		t.Fatal(err)
 	}
-	assertResourceState(t, h, "mac1", "echo", lease.StateAvailable)
+	if state, _, _ := readResourceRow(t, h, "mac1", "echo"); state != lease.StateAvailable {
+		t.Fatalf("next ready state=%s, want available", state)
+	}
 }
 
 func TestReadinessRecoveryPumpsWaitingQueue(t *testing.T) {
