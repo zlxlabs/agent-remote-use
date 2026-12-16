@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -13,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
@@ -54,6 +56,43 @@ func (n *Node) leaseDir(leaseID string) string {
 type cachedFile struct {
 	path   string
 	sha256 string
+}
+
+// cacheHashWake 只用于把阻塞读唤醒来观察取消，不是失败后的重试。
+const cacheHashWake = 50 * time.Millisecond
+
+// hashCachedFile 按块计算已打开文件的 SHA-256，每块之前查看 ctx。
+// 管道支持截止时间：短截止让阻塞读返回，取消因此不必另起协程。
+// 普通文件不支持截止时间，读完一块就查看 ctx。
+func hashCachedFile(ctx context.Context, f *os.File, bufSize int) (string, error) {
+	pollable := f.SetReadDeadline(time.Now().Add(time.Hour)) == nil
+	if pollable {
+		if err := f.SetReadDeadline(time.Time{}); err != nil {
+			return "", err
+		}
+	}
+	buf := make([]byte, bufSize)
+	h := sha256.New()
+	for {
+		if cause := callContextError(ctx); cause != nil {
+			return "", cause
+		}
+		if pollable {
+			if err := f.SetReadDeadline(time.Now().Add(cacheHashWake)); err != nil {
+				return "", err
+			}
+		}
+		nr, err := f.Read(buf)
+		if nr > 0 {
+			_, _ = h.Write(buf[:nr])
+		}
+		if err == io.EOF {
+			return hex.EncodeToString(h.Sum(nil)), nil
+		}
+		if err != nil && !(pollable && errors.Is(err, os.ErrDeadlineExceeded)) {
+			return "", err
+		}
+	}
 }
 
 type fileFlight struct {
@@ -103,16 +142,18 @@ func (n *Node) fetchInputFile(env *callEnv, fileID string) (string, error) {
 		if entry != nil {
 			f, err := os.Open(entry.path)
 			if err == nil {
-				h := sha256.New()
-				_, err = io.Copy(h, f)
+				sum, hashErr := hashCachedFile(ctx, f, n.fetchBuf)
 				closeErr := f.Close()
-				if err == nil {
-					err = closeErr
+				if hashErr != nil {
+					if cause := callContextError(ctx); cause != nil {
+						return "", cause
+					}
+					return "", proto.NewError(proto.INTERNAL, "hash cached file: "+hashErr.Error())
 				}
-				if err != nil {
-					return "", proto.NewError(proto.INTERNAL, "hash cached file: "+err.Error())
+				if closeErr != nil {
+					return "", proto.NewError(proto.INTERNAL, "hash cached file: "+closeErr.Error())
 				}
-				matches = hex.EncodeToString(h.Sum(nil)) == entry.sha256
+				matches = sum == entry.sha256
 			} else if !os.IsNotExist(err) {
 				return "", proto.NewError(proto.INTERNAL, "open cached file: "+err.Error())
 			}
@@ -227,16 +268,18 @@ func (n *Node) downloadInputFile(parent context.Context, env *callEnv, fileID, e
 	path := filepath.Join(dir, name)
 	// 同租约同文件已存在（节点重启后缓存为空）：内容哈希相同才复用。
 	if cached, err := os.Open(path); err == nil {
-		cachedHash := sha256.New()
-		_, hashErr := io.Copy(cachedHash, cached)
+		sum, hashErr := hashCachedFile(ctx, cached, n.fetchBuf)
 		closeErr := cached.Close()
 		if hashErr != nil {
+			if cause := callContextError(ctx); cause != nil {
+				return "", "", cause
+			}
 			return "", "", proto.NewError(proto.INTERNAL, "hash cached file: "+hashErr.Error())
 		}
 		if closeErr != nil {
 			return "", "", proto.NewError(proto.INTERNAL, "close cached file: "+closeErr.Error())
 		}
-		if hex.EncodeToString(cachedHash.Sum(nil)) == expect {
+		if sum == expect {
 			if executable {
 				if err := os.Chmod(path, 0o755); err != nil {
 					return "", "", proto.NewError(proto.INTERNAL, "chmod executable: "+err.Error())
@@ -325,7 +368,20 @@ func (n *Node) uploadArtifact(env *callEnv, path string) (string, error) {
 	defer cancel()
 	h := sha256.New()
 	var bodyReader io.Reader = http.NoBody
-	if fi.Size() != 0 {
+	if fi.Size() == 0 {
+		// stat 为 0 不代表没有内容（正在写入的文件、procfs）。读到 EOF 才是空文件。
+		var probe [1]byte
+		nread, rerr := f.Read(probe[:])
+		if nread > 0 {
+			return "", proto.NewError(proto.INTERNAL, "artifact-size-mismatch")
+		}
+		if rerr != io.EOF {
+			if rerr == nil {
+				rerr = io.ErrUnexpectedEOF
+			}
+			return "", proto.NewError(proto.INTERNAL, "read artifact: "+rerr.Error())
+		}
+	} else {
 		bodyReader = io.TeeReader(f, h)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, n.gatewayAPI("/v1/node/files?"+q.Encode()), bodyReader)
