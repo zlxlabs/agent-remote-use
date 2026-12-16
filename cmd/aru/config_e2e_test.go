@@ -126,7 +126,7 @@ func TestE2EStatusMissingConnectionConfig(t *testing.T) {
 	})
 	t.Run("pin and missing gateway", func(t *testing.T) {
 		home := t.TempDir()
-		cmd := exec.Command(aruBin, "lease", "acquire", "--holder", "test")
+		cmd := exec.Command(aruBin, "lease", "acquire", "--holder", "test", "--device", "test-device", "--desktop")
 		cmd.Env = []string{"HOME=" + home, "PATH=" + os.Getenv("PATH"), "ARU_TOKEN=private-test-token", "ARU_GATEWAY_PIN=sha256:" + strings.Repeat("ab", 32)}
 		var stderr bytes.Buffer
 		cmd.Stderr = &stderr
