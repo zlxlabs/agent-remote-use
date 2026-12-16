@@ -258,6 +258,7 @@ func handleDeviceToggle(g *Gateway, w http.ResponseWriter, r *http.Request, disa
 		return
 	}
 	updated := make([]map[string]string, 0, len(names))
+	var changed []string
 	var granted []*lease.Lease
 	for _, name := range names {
 		status := proto.DeviceDisabled
@@ -268,33 +269,37 @@ func handleDeviceToggle(g *Gateway, w http.ResponseWriter, r *http.Request, disa
 			_, err = g.db.Exec(`UPDATE devices SET disabled = 0, status = COALESCE(reported_status, status) WHERE name = ?`, name)
 		}
 		if err != nil {
-			g.mu.Unlock()
-			writeErr(w, err)
-			return
+			break
 		}
+		changed = append(changed, name)
 		if !disable {
-			dev, err := g.getDevice(name)
-			if err != nil {
-				g.mu.Unlock()
-				writeErr(w, err)
-				return
+			dev, getErr := g.getDevice(name)
+			if getErr != nil {
+				err = getErr
+				break
 			}
 			status = dev.Status
 		}
-		// 状态变更后重评等待者：全部候选不可用时立即失败，仍可恢复时继续等。
-		pumped, err := g.pumpLocked(g.clock.Now().UTC(), name)
-		if err != nil {
+		updated = append(updated, map[string]string{"device": name, "status": status})
+	}
+	// 全部状态先落库；部分写入失败时也须推进已更新设备。
+	for _, name := range changed {
+		pumped, pumpErr := g.pumpLocked(g.clock.Now().UTC(), name)
+		if pumpErr != nil {
 			action := "enable"
 			if disable {
 				action = "disable"
 			}
-			proto.Log("-", "-", name, "queue pump after "+action+": "+err.Error())
+			proto.Log("-", "-", name, "queue pump after "+action+": "+pumpErr.Error())
 		}
 		granted = append(granted, pumped...)
-		updated = append(updated, map[string]string{"device": name, "status": status})
 	}
 	g.mu.Unlock()
 	g.pushLeaseGrants(granted)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"updated": updated})
 }
 

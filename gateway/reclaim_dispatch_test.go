@@ -373,3 +373,99 @@ func TestEnablePumpsQueuedWaiter(t *testing.T) {
 		t.Fatal("enable must pump the queued waiter instead of waiting for deadline")
 	}
 }
+
+// 批量切换先完成所有状态写入，再重评队列；部分写入失败也要重评已写的设备。
+func TestBatchDeviceTogglePumpsQueuedWaiter(t *testing.T) {
+	for _, scenario := range []string{"disable", "enable", "partial failure"} {
+		t.Run(scenario, func(t *testing.T) {
+			h := startGateway(t)
+			for _, name := range []string{"win1", "win2"} {
+				tok := addDeviceTags(t, h, name, "windows", nil)
+				node := dialFakeNode(t, h, name, tok, map[string]string{"echo": "echo"})
+				// readLoop starts only after the hello pump has completed.
+				node.send(t, proto.WSMessage{Type: proto.WSDeviceStatus, Status: proto.DeviceLocked, Reason: "locked"})
+				waitStatus(t, h, h.admin, name, proto.DeviceLocked)
+				node.send(t, proto.WSMessage{Type: proto.WSDeviceStatus, Status: proto.DeviceOnline})
+				waitStatus(t, h, h.admin, name, proto.DeviceOnline)
+			}
+			holder := h.createAgent(t, "win1:echo", "win2:echo")
+			waiter := h.createAgent(t, "win1:echo", "win2:echo")
+			for _, name := range []string{"win1", "win2"} {
+				acquireBody(t, h, holder, map[string]any{"device": name, "resource": "echo"}, http.StatusOK)
+			}
+			request := map[string]any{"platform": "windows", "resources": []string{"echo"}, "wait_seconds": 20}
+			if scenario == "partial failure" {
+				request = map[string]any{"device": "win1", "resource": "echo", "wait_seconds": 20}
+			}
+			done := make(chan []byte, 1)
+			go func() { done <- postAcquire(t, h.url, waiter, request) }()
+			waitFor(t, "waiter enters queue", func() bool {
+				h.g.mu.Lock()
+				defer h.g.mu.Unlock()
+				return len(h.g.queue) == 1
+			})
+			// Release occupancy without a pump, as in the existing enable test.
+			h.g.mu.Lock()
+			if _, err := h.g.db.Exec(`UPDATE lease_resources SET released_at = ? WHERE released_at IS NULL`, h.g.clock.Now().Unix()); err != nil {
+				h.g.mu.Unlock()
+				t.Fatal(err)
+			}
+			if scenario == "enable" {
+				if _, err := h.g.db.Exec(`UPDATE devices SET disabled = 1, reported_status = status, status = ?`, proto.DeviceDisabled); err != nil {
+					h.g.mu.Unlock()
+					t.Fatal(err)
+				}
+			}
+			h.g.mu.Unlock()
+			if scenario == "partial failure" {
+				if _, err := h.g.db.Exec(`CREATE TRIGGER fail_second_device BEFORE UPDATE ON devices WHEN OLD.name = 'win2' BEGIN SELECT RAISE(ABORT, 'injected update failure'); END`); err != nil {
+					t.Fatal(err)
+				}
+			}
+			path, status := "/v1/admin/devices/disable", http.StatusOK
+			if scenario == "enable" {
+				path = "/v1/admin/devices/enable"
+			} else if scenario == "partial failure" {
+				status = http.StatusInternalServerError
+			}
+			h.do(t, h.admin, "POST", path, map[string]any{"all": true}, status)
+			for _, name := range []string{"win1", "win2"} {
+				dev, err := h.g.getDevice(name)
+				if err != nil {
+					t.Fatal(err)
+				}
+				want := proto.DeviceDisabled
+				if scenario == "enable" || (scenario == "partial failure" && name == "win2") {
+					want = proto.DeviceOnline
+				}
+				if dev.Status != want {
+					t.Fatalf("%s status=%s, want %s", name, dev.Status, want)
+				}
+			}
+			select {
+			case raw := <-done:
+				if scenario == "enable" {
+					if device := deviceFrom(t, raw); device != "win1" {
+						t.Fatalf("batch enable granted %s, want win1", device)
+					}
+					leaseIDFrom(t, raw)
+				} else if code := errCode(t, raw); code != proto.DEVICE_UNAVAILABLE {
+					t.Fatalf("batch disable want DEVICE_UNAVAILABLE, got %s (%s)", code, raw)
+				}
+			case <-time.After(10 * time.Second):
+				t.Fatal("batch toggle did not notify waiter")
+			}
+			var count int
+			if err := h.g.db.QueryRow(`SELECT COUNT(*) FROM leases`).Scan(&count); err != nil {
+				t.Fatal(err)
+			}
+			want := 2
+			if scenario == "enable" {
+				want = 3
+			}
+			if count != want {
+				t.Fatalf("lease count=%d, want %d", count, want)
+			}
+		})
+	}
+}
