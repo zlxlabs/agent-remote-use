@@ -34,6 +34,7 @@ var (
 
 type wsSession struct {
 	mu           sync.Mutex
+	leasePushMu  sync.Mutex
 	conn         *websocket.Conn
 	device       string
 	tokenID      string
@@ -228,7 +229,7 @@ func (g *Gateway) handleWS(w http.ResponseWriter, r *http.Request) {
 	}
 	for _, l := range leases {
 		if l.Device == id.device {
-			g.pushLeaseTo(sess, l, "grant")
+			g.pushLeaseTo(sess, l.ID)
 		}
 	}
 	g.resumePendingReclaims(id.device)
@@ -441,7 +442,7 @@ func (g *Gateway) handleResourceLost(device string, msg proto.WSMessage) {
 		proto.Log("-", msg.LeaseID, device, "resource_lost stale lease event ignored")
 		return
 	}
-	out, err := g.relinquishResource(g.clock.Now().UTC(), l, msg.Resource, proto.ReclaimResourceLost)
+	_, err = g.relinquishResource(g.clock.Now().UTC(), l, msg.Resource, proto.ReclaimResourceLost)
 	sess := g.conns[device]
 	g.mu.Unlock()
 	if err != nil {
@@ -450,11 +451,7 @@ func (g *Gateway) handleResourceLost(device string, msg proto.WSMessage) {
 	}
 	proto.Log("-", l.ID, device, "resource lost; lease resource pending reclaim")
 	if sess != nil {
-		op := "grant"
-		if out.ReleasedAt != nil {
-			op = "release"
-		}
-		g.pushLeaseTo(sess, out, op)
+		g.pushLeaseTo(sess, l.ID)
 	}
 	if err := g.startReclaim(device, l.ID); err != nil {
 		proto.Log("-", l.ID, device, "resource_lost dispatch: "+err.Error())
@@ -474,24 +471,40 @@ func (g *Gateway) dropConn(device string, sess *wsSession) {
 	proto.Log("-", "-", device, "node offline")
 }
 
-func (g *Gateway) pushLeaseTo(sess *wsSession, l *lease.Lease, op string) {
+func (g *Gateway) pushLeaseTo(sess *wsSession, leaseID string) {
+	sess.leasePushMu.Lock()
+	defer sess.leasePushMu.Unlock()
+	g.mu.Lock()
+	if g.conns[sess.device] != sess {
+		g.mu.Unlock()
+		return
+	}
+	l, err := g.getLease(leaseID)
+	if err != nil {
+		g.mu.Unlock()
+		proto.Log("-", leaseID, sess.device, "lease_update: "+err.Error())
+		return
+	}
+	op := "grant"
+	if l.ReleasedAt != nil || l.ReclaimPendingAt != nil {
+		op = "release"
+	}
 	remaining := l.ExpiresAt.Sub(g.clock.Now().UTC())
 	if remaining < 0 {
 		remaining = 0
 	}
+	g.leaseSeqs[sess.device]++
 	msg := proto.WSMessage{
 		Type: proto.WSLeaseUpdate,
 		Op:   op,
 		Lease: &proto.LeaseWire{
-			ID:               l.ID,
-			Device:           l.Device,
-			Resources:        lease.ActiveResources(l),
-			Holder:           l.HolderTokenID,
-			RemainingSeconds: int64(remaining / time.Second),
-			Seq:              g.nextLeaseSeq(sess.device),
+			ID: l.ID, Device: l.Device, Resources: lease.ActiveResources(l),
+			Holder: l.HolderTokenID, RemainingSeconds: int64(remaining / time.Second),
+			Seq: g.leaseSeqs[sess.device],
 		},
 	}
+	g.mu.Unlock()
 	if err := sess.write(msg); err != nil {
-		proto.Log("-", l.ID, l.Device, "lease_update: "+err.Error())
+		proto.Log("-", leaseID, sess.device, "lease_update: "+err.Error())
 	}
 }

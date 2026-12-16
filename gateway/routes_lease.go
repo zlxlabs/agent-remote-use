@@ -237,7 +237,7 @@ candidate:
 			sess := g.conns[l.Device]
 			g.mu.Unlock()
 			if sess != nil {
-				g.pushLeaseTo(sess, l, "grant")
+				g.pushLeaseTo(sess, l.ID)
 			}
 			// 响应不含句柄：客户端发请求前已持有前置句柄（#494）。
 			writeJSON(w, http.StatusOK, leaseJSON(l))
@@ -403,7 +403,8 @@ func handleLeaseRenew(g *Gateway, id *identity, w http.ResponseWriter, r *http.R
 	sess := g.conns[l.Device]
 	g.mu.Unlock()
 	if sess != nil {
-		g.pushLeaseTo(sess, out, "grant")
+		pauseLeasePushForTest()
+		g.pushLeaseTo(sess, out.ID)
 	}
 	writeJSON(w, http.StatusOK, leaseJSON(out))
 }
@@ -539,7 +540,7 @@ func handleLeaseExtend(g *Gateway, id *identity, w http.ResponseWriter, r *http.
 	sess := g.conns[l.Device]
 	g.mu.Unlock()
 	if sess != nil {
-		g.pushLeaseTo(sess, out, "grant")
+		g.pushLeaseTo(sess, out.ID)
 	}
 	writeJSON(w, http.StatusOK, leaseJSON(out))
 }
@@ -592,12 +593,8 @@ func handleLeaseRelease(g *Gateway, id *identity, w http.ResponseWriter, r *http
 		}
 	}
 	var out *lease.Lease
-	pushOp := "release"
 	if req.Resource != "" {
 		out, err = g.relinquishResource(now, l, req.Resource, proto.ReclaimRelease)
-		if out != nil && out.ReleasedAt == nil {
-			pushOp = "grant"
-		}
 	} else {
 		reason := proto.ReclaimRelease
 		if !releaseAllowed {
@@ -615,7 +612,7 @@ func handleLeaseRelease(g *Gateway, id *identity, w http.ResponseWriter, r *http
 	sess := g.conns[l.Device]
 	g.mu.Unlock()
 	if sess != nil {
-		g.pushLeaseTo(sess, out, pushOp)
+		g.pushLeaseTo(sess, out.ID)
 	}
 	if req.Resource != "" || releaseAllowed {
 		if err := g.startReclaim(l.Device, l.ID); err != nil {

@@ -113,7 +113,7 @@ func (g *Gateway) sweepExpiredNow() {
 	g.mu.Unlock()
 	for _, p := range pushes {
 		if p.sess != nil {
-			g.pushLeaseTo(p.sess, p.l, "release")
+			g.pushLeaseTo(p.sess, p.l.ID)
 		}
 		// 过期回收：节点完成序列后经 reclaim_result 恢复或隔离。
 		if err := g.startReclaim(p.l.Device, p.l.ID); err != nil {
