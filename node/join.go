@@ -100,6 +100,24 @@ type JoinResult struct {
 	TokenPath  string
 }
 
+// hasLegacyFSRoots also matches string values; a conservative false rejection is
+// preferable to losing a legacy policy during replacement pairing.
+func hasLegacyFSRoots(raw []byte) bool {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	for {
+		token, err := dec.Token()
+		if err != nil {
+			if err != io.EOF || !json.Valid(raw) {
+				return strings.Contains(strings.ToLower(string(raw)), "fs_roots")
+			}
+			return false
+		}
+		if value, ok := token.(string); ok && strings.EqualFold(value, "fs_roots") {
+			return true
+		}
+	}
+}
+
 // Join 走 M1 配对契约的设备端流程：自检（redeem 前完成，不消耗 TTL）→
 // Windows 还在 redeem 前做 Inspect/.leaving/锁探针（J1，零 HTTP）→
 // 按 addrs 顺序 redeem → 轮询 collect → Windows 重查并持锁换代凭据
@@ -154,20 +172,12 @@ func Join(opts JoinOptions) (*JoinResult, error) {
 			return nil, statErr
 		}
 	} else {
-		var keys map[string]json.RawMessage
-		if err := json.Unmarshal(raw, &keys); err != nil || keys == nil {
-			if strings.Contains(strings.ToLower(string(raw)), "fs_roots") {
-				return nil, fmt.Errorf("fs-roots-legacy-location: move node.json fs_roots to %s before pairing", filepath.Join(opts.DataDir, fs.ConfigFile))
-			}
-			if opts.AllowFS {
-				return nil, fmt.Errorf("existing node config is not valid JSON object")
-			}
-		} else {
-			for key := range keys {
-				if strings.EqualFold(key, "fs_roots") {
-					return nil, fmt.Errorf("fs-roots-legacy-location: move node.json fs_roots to %s before pairing", filepath.Join(opts.DataDir, fs.ConfigFile))
-				}
-			}
+		if hasLegacyFSRoots(raw) {
+			return nil, fmt.Errorf("fs-roots-legacy-location: move node.json fs_roots to %s before pairing", filepath.Join(opts.DataDir, fs.ConfigFile))
+		}
+		trimmed := bytes.TrimSpace(raw)
+		if opts.AllowFS && (!json.Valid(raw) || len(trimmed) == 0 || trimmed[0] != '{') {
+			return nil, fmt.Errorf("existing node config is not valid JSON object")
 		}
 	}
 	existingPath := ""

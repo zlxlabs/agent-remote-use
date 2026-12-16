@@ -35,8 +35,25 @@ func LoadConfig(dataDir string) (*Config, error) {
 	}
 	var cfg Config
 	dec := json.NewDecoder(bytes.NewReader(b))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&cfg); err != nil {
+	open, err := dec.Token()
+	if err != nil || open != json.Delim('{') {
+		return nil, fmt.Errorf("%s must be an object containing exactly one roots key", path)
+	}
+	seen := false
+	for dec.More() {
+		key, err := dec.Token()
+		if err != nil {
+			return nil, fmt.Errorf("decode %s: %w", path, err)
+		}
+		if key != "roots" || seen {
+			return nil, fmt.Errorf("%s must contain exactly one roots key", path)
+		}
+		seen = true
+		if err := dec.Decode(&cfg.Roots); err != nil {
+			return nil, fmt.Errorf("decode %s: %w", path, err)
+		}
+	}
+	if _, err := dec.Token(); err != nil {
 		return nil, fmt.Errorf("decode %s: %w", path, err)
 	}
 	var trailing any

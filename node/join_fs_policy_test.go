@@ -133,6 +133,65 @@ func TestJoinFSPolicyPreflightAndPreservation(t *testing.T) {
 			}
 		})
 	}
+	for _, tc := range []struct{ name, raw string }{
+		{"escaped malformed", `{"fs\u005froots":`},
+		{"escaped valid", `{"fs\u005froots":[]}`},
+		{"after corruption", `{"broken":, "FS_ROOTS":[]}`},
+		{"string value", `{"other":"fs\u005froots"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			hits := newHitCounter()
+			url, pin := newApprovedJoinServer(t, hits)
+			dir := t.TempDir()
+			path := filepath.Join(dir, NodeConfigFilename)
+			if err := os.WriteFile(path, []byte(tc.raw), 0600); err != nil {
+				t.Fatal(err)
+			}
+			_, err := Join(JoinOptions{Addrs: []string{url}, Pin: pin, PairingID: "p", Secret: "s", DeviceName: "device", Offered: []string{"echo"}, DataDir: dir, Platform: "linux", EnvPathSet: true, EnvPath: "/bin", NoService: true, PollInterval: time.Millisecond, PollDeadline: time.Second})
+			if err == nil || !strings.Contains(err.Error(), "fs-roots-legacy-location") || !strings.Contains(err.Error(), filepath.Join(dir, "fs.json")) {
+				t.Errorf("error = %v", err)
+			}
+			assertNoJoinHTTP(t, hits)
+			got, readErr := os.ReadFile(path)
+			if readErr != nil || string(got) != tc.raw {
+				t.Fatalf("old config changed: %v", readErr)
+			}
+		})
+	}
+	for _, tc := range []struct{ name, policy string }{
+		{"duplicate roots", `{"roots":["/restricted"],"roots":["/wider"]}`},
+		{"duplicate case variant", `{"roots":["/restricted"],"Roots":["/wider"]}`},
+		{"case variant", `{"Roots":["/restricted"]}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			hits := newHitCounter()
+			url, pin := newApprovedJoinServer(t, hits)
+			dir := t.TempDir()
+			path := filepath.Join(dir, "fs.json")
+			rootDir := t.TempDir()
+			root, err := json.Marshal(rootDir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wider, err := json.Marshal(filepath.VolumeName(rootDir) + string(filepath.Separator))
+			if err != nil {
+				t.Fatal(err)
+			}
+			data := []byte(strings.ReplaceAll(strings.ReplaceAll(tc.policy, `"/restricted"`, string(root)), `"/wider"`, string(wider)))
+			if err := os.WriteFile(path, data, 0600); err != nil {
+				t.Fatal(err)
+			}
+			_, err = Join(JoinOptions{Addrs: []string{url}, Pin: pin, PairingID: "p", Secret: "s", DeviceName: "device", Offered: []string{"echo"}, DataDir: dir, Platform: "linux", AllowFS: true, EnvPathSet: true, EnvPath: "/bin", NoService: true, PollInterval: time.Millisecond, PollDeadline: time.Second})
+			if err == nil {
+				t.Error("invalid policy accepted")
+			}
+			assertNoJoinHTTP(t, hits)
+			got, readErr := os.ReadFile(path)
+			if readErr != nil || !bytes.Equal(got, data) {
+				t.Fatalf("policy changed: %v", readErr)
+			}
+		})
+	}
 	for _, allow := range []bool{false, true} {
 		t.Run(fmt.Sprintf("old config directory allow=%t", allow), func(t *testing.T) {
 			hits := newHitCounter()
