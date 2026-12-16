@@ -97,6 +97,25 @@ func TestWebBridgeExtensionDisconnectedReadinessFrames(t *testing.T) {
 	if len(got) != 2 || !got[0].Ready || !got[1].Ready {
 		t.Fatalf("reconnected readiness=%+v", got)
 	}
+	// A new node receives the old lease grant before the restart reclaim.
+	resource := "browser:webbridge:work#1"
+	n.applyLease(proto.WSMessage{Op: "grant", Lease: &proto.LeaseWire{ID: "replayed", Device: "mac1", Resources: []string{resource}}})
+	connected.Store(false)
+	var reclaimed proto.WSMessage
+	n.runReclaim(proto.WSMessage{LeaseID: "replayed", Reason: proto.ReclaimRestart, LeaseResources: []string{resource}}, func(msg proto.WSMessage) error { reclaimed = msg; return nil })
+	if len(reclaimed.ResourceVerdicts) != 1 || reclaimed.ResourceVerdicts[0].Clean != proto.CleanUnknown {
+		t.Fatalf("restart reclaim=%+v; replayed lease must remain unproven", reclaimed)
+	}
+	for _, op := range []string{proto.ReclaimRevalidate, proto.ReclaimSelfHeal} {
+		res := n.clearResult(proto.WSMessage{Op: op, LeaseID: "replayed", Resources: []string{resource}})
+		if len(res.ResourceVerdicts) != 1 || res.ResourceVerdicts[0].Clean != proto.CleanUnknown {
+			t.Fatalf("%s after restart=%+v", op, res)
+		}
+	}
+	res := n.clearResult(proto.WSMessage{Op: "clear", LeaseID: "replayed", Resources: []string{resource}})
+	if len(res.ResourceVerdicts) != 1 || res.ResourceVerdicts[0].Clean != proto.CleanProven || res.ResourceVerdicts[0].Ready {
+		t.Fatalf("offline admin clear=%+v", res)
+	}
 }
 
 func (c *countingInv) Invoke(string, []byte) ([]byte, error) {

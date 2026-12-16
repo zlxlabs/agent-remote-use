@@ -346,7 +346,7 @@ func (a *Adapter) waitReady() error {
 	}
 }
 
-var errExtensionDisconnected = errors.New("WebBridge extension is not connected")
+var errExtensionDisconnected = errors.New("webbridge-extension-disconnected: WebBridge extension is not connected")
 
 func (a *Adapter) probeDaemon() error    { return a.probe(false) }
 func (a *Adapter) probeExtension() error { return a.probe(true) }

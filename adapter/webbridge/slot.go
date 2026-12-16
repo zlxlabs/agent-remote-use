@@ -36,7 +36,14 @@ func (s *Slot) Close() error  { return s.daemon.Close() }
 func (s *Slot) Health() error { return s.daemon.Health() }
 
 // ReadinessGroup identifies slots sharing one daemon health probe.
-func (s *Slot) ReadinessGroup() *Adapter { return s.daemon }
+func (s *Slot) ReadinessGroup() any { return s.daemon }
+
+// ForgetUnsentSession removes the proof that a replayed lease was untouched.
+func (s *Slot) ForgetUnsentSession(leaseID string) {
+	s.daemon.mu.Lock()
+	s.daemon.sent[leaseID+":"+s.slotName] = true
+	s.daemon.mu.Unlock()
+}
 
 func (s *Slot) Invoke(tool string, params []byte) ([]byte, error) {
 	return s.daemon.Invoke(tool, params)

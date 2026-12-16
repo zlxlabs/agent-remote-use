@@ -2,10 +2,8 @@ package node
 
 import (
 	"context"
-	"strings"
 	"time"
 
-	"github.com/zlxlabs/agent-remote-use/adapter/webbridge"
 	"github.com/zlxlabs/agent-remote-use/lease"
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
@@ -247,17 +245,21 @@ func (n *Node) hasReadinessSource() bool {
 // 一次 ready 解除 tool_unavailable；锁屏、缺权限、设备级 tool_unavailable
 // 一律不发条目——桌面永远不经由就绪通道上报 not ready。
 // 探活成功就发 ready，recordReadinessFrame 随后停止继续探。
+// continuousReadiness groups resources that share a continuously monitored probe.
+type continuousReadiness interface{ ReadinessGroup() any }
+
 func (n *Node) collectReadiness(seq int64, deviceStatus StatusSnap) []proto.ResourceReadiness {
 	names := n.invokerNames()
 	out := make([]proto.ResourceReadiness, 0, len(names))
-	webbridgeHealth := make(map[*webbridge.Adapter]error)
+	groupHealth := make(map[any]error)
 	for _, resource := range names {
 		if reason, failed := n.adapterStartFailure(resource); failed {
 			out = append(out, proto.ResourceReadiness{Resource: resource, Ready: false, Reason: reason, Seq: seq})
 			continue
 		}
-		slot, isWebBridge := n.inv[resource].(*webbridge.Slot)
-		if !isWebBridge && !n.shouldProbeReadiness(resource) {
+		inv, _ := n.invoker(resource)
+		continuous, alwaysProbe := inv.(continuousReadiness)
+		if !alwaysProbe && !n.shouldProbeReadiness(resource) {
 			continue
 		}
 		health := n.readinessHealth(resource)
@@ -276,13 +278,13 @@ func (n *Node) collectReadiness(seq int64, deviceStatus StatusSnap) []proto.Reso
 		}
 		item := proto.ResourceReadiness{Resource: resource, Ready: true, Seq: seq}
 		var healthErr error
-		if isWebBridge {
-			group := slot.ReadinessGroup()
+		if alwaysProbe {
+			group := continuous.ReadinessGroup()
 			var checked bool
-			healthErr, checked = webbridgeHealth[group]
+			healthErr, checked = groupHealth[group]
 			if !checked {
 				healthErr = health()
-				webbridgeHealth[group] = healthErr
+				groupHealth[group] = healthErr
 			}
 			if healthErr == nil && !n.shouldProbeReadiness(resource) {
 				continue
@@ -296,9 +298,6 @@ func (n *Node) collectReadiness(seq int64, deviceStatus StatusSnap) []proto.Reso
 				item.Reason = pe.Message
 			} else {
 				item.Reason = healthErr.Error()
-			}
-			if isWebBridge && strings.Contains(item.Reason, "WebBridge extension is not connected") {
-				item.Reason = "webbridge-extension-disconnected: " + item.Reason
 			}
 		}
 		out = append(out, item)

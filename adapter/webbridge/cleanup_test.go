@@ -49,7 +49,9 @@ func writeDaemonStatus(w http.ResponseWriter, _ *http.Request) {
 }
 
 func TestUntouchedLeaseReturnsWhenExtensionDisconnected(t *testing.T) {
+	var requests atomic.Int64
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
 		if r.URL.Path == "/status" {
 			_, _ = io.WriteString(w, `{"running":true,"extension_connected":false}`)
 			return
@@ -62,6 +64,53 @@ func TestUntouchedLeaseReturnsWhenExtensionDisconnected(t *testing.T) {
 	slot.LeaseGranted("untouched")
 	if err := slot.CleanupSession("untouched", slot.Resource()); err != nil {
 		t.Fatalf("untouched lease cleanup: %v", err)
+	}
+	if got := requests.Load(); got != 0 {
+		t.Fatalf("untouched cleanup made %d requests", got)
+	}
+}
+
+func TestUntouchedCleanupRemovesSessionBeforeDaemonExit(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/status" {
+			t.Errorf("unexpected request %s", r.URL.Path)
+			return
+		}
+		_, _ = io.WriteString(w, `{"running":true,"extension_connected":false}`)
+	}))
+	t.Cleanup(server.Close)
+	a := startParkedAdapter(t, server, 1, server.Client())
+	lost := make(chan string, 2)
+	a.cfg.CheckInterval = time.Millisecond
+	a.cfg.OnLost = func(_, leaseID string) { lost <- leaseID }
+	slot := OpenSlots(a)[0]
+	slot.LeaseGranted("returned")
+	slot.LeaseGranted("active")
+	if err := slot.CleanupSession("returned", slot.Resource()); err != nil {
+		t.Fatal(err)
+	}
+	close(a.exited)
+	go a.monitor()
+	var events []string
+	select {
+	case id := <-lost:
+		events = append(events, id)
+	case <-time.After(5 * time.Second):
+		t.Fatal("daemon exit was not observed")
+	}
+	close(a.stop)
+	<-a.stopped
+	close(lost)
+	for id := range lost {
+		events = append(events, id)
+	}
+	if len(events) == 0 {
+		t.Fatal("active lease did not report loss")
+	}
+	for _, id := range events {
+		if id == "returned" {
+			t.Fatalf("returned lease reported lost: %v", events)
+		}
 	}
 }
 
@@ -249,8 +298,13 @@ func TestCleanupSessionContextRespectsDeadline(t *testing.T) {
 		case "/status":
 			writeDaemonStatus(w, r)
 		case "/command":
-			_, _ = io.Copy(io.Discard, r.Body)
+			body, _ := io.ReadAll(r.Body)
 			_ = r.Body.Close()
+			action, _, _, _ := decodeDaemonCommand(body)
+			if action != "close_session" {
+				_, _ = io.WriteString(w, `{"ok":true,"data":{"success":true}}`)
+				return
+			}
 			select {
 			case <-stall:
 			case <-r.Context().Done():
@@ -265,6 +319,9 @@ func TestCleanupSessionContextRespectsDeadline(t *testing.T) {
 	adapter := startParkedAdapter(t, server, 1, &http.Client{Timeout: 3 * time.Second})
 	slot := OpenSlots(adapter)[0]
 	slot.LeaseGranted("lease-d")
+	if _, err := slot.Invoke("snapshot", []byte(`{"session":"lease-d:work"}`)); err != nil {
+		t.Fatal(err)
+	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
 	defer cancel()
@@ -475,6 +532,9 @@ func TestCleanupSessionDetectsReleasedTabs(t *testing.T) {
 	})
 	slot := OpenSlots(adapter)[0]
 	slot.LeaseGranted("lease-r2")
+	if _, err := slot.Invoke("snapshot", []byte(`{"session":"lease-r2:work"}`)); err != nil {
+		t.Fatal(err)
+	}
 	err := slot.CleanupSession("lease-r2", slot.Resource())
 	if err == nil || !strings.Contains(err.Error(), "upstream_tabs_unclosed") {
 		t.Fatalf("cleanup with releasedTabIds error=%v want upstream_tabs_unclosed", err)
@@ -509,6 +569,9 @@ func TestCloseSessionSendsExplicitModeOnlyWithTabLifecycle(t *testing.T) {
 			})
 			slot := OpenSlots(adapter)[0]
 			slot.LeaseGranted("lease-m")
+			if _, err := slot.Invoke("snapshot", []byte(`{"session":"lease-m:work"}`)); err != nil {
+				t.Fatal(err)
+			}
 			if err := slot.CleanupSession("lease-m", slot.Resource()); err != nil {
 				t.Fatalf("cleanup: %v", err)
 			}

@@ -100,15 +100,17 @@ func (a *Adapter) cleanupOwnedSession(ctx context.Context, leaseID, slotName str
 	a.mu.Lock()
 	lost := a.lost[session]
 	sent, known := a.sent[session]
+	if known && !sent && !lost {
+		delete(a.sent, session)
+		delete(a.sessions, session)
+		delete(a.tracks, session)
+		delete(a.lost, session)
+		a.mu.Unlock()
+		return nil
+	}
 	a.mu.Unlock()
 	if lost {
 		return proto.NewError(proto.TOOL_UNAVAILABLE, "WebBridge session lost with daemon")
-	}
-	if known && !sent && errors.Is(a.probeExtension(), errExtensionDisconnected) {
-		a.mu.Lock()
-		delete(a.sent, session)
-		a.mu.Unlock()
-		return nil
 	}
 	params, err := json.Marshal(map[string]string{sessionField: session})
 	if err != nil {
@@ -277,13 +279,6 @@ func (a *Adapter) clearOwnedSession(leaseID, slotName string) error {
 		return nil
 	} else if err != nil {
 		return err
-	}
-	a.mu.Lock()
-	lost := a.lost[session]
-	_, tracked := a.tracks[session]
-	a.mu.Unlock()
-	if !lost && !tracked {
-		return a.cleanupOwnedSession(context.Background(), leaseID, slotName)
 	}
 	if err := a.Health(); err != nil {
 		return err

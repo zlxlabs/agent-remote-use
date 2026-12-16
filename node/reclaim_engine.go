@@ -356,6 +356,15 @@ func (n *Node) runReclaim(msg proto.WSMessage, reply func(proto.WSMessage) error
 	if !partial {
 		reclaimResources = msg.LeaseResources
 	}
+	if msg.Reason == proto.ReclaimRestart {
+		for _, resource := range reclaimResources {
+			if inv, ok := n.invoker(resource); ok {
+				if forgetter, ok := inv.(interface{ ForgetUnsentSession(string) }); ok {
+					forgetter.ForgetUnsentSession(leaseID)
+				}
+			}
+		}
+	}
 	msg.Op = msg.Reason
 	round := &reclaimRound{command: msg, reply: reply}
 	n.opsMu.Lock()
