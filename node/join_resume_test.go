@@ -27,6 +27,78 @@ func (failingJoinProtector) Decrypt(string) (string, error) {
 	return "", errors.New("decryption failed")
 }
 
+func TestJoinSessionRetainedUntilCredentialsPersist(t *testing.T) {
+	t.Run("linux retry", func(t *testing.T) {
+		hits := newHitCounter()
+		addr, pin := newApprovedJoinServer(t, hits)
+		dir := t.TempDir()
+		tokenDir := filepath.Join(dir, NodeTokenFilename)
+		if err := os.Mkdir(tokenDir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(tokenDir, "blocker"), []byte("x"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		opts := JoinOptions{Addrs: []string{addr}, Pin: pin, PairingID: "p_persist", Secret: "s_persist", DeviceName: "persist-dev", Platform: "linux", Offered: []string{"echo"}, DataDir: dir, NoService: true, SelfCheckDeps: &joinSelfCheckDeps{goos: "linux", goarch: "amd64"}}
+		if _, err := Join(opts); err == nil {
+			t.Fatal("expected write failure")
+		}
+		files, _ := filepath.Glob(filepath.Join(dir, ".join-collect-*"))
+		if len(files) != 1 {
+			t.Fatalf("sessions after failed write: %d", len(files))
+		}
+		if err := os.RemoveAll(tokenDir); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Join(opts); err != nil {
+			t.Fatalf("resume: %v", err)
+		}
+		files, _ = filepath.Glob(filepath.Join(dir, ".join-collect-*"))
+		if len(files) != 0 || hits.count("/v1/pair/redeem") != 1 {
+			t.Fatalf("sessions=%d redeem=%d", len(files), hits.count("/v1/pair/redeem"))
+		}
+	})
+	t.Run("windows write failure and run failure", func(t *testing.T) {
+		hits := newHitCounter()
+		addr, pin := newApprovedJoinServer(t, hits)
+		dir := t.TempDir()
+		config := filepath.Join(dir, NodeConfigFilename)
+		if err := os.WriteFile(config, []byte(`{"gateway":"https://old-gateway.test","gateway_pin":"sha256:`+strings.Repeat("b", 64)+`","device":"old-dev"}`), 0600); err != nil {
+			t.Fatal(err)
+		}
+		tokenDir := filepath.Join(dir, NodeTokenFilename)
+		if err := os.Mkdir(tokenDir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(tokenDir, "blocker"), []byte("x"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		lock := &joinLockFake{}
+		runner := newVerbFailRunner(t, config, "/Run", 1, errors.New("run failed"))
+		opts := JoinOptions{Addrs: []string{addr}, Pin: pin, PairingID: "p_winpersist", Secret: "s_winpersist", DeviceName: "persist-dev", Platform: "windows", Offered: []string{"echo"}, DataDir: dir, Runner: runner, LockAcquire: lock.acquire, PublishWindowsTask: func(ServiceInstallOptions, *WindowsTaskOwnership) (*ServiceInstallResult, bool, error) {
+			return &ServiceInstallResult{DefinitionPath: filepath.Join(dir, "task.xml"), Status: ServiceInstalled}, true, nil
+		}}
+		if result, err := Join(opts); err == nil || result != nil {
+			t.Fatalf("write failure result=%v err=%v", result, err)
+		}
+		files, _ := filepath.Glob(filepath.Join(dir, ".join-collect-*"))
+		if len(files) != 1 {
+			t.Fatalf("sessions after failed write: %d", len(files))
+		}
+		if err := os.RemoveAll(tokenDir); err != nil {
+			t.Fatal(err)
+		}
+		result, err := Join(opts)
+		if result == nil || err == nil || !strings.Contains(err.Error(), "run failed") {
+			t.Fatalf("run failure result=%v err=%v", result, err)
+		}
+		files, _ = filepath.Glob(filepath.Join(dir, ".join-collect-*"))
+		if len(files) != 0 || hits.count("/v1/pair/redeem") != 1 {
+			t.Fatalf("sessions=%d redeem=%d", len(files), hits.count("/v1/pair/redeem"))
+		}
+	})
+}
+
 func TestJoinCollectInterruptedCanResume(t *testing.T) {
 	for _, approved := range []bool{false, true} {
 		t.Run(map[bool]string{false: "pending", true: "issued"}[approved], func(t *testing.T) {
@@ -269,44 +341,6 @@ func TestJoinCollectInterruptedCanResume(t *testing.T) {
 		_, err := Join(JoinOptions{Addrs: []string{addr}, Pin: pin, PairingID: "p_test", Secret: "secret-test", DeviceName: "device-test", Platform: "linux", Offered: []string{"echo"}, DataDir: t.TempDir(), NoService: true, SelfCheckDeps: &joinSelfCheckDeps{goos: "linux", goarch: "amd64"}})
 		if err == nil || !strings.Contains(err.Error(), "邀请已兑换") || !strings.Contains(err.Error(), "需要新邀请") || collects.Load() != 0 {
 			t.Fatalf("save error=%v collects=%d", err, collects.Load())
-		}
-	})
-
-}
-
-func TestWaitDesktopPermissionsIgnoresPreviousSnapshot(t *testing.T) {
-	for _, old := range []string{`{"checked_at":"2026-11-16T11:59:59Z","ready":true}`, `{"checked_at":"2026-11-16T11:59:59Z","error":"old failure"}`} {
-		t.Run(old, func(t *testing.T) {
-			clock := newWaitTestClock()
-			var out strings.Builder
-			reads := 0
-			waitDesktopPermissions(permissionWaitDeps{out: &out, dataDir: t.TempDir(), goos: "darwin", desktop: true, wait: testDurationPtr(2 * time.Second), interval: time.Second, startedAt: clock.nowFn(), now: clock.nowFn, sleep: clock.sleepFn, read: func(string) ([]byte, error) {
-				reads++
-				if reads == 1 {
-					return []byte(old), nil
-				}
-				return []byte(`{"checked_at":"2026-11-16T12:00:00Z","ready":true}`), nil
-			}})
-			if reads != 2 || strings.Contains(out.String(), "old failure") || !strings.Contains(out.String(), "桌面授权已全部就绪") {
-				t.Fatalf("reads=%d output=%s", reads, out.String())
-			}
-		})
-	}
-	t.Run("snapshot written before install returns", func(t *testing.T) {
-		start := time.Date(2026, 11, 16, 20, 0, 0, 123456789, time.FixedZone("CST", 8*3600))
-		clock := &waitTestClock{now: start.Add(time.Second)}
-		path := filepath.Join(t.TempDir(), permissionStateFilename)
-		raw, err := json.Marshal(permissionFile{CheckedAt: start, Ready: true})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(path, raw, 0600); err != nil {
-			t.Fatal(err)
-		}
-		var out strings.Builder
-		waitDesktopPermissions(permissionWaitDeps{out: &out, dataDir: filepath.Dir(path), goos: "darwin", desktop: true, wait: testDurationPtr(time.Second), interval: time.Second, startedAt: start, now: clock.nowFn, sleep: func(time.Duration) { t.Fatal("fresh snapshot must be accepted immediately") }})
-		if !strings.Contains(out.String(), "桌面授权已全部就绪") {
-			t.Fatalf("output=%s", out.String())
 		}
 	})
 

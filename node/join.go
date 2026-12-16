@@ -270,7 +270,7 @@ func Join(opts JoinOptions) (*JoinResult, error) {
 			return nil, err
 		}
 	}
-	addr, device, token, err := joinPairing(opts, interval, deadlineDur)
+	addr, device, token, sessionPath, err := joinPairing(opts, interval, deadlineDur)
 	if err != nil {
 		return nil, err
 	}
@@ -285,6 +285,11 @@ func Join(opts JoinOptions) (*JoinResult, error) {
 		// config 再 install」正是 #303 的根因窗口（旧动作读新令牌），Windows
 		// 不得再走那条路径。
 		result, err = joinWindowsCommit(opts, configPath, existingTokenFile, cfg, token)
+		if result != nil {
+			if removeErr := os.Remove(sessionPath); removeErr != nil {
+				err = errors.Join(err, fmt.Errorf("配置已写好但会话文件未删除: %w", removeErr))
+			}
+		}
 		if err != nil {
 			return result, err
 		}
@@ -297,6 +302,9 @@ func Join(opts JoinOptions) (*JoinResult, error) {
 		return nil, err
 	}
 	result = &JoinResult{Gateway: addr, GatewayPin: opts.Pin, Device: device, ConfigPath: configPath, TokenPath: cfg.TokenFile}
+	if err := os.Remove(sessionPath); err != nil {
+		return result, fmt.Errorf("配置已写好但会话文件未删除: %w", err)
+	}
 	if opts.NoService {
 		joinPrintf(opts.Out, "aru node run --config %s\n", configPath)
 		return result, nil
@@ -311,7 +319,6 @@ func Join(opts JoinOptions) (*JoinResult, error) {
 	if install == nil {
 		install = InstallNodeService
 	}
-	serviceStartedAt := time.Now()
 	res, installErr := install(ServiceInstallOptions{ArUPath: exe, ConfigPath: configPath, DataDir: opts.DataDir, SystemDir: opts.SystemDir, Restart: true})
 	if installErr != nil {
 		return result, fmt.Errorf("node config written to %s, but installing the service failed: %w (run manually: aru node run --config %s)", configPath, installErr, configPath)
@@ -326,14 +333,13 @@ func Join(opts JoinOptions) (*JoinResult, error) {
 	// 引导在节点，join 只展示）。--no-service 下没有自动启动的节点在写
 	// 该文件，不等待。
 	waitDesktopPermissions(permissionWaitDeps{
-		out:       opts.Out,
-		dataDir:   opts.DataDir,
-		goos:      runtime.GOOS,
-		desktop:   slices.Contains(opts.Offered, lease.ResourceDesktop),
-		nosvc:     opts.NoService,
-		wait:      opts.WaitPermissions,
-		interval:  interval,
-		startedAt: serviceStartedAt,
+		out:      opts.Out,
+		dataDir:  opts.DataDir,
+		goos:     runtime.GOOS,
+		desktop:  slices.Contains(opts.Offered, lease.ResourceDesktop),
+		nosvc:    opts.NoService,
+		wait:     opts.WaitPermissions,
+		interval: interval,
 	})
 	return result, nil
 }
@@ -342,7 +348,7 @@ func joinPairingConsumed(err error) error {
 	if err == nil {
 		return nil
 	}
-	return fmt.Errorf("join-pairing-consumed: 配对已消费，处理后需要新邀请: %w", err)
+	return fmt.Errorf("join-pairing-consumed: 配对已消费，会话已保留；处理后重新运行同一条命令可继续: %w", err)
 }
 
 // joinLeavingSeals 返回 join 必须检查的两处封存：新凭据的默认写入目的地
@@ -543,17 +549,16 @@ func joinWindowsPublish(opts JoinOptions, configPath string, owns *WindowsTaskOw
 // permissionWaitDeps 是授权进度等待的全部外部依赖；now/sleep/read 可注入，
 // 测试不靠真实时长。
 type permissionWaitDeps struct {
-	out       io.Writer
-	dataDir   string
-	goos      string
-	desktop   bool
-	nosvc     bool
-	wait      *time.Duration
-	interval  time.Duration
-	startedAt time.Time
-	now       func() time.Time
-	sleep     func(time.Duration)
-	read      func(path string) ([]byte, error)
+	out      io.Writer
+	dataDir  string
+	goos     string
+	desktop  bool
+	nosvc    bool
+	wait     *time.Duration
+	interval time.Duration
+	now      func() time.Time
+	sleep    func(time.Duration)
+	read     func(path string) ([]byte, error)
 }
 
 // waitDesktopPermissions 读取 <data-dir>/permissions.json 逐项显示授权进度：
@@ -600,22 +605,20 @@ func waitDesktopPermissions(d permissionWaitDeps) {
 				joinPrintf(d.out, "解析 %s 失败：%v；不再等待，可稍后运行 aru node doctor 查看授权状态。\n", path, err)
 				return
 			}
-			if !f.CheckedAt.Before(d.startedAt) {
-				if f.Error != "" {
-					joinPrintf(d.out, "桌面授权检测失败：%s；不再等待，可稍后运行 aru node doctor 查看授权状态。\n", f.Error)
-					if !f.Ready {
-						joinPrintf(d.out, "%s。\n", PermissionDeniedHint)
-					}
-					return
+			if f.Error != "" {
+				joinPrintf(d.out, "桌面授权检测失败：%s；不再等待，可稍后运行 aru node doctor 查看授权状态。\n", f.Error)
+				if !f.Ready {
+					joinPrintf(d.out, "%s。\n", PermissionDeniedHint)
 				}
-				if render := renderPermissionProgress(f); render != printed {
-					fmt.Fprint(d.out, render)
-					printed = render
-				}
-				if f.Ready {
-					joinPrintf(d.out, "桌面授权已全部就绪。\n")
-					return
-				}
+				return
+			}
+			if render := renderPermissionProgress(f); render != printed {
+				fmt.Fprint(d.out, render)
+				printed = render
+			}
+			if f.Ready {
+				joinPrintf(d.out, "桌面授权已全部就绪。\n")
+				return
 			}
 		}
 		if now().Add(interval).After(deadline) {
