@@ -92,6 +92,7 @@ Windows 上可用 `cmd /c start "" <程序>` 启动 GUI 程序；该进程可在
 以下失败没有专门的报错提醒，先记住再开始调用：
 
 - 新建调用的自选 ID 必须符合 `^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`。持有者可凭租约句柄取消 `RUNNING` 或 `RESULT_UNKNOWN` 调用。成功取消响应中的 `cancel_sent` 表示网关是否写出了取消帧；即使为 `true` 也不证明设备上的动作已停止。
+- 取消 `RESULT_UNKNOWN` 调用后，继续查询原调用 ID 以获取最终结果。
 - 调用至多一次，aru 不自动重试。断线或收到 `RESULT_UNKNOWN` 不要重发：调用可能已发生，先查结果、设备状态和证据再判断是否重做；重做用新调用 ID。
 - cua 动作结果 `effect: unverifiable` 表示上游没能验证动作是否生效，必须回读窗口或字段确认后再继续，不能当成功。
 - Windows 上 cua 后台键入（`type_text`）常返回 `effect: unverifiable`，不读回字段确认就继续，可能重复输入。

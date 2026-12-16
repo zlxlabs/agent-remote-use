@@ -552,12 +552,19 @@ func TestCancelUnknownAfterClientDisconnect(t *testing.T) {
 	h.do(t, agent, http.MethodPost, "/v1/calls/"+dispatched.CallID+"/cancel", map[string]any{"lease": otherLease}, http.StatusUnauthorized)
 	raw := h.do(t, agent, http.MethodPost, "/v1/calls/"+dispatched.CallID+"/cancel", map[string]any{"lease": lease}, http.StatusOK)
 	var result callResponse
-	if err := json.Unmarshal(raw, &result); err != nil || result.Status != proto.CallFailed || result.Error != "CANCELED" || result.CancelSent == nil || !*result.CancelSent {
+	if err := json.Unmarshal(raw, &result); err != nil || result.Status != proto.CallUnknown || result.CancelSent == nil || !*result.CancelSent {
 		t.Fatalf("cancel=%s err=%v", raw, err)
 	}
 	frame := peer.readFrame(t, "cancel")
 	if frame.Type != proto.WSCallCancel || frame.DispatchID != dispatched.DispatchID || frame.LeaseID != dispatched.LeaseID || frame.CallID != dispatched.CallID {
 		t.Fatalf("dispatch=%+v cancel=%+v", dispatched, frame)
+	}
+	raw = h.do(t, agent, http.MethodPost, "/v1/calls/"+dispatched.CallID+"/cancel", map[string]any{"lease": lease}, http.StatusOK)
+	if err := json.Unmarshal(raw, &result); err != nil || result.Status != proto.CallUnknown || result.CancelSent == nil || !*result.CancelSent {
+		t.Fatalf("repeat cancel=%s err=%v", raw, err)
+	}
+	if again := peer.readFrame(t, "repeat cancel"); again.Type != proto.WSCallCancel || again.DispatchID != dispatched.DispatchID {
+		t.Fatalf("repeat cancel frame=%+v", again)
 	}
 	peer.send(t, proto.WSMessage{Type: "call_result", DispatchID: dispatched.DispatchID, Status: proto.CallSucceeded, Result: json.RawMessage(`{"ok":true}`)})
 	for {
@@ -565,7 +572,7 @@ func TestCancelUnknownAfterClientDisconnect(t *testing.T) {
 			break
 		}
 	}
-	callStatusIs(t, h, agent, dispatched.CallID, proto.CallFailed)
+	callStatusIs(t, h, agent, dispatched.CallID, proto.CallSucceeded)
 	h.do(t, agent, http.MethodPost, "/v1/calls/"+dispatched.CallID+"/cancel", map[string]any{"lease": lease}, http.StatusOK)
 	// A second dispatch provides a wire barrier: any illicit earlier cancel
 	// would arrive before this call frame.
@@ -597,8 +604,32 @@ func TestCancelUnknownAfterClientDisconnect(t *testing.T) {
 		default:
 		}
 	}
+	if _, err := transitionCalls(h.g.db, proto.CallUnknown, "", proto.CallUnknown, []string{proto.CallRunning}, `dispatch_id = ?`, offline.DispatchID); err != nil {
+		t.Fatal(err)
+	}
 	raw = h.do(t, agent, http.MethodPost, "/v1/calls/offline/cancel", map[string]any{"lease": lease}, http.StatusOK)
-	if err := json.Unmarshal(raw, &result); err != nil || result.Status != proto.CallFailed || result.CancelSent == nil || *result.CancelSent {
+	if err := json.Unmarshal(raw, &result); err != nil || result.Status != proto.CallUnknown || result.CancelSent == nil || *result.CancelSent {
 		t.Fatalf("offline cancel=%s err=%v", raw, err)
 	}
+	peer = dialFakeNode(t, h, "mac1", token, map[string]string{"echo": "echo"})
+	raw = h.do(t, agent, http.MethodPost, "/v1/calls/offline/cancel", map[string]any{"lease": lease}, http.StatusOK)
+	if err := json.Unmarshal(raw, &result); err != nil || result.Status != proto.CallUnknown || result.CancelSent == nil || !*result.CancelSent {
+		t.Fatalf("reconnected cancel=%s err=%v", raw, err)
+	}
+	for {
+		frame := peer.readFrame(t, "reconnected cancel")
+		if frame.Type == proto.WSCallCancel {
+			if frame.DispatchID != offline.DispatchID || frame.LeaseID != offline.LeaseID {
+				t.Fatalf("wrong cancel: %+v", frame)
+			}
+			break
+		}
+	}
+	peer.send(t, proto.WSMessage{Type: "call_result", DispatchID: offline.DispatchID, Status: proto.CallFailed, Error: "CANCELED"})
+	for {
+		if msg := peer.readFrame(t, "canceled result ack"); msg.Type == "call_result_ack" {
+			break
+		}
+	}
+	callStatusIs(t, h, agent, "offline", proto.CallFailed)
 }

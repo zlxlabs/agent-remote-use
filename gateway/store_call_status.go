@@ -61,12 +61,12 @@ func reconcileCallStatuses(db callStatusStore, device string, unfinished []strin
 		`device = ? AND dispatch_id NOT IN (SELECT value FROM json_each(?))`, device, string(ids))
 }
 
-// cancelRunningCall 只取消仍 RUNNING 或 RESULT_UNKNOWN 的调用，数据库提交后唤醒等待方，
+// cancelRunningCall 只取消仍 RUNNING 的调用，数据库提交后唤醒等待方，
 // 无论设备是否在线。返回是否命中；终态不能被取消覆盖。
 func (g *Gateway) cancelRunningCall(tokenID, callID string) (bool, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	ids, err := transitionCalls(g.db, proto.CallFailed, "", "CANCELED", []string{proto.CallRunning, proto.CallUnknown}, `token_id = ? AND call_id = ?`, tokenID, callID)
+	ids, err := transitionCalls(g.db, proto.CallFailed, "", "CANCELED", []string{proto.CallRunning}, `token_id = ? AND call_id = ?`, tokenID, callID)
 	if err != nil {
 		return false, err
 	}

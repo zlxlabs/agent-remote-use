@@ -29,9 +29,8 @@ func callRoutes() []route {
 }
 
 // handleCallCancel 终止一个在途调用（aru call cancel / MCP call_cancel）。
-// RUNNING / RESULT_UNKNOWN → 标 FAILED(CANCELED) 并推送 call_cancel 给节点终止进程树；
-// 其他状态幂等返回现状。客户端取消不影响租约；节点断连时进程照跑，
-// 上报的真实结果不会覆盖已定的 FAILED。
+// RUNNING 迁移为 FAILED(CANCELED)；RESULT_UNKNOWN 保持原状态并请求节点取消。
+// 未知调用取消后继续查询原编号，以节点真实结果定局。
 func handleCallCancel(g *Gateway, id *identity, w http.ResponseWriter, r *http.Request) {
 	callID := r.PathValue("id")
 	if callID == "" {
@@ -62,38 +61,44 @@ func handleCallCancel(g *Gateway, id *identity, w http.ResponseWriter, r *http.R
 			return
 		}
 	}
-	if row.Status == proto.CallRunning || row.Status == proto.CallUnknown {
-		// 条件更新：只有仍在 RUNNING 或 RESULT_UNKNOWN 时才取消，结果已到（终态落库）后
-		// cancel 不覆盖真实结果。
+	var response *callResponse
+	if row.Status == proto.CallRunning {
 		hit, err := g.cancelRunningCall(row.TokenID, row.CallID)
 		if err != nil {
 			writeErr(w, err)
 			return
 		}
 		if hit {
-			g.mu.Lock()
-			sess := g.conns[row.Device]
-			g.mu.Unlock()
-			sent := false
-			if sess != nil {
-				cancelMsg := proto.WSMessage{
-					Type:       proto.WSCallCancel,
-					DispatchID: row.DispatchID,
-					CallID:     row.CallID,
-					LeaseID:    row.LeaseID,
-					Device:     row.Device,
-				}
-				if err := sess.write(cancelMsg); err != nil {
-					proto.Log(row.CallID, row.LeaseID, row.Device, "call_cancel write: "+err.Error())
-				} else {
-					sent = true
-				}
-			}
-			writeJSON(w, http.StatusOK, &callResponse{CallID: row.CallID, Status: proto.CallFailed, Error: "CANCELED", CancelSent: &sent})
-			return
+			response = &callResponse{CallID: row.CallID, Status: proto.CallFailed, Error: "CANCELED"}
 		}
 	}
-	resp, err := g.projectCallResponse(g.getCall(row.TokenID, row.CallID))
+	g.mu.Lock()
+	current, err := g.getCall(row.TokenID, row.CallID)
+	if err != nil {
+		g.mu.Unlock()
+		writeErr(w, err)
+		return
+	}
+	if response == nil && current != nil && current.Status == proto.CallUnknown {
+		response = &callResponse{CallID: current.CallID, Status: proto.CallUnknown}
+	}
+	sess := g.conns[row.Device]
+	g.mu.Unlock()
+	if response != nil {
+		sent := false
+		if sess != nil {
+			msg := proto.WSMessage{Type: proto.WSCallCancel, DispatchID: row.DispatchID, CallID: row.CallID, LeaseID: row.LeaseID, Device: row.Device}
+			if err := sess.write(msg); err != nil {
+				proto.Log(row.CallID, row.LeaseID, row.Device, "call_cancel write: "+err.Error())
+			} else {
+				sent = true
+			}
+		}
+		response.CancelSent = &sent
+		writeJSON(w, http.StatusOK, response)
+		return
+	}
+	resp, err := g.projectCallResponse(current, nil)
 	if err != nil {
 		writeErr(w, err)
 		return
