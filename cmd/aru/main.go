@@ -590,7 +590,7 @@ func runNode(args []string) int {
 		if code := parseOrHelp(fs, "node doctor", extraHelpOps()[4].Summary, args[1:]); code >= 0 {
 			return code
 		}
-		desktopBin, err := node.ResolveDesktopConfig(*dataDir, *bin)
+		desktopBin, source, err := node.ResolveDesktopConfig(*dataDir, *bin)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err.Error())
 			return 1
@@ -600,6 +600,7 @@ func runNode(args []string) int {
 			fmt.Fprintln(os.Stderr, err.Error())
 			return 1
 		}
+		rep.DesktopSource = source
 		enc := json.NewEncoder(os.Stdout)
 		enc.SetEscapeHTML(false)
 		if err := enc.Encode(rep); err != nil {

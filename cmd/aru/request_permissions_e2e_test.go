@@ -1,12 +1,15 @@
 package main
 
 import (
+	"bytes"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/zlxlabs/agent-remote-use/node"
 )
 
 func TestRequestPermissionsPassesThroughArgvAndExit(t *testing.T) {
@@ -21,12 +24,14 @@ func TestRequestPermissionsPassesThroughArgvAndExit(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
-			if err := os.MkdirAll(filepath.Join(dir, "bin"), 0o755); err != nil {
-				t.Fatal(err)
-			}
 			argvLog := filepath.Join(t.TempDir(), "argv.log")
 			script := "#!/bin/sh\nprintf '%s\\n' \"$*\" > \"$ARU_ARGV_LOG\"\nprintf '%s\\n' \"$ARU_FAKE_BODY\"\nexit \"$ARU_FAKE_EXIT\"\n"
-			if err := os.WriteFile(filepath.Join(dir, "bin", "agent-desktop"), []byte(script), 0o755); err != nil {
+			bin := filepath.Join(dir, "agent-desktop")
+			if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			cfg := node.NodeConfigFile{Gateway: "https://example.invalid", GatewayPin: "pin", Device: "device", DesktopBin: bin}
+			if err := node.WriteNodeConfig(dir, cfg, "test-token"); err != nil {
 				t.Fatal(err)
 			}
 			cmd := exec.Command(aruBin, "node", "request-permissions", "--data-dir", dir)
@@ -35,7 +40,12 @@ func TestRequestPermissionsPassesThroughArgvAndExit(t *testing.T) {
 				"ARU_FAKE_BODY="+tc.body,
 				"ARU_FAKE_EXIT="+strconv.Itoa(tc.exit),
 			)
-			out, err := cmd.CombinedOutput()
+			var stderr bytes.Buffer
+			cmd.Stderr = &stderr
+			out, err := cmd.Output()
+			if !strings.Contains(stderr.String(), "desktop_path="+bin) || !strings.Contains(stderr.String(), "desktop_source=node.json") {
+				t.Fatalf("stderr=%q", stderr.String())
+			}
 			if tc.exit == 0 {
 				if err != nil {
 					t.Fatalf("exit=%v output=%s, want 0", err, out)

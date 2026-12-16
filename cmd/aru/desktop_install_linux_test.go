@@ -13,6 +13,7 @@ import (
 
 func TestInstalledDesktopCommands(t *testing.T) {
 	root := t.TempDir()
+	t.Setenv("XDG_DATA_HOME", filepath.Join(root, "xdg"))
 	install := filepath.Join(root, "installed tools")
 	if err := os.MkdirAll(install, 0700); err != nil {
 		t.Fatal(err)
@@ -39,7 +40,7 @@ func TestInstalledDesktopCommands(t *testing.T) {
 		if err := json.Unmarshal(out, &report); err != nil {
 			t.Fatalf("report: %v: %s", err, out)
 		}
-		if report.DesktopPath != desktop {
+		if report.DesktopPath != desktop || report.DesktopSource != "sibling" {
 			t.Fatalf("desktop_path=%q want %q; output=%s", report.DesktopPath, desktop, out)
 		}
 		calls, err := os.ReadFile(log)
@@ -72,15 +73,16 @@ func TestInstalledDesktopCommands(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, tc := range []struct {
-			args []string
-			want string
+			args   []string
+			want   string
+			source string
 		}{
-			{[]string{"node", "doctor", "--data-dir", data}, configured},
-			{[]string{"node", "doctor", "--data-dir", data, "--desktop-bin", explicit}, explicit},
+			{[]string{"node", "doctor", "--data-dir", data}, configured, "node.json"},
+			{[]string{"node", "doctor", "--data-dir", data, "--desktop-bin", explicit}, explicit, "argument"},
 		} {
 			out, _ := run(tc.args...)
 			var report node.DoctorReport
-			if err := json.Unmarshal(out, &report); err != nil || report.DesktopPath != tc.want {
+			if err := json.Unmarshal(out, &report); err != nil || report.DesktopPath != tc.want || report.DesktopSource != tc.source {
 				t.Fatalf("report=%s err=%v want=%s", out, err, tc.want)
 			}
 		}
@@ -138,5 +140,100 @@ func TestInstalledDesktopCommands(t *testing.T) {
 			t.Fatalf("missing request: %s, %v", out, err)
 		}
 	})
+
+}
+
+func TestDefaultNodeConfigSelectsDesktop(t *testing.T) {
+	root := t.TempDir()
+	install := filepath.Join(root, "install")
+	if err := os.MkdirAll(install, 0700); err != nil {
+		t.Fatal(err)
+	}
+	aru := filepath.Join(install, "aru")
+	built, err := os.ReadFile(aruBin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(aru, built, 0700); err != nil {
+		t.Fatal(err)
+	}
+	xdg := filepath.Join(root, "data")
+	data := filepath.Join(xdg, "aru", "node")
+	t.Setenv("XDG_DATA_HOME", xdg)
+	calls := filepath.Join(root, "calls")
+	t.Setenv("DESKTOP_CALLS", calls)
+	a := filepath.Join(root, "configured desktop")
+	b := filepath.Join(install, "agent-desktop")
+	script := "#!/bin/sh\nprintf '%s %s\\n' \"$0\" \"$*\" >> \"$DESKTOP_CALLS\"\nif [ \"$1\" = permissions ]; then exit 7; fi\nprintf '{\"data\":[]}\\n'\n"
+	for _, path := range []string{a, b} {
+		if err := os.WriteFile(path, []byte(script), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg := node.NodeConfigFile{Gateway: "https://example.invalid", GatewayPin: "pin", Device: "device", DesktopBin: a}
+	if err := node.WriteNodeConfig(data, cfg, "test-token"); err != nil {
+		t.Fatal(err)
+	}
+	run := func(args ...string) ([]byte, error) { t.Helper(); return exec.Command(aru, args...).CombinedOutput() }
+	out, _ := run("node", "doctor")
+	var report struct {
+		DesktopPath   string `json:"desktop_path"`
+		DesktopSource string `json:"desktop_source"`
+	}
+	if err := json.Unmarshal(out, &report); err != nil || report.DesktopPath != a || report.DesktopSource != "node.json" {
+		t.Errorf("doctor=%s err=%v", out, err)
+	}
+	out, err = run("node", "request-permissions")
+	if exit, ok := err.(*exec.ExitError); !ok || exit.ExitCode() != 7 || !strings.Contains(string(out), a) || !strings.Contains(string(out), "node.json") {
+		t.Errorf("request=%s err=%v", out, err)
+	}
+	recorded, err := os.ReadFile(calls)
+	if err != nil || !strings.Contains(string(recorded), a+" list-windows\n") || !strings.Contains(string(recorded), a+" permissions --request\n") || strings.Contains(string(recorded), b) {
+		t.Errorf("calls=%q err=%v", recorded, err)
+	}
+	if err := os.Remove(a); err != nil {
+		t.Fatal(err)
+	}
+	out, _ = run("node", "doctor")
+	if !strings.Contains(string(out), "desktop-binary-not-found") || !strings.Contains(string(out), a) || !strings.Contains(string(out), "node.json") {
+		t.Errorf("missing doctor=%s", out)
+	}
+	out, err = run("node", "request-permissions")
+	if err == nil || !strings.Contains(string(out), "desktop-binary-not-found") || !strings.Contains(string(out), a) || !strings.Contains(string(out), "node.json") {
+		t.Errorf("missing request=%s err=%v", out, err)
+	}
+	recorded, err = os.ReadFile(calls)
+	if err != nil || strings.Contains(string(recorded), b) {
+		t.Errorf("unexpected fallback calls=%q err=%v", recorded, err)
+	}
+	cfg.DesktopBin = ""
+	if err := node.WriteNodeConfig(data, cfg, "test-token"); err != nil {
+		t.Fatal(err)
+	}
+	out, _ = run("node", "doctor")
+	if err := json.Unmarshal(out, &report); err != nil || report.DesktopPath != b || report.DesktopSource != "sibling" {
+		t.Errorf("empty config doctor=%s err=%v", out, err)
+	}
+	if err := os.WriteFile(filepath.Join(data, node.NodeConfigFilename), []byte("{"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"node", "doctor"}, {"node", "request-permissions"}} {
+		out, err := run(args...)
+		if err == nil || !strings.Contains(string(out), "not valid json") {
+			t.Errorf("invalid config %v: %s err=%v", args, out, err)
+		}
+	}
+	for _, args := range [][]string{{"node", "doctor"}, {"node", "request-permissions"}} {
+		cmd := exec.Command(aru, args...)
+		for _, entry := range os.Environ() {
+			if !strings.HasPrefix(entry, "HOME=") && !strings.HasPrefix(entry, "XDG_DATA_HOME=") {
+				cmd.Env = append(cmd.Env, entry)
+			}
+		}
+		out, err := cmd.CombinedOutput()
+		if err == nil || !strings.Contains(string(out), "HOME") {
+			t.Errorf("missing default dir %v: %s err=%v", args, out, err)
+		}
+	}
 
 }

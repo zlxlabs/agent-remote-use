@@ -11,6 +11,7 @@ import (
 type DoctorReport struct {
 	OK                 bool     `json:"ok"`
 	DesktopPath        string   `json:"desktop_path"`
+	DesktopSource      string   `json:"desktop_source"`
 	Platform           string   `json:"platform"`
 	SessionID          uint32   `json:"session_id"`
 	InteractiveSession bool     `json:"interactive_session"`
