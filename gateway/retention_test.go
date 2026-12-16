@@ -44,8 +44,12 @@ func TestRetentionSweepViaSweeper(t *testing.T) {
 
 	clock.Add(proto.TempFileRetention + time.Second)
 	waitUntil(t, 2*time.Second, "temp file still present after 24h sweep", func() bool {
-		return !fileRowExists(t, h.g, temp.FileID) && !fileContentExists(h.g, temp.FileID)
+		return !fileContentExists(h.g, temp.FileID)
 	})
+	retained, err := h.g.getFile(temp.FileID)
+	if err != nil || !retained.ContentDeleted || retained.SHA256 != temp.SHA256 {
+		t.Fatalf("expired upload record=%+v err=%v", retained, err)
+	}
 	if !fileRowExists(t, h.g, art.FileID) || !fileContentExists(h.g, art.FileID) {
 		t.Fatal("artifact removed before 7d")
 	}
@@ -58,7 +62,7 @@ func TestRetentionSweepViaSweeper(t *testing.T) {
 	clock.Add(proto.ArtifactRetention)
 	waitUntil(t, 2*time.Second, "8d: artifact still present or result not cleared", func() bool {
 		row := loadCallByID(t, h.g, callA)
-		return !fileRowExists(t, h.g, art.FileID) && !fileContentExists(h.g, art.FileID) &&
+		return !fileRowExists(t, h.g, temp.FileID) && !fileRowExists(t, h.g, art.FileID) && !fileContentExists(h.g, art.FileID) &&
 			row != nil && !row.Result.Valid
 	})
 	auditAt8d := loadCallByID(t, h.g, callA)
@@ -88,6 +92,8 @@ func TestRetentionSweepRetriesBusyFile(t *testing.T) {
 	h := startGatewayClock(t, clock)
 	id := "f_busyretention000000000000001"
 	now := clock.Now().Unix()
+	insertUnreleasedCall(t, h.g, clock.Now())
+	const leaseID = "l_retentionkeep00000000000001"
 	path := filepath.Join(h.g.filesDir(), id)
 	if err := os.MkdirAll(path, 0o700); err != nil {
 		t.Fatal(err)
@@ -97,7 +103,7 @@ func TestRetentionSweepRetriesBusyFile(t *testing.T) {
 	}
 	if err := h.g.insertFile(fileRow{
 		ID: id, UserID: "u1", Name: "busy.bin", SHA256: "00", Size: 1,
-		Kind: "input", CreatedAt: now, ExpireAt: now - 1,
+		Kind: "input", LeaseID: leaseID, CreatedAt: now, ExpireAt: now - 1,
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -139,14 +145,28 @@ func TestRetentionSweepRetriesBusyFile(t *testing.T) {
 	if !fileRowExists(t, h.g, id) {
 		t.Fatal("busy file row deleted while remove still failing")
 	}
+	busy, err := h.g.getFile(id)
+	if err != nil || !busy.ContentDeleted || busy.SHA256 != "00" || !fileContentExists(h.g, id) {
+		t.Fatalf("busy record=%+v err=%v", busy, err)
+	}
 	completedBeforeUnlock := sweeps.Load()
 	if err := os.Remove(filepath.Join(path, "held")); err != nil {
 		t.Fatal(err)
 	}
 	// 释放时可能已有一个 sweep 在执行；再等两个完成事件，保证至少一个 sweep 在释放后开始。
 	waitForSweeps(completedBeforeUnlock+2, "timed out waiting for unlocked-file sweep")
+	retained, err := h.g.getFile(id)
+	if err != nil || !retained.ContentDeleted || retained.SHA256 != "00" || fileContentExists(h.g, id) {
+		t.Fatalf("unlocked file record=%+v err=%v content_exists=%t", retained, err, fileContentExists(h.g, id))
+	}
+	if _, err := h.g.db.Exec(`UPDATE leases SET released_at = ? WHERE id = ?`, now, leaseID); err != nil {
+		t.Fatal(err)
+	}
+	completedBeforeExpiry := sweeps.Load()
+	clock.Add(proto.ArtifactRetention)
+	waitForSweeps(completedBeforeExpiry+2, "timed out waiting for record expiry sweep")
 	if fileRowExists(t, h.g, id) {
-		t.Fatal("unlocked busy file not deleted on next sweep")
+		t.Fatal("input record remains after lease retention")
 	}
 }
 
