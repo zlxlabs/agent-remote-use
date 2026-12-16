@@ -372,7 +372,7 @@ func TestFSPushFailRemovesTargetWhenStreamingFails(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer targetBound.Close()
-	if _, err := stagePush(context.Background(), source, info, targetBound, false, &fsdecl.Internal{}, func() error { return nil }); err == nil {
+	if _, err := stagePush(context.Background(), source, info, targetBound, nil, false, &fsdecl.Internal{}, func() error { return nil }); err == nil {
 		t.Fatal("closed source unexpectedly streamed")
 	}
 	if _, err := os.Stat(target); !os.IsNotExist(err) {
@@ -503,6 +503,329 @@ func TestFSListDoesNotValidateOrHashBeyondCurrentPage(t *testing.T) {
 	}
 	if _, err := invokeFS(t, "list", fsdecl.ListParams{Path: root, Limit: 1, Cursor: first.NextCursor}, t.TempDir(), "list-page-2", dataDir, []string{root}); err == nil {
 		t.Fatal("next page did not validate its DataDir entry")
+	}
+}
+
+// pushBinding 是 push 的一种绑定形态：有无 Roots 决定按词法名还是解析名做 I/O，
+// 有无 DataDir 决定目标是否 retarget 到父目录句柄。生产入口总带 DataDir，
+// 且 DataDir 与目标同处一个根时才走 retarget，所以 DataDir 放在根内。
+type pushBinding struct {
+	name    string
+	dataDir string
+	roots   []string
+}
+
+func pushBindings(t *testing.T) (root string, bindings []pushBinding) {
+	t.Helper()
+	root = canonicalTempDir(t)
+	dataDir := filepath.Join(root, "aru-data")
+	if err := os.Mkdir(dataDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return root, []pushBinding{
+		{name: "rooted", dataDir: dataDir, roots: []string{root}},
+		{name: "unrooted", dataDir: dataDir},
+		{name: "rooted-no-datadir", roots: []string{root}},
+		{name: "unrooted-no-datadir"},
+	}
+}
+
+// 覆盖已有文件后权限位必须不变：0755 脚本与 0644 配置替换后仍是原权限且字节已更新，
+// 回报的路径、哈希与磁盘对象一致；版本不符时字节与权限都不动；新建文件仍是 0600。
+// 改回「暂存文件以 0600 直接改名发布」时，本测试在权限断言处变红。
+func TestFSPushReplaceKeepsTargetPermissionBits(t *testing.T) {
+	requirePermissionBits(t)
+	for _, tc := range []struct {
+		name string
+		perm os.FileMode
+	}{{"script", 0o755}, {"config", 0o644}} {
+		root, bindings := pushBindings(t)
+		for _, binding := range bindings {
+			t.Run(tc.name+"-"+binding.name, func(t *testing.T) {
+				dir := filepath.Join(root, tc.name+"-"+binding.name)
+				if err := os.Mkdir(dir, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				target := filepath.Join(dir, tc.name)
+				if err := os.WriteFile(target, []byte("old"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Chmod(target, tc.perm); err != nil {
+					t.Fatal(err)
+				}
+				source := filepath.Join(t.TempDir(), "upload.bin")
+				payload := []byte("replacement bytes")
+				if err := os.WriteFile(source, payload, 0o600); err != nil {
+					t.Fatal(err)
+				}
+				push := func(path string, params fsdecl.PushParams) ([]byte, error) {
+					params.Source, params.Path = source, path
+					return invokeFS(t, "push", params, t.TempDir(), "push-"+tc.name+"-"+binding.name, binding.dataDir, binding.roots)
+				}
+				if _, err := push(target, fsdecl.PushParams{IfExists: "replace", ExpectedVersion: "sha256:stale"}); !proto.Is(err, proto.CONFLICT) {
+					t.Fatalf("stale version error=%v, want %s", err, proto.CONFLICT)
+				}
+				if got, mode := mustRead(t, target), mustStat(t, target).Mode().Perm(); got != "old" || mode != tc.perm {
+					t.Fatalf("stale-version push changed the target: bytes=%q mode=%o, want the original bytes and %o", got, mode, tc.perm)
+				}
+				raw, err := push(target, fsdecl.PushParams{IfExists: "replace", ExpectedVersion: contentVersionForTest(t, target)})
+				pushed := invokeResult[fsdecl.PushResult](t, raw, err)
+				if got := mustStat(t, target).Mode().Perm(); got != tc.perm {
+					t.Fatalf("permission bits after replace=%o, want %o", got, tc.perm)
+				}
+				sum := sha256.Sum256(payload)
+				if pushed.Path != target || pushed.Size != int64(len(payload)) || pushed.SHA256 != hex.EncodeToString(sum[:]) || pushed.Version != contentVersionForTest(t, target) || mustRead(t, pushed.Path) != string(payload) {
+					t.Fatalf("push result=%+v disagrees with the replaced file on disk", pushed)
+				}
+				statRaw, err := invokeFS(t, "stat", fsdecl.StatParams{Path: pushed.Path}, t.TempDir(), "stat-"+tc.name, binding.dataDir, binding.roots)
+				statted := invokeResult[fsdecl.StatResult](t, statRaw, err)
+				if statted.Type != "file" || statted.Size != pushed.Size || statted.Version != pushed.Version {
+					t.Fatalf("stat of the replaced file=%+v disagrees with push result=%+v", statted, pushed)
+				}
+				for _, fresh := range []struct {
+					name   string
+					params fsdecl.PushParams
+				}{{"fail", fsdecl.PushParams{}}, {"replace", fsdecl.PushParams{IfExists: "replace"}}} {
+					path := filepath.Join(dir, "fresh-"+fresh.name)
+					fresh.params.Source = source
+					raw, err := push(path, fresh.params)
+					if got := invokeResult[fsdecl.PushResult](t, raw, err).Path; got != path {
+						t.Fatalf("created path=%q, want %q", got, path)
+					}
+					if got := mustStat(t, path).Mode().Perm(); got != 0o600 {
+						t.Fatalf("new file %s mode=%o, want the unchanged default 0600", path, got)
+					}
+				}
+			})
+		}
+	}
+}
+
+// 目标末段是符号链接时 push 必须明确拒绝（push-target-symlink）：既不把链接条目换成
+// 普通文件后回报目标路径，也不穿过链接改写目标；链接条目与目标内容、权限保持原样，
+// 且不留暂存残留。改回「按解析路径校验后 rename 到词法名 / 解析名」时，replace 用例
+// 在「期望拒绝却拿到结果」处变红，fail 用例在错误码处变红。
+func TestFSPushRejectsFinalSymlinkTarget(t *testing.T) {
+	root, bindings := pushBindings(t)
+	outside := t.TempDir()
+	if err := os.Symlink("probe", filepath.Join(root, ".symlink-probe")); err != nil {
+		t.Skipf("symlink not available in this test environment: %v", err)
+	}
+	if err := os.Remove(filepath.Join(root, ".symlink-probe")); err != nil {
+		t.Fatal(err)
+	}
+	// 链接条目的位置：与目标同目录（相对 / 绝对链接），或放在绑定根之外而目标仍在根内
+	// （rooted 此时经 locateInRoot 按解析名落到根里）。
+	shapes := []struct {
+		name     string
+		absolute bool
+		outside  bool
+	}{{name: "relative"}, {name: "absolute", absolute: true}, {name: "outside-root", absolute: true, outside: true}}
+	for _, binding := range bindings {
+		for _, shape := range shapes {
+			for _, mode := range []string{"fail", "replace"} {
+				t.Run(binding.name+"/"+shape.name+"/"+mode, func(t *testing.T) {
+					dir := filepath.Join(root, binding.name+"-"+shape.name+"-"+mode)
+					if err := os.Mkdir(dir, 0o700); err != nil {
+						t.Fatal(err)
+					}
+					target := filepath.Join(dir, "real.sh")
+					if err := os.WriteFile(target, []byte("target-bytes"), 0o600); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.Chmod(target, 0o755); err != nil {
+						t.Fatal(err)
+					}
+					linkDir, goal := dir, "real.sh"
+					if shape.absolute {
+						goal = target
+					}
+					wantEntries := map[string][]string{dir: {"alias.sh", "real.sh"}}
+					if shape.outside {
+						linkDir = filepath.Join(outside, binding.name+"-"+mode)
+						if err := os.Mkdir(linkDir, 0o700); err != nil {
+							t.Fatal(err)
+						}
+						wantEntries = map[string][]string{dir: {"real.sh"}, linkDir: {"alias.sh"}}
+					}
+					link := filepath.Join(linkDir, "alias.sh")
+					if err := os.Symlink(goal, link); err != nil {
+						t.Fatal(err)
+					}
+					snapshot := func() string {
+						t.Helper()
+						info, err := os.Lstat(link)
+						if err != nil {
+							t.Fatal(err)
+						}
+						pointsTo, err := os.Readlink(link)
+						if err != nil {
+							t.Fatalf("link entry is no longer a symbolic link: %v", err)
+						}
+						return fmt.Sprintf("%v|%s|%o|%s", info.Mode(), pointsTo, mustStat(t, target).Mode().Perm(), mustRead(t, target))
+					}
+					before := snapshot()
+					source := filepath.Join(t.TempDir(), "upload.bin")
+					if err := os.WriteFile(source, []byte("via-link"), 0o600); err != nil {
+						t.Fatal(err)
+					}
+					params := fsdecl.PushParams{Source: source, Path: link, IfExists: mode}
+					if mode == "replace" {
+						params.ExpectedVersion = contentVersionForTest(t, target)
+					}
+					out, err := invokeFS(t, "push", params, t.TempDir(), "push-link-"+binding.name+"-"+shape.name+"-"+mode, binding.dataDir, binding.roots)
+					if !proto.Is(err, proto.BAD_REQUEST) || !strings.Contains(err.Error(), "push-target-symlink") || out != nil {
+						t.Fatalf("push to a final symlink result=%s err=%v, want BAD_REQUEST push-target-symlink", out, err)
+					}
+					if after := snapshot(); after != before {
+						t.Fatalf("rejected push changed the link entry or its target: %s -> %s", before, after)
+					}
+					for path, want := range wantEntries {
+						entries, err := os.ReadDir(path)
+						if err != nil {
+							t.Fatal(err)
+						}
+						var names []string
+						for _, entry := range entries {
+							names = append(names, entry.Name())
+						}
+						if !reflect.DeepEqual(names, want) {
+							t.Fatalf("entries of %s after rejected push=%v, want %v and no staging leftovers", path, names, want)
+						}
+					}
+				})
+			}
+		}
+	}
+}
+
+// 暂存阶段必须保持限制性权限：复制与回读校验期间暂存文件一直是 0600，覆盖目标的权限位
+// 只在发布前才落上去。改成「暂存文件一创建就带目标权限」时，本测试在首次观察处变红；
+// 删掉 chmod 或把它挪到 rename 之后时，在 claim 时刻的断言处变红。
+func TestFSPushStagingStaysRestrictiveUntilPublish(t *testing.T) {
+	requirePermissionBits(t)
+	root := canonicalTempDir(t)
+	dataDir := filepath.Join(root, "aru-data")
+	dir := filepath.Join(root, "bin")
+	for _, path := range []string{dataDir, dir} {
+		if err := os.Mkdir(path, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	target := filepath.Join(dir, "script")
+	if err := os.WriteFile(target, []byte("old"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(target, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	source := filepath.Join(t.TempDir(), "upload.bin")
+	payload := bytes.Repeat([]byte("0123456789abcdef"), (512<<10)/16)
+	if err := os.WriteFile(source, payload, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	envelope, err := json.Marshal(fsdecl.Internal{
+		Params: mustJSON(t, fsdecl.PushParams{
+			Source: source, Path: target, IfExists: "replace", ExpectedVersion: contentVersionForTest(t, target),
+		}),
+		LeaseDir: t.TempDir(), LeaseID: "lease", DispatchID: "push-staging", DataDir: dataDir, Roots: []string{root},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	watch := &stagingWatch{Context: t.Context(), dir: dir}
+	raw, err := (&Adapter{}).InvokeContext(watch, "push", envelope, func() error {
+		staged, err := stagingModes(dir)
+		if err != nil {
+			return err
+		}
+		if len(staged) != 1 || staged[0] != 0o755 {
+			return fmt.Errorf("staging modes at commit=%v, want exactly one file carrying the target's 0755 before publication", staged)
+		}
+		if got := mustRead(t, target); got != "old" {
+			return fmt.Errorf("target bytes at commit=%q, want the original until publication", got)
+		}
+		return nil
+	})
+	invokeResult[fsdecl.PushResult](t, raw, err)
+	if watch.err != nil {
+		t.Fatal(watch.err)
+	}
+	// 版本校验会读目标文件：暂存之前读不到暂存名，提交前复核时暂存文件已是目标权限。
+	// 所以可观察的序列是「前段全 0600，后段全 0755，只切换一次」，且两段都非空。
+	opened := 0
+	for opened < len(watch.modes) && watch.modes[opened] == 0o600 {
+		opened++
+	}
+	if opened == 0 || opened == len(watch.modes) {
+		t.Fatalf("staging modes seen at read checkpoints=%o, want 0600 during the copy and the target's mode before publication", watch.modes)
+	}
+	for _, mode := range watch.modes[opened:] {
+		if mode != 0o755 {
+			t.Fatalf("staging modes seen at read checkpoints=%o, want a single switch from 0600 to the target's 0755", watch.modes)
+		}
+	}
+	if got := mustStat(t, target).Mode().Perm(); got != 0o755 {
+		t.Fatalf("permission bits after replace=%o, want 755", got)
+	}
+	if got := mustRead(t, target); got != string(payload) {
+		t.Fatalf("target bytes after replace: %d bytes, want the %d uploaded bytes", len(got), len(payload))
+	}
+}
+
+// stagingWatch 在复制与回读校验的每次读检查处记录暂存文件的权限位：两段读取都经
+// contextReader 调 context.Cause，观察点因此落在暂存名已创建、尚未发布的阶段。
+// 每次观察同步发生在读循环里，不靠 sleep 猜时序。
+type stagingWatch struct {
+	context.Context
+	dir   string
+	modes []os.FileMode
+	err   error
+}
+
+func (w *stagingWatch) Err() error {
+	modes, err := stagingModes(w.dir)
+	if err != nil {
+		w.err = err
+	} else {
+		w.modes = append(w.modes, modes...)
+	}
+	return w.Context.Err()
+}
+
+// stagingModes 按目录读取顺序返回其中 push 暂存名的权限位。
+func stagingModes(dir string) ([]os.FileMode, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	var modes []os.FileMode
+	for _, entry := range entries {
+		if !isPushTempName(entry.Name()) {
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil {
+			return nil, err
+		}
+		modes = append(modes, info.Mode().Perm())
+	}
+	return modes, nil
+}
+
+// requirePermissionBits 确认当前环境能表达 Unix 权限位；Windows 只有只读属性，
+// chmod 之后 stat 读不回 0755，权限断言在该环境无从成立。
+func requirePermissionBits(t *testing.T) {
+	t.Helper()
+	probe := filepath.Join(t.TempDir(), "probe")
+	if err := os.WriteFile(probe, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(probe, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got := mustStat(t, probe).Mode().Perm(); got != 0o755 {
+		t.Skipf("permission bits are not representable in this test environment: stat reports %o after chmod 0755", got)
 	}
 }
 

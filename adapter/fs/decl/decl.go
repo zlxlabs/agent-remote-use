@@ -47,7 +47,7 @@ var Declaration = proto.AdapterDecl{
 		},
 		{
 			Name: "push", Capability: Capability,
-			Description: "将 aru-file 上传源原子写入宿主机绝对路径；默认不覆盖，覆盖必须提供匹配的 expected_version，拒绝写入 ARU DataDir。",
+			Description: "将 aru-file 上传源原子写入宿主机绝对路径；默认不覆盖，覆盖必须提供匹配的 expected_version，拒绝写入 ARU DataDir；覆盖已有文件保留其普通权限位（不含 setuid/setgid/sticky，Windows 仅只读属性），新建文件使用限制性默认权限；路径末段是符号链接时拒绝，请改用 stat 返回的 resolved_path。",
 			InputSchema: proto.ObjectSchema(map[string]any{
 				"source":           map[string]any{"type": "string", "minLength": 1, "pattern": "^aru-file:.+$"},
 				"path":             map[string]any{"type": "string", "minLength": 1},

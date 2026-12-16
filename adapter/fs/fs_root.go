@@ -231,6 +231,20 @@ func (b *boundPath) lstat() (os.FileInfo, error) {
 	return info, checkReadIdentity(b.linkInfo, info)
 }
 
+// finalIsSymlink 判断调用方路径的末段本身是不是符号链接（不跟随）。push 不穿过末段
+// 链接写目标，也不把链接条目当作替换对象：此时词法名与解析名是不同对象，之后任何
+// 按名校验、按名发布都会改错对象或回报错路径。末段尚不存在时返回 false。
+func (b *boundPath) finalIsSymlink() (bool, error) {
+	info, err := os.Lstat(b.clean)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, pathError(err)
+	}
+	return info.Mode()&os.ModeSymlink != 0, nil
+}
+
 func checkReadIdentity(expected, actual os.FileInfo) error {
 	if expected != nil && !os.SameFile(expected, actual) {
 		return proto.NewError(proto.FS_ROOT_ESCAPE, "fs path changed after DataDir check")

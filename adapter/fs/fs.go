@@ -552,6 +552,13 @@ func (a *Adapter) pushFile(ctx context.Context, p fsdecl.PushParams, in *fsdecl.
 	if err := guardDataDir(target, in.DataDir); err != nil {
 		return fsdecl.PushResult{}, err
 	}
+	symlink, err := target.finalIsSymlink()
+	if err != nil {
+		return fsdecl.PushResult{}, err
+	}
+	if symlink {
+		return fsdecl.PushResult{}, proto.NewError(proto.BAD_REQUEST, "push-target-symlink: push path must not end in a symbolic link")
+	}
 	unlockTarget, err := a.lockTarget(ctx, target.resolved)
 	if err != nil {
 		return fsdecl.PushResult{}, err
@@ -574,7 +581,7 @@ func (a *Adapter) pushFile(ctx context.Context, p fsdecl.PushParams, in *fsdecl.
 		return fsdecl.PushResult{}, proto.NewError(proto.BAD_REQUEST, "push source must be a regular file")
 	}
 	if mode == "fail" {
-		return stagePush(ctx, source, sourceInfo, target, false, in, claimCommit)
+		return stagePush(ctx, source, sourceInfo, target, nil, false, in, claimCommit)
 	}
 	current, err := target.stat()
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -595,7 +602,7 @@ func (a *Adapter) pushFile(ctx context.Context, p fsdecl.PushParams, in *fsdecl.
 	} else if p.ExpectedVersion != "" {
 		return fsdecl.PushResult{}, proto.NewError(proto.CONFLICT, "push expected_version supplied for a missing target")
 	}
-	return stagePush(ctx, source, sourceInfo, target, true, in, func() error {
+	return stagePush(ctx, source, sourceInfo, target, current, true, in, func() error {
 		currentNow, statErr := target.stat()
 		if statErr == nil {
 			if !currentNow.Mode().IsRegular() {
@@ -618,7 +625,9 @@ func (a *Adapter) pushFile(ctx context.Context, p fsdecl.PushParams, in *fsdecl.
 }
 
 // Both push modes stage, sync, and verify before claiming the publication slot.
-func stagePush(ctx context.Context, source *os.File, sourceInfo os.FileInfo, target *boundPath, replace bool, in *fsdecl.Internal, claimCommit func() error) (result fsdecl.PushResult, retErr error) {
+// existing is the validated file being replaced, nil when the target is new: its
+// plain permission bits move onto the staging file before publication.
+func stagePush(ctx context.Context, source *os.File, sourceInfo os.FileInfo, target *boundPath, existing os.FileInfo, replace bool, in *fsdecl.Internal, claimCommit func() error) (result fsdecl.PushResult, retErr error) {
 	tmpName, err := target.tempIOName()
 	if err != nil {
 		return fsdecl.PushResult{}, err
@@ -676,6 +685,13 @@ func stagePush(ctx context.Context, source *os.File, sourceInfo os.FileInfo, tar
 	}
 	if verified != written || !equalHash(copyHash.Sum(nil), verifyHash.Sum(nil)) {
 		return fsdecl.PushResult{}, proto.NewError(proto.FILE_HASH_MISMATCH, "push temporary file verification failed")
+	}
+	if existing != nil {
+		// 暂存阶段保持限制性的 0600；覆盖发布前才把已校验目标的普通权限位（不含
+		// setuid/setgid/sticky）落到暂存文件。设置失败就不发布，不能发布后再声称失败。
+		if err := tmp.Chmod(existing.Mode().Perm()); err != nil {
+			return fsdecl.PushResult{}, err
+		}
 	}
 	closeErr := tmp.Close()
 	tmpClosed = true
