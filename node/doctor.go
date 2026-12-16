@@ -11,6 +11,7 @@ import (
 type DoctorReport struct {
 	OK                 bool     `json:"ok"`
 	DesktopPath        string   `json:"desktop_path"`
+	DesktopSource      string   `json:"desktop_source"`
 	Platform           string   `json:"platform"`
 	SessionID          uint32   `json:"session_id"`
 	InteractiveSession bool     `json:"interactive_session"`
@@ -24,12 +25,12 @@ type DoctorReport struct {
 
 func Doctor(desktopBin string) (*DoctorReport, error) {
 	a := desktop.New(desktop.Config{Bin: desktopBin})
-	path, _ := a.ResolveBin()
+	path, resolveErr := a.ResolveBin()
 	locked, lockErr := currentLocked()
 	p := defaultProbe(a)
 	p.Locked = func() (bool, error) { return locked, lockErr }
 	var notes []string
-	if desktopBin != "" || path != "" {
+	if resolveErr == nil {
 		p.DesktopHealth = func() error {
 			note, err := a.DoctorHealth()
 			if note != "" {
@@ -62,11 +63,11 @@ func Doctor(desktopBin string) (*DoctorReport, error) {
 		ScreenLockNote:     screenLockNote,
 		Notes:              notes,
 	}
-	if path == "" {
+	if resolveErr != nil {
 		rep.OK = false
-		rep.DeviceStatus = proto.DevicePermissionMissing
-		rep.Permission = proto.DevicePermissionMissing
-		rep.Fixes = append(rep.Fixes, "install agent-desktop next to aru as bin/"+desktop.BinaryName(runtime.GOOS))
+		rep.DeviceStatus = proto.DeviceToolUnavailable
+		rep.Permission = "unknown"
+		rep.Fixes = append(rep.Fixes, resolveErr.Error())
 		return rep, nil
 	}
 	if snap.Status != proto.DeviceOnline {

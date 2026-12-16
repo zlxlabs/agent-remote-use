@@ -19,6 +19,21 @@ import (
 	"github.com/zlxlabs/agent-remote-use/node"
 )
 
+// nodeDoctorConfigPath refuses an ambiguous Windows service lookup: the task
+// name is derived from its configuration path, so a custom install may exist.
+func nodeDoctorConfigPath(goos, dataDir, installedPath string, locateErr error) (string, error) {
+	if dataDir != "" {
+		return filepath.Abs(filepath.Join(dataDir, node.NodeConfigFilename))
+	}
+	if errors.Is(locateErr, node.ErrNodeServiceNotFound) {
+		if goos == "windows" {
+			return "", errors.New("node-config-unresolved: specify --data-dir for the node data directory or --desktop-bin for the desktop program")
+		}
+		return doctorDefaultNodeConfigPath()
+	}
+	return installedPath, locateErr
+}
+
 func main() {
 	os.Exit(run(os.Args[1:]))
 }
@@ -586,14 +601,40 @@ func runNode(args []string) int {
 	case "doctor":
 		fs := flag.NewFlagSet("node doctor", flag.ContinueOnError)
 		bin := fs.String("desktop-bin", "", "path to the agent-desktop binary")
+		dataDir := fs.String("data-dir", "", "node data directory")
 		if code := parseOrHelp(fs, "node doctor", extraHelpOps()[4].Summary, args[1:]); code >= 0 {
 			return code
+		}
+		source := "argument"
+		if *bin == "" {
+			deps := newDoctorDeps()
+			var installedPath string
+			var locateErr error
+			if *dataDir == "" {
+				// The shared locator uses node.InstalledNodeConfigPath without discarding errors.
+				installedPath, locateErr = doctorInstalledNodeConfigPath(deps)
+			}
+			cfgPath, err := nodeDoctorConfigPath(deps.goos, *dataDir, installedPath, locateErr)
+			if err != nil {
+				fmt.Fprintln(os.Stderr, err.Error())
+				return 1
+			}
+			cfg, err := node.ReadNodeConfig(cfgPath)
+			if err != nil && !errors.Is(err, os.ErrNotExist) {
+				fmt.Fprintln(os.Stderr, err.Error())
+				return 1
+			}
+			source = "sibling"
+			if cfg != nil && cfg.DesktopBin != "" {
+				*bin, source = cfg.DesktopBin, "node.json"
+			}
 		}
 		rep, err := node.Doctor(*bin)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err.Error())
 			return 1
 		}
+		rep.DesktopSource = source
 		enc := json.NewEncoder(os.Stdout)
 		enc.SetEscapeHTML(false)
 		if err := enc.Encode(rep); err != nil {

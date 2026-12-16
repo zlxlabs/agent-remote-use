@@ -71,7 +71,7 @@ func TestDeclaredInputSchemasMatchToolSpecs(t *testing.T) {
 }
 
 func TestBinaryName(t *testing.T) {
-	if BinaryName("windows") != "agent-desktop-win32-x64.exe" {
+	if BinaryName("windows") != "agent-desktop.exe" {
 		t.Fatalf("windows name=%s", BinaryName("windows"))
 	}
 	if BinaryName("darwin") != "agent-desktop" {
