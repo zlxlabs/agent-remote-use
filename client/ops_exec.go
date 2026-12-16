@@ -103,7 +103,7 @@ func init() {
 		},
 		Run: func(env *Env, args map[string]string) error {
 			var out map[string]any
-			c := &Client{Gateway: env.Gateway, Token: env.Token, Pin: env.Pin}
+			c := env.client()
 			if err := c.Do("POST", "/v1/calls/"+args["id"]+"/cancel", map[string]any{"lease": args["lease"]}, &out); err != nil {
 				return err
 			}
