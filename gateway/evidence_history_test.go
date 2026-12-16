@@ -576,7 +576,8 @@ func TestEvidenceLegacyPriorUnknownForNewLease(t *testing.T) {
 	if _, err := h.g.db.Exec(`UPDATE leases SET released_at = ? WHERE id = ?`, now, l.ID); err != nil {
 		t.Fatal(err)
 	}
-	second := h.insertLeaseForToken(t, agent, "mac1", "legacy-test")
+	secondAgent := h.createAgent(t, "mac1:legacy-test")
+	second := h.insertLeaseForToken(t, secondAgent, "mac1", "legacy-test")
 	if previous, err := h.g.previousLeaseOfResource(second.ID, "mac1", "legacy-test", second.CreatedAt.Unix()); err != nil || previous == nil || previous.ID != l.ID {
 		t.Fatalf("same-generation previous=%+v err=%v", previous, err)
 	}
