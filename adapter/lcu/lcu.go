@@ -701,21 +701,22 @@ func (a *Adapter) ClearSession(leaseID, resource string) error {
 		return nil
 	}
 	a.mu.Lock()
-	defer a.mu.Unlock()
 	s := a.sessions[leaseID]
 	if s == nil {
+		a.mu.Unlock()
 		return nil
 	}
-	if s.cleanupRunning || s.busy || s.worker == nil {
-		return cleanupFailure(fmt.Errorf("worker exit is not confirmed or cleanup is active"))
+	if !s.cleanupRunning && !s.busy && s.worker != nil {
+		select {
+		case <-s.worker.wait:
+			delete(a.sessions, leaseID)
+			a.mu.Unlock()
+			return nil
+		default:
+		}
 	}
-	select {
-	case <-s.worker.wait:
-		delete(a.sessions, leaseID)
-		return nil
-	default:
-		return cleanupFailure(fmt.Errorf("worker exit is not confirmed"))
-	}
+	a.mu.Unlock()
+	return a.CleanupSession(leaseID, resource)
 }
 
 func cleanupFailure(err error) error { return fmt.Errorf("LCU-CLEANUP-FAILED: %w", err) }
