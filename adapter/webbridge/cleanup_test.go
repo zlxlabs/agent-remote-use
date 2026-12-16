@@ -729,3 +729,152 @@ func TestOfflineUnsentLeaseCleanup(t *testing.T) {
 		t.Fatalf("received %d commands, want none", commands)
 	}
 }
+
+func TestUnsentProofAcrossReplayAndCommands(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		command    string
+		replay     bool
+		restart    bool
+		online     bool
+		admin      bool
+		wantErr    bool
+		wantAction string
+	}{
+		{name: "unsent replay", replay: true},
+		{name: "sent replay", command: "success", replay: true, wantErr: true},
+		{name: "upstream failure", command: "failure", wantErr: true},
+		{name: "timeout", command: "timeout", wantErr: true},
+		{name: "in flight", command: "inflight", wantErr: true},
+		{name: "unknown after restart", restart: true, wantErr: true},
+		{name: "online unsent", online: true, wantAction: "close_session"},
+		{name: "admin remains strict", admin: true, wantErr: true},
+		{name: "admin sent remains strict", command: "success", admin: true, wantErr: true},
+		{name: "invalid request construction", command: "invalid"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var mu sync.Mutex
+			connected := tc.command != "" && tc.command != "invalid" || tc.online
+			var actions []string
+			entered, release := make(chan struct{}), make(chan struct{})
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/status" {
+					mu.Lock()
+					online := connected
+					mu.Unlock()
+					_, _ = fmt.Fprintf(w, `{"running":true,"extension_connected":%t}`, online)
+					return
+				}
+				if r.URL.Path != "/command" || r.Method != http.MethodPost {
+					t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				body, err := io.ReadAll(r.Body)
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				action, session, args, err := decodeDaemonCommand(body)
+				if err != nil || session != "lease-test:work" || len(args) != 0 {
+					t.Errorf("invalid command: action=%q session=%q args=%v err=%v", action, session, args, err)
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				mu.Lock()
+				actions = append(actions, action)
+				mu.Unlock()
+				if action == "screenshot" && (tc.command == "timeout" || tc.command == "inflight") {
+					close(entered)
+					<-release
+				}
+				if action == "screenshot" && tc.command == "failure" {
+					_, _ = w.Write([]byte(`{"ok":false,"error":{"code":"failed","message":"failed"}}`))
+					return
+				}
+				_, _ = w.Write([]byte(`{"ok":true,"data":{"success":true}}`))
+			}))
+			defer server.Close()
+			a := startParkedAdapter(t, server, 1, nil)
+			slot := OpenSlots(a)[0]
+			if !tc.restart {
+				slot.LeaseGranted("lease-test")
+			}
+			var done chan error
+			if tc.command == "invalid" {
+				_, err := a.postCommand(context.Background(), "screenshot", map[string]json.RawMessage{"bad": []byte(`{`)}, "lease-test:work")
+				if err == nil {
+					t.Fatal("invalid command unexpectedly constructed")
+				}
+			} else if tc.command != "" {
+				ctx, cancel := context.WithCancel(context.Background())
+				if tc.command == "timeout" {
+					cancel()
+					ctx, cancel = context.WithTimeout(context.Background(), 2*time.Second)
+				}
+				defer cancel()
+				done = make(chan error, 1)
+				go func() {
+					_, err := a.invokeContext(ctx, "screenshot", []byte(`{"session":"lease-test:work"}`))
+					done <- err
+				}()
+				if tc.command == "timeout" || tc.command == "inflight" {
+					<-entered
+					if tc.command == "timeout" {
+						if err := <-done; err == nil {
+							t.Fatal("timed-out command succeeded")
+						}
+						done = nil
+						close(release)
+					}
+				} else if err := <-done; (err != nil) != (tc.command == "failure") {
+					t.Fatalf("command error=%v", err)
+				} else {
+					done = nil
+				}
+			}
+			if tc.replay {
+				slot.LeaseGranted("lease-test")
+			}
+			slot.LeaseReleased("lease-test")
+			mu.Lock()
+			connected = tc.online
+			mu.Unlock()
+			var err error
+			if tc.admin {
+				err = slot.ClearSession("lease-test", slot.Resource())
+			} else {
+				err = slot.CleanupSession("lease-test", slot.Resource())
+			}
+			if (err != nil) != tc.wantErr {
+				t.Errorf("cleanup error=%v, want error=%t", err, tc.wantErr)
+			}
+			if !tc.wantErr {
+				a.mu.Lock()
+				_, retained := a.sent["lease-test:work"]
+				a.mu.Unlock()
+				if retained {
+					t.Error("successful cleanup retained send proof")
+				}
+			}
+			if done != nil {
+				close(release)
+				if err := <-done; err != nil {
+					t.Errorf("in-flight command: %v", err)
+				}
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			want := []string{}
+			if tc.command != "" && tc.command != "invalid" {
+				want = append(want, "screenshot")
+			}
+			if tc.wantAction != "" {
+				want = append(want, tc.wantAction)
+			}
+			if fmt.Sprint(actions) != fmt.Sprint(want) {
+				t.Errorf("actual /command actions=%v, want %v", actions, want)
+			}
+		})
+	}
+}

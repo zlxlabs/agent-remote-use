@@ -91,16 +91,22 @@ func (a *Adapter) CleanupSessionContext(ctx context.Context, leaseID, resource s
 	if !ok || profile != a.cfg.Profile.Name {
 		return proto.NewError(proto.BAD_REQUEST, "WebBridge cleanup resource does not match profile")
 	}
-	return a.cleanupOwnedSession(ctx, leaseID, profile)
+	return a.cleanupOwnedSession(ctx, leaseID, profile, true)
 }
 
-func (a *Adapter) cleanupOwnedSession(ctx context.Context, leaseID, slotName string) error {
+func (a *Adapter) cleanupOwnedSession(ctx context.Context, leaseID, slotName string, allowUnsent bool) error {
 	session := leaseID + ":" + slotName
 	a.mu.Lock()
 	lost := a.lost[session]
 	a.mu.Unlock()
 	if lost {
 		return proto.NewError(proto.TOOL_UNAVAILABLE, "WebBridge session lost with daemon")
+	}
+	if allowUnsent {
+		done, err := a.cleanupUnsentOffline(session)
+		if err != nil || done {
+			return err
+		}
 	}
 	params, err := json.Marshal(map[string]string{sessionField: session})
 	if err != nil {
@@ -234,6 +240,7 @@ func (a *Adapter) settleCloseSession(session string, result []byte) error {
 	delete(a.tracks, session)
 	delete(a.sessions, session)
 	delete(a.lost, session)
+	delete(a.sent, session)
 	return nil
 }
 
@@ -260,7 +267,7 @@ func (a *Adapter) clearOwnedSession(leaseID, slotName string) error {
 	_, tracked := a.tracks[session]
 	a.mu.Unlock()
 	if !lost && !tracked {
-		return a.cleanupOwnedSession(context.Background(), leaseID, slotName)
+		return a.cleanupOwnedSession(context.Background(), leaseID, slotName, false)
 	}
 	if err := a.Health(); err != nil {
 		return err
@@ -284,6 +291,7 @@ func (a *Adapter) clearOwnedSession(leaseID, slotName string) error {
 	delete(a.lost, session)
 	delete(a.sessions, session)
 	delete(a.tracks, session)
+	delete(a.sent, session)
 	a.mu.Unlock()
 	return nil
 }
