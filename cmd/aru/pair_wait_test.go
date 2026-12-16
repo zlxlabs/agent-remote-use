@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
@@ -8,6 +9,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"os"
 	"os/exec"
 	"strings"
 	"syscall"
@@ -16,7 +18,77 @@ import (
 
 	"github.com/zlxlabs/agent-remote-use/client"
 	"github.com/zlxlabs/agent-remote-use/internal/tlspin"
+	"github.com/zlxlabs/agent-remote-use/proto"
 )
+
+func TestPairWaitConnectedDesktopStates(t *testing.T) {
+	dir := t.TempDir()
+	admin := strings.TrimSpace(string(runCLI(t, aruBin, "gateway", "init", "--data-dir", dir)))
+	gw, pin, _ := startGatewayTLS(t, dir)
+	agentID, _ := e2eAgent(t, gw, pin, admin)
+	const device = "pair-desktop-state"
+	id, _ := e2eCreateRedeemApprove(t, gw, pin, admin, agentID, device)
+	token := e2eCollect(t, gw, pin, id, "sess-e2e")
+	conn := e2ePairingHello(t, gw, pin, token, device, "boot-desktop")
+	defer conn.CloseNow()
+	api := &client.Client{Gateway: gw, Token: admin, Pin: pin}
+	for _, state := range []string{proto.DevicePermissionMissing, proto.DeviceLocked, proto.DeviceToolUnavailable, proto.DeviceOnline} {
+		t.Run(state, func(t *testing.T) {
+			sendE2E(t, conn, proto.WSMessage{Type: proto.WSDeviceStatus, Status: state})
+			pairWaitForReportedState(t, api, device, state)
+			now := time.Unix(100, 0)
+			_, gotState, err := waitForApprovedDevice(api, device, func() time.Time { return now }, func(d time.Duration) { now = now.Add(d) })
+			if err != nil || gotState != state || now != time.Unix(100, 0) {
+				t.Fatalf("state %s: elapsed %s, error %v", state, now.Sub(time.Unix(100, 0)), err)
+			}
+			payload := fetchPairWaitStatusPayload(t, gw, pin, admin)
+			displayAPI := pairWaitTestClient(t, func(req *http.Request) (*http.Response, error) {
+				if req.URL.Path == "/v1/admin/pairings/approve" {
+					return pairWaitResponse([]byte(`{}`)), nil
+				}
+				return pairWaitResponse(payload), nil
+			})
+			read, write, err := os.Pipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			previous := os.Stdout
+			os.Stdout = write
+			code := confirmPairing(displayAPI, pairingInfo{PairingID: id, DeviceName: device, OfferedResources: []string{"echo"}}, agentID, controlConfigFile{}, "", true, bufio.NewReader(strings.NewReader("y\n")))
+			os.Stdout = previous
+			write.Close()
+			output, err := io.ReadAll(read)
+			read.Close()
+			if err != nil || code != 0 || !strings.Contains(string(output), "下一步：aru doctor --device "+device+" --test") || (state != proto.DeviceOnline && !strings.Contains(string(output), "当前状态："+state)) || (state == proto.DeviceOnline && strings.Contains(string(output), "当前状态：")) {
+				t.Fatalf("code=%d output=%s error=%v", code, output, err)
+			}
+		})
+	}
+}
+
+func pairWaitForReportedState(t *testing.T, api *client.Client, device, state string) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		var status struct {
+			Devices []struct {
+				Name   string `json:"name"`
+				Status string `json:"status"`
+			} `json:"devices"`
+		}
+		if err := api.Do("GET", "/v1/status", nil, &status); err != nil {
+			t.Fatal(err)
+		}
+		for _, d := range status.Devices {
+			if d.Name == device && d.Status == state {
+				return
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("gateway did not persist %s", state)
+		}
+	}
+}
 
 func TestWaitForApprovedDevice(t *testing.T) {
 	const deviceName = "pair-wait-device"
@@ -35,7 +107,7 @@ func TestWaitForApprovedDevice(t *testing.T) {
 			calls++
 			return pairWaitResponse(body), nil
 		})
-		resources, err := waitForApprovedDevice(api, deviceName, func() time.Time { return now }, func(interval time.Duration) {
+		resources, _, err := waitForApprovedDevice(api, deviceName, func() time.Time { return now }, func(interval time.Duration) {
 			if interval != pairPollInterval {
 				t.Fatalf("poll interval=%s, want %s", interval, pairPollInterval)
 			}
@@ -75,13 +147,13 @@ func TestWaitForApprovedDevice(t *testing.T) {
 			calls++
 			return pairWaitResponse(offlinePayload), nil
 		})
-		resources, err := waitForApprovedDevice(api, deviceName, func() time.Time { return now }, func(interval time.Duration) {
+		resources, _, err := waitForApprovedDevice(api, deviceName, func() time.Time { return now }, func(interval time.Duration) {
 			if interval <= 0 || interval > pairPollInterval {
 				t.Fatalf("timeout sleep interval=%s, want within (0,%s]", interval, pairPollInterval)
 			}
 			now = now.Add(interval)
 		})
-		wantTimeout := "pair-device-not-online: " + deviceName + " 批准成功，但 60 秒内节点未连上网关\n请到目标机执行 aru doctor 查看节点服务与网关连通性"
+		wantTimeout := "pair-device-not-online: " + deviceName + " 批准成功，但 60 秒内节点未连上网关（最后状态：offline）\n请到目标机执行 aru doctor 查看节点服务与网关连通性"
 		if err == nil || err.Error() != wantTimeout || resources != 0 {
 			t.Fatalf("waitForApprovedDevice()=(%d,%v), want timeout error %q", resources, err, wantTimeout)
 		}
@@ -93,6 +165,18 @@ func TestWaitForApprovedDevice(t *testing.T) {
 		}
 	})
 
+	for _, state := range []string{proto.DeviceOffline, proto.DeviceDisabled, proto.DeviceVersionMismatch} {
+		t.Run("timeout-"+state, func(t *testing.T) {
+			payload := bytes.Replace(offlinePayload, []byte(`"status":"`+proto.DeviceOffline+`"`), []byte(`"status":"`+state+`"`), 1)
+			now := time.Unix(100, 0)
+			api := pairWaitTestClient(t, func(*http.Request) (*http.Response, error) { return pairWaitResponse(payload), nil })
+			_, _, err := waitForApprovedDevice(api, deviceName, func() time.Time { return now }, func(d time.Duration) { now = now.Add(d) })
+			if err == nil || !strings.Contains(err.Error(), "最后状态："+state) || now.Sub(time.Unix(100, 0)) != pairOnlineTimeout {
+				t.Fatalf("state=%s err=%v elapsed=%s", state, err, now.Sub(time.Unix(100, 0)))
+			}
+		})
+	}
+
 	t.Run("status request error", func(t *testing.T) {
 		wantErr := errors.New("status connection refused")
 		calls := 0
@@ -100,7 +184,7 @@ func TestWaitForApprovedDevice(t *testing.T) {
 			calls++
 			return nil, wantErr
 		})
-		_, err := waitForApprovedDevice(api, deviceName, time.Now, func(time.Duration) {
+		_, _, err := waitForApprovedDevice(api, deviceName, time.Now, func(time.Duration) {
 			t.Fatal("status request error must not be retried")
 		})
 		if !errors.Is(err, wantErr) || calls != 1 {
@@ -213,7 +297,7 @@ func TestReplacementWaitDoesNotAcceptOldOnlineNode(t *testing.T) {
 	candidate := e2eCollect(t, gatewayURL, pin, created.PairingID, "replace-session")
 	api := &client.Client{Gateway: gatewayURL, Token: admin, Pin: pin}
 	now := time.Unix(100, 0)
-	_, err := waitForReplacement(api, created.PairingID, device, func() time.Time { return now }, func(d time.Duration) { now = now.Add(d) })
+	_, _, err := waitForReplacement(api, created.PairingID, device, func() time.Time { return now }, func(d time.Duration) { now = now.Add(d) })
 	if err == nil || !strings.Contains(err.Error(), "pair-replace-not-switched") {
 		t.Fatalf("old online node accepted as replacement: %v", err)
 	}
@@ -221,20 +305,38 @@ func TestReplacementWaitDoesNotAcceptOldOnlineNode(t *testing.T) {
 	restarted := e2ePairingHello(t, gatewayURL, pin, added.Token, device, "boot-restarted")
 	defer restarted.CloseNow()
 	now = time.Unix(100, 0)
-	_, err = waitForReplacement(api, created.PairingID, device, func() time.Time { return now }, func(d time.Duration) { now = now.Add(d) })
+	_, _, err = waitForReplacement(api, created.PairingID, device, func() time.Time { return now }, func(d time.Duration) { now = now.Add(d) })
 	if err == nil || !strings.Contains(err.Error(), "pair-replace-not-switched") {
 		t.Fatalf("old node restart accepted as replacement: %v", err)
 	}
+	sendE2E(t, restarted, proto.WSMessage{Type: proto.WSDeviceStatus, Status: proto.DevicePermissionMissing})
+	pairWaitForReportedState(t, api, device, proto.DevicePermissionMissing)
+	now = time.Unix(100, 0)
+	_, _, err = waitForReplacement(api, created.PairingID, device, func() time.Time { return now }, func(d time.Duration) { now = now.Add(d) })
+	if err == nil || !strings.Contains(err.Error(), "pair-replace-not-switched") {
+		t.Fatalf("old node accepted: %v", err)
+	}
+	restarted.CloseNow()
+	pairWaitForReportedState(t, api, device, proto.DeviceOffline)
 	connected := e2ePairingHello(t, gatewayURL, pin, candidate, device, "boot-new")
 	defer connected.CloseNow()
+	sendE2E(t, connected, proto.WSMessage{Type: proto.WSDeviceStatus, Status: proto.DevicePermissionMissing})
+	pairWaitForReportedState(t, api, device, proto.DevicePermissionMissing)
 	now = time.Unix(100, 0)
-	if _, err := waitForReplacement(api, created.PairingID, device, func() time.Time { return now }, func(d time.Duration) { now = now.Add(d) }); err != nil {
+	_, state, err := waitForReplacement(api, created.PairingID, device, func() time.Time { return now }, func(time.Duration) { t.Fatal("connected replacement must return immediately") })
+	if err != nil || state != proto.DevicePermissionMissing {
+		t.Fatalf("replacement state=%s err=%v", state, err)
+	}
+	sendE2E(t, connected, proto.WSMessage{Type: proto.WSDeviceStatus, Status: proto.DeviceOnline})
+	pairWaitForReportedState(t, api, device, proto.DeviceOnline)
+	now = time.Unix(100, 0)
+	if _, _, err := waitForReplacement(api, created.PairingID, device, func() time.Time { return now }, func(d time.Duration) { now = now.Add(d) }); err != nil {
 		t.Fatalf("current online replacement: %v", err)
 	}
 	connected.CloseNow()
 	waitStatusTLS(t, gatewayURL, admin, pin, device, "offline")
 	now = time.Unix(100, 0)
-	_, err = waitForReplacement(api, created.PairingID, device, func() time.Time { return now }, func(d time.Duration) { now = now.Add(d) })
+	_, _, err = waitForReplacement(api, created.PairingID, device, func() time.Time { return now }, func(d time.Duration) { now = now.Add(d) })
 	if err == nil || !strings.Contains(err.Error(), "pair-device-not-online") {
 		t.Fatalf("consumed offline replacement: %v", err)
 	}
@@ -257,7 +359,7 @@ func TestReplacementWaitDoesNotAcceptOldOnlineNode(t *testing.T) {
 	secondConn := e2ePairingHello(t, gatewayURL, pin, secondToken, device, "boot-second")
 	defer secondConn.CloseNow()
 	now = time.Unix(100, 0)
-	_, err = waitForReplacement(api, created.PairingID, device, func() time.Time { return now }, func(time.Duration) { t.Fatal("superseded must fail immediately") })
+	_, _, err = waitForReplacement(api, created.PairingID, device, func() time.Time { return now }, func(time.Duration) { t.Fatal("superseded must fail immediately") })
 	if err == nil || !strings.Contains(err.Error(), "pair-replace-superseded") {
 		t.Fatalf("superseded: %v", err)
 	}
@@ -297,7 +399,7 @@ func TestReplacementWaitDoesNotAcceptOldOnlineNode(t *testing.T) {
 	legacy := pairWaitTestClient(t, func(*http.Request) (*http.Response, error) {
 		return pairWaitResponse([]byte(`{"pairings":[{"pairing_id":"legacy","state":"approved"}]}`)), nil
 	})
-	_, err = waitForReplacement(legacy, "legacy", device, time.Now, func(time.Duration) { t.Fatal("legacy gateway must fail immediately") })
+	_, _, err = waitForReplacement(legacy, "legacy", device, time.Now, func(time.Duration) { t.Fatal("legacy gateway must fail immediately") })
 	if err == nil || !strings.Contains(err.Error(), "pair-replace-version-mismatch") {
 		t.Fatalf("legacy gateway: %v", err)
 	}
@@ -313,7 +415,7 @@ func TestReplacementWaitDoesNotAcceptOldOnlineNode(t *testing.T) {
 		return transport.RoundTrip(req)
 	})
 	api.HTTP = hc
-	if count, err := waitForReplacement(api, second.PairingID, device, time.Now, func(time.Duration) { t.Fatal("current replacement should succeed") }); err != nil || count != -1 {
+	if count, _, err := waitForReplacement(api, second.PairingID, device, time.Now, func(time.Duration) { t.Fatal("current replacement should succeed") }); err != nil || count != -1 {
 		t.Fatalf("status display failure: count=%d error=%v", count, err)
 	}
 }

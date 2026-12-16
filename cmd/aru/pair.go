@@ -215,10 +215,11 @@ func confirmPairing(api *client.Client, pending pairingInfo, agentTokenID string
 	}
 	fmt.Fprintf(os.Stdout, "已批准设备 %s。\n", pending.DeviceName)
 	var resourceCount int
+	var deviceStatus string
 	if replacing {
-		resourceCount, err = waitForReplacement(api, pending.PairingID, pending.DeviceName, time.Now, time.Sleep)
+		resourceCount, deviceStatus, err = waitForReplacement(api, pending.PairingID, pending.DeviceName, time.Now, time.Sleep)
 	} else {
-		resourceCount, err = waitForApprovedDevice(api, pending.DeviceName, time.Now, time.Sleep)
+		resourceCount, deviceStatus, err = waitForApprovedDevice(api, pending.DeviceName, time.Now, time.Sleep)
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err.Error())
@@ -229,15 +230,28 @@ func confirmPairing(api *client.Client, pending pairingInfo, agentTokenID string
 	} else {
 		fmt.Fprintf(os.Stdout, "节点已连接：%s（资源 %d 个）\n", pending.DeviceName, resourceCount)
 	}
+	if deviceStatus != proto.DeviceOnline {
+		fmt.Fprintf(os.Stdout, "当前状态：%s；请在目标机执行 aru doctor 检查桌面就绪情况。\n", deviceStatus)
+	}
 	fmt.Fprintf(os.Stdout, "下一步：aru doctor --device %s --test\n", pending.DeviceName)
 	return 0
 }
 
-func waitForApprovedDevice(api *client.Client, deviceName string, now func() time.Time, sleep func(time.Duration)) (int, error) {
+func pairDeviceConnected(status string) bool {
+	switch status {
+	case proto.DeviceOnline, proto.DeviceLocked, proto.DevicePermissionMissing, proto.DeviceToolUnavailable:
+		return true
+	default:
+		return false
+	}
+}
+
+func waitForApprovedDevice(api *client.Client, deviceName string, now func() time.Time, sleep func(time.Duration)) (int, string, error) {
 	deadline := now().Add(pairOnlineTimeout)
+	lastStatus := ""
 	for {
 		if !now().Before(deadline) {
-			return 0, pairDeviceNotOnlineError{deviceName: deviceName}
+			return 0, "", pairDeviceNotOnlineError{deviceName: deviceName, status: lastStatus}
 		}
 		var status struct {
 			Devices []struct {
@@ -247,19 +261,19 @@ func waitForApprovedDevice(api *client.Client, deviceName string, now func() tim
 			} `json:"devices"`
 		}
 		if err := api.Do("GET", "/v1/status", nil, &status); err != nil {
-			return 0, err
-		}
-		if !now().Before(deadline) {
-			return 0, pairDeviceNotOnlineError{deviceName: deviceName}
+			return 0, "", err
 		}
 		for _, device := range status.Devices {
-			if device.Name == deviceName && device.Status == "online" {
-				return len(device.Resources), nil
+			if device.Name == deviceName {
+				lastStatus = device.Status
+				if pairDeviceConnected(device.Status) && now().Before(deadline) {
+					return len(device.Resources), device.Status, nil
+				}
 			}
 		}
 		remaining := deadline.Sub(now())
 		if remaining <= 0 {
-			return 0, pairDeviceNotOnlineError{deviceName: deviceName}
+			return 0, "", pairDeviceNotOnlineError{deviceName: deviceName, status: lastStatus}
 		}
 		interval := pairPollInterval
 		if remaining < interval {
@@ -269,13 +283,14 @@ func waitForApprovedDevice(api *client.Client, deviceName string, now func() tim
 	}
 }
 
-func waitForReplacement(api *client.Client, pairingID, deviceName string, now func() time.Time, sleep func(time.Duration)) (int, error) {
+func waitForReplacement(api *client.Client, pairingID, deviceName string, now func() time.Time, sleep func(time.Duration)) (int, string, error) {
 	deadline := now().Add(pairOnlineTimeout)
+	lastStatus := ""
 	consumed := false
 	for now().Before(deadline) {
 		var listed pairingListResponse
 		if err := api.Do("GET", "/v1/admin/pairings", nil, &listed); err != nil {
-			return 0, err
+			return 0, "", err
 		}
 		found := false
 		for _, pairing := range listed.Pairings {
@@ -284,13 +299,14 @@ func waitForReplacement(api *client.Client, pairingID, deviceName string, now fu
 			}
 			found = true
 			if pairing.CredentialCurrent == nil || pairing.DeviceStatus == nil {
-				return 0, fmt.Errorf("pair-replace-version-mismatch: 网关不支持替换配对状态查询")
+				return 0, "", fmt.Errorf("pair-replace-version-mismatch: 网关不支持替换配对状态查询")
 			}
+			lastStatus = *pairing.DeviceStatus
 			consumed = pairing.State == "consumed"
 			if consumed && !*pairing.CredentialCurrent {
-				return 0, fmt.Errorf("pair-replace-superseded: %s 的本次凭据已被取代", deviceName)
+				return 0, "", fmt.Errorf("pair-replace-superseded: %s 的本次凭据已被取代", deviceName)
 			}
-			if consumed && *pairing.DeviceStatus == "online" && now().Before(deadline) {
+			if consumed && pairDeviceConnected(*pairing.DeviceStatus) && now().Before(deadline) {
 				var status struct {
 					Devices []struct {
 						Name      string            `json:"name"`
@@ -300,15 +316,15 @@ func waitForReplacement(api *client.Client, pairingID, deviceName string, now fu
 				if api.Do("GET", "/v1/status", nil, &status) == nil {
 					for _, device := range status.Devices {
 						if device.Name == deviceName {
-							return len(device.Resources), nil
+							return len(device.Resources), *pairing.DeviceStatus, nil
 						}
 					}
 				}
-				return -1, nil
+				return -1, *pairing.DeviceStatus, nil
 			}
 		}
 		if !found {
-			return 0, fmt.Errorf("pair-replace-version-mismatch: 网关未返回本次配对状态")
+			return 0, "", fmt.Errorf("pair-replace-version-mismatch: 网关未返回本次配对状态")
 		}
 		remaining := deadline.Sub(now())
 		if remaining > 0 {
@@ -319,17 +335,26 @@ func waitForReplacement(api *client.Client, pairingID, deviceName string, now fu
 		}
 	}
 	if consumed {
-		return 0, pairDeviceNotOnlineError{deviceName: deviceName}
+		return 0, "", pairDeviceNotOnlineError{deviceName: deviceName, status: lastStatus}
 	}
-	return 0, fmt.Errorf("pair-replace-not-switched: %s 的新凭据在 60 秒内未接管，旧节点凭据未被本次配对替换", deviceName)
+	message := fmt.Sprintf("pair-replace-not-switched: %s 的新凭据在 60 秒内未接管，旧节点凭据未被本次配对替换", deviceName)
+	if lastStatus != "" {
+		message += fmt.Sprintf("（最后状态：%s）", lastStatus)
+	}
+	return 0, "", errors.New(message)
 }
 
 type pairDeviceNotOnlineError struct {
 	deviceName string
+	status     string
 }
 
 func (e pairDeviceNotOnlineError) Error() string {
-	return fmt.Sprintf("pair-device-not-online: %s 批准成功，但 60 秒内节点未连上网关\n请到目标机执行 aru doctor 查看节点服务与网关连通性", e.deviceName)
+	message := fmt.Sprintf("pair-device-not-online: %s 批准成功，但 60 秒内节点未连上网关", e.deviceName)
+	if e.status != "" {
+		message += fmt.Sprintf("（最后状态：%s）", e.status)
+	}
+	return message + "\n请到目标机执行 aru doctor 查看节点服务与网关连通性"
 }
 
 func manualApproveCommand(config controlConfigFile, dataDir, pairingID string, resources []string, replacing bool) string {
