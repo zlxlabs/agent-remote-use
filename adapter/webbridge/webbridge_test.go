@@ -15,6 +15,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -90,6 +91,65 @@ func TestInvokeNavigateReturnsInvalidURL(t *testing.T) {
 	_, err = adapter.Invoke("navigate", []byte(`{"session":"L1:work","url":"http://127.0.0.1/"}`))
 	if !proto.Is(err, proto.INVALID_URL) {
 		t.Fatalf("navigate loopback error=%v want INVALID_URL", err)
+	}
+}
+
+func TestInvokeNavigateUnspecifiedAddresses(t *testing.T) {
+	var requests atomic.Int64
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/status" {
+			_, _ = io.WriteString(w, `{"extension_connected":true,"running":true,"version":"v2.0.32"}`)
+		} else {
+			_, _ = io.WriteString(w, `{"ok":true,"data":{"success":true}}`)
+		}
+	}))
+	defer server.Close()
+	port := server.Listener.Addr().(*net.TCPAddr).Port
+	adapter, err := New(Config{DataDir: t.TempDir(), Profile: Profile{Name: "work", Port: port, Command: "unused"}, Client: server.Client(), LookupIP: func(_ context.Context, _, host string) ([]net.IP, error) {
+		switch host {
+		case "unspecified.example":
+			return []net.IP{net.ParseIP("203.0.113.8"), net.ParseIP("::")}, nil
+		default:
+			return []net.IP{net.ParseIP("203.0.113.8")}, nil
+		}
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	adapter.cmd = &exec.Cmd{Process: &os.Process{Pid: os.Getpid()}}
+	adapter.port = port
+	adapter.exited = make(chan struct{})
+	adapter.started, adapter.startedOnce = true, true
+	for _, raw := range []string{"http://0.0.0.0/", "http://[::]/", "http://[::ffff:0.0.0.0]/", "http://unspecified.example/"} {
+		t.Run(raw, func(t *testing.T) {
+			before := requests.Load()
+			params, err := json.Marshal(map[string]string{"session": "L1:work", "url": raw})
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = adapter.Invoke("navigate", params)
+			if !proto.Is(err, proto.INVALID_URL) {
+				t.Errorf("error=%v want INVALID_URL", err)
+			}
+			if got := requests.Load() - before; got != 0 {
+				t.Errorf("upstream requests=%d want 0", got)
+			}
+		})
+	}
+	for _, raw := range []string{"http://203.0.113.8/", "http://public.example/"} {
+		t.Run(raw, func(t *testing.T) {
+			before := requests.Load()
+			params, err := json.Marshal(map[string]string{"session": "L1:work", "url": raw})
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = adapter.Invoke("navigate", params)
+			if err != nil || requests.Load() <= before {
+				t.Errorf("error=%v requests=%d want successful upstream call", err, requests.Load()-before)
+			}
+		})
 	}
 }
 

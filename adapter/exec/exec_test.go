@@ -308,6 +308,48 @@ func TestInvokeRejectsBadParams(t *testing.T) {
 	}
 }
 
+func TestInvokeTimeoutSecondsBoundaries(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		seconds  string
+		rejected bool
+	}{
+		{"over", "1801", true},
+		{"overflow_negative", "9223372037", true},
+		{"overflow_short", "18446744074", true},
+		{"max_int64", "9223372036854775807", true},
+		{"limit", "1800", false},
+		{"missing", "", false},
+		{"zero", "0", false},
+		{"negative", "-1", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			marker := filepath.Join(dir, "started")
+			params := map[string]any{"argv": []string{"sh", "-c", `touch "$1"`, "sh", marker}}
+			if tc.seconds != "" {
+				params["timeout_seconds"] = json.Number(tc.seconds)
+			}
+			payload, err := json.Marshal(map[string]any{"params": params, "lease_dir": dir, "lease_id": "L1", "dispatch_id": "d_1"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			out, err := New(dir).Invoke("exec", payload)
+			_, statErr := os.Stat(marker)
+			if tc.rejected {
+				if !proto.Is(err, proto.BAD_REQUEST) || err.Error() != "BAD_REQUEST: exec timeout exceeds the 30 minute limit" {
+					t.Errorf("error=%v output=%s; want timeout BAD_REQUEST", err, out)
+				}
+				if !os.IsNotExist(statErr) {
+					t.Errorf("process marker stat error=%v, want absent", statErr)
+				}
+			} else if err != nil || statErr != nil {
+				t.Errorf("error=%v output=%s marker error=%v; want successful process", err, out, statErr)
+			}
+		})
+	}
+}
+
 // 已证明退出的短命调用不得留记录给下一次回收（PID 可能已经复用）。
 func TestLeaseProcFileRemovedAfterExitOnLinux(t *testing.T) {
 	if runtime.GOOS != "linux" {

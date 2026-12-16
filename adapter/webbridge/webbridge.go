@@ -785,7 +785,7 @@ func validateURL(ctx context.Context, raw string, lookup func(context.Context, s
 	}
 	if ip := net.ParseIP(host); ip != nil {
 		if forbiddenAddress(ip) {
-			return proto.NewError(proto.INVALID_URL, "navigate rejects loopback and link-local addresses")
+			return proto.NewError(proto.INVALID_URL, "navigate rejects unspecified, loopback and link-local addresses")
 		}
 		return nil
 	}
@@ -797,12 +797,12 @@ func validateURL(ctx context.Context, raw string, lookup func(context.Context, s
 	}
 	for _, ip := range ips {
 		if forbiddenAddress(ip) {
-			return proto.NewError(proto.INVALID_URL, "navigate rejects loopback and link-local addresses")
+			return proto.NewError(proto.INVALID_URL, "navigate rejects unspecified, loopback and link-local addresses")
 		}
 	}
 	return nil
 }
 
 func forbiddenAddress(ip net.IP) bool {
-	return ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast()
+	return ip.IsUnspecified() || ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast()
 }
