@@ -24,14 +24,18 @@ const pairPollInterval = time.Second
 const pairOnlineTimeout = 60 * time.Second
 
 type pairingInfo struct {
-	PairingID        string   `json:"pairing_id"`
-	State            string   `json:"state"`
-	DeviceName       string   `json:"device_name"`
-	Platform         string   `json:"platform"`
-	OfferedResources []string `json:"offered_resources"`
-	ReplaceDevice    string   `json:"replace_device"`
-	ExpiresAt        int64    `json:"expires_at"`
-	ApproveDeadline  int64    `json:"approve_deadline"`
+	PairingID         string   `json:"pairing_id"`
+	State             string   `json:"state"`
+	DeviceName        string   `json:"device_name"`
+	Platform          string   `json:"platform"`
+	OfferedResources  []string `json:"offered_resources"`
+	ReplaceDevice     string   `json:"replace_device"`
+	ExpiresAt         int64    `json:"expires_at"`
+	ApproveDeadline   int64    `json:"approve_deadline"`
+	CredentialCurrent bool     `json:"credential_current"`
+	DeviceStatus      string   `json:"device_status"`
+	ResourceCount     int      `json:"resource_count"`
+	Expired           bool     `json:"expired"`
 }
 
 type pairingListResponse struct {
@@ -250,7 +254,7 @@ func waitForPairDevice(api *client.Client, pairingID, deviceName string, now fun
 		if !now().Before(deadline) {
 			return 0, timeout()
 		}
-		if pairingID != "" && !switched {
+		if pairingID != "" {
 			var listed pairingListResponse
 			if err := api.Do("GET", "/v1/admin/pairings?pairing_id="+url.QueryEscape(pairingID), nil, &listed); err != nil {
 				return 0, err
@@ -259,37 +263,40 @@ func waitForPairDevice(api *client.Client, pairingID, deviceName string, now fun
 				return 0, fmt.Errorf("pairing status response does not match %s", pairingID)
 			}
 			pairing := listed.Pairings[0]
+			if pairing.Expired {
+				return 0, fmt.Errorf("pairing expired: %s", pairingID)
+			}
 			switch pairing.State {
 			case "consumed":
 				switched = true
-			case "approved", "pending":
-				if pairing.ApproveDeadline > 0 && now().Unix() >= pairing.ApproveDeadline {
-					return 0, fmt.Errorf("pairing expired: %s", pairingID)
+				if !pairing.CredentialCurrent {
+					return 0, fmt.Errorf("pair-replace-superseded: %s 已被另一次替换取代", deviceName)
 				}
-			case "open":
-				if pairing.ExpiresAt > 0 && now().Unix() >= pairing.ExpiresAt {
-					return 0, fmt.Errorf("pairing expired: %s", pairingID)
+				if pairing.DeviceStatus == "online" {
+					return pairing.ResourceCount, nil
 				}
+			case "approved", "pending", "open":
 			default:
 				return 0, fmt.Errorf("pairing %s: %s", pairingID, pairing.State)
 			}
-		}
-		var status struct {
-			Devices []struct {
-				Name      string            `json:"name"`
-				Status    string            `json:"status"`
-				Resources []json.RawMessage `json:"resources"`
-			} `json:"devices"`
-		}
-		if err := api.Do("GET", "/v1/status", nil, &status); err != nil {
-			return 0, err
-		}
-		if !now().Before(deadline) {
-			return 0, timeout()
-		}
-		for _, device := range status.Devices {
-			if switched && device.Name == deviceName && device.Status == "online" {
-				return len(device.Resources), nil
+		} else {
+			var status struct {
+				Devices []struct {
+					Name      string            `json:"name"`
+					Status    string            `json:"status"`
+					Resources []json.RawMessage `json:"resources"`
+				} `json:"devices"`
+			}
+			if err := api.Do("GET", "/v1/status", nil, &status); err != nil {
+				return 0, err
+			}
+			if !now().Before(deadline) {
+				return 0, timeout()
+			}
+			for _, device := range status.Devices {
+				if switched && device.Name == deviceName && device.Status == "online" {
+					return len(device.Resources), nil
+				}
 			}
 		}
 		remaining := deadline.Sub(now())

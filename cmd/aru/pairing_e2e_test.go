@@ -60,19 +60,16 @@ func TestE2EPairReplaceWaitsForCredentialCutover(t *testing.T) {
 			if err := writeControlConfig(filepath.Join(configRoot, "aru", "config.json"), controlConfigFile{Gateway: gwURL, GatewayPin: pin, TokenFile: filepath.Join(dir, "agent.token")}); err != nil {
 				t.Fatal(err)
 			}
-			cmd := exec.Command("script", "-q", "-e", "-f", "-c", shellQuote(aruBin)+" pair --replace "+device+" --data-dir "+shellQuote(dir), "/dev/null")
+			master, slave := openTestPTY(t)
+			defer master.Close()
+			cmd := exec.Command(aruBin, "pair", "--replace", device, "--data-dir", dir)
 			cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-			stdin, err := cmd.StdinPipe()
-			if err != nil {
-				t.Fatal(err)
-			}
-			stdout, err := cmd.StdoutPipe()
-			if err != nil {
-				t.Fatal(err)
-			}
+			cmd.Stdin, cmd.Stdout, cmd.Stderr = slave, slave, slave
+			stdin, stdout := master, master
 			if err := cmd.Start(); err != nil {
 				t.Fatal(err)
 			}
+			_ = slave.Close()
 			t.Cleanup(func() { _ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) })
 			lines := make(chan string, 64)
 			go func() {

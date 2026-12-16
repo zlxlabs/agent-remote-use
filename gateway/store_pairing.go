@@ -267,10 +267,16 @@ func (g *Gateway) createPairingWithReplace(grantTokenID string, ttlSeconds int, 
 }
 
 func (g *Gateway) listPairings(id string) ([]map[string]any, error) {
-	query := `SELECT ` + pairingColumns + ` FROM pairings WHERE state IN (?, ?) ORDER BY created_at, id`
+	query := `SELECT p.id, p.state, p.device_name, p.platform, p.expires_at, p.approve_deadline, p.replace_device, p.offered_resources,
+		COALESCE(d.node_token_id = p.node_token_id, 0), COALESCE(d.status, ''),
+		(SELECT COUNT(*) FROM resource_states r WHERE r.device = d.name)
+		FROM pairings p LEFT JOIN devices d ON d.name = p.device WHERE p.state IN (?, ?) ORDER BY p.created_at, p.id`
 	args := []any{pairingPending, pairingApproved}
 	if id != "" {
-		query = `SELECT ` + pairingColumns + ` FROM pairings WHERE id = ?`
+		query = `SELECT p.id, p.state, p.device_name, p.platform, p.expires_at, p.approve_deadline, p.replace_device, p.offered_resources,
+			COALESCE(d.node_token_id = p.node_token_id, 0), COALESCE(d.status, ''),
+			(SELECT COUNT(*) FROM resource_states r WHERE r.device = d.name)
+			FROM pairings p LEFT JOIN devices d ON d.name = p.device WHERE p.id = ?`
 		args = []any{id}
 	}
 	rows, err := g.db.Query(query, args...)
@@ -280,16 +286,25 @@ func (g *Gateway) listPairings(id string) ([]map[string]any, error) {
 	defer rows.Close()
 	out := []map[string]any{}
 	for rows.Next() {
-		p, err := scanPairing(rows)
-		if err != nil {
+		var p pairingRow
+		var current bool
+		var status string
+		var count int
+		if err := rows.Scan(&p.ID, &p.State, &p.DeviceName, &p.Platform, &p.ExpiresAt, &p.ApproveDeadline, &p.ReplaceDevice, &p.OfferedResources, &current, &status, &count); err != nil {
 			return nil, err
 		}
+		now := g.clock.Now().Unix()
+		expired := (p.State == pairingOpen && now >= p.ExpiresAt) || ((p.State == pairingPending || p.State == pairingApproved) && p.ApproveDeadline.Valid && now >= p.ApproveDeadline.Int64)
 		entry := map[string]any{
-			"pairing_id":  p.ID,
-			"state":       p.State,
-			"device_name": p.DeviceName.String,
-			"platform":    p.Platform.String,
-			"expires_at":  p.ExpiresAt,
+			"credential_current": current,
+			"device_status":      status,
+			"resource_count":     count,
+			"expired":            expired,
+			"pairing_id":         p.ID,
+			"state":              p.State,
+			"device_name":        p.DeviceName.String,
+			"platform":           p.Platform.String,
+			"expires_at":         p.ExpiresAt,
 		}
 		if p.ReplaceDevice.Valid {
 			entry["replace_device"] = p.ReplaceDevice.String
