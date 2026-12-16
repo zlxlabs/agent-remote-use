@@ -33,8 +33,8 @@ func TestRunStartupPreservesState(t *testing.T) {
 			now := time.Now().Unix()
 			for _, query := range []string{
 				`INSERT INTO devices(name, node_token_id, status, reported_status, created_at) VALUES ('device', 'node', 'online', 'online', 100)`,
-				fmt.Sprintf(`INSERT INTO leases(id, device, holder_token_id, ttl_seconds, created_at, expires_at) VALUES ('lease', 'device', 'holder', 900, %d, %d)`, now-3600, now-1800),
-				fmt.Sprintf(`INSERT INTO gateway_state(key, value) VALUES ('last_alive', %d)`, now-3600),
+				fmt.Sprintf(`INSERT INTO leases(id, device, holder_token_id, ttl_seconds, created_at, expires_at) VALUES ('lease', 'device', 'holder', 900, %d, %d)`, now-300, now+600),
+				fmt.Sprintf(`INSERT INTO gateway_state(key, value) VALUES ('last_alive', %d)`, now-600),
 			} {
 				if _, err := g.db.Exec(query); err != nil {
 					t.Fatal(err)
