@@ -676,7 +676,7 @@ func stagePush(ctx context.Context, source *os.File, sourceInfo os.FileInfo, tar
 		if !tmpClosed {
 			if err := tmp.Close(); err != nil {
 				if published {
-					proto.Log(in.DispatchID, in.LeaseID, "", "fs push published but temporary file close failed: "+err.Error())
+					retErr = errors.Join(retErr, fmt.Errorf("push-close-failed: content already replaced; filesystem reported a close error; check with stat: %w", err))
 				} else {
 					retErr = errors.Join(retErr, err)
 				}
@@ -720,6 +720,9 @@ func stagePush(ctx context.Context, source *os.File, sourceInfo os.FileInfo, tar
 		if err := tmp.Chmod(0o600); err != nil {
 			return fsdecl.PushResult{}, err
 		}
+		if err := clearPushACL(tmp); err != nil {
+			return fsdecl.PushResult{}, err
+		}
 	} else {
 		closeErr := tmp.Close()
 		tmpClosed = true
@@ -732,6 +735,7 @@ func stagePush(ctx context.Context, source *os.File, sourceInfo os.FileInfo, tar
 	}
 	if replace {
 		var mode os.FileMode
+		var acl []byte
 		var exists bool
 		if preserveMode {
 			if fsPushModeGate != nil {
@@ -742,7 +746,28 @@ func stagePush(ctx context.Context, source *os.File, sourceInfo os.FileInfo, tar
 				if !current.Mode().IsRegular() {
 					return fsdecl.PushResult{}, proto.NewError(proto.CONFLICT, "push target changed before replacement")
 				}
-				mode, exists = current.Mode().Perm(), true
+				file, err := target.open()
+				if err != nil {
+					return fsdecl.PushResult{}, err
+				}
+				info, statErr := file.Stat()
+				if statErr != nil {
+					file.Close()
+					return fsdecl.PushResult{}, statErr
+				}
+				if !info.Mode().IsRegular() || !os.SameFile(current, info) {
+					file.Close()
+					return fsdecl.PushResult{}, proto.NewError(proto.CONFLICT, "push target changed before replacement")
+				}
+				acl, err = readPushACL(file)
+				closeErr := file.Close()
+				if err != nil {
+					return fsdecl.PushResult{}, err
+				}
+				if closeErr != nil {
+					return fsdecl.PushResult{}, closeErr
+				}
+				mode, exists = info.Mode().Perm(), true
 			} else if !errors.Is(err, os.ErrNotExist) {
 				return fsdecl.PushResult{}, err
 			}
@@ -757,8 +782,11 @@ func stagePush(ctx context.Context, source *os.File, sourceInfo os.FileInfo, tar
 			if fsPushModeGate != nil {
 				fsPushModeGate("published", tmp)
 			}
+			if err := writePushACL(tmp, acl); err != nil {
+				return fsdecl.PushResult{}, fmt.Errorf("push-mode-preserve-failed: content already replaced; check current mode with stat: %w", err)
+			}
 			if err := tmp.Chmod(mode); err != nil {
-				return fsdecl.PushResult{}, fmt.Errorf("push-mode-preserve-failed: content already replaced; target mode is 0600: %w", err)
+				return fsdecl.PushResult{}, fmt.Errorf("push-mode-preserve-failed: content already replaced; check current mode with stat: %w", err)
 			}
 		}
 	} else if err := publishExclusive(target, tmpName); err != nil {

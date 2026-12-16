@@ -132,7 +132,7 @@ func TestFSPushPreservesExistingMode(t *testing.T) {
 					t.Fatalf("target=%v err=%v", info, statErr)
 				}
 				if scenario == "chmod-failure" {
-					if err == nil || !strings.Contains(err.Error(), "push-mode-preserve-failed") || !strings.Contains(err.Error(), "content already replaced") || !strings.Contains(err.Error(), "0600") || mustRead(t, target) != "new" {
+					if err == nil || !strings.Contains(err.Error(), "push-mode-preserve-failed") || !strings.Contains(err.Error(), "content already replaced") || !strings.Contains(err.Error(), "push-close-failed") || mustRead(t, target) != "new" {
 						t.Fatalf("err=%v", err)
 					}
 				} else {

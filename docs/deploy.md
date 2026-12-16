@@ -1077,10 +1077,12 @@ On Unix, replacing an existing regular file preserves its ordinary permission bi
 as observed at the last check; the staging file stays `0600` until publication.
 The replacement is briefly `0600` before permissions are restored, and a crash in
 that interval leaves it `0600`. A concurrent `chmod` after the last check is not
-covered. If restoration fails, `push-mode-preserve-failed` reports that the content
-was already replaced and the published file remains `0600`. Ownership, ACLs,
-extended attributes, and special permission bits are not preserved. This permission
-behavior does not apply on Windows; newly created files retain their existing policy.
+covered. If restoration fails, `push-mode-preserve-failed` reports that content
+was already replaced; use stat to check the current mode. Linux preserves POSIX
+access ACLs along with ordinary permission bits. Ownership, other extended attributes,
+and special permission bits are not preserved; macOS and Windows ACLs are not
+preserved. `push-close-failed` reports a published file whose close failed: check it
+with stat. This permission behavior does not apply on Windows; newly created files retain their existing policy.
 
 The target directory must support hard links on the same volume: NTFS, APFS, ext4, XFS
 and btrfs do; FAT32/exFAT do not, and a default push into such a volume fails with
