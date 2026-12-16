@@ -41,23 +41,33 @@ const (
 // base64 密文（当前用户 DPAPI），其他平台明文（与 M1/M2 字节兼容）。
 // TokenFile 为空时按 <dir>/node.token 填充绝对路径。
 func WriteNodeConfig(dir string, cfg NodeConfigFile, token string) error {
+	cfg, err := writeNodeToken(dir, cfg, token)
+	if err != nil {
+		return err
+	}
+	return writeNodeConfigFile(dir, cfg)
+}
+
+// writeNodeToken 校验并写令牌。Join 在非 Windows 上于配置重读之前调用它，
+// 使重读与 node.json 写入之间不再夹令牌落盘。
+func writeNodeToken(dir string, cfg NodeConfigFile, token string) (NodeConfigFile, error) {
 	if cfg.Path != "" {
 		if err := validateNodeEnvPath(cfg.Path); err != nil {
-			return err
+			return NodeConfigFile{}, err
 		}
 	}
 	if cfg.Gateway == "" || cfg.GatewayPin == "" || cfg.Device == "" {
-		return fmt.Errorf("node config requires gateway, gateway_pin and device")
+		return NodeConfigFile{}, fmt.Errorf("node config requires gateway, gateway_pin and device")
 	}
 	if token == "" {
-		return fmt.Errorf("node config requires a token")
+		return NodeConfigFile{}, fmt.Errorf("node config requires a token")
 	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
+		return NodeConfigFile{}, err
 	}
 	// MkdirAll 对已存在目录不改权限；显式 Chmod 才能无条件保住契约的 0700。
 	if err := os.Chmod(dir, 0o700); err != nil {
-		return err
+		return NodeConfigFile{}, err
 	}
 	tokenPath := cfg.TokenFile
 	if tokenPath == "" {
@@ -65,19 +75,23 @@ func WriteNodeConfig(dir string, cfg NodeConfigFile, token string) error {
 	}
 	absToken, err := filepath.Abs(tokenPath)
 	if err != nil {
-		return err
+		return NodeConfigFile{}, err
 	}
 	blob, err := tokenProtector.Encrypt(token)
 	if err != nil {
-		return err
+		return NodeConfigFile{}, err
 	}
 	if err := os.WriteFile(absToken, []byte(blob), 0o600); err != nil {
-		return err
+		return NodeConfigFile{}, err
 	}
 	if err := os.Chmod(absToken, 0o600); err != nil {
-		return err
+		return NodeConfigFile{}, err
 	}
 	cfg.TokenFile = absToken
+	return cfg, nil
+}
+
+func writeNodeConfigFile(dir string, cfg NodeConfigFile) error {
 	raw, err := json.MarshalIndent(cfg, "", "  ")
 	if err != nil {
 		return err
@@ -111,8 +125,11 @@ func ReadNodeConfig(path string) (*NodeConfigFile, error) {
 	return &cfg, nil
 }
 
-// readJoinConfig reads the existing generation at preflight and at publication.
-// A previously present config and a dangling symlink are not fresh installs.
+// readJoinConfig 在兑换前和发布时读取既有代次。node.json 由本流程与人工编辑共享，
+// 没有共同的锁协议；本流程保证重读与写入相邻（其间只有内存操作），不承诺与
+// 毫秒级同时保存互斥。Windows 换代在删除配置前读取，写入前只再确认路径仍不存在
+// （出现则拒绝覆盖），因为发布任务无法与写入放进同一次内存操作。
+// 曾经存在的配置和悬空软链都不是新装。
 func readJoinConfig(path string, allowFS, recoverPath, required bool) (*NodeConfigFile, error) {
 	raw, err := os.ReadFile(path)
 	if os.IsNotExist(err) {

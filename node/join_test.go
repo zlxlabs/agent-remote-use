@@ -1,6 +1,7 @@
 package node
 
 import (
+	"bytes"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -922,6 +923,10 @@ func TestRejoinReadsRootsAfterApproval(t *testing.T) {
 				if scenario == "corrupt" {
 					changed = []byte(`{"fs_roots":`)
 				}
+				tokenBefore, err := os.ReadFile(filepath.Join(dir, NodeTokenFilename))
+				if err != nil {
+					t.Fatal(err)
+				}
 				hits := newHitCounter()
 				mux := http.NewServeMux()
 				mux.HandleFunc("/v1/pair/redeem", func(w http.ResponseWriter, r *http.Request) {
@@ -974,9 +979,9 @@ func TestRejoinReadsRootsAfterApproval(t *testing.T) {
 					if scenario == "corrupt" && (err != nil || string(got) != string(changed)) {
 						t.Fatalf("corrupt config changed: %s %v", got, err)
 					}
-					token, err := os.ReadFile(filepath.Join(dir, NodeTokenFilename))
-					if err != nil || string(token) != "old-token" {
-						t.Fatalf("token changed: %q %v", token, err)
+					tokenAfter, err := os.ReadFile(filepath.Join(dir, NodeTokenFilename))
+					if err != nil || !bytes.Equal(tokenAfter, tokenBefore) {
+						t.Fatalf("token changed: before=%q after=%q err=%v", tokenBefore, tokenAfter, err)
 					}
 					return
 				}
@@ -1016,4 +1021,91 @@ func TestRejoinDanglingConfigSymlinkRejectsBeforeRedeem(t *testing.T) {
 	if err != nil || info.Mode()&os.ModeSymlink == 0 {
 		t.Fatalf("symlink changed: %v %v", info, err)
 	}
+}
+
+// TestRejoinWindowsRejectsConfigWrittenDuringPublish locks the publication gap:
+// a node.json planted inside PublishWindowsTask must survive when fs is enabled.
+func TestRejoinWindowsRejectsConfigWrittenDuringPublish(t *testing.T) {
+	plantFile := func(path, root string) []byte {
+		t.Helper()
+		raw := []byte(`{"allow_fs":true,"fs_roots":["` + root + `"]}\n`)
+		if err := os.WriteFile(path, raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+	joinDuringPublish := func(t *testing.T, allowFS bool, plant func(path string)) (configPath string, err error, runs int, held bool) {
+		t.Helper()
+		hits := newHitCounter()
+		url, pin := newApprovedJoinServer(t, hits)
+		dir := t.TempDir()
+		configPath = filepath.Join(dir, NodeConfigFilename)
+		if err := WriteNodeConfig(dir, NodeConfigFile{Gateway: "https://old.invalid", GatewayPin: "old", Device: "old", AllowFS: true}, "old-token"); err != nil {
+			t.Fatal(err)
+		}
+		taskName := mustWindowsJoinTaskName(t, configPath)
+		runner := &windowsXMLRunner{tasks: map[string][]byte{taskName: windowsJoinOwnedTask(configPath)}}
+		lock := &joinLockFake{}
+		published := false
+		_, err = Join(JoinOptions{
+			Addrs: []string{url}, Pin: pin, PairingID: "p-gap", Secret: "secret", DeviceName: "device",
+			Offered: []string{"echo"}, DataDir: dir, Platform: "windows", AllowFS: allowFS,
+			PollInterval: time.Millisecond, PollDeadline: time.Second,
+			Runner: runner, LockAcquire: lock.acquire,
+			PublishWindowsTask: func(ServiceInstallOptions, *WindowsTaskOwnership) (*ServiceInstallResult, bool, error) {
+				published = true
+				plant(configPath)
+				return &ServiceInstallResult{DefinitionPath: filepath.Join(dir, "task.xml"), Status: ServiceInstalled}, true, nil
+			},
+		})
+		if !published || hits.count("/v1/pair/collect") != 1 {
+			t.Fatalf("publish=%v collect=%d", published, hits.count("/v1/pair/collect"))
+		}
+		return configPath, err, countSchtasksVerb(runner, "/Run"), lock.holding
+	}
+	t.Run("narrower-file", func(t *testing.T) {
+		root := t.TempDir()
+		var planted []byte
+		path, err, runs, held := joinDuringPublish(t, true, func(path string) {
+			planted = plantFile(path, root)
+		})
+		if err == nil || !strings.Contains(err.Error(), "rejoin-config-changed") || !strings.Contains(err.Error(), path) {
+			t.Fatalf("error=%v, want rejoin-config-changed with %s", err, path)
+		}
+		got, readErr := os.ReadFile(path)
+		if readErr != nil || !bytes.Equal(got, planted) {
+			t.Fatalf("planted config changed: got=%q err=%v", got, readErr)
+		}
+		if runs != 0 || held {
+			t.Fatalf("runs=%d lock held=%v, want task not started and lock released", runs, held)
+		}
+	})
+	t.Run("dangling-symlink", func(t *testing.T) {
+		path, err, runs, held := joinDuringPublish(t, true, func(path string) {
+			if err := os.Symlink(filepath.Join(filepath.Dir(path), "missing.json"), path); err != nil {
+				t.Fatal(err)
+			}
+		})
+		if err == nil || !strings.Contains(err.Error(), "rejoin-config-changed") || !strings.Contains(err.Error(), path) {
+			t.Fatalf("error=%v, want rejoin-config-changed with %s", err, path)
+		}
+		info, statErr := os.Lstat(path)
+		if statErr != nil || info.Mode()&os.ModeSymlink == 0 || runs != 0 || held {
+			t.Fatalf("symlink=%v err=%v runs=%d held=%v", info, statErr, runs, held)
+		}
+	})
+	t.Run("fs-disabled-overwrites", func(t *testing.T) {
+		root := t.TempDir()
+		var planted []byte
+		path, err, runs, held := joinDuringPublish(t, false, func(path string) {
+			planted = plantFile(path, root)
+		})
+		if err != nil || runs != 1 || held {
+			t.Fatalf("error=%v runs=%d held=%v, want overwrite and one start", err, runs, held)
+		}
+		got, readErr := os.ReadFile(path)
+		if readErr != nil || bytes.Equal(got, planted) || !bytes.Contains(got, []byte(`"device": "dev-svc"`)) {
+			t.Fatalf("config was not replaced: %s err=%v", got, readErr)
+		}
+	})
 }

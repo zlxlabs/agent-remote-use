@@ -226,14 +226,23 @@ func Join(opts JoinOptions) (*JoinResult, error) {
 		}
 		return result, nil
 	}
+	// 令牌落盘前先确认读得出：读失败不替换令牌。写入的 fs_roots 取自令牌落盘之后、
+	// 紧接配置写入的这一次，中间只有内存赋值。
+	if _, err := readJoinConfig(configPath, opts.AllowFS, recoverPath, opts.AllowFS && existing != nil); err != nil {
+		return nil, joinPairingConsumed(err)
+	}
+	next, err := writeNodeToken(opts.DataDir, cfg, token)
+	if err != nil {
+		return nil, err
+	}
 	current, err := readJoinConfig(configPath, opts.AllowFS, recoverPath, opts.AllowFS && existing != nil)
 	if err != nil {
 		return nil, joinPairingConsumed(err)
 	}
 	if current != nil {
-		cfg.FSRoots = current.FSRoots
+		next.FSRoots = current.FSRoots
 	}
-	if err := WriteNodeConfig(opts.DataDir, cfg, token); err != nil {
+	if err := writeNodeConfigFile(opts.DataDir, next); err != nil {
 		return nil, err
 	}
 	result = &JoinResult{Gateway: addr, GatewayPin: opts.Pin, Device: device, ConfigPath: configPath, TokenPath: cfg.TokenFile}
@@ -363,9 +372,9 @@ func joinWindowsGuard(opts JoinOptions, configPath, tokenFile string, pairingCon
 
 // joinWindowsCommit 在持字节 1 的 CLI 边界内完成 Windows 换代，顺序固定为：
 // J3 重查（含两处封存）→ StopAndLock（必要时首次 /End、限时取字节 0、锁内
-// 重查）→ 两处封存 → 删旧 token/config → 发布定义（/Create，仅锁内重查仍在
-// 册才 /F，不 /Run）→ 原任务在册时二次 /End → WriteNodeConfig → 释放字节 0
-// → 显式 /Run。
+// 重查）→ 两处封存 → 读取 fs_roots 并紧接着删旧 config → 删旧 token →
+// 发布定义（/Create，仅锁内重查仍在册才 /F，不 /Run）→ 原任务在册时二次 /End →
+// 启用 fs 时确认 node.json 仍不存在 → WriteNodeConfig → 释放字节 0 → 显式 /Run。
 //
 // 旧顺序（先写凭据再装定义）会让旧动作读到新 token（#303）；新顺序让定义先
 // 指向新动作、二次 /End 杀掉覆盖前拉起的旧实例、凭据最后落地，release 之后
@@ -400,6 +409,10 @@ func joinWindowsCommit(opts JoinOptions, configPath, existingTokenFile string, c
 	if err != nil {
 		return nil, finishConsumed(err)
 	}
+	// 读取的下一跳就是删除，中间不夹删令牌或其他 I/O。
+	if err := os.Remove(configPath); err != nil && !os.IsNotExist(err) {
+		return nil, finishConsumed(fmt.Errorf("remove old node config %s: %w", configPath, err))
+	}
 	if current != nil {
 		cfg.FSRoots = current.FSRoots
 	}
@@ -408,15 +421,22 @@ func joinWindowsCommit(opts JoinOptions, configPath, existingTokenFile string, c
 			return nil, finishConsumed(fmt.Errorf("remove old node token %s: %w", existingTokenFile, err))
 		}
 	}
-	if err := os.Remove(configPath); err != nil && !os.IsNotExist(err) {
-		return nil, finishConsumed(fmt.Errorf("remove old node config %s: %w", configPath, err))
-	}
 	var published *ServiceInstallResult
 	if !opts.NoService {
 		var err error
 		published, err = joinWindowsPublish(opts, configPath, owns, finishConsumed)
 		if err != nil {
 			return nil, err
+		}
+	}
+	// 删除后的正确状态是 node.json 不存在。换代期间又出现（含悬空软链）且启用
+	// fs 时不覆盖、不启动。未启用 fs 仍由下面的 WriteNodeConfig 覆盖。
+	if opts.AllowFS {
+		if _, statErr := os.Lstat(configPath); statErr == nil || !os.IsNotExist(statErr) {
+			if statErr == nil {
+				statErr = fmt.Errorf("rejoin-config-changed: %s", configPath)
+			}
+			return nil, finishConsumed(statErr)
 		}
 	}
 	// 二次 /End 之后才写新凭据：发布到写配置之间被分钟触发器拉起的实例读到
