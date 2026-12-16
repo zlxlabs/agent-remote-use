@@ -4,7 +4,6 @@ package node
 
 import (
 	"context"
-	"errors"
 	"runtime"
 	"time"
 
@@ -18,15 +17,10 @@ func (n *Node) maybeStartPermissionGuide(ctx context.Context) {
 	if !shouldRunPermissionGuide(runtime.GOOS, n.cfg.DesktopBin, n.cfg.DataDir, currentSessionState) {
 		return
 	}
-	n.permissionGuideProgress.observationMu.Lock()
-	n.permissionGuideProgress.observing = true
-	n.permissionGuideProgress.observationErr = errors.New("permission observation not yet completed")
-	n.permissionGuideProgress.observationMu.Unlock()
+	n.permissionGuideProgress.begin()
 	bin, err := desktop.New(desktop.Config{Bin: n.cfg.DesktopBin}).ResolveBin()
 	if err != nil {
-		n.permissionGuideProgress.observationMu.Lock()
-		n.permissionGuideProgress.observationErr = err
-		n.permissionGuideProgress.observationMu.Unlock()
+		n.permissionGuideProgress.stop(err)
 		proto.Log("-", "-", n.cfg.Device, "permission-guide-bin-unavailable "+err.Error())
 		return
 	}

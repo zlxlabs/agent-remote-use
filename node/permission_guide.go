@@ -61,6 +61,37 @@ type permissionGuideProgress struct {
 	observing      bool
 	observationErr error
 	items          map[string]string
+	stopped        bool
+}
+
+func (p *permissionGuideProgress) begin() {
+	p.observationMu.Lock()
+	defer p.observationMu.Unlock()
+	p.observing = true
+	p.observationErr = errors.New("permission observation not yet completed")
+}
+
+func (p *permissionGuideProgress) record(items map[string]string, err error) {
+	if p == nil {
+		return
+	}
+	p.observationMu.Lock()
+	defer p.observationMu.Unlock()
+	if p.observing && !p.stopped {
+		p.items, p.observationErr = items, err
+	}
+}
+
+func (p *permissionGuideProgress) stop(err error) {
+	if p == nil {
+		return
+	}
+	p.observationMu.Lock()
+	defer p.observationMu.Unlock()
+	if p.observing && !p.stopped {
+		p.stopped = true
+		p.observationErr = err
+	}
 }
 
 // openSettingsBin 与 permissionSettingsURL 是 open 引导的固定形状（#237）：
@@ -131,10 +162,8 @@ type permissionGuideDeps struct {
 func runPermissionGuide(ctx context.Context, d permissionGuideDeps) {
 	target, err := d.executable()
 	if err != nil {
-		if d.progress != nil {
-			d.progress.observationMu.Lock()
-			d.progress.observationErr = fmt.Errorf("permission-guide-executable-unresolved: %w", err)
-			d.progress.observationMu.Unlock()
+		if ctx.Err() == nil {
+			d.progress.stop(fmt.Errorf("permission-guide-executable-unresolved: %w", err))
 		}
 		d.log(fmt.Sprintf("permission-guide-executable-unresolved err=%v; permission guide stopped", err))
 		return
@@ -143,13 +172,10 @@ func runPermissionGuide(ctx context.Context, d permissionGuideDeps) {
 	for ctx.Err() == nil {
 		lockGuideState(d.stateMu)
 		previous, err := refreshPermissionState(d, path, target)
-		if d.progress != nil {
-			d.progress.observationMu.Lock()
-			if d.progress.observing {
-				d.progress.observationErr = err
-				d.progress.items = previous.Items
-			}
-			d.progress.observationMu.Unlock()
+		if err != nil && !errors.Is(err, errPermissionObservation) && !errors.Is(err, errPermissionWrite) && ctx.Err() == nil {
+			d.progress.stop(err)
+		} else {
+			d.progress.record(previous.Items, err)
 		}
 		if err == nil {
 			advancePermissionGuide(d, previous)
@@ -186,14 +212,7 @@ func runPermissionRequest(ctx context.Context, d permissionGuideDeps) {
 	lockGuideState(d.stateMu)
 	defer unlockGuideState(d.stateMu)
 	previous, err := refreshPermissionState(d, path, target)
-	if d.progress != nil {
-		d.progress.observationMu.Lock()
-		if d.progress.observing {
-			d.progress.observationErr = err
-			d.progress.items = previous.Items
-		}
-		d.progress.observationMu.Unlock()
-	}
+	d.progress.record(previous.Items, err)
 	if err != nil {
 		d.log("permission-state-refresh-failed " + err.Error())
 		return

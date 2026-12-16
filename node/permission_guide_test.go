@@ -744,8 +744,7 @@ func TestWaitDesktopPermissionsSkips(t *testing.T) {
 func TestPermissionGuideContinuesAfterStateWriteFailure(t *testing.T) {
 	dir := t.TempDir()
 	n := newDesktopProbeNode(t, dir)
-	n.permissionGuideProgress.observing = true
-	n.permissionGuideProgress.observationErr = errors.New("not yet observed")
+	n.permissionGuideProgress.begin()
 	if n.statusMessage().Status == proto.DeviceOnline {
 		t.Fatal("unobserved desktop is online")
 	}

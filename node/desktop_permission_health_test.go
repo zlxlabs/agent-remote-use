@@ -264,3 +264,51 @@ func TestTransient25211DebounceAcrossStatusTicks(t *testing.T) {
 		t.Fatalf("held transient log after reset = %q", logBuf.String())
 	}
 }
+
+func TestStoppedPermissionObserverCannotBeClearedByRequest(t *testing.T) {
+	dir := t.TempDir()
+	n := newDesktopProbeNode(t, dir)
+	n.permissionGuideProgress.begin()
+	path := filepath.Join(dir, permissionStateFilename)
+	if err := os.WriteFile(path, []byte("{broken"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	d := permissionGuideDeps{dataDir: dir, stateMu: &n.permissionGuideMu, progress: &n.permissionGuideProgress,
+		executable: func() (string, error) { return "/aru", nil }, fingerprint: func(string) (string, error) { return "fingerprint", nil },
+		now: time.Now, log: func(string) {}, sleep: func(time.Duration) { t.Fatal("corrupt file must stop") },
+		run: func([]string) ([]byte, int, error) {
+			calls++
+			return permissionRecording(t, "permissions_granted.out"), 0, nil
+		},
+	}
+	runPermissionGuide(context.Background(), d)
+	before := n.statusMessage()
+	if before.Status != proto.DevicePermissionMissing || !strings.Contains(before.Reason, "delete this file and restart") {
+		t.Fatalf("stopped status = %+v", before)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	runPermissionRequest(context.Background(), d)
+	after := n.statusMessage()
+	if calls != 1 || after.Status != proto.DevicePermissionMissing || after.Reason != before.Reason {
+		t.Fatalf("calls=%d before=%+v after=%+v", calls, before, after)
+	}
+
+	// Cancellation is not a permanent stop, even when resolution fails as it fires.
+	n2 := newDesktopProbeNode(t, t.TempDir())
+	n2.permissionGuideProgress.begin()
+	ctx, cancel := context.WithCancel(context.Background())
+	d2 := d
+	d2.dataDir = n2.cfg.DataDir
+	d2.stateMu = &n2.permissionGuideMu
+	d2.progress = &n2.permissionGuideProgress
+	d2.executable = func() (string, error) { cancel(); return "", context.Canceled }
+	runPermissionGuide(ctx, d2)
+	d2.executable = func() (string, error) { return "/aru", nil }
+	runPermissionRequest(context.Background(), d2)
+	if msg := n2.statusMessage(); msg.Status != proto.DeviceOnline {
+		t.Fatalf("cancellation must not permanently stop observation: %+v", msg)
+	}
+}
