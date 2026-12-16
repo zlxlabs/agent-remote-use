@@ -268,7 +268,7 @@ func refreshPermissionState(d permissionGuideDeps, path, target string) (permiss
 	var states map[string]string
 	var checkErr error
 	if runErr != nil || rc != 0 {
-		checkErr = fmt.Errorf("permissions command failed with rc=%d", rc)
+		checkErr = fmt.Errorf("permissions command failed with rc=%d: %v", rc, runErr)
 	} else {
 		states = parsePermissionStates(out)
 		if states == nil {

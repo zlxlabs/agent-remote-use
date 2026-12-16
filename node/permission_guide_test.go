@@ -280,6 +280,12 @@ func TestRunPermissionGuideCheckFailureContinues(t *testing.T) {
 			if state.Ready || state.Error == "" {
 				t.Fatalf("failed check state = %+v, want error and ready=false", state)
 			}
+			if tc.err != nil {
+				msg := newDesktopProbeNode(t, dir).statusMessage()
+				if !strings.Contains(msg.Reason, tc.err.Error()) {
+					t.Fatalf("device reason = %q, want execution error %q", msg.Reason, tc.err)
+				}
+			}
 			written, err := os.ReadFile(filepath.Join(dir, permissionStateFilename))
 			if err != nil || !strings.Contains(string(written), `"error":`) || strings.Contains(string(written), `"ready":true`) {
 				t.Fatalf("failed state bytes = %s err=%v, want error and ready=false", written, err)
