@@ -139,6 +139,15 @@ func TestEvidenceHistoryAfterDeviceRemoval(t *testing.T) {
 		t.Fatal(err)
 	}
 	l2 := h.insertLeaseForToken(t, revoked, "mac1", "echo")
+	seedUploadCall(t, h, l2.ID, "echo", "revoked_call", "revoked_dispatch")
+	revokedRaw := h.doNodeUpload(t, node, "/v1/node/results?dispatch_id=revoked_dispatch", []byte(`{"result":"retained"}`))
+	var revokedFile proto.FilePutResponse
+	if err := json.Unmarshal(revokedRaw, &revokedFile); err != nil {
+		t.Fatal(err)
+	}
+	if _, updated, err := h.g.persistCallResult("mac1", proto.WSMessage{DispatchID: "revoked_dispatch", Status: proto.CallSucceeded}); err != nil || !updated {
+		t.Fatalf("persist revoked call %t %v", updated, err)
+	}
 	if _, err := h.g.db.Exec(`UPDATE lease_resources SET released_at = ? WHERE lease_id = ?`, now, l2.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -183,6 +192,17 @@ func TestEvidenceHistoryAfterDeviceRemoval(t *testing.T) {
 	}
 	h.do(t, other, http.MethodGet, "/v1/leases/"+l.ID+"/evidence", nil, http.StatusUnauthorized)
 	h.do(t, revoked, http.MethodGet, "/v1/leases/"+l2.ID+"/evidence", nil, http.StatusUnauthorized)
+	h.do(t, revoked, http.MethodGet, "/v1/files/"+revokedFile.FileID+"?lease="+l2.ID+".handle-secret", nil, http.StatusUnauthorized)
+	if _, err := h.g.db.Exec(`UPDATE files SET content_deleted = 1 WHERE id = ?`, revokedFile.FileID); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(h.dir, "files", revokedFile.FileID)); err != nil {
+		t.Fatal(err)
+	}
+	_, missingResult := h.doRaw(t, h.admin, http.MethodGet, "/v1/leases/"+l2.ID+"/evidence", nil, http.StatusBadRequest)
+	if !bytes.Contains(missingResult, []byte(proto.EVIDENCE_INCOMPLETE)) {
+		t.Fatalf("missing result: %s", missingResult)
+	}
 	h.addDevice(t, "mac1")
 	newcomer := h.createAgent(t, "mac1:echo")
 	h.do(t, newcomer, http.MethodGet, "/v1/leases/"+l.ID+"/evidence", nil, http.StatusUnauthorized)
