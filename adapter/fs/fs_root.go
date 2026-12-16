@@ -24,6 +24,9 @@ var fsPushPinnedGate func()
 // fsPushPublishedGate 在目标名发布（link/rename）成功之后、清理临时名之前运行。
 var fsPushPublishedGate func()
 
+// fsPushModeGate permits testing failures immediately before staging chmod.
+var fsPushModeGate func(*os.File)
+
 type boundPath struct {
 	root      *os.Root
 	rel       string
@@ -277,7 +280,13 @@ func (b *boundPath) readDir() ([]os.DirEntry, error) {
 	if err := errors.Join(readErr, closeErr); err != nil {
 		return nil, err
 	}
-	return entries, nil
+	visible := entries[:0]
+	for _, entry := range entries {
+		if !isPushTempName(entry.Name()) {
+			visible = append(visible, entry)
+		}
+	}
+	return visible, nil
 }
 
 func (b *boundPath) rename(oldName, newName string) error {
@@ -298,6 +307,20 @@ func (b *boundPath) remove(name string) error {
 		err = b.root.Remove(name)
 	}
 	return mapRootEscape(err)
+}
+
+func (b *boundPath) mkdir(name string, perm os.FileMode) error {
+	if b.root == nil {
+		return os.Mkdir(name, perm)
+	}
+	return mapRootEscape(b.root.Mkdir(name, perm))
+}
+
+func (b *boundPath) chmod(name string, perm os.FileMode) error {
+	if b.root == nil {
+		return os.Chmod(name, perm)
+	}
+	return mapRootEscape(b.root.Chmod(name, perm))
 }
 
 func (b *boundPath) tempIOName() (string, error) {

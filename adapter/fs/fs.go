@@ -12,6 +12,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -646,18 +647,52 @@ func rejectPushSymlink(target *boundPath) error {
 
 // Both push modes stage, sync, and verify before claiming the publication slot.
 func stagePush(ctx context.Context, source *os.File, sourceInfo os.FileInfo, target *boundPath, replace bool, in *fsdecl.Internal, claimCommit func() error) (result fsdecl.PushResult, retErr error) {
-	tmpName, err := target.tempIOName()
+	tmpDir, err := target.tempIOName()
 	if err != nil {
 		return fsdecl.PushResult{}, err
 	}
+	if err := target.mkdir(tmpDir, 0o700); err != nil {
+		return fsdecl.PushResult{}, err
+	}
+	published := false
+	defer func() {
+		if err := target.remove(tmpDir); err != nil && !errors.Is(err, os.ErrNotExist) {
+			if published {
+				proto.Log(in.DispatchID, in.LeaseID, "", "fs push published but temporary name cleanup failed: "+err.Error())
+			} else {
+				retErr = errors.Join(retErr, err)
+			}
+		}
+	}()
+	if err := target.chmod(tmpDir, 0o700); err != nil {
+		return fsdecl.PushResult{}, err
+	}
+	dir, err := target.openFile(tmpDir, os.O_RDONLY, 0)
+	if err != nil {
+		return fsdecl.PushResult{}, err
+	}
+	dirInfo, statErr := dir.Stat()
+	closeErr := dir.Close()
+	if err := errors.Join(statErr, closeErr); err != nil {
+		return fsdecl.PushResult{}, err
+	}
+	if runtime.GOOS != "windows" && dirInfo.Mode().Perm() != 0o700 {
+		return fsdecl.PushResult{}, fmt.Errorf("fs push staging directory permissions are %04o, want 0700", dirInfo.Mode().Perm())
+	}
+	tmpName := filepath.Join(tmpDir, "payload")
 	tmp, err := target.openFile(tmpName, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return fsdecl.PushResult{}, err
 	}
-	tmpClosed, renamed, published := false, false, false
+	tmpClosed, renamed := false, false
 	defer func() {
 		if renamed {
 			return
+		}
+		if !published && runtime.GOOS == "windows" {
+			if err := target.chmod(tmpName, 0o600); err != nil && !errors.Is(err, os.ErrNotExist) {
+				retErr = errors.Join(retErr, err)
+			}
 		}
 		if err := target.remove(tmpName); err != nil && !errors.Is(err, os.ErrNotExist) {
 			if !published {
@@ -704,13 +739,30 @@ func stagePush(ctx context.Context, source *os.File, sourceInfo os.FileInfo, tar
 	if verified != written || !equalHash(copyHash.Sum(nil), verifyHash.Sum(nil)) {
 		return fsdecl.PushResult{}, proto.NewError(proto.FILE_HASH_MISMATCH, "push temporary file verification failed")
 	}
-	closeErr := tmp.Close()
+	if err := claimCommit(); err != nil {
+		return fsdecl.PushResult{}, err
+	}
+	if replace {
+		current, err := target.lstat()
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fsdecl.PushResult{}, err
+		}
+		if err == nil {
+			if !current.Mode().IsRegular() {
+				return fsdecl.PushResult{}, proto.NewError(proto.CONFLICT, "push target changed before replacement")
+			}
+			if fsPushModeGate != nil {
+				fsPushModeGate(tmp)
+			}
+			if err := tmp.Chmod(current.Mode().Perm()); err != nil {
+				return fsdecl.PushResult{}, fmt.Errorf("push-mode-preserve-failed: %w", err)
+			}
+		}
+	}
+	closeErr = tmp.Close()
 	tmpClosed = true
 	if closeErr != nil {
 		return fsdecl.PushResult{}, closeErr
-	}
-	if err := claimCommit(); err != nil {
-		return fsdecl.PushResult{}, err
 	}
 	if replace {
 		if err := target.rename(tmpName, target.ioName()); err != nil {
