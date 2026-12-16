@@ -341,6 +341,14 @@ func TestInflightReclaimHealRespectsRemainingLeaseResources(t *testing.T) {
 					}
 				}
 				h.up.releaseHold()
+				if !tc.partial {
+					// Wait 收割真实子进程期间虚拟时钟不会前进；之后让虚拟时钟
+					// 跨过 10ms 进程组轮询间隔，而不是等待真实时间。
+					if err := cmd.Wait(); err == nil || cmd.ProcessState.ExitCode() != -1 || ctx.Err() != nil {
+						t.Errorf("expected reclaim to kill the ended lease's process, got %v (context: %v)", err, ctx.Err())
+					}
+					time.Sleep(20 * time.Millisecond)
+				}
 				synctest.Wait()
 				if len(replies) != 2 {
 					t.Fatalf("after call returns got %d frames, want exactly one additional reclaim_healed", len(replies))
@@ -371,9 +379,6 @@ func TestInflightReclaimHealRespectsRemainingLeaseResources(t *testing.T) {
 			}
 			if _, err := os.Stat(leaseDir); !os.IsNotExist(err) {
 				t.Fatalf("ended lease directory still present or inaccessible: %v", err)
-			}
-			if err := cmd.Wait(); err == nil || cmd.ProcessState.ExitCode() != -1 || ctx.Err() != nil {
-				t.Errorf("expected reclaim to kill the ended lease's process, got %v (context: %v)", err, ctx.Err())
 			}
 		})
 	}
