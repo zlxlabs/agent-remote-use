@@ -245,6 +245,30 @@ func TestInstallUpSystemdRestartsExistingService(t *testing.T) {
 	}
 }
 
+func TestInstallUpSystemdWritesRecoveryPolicy(t *testing.T) {
+	home := t.TempDir()
+	dataDir := filepath.Join(t.TempDir(), "gateway")
+	args := gatewayServiceArgs(`/opt/aru "test"%/aru`, []string{"127.0.0.1:8443", "[::1]:8443"}, dataDir)
+	if err := installUpSystemdUser(home, dataDir, args, &upInstallTestRunner{}); err != nil {
+		t.Fatal(err)
+	}
+	unit, err := os.ReadFile(filepath.Join(home, ".config", "systemd", "user", gatewayServiceName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(unit)
+	for _, want := range []string{
+		"[Unit]\nDescription=aru gateway\nStartLimitIntervalSec=0\n",
+		"\nRestart=on-failure\n",
+		"\nRestartSec=5\n",
+		`ExecStart="/opt/aru \"test\"%%/aru" "gateway" "run" "--tls" "--listen" "127.0.0.1:8443" "--listen" "[::1]:8443" "--data-dir" "` + dataDir + `"`,
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("installed unit missing %q:\n%s", want, text)
+		}
+	}
+}
+
 func TestGatewaySystemdUserUnitEscapesSpecifierAndRejectsWhitespaceLogPath(t *testing.T) {
 	args := []string{"/usr/bin/aru", "gateway", "run", "--tls"}
 	logPath := "/tmp/aru%logs/gateway.log"
