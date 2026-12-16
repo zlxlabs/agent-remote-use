@@ -110,7 +110,9 @@ func (g *Gateway) clearCompletedReclaim(leaseID string) error {
 // quarantined（设备级 resource_states）、伴随资源的 reclaim_failed_at 非空
 // （租约级，0409）、占用已解除（released_at 非空）。
 func clearCompletedReclaimOn(db sqlExecer, leaseID string) error {
-	_, err := db.Exec(`UPDATE leases SET reclaim_pending_at = NULL, reclaim_reason = ''
+	_, err := db.Exec(`UPDATE leases SET end_reason = CASE
+			WHEN end_reason IN ('', 'unknown') AND reclaim_reason != '' THEN reclaim_reason
+			ELSE end_reason END, reclaim_pending_at = NULL, reclaim_reason = ''
 		WHERE id = ? AND reclaim_pending_at IS NOT NULL AND NOT EXISTS (
 			SELECT 1 FROM lease_resources r LEFT JOIN resource_states s
 			ON s.device = r.device AND s.resource = r.resource AND s.lease_id = r.lease_id AND s.state = ?
