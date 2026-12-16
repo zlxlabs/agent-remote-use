@@ -56,9 +56,10 @@ func TestQueuedDisabledDeviceWaitsUntilEnabled(t *testing.T) {
 	}
 
 	t.Run("timeout", func(t *testing.T) {
+		timeoutWaiter := h.createAgent(t, "mac1:echo")
 		done := make(chan []byte, 1)
 		go func() {
-			done <- postAcquire(t, h.url, owner, map[string]any{"device": "mac1", "resource": "echo", "wait_seconds": 2})
+			done <- postAcquire(t, h.url, timeoutWaiter, map[string]any{"device": "mac1", "resource": "echo", "wait_seconds": 2})
 		}()
 		waitForQueueLen(t, h, "mac1", 1)
 		h.do(t, h.admin, "POST", "/v1/admin/devices/disable", map[string]string{"name": "mac1"}, http.StatusOK)
