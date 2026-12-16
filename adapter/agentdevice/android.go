@@ -2,6 +2,7 @@ package agentdevice
 
 import (
 	"encoding/json"
+	"regexp"
 	"strings"
 
 	"github.com/zlxlabs/agent-remote-use/adapter/agentdevice/decl"
@@ -16,6 +17,11 @@ const androidOpenTimeout = "180000"
 // 原文字面量（emu/phone 15、pinned 09）。适配器见此形状返回失败，不把
 // 可能过期的文本当成功交给 Agent。
 const getExpiredWarning = "The UI may have changed since these refs were issued, so they no longer represent current device state. Take a new snapshot before relying on or interacting with them."
+
+var androidPackageRe = regexp.MustCompile(decl.AndroidPackagePattern)
+
+// agentdevice-ref-expired: 0.21.37 pinned get warning, with variable ref and generations.
+var pinnedGetExpiredWarning = regexp.MustCompile(`^Ref @e[0-9]+ was minted from snapshot s[0-9]+ but the session's ref frame is now s[0-9]+ — re-run snapshot -i\.$`)
 
 // fillNonEditableWarning 是真机 fill 落到非输入框时 data.warning 的判别
 // 片段（phone 09b：resolved to "android.widget.TextView", attempting fill anyway.）。
@@ -55,7 +61,11 @@ func validateAllowedApps(t Target) error {
 		if app == "*" {
 			return proto.NewError(proto.BAD_REQUEST, ConfigFile+` allowed_apps "*" must be the only entry`)
 		}
-		if !bundleIDRe.MatchString(app) {
+		pattern := bundleIDRe
+		if t.Platform == platformAndroid {
+			pattern = androidPackageRe
+		}
+		if !pattern.MatchString(app) {
 			return proto.NewError(proto.BAD_REQUEST, ConfigFile+" allowed_apps entry must be a reverse-DNS package name like com.android.settings")
 		}
 	}
@@ -69,14 +79,33 @@ func (a *Adapter) actionTable() map[string]actionSpec {
 	if a.resource == decl.ResourceAndroidPhone {
 		return androidPhoneActions
 	}
+	if a.resource == decl.ResourceAndroidEmu {
+		return androidEmuActions
+	}
 	return actions
 }
+
+func checkAndroidPackage(v string) error {
+	if !androidPackageRe.MatchString(v) {
+		return proto.NewError(proto.BAD_REQUEST, "parameter bundle_id must be an Android package name like com.android.settings")
+	}
+	return nil
+}
+
+var androidEmuActions = func() map[string]actionSpec {
+	out := make(map[string]actionSpec, len(actions))
+	for k, v := range actions {
+		out[k] = v
+	}
+	out["open"] = actionSpec{params: map[string]paramSpec{"bundle_id": strSpec(checkAndroidPackage)}, required: []string{"bundle_id"}}
+	return out
+}()
 
 // androidPhoneActions 在 iOS/emu 白名单上把 fill 改成 ref 与 selector 二选一
 // （真机成功录制 09 是 selector；09b 的 ref 形状用于 warning→失败）。
 var androidPhoneActions = func() map[string]actionSpec {
-	out := make(map[string]actionSpec, len(actions)+1)
-	for k, v := range actions {
+	out := make(map[string]actionSpec, len(androidEmuActions)+1)
+	for k, v := range androidEmuActions {
 		out[k] = v
 	}
 	out["fill"] = actionSpec{
@@ -196,7 +225,7 @@ func rejectStaleSuccess(tool string, out []byte) error {
 	if w == "" {
 		return nil
 	}
-	if tool == "get" && strings.Contains(w, getExpiredWarning) {
+	if tool == "get" && (strings.Contains(w, getExpiredWarning) || pinnedGetExpiredWarning.MatchString(w)) {
 		return proto.NewError(proto.BAD_REQUEST, "ref 已过期需重新 snapshot")
 	}
 	if tool == "fill" && strings.Contains(w, fillNonEditableWarning) {
