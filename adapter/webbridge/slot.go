@@ -35,6 +35,9 @@ func (s *Slot) Start() error  { return s.daemon.Start() }
 func (s *Slot) Close() error  { return s.daemon.Close() }
 func (s *Slot) Health() error { return s.daemon.Health() }
 
+// ReadinessGroup identifies slots that share one continuous health probe.
+func (s *Slot) ReadinessGroup() any { return s.daemon }
+
 func (s *Slot) Invoke(tool string, params []byte) ([]byte, error) {
 	return s.daemon.Invoke(tool, params)
 }

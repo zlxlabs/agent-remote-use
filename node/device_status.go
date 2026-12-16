@@ -239,21 +239,24 @@ func (n *Node) hasReadinessSource() bool {
 	return false
 }
 
-// collectReadiness 只探已标记未就绪的资源（本代回收判定或 hello_ok 提示）。
+// collectReadiness 对持续监测的资源每帧探活，其余只探标记未就绪的资源。
 // desktop:agent-desktop 由设备级 Probe
 // 管辖：只有设备状态为 online（Evaluate 的 DesktopHealth 已通过）时才报
 // 一次 ready 解除 tool_unavailable；锁屏、缺权限、设备级 tool_unavailable
 // 一律不发条目——桌面永远不经由就绪通道上报 not ready。
-// 探活成功就发 ready，recordReadinessFrame 随后停止继续探。
-func (n *Node) collectReadiness(seq int64, deviceStatus StatusSnap) []proto.ResourceReadiness {
+// 非持续监测资源探活成功后，recordReadinessFrame 停止继续探。
+func (n *Node) collectReadiness(seq int64, deviceStatus StatusSnap, hello bool) []proto.ResourceReadiness {
 	names := n.invokerNames()
 	out := make([]proto.ResourceReadiness, 0, len(names))
+	probes := make(map[any]error)
 	for _, resource := range names {
 		if reason, failed := n.adapterStartFailure(resource); failed {
 			out = append(out, proto.ResourceReadiness{Resource: resource, Ready: false, Reason: reason, Seq: seq})
 			continue
 		}
-		if !n.shouldProbeReadiness(resource) {
+		inv, _ := n.invoker(resource)
+		continuous, monitored := inv.(interface{ ReadinessGroup() any })
+		if !monitored && (hello || !n.shouldProbeReadiness(resource)) {
 			continue
 		}
 		health := n.readinessHealth(resource)
@@ -266,12 +269,24 @@ func (n *Node) collectReadiness(seq int64, deviceStatus StatusSnap) []proto.Reso
 			}
 			continue
 		}
-		if deviceStatus.Status == proto.DeviceLocked || deviceStatus.Status == proto.DevicePermissionMissing {
+		if !monitored && (deviceStatus.Status == proto.DeviceLocked || deviceStatus.Status == proto.DevicePermissionMissing) {
 			// 设备级故障不是资源级未就绪证据；保留探活标记，待设备恢复后再探。
 			continue
 		}
 		item := proto.ResourceReadiness{Resource: resource, Ready: true, Seq: seq}
-		if healthErr := health(); healthErr != nil {
+		var healthErr error
+		if monitored {
+			group := continuous.ReadinessGroup()
+			var seen bool
+			healthErr, seen = probes[group]
+			if !seen {
+				healthErr = health()
+				probes[group] = healthErr
+			}
+		} else {
+			healthErr = health()
+		}
+		if healthErr != nil {
 			item.Ready = false
 			if pe, ok := healthErr.(*proto.Error); ok && pe.Message != "" {
 				item.Reason = pe.Message
@@ -294,7 +309,7 @@ func (n *Node) statusMessage() proto.WSMessage {
 		Reason:            r.Reason,
 		DesktopOnly:       r.DesktopOnly,
 		BootID:            n.bootID,
-		ResourceReadiness: n.collectReadiness(seq, r),
+		ResourceReadiness: n.collectReadiness(seq, r, false),
 	}
 }
 
