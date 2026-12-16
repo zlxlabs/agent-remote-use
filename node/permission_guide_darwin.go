@@ -50,6 +50,7 @@ func (n *Node) permissionGuideBin() (string, bool) {
 func (n *Node) permissionGuideDeps(ctx context.Context, bin string) permissionGuideDeps {
 	return permissionGuideDeps{
 		dataDir:     n.cfg.DataDir,
+		startedAt:   n.startedAt,
 		run:         func(argv []string) ([]byte, int, error) { return execPermissionCmd(ctx, bin, argv) },
 		open:        func(argv []string) (int, error) { return execOpenCmd(ctx, argv) },
 		executable:  resolveNodeExecutable,

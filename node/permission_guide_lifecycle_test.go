@@ -184,7 +184,7 @@ func TestPermissionGuideAdvancesOnlyAfterObservedGrant(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantFinal := `{"items":{"accessibility":"denied","automation":"unknown","screen_recording":"granted"},"checked_at":"2026-11-16T12:00:04Z","requested":true,"guided":true,"grant_target":"/opt/aru/bin/aru","requested_for":[{"grant_target":"/opt/aru/bin/aru","fingerprint":"size=10;mtime=20"}],"ready":false}`
+	wantFinal := `{"items":{"accessibility":"denied","automation":"unknown","screen_recording":"granted"},"started_at":"0001-01-01T00:00:00Z","checked_at":"2026-11-16T12:00:04Z","requested":true,"guided":true,"grant_target":"/opt/aru/bin/aru","requested_for":[{"grant_target":"/opt/aru/bin/aru","fingerprint":"size=10;mtime=20"}],"ready":false}`
 	if string(final) != wantFinal {
 		t.Fatalf("final permissions.json bytes = %s, want %s", final, wantFinal)
 	}
@@ -299,7 +299,7 @@ func TestPermissionRequestWaitsForSuccessfulHandshake(t *testing.T) {
 }
 
 func TestWaitDesktopPermissionsErrorFailsImmediately(t *testing.T) {
-	raw := []byte(`{"items":{"accessibility":"denied","screen_recording":"denied"},"ready":false,"error":"permissions exited with rc=7: exit status 7"}`)
+	raw := []byte(`{"started_at":"2026-11-16T12:00:00Z","items":{"accessibility":"denied","screen_recording":"denied"},"ready":false,"error":"permissions exited with rc=7: exit status 7"}`)
 	reads := 0
 	var out strings.Builder
 	waitDesktopPermissions(permissionWaitDeps{

@@ -9,12 +9,39 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/coder/websocket"
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
+
+func TestConcurrentLeaseResetAndUpdate(t *testing.T) {
+	n, err := New(Config{GatewayURL: "http://localhost", Token: "test", Device: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		<-start
+		for i := 0; i < 1000; i++ {
+			n.resetLeases()
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		<-start
+		for i := 0; i < 1000; i++ {
+			n.applyLease(proto.WSMessage{Op: "grant", Lease: &proto.LeaseWire{ID: "lease", Seq: int64(i + 1)}})
+		}
+	}()
+	close(start)
+	wg.Wait()
+}
 
 type stallInv struct {
 	enter, rel chan struct{}

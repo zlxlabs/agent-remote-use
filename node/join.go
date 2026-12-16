@@ -319,6 +319,7 @@ func Join(opts JoinOptions) (*JoinResult, error) {
 	if install == nil {
 		install = InstallNodeService
 	}
+	installStartedAt := time.Now()
 	res, installErr := install(ServiceInstallOptions{ArUPath: exe, ConfigPath: configPath, DataDir: opts.DataDir, SystemDir: opts.SystemDir, Restart: true})
 	if installErr != nil {
 		return result, fmt.Errorf("node config written to %s, but installing the service failed: %w (run manually: aru node run --config %s)", configPath, installErr, configPath)
@@ -333,13 +334,14 @@ func Join(opts JoinOptions) (*JoinResult, error) {
 	// 引导在节点，join 只展示）。--no-service 下没有自动启动的节点在写
 	// 该文件，不等待。
 	waitDesktopPermissions(permissionWaitDeps{
-		out:      opts.Out,
-		dataDir:  opts.DataDir,
-		goos:     runtime.GOOS,
-		desktop:  slices.Contains(opts.Offered, lease.ResourceDesktop),
-		nosvc:    opts.NoService,
-		wait:     opts.WaitPermissions,
-		interval: interval,
+		out:       opts.Out,
+		dataDir:   opts.DataDir,
+		goos:      runtime.GOOS,
+		desktop:   slices.Contains(opts.Offered, lease.ResourceDesktop),
+		nosvc:     opts.NoService,
+		wait:      opts.WaitPermissions,
+		interval:  interval,
+		startedAt: installStartedAt,
 	})
 	return result, nil
 }
@@ -549,16 +551,17 @@ func joinWindowsPublish(opts JoinOptions, configPath string, owns *WindowsTaskOw
 // permissionWaitDeps 是授权进度等待的全部外部依赖；now/sleep/read 可注入，
 // 测试不靠真实时长。
 type permissionWaitDeps struct {
-	out      io.Writer
-	dataDir  string
-	goos     string
-	desktop  bool
-	nosvc    bool
-	wait     *time.Duration
-	interval time.Duration
-	now      func() time.Time
-	sleep    func(time.Duration)
-	read     func(path string) ([]byte, error)
+	out       io.Writer
+	dataDir   string
+	goos      string
+	desktop   bool
+	nosvc     bool
+	wait      *time.Duration
+	interval  time.Duration
+	startedAt time.Time
+	now       func() time.Time
+	sleep     func(time.Duration)
+	read      func(path string) ([]byte, error)
 }
 
 // waitDesktopPermissions 读取 <data-dir>/permissions.json 逐项显示授权进度：
@@ -605,20 +608,22 @@ func waitDesktopPermissions(d permissionWaitDeps) {
 				joinPrintf(d.out, "解析 %s 失败：%v；不再等待，可稍后运行 aru node doctor 查看授权状态。\n", path, err)
 				return
 			}
-			if f.Error != "" {
-				joinPrintf(d.out, "桌面授权检测失败：%s；不再等待，可稍后运行 aru node doctor 查看授权状态。\n", f.Error)
-				if !f.Ready {
-					joinPrintf(d.out, "%s。\n", PermissionDeniedHint)
+			if !f.StartedAt.IsZero() && !f.StartedAt.Before(d.startedAt) {
+				if f.Error != "" {
+					joinPrintf(d.out, "桌面授权检测失败：%s；不再等待，可稍后运行 aru node doctor 查看授权状态。\n", f.Error)
+					if !f.Ready {
+						joinPrintf(d.out, "%s。\n", PermissionDeniedHint)
+					}
+					return
 				}
-				return
-			}
-			if render := renderPermissionProgress(f); render != printed {
-				fmt.Fprint(d.out, render)
-				printed = render
-			}
-			if f.Ready {
-				joinPrintf(d.out, "桌面授权已全部就绪。\n")
-				return
+				if render := renderPermissionProgress(f); render != printed {
+					fmt.Fprint(d.out, render)
+					printed = render
+				}
+				if f.Ready {
+					joinPrintf(d.out, "桌面授权已全部就绪。\n")
+					return
+				}
 			}
 		}
 		if now().Add(interval).After(deadline) {

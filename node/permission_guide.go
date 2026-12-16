@@ -37,6 +37,7 @@ var errPermissionWrite = errors.New("permission-state-write-failed")
 // permissionFile 是 permissions.json 的落盘形状：节点写，join 与 doctor 读。
 type permissionFile struct {
 	Items        map[string]string       `json:"items"`
+	StartedAt    time.Time               `json:"started_at"`
 	CheckedAt    time.Time               `json:"checked_at"`
 	Requested    bool                    `json:"requested"`
 	Guided       bool                    `json:"guided"`
@@ -144,8 +145,9 @@ func shouldRunPermissionGuide(goos, desktopBin, dataDir string, session func() (
 }
 
 type permissionGuideDeps struct {
-	dataDir string
-	run     func(argv []string) ([]byte, int, error)
+	dataDir   string
+	startedAt time.Time
+	run       func(argv []string) ([]byte, int, error)
 	// open 执行 open 设置页命令（argv[0] = openSettingsBin），executable 解析
 	// 节点本体路径写入 grant_target；fingerprint 返回节点文件的 size+mtime。
 	open        func(argv []string) (int, error)
@@ -320,6 +322,7 @@ func refreshPermissionState(d permissionGuideDeps, path, target string) (permiss
 			checkErr = errors.New("permissions output is not valid JSON")
 		}
 	}
+	f.StartedAt = d.startedAt
 	f.CheckedAt = d.now()
 	f.GrantTarget = target
 	if checkErr != nil {
