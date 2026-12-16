@@ -270,6 +270,41 @@ func Run(listens, tlsListens []string, dataDir string, storageLimit int64, tlsEn
 			}
 		}
 	}
+	listeners := make([]net.Listener, 0, len(listens)+len(tlsListens))
+	pins := make([]string, 0, len(listens)+len(tlsListens))
+	closeListeners := func() {
+		for _, ln := range listeners {
+			_ = ln.Close()
+		}
+	}
+	defer closeListeners()
+	start := func(address string, useTLS bool) error {
+		ln, err := net.Listen("tcp", address)
+		if err != nil {
+			return err
+		}
+		listeners = append(listeners, ln)
+		pin := ""
+		if useTLS {
+			ln, pin, err = tlsListener(ln, dataDir)
+			if err != nil {
+				return err
+			}
+			listeners[len(listeners)-1] = ln
+		}
+		pins = append(pins, pin)
+		return nil
+	}
+	for _, address := range listens {
+		if err := start(address, tlsEnabled); err != nil {
+			return err
+		}
+	}
+	for _, address := range tlsListens {
+		if err := start(address, true); err != nil {
+			return err
+		}
+	}
 	g, err := Open(dataDir, lease.SystemClock{})
 	if err != nil {
 		return err
@@ -278,47 +313,13 @@ func Run(listens, tlsListens []string, dataDir string, storageLimit int64, tlsEn
 		g.storageLimit = storageLimit
 	}
 	defer g.Close()
-	listeners := make([]net.Listener, 0, len(listens))
-	closeListeners := func() {
-		for _, ln := range listeners {
-			_ = ln.Close()
-		}
-	}
-	start := func(address string, useTLS bool) (net.Listener, error) {
-		ln, err := net.Listen("tcp", address)
-		if err != nil {
-			return nil, err
-		}
-		if useTLS {
-			rawListener := ln
-			var pin string
-			ln, pin, err = tlsListener(ln, dataDir)
-			if err != nil {
-				_ = rawListener.Close()
-				return nil, err
-			}
+	for i, ln := range listeners {
+		if pins[i] != "" {
 			// pin 是公钥指纹非机密，打进启动日志方便复制到客户端 --gateway-pin。
-			proto.Log("-", "-", "-", "tls pin="+pin)
+			proto.Log("-", "-", "-", "tls pin="+pins[i])
 		}
 		// 日志格式保持 "listening on <addr>"：现有 e2e 以它为就绪信号并截取地址。
 		proto.Log("-", "-", "-", "listening on "+ln.Addr().String())
-		return ln, nil
-	}
-	for _, address := range listens {
-		ln, err := start(address, tlsEnabled)
-		if err != nil {
-			closeListeners()
-			return err
-		}
-		listeners = append(listeners, ln)
-	}
-	for _, address := range tlsListens {
-		ln, err := start(address, true)
-		if err != nil {
-			closeListeners()
-			return err
-		}
-		listeners = append(listeners, ln)
 	}
 	if g.alertURL == "" {
 		proto.Log("-", "-", "-", "alert-disabled")
