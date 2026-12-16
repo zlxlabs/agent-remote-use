@@ -109,6 +109,7 @@ func TestE2EStatusMissingConnectionConfig(t *testing.T) {
 		cmd := exec.Command(aruBin, "status", "--watch")
 		cmd.Env = []string{"HOME=" + t.TempDir(), "PATH=" + os.Getenv("PATH")}
 		var stderr bytes.Buffer
+		cmd.Stdout = &bytes.Buffer{}
 		cmd.Stderr = &stderr
 		err := cmd.Run()
 		if exit, ok := err.(*exec.ExitError); !ok || exit.ExitCode() != 2 || !strings.Contains(stderr.String(), "--watch requires a terminal stdout") || strings.Contains(stderr.String(), "client-config-missing") {
