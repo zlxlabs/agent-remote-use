@@ -5,10 +5,133 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"sync"
 	"time"
 
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
+
+type mcpPending struct {
+	raw       json.RawMessage
+	deadline  time.Time
+	id        string
+	cancelled bool
+	err       error
+}
+
+// The bounded queue limits memory while allowing a small burst of requests and
+// cancellation notifications to be read during a long-running tool call.
+const mcpQueueLimit = 64
+
+func mcpRequestID(raw json.RawMessage) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	if raw[0] == '"' {
+		var id string
+		if json.Unmarshal(raw, &id) != nil {
+			return ""
+		}
+		b, _ := json.Marshal(id)
+		return string(b)
+	}
+	var id json.Number
+	if json.Unmarshal(raw, &id) != nil || id == "" {
+		return ""
+	}
+	return string(id)
+}
+
+func serveMCPWithClock(in io.Reader, out io.Writer, env *Env, now func() time.Time) error {
+	if env == nil {
+		return proto.NewError(proto.BAD_REQUEST, "mcp env required")
+	}
+	queue := make(chan *mcpPending, mcpQueueLimit)
+	slots := make(chan struct{}, mcpQueueLimit)
+	stop := make(chan struct{})
+	defer close(stop)
+	var mu sync.Mutex
+	pending := make(map[string]map[*mcpPending]bool)
+	go func() {
+		defer close(queue)
+		dec := json.NewDecoder(in)
+		for {
+			select {
+			case slots <- struct{}{}:
+			case <-stop:
+				return
+			}
+			item := &mcpPending{}
+			item.err = dec.Decode(&item.raw)
+			item.deadline = now().Add(mcpReturnBudget)
+			if item.err == nil {
+				var req rpcRequest
+				if json.Unmarshal(item.raw, &req) == nil && req.JSONRPC == "2.0" {
+					if req.Method == "notifications/cancelled" && len(req.ID) == 0 {
+						var params struct {
+							RequestID json.RawMessage `json:"requestId"`
+						}
+						if json.Unmarshal(req.Params, &params) == nil {
+							mu.Lock()
+							for p := range pending[mcpRequestID(params.RequestID)] {
+								p.cancelled = true
+							}
+							mu.Unlock()
+						}
+					} else if req.Method != "" {
+						item.id = mcpRequestID(req.ID)
+						if item.id != "" {
+							mu.Lock()
+							if pending[item.id] == nil {
+								pending[item.id] = make(map[*mcpPending]bool)
+							}
+							pending[item.id][item] = true
+							mu.Unlock()
+						}
+					}
+				}
+			}
+			select {
+			case queue <- item:
+			case <-stop:
+				return
+			}
+			if item.err != nil {
+				return
+			}
+		}
+	}()
+	enc := json.NewEncoder(out)
+	enc.SetEscapeHTML(false)
+	initialized := false
+	mem := &mcpLeaseMemory{}
+	for item := range queue {
+		<-slots
+		if item.err != nil {
+			if item.err == io.EOF {
+				return nil
+			}
+			return item.err
+		}
+		mu.Lock()
+		cancelled := item.cancelled
+		if item.id != "" {
+			delete(pending[item.id], item)
+			if len(pending[item.id]) == 0 {
+				delete(pending, item.id)
+			}
+		}
+		mu.Unlock()
+		if cancelled {
+			continue
+		}
+		if err := serveOne(enc, item.raw, env, &initialized, mem, item.deadline, now); err != nil {
+			return err
+		}
+	}
+	return nil
+}
 
 func mcpCallResultUnknown(callID string) mcpToolResult {
 	text, err := mcpMarshalJSON(map[string]any{

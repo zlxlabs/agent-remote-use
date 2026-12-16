@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -13,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -807,5 +809,201 @@ func TestMCPEnvFromResolveConnCarriesConfigToken(t *testing.T) {
 	}
 	if auth != "Bearer "+token {
 		t.Fatalf("gateway saw Authorization %q, want Bearer token from config token_file", auth)
+	}
+}
+
+func TestMCPQueuedCancellation(t *testing.T) {
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var mu sync.Mutex
+	var calls []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			CallID string `json:"call_id"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Error(err)
+			return
+		}
+		mu.Lock()
+		calls = append(calls, body.CallID)
+		mu.Unlock()
+		if body.CallID == "c_first" {
+			close(started)
+			<-release
+		}
+		_, _ = w.Write([]byte(`{"call_id":"` + body.CallID + `","status":"SUCCEEDED"}`))
+	}))
+	defer srv.Close()
+	in, writer := io.Pipe()
+	var out bytes.Buffer
+	done := make(chan error, 1)
+	go func() { done <- ServeMCP(in, &out, &Env{Gateway: srv.URL, Token: "agent", Stderr: io.Discard}) }()
+	enc := json.NewEncoder(writer)
+	if err := enc.Encode(initReq(1)); err != nil {
+		t.Fatal(err)
+	}
+	if err := enc.Encode(mcpToolCall(2, "device_call", mcpCallArgs("c_first", map[string]any{"lease": "L1"}))); err != nil {
+		t.Fatal(err)
+	}
+	<-started
+	readAhead := make(chan error, 1)
+	go func() {
+		for _, msg := range []any{
+			mcpToolCall(3, "device_call", mcpCallArgs("c_cancelled", map[string]any{"lease": "L1"})),
+			map[string]any{"jsonrpc": "2.0", "method": "notifications/cancelled", "params": map[string]any{"requestId": 3}},
+			mcpToolCall(4, "device_call", mcpCallArgs("c_after", map[string]any{"lease": "L1"})),
+		} {
+			if err := enc.Encode(msg); err != nil {
+				readAhead <- err
+				return
+			}
+		}
+		readAhead <- writer.Close()
+	}()
+	var readErr error
+	select {
+	case readErr = <-readAhead:
+	case <-time.After(2 * time.Second):
+		readErr = errors.New("input was not read while first call was blocked")
+	}
+	close(release)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if strings.Join(calls, ",") != "c_first,c_after" {
+		t.Fatalf("gateway calls=%v", calls)
+	}
+	dec := json.NewDecoder(&out)
+	var ids []string
+	for {
+		var resp struct {
+			ID json.RawMessage `json:"id"`
+		}
+		if err := dec.Decode(&resp); err == io.EOF {
+			break
+		} else if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, string(resp.ID))
+	}
+	if strings.Join(ids, ",") != "1,2,4" {
+		t.Fatalf("response ids=%v", ids)
+	}
+	t.Run("queued budget and dispatched cancellation", testMCPQueuedBudget)
+}
+
+func testMCPQueuedBudget(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		elapsed     time.Duration
+		wantExpired bool
+	}{
+		{"expired", 46 * time.Second, true},
+		{"remaining", 30 * time.Second, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			started := make(chan struct{})
+			release := make(chan struct{})
+			var mu sync.Mutex
+			var bodies []map[string]any
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var body map[string]any
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+					t.Error(err)
+					return
+				}
+				mu.Lock()
+				bodies = append(bodies, body)
+				mu.Unlock()
+				if r.URL.Path == "/v1/calls" {
+					close(started)
+					<-release
+					_, _ = w.Write([]byte(`{"call_id":"c_first","status":"SUCCEEDED"}`))
+				} else {
+					_, _ = w.Write([]byte(`{"lease_id":"` + body["lease_id"].(string) + `","resources":["echo"]}`))
+				}
+			}))
+			defer srv.Close()
+			base := time.Now()
+			var elapsed atomic.Int64
+			now := func() time.Time { return base.Add(time.Duration(elapsed.Load())) }
+			in, writer := io.Pipe()
+			var out bytes.Buffer
+			done := make(chan error, 1)
+			go func() {
+				done <- serveMCPWithClock(in, &out, &Env{Gateway: srv.URL, Token: "agent", Stderr: io.Discard}, now)
+			}()
+			enc := json.NewEncoder(writer)
+			if err := enc.Encode(initReq(1)); err != nil {
+				t.Fatal(err)
+			}
+			if err := enc.Encode(mcpToolCall(2, "device_call", mcpCallArgs("c_first", map[string]any{"lease": "L1"}))); err != nil {
+				t.Fatal(err)
+			}
+			<-started
+			readAhead := make(chan error, 1)
+			go func() {
+				for _, msg := range []any{
+					map[string]any{"jsonrpc": "2.0", "method": "notifications/cancelled", "params": map[string]any{"requestId": 2}},
+					mcpToolCall(3, "lease_acquire", map[string]any{"device": "mac1", "holder": "sess-a", "resource": "echo", "wait": "90s"}),
+					map[string]any{"jsonrpc": "2.0", "id": 4, "method": "tools/list"},
+				} {
+					if err := enc.Encode(msg); err != nil {
+						readAhead <- err
+						return
+					}
+				}
+				readAhead <- writer.Close()
+			}()
+			if err := <-readAhead; err != nil {
+				t.Fatal(err)
+			}
+			elapsed.Store(int64(tc.elapsed))
+			close(release)
+			if err := <-done; err != nil {
+				t.Fatal(err)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			wantCalls := 2
+			if tc.wantExpired {
+				wantCalls = 1
+			}
+			if len(bodies) != wantCalls {
+				t.Fatalf("gateway payloads=%v want %d", bodies, wantCalls)
+			}
+			if !tc.wantExpired && bodies[1]["wait_seconds"] != float64(10) {
+				t.Fatalf("remaining queue budget not applied: %v", bodies[1])
+			}
+			dec := json.NewDecoder(&out)
+			var responses []map[string]json.RawMessage
+			for {
+				var resp map[string]json.RawMessage
+				if err := dec.Decode(&resp); err == io.EOF {
+					break
+				} else if err != nil {
+					t.Fatal(err)
+				}
+				responses = append(responses, resp)
+			}
+			if len(responses) != 4 || string(responses[1]["id"]) != "2" || string(responses[2]["id"]) != "3" || string(responses[3]["id"]) != "4" {
+				t.Fatalf("responses=%v", responses)
+			}
+			if strings.Contains(string(responses[2]["result"]), "mcp-request-expired-before-dispatch") != tc.wantExpired {
+				t.Fatalf("second result=%s", responses[2]["result"])
+			}
+			if tc.wantExpired && !strings.Contains(string(responses[2]["result"]), `"isError":true`) {
+				t.Fatalf("second result=%s", responses[2]["result"])
+			}
+			if !strings.Contains(mcpResultText(t, responses[1]), `"call_id":"c_first"`) {
+				t.Fatalf("dispatched call response=%s", responses[1]["result"])
+			}
+		})
 	}
 }
