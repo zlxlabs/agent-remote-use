@@ -19,16 +19,37 @@ type mcpPending struct {
 	cancelled bool
 }
 
-// 64 entries and 1 MiB bound queued bursts without rejecting a single large
-// request when the queue is empty (file operations can carry larger payloads).
+// mcpQueueLimit and mcpQueueBytesLimit bound both the pending-call queue and
+// the rejection queue. 64 entries and 1 MiB absorb a burst without rejecting
+// one oversized request when that queue is empty (file payloads can exceed
+// 1 MiB). A rejection entry stores only the request id and the rejection kind.
 const mcpQueueLimit = 64
 const mcpQueueBytesLimit = 1 << 20
+
+const (
+	mcpRejectParse = iota
+	mcpRejectQueueFullTool
+	mcpRejectQueueFullRPC
+)
+
+// errMCPClientNotReading ends the session when the client keeps sending
+// requests while not reading output, so both queues are full.
+var errMCPClientNotReading = errors.New("mcp-client-not-reading")
+
+const mcpQueueFullMessage = "mcp-queue-full: request was not dispatched; safe to initiate again"
+
+type mcpReject struct {
+	id   json.RawMessage
+	kind int
+	n    int
+}
 
 type mcpOutput struct {
 	mu     sync.Mutex
 	out    io.Writer
 	err    error
 	failed chan error
+	stop   func()
 }
 
 func (o *mcpOutput) Write(p []byte) (int, error) {
@@ -43,6 +64,7 @@ func (o *mcpOutput) Write(p []byte) (int, error) {
 	}
 	if err != nil {
 		o.err = err
+		o.stop()
 		o.failed <- err
 	}
 	return n, err
@@ -67,38 +89,218 @@ func mcpRequestID(raw json.RawMessage) string {
 	return string(id)
 }
 
+func writeMCPReject(enc *json.Encoder, item mcpReject) error {
+	switch item.kind {
+	case mcpRejectQueueFullTool:
+		return writeRPC(enc, item.id, mcpToolError(errors.New(mcpQueueFullMessage)), nil)
+	case mcpRejectQueueFullRPC:
+		return writeRPC(enc, item.id, nil, &rpcError{Code: -32000, Message: mcpQueueFullMessage})
+	case mcpRejectParse:
+		return writeRPC(enc, nil, nil, &rpcError{Code: -32700, Message: "parse error"})
+	default:
+		return fmt.Errorf("mcp reject kind %d", item.kind)
+	}
+}
+
+// serveMCPWithClock 的不变式：
+// I1 读协程从不写输出，也不等待任何可能被客户端不读输出拖住的东西。
+//
+//	读标准输入仍可能阻塞，这是既有裁决，不在这里打断。
+//
+// I2 待处理调用与拒绝队列都有界：各 mcpQueueLimit 条、mcpQueueBytesLimit 字节。
+//
+//	拒绝项只保存请求编号和拒绝类型，不保留原始请求。
+//
+// I3 一旦判定会话失败，尚未开始的 tools/call 不再派发。
+// I4 已经派发的调用不取消、不重发。
+//
+// 客户端持续灌入请求却不读输出时，拒绝队列也会满。读协程立刻以
+// mcp-client-not-reading 结束会话，不等待、不静默丢弃。已经卡在 Write
+// 里的写协程可以留到写入解除；公开的 ServeMCP 不改成可中断输出。
+// 生产入口返回后进程即退出，残留的写协程不会活过进程。
 func serveMCPWithClock(in io.Reader, out io.Writer, env *Env, now func() time.Time) error {
 	if env == nil {
 		return proto.NewError(proto.BAD_REQUEST, "mcp env required")
 	}
 	queue := make(chan *mcpPending, mcpQueueLimit)
-	stop := make(chan struct{})
-	defer close(stop)
+	reject := make(chan mcpReject, mcpQueueLimit)
+	session := make(chan error, 1)
+	done := make(chan struct{}, 2)
+	stopped := make(chan struct{})
 	var mu sync.Mutex
+	var stoppedFlag bool
+	var stopOnce sync.Once
 	queued, queuedBytes := 0, 0
+	rejN, rejBytes := 0, 0
 	pending := make(map[string]map[*mcpPending]bool)
-	output := &mcpOutput{out: out, failed: make(chan error, 1)}
-	readDone := make(chan error, 1)
+	stop := func() {
+		stopOnce.Do(func() {
+			mu.Lock()
+			stoppedFlag = true
+			close(stopped)
+			mu.Unlock()
+		})
+	}
+	fail := func(err error) {
+		stop()
+		select {
+		case session <- err:
+		default:
+		}
+	}
+	// Send cannot block: the count is incremented under mu before the send and
+	// is never less than the number of items already in the channel, and the
+	// count stays within the buffer size. A full queue returns immediately.
+	tryEnqueue := func(item *mcpPending) (accepted, stopping bool) {
+		mu.Lock()
+		if stoppedFlag {
+			mu.Unlock()
+			return false, true
+		}
+		full := queued >= mcpQueueLimit || (queued > 0 && queuedBytes+len(item.raw) > mcpQueueBytesLimit)
+		if full {
+			mu.Unlock()
+			return false, false
+		}
+		if item.id != "" {
+			if pending[item.id] == nil {
+				pending[item.id] = make(map[*mcpPending]bool)
+			}
+			pending[item.id][item] = true
+		}
+		queued++
+		queuedBytes += len(item.raw)
+		mu.Unlock()
+		select {
+		case queue <- item:
+			return true, false
+		case <-stopped:
+			return false, true
+		}
+	}
+	tryReject := func(id json.RawMessage, kind int) (accepted, stopping bool) {
+		n := len(id)
+		mu.Lock()
+		if stoppedFlag {
+			mu.Unlock()
+			return false, true
+		}
+		if rejN >= mcpQueueLimit || (rejN > 0 && rejBytes+n > mcpQueueBytesLimit) {
+			mu.Unlock()
+			return false, false
+		}
+		rejN++
+		rejBytes += n
+		item := mcpReject{id: id, kind: kind, n: n}
+		mu.Unlock()
+		select {
+		case reject <- item:
+			return true, false
+		case <-stopped:
+			return false, true
+		}
+	}
+	output := &mcpOutput{out: out, failed: make(chan error, 1), stop: stop}
 	go func() {
-		defer close(queue)
-		dec := json.NewDecoder(in)
 		enc := json.NewEncoder(output)
 		enc.SetEscapeHTML(false)
 		for {
 			select {
-			case <-stop:
+			case <-stopped:
+				return
+			case item, ok := <-reject:
+				if !ok {
+					done <- struct{}{}
+					return
+				}
+				mu.Lock()
+				if stoppedFlag {
+					mu.Unlock()
+					return
+				}
+				rejN--
+				rejBytes -= item.n
+				mu.Unlock()
+				if err := writeMCPReject(enc, item); err != nil {
+					fail(err)
+					return
+				}
+			}
+		}
+	}()
+	go func() {
+		enc := json.NewEncoder(output)
+		enc.SetEscapeHTML(false)
+		initialized := false
+		mem := &mcpLeaseMemory{}
+		for {
+			select {
+			case <-stopped:
+				return
+			case item, ok := <-queue:
+				if !ok {
+					done <- struct{}{}
+					return
+				}
+				mu.Lock()
+				if stoppedFlag {
+					mu.Unlock()
+					return
+				}
+				queued--
+				queuedBytes -= len(item.raw)
+				cancelled := item.cancelled
+				if item.id != "" {
+					delete(pending[item.id], item)
+					if len(pending[item.id]) == 0 {
+						delete(pending, item.id)
+					}
+				}
+				mu.Unlock()
+				if cancelled {
+					continue
+				}
+				if err := serveOne(enc, item.raw, env, &initialized, mem, item.deadline, now); err != nil {
+					fail(err)
+					return
+				}
+			}
+		}
+	}()
+	go func() {
+		dec := json.NewDecoder(in)
+		clean := false
+		defer func() {
+			if clean {
+				close(queue)
+				close(reject)
+			}
+		}()
+		for {
+			select {
+			case <-stopped:
 				return
 			default:
 			}
-			item := &mcpPending{}
-			err := dec.Decode(&item.raw)
-			item.deadline = now().Add(mcpReturnBudget)
+			var raw json.RawMessage
+			err := dec.Decode(&raw)
 			if err != nil {
-				readDone <- err
+				mu.Lock()
+				dead := stoppedFlag
+				mu.Unlock()
+				if dead {
+					return
+				}
+				if errors.Is(err, io.EOF) {
+					clean = true
+					return
+				}
+				fail(err)
 				return
 			}
+			deadline := now().Add(mcpReturnBudget)
 			var req rpcRequest
-			parsed := json.Unmarshal(item.raw, &req) == nil
+			parsed := json.Unmarshal(raw, &req) == nil
 			if parsed && req.JSONRPC == "2.0" && len(req.ID) == 0 && req.Method != "" {
 				if req.Method == "notifications/cancelled" {
 					var params struct {
@@ -114,37 +316,28 @@ func serveMCPWithClock(in io.Reader, out io.Writer, env *Env, now func() time.Ti
 				}
 				continue
 			}
+			item := &mcpPending{raw: raw, deadline: deadline}
 			if parsed && req.JSONRPC == "2.0" && req.Method != "" {
 				item.id = mcpRequestID(req.ID)
 			}
-			mu.Lock()
-			full := queued >= mcpQueueLimit || (queued > 0 && queuedBytes+len(item.raw) > mcpQueueBytesLimit)
-			if !full {
-				if item.id != "" {
-					if pending[item.id] == nil {
-						pending[item.id] = make(map[*mcpPending]bool)
-					}
-					pending[item.id][item] = true
-				}
-				queued++
-				queuedBytes += len(item.raw)
-				select {
-				case queue <- item:
-				case <-stop:
-					mu.Unlock()
-					return
-				}
-				mu.Unlock()
+			accepted, stopping := tryEnqueue(item)
+			if stopping {
+				return
+			}
+			if accepted {
 				continue
 			}
-			mu.Unlock()
 			if !parsed {
-				if len(item.raw) > 0 && item.raw[0] == '[' {
-					readDone <- proto.NewError(proto.BAD_REQUEST, "batch JSON-RPC not supported")
+				if len(raw) > 0 && raw[0] == '[' {
+					fail(proto.NewError(proto.BAD_REQUEST, "batch JSON-RPC not supported"))
 					return
 				}
-				if err = writeRPC(enc, nil, nil, &rpcError{Code: -32700, Message: "parse error"}); err != nil {
-					readDone <- err
+				accepted, stopping = tryReject(nil, mcpRejectParse)
+				if stopping {
+					return
+				}
+				if !accepted {
+					fail(errMCPClientNotReading)
 					return
 				}
 				continue
@@ -152,61 +345,33 @@ func serveMCPWithClock(in io.Reader, out io.Writer, env *Env, now func() time.Ti
 			if len(req.ID) == 0 {
 				continue
 			}
-			const message = "mcp-queue-full: request was not dispatched; safe to initiate again"
+			kind := mcpRejectQueueFullRPC
 			if req.Method == "tools/call" && req.JSONRPC == "2.0" {
-				err = writeRPC(enc, req.ID, mcpToolError(errors.New(message)), nil)
-			} else {
-				err = writeRPC(enc, req.ID, nil, &rpcError{Code: -32000, Message: message})
+				kind = mcpRejectQueueFullTool
 			}
-			if err != nil {
-				readDone <- err
+			id := append(json.RawMessage(nil), req.ID...)
+			accepted, stopping = tryReject(id, kind)
+			if stopping {
+				return
+			}
+			if !accepted {
+				fail(errMCPClientNotReading)
 				return
 			}
 		}
 	}()
-	executed := make(chan error, 1)
-	go func() {
-		enc := json.NewEncoder(output)
-		enc.SetEscapeHTML(false)
-		initialized := false
-		mem := &mcpLeaseMemory{}
-		for item := range queue {
-			select {
-			case <-stop:
-				return
-			default:
-			}
-			mu.Lock()
-			queued--
-			queuedBytes -= len(item.raw)
-			cancelled := item.cancelled
-			if item.id != "" {
-				delete(pending[item.id], item)
-				if len(pending[item.id]) == 0 {
-					delete(pending, item.id)
-				}
-			}
-			mu.Unlock()
-			if cancelled {
-				continue
-			}
-			if err := serveOne(enc, item.raw, env, &initialized, mem, item.deadline, now); err != nil {
-				executed <- err
-				return
-			}
+	finished := 0
+	for finished < 2 {
+		select {
+		case err := <-output.failed:
+			return err
+		case err := <-session:
+			return err
+		case <-done:
+			finished++
 		}
-		err := <-readDone
-		if err == io.EOF {
-			err = nil
-		}
-		executed <- err
-	}()
-	select {
-	case err := <-output.failed:
-		return err
-	case err := <-executed:
-		return err
 	}
+	return nil
 }
 
 func mcpCallResultUnknown(callID string) mcpToolResult {

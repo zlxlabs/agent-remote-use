@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -388,4 +389,435 @@ func TestMCPQueueLimitsAndOutput(t *testing.T) {
 			t.Fatal("ServeMCP did not return overflow write error")
 		}
 	})
+}
+
+// mcpBlockWriter blocks Write while blocked so a test can hold stdout without
+// sleeping. entered closes on the first blocked write.
+type mcpBlockWriter struct {
+	mu      sync.Mutex
+	cond    *sync.Cond
+	block   bool
+	writing int
+	entered chan struct{}
+	once    sync.Once
+	buf     strings.Builder
+}
+
+func newMCPBlockWriter() *mcpBlockWriter {
+	w := &mcpBlockWriter{entered: make(chan struct{})}
+	w.cond = sync.NewCond(&w.mu)
+	return w
+}
+
+func (w *mcpBlockWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	for w.block {
+		w.writing++
+		w.once.Do(func() { close(w.entered) })
+		w.cond.Wait()
+		w.writing--
+	}
+	_, _ = w.buf.Write(p)
+	w.mu.Unlock()
+	return len(p), nil
+}
+
+func (w *mcpBlockWriter) Block() {
+	w.mu.Lock()
+	w.block = true
+	w.mu.Unlock()
+}
+
+func (w *mcpBlockWriter) Unblock() {
+	w.mu.Lock()
+	w.block = false
+	w.cond.Broadcast()
+	w.mu.Unlock()
+}
+
+func (w *mcpBlockWriter) inflight() int {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.writing
+}
+
+func (w *mcpBlockWriter) text() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.buf.String()
+}
+
+type mcpEOFReader struct {
+	r    io.Reader
+	eof  chan struct{}
+	once sync.Once
+}
+
+func (e *mcpEOFReader) Read(p []byte) (int, error) {
+	n, err := e.r.Read(p)
+	if errors.Is(err, io.EOF) {
+		e.once.Do(func() { close(e.eof) })
+	}
+	return n, err
+}
+
+type mcpHold struct {
+	t       *testing.T
+	input   *io.PipeWriter
+	in      *io.PipeReader
+	out     *mcpBlockWriter
+	done    chan error
+	release func()
+	started chan struct{}
+	eof     chan struct{}
+	mu      sync.Mutex
+	calls   []string
+}
+
+func newMCPHold(t *testing.T, now func() time.Time) *mcpHold {
+	t.Helper()
+	h := &mcpHold{t: t, done: make(chan error, 1), started: make(chan struct{}), eof: make(chan struct{}), out: newMCPBlockWriter()}
+	blocked := make(chan struct{})
+	var once sync.Once
+	h.release = func() { once.Do(func() { close(blocked) }) }
+	var startOnce sync.Once
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			CallID string `json:"call_id"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			return
+		}
+		h.mu.Lock()
+		h.calls = append(h.calls, body.CallID)
+		h.mu.Unlock()
+		if body.CallID == "c_first" {
+			startOnce.Do(func() { close(h.started) })
+			<-blocked
+		}
+		fmt.Fprintf(w, `{"call_id":%q,"status":"SUCCEEDED"}`, body.CallID)
+	}))
+	h.in, h.input = io.Pipe()
+	env := &Env{Gateway: srv.URL, Token: "agent", Stderr: io.Discard}
+	reader := &mcpEOFReader{r: h.in, eof: h.eof}
+	go func() {
+		var err error
+		if now == nil {
+			err = ServeMCP(reader, h.out, env)
+		} else {
+			err = serveMCPWithClock(reader, h.out, env, now)
+		}
+		h.done <- err
+	}()
+	t.Cleanup(func() {
+		h.release()
+		h.out.Unblock()
+		_ = h.input.Close()
+		_ = h.in.Close()
+		srv.Close()
+	})
+	return h
+}
+
+func (h *mcpHold) encode(v any) error {
+	return json.NewEncoder(h.input).Encode(v)
+}
+
+func (h *mcpHold) waitStarted() {
+	h.t.Helper()
+	select {
+	case <-h.started:
+	case <-time.After(5 * time.Second):
+		h.t.Fatal("first gateway request did not start")
+	}
+}
+
+func (h *mcpHold) callIDs() []string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return append([]string(nil), h.calls...)
+}
+
+func mcpQueuedCall(id int, callID, payload string) map[string]any {
+	extra := map[string]any{"lease": "L1"}
+	if payload != "" {
+		extra["params"] = map[string]any{"message": payload}
+	}
+	return mcpToolCall(id, "device_call", mcpCallArgs(callID, extra))
+}
+
+func mcpWait(t *testing.T, ch <-chan struct{}, what string) {
+	t.Helper()
+	select {
+	case <-ch:
+	case <-time.After(5 * time.Second):
+		t.Fatal(what)
+	}
+}
+
+func mcpWaitErr(t *testing.T, ch <-chan error, what string) error {
+	t.Helper()
+	select {
+	case err := <-ch:
+		return err
+	case <-time.After(5 * time.Second):
+		t.Fatal(what)
+	}
+	return nil
+}
+
+func mcpFrames(t *testing.T, raw string) []map[string]json.RawMessage {
+	t.Helper()
+	dec := json.NewDecoder(strings.NewReader(raw))
+	var frames []map[string]json.RawMessage
+	for {
+		var frame map[string]json.RawMessage
+		if err := dec.Decode(&frame); err == io.EOF {
+			break
+		} else if err != nil {
+			t.Fatal(err)
+		}
+		frames = append(frames, frame)
+	}
+	return frames
+}
+
+func mcpFrameByID(frames []map[string]json.RawMessage, id string) map[string]json.RawMessage {
+	for _, frame := range frames {
+		if string(frame["id"]) == id {
+			return frame
+		}
+	}
+	return nil
+}
+
+func mcpServeGoroutines() int {
+	buf := make([]byte, 2<<20)
+	n := runtime.Stack(buf, true)
+	return strings.Count(string(buf[:n]), "serveMCPWithClock")
+}
+
+func waitMCPServeExit(t *testing.T) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if mcpServeGoroutines() == 0 {
+			return
+		}
+		if time.Now().After(deadline) {
+			buf := make([]byte, 2<<20)
+			n := runtime.Stack(buf, true)
+			t.Fatalf("serveMCPWithClock still running\n%s", buf[:n])
+		}
+		runtime.Gosched()
+	}
+}
+
+func TestMCPOverflowCancelWhileStdoutBlocked(t *testing.T) {
+	h := newMCPHold(t, nil)
+	if err := h.encode(initReq(1)); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.encode(mcpQueuedCall(2, "c_first", "")); err != nil {
+		t.Fatal(err)
+	}
+	h.waitStarted()
+	h.out.Block()
+	read := make(chan error, 1)
+	go func() {
+		for i := 0; i < mcpQueueLimit; i++ {
+			callID := "c_keep"
+			if i == 0 {
+				callID = "c_cancel"
+			}
+			if err := h.encode(mcpQueuedCall(10+i, callID, "")); err != nil {
+				read <- err
+				return
+			}
+		}
+		if err := h.encode(mcpQueuedCall(1000, "c_rejected", "")); err != nil {
+			read <- err
+			return
+		}
+		if err := h.encode(map[string]any{"jsonrpc": "2.0", "method": "notifications/cancelled", "params": map[string]any{"requestId": 10}}); err != nil {
+			read <- err
+			return
+		}
+		// Trailing frame returns only after the cancellation has been applied.
+		read <- h.encode(map[string]any{"jsonrpc": "2.0", "method": "notifications/initialized"})
+	}()
+	if err := mcpWaitErr(t, read, "cancellation was not read while stdout was blocked"); err != nil {
+		t.Fatal(err)
+	}
+	mcpWait(t, h.out.entered, "overflow rejection did not block on stdout")
+	if err := h.input.Close(); err != nil {
+		t.Fatal(err)
+	}
+	h.out.Unblock()
+	h.release()
+	if err := mcpWaitErr(t, h.done, "ServeMCP did not finish"); err != nil {
+		t.Fatal(err)
+	}
+	ids := h.callIDs()
+	if strings.Contains(strings.Join(ids, ","), "c_cancel") || strings.Contains(strings.Join(ids, ","), "c_rejected") {
+		t.Fatalf("cancelled or rejected call dispatched: %v", ids)
+	}
+	if !strings.Contains(strings.Join(ids, ","), "c_first") || !strings.Contains(strings.Join(ids, ","), "c_keep") {
+		t.Fatalf("expected held and later calls, got %v", ids)
+	}
+	if mcpFrameByID(mcpFrames(t, h.out.text()), "10") != nil {
+		t.Fatal("cancelled queued request received a response")
+	}
+}
+
+func TestMCPOverflowArrivalNotDelayedByStdout(t *testing.T) {
+	base := time.Now()
+	var elapsed atomic.Int64
+	now := func() time.Time { return base.Add(time.Duration(elapsed.Load())) }
+	h := newMCPHold(t, now)
+	if err := h.encode(initReq(1)); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.encode(mcpQueuedCall(2, "c_first", "")); err != nil {
+		t.Fatal(err)
+	}
+	h.waitStarted()
+	h.out.Block()
+	read := make(chan error, 1)
+	go func() {
+		if err := h.encode(mcpQueuedCall(20, "c_large", strings.Repeat("x", 600<<10))); err != nil {
+			read <- err
+			return
+		}
+		if err := h.encode(mcpQueuedCall(21, "c_overflow", strings.Repeat("y", 600<<10))); err != nil {
+			read <- err
+			return
+		}
+		if err := h.encode(mcpQueuedCall(22, "c_after", "")); err != nil {
+			read <- err
+			return
+		}
+		read <- h.encode(map[string]any{"jsonrpc": "2.0", "method": "notifications/initialized"})
+	}()
+	if err := mcpWaitErr(t, read, "request after overflow was not read while stdout was blocked"); err != nil {
+		t.Fatal(err)
+	}
+	elapsed.Store(int64(46 * time.Second))
+	if err := h.input.Close(); err != nil {
+		t.Fatal(err)
+	}
+	h.out.Unblock()
+	h.release()
+	if err := mcpWaitErr(t, h.done, "ServeMCP did not finish"); err != nil {
+		t.Fatal(err)
+	}
+	frames := mcpFrames(t, h.out.text())
+	over := mcpFrameByID(frames, "21")
+	if over == nil || !strings.Contains(string(over["result"]), "mcp-queue-full") {
+		t.Fatalf("overflow response=%v", over)
+	}
+	after := mcpFrameByID(frames, "22")
+	if after == nil || !strings.Contains(string(after["result"]), "mcp-request-expired-before-dispatch") {
+		t.Fatalf("post-overflow arrival=%v", after)
+	}
+	for _, id := range h.callIDs() {
+		if id == "c_after" || id == "c_overflow" || id == "c_large" {
+			t.Fatalf("late arrival was dispatched: %v", h.callIDs())
+		}
+	}
+}
+
+func TestMCPRejectQueueFullClientNotReading(t *testing.T) {
+	h := newMCPHold(t, nil)
+	if err := h.encode(initReq(1)); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.encode(mcpQueuedCall(2, "c_first", "")); err != nil {
+		t.Fatal(err)
+	}
+	h.waitStarted()
+	h.out.Block()
+	for i := 0; i < mcpQueueLimit; i++ {
+		if err := h.encode(mcpQueuedCall(10+i, fmt.Sprintf("c_q%d", i), "")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := h.encode(mcpQueuedCall(1000, "c_rejected", "")); err != nil {
+		t.Fatal(err)
+	}
+	mcpWait(t, h.out.entered, "rejection write did not block")
+	go func() {
+		for i := 0; i < mcpQueueLimit*2; i++ {
+			if h.encode(mcpQueuedCall(2000+i, "c_more", "")) != nil {
+				return
+			}
+		}
+	}()
+	err := mcpWaitErr(t, h.done, "ServeMCP did not return mcp-client-not-reading while stdout was blocked")
+	if err == nil || !strings.Contains(err.Error(), "mcp-client-not-reading") {
+		t.Fatalf("ServeMCP error=%v", err)
+	}
+	if strings.Join(h.callIDs(), ",") != "c_first" {
+		t.Fatalf("dispatched while client was not reading: %v", h.callIDs())
+	}
+	if h.out.inflight() < 1 {
+		t.Fatal("ServeMCP waited for the blocked write")
+	}
+	h.out.Unblock()
+	h.release()
+	_ = h.in.Close()
+	waitMCPServeExit(t)
+	if strings.Join(h.callIDs(), ",") != "c_first" {
+		t.Fatalf("dispatched after session failure: %v", h.callIDs())
+	}
+}
+
+func TestMCPOverflowRejectionsWrittenAfterEOF(t *testing.T) {
+	h := newMCPHold(t, nil)
+	if err := h.encode(initReq(1)); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.encode(mcpQueuedCall(2, "c_first", "")); err != nil {
+		t.Fatal(err)
+	}
+	h.waitStarted()
+	h.out.Block()
+	read := make(chan error, 1)
+	go func() {
+		for i := 0; i < mcpQueueLimit; i++ {
+			if err := h.encode(mcpQueuedCall(10+i, fmt.Sprintf("c_q%d", i), "")); err != nil {
+				read <- err
+				return
+			}
+		}
+		for _, id := range []int{1000, 1001, 1002} {
+			if err := h.encode(mcpQueuedCall(id, fmt.Sprintf("c_r%d", id), "")); err != nil {
+				read <- err
+				return
+			}
+		}
+		read <- h.input.Close()
+	}()
+	if err := mcpWaitErr(t, read, "overflow requests were not read while stdout was blocked"); err != nil {
+		t.Fatal(err)
+	}
+	mcpWait(t, h.eof, "EOF was not consumed while stdout was blocked")
+	h.out.Unblock()
+	h.release()
+	if err := mcpWaitErr(t, h.done, "ServeMCP did not finish after EOF"); err != nil {
+		t.Fatal(err)
+	}
+	frames := mcpFrames(t, h.out.text())
+	for _, id := range []string{"1000", "1001", "1002"} {
+		frame := mcpFrameByID(frames, id)
+		if frame == nil || !strings.Contains(string(frame["result"]), "mcp-queue-full") {
+			t.Fatalf("missing EOF rejection %s in %d frames", id, len(frames))
+		}
+	}
+	joined := strings.Join(h.callIDs(), ",")
+	for _, id := range []string{"c_r1000", "c_r1001", "c_r1002"} {
+		if strings.Contains(joined, id) {
+			t.Fatalf("rejected call dispatched: %s in %s", id, joined)
+		}
+	}
 }
