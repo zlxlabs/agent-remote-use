@@ -739,8 +739,8 @@ func TestFSPushStagingStaysRestrictiveUntilPublish(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		if len(staged) != 1 || staged[0] != 0o755 {
-			return fmt.Errorf("staging modes at commit=%v, want exactly one file carrying the target's 0755 before publication", staged)
+		if len(staged) != 1 || staged[0] != 0o600 {
+			return fmt.Errorf("staging modes at commit=%v, want exactly one restrictive 0600 file", staged)
 		}
 		if got := mustRead(t, target); got != "old" {
 			return fmt.Errorf("target bytes at commit=%q, want the original until publication", got)
@@ -751,18 +751,13 @@ func TestFSPushStagingStaysRestrictiveUntilPublish(t *testing.T) {
 	if watch.err != nil {
 		t.Fatal(watch.err)
 	}
-	// 版本校验会读目标文件：暂存之前读不到暂存名，提交前复核时暂存文件已是目标权限。
-	// 所以可观察的序列是「前段全 0600，后段全 0755，只切换一次」，且两段都非空。
-	opened := 0
-	for opened < len(watch.modes) && watch.modes[opened] == 0o600 {
-		opened++
+	// 暂存直至 claim 都保持 0600，claim 成功后才应用目标权限。
+	if len(watch.modes) == 0 {
+		t.Fatal("no staging modes observed")
 	}
-	if opened == 0 || opened == len(watch.modes) {
-		t.Fatalf("staging modes seen at read checkpoints=%o, want 0600 during the copy and the target's mode before publication", watch.modes)
-	}
-	for _, mode := range watch.modes[opened:] {
-		if mode != 0o755 {
-			t.Fatalf("staging modes seen at read checkpoints=%o, want a single switch from 0600 to the target's 0755", watch.modes)
+	for _, mode := range watch.modes {
+		if mode != 0o600 {
+			t.Fatalf("staging modes seen at read checkpoints=%o, want 0600", watch.modes)
 		}
 	}
 	if got := mustStat(t, target).Mode().Perm(); got != 0o755 {

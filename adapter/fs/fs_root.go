@@ -215,6 +215,15 @@ func (b *boundPath) stat() (os.FileInfo, error) {
 	return info, checkReadIdentity(b.readInfo, info)
 }
 
+// pushLstat inspects the exact directory entry that rename will replace.
+func (b *boundPath) pushLstat() (os.FileInfo, error) {
+	if b.root == nil {
+		return os.Lstat(b.ioName())
+	}
+	info, err := b.root.Lstat(b.ioName())
+	return info, mapRootEscape(err)
+}
+
 func (b *boundPath) lstat() (os.FileInfo, error) {
 	var (
 		info os.FileInfo
