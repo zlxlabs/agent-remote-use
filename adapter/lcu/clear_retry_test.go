@@ -177,11 +177,24 @@ func TestManualClearRetriesFullWorkerCleanup(t *testing.T) {
 }
 
 func TestManualClearSessionWithoutWorker(t *testing.T) {
-	a := &Adapter{sessions: map[string]*leaseSession{"lease": {leaseID: "lease"}}}
+	a, _ := newTestAdapter(t, "session")
+	a.cfg.Bin = filepath.Join(t.TempDir(), "missing-worker")
+	if _, err := a.InvokeCall(CallInfo{LeaseID: "lease"}, "instructions", nil); err == nil {
+		t.Fatal("worker startup unexpectedly succeeded")
+	}
+	a.mu.Lock()
+	session := a.sessions["lease"]
+	a.mu.Unlock()
+	if session == nil || session.worker != nil {
+		t.Fatal("startup failure did not retain a session without worker")
+	}
 	if err := a.ClearSession("lease", resourceName); err != nil {
 		t.Fatalf("clear without worker: %v", err)
 	}
-	if _, ok := a.sessions["lease"]; ok {
+	a.mu.Lock()
+	_, ok := a.sessions["lease"]
+	a.mu.Unlock()
+	if ok {
 		t.Fatal("session without worker remains")
 	}
 }
