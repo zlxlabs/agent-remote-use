@@ -79,6 +79,8 @@ source-tree paths.
 
 ## Gateway: always-on Linux single binary with systemd
 
+For a logged-in user, `aru up --install` installs a user service that restarts after failures every five seconds until the gateway can start; an explicit stop stays stopped.
+
 The following is the recommended 24-hour gateway deployment. A Mac foreground short
 path is documented in [Short path: Mac controlling Windows or another Mac](#short-path-mac-controlling-windows-or-another-mac).
 Keep the data directory on local disk (SQLite WAL does not work on network file

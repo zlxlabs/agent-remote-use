@@ -245,6 +245,26 @@ func TestInstallUpSystemdRestartsExistingService(t *testing.T) {
 	}
 }
 
+func TestInstallUpSystemdWritesRestartPolicy(t *testing.T) {
+	home := t.TempDir()
+	dataDir := filepath.Join(t.TempDir(), "gateway%data")
+	args := gatewayServiceArgs("/usr/bin/aru", []string{"[fe80::1%eth0]:8443"}, dataDir)
+	if err := installUpSystemdUser(home, dataDir, args, &upInstallTestRunner{}); err != nil {
+		t.Fatal(err)
+	}
+	unit, err := os.ReadFile(filepath.Join(home, ".config", "systemd", "user", gatewayServiceName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	output := strings.ReplaceAll(filepath.Join(dataDir, "logs", "gateway.log"), "%", "%%")
+	want := "[Unit]\nDescription=aru gateway\nStartLimitIntervalSec=0\n\n" +
+		"[Service]\nExecStart=\"/usr/bin/aru\" \"gateway\" \"run\" \"--tls\" \"--listen\" \"[fe80::1%%eth0]:8443\" \"--data-dir\" \"" + strings.ReplaceAll(dataDir, "%", "%%") + "\"\n" +
+		"Restart=on-failure\nRestartSec=5\nStandardOutput=append:" + output + "\nStandardError=append:" + output + "\n\n[Install]\nWantedBy=default.target\n"
+	if string(unit) != want {
+		t.Errorf("installed unit mismatch\ngot:\n%s\nwant:\n%s", unit, want)
+	}
+}
+
 func TestGatewaySystemdUserUnitEscapesSpecifierAndRejectsWhitespaceLogPath(t *testing.T) {
 	args := []string{"/usr/bin/aru", "gateway", "run", "--tls"}
 	logPath := "/tmp/aru%logs/gateway.log"
