@@ -118,10 +118,10 @@ func TestEvidenceHistoryRetainsExpiredUpload(t *testing.T) {
 func TestEvidenceHistoryAfterDeviceRemoval(t *testing.T) {
 	h := startGateway(t)
 	node := h.addDevice(t, "mac1")
-	agent := h.createAgent(t, "mac1:echo")
-	other := h.createAgent(t, "mac1:echo")
-	revoked := h.createAgent(t, "mac1:echo")
-	l := h.insertLeaseForToken(t, agent, "mac1", "echo")
+	agent := h.createAgent(t, "mac1:echo", "mac1:fs")
+	other := h.createAgent(t, "mac1:echo", "mac1:fs")
+	revoked := h.createAgent(t, "mac1:echo", "mac1:fs")
+	l := h.insertLeaseForToken(t, agent, "mac1", "echo", "fs")
 	seedUploadCall(t, h, l.ID, "echo", "history_call", "history_dispatch")
 	raw := h.doNodeUpload(t, node, "/v1/node/files?dispatch_id=history_dispatch&name=artifact.txt", []byte("artifact history"))
 	var put proto.FilePutResponse
@@ -138,7 +138,7 @@ func TestEvidenceHistoryAfterDeviceRemoval(t *testing.T) {
 	if _, err := h.g.db.Exec(`UPDATE leases SET released_at = ? WHERE id = ?`, now, l.ID); err != nil {
 		t.Fatal(err)
 	}
-	l2 := h.insertLeaseForToken(t, revoked, "mac1", "echo")
+	l2 := h.insertLeaseForToken(t, revoked, "mac1", "echo", "fs")
 	seedUploadCall(t, h, l2.ID, "echo", "revoked_call", "revoked_dispatch")
 	revokedRaw := h.doNodeUpload(t, node, "/v1/node/results?dispatch_id=revoked_dispatch", []byte(`{"result":"retained"}`))
 	var revokedFile proto.FilePutResponse
@@ -158,7 +158,7 @@ func TestEvidenceHistoryAfterDeviceRemoval(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := h.g.db.Exec(`DELETE FROM token_resources WHERE token_id = ? AND device = ?`, token.tokenID, "mac1"); err != nil {
+	if _, err := h.g.db.Exec(`DELETE FROM token_resources WHERE token_id = ? AND device = ? AND resource = ?`, token.tokenID, "mac1", "fs"); err != nil {
 		t.Fatal(err)
 	}
 	_, before := h.doRaw(t, agent, http.MethodGet, "/v1/leases/"+l.ID+"/evidence", nil, http.StatusOK)
@@ -204,7 +204,7 @@ func TestEvidenceHistoryAfterDeviceRemoval(t *testing.T) {
 		t.Fatalf("missing result: %s", missingResult)
 	}
 	h.addDevice(t, "mac1")
-	newcomer := h.createAgent(t, "mac1:echo")
+	newcomer := h.createAgent(t, "mac1:echo", "mac1:fs")
 	h.do(t, newcomer, http.MethodGet, "/v1/leases/"+l.ID+"/evidence", nil, http.StatusUnauthorized)
 	h.do(t, agent, http.MethodGet, "/v1/leases/"+l.ID+"/evidence", nil, http.StatusOK)
 	foreignRaw := h.do(t, h.admin, http.MethodPost, "/v1/admin/tokens", map[string]string{"kind": proto.KindAgent, "user": "u2", "resources": "mac1:echo"}, http.StatusOK)
