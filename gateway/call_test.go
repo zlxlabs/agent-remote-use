@@ -644,4 +644,8 @@ func TestCancelUnknownAfterClientDisconnect(t *testing.T) {
 		}
 	}
 	callStatusIs(t, h, agent, "offline", proto.CallFailed)
+	raw = h.do(t, agent, http.MethodGet, "/v1/calls/offline", nil, http.StatusOK)
+	if err := json.Unmarshal(raw, &result); err != nil || result.Error != "CANCELED" {
+		t.Fatalf("canceled result=%s err=%v", raw, err)
+	}
 }
