@@ -895,7 +895,7 @@ func TestUnsentProofAcrossReplayAndCommands(t *testing.T) {
 
 func TestClearReclaimedUnsent(t *testing.T) {
 	for _, tc := range []struct {
-		name string
+		name            string
 		reclaim, online bool
 	}{
 		{"reclaimed-online", true, true},
