@@ -285,7 +285,7 @@ func TestEgoAuditStoresOnlyScriptHMAC(t *testing.T) {
 		t.Fatalf("ego run_script with exec capability: %v", err)
 	}
 	fields, ok := h.g.fileFields("mac1", "browser:ego:work", "run_script")
-	if !ok || len(fields.Input) != 1 || fields.Input[0] != "files" || len(fields.Output) != 3 || fields.Output[0] != "output" {
+	if !ok || len(fields.Input) != 1 || fields.Input[0] != "files" || len(fields.Output) != 5 || fields.Output[0] != "output" || fields.Output[1] != "stdout_overflow" || fields.Output[2] != "stderr_overflow" || fields.Output[3] != "stdout_file" || fields.Output[4] != "stderr_file" {
 		t.Fatalf("ego file fields=%+v ok=%v", fields, ok)
 	}
 	if err := h.g.checkFileRefs(id, "mac1", "browser:ego:work", "run_script", json.RawMessage(`{"script":"x","output":"/agent/path"}`)); err == nil || !proto.Is(err, proto.INVALID_FILE_REF) {

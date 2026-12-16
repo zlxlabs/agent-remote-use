@@ -110,6 +110,8 @@ type Result struct {
 	StderrBytes    int64  `json:"stderr_bytes,omitempty"`
 	StdoutOverflow string `json:"stdout_overflow,omitempty"`
 	StderrOverflow string `json:"stderr_overflow,omitempty"`
+	StdoutFile     string `json:"stdout_file,omitempty"`
+	StderrFile     string `json:"stderr_file,omitempty"`
 	Output         string `json:"output,omitempty"`
 	Timeout        bool   `json:"timeout,omitempty"`
 	Canceled       bool   `json:"canceled,omitempty"`
@@ -358,8 +360,8 @@ func (a *Adapter) runCLI(ctx context.Context, in Internal, p Params) (Result, er
 	cmd.Stdin = strings.NewReader(script)
 	res := Result{ExitCode: -1}
 	outDir := filepath.Join(a.cfg.DataDir, "leases", in.LeaseID, "out", in.DispatchID)
-	stdout := exectree.NewOutputCapture(filepath.Join(outDir, "ego_stdout_overflow"))
-	stderr := exectree.NewOutputCapture(filepath.Join(outDir, "ego_stderr_overflow"))
+	stdout := exectree.NewOutputCapture(filepath.Join(outDir, "ego_stdout_overflow"), filepath.Join(outDir, "ego_stdout_file"))
+	stderr := exectree.NewOutputCapture(filepath.Join(outDir, "ego_stderr_overflow"), filepath.Join(outDir, "ego_stderr_file"))
 	cmd.Stdout, cmd.Stderr = stdout, stderr
 	err = cmd.Run()
 	closeErr := errors.Join(stdout.Close(), stderr.Close())
@@ -370,9 +372,10 @@ func (a *Adapter) runCLI(ctx context.Context, in Internal, p Params) (Result, er
 	if cmd.ProcessState != nil {
 		res.ExitCode = cmd.ProcessState.ExitCode()
 	}
-	res.Stdout, res.Stderr = stdout.String(), stderr.String()
+	res.Stdout, res.Stderr = stdout.InlineText(), stderr.InlineText()
 	res.StdoutBytes, res.StderrBytes = stdout.TotalBytes(), stderr.TotalBytes()
 	res.StdoutOverflow, res.StderrOverflow = stdout.OverflowPath(), stderr.OverflowPath()
+	res.StdoutFile, res.StderrFile = stdout.CompleteFilePath(), stderr.CompleteFilePath()
 	if fi, e := os.Stat(p.Output); e == nil && fi.Mode().IsRegular() {
 		res.Output = p.Output
 	}
