@@ -270,20 +270,13 @@ func Run(listens, tlsListens []string, dataDir string, storageLimit int64, tlsEn
 			}
 		}
 	}
-	g, err := Open(dataDir, lease.SystemClock{})
-	if err != nil {
-		return err
-	}
-	if storageLimit > 0 {
-		g.storageLimit = storageLimit
-	}
-	defer g.Close()
-	listeners := make([]net.Listener, 0, len(listens))
+	listeners := make([]net.Listener, 0, len(listens)+len(tlsListens))
 	closeListeners := func() {
 		for _, ln := range listeners {
 			_ = ln.Close()
 		}
 	}
+	defer closeListeners()
 	start := func(address string, useTLS bool) (net.Listener, error) {
 		ln, err := net.Listen("tcp", address)
 		if err != nil {
@@ -300,14 +293,11 @@ func Run(listens, tlsListens []string, dataDir string, storageLimit int64, tlsEn
 			// pin 是公钥指纹非机密，打进启动日志方便复制到客户端 --gateway-pin。
 			proto.Log("-", "-", "-", "tls pin="+pin)
 		}
-		// 日志格式保持 "listening on <addr>"：现有 e2e 以它为就绪信号并截取地址。
-		proto.Log("-", "-", "-", "listening on "+ln.Addr().String())
 		return ln, nil
 	}
 	for _, address := range listens {
 		ln, err := start(address, tlsEnabled)
 		if err != nil {
-			closeListeners()
 			return err
 		}
 		listeners = append(listeners, ln)
@@ -315,10 +305,21 @@ func Run(listens, tlsListens []string, dataDir string, storageLimit int64, tlsEn
 	for _, address := range tlsListens {
 		ln, err := start(address, true)
 		if err != nil {
-			closeListeners()
 			return err
 		}
 		listeners = append(listeners, ln)
+	}
+	g, err := Open(dataDir, lease.SystemClock{})
+	if err != nil {
+		return err
+	}
+	defer g.Close()
+	if storageLimit > 0 {
+		g.storageLimit = storageLimit
+	}
+	for _, ln := range listeners {
+		// 现有 e2e 以此日志为就绪信号并截取地址。
+		proto.Log("-", "-", "-", "listening on "+ln.Addr().String())
 	}
 	if g.alertURL == "" {
 		proto.Log("-", "-", "-", "alert-disabled")
