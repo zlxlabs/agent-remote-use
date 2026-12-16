@@ -737,3 +737,194 @@ func TestNoMatchAndBusyForSelector(t *testing.T) {
 		t.Fatalf("all busy want BUSY got %s (%s)", code, raw)
 	}
 }
+
+// TestImplicitRenewKeepsExplicitExpiry 锁死 #500：显式 renew --ttl 1h 之后，工具
+// 调用、无参 renew、只加资源的 extend 都是隐式续期，不得把到期点拉回
+// now+基准 TTL。经真实 HTTP 入口与真实节点推送断言三处一致：响应 expires_at、
+// 持久 expires_at、推给节点的 lease_update grant 剩余秒数；过了原 15 分钟窗口
+// 且未到显式期限时清扫不回收。反向锁死未变的语义：显式更短的续期照常缩短，
+// 隐式续期不越过创建起 4 小时上限。把 lease.Renew 改回无条件写 now+ttl，
+// implicit 三个子用例变红；去掉上限钳制，hard cap 子用例变红。
+func TestImplicitRenewKeepsExplicitExpiry(t *testing.T) {
+	type scene struct {
+		h      *harness
+		clock  *stepClock
+		node   *fakeNodeConn
+		p      *framePump
+		agent  string
+		handle string
+		t0     time.Time // 租约创建时刻
+	}
+	// setup：受控时钟的网关 + 真实协议帧往返的假节点，持有默认 TTL 的 echo 租约。
+	setup := func(t *testing.T) *scene {
+		t.Helper()
+		clock := newStepClock()
+		h := startGatewayClock(t, clock)
+		node := dialFakeNode(t, h, "mac1", h.addDevice(t, "mac1"), map[string]string{"echo": "echo", lease.ResourceFS: "fs"})
+		p := startFramePump(t, node)
+		agent := h.createAgent(t, "mac1:echo", "mac1:"+lease.ResourceFS)
+		handle := leaseIDFrom(t, acquireBody(t, h, agent, map[string]any{"device": "mac1", "resource": "echo"}, http.StatusOK))
+		if grant := p.readFrame(t, "acquire grant"); grant.Type != proto.WSLeaseUpdate || grant.Op != "grant" || grant.Lease == nil || grant.Lease.RemainingSeconds != 900 {
+			t.Fatalf("acquire grant=%+v lease=%+v", grant, grant.Lease)
+		}
+		return &scene{h: h, clock: clock, node: node, p: p, agent: agent, handle: handle, t0: clock.Now()}
+	}
+	// storedExpiry 读持久到期点；已标待回收即失败。
+	storedExpiry := func(t *testing.T, s *scene) int64 {
+		t.Helper()
+		var stored int64
+		var pending bool
+		if err := s.h.g.db.QueryRow(`SELECT expires_at, reclaim_pending_at IS NOT NULL FROM leases WHERE id = ?`, leaseRawID(s.handle)).Scan(&stored, &pending); err != nil {
+			t.Fatal(err)
+		}
+		if pending {
+			t.Fatalf("lease %s must not be pending reclaim", leaseRawID(s.handle))
+		}
+		return stored
+	}
+	// leaseExpiry 解析租约响应里的 expires_at；响应带 reclaim_pending 即失败。
+	leaseExpiry := func(t *testing.T, raw []byte) int64 {
+		t.Helper()
+		var out struct {
+			ExpiresAt      int64 `json:"expires_at"`
+			ReclaimPending bool  `json:"reclaim_pending"`
+		}
+		if err := json.Unmarshal(raw, &out); err != nil {
+			t.Fatal(err)
+		}
+		if out.ReclaimPending {
+			t.Fatalf("lease must not be pending reclaim: %s", raw)
+		}
+		return out.ExpiresAt
+	}
+	// postLease 发租约请求，返回响应 expires_at。
+	postLease := func(t *testing.T, s *scene, path string, body map[string]any) int64 {
+		t.Helper()
+		return leaseExpiry(t, s.h.do(t, s.agent, "POST", path, body, http.StatusOK))
+	}
+	// view 返回一次操作后的三处到期点（绝对 Unix 秒）：HTTP 响应 expires_at（响应
+	// 不含租约字段时为 0）、持久 expires_at、推给节点的 lease_update grant 的
+	// now+剩余秒数。受控时钟只在测试协程推进，三处逐秒可比。
+	view := func(t *testing.T, s *scene, responseExpires int64) [3]int64 {
+		t.Helper()
+		stored := storedExpiry(t, s)
+		frame := s.p.readFrame(t, "lease_update after operation")
+		if frame.Type != proto.WSLeaseUpdate || frame.Op != "grant" || frame.Lease == nil || frame.Lease.ID != leaseRawID(s.handle) {
+			t.Fatalf("frame=%+v want grant lease_update for %s", frame, leaseRawID(s.handle))
+		}
+		return [3]int64{responseExpires, stored, s.clock.Now().Unix() + frame.Lease.RemainingSeconds}
+	}
+	// wantExpiry 断言给出的每一处到期点都等于 want。
+	wantExpiry := func(t *testing.T, what string, want int64, got ...int64) {
+		t.Helper()
+		for _, g := range got {
+			if g != want {
+				t.Fatalf("%s: expiry views=%v want all %d", what, got, want)
+			}
+		}
+	}
+	// explicitRenew：走真实入口显式续 ttlSeconds，断言三处一致，返回新到期点。
+	explicitRenew := func(t *testing.T, s *scene, ttlSeconds int64) int64 {
+		t.Helper()
+		want := s.clock.Now().Add(time.Duration(ttlSeconds) * time.Second).Unix()
+		got := view(t, s, postLease(t, s, "/v1/leases/renew", map[string]any{"lease_id": s.handle, "ttl_seconds": ttlSeconds}))
+		wantExpiry(t, "explicit renew", want, got[:]...)
+		return want
+	}
+	impacts := []struct {
+		name string
+		// do 发起隐式续期，返回响应 expires_at（响应不含租约字段时返回 0）。
+		do func(t *testing.T, s *scene) int64
+		// settle 处理 lease_update 之后的收尾帧（下发帧及其回执）。
+		settle func(t *testing.T, s *scene)
+	}{
+		{name: "tool call", do: func(t *testing.T, s *scene) int64 {
+			s.h.do(t, s.agent, "POST", "/v1/calls", map[string]any{
+				"call_id": "c_implicit", "lease_id": s.handle, "resource": "echo", "tool": "echo", "params": json.RawMessage(`{"m":"x"}`), "wait": false,
+			}, http.StatusOK)
+			return 0
+		}, settle: func(t *testing.T, s *scene) {
+			call := s.p.readFrame(t, "call dispatch")
+			if call.Type != "call" || call.LeaseID != leaseRawID(s.handle) || call.DispatchID == "" {
+				t.Fatalf("call dispatch=%+v", call)
+			}
+			s.node.send(t, proto.WSMessage{Type: proto.WSCallResult, DispatchID: call.DispatchID, Status: proto.CallSucceeded})
+			if ack := s.p.readFrame(t, "call result ack"); ack.Type != proto.WSCallResultAck || ack.DispatchID != call.DispatchID {
+				t.Fatalf("call result ack=%+v", ack)
+			}
+		}},
+		{name: "renew without ttl", do: func(t *testing.T, s *scene) int64 {
+			return postLease(t, s, "/v1/leases/renew", map[string]any{"lease_id": s.handle})
+		}},
+		{name: "extend adding resource only", do: func(t *testing.T, s *scene) int64 {
+			return postLease(t, s, "/v1/leases/extend", map[string]any{"lease_id": s.handle, "add_resources": []string{lease.ResourceFS}})
+		}},
+	}
+	for _, tc := range impacts {
+		t.Run(tc.name, func(t *testing.T) {
+			s := setup(t)
+			want := explicitRenew(t, s, 3600)
+			s.clock.Add(time.Minute)
+			got := view(t, s, tc.do(t, s))
+			wantExpiry(t, "implicit "+tc.name, want, got[1], got[2])
+			if tc.settle != nil {
+				tc.settle(t, s)
+			}
+			// 过了原 15 分钟窗口（也过了回退后的 now+15m），未到显式期限：清扫不回收，
+			// 节点收不到 release/reclaim，持有者句柄照常可用。
+			s.clock.Add(20 * time.Minute)
+			s.h.g.sweepExpiredNow()
+			wantExpiry(t, "stored expiry after sweep", want, storedExpiry(t, s))
+			// Pong 之前的帧一定已由读泵交付：屏障之后通道仍空即清扫没有推帧，不靠固定窗口。
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			if err := s.node.conn.Ping(ctx); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case frame, ok := <-s.p.frames:
+				if ok {
+					t.Fatalf("sweep pushed unexpected frame: %+v", frame)
+				}
+				t.Fatal("node connection closed")
+			default:
+			}
+			wantExpiry(t, "holder view after sweep", want, leaseExpiry(t, s.h.do(t, s.agent, "GET", "/v1/leases/"+s.handle, nil, http.StatusOK)))
+		})
+	}
+	// 对照：没有更晚的显式到期时，隐式续期照常滑动延长（T0+10m 无参续期 → T0+25m）。
+	t.Run("implicit renew still extends without explicit expiry", func(t *testing.T) {
+		s := setup(t)
+		s.clock.Add(10 * time.Minute)
+		got := view(t, s, postLease(t, s, "/v1/leases/renew", map[string]any{"lease_id": s.handle}))
+		wantExpiry(t, "implicit sliding renew", s.clock.Now().Add(lease.DefaultTTL).Unix(), got[:]...)
+	})
+	// 反向：显式更短的续期照常缩短，不受「不回退」保护。
+	t.Run("explicit shorter renew shrinks", func(t *testing.T) {
+		s := setup(t)
+		explicitRenew(t, s, 3600)
+		s.clock.Add(time.Minute)
+		explicitRenew(t, s, 60)
+	})
+	// 反向：隐式续期不越过创建起 4 小时上限；到点照常被清扫回收。
+	t.Run("implicit renew stays under hard cap", func(t *testing.T) {
+		s := setup(t)
+		s.clock.Add(time.Minute)
+		explicitRenew(t, s, 14100)     // 到期点 T0+3h56m
+		s.clock.Add(229 * time.Minute) // T0+3h50m：now+15m 越过上限，到期点钳制在创建起 4 小时
+		got := view(t, s, postLease(t, s, "/v1/leases/renew", map[string]any{"lease_id": s.handle}))
+		wantExpiry(t, "implicit renew at hard cap", s.t0.Add(lease.HardCap).Unix(), got[:]...)
+		s.clock.Add(31 * time.Minute) // 过上限
+		s.h.g.sweepExpiredNow()
+		var pending bool
+		if err := s.h.g.db.QueryRow(`SELECT reclaim_pending_at IS NOT NULL FROM leases WHERE id = ?`, leaseRawID(s.handle)).Scan(&pending); err != nil {
+			t.Fatal(err)
+		}
+		if !pending {
+			t.Fatal("lease past the hard cap must be swept")
+		}
+		if release := s.p.readFrame(t, "release after hard cap"); release.Type != proto.WSLeaseUpdate || release.Op != "release" {
+			t.Fatalf("frame=%+v want release lease_update", release)
+		}
+	})
+}

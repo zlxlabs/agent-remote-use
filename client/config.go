@@ -30,18 +30,23 @@ type ConfigFile struct {
 	TokenFile  string `json:"token_file"`
 }
 
-// configFilePath 返回 config.json 的路径：XDG_CONFIG_HOME 优先；
+// ConfigFilePath 返回 config.json 的路径：XDG_CONFIG_HOME 优先；
 // Windows 上缺省落在 %APPDATA%\aru\config.json；其余为 ~/.config。
-func configFilePath() (string, error) {
-	if x := os.Getenv("XDG_CONFIG_HOME"); x != "" {
+func ConfigFilePath() (string, error) {
+	return ConfigFilePathFor(runtime.GOOS, os.Getenv, os.UserHomeDir)
+}
+
+// ConfigFilePathFor applies the same path rule with an explicit platform and environment.
+func ConfigFilePathFor(goos string, getenv func(string) string, userHomeDir func() (string, error)) (string, error) {
+	if x := getenv("XDG_CONFIG_HOME"); x != "" {
 		return filepath.Join(x, "aru", "config.json"), nil
 	}
-	if runtime.GOOS == "windows" {
-		if appdata := os.Getenv("APPDATA"); appdata != "" {
+	if goos == "windows" {
+		if appdata := getenv("APPDATA"); appdata != "" {
 			return filepath.Join(appdata, "aru", "config.json"), nil
 		}
 	}
-	home, err := os.UserHomeDir()
+	home, err := userHomeDir()
 	if err != nil {
 		return "", err
 	}
@@ -114,8 +119,6 @@ func readTokenFile(path string) (string, error) {
 // 懒加载：gateway 与 token 这两个必需字段经 flag/env 补齐后不读盘上配置
 // ——显式给了连接目标时，config.json（含其 pin）整体不参与，也避免测试
 // 进程读到开发机真实配置；任一必需字段缺失才读（读则全量校验）。
-// 三处都未配置时三个返回值全空、无错——下游按现行「缺参」路径报错，
-// 文案不变。
 func resolveConn(flagGateway, flagToken, flagPin string) (gateway, token, pin string, err error) {
 	gateway, token, pin = flagGateway, flagToken, flagPin
 	if gateway == "" {
@@ -130,7 +133,7 @@ func resolveConn(flagGateway, flagToken, flagPin string) (gateway, token, pin st
 	if gateway != "" && token != "" {
 		return gateway, token, pin, nil
 	}
-	path, err := configFilePath()
+	path, err := ConfigFilePath()
 	if err != nil {
 		return "", "", "", err
 	}
@@ -138,16 +141,13 @@ func resolveConn(flagGateway, flagToken, flagPin string) (gateway, token, pin st
 	if err != nil {
 		return "", "", "", err
 	}
-	if cf == nil {
-		return gateway, token, pin, nil
-	}
-	if gateway == "" {
+	if cf != nil && gateway == "" {
 		gateway = cf.Gateway
 	}
-	if pin == "" {
+	if cf != nil && pin == "" {
 		pin = cf.GatewayPin
 	}
-	if token == "" && cf.TokenFile != "" {
+	if cf != nil && token == "" && cf.TokenFile != "" {
 		tf := cf.TokenFile
 		// 相对路径以 config.json 所在目录为基准；M1c-2 写出绝对路径时不变。
 		if !filepath.IsAbs(tf) {

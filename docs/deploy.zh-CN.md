@@ -624,24 +624,9 @@ Windows 安装 ego 需要管理员权限。断开的会话中 UAC 提示框不�
 
 本机 Agent 默认走 CLI 加技能，不注册 MCP：MCP 的工具定义每次会话都进上下文，也会诱导 Agent 优先走远程；CLI 只在技能触发时才用。MCP 留给不能跑命令行的客户端。
 
-为 Agent 单独建令牌（见「建设备和令牌」），把连接参数写进仅 Agent 可读的 `~/.config/aru/agent.env`（0600，目录 0700），只含两行：
+为 Agent 单独建令牌（见「建设备和令牌」），按[独立客户端配置](#独立客户端配置与-tls-pin)写入 `config.json` 和单独的 `token_file`，文件权限均为 `0600`，目录权限为 `0700`。CLI 与 MCP 自动读取同一份配置。
 
-```sh
-ARU_GATEWAY=http://<gateway-ip>:8080
-ARU_TOKEN=<agent-token>
-```
-
-再装 `~/.local/bin/aru` 包装脚本，`set -a` 后 source 环境再 `exec` 真实二进制，令牌不进命令行参数：
-
-```sh
-#!/bin/sh
-set -a
-. "$HOME/.config/aru/agent.env"
-set +a
-exec /usr/local/bin/aru "$@"
-```
-
-包装脚本固定用 Agent 令牌；`aru admin` 命令要直接调真实二进制并带管理员环境，否则返回 `UNAUTHORIZED`。`aru status` 不列 profile 名，建议在 `~/.config/aru/devices.md` 写本机设备和资源清单，这个文件不进仓库。
+管理员与 Agent 需要不同身份时，可为 Agent 进程设置独立的 `XDG_CONFIG_HOME`，并将其配置写在 `$XDG_CONFIG_HOME/aru/config.json`；也可在进程环境中设置 `ARU_GATEWAY`、`ARU_TOKEN` 和需要时的 `ARU_GATEWAY_PIN`，覆盖文件中的值。各令牌应仅供对应身份读取。`aru status` 不列 profile 名，可在仓库外的 `~/.config/aru/devices.md` 记录设备和资源清单。
 
 技能安装：把仓库中的 `skills/aru` 链接或复制到 Agent 的技能目录，例如 `ln -s <aru仓库>/skills/aru <agent技能目录>/aru`；技能未触发时 aru 不占上下文。
 
@@ -683,7 +668,7 @@ printf '%s\n' \
 }
 ```
 
-将令牌内容写入 `~/.config/aru/agent.token`；相对 `token_file` 路径以配置文件目录为基准。`client/config.go` 在同时显式提供网关地址和令牌（命令行标志或环境变量）时会跳过磁盘配置，包括 `gateway_pin`；依赖此 pin 时请只从配置文件读取连接信息。
+设置 `XDG_CONFIG_HOME` 时路径为 `$XDG_CONFIG_HOME/aru/config.json`；Windows 上未设置时，若 `APPDATA` 非空则为 `%APPDATA%\aru\config.json`，其余情况为 `~/.config/aru/config.json`。将令牌内容写入配置目录的 `agent.token`；相对 `token_file` 路径以配置文件目录为基准。`client/config.go` 在同时显式提供网关地址和令牌（命令行标志或环境变量）时会跳过磁盘配置，包括 `gateway_pin`；依赖此 pin 时请只从配置文件读取连接信息。
 
 ## 升级
 

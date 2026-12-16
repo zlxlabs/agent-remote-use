@@ -26,8 +26,9 @@ var Declaration = proto.AdapterDecl{
 		// 并在结果里给出路径；完整原始字节另落入 stdout_file/stderr_file。
 		// finish 阶段回传网关换成文件 ID。保留 overflow 字段名向后兼容。
 		FileFields: proto.FileFieldDecl{
-			Input:  []string{"stdin"},
-			Output: []string{"stdout_overflow", "stderr_overflow", "stdout_file", "stderr_file"},
+			Input:      []string{"stdin"},
+			MixedInput: []string{"argv"},
+			Output:     []string{"stdout_overflow", "stderr_overflow", "stdout_file", "stderr_file"},
 		},
 		// argv / timeout_seconds 是排障定位字段；secrets 由网关按 map 逐值 HMAC；
 		// env 不在白名单：网关整字段 HMAC，真值不落明文（#313）。

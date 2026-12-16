@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -13,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
@@ -51,6 +53,48 @@ func (n *Node) leaseDir(leaseID string) string {
 	return filepath.Join(n.cfg.DataDir, "leases", leaseID)
 }
 
+type cachedFile struct {
+	path   string
+	sha256 string
+}
+
+// cacheHashWake 只用于把阻塞读唤醒来观察取消，不是失败后的重试。
+const cacheHashWake = 50 * time.Millisecond
+
+// hashCachedFile 按块计算已打开文件的 SHA-256，每块之前查看 ctx。
+// 管道支持截止时间：短截止让阻塞读返回，取消因此不必另起协程。
+// 普通文件不支持截止时间，读完一块就查看 ctx。
+func hashCachedFile(ctx context.Context, f *os.File, bufSize int) (string, error) {
+	pollable := f.SetReadDeadline(time.Now().Add(time.Hour)) == nil
+	if pollable {
+		if err := f.SetReadDeadline(time.Time{}); err != nil {
+			return "", err
+		}
+	}
+	buf := make([]byte, bufSize)
+	h := sha256.New()
+	for {
+		if cause := callContextError(ctx); cause != nil {
+			return "", cause
+		}
+		if pollable {
+			if err := f.SetReadDeadline(time.Now().Add(cacheHashWake)); err != nil {
+				return "", err
+			}
+		}
+		nr, err := f.Read(buf)
+		if nr > 0 {
+			_, _ = h.Write(buf[:nr])
+		}
+		if err == io.EOF {
+			return hex.EncodeToString(h.Sum(nil)), nil
+		}
+		if err != nil && !(pollable && errors.Is(err, os.ErrDeadlineExceeded)) {
+			return "", err
+		}
+	}
+}
+
 type fileFlight struct {
 	done    chan struct{}
 	cancel  context.CancelFunc
@@ -59,13 +103,13 @@ type fileFlight struct {
 	err     error
 }
 
-func (n *Node) cacheFile(leaseID, fileID, path string) {
+func (n *Node) cacheFile(leaseID, fileID, path, hash string) {
 	m := n.fileCache[leaseID]
 	if m == nil {
-		m = make(map[string]string)
+		m = make(map[string]*cachedFile)
 		n.fileCache[leaseID] = m
 	}
-	m[fileID] = path
+	m[fileID] = &cachedFile{path: path, sha256: hash}
 }
 
 func fileHTTPError(status int, body []byte) error {
@@ -92,9 +136,47 @@ func (n *Node) fetchInputFile(env *callEnv, fileID string) (string, error) {
 			return "", proto.NewError(proto.LEASE_EXPIRED, "lease released before fetch")
 		}
 		n.fileMu.Lock()
-		if path, ok := n.fileCache[env.LeaseID][fileID]; ok {
+		entry := n.fileCache[env.LeaseID][fileID]
+		n.fileMu.Unlock()
+		var matches bool
+		if entry != nil {
+			f, err := os.Open(entry.path)
+			if err == nil {
+				sum, hashErr := hashCachedFile(ctx, f, n.fetchBuf)
+				closeErr := f.Close()
+				if hashErr != nil {
+					if cause := callContextError(ctx); cause != nil {
+						return "", cause
+					}
+					return "", proto.NewError(proto.INTERNAL, "hash cached file: "+hashErr.Error())
+				}
+				if closeErr != nil {
+					return "", proto.NewError(proto.INTERNAL, "hash cached file: "+closeErr.Error())
+				}
+				matches = sum == entry.sha256
+			} else if !os.IsNotExist(err) {
+				return "", proto.NewError(proto.INTERNAL, "open cached file: "+err.Error())
+			}
+		}
+		if cause := callContextError(ctx); cause != nil {
+			return "", cause
+		}
+		if _, ok := n.lookupLease(env.LeaseID); !ok {
+			return "", proto.NewError(proto.LEASE_EXPIRED, "lease released before fetch")
+		}
+		n.fileMu.Lock()
+		if n.fileCache[env.LeaseID][fileID] != entry {
 			n.fileMu.Unlock()
-			return path, nil
+			continue
+		}
+		var expectedHash string
+		if entry != nil {
+			if matches {
+				n.fileMu.Unlock()
+				return entry.path, nil
+			}
+			proto.Log(env.CallID, env.LeaseID, env.Device, "input-file-cache-mismatch")
+			expectedHash = entry.sha256
 		}
 		flight := n.fileInFlight[key]
 		if flight != nil && flight.waiters == 0 {
@@ -111,7 +193,7 @@ func (n *Node) fetchInputFile(env *callEnv, fileID string) (string, error) {
 			sharedCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 			flight = &fileFlight{done: make(chan struct{}), cancel: cancel}
 			n.fileInFlight[key] = flight
-			go n.runFileFlight(sharedCtx, env, fileID, key, flight)
+			go n.runFileFlight(sharedCtx, env, fileID, key, expectedHash, flight)
 		}
 		flight.waiters++
 		n.fileMu.Unlock()
@@ -138,12 +220,12 @@ func (n *Node) fetchInputFile(env *callEnv, fileID string) (string, error) {
 	}
 }
 
-func (n *Node) runFileFlight(ctx context.Context, env *callEnv, fileID, key string, flight *fileFlight) {
-	path, err := n.downloadInputFile(ctx, env, fileID)
+func (n *Node) runFileFlight(ctx context.Context, env *callEnv, fileID, key, expectedHash string, flight *fileFlight) {
+	path, hash, err := n.downloadInputFile(ctx, env, fileID, expectedHash)
 	n.fileMu.Lock()
 	defer n.fileMu.Unlock()
 	if err == nil {
-		n.cacheFile(env.LeaseID, fileID, path)
+		n.cacheFile(env.LeaseID, fileID, path, hash)
 	}
 	flight.path, flight.err = path, err
 	delete(n.fileInFlight, key)
@@ -151,69 +233,70 @@ func (n *Node) runFileFlight(ctx context.Context, env *callEnv, fileID, key stri
 }
 
 // downloadInputFile 执行单次网络下载，不持有节点文件状态锁。
-func (n *Node) downloadInputFile(parent context.Context, env *callEnv, fileID string) (string, error) {
+func (n *Node) downloadInputFile(parent context.Context, env *callEnv, fileID, expectedHash string) (string, string, error) {
 	ctx, cancel := context.WithTimeout(parent, n.fetchTimeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, n.gatewayAPI("/v1/node/files/"+url.PathEscape(fileID)), nil)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	req.Header.Set("Authorization", "Bearer "+n.cfg.Token)
 	resp, err := n.httpClient.Do(req)
 	if err != nil {
-		return "", proto.NewError(proto.INTERNAL, "fetch file: "+err.Error())
+		return "", "", proto.NewError(proto.INTERNAL, "fetch file: "+err.Error())
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
-		return "", fileHTTPError(resp.StatusCode, body)
+		return "", "", fileHTTPError(resp.StatusCode, body)
 	}
 	name, err := url.QueryUnescape(resp.Header.Get("X-ARU-File-Name"))
 	if err != nil || !proto.ValidFileName(name) {
-		return "", proto.NewError(proto.INVALID_FILE_NAME, "gateway sent invalid file name")
+		return "", "", proto.NewError(proto.INVALID_FILE_NAME, "gateway sent invalid file name")
 	}
 	expect := resp.Header.Get("X-ARU-SHA256")
+	if expectedHash != "" && expect != expectedHash {
+		return "", "", proto.NewError(proto.FILE_HASH_MISMATCH, "gateway file hash changed")
+	}
 	// --executable 上传的文件保留执行位（设计文件通道：需要执行位时加
 	// --executable），exec 适配器直接以该路径作 argv[0] 启动。
 	executable := resp.Header.Get("X-ARU-Executable") == "1"
 	dir := filepath.Join(n.leaseDir(env.LeaseID), "files", fileID)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return "", proto.NewError(proto.INTERNAL, "lease dir: "+err.Error())
+		return "", "", proto.NewError(proto.INTERNAL, "lease dir: "+err.Error())
 	}
 	path := filepath.Join(dir, name)
 	// 同租约同文件已存在（节点重启后缓存为空）：内容哈希相同才复用。
 	if cached, err := os.Open(path); err == nil {
-		cachedHash := sha256.New()
-		_, hashErr := io.Copy(cachedHash, cached)
+		sum, hashErr := hashCachedFile(ctx, cached, n.fetchBuf)
 		closeErr := cached.Close()
 		if hashErr != nil {
-			return "", proto.NewError(proto.INTERNAL, "hash cached file: "+hashErr.Error())
+			if cause := callContextError(ctx); cause != nil {
+				return "", "", cause
+			}
+			return "", "", proto.NewError(proto.INTERNAL, "hash cached file: "+hashErr.Error())
 		}
 		if closeErr != nil {
-			return "", proto.NewError(proto.INTERNAL, "close cached file: "+closeErr.Error())
+			return "", "", proto.NewError(proto.INTERNAL, "close cached file: "+closeErr.Error())
 		}
-		if hex.EncodeToString(cachedHash.Sum(nil)) == expect {
+		if sum == expect {
 			if executable {
 				if err := os.Chmod(path, 0o755); err != nil {
-					return "", proto.NewError(proto.INTERNAL, "chmod executable: "+err.Error())
+					return "", "", proto.NewError(proto.INTERNAL, "chmod executable: "+err.Error())
 				}
 			}
-			return path, nil
+			return path, expect, nil
 		}
 	} else if !os.IsNotExist(err) {
-		return "", proto.NewError(proto.INTERNAL, "open cached file: "+err.Error())
+		return "", "", proto.NewError(proto.INTERNAL, "open cached file: "+err.Error())
 	}
-	f, err := os.Create(path)
+	f, err := os.CreateTemp(dir, ".download-*")
 	if err != nil {
-		return "", proto.NewError(proto.INTERNAL, "create file: "+err.Error())
+		return "", "", proto.NewError(proto.INTERNAL, "create file: "+err.Error())
 	}
-	var ferr error
-	defer func() {
-		if ferr != nil {
-			_ = f.Close()
-			_ = os.Remove(path)
-		}
-	}()
+	tmpPath := f.Name()
+	defer os.Remove(tmpPath)
+	defer f.Close()
 	h := sha256.New()
 	buf := make([]byte, n.fetchBuf)
 	for {
@@ -221,12 +304,10 @@ func (n *Node) downloadInputFile(parent context.Context, env *callEnv, fileID st
 		if nr > 0 {
 			// 拉取中回收开始：中止下载，上游不启动（反例 25）
 			if _, ok := env.n.lookupLease(env.LeaseID); !ok {
-				ferr = proto.NewError(proto.LEASE_EXPIRED, "lease released during fetch")
-				return "", ferr
+				return "", "", proto.NewError(proto.LEASE_EXPIRED, "lease released during fetch")
 			}
 			if _, werr := f.Write(buf[:nr]); werr != nil {
-				ferr = proto.NewError(proto.INTERNAL, "write file: "+werr.Error())
-				return "", ferr
+				return "", "", proto.NewError(proto.INTERNAL, "write file: "+werr.Error())
 			}
 			_, _ = h.Write(buf[:nr])
 		}
@@ -234,27 +315,26 @@ func (n *Node) downloadInputFile(parent context.Context, env *callEnv, fileID st
 			break
 		}
 		if rerr != nil {
-			ferr = proto.NewError(proto.INTERNAL, "read body: "+rerr.Error())
-			return "", ferr
+			return "", "", proto.NewError(proto.INTERNAL, "read body: "+rerr.Error())
 		}
 	}
 	if err := f.Close(); err != nil {
-		ferr = err
-		return "", proto.NewError(proto.INTERNAL, "close file: "+err.Error())
+		return "", "", proto.NewError(proto.INTERNAL, "close file: "+err.Error())
 	}
 	if executable {
-		if err := os.Chmod(path, 0o755); err != nil {
-			ferr = err
-			return "", proto.NewError(proto.INTERNAL, "chmod executable: "+err.Error())
+		if err := os.Chmod(tmpPath, 0o755); err != nil {
+			return "", "", proto.NewError(proto.INTERNAL, "chmod executable: "+err.Error())
 		}
 	}
 	got := hex.EncodeToString(h.Sum(nil))
 	if got != expect {
-		ferr = proto.NewError(proto.FILE_HASH_MISMATCH, "fetched file hash mismatch")
-		return "", ferr
+		return "", "", proto.NewError(proto.FILE_HASH_MISMATCH, "fetched file hash mismatch")
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		return "", "", proto.NewError(proto.INTERNAL, "replace file: "+err.Error())
 	}
 	proto.Log(env.CallID, env.LeaseID, env.Device, "fetched file size="+fmt.Sprint(n.fileSize(path))+" sha="+got[:12])
-	return path, nil
+	return path, expect, nil
 }
 
 func (n *Node) fileSize(path string) int64 {
@@ -287,7 +367,24 @@ func (n *Node) uploadArtifact(env *callEnv, path string) (string, error) {
 	ctx, cancel := context.WithTimeout(env.callCtx(), n.fetchTimeout)
 	defer cancel()
 	h := sha256.New()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, n.gatewayAPI("/v1/node/files?"+q.Encode()), io.TeeReader(f, h))
+	var bodyReader io.Reader = http.NoBody
+	if fi.Size() == 0 {
+		// stat 为 0 不代表没有内容（正在写入的文件、procfs）。读到 EOF 才是空文件。
+		var probe [1]byte
+		nread, rerr := f.Read(probe[:])
+		if nread > 0 {
+			return "", proto.NewError(proto.INTERNAL, "artifact-size-mismatch")
+		}
+		if rerr != io.EOF {
+			if rerr == nil {
+				rerr = io.ErrUnexpectedEOF
+			}
+			return "", proto.NewError(proto.INTERNAL, "read artifact: "+rerr.Error())
+		}
+	} else {
+		bodyReader = io.TeeReader(f, h)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, n.gatewayAPI("/v1/node/files?"+q.Encode()), bodyReader)
 	if err != nil {
 		return "", err
 	}

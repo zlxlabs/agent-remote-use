@@ -50,7 +50,14 @@ func handleAdminDeviceRemove(g *Gateway, _ *identity, w http.ResponseWriter, r *
 // 设备重新加入时继承旧设备状态。
 func (g *Gateway) removeDevice(name, expectedNodeTokenID string) error {
 	g.mu.Lock()
-	defer g.mu.Unlock()
+	var detached *wsSession
+	defer func() {
+		g.mu.Unlock()
+		if detached != nil {
+			proto.Log("-", "-", name, "device_removed_disconnect")
+			detached.close("device removed")
+		}
+	}()
 
 	tx, err := g.db.Begin()
 	if err != nil {
@@ -115,20 +122,15 @@ func (g *Gateway) removeDevice(name, expectedNodeTokenID string) error {
 	if err != nil {
 		return err
 	}
-	if err := tx.Commit(); err != nil {
+	detached, err = g.commitNodeTokenChangeLocked(tx, name, tokenID)
+	if err != nil {
 		return err
 	}
 	for _, dispatchID := range lost {
 		g.deliverCallLocked(proto.WSMessage{DispatchID: dispatchID, Status: proto.LOST})
 	}
 
-	// 数据库提交后关闭既有 WebSocket。节点令牌已被撤销，任何重连都会在
-	// authenticate 阶段失败。持锁读取会话，close 不会等待会话 goroutine。
-	s := g.conns[name]
-	if s != nil && s.tokenID == tokenID {
-		proto.Log("-", "-", name, "device_removed_disconnect")
-		s.close("device removed")
-	}
+	// 会话已在提交后摘除；其关闭握手在释放全局锁后进行。
 	delete(g.resourceAdapters, name)
 	delete(g.reclaimInFlight, name)
 	delete(g.desktopOnly, name)

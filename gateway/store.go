@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"database/sql"
+	"encoding/json"
 	"strings"
 	"time"
 
@@ -259,7 +260,18 @@ func queryLeases(db interface {
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	resRows, err := db.Query(`SELECT lease_id, resource, released_at, holder_released_at, reclaim_reason, reclaim_failed_at, reclaim_error FROM lease_resources ORDER BY lease_id, resource`)
+	if len(out) == 0 {
+		return out, nil
+	}
+	ids := make([]string, len(out))
+	for i, l := range out {
+		ids[i] = l.ID
+	}
+	idsJSON, err := json.Marshal(ids)
+	if err != nil {
+		return nil, err
+	}
+	resRows, err := db.Query(`SELECT lease_id, resource, released_at, holder_released_at, reclaim_reason, reclaim_failed_at, reclaim_error FROM lease_resources WHERE lease_id IN (SELECT value FROM json_each(?)) ORDER BY lease_id, resource`, string(idsJSON))
 	if err != nil {
 		return nil, err
 	}

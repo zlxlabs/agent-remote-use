@@ -8,17 +8,22 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/zlxlabs/agent-remote-use/adapter/echo"
+	fsdecl "github.com/zlxlabs/agent-remote-use/adapter/fs/decl"
+	"github.com/zlxlabs/agent-remote-use/gateway"
+	"github.com/zlxlabs/agent-remote-use/lease"
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
 
@@ -740,4 +745,309 @@ func TestFetchInputFileKeepsExecutableBit(t *testing.T) {
 	if fi.Mode()&0o100 == 0 {
 		t.Fatalf("executable bit lost: mode=%v", fi.Mode())
 	}
+}
+
+func TestInputFileCacheMismatch(t *testing.T) {
+	for _, change := range []string{"unchanged", "deleted", "overwritten", "recreated", "expired"} {
+		t.Run(change, func(t *testing.T) {
+			fg := newFakeGateway(t)
+			original := []byte("original")
+			fg.setFile(original, "input")
+			ad := &echo.Adapter{}
+			n := newNodeForTest(t, fg.srv.URL, ad)
+			grantLease(n, "L1")
+			params := `{"path":"aru-file:f_test","out_path":""}`
+			first := n.handleCall(callMsg("first", "L1", params))
+			if first.Status != proto.CallSucceeded {
+				t.Fatalf("first: %+v", first)
+			}
+			path := filepath.Join(n.leaseDir("L1"), "files", "f_test", "input")
+			switch change {
+			case "deleted":
+				if err := os.Remove(path); err != nil {
+					t.Fatal(err)
+				}
+			case "recreated":
+				if err := os.Remove(path); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte("modified"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			case "overwritten", "expired":
+				if err := os.WriteFile(path, []byte("modified"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if change == "expired" {
+				fg.mu.Lock()
+				fg.fileFail = http.StatusNotFound
+				fg.mu.Unlock()
+			}
+			var logs bytes.Buffer
+			if change == "overwritten" {
+				oldOutput := log.Writer()
+				log.SetOutput(&logs)
+				defer log.SetOutput(oldOutput)
+			}
+			var old *os.File
+			var err error
+			if change == "overwritten" {
+				old, err = os.Open(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer old.Close()
+			}
+			second := n.handleCall(callMsg("second", "L1", params))
+			if old != nil {
+				b, err := io.ReadAll(old)
+				if err != nil || string(b) != "modified" {
+					t.Fatalf("old open file=%q err=%v", b, err)
+				}
+				if !strings.Contains(logs.String(), "input-file-cache-mismatch") {
+					t.Fatalf("missing mismatch log: %s", logs.String())
+				}
+			}
+			if change == "expired" {
+				if second.Status == proto.CallSucceeded || ad.Invokes.Load() != 1 || !strings.Contains(second.Error, "NOT_FOUND") {
+					t.Fatalf("expired: %+v invokes=%d", second, ad.Invokes.Load())
+				}
+				return
+			}
+			if second.Status != proto.CallSucceeded {
+				t.Fatalf("second: %+v", second)
+			}
+			fg.mu.Lock()
+			arts := append([]artifactReq(nil), fg.artifacts...)
+			fg.mu.Unlock()
+			if len(arts) != 2 || !bytes.Equal(arts[1].body, original) {
+				t.Fatalf("artifacts=%+v", arts)
+			}
+			want := 2
+			if change == "unchanged" {
+				want = 1
+			}
+			if got := fg.fetchCount(); got != want {
+				t.Fatalf("fetches=%d want=%d", got, want)
+			}
+		})
+	}
+	t.Run("download hash failure preserves old file", func(t *testing.T) {
+		fg := newFakeGateway(t)
+		fg.setFile([]byte("original"), "input")
+		n := newNodeForTest(t, fg.srv.URL, nil)
+		grantLease(n, "L1")
+		env := &callEnv{n: n, LeaseID: "L1"}
+		path, err := n.fetchInputFile(env, "f_test")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("modified"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		fg.mu.Lock()
+		fg.fileContent = []byte("corrupted")
+		fg.mu.Unlock()
+		_, err = n.fetchInputFile(env, "f_test")
+		if err == nil || !strings.Contains(err.Error(), proto.FILE_HASH_MISMATCH) {
+			t.Fatalf("error=%v", err)
+		}
+		b, err := os.ReadFile(path)
+		if err != nil || string(b) != "modified" {
+			t.Fatalf("old data=%q error=%v", b, err)
+		}
+		entries, err := os.ReadDir(filepath.Dir(path))
+		if err != nil || len(entries) != 1 || entries[0].Name() != "input" {
+			t.Fatalf("files=%v error=%v", entries, err)
+		}
+	})
+
+	t.Run("concurrent missing", func(t *testing.T) {
+		fg := newFakeGateway(t)
+		fg.setFile([]byte("original content"), "input")
+		n := newNodeForTest(t, fg.srv.URL, nil)
+		grantLease(n, "L1")
+		env := &callEnv{n: n, LeaseID: "L1"}
+		path, err := n.fetchInputFile(env, "f_test")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+		started, hold := make(chan struct{}), make(chan struct{})
+		fg.mu.Lock()
+		fg.fetchStarted, fg.holdChunks = started, hold
+		fg.mu.Unlock()
+		defer func() {
+			select {
+			case <-hold:
+			default:
+				close(hold)
+			}
+		}()
+		type result struct {
+			path string
+			err  error
+		}
+		results := make(chan result, 2)
+		go func() { p, e := n.fetchInputFile(env, "f_test"); results <- result{p, e} }()
+		<-started
+		go func() { p, e := n.fetchInputFile(env, "f_test"); results <- result{p, e} }()
+		deadline := time.After(5 * time.Second)
+		for {
+			n.fileMu.Lock()
+			flight := n.fileInFlight["L1\x00f_test"]
+			ready := flight != nil && flight.waiters == 2
+			n.fileMu.Unlock()
+			if ready {
+				break
+			}
+			select {
+			case <-deadline:
+				t.Fatal("second caller did not join flight")
+			default:
+				runtime.Gosched()
+			}
+		}
+		close(hold)
+		for i := 0; i < 2; i++ {
+			r := <-results
+			if r.err != nil {
+				t.Fatal(r.err)
+			}
+			b, e := os.ReadFile(r.path)
+			if e != nil || string(b) != "original content" {
+				t.Fatalf("data=%q error=%v", b, e)
+			}
+		}
+		if fg.fetchCount() != 2 {
+			t.Fatalf("fetches=%d", fg.fetchCount())
+		}
+	})
+
+}
+
+func TestEmptyArtifactHTTP11(t *testing.T) {
+	var length int64
+	var encoding []string
+	var captureMu sync.Mutex
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		captureMu.Lock()
+		length, encoding = r.ContentLength, r.TransferEncoding
+		captureMu.Unlock()
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Error(err)
+		}
+		_, _ = fmt.Fprintf(w, `{"file_id":"f_empty","sha256":%q,"size":%d}`, sha256Hex(body), len(body))
+	}))
+	defer srv.Close()
+	n := newNodeForTest(t, srv.URL, nil)
+	path := filepath.Join(t.TempDir(), "empty")
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	id, err := n.uploadArtifact(&callEnv{n: n, DispatchID: "d1"}, path)
+	if err != nil || id != "f_empty" {
+		t.Fatalf("id=%q error=%v", id, err)
+	}
+	captureMu.Lock()
+	defer captureMu.Unlock()
+	if length != 0 || len(encoding) != 0 {
+		t.Fatalf("ContentLength=%d TransferEncoding=%v", length, encoding)
+	}
+	// Exercise the actual node and gateway, including the gateway's length guard.
+	dir := t.TempDir()
+	admin, err := gateway.Init(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g, err := gateway.Open(dir, lease.SystemClock{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer g.Close()
+	var uploadMu sync.Mutex
+	var uploadLength int64 = -2
+	var uploadEncoding []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.URL.Path == "/v1/node/files" && r.URL.Query().Get("name") == "file" {
+			uploadMu.Lock()
+			uploadLength, uploadEncoding = r.ContentLength, append([]string(nil), r.TransferEncoding...)
+			uploadMu.Unlock()
+		}
+		g.Handler().ServeHTTP(w, r)
+	}))
+	defer server.Close()
+	var device, agent struct {
+		Token string `json:"token"`
+	}
+	if err := json.Unmarshal(lcuDo(t, server.URL, admin, http.MethodPost, "/v1/admin/devices", map[string]any{"name": "mac1"}, http.StatusOK), &device); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(lcuDo(t, server.URL, admin, http.MethodPost, "/v1/admin/tokens", map[string]any{"kind": proto.KindAgent, "user": "test", "resources": "mac1:fs", "capabilities": "fs"}, http.StatusOK), &agent); err != nil {
+		t.Fatal(err)
+	}
+	unknown, err := http.NewRequest(http.MethodPost, server.URL+"/v1/node/files?dispatch_id=missing&name=unknown", io.NopCloser(strings.NewReader("")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	unknown.Header.Set("Authorization", "Bearer "+device.Token)
+	unknownResp, err := http.DefaultClient.Do(unknown)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unknownResp.Body.Close()
+	if unknownResp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("unknown length status=%d", unknownResp.StatusCode)
+	}
+	root := t.TempDir()
+	src := filepath.Join(root, "empty")
+	if err := os.WriteFile(src, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	connected := make(chan struct{}, 1)
+	node, err := New(Config{GatewayURL: server.URL, Token: device.Token, Device: "mac1", DataDir: t.TempDir(), AllowFS: true, FSRoots: []string{root}, Connected: connected})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- node.Run(ctx) }()
+	defer func() { cancel(); <-done }()
+	select {
+	case <-connected:
+	case <-time.After(10 * time.Second):
+		t.Fatal("node not connected")
+	}
+	idLease, secret, err := proto.NewLeaseHandle()
+	if err != nil {
+		t.Fatal(err)
+	}
+	handle := idLease + "." + secret
+	lcuDo(t, server.URL, agent.Token, http.MethodPost, "/v1/leases", map[string]any{"holder": "test", "device": "mac1", "resource": "fs", "lease_id": idLease, "holder_key_hash": proto.HashLeaseSecret(secret)}, http.StatusOK)
+	raw := lcuDo(t, server.URL, agent.Token, http.MethodPost, "/v1/calls", map[string]any{"call_id": "empty_pull", "lease_id": handle, "resource": "fs", "tool": "pull", "params": map[string]string{"path": src}}, http.StatusOK)
+	var result struct {
+		Status string            `json:"status"`
+		Error  string            `json:"error"`
+		Result fsdecl.PullResult `json:"result"`
+	}
+	if err := json.Unmarshal(raw, &result); err != nil {
+		t.Fatal(err)
+	}
+	if result.Status != proto.CallSucceeded || result.Result.File == "" || result.Result.Size != 0 || result.Result.SHA256 != sha256Hex(nil) {
+		t.Fatalf("pull=%s", raw)
+	}
+	uploadMu.Lock()
+	defer uploadMu.Unlock()
+	if uploadLength != 0 || len(uploadEncoding) != 0 {
+		t.Fatalf("gateway ContentLength=%d TransferEncoding=%v", uploadLength, uploadEncoding)
+	}
+	download := lcuDoRaw(t, server.URL, agent.Token, http.MethodGet, "/v1/files/"+url.PathEscape(result.Result.File)+"?lease="+url.QueryEscape(handle), nil, http.StatusOK)
+	if len(download) != 0 {
+		t.Fatalf("download=%q", download)
+	}
+
 }

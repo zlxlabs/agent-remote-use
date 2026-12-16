@@ -1,6 +1,7 @@
 package lcu
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -56,37 +57,45 @@ func (w *lcuWorker) markIntentional() error {
 // close 关闭 stdin 后等 worker 退出；宽限期内不退出就强杀，再等退出确认。
 // SIGKILL 只投给 launcher：worker 与节点同进程组，杀组会连节点一起杀。
 func (w *lcuWorker) close() error {
+	ctx, cancel := context.WithTimeout(context.Background(), workerExitGrace+workerKillGrace)
+	defer cancel()
+	return w.closeContext(ctx)
+}
+
+func (w *lcuWorker) closeContext(ctx context.Context) error {
 	if err := w.markIntentional(); err != nil {
 		return err
 	}
 	if err := w.stdin.Close(); err != nil && !errors.Is(err, os.ErrClosed) {
 		return err
 	}
-	if !w.exited(workerExitGrace) {
-		if err := w.cmd.Process.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
-			return fmt.Errorf("kill unresponsive lcu worker: %w", err)
+	grace := workerExitGrace
+	if deadline, ok := ctx.Deadline(); ok {
+		remaining := time.Until(deadline)
+		if remaining/2 < grace {
+			grace = remaining / 2
 		}
-		if !w.exited(workerKillGrace) {
-			return fmt.Errorf("lcu worker still running %s after SIGKILL", workerKillGrace)
-		}
-		// 强杀后进程确认不在，按已关闭返回：这里报失败只会把卡死的上游换成
-		// 被隔离的设备，降级留给日志。
-		proto.Log("-", "-", "-", fmt.Sprintf("lcu worker ignored stdin close for %s; killed process %d", workerExitGrace, w.cmd.Process.Pid))
-		return nil
 	}
-	if w.waitErr != nil {
-		return fmt.Errorf("lcu exited unsuccessfully: %w", w.waitErr)
-	}
-	return nil
-}
-
-func (w *lcuWorker) exited(grace time.Duration) bool {
 	timer := time.NewTimer(grace)
 	defer timer.Stop()
 	select {
 	case <-w.wait:
-		return true
+		if w.waitErr != nil {
+			return fmt.Errorf("lcu exited unsuccessfully: %w", w.waitErr)
+		}
+		return nil
+	case <-ctx.Done():
+		return fmt.Errorf("waiting for lcu worker exit: %w", ctx.Err())
 	case <-timer.C:
-		return false
+	}
+	if err := w.cmd.Process.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
+		return fmt.Errorf("kill unresponsive lcu worker: %w", err)
+	}
+	select {
+	case <-w.wait:
+		proto.Log("-", "-", "-", fmt.Sprintf("lcu worker ignored stdin close; killed process %d", w.cmd.Process.Pid))
+		return nil
+	case <-ctx.Done():
+		return fmt.Errorf("waiting for killed lcu worker: %w", ctx.Err())
 	}
 }

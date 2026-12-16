@@ -2,6 +2,9 @@ package decl
 
 import "github.com/zlxlabs/agent-remote-use/proto"
 
+// AndroidPackagePattern 定义 Android 包名的段结构。
+const AndroidPackagePattern = `^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+$`
+
 // agentdeviceNoteAndroid 与 iOS 注记同结构，设备选择改成 serial。
 const agentdeviceNoteAndroid = "session、serial 与 state 目录由节点按租约注入、传入被拒；只接受 schema 声明的参数，其余参数节点拒绝（BAD_REQUEST）；ref 只在本租约最新 snapshot 内有效，原样传入，不要编造或复用旧租约的 ref；不要自带 ~s 代数。"
 
@@ -25,7 +28,7 @@ func androidActions(phone bool) []proto.ActionDecl {
 	}
 	return []proto.ActionDecl{
 		{Name: "open", Capability: "ui", InputSchema: proto.ObjectSchema(map[string]any{
-			"bundle_id": map[string]any{"type": "string", "pattern": BundleIDPattern},
+			"bundle_id": map[string]any{"type": "string", "pattern": AndroidPackagePattern},
 		}, []string{"bundle_id"}, false),
 			Description: openDesc},
 		{Name: "snapshot", Capability: "ui", InputSchema: proto.ObjectSchema(map[string]any{}, nil, false),

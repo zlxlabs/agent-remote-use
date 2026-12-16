@@ -306,6 +306,55 @@ func TestCheckUsableAndRenew(t *testing.T) {
 	}
 }
 
+// TestRenewImplicitNeverPullsExpiryBack 锁死 #500：未指定 ttl 的隐式续期（工具
+// 调用、无参 renew、只加资源的 extend）到期点取「原到期」与「now+基准 TTL」的
+// 较晚者，不得把持有者刚显式延长的租约拉回 now+基准 TTL；显式 ttl（含更短）
+// 照指定值；两者都不越过创建起 4 小时硬上限。把 Renew 改回无条件写 now+ttl，
+// implicit 两行变红；去掉上限钳制，hard cap 两行变红。
+func TestRenewImplicitNeverPullsExpiryBack(t *testing.T) {
+	l := Acquire(base, "l1", "mac1", "tok1", []string{"echo"}, 0)
+	// T0+1m 显式续 1 小时：到期点 E=T0+61m，基准 TTL 仍是 15 分钟。
+	extended, err := Renew(base.Add(time.Minute), l, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := base.Add(61 * time.Minute)
+	// T0+1m 显式续 3h55m：到期点 T0+3h56m，逼近硬上限。
+	nearCap, err := Renew(base.Add(time.Minute), l, 235*time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		name string
+		l    *Lease
+		now  time.Time
+		ttl  time.Duration
+		want time.Time
+	}{
+		{name: "implicit keeps explicitly extended expiry", l: extended, now: base.Add(2 * time.Minute), want: e},
+		{name: "negative ttl is implicit", l: extended, now: base.Add(2 * time.Minute), ttl: -time.Minute, want: e},
+		{name: "implicit extends when baseline reaches further", l: extended, now: e, want: e.Add(DefaultTTL)},
+		{name: "explicit shorter ttl shrinks", l: extended, now: base.Add(2 * time.Minute), ttl: 5 * time.Minute, want: base.Add(7 * time.Minute)},
+		{name: "explicit longer ttl extends", l: extended, now: base.Add(2 * time.Minute), ttl: 2 * time.Hour, want: base.Add(122 * time.Minute)},
+		{name: "implicit does not cross hard cap", l: nearCap, now: base.Add(230 * time.Minute), want: base.Add(HardCap)},
+		{name: "explicit does not cross hard cap", l: nearCap, now: base.Add(230 * time.Minute), ttl: time.Hour, want: base.Add(HardCap)},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r, err := Renew(tc.now, tc.l, tc.ttl)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !r.ExpiresAt.Equal(tc.want) {
+				t.Fatalf("expires=%v want %v", r.ExpiresAt, tc.want)
+			}
+			if r.TTL != tc.l.TTL {
+				t.Fatalf("renew rewrote baseline ttl: %v want %v", r.TTL, tc.l.TTL)
+			}
+		})
+	}
+}
+
 func TestReleaseResource(t *testing.T) {
 	l := Acquire(base, "l1", "mac1", "tok1", []string{"desktop:agent-desktop", "browser:webbridge:work"}, time.Minute)
 	out, done, err := ReleaseResource(base.Add(time.Second), l, "desktop:agent-desktop")

@@ -1,14 +1,181 @@
 package gateway
 
 import (
+	"bytes"
+	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
+	"io"
 	"net/http"
+	"runtime"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/coder/websocket"
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
+
+func TestDeviceRemoveDetachesBeforeBlockingClose(t *testing.T) {
+	t.Run("different token session remains attached", func(t *testing.T) {
+		h := startGateway(t)
+		token := h.addDevice(t, "different-token")
+		node := dialFakeNode(t, h, "different-token", token, map[string]string{"echo": "echo"})
+		defer node.conn.CloseNow()
+		h.g.mu.Lock()
+		original := h.g.conns["different-token"]
+		h.g.mu.Unlock()
+		_, replacement, err := newToken(proto.KindNode, "", "different-token")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := h.g.insertToken(replacement); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := h.g.db.Exec(`UPDATE devices SET node_token_id = ? WHERE name = ?`, replacement.id, "different-token"); err != nil {
+			t.Fatal(err)
+		}
+		if err := h.g.removeDevice("different-token", ""); err != nil {
+			t.Fatal(err)
+		}
+		h.g.mu.Lock()
+		current := h.g.conns["different-token"]
+		h.g.mu.Unlock()
+		if current != original {
+			t.Fatal("removal detached a session with a different token")
+		}
+	})
+	t.Run("failed commit retains session and state", func(t *testing.T) {
+		h := startGateway(t)
+		token := h.addDevice(t, "commit-device")
+		node := dialFakeNode(t, h, "commit-device", token, map[string]string{"echo": "echo"})
+		defer node.conn.CloseNow()
+		h.g.mu.Lock()
+		original := h.g.conns["commit-device"]
+		h.g.mu.Unlock()
+		_, err := h.g.db.Exec(`CREATE TABLE remove_test_parent (id INTEGER PRIMARY KEY);
+			CREATE TABLE remove_test_child (parent INTEGER REFERENCES remove_test_parent(id) DEFERRABLE INITIALLY DEFERRED);
+			CREATE TRIGGER remove_test_commit_failure AFTER DELETE ON devices BEGIN
+				INSERT INTO remove_test_child(parent) VALUES (1);
+			END;`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := h.g.removeDevice("commit-device", ""); err == nil {
+			t.Fatal("expected deferred constraint failure at commit")
+		}
+		if _, err := h.g.lookupToken(token); err != nil {
+			t.Fatalf("token changed on failed commit: %v", err)
+		}
+		if _, err := h.g.getDevice("commit-device"); err != nil {
+			t.Fatalf("device changed on failed commit: %v", err)
+		}
+		h.g.mu.Lock()
+		sess, adapter := h.g.conns["commit-device"], h.g.resourceAdapters["commit-device"]["echo"]
+		h.g.mu.Unlock()
+		if sess != original || adapter != "echo" {
+			t.Fatalf("failed commit changed session or resource: same=%t adapter=%s", sess == original, adapter)
+		}
+	})
+	for _, leave := range []bool{false, true} {
+		t.Run(fmt.Sprintf("leave=%t", leave), func(t *testing.T) {
+			h := startGateway(t)
+			oldToken := h.addDevice(t, "remove-old")
+			h.addDevice(t, "remove-other")
+			old := dialFakeNode(t, h, "remove-old", oldToken, map[string]string{"echo": "echo"})
+			defer old.conn.CloseNow()
+
+			path, token, body := "/v1/admin/devices/remove", h.admin, `{"name":"remove-old"}`
+			if leave {
+				path, token, body = "/v1/node/leave", oldToken, `{}`
+			}
+			result := make(chan error, 1)
+			go func() {
+				req, err := http.NewRequest(http.MethodPost, h.url+path, strings.NewReader(body))
+				if err != nil {
+					result <- err
+					return
+				}
+				req.Header.Set("Authorization", "Bearer "+token)
+				req.Header.Set("Content-Type", "application/json")
+				resp, err := http.DefaultClient.Do(req)
+				if err != nil {
+					result <- err
+					return
+				}
+				defer resp.Body.Close()
+				data, err := io.ReadAll(resp.Body)
+				if err == nil && (resp.StatusCode != http.StatusOK || !bytes.Contains(data, []byte(`"removed":"remove-old"`))) {
+					err = fmt.Errorf("remove response status=%d body=%s", resp.StatusCode, data)
+				}
+				result <- err
+			}()
+
+			// 读到已提交的删除是同步点；旧客户端此时不读关闭帧。
+			deadline := time.Now().Add(2 * time.Second)
+			for {
+				var count int
+				if err := h.g.db.QueryRow(`SELECT COUNT(*) FROM devices WHERE name = ?`, "remove-old").Scan(&count); err != nil {
+					t.Fatal(err)
+				}
+				if count == 0 {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatal("device removal was not committed")
+				}
+				runtime.Gosched()
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+			defer cancel()
+			req, err := http.NewRequestWithContext(ctx, http.MethodPost, h.url+"/v1/admin/devices/remove", strings.NewReader(`{"name":"remove-other"}`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header.Set("Authorization", "Bearer "+h.admin)
+			req.Header.Set("Content-Type", "application/json")
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatalf("other device blocked while old close waited: %v", err)
+			}
+			resp.Body.Close()
+			if resp.StatusCode != http.StatusOK {
+				t.Fatalf("other device removal status=%d", resp.StatusCode)
+			}
+			select {
+			case err := <-result:
+				t.Fatalf("remove returned before close handshake: %v", err)
+			default:
+			}
+
+			newToken := h.addDevice(t, "remove-old")
+			current := dialFakeNode(t, h, "remove-old", newToken, map[string]string{"echo": "echo"})
+			closed := watchConnClose(t, old.conn)
+			waitConnClosed(t, closed)
+			select {
+			case err := <-result:
+				if err != nil {
+					t.Fatal(err)
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatal("remove did not return after close handshake")
+			}
+			h.g.mu.Lock()
+			sess := h.g.conns["remove-old"]
+			adapter := h.g.resourceAdapters["remove-old"]["echo"]
+			h.g.mu.Unlock()
+			if sess == nil || sess.conn == nil || adapter != "echo" {
+				t.Fatalf("new session or resources lost: session=%v adapter=%s", sess != nil, adapter)
+			}
+			dev, err := h.g.getDevice("remove-old")
+			if err != nil || dev.Status != proto.DeviceOnline {
+				t.Fatalf("new device status=%v err=%v", dev, err)
+			}
+			_ = current.conn.Close(websocket.StatusNormalClosure, "")
+		})
+	}
+}
 
 func TestNodeLeaveRemovesDeviceAndAllAgentGrantsOverHTTP(t *testing.T) {
 	h := startGateway(t)

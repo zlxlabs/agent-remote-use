@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/zlxlabs/agent-remote-use/internal/tlspin"
@@ -24,6 +25,24 @@ type Client struct {
 	HTTP *http.Client
 }
 
+func (c *Client) missingConnection() error {
+	var missing []string
+	if c.Gateway == "" {
+		missing = append(missing, "gateway (--gateway, ARU_GATEWAY)")
+	}
+	if c.Token == "" {
+		missing = append(missing, "token (--token, ARU_TOKEN)")
+	}
+	if len(missing) == 0 {
+		return nil
+	}
+	path, err := ConfigFilePath()
+	if err != nil {
+		return err
+	}
+	return proto.NewError(proto.BAD_REQUEST, "client-config-missing: missing "+strings.Join(missing, ", ")+"; checked "+path)
+}
+
 func (c *Client) http() (*http.Client, error) {
 	if c.HTTP != nil {
 		return c.HTTP, nil
@@ -39,8 +58,8 @@ func (c *Client) Stream(method, path string, body io.Reader, contentLength int64
 
 // StreamWithContext sends a raw streaming request bounded by the supplied context.
 func (c *Client) StreamWithContext(ctx context.Context, method, path string, body io.Reader, contentLength int64) (*http.Response, error) {
-	if c.Gateway == "" || c.Token == "" {
-		return nil, proto.NewError(proto.BAD_REQUEST, "--gateway and --token required")
+	if err := c.missingConnection(); err != nil {
+		return nil, err
 	}
 	req, err := http.NewRequestWithContext(ctx, method, c.Gateway+path, body)
 	if err != nil {
@@ -79,8 +98,8 @@ func (c *Client) Do(method, path string, in, out any) error {
 }
 
 func (c *Client) DoContext(ctx context.Context, method, path string, in, out any) error {
-	if c.Gateway == "" || c.Token == "" {
-		return proto.NewError(proto.BAD_REQUEST, "--gateway and --token required")
+	if err := c.missingConnection(); err != nil {
+		return err
 	}
 	var body io.Reader
 	if in != nil {
