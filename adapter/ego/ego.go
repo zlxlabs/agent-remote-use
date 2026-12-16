@@ -370,9 +370,9 @@ func (a *Adapter) runCLI(ctx context.Context, in Internal, p Params) (Result, er
 	if cmd.ProcessState != nil {
 		res.ExitCode = cmd.ProcessState.ExitCode()
 	}
-	res.Stdout, res.Stderr = stdout.String(), stderr.String()
+	res.Stdout, res.Stderr = stdout.InlineText(), stderr.InlineText()
 	res.StdoutBytes, res.StderrBytes = stdout.TotalBytes(), stderr.TotalBytes()
-	res.StdoutOverflow, res.StderrOverflow = stdout.OverflowPath(), stderr.OverflowPath()
+	res.StdoutOverflow, res.StderrOverflow = stdout.CompleteFilePath(), stderr.CompleteFilePath()
 	if fi, e := os.Stat(p.Output); e == nil && fi.Mode().IsRegular() {
 		res.Output = p.Output
 	}

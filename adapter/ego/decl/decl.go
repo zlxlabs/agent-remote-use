@@ -4,7 +4,7 @@ import "github.com/zlxlabs/agent-remote-use/proto"
 
 // runScriptDescription 面向 Agent：动作用途加 ARU 与上游的差异，经
 // device_tools 下发。提成常量供 decl_test 的 DeepEqual 字面比较引用。
-const runScriptDescription = "在本租约的 ego Space 内执行 JS 脚本操作浏览器，需令牌与节点都允许 exec。ARU 差异：脚本用节点注入的 aru.space 建空间，不要用固定空间名（多槽时会把多个 Agent 带进同一空间）；files 数组用 aru-file:<文件ID>，脚本里 aru.files 是设备本机路径；output 传 null 由节点分配输出路径，脚本把产物写入 aru.output，结果的 output 是 ARU 文件 ID；等待用 page.waitForTimeout，Windows 版 ego 实测 await new Promise(setTimeout) 不返回直至超时；未配多槽时超时或取消会终止整个 ego 实例，Space 与页面状态不保留。"
+const runScriptDescription = "在本租约的 ego Space 内执行 JS 脚本操作浏览器，需令牌与节点都允许 exec。ARU 差异：脚本用节点注入的 aru.space 建空间，不要用固定空间名（多槽时会把多个 Agent 带进同一空间）；files 数组用 aru-file:<文件ID>，脚本里 aru.files 是设备本机路径；output 传 null 由节点分配输出路径，脚本把产物写入 aru.output，结果的 output 是 ARU 文件 ID；stdout 和 stderr 是文本预览，输出超限或非 UTF-8 时对应的 stdout_overflow 或 stderr_overflow 是包含完整原始字节的文件 ID，非 UTF-8 时预览为空；等待用 page.waitForTimeout，Windows 版 ego 实测 await new Promise(setTimeout) 不返回直至超时；未配多槽时超时或取消会终止整个 ego 实例，Space 与页面状态不保留。"
 
 var Declaration = proto.AdapterDecl{
 	Name: "ego", Resource: "browser:ego:*",
