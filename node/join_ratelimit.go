@@ -20,8 +20,8 @@ type joinCollectResume struct {
 	SessionKey string
 }
 
-// redeem 是一次性的；collect 被限流后，下一次显式 join 必须带原会话密钥直接 collect。
-// 仅保存这条限流路径需要的材料，绑定邀请与兑换选项，不保存邀请明文。
+// redeem 是一次性的；兑换后立即保存会话，供下一次显式 join 继续 collect。
+// 会话绑定邀请与兑换选项，不保存邀请明文。
 func joinPairing(opts JoinOptions, interval, deadline time.Duration) (addr, device, token string, err error) {
 	binding, err := json.Marshal([]any{opts.PairingID, opts.Secret, opts.Pin, opts.DeviceName, opts.Platform, opts.Offered})
 	if err != nil {
@@ -54,25 +54,31 @@ func joinPairing(opts JoinOptions, interval, deadline time.Duration) (addr, devi
 		if err != nil {
 			return "", "", "", err
 		}
+		if err := saveJoinCollectResume(path, resume); err != nil {
+			return "", "", "", fmt.Errorf("邀请已兑换但保存会话失败，需要新邀请: %w", err)
+		}
 		joinPrintf(opts.Out, "兑换成功（经 %s）。等待控制端批准……\n", resume.Addr)
 	default:
 		return "", "", "", err
 	}
 
 	device, token, err = collectLoop(opts, resume.Addr, resume.SessionKey, interval, deadline)
-	if proto.Is(err, proto.PAIRING_RATE_LIMITED) {
-		if !resuming {
-			if saveErr := saveJoinCollectResume(path, resume); saveErr != nil {
-				return "", "", "", errors.Join(err, fmt.Errorf("save join session: %w", saveErr))
-			}
-		}
-		return "", "", "", err
-	}
-	if resuming {
+	if err == nil || proto.Is(err, proto.PAIRING_REJECTED) {
 		if removeErr := os.Remove(path); removeErr != nil {
 			return "", "", "", errors.Join(err, fmt.Errorf("remove join session: %w", removeErr))
 		}
 	}
+	if proto.Is(err, proto.PAIRING_REJECTED) {
+		return "", "", "", fmt.Errorf("网关拒绝配对，需要新邀请；若设备名已被占用，请在控制端执行 aru admin device remove --name <设备名>: %w", err)
+	}
+	if err != nil {
+		var pe *proto.Error
+		if !errors.As(err, &pe) {
+			return "", "", "", fmt.Errorf("join-collect-unknown: 会话已保留，重新运行同一条命令可继续；若网关此前已签发令牌，继续领取会换发新令牌并使上一次令牌失效: %w", err)
+		}
+		return "", "", "", proto.NewError(pe.Code, "collect failed; session retained")
+	}
+
 	return resume.Addr, device, token, err
 }
 

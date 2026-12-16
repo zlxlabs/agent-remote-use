@@ -1,0 +1,280 @@
+package node
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/zlxlabs/agent-remote-use/gateway"
+)
+
+type failingJoinProtector struct{}
+
+func (failingJoinProtector) Encrypt(string) (string, error) {
+	return "", errors.New("encryption failed")
+}
+func (failingJoinProtector) Decrypt(string) (string, error) {
+	return "", errors.New("decryption failed")
+}
+
+func TestJoinCollectInterruptedCanResume(t *testing.T) {
+	for _, approved := range []bool{false, true} {
+		t.Run(map[bool]string{false: "pending", true: "issued"}[approved], func(t *testing.T) {
+			dir := t.TempDir()
+			admin, err := gateway.Init(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			g, err := gateway.Open(dir, &joinLimitClock{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = g.Close() })
+			handler := g.Handler()
+			request := func(method, path string, payload any, token string) *httptest.ResponseRecorder {
+				b, e := json.Marshal(payload)
+				if e != nil {
+					t.Fatal(e)
+				}
+				req := httptest.NewRequest(method, path, bytes.NewReader(b))
+				req.Header.Set("Authorization", "Bearer "+token)
+				w := httptest.NewRecorder()
+				handler.ServeHTTP(w, req)
+				return w
+			}
+			var agent map[string]string
+			w := request("POST", "/v1/admin/tokens", map[string]string{"kind": "agent", "user": "tester"}, admin)
+			if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &agent) != nil {
+				t.Fatalf("create agent: %d", w.Code)
+			}
+			var invite struct {
+				ID     string `json:"pairing_id"`
+				Secret string `json:"secret"`
+			}
+			w = request("POST", "/v1/admin/pairings", map[string]string{"grant_token_id": agent["id"]}, admin)
+			if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &invite) != nil {
+				t.Fatalf("create invite: %d", w.Code)
+			}
+			data := t.TempDir()
+			var redeem, collect atomic.Int32
+			var firstToken string
+			var savedBeforeCollect atomic.Bool
+			var requestBodies [2][]byte
+			addr, pin := newTLSServer(t, func(w http.ResponseWriter, r *http.Request) {
+				body, e := io.ReadAll(r.Body)
+				if e != nil {
+					t.Error(e)
+					return
+				}
+				r.Body = io.NopCloser(bytes.NewReader(body))
+				if r.URL.Path == "/v1/pair/redeem" {
+					redeem.Add(1)
+				}
+				if r.URL.Path == "/v1/pair/collect" {
+					n := collect.Add(1)
+					if n <= 2 {
+						requestBodies[n-1] = body
+					}
+					if n == 1 {
+						files, _ := filepath.Glob(filepath.Join(data, ".join-collect-*"))
+						savedBeforeCollect.Store(len(files) == 1)
+						if approved {
+							a := request("POST", "/v1/admin/pairings/approve", map[string]any{"pairing_id": invite.ID, "resources": []string{"echo"}}, admin)
+							if a.Code != 200 {
+								t.Errorf("approve: %d", a.Code)
+							}
+						}
+						rec := httptest.NewRecorder()
+						handler.ServeHTTP(rec, r)
+						var response struct {
+							Token string `json:"node_token"`
+						}
+						if json.Unmarshal(rec.Body.Bytes(), &response) != nil || rec.Code != 200 {
+							t.Errorf("collect: %d", rec.Code)
+						}
+						firstToken = response.Token
+						conn, _, e := w.(http.Hijacker).Hijack()
+						if e != nil {
+							t.Error(e)
+							return
+						}
+						_ = conn.Close()
+						return
+					}
+				}
+				handler.ServeHTTP(w, r)
+			})
+			opts := JoinOptions{Addrs: []string{addr}, Pin: pin, PairingID: invite.ID, Secret: invite.Secret, DeviceName: "resume-device", Platform: "linux", Offered: []string{"echo"}, DataDir: data, NoService: true, SelfCheckDeps: &joinSelfCheckDeps{goos: "linux", goarch: "amd64"}}
+			_, err = Join(opts)
+			if err == nil || !strings.Contains(err.Error(), "join-collect-unknown") {
+				t.Errorf("first join must report unknown: %v", err)
+			}
+			if !savedBeforeCollect.Load() {
+				t.Error("session absent before first collect")
+			}
+			files, _ := filepath.Glob(filepath.Join(data, ".join-collect-*"))
+			if len(files) != 1 {
+				t.Errorf("saved sessions: %d", len(files))
+			}
+			if redeem.Load() != 1 || collect.Load() != 1 {
+				t.Fatalf("first request counts: %d/%d", redeem.Load(), collect.Load())
+			}
+			if !approved {
+				w = request("POST", "/v1/admin/pairings/approve", map[string]any{"pairing_id": invite.ID, "resources": []string{"echo"}}, admin)
+				if w.Code != 200 {
+					t.Fatalf("approve: %d", w.Code)
+				}
+			}
+			result, err := Join(opts)
+			if err != nil || result == nil {
+				t.Fatalf("resume: %v", err)
+			}
+			if redeem.Load() != 1 || collect.Load() != 2 {
+				t.Fatalf("request counts: %d/%d", redeem.Load(), collect.Load())
+			}
+			if !bytes.Equal(requestBodies[0], requestBodies[1]) {
+				t.Fatal("resumed collect payload differs")
+			}
+			files, _ = filepath.Glob(filepath.Join(data, ".join-collect-*"))
+			if len(files) != 0 {
+				t.Fatal("completed session remains")
+			}
+			if approved {
+				cfg, e := ReadNodeConfig(filepath.Join(data, NodeConfigFilename))
+				if e != nil {
+					t.Fatal(e)
+				}
+				token, e := ReadNodeToken(cfg)
+				if e != nil {
+					t.Fatal(e)
+				}
+				if firstToken == "" || firstToken == token {
+					t.Fatal("token was not rotated")
+				}
+				old := request("GET", "/v1/node/files/missing", nil, firstToken)
+				fresh := request("GET", "/v1/node/files/missing", nil, token)
+				if old.Code != http.StatusUnauthorized || fresh.Code != http.StatusNotFound {
+					t.Fatalf("token authentication old=%d fresh=%d", old.Code, fresh.Code)
+				}
+			}
+		})
+	}
+	t.Run("timeout then rejected", func(t *testing.T) {
+		var redeem, collect atomic.Int32
+		addr, pin := newTLSServer(t, func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/v1/pair/redeem":
+				redeem.Add(1)
+				_, _ = io.WriteString(w, `{"state":"pending"}`)
+			case "/v1/pair/collect":
+				if collect.Add(1) == 1 {
+					_, _ = io.WriteString(w, `{"state":"pending"}`)
+				} else {
+					w.WriteHeader(http.StatusBadRequest)
+					_, _ = io.WriteString(w, `{"error":"PAIRING_REJECTED"}`)
+				}
+			}
+		})
+		data := t.TempDir()
+		opts := JoinOptions{Addrs: []string{addr}, Pin: pin, PairingID: "p_test", Secret: "secret-test", SessionKey: "session-test", DeviceName: "device-test", Platform: "linux", Offered: []string{"echo"}, DataDir: data, NoService: true, PollInterval: time.Second, PollDeadline: time.Millisecond, SelfCheckDeps: &joinSelfCheckDeps{goos: "linux", goarch: "amd64"}}
+		_, err := Join(opts)
+		files, _ := filepath.Glob(filepath.Join(data, ".join-collect-*"))
+		if err == nil || !strings.Contains(err.Error(), "timed out") || len(files) != 1 {
+			t.Fatalf("timeout err=%v sessions=%d", err, len(files))
+		}
+		_, err = Join(opts)
+		files, _ = filepath.Glob(filepath.Join(data, ".join-collect-*"))
+		if err == nil || !strings.Contains(err.Error(), "需要新邀请") || !strings.Contains(err.Error(), "aru admin device remove --name") || len(files) != 0 || redeem.Load() != 1 || collect.Load() != 2 {
+			t.Fatalf("rejection err=%v sessions=%d requests=%d/%d", err, len(files), redeem.Load(), collect.Load())
+		}
+	})
+	t.Run("incomplete response body", func(t *testing.T) {
+		var collects atomic.Int32
+		addr, pin := newTLSServer(t, func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/v1/pair/redeem" {
+				_, _ = io.WriteString(w, `{"state":"pending"}`)
+				return
+			}
+			collects.Add(1)
+			conn, rw, e := w.(http.Hijacker).Hijack()
+			if e != nil {
+				t.Error(e)
+				return
+			}
+			_, _ = fmt.Fprint(rw, "HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n{")
+			_ = rw.Flush()
+			_ = conn.Close()
+		})
+		data := t.TempDir()
+		_, err := Join(JoinOptions{Addrs: []string{addr}, Pin: pin, PairingID: "p_test", Secret: "secret-test", SessionKey: "session-test", DeviceName: "device-test", Platform: "linux", Offered: []string{"echo"}, DataDir: data, NoService: true, SelfCheckDeps: &joinSelfCheckDeps{goos: "linux", goarch: "amd64"}})
+		files, _ := filepath.Glob(filepath.Join(data, ".join-collect-*"))
+		if err == nil || !strings.Contains(err.Error(), "join-collect-unknown") || !strings.Contains(err.Error(), "换发新令牌") || strings.Contains(err.Error(), "secret-test") || strings.Contains(err.Error(), "session-test") || len(files) != 1 || collects.Load() != 1 {
+			t.Fatalf("partial response err=%v sessions=%d collects=%d", err, len(files), collects.Load())
+		}
+	})
+	t.Run("save failure stops before collect", func(t *testing.T) {
+		previous := tokenProtector
+		tokenProtector = failingJoinProtector{}
+		t.Cleanup(func() { tokenProtector = previous })
+		var collects atomic.Int32
+		addr, pin := newTLSServer(t, func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/v1/pair/collect" {
+				collects.Add(1)
+			}
+			_, _ = io.WriteString(w, `{"state":"pending"}`)
+		})
+		_, err := Join(JoinOptions{Addrs: []string{addr}, Pin: pin, PairingID: "p_test", Secret: "secret-test", DeviceName: "device-test", Platform: "linux", Offered: []string{"echo"}, DataDir: t.TempDir(), NoService: true, SelfCheckDeps: &joinSelfCheckDeps{goos: "linux", goarch: "amd64"}})
+		if err == nil || !strings.Contains(err.Error(), "邀请已兑换") || !strings.Contains(err.Error(), "需要新邀请") || collects.Load() != 0 {
+			t.Fatalf("save error=%v collects=%d", err, collects.Load())
+		}
+	})
+
+}
+
+func TestWaitDesktopPermissionsIgnoresPreviousSnapshot(t *testing.T) {
+	for _, old := range []string{`{"checked_at":"2026-11-16T11:59:59Z","ready":true}`, `{"checked_at":"2026-11-16T11:59:59Z","error":"old failure"}`} {
+		t.Run(old, func(t *testing.T) {
+			clock := newWaitTestClock()
+			var out strings.Builder
+			reads := 0
+			waitDesktopPermissions(permissionWaitDeps{out: &out, dataDir: t.TempDir(), goos: "darwin", desktop: true, wait: testDurationPtr(2 * time.Second), interval: time.Second, startedAt: clock.nowFn(), now: clock.nowFn, sleep: clock.sleepFn, read: func(string) ([]byte, error) {
+				reads++
+				if reads == 1 {
+					return []byte(old), nil
+				}
+				return []byte(`{"checked_at":"2026-11-16T12:00:00Z","ready":true}`), nil
+			}})
+			if reads != 2 || strings.Contains(out.String(), "old failure") || !strings.Contains(out.String(), "桌面授权已全部就绪") {
+				t.Fatalf("reads=%d output=%s", reads, out.String())
+			}
+		})
+	}
+	t.Run("snapshot written before install returns", func(t *testing.T) {
+		start := time.Date(2026, 11, 16, 20, 0, 0, 123456789, time.FixedZone("CST", 8*3600))
+		clock := &waitTestClock{now: start.Add(time.Second)}
+		path := filepath.Join(t.TempDir(), permissionStateFilename)
+		raw, err := json.Marshal(permissionFile{CheckedAt: start, Ready: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, raw, 0600); err != nil {
+			t.Fatal(err)
+		}
+		var out strings.Builder
+		waitDesktopPermissions(permissionWaitDeps{out: &out, dataDir: filepath.Dir(path), goos: "darwin", desktop: true, wait: testDurationPtr(time.Second), interval: time.Second, startedAt: start, now: clock.nowFn, sleep: func(time.Duration) { t.Fatal("fresh snapshot must be accepted immediately") }})
+		if !strings.Contains(out.String(), "桌面授权已全部就绪") {
+			t.Fatalf("output=%s", out.String())
+		}
+	})
+
+}
