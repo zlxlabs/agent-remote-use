@@ -83,7 +83,7 @@ func TestQueueRechecksDesktopOnlyResources(t *testing.T) {
 	if err := h.g.db.QueryRow(`SELECT id FROM tokens WHERE hash = ?`, hashToken(agent)).Scan(&tokenID); err != nil {
 		t.Fatal(err)
 	}
-	if err := h.g.applyDeviceStatus("mac1", proto.DeviceToolUnavailable, "surface_read", true); err != nil {
+	if err := reportDeviceStatus(h.g, "mac1", proto.DeviceToolUnavailable, "surface_read", true); err != nil {
 		t.Fatal(err)
 	}
 	h.declareResources(t, "mac1", "desktop:agent-desktop", "browser:webbridge:work")
@@ -197,7 +197,13 @@ func TestDesktopOnlyStatusRevalidatesBrowserAndMobileDraining(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := h.g.applyDeviceStatus("mac1", proto.DeviceToolUnavailable, "surface_read", true); err != nil {
+	h.g.mu.Lock()
+	sess := h.g.conns["mac1"]
+	h.g.mu.Unlock()
+	if sess == nil {
+		t.Fatal("hello did not establish the current session")
+	}
+	if err := h.g.applyWSDeviceStatus(sess, proto.WSMessage{Status: proto.DeviceToolUnavailable, Reason: "surface_read", DesktopOnly: true}); err != nil {
 		t.Fatal(err)
 	}
 	readCtx, stopRead := context.WithTimeout(context.Background(), 2*time.Second)

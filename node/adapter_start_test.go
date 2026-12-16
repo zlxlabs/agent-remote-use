@@ -56,7 +56,7 @@ func TestStartFailureIsScopedToLifecycleResources(t *testing.T) {
 		t.Fatalf("lifecycle Start calls broken=%d healthy=%d, want each bound target and healthy adapter started", broken.starts, healthy.starts)
 	}
 
-	readiness := n.adapterStartReadiness()
+	readiness := n.collectReadiness(n.nextReadinessSeq(), StatusSnap{Status: proto.DeviceOnline}, true)
 	if len(readiness) != 2 {
 		t.Fatalf("hello readiness=%+v, want both resources sharing failed lifecycle", readiness)
 	}

@@ -123,12 +123,12 @@ func TestPairingConsumedDoesNotExpireAtCollectDeadline(t *testing.T) {
 	if err != nil || nodeToken == "" {
 		t.Fatalf("collect before deadline: token=%q err=%v", nodeToken, err)
 	}
-	identity, err := h.g.lookupToken(nodeToken)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := h.g.markPairingConsumed(identity.tokenID, "dev1"); err != nil {
-		t.Fatal(err)
+	reply := dialHello(t, h, nodeToken, proto.WSMessage{
+		Type: "hello", ProtocolVersion: proto.ProtocolVersion, Device: "dev1", BootID: "boot_pairing",
+		InflightDispatchIDs: []string{}, ResourceAdapters: map[string]string{"echo": "echo"},
+	})
+	if reply.Type != "hello_ok" {
+		t.Fatalf("hello reply=%+v, want hello_ok", reply)
 	}
 
 	clock.Add(time.Duration(pairingApproveTTL+1) * time.Second)

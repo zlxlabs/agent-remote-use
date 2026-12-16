@@ -216,10 +216,6 @@ func requireAgentTokenTx(tx *sql.Tx, tokenID string) error {
 	return nil
 }
 
-func (g *Gateway) createPairing(grantTokenID string, ttlSeconds int) (id, secret string, expiresAt int64, err error) {
-	return g.createPairingWithReplace(grantTokenID, ttlSeconds, "")
-}
-
 func (g *Gateway) createPairingWithReplace(grantTokenID string, ttlSeconds int, replaceDevice string) (id, secret string, expiresAt int64, err error) {
 	if ttlSeconds == 0 {
 		ttlSeconds = pairingDefaultTTL
@@ -497,11 +493,6 @@ func (g *Gateway) collectPairing(id, sessionKey string) (state, device, nodeToke
 	}
 }
 
-func (g *Gateway) approvePairing(id string, resources []string) (device string, err error) {
-	device, _, _, err = g.approvePairingDetailed(id, resources)
-	return device, err
-}
-
 func (g *Gateway) approvePairingNormal(id string, resources []string) (device string, err error) {
 	if id == "" {
 		return "", proto.NewError(proto.BAD_REQUEST, "pairing_id required")
@@ -641,27 +632,6 @@ func (g *Gateway) rejectPairing(id string) error {
 	return nil
 }
 
-func (g *Gateway) markPairingConsumed(nodeTokenID, device string) error {
-	tx, err := g.db.Begin()
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	pairingID, expired, err := g.stagePairingConsume(tx, nodeTokenID)
-	if err != nil || pairingID == "" {
-		return err
-	}
-	if err := tx.Commit(); err != nil {
-		return err
-	}
-	if expired {
-		proto.Log("-", "-", device, "pairing expired before consume pairing_id="+pairingID)
-		return pairingRejectedErr
-	}
-	proto.Log("-", "-", device, "pairing consumed pairing_id="+pairingID)
-	return nil
-}
-
 // stagePairingConsume 保留原有消费/过期判断，由调用方决定事务发布时机。
 // expired=true 时调用方只提交过期及吊销，不再进行 hello 对账。
 func (g *Gateway) stagePairingConsume(tx *sql.Tx, nodeTokenID string) (string, bool, error) {
@@ -696,22 +666,4 @@ func (g *Gateway) stagePairingConsume(tx *sql.Tx, nodeTokenID string) (string, b
 		return "", false, err
 	}
 	return pairingID, false, nil
-}
-
-func (g *Gateway) pairingState(id string) (string, error) {
-	var state string
-	err := g.db.QueryRow(`SELECT state FROM pairings WHERE id = ?`, id).Scan(&state)
-	if err == sql.ErrNoRows {
-		return "", proto.NewError(proto.NOT_FOUND, "pairing not found")
-	}
-	return state, err
-}
-
-func (g *Gateway) pairingGrantCount(tokenID, device, resource string) (int, error) {
-	var n int
-	err := g.db.QueryRow(
-		`SELECT COUNT(1) FROM token_resources WHERE token_id = ? AND device = ? AND resource = ?`,
-		tokenID, device, resource,
-	).Scan(&n)
-	return n, err
 }

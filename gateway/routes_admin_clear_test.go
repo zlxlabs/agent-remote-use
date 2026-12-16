@@ -36,7 +36,7 @@ func TestDeviceClearReportsDesktopOnlyDeferredResources(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			h := startGateway(t)
 			h.addDevice(t, "mac1")
-			if err := h.g.applyDeviceStatus("mac1", tc.status, "test status", tc.desktopOnly); err != nil {
+			if err := reportDeviceStatus(h.g, "mac1", tc.status, "test status", tc.desktopOnly); err != nil {
 				t.Fatal(err)
 			}
 			for _, resource := range tc.resources {
@@ -132,7 +132,7 @@ func TestDeviceClearReportsPendingBeforeNodeResult(t *testing.T) {
 func TestDeviceClearReportsSkippedWhenDispatchWriteFails(t *testing.T) {
 	h := startGateway(t)
 	token := h.addDevice(t, "mac1")
-	if err := h.g.applyDeviceStatus("mac1", proto.DeviceOnline, "test status", false); err != nil {
+	if err := reportDeviceStatus(h.g, "mac1", proto.DeviceOnline, "test status", false); err != nil {
 		t.Fatal(err)
 	}
 	if err := h.g.setResourceState("mac1", "browser:webbridge:work", lease.StateQuarantined); err != nil {
@@ -148,7 +148,7 @@ func TestDeviceClearReportsSkippedWhenDispatchWriteFails(t *testing.T) {
 	h.g.mu.Lock()
 	h.g.conns["mac1"] = &wsSession{device: "mac1", conn: node.conn}
 	h.g.mu.Unlock()
-	if err := h.g.applyDeviceStatus("mac1", proto.DeviceOnline, "rebuild", false); err != nil {
+	if err := reportDeviceStatus(h.g, "mac1", proto.DeviceOnline, "rebuild", false); err != nil {
 		t.Fatal(err)
 	}
 

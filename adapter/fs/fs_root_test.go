@@ -583,3 +583,11 @@ func nestDirs(t *testing.T, root string, depth int) string {
 	}
 	return dir
 }
+
+func isRootEscape(err error) bool {
+	sentinel, sentErr := rootEscapeSentinel()
+	if sentErr != nil {
+		return false
+	}
+	return errors.Is(err, sentinel)
+}

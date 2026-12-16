@@ -25,21 +25,6 @@ type deviceRow struct {
 
 const deviceColumns = `name, node_token_id, protocol_version, boot_id, status, platform, tags, last_seen, created_at`
 
-func (g *Gateway) insertDevice(name, tokenID string) error {
-	_, err := g.db.Exec(
-		`INSERT INTO devices(name, node_token_id, status, created_at) VALUES (?, ?, ?, ?)`,
-		name, tokenID, proto.DeviceOffline, g.clock.Now().Unix(),
-	)
-	return err
-}
-
-// setDeviceMeta 写入平台与标签（admin device add）；标签逗号分隔存储。
-func (g *Gateway) setDeviceMeta(name, platform string, tags []string) error {
-	_, err := g.db.Exec(`UPDATE devices SET platform = ?, tags = ? WHERE name = ?`,
-		platform, strings.Join(tags, ","), name)
-	return err
-}
-
 func (g *Gateway) getDevice(name string) (*deviceRow, error) {
 	row := g.db.QueryRow(`SELECT `+deviceColumns+` FROM devices WHERE name = ?`, name)
 	var d deviceRow
@@ -105,10 +90,6 @@ func hasAllTags(deviceTags string, want []string) bool {
 		}
 	}
 	return true
-}
-
-func (g *Gateway) setDeviceStatus(name, status, version, bootID string) error {
-	return g.persistDeviceStatus(g.db, name, status, version, bootID)
 }
 
 func (g *Gateway) persistDeviceStatus(db sqlExecer, name, status, version, bootID string) error {

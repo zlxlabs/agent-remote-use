@@ -506,8 +506,14 @@ func TestUnknownDeviceStatusRejected(t *testing.T) {
 	if err := h.g.setDeviceStatus("mac1", proto.DeviceOnline, "1", "boot_x"); err != nil {
 		t.Fatal(err)
 	}
-	if err := h.g.applyDeviceStatus("mac1", "zombie", "", false); err == nil {
+	h.g.mu.Lock()
+	err := h.g.persistReportedDeviceStatusLocked("mac1", "zombie", "", false, h.g.clock.Now().Unix())
+	h.g.mu.Unlock()
+	if err == nil {
 		t.Fatal("unknown status must be rejected")
+	}
+	if err := reportDeviceStatus(h.g, "mac1", "zombie", "", false); err != nil {
+		t.Fatal(err)
 	}
 	var status string
 	if err := h.g.db.QueryRow(`SELECT status FROM devices WHERE name='mac1'`).Scan(&status); err != nil {

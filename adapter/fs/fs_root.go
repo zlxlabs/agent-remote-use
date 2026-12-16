@@ -344,14 +344,6 @@ func mapRootEscape(err error) error {
 	return err
 }
 
-func isRootEscape(err error) bool {
-	sentinel, sentErr := rootEscapeSentinel()
-	if sentErr != nil {
-		return false
-	}
-	return errors.Is(err, sentinel)
-}
-
 var (
 	escapeOnce     sync.Once
 	escapeSentinel error
