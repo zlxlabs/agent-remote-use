@@ -717,3 +717,16 @@ printf '%s\n' \
 - 桌面输入调用超时导致隔离时，上游守护进程可能仍在输入，先在设备上确认输入已停止，再执行 `aru admin device clear`（issue [#70](https://github.com/zlxlabs/agent-remote-use/issues/70)）。
 - 设备不可用或 `TOOL_UNAVAILABLE`：核对本地上游服务是否运行且只监听回环地址、profile 端口和健康检查路径是否正确。保留错误码与相关状态，不要整段公开日志或响应体。
 - `exec` 被拒：默认关闭；核对节点是否以 `aru node run --allow-exec` 启动或以 `aru join --allow-exec` 配置（Windows 也一样），以及 Agent 令牌是否声明了 `exec`。
+
+## fs 目录限制
+
+启用 fs 后，可由设备管理员手工创建 `<data-dir>/fs.json`，例如
+`{"roots":["/absolute/path"]}`。`roots` 必须是非空绝对路径列表。
+`fs.json`、旧 `node.json` 的 `fs_roots` 和 `--fs-root` 同时提供时必须一致；
+无任何限制时仍允许访问数据目录之外的可访问路径。程序在配对、离开和其他
+操作中均不会写入或删除 `fs.json`；文件损坏时节点拒绝启动。
+
+升级时旧 `node.json.fs_roots` 继续生效并打印迁移提示。重新配对
+之前，请手工把目录列表复制到 `fs.json`，再从 `node.json` 删除旧键；
+旧键仍在或策略不可读时，join 会在消耗邀请之前拒绝。若 `node.json` 损坏，
+请先将需要的目录限制写入 `fs.json`，移走损坏文件，再重跑同一条 join 命令。
