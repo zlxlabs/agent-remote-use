@@ -227,7 +227,7 @@ func TestMacSigningScriptContract(t *testing.T) {
 	}
 	s := string(b)
 	for _, want := range []string{
-		"setup", "install", "request",
+		"setup", "install",
 		"/usr/bin/openssl",
 		"extendedKeyUsage=critical,codeSigning",
 		"security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k",
@@ -240,11 +240,14 @@ func TestMacSigningScriptContract(t *testing.T) {
 		"lock-keychain",
 		"aru-node.new",
 		"agent-desktop.new",
-		"com.zlxlabs.aru-node-grant",
-		"node request-permissions",
 	} {
 		if !strings.Contains(s, want) {
 			t.Errorf("signing script missing %q", want)
+		}
+	}
+	for _, removed := range []string{"cmd_request", "com.zlxlabs.aru-node-grant", "node request-permissions"} {
+		if strings.Contains(s, removed) {
+			t.Errorf("signing script retains removed entry %q", removed)
 		}
 	}
 	if strings.Contains(s, "add-trusted-cert -d") || strings.Contains(s, "-d -r trustRoot") {

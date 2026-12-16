@@ -23,12 +23,14 @@ const pairPollInterval = time.Second
 const pairOnlineTimeout = 60 * time.Second
 
 type pairingInfo struct {
-	PairingID        string   `json:"pairing_id"`
-	State            string   `json:"state"`
-	DeviceName       string   `json:"device_name"`
-	Platform         string   `json:"platform"`
-	OfferedResources []string `json:"offered_resources"`
-	ReplaceDevice    string   `json:"replace_device"`
+	PairingID         string   `json:"pairing_id"`
+	State             string   `json:"state"`
+	DeviceName        string   `json:"device_name"`
+	Platform          string   `json:"platform"`
+	OfferedResources  []string `json:"offered_resources"`
+	ReplaceDevice     string   `json:"replace_device"`
+	CredentialCurrent *bool    `json:"credential_current"`
+	DeviceStatus      *string  `json:"device_status"`
 }
 
 type pairingListResponse struct {
@@ -212,12 +214,21 @@ func confirmPairing(api *client.Client, pending pairingInfo, agentTokenID string
 		return 1
 	}
 	fmt.Fprintf(os.Stdout, "已批准设备 %s。\n", pending.DeviceName)
-	resourceCount, err := waitForApprovedDevice(api, pending.DeviceName, time.Now, time.Sleep)
+	var resourceCount int
+	if replacing {
+		resourceCount, err = waitForReplacement(api, pending.PairingID, pending.DeviceName, time.Now, time.Sleep)
+	} else {
+		resourceCount, err = waitForApprovedDevice(api, pending.DeviceName, time.Now, time.Sleep)
+	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err.Error())
 		return 1
 	}
-	fmt.Fprintf(os.Stdout, "节点已连接：%s（资源 %d 个）\n", pending.DeviceName, resourceCount)
+	if resourceCount < 0 {
+		fmt.Fprintf(os.Stdout, "节点已连接：%s（资源数未知）\n", pending.DeviceName)
+	} else {
+		fmt.Fprintf(os.Stdout, "节点已连接：%s（资源 %d 个）\n", pending.DeviceName, resourceCount)
+	}
 	fmt.Fprintf(os.Stdout, "下一步：aru doctor --device %s --test\n", pending.DeviceName)
 	return 0
 }
@@ -256,6 +267,61 @@ func waitForApprovedDevice(api *client.Client, deviceName string, now func() tim
 		}
 		sleep(interval)
 	}
+}
+
+func waitForReplacement(api *client.Client, pairingID, deviceName string, now func() time.Time, sleep func(time.Duration)) (int, error) {
+	deadline := now().Add(pairOnlineTimeout)
+	consumed := false
+	for now().Before(deadline) {
+		var listed pairingListResponse
+		if err := api.Do("GET", "/v1/admin/pairings", nil, &listed); err != nil {
+			return 0, err
+		}
+		found := false
+		for _, pairing := range listed.Pairings {
+			if pairing.PairingID != pairingID {
+				continue
+			}
+			found = true
+			if pairing.CredentialCurrent == nil || pairing.DeviceStatus == nil {
+				return 0, fmt.Errorf("pair-replace-version-mismatch: 网关不支持替换配对状态查询")
+			}
+			consumed = pairing.State == "consumed"
+			if consumed && !*pairing.CredentialCurrent {
+				return 0, fmt.Errorf("pair-replace-superseded: %s 的本次凭据已被取代", deviceName)
+			}
+			if consumed && *pairing.DeviceStatus == "online" && now().Before(deadline) {
+				var status struct {
+					Devices []struct {
+						Name      string            `json:"name"`
+						Resources []json.RawMessage `json:"resources"`
+					} `json:"devices"`
+				}
+				if api.Do("GET", "/v1/status", nil, &status) == nil {
+					for _, device := range status.Devices {
+						if device.Name == deviceName {
+							return len(device.Resources), nil
+						}
+					}
+				}
+				return -1, nil
+			}
+		}
+		if !found {
+			return 0, fmt.Errorf("pair-replace-version-mismatch: 网关未返回本次配对状态")
+		}
+		remaining := deadline.Sub(now())
+		if remaining > 0 {
+			if remaining > pairPollInterval {
+				remaining = pairPollInterval
+			}
+			sleep(remaining)
+		}
+	}
+	if consumed {
+		return 0, pairDeviceNotOnlineError{deviceName: deviceName}
+	}
+	return 0, fmt.Errorf("pair-replace-not-switched: %s 的新凭据在 60 秒内未接管，旧节点凭据未被本次配对替换", deviceName)
 }
 
 type pairDeviceNotOnlineError struct {

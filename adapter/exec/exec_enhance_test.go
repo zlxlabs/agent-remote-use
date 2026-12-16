@@ -70,7 +70,7 @@ func TestExecCwd(t *testing.T) {
 func TestExecEnvInjectedIntoProcess(t *testing.T) {
 	leaseDir := t.TempDir()
 	res, err := invokeExec(t, leaseDir, "env", execdecl.Params{
-		Argv:    []string{"sh", "-c", `printf '%s\n' "$ARU_ENH_PLAIN" "$ARU_ENH_SECRET" "$PATH"`},
+		Argv:    []string{"/bin/sh", "-c", `printf '%s\n' "$ARU_ENH_PLAIN" "$ARU_ENH_SECRET" "$PATH"`},
 		Env:     map[string]string{"ARU_ENH_PLAIN": "plain-value", "ARU_ENH_SECRET": "aru-secret:pw", "PATH": "/enhance/bin"},
 		Secrets: map[string]string{"pw": "hunter2"},
 	})

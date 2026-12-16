@@ -248,7 +248,7 @@ func handleDeviceToggle(g *Gateway, w http.ResponseWriter, r *http.Request, disa
 		writeErr(w, err)
 		return
 	}
-	// 锁边界显式管理：enable 后的 pump 授予要在锁内完成、授予帧推送
+	// 锁边界显式管理：设备状态变更后的 pump 授予要在锁内完成、授予帧推送
 	// （pushLeaseGrants 自取 g.mu）在锁外发，不能 defer。
 	g.mu.Lock()
 	names, err := adminDeviceNames(g, req.Name, req.All)
@@ -258,6 +258,7 @@ func handleDeviceToggle(g *Gateway, w http.ResponseWriter, r *http.Request, disa
 		return
 	}
 	updated := make([]map[string]string, 0, len(names))
+	var changed []string
 	var granted []*lease.Lease
 	for _, name := range names {
 		status := proto.DeviceDisabled
@@ -268,32 +269,37 @@ func handleDeviceToggle(g *Gateway, w http.ResponseWriter, r *http.Request, disa
 			_, err = g.db.Exec(`UPDATE devices SET disabled = 0, status = COALESCE(reported_status, status) WHERE name = ?`, name)
 		}
 		if err != nil {
-			g.mu.Unlock()
-			writeErr(w, err)
-			return
+			break
 		}
+		changed = append(changed, name)
 		if !disable {
-			dev, err := g.getDevice(name)
-			if err != nil {
-				g.mu.Unlock()
-				writeErr(w, err)
-				return
+			dev, getErr := g.getDevice(name)
+			if getErr != nil {
+				err = getErr
+				break
 			}
 			status = dev.Status
-			// 解除禁用恢复可授予后唤醒排队等待者（#449 A4）：禁用期间
-			// 无人 pump，占用解除的等待者否则白等至 deadline。可授予性
-			// 由 tryGrantLocked 判定；基础设施错误已把对应条目出队并通知，
-			// 这里只留 fail-loud 日志。
-			pumped, err := g.pumpLocked(g.clock.Now().UTC(), name)
-			if err != nil {
-				proto.Log("-", "-", name, "queue pump after enable: "+err.Error())
-			}
-			granted = append(granted, pumped...)
 		}
 		updated = append(updated, map[string]string{"device": name, "status": status})
 	}
+	// 全部状态先落库；部分写入失败时也须推进已更新设备。
+	for _, name := range changed {
+		pumped, pumpErr := g.pumpLocked(g.clock.Now().UTC(), name)
+		if pumpErr != nil {
+			action := "enable"
+			if disable {
+				action = "disable"
+			}
+			proto.Log("-", "-", name, "queue pump after "+action+": "+pumpErr.Error())
+		}
+		granted = append(granted, pumped...)
+	}
 	g.mu.Unlock()
 	g.pushLeaseGrants(granted)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"updated": updated})
 }
 
