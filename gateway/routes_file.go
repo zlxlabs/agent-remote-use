@@ -141,31 +141,33 @@ func handleFileGet(g *Gateway, id *identity, w http.ResponseWriter, r *http.Requ
 		writeErr(w, proto.NewError(proto.NOT_FOUND, "file expired"))
 		return
 	}
+	g.mu.Lock()
+	l, err := g.getLease(f.LeaseID)
+	if err != nil {
+		g.mu.Unlock()
+		writeErr(w, err)
+		return
+	}
 	if id.kind != proto.KindAdmin {
-		l, err := g.holderLease(r.URL.Query().Get("lease"), id)
+		held, err := g.holderLease(r.URL.Query().Get("lease"), id)
 		if err != nil {
+			g.mu.Unlock()
 			writeErr(w, err)
 			return
 		}
-		if f.LeaseID != l.ID {
+		if held.ID != l.ID || f.UserID != id.user {
+			g.mu.Unlock()
 			writeErr(w, proto.NewError(proto.UNAUTHORIZED, "file does not belong to this lease"))
 			return
 		}
-		if f.UserID != id.user {
-			writeErr(w, proto.NewError(proto.UNAUTHORIZED, "file belongs to another user"))
-			return
-		}
-		allowed, err := g.fileResourceGranted(id.tokenID, f)
-		if err != nil {
-			writeErr(w, err)
-			return
-		}
-		if !allowed {
-			writeErr(w, proto.NewError(proto.UNAUTHORIZED, "file resource is not in token whitelist"))
-			return
-		}
+	}
+	if _, err := g.authorizeHistory(id, l); err != nil {
+		g.mu.Unlock()
+		writeErr(w, err)
+		return
 	}
 	file, err := g.openFileContent(f.ID)
+	g.mu.Unlock()
 	if err != nil {
 		writeErr(w, fileOpenError(err))
 		return

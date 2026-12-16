@@ -20,19 +20,20 @@ import (
 // CallID 只在 kind=result 时非空：节点上传时由 dispatch ID 查得，
 // 是「文件就是节点为本次调用上传的结果文件」的绑定证据。
 type fileRow struct {
-	ID         string
-	UserID     string
-	Name       string
-	SHA256     string
-	Size       int64
-	Executable bool
-	Device     string
-	Resource   string
-	LeaseID    string
-	CallID     string
-	Kind       string
-	CreatedAt  int64
-	ExpireAt   int64
+	ID             string
+	UserID         string
+	Name           string
+	SHA256         string
+	Size           int64
+	Executable     bool
+	Device         string
+	Resource       string
+	LeaseID        string
+	CallID         string
+	Kind           string
+	CreatedAt      int64
+	ExpireAt       int64
+	ContentDeleted bool
 }
 
 func (g *Gateway) filesDir() string { return filepath.Join(g.dir, "files") }
@@ -331,18 +332,18 @@ func safeFileName(name, fallback string) string {
 func (g *Gateway) cleanupExpiredFiles(now time.Time) (int, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	rows, err := g.db.Query(`SELECT id FROM files WHERE expire_at <= ?`, now.Unix())
+	rows, err := g.db.Query(`SELECT id, kind FROM files WHERE expire_at <= ? AND (kind != 'input' OR content_deleted = 0)`, now.Unix())
 	if err != nil {
 		return 0, err
 	}
-	var expired []string
+	var expired []struct{ id, kind string }
 	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
+		var item struct{ id, kind string }
+		if err := rows.Scan(&item.id, &item.kind); err != nil {
 			_ = rows.Close()
 			return 0, err
 		}
-		expired = append(expired, id)
+		expired = append(expired, item)
 	}
 	if err := rows.Err(); err != nil {
 		_ = rows.Close()
@@ -352,19 +353,27 @@ func (g *Gateway) cleanupExpiredFiles(now time.Time) (int, error) {
 		return 0, err
 	}
 	removed := 0
-	for _, id := range expired {
+	for _, item := range expired {
+		id := item.id
 		if _, inFlight := g.inFlightFiles[id]; inFlight {
 			continue
 		}
-		if err := g.removeFileContent(id); err != nil && !os.IsNotExist(err) {
+		if err := g.removeFileContent(id); err != nil && (item.kind == "input" || !os.IsNotExist(err)) {
 			proto.Log("-", "-", "-", "cleanup file busy id="+id+" err="+err.Error())
 			continue
 		}
-		if err := g.deleteFileRow(id); err != nil {
-			proto.Log("-", "-", "-", "cleanup row id="+id+" err="+err.Error())
-			continue
+		if _, err := g.db.Exec(`UPDATE files SET content_deleted = 1 WHERE id = ? AND kind = 'input'`, id); err != nil {
+			return removed, err
+		}
+		if _, err := g.db.Exec(`DELETE FROM files WHERE id = ? AND kind != 'input'`, id); err != nil {
+			return removed, err
 		}
 		removed++
+	}
+	if _, err := g.db.Exec(`DELETE FROM files WHERE kind = 'input' AND content_deleted = 1
+		AND EXISTS (SELECT 1 FROM leases WHERE leases.id = files.lease_id AND leases.released_at IS NOT NULL AND leases.released_at <= ?)`,
+		now.Unix()-int64(proto.ArtifactRetention/time.Second)); err != nil {
+		return removed, err
 	}
 	rows, err = g.db.Query(`SELECT id FROM files`)
 	if err != nil {

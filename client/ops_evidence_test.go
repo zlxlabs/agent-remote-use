@@ -165,3 +165,15 @@ func TestEvidenceUnpackRejectsExistingMembers(t *testing.T) {
 		})
 	}
 }
+
+func TestEvidenceUnpackReportsMissingContent(t *testing.T) {
+	rec := map[string]any{"files": []map[string]any{{"file_id": "f_missing", "name": "input.txt", "sha256": "digest", "size": 12, "kind": "input", "content_missing": true}}}
+	body := evidenceTarBytes(t, rec, nil)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(body) }))
+	defer srv.Close()
+	var out bytes.Buffer
+	err := mustOp(t, "evidence").Run(&Env{Gateway: srv.URL, Token: "t", Stdout: &out, Stderr: io.Discard}, map[string]string{"lease": "L1", "out": filepath.Join(t.TempDir(), "bundle")})
+	if err != nil || !strings.Contains(out.String(), "f_missing") {
+		t.Fatalf("output=%s err=%v", out.String(), err)
+	}
+}

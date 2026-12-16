@@ -7,8 +7,44 @@ import (
 	"os"
 	"strings"
 
+	"github.com/zlxlabs/agent-remote-use/lease"
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
+
+// authorizeHistory applies the same lease-wide authorization to evidence and downloads.
+// The caller holds g.mu so removal cannot race the snapshot check.
+func (g *Gateway) authorizeHistory(id *identity, l *lease.Lease) (bool, error) {
+	var removed, authorized int
+	if err := g.db.QueryRow(`SELECT device_removed, removed_holder_authorized FROM leases WHERE id = ?`, l.ID).Scan(&removed, &authorized); err != nil {
+		return false, err
+	}
+	if id.kind == proto.KindAdmin {
+		return removed != 0, nil
+	}
+	if removed != 0 {
+		if id.tokenID != l.HolderTokenID || authorized == 0 {
+			return true, proto.NewError(proto.UNAUTHORIZED, "removed device history not authorized")
+		}
+		return true, nil
+	}
+	owner, err := g.tokenUser(l.HolderTokenID)
+	if err != nil {
+		return false, err
+	}
+	if owner != id.user {
+		return false, proto.NewError(proto.UNAUTHORIZED, "lease belongs to another user")
+	}
+	for _, rh := range l.Resources {
+		allowed, err := g.hasResourceGrant(id.tokenID, l.Device, rh.Name)
+		if err != nil {
+			return false, err
+		}
+		if !allowed {
+			return false, proto.NewError(proto.UNAUTHORIZED, "lease resource is not in token whitelist")
+		}
+	}
+	return false, nil
+}
 
 // fileResourceGranted 判断令牌对文件绑定资源是否有精确白名单；管理员由调用方先判。
 func (g *Gateway) fileResourceGranted(tokenID string, f *fileRow) (bool, error) {
