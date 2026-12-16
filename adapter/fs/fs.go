@@ -540,7 +540,7 @@ func (a *Adapter) pushFile(ctx context.Context, p fsdecl.PushParams, in *fsdecl.
 	if mode != "fail" && mode != "replace" {
 		return fsdecl.PushResult{}, proto.NewError(proto.BAD_REQUEST, "if_exists must be fail or replace")
 	}
-	target, err := bindPath(p.Path, in.Roots)
+	target, err := bindPushPath(p.Path, in)
 	if err != nil {
 		return fsdecl.PushResult{}, err
 	}
@@ -549,9 +549,6 @@ func (a *Adapter) pushFile(ctx context.Context, p fsdecl.PushParams, in *fsdecl.
 			retErr = errors.Join(retErr, cerr)
 		}
 	}()
-	if err := guardDataDir(target, in.DataDir); err != nil {
-		return fsdecl.PushResult{}, err
-	}
 	unlockTarget, err := a.lockTarget(ctx, target.resolved)
 	if err != nil {
 		return fsdecl.PushResult{}, err
@@ -572,6 +569,9 @@ func (a *Adapter) pushFile(ctx context.Context, p fsdecl.PushParams, in *fsdecl.
 	}
 	if !sourceInfo.Mode().IsRegular() {
 		return fsdecl.PushResult{}, proto.NewError(proto.BAD_REQUEST, "push source must be a regular file")
+	}
+	if err := rejectPushSymlink(target); err != nil {
+		return fsdecl.PushResult{}, err
 	}
 	if mode == "fail" {
 		return stagePush(ctx, source, sourceInfo, target, false, in, claimCommit)
@@ -615,6 +615,20 @@ func (a *Adapter) pushFile(ctx context.Context, p fsdecl.PushParams, in *fsdecl.
 		}
 		return claimCommit()
 	})
+}
+
+func rejectPushSymlink(target *boundPath) error {
+	info, err := target.lstat()
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return proto.NewError(proto.BAD_REQUEST, "push-target-symlink: use the symlink's real target path")
+	}
+	return nil
 }
 
 // Both push modes stage, sync, and verify before claiming the publication slot.
@@ -686,6 +700,9 @@ func stagePush(ctx context.Context, source *os.File, sourceInfo os.FileInfo, tar
 		return fsdecl.PushResult{}, err
 	}
 	if replace {
+		if err := rejectPushSymlink(target); err != nil {
+			return fsdecl.PushResult{}, err
+		}
 		if err := target.rename(tmpName, target.ioName()); err != nil {
 			return fsdecl.PushResult{}, err
 		}

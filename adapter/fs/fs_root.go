@@ -85,6 +85,40 @@ func bindPath(path string, roots []string) (*boundPath, error) {
 	return b, nil
 }
 
+// bindPushPath resolves only the parent; all target operations use its pinned handle.
+func bindPushPath(path string, in *fsdecl.Internal) (*boundPath, error) {
+	if path == "" || !filepath.IsAbs(path) {
+		return nil, proto.NewError(proto.BAD_REQUEST, "fs path must be absolute")
+	}
+	clean := filepath.Clean(path)
+	parentPath, name := filepath.Dir(clean), filepath.Base(clean)
+	if parentPath == clean {
+		name = "."
+	}
+	parent, err := bindPath(parentPath, in.Roots)
+	if err != nil {
+		return nil, err
+	}
+	target := parent.child(name)
+	target.owns = parent.owns
+	if err := guardDataDir(target, in.DataDir); err != nil {
+		return nil, errors.Join(err, target.Close())
+	}
+	var pinned *os.Root
+	if target.root == nil {
+		pinned, err = os.OpenRoot(filepath.Dir(target.resolved))
+	} else {
+		pinned, err = target.root.OpenRoot(filepath.Dir(target.rel))
+	}
+	if err != nil {
+		return nil, errors.Join(pathError(err), target.Close())
+	}
+	if err := target.retarget(pinned, name); err != nil {
+		return nil, errors.Join(err, target.Close())
+	}
+	return target, nil
+}
+
 func locateInRoot(clean, resolved string, roots []string) (string, string, error) {
 	for _, root := range roots {
 		if root == "" || !filepath.IsAbs(root) {
