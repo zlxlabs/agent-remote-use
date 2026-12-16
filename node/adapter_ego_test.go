@@ -84,16 +84,26 @@ esac
 	if got.Status != proto.CallSucceeded {
 		t.Fatalf("call=%+v", got)
 	}
-	var result map[string]any
-	if err := json.Unmarshal(got.Result, &result); err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(string(got.Result), dir) {
-		t.Fatal("result exposed local path")
-	}
 	fg.mu.Lock()
 	artifacts := append([]artifactReq(nil), fg.artifacts...)
+	results := append([][]byte(nil), fg.results...)
 	fg.mu.Unlock()
+	var ref struct {
+		ResultFile string `json:"result_file"`
+	}
+	if err := json.Unmarshal(got.Result, &ref); err != nil || ref.ResultFile != "f_res_1" {
+		t.Fatalf("large result reference=%s err=%v", got.Result, err)
+	}
+	if len(results) != 1 {
+		t.Fatalf("result upload count=%d", len(results))
+	}
+	var result map[string]any
+	if err := json.Unmarshal(results[0], &result); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(results[0]), dir) {
+		t.Fatal("result exposed local path")
+	}
 	want := map[string][]byte{"stdout_overflow": stdout[execdecl.StreamCap:], "stderr_overflow": stderr[execdecl.StreamCap:], "stdout_file": stdout, "stderr_file": stderr}
 	if len(artifacts) != len(want) {
 		t.Fatalf("artifact count=%d want=%d", len(artifacts), len(want))
