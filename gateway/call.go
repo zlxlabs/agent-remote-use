@@ -65,6 +65,19 @@ func callFingerprint(key []byte, leaseID, resource, tool string, params []byte) 
 var callRelookupPauseMu sync.Mutex
 var callRelookupPause func(*callRow)
 
+// 测试暂停点：调用或续期提交后、租约推送之前。
+var callPushPauseMu sync.Mutex
+var callPushPause func()
+
+func pauseLeasePushForTest() {
+	callPushPauseMu.Lock()
+	pause := callPushPause
+	callPushPauseMu.Unlock()
+	if pause != nil {
+		pause()
+	}
+}
+
 func (g *Gateway) replayCall(existing *callRow, leaseID, resource, tool string, params json.RawMessage) (*callResponse, error) {
 	// 重放只对请求身份与已存身份（#50）：不再为去重调用 auditParams——
 	// 打码规则来自内存里的设备声明，重启后到节点 hello 前为空，用它算
@@ -239,8 +252,9 @@ func (g *Gateway) dispatchCall(ctx context.Context, id *identity, waitResult boo
 	}
 	g.mu.Unlock()
 
+	pauseLeasePushForTest()
 	proto.Log(callID, leaseID, renewed.Device, "call accepted")
-	g.pushLeaseTo(sess, renewed, "grant")
+	g.pushLeaseTo(sess, renewed.ID)
 
 	msg := proto.WSMessage{
 		Type:       "call",

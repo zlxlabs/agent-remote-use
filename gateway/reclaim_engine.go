@@ -10,15 +10,6 @@ import (
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
 
-// nextLeaseSeq 分配每设备会话内单调递增的租约更新序号；
-// hello 时清零（节点新会话 resetLeases 同步清零 lastSeq）。
-func (g *Gateway) nextLeaseSeq(device string) int64 {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	g.leaseSeqs[device]++
-	return g.leaseSeqs[device]
-}
-
 const (
 	quarantineReclaimFailed = "reclaim_failed"
 	quarantineReasonMissing = "reason_missing"

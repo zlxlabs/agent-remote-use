@@ -45,7 +45,7 @@ func (g *Gateway) pushLeaseGrants(granted []*lease.Lease) {
 		sess := g.conns[l.Device]
 		g.mu.Unlock()
 		if sess != nil {
-			g.pushLeaseTo(sess, l, "grant")
+			g.pushLeaseTo(sess, l.ID)
 		}
 	}
 }
