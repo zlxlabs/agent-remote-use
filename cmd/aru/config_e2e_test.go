@@ -105,6 +105,16 @@ func TestE2EStatusMissingConnectionConfig(t *testing.T) {
 			}
 		})
 	}
+	t.Run("watch requires terminal", func(t *testing.T) {
+		cmd := exec.Command(aruBin, "status", "--watch")
+		cmd.Env = []string{"HOME=" + t.TempDir(), "PATH=" + os.Getenv("PATH")}
+		var stderr bytes.Buffer
+		cmd.Stderr = &stderr
+		err := cmd.Run()
+		if exit, ok := err.(*exec.ExitError); !ok || exit.ExitCode() != 2 || !strings.Contains(stderr.String(), "--watch requires a terminal stdout") || strings.Contains(stderr.String(), "client-config-missing") {
+			t.Fatalf("watch exit %v, stderr %q", err, stderr.String())
+		}
+	})
 	t.Run("mcp lists tools without config", func(t *testing.T) {
 		home := t.TempDir()
 		cmd := exec.Command(aruBin, "mcp")
@@ -118,9 +128,25 @@ func TestE2EStatusMissingConnectionConfig(t *testing.T) {
 		if !strings.Contains(stdout.String(), `"name":"device_status"`) {
 			t.Fatalf("tool list missing device_status: %q", stdout.String())
 		}
-		for _, want := range []string{`"isError":true`, "client-config-missing", "--gateway", "ARU_GATEWAY", "--token", "ARU_TOKEN", filepath.Join(home, ".config", "aru", "config.json")} {
-			if !strings.Contains(stdout.String(), want) {
-				t.Errorf("mcp response missing %q: %s", want, stdout.String())
+		lines := strings.Split(strings.TrimSpace(stdout.String()), "\n")
+		if len(lines) != 3 {
+			t.Fatalf("expected three MCP responses, got %q", stdout.String())
+		}
+		var call struct {
+			ID     int `json:"id"`
+			Result struct {
+				IsError bool `json:"isError"`
+				Content []struct {
+					Text string `json:"text"`
+				} `json:"content"`
+			} `json:"result"`
+		}
+		if err := json.Unmarshal([]byte(lines[2]), &call); err != nil || call.ID != 3 || !call.Result.IsError || len(call.Result.Content) != 1 {
+			t.Fatalf("invalid tools/call response %q: %v", lines[2], err)
+		}
+		for _, want := range []string{"client-config-missing", "--gateway", "ARU_GATEWAY", "--token", "ARU_TOKEN", filepath.Join(home, ".config", "aru", "config.json")} {
+			if !strings.Contains(call.Result.Content[0].Text, want) {
+				t.Errorf("mcp call response missing %q: %s", want, call.Result.Content[0].Text)
 			}
 		}
 	})
