@@ -51,6 +51,8 @@ packaging/linux/aru-gateway.service
 
 ## 网关：常开 Linux 单文件 + systemd
 
+登录用户通过 `aru up --install` 安装的用户服务在失败后每隔五秒重新启动，直到网关成功启动；主动停止后不会自动启动。
+
 以下是 24 小时常开的推荐网关部署。Mac 前台短路径见 [短路径：Mac 控 Windows 或另一台 Mac](#短路径mac-控-windows-或另一台-mac)。数据目录用本地磁盘（SQLite WAL 不支持网络文件系统）。systemd 模板是 Release 附件 `aru-gateway.service`。先用 SHA256SUMS 校验所选单文件，再安装：
 
 ```bash

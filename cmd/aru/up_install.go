@@ -258,7 +258,8 @@ func gatewaySystemdUserUnit(args []string, logPath string) ([]byte, error) {
 		return nil, fmt.Errorf("systemd log path must not contain whitespace or NUL: %q", logPath)
 	}
 	output := "append:" + strings.ReplaceAll(logPath, "%", "%%")
-	definition := "[Unit]\nDescription=aru gateway\n\n[Service]\nExecStart=" + strings.Join(quoted, " ") +
+	definition := "[Unit]\nDescription=aru gateway\nStartLimitIntervalSec=0\n\n[Service]\nExecStart=" + strings.Join(quoted, " ") +
+		"\nRestart=on-failure\nRestartSec=5" +
 		"\nStandardOutput=" + output + "\nStandardError=" + output + "\n\n[Install]\nWantedBy=default.target\n"
 	return []byte(definition), nil
 }
