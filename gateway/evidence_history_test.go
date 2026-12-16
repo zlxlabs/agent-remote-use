@@ -38,6 +38,7 @@ func TestEvidenceHistoryRetainsExpiredUpload(t *testing.T) {
 	handle := leaseIDFrom(t, acquireBody(t, base, agent, map[string]any{"device": "mac1", "resource": "exec"}, http.StatusOK))
 	h := &fileHarness{harness: base, agent: agent, lease: handle, leaseID: leaseRawID(handle)}
 	put := putFileOK(t, h.harness, h.agent, h.lease, "input.txt", []byte("historic input"))
+	unused := putFileOK(t, h.harness, h.agent, h.lease, "unused.txt", []byte("unreferenced"))
 	binary, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -75,8 +76,18 @@ func TestEvidenceHistoryRetainsExpiredUpload(t *testing.T) {
 	if err := json.Unmarshal(rec["files"], &files); err != nil {
 		t.Fatal(err)
 	}
-	if len(files) != 1 || files[0].ID != put.FileID || files[0].SHA != put.SHA256 || files[0].Size != int64(len("historic input")) || !files[0].Missing {
+	if len(files) != 2 {
 		t.Fatalf("expired upload history=%+v", files)
+	}
+	expected := map[string]string{put.FileID: put.SHA256, unused.FileID: unused.SHA256}
+	for _, f := range files {
+		if f.SHA != expected[f.ID] || !f.Missing || (f.ID == put.FileID && f.Size != int64(len("historic input"))) || (f.ID == unused.FileID && f.Size != int64(len("unreferenced"))) {
+			t.Fatalf("expired upload history=%+v", files)
+		}
+		delete(expected, f.ID)
+	}
+	if len(expected) != 0 {
+		t.Fatalf("missing entries: %v", expected)
 	}
 	if !bytes.Contains(rec["exec_file_uses"], []byte(put.FileID)) {
 		t.Fatalf("missing call reference: %s", rec["exec_file_uses"])
@@ -92,7 +103,7 @@ func TestEvidenceHistoryRetainsExpiredUpload(t *testing.T) {
 	for _, op := range client.Table() {
 		if op.Name == "evidence" {
 			err := op.Run(&client.Env{Gateway: h.url, Token: h.agent, Stdout: &output, Stderr: io.Discard}, map[string]string{"lease": h.lease, "out": filepath.Join(t.TempDir(), "out")})
-			if err != nil || !strings.Contains(output.String(), put.FileID) {
+			if err != nil || (!strings.Contains(output.String(), put.FileID) || !strings.Contains(output.String(), unused.FileID)) {
 				t.Fatalf("client output=%s err=%v", output.String(), err)
 			}
 		}
@@ -122,6 +133,10 @@ func TestEvidenceHistoryAfterDeviceRemoval(t *testing.T) {
 	other := h.createAgent(t, "mac1:echo", "mac1:fs")
 	revoked := h.createAgent(t, "mac1:echo", "mac1:fs")
 	l := h.insertLeaseForToken(t, agent, "mac1", "echo", "fs")
+	_, emptyTar := h.doRaw(t, agent, http.MethodGet, "/v1/leases/"+l.ID+"/evidence", nil, http.StatusOK)
+	if bytes.Contains(evidenceJSONFromTar(t, emptyTar)["files"], []byte("content_missing")) {
+		t.Fatal("empty lease marked missing")
+	}
 	seedUploadCall(t, h, l.ID, "echo", "history_call", "history_dispatch")
 	raw := h.doNodeUpload(t, node, "/v1/node/files?dispatch_id=history_dispatch&name=artifact.txt", []byte("artifact history"))
 	var put proto.FilePutResponse
@@ -301,6 +316,10 @@ func TestEvidenceHistoryLegacyMigration(t *testing.T) {
 		t.Fatal(err)
 	}
 	f, err := h.g.getFile("f_legacy")
+	content, readErr := os.ReadFile(filepath.Join(dir, "files", "f_legacy"))
+	if readErr != nil || string(content) != "old" {
+		t.Fatalf("legacy content=%q err=%v", content, readErr)
+	}
 	if err != nil || f.Name != "old.txt" || f.Size != 3 || activeRemoved != 0 || oldRemoved != 1 || allowed != 0 || deleted != 0 {
 		t.Fatalf("migrated file=%+v active=%d removed=%d allowed=%d deleted=%d err=%v", f, activeRemoved, oldRemoved, allowed, deleted, err)
 	}
