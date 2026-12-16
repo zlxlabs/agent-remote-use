@@ -226,8 +226,8 @@ func TestRunPermissionGuideSequenceAndStateFile(t *testing.T) {
 	}
 }
 
-// TestRunPermissionGuideCheckFailureStops 锁定失败落盘并覆盖旧 ready。
-func TestRunPermissionGuideCheckFailureStops(t *testing.T) {
+// TestRunPermissionGuideCheckFailureContinues 锁定失败落盘并等待下一周期。
+func TestRunPermissionGuideCheckFailureContinues(t *testing.T) {
 	cases := []struct {
 		name string
 		out  []byte
@@ -248,19 +248,30 @@ func TestRunPermissionGuideCheckFailureStops(t *testing.T) {
 				t.Fatal(err)
 			}
 			calls := 0
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			var logs []string
 			run := func([]string) ([]byte, int, error) {
 				calls++
 				return tc.out, tc.rc, tc.err
 			}
-			runPermissionGuide(context.Background(), permissionGuideDeps{
+			runPermissionGuide(ctx, permissionGuideDeps{
 				dataDir: dir, run: run,
 				open:       func([]string) (int, error) { t.Fatal("no settings page after a failed check"); return 0, nil },
 				executable: func() (string, error) { return "/opt/aru/bin/aru", nil },
-				now:        clock.nowFn, sleep: func(time.Duration) { t.Fatal("failure must stop polling") },
-				log: func(string) {},
+				now:        clock.nowFn, sleep: func(d time.Duration) {
+					if d != permissionGuidePollInterval {
+						t.Fatalf("failure interval = %v", d)
+					}
+					cancel()
+				},
+				log: func(s string) { logs = append(logs, s) },
 			})
 			if calls != 1 {
 				t.Fatalf("calls = %d, want exactly one failing check", calls)
+			}
+			if !strings.Contains(strings.Join(logs, "\n"), "permission-observation-failed") {
+				t.Fatalf("logs = %v, want permission-observation-failed", logs)
 			}
 			state, err := ReadPermissionStateFile(dir)
 			if err != nil {
@@ -272,6 +283,81 @@ func TestRunPermissionGuideCheckFailureStops(t *testing.T) {
 			written, err := os.ReadFile(filepath.Join(dir, permissionStateFilename))
 			if err != nil || !strings.Contains(string(written), `"error":`) || strings.Contains(string(written), `"ready":true`) {
 				t.Fatalf("failed state bytes = %s err=%v, want error and ready=false", written, err)
+			}
+		})
+	}
+}
+
+func TestPermissionObservationFailureAndRecovery(t *testing.T) {
+	for _, tc := range []struct {
+		name, first, last string
+		initialReady      bool
+	}{
+		{"revoked", "permissions_granted.out", "permissions_denied.out", true},
+		{"granted", "permissions_denied.out", "permissions_granted.out", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			n := newDesktopProbeNode(t, dir)
+			first, last := permissionRecording(t, tc.first), permissionRecording(t, tc.last)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			checks, requests, steps, opens := 0, 0, 0, 0
+			clock := newGuideTestClock()
+			deps := permissionGuideDeps{
+				dataDir: dir,
+				run: func(argv []string) ([]byte, int, error) {
+					if len(argv) == 2 && argv[0] == "permissions" && argv[1] == "--request" {
+						requests++
+						return nil, 0, nil
+					}
+					if len(argv) != 1 || argv[0] != "permissions" {
+						t.Fatalf("unexpected request: %v", argv)
+					}
+					checks++
+					switch checks {
+					case 1:
+						return first, 0, nil
+					case 2:
+						return nil, 7, nil
+					default:
+						return last, 0, nil
+					}
+				},
+				executable:  func() (string, error) { return "/opt/aru/bin/aru", nil },
+				fingerprint: func(string) (string, error) { return "fingerprint", nil },
+				open:        func([]string) (int, error) { opens++; return 0, nil },
+				now:         clock.nowFn,
+				sleep: func(interval time.Duration) {
+					steps++
+					msg := n.statusMessage()
+					if steps == 1 && (msg.Status == "online") != tc.initialReady {
+						t.Fatalf("initial status = %+v", msg)
+					}
+					if steps == 2 && (msg.Status != "permission_missing" || !strings.Contains(msg.Reason, "observation")) {
+						t.Fatalf("failed observation status = %+v", msg)
+					}
+					if steps == 2 && interval != permissionGuidePollInterval {
+						t.Fatalf("failure interval = %v", interval)
+					}
+					if steps == 3 {
+						if (msg.Status == "online") == tc.initialReady {
+							t.Fatalf("recovered status = %+v", msg)
+						}
+						cancel()
+					}
+				},
+				log: func(string) {},
+			}
+			wantRequests := 0
+			if !tc.initialReady {
+				runPermissionRequest(ctx, deps)
+				checks = 0
+				wantRequests = 1
+			}
+			runPermissionGuide(ctx, deps)
+			if checks != 3 || steps != 3 || requests != wantRequests || opens != wantRequests {
+				t.Fatalf("checks=%d steps=%d requests=%d opens=%d, want 3, 3, %d, %d", checks, steps, requests, opens, wantRequests, wantRequests)
 			}
 		})
 	}

@@ -296,6 +296,8 @@ On the gateway, run `aru pair` for a new device and copy its invitation. In a te
 
 Add `--data-dir <path>` and/or `--device-name <name>` when needed. `join` reads the invitation from stdin, finds `agent-desktop` beside this `aru-node`, writes `node.json` including `desktop_bin`, installs the `com.zlxlabs.aru-node` LaunchAgent, and starts `aru-node node run --config <data>/node.json` directly. The join output shows the permission-guide progress: after the node handshake it checks desktop permissions, requests each permission only once, records status in `permissions.json`, reports denials, and rechecks after permissions become ready. The agent token must also grant `exec` when using `--allow-exec`.
 
+If a permission observation fails, the desktop is reported as not ready with an observation failure reason. The next scheduled observation can restore readiness without restarting the node. If `permissions.json` is corrupt, observation stops: delete that file from the node data directory and restart the node to rebuild it from the actual permissions. Already granted permissions do not prompt again.
+
 Run `join` from the signed directory because the service runs this exact binary: its path and signing identity remain the TCC authorization target. Re-signing in the same path during upgrades does not require granting permission again.
 
 ### Migrate a manual Mac node to join

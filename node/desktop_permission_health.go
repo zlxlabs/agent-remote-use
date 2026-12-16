@@ -26,8 +26,7 @@ func (n *Node) desktopPermissionGate(next func() error) func() error {
 	}
 }
 
-// permissionObservationErr 读取节点数据目录的 permissions.json（最近一次成功
-// 解析的授权观察：refreshPermissionState 解析失败时保留旧 Items）并判定。
+// permissionObservationErr 读取节点数据目录的 permissions.json 并判定。
 // 文件不存在返回 nil；文件存在但解析失败按未就绪处理——观察读不出来就证明
 // 不了就绪，与 join 等待的 fail closed 一致。
 func (n *Node) permissionObservationErr() error {
@@ -41,6 +40,9 @@ func (n *Node) permissionObservationErr() error {
 			return nil
 		}
 		return proto.NewError(proto.PERMISSION_MISSING, "desktop permission observation unreadable: "+err.Error())
+	}
+	if f.Error != "" {
+		return proto.NewError(proto.PERMISSION_MISSING, "desktop permission observation failed: "+f.Error)
 	}
 	if permissionReady(f.Items) {
 		return nil

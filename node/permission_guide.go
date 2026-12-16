@@ -31,6 +31,8 @@ const PermissionDeniedHint = "如果列表里已经有 aru 但开关是关着的
 // permissionRequiredItems 必须全部 granted 才算就绪；automation 只展示不阻塞。
 var permissionRequiredItems = []string{"accessibility", "screen_recording"}
 
+var errPermissionObservation = errors.New("permission-observation-failed")
+
 // permissionFile 是 permissions.json 的落盘形状：节点写，join 与 doctor 读。
 type permissionFile struct {
 	Items        map[string]string       `json:"items"`
@@ -120,7 +122,7 @@ type permissionGuideDeps struct {
 	log         func(msg string)
 }
 
-// runPermissionGuide 持续观察；握手请求启动本进程的页面推进，观察失败仍 fail fast。
+// runPermissionGuide 持续观察；握手请求启动本进程的页面推进。
 func runPermissionGuide(ctx context.Context, d permissionGuideDeps) {
 	target, err := d.executable()
 	if err != nil {
@@ -136,8 +138,11 @@ func runPermissionGuide(ctx context.Context, d permissionGuideDeps) {
 		}
 		unlockGuideState(d.stateMu)
 		if err != nil {
-			d.log("permission-state-refresh-failed " + err.Error())
-			return
+			if !errors.Is(err, errPermissionObservation) {
+				d.log("permission-state-refresh-failed " + err.Error())
+				return
+			}
+			d.log(err.Error())
 		}
 		interval := permissionGuidePollInterval
 		if previous.Ready {
@@ -250,11 +255,11 @@ func nextPendingPermission(states map[string]string, current string) string {
 
 func refreshPermissionState(d permissionGuideDeps, path, target string) (permissionFile, error) {
 	var f permissionFile
-	raw, err := os.ReadFile(path)
+	previous, err := ReadPermissionStateFile(filepath.Dir(path))
 	if errors.Is(err, os.ErrNotExist) {
 		err = nil
 	} else if err == nil {
-		err = json.Unmarshal(raw, &f)
+		f = *previous
 	}
 	if err != nil {
 		return f, err
@@ -263,7 +268,7 @@ func refreshPermissionState(d permissionGuideDeps, path, target string) (permiss
 	var states map[string]string
 	var checkErr error
 	if runErr != nil || rc != 0 {
-		checkErr = fmt.Errorf("permissions exited with rc=%d: %v", rc, runErr)
+		checkErr = fmt.Errorf("permissions command failed with rc=%d", rc)
 	} else {
 		states = parsePermissionStates(out)
 		if states == nil {
@@ -283,7 +288,10 @@ func refreshPermissionState(d permissionGuideDeps, path, target string) (permiss
 	if err := writePermissionFile(path, f); err != nil {
 		return f, err
 	}
-	return f, checkErr
+	if checkErr != nil {
+		return f, fmt.Errorf("%w: %v", errPermissionObservation, checkErr)
+	}
+	return f, nil
 }
 
 func lockGuideState(mu *sync.Mutex) {
@@ -323,7 +331,7 @@ func ReadPermissionStateFile(dataDir string) (*PermissionStateFile, error) {
 	}
 	var f PermissionStateFile
 	if err := json.Unmarshal(raw, &f); err != nil {
-		return nil, fmt.Errorf("invalid %s: %w", path, err)
+		return nil, fmt.Errorf("invalid %s: %w; delete this file and restart the node", path, err)
 	}
 	return &f, nil
 }

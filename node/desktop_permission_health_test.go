@@ -136,6 +136,47 @@ func TestPermissionObservationUnreadableFailsClosed(t *testing.T) {
 	if !strings.Contains(msg.Reason, "unreadable") {
 		t.Fatalf("reason = %q, want the unreadable-observation cause", msg.Reason)
 	}
+	for _, part := range []string{"permissions.json", "delete", "restart"} {
+		if !strings.Contains(msg.Reason, part) {
+			t.Fatalf("reason = %q, want %q", msg.Reason, part)
+		}
+	}
+	checks, requests, opens := 0, 0, 0
+	var logs []string
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	deps := permissionGuideDeps{
+		dataDir: dir,
+		run: func(argv []string) ([]byte, int, error) {
+			if len(argv) > 1 {
+				requests++
+			}
+			checks++
+			return permissionRecording(t, "permissions_granted.out"), 0, nil
+		},
+		open:        func([]string) (int, error) { opens++; return 0, nil },
+		executable:  func() (string, error) { return "/opt/aru/bin/aru", nil },
+		fingerprint: func(string) (string, error) { return "fingerprint", nil },
+		now:         time.Now,
+		sleep:       func(time.Duration) { cancel() },
+		log:         func(s string) { logs = append(logs, s) },
+	}
+	runPermissionGuide(ctx, deps)
+	if checks != 0 || !strings.Contains(strings.Join(logs, "\n"), "delete this file and restart") {
+		t.Fatalf("checks=%d logs=%v; corrupt state must stop with recovery steps", checks, logs)
+	}
+	path := filepath.Join(dir, permissionStateFilename)
+	if raw, err := os.ReadFile(path); err != nil || string(raw) != "{broken" {
+		t.Fatalf("corrupt state changed: %q, %v", raw, err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	runPermissionGuide(ctx, deps)
+	runPermissionRequest(ctx, deps)
+	if checks != 2 || requests != 0 || opens != 0 || n.statusMessage().Status != proto.DeviceOnline {
+		t.Fatalf("after recovery checks=%d requests=%d opens=%d status=%+v", checks, requests, opens, n.statusMessage())
+	}
 }
 
 func TestPermissionObservationMissingItemFailsClosed(t *testing.T) {
