@@ -6,16 +6,12 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"regexp"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
-
-// aruFileRef 匹配审计参数里的 aru-file:<id> 引用（id 是不可枚举随机串）。
-var aruFileRef = regexp.MustCompile(proto.FileRefPrefix + `([A-Za-z0-9_-]+)`)
 
 // evidenceRecord 是证据包的系统记录部分（设计「证据」章）：租约、设备、
 // Agent 与 User、上一租约是否正常结束、操作列表、上传文件 SHA-256、
@@ -103,8 +99,18 @@ func handleEvidenceExport(g *Gateway, id *identity, w http.ResponseWriter, r *ht
 		}
 		deviceStatus = dev.Status
 	}
+	var removedDeviceID string
+	if err := g.db.QueryRow(`SELECT removed_device_id FROM leases WHERE id = ?`, leaseID).Scan(&removedDeviceID); err != nil {
+		g.mu.Unlock()
+		writeErr(w, err)
+		return
+	}
 	prev := map[string]any{}
 	for _, rh := range l.Resources {
+		if removedDeviceID == "legacy" {
+			prev[rh.Name] = map[string]any{"lease_id": "", "ended_normally": nil, "note": "device generation unknown"}
+			continue
+		}
 		pl, err := g.previousLeaseOfResource(leaseID, l.Device, rh.Name, l.CreatedAt.Unix())
 		if err != nil {
 			g.mu.Unlock()
@@ -132,8 +138,18 @@ func handleEvidenceExport(g *Gateway, id *identity, w http.ResponseWriter, r *ht
 			"error":  c.Err.String,
 			"at":     c.CreatedAt,
 		})
-		for _, fid := range fileRefsInParams(c.Params) {
-			uses[c.CallID] = append(uses[c.CallID], fid)
+		for _, decl := range g.decls {
+			if !declarationResourceMatches(decl.Resource, c.Resource) {
+				continue
+			}
+			for _, action := range decl.Actions {
+				if action.Name == c.Tool {
+					uses[c.CallID] = append(uses[c.CallID], fileRefsInParams(action.FileFields, c.Params)...)
+				}
+			}
+		}
+		if len(uses[c.CallID]) == 0 {
+			delete(uses, c.CallID)
 		}
 	}
 	stuckCallList := make([]reclaimStuckCallEvidence, 0, len(stuckCalls))
@@ -254,12 +270,28 @@ func nullToEmptyObj(s string) string {
 	return s
 }
 
-// fileRefsInParams 收集 params 里的 aru-file:<id> 引用（哪次 exec 用了哪个
-// 文件的证据链；exec 无声明的输入字段，引用直接出现在 argv 里）。
-func fileRefsInParams(params string) []string {
+// fileRefsInParams 只从动作声明的输入字段提取完整文件引用。
+func fileRefsInParams(fields proto.FileFieldDecl, params string) []string {
+	var values map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(params), &values); err != nil {
+		return nil
+	}
 	var out []string
-	for _, m := range aruFileRef.FindAllStringSubmatch(params, -1) {
-		out = append(out, m[1])
+	for _, field := range fields.Input {
+		if refs, ok := proto.ParseFileRefs(values[field]); ok {
+			out = append(out, refs.IDs...)
+		}
+	}
+	for _, field := range fields.MixedInput {
+		var items []string
+		if err := json.Unmarshal(values[field], &items); err != nil {
+			continue
+		}
+		for _, item := range items {
+			if id, ok := proto.ParseFileRef(item); ok {
+				out = append(out, id)
+			}
+		}
 	}
 	return out
 }

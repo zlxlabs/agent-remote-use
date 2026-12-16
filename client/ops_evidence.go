@@ -100,16 +100,47 @@ func unpackEvidence(body io.Reader, outDir string) (files int, missing, records 
 		return 0, nil, nil, err
 	}
 	defer root.Close()
-	for _, path := range missingPaths {
-		_, err := root.Lstat(path)
-		if err == nil {
-			return 0, nil, nil, proto.NewError(proto.BAD_REQUEST, "evidence output member already exists: "+filepath.ToSlash(path))
+	return files, missing, records, publishEvidenceReserved(root, filepath.Base(stage), missingPaths, root.Link)
+}
+
+// publishEvidenceReserved owns the missing-file directories until publication succeeds.
+func publishEvidenceReserved(root *os.Root, stage string, missingPaths []string, link func(string, string) error) (err error) {
+	var created []string
+	defer func() {
+		if err != nil {
+			for i := len(created) - 1; i >= 0; i-- {
+				if cleanupErr := root.Remove(created[i]); cleanupErr != nil {
+					err = errors.Join(err, cleanupErr)
+				}
+			}
 		}
-		if !errors.Is(err, fs.ErrNotExist) {
-			return 0, nil, nil, err
+	}()
+	if len(missingPaths) > 0 {
+		if mkdirErr := root.Mkdir("files", 0o700); mkdirErr == nil {
+			created = append(created, "files")
+		} else if errors.Is(mkdirErr, fs.ErrExist) {
+			info, statErr := root.Lstat("files")
+			if statErr != nil {
+				return statErr
+			}
+			if !info.IsDir() {
+				return proto.NewError(proto.BAD_REQUEST, "evidence output member already exists: files")
+			}
+		} else {
+			return mkdirErr
 		}
 	}
-	return files, missing, records, publishEvidence(root, filepath.Base(stage), root.Link)
+	for _, path := range missingPaths {
+		dir := filepath.Dir(path)
+		if mkdirErr := root.Mkdir(dir, 0o700); mkdirErr != nil {
+			if errors.Is(mkdirErr, fs.ErrExist) {
+				return proto.NewError(proto.BAD_REQUEST, "evidence output member already exists: "+filepath.ToSlash(dir))
+			}
+			return mkdirErr
+		}
+		created = append(created, dir)
+	}
+	return publishEvidence(root, stage, link)
 }
 
 func extractEvidence(body io.Reader, stage string) (int, error) {
@@ -163,6 +194,7 @@ func verifyUnpackedEvidence(outDir string) ([]string, []string, []string, error)
 		Files              []struct {
 			FileID         string `json:"file_id"`
 			Name           string `json:"name"`
+			Kind           string `json:"kind"`
 			SHA256         string `json:"sha256"`
 			Size           int64  `json:"size"`
 			ContentMissing bool   `json:"content_missing"`
@@ -180,6 +212,9 @@ func verifyUnpackedEvidence(outDir string) ([]string, []string, []string, error)
 		}
 		rel := filepath.Join("files", f.FileID, f.Name)
 		if f.ContentMissing {
+			if f.Kind != "input" {
+				return nil, nil, nil, proto.NewError(proto.EVIDENCE_INCOMPLETE, "missing content is not an input: "+f.FileID)
+			}
 			_, err := os.Stat(filepath.Join(outDir, rel))
 			if err == nil {
 				return nil, nil, nil, proto.NewError(proto.EVIDENCE_INCOMPLETE, "unexpected evidence member: "+filepath.ToSlash(rel))

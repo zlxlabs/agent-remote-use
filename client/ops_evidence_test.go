@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"maps"
 	"net/http"
@@ -191,7 +192,7 @@ func TestEvidenceUnpackRejectsPresentMarkedMissing(t *testing.T) {
 
 func TestEvidenceMissingContentRejectsExistingPath(t *testing.T) {
 	const member = "files/f_missing/a.txt"
-	rec := map[string]any{"files": []map[string]any{{"file_id": "f_missing", "name": "a.txt", "content_missing": true}}}
+	rec := map[string]any{"files": []map[string]any{{"file_id": "f_missing", "name": "a.txt", "kind": "input", "content_missing": true}}}
 	body := evidenceTarBytes(t, rec, nil)
 	for _, mode := range []os.FileMode{0, os.ModeDir, os.ModeSymlink} {
 		t.Run(mode.String(), func(t *testing.T) {
@@ -222,4 +223,117 @@ func TestEvidenceMissingContentRejectsExistingPath(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestEvidenceMissingContentRequiresInputKind(t *testing.T) {
+	for _, kind := range []string{"artifact", "output", "result", "", "input"} {
+		t.Run(kind, func(t *testing.T) {
+			entry := map[string]any{"file_id": "f_missing", "name": "input.txt", "content_missing": true}
+			if kind != "" {
+				entry["kind"] = kind
+			}
+			out := t.TempDir()
+			before := evidenceOutputSnapshot(t, out)
+			_, _, _, err := unpackEvidence(bytes.NewReader(evidenceTarBytes(t, map[string]any{"files": []any{entry}}, nil)), out)
+			if kind == "input" {
+				if err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+			if !proto.Is(err, proto.EVIDENCE_INCOMPLETE) {
+				t.Errorf("kind=%q err=%v", kind, err)
+			}
+			if after := evidenceOutputSnapshot(t, out); !maps.Equal(before, after) {
+				t.Errorf("output changed: %v", after)
+			}
+		})
+	}
+}
+
+func TestEvidenceMissingContentReservesFileIDDirectory(t *testing.T) {
+	rec := map[string]any{"files": []map[string]any{{"file_id": "f_missing", "name": "input.txt", "kind": "input", "content_missing": true}}}
+	body := evidenceTarBytes(t, rec, nil)
+	for _, kind := range []string{"empty", "file", "symlink", "rollback", "success"} {
+		t.Run(kind, func(t *testing.T) {
+			out := t.TempDir()
+			if kind != "rollback" && kind != "success" {
+				if err := os.MkdirAll(filepath.Join(out, "files"), 0700); err != nil {
+					t.Fatal(err)
+				}
+				dir := filepath.Join(out, "files", "f_missing")
+				if kind == "symlink" {
+					if err := os.Symlink("absent", dir); err != nil {
+						t.Fatal(err)
+					}
+				} else {
+					if err := os.Mkdir(dir, 0700); err != nil {
+						t.Fatal(err)
+					}
+					if kind == "file" {
+						if err := os.WriteFile(filepath.Join(dir, "input.txt"), []byte("old"), 0600); err != nil {
+							t.Fatal(err)
+						}
+					}
+				}
+			}
+			if kind == "rollback" {
+				if err := os.WriteFile(filepath.Join(out, "evidence.json"), []byte("old"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			before := evidenceOutputSnapshot(t, out)
+			_, _, _, err := unpackEvidence(bytes.NewReader(body), out)
+			if kind == "success" {
+				if err != nil {
+					t.Fatal(err)
+				}
+				entries, err := os.ReadDir(filepath.Join(out, "files", "f_missing"))
+				if err != nil || len(entries) != 0 {
+					t.Fatalf("entries=%v err=%v", entries, err)
+				}
+				return
+			}
+			if !proto.Is(err, proto.BAD_REQUEST) || !strings.Contains(err.Error(), "evidence output member already exists") {
+				t.Errorf("kind=%s err=%v", kind, err)
+			}
+			if after := evidenceOutputSnapshot(t, out); !maps.Equal(before, after) {
+				t.Errorf("output changed before=%v after=%v", before, after)
+			}
+		})
+	}
+	t.Run("link failure after publication", func(t *testing.T) {
+		out := t.TempDir()
+		root, err := os.OpenRoot(out)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer root.Close()
+		const stage = ".stage"
+		if err := root.MkdirAll(stage+"/files/f_live", 0700); err != nil {
+			t.Fatal(err)
+		}
+		for _, path := range []string{stage + "/evidence.json", stage + "/files/f_live/a.txt"} {
+			if err := root.WriteFile(path, []byte("new"), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		before := evidenceOutputSnapshot(t, out)
+		injected := errors.New("link failed")
+		err = publishEvidenceReserved(root, stage, []string{"files/f_missing/input.txt"}, func(src, dst string) error {
+			if dst == "files/f_live/a.txt" {
+				if _, err := root.Stat("evidence.json"); err != nil {
+					t.Fatalf("manifest not yet published: %v", err)
+				}
+				return injected
+			}
+			return root.Link(src, dst)
+		})
+		if !errors.Is(err, injected) {
+			t.Fatalf("err=%v", err)
+		}
+		if after := evidenceOutputSnapshot(t, out); !maps.Equal(before, after) {
+			t.Fatalf("output changed before=%v after=%v", before, after)
+		}
+	})
 }

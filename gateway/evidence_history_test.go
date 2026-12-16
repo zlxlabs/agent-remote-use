@@ -316,7 +316,7 @@ func TestEvidenceHistoryLegacyMigration(t *testing.T) {
 	if _, err := db.Exec(`INSERT INTO tokens(id,kind,hash,user_id,created_at) VALUES ('tok_a','agent','legacy-holder','u1',?), ('admin','admin',?,'',?)`, now, hashToken("test-admin"), now); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec(`INSERT INTO calls(token_id,call_id,dispatch_id,params_hash,lease_id,device,resource,tool,params,status,created_at) VALUES ('tok_a','old-call','old-dispatch','fp','l_0409_active','mac1','echo','exec','{"argv":["aru-file:f_old_cleaned"]}','succeeded',?)`, now); err != nil {
+	if _, err := db.Exec(`INSERT INTO calls(token_id,call_id,dispatch_id,params_hash,lease_id,device,resource,tool,params,status,created_at) VALUES ('tok_a','old-call','old-dispatch','fp','l_0409_active','mac1','echo','echo','{"path":"aru-file:f_old_cleaned"}','succeeded',?)`, now); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.Close(); err != nil {
@@ -470,7 +470,7 @@ func TestEvidenceHistoryMissingLegacyFileRecords(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, item := range []struct{ id, file string }{{"one", put.FileID}, {"two", "f_absent"}, {"three", put.FileID}} {
-		if err := h.g.insertCall(callRow{TokenID: tok.tokenID, CallID: item.id, DispatchID: "d_" + item.id, ParamsHash: "fp", LeaseID: h.leaseID, Device: "mac1", Resource: "echo", Tool: "echo", Params: `{"argv":["aru-file:` + item.file + `"]}`, Status: proto.CallRunning}); err != nil {
+		if err := h.g.insertCall(callRow{TokenID: tok.tokenID, CallID: item.id, DispatchID: "d_" + item.id, ParamsHash: "fp", LeaseID: h.leaseID, Device: "mac1", Resource: "echo", Tool: "echo", Params: `{"path":"aru-file:` + item.file + `"}`, Status: proto.CallRunning}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -554,4 +554,81 @@ func TestEvidenceHistoryPreviousLeaseDeviceGenerations(t *testing.T) {
 		}
 		priorGeneration = previous
 	}
+}
+
+func TestEvidenceLegacyGenerationUnknown(t *testing.T) {
+	dir := t.TempDir()
+	db := occupancyDB(t, dir)
+	seed0406Baseline(t, db)
+	now := time.Now().Unix()
+	if _, err := db.Exec(`INSERT INTO tokens(id,kind,hash,user_id,created_at) VALUES ('tok_a','agent','legacy-holder','u1',?), ('admin','admin',?,'',?)`, now, hashToken("test-admin"), now); err != nil {
+		t.Fatal(err)
+	}
+	for i, id := range []string{"legacy-generation-one", "legacy-generation-two"} {
+		when := now - 1000 + int64(i)*100
+		if _, err := db.Exec(`INSERT INTO leases(id,device,holder_token_id,ttl_seconds,created_at,expires_at,released_at) VALUES (?,'old','tok_a',60,?,?,?)`, id, when, when+60, when+60); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec(`INSERT INTO lease_resources(lease_id,device,resource,released_at) VALUES (?,'old','echo',?)`, id, when+60); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	h := startGatewayAt(t, dir)
+	for _, id := range []string{"legacy-generation-one", "legacy-generation-two"} {
+		_, raw := h.doRaw(t, "test-admin", http.MethodGet, "/v1/leases/"+id+"/evidence", nil, http.StatusOK)
+		prev := evidenceJSONFromTar(t, raw)["previous_lease_ended_normally"]
+		var got map[string]struct {
+			ID    string `json:"lease_id"`
+			Ended *bool  `json:"ended_normally"`
+			Note  string `json:"note"`
+		}
+		if err := json.Unmarshal(prev, &got); err != nil || got["echo"].ID != "" || got["echo"].Ended != nil || got["echo"].Note != "device generation unknown" {
+			t.Errorf("%s previous=%s err=%v", id, prev, err)
+		}
+	}
+}
+
+func TestEvidenceFileReferencesFollowDeclarations(t *testing.T) {
+	h := startGateway(t)
+	h.addDevice(t, "mac1")
+	agent := h.createAgent(t, "mac1:echo", "mac1:exec", "mac1:fs")
+	l := h.insertLeaseForToken(t, agent, "mac1", "echo", "exec", "fs")
+	items := []struct{ id, resource, tool, params string }{
+		{"echo", "echo", "echo", `{"message":"aru-file:f_literal"}`},
+		{"exec", "exec", "exec", `{"argv":["prefix aru-file:f_embedded","aru-file:f_argv"],"stdin":"aru-file:f_stdin"}`},
+		{"fs", "fs", "push", `{"source":"aru-file:f_source","path":"/tmp/a"}`},
+	}
+	for _, item := range items {
+		if err := h.g.insertCall(callRow{TokenID: l.HolderTokenID, CallID: item.id, DispatchID: "d_" + item.id, ParamsHash: "fp", LeaseID: l.ID, Device: "mac1", Resource: item.resource, Tool: item.tool, Params: item.params, Status: proto.CallRunning}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func() {
+		_, raw := h.doRaw(t, h.admin, http.MethodGet, "/v1/leases/"+l.ID+"/evidence", nil, http.StatusOK)
+		rec := evidenceJSONFromTar(t, raw)
+		var uses map[string][]string
+		var missing []string
+		if err := json.Unmarshal(rec["exec_file_uses"], &uses); err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(rec["file_records_missing"], &missing); err != nil {
+			t.Fatal(err)
+		}
+		if len(uses["echo"]) != 0 || !slices.Equal(uses["exec"], []string{"f_stdin", "f_argv"}) || !slices.Equal(uses["fs"], []string{"f_source"}) || !slices.Equal(missing, []string{"f_argv", "f_source", "f_stdin"}) {
+			t.Errorf("uses=%v missing=%v", uses, missing)
+		}
+	}
+	check()
+	now := h.g.clock.Now().Unix()
+	if _, err := h.g.db.Exec(`UPDATE lease_resources SET released_at = ? WHERE lease_id = ?`, now, l.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.g.db.Exec(`UPDATE leases SET released_at = ? WHERE id = ?`, now, l.ID); err != nil {
+		t.Fatal(err)
+	}
+	h.do(t, h.admin, http.MethodPost, "/v1/admin/devices/remove", map[string]string{"name": "mac1"}, http.StatusOK)
+	check()
 }

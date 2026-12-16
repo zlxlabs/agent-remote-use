@@ -498,7 +498,7 @@ func TestCheckFileRefsViaCall(t *testing.T) {
 }
 
 func TestEvidenceFileRefsCollectArrayReferences(t *testing.T) {
-	if got := strings.Join(fileRefsInParams(`{"files":["aru-file:f_one","aru-file:f_two"]}`), ","); got != "f_one,f_two" {
+	if got := strings.Join(fileRefsInParams(proto.FileFieldDecl{Input: []string{"files"}}, `{"files":["aru-file:f_one","aru-file:f_two"]}`), ","); got != "f_one,f_two" {
 		t.Fatalf("evidence file refs=%s", got)
 	}
 	h := startGateway(t)
@@ -507,7 +507,7 @@ func TestEvidenceFileRefsCollectArrayReferences(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := strings.Join(fileRefsInParams(audited), ","); got != "f_one" {
+	if got := strings.Join(fileRefsInParams(proto.FileFieldDecl{Input: []string{"path"}}, audited), ","); got != "f_one" {
 		t.Fatalf("echo path file refs after audit=%s audited=%s", got, audited)
 	}
 }
