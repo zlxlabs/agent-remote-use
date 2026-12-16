@@ -547,7 +547,7 @@ func TestEvidenceLegacyPriorUnknownForNewLease(t *testing.T) {
 	if _, err := db.Exec(`INSERT INTO leases(id,device,holder_token_id,ttl_seconds,created_at,expires_at,released_at) VALUES ('ambiguous','mac1','tok_a',60,?,?,?)`, now, now+60, now+1); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec(`INSERT INTO lease_resources(lease_id,device,resource,released_at) VALUES ('ambiguous','mac1','echo',?)`, now+1); err != nil {
+	if _, err := db.Exec(`INSERT INTO lease_resources(lease_id,device,resource,released_at) VALUES ('ambiguous','mac1','legacy-test',?)`, now+1); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.Close(); err != nil {
@@ -555,8 +555,8 @@ func TestEvidenceLegacyPriorUnknownForNewLease(t *testing.T) {
 	}
 	h := startGatewayAt(t, dir)
 	h.admin = "test-admin"
-	agent := h.createAgent(t, "mac1:echo")
-	l := h.insertLeaseForToken(t, agent, "mac1", "echo")
+	agent := h.createAgent(t, "mac1:legacy-test")
+	l := h.insertLeaseForToken(t, agent, "mac1", "legacy-test")
 	check := func(want string) []byte {
 		_, raw := h.doRaw(t, h.admin, http.MethodGet, "/v1/leases/"+l.ID+"/evidence", nil, http.StatusOK)
 		prev := evidenceJSONFromTar(t, raw)["previous_lease_ended_normally"]
