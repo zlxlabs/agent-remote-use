@@ -120,24 +120,20 @@ func readTokenFile(path string) (string, error) {
 // ——显式给了连接目标时，config.json（含其 pin）整体不参与，也避免测试
 // 进程读到开发机真实配置；任一必需字段缺失才读（读则全量校验）。
 func resolveConn(flagGateway, flagToken, flagPin string) (gateway, token, pin string, err error) {
-	return resolveConnFor(flagGateway, flagToken, flagPin, runtime.GOOS, os.Getenv, os.UserHomeDir)
-}
-
-func resolveConnFor(flagGateway, flagToken, flagPin, goos string, getenv func(string) string, userHomeDir func() (string, error)) (gateway, token, pin string, err error) {
 	gateway, token, pin = flagGateway, flagToken, flagPin
 	if gateway == "" {
-		gateway = getenv("ARU_GATEWAY")
+		gateway = os.Getenv("ARU_GATEWAY")
 	}
 	if token == "" {
-		token = getenv("ARU_TOKEN")
+		token = os.Getenv("ARU_TOKEN")
 	}
 	if pin == "" {
-		pin = getenv("ARU_GATEWAY_PIN")
+		pin = os.Getenv("ARU_GATEWAY_PIN")
 	}
 	if gateway != "" && token != "" {
 		return gateway, token, pin, nil
 	}
-	path, err := ConfigFilePathFor(goos, getenv, userHomeDir)
+	path, err := ConfigFilePath()
 	if err != nil {
 		return "", "", "", err
 	}
@@ -161,16 +157,6 @@ func resolveConnFor(flagGateway, flagToken, flagPin, goos string, getenv func(st
 		if err != nil {
 			return "", "", "", err
 		}
-	}
-	var missing []string
-	if gateway == "" {
-		missing = append(missing, "gateway (--gateway, ARU_GATEWAY)")
-	}
-	if token == "" {
-		missing = append(missing, "token (--token, ARU_TOKEN)")
-	}
-	if len(missing) > 0 {
-		return "", "", "", proto.NewError(proto.BAD_REQUEST, "client-config-missing: missing "+strings.Join(missing, ", ")+"; checked "+path)
 	}
 	return gateway, token, pin, nil
 }

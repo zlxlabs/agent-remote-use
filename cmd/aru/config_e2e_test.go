@@ -89,8 +89,8 @@ func TestE2EStatusMissingConnectionConfig(t *testing.T) {
 			var stderr bytes.Buffer
 			cmd.Stderr = &stderr
 			err := cmd.Run()
-			if exit, ok := err.(*exec.ExitError); !ok || exit.ExitCode() != 2 {
-				t.Fatalf("exit = %v, want 2", err)
+			if exit, ok := err.(*exec.ExitError); !ok || exit.ExitCode() != 1 {
+				t.Fatalf("exit = %v, want 1", err)
 			}
 			for _, want := range []string{"ARU_TOKEN", "--token", filepath.Join(home, ".config", "aru", "config.json")} {
 				if !strings.Contains(stderr.String(), want) {
@@ -106,9 +106,10 @@ func TestE2EStatusMissingConnectionConfig(t *testing.T) {
 		})
 	}
 	t.Run("mcp lists tools without config", func(t *testing.T) {
+		home := t.TempDir()
 		cmd := exec.Command(aruBin, "mcp")
-		cmd.Env = []string{"HOME=" + t.TempDir(), "PATH=" + os.Getenv("PATH")}
-		cmd.Stdin = strings.NewReader("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{},\"clientInfo\":{\"name\":\"test\",\"version\":\"0\"}}}\n{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}\n")
+		cmd.Env = []string{"HOME=" + home, "PATH=" + os.Getenv("PATH")}
+		cmd.Stdin = strings.NewReader("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{},\"clientInfo\":{\"name\":\"test\",\"version\":\"0\"}}}\n{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}\n{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"device_status\",\"arguments\":{}}}\n")
 		var stdout, stderr bytes.Buffer
 		cmd.Stdout, cmd.Stderr = &stdout, &stderr
 		if err := cmd.Run(); err != nil {
@@ -116,6 +117,31 @@ func TestE2EStatusMissingConnectionConfig(t *testing.T) {
 		}
 		if !strings.Contains(stdout.String(), `"name":"device_status"`) {
 			t.Fatalf("tool list missing device_status: %q", stdout.String())
+		}
+		for _, want := range []string{`"isError":true`, "client-config-missing", "--gateway", "ARU_GATEWAY", "--token", "ARU_TOKEN", filepath.Join(home, ".config", "aru", "config.json")} {
+			if !strings.Contains(stdout.String(), want) {
+				t.Errorf("mcp response missing %q: %s", want, stdout.String())
+			}
+		}
+	})
+	t.Run("pin and missing gateway", func(t *testing.T) {
+		home := t.TempDir()
+		cmd := exec.Command(aruBin, "lease", "acquire", "--holder", "test")
+		cmd.Env = []string{"HOME=" + home, "PATH=" + os.Getenv("PATH"), "ARU_TOKEN=private-test-token", "ARU_GATEWAY_PIN=sha256:" + strings.Repeat("ab", 32)}
+		var stderr bytes.Buffer
+		cmd.Stderr = &stderr
+		if err := cmd.Run(); err == nil {
+			t.Fatal("expected missing gateway")
+		}
+		for _, want := range []string{"client-config-missing", "--gateway", "ARU_GATEWAY", filepath.Join(home, ".config", "aru", "config.json")} {
+			if !strings.Contains(stderr.String(), want) {
+				t.Errorf("stderr missing %q: %s", want, stderr.String())
+			}
+		}
+		for _, unwanted := range []string{"ARU_TOKEN", "--token", "private-test-token"} {
+			if strings.Contains(stderr.String(), unwanted) {
+				t.Errorf("stderr includes %q: %s", unwanted, stderr.String())
+			}
 		}
 	})
 	t.Run("windows path selection", func(t *testing.T) {

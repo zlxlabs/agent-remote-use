@@ -106,11 +106,16 @@ func envParams() []Param {
 // envClient 用 CLI/MCP 环境的网关与 pin 构造带超时的客户端，操作表 Run
 // 共用这一个构造点（唯一的例外入口都在 tlspin.PinnedHTTPClient）。
 func envClient(env *Env, timeout time.Duration) (*Client, error) {
+	c := &Client{Gateway: env.Gateway, Token: env.Token, Pin: env.Pin}
+	if err := c.missingConnection(); err != nil {
+		return nil, err
+	}
 	hc, err := tlspin.PinnedHTTPClient(env.Gateway, env.Pin, timeout)
 	if err != nil {
 		return nil, err
 	}
-	return &Client{Gateway: env.Gateway, Token: env.Token, Pin: env.Pin, HTTP: hc}, nil
+	c.HTTP = hc
+	return c, nil
 }
 
 func flagTakesValue(op *Op, name string) (known, takes bool) {
@@ -232,6 +237,13 @@ func RunCLI(args []string) int {
 	if leftover := fs.Args(); len(leftover) > 0 {
 		return cliExitError(proto.NewError(proto.BAD_REQUEST, "unexpected argument "+leftover[0]))
 	}
+	// 连接三字段的唯一解析点：标志 > 环境变量 > config.json（§4）。
+	// CLI 与 MCP（aru mcp op）都经此处，坏配置 fail fast。
+	gw, tok, pin, err := resolveConn(*gateway, *token, *gatewayPin)
+	if err != nil {
+		return cliExitError(err)
+	}
+	*gateway, *token, *gatewayPin = gw, tok, pin
 	if op.Positional != "" {
 		switch len(positionals) {
 		case 0:
@@ -275,19 +287,12 @@ func RunCLI(args []string) int {
 	// 终端判定只在 CLI 层完成：单命令按 stdout 是否终端分流；mcp 模式
 	// 即使 stdout 连着终端，也视作 JSON-RPC 通道而非给人看的输出。
 	tty := stdoutIsTerminal(os.Stdout) && op.Name != "mcp"
+	env := &Env{Gateway: *gateway, Token: *token, Pin: *gatewayPin, Stdout: os.Stdout, Stderr: os.Stderr, StdoutTTY: tty}
 	// status --watch 每两秒清屏重绘，只在人看的终端有意义；非终端报
 	// 参数错误（exit 2）。MCP 工具调用不经此处，由 Run 内的非终端分支兜底。
 	if op.Name == "status" && got["watch"] == "1" && !tty {
 		return cliExitError(proto.NewError(proto.BAD_REQUEST, "--watch requires a terminal stdout"))
 	}
-	// 连接三字段的唯一解析点：标志 > 环境变量 > config.json（§4）。
-	// CLI 与 MCP（aru mcp op）都经此处，坏配置 fail fast。
-	gw, tok, pin, err := resolveConn(*gateway, *token, *gatewayPin)
-	if err != nil {
-		return cliExitError(err)
-	}
-	*gateway, *token, *gatewayPin = gw, tok, pin
-	env := &Env{Gateway: *gateway, Token: *token, Pin: *gatewayPin, Stdout: os.Stdout, Stderr: os.Stderr, StdoutTTY: tty}
 	if err := op.Run(env, got); err != nil {
 		fmt.Fprintln(os.Stderr, err.Error())
 		return 1
