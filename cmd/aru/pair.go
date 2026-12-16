@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -29,6 +30,8 @@ type pairingInfo struct {
 	Platform         string   `json:"platform"`
 	OfferedResources []string `json:"offered_resources"`
 	ReplaceDevice    string   `json:"replace_device"`
+	ExpiresAt        int64    `json:"expires_at"`
+	ApproveDeadline  int64    `json:"approve_deadline"`
 }
 
 type pairingListResponse struct {
@@ -212,7 +215,12 @@ func confirmPairing(api *client.Client, pending pairingInfo, agentTokenID string
 		return 1
 	}
 	fmt.Fprintf(os.Stdout, "已批准设备 %s。\n", pending.DeviceName)
-	resourceCount, err := waitForApprovedDevice(api, pending.DeviceName, time.Now, time.Sleep)
+	var resourceCount int
+	if replacing {
+		resourceCount, err = waitForPairDevice(api, pending.PairingID, pending.DeviceName, time.Now, time.Sleep)
+	} else {
+		resourceCount, err = waitForApprovedDevice(api, pending.DeviceName, time.Now, time.Sleep)
+	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err.Error())
 		return 1
@@ -223,10 +231,48 @@ func confirmPairing(api *client.Client, pending pairingInfo, agentTokenID string
 }
 
 func waitForApprovedDevice(api *client.Client, deviceName string, now func() time.Time, sleep func(time.Duration)) (int, error) {
+	return waitForPairDevice(api, "", deviceName, now, sleep)
+}
+
+func waitForPairDevice(api *client.Client, pairingID, deviceName string, now func() time.Time, sleep func(time.Duration)) (int, error) {
 	deadline := now().Add(pairOnlineTimeout)
+	switched := pairingID == ""
+	timeout := func() error {
+		if !switched {
+			return fmt.Errorf("pair-replace-not-switched: %s 凭据尚未切换，旧节点仍有效", deviceName)
+		}
+		if pairingID != "" {
+			return fmt.Errorf("pair-device-not-online: %s 凭据已切换，但 60 秒内设备未在线", deviceName)
+		}
+		return pairDeviceNotOnlineError{deviceName: deviceName}
+	}
 	for {
 		if !now().Before(deadline) {
-			return 0, pairDeviceNotOnlineError{deviceName: deviceName}
+			return 0, timeout()
+		}
+		if pairingID != "" && !switched {
+			var listed pairingListResponse
+			if err := api.Do("GET", "/v1/admin/pairings?pairing_id="+url.QueryEscape(pairingID), nil, &listed); err != nil {
+				return 0, err
+			}
+			if len(listed.Pairings) != 1 || listed.Pairings[0].PairingID != pairingID {
+				return 0, fmt.Errorf("pairing status response does not match %s", pairingID)
+			}
+			pairing := listed.Pairings[0]
+			switch pairing.State {
+			case "consumed":
+				switched = true
+			case "approved", "pending":
+				if pairing.ApproveDeadline > 0 && now().Unix() >= pairing.ApproveDeadline {
+					return 0, fmt.Errorf("pairing expired: %s", pairingID)
+				}
+			case "open":
+				if pairing.ExpiresAt > 0 && now().Unix() >= pairing.ExpiresAt {
+					return 0, fmt.Errorf("pairing expired: %s", pairingID)
+				}
+			default:
+				return 0, fmt.Errorf("pairing %s: %s", pairingID, pairing.State)
+			}
 		}
 		var status struct {
 			Devices []struct {
@@ -239,16 +285,16 @@ func waitForApprovedDevice(api *client.Client, deviceName string, now func() tim
 			return 0, err
 		}
 		if !now().Before(deadline) {
-			return 0, pairDeviceNotOnlineError{deviceName: deviceName}
+			return 0, timeout()
 		}
 		for _, device := range status.Devices {
-			if device.Name == deviceName && device.Status == "online" {
+			if switched && device.Name == deviceName && device.Status == "online" {
 				return len(device.Resources), nil
 			}
 		}
 		remaining := deadline.Sub(now())
 		if remaining <= 0 {
-			return 0, pairDeviceNotOnlineError{deviceName: deviceName}
+			return 0, timeout()
 		}
 		interval := pairPollInterval
 		if remaining < interval {

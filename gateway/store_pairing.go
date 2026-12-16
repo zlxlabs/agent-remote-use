@@ -266,11 +266,14 @@ func (g *Gateway) createPairingWithReplace(grantTokenID string, ttlSeconds int, 
 	return id, secret, expiresAt, nil
 }
 
-func (g *Gateway) listPairings() ([]map[string]any, error) {
-	rows, err := g.db.Query(
-		`SELECT `+pairingColumns+` FROM pairings WHERE state IN (?, ?) ORDER BY created_at, id`,
-		pairingPending, pairingApproved,
-	)
+func (g *Gateway) listPairings(id string) ([]map[string]any, error) {
+	query := `SELECT ` + pairingColumns + ` FROM pairings WHERE state IN (?, ?) ORDER BY created_at, id`
+	args := []any{pairingPending, pairingApproved}
+	if id != "" {
+		query = `SELECT ` + pairingColumns + ` FROM pairings WHERE id = ?`
+		args = []any{id}
+	}
+	rows, err := g.db.Query(query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -305,7 +308,13 @@ func (g *Gateway) listPairings() ([]map[string]any, error) {
 		}
 		out = append(out, entry)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if id != "" && len(out) == 0 {
+		return nil, proto.NewError(proto.NOT_FOUND, "pairing not found")
+	}
+	return out, nil
 }
 
 func dummyHashCompare(secret string) {

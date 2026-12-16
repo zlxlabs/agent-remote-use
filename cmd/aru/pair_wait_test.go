@@ -105,6 +105,45 @@ func TestWaitForApprovedDevice(t *testing.T) {
 			t.Fatalf("waitForApprovedDevice() error=%v calls=%d, want original error once", err, calls)
 		}
 	})
+
+	for _, tc := range []struct {
+		name, state, want string
+		deadline          int64
+	}{
+		{"rejected", "rejected", "rejected", 0},
+		{"expired", "expired", "expired", 0},
+		{"approval deadline", "approved", "expired", 199},
+		{"consumed but offline", "consumed", "凭据已切换", 0},
+		{"not switched", "approved", "pair-replace-not-switched", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			now := time.Unix(200, 0)
+			calls := 0
+			api := pairWaitTestClient(t, func(r *http.Request) (*http.Response, error) {
+				if r.URL.Path == "/v1/admin/pairings" {
+					calls++
+					if r.URL.Query().Get("pairing_id") != "p-one" {
+						t.Fatal("wrong pairing requested")
+					}
+					body, err := json.Marshal(pairingListResponse{Pairings: []pairingInfo{{PairingID: "p-one", State: tc.state, ApproveDeadline: tc.deadline}}})
+					if err != nil {
+						t.Fatal(err)
+					}
+					return pairWaitResponse(body), nil
+				}
+				return pairWaitResponse(offlinePayload), nil
+			})
+			_, err := waitForPairDevice(api, "p-one", deviceName, func() time.Time { return now }, func(d time.Duration) { now = now.Add(d) })
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("error=%v, want %s", err, tc.want)
+			}
+			if tc.name == "rejected" || tc.name == "expired" || tc.name == "approval deadline" {
+				if calls != 1 || !now.Equal(time.Unix(200, 0)) {
+					t.Fatalf("terminal state delayed: calls=%d now=%s", calls, now)
+				}
+			}
+		})
+	}
 }
 
 func pairWaitStatusPayloads(t *testing.T, deviceName string) ([]byte, []byte) {

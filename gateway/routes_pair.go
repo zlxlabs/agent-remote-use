@@ -51,8 +51,8 @@ func handlePairingCreate(g *Gateway, _ *identity, w http.ResponseWriter, r *http
 	})
 }
 
-func handlePairingList(g *Gateway, _ *identity, w http.ResponseWriter, _ *http.Request) {
-	list, err := g.listPairings()
+func handlePairingList(g *Gateway, _ *identity, w http.ResponseWriter, r *http.Request) {
+	list, err := g.listPairings(r.URL.Query().Get("pairing_id"))
 	if err != nil {
 		writeErr(w, err)
 		return

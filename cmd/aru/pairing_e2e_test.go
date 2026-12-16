@@ -1,16 +1,21 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -20,6 +25,162 @@ import (
 	"github.com/zlxlabs/agent-remote-use/proto"
 	_ "modernc.org/sqlite"
 )
+
+func TestE2EPairReplaceWaitsForCredentialCutover(t *testing.T) {
+	for _, release := range []bool{false, true} {
+		t.Run(fmt.Sprintf("release=%t", release), func(t *testing.T) {
+			dir := t.TempDir()
+			admin := strings.TrimSpace(string(runCLI(t, aruBin, "gateway", "init", "--data-dir", dir)))
+			gwURL, pin, _ := startGatewayTLS(t, dir)
+			agentID, agentToken := e2eAgent(t, gwURL, pin, admin)
+			const device = "replace-wait"
+			var old struct {
+				Token string `json:"token"`
+			}
+			if err := json.Unmarshal(runCLI(t, aruBin, "admin", "device", "add", "--name", device, "--gateway", gwURL, "--token", admin, "--gateway-pin", pin), &old); err != nil {
+				t.Fatal(err)
+			}
+			runCLI(t, aruBin, "admin", "token", "grant", "--id", agentID, "--resources", device+":echo", "--gateway", gwURL, "--token", admin, "--gateway-pin", pin)
+			oldNode := exec.Command(aruBin, "node", "run", "--gateway", gwURL, "--token", old.Token, "--device", device, "--gateway-pin", pin, "--data-dir", t.TempDir(), "--enable-echo")
+			oldID := e2eDeviceTokenID(t, dir, device)
+			startAndWait(t, oldNode, "connected boot_id=")
+			waitStatusTLS(t, gwURL, admin, pin, device, "online")
+			if err := os.WriteFile(filepath.Join(dir, "agent.token"), []byte(agentToken), 0600); err != nil {
+				t.Fatal(err)
+			}
+			listen, err := json.Marshal(controlListenFile{Listen: []string{"127.0.0.1:8443"}, Addrs: []string{gwURL}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, "listen.json"), listen, 0600); err != nil {
+				t.Fatal(err)
+			}
+			configRoot := t.TempDir()
+			t.Setenv("XDG_CONFIG_HOME", configRoot)
+			if err := writeControlConfig(filepath.Join(configRoot, "aru", "config.json"), controlConfigFile{Gateway: gwURL, GatewayPin: pin, TokenFile: filepath.Join(dir, "agent.token")}); err != nil {
+				t.Fatal(err)
+			}
+			cmd := exec.Command("script", "-q", "-e", "-f", "-c", shellQuote(aruBin)+" pair --replace "+device+" --data-dir "+shellQuote(dir), "/dev/null")
+			cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+			stdin, err := cmd.StdinPipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			stdout, err := cmd.StdoutPipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) })
+			lines := make(chan string, 64)
+			go func() {
+				scanner := bufio.NewScanner(stdout)
+				for scanner.Scan() {
+					lines <- scanner.Text()
+				}
+				close(lines)
+			}()
+			inviteLine := waitPairOutput(t, lines, "aru1:")
+			invite, err := client.DecodeInvite(strings.TrimSpace(inviteLine))
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, status := pairPOSTPinned(t, gwURL, pin, "/v1/pair/redeem", map[string]any{"pairing_id": invite.PairingID, "secret": invite.Secret, "session_key": "replace-wait-session", "device_name": device, "platform": "linux", "offered_resources": []string{"echo"}})
+			if status != http.StatusOK {
+				t.Fatalf("redeem status=%d", status)
+			}
+			waitPairOutput(t, lines, "批准替换设备")
+			if _, err := stdin.Write([]byte("y\n")); err != nil {
+				t.Fatal(err)
+			}
+			waitPairOutput(t, lines, "已批准设备")
+			newToken := e2eCollect(t, gwURL, pin, invite.PairingID, "replace-wait-session")
+			if err := syscall.Kill(-oldNode.Process.Pid, syscall.SIGKILL); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := oldNode.Process.Wait(); err != nil {
+				t.Fatal(err)
+			}
+			waitStatusTLS(t, gwURL, admin, pin, device, "offline")
+			restarted := exec.Command(aruBin, "node", "run", "--gateway", gwURL, "--token", old.Token, "--device", device, "--gateway-pin", pin, "--data-dir", t.TempDir(), "--enable-echo")
+			startAndWait(t, restarted, "connected boot_id=")
+			waitStatusTLS(t, gwURL, admin, pin, device, "online")
+			if release {
+				select {
+				case line, ok := <-lines:
+					if !ok || strings.Contains(line, "节点已连接") {
+						t.Fatalf("premature exit or success: %q", line)
+					}
+				default:
+				}
+				newNode := exec.Command(aruBin, "node", "run", "--gateway", gwURL, "--token", newToken, "--device", device, "--gateway-pin", pin, "--data-dir", t.TempDir(), "--enable-echo")
+				startAndWait(t, newNode, "connected boot_id=")
+			}
+			var output strings.Builder
+			for line := range lines {
+				output.WriteString(line + "\n")
+			}
+			err = cmd.Wait()
+			api := &client.Client{Gateway: gwURL, Token: admin, Pin: pin}
+			var listed struct {
+				Pairings []map[string]any `json:"pairings"`
+			}
+			if err := api.Do("GET", "/v1/admin/pairings?pairing_id="+invite.PairingID, nil, &listed); err != nil {
+				t.Fatal(err)
+			}
+			wantState := "approved"
+			if release {
+				wantState = "consumed"
+			}
+			if len(listed.Pairings) != 1 || listed.Pairings[0]["pairing_id"] != invite.PairingID || listed.Pairings[0]["state"] != wantState {
+				t.Fatalf("targeted pairing=%v", listed.Pairings)
+			}
+			for _, key := range []string{"secret", "secret_hash", "session_key_hash", "node_token", "node_token_id"} {
+				if _, ok := listed.Pairings[0][key]; ok {
+					t.Fatalf("targeted pairing exposes %s", key)
+				}
+			}
+			var missing pairingListResponse
+			if err := api.Do("GET", "/v1/admin/pairings?pairing_id=missing", nil, &missing); !proto.Is(err, proto.NOT_FOUND) {
+				t.Fatalf("missing pairing: %v", err)
+			}
+			agentAPI := &client.Client{Gateway: gwURL, Token: agentToken, Pin: pin}
+			if err := agentAPI.Do("GET", "/v1/admin/pairings?pairing_id="+invite.PairingID, nil, &missing); err == nil {
+				t.Fatal("agent accessed admin pairing status")
+			}
+			var defaultList struct {
+				Pairings []map[string]any `json:"pairings"`
+			}
+			if err := api.Do("GET", "/v1/admin/pairings", nil, &defaultList); err != nil {
+				t.Fatal(err)
+			}
+			if release {
+				for _, p := range defaultList.Pairings {
+					if p["pairing_id"] == invite.PairingID {
+						t.Fatal("default list included consumed pairing")
+					}
+				}
+			} else if len(defaultList.Pairings) != 1 || !reflect.DeepEqual(defaultList.Pairings[0], listed.Pairings[0]) {
+				t.Fatalf("default list changed fields: %v vs %v", defaultList.Pairings, listed.Pairings)
+			}
+			if release {
+				if err != nil || !strings.Contains(output.String(), "节点已连接") {
+					t.Fatalf("committed hello: err=%v output=%s", err, output.String())
+				}
+			} else {
+				if err == nil || strings.Contains(output.String(), "节点已连接") || !strings.Contains(output.String(), "pair-replace-not-switched") {
+					t.Fatalf("blocked hello: err=%v output=%s", err, output.String())
+				}
+				waitStatusTLS(t, gwURL, admin, pin, device, "online")
+				if e2eDeviceTokenID(t, dir, device) != oldID || e2eTokenRevoked(t, dir, oldID) {
+					t.Fatal("old credential revoked before hello")
+				}
+			}
+		})
+	}
+}
 
 func TestE2EPairingHappyPathEcho(t *testing.T) {
 	dir := t.TempDir()
