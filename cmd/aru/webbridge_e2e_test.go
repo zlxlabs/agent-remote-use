@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"os"
 	"os/exec"
@@ -258,6 +259,15 @@ func TestWebBridgeDisconnectedExtensionDoesNotTakeNodeOffline(t *testing.T) {
 	if badRequest.StatusCode != http.StatusBadRequest {
 		t.Fatalf("fake WebBridge accepted legacy request shape: HTTP %d want 400", badRequest.StatusCode)
 	}
+	row, _ := adapterStartStatusRow(t, gwURL, admin, "browser:webbridge:work")
+	if row["state"] != "tool_unavailable" || !strings.Contains(fmt.Sprint(row["reason"]), "extension is not connected") {
+		t.Fatalf("offline startup resource row=%v", row)
+	}
+	runExpectFail(t, aruBin, "lease", "acquire", "--holder", "aru-test", "--device", "mac1", "--browser", "webbridge:work", "--gateway", gwURL, "--token", agent)
+	if err := os.WriteFile(state, []byte("true"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	waitWebBridgeResourceState(t, gwURL, admin, "mac1", "browser:webbridge:work", "")
 	leaseRaw := runCLI(t, aruBin, "lease", "acquire", "--holder", "aru-test", "--device", "mac1", "--browser", "webbridge:work", "--gateway", gwURL, "--token", agent)
 	var lease struct {
 		LeaseID string `json:"lease"`
@@ -268,6 +278,10 @@ func TestWebBridgeDisconnectedExtensionDoesNotTakeNodeOffline(t *testing.T) {
 	call := func(id, tool, params string) []byte {
 		return runCLI(t, aruBin, "call", "--lease", lease.LeaseID, "--resource", "browser:webbridge:work", "--tool", tool, "--params", params, "--call-id", id, "--gateway", gwURL, "--token", agent)
 	}
+	if err := os.WriteFile(state, []byte("false"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	waitWebBridgeResourceState(t, gwURL, admin, "mac1", "browser:webbridge:work", "tool_unavailable")
 	var unavailable struct{ Status, Error string }
 	if err := json.Unmarshal(call("c_disconnected", "screenshot", `{}`), &unavailable); err != nil || unavailable.Status != "FAILED" || !strings.Contains(unavailable.Error, "TOOL_UNAVAILABLE") || !strings.Contains(unavailable.Error, "extension is not connected") {
 		t.Fatalf("disconnected call status=%q error=%q decode=%v", unavailable.Status, unavailable.Error, err)

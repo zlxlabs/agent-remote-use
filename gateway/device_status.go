@@ -27,8 +27,14 @@ func (g *Gateway) applyWSDeviceStatus(sess *wsSession, msg proto.WSMessage) erro
 		return nil
 	}
 	statusErr := g.persistReportedDeviceStatusLocked(device, msg.Status, msg.Reason, msg.DesktopOnly, seenAt)
-	readinessErr := g.applyResourceReadiness(device, sess.bootID, msg.ResourceReadiness)
+	var restored bool
+	readinessErr := g.applyResourceReadiness(device, sess.bootID, msg.ResourceReadiness, &restored)
+	var granted []*lease.Lease
+	if readinessErr == nil && restored {
+		granted, readinessErr = g.pumpLocked(g.clock.Now().UTC(), device)
+	}
 	g.mu.Unlock()
+	g.pushLeaseGrants(granted)
 	if statusErr != nil {
 		proto.Log("-", "-", device, "device_status: "+statusErr.Error())
 	} else {

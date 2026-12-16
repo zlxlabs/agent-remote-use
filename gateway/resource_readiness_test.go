@@ -745,3 +745,106 @@ func TestReclaimLogReflectsResourcesLeftDraining(t *testing.T) {
 		t.Fatal("lease reclaim-pending cleared although a resource is left draining")
 	}
 }
+
+func TestUnchangedReadinessDoesNotWriteAndPreservesSequence(t *testing.T) {
+	h := startGateway(t)
+	h.addDevice(t, "mac1")
+	if err := h.g.applyResourceReadiness("mac1", "", []proto.ResourceReadiness{{Resource: "echo", Reason: "offline", Seq: 1}}); err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{
+		`CREATE TABLE readiness_writes (n INTEGER)`,
+		`CREATE TRIGGER readiness_update AFTER UPDATE ON resource_states BEGIN INSERT INTO readiness_writes VALUES (1); END`,
+		`CREATE TRIGGER readiness_delete AFTER DELETE ON resource_states BEGIN INSERT INTO readiness_writes VALUES (1); END`,
+		`CREATE TRIGGER readiness_insert AFTER INSERT ON resource_states BEGIN INSERT INTO readiness_writes VALUES (1); END`,
+	} {
+		if _, err := h.g.db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for seq := int64(2); seq < 12; seq++ {
+		if err := h.g.applyResourceReadiness("mac1", "", []proto.ResourceReadiness{{Resource: "echo", Reason: "offline", Seq: seq}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var writes int
+	if err := h.g.db.QueryRow(`SELECT count(*) FROM readiness_writes`).Scan(&writes); err != nil || writes != 0 {
+		t.Fatalf("unchanged writes=%d err=%v", writes, err)
+	}
+	if err := h.g.applyResourceReadiness("mac1", "", []proto.ResourceReadiness{{Resource: "echo", Ready: true, Seq: 10}}); err != nil {
+		t.Fatal(err)
+	}
+	state, _, _ := readResourceRow(t, h, "mac1", "echo")
+	if state != lease.StateToolUnavail {
+		t.Fatalf("stale ready changed state=%s", state)
+	}
+	if err := h.g.setResourceState("mac1", "echo", lease.StateDraining); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.g.applyResourceReadiness("mac1", "", []proto.ResourceReadiness{{Resource: "echo", Ready: true, Seq: 20}}); err != nil {
+		t.Fatal(err)
+	}
+	state, _, _ = readResourceRow(t, h, "mac1", "echo")
+	if state != lease.StateDraining {
+		t.Fatalf("draining changed state=%s", state)
+	}
+	if err := h.g.writeToolUnavailable("mac1", "echo", "offline"); err != nil {
+		t.Fatal(err)
+	}
+	// The reclaim result is older than the ignored frame but newer than the last accepted one.
+	if err := h.g.setResourceState("mac1", "echo", lease.StateToolUnavail); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.g.applyResourceReadiness("mac1", "", []proto.ResourceReadiness{{Resource: "echo", Ready: true, Seq: 12}}); err != nil {
+		t.Fatal(err)
+	}
+	state, _, _ = readResourceRow(t, h, "mac1", "echo")
+	if state != lease.StateAvailable {
+		t.Fatalf("next ready state=%s", state)
+	}
+}
+
+func TestReadinessRecoveryPumpsWaitingQueue(t *testing.T) {
+	h := startGateway(t)
+	token := h.addDevice(t, "mac1")
+	peer, _ := dialReadinessBoot(t, h, token, proto.WSMessage{Type: "hello", ProtocolVersion: proto.ProtocolVersion, Device: "mac1", BootID: "boot_queue", InflightDispatchIDs: []string{}, ResourceAdapters: map[string]string{"echo": "echo"}})
+	defer peer.conn.Close(websocket.StatusNormalClosure, "")
+	id, err := h.g.lookupToken(h.createAgent(t, "mac1:echo"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.g.mu.Lock()
+	sess := h.g.conns["mac1"]
+	h.g.mu.Unlock()
+	msg := proto.WSMessage{Type: proto.WSDeviceStatus, Status: proto.DeviceOnline, ResourceReadiness: []proto.ResourceReadiness{{Resource: "echo", Reason: "offline", Seq: 1}}}
+	if err := h.g.applyWSDeviceStatus(sess, msg); err != nil {
+		t.Fatal(err)
+	}
+	entry := &queueEntry{leaseID: mustLeaseID(t), device: "mac1", tokenID: id.tokenID, wants: []string{"echo"}, ttl: time.Minute, ch: make(chan queueResult, 1)}
+	h.g.mu.Lock()
+	h.g.enqueueLocked(entry)
+	h.g.mu.Unlock()
+	for seq := int64(2); seq < 12; seq++ {
+		msg.ResourceReadiness[0].Seq = seq
+		if err := h.g.applyWSDeviceStatus(sess, msg); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case result := <-entry.ch:
+			t.Fatalf("unchanged frame advanced queue: %+v", result)
+		default:
+		}
+	}
+	msg.ResourceReadiness[0] = proto.ResourceReadiness{Resource: "echo", Ready: true, Seq: 12}
+	if err := h.g.applyWSDeviceStatus(sess, msg); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case result := <-entry.ch:
+		if result.err != nil || result.l == nil {
+			t.Fatalf("queue result=%+v", result)
+		}
+	default:
+		t.Fatal("recovery did not grant waiting request")
+	}
+}
