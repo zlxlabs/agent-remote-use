@@ -340,3 +340,33 @@ func TestMCPFsToolsListedAndOutExcluded(t *testing.T) {
 		t.Fatalf("fs tools missing from mcp list: %v", found)
 	}
 }
+
+func TestFsSyncNonterminalKeepsCallID(t *testing.T) {
+	for _, status := range []string{proto.RESULT_UNKNOWN, proto.CallRunning} {
+		for _, tool := range []string{"pull", "push"} {
+			t.Run(status+"/"+tool, func(t *testing.T) {
+				g := newFsTestGateway(t, "")
+				g.callStatus = status
+				if status == proto.RESULT_UNKNOWN {
+					g.callError = proto.RESULT_UNKNOWN
+				}
+				source := filepath.Join(t.TempDir(), "source")
+				if err := os.WriteFile(source, []byte("x"), 0600); err != nil {
+					t.Fatal(err)
+				}
+				err := mustOp(t, "fs."+tool).Run(&Env{Gateway: g.srv.URL, Token: "agent", Stdout: io.Discard}, map[string]string{"lease": "L.1", "path": source, "out": filepath.Join(t.TempDir(), "out"), "dest": "/destination"})
+				calls := g.calls()
+				if len(calls) != 1 {
+					t.Fatalf("calls=%v", calls)
+				}
+				id, _ := calls[0]["call_id"].(string)
+				if id == "" || err == nil || !strings.Contains(err.Error(), id) || !strings.Contains(err.Error(), proto.RESULT_UNKNOWN) || !strings.Contains(err.Error(), "aru call result --id "+id) || strings.Contains(err.Error(), "INTERNAL") {
+					t.Fatalf("id=%s err=%v", id, err)
+				}
+				if !strings.Contains(err.Error(), "returned status "+status) || strings.Contains(err.Error(), "response was lost") {
+					t.Fatalf("nonterminal response misreported: %v", err)
+				}
+			})
+		}
+	}
+}
