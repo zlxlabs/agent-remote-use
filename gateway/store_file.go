@@ -333,14 +333,20 @@ func safeFileName(name, fallback string) string {
 func (g *Gateway) cleanupExpiredFiles(now time.Time) (int, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	rows, err := g.db.Query(`SELECT id, kind FROM files WHERE expire_at <= ? AND (kind != 'input' OR content_deleted = 0)`, now.Unix())
+	rows, err := g.db.Query(`SELECT id, kind, content_deleted FROM files WHERE expire_at <= ?`, now.Unix())
 	if err != nil {
 		return 0, err
 	}
-	var expired []struct{ id, kind string }
+	var expired []struct {
+		id, kind string
+		deleted  int
+	}
 	for rows.Next() {
-		var item struct{ id, kind string }
-		if err := rows.Scan(&item.id, &item.kind); err != nil {
+		var item struct {
+			id, kind string
+			deleted  int
+		}
+		if err := rows.Scan(&item.id, &item.kind, &item.deleted); err != nil {
 			_ = rows.Close()
 			return 0, err
 		}
@@ -361,8 +367,15 @@ func (g *Gateway) cleanupExpiredFiles(now time.Time) (int, error) {
 		}
 		if item.kind == "input" {
 			// The committed marker makes content unavailable before unlinking.
-			if _, err := g.db.Exec(`UPDATE files SET content_deleted = 1 WHERE id = ?`, id); err != nil {
-				return removed, err
+			if item.deleted == 0 {
+				if _, err := g.db.Exec(`UPDATE files SET content_deleted = 1 WHERE id = ?`, id); err != nil {
+					return removed, err
+				}
+			}
+			if err := g.removeFileContent(id); err == nil {
+				removed++
+			} else if !os.IsNotExist(err) {
+				proto.Log("-", "-", "-", "cleanup file busy id="+id+" err="+err.Error())
 			}
 			continue
 		}
