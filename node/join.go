@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/zlxlabs/agent-remote-use/adapter/agentdevice"
+	"github.com/zlxlabs/agent-remote-use/adapter/fs"
 	"github.com/zlxlabs/agent-remote-use/internal/tlspin"
 	"github.com/zlxlabs/agent-remote-use/lease"
 	"github.com/zlxlabs/agent-remote-use/proto"
@@ -52,8 +53,7 @@ type JoinOptions struct {
 	DesktopBin string
 	// AllowExec 是设备端对 exec 适配器的显式同意，写进 node.json。
 	AllowExec bool
-	// AllowFS 是设备端对 fs 伴随资源的显式同意，写进 node.json（fs_roots
-	// 不随 join 写入：节点 run --fs-root 显式给出）。
+	// AllowFS 是设备端对 fs 伴随资源的显式同意；目录策略由人维护 fs.json。
 	AllowFS bool
 	// EnvPath 是显式 --env-path 值；EnvPathSet 区分未传与显式空值。
 	EnvPath    string
@@ -100,6 +100,16 @@ type JoinResult struct {
 	TokenPath  string
 }
 
+// hasLegacyFSRoots only examines top-level keys of an already parsed object.
+func hasLegacyFSRoots(object map[string]json.RawMessage) bool {
+	for key := range object {
+		if strings.EqualFold(key, "fs_roots") {
+			return true
+		}
+	}
+	return false
+}
+
 // Join 走 M1 配对契约的设备端流程：自检（redeem 前完成，不消耗 TTL）→
 // Windows 还在 redeem 前做 Inspect/.leaving/锁探针（J1，零 HTTP）→
 // 按 addrs 顺序 redeem → 轮询 collect → Windows 重查并持锁换代凭据
@@ -138,28 +148,74 @@ func Join(opts JoinOptions) (*JoinResult, error) {
 			opts.DataDir = windowsInstallDataDir(canonicalConfig)
 		}
 	}
+	if opts.AllowFS {
+		if _, err := fs.LoadConfig(opts.DataDir); err != nil {
+			return nil, err
+		}
+	}
 	existingPath := ""
 	existingTokenFile := ""
-	if opts.EnvPathSet && opts.Platform != "windows" {
-		// R2-F4:显式 --env-path 是恢复意图，旧 config 损坏不得阻断；非 Windows
-		// 保持 Base 行为（直接用显式值覆盖），Windows 仍严格读取旧路由。
-	} else {
-		raw, readErr := os.ReadFile(configPath)
-		if readErr != nil && !os.IsNotExist(readErr) {
-			return nil, readErr
+	raw, err := os.ReadFile(configPath)
+	if err != nil {
+		if !os.IsNotExist(err) {
+			return nil, fmt.Errorf("read existing node config: %w", err)
 		}
-		if readErr == nil {
-			var existing struct {
-				Path      string `json:"path"`
-				TokenFile string `json:"token_file"`
+		if _, statErr := os.Lstat(configPath); statErr == nil {
+			return nil, fmt.Errorf("read existing node config: %w", err)
+		} else if !os.IsNotExist(statErr) {
+			return nil, statErr
+		}
+	} else {
+		damaged := func() error {
+			return fmt.Errorf("node-config-damaged: %s is not a valid node configuration; first write any required directory restrictions to %s, then move the damaged file away and rerun the same command", configPath, filepath.Join(opts.DataDir, fs.ConfigFile))
+		}
+		dec := json.NewDecoder(bytes.NewReader(raw))
+		opening, err := dec.Token()
+		if err != nil || opening != json.Delim('{') {
+			return nil, damaged()
+		}
+		object := make(map[string]json.RawMessage)
+		invalidFields := false
+		for dec.More() {
+			keyToken, err := dec.Token()
+			if err != nil {
+				return nil, damaged()
 			}
-			if err := json.Unmarshal(raw, &existing); err != nil {
-				return nil, fmt.Errorf("existing node config is not valid json: %v", err)
+			key, ok := keyToken.(string)
+			if !ok {
+				return nil, damaged()
 			}
-			existingTokenFile = existing.TokenFile
-			if !opts.EnvPathSet {
-				existingPath = existing.Path
+			var value json.RawMessage
+			if err := dec.Decode(&value); err != nil {
+				return nil, damaged()
 			}
+			object[key] = value
+			switch {
+			case strings.EqualFold(key, "path"):
+				if err := json.Unmarshal(value, &existingPath); err != nil {
+					invalidFields = true
+				}
+			case strings.EqualFold(key, "token_file"):
+				if err := json.Unmarshal(value, &existingTokenFile); err != nil {
+					invalidFields = true
+				}
+			}
+		}
+		if _, err := dec.Token(); err != nil {
+			return nil, damaged()
+		}
+		var trailing any
+		if err := dec.Decode(&trailing); err != io.EOF {
+			return nil, damaged()
+		}
+		if hasLegacyFSRoots(object) {
+			return nil, fmt.Errorf("fs-roots-legacy-location: move node.json fs_roots to %s before pairing", filepath.Join(opts.DataDir, fs.ConfigFile))
+		}
+		if invalidFields {
+			return nil, damaged()
+		}
+		if opts.EnvPathSet {
+			existingPath = ""
 		}
 	}
 	envPath, envPathSource, err := resolveNodeEnvPath(opts.Platform, opts.EnvPath, opts.EnvPathSet, existingPath, os.Getenv("PATH"))

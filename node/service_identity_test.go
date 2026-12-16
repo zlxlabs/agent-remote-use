@@ -276,26 +276,38 @@ func TestWindowsTaskXMLRejectsTrailingComment(t *testing.T) {
 	}
 }
 
-// TestLinuxExplicitEnvPathRecovery R2-F4 回归：显式 --env-path 在 Linux 上不受
-// 损坏旧 config 阻断；改坏 join.go 的 EnvPathSet 分支会让 redeem=0 而变红。
+// TestLinuxExplicitEnvPathRecovery preserves the damaged configuration until moved away.
 func TestLinuxExplicitEnvPathRecovery(t *testing.T) {
 	hits := newHitCounter()
 	url, pin := newApprovedJoinServer(t, hits)
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, NodeConfigFilename), []byte("{"), 0600); err != nil {
+	path := filepath.Join(dir, NodeConfigFilename)
+	if err := os.WriteFile(path, []byte("{"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	result, err := Join(JoinOptions{
+	opts := JoinOptions{
 		Addrs: []string{url}, Pin: pin, PairingID: "probe", Secret: "probe",
 		DeviceName: "probe", Offered: []string{"echo"}, DataDir: dir,
 		Platform: "linux", NoService: true, EnvPathSet: true, EnvPath: dir,
 		PollInterval: time.Millisecond, PollDeadline: time.Second,
-	})
+	}
+	if _, err := Join(opts); err == nil || !strings.Contains(err.Error(), "node-config-damaged") {
+		t.Fatalf("err=%v", err)
+	}
+	assertNoJoinHTTP(t, hits)
+	if err := os.Rename(path, path+".damaged"); err != nil {
+		t.Fatal(err)
+	}
+	result, err := Join(opts)
 	if err != nil || result == nil {
-		t.Fatalf("explicit PATH must permit recovery: result=%v err=%v", result, err)
+		t.Fatalf("result=%v err=%v", result, err)
 	}
 	if hits.count("/v1/pair/redeem") != 1 || hits.count("/v1/pair/collect") != 1 {
-		t.Fatalf("redeem/collect must both fire once")
+		t.Fatal("redeem/collect must both fire once")
+	}
+	cfg, err := ReadNodeConfig(path)
+	if err != nil || cfg.Path != dir {
+		t.Fatalf("config=%+v err=%v", cfg, err)
 	}
 }
 

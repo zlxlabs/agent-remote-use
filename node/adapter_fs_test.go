@@ -294,3 +294,77 @@ func (r *recordingFS) InvokeContext(_ context.Context, _ string, params []byte, 
 	r.envelopes = append(r.envelopes, append([]byte(nil), params...))
 	return []byte(`{"ok":true}`), nil
 }
+
+func TestFSRootsSourcesAndNodeEnforcement(t *testing.T) {
+	root := t.TempDir()
+	other := t.TempDir()
+	outside := filepath.Join(other, "outside")
+	if err := os.WriteFile(outside, []byte("x"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name               string
+		file, legacy, flag []string
+		conflict           string
+	}{
+		{"none", nil, nil, nil, ""}, {"file", []string{root}, nil, nil, ""}, {"legacy", nil, []string{root}, nil, ""}, {"flag", nil, nil, []string{root}, ""},
+		{"all equal", []string{root}, []string{root}, []string{root}, ""},
+		{"file legacy equal", []string{root}, []string{root}, nil, ""},
+		{"file flag equal", []string{root}, nil, []string{root}, ""},
+		{"legacy flag equal", nil, []string{root}, []string{root}, ""},
+		{"empty legacy", []string{root}, []string{}, nil, ""},
+		{"file legacy", []string{root}, []string{other}, nil, "fs.json conflicts with node.json.fs_roots"},
+		{"file flag", []string{root}, nil, []string{other}, "fs.json conflicts with --fs-root"},
+		{"legacy flag", nil, []string{root}, []string{other}, "node.json.fs_roots conflicts with --fs-root"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if tc.file != nil {
+				data, _ := json.Marshal(map[string]any{"roots": tc.file})
+				if err := os.WriteFile(filepath.Join(dir, "fs.json"), data, 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			cfg := &NodeConfigFile{AllowFS: true, FSRoots: tc.legacy}
+			flags := NodeRunFlags{FSRoots: tc.flag, Set: map[string]bool{"fs-root": tc.flag != nil}}
+			merged, err := MergeNodeConfig(cfg, flags)
+			if err != nil {
+				t.Fatal(err)
+			}
+			n, err := New(Config{GatewayURL: "http://127.0.0.1:1", Token: "t", Device: "mac1", DataDir: dir, AllowFS: true, FSRoots: merged.FSRoots, LegacyFSRoots: merged.LegacyFSRoots})
+			if tc.conflict != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.conflict) {
+					t.Fatalf("err=%v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			grantFSLease(n, "L", lease.ResourceFS)
+			params, _ := json.Marshal(map[string]string{"path": outside})
+			resp := n.handleCall(proto.WSMessage{CallID: "c", DispatchID: "d", LeaseID: "L", Resource: lease.ResourceFS, Tool: "stat", Params: params})
+			if tc.file == nil && tc.legacy == nil && tc.flag == nil {
+				if resp.Status != proto.CallSucceeded {
+					t.Fatalf("unrestricted: %+v", resp)
+				}
+			} else if resp.Status != proto.CallFailed || !strings.Contains(resp.Error, "outside allowed roots") {
+				t.Fatalf("restricted: %+v", resp)
+			}
+		})
+	}
+}
+
+func TestFSInvalidPolicyFailsNodeStartup(t *testing.T) {
+	for _, value := range []string{`null`, `{"roots":null}`, `{"roots":[]}`, `{"roots":["relative"]}`, `{"roots":["/ok"],"extra":1}`, `{"roots":["/ok"]} {}`, `{`} {
+		t.Run(value, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, "fs.json"), []byte(value), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := New(Config{GatewayURL: "http://127.0.0.1:1", Token: "t", Device: "device", DataDir: dir, AllowFS: true}); err == nil {
+				t.Fatal("invalid policy accepted")
+			}
+		})
+	}
+}

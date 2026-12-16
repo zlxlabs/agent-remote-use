@@ -3,6 +3,8 @@ package node
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"slices"
 
 	"github.com/zlxlabs/agent-remote-use/adapter/fs"
 	fsdecl "github.com/zlxlabs/agent-remote-use/adapter/fs/decl"
@@ -79,4 +81,34 @@ func invokeFS(inv Invoker, ctx CallContext, tool string, params []byte, claimCom
 		return nil, proto.NewError(proto.INTERNAL, "fs adapter requires context-aware invocation")
 	}
 	return upstream.InvokeContext(ctx.ctx, tool, wrapped, claimCommit)
+}
+
+// resolveFSRoots is the single comparison point for all policy sources.
+func resolveFSRoots(dataDir string, legacy, flags []string) ([]string, error) {
+	cfg, err := fs.LoadConfig(dataDir)
+	if err != nil {
+		return nil, err
+	}
+	var fileRoots []string
+	if cfg != nil {
+		fileRoots = cfg.Roots
+	}
+	sources := []struct {
+		name  string
+		roots []string
+	}{
+		{"fs.json", fileRoots}, {"node.json.fs_roots", legacy}, {"--fs-root", flags},
+	}
+	var selected []string
+	var name string
+	for _, source := range sources {
+		if len(source.roots) == 0 {
+			continue
+		}
+		if name != "" && !slices.Equal(selected, source.roots) {
+			return nil, fmt.Errorf("%s conflicts with %s", name, source.name)
+		}
+		selected, name = source.roots, source.name
+	}
+	return selected, nil
 }
