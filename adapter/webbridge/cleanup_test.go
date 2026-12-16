@@ -862,10 +862,10 @@ func TestUnsentProofAcrossReplayAndCommands(t *testing.T) {
 			}
 			if !tc.wantErr {
 				a.mu.Lock()
-				_, retained := a.sent["lease-test:work"]
+				state, retained := a.sent["lease-test:work"]
 				a.mu.Unlock()
-				if retained {
-					t.Error("successful cleanup retained send proof")
+				if tc.online && retained || !tc.online && (!retained || state != reclaimedUnsent) {
+					t.Errorf("cleanup send state=%v retained=%v", state, retained)
 				}
 			}
 			if done != nil {
@@ -990,5 +990,108 @@ func TestUnsentCleanupProbeDeadline(t *testing.T) {
 	}
 	if err == nil || time.Since(start) > time.Second {
 		t.Fatalf("cleanup error=%v elapsed=%v; want deadline", err, time.Since(start))
+	}
+}
+
+func TestOfflineReclaimStopsCommandPastHealthCheck(t *testing.T) {
+	var mu sync.Mutex
+	online, first := true, true
+	commands := 0
+	entered, release := make(chan struct{}), make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		if r.URL.Path == "/command" {
+			commands++
+			mu.Unlock()
+			_, _ = io.WriteString(w, `{"ok":true,"data":{"success":true}}`)
+			return
+		}
+		connected, block := online, first
+		first = false
+		mu.Unlock()
+		if block {
+			w.WriteHeader(http.StatusOK)
+			w.(http.Flusher).Flush()
+			close(entered)
+			select {
+			case <-release:
+			case <-r.Context().Done():
+				return
+			}
+		}
+		_, _ = fmt.Fprintf(w, `{"running":true,"extension_connected":%t}`, connected)
+	}))
+	defer server.Close()
+	a := startParkedAdapter(t, server, 1, server.Client())
+	slot := OpenSlots(a)[0]
+	slot.LeaseGranted("lease-race")
+	done := make(chan error, 1)
+	go func() { _, err := slot.Invoke("screenshot", []byte(`{"session":"lease-race:work"}`)); done <- err }()
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		close(release)
+		t.Fatal("command health check did not reach daemon")
+	}
+	mu.Lock()
+	online = false
+	mu.Unlock()
+	err := slot.CleanupSession("lease-race", slot.Resource())
+	close(release)
+	if err != nil {
+		t.Fatalf("offline cleanup: %v", err)
+	}
+	select {
+	case err := <-done:
+		if !proto.Is(err, proto.LEASE_EXPIRED) {
+			t.Errorf("command error=%v, want LEASE_EXPIRED", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("command did not finish")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if commands != 0 {
+		t.Errorf("daemon received %d /command requests, want 0", commands)
+	}
+}
+
+func TestOfflineUnsentCleanupRetryAfterGrantReplay(t *testing.T) {
+	var mu sync.Mutex
+	probes := 0
+	commands := make(chan struct{}, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/command" {
+			commands <- struct{}{}
+			return
+		}
+		mu.Lock()
+		probes++
+		mu.Unlock()
+		_, _ = io.WriteString(w, `{"running":true,"extension_connected":false}`)
+	}))
+	defer server.Close()
+	a := startParkedAdapter(t, server, 1, server.Client())
+	slot := OpenSlots(a)[0]
+	slot.LeaseGranted("lease-retry")
+	if err := slot.CleanupSession("lease-retry", slot.Resource()); err != nil {
+		t.Fatal(err)
+	}
+	if err := slot.CleanupSession("lease-retry", slot.Resource()); err != nil {
+		t.Fatalf("repeated cleanup: %v", err)
+	}
+	slot.LeaseGranted("lease-retry")
+	if err := slot.CleanupSession("lease-retry", slot.Resource()); err != nil {
+		t.Fatalf("replayed cleanup: %v", err)
+	}
+	select {
+	case <-commands:
+		t.Fatal("unexpected /command")
+	default:
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if probes != 1 {
+		t.Errorf("health probes=%d, want 1", probes)
 	}
 }
