@@ -136,6 +136,10 @@ func TestQueueRechecksDesktopOnlyResources(t *testing.T) {
 }
 
 func TestDesktopOnlyStatusRevalidatesBrowserAndMobileDraining(t *testing.T) {
+	old := heartbeatInterval
+	heartbeatInterval = time.Hour
+	t.Cleanup(func() { heartbeatInterval = old })
+
 	h := startGateway(t)
 	nodeToken := h.addDevice(t, "mac1")
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -178,11 +182,19 @@ func TestDesktopOnlyStatusRevalidatesBrowserAndMobileDraining(t *testing.T) {
 	}
 	rawID := leaseRawID(leaseID)
 	markLeasePending(t, h, rawID, proto.ReclaimRelease)
+	tx, err := h.g.db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
 	for _, resource := range resources {
-		if _, err := h.g.db.Exec(`INSERT INTO resource_states(device, resource, state, updated_at, lease_id, reason)
+		if _, err := tx.Exec(`INSERT INTO resource_states(device, resource, state, updated_at, lease_id, reason)
 			VALUES ('mac1', ?, ?, ?, ?, ?)`, resource, lease.StateDraining, h.g.clock.Now().Unix(), rawID, drainWaitingHealth); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
 	}
 
 	if err := h.g.applyDeviceStatus("mac1", proto.DeviceToolUnavailable, "surface_read", true); err != nil {
