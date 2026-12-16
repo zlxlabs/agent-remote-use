@@ -36,12 +36,16 @@ func (g *Gateway) updateReclaim(l *lease.Lease) error {
 	return tx.Commit()
 }
 
+func reclaimEndReason(reason string) string {
+	if reason == lease.ReclaimOffline {
+		return proto.ReclaimRelease // 离线影响清理时机，不改变主动归还的事实。
+	}
+	return reason
+}
+
 func persistReclaim(tx *sql.Tx, l *lease.Lease) error {
 	at := l.ReclaimPendingAt.Unix()
-	endReason := l.ReclaimReason
-	if endReason == lease.ReclaimOffline {
-		endReason = proto.ReclaimRelease // 离线影响清理时机，不改变主动归还的事实。
-	}
+	endReason := reclaimEndReason(l.ReclaimReason)
 	if _, err := tx.Exec(`UPDATE leases SET end_reason = CASE WHEN released_at IS NULL THEN ? ELSE end_reason END,
 		released_at = COALESCE(released_at, ?), reclaim_pending_at = ?, reclaim_reason = ? WHERE id = ?`,
 		endReason, at, at, l.ReclaimReason, l.ID); err != nil {
@@ -93,10 +97,33 @@ type sqlExecer interface {
 }
 
 func finishResourceOccupancy(db sqlExecer, leaseID, device, resource string, at int64) error {
-	_, err := db.Exec(`UPDATE lease_resources SET released_at = ?,
+	if db, ok := db.(*sql.DB); ok {
+		tx, err := db.Begin()
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		if err := finishResourceOccupancy(tx, leaseID, device, resource, at); err != nil {
+			return err
+		}
+		return tx.Commit()
+	}
+	if _, ok := db.(*sql.Tx); !ok {
+		return errors.New("finish resource occupancy requires a database or transaction")
+	}
+	result, err := db.Exec(`UPDATE lease_resources SET released_at = ?,
 		reclaim_failed_at = NULL, reclaim_error = ''
 		WHERE lease_id = ? AND device = ? AND resource = ? AND holder_released_at IS NOT NULL AND released_at IS NULL`,
 		at, leaseID, device, resource)
+	if err != nil {
+		return err
+	}
+	n, err := result.RowsAffected()
+	if err != nil || n == 0 {
+		return err
+	}
+	_, err = db.Exec(`UPDATE reclaim_stuck_calls SET settled_at = ?
+		WHERE lease_id = ? AND resource = ? AND settled_at IS NULL`, at, leaseID, resource)
 	return err
 }
 
@@ -110,14 +137,17 @@ func (g *Gateway) clearCompletedReclaim(leaseID string) error {
 // quarantined（设备级 resource_states）、伴随资源的 reclaim_failed_at 非空
 // （租约级，0409）、占用已解除（released_at 非空）。
 func clearCompletedReclaimOn(db sqlExecer, leaseID string) error {
-	_, err := db.Exec(`UPDATE leases SET reclaim_pending_at = NULL, reclaim_reason = ''
+	_, err := db.Exec(`UPDATE leases SET end_reason = CASE
+			WHEN end_reason IN ('', 'unknown') AND reclaim_reason != '' THEN
+				CASE WHEN reclaim_reason = ? THEN ? ELSE reclaim_reason END
+			ELSE end_reason END, reclaim_pending_at = NULL, reclaim_reason = ''
 		WHERE id = ? AND reclaim_pending_at IS NOT NULL AND NOT EXISTS (
 			SELECT 1 FROM lease_resources r LEFT JOIN resource_states s
 			ON s.device = r.device AND s.resource = r.resource AND s.lease_id = r.lease_id AND s.state = ?
 			WHERE r.lease_id = leases.id AND r.holder_released_at IS NOT NULL AND r.released_at IS NULL
 			AND r.reclaim_failed_at IS NULL
 			AND s.state IS NULL
-		)`, leaseID, lease.StateQuarantined)
+		)`, lease.ReclaimOffline, reclaimEndReason(lease.ReclaimOffline), leaseID, lease.StateQuarantined)
 	return err
 }
 

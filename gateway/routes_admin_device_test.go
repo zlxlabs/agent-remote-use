@@ -131,7 +131,7 @@ func TestDeviceDisabledSurvivesGatewayRestart(t *testing.T) {
 	defer restarted.Close()
 	assertDeviceStatus(t, restarted, "mac1", proto.DeviceDisabled)
 	callDeviceAdminHandler(t, restarted, admin, "/v1/admin/devices/enable", `{"name":"mac1"}`, http.StatusOK)
-	assertDeviceStatus(t, restarted, "mac1", proto.DeviceLocked)
+	assertDeviceStatus(t, restarted, "mac1", proto.DeviceOffline)
 }
 
 func TestDeviceAddDuplicateLeavesNoOrphanToken(t *testing.T) {

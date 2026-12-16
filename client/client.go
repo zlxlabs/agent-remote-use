@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/zlxlabs/agent-remote-use/internal/tlspin"
@@ -21,8 +22,17 @@ type Client struct {
 	Token   string
 	// Pin 是可选的网关公钥指纹；非空时所有 HTTP 路径都走 pinned transport
 	// （tlspin.PinnedHTTPClient），构造不一致会在 c.http()/Stream 处报错。
-	Pin  string
-	HTTP *http.Client
+	Pin         string
+	HTTP        *http.Client
+	connections *connectionHolder
+}
+
+// connectionHolder belongs to one Env and is shared by its MCP call copies.
+// Configuration is checked on every use so a changed pin cannot reuse an old connection.
+type connectionHolder struct {
+	mu           sync.Mutex
+	gateway, pin string
+	http         *http.Client
 }
 
 func (c *Client) missingConnection() error {
@@ -47,7 +57,29 @@ func (c *Client) http() (*http.Client, error) {
 	if c.HTTP != nil {
 		return c.HTTP, nil
 	}
-	return tlspin.PinnedHTTPClient(c.Gateway, c.Pin, 60*time.Second)
+	if c.connections == nil {
+		return tlspin.PinnedHTTPClient(c.Gateway, c.Pin, 60*time.Second)
+	}
+	h := c.connections
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.http == nil || h.gateway != c.Gateway || h.pin != c.Pin {
+		hc, err := tlspin.PinnedHTTPClient(c.Gateway, c.Pin, 60*time.Second)
+		if err != nil {
+			return nil, err
+		}
+		if c.Pin != "" {
+			// Bound idle connections and release them after inactivity in long-lived clients.
+			tr := hc.Transport.(*http.Transport)
+			tr.MaxIdleConnsPerHost = 2
+			tr.IdleConnTimeout = 90 * time.Second
+		}
+		if h.http != nil {
+			h.http.CloseIdleConnections()
+		}
+		h.gateway, h.pin, h.http = c.Gateway, c.Pin, hc
+	}
+	return h.http, nil
 }
 
 // Stream 发送原始字节流式请求（文件上传/下载不走 JSON）；错误路径解析网关 JSON 错误。
@@ -113,6 +145,9 @@ func (c *Client) DoContext(ctx context.Context, method, path string, in, out any
 	if err != nil {
 		return err
 	}
+	if method != http.MethodGet && method != http.MethodHead && method != http.MethodOptions && method != http.MethodTrace {
+		req.GetBody = nil // Mutations must not be replayed on stale connections or redirects.
+	}
 	req.Header.Set("Authorization", "Bearer "+c.Token)
 	if in != nil {
 		req.Header.Set("Content-Type", "application/json")
@@ -121,7 +156,9 @@ func (c *Client) DoContext(ctx context.Context, method, path string, in, out any
 	if err != nil {
 		return err
 	}
-	resp, err := hc.Do(req)
+	requestClient := *hc
+	requestClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	resp, err := requestClient.Do(req)
 	if err != nil {
 		return err
 	}
@@ -130,10 +167,13 @@ func (c *Client) DoContext(ctx context.Context, method, path string, in, out any
 	if err != nil {
 		return err
 	}
-	if resp.StatusCode >= 400 {
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		var pe proto.Error
 		if err := json.Unmarshal(raw, &pe); err == nil && pe.Code != "" {
 			return &pe
+		}
+		if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+			return proto.NewError(proto.INTERNAL, fmt.Sprintf("gateway-unexpected-redirect: http %d", resp.StatusCode))
 		}
 		return proto.NewError(proto.INTERNAL, fmt.Sprintf("http %d: %s", resp.StatusCode, raw))
 	}

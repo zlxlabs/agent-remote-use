@@ -14,7 +14,7 @@ func init() {
 			{Name: "watch", Flag: "watch", Schema: "bool", Help: "terminal only: clear and redraw every 2s until Ctrl-C"},
 		},
 		Run: func(env *Env, got map[string]string) error {
-			c := &Client{Gateway: env.Gateway, Token: env.Token, Pin: env.Pin}
+			c := env.client()
 			fetch := func() (map[string]any, error) {
 				var out map[string]any
 				if err := c.Do("GET", "/v1/status", nil, &out); err != nil {

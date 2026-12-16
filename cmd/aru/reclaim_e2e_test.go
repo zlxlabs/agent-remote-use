@@ -418,7 +418,7 @@ func TestE2EReclaimQuarantinesOnlyFailedResource(t *testing.T) {
 	writeFakeWebBridge(t, fakeWebBridge)
 	nodeDir := t.TempDir()
 	extensionState := filepath.Join(t.TempDir(), "extension-state")
-	if err := os.WriteFile(extensionState, []byte("false"), 0o600); err != nil {
+	if err := os.WriteFile(extensionState, []byte("true"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	capture := filepath.Join(t.TempDir(), "webbridge.jsonl")
@@ -448,6 +448,15 @@ echo '{"data":[{"id":"w1"}]}'
 	}
 	if err := json.Unmarshal(leaseRaw, &leaseOut); err != nil {
 		t.Fatal(err, string(leaseRaw))
+	}
+	callRaw := runCLI(t, aruBin, "call", "--lease", leaseOut.LeaseID, "--resource", "browser:webbridge:e2e",
+		"--tool", "screenshot", "--params", `{}`, "--call-id", "reclaim-browser-call", "--gateway", gwURL, "--token", agent)
+	var callResult struct{ Status string }
+	if err := json.Unmarshal(callRaw, &callResult); err != nil || callResult.Status != "SUCCEEDED" {
+		t.Fatalf("browser call must succeed before disconnect: %s, decode=%v", callRaw, err)
+	}
+	if err := os.WriteFile(extensionState, []byte("false"), 0o600); err != nil {
+		t.Fatal(err)
 	}
 	leaseDir := filepath.Join(nodeDir, "leases", strings.SplitN(leaseOut.LeaseID, ".", 2)[0])
 	if err := os.MkdirAll(leaseDir, 0o700); err != nil {

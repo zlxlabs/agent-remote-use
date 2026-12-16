@@ -8,7 +8,7 @@ var Declaration = proto.AdapterDecl{
 	Name: "exec", Resource: "exec",
 	Actions: []proto.ActionDecl{{
 		// Description 面向 Agent：动作用途加 ARU 与上游的差异，经 device_tools 下发。
-		Description: "在设备上以 argv 直接执行程序（不经 shell）。ARU 差异：需令牌与节点都允许 exec；argv 数组元素可用 aru-file:<文件ID> 引用上传文件，节点换成设备本机路径；cwd 是可选的已存在绝对路径工作目录，留空用租约目录；env 叠加到设备进程环境（同名键覆盖），值可用 aru-secret:<名称> 占位符由 secrets 提供真值，审计只存 HMAC；stdin 接受 aru-file:<文件ID>，文件字节作为子进程标准输入；stdout/stderr 超出内联上限的部分写入溢出文件，结果的 stdout_overflow/stderr_overflow 是 ARU 文件 ID，用 aru file get 取回；超时进程被终止且结果 timeout 为 true，stdio_truncated 为 true 表示输出不完整。",
+		Description: "在设备上以 argv 直接执行程序（不经 shell）。ARU 差异：需令牌与节点都允许 exec；argv 数组元素可用 aru-file:<文件ID> 引用上传文件，节点换成设备本机路径；cwd 是可选的已存在绝对路径工作目录，留空用租约目录；env 叠加到设备进程环境（同名键覆盖），显式 PATH 查找裸命令时只搜索绝对目录，找不到报 BAD_REQUEST；值可用 aru-secret:<名称> 占位符由 secrets 提供真值，审计只存 HMAC；stdin 接受 aru-file:<文件ID>，文件字节作为子进程标准输入；stdout/stderr 超出内联上限的部分写入溢出文件，结果的 stdout_overflow/stderr_overflow 是 ARU 文件 ID，用 aru file get 取回；超时进程被终止且结果 timeout 为 true，stdio_truncated 为 true 表示输出不完整。",
 		Name:        "exec",
 		Capability:  "exec",
 		InputSchema: proto.ObjectSchema(map[string]any{
@@ -56,6 +56,7 @@ type Params struct {
 	// 留空用租约目录（#313）。
 	Cwd string `json:"cwd,omitempty"`
 	// Env 叠加到设备当前进程环境（同名键覆盖）；键须非空且不含 = 与 NUL，
+	// 显式 PATH 用于查找裸命令，仅搜索绝对目录；未找到时报 BAD_REQUEST。
 	// 值可含 aru-secret:<name> 占位符。不在审计白名单：网关整字段 HMAC。
 	Env map[string]string `json:"env,omitempty"`
 	// Stdin 是可选的 aru-file:<id>：prepare 通用通道拉取后换成本机绝对路径，

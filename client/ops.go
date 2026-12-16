@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"sort"
 	"strings"
@@ -24,9 +25,10 @@ type Param struct {
 }
 
 type Env struct {
-	Gateway string
-	Token   string
-	Context context.Context
+	connections *connectionHolder
+	Gateway     string
+	Token       string
+	Context     context.Context
 	// Pin 是可选的网关公钥指纹（ARU_GATEWAY_PIN / --gateway-pin）。
 	Pin    string
 	Stdout io.Writer
@@ -103,18 +105,31 @@ func envParams() []Param {
 	}
 }
 
+// client carries the session connection holder into each ordinary operation.
+func (env *Env) client() *Client {
+	return &Client{Gateway: env.Gateway, Token: env.Token, Pin: env.Pin, connections: env.connections}
+}
+
 // envClient 用 CLI/MCP 环境的网关与 pin 构造带超时的客户端，操作表 Run
 // 共用这一个构造点（唯一的例外入口都在 tlspin.PinnedHTTPClient）。
 func envClient(env *Env, timeout time.Duration) (*Client, error) {
-	c := &Client{Gateway: env.Gateway, Token: env.Token, Pin: env.Pin}
+	c := env.client()
 	if err := c.missingConnection(); err != nil {
 		return nil, err
 	}
-	hc, err := tlspin.PinnedHTTPClient(env.Gateway, env.Pin, timeout)
+	var hc *http.Client
+	var err error
+	if env.connections == nil {
+		hc, err = tlspin.PinnedHTTPClient(env.Gateway, env.Pin, timeout)
+	} else {
+		hc, err = c.http()
+	}
 	if err != nil {
 		return nil, err
 	}
-	c.HTTP = hc
+	requestClient := *hc
+	requestClient.Timeout = timeout
+	c.HTTP = &requestClient
 	return c, nil
 }
 

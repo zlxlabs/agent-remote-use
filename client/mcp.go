@@ -385,7 +385,10 @@ func callTool(env *Env, params json.RawMessage, mem *mcpLeaseMemory) (mcpToolRes
 }
 
 func callToolWithClock(env *Env, params json.RawMessage, mem *mcpLeaseMemory, budget time.Duration, now func() time.Time) (mcpToolResult, *rpcError) {
-	deadline := now().Add(budget)
+	return callToolUntil(env, params, mem, now().Add(budget), now)
+}
+
+func callToolUntil(env *Env, params json.RawMessage, mem *mcpLeaseMemory, deadline time.Time, now func() time.Time) (mcpToolResult, *rpcError) {
 	var p struct {
 		Name      string          `json:"name"`
 		Arguments json.RawMessage `json:"arguments"`
@@ -443,7 +446,7 @@ func callToolWithClock(env *Env, params json.RawMessage, mem *mcpLeaseMemory, bu
 		defer cancel()
 	}
 	var buf bytes.Buffer
-	runEnv := &Env{Gateway: env.Gateway, Token: env.Token, Pin: env.Pin, Stdout: &buf, Stderr: env.Stderr, Context: ctx}
+	runEnv := &Env{Gateway: env.Gateway, Token: env.Token, Pin: env.Pin, Stdout: &buf, Stderr: env.Stderr, Context: ctx, connections: env.connections}
 	if err := op.Run(runEnv, args); err != nil {
 		if p.Name == "file_put" && ctx.Err() == context.DeadlineExceeded {
 			return mcpToolError(proto.NewError(proto.INTERNAL, "MCP_TIMEOUT: file_put exceeded return budget")), nil
@@ -480,7 +483,7 @@ func mcpToolError(err error) mcpToolResult {
 func fileGetMCP(env *Env, id, leaseHandle string, deadline time.Time) (mcpToolResult, *rpcError) {
 	ctx, cancel := context.WithDeadline(context.Background(), deadline)
 	defer cancel()
-	resp, err := (&Client{Gateway: env.Gateway, Token: env.Token, Pin: env.Pin}).StreamWithContext(ctx, http.MethodGet,
+	resp, err := (env.client()).StreamWithContext(ctx, http.MethodGet,
 		"/v1/files/"+url.PathEscape(id)+"?lease="+url.QueryEscape(leaseHandle), nil, -1)
 	if err != nil {
 		return mcpTransferError(ctx, "file_get", err), nil
@@ -611,7 +614,7 @@ func deviceExecMCP(env *Env, op Op, args map[string]string) (mcpToolResult, *rpc
 		CallID string `json:"call_id"`
 		Status string `json:"status"`
 	}
-	c := &Client{Gateway: env.Gateway, Token: env.Token, Pin: env.Pin}
+	c := env.client()
 	if err := submitCall(context.Background(), c, callID, body, &out); err != nil {
 		var uce *UncertainCallError
 		if errors.As(err, &uce) {
@@ -660,7 +663,7 @@ func renewLoop(env *Env, leaseID, callID string) {
 // renewLoopWith 是 renewLoop 的可注入间隔版（时序不靠真实 60 秒等待，
 // 测试用短间隔驱动同样的循环逻辑）。
 func renewLoopWith(env *Env, leaseID, callID string, interval time.Duration) {
-	c := &Client{Gateway: env.Gateway, Token: env.Token, Pin: env.Pin}
+	c := env.client()
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	deadline := time.Now().Add(renewLoopMax)
@@ -687,7 +690,7 @@ func renewLoopWith(env *Env, leaseID, callID string, interval time.Duration) {
 	}
 }
 
-func serveOne(enc *json.Encoder, raw json.RawMessage, env *Env, initialized *bool, mem *mcpLeaseMemory) error {
+func serveOne(enc *json.Encoder, raw json.RawMessage, env *Env, initialized *bool, mem *mcpLeaseMemory, deadline time.Time, now func() time.Time) error {
 	if len(raw) > 0 && raw[0] == '[' {
 		return proto.NewError(proto.BAD_REQUEST, "batch JSON-RPC not supported")
 	}
@@ -724,7 +727,10 @@ func serveOne(enc *json.Encoder, raw json.RawMessage, env *Env, initialized *boo
 	case "tools/list":
 		return writeRPC(enc, req.ID, map[string]any{"tools": mcpTools()}, nil)
 	case "tools/call":
-		result, re := callTool(env, req.Params, mem)
+		if !now().Before(deadline) {
+			return writeRPC(enc, req.ID, mcpToolError(errors.New("mcp-request-expired-before-dispatch: request was not dispatched; safe to initiate again")), nil)
+		}
+		result, re := callToolUntil(env, req.Params, mem, deadline, now)
 		if re != nil {
 			return writeRPC(enc, req.ID, nil, re)
 		}
@@ -735,24 +741,5 @@ func serveOne(enc *json.Encoder, raw json.RawMessage, env *Env, initialized *boo
 }
 
 func ServeMCP(in io.Reader, out io.Writer, env *Env) error {
-	if env == nil {
-		return proto.NewError(proto.BAD_REQUEST, "mcp env required")
-	}
-	dec := json.NewDecoder(in)
-	enc := json.NewEncoder(out)
-	enc.SetEscapeHTML(false)
-	initialized := false
-	mem := &mcpLeaseMemory{}
-	for {
-		var raw json.RawMessage
-		if err := dec.Decode(&raw); err != nil {
-			if err == io.EOF {
-				return nil
-			}
-			return err
-		}
-		if err := serveOne(enc, raw, env, &initialized, mem); err != nil {
-			return err
-		}
-	}
+	return serveMCPWithClock(in, out, env, time.Now)
 }

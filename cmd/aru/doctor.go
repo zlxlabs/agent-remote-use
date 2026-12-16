@@ -204,13 +204,7 @@ func doctorLocateNodeConfig(deps doctorDeps, explicit string) (string, error) {
 		}
 		return absolute, nil
 	}
-	home, err := deps.home()
-	if err != nil {
-		return "", err
-	}
-	path, err := node.InstalledNodeConfigPath(node.ServiceLocator{
-		Goos: deps.goos, HomeDir: home, Runner: deps.run,
-	})
+	path, err := doctorInstalledNodeConfigPath(deps)
 	if err == nil {
 		return path, nil
 	}
@@ -218,6 +212,18 @@ func doctorLocateNodeConfig(deps doctorDeps, explicit string) (string, error) {
 		return doctorDefaultNodeConfigPath()
 	}
 	return "", err
+}
+
+// doctorInstalledNodeConfigPath is shared by both doctor entry points so they
+// inspect the same installed service definition.
+func doctorInstalledNodeConfigPath(deps doctorDeps) (string, error) {
+	home, err := deps.home()
+	if err != nil {
+		return "", err
+	}
+	return node.InstalledNodeConfigPath(node.ServiceLocator{
+		Goos: deps.goos, HomeDir: home, Runner: deps.run,
+	})
 }
 
 func doctorDefaultNodeConfigPath() (string, error) {
@@ -496,7 +502,7 @@ func checkNodePermissions(deps doctorDeps, dataDir string) doctorCheck {
 		if errors.Is(err, fs.ErrNotExist) {
 			return doctorCheck{Status: "warn", Name: "node-permissions",
 				Detail: "permissions.json 不存在：节点还没跑过授权引导",
-				Next:   "aru node request-permissions"}
+				Next:   "aru node request-permissions --data-dir " + shellQuote(dataDir)}
 		}
 		return doctorCheck{Status: "fail", Name: "node-permissions",
 			Detail: "permissions.json 读取失败：" + err.Error()}
@@ -512,12 +518,12 @@ func checkNodePermissions(deps doctorDeps, dataDir string) doctorCheck {
 			detail += "；" + node.PermissionDeniedHint
 		}
 		return doctorCheck{Status: "fail", Name: "node-permissions", Detail: detail,
-			Next: "aru node request-permissions"}
+			Next: "aru node request-permissions --data-dir " + shellQuote(dataDir)}
 	}
 	if !f.Ready {
 		return doctorCheck{Status: "fail", Name: "node-permissions",
 			Detail: "桌面授权未就绪：" + strings.Join(items, " ") + "；" + node.PermissionDeniedHint,
-			Next:   "aru node request-permissions"}
+			Next:   "aru node request-permissions --data-dir " + shellQuote(dataDir)}
 	}
 	return doctorCheck{Status: "ok", Name: "node-permissions",
 		Detail: "桌面授权已就绪：" + strings.Join(items, " ")}
@@ -577,7 +583,7 @@ func doctorTestNext(err error, device string) string {
 		case proto.BUSY:
 			return "aru doctor --device " + device + " --test（稍后重试）"
 		case proto.PERMISSION_MISSING:
-			return "aru node request-permissions"
+			return "在节点上运行 aru doctor 查看授权指引"
 		case proto.TOOL_UNAVAILABLE:
 			return "aru doctor（查看节点权限状态）"
 		case proto.UNAUTHORIZED:

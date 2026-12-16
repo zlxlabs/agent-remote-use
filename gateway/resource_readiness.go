@@ -245,9 +245,56 @@ func (g *Gateway) applyReclaimResourceStates(msg proto.WSMessage, resources []st
 	return g.restoreResourcesLocked(tx, msg.Device, msg.LeaseID, requiredState, ready)
 }
 
+// reclaimDisposition 决定清洁已证明的桌面是隔离还是恢复。clear 是明确放行，不查原因。
+//
+// 原因取第一个已知值，空串未知；end_reason 的 unknown 也未知（0407 把已结束租约一律写成 unknown）：
+//  1. lease_resources.reclaim_reason：只在该资源单独归还时写入（relinquishResource），
+//     重激活时清空（reactivateLeaseResource）。released_at 不改变它的含义，占用解除后仍有效。
+//  2. leases.end_reason：租约首次结束时写入（persistReclaim，仅 released_at 仍为空）。
+//  3. leases.reclaim_reason：进入待回收时写入（persistReclaim），全部资源到终态才清空
+//     （clearCompletedReclaim）。0407 之前待回收的 revoke/restart 仍留在这里。
+//  4. op：以上都未知时用本次消息的操作。节点回执会把命令 Reason 拷进 Op。
+//
+// revoke / restart 隔离桌面，其余恢复。
+func reclaimDisposition(tx *sql.Tx, device, leaseID, resource, op string) (string, error) {
+	if op == "clear" || leaseID == "" || !lease.IsDesktop(resource) {
+		return "", nil
+	}
+	var resourceReason, endReason, leaseReason string
+	err := tx.QueryRow(`SELECT r.reclaim_reason, l.end_reason, l.reclaim_reason
+		FROM lease_resources r JOIN leases l ON l.id = r.lease_id
+		WHERE r.lease_id = ? AND r.device = ? AND r.resource = ?`,
+		leaseID, device, resource).Scan(&resourceReason, &endReason, &leaseReason)
+	if err != nil {
+		return "", err
+	}
+	reason := op
+	switch {
+	case resourceReason != "":
+		reason = resourceReason
+	case endReason != "" && endReason != "unknown":
+		reason = endReason
+	case leaseReason != "":
+		reason = leaseReason
+	}
+	if reason == proto.ReclaimRevoke || reason == proto.ReclaimRestart {
+		return reason, nil
+	}
+	return "", nil
+}
+
 func (g *Gateway) applyReclaimResourceState(tx *sql.Tx, msg proto.WSMessage, resource string, verdicts map[string]proto.ResourceVerdict, failed map[string]struct{}) (bool, error) {
 	onlyIfDraining := msg.Op == proto.ReclaimRevalidate && msg.Status == proto.ReclaimQuarantine
-	forceDesk := (msg.Op == proto.ReclaimRestart || msg.Op == proto.ReclaimRevoke) && lease.IsDesktop(resource)
+	if msg.Op == proto.ReclaimRevalidate {
+		var currentLease string
+		err := tx.QueryRow(`SELECT lease_id FROM resource_states WHERE device = ? AND resource = ? AND state = ?`, msg.Device, resource, lease.StateDraining).Scan(&currentLease)
+		if err == sql.ErrNoRows || err == nil && currentLease != "" && currentLease != msg.LeaseID {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+	}
 	_, failedResource := failed[resource]
 	if len(verdicts) == 0 {
 		if failedResource || msg.Status == proto.ReclaimQuarantine {
@@ -283,8 +330,13 @@ func (g *Gateway) applyReclaimResourceState(tx *sql.Tx, msg proto.WSMessage, res
 		}
 		return false, nil
 	}
-	if forceDesk {
-		return false, g.persistQuarantine(tx, msg.Device, resource, msg.Op, msg.LeaseID, "", "", false)
+	reason, err := reclaimDisposition(tx, msg.Device, msg.LeaseID, resource, msg.Op)
+	if err != nil {
+		return false, err
+	}
+	if reason != "" {
+		proto.Log("-", msg.LeaseID, msg.Device, "reclaim-disposition-quarantined resource="+resource+" reason="+reason)
+		return false, g.persistQuarantine(tx, msg.Device, resource, reason, msg.LeaseID, "", "", msg.Op == proto.ReclaimRevalidate)
 	}
 	if v, ok := verdicts[resource]; ok && !v.Ready {
 		proto.Log("-", msg.LeaseID, msg.Device, "reclaim failed_step="+v.FailedStep+" resource="+resource+" "+v.Reason)

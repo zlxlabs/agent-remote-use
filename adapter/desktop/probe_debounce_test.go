@@ -63,9 +63,9 @@ func TestProbeDebounceHoldsSingleTransientThenFailsOnRepeat(t *testing.T) {
 	ok := probeStep{rawOut: []byte(`{"data":[{"id":"window-1","accessible":true}]}`)}
 	bad := probeStep{rawOut: []byte(transient), execErr: errors.New("exit status 1")}
 	a := stepProbe(t, []probeStep{ok, bad, bad, ok, bad, bad, bad})
-	d := NewProbeDebounce(a, "mac1")
+	d := NewProbeDebounce(a, "mac1", nil)
 
-	// 首次成功：everOK 置位。
+	// 首次成功：记录健康结论。
 	if err := d.Health(); err != nil {
 		t.Fatalf("first probe = %v, want nil", err)
 	}
@@ -98,7 +98,7 @@ func TestProbeDebounceColdStartTransientFailsImmediately(t *testing.T) {
 	transient := loadTransientFixture(t)
 	bad := probeStep{rawOut: []byte(transient), execErr: errors.New("exit status 1")}
 	a := stepProbe(t, []probeStep{bad, bad})
-	d := NewProbeDebounce(a, "mac1")
+	d := NewProbeDebounce(a, "mac1", nil)
 	// 未经成功就首次 -25211（启动即失败）：直接降级，不去抖。
 	if err := d.Health(); !proto.Is(err, proto.PERMISSION_MISSING) {
 		t.Fatalf("cold start transient = %v, want PERMISSION_MISSING", err)
@@ -114,7 +114,7 @@ func TestProbeDebounceOtherFailuresImmediateAndResetRun(t *testing.T) {
 	denied := probeStep{rawOut: []byte(`{"error":{"code":"PERM_DENIED","message":"denied"}}`), execErr: errors.New("exit status 1")}
 	bad := probeStep{rawOut: []byte(transient), execErr: errors.New("exit status 1")}
 	a := stepProbe(t, []probeStep{ok, bad, denied, bad, bad})
-	d := NewProbeDebounce(a, "mac1")
+	d := NewProbeDebounce(a, "mac1", nil)
 	if err := d.Health(); err != nil {
 		t.Fatalf("first probe = %v, want nil", err)
 	}
@@ -125,9 +125,9 @@ func TestProbeDebounceOtherFailuresImmediateAndResetRun(t *testing.T) {
 	if err := d.Health(); !proto.Is(err, proto.PERMISSION_MISSING) || strings.Contains(err.Error(), "authorization does not match") {
 		t.Fatalf("explicit denial = %v, want immediate PERMISSION_MISSING without debounce", err)
 	}
-	// 非 -25211 结果清零连续计数：再来单次 -25211 重新数，首次保留。
-	if err := d.Health(); err != nil {
-		t.Fatalf("transient after denial = %v, want nil (run restarted)", err)
+	// 非 -25211 失败后，瞬时错误继续报告失败。
+	if err := d.Health(); !proto.Is(err, proto.PERMISSION_MISSING) {
+		t.Fatalf("transient after denial = %v, want PERMISSION_MISSING", err)
 	}
 	if err := d.Health(); !proto.Is(err, proto.PERMISSION_MISSING) {
 		t.Fatalf("transient repeat after denial = %v, want PERMISSION_MISSING", err)
@@ -139,7 +139,7 @@ func TestProbeDebounceLogsHeldTransient(t *testing.T) {
 	ok := probeStep{rawOut: []byte(`{"data":[{"id":"window-1","accessible":true}]}`)}
 	bad := probeStep{rawOut: []byte(transient), execErr: errors.New("exit status 1")}
 	a := stepProbe(t, []probeStep{ok, bad, bad})
-	d := NewProbeDebounce(a, "macbook-9")
+	d := NewProbeDebounce(a, "macbook-9", nil)
 	var buf bytes.Buffer
 	old := log.Writer()
 	log.SetOutput(&buf)

@@ -40,9 +40,7 @@ func (s *Slot) Invoke(tool string, params []byte) ([]byte, error) {
 }
 
 func (s *Slot) LeaseGranted(leaseID string) {
-	s.daemon.mu.Lock()
-	s.daemon.sessions[leaseID+":"+s.slotName] = struct{}{}
-	s.daemon.mu.Unlock()
+	s.daemon.grantSession(leaseID, s.slotName)
 }
 
 func (s *Slot) LeaseReleased(leaseID string) {
@@ -61,7 +59,7 @@ func (s *Slot) CleanupSessionContext(ctx context.Context, leaseID, resource stri
 	if resource != s.Resource() {
 		return proto.NewError(proto.BAD_REQUEST, "WebBridge cleanup resource does not match profile")
 	}
-	return s.daemon.cleanupOwnedSession(ctx, leaseID, s.slotName)
+	return s.daemon.cleanupOwnedSession(ctx, leaseID, s.slotName, true)
 }
 
 func (s *Slot) ClearSession(leaseID, resource string) error {

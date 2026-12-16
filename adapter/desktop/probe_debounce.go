@@ -22,41 +22,51 @@ type probeOutcome struct {
 // ProbeDebounce 包装桌面 status 探活（与 a.Health 同一条 list-windows 探活
 // 路径），按 #273 去抖：上一次探活成功的前提下首次 -25211 不降级，连续第
 // transientRepeats 次才降级；未经成功就首次出现（启动即失败）直接降级；
-// 成功与其他失败立即生效并清零连续计数。授权观察（节点 permissions.json）
-// 不经过这里，明确 denied 立即生效；invoke 也不经过这里，仍按当次结果返回。
+// 成功与其他失败立即生效并清零连续计数。前置授权观察失败立即生效；
+// invoke 不经过这里，仍按当次结果返回。
 type ProbeDebounce struct {
-	a      *Adapter
-	device string
-	mu     sync.Mutex
-	// everOK 记录本进程是否至少一次探活成功；冷启动即遇 -25211 不去抖。
-	everOK bool
+	a        *Adapter
+	device   string
+	precheck func() error
+	mu       sync.Mutex
+	// lastOK 记录上一次对外结论；冷启动即遇 -25211 不去抖。
+	lastOK bool
 	// transientRun 是连续 -25211 次数，任何其他结果清零。
 	transientRun int
 }
 
-func NewProbeDebounce(a *Adapter, device string) *ProbeDebounce {
-	return &ProbeDebounce{a: a, device: device}
+func NewProbeDebounce(a *Adapter, device string, precheck func() error) *ProbeDebounce {
+	return &ProbeDebounce{a: a, device: device, precheck: precheck}
 }
 
 // Health 是 Probe.DesktopHealth 使用的探活入口。
 func (d *ProbeDebounce) Health() error {
-	_, out := d.a.health(false)
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	if d.precheck != nil {
+		if err := d.precheck(); err != nil {
+			d.lastOK = false
+			d.transientRun = 0
+			return err
+		}
+	}
+	_, out := d.a.health(false)
 	if out.err == nil {
-		d.everOK = true
+		d.lastOK = true
 		d.transientRun = 0
 		return nil
 	}
 	if !out.transient {
+		d.lastOK = false
 		d.transientRun = 0
 		return out.err
 	}
-	if !d.everOK {
+	if !d.lastOK {
 		return out.err
 	}
 	d.transientRun++
 	if d.transientRun >= transientRepeats {
+		d.lastOK = false
 		return out.err
 	}
 	// 去抖保留期：设备状态维持上一次结论，只留一行可 grep 的日志（不带工具参数）。
