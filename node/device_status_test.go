@@ -26,6 +26,8 @@ type countingInv struct{ n atomic.Int64 }
 func TestWebBridgeExtensionDisconnectedReadinessFrames(t *testing.T) {
 	var connected atomic.Bool
 	var probes atomic.Int64
+	var rejectClose atomic.Bool
+	var closes atomic.Int64
 	connected.Store(true)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -37,6 +39,11 @@ func TestWebBridgeExtensionDisconnectedReadinessFrames(t *testing.T) {
 				_, _ = w.Write([]byte(`{"running":true,"extension_connected":false,"version":"v2.0.32"}`))
 			}
 		case "/command":
+			closes.Add(1)
+			if rejectClose.Load() {
+				_, _ = w.Write([]byte(`{"ok":false,"error":{"code":"rejected","message":"close rejected"}}`))
+				return
+			}
 			_, _ = w.Write([]byte(`{"ok":true,"data":{"success":true}}`))
 		}
 	}))
@@ -112,7 +119,14 @@ func TestWebBridgeExtensionDisconnectedReadinessFrames(t *testing.T) {
 			t.Fatalf("%s after restart=%+v", op, res)
 		}
 	}
+	connected.Store(true)
+	rejectClose.Store(true)
 	res := n.clearResult(proto.WSMessage{Op: "clear", LeaseID: "replayed", Resources: []string{resource}})
+	if len(res.ResourceVerdicts) != 1 || res.ResourceVerdicts[0].Clean != proto.CleanUnknown || closes.Load() != 1 {
+		t.Fatalf("online clear must require close_session: result=%+v closes=%d", res, closes.Load())
+	}
+	connected.Store(false)
+	res = n.clearResult(proto.WSMessage{Op: "clear", LeaseID: "replayed", Resources: []string{resource}})
 	if len(res.ResourceVerdicts) != 1 || res.ResourceVerdicts[0].Clean != proto.CleanProven || res.ResourceVerdicts[0].Ready {
 		t.Fatalf("offline admin clear=%+v", res)
 	}

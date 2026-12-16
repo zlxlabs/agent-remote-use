@@ -50,13 +50,7 @@ func (s *Slot) Invoke(tool string, params []byte) ([]byte, error) {
 }
 
 func (s *Slot) LeaseGranted(leaseID string) {
-	s.daemon.mu.Lock()
-	s.daemon.sessions[leaseID+":"+s.slotName] = struct{}{}
-	session := leaseID + ":" + s.slotName
-	if _, known := s.daemon.sent[session]; !known {
-		s.daemon.sent[session] = false
-	}
-	s.daemon.mu.Unlock()
+	s.daemon.grantSession(leaseID, s.slotName)
 }
 
 func (s *Slot) LeaseReleased(leaseID string) {

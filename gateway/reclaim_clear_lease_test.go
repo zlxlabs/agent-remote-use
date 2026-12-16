@@ -39,7 +39,7 @@ func TestClearDispatchGroupsTargetsByLease(t *testing.T) {
 
 	// 租约 A：持有 browser:webbridge:work，真实走一遍申请→归还（released_at 落库，已结束）。
 	leaseA := leaseIDFrom(t, acquireBody(t, h, agent, map[string]any{
-		"device": "mac1", "resource": "browser:webbridge:work", "ttl_seconds": 300,
+		"device": "mac1", "resource": "browser:webbridge:work", "ttl_seconds": 300, "holder": "browser-holder",
 	}, http.StatusOK))
 	node.readFrame(t, "lease A grant")
 	// 租约 B：持有 echo，保持活跃（部分归还语义：租约仍有活跃资源）。
@@ -47,6 +47,47 @@ func TestClearDispatchGroupsTargetsByLease(t *testing.T) {
 		"device": "mac1", "resource": "echo", "ttl_seconds": 300,
 	}, http.StatusOK))
 	node.readFrame(t, "lease B grant")
+
+	// A held browser can report a disconnected extension without changing the
+	// lease or blocking its holder's calls. The gateway displays both facts.
+	resource := "browser:webbridge:work"
+	const disconnected = "webbridge-extension-disconnected: WebBridge extension is not connected"
+	if err := h.g.applyResourceReadiness("mac1", "boot_inflight", []proto.ResourceReadiness{{Resource: resource, Ready: false, Reason: disconnected, Seq: 1}}); err != nil {
+		t.Fatal(err)
+	}
+	status := h.do(t, h.admin, "GET", "/v1/status", nil, http.StatusOK)
+	row := statusResourceJSON(t, status, "mac1", resource)
+	if row["state"] != lease.StateToolUnavail || row["reason"] != disconnected || row["lease_id"] != leaseRawID(leaseA) || row["holder_label"] != "browser-holder" {
+		t.Fatalf("held disconnected status=%v", row)
+	}
+	rawCall := h.do(t, agent, "POST", "/v1/calls", map[string]any{
+		"call_id": "c_held_offline", "lease_id": leaseA, "resource": resource, "tool": "screenshot", "params": json.RawMessage(`{}`), "wait": false,
+	}, http.StatusOK)
+	var call callResponse
+	if err := json.Unmarshal(rawCall, &call); err != nil || call.Status != proto.CallRunning {
+		t.Fatalf("held call=%s err=%v", rawCall, err)
+	}
+	var dispatched proto.WSMessage
+	for dispatched.Type != "call" {
+		dispatched = node.readFrame(t, "held call dispatch")
+	}
+	if dispatched.CallID != "c_held_offline" || dispatched.LeaseID != leaseRawID(leaseA) || dispatched.Resource != resource {
+		t.Fatalf("held call dispatch=%+v", dispatched)
+	}
+	node.send(t, proto.WSMessage{Type: "call_result", DispatchID: dispatched.DispatchID, Status: proto.CallSucceeded, Result: json.RawMessage(`{"ok":true}`)})
+	for msg := node.readFrame(t, "call result acknowledgment"); msg.Type != "call_result_ack"; msg = node.readFrame(t, "call result acknowledgment") {
+	}
+	if err := h.g.applyResourceReadiness("mac1", "boot_inflight", []proto.ResourceReadiness{{Resource: resource, Ready: true, Seq: 2}}); err != nil {
+		t.Fatal(err)
+	}
+	status = h.do(t, h.admin, "GET", "/v1/status", nil, http.StatusOK)
+	row = statusResourceJSON(t, status, "mac1", resource)
+	if row["state"] != statusStateHeld || row["lease_id"] != leaseRawID(leaseA) {
+		t.Fatalf("reconnected held status=%v", row)
+	}
+	if err := h.g.applyResourceReadiness("mac1", "boot_inflight", []proto.ResourceReadiness{{Resource: resource, Ready: false, Reason: disconnected, Seq: 3}}); err != nil {
+		t.Fatal(err)
+	}
 
 	h.do(t, agent, "POST", "/v1/leases/release", map[string]string{"lease_id": leaseA}, http.StatusOK)
 	node.readFrame(t, "lease A release lease_update")

@@ -239,15 +239,15 @@ func (n *Node) hasReadinessSource() bool {
 	return false
 }
 
-// collectReadiness 只探已标记未就绪的资源（本代回收判定或 hello_ok 提示）。
+// continuousReadiness groups resources that share a continuously monitored probe.
+type continuousReadiness interface{ ReadinessGroup() any }
+
+// collectReadiness 探持续监测的资源及已标记未就绪的资源。
 // desktop:agent-desktop 由设备级 Probe
 // 管辖：只有设备状态为 online（Evaluate 的 DesktopHealth 已通过）时才报
 // 一次 ready 解除 tool_unavailable；锁屏、缺权限、设备级 tool_unavailable
 // 一律不发条目——桌面永远不经由就绪通道上报 not ready。
 // 探活成功就发 ready，recordReadinessFrame 随后停止继续探。
-// continuousReadiness groups resources that share a continuously monitored probe.
-type continuousReadiness interface{ ReadinessGroup() any }
-
 func (n *Node) collectReadiness(seq int64, deviceStatus StatusSnap) []proto.ResourceReadiness {
 	names := n.invokerNames()
 	out := make([]proto.ResourceReadiness, 0, len(names))

@@ -541,9 +541,13 @@ func (a *Adapter) stopProcess() error {
 }
 
 func (a *Adapter) LeaseGranted(leaseID string) {
+	a.grantSession(leaseID, a.cfg.Profile.Name)
+}
+
+func (a *Adapter) grantSession(leaseID, slotName string) {
 	a.mu.Lock()
-	a.sessions[leaseID+":"+a.cfg.Profile.Name] = struct{}{}
-	session := leaseID + ":" + a.cfg.Profile.Name
+	session := leaseID + ":" + slotName
+	a.sessions[session] = struct{}{}
 	if _, known := a.sent[session]; !known {
 		a.sent[session] = false
 	}
