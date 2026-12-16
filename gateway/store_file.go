@@ -389,7 +389,7 @@ func (g *Gateway) cleanupExpiredFiles(now time.Time) (int, error) {
 		removed++
 	}
 	if _, err := g.db.Exec(`DELETE FROM files WHERE kind = 'input' AND content_deleted = 1
-		AND EXISTS (SELECT 1 FROM leases WHERE leases.id = files.lease_id AND leases.released_at IS NOT NULL AND leases.released_at <= ?)`,
+		AND NOT EXISTS (SELECT 1 FROM leases WHERE leases.id = files.lease_id AND (leases.released_at IS NULL OR leases.released_at > ?))`,
 		now.Unix()-int64(proto.ArtifactRetention/time.Second)); err != nil {
 		return removed, err
 	}

@@ -532,3 +532,77 @@ func TestEvidenceLegacyGenerationUnknown(t *testing.T) {
 		}
 	}
 }
+
+func TestEvidenceLegacyPriorUnknownForNewLease(t *testing.T) {
+	dir := t.TempDir()
+	db := occupancyDB(t, dir)
+	seed0406Baseline(t, db)
+	now := time.Now().Unix() - 100
+	if _, err := db.Exec(`INSERT INTO devices(name,node_token_id,status,created_at) VALUES ('mac1','legacy-node','offline',?)`, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO leases(id,device,holder_token_id,ttl_seconds,created_at,expires_at,released_at) VALUES ('ambiguous','mac1','tok_a',60,?,?,?)`, now, now+60, now+1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO lease_resources(lease_id,device,resource,released_at) VALUES ('ambiguous','mac1','echo',?)`, now+1); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	h := startGatewayAt(t, dir)
+	agent := h.createAgent(t, "mac1:echo")
+	l := h.insertLeaseForToken(t, agent, "mac1", "echo")
+	check := func(want string) []byte {
+		_, raw := h.doRaw(t, h.admin, http.MethodGet, "/v1/leases/"+l.ID+"/evidence", nil, http.StatusOK)
+		prev := evidenceJSONFromTar(t, raw)["previous_lease_ended_normally"]
+		if !bytes.Contains(prev, []byte(want)) {
+			t.Fatalf("previous=%s want %s", prev, want)
+		}
+		return prev
+	}
+	before := check("device generation unknown")
+	now = time.Now().Unix()
+	if _, err := h.g.db.Exec(`UPDATE lease_resources SET released_at = ? WHERE lease_id = ?`, now, l.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.g.db.Exec(`UPDATE leases SET released_at = ? WHERE id = ?`, now, l.ID); err != nil {
+		t.Fatal(err)
+	}
+	h.do(t, h.admin, http.MethodPost, "/v1/admin/devices/remove", map[string]string{"name": "mac1"}, http.StatusOK)
+	if after := check("device generation unknown"); !bytes.Equal(before, after) {
+		t.Fatalf("before=%s after=%s", before, after)
+	}
+}
+
+func TestEvidenceExpiredOrphanInputsRemoved(t *testing.T) {
+	h := fileFixture(t)
+	ids := []string{}
+	for _, leaseID := range []string{"", "missing-lease", h.leaseID} {
+		put := putFileOK(t, h.harness, h.agent, h.lease, "orphan.txt", []byte("content"))
+		ids = append(ids, put.FileID)
+		if _, err := h.g.db.Exec(`UPDATE files SET lease_id = ? WHERE id = ?`, leaseID, put.FileID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	now := h.g.clock.Now().Add(25 * time.Hour)
+	if _, err := h.g.cleanupExpiredFiles(now); err != nil {
+		t.Fatal(err)
+	}
+	for i, id := range ids {
+		var count int
+		if err := h.g.db.QueryRow(`SELECT count(*) FROM files WHERE id = ?`, id).Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		want := 0
+		if i == 2 {
+			want = 1
+		}
+		if count != want {
+			t.Fatalf("file %d count=%d want=%d", i, count, want)
+		}
+		if _, err := os.Stat(filepath.Join(h.dir, "files", id)); !os.IsNotExist(err) {
+			t.Fatalf("file %d bytes remain: %v", i, err)
+		}
+	}
+}

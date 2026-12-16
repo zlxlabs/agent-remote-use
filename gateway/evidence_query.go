@@ -23,6 +23,16 @@ func (g *Gateway) previousLeaseOfResource(leaseID, device, resource string, crea
 		device, resource, leaseID, createdBefore, leaseID,
 	).Scan(&previous.ID, &previous.EndReason)
 	if err == sql.ErrNoRows {
+		var exists bool
+		err = g.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM leases l JOIN lease_resources r ON r.lease_id = l.id
+			WHERE l.device = ? AND r.resource = ? AND l.id != ? AND l.created_at <= ? AND l.removed_device_id = 'legacy')`,
+			device, resource, leaseID, createdBefore).Scan(&exists)
+		if err != nil {
+			return nil, err
+		}
+		if exists {
+			return &previousLeaseEvidence{ID: ""}, nil
+		}
 		return nil, nil
 	}
 	if err != nil {

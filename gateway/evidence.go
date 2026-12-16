@@ -123,6 +123,10 @@ func handleEvidenceExport(g *Gateway, id *identity, w http.ResponseWriter, r *ht
 			prev[rh.Name] = map[string]any{"lease_id": "", "ended_normally": nil, "note": "no earlier lease"}
 			continue
 		}
+		if pl.ID == "" {
+			prev[rh.Name] = map[string]any{"lease_id": "", "ended_normally": nil, "note": "device generation unknown"}
+			continue
+		}
 		prev[rh.Name] = pl
 	}
 
