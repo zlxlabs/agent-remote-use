@@ -359,6 +359,15 @@ func (g *Gateway) cleanupExpiredFiles(now time.Time) (int, error) {
 			continue
 		}
 		if err := g.removeFileContent(id); err != nil && (item.kind == "input" || !os.IsNotExist(err)) {
+			if item.kind == "input" && os.IsNotExist(err) {
+				if _, err := g.db.Exec(`DELETE FROM files WHERE id = ? AND EXISTS (
+                    SELECT 1 FROM leases WHERE leases.id = files.lease_id AND leases.released_at IS NOT NULL AND leases.released_at <= ?)`,
+					id, now.Unix()-int64(proto.ArtifactRetention/time.Second)); err != nil {
+					return removed, err
+				}
+				proto.Log("-", "-", "-", "cleanup input content missing id="+id)
+				continue
+			}
 			proto.Log("-", "-", "-", "cleanup file busy id="+id+" err="+err.Error())
 			continue
 		}

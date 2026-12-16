@@ -324,3 +324,27 @@ func TestEvidenceHistoryLegacyMigration(t *testing.T) {
 		t.Fatalf("migrated file=%+v active=%d removed=%d allowed=%d deleted=%d err=%v", f, activeRemoved, oldRemoved, allowed, deleted, err)
 	}
 }
+
+func TestEvidenceHistoryUnexpectedMissingInputExpiresWithLease(t *testing.T) {
+	h := fileFixture(t)
+	put := putFileOK(t, h.harness, h.agent, h.lease, "missing.txt", []byte("input"))
+	if err := os.Remove(filepath.Join(h.dir, "files", put.FileID)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.g.cleanupExpiredFiles(h.g.clock.Now().Add(25 * time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	_, raw := h.doRaw(t, h.agent, http.MethodGet, "/v1/leases/"+h.leaseID+"/evidence", nil, http.StatusBadRequest)
+	if !bytes.Contains(raw, []byte(proto.EVIDENCE_INCOMPLETE)) {
+		t.Fatalf("unexpected missing input: %s", raw)
+	}
+	if _, err := h.g.db.Exec(`UPDATE leases SET released_at = ? WHERE id = ?`, h.g.clock.Now().Unix(), h.leaseID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.g.cleanupExpiredFiles(h.g.clock.Now().Add(7 * 24 * time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.g.getFile(put.FileID); !proto.Is(err, proto.NOT_FOUND) {
+		t.Fatalf("expired record: %v", err)
+	}
+}
