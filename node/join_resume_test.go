@@ -198,6 +198,33 @@ func TestJoinCollectInterruptedCanResume(t *testing.T) {
 			t.Fatalf("rejection err=%v sessions=%d requests=%d/%d", err, len(files), redeem.Load(), collect.Load())
 		}
 	})
+	t.Run("timeout then approved", func(t *testing.T) {
+		var redeem, collect atomic.Int32
+		addr, pin := newTLSServer(t, func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/v1/pair/redeem" {
+				redeem.Add(1)
+				_, _ = io.WriteString(w, `{"state":"pending"}`)
+				return
+			}
+			if collect.Add(1) == 1 {
+				_, _ = io.WriteString(w, `{"state":"pending"}`)
+			} else {
+				_, _ = io.WriteString(w, `{"state":"approved","device":"device-test","node_token":"token-test"}`)
+			}
+		})
+		data := t.TempDir()
+		opts := JoinOptions{Addrs: []string{addr}, Pin: pin, PairingID: "p_test", Secret: "secret-test", DeviceName: "device-test", Platform: "linux", Offered: []string{"echo"}, DataDir: data, NoService: true, PollInterval: time.Second, PollDeadline: time.Millisecond, SelfCheckDeps: &joinSelfCheckDeps{goos: "linux", goarch: "amd64"}}
+		_, err := Join(opts)
+		if err == nil || !strings.Contains(err.Error(), "timed out") {
+			t.Fatalf("first join: %v", err)
+		}
+		result, err := Join(opts)
+		files, _ := filepath.Glob(filepath.Join(data, ".join-collect-*"))
+		if err != nil || result == nil || len(files) != 0 || redeem.Load() != 1 || collect.Load() != 2 {
+			t.Fatalf("resume err=%v sessions=%d requests=%d/%d", err, len(files), redeem.Load(), collect.Load())
+		}
+	})
+
 	t.Run("incomplete response body", func(t *testing.T) {
 		var collects atomic.Int32
 		addr, pin := newTLSServer(t, func(w http.ResponseWriter, r *http.Request) {
