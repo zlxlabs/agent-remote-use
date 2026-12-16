@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/coder/websocket"
 	"github.com/zlxlabs/agent-remote-use/adapter/echo"
 	echodecl "github.com/zlxlabs/agent-remote-use/adapter/echo/decl"
 	"github.com/zlxlabs/agent-remote-use/client"
@@ -611,7 +612,18 @@ func TestCancelUnknownAfterClientDisconnect(t *testing.T) {
 	if err := json.Unmarshal(raw, &result); err != nil || result.Status != proto.CallUnknown || result.CancelSent == nil || *result.CancelSent {
 		t.Fatalf("offline cancel=%s err=%v", raw, err)
 	}
-	peer = dialFakeNode(t, h, "mac1", token, map[string]string{"echo": "echo"})
+	wsctx, wsCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer wsCancel()
+	conn, _, err := websocket.Dial(wsctx, "ws://"+h.url[len("http://"):]+"/v1/node/ws", &websocket.DialOptions{HTTPHeader: http.Header{"Authorization": []string{"Bearer " + token}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.CloseNow()
+	peer = &fakeNodeConn{conn: conn}
+	peer.send(t, proto.WSMessage{Type: "hello", ProtocolVersion: proto.ProtocolVersion, Device: "mac1", BootID: "boot_inflight", ResourceAdapters: map[string]string{"echo": "echo"}, InflightDispatchIDs: []string{offline.DispatchID}})
+	if hello := peer.readFrame(t, "reconnect hello"); hello.Type != "hello_ok" {
+		t.Fatalf("hello=%+v", hello)
+	}
 	raw = h.do(t, agent, http.MethodPost, "/v1/calls/offline/cancel", map[string]any{"lease": lease}, http.StatusOK)
 	if err := json.Unmarshal(raw, &result); err != nil || result.Status != proto.CallUnknown || result.CancelSent == nil || !*result.CancelSent {
 		t.Fatalf("reconnected cancel=%s err=%v", raw, err)
