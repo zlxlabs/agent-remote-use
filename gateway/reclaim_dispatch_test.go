@@ -269,10 +269,8 @@ func TestHelloPumpsQueuedWaiter(t *testing.T) {
 	}
 }
 
-// #449 A4：禁用期间占用已解除（无任何 pump 伴随的窗口，如手工 clear 落库
-// 路径）的排队等待者，admin enable 恢复可授予后必须立即 pump 授予。改坏
-// handleDeviceToggle enable 分支的 pump 接线会红。
-func TestEnablePumpsQueuedWaiter(t *testing.T) {
+// #556：禁用唯一候选立即拒绝排队者，不依赖其他推进事件。
+func TestDisableRejectsQueuedWaiter(t *testing.T) {
 	h := startGateway(t)
 	nodeTok := h.addDevice(t, "mac1")
 	node := dialFakeNode(t, h, "mac1", nodeTok, map[string]string{"echo": "echo"})
@@ -282,6 +280,11 @@ func TestEnablePumpsQueuedWaiter(t *testing.T) {
 	if f := node.readFrame(t, "acquire grant"); f.Type != proto.WSLeaseUpdate {
 		t.Fatalf("frame=%+v want lease_update", f)
 	}
+	// A status round trip ensures the hello pump has finished before enqueueing.
+	node.send(t, proto.WSMessage{Type: proto.WSDeviceStatus, Status: proto.DeviceLocked, Reason: "locked"})
+	waitStatus(t, h, h.admin, "mac1", proto.DeviceLocked)
+	node.send(t, proto.WSMessage{Type: proto.WSDeviceStatus, Status: proto.DeviceOnline})
+	waitStatus(t, h, h.admin, "mac1", proto.DeviceOnline)
 	done := make(chan []byte, 1)
 	go func() {
 		done <- postAcquire(t, h.url, b, map[string]any{"device": "mac1", "resource": "echo", "wait_seconds": 20})
@@ -291,8 +294,58 @@ func TestEnablePumpsQueuedWaiter(t *testing.T) {
 		defer h.g.mu.Unlock()
 		return len(h.g.queue) == 1
 	})
-	// 禁用期间无任何 pump；a 归还走离线分支只标待回收。
 	h.do(t, h.admin, "POST", "/v1/admin/devices/disable", map[string]string{"name": "mac1"}, http.StatusOK)
+	h.g.mu.Lock()
+	queued := len(h.g.queue)
+	h.g.mu.Unlock()
+	if queued != 0 {
+		t.Fatalf("disable must dequeue unavailable waiter, queue=%d", queued)
+	}
+	select {
+	case raw := <-done:
+		if code := errCode(t, raw); code != proto.DEVICE_UNAVAILABLE {
+			t.Fatalf("want DEVICE_UNAVAILABLE, got %s (%s)", code, raw)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("disable did not notify waiter")
+	}
+	// Disable does not remove the existing lease; renew remains unavailable until enable.
+	raw := h.do(t, a, "POST", "/v1/leases/renew", map[string]any{"lease_id": l}, http.StatusServiceUnavailable)
+	if code := errCode(t, raw); code != proto.DEVICE_UNAVAILABLE {
+		t.Fatalf("disabled renew want DEVICE_UNAVAILABLE, got %s", code)
+	}
+	h.do(t, h.admin, "POST", "/v1/admin/devices/enable", map[string]string{"name": "mac1"}, http.StatusOK)
+	h.do(t, a, "POST", "/v1/leases/renew", map[string]any{"lease_id": l}, http.StatusOK)
+	if ids := activeLeaseIDs(t, h); len(ids) != 1 || ids[0] != leaseRawID(l) {
+		t.Fatalf("active leases after enable=%v, want existing lease", ids)
+	}
+}
+
+// #449 A4：另一候选仍被占用时等待者留队，启用空闲候选后立即授予。
+func TestEnablePumpsQueuedWaiter(t *testing.T) {
+	h := twoWindowsEchoNodes(t)
+	a := h.createAgent(t, "win1:echo")
+	b := h.createAgent(t, "win1:echo", "win2:echo")
+	other := h.createAgent(t, "win2:echo")
+	l := leaseIDFrom(t, acquireBody(t, h, a, map[string]any{"device": "win1", "resource": "echo", "ttl_seconds": 300}, http.StatusOK))
+	acquireBody(t, h, other, map[string]any{"device": "win2", "resource": "echo", "ttl_seconds": 300}, http.StatusOK)
+	done := make(chan []byte, 1)
+	go func() {
+		done <- postAcquire(t, h.url, b, map[string]any{"platform": "windows", "resources": []string{"echo"}, "wait_seconds": 20})
+	}()
+	waitFor(t, "b enters queue", func() bool {
+		h.g.mu.Lock()
+		defer h.g.mu.Unlock()
+		return len(h.g.queue) == 1
+	})
+	h.do(t, h.admin, "POST", "/v1/admin/devices/disable", map[string]string{"name": "win1"}, http.StatusOK)
+	h.g.mu.Lock()
+	queued := len(h.g.queue)
+	h.g.mu.Unlock()
+	if queued != 1 {
+		t.Fatalf("busy second candidate must keep waiter queued, queue=%d", queued)
+	}
+	// a 归还走离线分支只标待回收。
 	h.do(t, a, "POST", "/v1/leases/release", map[string]string{"lease_id": l}, http.StatusOK)
 	assertLeasePending(t, h, l, true)
 	// 模拟禁用期间占用解除且无 pump 伴随：enable pump 正是为这种窗口兜底。
@@ -303,7 +356,7 @@ func TestEnablePumpsQueuedWaiter(t *testing.T) {
 	if _, err := h.g.db.Exec(`UPDATE leases SET reclaim_pending_at = NULL, reclaim_reason = '' WHERE id = ?`, leaseRawID(l)); err != nil {
 		t.Fatal(err)
 	}
-	raw := h.do(t, h.admin, "POST", "/v1/admin/devices/enable", map[string]string{"name": "mac1"}, http.StatusOK)
+	raw := h.do(t, h.admin, "POST", "/v1/admin/devices/enable", map[string]string{"name": "win1"}, http.StatusOK)
 	if !bytes.Contains(raw, []byte(`"status":"online"`)) {
 		t.Fatalf("enable want online status, got %s", raw)
 	}
@@ -312,6 +365,9 @@ func TestEnablePumpsQueuedWaiter(t *testing.T) {
 		id := leaseIDFrom(t, out)
 		if id == "" || id == l {
 			t.Fatalf("queued acquire want fresh lease, got %s", out)
+		}
+		if device := deviceFrom(t, out); device != "win1" {
+			t.Fatalf("queued acquire device=%s, want win1", device)
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("enable must pump the queued waiter instead of waiting for deadline")

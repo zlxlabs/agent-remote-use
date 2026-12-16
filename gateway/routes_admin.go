@@ -248,7 +248,7 @@ func handleDeviceToggle(g *Gateway, w http.ResponseWriter, r *http.Request, disa
 		writeErr(w, err)
 		return
 	}
-	// 锁边界显式管理：enable 后的 pump 授予要在锁内完成、授予帧推送
+	// 锁边界显式管理：设备状态变更后的 pump 授予要在锁内完成、授予帧推送
 	// （pushLeaseGrants 自取 g.mu）在锁外发，不能 defer。
 	g.mu.Lock()
 	names, err := adminDeviceNames(g, req.Name, req.All)
@@ -280,16 +280,17 @@ func handleDeviceToggle(g *Gateway, w http.ResponseWriter, r *http.Request, disa
 				return
 			}
 			status = dev.Status
-			// 解除禁用恢复可授予后唤醒排队等待者（#449 A4）：禁用期间
-			// 无人 pump，占用解除的等待者否则白等至 deadline。可授予性
-			// 由 tryGrantLocked 判定；基础设施错误已把对应条目出队并通知，
-			// 这里只留 fail-loud 日志。
-			pumped, err := g.pumpLocked(g.clock.Now().UTC(), name)
-			if err != nil {
-				proto.Log("-", "-", name, "queue pump after enable: "+err.Error())
-			}
-			granted = append(granted, pumped...)
 		}
+		// 状态变更后重评等待者：全部候选不可用时立即失败，仍可恢复时继续等。
+		pumped, err := g.pumpLocked(g.clock.Now().UTC(), name)
+		if err != nil {
+			action := "enable"
+			if disable {
+				action = "disable"
+			}
+			proto.Log("-", "-", name, "queue pump after "+action+": "+err.Error())
+		}
+		granted = append(granted, pumped...)
 		updated = append(updated, map[string]string{"device": name, "status": status})
 	}
 	g.mu.Unlock()
