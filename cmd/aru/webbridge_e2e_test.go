@@ -225,7 +225,7 @@ func TestWebBridgeDisconnectedExtensionDoesNotTakeNodeOffline(t *testing.T) {
 	writeFakeWebBridge(t, fake)
 	nodeDir, capture, state := t.TempDir(), filepath.Join(t.TempDir(), "requests.jsonl"), filepath.Join(t.TempDir(), "extension")
 	screenshotPath := filepath.Join(t.TempDir(), "screenshot.png")
-	if err := os.WriteFile(state, []byte("false"), 0o600); err != nil {
+	if err := os.WriteFile(state, []byte("true"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	config, err := json.Marshal(map[string]any{"profiles": []any{map[string]any{
@@ -264,6 +264,9 @@ func TestWebBridgeDisconnectedExtensionDoesNotTakeNodeOffline(t *testing.T) {
 	}
 	if err := json.Unmarshal(leaseRaw, &lease); err != nil {
 		t.Fatal(err, string(leaseRaw))
+	}
+	if err := os.WriteFile(state, []byte("false"), 0o600); err != nil {
+		t.Fatal(err)
 	}
 	call := func(id, tool, params string) []byte {
 		return runCLI(t, aruBin, "call", "--lease", lease.LeaseID, "--resource", "browser:webbridge:work", "--tool", tool, "--params", params, "--call-id", id, "--gateway", gwURL, "--token", agent)
