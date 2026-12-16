@@ -172,7 +172,7 @@ func TestStatusDesktopOnlyMatchesAcquireAvailability(t *testing.T) {
 			nodeToken := h.addDevice(t, "mac1")
 			dialStatusNode(t, h, "mac1", nodeToken, "boot_desktop_only_"+deviceStatus, resources)
 			waitStatus(t, h, h.admin, "mac1", proto.DeviceOnline)
-			if err := h.g.applyDeviceStatus("mac1", deviceStatus, "surface_read", true); err != nil {
+			if err := reportDeviceStatus(h.g, "mac1", deviceStatus, "surface_read", true); err != nil {
 				t.Fatal(err)
 			}
 

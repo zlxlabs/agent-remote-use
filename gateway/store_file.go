@@ -67,11 +67,6 @@ func (g *Gateway) getFile(id string) (*fileRow, error) {
 	return &f, nil
 }
 
-func (g *Gateway) storageUsed() (int64, error) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	return g.storageUsedLocked()
-}
 
 // storageUsedLocked counts all actual stored bytes, including expired rows, database
 // orphans, and bytes already written by in-flight uploads.

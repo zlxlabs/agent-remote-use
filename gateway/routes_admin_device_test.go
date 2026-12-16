@@ -79,7 +79,7 @@ func TestDeviceDisableBlocksNewUseAndPreservesLease(t *testing.T) {
 		t.Fatal("disable disconnected the node and could interrupt in-flight calls")
 	}
 
-	if err := h.g.applyDeviceStatus("mac1", proto.DeviceLocked, "screen locked", false); err != nil {
+	if err := reportDeviceStatus(h.g, "mac1", proto.DeviceLocked, "screen locked", false); err != nil {
 		t.Fatal(err)
 	}
 	assertDeviceStatus(t, h.g, "mac1", proto.DeviceDisabled)

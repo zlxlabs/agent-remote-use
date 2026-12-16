@@ -37,17 +37,6 @@ func (g *Gateway) applyWSDeviceStatus(sess *wsSession, msg proto.WSMessage) erro
 	return readinessErr
 }
 
-func (g *Gateway) applyDeviceStatus(device, status, reason string, desktopOnly bool) error {
-	seenAt := g.clock.Now().Unix()
-	g.mu.Lock()
-	err := g.persistReportedDeviceStatusLocked(device, status, reason, desktopOnly, seenAt)
-	g.mu.Unlock()
-	if err != nil {
-		return err
-	}
-	g.advanceDeviceRecovery(device, status, desktopOnly)
-	return nil
-}
 
 func (g *Gateway) persistReportedDeviceStatusLocked(device, status, reason string, desktopOnly bool, seenAt int64) error {
 	if status == "" {

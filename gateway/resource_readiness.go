@@ -85,9 +85,6 @@ func verdictDetail(v proto.ResourceVerdict) string {
 	return v.FailedStep + ": " + v.Reason
 }
 
-func (g *Gateway) writeToolUnavailable(device, resource, reason string) error {
-	return g.persistToolUnavailable(g.db, device, resource, reason, false)
-}
 
 func (g *Gateway) persistToolUnavailable(db sqlExecer, device, resource, reason string, fromReclaim bool) error {
 	if reason == "" {

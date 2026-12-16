@@ -199,7 +199,7 @@ func TestReclaimHandoffAllowsNextReleaseWhileGrantNotificationBlocks(t *testing.
 	_, leaseID, node := setupReleaseInFlight(t, h, token)
 	sentinel := "browser:webbridge:work2"
 	sentinelDrainingResource(t, h, sentinel)
-	if err := h.g.applyDeviceStatus("mac1", proto.DeviceOnline, "probe", false); err != nil {
+	if err := reportDeviceStatus(h.g, "mac1", proto.DeviceOnline, "probe", false); err != nil {
 		t.Fatal(err)
 	}
 	assertRevalidateSkipsInFlight(t, node, sentinel)

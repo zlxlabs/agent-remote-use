@@ -92,25 +92,6 @@ func (n *Node) adapterStartFailure(resource string) (string, bool) {
 	return reason, failed
 }
 
-func (n *Node) adapterStartReadiness() []proto.ResourceReadiness {
-	n.adapterFailuresMu.RLock()
-	resources := make([]string, 0, len(n.adapterFailures))
-	for resource := range n.adapterFailures {
-		resources = append(resources, resource)
-	}
-	sort.Strings(resources)
-	items := make([]proto.ResourceReadiness, 0, len(resources))
-	if len(resources) > 0 {
-		seq := n.nextReadinessSeq()
-		for _, resource := range resources {
-			items = append(items, proto.ResourceReadiness{
-				Resource: resource, Ready: false, Reason: n.adapterFailures[resource], Seq: seq,
-			})
-		}
-	}
-	n.adapterFailuresMu.RUnlock()
-	return items
-}
 
 func (n *Node) enforceAdapterStartFailures(acc *verdictAcc) {
 	for _, resource := range acc.order {
