@@ -7,6 +7,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/zlxlabs/agent-remote-use/node"
 )
 
 func TestRequestPermissionsPassesThroughArgvAndExit(t *testing.T) {
@@ -29,6 +31,10 @@ func TestRequestPermissionsPassesThroughArgvAndExit(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(dir, "bin", "agent-desktop"), []byte(script), 0o755); err != nil {
 				t.Fatal(err)
 			}
+			cfg := node.NodeConfigFile{Gateway: "https://example.invalid", GatewayPin: "pin", Device: "device", DesktopBin: filepath.Join(dir, "bin", "agent-desktop")}
+			if err := node.WriteNodeConfig(dir, cfg, "test-token"); err != nil {
+				t.Fatal(err)
+			}
 			cmd := exec.Command(aruBin, "node", "request-permissions", "--data-dir", dir)
 			cmd.Env = append(os.Environ(),
 				"ARU_ARGV_LOG="+argvLog,
@@ -46,7 +52,7 @@ func TestRequestPermissionsPassesThroughArgvAndExit(t *testing.T) {
 					t.Fatalf("err=%v output=%s, want exit %d", err, out, tc.exit)
 				}
 			}
-			if strings.TrimSpace(string(out)) != tc.body {
+			if !strings.Contains(string(out), tc.body) || !strings.Contains(string(out), "desktop_source=node.json") {
 				t.Fatalf("stdout=%q, want upstream JSON %q", out, tc.body)
 			}
 			argv, err := os.ReadFile(argvLog)

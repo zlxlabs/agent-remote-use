@@ -586,14 +586,40 @@ func runNode(args []string) int {
 	case "doctor":
 		fs := flag.NewFlagSet("node doctor", flag.ContinueOnError)
 		bin := fs.String("desktop-bin", "", "path to the agent-desktop binary")
+		dataDir := fs.String("data-dir", "", "node data directory")
 		if code := parseOrHelp(fs, "node doctor", extraHelpOps()[4].Summary, args[1:]); code >= 0 {
 			return code
+		}
+		source := "argument"
+		if *bin == "" {
+			var cfgPath string
+			var err error
+			if *dataDir != "" {
+				cfgPath, err = filepath.Abs(filepath.Join(*dataDir, node.NodeConfigFilename))
+			} else {
+				// Share the top-level doctor locator, including node.InstalledNodeConfigPath.
+				cfgPath, err = doctorLocateNodeConfig(newDoctorDeps(), "")
+			}
+			if err != nil {
+				fmt.Fprintln(os.Stderr, err.Error())
+				return 1
+			}
+			cfg, err := node.ReadNodeConfig(cfgPath)
+			if err != nil && !errors.Is(err, os.ErrNotExist) {
+				fmt.Fprintln(os.Stderr, err.Error())
+				return 1
+			}
+			source = "sibling"
+			if cfg != nil && cfg.DesktopBin != "" {
+				*bin, source = cfg.DesktopBin, "node.json"
+			}
 		}
 		rep, err := node.Doctor(*bin)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err.Error())
 			return 1
 		}
+		rep.DesktopSource = source
 		enc := json.NewEncoder(os.Stdout)
 		enc.SetEscapeHTML(false)
 		if err := enc.Encode(rep); err != nil {

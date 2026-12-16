@@ -100,7 +100,7 @@ func (*Adapter) NoSessionCleanupReason() string {
 
 func BinaryName(goos string) string {
 	if goos == "windows" {
-		return "agent-desktop-win32-x64.exe"
+		return "agent-desktop.exe"
 	}
 	return "agent-desktop"
 }
@@ -109,46 +109,30 @@ func (a *Adapter) ResolveBin() (string, error) {
 	if a.lookBin != nil {
 		return a.lookBin()
 	}
-	if a.Bin != "" {
-		abs, err := filepath.Abs(a.Bin)
+	bin := a.Bin
+	if bin == "" {
+		exe, err := os.Executable()
 		if err != nil {
 			return "", err
 		}
-		st, err := os.Stat(abs)
-		if err != nil || st.IsDir() {
-			return abs, proto.NewError(proto.TOOL_UNAVAILABLE, "agent-desktop not found")
-		}
-		resolved, err := filepath.EvalSymlinks(abs)
-		if err != nil {
-			return "", err
-		}
-		return resolved, nil
+		bin = filepath.Join(filepath.Dir(exe), BinaryName(runtime.GOOS))
 	}
-	name := BinaryName(runtime.GOOS)
-	var cands []string
-	if a.DataDir != "" {
-		cands = append(cands, filepath.Join(a.DataDir, "bin", name))
+	abs, err := filepath.Abs(bin)
+	if err != nil {
+		return "", err
 	}
-	if exe, err := os.Executable(); err == nil {
-		cands = append(cands, filepath.Join(filepath.Dir(exe), "bin", name))
+	st, err := os.Stat(abs)
+	if errors.Is(err, os.ErrNotExist) || (err == nil && st.IsDir()) {
+		return abs, proto.NewError(proto.TOOL_UNAVAILABLE, "desktop-binary-not-found: "+abs)
 	}
-	cands = append(cands, filepath.Join("bin", name))
-	for _, c := range cands {
-		st, err := os.Stat(c)
-		if err != nil || st.IsDir() {
-			continue
-		}
-		abs, err := filepath.Abs(c)
-		if err != nil {
-			return "", err
-		}
-		resolved, err := filepath.EvalSymlinks(abs)
-		if err != nil {
-			return "", err
-		}
-		return resolved, nil
+	if err != nil {
+		return abs, err
 	}
-	return "", proto.NewError(proto.PERMISSION_MISSING, "agent-desktop binary not found")
+	resolved, err := filepath.EvalSymlinks(abs)
+	if err != nil {
+		return abs, err
+	}
+	return resolved, nil
 }
 
 func BindSession(params []byte, leaseID string) ([]byte, error) {

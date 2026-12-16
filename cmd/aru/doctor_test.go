@@ -489,7 +489,7 @@ func TestDoctorTestReleasesLeaseOnEveryFailurePath(t *testing.T) {
 		if !strings.Contains(res.Detail, "权限缺失") || !strings.Contains(res.Detail, "租约已归还") {
 			t.Fatalf("detail=%q", res.Detail)
 		}
-		if !strings.Contains(res.Next, "aru node request-permissions") {
+		if !strings.Contains(res.Next, "aru doctor") {
 			t.Fatalf("next=%q", res.Next)
 		}
 	})
