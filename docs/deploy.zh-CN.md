@@ -204,6 +204,8 @@ zsh aru-signing.zsh install "aru_${VERSION}_darwin_${ARCH}" /path/to/agent-deskt
 
 按需增加 `--data-dir <路径>`、`--device-name <名称>`。`join` 从 stdin 读取邀请，从 `aru-node` 同目录定位 `agent-desktop`，写入含 `desktop_bin` 的 `node.json`，安装 `com.zlxlabs.aru-node` LaunchAgent，并直接启动 `aru-node node run --config <数据目录>/node.json`。join 输出会显示授权进度：节点握手后检查桌面权限、每项权限只请求一次、在 `permissions.json` 记录状态、提示拒绝状态，并在权限就绪后复查。使用 `--allow-exec` 时，Agent 令牌也必须授予 `exec`。
 
+权限观察失败时，桌面显示未就绪，原因标明观察失败；下一个定期观察成功后无需重启即可恢复。若 `permissions.json` 损坏，观察会停止：删除节点数据目录中的该文件并重启节点，即可根据实际权限重建状态。已经授权时不会再次弹窗；尚未授权的项目可能再次弹出一次授权请求。重启后首次观察完成前桌面保持未就绪。
+
 必须用签名目录里的 aru-node 执行 join，因为服务指向的就是这个授权对象；路径和签名身份保持不变，升级重签后无需重新授权。
 
 ### 从手工 Mac 节点迁移到 join

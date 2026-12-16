@@ -14,8 +14,14 @@ import (
 // maybeStartPermissionGuide 仅启动纯观察；条件不满足或 agent-desktop 不可解析时
 // 不启动。自动请求由首次 hello_ok 的 maybeRequestPermissionGuide 触发。
 func (n *Node) maybeStartPermissionGuide(ctx context.Context) {
-	bin, ok := n.permissionGuideBin()
-	if !ok {
+	if !shouldRunPermissionGuide(runtime.GOOS, n.cfg.DesktopBin, n.cfg.DataDir, currentSessionState) {
+		return
+	}
+	n.permissionGuideProgress.begin()
+	bin, err := desktop.New(desktop.Config{Bin: n.cfg.DesktopBin}).ResolveBin()
+	if err != nil {
+		n.permissionGuideProgress.stop(err)
+		proto.Log("-", "-", n.cfg.Device, "permission-guide-bin-unavailable "+err.Error())
 		return
 	}
 	go runPermissionGuide(ctx, n.permissionGuideDeps(ctx, bin))
