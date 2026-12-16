@@ -2,10 +2,12 @@ package node
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -41,7 +43,7 @@ func TestFSConfigCorruptionFailsNodeStartup(t *testing.T) {
 				err = os.WriteFile(path, []byte(strings.ReplaceAll(tc.content, `"/allowed"`, string(root))), mode)
 			}
 			if err != nil {
-				if tc.kind == "symlink" && runtime.GOOS == "windows" && os.IsPermission(err) {
+				if tc.kind == "symlink" && runtime.GOOS == "windows" && (os.IsPermission(err) || errors.Is(err, syscall.Errno(1314))) {
 					t.Skipf("symlink privilege unavailable: %v", err)
 				}
 				t.Fatal(err)

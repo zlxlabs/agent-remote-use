@@ -2,10 +2,12 @@ package fs
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -40,7 +42,7 @@ func TestLoadConfigStrict(t *testing.T) {
 	t.Run("dangling", func(t *testing.T) {
 		dir := t.TempDir()
 		if err := os.Symlink(filepath.Join(dir, "absent"), filepath.Join(dir, ConfigFile)); err != nil {
-			if runtime.GOOS == "windows" && os.IsPermission(err) {
+			if runtime.GOOS == "windows" && (os.IsPermission(err) || errors.Is(err, syscall.Errno(1314))) {
 				t.Skipf("symlink privilege unavailable: %v", err)
 			}
 			t.Fatal(err)
