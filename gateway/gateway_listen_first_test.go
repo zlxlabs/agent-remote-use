@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"database/sql"
+	"errors"
 	"fmt"
 	"log"
 	"net"
@@ -11,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -25,6 +27,9 @@ func TestRunStartupPreservesState(t *testing.T) {
 	}
 	for _, scenario := range []string{"occupied", "invalid TLS", "last listener"} {
 		t.Run(scenario, func(t *testing.T) {
+			if runtime.GOOS != "linux" && scenario != "occupied" {
+				t.Skip("127.0.0.2 is not guaranteed to be a loopback address outside Linux")
+			}
 			dir := t.TempDir()
 			g, err := openStore(dir, nil)
 			if err != nil {
@@ -130,7 +135,26 @@ func TestRunStartupPreservesState(t *testing.T) {
 			}
 		})
 	}
+	t.Run("occupied port leaves missing TLS directory untouched", func(t *testing.T) {
+		occupied, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer occupied.Close()
+		dir := filepath.Join(t.TempDir(), "missing")
+		err = Run([]string{"127.0.0.1:0", occupied.Addr().String()}, nil, dir, 0, true)
+		var opErr *net.OpError
+		if !errors.As(err, &opErr) || opErr.Op != "listen" {
+			t.Fatalf("expected listen error, got %v", err)
+		}
+		if _, err := os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("data directory must remain absent: %v", err)
+		}
+	})
 	t.Run("Open failure closes listener without readiness", func(t *testing.T) {
+		if runtime.GOOS != "linux" {
+			t.Skip("127.0.0.2 is not guaranteed to be a loopback address outside Linux")
+		}
 		t.Setenv("ARU_CALL_TIMEOUT", "invalid")
 		occupied, err := net.Listen("tcp", "127.0.0.1:0")
 		if err != nil {
@@ -149,7 +173,7 @@ func TestRunStartupPreservesState(t *testing.T) {
 		if err := Run([]string{address}, nil, t.TempDir(), 0, true); err == nil {
 			t.Fatal("expected Open failure")
 		}
-		if !strings.Contains(logs.String(), "tls pin=") || strings.Contains(logs.String(), "listening on") {
+		if strings.Contains(logs.String(), "tls pin=") || strings.Contains(logs.String(), "listening on") {
 			t.Fatalf("unexpected startup logs: %s", logs.String())
 		}
 		ln, err := net.Listen("tcp", address)
