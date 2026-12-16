@@ -52,8 +52,8 @@ type JoinOptions struct {
 	DesktopBin string
 	// AllowExec 是设备端对 exec 适配器的显式同意，写进 node.json。
 	AllowExec bool
-	// AllowFS 是设备端对 fs 伴随资源的显式同意，写进 node.json（fs_roots
-	// 不随 join 写入：节点 run --fs-root 显式给出）。
+	// AllowFS 是设备端对 fs 伴随资源的显式同意，写进 node.json；
+	// 重新配对保留旧配置的 fs_roots。
 	AllowFS bool
 	// EnvPath 是显式 --env-path 值；EnvPathSet 区分未传与显式空值。
 	EnvPath    string
@@ -140,23 +140,32 @@ func Join(opts JoinOptions) (*JoinResult, error) {
 	}
 	existingPath := ""
 	existingTokenFile := ""
-	if opts.EnvPathSet && opts.Platform != "windows" {
-		// R2-F4:显式 --env-path 是恢复意图，旧 config 损坏不得阻断；非 Windows
-		// 保持 Base 行为（直接用显式值覆盖），Windows 仍严格读取旧路由。
-	} else {
-		raw, readErr := os.ReadFile(configPath)
-		if readErr != nil && !os.IsNotExist(readErr) {
+	var existingRoots []string
+	raw, readErr := os.ReadFile(configPath)
+	if readErr != nil && !os.IsNotExist(readErr) {
+		if opts.AllowFS {
+			return nil, fmt.Errorf("rejoin-fs-roots-unreadable: %s: %w", configPath, readErr)
+		}
+		if !opts.EnvPathSet || opts.Platform == "windows" {
 			return nil, readErr
 		}
-		if readErr == nil {
-			var existing struct {
-				Path      string `json:"path"`
-				TokenFile string `json:"token_file"`
+	}
+	if readErr == nil {
+		var existing *NodeConfigFile
+		parseErr := json.Unmarshal(raw, &existing)
+		if parseErr == nil && existing == nil {
+			parseErr = fmt.Errorf("expected a JSON object")
+		}
+		if parseErr != nil {
+			if opts.AllowFS {
+				return nil, fmt.Errorf("rejoin-fs-roots-unreadable: %s: %w", configPath, parseErr)
 			}
-			if err := json.Unmarshal(raw, &existing); err != nil {
-				return nil, fmt.Errorf("existing node config is not valid json: %v", err)
+			if !opts.EnvPathSet || opts.Platform == "windows" {
+				return nil, fmt.Errorf("existing node config is not valid json: %w", parseErr)
 			}
+		} else {
 			existingTokenFile = existing.TokenFile
+			existingRoots = existing.FSRoots
 			if !opts.EnvPathSet {
 				existingPath = existing.Path
 			}
@@ -220,7 +229,7 @@ func Join(opts JoinOptions) (*JoinResult, error) {
 	}
 	cfg := NodeConfigFile{
 		Gateway: addr, GatewayPin: opts.Pin, Device: device, Resources: opts.Offered,
-		DesktopBin: opts.DesktopBin, AllowExec: opts.AllowExec, AllowFS: opts.AllowFS, Path: envPath,
+		DesktopBin: opts.DesktopBin, AllowExec: opts.AllowExec, AllowFS: opts.AllowFS, FSRoots: existingRoots, Path: envPath,
 	}
 	var result *JoinResult
 	if opts.Platform == "windows" {

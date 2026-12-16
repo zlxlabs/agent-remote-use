@@ -756,3 +756,145 @@ func TestNodeDesktopBinRegistersDesktopAdapter(t *testing.T) {
 		t.Fatalf("desktop declaration missing from hello decls: %+v", n.cfg.Decls)
 	}
 }
+
+// TestRejoinPreservesFSRoots exercises the published file through the node consumer.
+func TestRejoinPreservesFSRoots(t *testing.T) {
+	for _, platform := range []string{"linux", "windows"} {
+		t.Run(platform, func(t *testing.T) {
+			hits := newHitCounter()
+			url, pin := newApprovedJoinServer(t, hits)
+			dir, root := t.TempDir(), t.TempDir()
+			configPath := filepath.Join(dir, NodeConfigFilename)
+			if err := WriteNodeConfig(dir, NodeConfigFile{Gateway: "https://old.invalid", GatewayPin: "old", Device: "old", AllowFS: true, FSRoots: []string{root}}, "old-token"); err != nil {
+				t.Fatal(err)
+			}
+			opts := JoinOptions{Addrs: []string{url}, Pin: pin, PairingID: "p-roots", Secret: "secret", DeviceName: "device", Offered: []string{"echo"}, DataDir: dir, Platform: platform, AllowFS: true, PollInterval: time.Millisecond, PollDeadline: time.Second}
+			if platform == "linux" {
+				opts.EnvPath, opts.EnvPathSet, opts.NoService = t.TempDir(), true, true
+			} else {
+				taskName := mustWindowsJoinTaskName(t, configPath)
+				opts.Runner = &windowsXMLRunner{tasks: map[string][]byte{taskName: windowsJoinOwnedTask(configPath)}}
+				lock := &joinLockFake{}
+				opts.LockAcquire = lock.acquire
+				opts.PublishWindowsTask = func(ServiceInstallOptions, *WindowsTaskOwnership) (*ServiceInstallResult, bool, error) {
+					return &ServiceInstallResult{DefinitionPath: filepath.Join(dir, "task.xml"), Status: ServiceInstalled}, true, nil
+				}
+			}
+			if _, err := Join(opts); err != nil {
+				t.Fatal(err)
+			}
+			raw, err := os.ReadFile(configPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var published NodeConfigFile
+			if err := json.Unmarshal(raw, &published); err != nil {
+				t.Fatal(err)
+			}
+			if len(published.FSRoots) != 1 || published.FSRoots[0] != root {
+				t.Fatalf("published roots %v, want %q; bytes=%s", published.FSRoots, root, raw)
+			}
+			cfg, err := ReadNodeConfig(configPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			merged, err := MergeNodeConfig(cfg, NodeRunFlags{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			n := newFSNodeForTest(t, merged.AllowFS, url, dir, merged.FSRoots)
+			grantFSLease(n, "L-roots", lease.ResourceFS)
+			outside := filepath.Join(t.TempDir(), "outside")
+			if err := os.WriteFile(outside, []byte("data"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			params, err := json.Marshal(map[string]string{"path": outside})
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp := n.handleCall(proto.WSMessage{CallID: "c", DispatchID: "d", LeaseID: "L-roots", Resource: lease.ResourceFS, Tool: "stat", Params: params})
+			if resp.Status != proto.CallFailed || !strings.Contains(resp.Error, "outside allowed roots") {
+				t.Fatalf("outside path rejection: %+v", resp)
+			}
+		})
+	}
+	for _, oldConfig := range []bool{false, true} {
+		t.Run(fmt.Sprintf("empty-roots-existing-%t", oldConfig), func(t *testing.T) {
+			hits := newHitCounter()
+			url, pin := newApprovedJoinServer(t, hits)
+			dir := t.TempDir()
+			if oldConfig {
+				if err := WriteNodeConfig(dir, NodeConfigFile{Gateway: "https://old.invalid", GatewayPin: "old", Device: "old"}, "old-token"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			_, err := Join(JoinOptions{Addrs: []string{url}, Pin: pin, PairingID: "p-empty", Secret: "secret", DeviceName: "device", Offered: []string{"echo"}, DataDir: dir, Platform: "linux", AllowFS: true, EnvPath: t.TempDir(), EnvPathSet: true, NoService: true, PollInterval: time.Millisecond, PollDeadline: time.Second})
+			if err != nil {
+				t.Fatal(err)
+			}
+			cfg, err := ReadNodeConfig(filepath.Join(dir, NodeConfigFilename))
+			if err != nil || !cfg.AllowFS || len(cfg.FSRoots) != 0 || hits.count("/v1/pair/redeem") != 1 {
+				t.Fatalf("config=%+v err=%v", cfg, err)
+			}
+		})
+	}
+
+}
+
+// TestRejoinUnreadableFSRootsFailsBeforeRedeem protects the old generation.
+func TestRejoinUnreadableFSRootsFailsBeforeRedeem(t *testing.T) {
+	for _, platform := range []string{"linux", "windows"} {
+		t.Run(platform, func(t *testing.T) {
+			hits := newHitCounter()
+			url, pin := newApprovedJoinServer(t, hits)
+			dir := t.TempDir()
+			configPath := filepath.Join(dir, NodeConfigFilename)
+			old := []byte(`{"fs_roots":`)
+			if err := os.WriteFile(configPath, old, 0600); err != nil {
+				t.Fatal(err)
+			}
+			tokenPath := filepath.Join(dir, NodeTokenFilename)
+			if err := os.WriteFile(tokenPath, []byte("old-token"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			installed := false
+			opts := JoinOptions{Addrs: []string{url}, Pin: pin, PairingID: "p-bad", Secret: "secret", DeviceName: "device", Offered: []string{"echo"}, DataDir: dir, Platform: platform, AllowFS: true, EnvPath: t.TempDir(), EnvPathSet: true, InstallService: func(ServiceInstallOptions) (*ServiceInstallResult, error) {
+				installed = true
+				return &ServiceInstallResult{Status: ServiceInstalled}, nil
+			}}
+			_, err := Join(opts)
+			if err == nil || !strings.Contains(err.Error(), "rejoin-fs-roots-unreadable") || !strings.Contains(err.Error(), configPath) {
+				t.Fatalf("error=%v, want fs roots failure with path", err)
+			}
+			if hits.count("/v1/pair/redeem") != 0 || installed {
+				t.Fatal("redeem or service installation occurred")
+			}
+			for path, want := range map[string]string{configPath: string(old), tokenPath: "old-token"} {
+				got, err := os.ReadFile(path)
+				if err != nil || string(got) != want {
+					t.Fatalf("%s changed: %q, %v", path, got, err)
+				}
+			}
+		})
+	}
+	for _, old := range []string{`{"fs_roots":42}`, `{"allow_fs":"invalid","fs_roots":[]}`, `null`} {
+		t.Run(old, func(t *testing.T) {
+			hits := newHitCounter()
+			url, pin := newApprovedJoinServer(t, hits)
+			dir := t.TempDir()
+			configPath := filepath.Join(dir, NodeConfigFilename)
+			if err := os.WriteFile(configPath, []byte(old), 0600); err != nil {
+				t.Fatal(err)
+			}
+			_, err := Join(JoinOptions{Addrs: []string{url}, Pin: pin, PairingID: "p-invalid", Secret: "secret", DeviceName: "device", Offered: []string{"echo"}, DataDir: dir, Platform: "linux", AllowFS: true, EnvPath: t.TempDir(), EnvPathSet: true, NoService: true})
+			if err == nil || !strings.Contains(err.Error(), "rejoin-fs-roots-unreadable") || !strings.Contains(err.Error(), configPath) || hits.count("/v1/pair/redeem") != 0 {
+				t.Fatalf("error=%v redeem=%d", err, hits.count("/v1/pair/redeem"))
+			}
+			got, err := os.ReadFile(configPath)
+			if err != nil || string(got) != old {
+				t.Fatalf("config changed: %q, %v", got, err)
+			}
+		})
+	}
+
+}
