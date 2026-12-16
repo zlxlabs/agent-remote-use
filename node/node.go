@@ -109,7 +109,7 @@ type Node struct {
 	fetchTimeout time.Duration
 	fetchBuf     int
 	fileMu       sync.Mutex
-	fileCache    map[string]map[string]string
+	fileCache    map[string]map[string]*cachedFile
 	fileInFlight map[string]*fileFlight
 }
 
@@ -151,7 +151,7 @@ func New(cfg Config) (*Node, error) {
 		httpClient:         httpClient,
 		fetchTimeout:       proto.FileFetchTimeout,
 		fetchBuf:           32 << 10,
-		fileCache:          make(map[string]map[string]string),
+		fileCache:          make(map[string]map[string]*cachedFile),
 		fileInFlight:       make(map[string]*fileFlight),
 		adapterEventNotify: make(chan struct{}, 1),
 		readinessStates:    make(map[string]resourceReadinessState),
