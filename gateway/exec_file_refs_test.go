@@ -114,7 +114,7 @@ func TestExecFileReferencesAuthorizedBeforeDispatch(t *testing.T) {
 	ambiguous := []struct{ name, params, correct string }{
 		{"duplicate_good_first", fmt.Sprintf(`{"argv":["tool",%s],"argv":["tool",%s]}`, refGood, refForeign), ""},
 		{"duplicate_bad_first", fmt.Sprintf(`{"argv":["tool",%s],"argv":["tool",%s]}`, refForeign, refGood), ""},
-		{"case_duplicate", fmt.Sprintf(`{"argv":["tool",%s],"ARGV":["tool",%s]}`, refGood, refForeign), ""},
+		{"case_duplicate", fmt.Sprintf(`{"argv":["tool",%s],"ARGV":["tool",%s]}`, refGood, refForeign), "argv"},
 		{"uppercase_argv", fmt.Sprintf(`{"ARGV":["tool",%s]}`, refForeign), "argv"},
 		{"uppercase_stdin", fmt.Sprintf(`{"argv":["tool"],"STDIN":%s}`, refForeign), "stdin"},
 		{"uppercase_output", `{"argv":["tool"],"STDOUT_FILE":"private-value"}`, "stdout_file"},

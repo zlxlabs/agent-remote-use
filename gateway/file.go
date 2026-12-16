@@ -61,14 +61,14 @@ func (g *Gateway) checkFileRefs(id *identity, device, resource, tool string, par
 		if !ok {
 			return proto.NewError(proto.BAD_REQUEST, "invalid params object")
 		}
-		for _, previous := range keys {
-			if strings.EqualFold(key, previous) {
-				return proto.NewError(proto.BAD_REQUEST, "duplicate parameter key")
-			}
-		}
 		for _, field := range declared {
 			if key != field && strings.EqualFold(key, field) {
 				return proto.NewError(proto.BAD_REQUEST, "file field must be named "+field)
+			}
+		}
+		for _, previous := range keys {
+			if strings.EqualFold(key, previous) {
+				return proto.NewError(proto.BAD_REQUEST, "duplicate parameter key")
 			}
 		}
 		keys = append(keys, key)
