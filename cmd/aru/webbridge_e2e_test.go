@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"os"
 	"os/exec"
@@ -258,6 +259,15 @@ func TestWebBridgeDisconnectedExtensionDoesNotTakeNodeOffline(t *testing.T) {
 	if badRequest.StatusCode != http.StatusBadRequest {
 		t.Fatalf("fake WebBridge accepted legacy request shape: HTTP %d want 400", badRequest.StatusCode)
 	}
+	row, _ := adapterStartStatusRow(t, gwURL, admin, "browser:webbridge:work")
+	if row["state"] != "tool_unavailable" || !strings.Contains(fmt.Sprint(row["reason"]), "extension is not connected") {
+		t.Fatalf("offline startup resource row=%v", row)
+	}
+	runExpectFail(t, aruBin, "lease", "acquire", "--holder", "aru-test", "--device", "mac1", "--browser", "webbridge:work", "--gateway", gwURL, "--token", agent)
+	if err := os.WriteFile(state, []byte("true"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	waitWebBridgeResourceState(t, gwURL, admin, "mac1", "browser:webbridge:work", "")
 	leaseRaw := runCLI(t, aruBin, "lease", "acquire", "--holder", "aru-test", "--device", "mac1", "--browser", "webbridge:work", "--gateway", gwURL, "--token", agent)
 	var lease struct {
 		LeaseID string `json:"lease"`
@@ -268,6 +278,10 @@ func TestWebBridgeDisconnectedExtensionDoesNotTakeNodeOffline(t *testing.T) {
 	call := func(id, tool, params string) []byte {
 		return runCLI(t, aruBin, "call", "--lease", lease.LeaseID, "--resource", "browser:webbridge:work", "--tool", tool, "--params", params, "--call-id", id, "--gateway", gwURL, "--token", agent)
 	}
+	if err := os.WriteFile(state, []byte("false"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	waitWebBridgeResourceState(t, gwURL, admin, "mac1", "browser:webbridge:work", "tool_unavailable")
 	var unavailable struct{ Status, Error string }
 	if err := json.Unmarshal(call("c_disconnected", "screenshot", `{}`), &unavailable); err != nil || unavailable.Status != "FAILED" || !strings.Contains(unavailable.Error, "TOOL_UNAVAILABLE") || !strings.Contains(unavailable.Error, "extension is not connected") {
 		t.Fatalf("disconnected call status=%q error=%q decode=%v", unavailable.Status, unavailable.Error, err)
@@ -402,7 +416,7 @@ func TestWebBridgeOfflineUnsentLeaseReclaim(t *testing.T) {
 	nodeDir := t.TempDir()
 	capture := filepath.Join(t.TempDir(), "requests.jsonl")
 	state := filepath.Join(t.TempDir(), "extension")
-	if err := os.WriteFile(state, []byte("false"), 0o600); err != nil {
+	if err := os.WriteFile(state, []byte("true"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	config, err := json.Marshal(map[string]any{"profiles": []any{map[string]any{
@@ -418,6 +432,10 @@ func TestWebBridgeOfflineUnsentLeaseReclaim(t *testing.T) {
 	startAndWait(t, node, "connected boot_id=")
 	waitCLIStatus(t, gwURL, admin, "mac1", "online")
 	lease := acquireSlotLease(t, gwURL, agent, "webbridge:work")
+	if err := os.WriteFile(state, []byte("false"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	waitWebBridgeResourceState(t, gwURL, admin, "mac1", "browser:webbridge:work", "tool_unavailable")
 	raw := runCLI(t, aruBin, "call", "--lease", lease, "--resource", "browser:webbridge:work", "--tool", "screenshot", "--params", `{}`, "--call-id", "c_unsent", "--gateway", gwURL, "--token", agent)
 	var call struct{ Status, Error string }
 	if err := json.Unmarshal(raw, &call); err != nil || call.Status != "FAILED" || !strings.Contains(call.Error, "extension is not connected") {
@@ -427,12 +445,32 @@ func TestWebBridgeOfflineUnsentLeaseReclaim(t *testing.T) {
 		t.Fatalf("offline command reached daemon: %v", err)
 	}
 	runCLI(t, aruBin, "lease", "release", "--lease", lease, "--gateway", gwURL, "--token", agent)
-	// The explicit tool_unavailable state proves reclaim completed cleanly but
-	// the extension health check failed; the baseline ends quarantined instead.
-	waitWebBridgeResourceState(t, gwURL, admin, "mac1", "browser:webbridge:work", "tool_unavailable")
+	// The state was already unavailable before release; wait for this lease's
+	// reclaim to finish before reconnecting the extension.
+	waitForCondition(t, "offline lease reclaim completed", func() bool {
+		raw := runCLI(t, aruBin, "lease", "get", "--lease", lease, "--gateway", gwURL, "--token", agent)
+		var result struct {
+			ReleasedAt     int64 `json:"released_at"`
+			ReclaimPending bool  `json:"reclaim_pending"`
+		}
+		if err := json.Unmarshal(raw, &result); err != nil {
+			t.Fatal(err)
+		}
+		return result.ReleasedAt != 0 && !result.ReclaimPending
+	})
+	row, _ := adapterStartStatusRow(t, gwURL, admin, "browser:webbridge:work")
+	if row["state"] != "tool_unavailable" || !strings.Contains(fmt.Sprint(row["reason"]), "extension is not connected") {
+		t.Fatalf("resource after offline reclaim=%v", row)
+	}
+	if err := os.WriteFile(state, []byte("true"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	waitWebBridgeResourceState(t, gwURL, admin, "mac1", "browser:webbridge:work", "")
+	recovered := acquireSlotLease(t, gwURL, agent, "webbridge:work")
 	if _, err := os.Stat(capture); !os.IsNotExist(err) {
 		t.Fatalf("cleanup sent /command: %v", err)
 	}
+	runCLI(t, aruBin, "lease", "release", "--lease", recovered, "--gateway", gwURL, "--token", agent)
 
 	t.Run("node restart loses proof", func(t *testing.T) {
 		dir := t.TempDir()

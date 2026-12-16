@@ -298,7 +298,7 @@ func (n *Node) session(ctx context.Context) error {
 		BootID:              n.bootID,
 		ResourceAdapters:    resourceAdaptersOf(n.inv),
 		AdapterDigests:      resourceDigestsOf(n.inv),
-		ResourceReadiness:   n.adapterStartReadiness(),
+		ResourceReadiness:   n.collectReadiness(n.nextReadinessSeq(), StatusSnap{Status: proto.DeviceOnline}, true),
 		InflightDispatchIDs: n.unfinishedDispatchIDs(),
 	}
 	if err := writeWS(conn, hello); err != nil {

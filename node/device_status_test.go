@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/zlxlabs/agent-remote-use/adapter/webbridge"
 	"github.com/zlxlabs/agent-remote-use/lease"
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
@@ -732,4 +734,103 @@ func TestNilProbeStatusDoesNotPanic(t *testing.T) {
 	ticks <- struct{}{}
 	cancel()
 	<-done
+}
+
+// The real slot invokers share a daemon and therefore one HTTP probe per frame.
+type readinessTransport struct {
+	calls     atomic.Int64
+	connected atomic.Bool
+	block     atomic.Bool
+}
+
+func (p *readinessTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	p.calls.Add(1)
+	if p.block.Load() {
+		<-r.Context().Done()
+		return nil, r.Context().Err()
+	}
+	body := `{"running":true,"extension_connected":false}`
+	if p.connected.Load() {
+		body = `{"running":true,"extension_connected":true}`
+	}
+	return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body)), Header: make(http.Header)}, nil
+}
+
+func TestContinuousReadinessReportsEveryFrameOncePerProfile(t *testing.T) {
+	p := &readinessTransport{}
+	slots := 4
+	a, err := webbridge.New(webbridge.Config{DataDir: t.TempDir(), Profile: webbridge.Profile{Name: "work", Command: "/bin/sh", Args: []string{"-c", "exec sleep 60", "upstream", "--addr", "127.0.0.1:{port}"}, Slots: &slots}, Client: &http.Client{Transport: p}, CheckInterval: time.Hour})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	adapters := map[string]Invoker{}
+	for _, slot := range webbridge.OpenSlots(a) {
+		adapters[slot.Resource()] = slot
+	}
+	n, err := New(Config{GatewayURL: "http://127.0.0.1:1", Token: "t", Device: "mac1", Adapters: adapters})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.calls.Store(0)
+	for frame := 0; frame < 3; frame++ {
+		p.connected.Store(frame == 1)
+		items := n.statusMessage().ResourceReadiness
+		if len(items) != 4 || p.calls.Load() != int64(frame+1) {
+			t.Fatalf("frame %d: items=%+v calls=%d", frame, items, p.calls.Load())
+		}
+		for _, item := range items {
+			if item.Ready != (frame == 1) || (frame != 1 && !strings.Contains(item.Reason, "extension is not connected")) {
+				t.Fatalf("frame %d: item=%+v", frame, item)
+			}
+		}
+		n.recordReadinessFrame(items)
+	}
+}
+
+func TestHelloReportsTimedOutWebBridgeProbe(t *testing.T) {
+	p := &readinessTransport{}
+	a, err := webbridge.New(webbridge.Config{DataDir: t.TempDir(), Profile: webbridge.Profile{Name: "work", Command: "/bin/sh", Args: []string{"-c", "exec sleep 60", "upstream", "--addr", "127.0.0.1:{port}"}}, Client: &http.Client{Transport: p}, CheckInterval: time.Hour})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	p.block.Store(true)
+	accepted := make(chan *websocket.Conn, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, nil)
+		if err == nil {
+			accepted <- conn
+		}
+	}))
+	defer srv.Close()
+	n, err := New(Config{GatewayURL: srv.URL, Token: "t", Device: "mac1", Adapters: map[string]Invoker{"browser:webbridge:work": webbridge.OpenSlots(a)[0]}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	done := make(chan struct{})
+	go func() { defer close(done); _ = n.session(ctx) }()
+	defer func() { cancel(); <-done }()
+	var conn *websocket.Conn
+	select {
+	case conn = <-accepted:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	defer conn.CloseNow()
+	var hello proto.WSMessage
+	if err := readWS(ctx, conn, &hello); err != nil {
+		t.Fatal(err)
+	}
+	if hello.Type != "hello" || len(hello.ResourceReadiness) != 1 || hello.ResourceReadiness[0].Ready || !strings.Contains(hello.ResourceReadiness[0].Reason, "deadline exceeded") {
+		t.Fatalf("hello=%+v", hello)
+	}
 }
