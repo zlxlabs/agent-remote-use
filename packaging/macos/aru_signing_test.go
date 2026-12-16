@@ -529,6 +529,23 @@ func runSigningScript(t *testing.T, home, bin string, extraEnv []string, args ..
 	return stdout.String(), stderr.String(), err
 }
 
+func TestSigningScriptRejectsRemovedRequest(t *testing.T) {
+	requireZsh(t)
+	home := t.TempDir()
+	for _, args := range [][]string{nil, {"request"}} {
+		_, stderr, err := runSigningScript(t, home, t.TempDir(), nil, args...)
+		if exit, ok := err.(*exec.ExitError); !ok || exit.ExitCode() != 2 {
+			t.Errorf("args %q: exit = %v, want 2; stderr=%s", args, err, stderr)
+		}
+		if strings.Contains(stderr, "request") {
+			t.Errorf("args %q: removed request appears in stderr: %s", args, stderr)
+		}
+		if len(args) != 0 && !strings.Contains(stderr, "unknown command") {
+			t.Errorf("args %q: missing unknown command error: %s", args, stderr)
+		}
+	}
+}
+
 func prepareExistingSigningIdentity(t *testing.T, home string) {
 	t.Helper()
 	signDir := filepath.Join(home, ".aru-signing")
