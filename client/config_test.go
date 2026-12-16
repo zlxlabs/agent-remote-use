@@ -97,6 +97,12 @@ func TestResolveConnPriority(t *testing.T) {
 			t.Setenv("ARU_GATEWAY_PIN", tc.envPin)
 
 			gw, tok, pin, err := resolveConn(tc.flagGw, tc.flagTok, tc.flagPin)
+			if tc.name == "nothing configured anywhere yields empty values, no error" {
+				if err == nil || !strings.Contains(err.Error(), "client-config-missing") || !strings.Contains(err.Error(), "ARU_GATEWAY") || !strings.Contains(err.Error(), "ARU_TOKEN") || !strings.Contains(err.Error(), filepath.Join(xdg, "aru", "config.json")) {
+					t.Fatalf("missing config error = %v", err)
+				}
+				return
+			}
 			if err != nil {
 				t.Fatalf("resolveConn error: %v", err)
 			}
@@ -199,24 +205,62 @@ func TestResolveConnTokenFileTrimmed(t *testing.T) {
 }
 
 // TestResolveConnPartialConfig：config 只写部分字段时字段级合并，
-// 缺的仍走现行缺参路径（返回空值）。
+// 缺的字段带路径和环境变量名报错。
 func TestResolveConnPartialConfig(t *testing.T) {
 	cfgJSON := `{"gateway":"https://cfg-gw-only:8443"}`
 	xdg := writeConfigDir(t, &cfgJSON, 0, nil, 0)
 	t.Setenv("XDG_CONFIG_HOME", xdg)
 
-	gw, tok, pin, err := resolveConn("", "", "")
-	if err != nil {
-		t.Fatalf("partial config must not error: %v", err)
-	}
-	if gw != "https://cfg-gw-only:8443" || tok != "" || pin != "" {
-		t.Fatalf("resolveConn = (%q, %q, %q)", gw, tok, pin)
+	t.Setenv("ARU_GATEWAY", "")
+	t.Setenv("ARU_TOKEN", "")
+	_, _, _, err := resolveConn("", "", "")
+	if err == nil || !strings.Contains(err.Error(), "client-config-missing") || !strings.Contains(err.Error(), "ARU_TOKEN") || strings.Contains(err.Error(), "ARU_GATEWAY") || !strings.Contains(err.Error(), filepath.Join(xdg, "aru", "config.json")) {
+		t.Fatalf("partial config error = %v", err)
 	}
 }
 
 // TestConfigFilePathWindowsShape 记录 Windows 缺省路径决策：%APPDATA%\aru\config.json。
 // 路径选择逻辑按 GOOS 分支，本测试只锁 XDG 分支与 home 分支的形状。
 func TestConfigFilePathWindowsShape(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		xdg, app bool
+		selected string
+	}{
+		{"neither", false, false, "home"},
+		{"appdata", false, true, "app"},
+		{"xdg", true, false, "xdg"},
+		{"both", true, true, "xdg"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			home, app, xdg := filepath.Join(root, "home"), filepath.Join(root, "app"), filepath.Join(root, "xdg")
+			env := map[string]string{}
+			if tc.xdg {
+				env["XDG_CONFIG_HOME"] = xdg
+			}
+			if tc.app {
+				env["APPDATA"] = app
+			}
+			bases := map[string]string{"home": filepath.Join(home, ".config"), "app": app, "xdg": xdg}
+			for name, base := range bases {
+				dir := filepath.Join(base, "aru")
+				if err := os.MkdirAll(dir, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(dir, "config.json"), []byte(`{"gateway":"`+name+`","token_file":"agent.token"}`), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(dir, "agent.token"), []byte("token-"+name), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			gw, token, _, err := resolveConnFor("", "", "", "windows", func(key string) string { return env[key] }, func() (string, error) { return home, nil })
+			if err != nil || gw != tc.selected || token != "token-"+tc.selected {
+				t.Fatalf("resolved %q %q: %v", gw, token, err)
+			}
+		})
+	}
 	xdg := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", xdg)
 	p, err := configFilePath()

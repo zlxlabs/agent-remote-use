@@ -11,6 +11,7 @@ import (
 	"syscall"
 	"testing"
 
+	"github.com/zlxlabs/agent-remote-use/client"
 	"github.com/zlxlabs/agent-remote-use/internal/testfake"
 )
 
@@ -71,6 +72,91 @@ func mustRunCleanEnv(t *testing.T, xdg string, args ...string) []byte {
 		t.Fatalf("%s failed: %v\n%s", strings.Join(args, " "), err, out)
 	}
 	return out
+}
+
+func TestE2EStatusMissingConnectionConfig(t *testing.T) {
+	for _, tc := range []struct {
+		name, gateway string
+		wantGateway   bool
+	}{
+		{name: "both missing", wantGateway: true},
+		{name: "token missing", gateway: "https://example.invalid"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			cmd := exec.Command(aruBin, "status")
+			cmd.Env = []string{"HOME=" + home, "PATH=" + os.Getenv("PATH"), "ARU_GATEWAY=" + tc.gateway}
+			var stderr bytes.Buffer
+			cmd.Stderr = &stderr
+			err := cmd.Run()
+			if exit, ok := err.(*exec.ExitError); !ok || exit.ExitCode() != 2 {
+				t.Fatalf("exit = %v, want 2", err)
+			}
+			for _, want := range []string{"ARU_TOKEN", filepath.Join(home, ".config", "aru", "config.json")} {
+				if !strings.Contains(stderr.String(), want) {
+					t.Errorf("stderr %q missing %q", stderr.String(), want)
+				}
+			}
+			if got := strings.Contains(stderr.String(), "ARU_GATEWAY"); got != tc.wantGateway {
+				t.Errorf("stderr %q mentions ARU_GATEWAY = %v, want %v", stderr.String(), got, tc.wantGateway)
+			}
+		})
+	}
+	t.Run("windows path selection", func(t *testing.T) {
+		for _, tc := range []struct {
+			name     string
+			xdg, app bool
+			selected string
+		}{
+			{"neither", false, false, "home"},
+			{"appdata", false, true, "app"},
+			{"xdg", true, false, "xdg"},
+			{"both", true, true, "xdg"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				root := t.TempDir()
+				home, app, xdg := filepath.Join(root, "home"), filepath.Join(root, "app"), filepath.Join(root, "xdg")
+				t.Setenv("HOME", home)
+				t.Setenv("APPDATA", "")
+				t.Setenv("XDG_CONFIG_HOME", "")
+				t.Setenv("PATH", t.TempDir())
+				if tc.app {
+					t.Setenv("APPDATA", app)
+				}
+				if tc.xdg {
+					t.Setenv("XDG_CONFIG_HOME", xdg)
+				}
+				paths := map[string]string{"home": filepath.Join(home, ".config", "aru", "config.json"), "app": filepath.Join(app, "aru", "config.json"), "xdg": filepath.Join(xdg, "aru", "config.json")}
+				for name, path := range paths {
+					if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.WriteFile(path, []byte(`{"marker_`+name+`":true}`), 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				want := paths[tc.selected]
+				path, err := client.ConfigFilePathFor("windows", os.Getenv, os.UserHomeDir)
+				if err != nil || path != want {
+					t.Fatalf("client path = %q, %v; want %q", path, err, want)
+				}
+				deps := newDoctorDeps()
+				deps.goos = "windows"
+				_, err = runDoctorReport(deps, doctorOptions{})
+				if err == nil || !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), "marker_"+tc.selected) {
+					t.Fatalf("doctor error = %v", err)
+				}
+				if err := os.Remove(want); err != nil {
+					t.Fatal(err)
+				}
+				var code int
+				out := captureUpStderr(t, func() { code = runMCPInstallFor(nil, "windows") })
+				if code != 1 || !strings.Contains(out, want) || !strings.Contains(out, "#independent-client-configuration-and-tls-pin") || strings.Contains(out, "aru up") {
+					t.Fatalf("mcp install = %d, %q", code, out)
+				}
+			})
+		}
+	})
 }
 
 // TestE2EConfigFileOnlyStatusOverTLS 行为验收 1：只写 config.json +
