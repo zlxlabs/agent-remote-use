@@ -596,6 +596,12 @@ func (a *Adapter) pushFile(ctx context.Context, p fsdecl.PushParams, in *fsdecl.
 		return fsdecl.PushResult{}, proto.NewError(proto.CONFLICT, "push expected_version supplied for a missing target")
 	}
 	return stagePush(ctx, source, sourceInfo, target, true, in, func() error {
+		if err := claimCommit(); err != nil {
+			return err
+		}
+		if err := rejectPushSymlink(target); err != nil {
+			return err
+		}
 		currentNow, statErr := target.stat()
 		if statErr == nil {
 			if !currentNow.Mode().IsRegular() {
@@ -613,7 +619,7 @@ func (a *Adapter) pushFile(ctx context.Context, p fsdecl.PushParams, in *fsdecl.
 		} else if existedAtCheck {
 			return proto.NewError(proto.CONFLICT, "push target disappeared before replacement")
 		}
-		return claimCommit()
+		return nil
 	})
 }
 
@@ -700,9 +706,6 @@ func stagePush(ctx context.Context, source *os.File, sourceInfo os.FileInfo, tar
 		return fsdecl.PushResult{}, err
 	}
 	if replace {
-		if err := rejectPushSymlink(target); err != nil {
-			return fsdecl.PushResult{}, err
-		}
 		if err := target.rename(tmpName, target.ioName()); err != nil {
 			return fsdecl.PushResult{}, err
 		}

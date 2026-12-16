@@ -52,7 +52,11 @@ func bindPath(path string, roots []string) (*boundPath, error) {
 	if err != nil {
 		return nil, err
 	}
-	b := &boundPath{clean: clean, resolved: resolved, lstatPath: clean, readPath: resolved}
+	return bindCanonicalPath(clean, resolved, clean, roots)
+}
+
+func bindCanonicalPath(clean, resolved, lstatPath string, roots []string) (*boundPath, error) {
+	b := &boundPath{clean: clean, resolved: resolved, lstatPath: lstatPath, readPath: resolved}
 	if len(roots) == 0 {
 		fireOpenGate()
 		return b, nil
@@ -85,7 +89,7 @@ func bindPath(path string, roots []string) (*boundPath, error) {
 	return b, nil
 }
 
-// bindPushPath resolves only the parent; all target operations use its pinned handle.
+// bindPushPath resolves only the parent and preserves the final directory entry.
 func bindPushPath(path string, in *fsdecl.Internal) (*boundPath, error) {
 	if path == "" || !filepath.IsAbs(path) {
 		return nil, proto.NewError(proto.BAD_REQUEST, "fs path must be absolute")
@@ -95,25 +99,16 @@ func bindPushPath(path string, in *fsdecl.Internal) (*boundPath, error) {
 	if parentPath == clean {
 		name = "."
 	}
-	parent, err := bindPath(parentPath, in.Roots)
+	_, parentResolved, err := canonicalPath(parentPath)
 	if err != nil {
 		return nil, err
 	}
-	target := parent.child(name)
-	target.owns = parent.owns
-	if err := guardDataDir(target, in.DataDir); err != nil {
-		return nil, errors.Join(err, target.Close())
-	}
-	var pinned *os.Root
-	if target.root == nil {
-		pinned, err = os.OpenRoot(filepath.Dir(target.resolved))
-	} else {
-		pinned, err = target.root.OpenRoot(filepath.Dir(target.rel))
-	}
+	resolved := filepath.Join(parentResolved, name)
+	target, err := bindCanonicalPath(clean, resolved, resolved, in.Roots)
 	if err != nil {
-		return nil, errors.Join(pathError(err), target.Close())
+		return nil, err
 	}
-	if err := target.retarget(pinned, name); err != nil {
+	if err := guardDataDir(target, in.DataDir); err != nil {
 		return nil, errors.Join(err, target.Close())
 	}
 	return target, nil

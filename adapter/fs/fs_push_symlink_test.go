@@ -89,6 +89,44 @@ func TestFSPushRejectsFinalSymlink(t *testing.T) {
 			})
 		}
 	}
+	t.Run("parent-and-root-boundaries", func(t *testing.T) {
+		root := t.TempDir()
+		source := filepath.Join(t.TempDir(), "source")
+		if err := os.WriteFile(source, []byte("new"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		dir := filepath.Join(root, "real")
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		parentLink := filepath.Join(root, "parent-link")
+		if err := os.Symlink("real", parentLink); err != nil {
+			t.Fatal(err)
+		}
+		raw, err := invokeFS(t, "push", fsdecl.PushParams{Source: source, Path: filepath.Join(parentLink, "new")}, t.TempDir(), "parent-link", t.TempDir(), []string{root})
+		result := invokeResult[fsdecl.PushResult](t, raw, err)
+		if result.Path != filepath.Join(dir, "new") || string(mustRead(t, result.Path)) != "new" {
+			t.Fatalf("parent link result=%+v", result)
+		}
+		outside := t.TempDir()
+		link := filepath.Join(outside, "link")
+		if err := os.Symlink(result.Path, link); err != nil {
+			t.Fatal(err)
+		}
+		_, err = invokeFS(t, "push", fsdecl.PushParams{Source: source, Path: link, IfExists: "replace", ExpectedVersion: result.Version}, t.TempDir(), "outside-link", t.TempDir(), []string{root})
+		if !proto.Is(err, proto.BAD_REQUEST) || strings.Contains(err.Error(), "push-target-symlink") {
+			t.Fatalf("outside link error=%v", err)
+		}
+		if got, err := os.Readlink(link); err != nil || got != result.Path || string(mustRead(t, result.Path)) != "new" {
+			t.Fatalf("outside link=%q err=%v", got, err)
+		}
+		for _, path := range []string{root, string(filepath.Separator)} {
+			_, err := invokeFS(t, "push", fsdecl.PushParams{Source: source, Path: path, IfExists: "replace"}, t.TempDir(), "root-target", "", []string{path})
+			if !proto.Is(err, proto.BAD_REQUEST) || !strings.Contains(err.Error(), "push target must be a regular file") {
+				t.Errorf("root %q error=%v", path, err)
+			}
+		}
+	})
 }
 
 func fmtPushCase(rooted bool, kind string) string {
