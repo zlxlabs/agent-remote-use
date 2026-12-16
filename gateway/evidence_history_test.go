@@ -69,6 +69,7 @@ func TestEvidenceHistoryRetainsExpiredUpload(t *testing.T) {
 	rec := evidenceJSONFromTar(t, raw)
 	var files []struct {
 		ID      string `json:"file_id"`
+		Name    string `json:"name"`
 		SHA     string `json:"sha256"`
 		Size    int64  `json:"size"`
 		Missing bool   `json:"content_missing"`
@@ -80,8 +81,9 @@ func TestEvidenceHistoryRetainsExpiredUpload(t *testing.T) {
 		t.Fatalf("expired upload history=%+v", files)
 	}
 	expected := map[string]string{put.FileID: put.SHA256, unused.FileID: unused.SHA256}
+	names := map[string]string{put.FileID: "input.txt", unused.FileID: "unused.txt"}
 	for _, f := range files {
-		if f.SHA != expected[f.ID] || !f.Missing || (f.ID == put.FileID && f.Size != int64(len("historic input"))) || (f.ID == unused.FileID && f.Size != int64(len("unreferenced"))) {
+		if f.SHA != expected[f.ID] || f.Name != names[f.ID] || !f.Missing || (f.ID == put.FileID && f.Size != int64(len("historic input"))) || (f.ID == unused.FileID && f.Size != int64(len("unreferenced"))) {
 			t.Fatalf("expired upload history=%+v", files)
 		}
 		delete(expected, f.ID)

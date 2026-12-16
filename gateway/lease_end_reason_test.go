@@ -25,6 +25,10 @@ func TestMigratedReclaimPreservesEndReason(t *testing.T) {
 			dir := t.TempDir()
 			db := occupancyDB(t, dir)
 			id, _, agent := seedLegacyPendingOccupancy(t, db)
+			// Make the fixture’s device generation unambiguous after migration.
+			if _, err := db.Exec(`UPDATE devices SET created_at = (SELECT created_at - 1 FROM leases WHERE id = ?) WHERE name = ?`, id, "mac1"); err != nil {
+				t.Fatal(err)
+			}
 			if _, err := db.Exec(`UPDATE leases SET reclaim_reason = ? WHERE id = ?`, tc.reclaim, id); err != nil {
 				t.Fatal(err)
 			}
