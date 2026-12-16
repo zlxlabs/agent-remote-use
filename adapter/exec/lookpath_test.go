@@ -85,3 +85,25 @@ func TestExecCallerPath(t *testing.T) {
 		t.Errorf("child argv[0] or PATH changed: result %+v, error %v", res, err)
 	}
 }
+
+func TestExecCallerPathSymlinkParent(t *testing.T) {
+	root := t.TempDir()
+	for _, dir := range []string{"bin", "target/bin", "target/child"} {
+		if err := os.MkdirAll(filepath.Join(root, dir), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(filepath.Join(root, "target/child"), filepath.Join(root, "link")); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ dir, marker string }{{"bin", "cleaned"}, {"target/bin", "original"}} {
+		if err := os.WriteFile(filepath.Join(root, tc.dir, "probe"), []byte("#!/bin/sh\nprintf "+tc.marker), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	path := filepath.Join(root, "link") + "/../bin"
+	res, err := invokeExec(t, t.TempDir(), "symlink", execdecl.Params{Argv: []string{"probe"}, Env: map[string]string{"PATH": path}})
+	if err != nil || res.ExitCode != 0 || res.Stdout != "original" {
+		t.Fatalf("got result %+v, error %v; want original", res, err)
+	}
+}
