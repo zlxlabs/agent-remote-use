@@ -415,6 +415,13 @@ func TestCallIDUnaddressableRejected(t *testing.T) {
 		if errCode(t, raw) != proto.BAD_REQUEST {
 			t.Fatalf("id=%q: %s", id, raw)
 		}
+		var response proto.Error
+		if err := json.Unmarshal(raw, &response); err != nil {
+			t.Fatal(err)
+		}
+		if response.Message != "call-id-unaddressable: call_id must start with an ASCII letter or digit, followed by ASCII letters, digits, ., _, :, or -; maximum length 128" {
+			t.Fatalf("unexpected error message: %q", response.Message)
+		}
 		row, err := h.g.getCall(identity.tokenID, id)
 		if err != nil || row != nil {
 			t.Fatalf("id=%q row=%+v err=%v", id, row, err)

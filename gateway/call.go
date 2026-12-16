@@ -159,7 +159,7 @@ func (g *Gateway) dispatchCall(ctx context.Context, id *identity, waitResult boo
 	// call-id-unaddressable: 旧编号先按原规则重放，新编号必须能作为 URL 单段寻址。
 	if !addressableCallID.MatchString(callID) {
 		g.mu.Unlock()
-		return nil, proto.NewError(proto.BAD_REQUEST, "invalid call_id")
+		return nil, proto.NewError(proto.BAD_REQUEST, "call-id-unaddressable: call_id must start with an ASCII letter or digit, followed by ASCII letters, digits, ., _, :, or -; maximum length 128")
 	}
 
 	// 锁内复核租约仍存在且授权仍成立（release/到期与并发调用的窗口）：
