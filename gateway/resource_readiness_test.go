@@ -819,4 +819,35 @@ func TestReadinessRecoveryPumpsWaitingQueue(t *testing.T) {
 	default:
 		t.Fatal("recovery did not grant waiting request")
 	}
+	// A reconnect may restore readiness in hello before any periodic frame.
+	// The hello path must itself pump the queue, even though its persistence
+	// wrapper does not return the restoration flag.
+	h2 := startGateway(t)
+	token2 := h2.addDevice(t, "mac1")
+	if err := h2.g.persistToolUnavailable(h2.g.db, "mac1", "echo", "offline", true); err != nil {
+		t.Fatal(err)
+	}
+	waiter, err := h2.g.lookupToken(h2.createAgent(t, "mac1:echo"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	queued := &queueEntry{leaseID: mustLeaseID(t), device: "mac1", tokenID: waiter.tokenID, wants: []string{"echo"}, ttl: time.Minute, ch: make(chan queueResult, 1)}
+	h2.g.mu.Lock()
+	h2.g.enqueueLocked(queued)
+	h2.g.mu.Unlock()
+	peer2, _ := dialReadinessBoot(t, h2, token2, proto.WSMessage{
+		Type: "hello", ProtocolVersion: proto.ProtocolVersion, Device: "mac1", BootID: "boot_recovery", InflightDispatchIDs: []string{},
+		ResourceAdapters:  map[string]string{"echo": "echo"},
+		ResourceReadiness: []proto.ResourceReadiness{{Resource: "echo", Ready: true, Seq: 1}},
+	})
+	defer peer2.conn.Close(websocket.StatusNormalClosure, "")
+	select {
+	case result := <-queued.ch:
+		if result.err != nil || result.l == nil {
+			t.Fatalf("hello recovery queue result=%+v", result)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("hello recovery did not grant waiting request")
+	}
+
 }

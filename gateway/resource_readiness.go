@@ -172,7 +172,8 @@ func (g *Gateway) applyResourceReadiness(device, bootID string, items []proto.Re
 }
 
 // persistResourceReadiness 给状态帧和 hello 事务共用。序号仅在写入成功后接受；
-// hello 传入私有序号表，事务失败时不会对已登记会话产生影响。
+// hello 传入私有序号表，事务失败时不会对已登记会话产生影响；
+// hello 在握手成功后自行推进队列（ws.go），无需在此返回恢复标记。
 func (g *Gateway) persistResourceReadiness(db readinessStore, device string, items []proto.ResourceReadiness, seq map[string]int64) error {
 	_, err := g.persistResourceReadinessChanged(db, device, items, seq)
 	return err
