@@ -61,7 +61,7 @@ func runPair(args []string) int {
 			return 1
 		}
 	}
-	configPath, err := controlConfigPath()
+	configPath, err := client.ConfigFilePath()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err.Error())
 		return 1

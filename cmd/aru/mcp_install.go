@@ -13,10 +13,17 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"runtime"
 	"strings"
+
+	"github.com/zlxlabs/agent-remote-use/client"
 )
 
 func runMCPInstall(args []string) int {
+	return runMCPInstallFor(args, runtime.GOOS)
+}
+
+func runMCPInstallFor(args []string, goos string) int {
 	fs := flag.NewFlagSet("mcp install", flag.ContinueOnError)
 	scope := fs.String("scope", "user", "Claude Code configuration scope (user, project, or local)")
 	dryRun := fs.Bool("dry-run", false, "print the command that would run, then exit without registering")
@@ -38,14 +45,18 @@ func runMCPInstall(args []string) int {
 		fmt.Fprintln(os.Stderr, err.Error())
 		return 1
 	}
-	configPath, err := controlConfigPath()
+	configPath, err := client.ConfigFilePathFor(goos, os.Getenv, os.UserHomeDir)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err.Error())
 		return 1
 	}
 	if _, err := os.Stat(configPath); err != nil {
 		if os.IsNotExist(err) {
-			fmt.Fprintf(os.Stderr, "no aru config at %s; run `aru up` first\n", configPath)
+			if goos == "windows" {
+				fmt.Fprintf(os.Stderr, "no aru config at %s; see https://github.com/zlxlabs/agent-remote-use/blob/main/docs/deploy.md#independent-client-configuration-and-tls-pin\n", configPath)
+			} else {
+				fmt.Fprintf(os.Stderr, "no aru config at %s; run `aru up` first or see https://github.com/zlxlabs/agent-remote-use/blob/main/docs/deploy.md#independent-client-configuration-and-tls-pin\n", configPath)
+			}
 			return 1
 		}
 		fmt.Fprintln(os.Stderr, err.Error())
