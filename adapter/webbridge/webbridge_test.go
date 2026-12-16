@@ -500,6 +500,13 @@ func TestDaemonLossReportsLeaseAndRequiresAdminClear(t *testing.T) {
 		t.Fatal(err)
 	}
 	adapter.LeaseGranted("L-lost")
+	paramsBeforeLoss, err := BindSession([]byte(`{}`), "L-lost", "work")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := adapter.Invoke("screenshot", paramsBeforeLoss); err != nil {
+		t.Fatal(err)
+	}
 	adapter.mu.Lock()
 	process := adapter.cmd.Process
 	adapter.mu.Unlock()

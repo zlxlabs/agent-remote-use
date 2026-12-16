@@ -100,7 +100,7 @@ func (a *Adapter) cleanupOwnedSession(ctx context.Context, leaseID, slotName str
 	a.mu.Lock()
 	lost := a.lost[session]
 	sent, known := a.sent[session]
-	if known && !sent && !lost {
+	if known && !sent {
 		delete(a.sent, session)
 		delete(a.sessions, session)
 		delete(a.tracks, session)

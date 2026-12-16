@@ -112,6 +112,9 @@ func TestUntouchedCleanupRemovesSessionBeforeDaemonExit(t *testing.T) {
 			t.Fatalf("returned lease reported lost: %v", events)
 		}
 	}
+	if err := slot.CleanupSession("active", slot.Resource()); err != nil {
+		t.Fatalf("untouched lease after daemon exit: %v", err)
+	}
 }
 
 func TestDisconnectedClearRequiresExplicitAdministrator(t *testing.T) {
