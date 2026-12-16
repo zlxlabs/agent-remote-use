@@ -140,35 +140,15 @@ func Join(opts JoinOptions) (*JoinResult, error) {
 	}
 	existingPath := ""
 	existingTokenFile := ""
-	var existingRoots []string
-	raw, readErr := os.ReadFile(configPath)
-	if readErr != nil && !os.IsNotExist(readErr) {
-		if opts.AllowFS {
-			return nil, fmt.Errorf("rejoin-fs-roots-unreadable: %s: %w", configPath, readErr)
-		}
-		if !opts.EnvPathSet || opts.Platform == "windows" {
-			return nil, readErr
-		}
+	recoverPath := opts.EnvPathSet && opts.Platform != "windows"
+	existing, err := readJoinConfig(configPath, opts.AllowFS, recoverPath, false)
+	if err != nil {
+		return nil, err
 	}
-	if readErr == nil {
-		var existing *NodeConfigFile
-		parseErr := json.Unmarshal(raw, &existing)
-		if parseErr == nil && existing == nil {
-			parseErr = fmt.Errorf("expected a JSON object")
-		}
-		if parseErr != nil {
-			if opts.AllowFS {
-				return nil, fmt.Errorf("rejoin-fs-roots-unreadable: %s: %w", configPath, parseErr)
-			}
-			if !opts.EnvPathSet || opts.Platform == "windows" {
-				return nil, fmt.Errorf("existing node config is not valid json: %w", parseErr)
-			}
-		} else {
-			existingTokenFile = existing.TokenFile
-			existingRoots = existing.FSRoots
-			if !opts.EnvPathSet {
-				existingPath = existing.Path
-			}
+	if existing != nil {
+		existingTokenFile = existing.TokenFile
+		if !opts.EnvPathSet {
+			existingPath = existing.Path
 		}
 	}
 	envPath, envPathSource, err := resolveNodeEnvPath(opts.Platform, opts.EnvPath, opts.EnvPathSet, existingPath, os.Getenv("PATH"))
@@ -229,7 +209,7 @@ func Join(opts JoinOptions) (*JoinResult, error) {
 	}
 	cfg := NodeConfigFile{
 		Gateway: addr, GatewayPin: opts.Pin, Device: device, Resources: opts.Offered,
-		DesktopBin: opts.DesktopBin, AllowExec: opts.AllowExec, AllowFS: opts.AllowFS, FSRoots: existingRoots, Path: envPath,
+		DesktopBin: opts.DesktopBin, AllowExec: opts.AllowExec, AllowFS: opts.AllowFS, Path: envPath,
 	}
 	var result *JoinResult
 	if opts.Platform == "windows" {
@@ -237,7 +217,7 @@ func Join(opts JoinOptions) (*JoinResult, error) {
 		// 字节 0 → 显式 /Run）全在 joinWindowsCommit 内完成。通用尾部「先写
 		// config 再 install」正是 #303 的根因窗口（旧动作读新令牌），Windows
 		// 不得再走那条路径。
-		result, err = joinWindowsCommit(opts, configPath, existingTokenFile, cfg, token)
+		result, err = joinWindowsCommit(opts, configPath, existingTokenFile, cfg, token, existing != nil)
 		if err != nil {
 			return result, err
 		}
@@ -245,6 +225,13 @@ func Join(opts JoinOptions) (*JoinResult, error) {
 			joinPrintf(opts.Out, "aru node run --config %s\n", configPath)
 		}
 		return result, nil
+	}
+	current, err := readJoinConfig(configPath, opts.AllowFS, recoverPath, opts.AllowFS && existing != nil)
+	if err != nil {
+		return nil, joinPairingConsumed(err)
+	}
+	if current != nil {
+		cfg.FSRoots = current.FSRoots
 	}
 	if err := WriteNodeConfig(opts.DataDir, cfg, token); err != nil {
 		return nil, err
@@ -383,7 +370,7 @@ func joinWindowsGuard(opts JoinOptions, configPath, tokenFile string, pairingCon
 // 旧顺序（先写凭据再装定义）会让旧动作读到新 token（#303）；新顺序让定义先
 // 指向新动作、二次 /End 杀掉覆盖前拉起的旧实例、凭据最后落地，release 之后
 // 才启动。--no-service 不创建/结束/运行任务，只做锁内凭据换代。
-func joinWindowsCommit(opts JoinOptions, configPath, existingTokenFile string, cfg NodeConfigFile, token string) (*JoinResult, error) {
+func joinWindowsCommit(opts JoinOptions, configPath, existingTokenFile string, cfg NodeConfigFile, token string, hadConfig bool) (*JoinResult, error) {
 	if err := joinWindowsGuard(opts, configPath, existingTokenFile, true); err != nil {
 		return nil, err
 	}
@@ -408,6 +395,13 @@ func joinWindowsCommit(opts JoinOptions, configPath, existingTokenFile string, c
 	// 持字节 0 后再查两处封存：J1/J3 到取锁之间可能有 leave 落下封存。
 	if err := checkJoinLeavingSeals(opts.DataDir, existingTokenFile); err != nil {
 		return nil, finishConsumed(err)
+	}
+	current, err := readJoinConfig(configPath, opts.AllowFS, false, opts.AllowFS && hadConfig)
+	if err != nil {
+		return nil, finishConsumed(err)
+	}
+	if current != nil {
+		cfg.FSRoots = current.FSRoots
 	}
 	if existingTokenFile != "" {
 		if err := os.Remove(existingTokenFile); err != nil && !os.IsNotExist(err) {

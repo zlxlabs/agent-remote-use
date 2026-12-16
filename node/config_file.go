@@ -111,6 +111,38 @@ func ReadNodeConfig(path string) (*NodeConfigFile, error) {
 	return &cfg, nil
 }
 
+// readJoinConfig reads the existing generation at preflight and at publication.
+// A previously present config and a dangling symlink are not fresh installs.
+func readJoinConfig(path string, allowFS, recoverPath, required bool) (*NodeConfigFile, error) {
+	raw, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		_, statErr := os.Lstat(path)
+		if os.IsNotExist(statErr) && !required {
+			return nil, nil
+		}
+		if statErr != nil && !os.IsNotExist(statErr) {
+			err = statErr
+		}
+	}
+	if err == nil {
+		var cfg *NodeConfigFile
+		err = json.Unmarshal(raw, &cfg)
+		if err == nil && cfg == nil {
+			err = fmt.Errorf("expected a JSON object")
+		}
+		if err == nil {
+			return cfg, nil
+		}
+	}
+	if allowFS {
+		return nil, fmt.Errorf("rejoin-fs-roots-unreadable: %s: %w", path, err)
+	}
+	if recoverPath {
+		return nil, nil
+	}
+	return nil, fmt.Errorf("existing node config %s: %w", path, err)
+}
+
 // ApplyNodeConfigPath applies the persisted subprocess PATH from node.json. Join
 // and node run share this function so adapter preflight sees the same environment
 // as the installed node process.

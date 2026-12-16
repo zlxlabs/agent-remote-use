@@ -898,3 +898,122 @@ func TestRejoinUnreadableFSRootsFailsBeforeRedeem(t *testing.T) {
 	}
 
 }
+
+// TestRejoinReadsRootsAfterApproval checks the configuration at publication time.
+func TestRejoinReadsRootsAfterApproval(t *testing.T) {
+	for _, platform := range []string{"linux", "windows"} {
+		for _, scenario := range []string{"narrow", "from-empty", "deleted", "corrupt"} {
+			t.Run(platform+"/"+scenario, func(t *testing.T) {
+				dir, rootA, rootB := t.TempDir(), t.TempDir(), t.TempDir()
+				path := filepath.Join(dir, NodeConfigFilename)
+				roots := []string{rootA, rootB}
+				if scenario == "from-empty" {
+					roots = nil
+				}
+				old := NodeConfigFile{Gateway: "https://old.invalid", GatewayPin: "old", Device: "old", AllowFS: true, FSRoots: roots}
+				if err := WriteNodeConfig(dir, old, "old-token"); err != nil {
+					t.Fatal(err)
+				}
+				old.FSRoots = []string{rootA}
+				changed, err := json.Marshal(old)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if scenario == "corrupt" {
+					changed = []byte(`{"fs_roots":`)
+				}
+				hits := newHitCounter()
+				mux := http.NewServeMux()
+				mux.HandleFunc("/v1/pair/redeem", func(w http.ResponseWriter, r *http.Request) {
+					hits.record(r)
+					_, _ = w.Write([]byte(`{"state":"pending"}`))
+				})
+				mux.HandleFunc("/v1/pair/collect", func(w http.ResponseWriter, r *http.Request) {
+					hits.record(r)
+					var err error
+					if scenario == "deleted" {
+						err = os.Remove(path)
+					} else {
+						err = os.WriteFile(path, changed, 0600)
+					}
+					if err != nil {
+						t.Errorf("change old config: %v", err)
+					}
+					_, _ = w.Write([]byte(`{"state":"approved","device":"dev-svc","node_token":"tok-svc"}`))
+				})
+				url, pin := newSelfSignedServer(t, mux)
+				published := false
+				opts := JoinOptions{Addrs: []string{url}, Pin: pin, PairingID: "p-changed", Secret: "secret", DeviceName: "device", Offered: []string{"echo"}, DataDir: dir, Platform: platform, AllowFS: true, EnvPath: t.TempDir(), EnvPathSet: true, PollInterval: time.Millisecond, PollDeadline: time.Second}
+				if platform == "windows" {
+					taskName := mustWindowsJoinTaskName(t, path)
+					opts.Runner = &windowsXMLRunner{tasks: map[string][]byte{taskName: windowsJoinOwnedTask(path)}}
+					lock := &joinLockFake{}
+					opts.LockAcquire = lock.acquire
+					opts.PublishWindowsTask = func(ServiceInstallOptions, *WindowsTaskOwnership) (*ServiceInstallResult, bool, error) {
+						published = true
+						return &ServiceInstallResult{DefinitionPath: filepath.Join(dir, "task.xml"), Status: ServiceInstalled}, true, nil
+					}
+				} else {
+					opts.InstallService = func(ServiceInstallOptions) (*ServiceInstallResult, error) {
+						published = true
+						return &ServiceInstallResult{Status: ServiceInstalled}, nil
+					}
+				}
+				_, joinErr := Join(opts)
+				if hits.count("/v1/pair/collect") != 1 {
+					t.Fatal("approval callback did not run")
+				}
+				if scenario == "deleted" || scenario == "corrupt" {
+					if joinErr == nil || !strings.Contains(joinErr.Error(), "rejoin-fs-roots-unreadable") || !strings.Contains(joinErr.Error(), path) || published {
+						t.Fatalf("error=%v published=%v", joinErr, published)
+					}
+					got, err := os.ReadFile(path)
+					if scenario == "deleted" && !os.IsNotExist(err) {
+						t.Fatalf("deleted config recreated: %s %v", got, err)
+					}
+					if scenario == "corrupt" && (err != nil || string(got) != string(changed)) {
+						t.Fatalf("corrupt config changed: %s %v", got, err)
+					}
+					token, err := os.ReadFile(filepath.Join(dir, NodeTokenFilename))
+					if err != nil || string(token) != "old-token" {
+						t.Fatalf("token changed: %q %v", token, err)
+					}
+					return
+				}
+				if joinErr != nil {
+					t.Fatal(joinErr)
+				}
+				raw, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var cfg NodeConfigFile
+				if err := json.Unmarshal(raw, &cfg); err != nil {
+					t.Fatal(err)
+				}
+				if len(cfg.FSRoots) != 1 || cfg.FSRoots[0] != rootA {
+					t.Fatalf("published roots=%v; bytes=%s", cfg.FSRoots, raw)
+				}
+			})
+		}
+	}
+}
+
+// TestRejoinDanglingConfigSymlinkRejectsBeforeRedeem distinguishes a missing target from a fresh install.
+func TestRejoinDanglingConfigSymlinkRejectsBeforeRedeem(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, NodeConfigFilename)
+	if err := os.Symlink(filepath.Join(dir, "missing.json"), path); err != nil {
+		t.Fatal(err)
+	}
+	hits := newHitCounter()
+	url, pin := newApprovedJoinServer(t, hits)
+	_, err := Join(JoinOptions{Addrs: []string{url}, Pin: pin, PairingID: "p-link", Secret: "secret", DeviceName: "device", Offered: []string{"echo"}, DataDir: dir, Platform: "linux", AllowFS: true, EnvPath: t.TempDir(), EnvPathSet: true, NoService: true})
+	if err == nil || !strings.Contains(err.Error(), "rejoin-fs-roots-unreadable") || !strings.Contains(err.Error(), path) || hits.count("/v1/pair/redeem") != 0 {
+		t.Fatalf("error=%v redeem=%d", err, hits.count("/v1/pair/redeem"))
+	}
+	info, err := os.Lstat(path)
+	if err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("symlink changed: %v %v", info, err)
+	}
+}
