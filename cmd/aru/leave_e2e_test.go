@@ -67,6 +67,21 @@ func TestE2EJoinLeaveRejectsLeaseAndRejoinDoesNotRestoreOldGrant(t *testing.T) {
 		}
 	}
 	runCLI(t, aruBin, "lease", "release", "--lease", held.Lease, "--gateway", gwURL, "--token", agentToken, "--gateway-pin", pin)
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
+	deadline := time.NewTimer(15 * time.Second)
+	defer deadline.Stop()
+	for {
+		state := doctorE2ELeaseSnapshotGet(t, gwURL, pin, agentToken, held.Lease)
+		if state.ReleasedAt != nil && !state.ReclaimPending {
+			break
+		}
+		select {
+		case <-ticker.C:
+		case <-deadline.C:
+			t.Fatalf("reclaim did not complete: %+v", state)
+		}
+	}
 	leaveRaw := runCLI(t, aruBin, "leave", "--config", configPath)
 	waited := make(chan error, 1)
 	go func() { waited <- nodeOut.wait() }()

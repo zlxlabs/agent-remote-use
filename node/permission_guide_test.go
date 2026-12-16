@@ -2,6 +2,7 @@ package node
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -212,7 +213,7 @@ func TestRunPermissionGuideSequenceAndStateFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(final) != `{"items":{"accessibility":"granted","automation":"unknown","screen_recording":"granted"},"checked_at":"2026-11-16T12:00:02Z","requested":false,"guided":false,"grant_target":"/opt/aru/bin/aru","ready":true}` {
+	if string(final) != `{"items":{"accessibility":"granted","automation":"unknown","screen_recording":"granted"},"started_at":"0001-01-01T00:00:00Z","checked_at":"2026-11-16T12:00:02Z","requested":false,"guided":false,"grant_target":"/opt/aru/bin/aru","ready":true}` {
 		t.Fatalf("final file = %s", final)
 	}
 	fi, err := os.Stat(path)
@@ -573,13 +574,86 @@ func newWaitTestClock() *waitTestClock {
 	return &waitTestClock{now: time.Date(2026, 11, 16, 12, 0, 0, 0, time.UTC)}
 }
 
+func TestWaitDesktopPermissionsIgnoresPreviousProcess(t *testing.T) {
+	for _, tc := range []struct{ name, stale string }{
+		{"ready", `{"started_at":"2026-11-16T11:59:00Z","ready":true}`},
+		{"error", `{"started_at":"2026-11-16T11:59:00Z","error":"old error"}`},
+		{"missing", `{"ready":true}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, permissionStateFilename)
+			var stale map[string]any
+			if err := json.Unmarshal([]byte(tc.stale), &stale); err != nil {
+				t.Fatal(err)
+			}
+			stale["requested_for"] = []map[string]string{{"grant_target": "/aru", "fingerprint": "same"}}
+			raw, err := json.Marshal(stale)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, raw, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			clock := newWaitTestClock()
+			var out strings.Builder
+			polls := 0
+			waitDesktopPermissions(permissionWaitDeps{
+				out: &out, dataDir: dir, goos: "darwin", desktop: true,
+				wait: testDurationPtr(time.Minute), interval: time.Second, now: clock.nowFn, startedAt: clock.now,
+				sleep: func(d time.Duration) {
+					polls++
+					if strings.Contains(out.String(), "桌面授权进度") || strings.Contains(out.String(), "old error") {
+						t.Fatalf("stale output: %s", out.String())
+					}
+					deps := permissionGuideDeps{startedAt: clock.now, now: clock.nowFn, run: func([]string) ([]byte, int, error) {
+						if tc.name == "error" {
+							return nil, 7, nil
+						}
+						return permissionRecording(t, "permissions_granted.out"), 0, nil
+					}}
+					for i := 0; i < 2; i++ {
+						_, err := refreshPermissionState(deps, path, "/aru")
+						if err != nil && !(tc.name == "error" && errors.Is(err, errPermissionObservation)) {
+							t.Fatal(err)
+						}
+						b, err := os.ReadFile(path)
+						if err != nil {
+							t.Fatal(err)
+						}
+						var written struct {
+							StartedAt    time.Time               `json:"started_at"`
+							RequestedFor []permissionRequestMark `json:"requested_for"`
+						}
+						if err := json.Unmarshal(b, &written); err != nil {
+							t.Fatal(err)
+						}
+						if !written.StartedAt.Equal(deps.startedAt) || len(written.RequestedFor) != 1 || written.RequestedFor[0].Fingerprint != "same" {
+							t.Fatalf("written=%s", b)
+						}
+						clock.sleepFn(time.Second)
+					}
+					clock.sleepFn(d)
+				},
+			})
+			want := "桌面授权已全部就绪"
+			if tc.name == "error" {
+				want = "桌面授权检测失败"
+			}
+			if polls != 1 || !strings.Contains(out.String(), want) {
+				t.Fatalf("polls=%d output=%s", polls, out.String())
+			}
+		})
+	}
+}
+
 // TestWaitDesktopPermissionsReadyFromStateFile 行为验收 4（全部已授权）：
 // 真实读盘，首读即 ready → 打印等待头、逐项进度与就绪行后立即返回，不进
 // 入轮询。改坏渲染或 ready 判定，本测试变红。
 func TestWaitDesktopPermissionsReadyFromStateFile(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, permissionStateFilename)
-	raw := []byte(`{"items":{"accessibility":"granted","automation":"unknown","screen_recording":"granted"},"checked_at":"2026-11-16T12:00:00Z","requested":true,"guided":true,"grant_target":"/opt/aru/bin/aru","ready":true}`)
+	raw := []byte(`{"items":{"accessibility":"granted","automation":"unknown","screen_recording":"granted"},"started_at":"2026-11-16T12:00:00Z","checked_at":"2026-11-16T12:00:00Z","requested":true,"guided":true,"grant_target":"/opt/aru/bin/aru","ready":true}`)
 	if err := os.WriteFile(path, raw, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -606,8 +680,8 @@ func TestWaitDesktopPermissionsReadyFromStateFile(t *testing.T) {
 // granted 时重印进度块并就绪即返；状态不变不重印；待授权且有 grant_target
 // 时进度块带授权对象提示行（#237），就绪后无。改坏任一态，本测试变红。
 func TestWaitDesktopPermissionsShowsProgressThenReady(t *testing.T) {
-	deniedRaw := []byte(`{"items":{"accessibility":"denied","automation":"unknown","screen_recording":"denied"},"checked_at":"2026-11-16T12:00:00Z","requested":true,"guided":true,"grant_target":"/opt/aru/bin/aru","ready":false}`)
-	grantedRaw := []byte(`{"items":{"accessibility":"granted","automation":"unknown","screen_recording":"granted"},"checked_at":"2026-11-16T12:00:01Z","requested":true,"guided":true,"grant_target":"/opt/aru/bin/aru","ready":true}`)
+	deniedRaw := []byte(`{"items":{"accessibility":"denied","automation":"unknown","screen_recording":"denied"},"started_at":"2026-11-16T12:00:00Z","checked_at":"2026-11-16T12:00:00Z","requested":true,"guided":true,"grant_target":"/opt/aru/bin/aru","ready":false}`)
+	grantedRaw := []byte(`{"items":{"accessibility":"granted","automation":"unknown","screen_recording":"granted"},"started_at":"2026-11-16T12:00:00Z","checked_at":"2026-11-16T12:00:01Z","requested":true,"guided":true,"grant_target":"/opt/aru/bin/aru","ready":true}`)
 	reads := 0
 	read := func(string) ([]byte, error) {
 		reads++
@@ -651,7 +725,7 @@ func TestWaitDesktopPermissionsShowsProgressThenReady(t *testing.T) {
 // 报错；截止后提示 aru node doctor 并正常返回。nil wait 取默认 10 分钟。
 // 改坏截止提示或把等待当失败，本测试变红。
 func TestWaitDesktopPermissionsDeadlineHintsDoctor(t *testing.T) {
-	deniedRaw := []byte(`{"items":{"accessibility":"denied","automation":"unknown","screen_recording":"denied"},"checked_at":"2026-11-16T12:00:00Z","requested":true,"guided":true,"ready":false}`)
+	deniedRaw := []byte(`{"items":{"accessibility":"denied","automation":"unknown","screen_recording":"denied"},"started_at":"2026-11-16T12:00:00Z","checked_at":"2026-11-16T12:00:00Z","requested":true,"guided":true,"ready":false}`)
 	reads := 0
 	read := func(string) ([]byte, error) {
 		reads++

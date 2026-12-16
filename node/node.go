@@ -59,10 +59,11 @@ type Config struct {
 }
 
 type Node struct {
-	cfg     Config
-	bootID  string
-	pipe    *pipeline
-	version string
+	cfg       Config
+	bootID    string
+	pipe      *pipeline
+	version   string
+	startedAt time.Time
 
 	mu     sync.Mutex
 	leases map[string]*leaseEntry
@@ -149,6 +150,7 @@ func New(cfg Config) (*Node, error) {
 	}
 	n := &Node{
 		cfg:                cfg,
+		startedAt:          time.Now(),
 		bootID:             boot,
 		pipe:               defaultPipeline(),
 		version:            cfg.ProtocolVersion,
@@ -589,10 +591,8 @@ func (n *Node) reportResourceLost(msg proto.WSMessage) {
 }
 
 func (n *Node) resetLeases() {
-	n.opsMu.Lock()
-	n.lastLeaseSeq = 0
-	n.opsMu.Unlock()
 	n.mu.Lock()
+	n.lastLeaseSeq = 0
 	n.leases = make(map[string]*leaseEntry)
 	n.mu.Unlock()
 }
