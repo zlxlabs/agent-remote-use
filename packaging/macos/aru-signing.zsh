@@ -12,20 +12,10 @@ BIN_DIR="${SIGN_DIR}/bin"
 CN="aru local code signing"
 ARU_ID="com.zlxlabs.aru"
 DESKTOP_ID="com.zlxlabs.aru.agent-desktop"
-GRANT_LABEL="com.zlxlabs.aru-node-grant"
 
 usage() {
-	print -u2 "usage: $0 setup | install <aru> <agent-desktop> | request [node-plist]"
+	print -u2 "usage: $0 setup | install <aru> <agent-desktop>"
 	exit 2
-}
-
-xml_escape() {
-	local s=$1
-	s=${s//&/&amp;}
-	s=${s//</&lt;}
-	s=${s//>/&gt;}
-	s=${s//\"/&quot;}
-	print -r -- "$s"
 }
 
 resolve_real() {
@@ -256,97 +246,12 @@ cmd_install() {
 	mv "${BIN_DIR}/agent-desktop.new" "${BIN_DIR}/agent-desktop"
 }
 
-cmd_request() {
-	local node_plist="${1:-$HOME/Library/LaunchAgents/com.zlxlabs.aru-node.plist}"
-	if [[ -z ${ARU_BIN:-} || -z ${ARU_DATA_DIR:-} ]]; then
-		if [[ -f $node_plist ]]; then
-			ARU_BIN=$(/usr/libexec/PlistBuddy -c 'Print :EnvironmentVariables:ARU_BIN' "$node_plist")
-			ARU_DATA_DIR=$(/usr/libexec/PlistBuddy -c 'Print :EnvironmentVariables:ARU_DATA_DIR' "$node_plist")
-		fi
-	fi
-	: "${ARU_BIN:?ARU_BIN is the signed aru-node}"
-	: "${ARU_DATA_DIR:?ARU_DATA_DIR is the node data directory}"
-	print "Grant via one-shot LaunchAgent so TCC responsible is aru-node, not the terminal."
-	print "First run prompts Accessibility; second run prompts Screen Recording."
-	print "Authorize in System Settings, then run request again."
-	local gui plist out err
-	gui="gui/$(id -u)"
-	plist="${SIGN_DIR}/grant.plist"
-	out="${SIGN_DIR}/grant.out"
-	err="${SIGN_DIR}/grant.err"
-	mkdir -p -m 0700 "$SIGN_DIR"
-	: > "$out"
-	: > "$err"
-	cat > "$plist" <<EOF
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-	<key>Label</key>
-	<string>${GRANT_LABEL}</string>
-	<key>ProgramArguments</key>
-	<array>
-		<string>/bin/zsh</string>
-		<string>-c</string>
-		<string>exec "\$ARU_BIN" node request-permissions --data-dir "\$ARU_DATA_DIR"</string>
-	</array>
-	<key>EnvironmentVariables</key>
-	<dict>
-		<key>ARU_BIN</key>
-		<string>$(xml_escape "$ARU_BIN")</string>
-		<key>ARU_DATA_DIR</key>
-		<string>$(xml_escape "$ARU_DATA_DIR")</string>
-	</dict>
-	<key>RunAtLoad</key>
-	<true/>
-	<key>KeepAlive</key>
-	<false/>
-	<key>StandardOutPath</key>
-	<string>$(xml_escape "$out")</string>
-	<key>StandardErrorPath</key>
-	<string>$(xml_escape "$err")</string>
-</dict>
-</plist>
-EOF
-	launchctl bootout "${gui}/${GRANT_LABEL}" 2>/dev/null || true
-	launchctl bootstrap "$gui" "$plist"
-	local i=0 last_line="" exit_code=""
-	while (( i < 120 )); do
-		last_line=$(launchctl print "${gui}/${GRANT_LABEL}" 2>/dev/null | sed -n 's/^[[:space:]]*last exit code = //p' | tail -n 1 || true)
-		if [[ -n $last_line && $last_line != '(never exited)' ]]; then
-			exit_code=${last_line%%[^0-9]*}
-			break
-		fi
-		sleep 0.25
-		i=$((i + 1))
-	done
-	if [[ -z $exit_code ]]; then
-		print -u2 "error: grant LaunchAgent did not finish within 30s"
-		launchctl bootout "${gui}/${GRANT_LABEL}" 2>/dev/null || true
-		rm -f "$plist"
-		if [[ -s $err ]]; then
-			cat "$err" >&2
-		fi
-		exit 1
-	fi
-	launchctl bootout "${gui}/${GRANT_LABEL}" 2>/dev/null || true
-	rm -f "$plist"
-	if [[ -s $out ]]; then
-		cat "$out"
-	fi
-	if [[ $exit_code != 0 && -s $err ]]; then
-		cat "$err" >&2
-	fi
-	return "$exit_code"
-}
-
 if [[ ${ZSH_EVAL_CONTEXT} == toplevel ]]; then
 	trap cleanup_keychain_work EXIT
 	(( $# >= 1 )) || usage
 	case $1 in
 		setup) shift; cmd_setup "$@" ;;
 		install) shift; cmd_install "$@" ;;
-		request) shift; cmd_request "$@" ;;
 		*) usage ;;
 	esac
 fi

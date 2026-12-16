@@ -431,6 +431,24 @@ func TestSetupRefusesExistingCertMissingExtensions(t *testing.T) {
 
 const signingTestIdentity = "0123456789ABCDEF0123456789ABCDEF01234567"
 
+func TestRequestIsRejectedWithoutLaunchctl(t *testing.T) {
+	requireZsh(t)
+	home := t.TempDir()
+	bin := t.TempDir()
+	marker := filepath.Join(home, "launchctl-called")
+	writeExecutable(t, filepath.Join(bin, "launchctl"), "#!/bin/sh\ntouch \"$HOME/launchctl-called\"\nexit 1\n")
+	_, stderr, err := runSigningScript(t, home, bin, []string{"ARU_BIN=/tmp/aru", "ARU_DATA_DIR=/tmp/data"}, "request")
+	if exitErr, ok := err.(*exec.ExitError); !ok || exitErr.ExitCode() != 2 {
+		t.Fatalf("request error = %v, stderr = %q, want exit 2", err, stderr)
+	}
+	if !strings.Contains(stderr, "usage:") || strings.Contains(stderr, "request") {
+		t.Fatalf("request stderr = %q, want usage without request", stderr)
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatalf("launchctl marker stat = %v, want absent", err)
+	}
+}
+
 func requireZsh(t *testing.T) {
 	t.Helper()
 	if _, err := exec.LookPath("zsh"); err != nil {

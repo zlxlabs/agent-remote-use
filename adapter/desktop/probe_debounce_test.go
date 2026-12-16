@@ -65,7 +65,7 @@ func TestProbeDebounceHoldsSingleTransientThenFailsOnRepeat(t *testing.T) {
 	a := stepProbe(t, []probeStep{ok, bad, bad, ok, bad, bad, bad})
 	d := NewProbeDebounce(a, "mac1")
 
-	// 首次成功：everOK 置位。
+	// 首次成功：结论为健康。
 	if err := d.Health(); err != nil {
 		t.Fatalf("first probe = %v, want nil", err)
 	}
@@ -125,9 +125,9 @@ func TestProbeDebounceOtherFailuresImmediateAndResetRun(t *testing.T) {
 	if err := d.Health(); !proto.Is(err, proto.PERMISSION_MISSING) || strings.Contains(err.Error(), "authorization does not match") {
 		t.Fatalf("explicit denial = %v, want immediate PERMISSION_MISSING without debounce", err)
 	}
-	// 非 -25211 结果清零连续计数：再来单次 -25211 重新数，首次保留。
-	if err := d.Health(); err != nil {
-		t.Fatalf("transient after denial = %v, want nil (run restarted)", err)
+	// 明确失败后，瞬时错误不得将结论翻回健康。
+	if err := d.Health(); !proto.Is(err, proto.PERMISSION_MISSING) {
+		t.Fatalf("transient after denial = %v, want PERMISSION_MISSING", err)
 	}
 	if err := d.Health(); !proto.Is(err, proto.PERMISSION_MISSING) {
 		t.Fatalf("transient repeat after denial = %v, want PERMISSION_MISSING", err)

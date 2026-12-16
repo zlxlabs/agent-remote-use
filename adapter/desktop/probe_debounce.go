@@ -20,16 +20,16 @@ type probeOutcome struct {
 }
 
 // ProbeDebounce 包装桌面 status 探活（与 a.Health 同一条 list-windows 探活
-// 路径），按 #273 去抖：上一次探活成功的前提下首次 -25211 不降级，连续第
-// transientRepeats 次才降级；未经成功就首次出现（启动即失败）直接降级；
+// 路径），按 #273 去抖：上一次结论健康的前提下首次 -25211 不降级，连续第
+// transientRepeats 次才降级；上一次结论失败或启动即失败时直接降级；
 // 成功与其他失败立即生效并清零连续计数。授权观察（节点 permissions.json）
 // 不经过这里，明确 denied 立即生效；invoke 也不经过这里，仍按当次结果返回。
 type ProbeDebounce struct {
 	a      *Adapter
 	device string
 	mu     sync.Mutex
-	// everOK 记录本进程是否至少一次探活成功；冷启动即遇 -25211 不去抖。
-	everOK bool
+	// lastHealthy 记录上一次返回的结论；冷启动即遇 -25211 不去抖。
+	lastHealthy bool
 	// transientRun 是连续 -25211 次数，任何其他结果清零。
 	transientRun int
 }
@@ -44,19 +44,21 @@ func (d *ProbeDebounce) Health() error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if out.err == nil {
-		d.everOK = true
+		d.lastHealthy = true
 		d.transientRun = 0
 		return nil
 	}
 	if !out.transient {
+		d.lastHealthy = false
 		d.transientRun = 0
 		return out.err
 	}
-	if !d.everOK {
+	if !d.lastHealthy {
 		return out.err
 	}
 	d.transientRun++
 	if d.transientRun >= transientRepeats {
+		d.lastHealthy = false
 		return out.err
 	}
 	// 去抖保留期：设备状态维持上一次结论，只留一行可 grep 的日志（不带工具参数）。
