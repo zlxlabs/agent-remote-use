@@ -207,11 +207,23 @@ func TestWebSocketCancelBeforeInflightRegistration(t *testing.T) {
 				write(call)
 				awaitGate(t, pause.entered, "call following early cancel")
 			}
+			// Repeated unknown cancellations must not fill the pending registry or close the session.
+			unknown := proto.WSMessage{Type: proto.WSCallCancel, DispatchID: "unknown-repeat", LeaseID: call.LeaseID}
+			for i := 0; i <= maxPendingCalls; i++ {
+				write(unknown)
+			}
 			// A real reply to the next frame proves the reader has passed call_cancel.
 			probe := callMsg("probe", "L1", `{}`)
 			write(probe)
 			if got := read(); got.DispatchID != probe.DispatchID || got.Status != proto.CallSucceeded {
 				t.Fatalf("probe result=%+v", got)
+			}
+			n.opsMu.Lock()
+			_, registered := n.pendingCalls[unknown.DispatchID]
+			count := len(n.pendingCalls)
+			n.opsMu.Unlock()
+			if !registered || count > 2 {
+				t.Fatalf("unknown cancellation registry: registered=%v count=%d", registered, count)
 			}
 			close(pause.resume)
 			resumed = true
