@@ -302,11 +302,18 @@ func (a *Adapter) run(parent context.Context, p *execdecl.Internal, timeout time
 		}
 		dir = p.Params.Cwd
 	}
-	cmd := exec.Command(p.Params.Argv[0], p.Params.Argv[1:]...)
-	cmd.Dir = dir
+	var childEnv []string
 	if len(env) > 0 {
-		cmd.Env = mergedEnv(os.Environ(), env)
+		childEnv = mergedEnv(os.Environ(), env)
 	}
+	command, err := callerPathCommand(p.Params.Argv[0], env, childEnv)
+	if err != nil {
+		return nil, err
+	}
+	cmd := exec.Command(command, p.Params.Argv[1:]...)
+	cmd.Args[0] = p.Params.Argv[0]
+	cmd.Dir = dir
+	cmd.Env = childEnv
 	if p.Params.Stdin != "" {
 		// stdin 路径由 prepare 通用通道写入（aru-file 拉取后的本机绝对路径）。
 		f, err := os.Open(p.Params.Stdin)
