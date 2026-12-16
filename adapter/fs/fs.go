@@ -607,7 +607,7 @@ func (a *Adapter) pushFile(ctx context.Context, p fsdecl.PushParams, in *fsdecl.
 			if !currentNow.Mode().IsRegular() {
 				return proto.NewError(proto.CONFLICT, "push target changed before replacement")
 			}
-			version, err := versionForPath(ctx, target, currentNow)
+			version, err := versionForPath(context.WithoutCancel(ctx), target, currentNow)
 			if err != nil {
 				return err
 			}

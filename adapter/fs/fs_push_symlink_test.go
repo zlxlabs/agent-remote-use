@@ -89,6 +89,31 @@ func TestFSPushRejectsFinalSymlink(t *testing.T) {
 			})
 		}
 	}
+	t.Run("claimed-replace-survives-cancel", func(t *testing.T) {
+		root := t.TempDir()
+		source, target := filepath.Join(root, "source"), filepath.Join(root, "target")
+		if err := os.WriteFile(source, []byte("new"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(target, []byte("old"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		params, err := json.Marshal(fsdecl.PushParams{Source: source, Path: target, IfExists: "replace", ExpectedVersion: contentVersionForTest(t, target)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		envelope, err := json.Marshal(fsdecl.Internal{Params: params, LeaseDir: t.TempDir(), LeaseID: "lease-test", DispatchID: "claimed", Roots: []string{root}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		raw, err := (&Adapter{}).InvokeContext(ctx, "push", envelope, func() error { cancel(); return nil })
+		result := invokeResult[fsdecl.PushResult](t, raw, err)
+		if result.Path != target || string(mustRead(t, target)) != "new" {
+			t.Fatalf("claimed result=%+v", result)
+		}
+	})
 	t.Run("parent-and-root-boundaries", func(t *testing.T) {
 		root := t.TempDir()
 		source := filepath.Join(t.TempDir(), "source")
