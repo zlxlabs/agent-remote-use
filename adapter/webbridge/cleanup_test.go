@@ -703,3 +703,451 @@ func TestClearSessionRejectsReleasedAndHandoffTabs(t *testing.T) {
 		})
 	}
 }
+
+func TestOfflineUnsentLeaseCleanup(t *testing.T) {
+	var commands int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/command" {
+			commands++
+			t.Errorf("unexpected command: %s", r.URL.Path)
+			return
+		}
+		_, _ = w.Write([]byte(`{"running":true,"extension_connected":false}`))
+	}))
+	defer server.Close()
+	a := startParkedAdapter(t, server, 1, nil)
+	slot := OpenSlots(a)[0]
+	slot.LeaseGranted("lease-empty")
+	if _, err := slot.Invoke("screenshot", []byte(`{"session":"lease-empty:work"}`)); err == nil {
+		t.Fatal("offline invocation unexpectedly succeeded")
+	}
+	slot.LeaseReleased("lease-empty")
+	if err := slot.CleanupSession("lease-empty", slot.Resource()); err != nil {
+		t.Fatalf("untouched lease cleanup: %v", err)
+	}
+	if commands != 0 {
+		t.Fatalf("received %d commands, want none", commands)
+	}
+}
+
+func TestUnsentProofAcrossReplayAndCommands(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		command    string
+		replay     bool
+		manual     bool
+		restart    bool
+		online     bool
+		admin      bool
+		wantErr    bool
+		wantAction string
+	}{
+		{name: "unsent replay", replay: true},
+		{name: "sent replay", command: "success", replay: true, wantErr: true},
+		{name: "manual close after command", command: "success", manual: true, wantErr: true},
+		{name: "upstream failure", command: "failure", wantErr: true},
+		{name: "timeout", command: "timeout", wantErr: true},
+		{name: "in flight", command: "inflight", wantErr: true},
+		{name: "unknown after restart", restart: true, wantErr: true},
+		{name: "online unsent", online: true, wantAction: "close_session"},
+		{name: "admin remains strict", admin: true, wantErr: true},
+		{name: "admin sent remains strict", command: "success", admin: true, wantErr: true},
+		{name: "invalid request construction", command: "invalid"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var mu sync.Mutex
+			connected := tc.command != "" && tc.command != "invalid" || tc.online
+			var actions []string
+			entered, release := make(chan struct{}), make(chan struct{})
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/status" {
+					mu.Lock()
+					online := connected
+					mu.Unlock()
+					_, _ = fmt.Fprintf(w, `{"running":true,"extension_connected":%t}`, online)
+					return
+				}
+				if r.URL.Path != "/command" || r.Method != http.MethodPost {
+					t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				body, err := io.ReadAll(r.Body)
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				action, session, args, err := decodeDaemonCommand(body)
+				if err != nil || session != "lease-test:work" || len(args) != 0 {
+					t.Errorf("invalid command: action=%q session=%q args=%v err=%v", action, session, args, err)
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				mu.Lock()
+				actions = append(actions, action)
+				mu.Unlock()
+				if action == "screenshot" && (tc.command == "timeout" || tc.command == "inflight") {
+					close(entered)
+					<-release
+				}
+				if action == "screenshot" && tc.command == "failure" {
+					_, _ = w.Write([]byte(`{"ok":false,"error":{"code":"failed","message":"failed"}}`))
+					return
+				}
+				_, _ = w.Write([]byte(`{"ok":true,"data":{"success":true}}`))
+			}))
+			defer server.Close()
+			a := startParkedAdapter(t, server, 1, nil)
+			slot := OpenSlots(a)[0]
+			if !tc.restart {
+				slot.LeaseGranted("lease-test")
+			}
+			var done chan error
+			if tc.command == "invalid" {
+				_, err := a.postCommand(context.Background(), "screenshot", map[string]json.RawMessage{"bad": []byte(`{`)}, "lease-test:work")
+				if err == nil {
+					t.Fatal("invalid command unexpectedly constructed")
+				}
+			} else if tc.command != "" {
+				ctx, cancel := context.WithCancel(context.Background())
+				if tc.command == "timeout" {
+					cancel()
+					ctx, cancel = context.WithTimeout(context.Background(), 2*time.Second)
+				}
+				defer cancel()
+				done = make(chan error, 1)
+				go func() {
+					_, err := a.invokeContext(ctx, "screenshot", []byte(`{"session":"lease-test:work"}`))
+					done <- err
+				}()
+				if tc.command == "timeout" || tc.command == "inflight" {
+					select {
+					case <-entered:
+					case <-time.After(5 * time.Second):
+						t.Fatal("command did not reach daemon")
+					}
+					if tc.command == "timeout" {
+						if err := <-done; err == nil {
+							t.Fatal("timed-out command succeeded")
+						}
+						done = nil
+						close(release)
+					}
+				} else if err := <-done; (err != nil) != (tc.command == "failure") {
+					t.Fatalf("command error=%v", err)
+				} else {
+					done = nil
+				}
+			}
+			if tc.manual {
+				if _, err := slot.Invoke("close_session", []byte(`{"session":"lease-test:work"}`)); err != nil {
+					t.Fatalf("manual close: %v", err)
+				}
+			}
+			if tc.replay {
+				slot.LeaseGranted("lease-test")
+			}
+			slot.LeaseReleased("lease-test")
+			mu.Lock()
+			connected = tc.online
+			mu.Unlock()
+			var err error
+			if tc.admin {
+				err = slot.ClearSession("lease-test", slot.Resource())
+			} else {
+				err = slot.CleanupSession("lease-test", slot.Resource())
+			}
+			if (err != nil) != tc.wantErr {
+				t.Errorf("cleanup error=%v, want error=%t", err, tc.wantErr)
+			}
+			if !tc.wantErr {
+				a.mu.Lock()
+				state, retained := a.sent["lease-test:work"]
+				a.mu.Unlock()
+				if tc.online && retained || !tc.online && (!retained || state != reclaimedUnsent) {
+					t.Errorf("cleanup send state=%v retained=%v", state, retained)
+				}
+			}
+			if done != nil {
+				close(release)
+				if err := <-done; err != nil {
+					t.Errorf("in-flight command: %v", err)
+				}
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			want := []string{}
+			if tc.command != "" && tc.command != "invalid" {
+				want = append(want, "screenshot")
+			}
+			if tc.manual {
+				want = append(want, "close_session")
+			}
+			if tc.wantAction != "" {
+				want = append(want, tc.wantAction)
+			}
+			if fmt.Sprint(actions) != fmt.Sprint(want) {
+				t.Errorf("actual /command actions=%v, want %v", actions, want)
+			}
+		})
+	}
+}
+
+func TestClearReclaimedUnsent(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		reclaim, online bool
+	}{
+		{"reclaimed-online", true, true},
+		{"reclaimed-offline", true, false},
+		{"unsent-offline", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var mu sync.Mutex
+			online := false
+			commands := 0
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				defer mu.Unlock()
+				if r.URL.Path == "/status" {
+					_, _ = fmt.Fprintf(w, `{"running":true,"extension_connected":%t}`, online)
+					return
+				}
+				if r.URL.Path == "/command" {
+					commands++
+				}
+				_, _ = io.WriteString(w, `{"ok":true,"data":{"success":true}}`)
+			}))
+			defer server.Close()
+			a := startParkedAdapter(t, server, 1, server.Client())
+			slot := OpenSlots(a)[0]
+			slot.LeaseGranted("lease-clear")
+			if tc.reclaim {
+				if err := slot.CleanupSession("lease-clear", slot.Resource()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			mu.Lock()
+			online = tc.online
+			mu.Unlock()
+			err := slot.ClearSession("lease-clear", slot.Resource())
+			if tc.reclaim && err != nil || !tc.reclaim && !proto.Is(err, proto.TOOL_UNAVAILABLE) {
+				t.Fatalf("ClearSession error=%v, reclaimed=%t", err, tc.reclaim)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if commands != 0 {
+				t.Fatalf("daemon received %d /command requests", commands)
+			}
+		})
+	}
+}
+
+func TestSentProofSurvivesManualCloseAndReplay(t *testing.T) {
+	var mu sync.Mutex
+	online := true
+	var actions []string
+	entered, release := make(chan struct{}), make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/status" {
+			mu.Lock()
+			defer mu.Unlock()
+			_, _ = fmt.Fprintf(w, `{"running":true,"extension_connected":%t}`, online)
+			return
+		}
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		action, session, _, err := decodeDaemonCommand(body)
+		if err != nil || session != "lease-race:work" {
+			t.Errorf("invalid request action=%s session=%s err=%v", action, session, err)
+			return
+		}
+		mu.Lock()
+		actions = append(actions, action)
+		mu.Unlock()
+		if action == "screenshot" {
+			close(entered)
+			<-release
+		}
+		_, _ = io.WriteString(w, `{"ok":true,"data":{"success":true}}`)
+	}))
+	defer server.Close()
+	a := startParkedAdapter(t, server, 1, server.Client())
+	slot := OpenSlots(a)[0]
+	slot.LeaseGranted("lease-race")
+	done := make(chan error, 1)
+	go func() { _, err := slot.Invoke("screenshot", []byte(`{"session":"lease-race:work"}`)); done <- err }()
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		close(release)
+		t.Fatal("screenshot did not reach daemon")
+	}
+	if _, err := slot.Invoke("close_session", []byte(`{"session":"lease-race:work"}`)); err != nil {
+		close(release)
+		t.Fatal(err)
+	}
+	slot.LeaseGranted("lease-race")
+	close(release)
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("screenshot did not finish")
+	}
+	mu.Lock()
+	online = false
+	mu.Unlock()
+	if err := slot.CleanupSession("lease-race", slot.Resource()); !proto.Is(err, proto.TOOL_UNAVAILABLE) {
+		t.Fatalf("sent lease cleanup=%v, want quarantine", err)
+	}
+	mu.Lock()
+	gotActions := fmt.Sprint(actions)
+	mu.Unlock()
+	if gotActions != "[screenshot close_session]" {
+		t.Fatalf("actual /command actions=%v", gotActions)
+	}
+	// Also assert the new positive behavior so the regression is red on the base.
+	slot.LeaseGranted("empty")
+	if err := slot.CleanupSession("empty", slot.Resource()); err != nil {
+		t.Fatalf("unsent cleanup: %v", err)
+	}
+}
+
+func TestUnsentCleanupProbeDeadline(t *testing.T) {
+	entered := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(entered)
+		<-r.Context().Done()
+	}))
+	defer server.Close()
+	a := startParkedAdapter(t, server, 1, server.Client())
+	slot := OpenSlots(a)[0]
+	slot.LeaseGranted("deadline")
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	err := slot.CleanupSessionContext(ctx, "deadline", slot.Resource())
+	select {
+	case <-entered:
+	default:
+		t.Fatal("health probe did not reach daemon")
+	}
+	if err == nil || time.Since(start) > time.Second {
+		t.Fatalf("cleanup error=%v elapsed=%v; want deadline", err, time.Since(start))
+	}
+}
+
+func TestOfflineReclaimStopsCommandPastHealthCheck(t *testing.T) {
+	var mu sync.Mutex
+	online, first := true, true
+	commands := 0
+	entered, release := make(chan struct{}), make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		if r.URL.Path == "/command" {
+			commands++
+			mu.Unlock()
+			_, _ = io.WriteString(w, `{"ok":true,"data":{"success":true}}`)
+			return
+		}
+		connected, block := online, first
+		first = false
+		mu.Unlock()
+		if block {
+			w.WriteHeader(http.StatusOK)
+			w.(http.Flusher).Flush()
+			close(entered)
+			select {
+			case <-release:
+			case <-r.Context().Done():
+				return
+			}
+		}
+		_, _ = fmt.Fprintf(w, `{"running":true,"extension_connected":%t}`, connected)
+	}))
+	defer server.Close()
+	a := startParkedAdapter(t, server, 1, server.Client())
+	slot := OpenSlots(a)[0]
+	slot.LeaseGranted("lease-race")
+	done := make(chan error, 1)
+	go func() { _, err := slot.Invoke("screenshot", []byte(`{"session":"lease-race:work"}`)); done <- err }()
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		close(release)
+		t.Fatal("command health check did not reach daemon")
+	}
+	mu.Lock()
+	online = false
+	mu.Unlock()
+	err := slot.CleanupSession("lease-race", slot.Resource())
+	close(release)
+	if err != nil {
+		t.Fatalf("offline cleanup: %v", err)
+	}
+	select {
+	case err := <-done:
+		if !proto.Is(err, proto.LEASE_EXPIRED) {
+			t.Errorf("command error=%v, want LEASE_EXPIRED", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("command did not finish")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if commands != 0 {
+		t.Errorf("daemon received %d /command requests, want 0", commands)
+	}
+}
+
+func TestOfflineUnsentCleanupRetryAfterGrantReplay(t *testing.T) {
+	var mu sync.Mutex
+	probes := 0
+	commands := make(chan struct{}, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/command" {
+			commands <- struct{}{}
+			return
+		}
+		mu.Lock()
+		probes++
+		mu.Unlock()
+		_, _ = io.WriteString(w, `{"running":true,"extension_connected":false}`)
+	}))
+	defer server.Close()
+	a := startParkedAdapter(t, server, 1, server.Client())
+	slot := OpenSlots(a)[0]
+	slot.LeaseGranted("lease-retry")
+	if err := slot.CleanupSession("lease-retry", slot.Resource()); err != nil {
+		t.Fatal(err)
+	}
+	if err := slot.CleanupSession("lease-retry", slot.Resource()); err != nil {
+		t.Fatalf("repeated cleanup: %v", err)
+	}
+	slot.LeaseGranted("lease-retry")
+	a.mu.Lock()
+	_, held := a.sessions["lease-retry:work"]
+	a.mu.Unlock()
+	if held {
+		t.Fatal("grant replay reactivated reclaimed session")
+	}
+	if err := slot.CleanupSession("lease-retry", slot.Resource()); err != nil {
+		t.Fatalf("replayed cleanup: %v", err)
+	}
+	select {
+	case <-commands:
+		t.Fatal("unexpected /command")
+	default:
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if probes != 1 {
+		t.Errorf("health probes=%d, want 1", probes)
+	}
+}

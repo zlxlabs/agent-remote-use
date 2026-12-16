@@ -57,17 +57,20 @@ type Config struct {
 }
 
 type Adapter struct {
-	cfg            Config
-	client         *http.Client
-	startMu        sync.Mutex
-	mu             sync.Mutex
-	cmd            *exec.Cmd
-	port           int
-	exited         chan struct{}
-	lastError      error
-	sessions       map[string]struct{}
-	lost           map[string]bool
-	tracks         map[string]*sessionTrack
+	cfg       Config
+	client    *http.Client
+	startMu   sync.Mutex
+	mu        sync.Mutex
+	cmd       *exec.Cmd
+	port      int
+	exited    chan struct{}
+	lastError error
+	sessions  map[string]struct{}
+	lost      map[string]bool
+	tracks    map[string]*sessionTrack
+	// Missing entries are unknown. Reclaimed unsent sessions remain until process exit
+	// to block late calls and allow cleanup retries.
+	sent           map[string]sendState
 	tabLifecycle   bool
 	stop           chan struct{}
 	stopped        chan struct{}
@@ -107,6 +110,7 @@ func New(cfg Config) (*Adapter, error) {
 		sessions: make(map[string]struct{}),
 		lost:     make(map[string]bool),
 		tracks:   make(map[string]*sessionTrack),
+		sent:     make(map[string]sendState),
 		stop:     make(chan struct{}),
 		stopped:  make(chan struct{}),
 	}, nil
@@ -344,8 +348,52 @@ func (a *Adapter) waitReady() error {
 	}
 }
 
-func (a *Adapter) probeDaemon() error    { return a.probe(false) }
-func (a *Adapter) probeExtension() error { return a.probe(true) }
+type sendState uint8
+
+const (
+	unsent sendState = iota
+	sentCommand
+	reclaimedUnsent
+)
+
+var errExtensionDisconnected = errors.New("WebBridge extension is not connected")
+
+func (a *Adapter) probeDaemon() error    { return a.probe(context.Background(), false) }
+func (a *Adapter) probeExtension() error { return a.probe(context.Background(), true) }
+
+// cleanupUnsentOffline skips upstream cleanup only for an explicit unsent proof.
+func (a *Adapter) cleanupUnsentOffline(ctx context.Context, session string) (bool, error) {
+	a.mu.Lock()
+	state, known := a.sent[session]
+	a.mu.Unlock()
+	if !known || state != unsent {
+		return false, nil
+	}
+	if err := a.Start(); err != nil {
+		return false, err
+	}
+	err := a.probe(ctx, true)
+	if err == nil {
+		return false, nil
+	}
+	if !errors.Is(err, errExtensionDisconnected) {
+		return false, proto.NewError(proto.TOOL_UNAVAILABLE, err.Error())
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	state, known = a.sent[session]
+	if known && state == reclaimedUnsent {
+		return true, nil
+	}
+	if !known || state != unsent || a.lost[session] {
+		return false, proto.NewError(proto.TOOL_UNAVAILABLE, err.Error())
+	}
+	a.sent[session] = reclaimedUnsent
+	delete(a.sessions, session)
+	delete(a.tracks, session)
+	delete(a.lost, session)
+	return true, nil
+}
 
 // tabLifecycleSupported 读回 probe 缓存的 capabilities.tab_lifecycle 标志：
 // 支持时 close_session 需带 mode explicit（#481），旧版守护进程默认不发。
@@ -355,12 +403,12 @@ func (a *Adapter) tabLifecycleSupported() bool {
 	return a.tabLifecycle
 }
 
-func (a *Adapter) probe(requireExtension bool) error {
+func (a *Adapter) probe(ctx context.Context, requireExtension bool) error {
 	addr, err := a.address()
 	if err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, addr+a.cfg.Profile.HealthPath, nil)
 	if err != nil {
@@ -395,7 +443,7 @@ func (a *Adapter) probe(requireExtension bool) error {
 		return fmt.Errorf("WebBridge daemon is not running")
 	}
 	if requireExtension && !health.ExtensionConnected {
-		return fmt.Errorf("WebBridge extension is not connected")
+		return errExtensionDisconnected
 	}
 	return nil
 }
@@ -537,8 +585,20 @@ func (a *Adapter) stopProcess() error {
 }
 
 func (a *Adapter) LeaseGranted(leaseID string) {
+	a.grantSession(leaseID, a.cfg.Profile.Name)
+}
+
+func (a *Adapter) grantSession(leaseID, slotName string) {
 	a.mu.Lock()
-	a.sessions[leaseID+":"+a.cfg.Profile.Name] = struct{}{}
+	session := leaseID + ":" + slotName
+	if a.sent[session] == reclaimedUnsent {
+		a.mu.Unlock()
+		return
+	}
+	a.sessions[session] = struct{}{}
+	if _, known := a.sent[session]; !known {
+		a.sent[session] = unsent
+	}
 	a.mu.Unlock()
 }
 
@@ -571,6 +631,13 @@ func (a *Adapter) postCommand(ctx context.Context, tool string, args map[string]
 		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	a.mu.Lock()
+	if a.sent[session] == reclaimedUnsent {
+		a.mu.Unlock()
+		return nil, proto.NewError(proto.LEASE_EXPIRED, "WebBridge session already reclaimed")
+	}
+	a.sent[session] = sentCommand
+	a.mu.Unlock()
 	resp, err := a.client.Do(req)
 	if err != nil {
 		return nil, proto.NewError(proto.TOOL_UNAVAILABLE, "WebBridge command failed")
@@ -673,7 +740,7 @@ func (a *Adapter) invokeContext(ctx context.Context, tool string, params []byte)
 		return nil, proto.NewError(proto.LEASE_EXPIRED, "WebBridge session lost with daemon")
 	}
 	a.mu.Unlock()
-	if err := a.probeExtension(); err != nil {
+	if err := a.probe(ctx, true); err != nil {
 		return nil, proto.NewError(proto.TOOL_UNAVAILABLE, err.Error())
 	}
 	if tool == "close_session" && a.tabLifecycleSupported() {
