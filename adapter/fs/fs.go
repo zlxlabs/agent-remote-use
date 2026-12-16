@@ -651,6 +651,8 @@ func stagePush(ctx context.Context, source *os.File, sourceInfo os.FileInfo, tar
 	if err != nil {
 		return fsdecl.PushResult{}, err
 	}
+	// The requested mode and umask cannot grant group or other access. Verify
+	// the actual mode below; chmod here would clear an inherited setgid bit.
 	if err := target.mkdir(tmpDir, 0o700); err != nil {
 		return fsdecl.PushResult{}, err
 	}
