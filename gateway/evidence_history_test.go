@@ -538,6 +538,9 @@ func TestEvidenceLegacyPriorUnknownForNewLease(t *testing.T) {
 	db := occupancyDB(t, dir)
 	seed0406Baseline(t, db)
 	now := time.Now().Unix() - 100
+	if _, err := db.Exec(`INSERT INTO tokens(id,kind,hash,user_id,created_at) VALUES ('admin','admin',?,'',?)`, hashToken("test-admin"), now); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := db.Exec(`INSERT INTO devices(name,node_token_id,status,created_at) VALUES ('mac1','legacy-node','offline',?)`, now); err != nil {
 		t.Fatal(err)
 	}
@@ -551,6 +554,7 @@ func TestEvidenceLegacyPriorUnknownForNewLease(t *testing.T) {
 		t.Fatal(err)
 	}
 	h := startGatewayAt(t, dir)
+	h.admin = "test-admin"
 	agent := h.createAgent(t, "mac1:echo")
 	l := h.insertLeaseForToken(t, agent, "mac1", "echo")
 	check := func(want string) []byte {
