@@ -41,6 +41,8 @@ func TestQueuedDisabledDeviceWaitsUntilEnabled(t *testing.T) {
 		t.Fatalf("disabled waiter returned early: %s", result)
 	default:
 	}
+	// 通过真实 WebSocket 重新握手，覆盖节点恢复链路。
+	dialFakeNode(t, h, "mac1", nodeToken, map[string]string{"echo": "echo"})
 	// 模拟禁用期间占用解除，启用路由必须推进并授予排队请求。
 	if _, err := h.g.db.Exec(`UPDATE lease_resources SET released_at = ? WHERE lease_id = ? AND released_at IS NULL`, h.g.clock.Now().Unix(), leaseRawID(leaseID)); err != nil {
 		t.Fatal(err)
