@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -17,6 +19,21 @@ import (
 // File rows come from the upload endpoint; the following control call is a
 // synchronization point proving that no rejected call preceded it on the wire.
 func TestExecFileReferencesAuthorizedBeforeDispatch(t *testing.T) {
+	if os.Getenv("ARU_EXEC_FILE_TEST_CHILD") == "1" {
+		var input io.Reader = os.Stdin
+		if len(os.Args) > 2 {
+			file, err := os.Open(os.Args[len(os.Args)-1])
+			if err != nil {
+				os.Exit(2)
+			}
+			defer file.Close()
+			input = file
+		}
+		if _, err := io.Copy(os.Stdout, input); err != nil {
+			os.Exit(2)
+		}
+		os.Exit(0)
+	}
 	h := startGateway(t)
 	nodeToken := h.addDevice(t, "mac1")
 	peer := dialFakeNode(t, h, "mac1", nodeToken, map[string]string{"exec": "exec"})
@@ -42,7 +59,7 @@ func TestExecFileReferencesAuthorizedBeforeDispatch(t *testing.T) {
 	uploaderLease := h.insertLeaseForToken(t, uploader, "mac3", "echo")
 	restricted := putFileOK(t, h, uploader, uploaderLease.ID+".handle-secret", "restricted.txt", []byte("restricted"))
 
-	post := func(id string, params map[string]any) (int, []byte) {
+	post := func(id string, params any) (int, []byte) {
 		t.Helper()
 		payload, err := json.Marshal(map[string]any{"call_id": id, "lease_id": handle, "resource": "exec", "tool": "exec", "wait": false, "params": params})
 		if err != nil {
@@ -74,7 +91,7 @@ func TestExecFileReferencesAuthorizedBeforeDispatch(t *testing.T) {
 		{"expired", expired.FileID, proto.NOT_FOUND, http.StatusNotFound},
 	}
 	for i, tc := range cases {
-		for _, field := range []string{"stdin", "argv", "ARGV"} {
+		for _, field := range []string{"stdin", "argv"} {
 			ref := proto.FileRefPrefix + tc.id
 			params := map[string]any{"argv": []string{"tool", "ordinary"}}
 			if field == "stdin" {
@@ -92,6 +109,33 @@ func TestExecFileReferencesAuthorizedBeforeDispatch(t *testing.T) {
 			}
 		}
 	}
+	refGood, _ := json.Marshal(proto.FileRefPrefix + good.FileID)
+	refForeign, _ := json.Marshal(proto.FileRefPrefix + foreign.FileID)
+	ambiguous := []struct{ name, params, correct string }{
+		{"duplicate_good_first", fmt.Sprintf(`{"argv":["tool",%s],"argv":["tool",%s]}`, refGood, refForeign), ""},
+		{"duplicate_bad_first", fmt.Sprintf(`{"argv":["tool",%s],"argv":["tool",%s]}`, refForeign, refGood), ""},
+		{"case_duplicate", fmt.Sprintf(`{"argv":["tool",%s],"ARGV":["tool",%s]}`, refGood, refForeign), ""},
+		{"uppercase_argv", fmt.Sprintf(`{"ARGV":["tool",%s]}`, refForeign), "argv"},
+		{"uppercase_stdin", fmt.Sprintf(`{"argv":["tool"],"STDIN":%s}`, refForeign), "stdin"},
+		{"uppercase_output", `{"argv":["tool"],"STDOUT_FILE":"private-value"}`, "stdout_file"},
+		{"duplicate_unrelated", `{"argv":["tool"],"other":1,"OTHER":2}`, ""},
+	}
+	for _, tc := range ambiguous {
+		status, raw := post("c_ambiguous_"+tc.name, json.RawMessage(tc.params))
+		if status != http.StatusBadRequest {
+			t.Errorf("%s status=%d want=400 body=%s", tc.name, status, raw)
+			continue
+		}
+		if code := errCode(t, raw); code != proto.BAD_REQUEST {
+			t.Errorf("%s code=%s want=BAD_REQUEST", tc.name, code)
+		}
+		if tc.correct != "" && !strings.Contains(string(raw), tc.correct) {
+			t.Errorf("%s missing canonical name %s: %s", tc.name, tc.correct, raw)
+		}
+		if strings.Contains(string(raw), "private-value") {
+			t.Errorf("%s reflected parameter value: %s", tc.name, raw)
+		}
+	}
 	for i, argv := range [][]string{{"tool", "ordinary", proto.FileRefPrefix + good.FileID}, {"tool", "ordinary", "aru-file:"}} {
 		id := fmt.Sprintf("c_allowed_%d", i)
 		status, raw := post(id, map[string]any{"argv": argv})
@@ -104,6 +148,13 @@ func TestExecFileReferencesAuthorizedBeforeDispatch(t *testing.T) {
 		}
 		if msg.CallID != id {
 			t.Fatalf("unexpected frame before allowed call %s: type=%s call_id=%s", id, msg.Type, msg.CallID)
+		}
+		wantParams, err := json.Marshal(map[string]any{"argv": argv})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(msg.Params, wantParams) {
+			t.Fatalf("wire params=%s want=%s", msg.Params, wantParams)
 		}
 		var params struct {
 			Argv []string `json:"argv"`
@@ -127,6 +178,27 @@ func TestExecFileReferencesAuthorizedBeforeDispatch(t *testing.T) {
 		}
 	}
 
+	// The same rule applies to another adapter's declared input and output.
+	hEcho := startGateway(t)
+	echoToken := hEcho.addDevice(t, "mac1")
+	echoPeer := dialFakeNode(t, hEcho, "mac1", echoToken, map[string]string{"echo": "echo"})
+	echoAgent := hEcho.createAgent(t, "mac1:echo")
+	echoLease := leaseIDFrom(t, acquireBody(t, hEcho, echoAgent, map[string]any{"device": "mac1", "resource": "echo"}, http.StatusOK))
+	for i, params := range []json.RawMessage{json.RawMessage(`{"PATH":"value"}`), json.RawMessage(`{"OUT_PATH":"value"}`), json.RawMessage(`{"message":1,"MESSAGE":2}`)} {
+		raw := hEcho.do(t, echoAgent, "POST", "/v1/calls", map[string]any{"call_id": fmt.Sprintf("c_echo_bad_%d", i), "lease_id": echoLease, "resource": "echo", "tool": "echo", "wait": false, "params": params}, http.StatusBadRequest)
+		if code := errCode(t, raw); code != proto.BAD_REQUEST {
+			t.Fatalf("echo ambiguous code=%s", code)
+		}
+	}
+	hEcho.do(t, echoAgent, "POST", "/v1/calls", map[string]any{"call_id": "c_echo_control", "lease_id": echoLease, "resource": "echo", "tool": "echo", "wait": false, "params": json.RawMessage(`{"message":{"nested":1,"NESTED":2}}`)}, http.StatusOK)
+	echoFrame := echoPeer.readFrame(t, "echo control")
+	for echoFrame.Type != "call" {
+		echoFrame = echoPeer.readFrame(t, "echo control")
+	}
+	if echoFrame.CallID != "c_echo_control" {
+		t.Fatalf("unexpected echo call frame: %s", echoFrame.CallID)
+	}
+
 	// Exercise an actual node and process after checking the wire boundary.
 	h2 := startGateway(t)
 	nodeToken2 := h2.addDevice(t, "mac1")
@@ -146,7 +218,17 @@ func TestExecFileReferencesAuthorizedBeforeDispatch(t *testing.T) {
 	}
 	handle2 := leaseIDFrom(t, acquireBody(t, h2, caller2, map[string]any{"device": "mac1", "resource": "exec"}, http.StatusOK))
 	upload := putFileOK(t, h2, caller2, handle2, "content.txt", []byte("authorized content"))
-	raw := h2.do(t, caller2, "POST", "/v1/calls", map[string]any{"call_id": "c_real_exec", "lease_id": handle2, "resource": "exec", "tool": "exec", "params": map[string]any{"argv": []string{"cat", proto.FileRefPrefix + upload.FileID}}}, http.StatusOK)
+	binary, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	helperArgs := []string{binary, "-test.run=^TestExecFileReferencesAuthorizedBeforeDispatch$"}
+	helperEnv := map[string]string{"ARU_EXEC_FILE_TEST_CHILD": "1"}
+	raw := h2.do(t, caller2, "POST", "/v1/calls", map[string]any{"call_id": "c_real_exec", "lease_id": handle2, "resource": "exec", "tool": "exec", "params": map[string]any{"argv": append(append([]string{}, helperArgs...), proto.FileRefPrefix+upload.FileID), "env": helperEnv, "cwd": cwd}}, http.StatusOK)
 	var result struct {
 		Status string `json:"status"`
 		Result struct {
@@ -160,7 +242,7 @@ func TestExecFileReferencesAuthorizedBeforeDispatch(t *testing.T) {
 	if result.Status != proto.CallSucceeded || result.Result.ExitCode != 0 || result.Result.Stdout != "authorized content" {
 		t.Fatalf("real exec result=%s", raw)
 	}
-	raw = h2.do(t, caller2, "POST", "/v1/calls", map[string]any{"call_id": "c_real_stdin", "lease_id": handle2, "resource": "exec", "tool": "exec", "params": map[string]any{"argv": []string{"cat"}, "stdin": proto.FileRefPrefix + upload.FileID}}, http.StatusOK)
+	raw = h2.do(t, caller2, "POST", "/v1/calls", map[string]any{"call_id": "c_real_stdin", "lease_id": handle2, "resource": "exec", "tool": "exec", "params": map[string]any{"argv": helperArgs, "env": helperEnv, "stdin": proto.FileRefPrefix + upload.FileID, "cwd": cwd}}, http.StatusOK)
 	if err := json.Unmarshal(raw, &result); err != nil {
 		t.Fatal(err)
 	}
