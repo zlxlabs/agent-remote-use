@@ -59,6 +59,56 @@ func argvProbeCalls(t *testing.T) string {
 	return string(raw)
 }
 
+func TestDesktopHealthKeepsFailureBeforeTransient(t *testing.T) {
+	fixture, err := os.ReadFile("../adapter/desktop/testdata/surface_read_retry_safe.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, failure := range []string{"permission observation", "upstream denial"} {
+		t.Run(failure, func(t *testing.T) {
+			dir := t.TempDir()
+			n := newDesktopProbeNode(t, dir)
+			response := filepath.Join(t.TempDir(), "response")
+			t.Setenv("ARU_PROBE_RESPONSE", response)
+			script := "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$ARU_ARGV_LOG\"\ncat \"$ARU_PROBE_RESPONSE\"\nexit 1\n"
+			if err := n.cfg.Probe.DesktopHealth(); err != nil {
+				t.Fatalf("initial health = %v, want healthy", err)
+			}
+			if err := os.WriteFile(n.cfg.DesktopBin, []byte(script), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			before := argvProbeCalls(t)
+			if failure == "permission observation" {
+				writePermissionObservation(t, dir, map[string]string{"accessibility": "granted", "screen_recording": "denied"})
+			} else if err := os.WriteFile(response, []byte(`{"error":{"code":"PERM_DENIED","message":"denied"}}`), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := n.cfg.Probe.DesktopHealth(); err == nil {
+				t.Fatal("intermediate failure reported healthy")
+			}
+			if failure == "permission observation" {
+				if got := argvProbeCalls(t); got != before {
+					t.Fatalf("permission failure invoked upstream: before %q, after %q", before, got)
+				}
+				writePermissionObservation(t, dir, map[string]string{"accessibility": "granted", "screen_recording": "granted"})
+			}
+			if err := os.WriteFile(response, fixture, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := n.cfg.Probe.DesktopHealth(); !proto.Is(err, proto.PERMISSION_MISSING) {
+				t.Fatalf("transient after failure = %v, want PERMISSION_MISSING", err)
+			}
+			wantCalls := before + "list-windows\n"
+			if failure == "upstream denial" {
+				wantCalls += "list-windows\n"
+			}
+			if got := argvProbeCalls(t); got != wantCalls {
+				t.Fatalf("upstream argv = %q, want %q", got, wantCalls)
+			}
+		})
+	}
+}
+
 // TestPermissionDeniedObservationRejectsDesktopAndAllowsBrowser 穿过真实入口
 // （New 挂载 → statusMessage 帧组装 → checkDeviceReady 资源门）：授权观察
 // screen_recording=denied 时设备帧 permission_missing + desktop_only=true，
