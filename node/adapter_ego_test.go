@@ -99,17 +99,18 @@ esac
 		t.Fatalf("artifact count=%d want=%d", len(artifacts), len(want))
 	}
 	for i, artifact := range artifacts {
-		payload, ok := want[artifact.name]
+		field := strings.TrimPrefix(artifact.name, "ego_")
+		payload, ok := want[field]
 		if !ok || !bytes.Equal(artifact.body, payload) {
 			t.Errorf("artifact %q bytes mismatch", artifact.name)
 		}
-		if result[artifact.name] != fmt.Sprintf("f_art_%d", i+1) {
-			t.Errorf("result %s=%v", artifact.name, result[artifact.name])
+		if result[field] != fmt.Sprintf("f_art_%d", i+1) {
+			t.Errorf("result %s=%v", field, result[field])
 		}
-		delete(want, artifact.name)
+		delete(want, field)
 	}
 	if len(want) != 0 {
-		t.Errorf("missing artifacts: %v", want)
+		t.Errorf("missing artifact count: %d", len(want))
 	}
 }
 
