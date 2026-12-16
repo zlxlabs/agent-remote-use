@@ -69,6 +69,8 @@ func TestJoinCollectInterruptedCanResume(t *testing.T) {
 			var redeem, collect atomic.Int32
 			var firstToken string
 			var savedBeforeCollect atomic.Bool
+			var out strings.Builder
+			var warningBeforeCollect [2]bool
 			var requestBodies [2][]byte
 			addr, pin := newTLSServer(t, func(w http.ResponseWriter, r *http.Request) {
 				body, e := io.ReadAll(r.Body)
@@ -84,6 +86,7 @@ func TestJoinCollectInterruptedCanResume(t *testing.T) {
 					n := collect.Add(1)
 					if n <= 2 {
 						requestBodies[n-1] = body
+						warningBeforeCollect[n-1] = strings.Contains(out.String(), "正在用已保存的会话继续领取")
 					}
 					if n == 1 {
 						files, _ := filepath.Glob(filepath.Join(data, ".join-collect-*"))
@@ -114,7 +117,7 @@ func TestJoinCollectInterruptedCanResume(t *testing.T) {
 				}
 				handler.ServeHTTP(w, r)
 			})
-			opts := JoinOptions{Addrs: []string{addr}, Pin: pin, PairingID: invite.ID, Secret: invite.Secret, DeviceName: "resume-device", Platform: "linux", Offered: []string{"echo"}, DataDir: data, NoService: true, SelfCheckDeps: &joinSelfCheckDeps{goos: "linux", goarch: "amd64"}}
+			opts := JoinOptions{Addrs: []string{addr}, Pin: pin, PairingID: invite.ID, Secret: invite.Secret, DeviceName: "resume-device", Platform: "linux", Offered: []string{"echo"}, DataDir: data, NoService: true, Out: &out, SelfCheckDeps: &joinSelfCheckDeps{goos: "linux", goarch: "amd64"}}
 			_, err = Join(opts)
 			if err == nil || !strings.Contains(err.Error(), "join-collect-unknown") {
 				t.Errorf("first join must report unknown: %v", err)
@@ -141,6 +144,9 @@ func TestJoinCollectInterruptedCanResume(t *testing.T) {
 			}
 			if redeem.Load() != 1 || collect.Load() != 2 {
 				t.Fatalf("request counts: %d/%d", redeem.Load(), collect.Load())
+			}
+			if warningBeforeCollect[0] || !warningBeforeCollect[1] {
+				t.Fatalf("resume warning before collect: %v", warningBeforeCollect)
 			}
 			if !bytes.Equal(requestBodies[0], requestBodies[1]) {
 				t.Fatal("resumed collect payload differs")

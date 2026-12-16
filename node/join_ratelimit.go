@@ -40,6 +40,7 @@ func joinPairing(opts JoinOptions, interval, deadline time.Duration) (addr, devi
 		if err := json.Unmarshal([]byte(blob), &resume); err != nil || resume.SessionKey == "" || !slices.Contains(opts.Addrs, resume.Addr) {
 			return "", "", "", errors.New("invalid saved join session")
 		}
+		joinPrintf(opts.Out, "正在用已保存的会话继续领取；若网关此前已签发令牌，本次会换发新令牌并使上一个失效。\n")
 		joinPrintf(opts.Out, "继续等待控制端批准（经 %s）……\n", resume.Addr)
 	case os.IsNotExist(err):
 		resume.SessionKey = opts.SessionKey
