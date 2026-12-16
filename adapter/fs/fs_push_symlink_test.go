@@ -168,3 +168,197 @@ func fmtPushCase(rooted bool, kind string) string {
 	}
 	return "unrooted/" + kind
 }
+
+// 检查之后、打开之前把末段换成指向 DataDir 文件的链接时，
+// push 计算版本必须因目录项身份不符而返回 CONFLICT，不能把 DataDir 文件的哈希交给调用方。
+// push=false 用同一输入仍能算出该哈希，证明用例确实跟随了链接，而不是提前打开失败。
+func TestPushVersionCheckRejectsSymlinkToDataDir(t *testing.T) {
+	root := t.TempDir()
+	dataDir := filepath.Join(root, "data")
+	if err := os.Mkdir(dataDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	secret := filepath.Join(dataDir, "secret")
+	const secretBytes = "datadir-secret"
+	if err := os.WriteFile(secret, []byte(secretBytes), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	targetPath := filepath.Join(root, "target")
+	if err := os.WriteFile(targetPath, []byte("decoy"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	target, err := bindPushPath(targetPath, &fsdecl.Internal{DataDir: dataDir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := target.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	if err := os.Remove(targetPath); err != nil {
+		t.Fatal(err)
+	}
+	linkTarget := filepath.Join("data", "secret")
+	makePushSymlink(t, linkTarget, targetPath)
+	info, err := target.stat()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !info.Mode().IsRegular() {
+		t.Fatalf("stat mode=%v, want the regular file reached through the link", info.Mode())
+	}
+	version, err := versionForPathChecked(context.Background(), target, info, true)
+	if version != "" || !proto.Is(err, proto.CONFLICT) {
+		t.Fatalf("push version=%q err=%v, want empty CONFLICT", version, err)
+	}
+	want := contentVersionForTest(t, secret)
+	got, err := versionForPathChecked(context.Background(), target, info, false)
+	if err != nil || got != want {
+		t.Fatalf("non-push version=%q err=%v, want %s", got, err, want)
+	}
+	source := filepath.Join(root, "source")
+	if err := os.WriteFile(source, []byte("new"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	realErr := pushReplaceError(t, source, targetPath, dataDir, want)
+	wrongErr := pushReplaceError(t, source, targetPath, dataDir, "sha256:0000000000000000000000000000000000000000000000000000000000000000")
+	if realErr == nil || realErr.Error() != wrongErr.Error() || !strings.Contains(realErr.Error(), "push-target-symlink") {
+		t.Fatalf("checked symlink errors real=%v wrong=%v, want the same push-target-symlink text", realErr, wrongErr)
+	}
+	if got := mustRead(t, secret); got != secretBytes {
+		t.Fatalf("secret=%q", got)
+	}
+	if got, err := os.Readlink(targetPath); err != nil || got != linkTarget {
+		t.Fatalf("link=%q err=%v", got, err)
+	}
+}
+
+func TestFSPushConflictSkipsClaimAndRecheckHonorsCancel(t *testing.T) {
+	t.Run("version-conflict", func(t *testing.T) {
+		root, source, target := pushReplaceFixture(t)
+		claimed := false
+		err := pushReplaceErrorClaim(t, source, target, t.TempDir(), "sha256:wrong", nil, context.Background(), func() error {
+			claimed = true
+			return nil
+		})
+		if claimed || !proto.Is(err, proto.CONFLICT) || mustRead(t, target) != "old" {
+			t.Fatalf("claimed=%v err=%v target=%q", claimed, err, mustRead(t, target))
+		}
+		if names := pushTempNames(t, root); len(names) != 0 {
+			t.Fatalf("staging remains: %v", names)
+		}
+	})
+	t.Run("cancel-during-recheck", func(t *testing.T) {
+		root, source, target := pushReplaceFixture(t)
+		ctx := &cancelDuringPushRecheck{Context: context.Background(), dir: root}
+		claimed := false
+		err := pushReplaceErrorClaim(t, source, target, t.TempDir(), contentVersionForTest(t, target), []string{root}, ctx, func() error {
+			claimed = true
+			return nil
+		})
+		if !ctx.hit || claimed || !errors.Is(err, context.Canceled) || mustRead(t, target) != "old" {
+			t.Fatalf("hit=%v claimed=%v err=%v target=%q", ctx.hit, claimed, err, mustRead(t, target))
+		}
+		if names := pushTempNames(t, root); len(names) != 0 {
+			t.Fatalf("staging remains: %v", names)
+		}
+	})
+}
+
+func pushReplaceFixture(t *testing.T) (root, source, target string) {
+	t.Helper()
+	root = t.TempDir()
+	source = filepath.Join(root, "source")
+	target = filepath.Join(root, "target")
+	if err := os.WriteFile(source, []byte("new"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(target, []byte("old"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return root, source, target
+}
+
+func pushReplaceError(t *testing.T, source, path, dataDir, expected string) error {
+	t.Helper()
+	return pushReplaceErrorClaim(t, source, path, dataDir, expected, nil, context.Background(), func() error { return nil })
+}
+
+func pushReplaceErrorClaim(t *testing.T, source, path, dataDir, expected string, roots []string, ctx context.Context, claim func() error) error {
+	t.Helper()
+	params, err := json.Marshal(fsdecl.PushParams{Source: source, Path: path, IfExists: "replace", ExpectedVersion: expected})
+	if err != nil {
+		t.Fatal(err)
+	}
+	envelope, err := json.Marshal(fsdecl.Internal{
+		Params: params, LeaseDir: t.TempDir(), LeaseID: "lease-test", DispatchID: "push-recheck",
+		DataDir: dataDir, Roots: roots,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = (&Adapter{}).InvokeContext(ctx, "push", envelope, claim)
+	return err
+}
+
+// cancelDuringPushRecheck 只在复核闭包读目标时取消。暂存文件已经存在，但初次版本计算和复制都不经过这个闭包。
+type cancelDuringPushRecheck struct {
+	context.Context
+	dir string
+	hit bool
+}
+
+func (c *cancelDuringPushRecheck) Err() error {
+	if c.hit {
+		return context.Canceled
+	}
+	if !pushStagingPresent(c.dir) || !stackContains(".pushFile.func") {
+		return nil
+	}
+	c.hit = true
+	return context.Canceled
+}
+
+func stackContains(fragment string) bool {
+	var pcs [32]uintptr
+	n := runtime.Callers(2, pcs[:])
+	frames := runtime.CallersFrames(pcs[:n])
+	for {
+		frame, more := frames.Next()
+		if strings.Contains(frame.Function, fragment) {
+			return true
+		}
+		if !more {
+			return false
+		}
+	}
+}
+
+func pushStagingPresent(dir string) bool {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return false
+	}
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), pushTempPrefix) {
+			return true
+		}
+	}
+	return false
+}
+
+func pushTempNames(t *testing.T, dir string) []string {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), pushTempPrefix) {
+			names = append(names, entry.Name())
+		}
+	}
+	return names
+}
