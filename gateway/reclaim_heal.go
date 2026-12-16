@@ -2,7 +2,6 @@ package gateway
 
 import (
 	"strconv"
-	"strings"
 
 	"github.com/zlxlabs/agent-remote-use/lease"
 	"github.com/zlxlabs/agent-remote-use/proto"
@@ -29,11 +28,6 @@ func (g *Gateway) applyReclaimHeal(device string, msg proto.WSMessage) {
 			return
 		}
 		returned[id] = struct{}{}
-	}
-	prefix := proto.ReclaimStepInflight + ": "
-	if !strings.HasPrefix(msg.OriginalReason, prefix) {
-		reject("original reason is not inflight quarantine")
-		return
 	}
 	seen := make(map[string]struct{}, len(msg.Resources))
 	for _, resource := range msg.Resources {
@@ -73,7 +67,7 @@ func (g *Gateway) applyReclaimHeal(device string, msg proto.WSMessage) {
 			return
 		}
 		if state.State != lease.StateQuarantined || state.Reason != quarantineReclaimFailed ||
-			state.LeaseID != msg.LeaseID || state.Detail != msg.OriginalReason || bootID != msg.BootID {
+			state.LeaseID != msg.LeaseID || bootID != msg.BootID {
 			reject("resource state or boot_id mismatch resource=" + resource)
 			return
 		}
@@ -85,6 +79,7 @@ func (g *Gateway) applyReclaimHeal(device string, msg proto.WSMessage) {
 		return
 	}
 	defer rows.Close()
+	provedCalls := 0
 	for rows.Next() {
 		var resource, id, bootID string
 		if err := rows.Scan(&resource, &id, &bootID); err != nil {
@@ -98,12 +93,19 @@ func (g *Gateway) applyReclaimHeal(device string, msg proto.WSMessage) {
 			reject("reclaim_stuck_calls not proven returned resource=" + resource + " dispatch_id=" + id)
 			return
 		}
+		provedCalls++
 	}
 	if err := rows.Err(); err != nil {
 		reject("reclaim_stuck_calls read: " + err.Error())
 		return
 	}
+	if provedCalls == 0 {
+		reject("no reclaim_stuck_calls proof")
+		return
+	}
 	healedAt := g.clock.Now().UTC().Unix()
+	var ready []string
+	terminalChanged := false
 	for _, state := range states {
 		originalReason := state.Reason + ": " + state.Detail
 		if _, err := tx.Exec(`INSERT INTO reclaim_self_heal_audit
@@ -112,8 +114,23 @@ func (g *Gateway) applyReclaimHeal(device string, msg proto.WSMessage) {
 			reject("audit write resource=" + state.Resource + ": " + err.Error())
 			return
 		}
+		reason, err := reclaimDisposition(tx, device, msg.LeaseID, state.Resource, proto.ReclaimRevalidate)
+		if err != nil {
+			reject("resource disposition: " + err.Error())
+			return
+		}
+		if reason != "" {
+			if err := g.persistQuarantine(tx, device, state.Resource, reason, msg.LeaseID, "", "", false); err != nil {
+				reject("resource quarantine: " + err.Error())
+				return
+			}
+			proto.Log("-", msg.LeaseID, device, "reclaim-disposition-quarantined resource="+state.Resource+" reason="+reason)
+			terminalChanged = true
+		} else {
+			ready = append(ready, state.Resource)
+		}
 	}
-	granted, err = g.restoreResourcesLocked(tx, device, msg.LeaseID, lease.StateQuarantined, msg.Resources)
+	granted, err = g.restoreResourcesLocked(tx, device, msg.LeaseID, lease.StateQuarantined, ready, terminalChanged)
 	if err != nil {
 		reject("resource recovery: " + err.Error())
 		return

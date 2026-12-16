@@ -417,7 +417,8 @@ func (g *Gateway) applyReclaimResult(msg proto.WSMessage) {
 	}
 	if msg.Op == proto.ReclaimRevalidate || msg.Op == "clear" {
 		var err error
-		granted, err = g.applyReclaimResourceStates(msg, msg.Resources, failedResources)
+		var changed bool
+		granted, changed, err = g.applyReclaimResourceStates(msg, msg.Resources, failedResources)
 		if err == nil {
 			err = g.clearCompletedReclaim(msg.LeaseID)
 		}
@@ -425,7 +426,7 @@ func (g *Gateway) applyReclaimResult(msg proto.WSMessage) {
 			proto.Log("-", msg.LeaseID, msg.Device, "reclaim state persist: "+err.Error())
 			return
 		}
-		advance = msg.LeaseID != "" && msg.Status == proto.ReclaimOK
+		advance = changed && msg.LeaseID != "" && msg.Status == proto.ReclaimOK
 		proto.Log("-", msg.LeaseID, msg.Device, msg.Op+" done status="+msg.Status+" "+msg.Error)
 		return
 	}

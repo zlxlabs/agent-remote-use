@@ -211,17 +211,17 @@ func (g *Gateway) persistResourceReadiness(db readinessStore, device string, ite
 	return nil
 }
 
-func (g *Gateway) applyReclaimResourceStates(msg proto.WSMessage, resources []string, failed map[string]struct{}) ([]*lease.Lease, error) {
+func (g *Gateway) applyReclaimResourceStates(msg proto.WSMessage, resources []string, failed map[string]struct{}) ([]*lease.Lease, bool, error) {
 	switch msg.Status {
 	case proto.ReclaimOK, proto.ReclaimQuarantine, proto.ReclaimDraining:
 	default:
-		return nil, proto.NewError(proto.BAD_REQUEST, "unknown reclaim status "+msg.Status)
+		return nil, false, proto.NewError(proto.BAD_REQUEST, "unknown reclaim status "+msg.Status)
 	}
 	g.readiness.mu.Lock()
 	defer g.readiness.mu.Unlock()
 	tx, err := g.db.Begin()
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	defer tx.Rollback()
 	by := make(map[string]proto.ResourceVerdict, len(msg.ResourceVerdicts))
@@ -229,25 +229,77 @@ func (g *Gateway) applyReclaimResourceStates(msg proto.WSMessage, resources []st
 		by[v.Resource] = v
 	}
 	var ready []string
+	terminalChanged := false
 	for _, r := range resources {
+		var occupiedBefore bool
+		if err := tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM lease_resources WHERE lease_id = ? AND device = ? AND resource = ? AND released_at IS NULL)`, msg.LeaseID, msg.Device, r).Scan(&occupiedBefore); err != nil {
+			return nil, false, err
+		}
+		var before string
+		err := tx.QueryRow(`SELECT state FROM resource_states WHERE device = ? AND resource = ?`, msg.Device, r).Scan(&before)
+		if err != nil && err != sql.ErrNoRows {
+			return nil, false, err
+		}
 		restore, err := g.applyReclaimResourceState(tx, msg, r, by, failed)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		if restore {
 			ready = append(ready, r)
+		} else {
+			var after string
+			err := tx.QueryRow(`SELECT state FROM resource_states WHERE device = ? AND resource = ?`, msg.Device, r).Scan(&after)
+			if err != nil && err != sql.ErrNoRows {
+				return nil, false, err
+			}
+			var occupiedAfter bool
+			if err := tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM lease_resources WHERE lease_id = ? AND device = ? AND resource = ? AND released_at IS NULL)`, msg.LeaseID, msg.Device, r).Scan(&occupiedAfter); err != nil {
+				return nil, false, err
+			}
+			terminalChanged = terminalChanged || before != after && (after == lease.StateQuarantined || after == lease.StateToolUnavail)
+			terminalChanged = terminalChanged || occupiedBefore && !occupiedAfter
 		}
 	}
 	requiredState := ""
 	if msg.Op == proto.ReclaimRevalidate {
 		requiredState = lease.StateDraining
 	}
-	return g.restoreResourcesLocked(tx, msg.Device, msg.LeaseID, requiredState, ready)
+	granted, err := g.restoreResourcesLocked(tx, msg.Device, msg.LeaseID, requiredState, ready, terminalChanged)
+	return granted, terminalChanged || len(ready) != 0, err
+}
+
+// The resource's partial-release reason precedes the eventual whole-lease reason.
+// Clear is the explicit authorization to release a forced desktop quarantine.
+func reclaimDisposition(tx *sql.Tx, device, leaseID, resource, op string) (string, error) {
+	if op == "clear" || leaseID == "" || !lease.IsDesktop(resource) {
+		return "", nil
+	}
+	var reason string
+	err := tx.QueryRow(`SELECT CASE WHEN r.reclaim_reason != '' THEN r.reclaim_reason ELSE l.end_reason END
+		FROM lease_resources r JOIN leases l ON l.id = r.lease_id
+		WHERE r.lease_id = ? AND r.device = ? AND r.resource = ? AND r.holder_released_at IS NOT NULL AND r.released_at IS NULL`,
+		leaseID, device, resource).Scan(&reason)
+	if err != nil {
+		return "", err
+	}
+	if reason == proto.ReclaimRevoke || reason == proto.ReclaimRestart {
+		return reason, nil
+	}
+	return "", nil
 }
 
 func (g *Gateway) applyReclaimResourceState(tx *sql.Tx, msg proto.WSMessage, resource string, verdicts map[string]proto.ResourceVerdict, failed map[string]struct{}) (bool, error) {
 	onlyIfDraining := msg.Op == proto.ReclaimRevalidate && msg.Status == proto.ReclaimQuarantine
-	forceDesk := (msg.Op == proto.ReclaimRestart || msg.Op == proto.ReclaimRevoke) && lease.IsDesktop(resource)
+	if msg.Op == proto.ReclaimRevalidate {
+		var currentLease string
+		err := tx.QueryRow(`SELECT lease_id FROM resource_states WHERE device = ? AND resource = ? AND state = ?`, msg.Device, resource, lease.StateDraining).Scan(&currentLease)
+		if err == sql.ErrNoRows || err == nil && currentLease != msg.LeaseID {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+	}
 	_, failedResource := failed[resource]
 	if len(verdicts) == 0 {
 		if failedResource || msg.Status == proto.ReclaimQuarantine {
@@ -283,8 +335,13 @@ func (g *Gateway) applyReclaimResourceState(tx *sql.Tx, msg proto.WSMessage, res
 		}
 		return false, nil
 	}
-	if forceDesk {
-		return false, g.persistQuarantine(tx, msg.Device, resource, msg.Op, msg.LeaseID, "", "", false)
+	reason, err := reclaimDisposition(tx, msg.Device, msg.LeaseID, resource, msg.Op)
+	if err != nil {
+		return false, err
+	}
+	if reason != "" {
+		proto.Log("-", msg.LeaseID, msg.Device, "reclaim-disposition-quarantined resource="+resource+" reason="+reason)
+		return false, g.persistQuarantine(tx, msg.Device, resource, reason, msg.LeaseID, "", "", msg.Op == proto.ReclaimRevalidate)
 	}
 	if v, ok := verdicts[resource]; ok && !v.Ready {
 		proto.Log("-", msg.LeaseID, msg.Device, "reclaim failed_step="+v.FailedStep+" resource="+resource+" "+v.Reason)

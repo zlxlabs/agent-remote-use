@@ -238,7 +238,7 @@ func (g *Gateway) commitReclaimResultLocked(msg proto.WSMessage, failed map[stri
 		return "", false, false, nil, nil
 	}
 	msg.Op = reason
-	granted, err = g.applyReclaimResourceStates(msg, targets, failed)
+	granted, _, err = g.applyReclaimResourceStates(msg, targets, failed)
 	if err != nil {
 		return "", false, false, granted, err
 	}

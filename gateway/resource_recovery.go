@@ -9,7 +9,7 @@ import (
 // restoreResourcesLocked is the sole exit from reclaim/quarantine into availability.
 // The caller holds g.mu from validation through commit and queue dispatch. An empty
 // requiredState allows clearing a missing row (e.g. a companion resource).
-func (g *Gateway) restoreResourcesLocked(tx *sql.Tx, device, leaseID, requiredState string, resources []string) ([]*lease.Lease, error) {
+func (g *Gateway) restoreResourcesLocked(tx *sql.Tx, device, leaseID, requiredState string, resources []string, terminalChanged bool) ([]*lease.Lease, error) {
 	now := g.clock.Now().UTC()
 	restored := false
 	for _, resource := range resources {
@@ -34,7 +34,7 @@ func (g *Gateway) restoreResourcesLocked(tx *sql.Tx, device, leaseID, requiredSt
 		}
 		restored = true
 	}
-	if err := tx.Commit(); err != nil || !restored {
+	if err := tx.Commit(); err != nil || !restored && !terminalChanged {
 		return nil, err
 	}
 	return g.pumpLocked(now, device)
