@@ -37,7 +37,6 @@ func (g *Gateway) applyWSDeviceStatus(sess *wsSession, msg proto.WSMessage) erro
 	return readinessErr
 }
 
-
 func (g *Gateway) persistReportedDeviceStatusLocked(device, status, reason string, desktopOnly bool, seenAt int64) error {
 	if status == "" {
 		return proto.NewError(proto.BAD_REQUEST, "device status required")

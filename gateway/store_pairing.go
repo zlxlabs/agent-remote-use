@@ -216,7 +216,6 @@ func requireAgentTokenTx(tx *sql.Tx, tokenID string) error {
 	return nil
 }
 
-
 func (g *Gateway) createPairingWithReplace(grantTokenID string, ttlSeconds int, replaceDevice string) (id, secret string, expiresAt int64, err error) {
 	if ttlSeconds == 0 {
 		ttlSeconds = pairingDefaultTTL
@@ -494,7 +493,6 @@ func (g *Gateway) collectPairing(id, sessionKey string) (state, device, nodeToke
 	}
 }
 
-
 func (g *Gateway) approvePairingNormal(id string, resources []string) (device string, err error) {
 	if id == "" {
 		return "", proto.NewError(proto.BAD_REQUEST, "pairing_id required")
@@ -633,7 +631,6 @@ func (g *Gateway) rejectPairing(id string) error {
 	proto.Log("-", "-", "-", "pairing rejected by admin pairing_id="+id)
 	return nil
 }
-
 
 // stagePairingConsume 保留原有消费/过期判断，由调用方决定事务发布时机。
 // expired=true 时调用方只提交过期及吊销，不再进行 hello 对账。

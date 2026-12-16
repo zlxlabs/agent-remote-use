@@ -412,7 +412,6 @@ func (g *Gateway) declarationFor(device, resource string) (proto.AdapterDecl, bo
 	return proto.AdapterDecl{}, false
 }
 
-
 // filterResourceAdapters 逐资源校验节点 hello 上报的资源适配器与声明摘要，
 // 返回可参与授予的映射与被拒资源的原因。单个资源被拒只影响该资源：未知
 // 适配器、资源不匹配或摘要漂移的资源不进入 accepted（无法被授予），由调用

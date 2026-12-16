@@ -85,7 +85,6 @@ func verdictDetail(v proto.ResourceVerdict) string {
 	return v.FailedStep + ": " + v.Reason
 }
 
-
 func (g *Gateway) persistToolUnavailable(db sqlExecer, device, resource, reason string, fromReclaim bool) error {
 	if reason == "" {
 		reason = lease.StateToolUnavail

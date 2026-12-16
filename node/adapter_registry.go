@@ -92,7 +92,6 @@ func (n *Node) adapterStartFailure(resource string) (string, bool) {
 	return reason, failed
 }
 
-
 func (n *Node) enforceAdapterStartFailures(acc *verdictAcc) {
 	for _, resource := range acc.order {
 		reason, failed := n.adapterStartFailure(resource)

@@ -55,6 +55,7 @@ func (g *Gateway) writeToolUnavailable(device, resource, reason string) error {
 	return g.persistToolUnavailable(g.db, device, resource, reason, false)
 }
 
+// registerReclaimInFlight 在下发前登记在飞回收/重验资源；值是 ReclaimID。
 func (g *Gateway) registerReclaimInFlight(device, reclaimID string, resources []string) {
 	if len(resources) == 0 || reclaimID == "" {
 		return

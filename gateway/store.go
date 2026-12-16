@@ -25,8 +25,6 @@ type deviceRow struct {
 
 const deviceColumns = `name, node_token_id, protocol_version, boot_id, status, platform, tags, last_seen, created_at`
 
-
-
 func (g *Gateway) getDevice(name string) (*deviceRow, error) {
 	row := g.db.QueryRow(`SELECT `+deviceColumns+` FROM devices WHERE name = ?`, name)
 	var d deviceRow
@@ -93,7 +91,6 @@ func hasAllTags(deviceTags string, want []string) bool {
 	}
 	return true
 }
-
 
 func (g *Gateway) persistDeviceStatus(db sqlExecer, name, status, version, bootID string) error {
 	_, err := db.Exec(

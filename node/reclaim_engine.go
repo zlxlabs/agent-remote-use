@@ -63,7 +63,6 @@ func cleanerFor(inv Invoker) SessionCleaner {
 	return c
 }
 
-
 func (n *Node) drainTimeout() time.Duration {
 	if n.cfg.DrainTimeout > 0 {
 		return n.cfg.DrainTimeout
@@ -220,7 +219,6 @@ func terminateLeaseProcRecord(ctx context.Context, path string, b []byte, legacy
 	}
 	return nil
 }
-
 
 func (n *Node) cleanupResourceUntil(ctx context.Context, leaseID, resource string) error {
 	inv, ok := n.invoker(resource)

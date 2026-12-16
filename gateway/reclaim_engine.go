@@ -99,8 +99,6 @@ func newReclaimID(sess *wsSession) (string, error) {
 	return strconv.FormatInt(gen, 10) + "." + id, nil
 }
 
-// registerReclaimInFlight 在下发前登记在飞回收/重验资源；值是 ReclaimID。
-
 func (g *Gateway) registerReclaimInFlightLocked(device, reclaimID string, resources []string) {
 	m := g.reclaimInFlight[device]
 	if m == nil {

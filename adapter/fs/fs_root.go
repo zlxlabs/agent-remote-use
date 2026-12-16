@@ -344,7 +344,6 @@ func mapRootEscape(err error) error {
 	return err
 }
 
-
 var (
 	escapeOnce     sync.Once
 	escapeSentinel error
