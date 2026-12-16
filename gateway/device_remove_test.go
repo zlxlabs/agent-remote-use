@@ -18,6 +18,34 @@ import (
 )
 
 func TestDeviceRemoveDetachesBeforeBlockingClose(t *testing.T) {
+	t.Run("different token session remains attached", func(t *testing.T) {
+		h := startGateway(t)
+		token := h.addDevice(t, "different-token")
+		node := dialFakeNode(t, h, "different-token", token, map[string]string{"echo": "echo"})
+		defer node.conn.CloseNow()
+		h.g.mu.Lock()
+		original := h.g.conns["different-token"]
+		h.g.mu.Unlock()
+		_, replacement, err := newToken(proto.KindNode, "", "different-token")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := h.g.insertToken(replacement); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := h.g.db.Exec(`UPDATE devices SET node_token_id = ? WHERE name = ?`, replacement.id, "different-token"); err != nil {
+			t.Fatal(err)
+		}
+		if err := h.g.removeDevice("different-token", ""); err != nil {
+			t.Fatal(err)
+		}
+		h.g.mu.Lock()
+		current := h.g.conns["different-token"]
+		h.g.mu.Unlock()
+		if current != original {
+			t.Fatal("removal detached a session with a different token")
+		}
+	})
 	t.Run("failed commit retains session and state", func(t *testing.T) {
 		h := startGateway(t)
 		token := h.addDevice(t, "commit-device")
