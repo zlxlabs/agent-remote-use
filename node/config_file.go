@@ -3,7 +3,6 @@ package node
 import (
 	"encoding/json"
 	"fmt"
-	"log"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -19,7 +18,6 @@ import (
 // AllowFS 与 FSRoots 是 fs 伴随资源的设备端同意与可选根目录限制（旧配置
 // 缺少时零值为 false/空，空列表表示允许设备全部可达路径）。
 type NodeConfigFile struct {
-	configDir  string
 	Gateway    string   `json:"gateway"`
 	GatewayPin string   `json:"gateway_pin"`
 	Device     string   `json:"device"`
@@ -109,14 +107,6 @@ func ReadNodeConfig(path string) (*NodeConfigFile, error) {
 			return nil, err
 		}
 	}
-	var keys map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &keys); err != nil {
-		return nil, err
-	}
-	if _, ok := keys["fs_roots"]; ok {
-		log.Printf("node.json fs_roots is deprecated; move it to %s", filepath.Join(filepath.Dir(path), "fs.json"))
-	}
-	cfg.configDir = filepath.Dir(path)
 	return &cfg, nil
 }
 
@@ -200,14 +190,15 @@ type NodeRunFlags struct {
 // MergedNodeRun 是 --config 与显式标志合并后的节点生效配置；fs 两项与
 // allow-exec 同语义（配置决定，显式标志必须同值，否则报冲突）。
 type MergedNodeRun struct {
-	Gateway    string
-	Pin        string
-	Device     string
-	Token      string
-	DesktopBin string
-	AllowExec  bool
-	AllowFS    bool
-	FSRoots    []string
+	Gateway       string
+	Pin           string
+	Device        string
+	Token         string
+	DesktopBin    string
+	AllowExec     bool
+	AllowFS       bool
+	FSRoots       []string
+	LegacyFSRoots []string
 }
 
 // MergeNodeConfig 把 --config 与显式标志合并成生效值：显式标志与配置同在时
@@ -219,7 +210,7 @@ type MergedNodeRun struct {
 func MergeNodeConfig(cfg *NodeConfigFile, flags NodeRunFlags) (MergedNodeRun, error) {
 	out := MergedNodeRun{
 		Gateway: cfg.Gateway, Pin: cfg.GatewayPin, Device: cfg.Device,
-		DesktopBin: cfg.DesktopBin, AllowExec: cfg.AllowExec, AllowFS: cfg.AllowFS, FSRoots: cfg.FSRoots,
+		DesktopBin: cfg.DesktopBin, AllowExec: cfg.AllowExec, AllowFS: cfg.AllowFS, LegacyFSRoots: cfg.FSRoots,
 	}
 	if cfg.TokenFile != "" {
 		token, err := ReadNodeToken(cfg)
@@ -253,17 +244,7 @@ func MergeNodeConfig(cfg *NodeConfigFile, flags NodeRunFlags) (MergedNodeRun, er
 		if !out.AllowFS {
 			return MergedNodeRun{}, fmt.Errorf("--fs-root requires --allow-fs (or allow_fs in the node config)")
 		}
-	}
-	if out.AllowFS {
-		var flagRoots []string
-		if flags.Set["fs-root"] {
-			flagRoots = flags.FSRoots
-		}
-		roots, err := resolveFSRoots(cfg.configDir, cfg.FSRoots, flagRoots)
-		if err != nil {
-			return MergedNodeRun{}, err
-		}
-		out.FSRoots = roots
+		out.FSRoots = flags.FSRoots
 	}
 	if flags.Set["desktop-bin"] && flags.DesktopBin != "" {
 		if cfg.DesktopBin != "" && flags.DesktopBin != cfg.DesktopBin {

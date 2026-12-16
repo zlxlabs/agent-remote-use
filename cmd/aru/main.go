@@ -566,6 +566,12 @@ func runNode(args []string) int {
 			AllowExec:  allowExec,
 			AllowFS:    allowFS,
 			FSRoots:    fsRoots,
+			LegacyFSRoots: func() []string {
+				if nodeConfig != nil {
+					return nodeConfig.FSRoots
+				}
+				return nil
+			}(),
 			GatewayPin: pin,
 		})
 		if err != nil {

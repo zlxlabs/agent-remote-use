@@ -309,6 +309,7 @@ func TestFSRootsSourcesAndNodeEnforcement(t *testing.T) {
 	}{
 		{"none", nil, nil, nil, ""}, {"file", []string{root}, nil, nil, ""}, {"legacy", nil, []string{root}, nil, ""}, {"flag", nil, nil, []string{root}, ""},
 		{"all equal", []string{root}, []string{root}, []string{root}, ""},
+		{"empty legacy", []string{root}, []string{}, nil, ""},
 		{"file legacy", []string{root}, []string{other}, nil, "fs.json conflicts with node.json.fs_roots"},
 		{"file flag", []string{root}, nil, []string{other}, "fs.json conflicts with --fs-root"},
 		{"legacy flag", nil, []string{root}, []string{other}, "node.json.fs_roots conflicts with --fs-root"},
@@ -321,19 +322,19 @@ func TestFSRootsSourcesAndNodeEnforcement(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			cfg := &NodeConfigFile{AllowFS: true, FSRoots: tc.legacy, configDir: dir}
+			cfg := &NodeConfigFile{AllowFS: true, FSRoots: tc.legacy}
 			flags := NodeRunFlags{FSRoots: tc.flag, Set: map[string]bool{"fs-root": tc.flag != nil}}
 			merged, err := MergeNodeConfig(cfg, flags)
+			if err != nil {
+				t.Fatal(err)
+			}
+			n, err := New(Config{GatewayURL: "http://127.0.0.1:1", Token: "t", Device: "mac1", DataDir: dir, AllowFS: true, FSRoots: merged.FSRoots, LegacyFSRoots: merged.LegacyFSRoots})
 			if tc.conflict != "" {
 				if err == nil || !strings.Contains(err.Error(), tc.conflict) {
 					t.Fatalf("err=%v", err)
 				}
 				return
 			}
-			if err != nil {
-				t.Fatal(err)
-			}
-			n, err := New(Config{GatewayURL: "http://127.0.0.1:1", Token: "t", Device: "mac1", DataDir: dir, AllowFS: true, FSRoots: merged.FSRoots})
 			if err != nil {
 				t.Fatal(err)
 			}

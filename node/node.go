@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -42,8 +43,9 @@ type Config struct {
 	AllowExec bool
 	// AllowFS 是设备配置允许的 fs 伴随资源（node run --allow-fs）；FSRoots
 	// 非空时把 fs 路径限制在指定根目录列表内，留空允许设备全部可达路径。
-	AllowFS bool
-	FSRoots []string
+	AllowFS       bool
+	FSRoots       []string
+	LegacyFSRoots []string
 	// Decls 是节点已挂载适配器的纯声明数据，回收中止分支据此判断动作。
 	Decls []proto.AdapterDecl
 	// DrainTimeout 回收等待在途调用的上限（生产 30 秒）；AbortGrace 是
@@ -123,7 +125,10 @@ type leaseEntry struct {
 
 func New(cfg Config) (*Node, error) {
 	if cfg.AllowFS {
-		roots, err := resolveFSRoots(cfg.DataDir, nil, cfg.FSRoots)
+		if len(cfg.LegacyFSRoots) > 0 {
+			proto.Log("-", "-", cfg.Device, "node.json fs_roots is deprecated; move it to "+filepath.Join(cfg.DataDir, "fs.json"))
+		}
+		roots, err := resolveFSRoots(cfg.DataDir, cfg.LegacyFSRoots, cfg.FSRoots)
 		if err != nil {
 			return nil, err
 		}

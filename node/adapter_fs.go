@@ -102,7 +102,7 @@ func resolveFSRoots(dataDir string, legacy, flags []string) ([]string, error) {
 	var selected []string
 	var name string
 	for _, source := range sources {
-		if source.roots == nil {
+		if len(source.roots) == 0 {
 			continue
 		}
 		if name != "" && !slices.Equal(selected, source.roots) {
