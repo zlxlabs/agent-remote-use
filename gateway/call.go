@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -35,6 +36,7 @@ type callResponse struct {
 	// 始终来自行上的真实终态，不因结果交付问题改写。
 	ResultFile  string `json:"result_file,omitempty"`
 	ResultError string `json:"result_error,omitempty"`
+	CancelSent  *bool  `json:"cancel_sent,omitempty"`
 }
 
 // fingerprintVersion 是请求身份哈希的版本前缀：v2 起身份是对原始 params
@@ -85,6 +87,8 @@ func (g *Gateway) replayAuthorizedCall(l *lease.Lease, id *identity, secret stri
 	}
 	return g.replayCall(existing, leaseID, resource, tool, params)
 }
+
+var addressableCallID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`)
 
 // dispatchCall 下发一次调用：先校验租约句柄与已存在的调用 ID，再校验设备声明、
 // 能力与文件字段，随后锁内复核租约、写去重行、推租约并下发节点。waitResult=false
@@ -150,6 +154,12 @@ func (g *Gateway) dispatchCall(ctx context.Context, id *identity, waitResult boo
 	if existing != nil {
 		g.mu.Unlock()
 		return g.replayAuthorizedCall(l, id, secret, existing, leaseID, resource, tool, params)
+	}
+
+	// call-id-unaddressable: 旧编号先按原规则重放，新编号必须能作为 URL 单段寻址。
+	if !addressableCallID.MatchString(callID) {
+		g.mu.Unlock()
+		return nil, proto.NewError(proto.BAD_REQUEST, "invalid call_id")
 	}
 
 	// 锁内复核租约仍存在且授权仍成立（release/到期与并发调用的窗口）：

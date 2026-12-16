@@ -88,6 +88,8 @@ On Windows, `cmd /c start "" <program>` can launch a GUI process that continues 
 
 ## Important behavior
 
+New caller-chosen call IDs must match `^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`. A holder can cancel a `RUNNING` or `RESULT_UNKNOWN` call with its lease handle. On a successful cancellation, `cancel_sent` says whether the gateway wrote a cancellation frame; even `true` does not prove the device stopped.
+
 Calls are at-most-once; aru never automatically retries. On a disconnect or `RESULT_UNKNOWN`, do not resend. Query the original call, inspect device state/evidence, and decide whether a new call is safe; a redo must use a new call ID.
 
 - CUA `effect: unverifiable` means the upstream tool could not verify whether the action took effect. Read back the window or field before continuing.

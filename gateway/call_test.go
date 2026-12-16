@@ -6,12 +6,14 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/zlxlabs/agent-remote-use/adapter/echo"
 	echodecl "github.com/zlxlabs/agent-remote-use/adapter/echo/decl"
+	"github.com/zlxlabs/agent-remote-use/client"
 	"github.com/zlxlabs/agent-remote-use/lease"
 	"github.com/zlxlabs/agent-remote-use/node"
 	"github.com/zlxlabs/agent-remote-use/proto"
@@ -395,5 +397,201 @@ func TestExecCallWaitTimeout(t *testing.T) {
 	}
 	if got, err := h.g.callTimeoutFor("mac1", "echo", "echo"); err != nil || got != 60*time.Second {
 		t.Fatalf("echo timeout=%v err=%v, want 60s", got, err)
+	}
+}
+
+func TestCallIDUnaddressableRejected(t *testing.T) {
+	h := startGateway(t)
+	token := h.addDevice(t, "mac1")
+	agent := h.createAgent(t, "mac1:echo")
+	peer := dialFakeNode(t, h, "mac1", token, map[string]string{"echo": "echo"})
+	lease := leaseIDFrom(t, acquireBody(t, h, agent, map[string]any{"device": "mac1", "resource": "echo"}, http.StatusOK))
+	identity, err := h.g.lookupToken(agent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"build/42", "a?b", "a#b", "..", " ", strings.Repeat("x", 129)} {
+		raw := h.do(t, agent, http.MethodPost, "/v1/calls", map[string]any{"call_id": id, "lease_id": lease, "resource": "echo", "tool": "echo", "params": map[string]any{}, "wait": false}, http.StatusBadRequest)
+		if errCode(t, raw) != proto.BAD_REQUEST {
+			t.Fatalf("id=%q: %s", id, raw)
+		}
+		row, err := h.g.getCall(identity.tokenID, id)
+		if err != nil || row != nil {
+			t.Fatalf("id=%q row=%+v err=%v", id, row, err)
+		}
+	}
+	// The initial lease grant precedes any possible call frame.
+	if frame := peer.readFrame(t, "lease grant"); frame.Type != "lease_update" {
+		t.Fatalf("unexpected frame: %+v", frame)
+	}
+	params := json.RawMessage(`{}`)
+	if err := h.g.insertCall(callRow{TokenID: identity.tokenID, CallID: "build/42", DispatchID: "d_old", ParamsHash: callFingerprint(h.g.auditSecretKey(), leaseRawID(lease), "echo", "echo", params), LeaseID: leaseRawID(lease), Device: "mac1", Resource: "echo", Tool: "echo", Params: "{}", Status: proto.CallRunning}); err != nil {
+		t.Fatal(err)
+	}
+	raw := h.do(t, agent, http.MethodPost, "/v1/calls", map[string]any{"call_id": "build/42", "lease_id": lease, "resource": "echo", "tool": "echo", "params": params, "wait": false}, http.StatusOK)
+	if !bytes.Contains(raw, []byte(proto.CallRunning)) {
+		t.Fatalf("legacy replay: %s", raw)
+	}
+
+	// Exercise the real client operation and its generated ID against the gateway.
+	var output bytes.Buffer
+	env := &client.Env{Gateway: h.url, Token: agent, Stdout: &output}
+	var call, resultOp, cancelOp client.Op
+	for _, op := range client.Table() {
+		switch op.Name {
+		case "call":
+			call = op
+		case "call result":
+			resultOp = op
+		case "call cancel":
+			cancelOp = op
+		}
+	}
+	done := make(chan error, 1)
+	go func() {
+		done <- call.Run(env, map[string]string{"lease": lease, "resource": "echo", "tool": "echo", "params": "{}"})
+	}()
+	var dispatched proto.WSMessage
+	for dispatched.Type != "call" {
+		dispatched = peer.readFrame(t, "generated call")
+	}
+	if !strings.HasPrefix(dispatched.CallID, "c_") {
+		t.Fatalf("generated call: %+v", dispatched)
+	}
+	var query bytes.Buffer
+	queryEnv := &client.Env{Gateway: h.url, Token: agent, Stdout: &query}
+	if err := resultOp.Run(queryEnv, map[string]string{"id": dispatched.CallID}); err != nil {
+		t.Fatal(err)
+	}
+	var got callResponse
+	if err := json.Unmarshal(query.Bytes(), &got); err != nil || got.CallID != dispatched.CallID || got.Status != proto.CallRunning {
+		t.Fatalf("query=%s err=%v", query.Bytes(), err)
+	}
+	query.Reset()
+	if err := cancelOp.Run(queryEnv, map[string]string{"id": dispatched.CallID, "lease": lease}); err != nil {
+		t.Fatal(err)
+	}
+	frame := peer.readFrame(t, "generated call cancel")
+	if frame.Type != proto.WSCallCancel || frame.DispatchID != dispatched.DispatchID || frame.LeaseID != dispatched.LeaseID {
+		t.Fatalf("cancel=%+v dispatch=%+v", frame, dispatched)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(output.Bytes(), &got); err != nil || got.CallID != dispatched.CallID || got.Status != proto.CallFailed {
+		t.Fatalf("call=%s err=%v", output.Bytes(), err)
+	}
+	peer.expectSilence(t, "legacy replay and invalid IDs must not dispatch")
+}
+
+func TestCancelUnknownAfterClientDisconnect(t *testing.T) {
+	h := startGateway(t)
+	token := h.addDevice(t, "mac1")
+	agent := h.createAgent(t, "mac1:echo", "mac2:echo")
+	peer := dialFakeNode(t, h, "mac1", token, map[string]string{"echo": "echo"})
+	lease := leaseIDFrom(t, acquireBody(t, h, agent, map[string]any{"device": "mac1", "resource": "echo"}, http.StatusOK))
+	body, err := json.Marshal(map[string]any{"call_id": "job-1.2:3", "lease_id": lease, "resource": "echo", "tool": "echo", "params": map[string]any{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, h.url+"/v1/calls", bytes.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+agent)
+	req.Header.Set("Content-Type", "application/json")
+	done := make(chan error, 1)
+	go func() {
+		resp, err := http.DefaultClient.Do(req)
+		if resp != nil {
+			resp.Body.Close()
+		}
+		done <- err
+	}()
+	var dispatched proto.WSMessage
+	for dispatched.Type != "call" {
+		dispatched = peer.readFrame(t, "dispatch")
+	}
+	cancel()
+	if err := <-done; err == nil {
+		t.Fatal("client request did not disconnect")
+	}
+	identity, err := h.g.lookupToken(agent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.After(5 * time.Second)
+	for {
+		row, err := h.g.getCall(identity.tokenID, dispatched.CallID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if row != nil && row.Status == proto.CallUnknown {
+			break
+		}
+		select {
+		case <-deadline:
+			t.Fatalf("call did not become unknown: %+v", row)
+		default:
+		}
+	}
+	callStatusIs(t, h, agent, dispatched.CallID, proto.CallUnknown)
+	h.do(t, agent, http.MethodPost, "/v1/calls/"+dispatched.CallID+"/cancel", map[string]any{"lease": leaseRawID(lease) + ".wrong"}, http.StatusUnauthorized)
+	h.addDevice(t, "mac2")
+	h.declareResources(t, "mac2", "echo")
+	setOnline(t, h, "mac2")
+	otherLease := leaseIDFrom(t, acquireBody(t, h, agent, map[string]any{"device": "mac2", "resource": "echo"}, http.StatusOK))
+	h.do(t, agent, http.MethodPost, "/v1/calls/"+dispatched.CallID+"/cancel", map[string]any{"lease": otherLease}, http.StatusUnauthorized)
+	raw := h.do(t, agent, http.MethodPost, "/v1/calls/"+dispatched.CallID+"/cancel", map[string]any{"lease": lease}, http.StatusOK)
+	var result callResponse
+	if err := json.Unmarshal(raw, &result); err != nil || result.Status != proto.CallFailed || result.Error != "CANCELED" || result.CancelSent == nil || !*result.CancelSent {
+		t.Fatalf("cancel=%s err=%v", raw, err)
+	}
+	frame := peer.readFrame(t, "cancel")
+	if frame.Type != proto.WSCallCancel || frame.DispatchID != dispatched.DispatchID || frame.LeaseID != dispatched.LeaseID || frame.CallID != dispatched.CallID {
+		t.Fatalf("dispatch=%+v cancel=%+v", dispatched, frame)
+	}
+	peer.send(t, proto.WSMessage{Type: "call_result", DispatchID: dispatched.DispatchID, Status: proto.CallSucceeded, Result: json.RawMessage(`{"ok":true}`)})
+	for {
+		if msg := peer.readFrame(t, "result ack"); msg.Type == "call_result_ack" {
+			break
+		}
+	}
+	callStatusIs(t, h, agent, dispatched.CallID, proto.CallFailed)
+	h.do(t, agent, http.MethodPost, "/v1/calls/"+dispatched.CallID+"/cancel", map[string]any{"lease": lease}, http.StatusOK)
+	// A second dispatch provides a wire barrier: any illicit earlier cancel
+	// would arrive before this call frame.
+	h.do(t, agent, http.MethodPost, "/v1/calls", map[string]any{"call_id": "offline", "lease_id": lease, "resource": "echo", "tool": "echo", "params": map[string]any{}, "wait": false}, http.StatusOK)
+	var offline proto.WSMessage
+	for offline.Type != "call" {
+		offline = peer.readFrame(t, "offline dispatch")
+		if offline.Type == proto.WSCallCancel {
+			t.Fatalf("unexpected extra cancel: %+v", offline)
+		}
+	}
+	if offline.CallID != "offline" {
+		t.Fatalf("unexpected call: %+v", offline)
+	}
+	if err := peer.conn.CloseNow(); err != nil {
+		t.Fatal(err)
+	}
+	deadline = time.After(5 * time.Second)
+	for {
+		h.g.mu.Lock()
+		connected := h.g.conns["mac1"] != nil
+		h.g.mu.Unlock()
+		if !connected {
+			break
+		}
+		select {
+		case <-deadline:
+			t.Fatal("node did not disconnect")
+		default:
+		}
+	}
+	raw = h.do(t, agent, http.MethodPost, "/v1/calls/offline/cancel", map[string]any{"lease": lease}, http.StatusOK)
+	if err := json.Unmarshal(raw, &result); err != nil || result.Status != proto.CallFailed || result.CancelSent == nil || *result.CancelSent {
+		t.Fatalf("offline cancel=%s err=%v", raw, err)
 	}
 }

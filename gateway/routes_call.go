@@ -29,7 +29,7 @@ func callRoutes() []route {
 }
 
 // handleCallCancel 终止一个在途调用（aru call cancel / MCP call_cancel）。
-// RUNNING → 标 FAILED(CANCELED) 并推送 call_cancel 给节点终止进程树；
+// RUNNING / RESULT_UNKNOWN → 标 FAILED(CANCELED) 并推送 call_cancel 给节点终止进程树；
 // 其他状态幂等返回现状。客户端取消不影响租约；节点断连时进程照跑，
 // 上报的真实结果不会覆盖已定的 FAILED。
 func handleCallCancel(g *Gateway, id *identity, w http.ResponseWriter, r *http.Request) {
@@ -62,8 +62,8 @@ func handleCallCancel(g *Gateway, id *identity, w http.ResponseWriter, r *http.R
 			return
 		}
 	}
-	if row.Status == proto.CallRunning {
-		// 条件更新：只有仍在 RUNNING 时才取消，结果已到（终态落库）后
+	if row.Status == proto.CallRunning || row.Status == proto.CallUnknown {
+		// 条件更新：只有仍在 RUNNING 或 RESULT_UNKNOWN 时才取消，结果已到（终态落库）后
 		// cancel 不覆盖真实结果。
 		hit, err := g.cancelRunningCall(row.TokenID, row.CallID)
 		if err != nil {
@@ -74,6 +74,7 @@ func handleCallCancel(g *Gateway, id *identity, w http.ResponseWriter, r *http.R
 			g.mu.Lock()
 			sess := g.conns[row.Device]
 			g.mu.Unlock()
+			sent := false
 			if sess != nil {
 				cancelMsg := proto.WSMessage{
 					Type:       proto.WSCallCancel,
@@ -84,13 +85,15 @@ func handleCallCancel(g *Gateway, id *identity, w http.ResponseWriter, r *http.R
 				}
 				if err := sess.write(cancelMsg); err != nil {
 					proto.Log(row.CallID, row.LeaseID, row.Device, "call_cancel write: "+err.Error())
+				} else {
+					sent = true
 				}
 			}
-			writeJSON(w, http.StatusOK, &callResponse{CallID: row.CallID, Status: proto.CallFailed, Error: "CANCELED"})
+			writeJSON(w, http.StatusOK, &callResponse{CallID: row.CallID, Status: proto.CallFailed, Error: "CANCELED", CancelSent: &sent})
 			return
 		}
 	}
-	resp, err := g.projectCallResponse(row, nil)
+	resp, err := g.projectCallResponse(g.getCall(row.TokenID, row.CallID))
 	if err != nil {
 		writeErr(w, err)
 		return
