@@ -1081,6 +1081,12 @@ func TestOfflineUnsentCleanupRetryAfterGrantReplay(t *testing.T) {
 		t.Fatalf("repeated cleanup: %v", err)
 	}
 	slot.LeaseGranted("lease-retry")
+	a.mu.Lock()
+	_, held := a.sessions["lease-retry:work"]
+	a.mu.Unlock()
+	if held {
+		t.Fatal("grant replay reactivated reclaimed session")
+	}
 	if err := slot.CleanupSession("lease-retry", slot.Resource()); err != nil {
 		t.Fatalf("replayed cleanup: %v", err)
 	}

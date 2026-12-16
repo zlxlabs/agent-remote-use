@@ -68,7 +68,8 @@ type Adapter struct {
 	sessions  map[string]struct{}
 	lost      map[string]bool
 	tracks    map[string]*sessionTrack
-	// Reclaimed unsent sessions remain until process exit to block late calls and allow cleanup retries.
+	// Missing entries are unknown. Reclaimed unsent sessions remain until process exit
+	// to block late calls and allow cleanup retries.
 	sent           map[string]sendState
 	tabLifecycle   bool
 	stop           chan struct{}
@@ -593,6 +594,10 @@ func (a *Adapter) LeaseGranted(leaseID string) {
 func (a *Adapter) grantSession(leaseID, slotName string) {
 	a.mu.Lock()
 	session := leaseID + ":" + slotName
+	if a.sent[session] == reclaimedUnsent {
+		a.mu.Unlock()
+		return
+	}
 	a.sessions[session] = struct{}{}
 	if _, known := a.sent[session]; !known {
 		a.sent[session] = unsent
