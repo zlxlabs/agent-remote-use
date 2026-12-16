@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -45,6 +46,84 @@ func startParkedAdapter(t *testing.T, server *httptest.Server, slots int, client
 func writeDaemonStatus(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	_, _ = w.Write([]byte(`{"extension_connected":true,"extension_id":"","extension_version":"","port":10187,"running":true,"skills":[],"tab_id_arg":true,"uptime_seconds":1,"version":"v2.0.32"}`))
+}
+
+func TestUntouchedLeaseReturnsWhenExtensionDisconnected(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/status" {
+			_, _ = io.WriteString(w, `{"running":true,"extension_connected":false}`)
+			return
+		}
+		t.Errorf("unexpected command: %s", r.URL.Path)
+	}))
+	t.Cleanup(server.Close)
+	adapter := startParkedAdapter(t, server, 1, server.Client())
+	slot := OpenSlots(adapter)[0]
+	slot.LeaseGranted("untouched")
+	if err := slot.CleanupSession("untouched", slot.Resource()); err != nil {
+		t.Fatalf("untouched lease cleanup: %v", err)
+	}
+}
+
+func TestDisconnectedClearRequiresExplicitAdministrator(t *testing.T) {
+	var connected atomic.Bool
+	var failCommand atomic.Bool
+	connected.Store(true)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/status" {
+			if connected.Load() {
+				_, _ = io.WriteString(w, statusV32Shape)
+			} else {
+				_, _ = io.WriteString(w, `{"running":true,"extension_connected":false}`)
+			}
+			return
+		}
+		if failCommand.Load() {
+			conn, _, err := w.(http.Hijacker).Hijack()
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			_ = conn.Close()
+			return
+		}
+		_, _ = io.WriteString(w, `{"ok":true,"data":{"success":true}}`)
+	}))
+	t.Cleanup(server.Close)
+	a := startParkedAdapter(t, server, 1, server.Client())
+	slot := OpenSlots(a)[0]
+	for _, tc := range []struct {
+		lease string
+		fail  bool
+	}{{"sent", false}, {"uncertain", true}} {
+		slot.LeaseGranted(tc.lease)
+		failCommand.Store(tc.fail)
+		_, err := slot.Invoke("evaluate", []byte(`{"session":"`+tc.lease+`:work","expression":"1"}`))
+		if tc.fail != (err != nil) {
+			t.Fatalf("invoke %s: %v", tc.lease, err)
+		}
+		failCommand.Store(false)
+		connected.Store(false)
+		if err := slot.CleanupSession(tc.lease, slot.Resource()); err == nil {
+			t.Fatalf("%s automatic cleanup succeeded", tc.lease)
+		}
+		if err := slot.ClearSession(tc.lease, slot.Resource()); err != nil {
+			t.Fatalf("%s admin clear: %v", tc.lease, err)
+		}
+		connected.Store(true)
+	}
+	connected.Store(false)
+	if err := slot.CleanupSession("before-restart", slot.Resource()); err == nil {
+		t.Fatal("unknown session cleanup succeeded")
+	}
+	if err := slot.ClearSession("before-restart", slot.Resource()); err != nil {
+		t.Fatalf("unknown session admin clear: %v", err)
+	}
+	connected.Store(true)
+	failCommand.Store(true)
+	if err := slot.ClearSession("online", slot.Resource()); err == nil {
+		t.Fatal("online clear ignored close_session failure")
+	}
 }
 
 func decodeDaemonCommand(body []byte) (action, session string, args map[string]json.RawMessage, err error) {

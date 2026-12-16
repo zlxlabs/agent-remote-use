@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -15,11 +16,88 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/zlxlabs/agent-remote-use/adapter/webbridge"
 	"github.com/zlxlabs/agent-remote-use/lease"
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
 
 type countingInv struct{ n atomic.Int64 }
+
+func TestWebBridgeExtensionDisconnectedReadinessFrames(t *testing.T) {
+	var connected atomic.Bool
+	var probes atomic.Int64
+	connected.Store(true)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/status":
+			probes.Add(1)
+			if connected.Load() {
+				_, _ = w.Write([]byte(`{"running":true,"extension_connected":true,"version":"v2.0.32"}`))
+			} else {
+				_, _ = w.Write([]byte(`{"running":true,"extension_connected":false,"version":"v2.0.32"}`))
+			}
+		case "/command":
+			_, _ = w.Write([]byte(`{"ok":true,"data":{"success":true}}`))
+		}
+	}))
+	t.Cleanup(server.Close)
+	count := 2
+	adapter, err := webbridge.New(webbridge.Config{DataDir: t.TempDir(), Profile: webbridge.Profile{
+		Name: "work", Port: server.Listener.Addr().(*net.TCPAddr).Port, Slots: &count,
+		Command: "/bin/sh", Args: []string{"-c", "exec sleep 60", "--", "--addr", "127.0.0.1:{port}"},
+	}, Client: server.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := adapter.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = adapter.Close() })
+	adapters := map[string]Invoker{}
+	for _, slot := range webbridge.OpenSlots(adapter) {
+		adapters[slot.Resource()] = slot
+	}
+	n, err := New(Config{GatewayURL: "http://127.0.0.1:1", Token: "t", Device: "mac1", Adapters: adapters})
+	if err != nil {
+		t.Fatal(err)
+	}
+	frame := func() proto.WSMessage {
+		t.Helper()
+		before := probes.Load()
+		msg := n.statusMessage()
+		if got := probes.Load() - before; got != 1 {
+			t.Fatalf("status probes=%d, want one per profile", got)
+		}
+		payload, err := json.Marshal(msg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var decoded proto.WSMessage
+		if err := json.Unmarshal(payload, &decoded); err != nil {
+			t.Fatal(err)
+		}
+		n.recordReadinessFrame(msg.ResourceReadiness)
+		return decoded
+	}
+	if got := frame().ResourceReadiness; len(got) != 0 {
+		t.Fatalf("initial readiness=%+v", got)
+	}
+	connected.Store(false)
+	got := frame().ResourceReadiness
+	if len(got) != 2 {
+		t.Fatalf("disconnected readiness=%+v", got)
+	}
+	for _, item := range got {
+		if item.Ready || !strings.Contains(item.Reason, "webbridge-extension-disconnected") {
+			t.Fatalf("disconnected item=%+v", item)
+		}
+	}
+	connected.Store(true)
+	got = frame().ResourceReadiness
+	if len(got) != 2 || !got[0].Ready || !got[1].Ready {
+		t.Fatalf("reconnected readiness=%+v", got)
+	}
+}
 
 func (c *countingInv) Invoke(string, []byte) ([]byte, error) {
 	c.n.Add(1)

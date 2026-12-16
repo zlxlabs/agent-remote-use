@@ -35,6 +35,9 @@ func (s *Slot) Start() error  { return s.daemon.Start() }
 func (s *Slot) Close() error  { return s.daemon.Close() }
 func (s *Slot) Health() error { return s.daemon.Health() }
 
+// ReadinessGroup identifies slots sharing one daemon health probe.
+func (s *Slot) ReadinessGroup() *Adapter { return s.daemon }
+
 func (s *Slot) Invoke(tool string, params []byte) ([]byte, error) {
 	return s.daemon.Invoke(tool, params)
 }
@@ -42,6 +45,10 @@ func (s *Slot) Invoke(tool string, params []byte) ([]byte, error) {
 func (s *Slot) LeaseGranted(leaseID string) {
 	s.daemon.mu.Lock()
 	s.daemon.sessions[leaseID+":"+s.slotName] = struct{}{}
+	session := leaseID + ":" + s.slotName
+	if _, known := s.daemon.sent[session]; !known {
+		s.daemon.sent[session] = false
+	}
 	s.daemon.mu.Unlock()
 }
 

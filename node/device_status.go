@@ -2,8 +2,10 @@ package node
 
 import (
 	"context"
+	"strings"
 	"time"
 
+	"github.com/zlxlabs/agent-remote-use/adapter/webbridge"
 	"github.com/zlxlabs/agent-remote-use/lease"
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
@@ -248,12 +250,14 @@ func (n *Node) hasReadinessSource() bool {
 func (n *Node) collectReadiness(seq int64, deviceStatus StatusSnap) []proto.ResourceReadiness {
 	names := n.invokerNames()
 	out := make([]proto.ResourceReadiness, 0, len(names))
+	webbridgeHealth := make(map[*webbridge.Adapter]error)
 	for _, resource := range names {
 		if reason, failed := n.adapterStartFailure(resource); failed {
 			out = append(out, proto.ResourceReadiness{Resource: resource, Ready: false, Reason: reason, Seq: seq})
 			continue
 		}
-		if !n.shouldProbeReadiness(resource) {
+		slot, isWebBridge := n.inv[resource].(*webbridge.Slot)
+		if !isWebBridge && !n.shouldProbeReadiness(resource) {
 			continue
 		}
 		health := n.readinessHealth(resource)
@@ -271,12 +275,30 @@ func (n *Node) collectReadiness(seq int64, deviceStatus StatusSnap) []proto.Reso
 			continue
 		}
 		item := proto.ResourceReadiness{Resource: resource, Ready: true, Seq: seq}
-		if healthErr := health(); healthErr != nil {
+		var healthErr error
+		if isWebBridge {
+			group := slot.ReadinessGroup()
+			var checked bool
+			healthErr, checked = webbridgeHealth[group]
+			if !checked {
+				healthErr = health()
+				webbridgeHealth[group] = healthErr
+			}
+			if healthErr == nil && !n.shouldProbeReadiness(resource) {
+				continue
+			}
+		} else {
+			healthErr = health()
+		}
+		if healthErr != nil {
 			item.Ready = false
 			if pe, ok := healthErr.(*proto.Error); ok && pe.Message != "" {
 				item.Reason = pe.Message
 			} else {
 				item.Reason = healthErr.Error()
+			}
+			if isWebBridge && strings.Contains(item.Reason, "WebBridge extension is not connected") {
+				item.Reason = "webbridge-extension-disconnected: " + item.Reason
 			}
 		}
 		out = append(out, item)

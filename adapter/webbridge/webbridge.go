@@ -68,6 +68,7 @@ type Adapter struct {
 	sessions       map[string]struct{}
 	lost           map[string]bool
 	tracks         map[string]*sessionTrack
+	sent           map[string]bool
 	tabLifecycle   bool
 	stop           chan struct{}
 	stopped        chan struct{}
@@ -107,6 +108,7 @@ func New(cfg Config) (*Adapter, error) {
 		sessions: make(map[string]struct{}),
 		lost:     make(map[string]bool),
 		tracks:   make(map[string]*sessionTrack),
+		sent:     make(map[string]bool),
 		stop:     make(chan struct{}),
 		stopped:  make(chan struct{}),
 	}, nil
@@ -344,6 +346,8 @@ func (a *Adapter) waitReady() error {
 	}
 }
 
+var errExtensionDisconnected = errors.New("WebBridge extension is not connected")
+
 func (a *Adapter) probeDaemon() error    { return a.probe(false) }
 func (a *Adapter) probeExtension() error { return a.probe(true) }
 
@@ -395,7 +399,7 @@ func (a *Adapter) probe(requireExtension bool) error {
 		return fmt.Errorf("WebBridge daemon is not running")
 	}
 	if requireExtension && !health.ExtensionConnected {
-		return fmt.Errorf("WebBridge extension is not connected")
+		return errExtensionDisconnected
 	}
 	return nil
 }
@@ -539,6 +543,10 @@ func (a *Adapter) stopProcess() error {
 func (a *Adapter) LeaseGranted(leaseID string) {
 	a.mu.Lock()
 	a.sessions[leaseID+":"+a.cfg.Profile.Name] = struct{}{}
+	session := leaseID + ":" + a.cfg.Profile.Name
+	if _, known := a.sent[session]; !known {
+		a.sent[session] = false
+	}
 	a.mu.Unlock()
 }
 
@@ -571,6 +579,9 @@ func (a *Adapter) postCommand(ctx context.Context, tool string, args map[string]
 		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	a.mu.Lock()
+	a.sent[session] = true
+	a.mu.Unlock()
 	resp, err := a.client.Do(req)
 	if err != nil {
 		return nil, proto.NewError(proto.TOOL_UNAVAILABLE, "WebBridge command failed")

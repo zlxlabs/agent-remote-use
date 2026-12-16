@@ -3,6 +3,7 @@ package webbridge
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"sort"
 	"strconv"
 	"strings"
@@ -98,9 +99,16 @@ func (a *Adapter) cleanupOwnedSession(ctx context.Context, leaseID, slotName str
 	session := leaseID + ":" + slotName
 	a.mu.Lock()
 	lost := a.lost[session]
+	sent, known := a.sent[session]
 	a.mu.Unlock()
 	if lost {
 		return proto.NewError(proto.TOOL_UNAVAILABLE, "WebBridge session lost with daemon")
+	}
+	if known && !sent && errors.Is(a.probeExtension(), errExtensionDisconnected) {
+		a.mu.Lock()
+		delete(a.sent, session)
+		a.mu.Unlock()
+		return nil
 	}
 	params, err := json.Marshal(map[string]string{sessionField: session})
 	if err != nil {
@@ -228,12 +236,13 @@ func (a *Adapter) settleCloseSession(session string, result []byte) error {
 		if len(unaccounted) > 0 {
 			sort.Ints(unaccounted)
 			return proto.NewError(proto.TOOL_UNAVAILABLE,
-				"upstream_session_reset: upstream no longer tracks lease-opened tabs "+formatTabIDs(unaccounted)+" (extension reload wipes its session storage); inspect and close leftover tabs, then use admin clear")
+				"upstream_session_reset: upstream no longer tracks lease-opened tabs "+formatTabIDs(unaccounted)+"; inspect and close leftover tabs, then use admin clear")
 		}
 	}
 	delete(a.tracks, session)
 	delete(a.sessions, session)
 	delete(a.lost, session)
+	delete(a.sent, session)
 	return nil
 }
 
@@ -255,6 +264,20 @@ func (a *Adapter) ClearSession(leaseID, resource string) error {
 
 func (a *Adapter) clearOwnedSession(leaseID, slotName string) error {
 	session := leaseID + ":" + slotName
+	if err := a.Start(); err != nil {
+		return err
+	}
+	if err := a.probeExtension(); errors.Is(err, errExtensionDisconnected) {
+		a.mu.Lock()
+		delete(a.lost, session)
+		delete(a.sessions, session)
+		delete(a.tracks, session)
+		delete(a.sent, session)
+		a.mu.Unlock()
+		return nil
+	} else if err != nil {
+		return err
+	}
 	a.mu.Lock()
 	lost := a.lost[session]
 	_, tracked := a.tracks[session]
@@ -284,6 +307,7 @@ func (a *Adapter) clearOwnedSession(leaseID, slotName string) error {
 	delete(a.lost, session)
 	delete(a.sessions, session)
 	delete(a.tracks, session)
+	delete(a.sent, session)
 	a.mu.Unlock()
 	return nil
 }
