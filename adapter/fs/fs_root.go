@@ -52,7 +52,11 @@ func bindPath(path string, roots []string) (*boundPath, error) {
 	if err != nil {
 		return nil, err
 	}
-	b := &boundPath{clean: clean, resolved: resolved, lstatPath: clean, readPath: resolved}
+	return bindCanonicalPath(clean, resolved, clean, roots)
+}
+
+func bindCanonicalPath(clean, resolved, lstatPath string, roots []string) (*boundPath, error) {
+	b := &boundPath{clean: clean, resolved: resolved, lstatPath: lstatPath, readPath: resolved}
 	if len(roots) == 0 {
 		fireOpenGate()
 		return b, nil
@@ -83,6 +87,31 @@ func bindPath(path string, roots []string) (*boundPath, error) {
 	b.root = r
 	b.owns = true
 	return b, nil
+}
+
+// bindPushPath resolves only the parent and preserves the final directory entry.
+func bindPushPath(path string, in *fsdecl.Internal) (*boundPath, error) {
+	if path == "" || !filepath.IsAbs(path) {
+		return nil, proto.NewError(proto.BAD_REQUEST, "fs path must be absolute")
+	}
+	clean := filepath.Clean(path)
+	parentPath, name := filepath.Dir(clean), filepath.Base(clean)
+	if parentPath == clean {
+		name = "."
+	}
+	_, parentResolved, err := canonicalPath(parentPath)
+	if err != nil {
+		return nil, err
+	}
+	resolved := filepath.Join(parentResolved, name)
+	target, err := bindCanonicalPath(clean, resolved, resolved, in.Roots)
+	if err != nil {
+		return nil, err
+	}
+	if err := guardDataDir(target, in.DataDir); err != nil {
+		return nil, errors.Join(err, target.Close())
+	}
+	return target, nil
 }
 
 func locateInRoot(clean, resolved string, roots []string) (string, string, error) {

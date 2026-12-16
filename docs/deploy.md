@@ -1051,7 +1051,12 @@ node's DataDir (`$DATA`); only the current lease's own output directory is exemp
 `fs push` publishes atomically: it writes a hidden staging file
 `.aru-fs-push-<32 hex>` next to the target, syncs it, re-reads it for a SHA-256 check,
 then claims the target name with `link` (default, `if_exists=fail`, never replaces) or
-`rename` (`if_exists=replace`, after re-checking `expected_version`). The target
+`rename` (`if_exists=replace`, after re-checking `expected_version`). If a symbolic link
+is detected as the final target component during the initial check, the request is rejected with `BAD_REQUEST` and
+`push-target-symlink`; use the link's real target path instead. Parent directory
+links are resolved subject to the configured roots, and the returned path uses the
+resolved parent. A link detected during version verification causes `CONFLICT`.
+Concurrent modifications during a push are outside this guarantee. The target
 directory therefore must support hard links on the same volume: NTFS, APFS, ext4, XFS
 and btrfs do; FAT32/exFAT do not, and a default push into such a volume fails with
 `INTERNAL` plus the filesystem reason instead of falling back to a non-atomic copy.

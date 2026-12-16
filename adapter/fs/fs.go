@@ -253,6 +253,10 @@ func (r contextReader) Read(p []byte) (int, error) {
 }
 
 func versionForPath(ctx context.Context, b *boundPath, info os.FileInfo) (string, error) {
+	return versionForPathChecked(ctx, b, info, false)
+}
+
+func versionForPathChecked(ctx context.Context, b *boundPath, info os.FileInfo, push bool) (string, error) {
 	if !info.Mode().IsRegular() {
 		return fileVersion(info), nil
 	}
@@ -263,6 +267,15 @@ func versionForPath(ctx context.Context, b *boundPath, info os.FileInfo) (string
 	before, err := f.Stat()
 	if err != nil {
 		return "", errors.Join(err, f.Close())
+	}
+	if push {
+		entry, err := b.lstat()
+		if err != nil {
+			return "", errors.Join(err, f.Close())
+		}
+		if entry.Mode()&os.ModeSymlink != 0 || !os.SameFile(entry, before) {
+			return "", errors.Join(proto.NewError(proto.CONFLICT, "file changed before computing version"), f.Close())
+		}
 	}
 	if !before.Mode().IsRegular() || !os.SameFile(info, before) {
 		return "", errors.Join(proto.NewError(proto.CONFLICT, "file changed before computing version"), f.Close())
@@ -540,7 +553,7 @@ func (a *Adapter) pushFile(ctx context.Context, p fsdecl.PushParams, in *fsdecl.
 	if mode != "fail" && mode != "replace" {
 		return fsdecl.PushResult{}, proto.NewError(proto.BAD_REQUEST, "if_exists must be fail or replace")
 	}
-	target, err := bindPath(p.Path, in.Roots)
+	target, err := bindPushPath(p.Path, in)
 	if err != nil {
 		return fsdecl.PushResult{}, err
 	}
@@ -549,9 +562,6 @@ func (a *Adapter) pushFile(ctx context.Context, p fsdecl.PushParams, in *fsdecl.
 			retErr = errors.Join(retErr, cerr)
 		}
 	}()
-	if err := guardDataDir(target, in.DataDir); err != nil {
-		return fsdecl.PushResult{}, err
-	}
 	unlockTarget, err := a.lockTarget(ctx, target.resolved)
 	if err != nil {
 		return fsdecl.PushResult{}, err
@@ -573,10 +583,13 @@ func (a *Adapter) pushFile(ctx context.Context, p fsdecl.PushParams, in *fsdecl.
 	if !sourceInfo.Mode().IsRegular() {
 		return fsdecl.PushResult{}, proto.NewError(proto.BAD_REQUEST, "push source must be a regular file")
 	}
+	if err := rejectPushSymlink(target); err != nil {
+		return fsdecl.PushResult{}, err
+	}
 	if mode == "fail" {
 		return stagePush(ctx, source, sourceInfo, target, false, in, claimCommit)
 	}
-	current, err := target.stat()
+	current, err := target.lstat()
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fsdecl.PushResult{}, err
 	}
@@ -585,7 +598,7 @@ func (a *Adapter) pushFile(ctx context.Context, p fsdecl.PushParams, in *fsdecl.
 		if !current.Mode().IsRegular() {
 			return fsdecl.PushResult{}, proto.NewError(proto.BAD_REQUEST, "push target must be a regular file")
 		}
-		currentVersion, err := versionForPath(ctx, target, current)
+		currentVersion, err := versionForPathChecked(ctx, target, current, true)
 		if err != nil {
 			return fsdecl.PushResult{}, err
 		}
@@ -596,12 +609,12 @@ func (a *Adapter) pushFile(ctx context.Context, p fsdecl.PushParams, in *fsdecl.
 		return fsdecl.PushResult{}, proto.NewError(proto.CONFLICT, "push expected_version supplied for a missing target")
 	}
 	return stagePush(ctx, source, sourceInfo, target, true, in, func() error {
-		currentNow, statErr := target.stat()
+		currentNow, statErr := target.lstat()
 		if statErr == nil {
 			if !currentNow.Mode().IsRegular() {
 				return proto.NewError(proto.CONFLICT, "push target changed before replacement")
 			}
-			version, err := versionForPath(ctx, target, currentNow)
+			version, err := versionForPathChecked(ctx, target, currentNow, true)
 			if err != nil {
 				return err
 			}
@@ -615,6 +628,20 @@ func (a *Adapter) pushFile(ctx context.Context, p fsdecl.PushParams, in *fsdecl.
 		}
 		return claimCommit()
 	})
+}
+
+func rejectPushSymlink(target *boundPath) error {
+	info, err := target.lstat()
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return proto.NewError(proto.BAD_REQUEST, "push-target-symlink: use the symlink's real target path")
+	}
+	return nil
 }
 
 // Both push modes stage, sync, and verify before claiming the publication slot.
