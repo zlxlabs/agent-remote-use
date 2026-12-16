@@ -565,6 +565,10 @@ func (a *Adapter) resetSession(s *leaseSession, w *lcuWorker) ([]byte, error) {
 func callTool(w *lcuWorker, name string, args map[string]any) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
+	return callToolContext(ctx, w, name, args)
+}
+
+func callToolContext(ctx context.Context, w *lcuWorker, name string, args map[string]any) ([]byte, error) {
 	raw, err := w.client.call(ctx, "tools/call", map[string]any{"name": name, "arguments": args})
 	if err != nil {
 		return nil, err
@@ -586,7 +590,14 @@ func callTool(w *lcuWorker, name string, args map[string]any) ([]byte, error) {
 	return json.Marshal(map[string]any{"content": *result.Content})
 }
 
+// CleanupSession retains the legacy interface while bounding the entire cleanup.
 func (a *Adapter) CleanupSession(leaseID, resource string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	return a.CleanupSessionContext(ctx, leaseID, resource)
+}
+
+func (a *Adapter) CleanupSessionContext(ctx context.Context, leaseID, resource string) error {
 	if resource != "" && resource != resourceName {
 		return nil
 	}
@@ -599,11 +610,15 @@ func (a *Adapter) CleanupSession(leaseID, resource string) error {
 	if s.cleanupRunning {
 		done := s.cleanupDone
 		a.mu.Unlock()
-		<-done
-		a.mu.Lock()
-		err := s.cleanupErr
-		a.mu.Unlock()
-		return err
+		select {
+		case <-done:
+			a.mu.Lock()
+			err := s.cleanupErr
+			a.mu.Unlock()
+			return err
+		case <-ctx.Done():
+			return cleanupFailure(ctx.Err())
+		}
 	}
 	s.cleaning, s.cleanupRunning, s.cleanupErr = true, true, nil
 	s.cleanupDone = make(chan struct{})
@@ -613,9 +628,6 @@ func (a *Adapter) CleanupSession(leaseID, resource string) error {
 		idle = s.idle
 	}
 	a.mu.Unlock()
-	if idle != nil {
-		<-idle
-	}
 	finish := func(err error) error {
 		a.mu.Lock()
 		s.cleanupErr, s.cleanupRunning = err, false
@@ -623,38 +635,87 @@ func (a *Adapter) CleanupSession(leaseID, resource string) error {
 		a.mu.Unlock()
 		return err
 	}
+	if idle != nil {
+		// Reserve part of the same budget for stopping and observing the worker.
+		wait := workerExitGrace
+		if deadline, ok := ctx.Deadline(); ok {
+			remaining := time.Until(deadline)
+			if remaining/2 < wait {
+				wait = remaining / 2
+			}
+		}
+		timer := time.NewTimer(wait)
+		select {
+		case <-idle:
+			timer.Stop()
+		case <-timer.C:
+			// Even a confirmed launcher exit does not prove downstream work stopped.
+			// Attempt termination, but require explicit manual clear for this session.
+			s.mu.Lock()
+			worker := s.worker
+			s.mu.Unlock()
+			if worker != nil {
+				if err := worker.closeContext(ctx); err != nil {
+					return finish(cleanupFailure(fmt.Errorf("worker did not become idle; process exit: %w", err)))
+				}
+			}
+			return finish(cleanupFailure(fmt.Errorf("worker did not become idle before cleanup deadline")))
+		case <-ctx.Done():
+			timer.Stop()
+			return finish(cleanupFailure(ctx.Err()))
+		}
+	}
 	if s.worker == nil {
 		a.mu.Lock()
 		delete(a.sessions, leaseID)
-		s.cleanupRunning = false
-		close(done)
 		a.mu.Unlock()
-		return nil
+		return finish(nil)
 	}
 	s.mu.Lock()
 	sessionID, turnID := s.sessionID, s.turnID
 	s.mu.Unlock()
 	if sessionID != "" && turnID != "" {
-		if _, err := callTool(s.worker, "turn_ended", map[string]any{"hook_event_name": "Stop", "session_id": sessionID, "turn_id": turnID}); err != nil {
+		if _, err := callToolContext(ctx, s.worker, "turn_ended", map[string]any{"hook_event_name": "Stop", "session_id": sessionID, "turn_id": turnID}); err != nil {
 			return finish(cleanupFailure(fmt.Errorf("turn_ended: %w", err)))
 		}
 		s.mu.Lock()
 		s.sessionID, s.turnID = "", ""
 		s.mu.Unlock()
 	}
-	if _, err := callTool(s.worker, "js_reset", map[string]any{}); err != nil {
+	if _, err := callToolContext(ctx, s.worker, "js_reset", map[string]any{}); err != nil {
 		return finish(cleanupFailure(fmt.Errorf("js_reset: %w", err)))
 	}
-	if err := s.worker.close(); err != nil {
+	if err := s.worker.closeContext(ctx); err != nil {
 		return finish(cleanupFailure(fmt.Errorf("process exit: %w", err)))
 	}
 	a.mu.Lock()
 	delete(a.sessions, leaseID)
-	s.cleanupRunning = false
-	s.cleanupErr = nil
-	close(done)
 	a.mu.Unlock()
-	return nil
+	return finish(nil)
+}
+
+// ClearSession is reserved for explicit administrator confirmation. A worker
+// exit alone is not sufficient evidence for automatic cleanup or recovery.
+func (a *Adapter) ClearSession(leaseID, resource string) error {
+	if resource != "" && resource != resourceName {
+		return nil
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	s := a.sessions[leaseID]
+	if s == nil {
+		return nil
+	}
+	if s.cleanupRunning || s.busy || s.worker == nil {
+		return cleanupFailure(fmt.Errorf("worker exit is not confirmed or cleanup is active"))
+	}
+	select {
+	case <-s.worker.wait:
+		delete(a.sessions, leaseID)
+		return nil
+	default:
+		return cleanupFailure(fmt.Errorf("worker exit is not confirmed"))
+	}
 }
 
 func cleanupFailure(err error) error { return fmt.Errorf("LCU-CLEANUP-FAILED: %w", err) }
