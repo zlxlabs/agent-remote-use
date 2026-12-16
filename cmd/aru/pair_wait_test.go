@@ -2,6 +2,8 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -177,5 +179,141 @@ func pairWaitResponse(payload []byte) *http.Response {
 		StatusCode: http.StatusOK,
 		Header:     make(http.Header),
 		Body:       io.NopCloser(bytes.NewReader(payload)),
+	}
+}
+
+func TestReplacementWaitDoesNotAcceptOldOnlineNode(t *testing.T) {
+	dir := t.TempDir()
+	admin := strings.TrimSpace(string(runCLI(t, aruBin, "gateway", "init", "--data-dir", dir)))
+	gatewayURL, pin, _ := startGatewayTLS(t, dir)
+	agentID, _ := e2eAgent(t, gatewayURL, pin, admin)
+	const device = "replace-wait"
+	raw := runCLI(t, aruBin, "admin", "device", "add", "--name", device, "--gateway", gatewayURL, "--token", admin, "--gateway-pin", pin)
+	var added struct {
+		Token string `json:"token"`
+	}
+	if err := json.Unmarshal(raw, &added); err != nil || added.Token == "" {
+		t.Fatalf("device add: %v", err)
+	}
+	old := e2ePairingHello(t, gatewayURL, pin, added.Token, device, "boot-old")
+	defer old.CloseNow()
+	raw = runCLI(t, aruBin, "admin", "pairing", "create", "--grant-token-id", agentID, "--replace-device", device, "--gateway", gatewayURL, "--token", admin, "--gateway-pin", pin)
+	var created struct {
+		PairingID string `json:"pairing_id"`
+		Secret    string `json:"secret"`
+	}
+	if err := json.Unmarshal(raw, &created); err != nil {
+		t.Fatal(err)
+	}
+	body, status := pairPOSTPinned(t, gatewayURL, pin, "/v1/pair/redeem", map[string]any{"pairing_id": created.PairingID, "secret": created.Secret, "session_key": "replace-session", "device_name": device, "platform": "linux", "offered_resources": []string{"echo"}})
+	if status != http.StatusOK {
+		t.Fatalf("redeem: %d %s", status, body)
+	}
+	runCLI(t, aruBin, "admin", "pairing", "approve", "--pairing-id", created.PairingID, "--gateway", gatewayURL, "--token", admin, "--gateway-pin", pin)
+	candidate := e2eCollect(t, gatewayURL, pin, created.PairingID, "replace-session")
+	api := &client.Client{Gateway: gatewayURL, Token: admin, Pin: pin}
+	now := time.Unix(100, 0)
+	_, err := waitForReplacement(api, created.PairingID, device, func() time.Time { return now }, func(d time.Duration) { now = now.Add(d) })
+	if err == nil || !strings.Contains(err.Error(), "pair-replace-not-switched") {
+		t.Fatalf("old online node accepted as replacement: %v", err)
+	}
+	old.CloseNow()
+	restarted := e2ePairingHello(t, gatewayURL, pin, added.Token, device, "boot-restarted")
+	defer restarted.CloseNow()
+	now = time.Unix(100, 0)
+	_, err = waitForReplacement(api, created.PairingID, device, func() time.Time { return now }, func(d time.Duration) { now = now.Add(d) })
+	if err == nil || !strings.Contains(err.Error(), "pair-replace-not-switched") {
+		t.Fatalf("old node restart accepted as replacement: %v", err)
+	}
+	connected := e2ePairingHello(t, gatewayURL, pin, candidate, device, "boot-new")
+	defer connected.CloseNow()
+	now = time.Unix(100, 0)
+	if _, err := waitForReplacement(api, created.PairingID, device, func() time.Time { return now }, func(d time.Duration) { now = now.Add(d) }); err != nil {
+		t.Fatalf("current online replacement: %v", err)
+	}
+	connected.CloseNow()
+	waitStatusTLS(t, gatewayURL, admin, pin, device, "offline")
+	now = time.Unix(100, 0)
+	_, err = waitForReplacement(api, created.PairingID, device, func() time.Time { return now }, func(d time.Duration) { now = now.Add(d) })
+	if err == nil || !strings.Contains(err.Error(), "pair-device-not-online") {
+		t.Fatalf("consumed offline replacement: %v", err)
+	}
+	connected = e2ePairingHello(t, gatewayURL, pin, candidate, device, "boot-new-again")
+	defer connected.CloseNow()
+	raw = runCLI(t, aruBin, "admin", "pairing", "create", "--grant-token-id", agentID, "--replace-device", device, "--gateway", gatewayURL, "--token", admin, "--gateway-pin", pin)
+	var second struct {
+		PairingID string `json:"pairing_id"`
+		Secret    string `json:"secret"`
+	}
+	if err := json.Unmarshal(raw, &second); err != nil {
+		t.Fatal(err)
+	}
+	body, status = pairPOSTPinned(t, gatewayURL, pin, "/v1/pair/redeem", map[string]any{"pairing_id": second.PairingID, "secret": second.Secret, "session_key": "second-session", "device_name": device, "platform": "linux", "offered_resources": []string{"echo"}})
+	if status != http.StatusOK {
+		t.Fatalf("second redeem: %d %s", status, body)
+	}
+	runCLI(t, aruBin, "admin", "pairing", "approve", "--pairing-id", second.PairingID, "--gateway", gatewayURL, "--token", admin, "--gateway-pin", pin)
+	secondToken := e2eCollect(t, gatewayURL, pin, second.PairingID, "second-session")
+	secondConn := e2ePairingHello(t, gatewayURL, pin, secondToken, device, "boot-second")
+	defer secondConn.CloseNow()
+	now = time.Unix(100, 0)
+	_, err = waitForReplacement(api, created.PairingID, device, func() time.Time { return now }, func(time.Duration) { t.Fatal("superseded must fail immediately") })
+	if err == nil || !strings.Contains(err.Error(), "pair-replace-superseded") {
+		t.Fatalf("superseded: %v", err)
+	}
+	raw = runCLI(t, aruBin, "admin", "pairing", "list", "--gateway", gatewayURL, "--token", admin, "--gateway-pin", pin)
+	for _, secret := range []string{candidate, secondToken, created.Secret, second.Secret, "node_token_id", "secret_hash", "session_key_hash"} {
+		if bytes.Contains(raw, []byte(secret)) {
+			t.Fatal("pairing list exposed credential material")
+		}
+	}
+	var listed pairingListResponse
+	if err := json.Unmarshal(raw, &listed); err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]bool{}
+	for _, pairing := range listed.Pairings {
+		seen[pairing.PairingID] = true
+		if pairing.PairingID == created.PairingID && (pairing.CredentialCurrent == nil || *pairing.CredentialCurrent || pairing.DeviceStatus == nil || *pairing.DeviceStatus != "online") {
+			t.Fatalf("superseded listing: %+v", pairing)
+		}
+		if pairing.PairingID == second.PairingID && (pairing.CredentialCurrent == nil || !*pairing.CredentialCurrent || pairing.DeviceStatus == nil || *pairing.DeviceStatus != "online") {
+			t.Fatalf("current listing: %+v", pairing)
+		}
+	}
+	if !seen[created.PairingID] || !seen[second.PairingID] {
+		t.Fatal("consumed pairings missing from list")
+	}
+	currentID := e2eDeviceTokenID(t, dir, device)
+	for _, token := range []string{candidate, secondToken, created.Secret, second.Secret} {
+		hash := sha256.Sum256([]byte(token))
+		if bytes.Contains(raw, []byte(hex.EncodeToString(hash[:]))) {
+			t.Fatal("pairing list exposed a credential hash")
+		}
+	}
+	if bytes.Contains(raw, []byte(currentID)) {
+		t.Fatal("pairing list exposed node token ID")
+	}
+	legacy := pairWaitTestClient(t, func(*http.Request) (*http.Response, error) {
+		return pairWaitResponse([]byte(`{"pairings":[{"pairing_id":"legacy","state":"approved"}]}`)), nil
+	})
+	_, err = waitForReplacement(legacy, "legacy", device, time.Now, func(time.Duration) { t.Fatal("legacy gateway must fail immediately") })
+	if err == nil || !strings.Contains(err.Error(), "pair-replace-version-mismatch") {
+		t.Fatalf("legacy gateway: %v", err)
+	}
+	hc, err := tlspin.PinnedHTTPClient(gatewayURL, pin, 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	transport := hc.Transport
+	hc.Transport = pairWaitRoundTripper(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Path == "/v1/status" {
+			return nil, errors.New("status unavailable")
+		}
+		return transport.RoundTrip(req)
+	})
+	api.HTTP = hc
+	if count, err := waitForReplacement(api, second.PairingID, device, time.Now, func(time.Duration) { t.Fatal("current replacement should succeed") }); err != nil || count != -1 {
+		t.Fatalf("status display failure: count=%d error=%v", count, err)
 	}
 }
