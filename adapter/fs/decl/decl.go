@@ -26,7 +26,7 @@ var Declaration = proto.AdapterDecl{
 		},
 		{
 			Name: "list", Capability: Capability,
-			Description: "按名称排序列举目录内容，可用 glob 过滤并通过 cursor 分页。",
+			Description: "按名称排序列举目录元数据，可用 glob 过滤并通过 cursor 分页；不含内容版本，覆盖写入前用 stat 取得 expected_version。",
 			InputSchema: proto.ObjectSchema(map[string]any{
 				"path":   map[string]any{"type": "string", "minLength": 1},
 				"glob":   map[string]any{"type": "string"},
@@ -59,7 +59,7 @@ var Declaration = proto.AdapterDecl{
 		},
 		{
 			Name: "wait", Capability: Capability,
-			Description: "等待目录中匹配且大小稳定的新普通文件，返回全部候选；不推断文件归属。",
+			Description: "等待目录中匹配且大小稳定的普通文件，返回全部候选；after_cursor 是修改时间加文件名的高水位，保留旧修改时间移入且不超过高水位的文件不会成为新候选，请用 list 查看；不推断文件归属。",
 			InputSchema: proto.ObjectSchema(map[string]any{
 				"dir":             map[string]any{"type": "string", "minLength": 1},
 				"glob":            map[string]any{"type": "string"},
@@ -101,7 +101,6 @@ type ListEntry struct {
 	Size         int64  `json:"size"`
 	Mtime        string `json:"mtime"`
 	ResolvedPath string `json:"resolved_path"`
-	Version      string `json:"version"`
 }
 
 // ListResult 是 list 的分页结果。

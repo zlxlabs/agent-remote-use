@@ -654,6 +654,11 @@ printf '%s\n' \
 
 ## fs push 目标路径
 
+`fs list` 只返回目录条目的元数据，不读取文件内容，也不返回内容版本；覆盖写入前请用
+`fs stat` 取得 `version`，作为 `fs push` 的 `expected_version`。list 也会列出 push 暂存文件名。
+`fs wait` 的 `after_cursor` 是按修改时间和文件名排序的高水位；保留旧修改时间移入且不超过
+高水位的文件不会成为新候选，请用 `fs list` 查看。wait 会忽略 push 暂存文件名。
+
 `fs push` 以暂存文件和原子发布写入目标；默认不覆盖已有文件，
 `if_exists=replace` 会检查 `expected_version`。开始检查时若目标路径末段为符号链接
 （包括悬空链接），请求以 `BAD_REQUEST` 和 `push-target-symlink` 拒绝；
