@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"os"
 	"path/filepath"
@@ -14,9 +15,114 @@ import (
 
 	"github.com/zlxlabs/agent-remote-use/adapter/ego"
 	egodecl "github.com/zlxlabs/agent-remote-use/adapter/ego/decl"
+	execdecl "github.com/zlxlabs/agent-remote-use/adapter/exec/decl"
 	"github.com/zlxlabs/agent-remote-use/adapter/webbridge"
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
+
+func TestEgoOutputFilesRoundTripViaNode(t *testing.T) {
+	dir := t.TempDir()
+	app, err := filepath.Abs("../adapter/ego/testdata/fake_app.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	originalCLI, err := filepath.Abs("../adapter/ego/testdata/fake_cli.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cli := filepath.Join(dir, "cli")
+	script := `#!/bin/sh
+if [ "$1" = "--version" ]; then exec "$EGO_ORIGINAL_CLI" "$@"; fi
+input=$(cat)
+case "$input" in
+  *OUTPUT_BYTES_FIXTURE*) cat "$EGO_TEST_STDOUT"; cat "$EGO_TEST_STDERR" >&2 ;;
+  *) printf '%s' "$input" | "$EGO_ORIGINAL_CLI" "$@" ;;
+esac
+`
+	if err := os.WriteFile(cli, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	stdout := append(bytes.Repeat([]byte{'a'}, execdecl.StreamCap-1), []byte("测-out")...)
+	stderr := append(bytes.Repeat([]byte{'b'}, execdecl.StreamCap-1), []byte("测-err")...)
+	for name, payload := range map[string][]byte{"stdout": stdout, "stderr": stderr} {
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, payload, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("EGO_TEST_"+strings.ToUpper(name), path)
+	}
+	t.Setenv("EGO_ORIGINAL_CLI", originalCLI)
+	t.Setenv("EGO_APP_ARGV", filepath.Join(dir, "app.argv"))
+	t.Setenv("EGO_CLI_ARGV", filepath.Join(dir, "cli.argv"))
+	t.Setenv("EGO_CLI_STDIN", filepath.Join(dir, "cli.stdin"))
+	t.Setenv("EGO_FAKE_PROFILE_DIR", filepath.Join(dir, ego.ProfilesDir, "work"))
+	t.Setenv("EGO_CLI_MODE", "")
+	if err := os.MkdirAll(filepath.Join(dir, ego.TemplateDir), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	profiles, err := json.Marshal([]ego.Profile{{Name: "work", App: app, CLI: cli}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, ego.ConfigFile), profiles, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fg := newFakeGateway(t)
+	n, err := New(Config{GatewayURL: fg.srv.URL, Token: "t", Device: "mac1", DataDir: dir, AllowExec: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const resource = "browser:ego:work"
+	slot := n.inv[resource].(*ego.Slot)
+	t.Cleanup(func() {
+		if err := slot.CleanupSession("L1", resource); err != nil {
+			t.Error(err)
+		}
+	})
+	n.applyLease(proto.WSMessage{Op: "grant", Lease: &proto.LeaseWire{ID: "L1", Device: "mac1", Resources: []string{resource}, RemainingSeconds: 60}})
+	got := n.handleCall(proto.WSMessage{CallID: "c_bytes", DispatchID: "d_bytes", LeaseID: "L1", Resource: resource, Tool: "run_script", Params: json.RawMessage(`{"script":"OUTPUT_BYTES_FIXTURE"}`)})
+	if got.Status != proto.CallSucceeded {
+		t.Fatalf("call=%+v", got)
+	}
+	fg.mu.Lock()
+	artifacts := append([]artifactReq(nil), fg.artifacts...)
+	results := append([][]byte(nil), fg.results...)
+	fg.mu.Unlock()
+	var ref struct {
+		ResultFile string `json:"result_file"`
+	}
+	if err := json.Unmarshal(got.Result, &ref); err != nil || ref.ResultFile != "f_res_1" {
+		t.Fatalf("large result reference=%s err=%v", got.Result, err)
+	}
+	if len(results) != 1 {
+		t.Fatalf("result upload count=%d", len(results))
+	}
+	var result map[string]any
+	if err := json.Unmarshal(results[0], &result); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(results[0]), dir) {
+		t.Fatal("result exposed local path")
+	}
+	want := map[string][]byte{"stdout_overflow": stdout[execdecl.StreamCap:], "stderr_overflow": stderr[execdecl.StreamCap:], "stdout_file": stdout, "stderr_file": stderr}
+	if len(artifacts) != len(want) {
+		t.Fatalf("artifact count=%d want=%d", len(artifacts), len(want))
+	}
+	for i, artifact := range artifacts {
+		field := strings.TrimPrefix(artifact.name, "ego_")
+		payload, ok := want[field]
+		if !ok || !bytes.Equal(artifact.body, payload) {
+			t.Errorf("artifact %q bytes mismatch", artifact.name)
+		}
+		if result[field] != fmt.Sprintf("f_art_%d", i+1) {
+			t.Errorf("result %s=%v", field, result[field])
+		}
+		delete(want, field)
+	}
+	if len(want) != 0 {
+		t.Errorf("missing artifact count: %d", len(want))
+	}
+}
 
 func TestEgoAttachesOnlyWithExecAndSharesProfileNameWithWebBridge(t *testing.T) {
 	dir := t.TempDir()

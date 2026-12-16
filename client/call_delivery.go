@@ -8,16 +8,20 @@ import (
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
 
-// UncertainCallError 表示 POST /v1/calls 已发出但未获得网关的明确响应
-// （断连、EOF、读响应失败等传输层错误）：请求可能已送达并产生副作用，
-// 结果未知。它保留本地 call_id，调用方用 `aru call result --id <call_id>`
+// UncertainCallError 表示调用已发出，但响应丢失或网关返回非终态。
+// 它保留本地 call_id，调用方用 `aru call result --id <call_id>`
 // 对账，绝不重发（至多一次语义）。
 type UncertainCallError struct {
 	CallID string
 	Err    error
+	Status string
 }
 
 func (e *UncertainCallError) Error() string {
+	if e.Status != "" {
+		return fmt.Sprintf("%s: call %s returned status %s; do not resend; reconcile with: aru call result --id %s",
+			proto.RESULT_UNKNOWN, e.CallID, e.Status, e.CallID)
+	}
 	return fmt.Sprintf("%s: call %s was sent but the response was lost (%v); do not resend; reconcile with: aru call result --id %s",
 		proto.RESULT_UNKNOWN, e.CallID, e.Err, e.CallID)
 }

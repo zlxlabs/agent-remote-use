@@ -31,6 +31,9 @@ const PermissionDeniedHint = "如果列表里已经有 aru 但开关是关着的
 // permissionRequiredItems 必须全部 granted 才算就绪；automation 只展示不阻塞。
 var permissionRequiredItems = []string{"accessibility", "screen_recording"}
 
+var errPermissionObservation = errors.New("permission-observation-failed")
+var errPermissionWrite = errors.New("permission-state-write-failed")
+
 // permissionFile 是 permissions.json 的落盘形状：节点写，join 与 doctor 读。
 type permissionFile struct {
 	Items        map[string]string       `json:"items"`
@@ -52,8 +55,43 @@ type permissionRequestMark struct {
 // the handshake-triggered request and the existing observation loop; it is not
 // persisted, so a restart never reopens a settings page automatically.
 type permissionGuideProgress struct {
-	active bool
-	item   string
+	observationMu  sync.Mutex
+	active         bool
+	item           string
+	observing      bool
+	observationErr error
+	items          map[string]string
+	stopped        bool
+}
+
+func (p *permissionGuideProgress) begin() {
+	p.observationMu.Lock()
+	defer p.observationMu.Unlock()
+	p.observing = true
+	p.observationErr = errors.New("permission observation not yet completed")
+}
+
+func (p *permissionGuideProgress) record(items map[string]string, err error) {
+	if p == nil {
+		return
+	}
+	p.observationMu.Lock()
+	defer p.observationMu.Unlock()
+	if p.observing && !p.stopped {
+		p.items, p.observationErr = items, err
+	}
+}
+
+func (p *permissionGuideProgress) stop(err error) {
+	if p == nil {
+		return
+	}
+	p.observationMu.Lock()
+	defer p.observationMu.Unlock()
+	if p.observing && !p.stopped {
+		p.stopped = true
+		p.observationErr = err
+	}
 }
 
 // openSettingsBin 与 permissionSettingsURL 是 open 引导的固定形状（#237）：
@@ -120,10 +158,13 @@ type permissionGuideDeps struct {
 	log         func(msg string)
 }
 
-// runPermissionGuide 持续观察；握手请求启动本进程的页面推进，观察失败仍 fail fast。
+// runPermissionGuide 持续观察；握手请求启动本进程的页面推进。
 func runPermissionGuide(ctx context.Context, d permissionGuideDeps) {
 	target, err := d.executable()
 	if err != nil {
+		if ctx.Err() == nil {
+			d.progress.stop(fmt.Errorf("permission-guide-executable-unresolved: %w", err))
+		}
 		d.log(fmt.Sprintf("permission-guide-executable-unresolved err=%v; permission guide stopped", err))
 		return
 	}
@@ -131,16 +172,24 @@ func runPermissionGuide(ctx context.Context, d permissionGuideDeps) {
 	for ctx.Err() == nil {
 		lockGuideState(d.stateMu)
 		previous, err := refreshPermissionState(d, path, target)
+		if err != nil && !errors.Is(err, errPermissionObservation) && !errors.Is(err, errPermissionWrite) && ctx.Err() == nil {
+			d.progress.stop(err)
+		} else {
+			d.progress.record(previous.Items, err)
+		}
 		if err == nil {
 			advancePermissionGuide(d, previous)
 		}
 		unlockGuideState(d.stateMu)
 		if err != nil {
-			d.log("permission-state-refresh-failed " + err.Error())
-			return
+			if !errors.Is(err, errPermissionObservation) && !errors.Is(err, errPermissionWrite) {
+				d.log("permission-state-refresh-failed " + err.Error())
+				return
+			}
+			d.log(err.Error())
 		}
 		interval := permissionGuidePollInterval
-		if previous.Ready {
+		if err == nil && previous.Ready {
 			d.log("permission-ready")
 			interval = permissionGuideReadyPollInterval
 		}
@@ -163,6 +212,7 @@ func runPermissionRequest(ctx context.Context, d permissionGuideDeps) {
 	lockGuideState(d.stateMu)
 	defer unlockGuideState(d.stateMu)
 	previous, err := refreshPermissionState(d, path, target)
+	d.progress.record(previous.Items, err)
 	if err != nil {
 		d.log("permission-state-refresh-failed " + err.Error())
 		return
@@ -250,11 +300,11 @@ func nextPendingPermission(states map[string]string, current string) string {
 
 func refreshPermissionState(d permissionGuideDeps, path, target string) (permissionFile, error) {
 	var f permissionFile
-	raw, err := os.ReadFile(path)
+	previous, err := ReadPermissionStateFile(filepath.Dir(path))
 	if errors.Is(err, os.ErrNotExist) {
 		err = nil
 	} else if err == nil {
-		err = json.Unmarshal(raw, &f)
+		f = *previous
 	}
 	if err != nil {
 		return f, err
@@ -263,7 +313,7 @@ func refreshPermissionState(d permissionGuideDeps, path, target string) (permiss
 	var states map[string]string
 	var checkErr error
 	if runErr != nil || rc != 0 {
-		checkErr = fmt.Errorf("permissions exited with rc=%d: %v", rc, runErr)
+		checkErr = fmt.Errorf("permissions command failed with rc=%d: %v", rc, runErr)
 	} else {
 		states = parsePermissionStates(out)
 		if states == nil {
@@ -281,9 +331,12 @@ func refreshPermissionState(d permissionGuideDeps, path, target string) (permiss
 		f.Error = ""
 	}
 	if err := writePermissionFile(path, f); err != nil {
-		return f, err
+		return f, fmt.Errorf("%w: %v", errPermissionWrite, err)
 	}
-	return f, checkErr
+	if checkErr != nil {
+		return f, fmt.Errorf("%w: %v", errPermissionObservation, checkErr)
+	}
+	return f, nil
 }
 
 func lockGuideState(mu *sync.Mutex) {
@@ -323,7 +376,7 @@ func ReadPermissionStateFile(dataDir string) (*PermissionStateFile, error) {
 	}
 	var f PermissionStateFile
 	if err := json.Unmarshal(raw, &f); err != nil {
-		return nil, fmt.Errorf("invalid %s: %w", path, err)
+		return nil, fmt.Errorf("invalid %s: %w; delete this file and restart the node", path, err)
 	}
 	return &f, nil
 }

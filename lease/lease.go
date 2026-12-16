@@ -363,17 +363,20 @@ func CheckUsable(now time.Time, l *Lease) error {
 	return nil
 }
 
-// Renew 把到期时间刷新为 now+ttl，受创建时刻起 4 小时硬上限约束；
-// ttl 非正时沿用租约自身 TTL。传入的 ttl 只影响本次到期时间，不改写租约自身 TTL。
+// Renew 刷新到期时间，受创建时刻起 4 小时硬上限约束。显式 ttl（正数）按指定值
+// （含比当前到期更短）；ttl 非正是隐式续期（工具调用、无参 renew、只加资源的
+// extend），到期点取原到期与 now+租约基准 TTL 的较晚者，不把持有者刚显式延长
+// 的租约往回拉（#500）。传入的 ttl 只影响本次到期时间，不改写租约自身 TTL。
 func Renew(now time.Time, l *Lease, ttl time.Duration) (*Lease, error) {
 	if err := CheckUsable(now, l); err != nil {
 		return nil, err
 	}
-	if ttl <= 0 {
-		ttl = l.TTL
-	}
 	out := *l
-	out.ExpiresAt = now.Add(ttl)
+	if ttl > 0 {
+		out.ExpiresAt = now.Add(ttl)
+	} else if extended := now.Add(l.TTL); l.ExpiresAt.Before(extended) {
+		out.ExpiresAt = extended
+	}
 	if cap := out.CreatedAt.Add(HardCap); out.ExpiresAt.After(cap) {
 		out.ExpiresAt = cap
 	}

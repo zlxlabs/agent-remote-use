@@ -136,6 +136,47 @@ func TestPermissionObservationUnreadableFailsClosed(t *testing.T) {
 	if !strings.Contains(msg.Reason, "unreadable") {
 		t.Fatalf("reason = %q, want the unreadable-observation cause", msg.Reason)
 	}
+	for _, part := range []string{"permissions.json", "delete", "restart"} {
+		if !strings.Contains(msg.Reason, part) {
+			t.Fatalf("reason = %q, want %q", msg.Reason, part)
+		}
+	}
+	checks, requests, opens := 0, 0, 0
+	var logs []string
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	deps := permissionGuideDeps{
+		dataDir: dir,
+		run: func(argv []string) ([]byte, int, error) {
+			if len(argv) > 1 {
+				requests++
+			}
+			checks++
+			return permissionRecording(t, "permissions_granted.out"), 0, nil
+		},
+		open:        func([]string) (int, error) { opens++; return 0, nil },
+		executable:  func() (string, error) { return "/opt/aru/bin/aru", nil },
+		fingerprint: func(string) (string, error) { return "fingerprint", nil },
+		now:         time.Now,
+		sleep:       func(time.Duration) { cancel() },
+		log:         func(s string) { logs = append(logs, s) },
+	}
+	runPermissionGuide(ctx, deps)
+	if checks != 0 || !strings.Contains(strings.Join(logs, "\n"), "delete this file and restart") {
+		t.Fatalf("checks=%d logs=%v; corrupt state must stop with recovery steps", checks, logs)
+	}
+	path := filepath.Join(dir, permissionStateFilename)
+	if raw, err := os.ReadFile(path); err != nil || string(raw) != "{broken" {
+		t.Fatalf("corrupt state changed: %q, %v", raw, err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	runPermissionGuide(ctx, deps)
+	runPermissionRequest(ctx, deps)
+	if checks != 2 || requests != 0 || opens != 0 || n.statusMessage().Status != proto.DeviceOnline {
+		t.Fatalf("after recovery checks=%d requests=%d opens=%d status=%+v", checks, requests, opens, n.statusMessage())
+	}
 }
 
 func TestPermissionObservationMissingItemFailsClosed(t *testing.T) {
@@ -221,5 +262,53 @@ func TestTransient25211DebounceAcrossStatusTicks(t *testing.T) {
 	expect(proto.DevicePermissionMissing, true) // 再连续一次：降级
 	if !strings.Contains(logBuf.String(), "desktop_probe_transient") {
 		t.Fatalf("held transient log after reset = %q", logBuf.String())
+	}
+}
+
+func TestStoppedPermissionObserverCannotBeClearedByRequest(t *testing.T) {
+	dir := t.TempDir()
+	n := newDesktopProbeNode(t, dir)
+	n.permissionGuideProgress.begin()
+	path := filepath.Join(dir, permissionStateFilename)
+	if err := os.WriteFile(path, []byte("{broken"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	d := permissionGuideDeps{dataDir: dir, stateMu: &n.permissionGuideMu, progress: &n.permissionGuideProgress,
+		executable: func() (string, error) { return "/aru", nil }, fingerprint: func(string) (string, error) { return "fingerprint", nil },
+		now: time.Now, log: func(string) {}, sleep: func(time.Duration) { t.Fatal("corrupt file must stop") },
+		run: func([]string) ([]byte, int, error) {
+			calls++
+			return permissionRecording(t, "permissions_granted.out"), 0, nil
+		},
+	}
+	runPermissionGuide(context.Background(), d)
+	before := n.statusMessage()
+	if before.Status != proto.DevicePermissionMissing || !strings.Contains(before.Reason, "delete this file and restart") {
+		t.Fatalf("stopped status = %+v", before)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	runPermissionRequest(context.Background(), d)
+	after := n.statusMessage()
+	if calls != 1 || after.Status != proto.DevicePermissionMissing || after.Reason != before.Reason {
+		t.Fatalf("calls=%d before=%+v after=%+v", calls, before, after)
+	}
+
+	// Cancellation is not a permanent stop, even when resolution fails as it fires.
+	n2 := newDesktopProbeNode(t, t.TempDir())
+	n2.permissionGuideProgress.begin()
+	ctx, cancel := context.WithCancel(context.Background())
+	d2 := d
+	d2.dataDir = n2.cfg.DataDir
+	d2.stateMu = &n2.permissionGuideMu
+	d2.progress = &n2.permissionGuideProgress
+	d2.executable = func() (string, error) { cancel(); return "", context.Canceled }
+	runPermissionGuide(ctx, d2)
+	d2.executable = func() (string, error) { return "/aru", nil }
+	runPermissionRequest(context.Background(), d2)
+	if msg := n2.statusMessage(); msg.Status != proto.DeviceOnline {
+		t.Fatalf("cancellation must not permanently stop observation: %+v", msg)
 	}
 }

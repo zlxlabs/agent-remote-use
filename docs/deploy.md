@@ -296,6 +296,8 @@ On the gateway, run `aru pair` for a new device and copy its invitation. In a te
 
 Add `--data-dir <path>` and/or `--device-name <name>` when needed. `join` reads the invitation from stdin, finds `agent-desktop` beside this `aru-node`, writes `node.json` including `desktop_bin`, installs the `com.zlxlabs.aru-node` LaunchAgent, and starts `aru-node node run --config <data>/node.json` directly. The join output shows the permission-guide progress: after the node handshake it checks desktop permissions, requests each permission only once, records status in `permissions.json`, reports denials, and rechecks after permissions become ready. The agent token must also grant `exec` when using `--allow-exec`.
 
+If a permission observation fails, the desktop is reported as not ready with an observation failure reason. The next scheduled observation can restore readiness without restarting the node. If `permissions.json` is corrupt, observation stops: delete that file from the node data directory and restart the node to rebuild it from the actual permissions. Already granted permissions do not prompt again; permissions not yet granted may prompt once again. After restart, the desktop remains not ready until the first observation completes.
+
 Run `join` from the signed directory because the service runs this exact binary: its path and signing identity remain the TCC authorization target. Re-signing in the same path during upgrades does not require granting permission again.
 
 ### Migrate a manual Mac node to join
@@ -983,30 +985,17 @@ definitions enter the context on every session and also nudge agents to prefer r
 calls; the CLI is used only when the skill triggers. MCP is left for clients that
 cannot run a command line.
 
-Create a dedicated token for the agent (see "Devices and tokens"), then write the
-connection parameters into `~/.config/aru/agent.env` (0600, directory 0700),
-readable only by the agent, containing exactly two lines:
+Create a dedicated token for the agent (see "Devices and tokens") and follow
+[Independent client configuration](#independent-client-configuration-and-tls-pin):
+write `config.json` and its separate `token_file` with mode `0600` in a directory
+with mode `0700`. The CLI and MCP read the same configuration automatically.
 
-```sh
-ARU_GATEWAY=http://<gateway-ip>:8080
-ARU_TOKEN=<agent-token>
-```
-
-Then install a `~/.local/bin/aru` wrapper script that sources the environment after
-`set -a` and `exec`s the real binary, keeping the token out of command-line arguments:
-
-```sh
-#!/bin/sh
-set -a
-. "$HOME/.config/aru/agent.env"
-set +a
-exec /usr/local/bin/aru "$@"
-```
-
-The wrapper always uses the agent token; `aru admin` commands must call the real
-binary directly with the admin environment, or they return `UNAUTHORIZED`. `aru status`
-does not list profile names, so keep a local inventory of devices and resources in
-`~/.config/aru/devices.md`; that file does not go into any repository.
+When the administrator and agent need different identities, give the agent a separate
+configuration directory: set `XDG_CONFIG_HOME` for its process and place its config at
+`$XDG_CONFIG_HOME/aru/config.json`. Alternatively provide `ARU_GATEWAY` and
+`ARU_TOKEN` (and `ARU_GATEWAY_PIN` when needed) in that process's environment;
+these override the file. Keep each token private. `aru status` does not list profile
+names, so keep a local inventory in `~/.config/aru/devices.md` outside any repository.
 
 Skill installation: link or copy `skills/aru` from this repository into the agent's
 skill directory, for example
@@ -1089,7 +1078,10 @@ and keep the token in a separate mode-`0600` file. Pin is the gateway SPKI SHA-2
 }
 ```
 
-Place the token bytes in `~/.config/aru/agent.token`; relative `token_file` paths resolve
+The path is `$XDG_CONFIG_HOME/aru/config.json` when `XDG_CONFIG_HOME` is set;
+on Windows, otherwise it is `%APPDATA%\aru\config.json` when `APPDATA` is set.
+The remaining default is `~/.config/aru/config.json`. Place the token bytes in
+the config directory as `agent.token`; relative `token_file` paths resolve
 from the config directory. `client/config.go` skips disk config (including `gateway_pin`)
 when both gateway address and token are supplied explicitly (flags or environment), so use
 config-only connection settings when relying on this pin.

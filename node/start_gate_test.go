@@ -207,11 +207,23 @@ func TestWebSocketCancelBeforeInflightRegistration(t *testing.T) {
 				write(call)
 				awaitGate(t, pause.entered, "call following early cancel")
 			}
+			// Repeated unknown cancellations must not fill the pending registry or close the session.
+			unknown := proto.WSMessage{Type: proto.WSCallCancel, DispatchID: "unknown-repeat", LeaseID: call.LeaseID}
+			for i := 0; i <= maxPendingCalls; i++ {
+				write(unknown)
+			}
 			// A real reply to the next frame proves the reader has passed call_cancel.
 			probe := callMsg("probe", "L1", `{}`)
 			write(probe)
 			if got := read(); got.DispatchID != probe.DispatchID || got.Status != proto.CallSucceeded {
 				t.Fatalf("probe result=%+v", got)
+			}
+			n.opsMu.Lock()
+			_, registered := n.pendingCalls[unknown.DispatchID]
+			count := len(n.pendingCalls)
+			n.opsMu.Unlock()
+			if !registered || count > 2 {
+				t.Fatalf("unknown cancellation registry: registered=%v count=%d", registered, count)
 			}
 			close(pause.resume)
 			resumed = true
@@ -238,7 +250,9 @@ func TestLateCancelDoesNotRegisterPendingCall(t *testing.T) {
 			t.Fatalf("%s: cancel err=%v pending=%v, want no registration", stage, err, n.pendingCalls)
 		}
 	}
-	assertNoPending("before outbox")
+	for i := 0; i < maxPendingCalls+1; i++ {
+		assertNoPending("repeated completed cancel")
+	}
 	n.cacheResult(result)
 	assertNoPending("in outbox")
 	n.ackCallResult(result.DispatchID)
@@ -251,6 +265,11 @@ func TestLateCancelDoesNotRegisterPendingCall(t *testing.T) {
 	early.DispatchID = "not-yet-delivered"
 	if err := n.handleCallCancel(early); err != nil || len(n.pendingCalls) != 1 {
 		t.Fatalf("early cancel err=%v pending=%v", err, n.pendingCalls)
+	}
+	for i := 0; i < maxPendingCalls+1; i++ {
+		if err := n.handleCallCancel(early); err != nil || len(n.pendingCalls) != 1 {
+			t.Fatalf("repeated early cancel err=%v pending=%v", err, n.pendingCalls)
+		}
 	}
 	n.applyLease(proto.WSMessage{Op: "release", Lease: &proto.LeaseWire{ID: call.LeaseID}})
 	assertNoPending("after lease release")

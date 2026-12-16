@@ -1,11 +1,51 @@
 package client
 
 import (
+	"context"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 )
+
+func TestConnectionMissingDiagnostics(t *testing.T) {
+	xdg := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", xdg)
+	for _, tc := range []struct {
+		name         string
+		client       Client
+		want, absent []string
+	}{
+		{"both", Client{}, []string{"--gateway", "ARU_GATEWAY", "--token", "ARU_TOKEN"}, nil},
+		{"token", Client{Gateway: "https://example.invalid"}, []string{"--token", "ARU_TOKEN"}, []string{"--gateway", "ARU_GATEWAY"}},
+		{"gateway with pin", Client{Token: "secret-value", Pin: "sha256:" + strings.Repeat("ab", 32)}, []string{"--gateway", "ARU_GATEWAY"}, []string{"--token", "ARU_TOKEN", "secret-value"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, stream := range []bool{false, true} {
+				var err error
+				if stream {
+					_, err = tc.client.StreamWithContext(context.Background(), http.MethodGet, "/", nil, 0)
+				} else {
+					err = tc.client.Do(http.MethodGet, "/", nil, nil)
+				}
+				if err == nil {
+					t.Fatal("missing connection succeeded")
+				}
+				for _, want := range append(tc.want, "client-config-missing", filepath.Join(xdg, "aru", "config.json")) {
+					if !strings.Contains(err.Error(), want) {
+						t.Errorf("error %q missing %q", err, want)
+					}
+				}
+				for _, absent := range tc.absent {
+					if strings.Contains(err.Error(), absent) {
+						t.Errorf("error %q contains %q", err, absent)
+					}
+				}
+			}
+		})
+	}
+}
 
 // writeConfigDir 建一个 XDG_CONFIG_HOME 形状的临时目录并写入
 // config.json（默认 0600）与 token_file，返回目录路径。
@@ -199,27 +239,73 @@ func TestResolveConnTokenFileTrimmed(t *testing.T) {
 }
 
 // TestResolveConnPartialConfig：config 只写部分字段时字段级合并，
-// 缺的仍走现行缺参路径（返回空值）。
+// 缺的字段保持空值，连接使用时才报缺项。
 func TestResolveConnPartialConfig(t *testing.T) {
 	cfgJSON := `{"gateway":"https://cfg-gw-only:8443"}`
 	xdg := writeConfigDir(t, &cfgJSON, 0, nil, 0)
 	t.Setenv("XDG_CONFIG_HOME", xdg)
 
+	t.Setenv("ARU_GATEWAY", "")
+	t.Setenv("ARU_TOKEN", "")
 	gw, tok, pin, err := resolveConn("", "", "")
-	if err != nil {
-		t.Fatalf("partial config must not error: %v", err)
-	}
-	if gw != "https://cfg-gw-only:8443" || tok != "" || pin != "" {
-		t.Fatalf("resolveConn = (%q, %q, %q)", gw, tok, pin)
+	if err != nil || gw != "https://cfg-gw-only:8443" || tok != "" || pin != "" {
+		t.Fatalf("resolveConn = (%q, %q, %q), %v", gw, tok, pin, err)
 	}
 }
 
 // TestConfigFilePathWindowsShape 记录 Windows 缺省路径决策：%APPDATA%\aru\config.json。
 // 路径选择逻辑按 GOOS 分支，本测试只锁 XDG 分支与 home 分支的形状。
 func TestConfigFilePathWindowsShape(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		xdg, app bool
+		selected string
+	}{
+		{"neither", false, false, "home"},
+		{"appdata", false, true, "app"},
+		{"xdg", true, false, "xdg"},
+		{"both", true, true, "xdg"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			home, app, xdg := filepath.Join(root, "home"), filepath.Join(root, "app"), filepath.Join(root, "xdg")
+			env := map[string]string{}
+			if tc.xdg {
+				env["XDG_CONFIG_HOME"] = xdg
+			}
+			if tc.app {
+				env["APPDATA"] = app
+			}
+			bases := map[string]string{"home": filepath.Join(home, ".config"), "app": app, "xdg": xdg}
+			for name, base := range bases {
+				dir := filepath.Join(base, "aru")
+				if err := os.MkdirAll(dir, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(dir, "config.json"), []byte(`{"gateway":"`+name+`","token_file":"agent.token"}`), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(dir, "agent.token"), []byte("token-"+name), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			path, err := ConfigFilePathFor("windows", func(key string) string { return env[key] }, func() (string, error) { return home, nil })
+			if err != nil || path != filepath.Join(bases[tc.selected], "aru", "config.json") {
+				t.Fatalf("path %q: %v", path, err)
+			}
+			cfg, err := loadConfigFile(path)
+			if err != nil || cfg.Gateway != tc.selected {
+				t.Fatalf("config %v: %v", cfg, err)
+			}
+			token, err := readTokenFile(filepath.Join(filepath.Dir(path), cfg.TokenFile))
+			if err != nil || token != "token-"+tc.selected {
+				t.Fatalf("token %q: %v", token, err)
+			}
+		})
+	}
 	xdg := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", xdg)
-	p, err := configFilePath()
+	p, err := ConfigFilePath()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -231,7 +317,7 @@ func TestConfigFilePathWindowsShape(t *testing.T) {
 	if err != nil {
 		t.Skip("no HOME in test environment")
 	}
-	p, err = configFilePath()
+	p, err = ConfigFilePath()
 	if err != nil {
 		t.Fatal(err)
 	}

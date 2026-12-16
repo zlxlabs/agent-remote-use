@@ -267,42 +267,44 @@ func (g *Gateway) createPairingWithReplace(grantTokenID string, ttlSeconds int, 
 }
 
 func (g *Gateway) listPairings() ([]map[string]any, error) {
-	rows, err := g.db.Query(
-		`SELECT `+pairingColumns+` FROM pairings WHERE state IN (?, ?) ORDER BY created_at, id`,
-		pairingPending, pairingApproved,
-	)
+	const listColumns = `p.id, p.state, p.device_name, p.platform, p.expires_at, p.replace_device, p.approve_deadline, p.offered_resources,
+		COALESCE(p.state = 'consumed' AND p.node_token_id = d.node_token_id, 0), COALESCE(d.status, '')`
+	rows, err := g.db.Query(`SELECT `+listColumns+` FROM pairings p LEFT JOIN devices d ON d.name = p.device
+		WHERE p.state IN (?, ?) OR (p.state = ? AND p.replace_device IS NOT NULL)
+		ORDER BY p.created_at, p.id`, pairingPending, pairingApproved, pairingConsumed)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	out := []map[string]any{}
 	for rows.Next() {
-		p, err := scanPairing(rows)
-		if err != nil {
+		var id, state string
+		var deviceName, platform, replaceDevice, offered sql.NullString
+		var expires int64
+		var deadline sql.NullInt64
+		var current bool
+		var status string
+		if err := rows.Scan(&id, &state, &deviceName, &platform, &expires, &replaceDevice, &deadline, &offered, &current, &status); err != nil {
 			return nil, err
 		}
 		entry := map[string]any{
-			"pairing_id":  p.ID,
-			"state":       p.State,
-			"device_name": p.DeviceName.String,
-			"platform":    p.Platform.String,
-			"expires_at":  p.ExpiresAt,
+			"pairing_id": id, "state": state, "device_name": deviceName.String,
+			"platform": platform.String, "expires_at": expires,
+			"credential_current": current, "device_status": status,
 		}
-		if p.ReplaceDevice.Valid {
-			entry["replace_device"] = p.ReplaceDevice.String
+		if replaceDevice.Valid {
+			entry["replace_device"] = replaceDevice.String
 		}
-		if p.ApproveDeadline.Valid {
-			entry["approve_deadline"] = p.ApproveDeadline.Int64
+		if deadline.Valid {
+			entry["approve_deadline"] = deadline.Int64
 		}
-		if p.OfferedResources.Valid && p.OfferedResources.String != "" {
-			var offered []string
-			if err := json.Unmarshal([]byte(p.OfferedResources.String), &offered); err != nil {
+		resources := []string{}
+		if offered.Valid && offered.String != "" {
+			if err := json.Unmarshal([]byte(offered.String), &resources); err != nil {
 				return nil, err
 			}
-			entry["offered_resources"] = offered
-		} else {
-			entry["offered_resources"] = []string{}
 		}
+		entry["offered_resources"] = resources
 		out = append(out, entry)
 	}
 	return out, rows.Err()
