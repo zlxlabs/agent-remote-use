@@ -286,9 +286,6 @@ func (n *Node) collectReadiness(seq int64, deviceStatus StatusSnap) []proto.Reso
 				healthErr = health()
 				groupHealth[group] = healthErr
 			}
-			if healthErr == nil && !n.shouldProbeReadiness(resource) {
-				continue
-			}
 		} else {
 			healthErr = health()
 		}

@@ -86,8 +86,11 @@ func TestWebBridgeExtensionDisconnectedReadinessFrames(t *testing.T) {
 		n.recordReadinessFrame(msg.ResourceReadiness)
 		return decoded
 	}
-	if got := frame().ResourceReadiness; len(got) != 0 {
+	if got := frame().ResourceReadiness; len(got) != 2 || !got[0].Ready || !got[1].Ready {
 		t.Fatalf("initial readiness=%+v", got)
+	}
+	if got := frame().ResourceReadiness; len(got) != 2 || !got[0].Ready || !got[1].Ready {
+		t.Fatalf("repeated ready readiness=%+v", got)
 	}
 	connected.Store(false)
 	got := frame().ResourceReadiness
