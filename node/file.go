@@ -51,6 +51,11 @@ func (n *Node) leaseDir(leaseID string) string {
 	return filepath.Join(n.cfg.DataDir, "leases", leaseID)
 }
 
+type cachedFile struct {
+	path   string
+	sha256 string
+}
+
 type fileFlight struct {
 	done    chan struct{}
 	cancel  context.CancelFunc
@@ -62,10 +67,10 @@ type fileFlight struct {
 func (n *Node) cacheFile(leaseID, fileID, path, hash string) {
 	m := n.fileCache[leaseID]
 	if m == nil {
-		m = make(map[string]string)
+		m = make(map[string]*cachedFile)
 		n.fileCache[leaseID] = m
 	}
-	m[fileID] = path + "\x00" + hash
+	m[fileID] = &cachedFile{path: path, sha256: hash}
 }
 
 func fileHTTPError(status int, body []byte) error {
@@ -92,10 +97,11 @@ func (n *Node) fetchInputFile(env *callEnv, fileID string) (string, error) {
 			return "", proto.NewError(proto.LEASE_EXPIRED, "lease released before fetch")
 		}
 		n.fileMu.Lock()
-		var expectedHash string
-		if entry, ok := n.fileCache[env.LeaseID][fileID]; ok {
-			path, expect, _ := strings.Cut(entry, "\x00")
-			f, err := os.Open(path)
+		entry := n.fileCache[env.LeaseID][fileID]
+		n.fileMu.Unlock()
+		var matches bool
+		if entry != nil {
+			f, err := os.Open(entry.path)
 			if err == nil {
 				h := sha256.New()
 				_, err = io.Copy(h, f)
@@ -104,19 +110,32 @@ func (n *Node) fetchInputFile(env *callEnv, fileID string) (string, error) {
 					err = closeErr
 				}
 				if err != nil {
-					n.fileMu.Unlock()
 					return "", proto.NewError(proto.INTERNAL, "hash cached file: "+err.Error())
 				}
-				if hex.EncodeToString(h.Sum(nil)) == expect {
-					n.fileMu.Unlock()
-					return path, nil
-				}
+				matches = hex.EncodeToString(h.Sum(nil)) == entry.sha256
 			} else if !os.IsNotExist(err) {
-				n.fileMu.Unlock()
 				return "", proto.NewError(proto.INTERNAL, "open cached file: "+err.Error())
 			}
+		}
+		if cause := callContextError(ctx); cause != nil {
+			return "", cause
+		}
+		if _, ok := n.lookupLease(env.LeaseID); !ok {
+			return "", proto.NewError(proto.LEASE_EXPIRED, "lease released before fetch")
+		}
+		n.fileMu.Lock()
+		if n.fileCache[env.LeaseID][fileID] != entry {
+			n.fileMu.Unlock()
+			continue
+		}
+		var expectedHash string
+		if entry != nil {
+			if matches {
+				n.fileMu.Unlock()
+				return entry.path, nil
+			}
 			proto.Log(env.CallID, env.LeaseID, env.Device, "input-file-cache-mismatch")
-			expectedHash = expect
+			expectedHash = entry.sha256
 		}
 		flight := n.fileInFlight[key]
 		if flight != nil && flight.waiters == 0 {
@@ -235,7 +254,6 @@ func (n *Node) downloadInputFile(parent context.Context, env *callEnv, fileID, e
 	tmpPath := f.Name()
 	defer os.Remove(tmpPath)
 	defer f.Close()
-	var ferr error
 	h := sha256.New()
 	buf := make([]byte, n.fetchBuf)
 	for {
@@ -243,12 +261,10 @@ func (n *Node) downloadInputFile(parent context.Context, env *callEnv, fileID, e
 		if nr > 0 {
 			// 拉取中回收开始：中止下载，上游不启动（反例 25）
 			if _, ok := env.n.lookupLease(env.LeaseID); !ok {
-				ferr = proto.NewError(proto.LEASE_EXPIRED, "lease released during fetch")
-				return "", "", ferr
+				return "", "", proto.NewError(proto.LEASE_EXPIRED, "lease released during fetch")
 			}
 			if _, werr := f.Write(buf[:nr]); werr != nil {
-				ferr = proto.NewError(proto.INTERNAL, "write file: "+werr.Error())
-				return "", "", ferr
+				return "", "", proto.NewError(proto.INTERNAL, "write file: "+werr.Error())
 			}
 			_, _ = h.Write(buf[:nr])
 		}
@@ -256,8 +272,7 @@ func (n *Node) downloadInputFile(parent context.Context, env *callEnv, fileID, e
 			break
 		}
 		if rerr != nil {
-			ferr = proto.NewError(proto.INTERNAL, "read body: "+rerr.Error())
-			return "", "", ferr
+			return "", "", proto.NewError(proto.INTERNAL, "read body: "+rerr.Error())
 		}
 	}
 	if err := f.Close(); err != nil {
@@ -270,8 +285,7 @@ func (n *Node) downloadInputFile(parent context.Context, env *callEnv, fileID, e
 	}
 	got := hex.EncodeToString(h.Sum(nil))
 	if got != expect {
-		ferr = proto.NewError(proto.FILE_HASH_MISMATCH, "fetched file hash mismatch")
-		return "", "", ferr
+		return "", "", proto.NewError(proto.FILE_HASH_MISMATCH, "fetched file hash mismatch")
 	}
 	if err := os.Rename(tmpPath, path); err != nil {
 		return "", "", proto.NewError(proto.INTERNAL, "replace file: "+err.Error())
