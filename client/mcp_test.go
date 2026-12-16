@@ -1001,6 +1001,9 @@ func testMCPQueuedBudget(t *testing.T) {
 			if tc.wantExpired && !strings.Contains(string(responses[2]["result"]), `"isError":true`) {
 				t.Fatalf("second result=%s", responses[2]["result"])
 			}
+			if tc.wantExpired && (!strings.Contains(string(responses[2]["result"]), "not dispatched") || !strings.Contains(string(responses[2]["result"]), "safe to initiate again")) {
+				t.Fatalf("expired result does not explain safe re-initiation: %s", responses[2]["result"])
+			}
 			if !strings.Contains(mcpResultText(t, responses[1]), `"call_id":"c_first"`) {
 				t.Fatalf("dispatched call response=%s", responses[1]["result"])
 			}
