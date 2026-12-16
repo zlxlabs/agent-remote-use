@@ -18,9 +18,12 @@ func TestInstalledDesktopCommands(t *testing.T) {
 		t.Fatal(err)
 	}
 	aru := filepath.Join(install, "aru")
-	build := exec.Command("go", "build", "-o", aru, ".")
-	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build: %v: %s", err, out)
+	built, err := os.ReadFile(aruBin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(aru, built, 0700); err != nil {
+		t.Fatal(err)
 	}
 	log := filepath.Join(root, "calls")
 	t.Setenv("DESKTOP_CALLS", log)
