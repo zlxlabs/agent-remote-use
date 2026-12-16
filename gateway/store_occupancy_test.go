@@ -559,6 +559,9 @@ func TestOccupancyMigrationReopensLegacyPendingRows(t *testing.T) {
 	dir := t.TempDir()
 	db := occupancyDB(t, dir)
 	id, nodeToken, agent := seedLegacyPendingOccupancy(t, db)
+	if _, err := db.Exec(`UPDATE devices SET created_at = (SELECT created_at - 1 FROM leases WHERE id = ?) WHERE name = ?`, id, "mac1"); err != nil {
+		t.Fatal(err)
+	}
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}

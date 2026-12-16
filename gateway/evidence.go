@@ -67,25 +67,11 @@ func handleEvidenceExport(g *Gateway, id *identity, w http.ResponseWriter, r *ht
 		writeErr(w, err)
 		return
 	}
-	if id.kind != proto.KindAdmin {
-		if owner != id.user {
-			g.mu.Unlock()
-			writeErr(w, proto.NewError(proto.UNAUTHORIZED, "lease belongs to another user"))
-			return
-		}
-		for _, rh := range l.Resources {
-			allowed, err := g.hasResourceGrant(id.tokenID, l.Device, rh.Name)
-			if err != nil {
-				g.mu.Unlock()
-				writeErr(w, err)
-				return
-			}
-			if !allowed {
-				g.mu.Unlock()
-				writeErr(w, proto.NewError(proto.UNAUTHORIZED, "lease resource is not in token whitelist"))
-				return
-			}
-		}
+	removed, err := g.authorizeHistory(id, l)
+	if err != nil {
+		g.mu.Unlock()
+		writeErr(w, err)
+		return
 	}
 	calls, err := g.listCallsByLease(leaseID)
 	if err != nil {
@@ -105,14 +91,28 @@ func handleEvidenceExport(g *Gateway, id *identity, w http.ResponseWriter, r *ht
 		writeErr(w, err)
 		return
 	}
-	dev, err := g.getDevice(l.Device)
-	if err != nil {
+	deviceStatus := "removed"
+	if !removed {
+		dev, err := g.getDevice(l.Device)
+		if err != nil {
+			g.mu.Unlock()
+			writeErr(w, err)
+			return
+		}
+		deviceStatus = dev.Status
+	}
+	var removedDeviceID string
+	if err := g.db.QueryRow(`SELECT removed_device_id FROM leases WHERE id = ?`, leaseID).Scan(&removedDeviceID); err != nil {
 		g.mu.Unlock()
 		writeErr(w, err)
 		return
 	}
 	prev := map[string]any{}
 	for _, rh := range l.Resources {
+		if removedDeviceID == "legacy" {
+			prev[rh.Name] = map[string]any{"lease_id": "", "ended_normally": nil, "note": "device generation unknown"}
+			continue
+		}
 		pl, err := g.previousLeaseOfResource(leaseID, l.Device, rh.Name, l.CreatedAt.Unix())
 		if err != nil {
 			g.mu.Unlock()
@@ -120,12 +120,11 @@ func handleEvidenceExport(g *Gateway, id *identity, w http.ResponseWriter, r *ht
 			return
 		}
 		if pl == nil {
-			prev[rh.Name] = map[string]any{"lease_id": "", "ended_normally": nil, "note": "no earlier lease"}
+			prev[rh.Name] = map[string]any{"lease_id": "", "ended_normally": nil, "note": "no earlier lease attributable to this device registration"}
 			continue
 		}
 		prev[rh.Name] = pl
 	}
-	g.mu.Unlock()
 
 	ops := make([]map[string]any, 0, len(calls))
 	uses := map[string][]string{}
@@ -138,7 +137,7 @@ func handleEvidenceExport(g *Gateway, id *identity, w http.ResponseWriter, r *ht
 			// params 是审计存储（exec 的 secrets 已是 HMAC，argv 明文）。
 			"params": json.RawMessage(nullToEmptyObj(c.Params)),
 			"status": c.Status,
-			"error":  c.Err,
+			"error":  c.Err.String,
 			"at":     c.CreatedAt,
 		})
 		for _, fid := range fileRefsInParams(c.Params) {
@@ -161,14 +160,18 @@ func handleEvidenceExport(g *Gateway, id *identity, w http.ResponseWriter, r *ht
 	for i, f := range files {
 		name := safeFileName(f.Name, "file-"+f.ID)
 		fileNames[i] = name
-		fileList = append(fileList, map[string]any{
+		entry := map[string]any{
 			"file_id": f.ID, "name": name, "sha256": f.SHA256,
 			"size": f.Size, "kind": f.Kind, "device": f.Device, "resource": f.Resource,
-		})
+		}
+		if f.Kind == "input" && f.ContentDeleted {
+			entry["content_missing"] = true
+		}
+		fileList = append(fileList, entry)
 	}
 	rec := evidenceRecord{
 		Lease:             leaseJSON(l),
-		Device:            map[string]any{"name": dev.Name, "status": dev.Status},
+		Device:            map[string]any{"name": l.Device, "status": deviceStatus},
 		Agent:             map[string]any{"user": owner, "holder_token_id": l.HolderTokenID},
 		Previous:          prev,
 		Operations:        ops,
@@ -180,24 +183,32 @@ func handleEvidenceExport(g *Gateway, id *identity, w http.ResponseWriter, r *ht
 
 	recJSON, err := json.MarshalIndent(rec, "", "  ")
 	if err != nil {
+		g.mu.Unlock()
 		writeErr(w, proto.NewError(proto.INTERNAL, err.Error()))
 		return
 	}
 	// 写 200 前打开全部应含产物；缺文件或读失败返回 EVIDENCE_INCOMPLETE。
-	opened := make([]*os.File, 0, len(files))
+	opened := make([]*os.File, len(files))
 	defer func() {
 		for _, f := range opened {
-			_ = f.Close()
+			if f != nil {
+				_ = f.Close()
+			}
 		}
 	}()
-	for _, f := range files {
+	for i, f := range files {
+		if f.Kind == "input" && f.ContentDeleted {
+			continue
+		}
 		content, err := g.openFileContent(f.ID)
 		if err != nil {
+			g.mu.Unlock()
 			writeErr(w, proto.NewError(proto.EVIDENCE_INCOMPLETE, "evidence artifact missing or unreadable id="+f.ID))
 			return
 		}
-		opened = append(opened, content)
+		opened[i] = content
 	}
+	g.mu.Unlock()
 
 	w.Header().Set("Content-Type", "application/x-tar")
 	w.WriteHeader(http.StatusOK)
@@ -210,6 +221,9 @@ func handleEvidenceExport(g *Gateway, id *identity, w http.ResponseWriter, r *ht
 		return
 	}
 	for i, f := range files {
+		if opened[i] == nil {
+			continue
+		}
 		hdr := &tar.Header{
 			Name: "files/" + f.ID + "/" + fileNames[i], Mode: 0o600,
 			Size: f.Size, ModTime: time.Unix(f.CreatedAt, 0),
