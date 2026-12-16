@@ -122,6 +122,13 @@ type leaseEntry struct {
 }
 
 func New(cfg Config) (*Node, error) {
+	if cfg.AllowFS {
+		roots, err := resolveFSRoots(cfg.DataDir, nil, cfg.FSRoots)
+		if err != nil {
+			return nil, err
+		}
+		cfg.FSRoots = roots
+	}
 	if cfg.GatewayURL == "" || cfg.Token == "" || cfg.Device == "" {
 		return nil, proto.NewError(proto.BAD_REQUEST, "node run requires --gateway, --token and --device")
 	}

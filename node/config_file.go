@@ -3,10 +3,10 @@ package node
 import (
 	"encoding/json"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"strings"
 )
 
@@ -19,6 +19,7 @@ import (
 // AllowFS 与 FSRoots 是 fs 伴随资源的设备端同意与可选根目录限制（旧配置
 // 缺少时零值为 false/空，空列表表示允许设备全部可达路径）。
 type NodeConfigFile struct {
+	configDir  string
 	Gateway    string   `json:"gateway"`
 	GatewayPin string   `json:"gateway_pin"`
 	Device     string   `json:"device"`
@@ -108,6 +109,14 @@ func ReadNodeConfig(path string) (*NodeConfigFile, error) {
 			return nil, err
 		}
 	}
+	var keys map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &keys); err != nil {
+		return nil, err
+	}
+	if _, ok := keys["fs_roots"]; ok {
+		log.Printf("node.json fs_roots is deprecated; move it to %s", filepath.Join(filepath.Dir(path), "fs.json"))
+	}
+	cfg.configDir = filepath.Dir(path)
 	return &cfg, nil
 }
 
@@ -205,7 +214,7 @@ type MergedNodeRun struct {
 // 必须值相等，否则报错（不静默覆盖）；标志缺失时用配置值；配置缺 TokenFile
 // 时 token 返回空串，由调用方走原有必填校验。desktop-bin 例外：配置缺
 // desktop_bin（M1 旧配置）时显式标志放行不冲突——旧配置不阻止手动指定；
-// allow-exec/allow-fs/fs-root 由配置决定，显式标志与配置值不同时报冲突。
+// allow-exec/allow-fs 由配置决定；fs-root 的各来源必须一致。
 // fs-root 隐含 fs 能力：给了 --fs-root 而合并后未开 allow-fs 时报错。
 func MergeNodeConfig(cfg *NodeConfigFile, flags NodeRunFlags) (MergedNodeRun, error) {
 	out := MergedNodeRun{
@@ -244,9 +253,17 @@ func MergeNodeConfig(cfg *NodeConfigFile, flags NodeRunFlags) (MergedNodeRun, er
 		if !out.AllowFS {
 			return MergedNodeRun{}, fmt.Errorf("--fs-root requires --allow-fs (or allow_fs in the node config)")
 		}
-		if !slices.Equal(flags.FSRoots, cfg.FSRoots) {
-			return MergedNodeRun{}, conflict("fs-root", strings.Join(flags.FSRoots, ","), strings.Join(cfg.FSRoots, ","))
+	}
+	if out.AllowFS {
+		var flagRoots []string
+		if flags.Set["fs-root"] {
+			flagRoots = flags.FSRoots
 		}
+		roots, err := resolveFSRoots(cfg.configDir, cfg.FSRoots, flagRoots)
+		if err != nil {
+			return MergedNodeRun{}, err
+		}
+		out.FSRoots = roots
 	}
 	if flags.Set["desktop-bin"] && flags.DesktopBin != "" {
 		if cfg.DesktopBin != "" && flags.DesktopBin != cfg.DesktopBin {

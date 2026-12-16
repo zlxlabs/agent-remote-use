@@ -1,0 +1,41 @@
+package fs
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func TestLoadConfigStrict(t *testing.T) {
+	for _, tc := range []struct {
+		name, content string
+		valid         bool
+	}{
+		{"valid", `{"roots":["/allowed"]}`, true},
+		{"null", `null`, false}, {"null roots", `{"roots":null}`, false},
+		{"empty", `{"roots":[]}`, false}, {"missing", `{}`, false},
+		{"relative", `{"roots":["relative"]}`, false}, {"null element", `{"roots":[null]}`, false},
+		{"unknown", `{"roots":["/allowed"],"extra":true}`, false},
+		{"trailing", `{"roots":["/allowed"]} {}`, false}, {"invalid", `{`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, ConfigFile), []byte(tc.content), 0600); err != nil {
+				t.Fatal(err)
+			}
+			cfg, err := LoadConfig(dir)
+			if (err == nil) != tc.valid || (tc.valid && (cfg == nil || cfg.Roots[0] != "/allowed")) {
+				t.Fatalf("cfg=%+v err=%v", cfg, err)
+			}
+		})
+	}
+	t.Run("dangling", func(t *testing.T) {
+		dir := t.TempDir()
+		if err := os.Symlink(filepath.Join(dir, "absent"), filepath.Join(dir, ConfigFile)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := LoadConfig(dir); err == nil {
+			t.Fatal("dangling symlink accepted")
+		}
+	})
+}
