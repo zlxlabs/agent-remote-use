@@ -222,6 +222,65 @@ func TestRevalidatePreservesForcedDesktopQuarantine(t *testing.T) {
 	}
 }
 
+// 普通部分归还写下的资源原因在占用解除后仍然有效。桌面已释放且仍在等健康时，
+// 随后的整租 restart 不能在重验成功后把这次归还改判成隔离。
+func TestReleasedPartialDesktopIgnoresLaterRestart(t *testing.T) {
+	const desktop = "desktop:agent-desktop"
+	h := startGateway(t)
+	h.addDevice(t, "mac1")
+	setOnline(t, h, "mac1")
+	h.declareResources(t, "mac1", desktop, "echo")
+	owner := h.createAgent(t, "mac1:"+desktop, "mac1:echo")
+	id := leaseRawID(leaseIDFrom(t, acquireBody(t, h, owner, map[string]any{"device": "mac1", "resources": []string{desktop, "echo"}}, http.StatusOK)))
+	l, err := h.g.getLease(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = h.g.relinquishResource(h.g.clock.Now(), l, desktop, proto.ReclaimRelease); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.g.setResourceState("mac1", desktop, lease.StateDraining); err != nil {
+		t.Fatal(err)
+	}
+	seedReclaimID(t, h, "mac1", "rcl_partial_health", desktop)
+	h.g.applyReclaimResult(proto.WSMessage{
+		Type: proto.WSReclaimResult, Op: proto.ReclaimRelease, LeaseID: id, Device: "mac1",
+		Resources: []string{desktop}, ReclaimID: "rcl_partial_health", Status: proto.ReclaimDraining,
+		ResourceVerdicts: []proto.ResourceVerdict{{Resource: desktop, Clean: proto.CleanProven, Ready: false, Seq: 1}},
+	})
+	if err := finishResourceOccupancy(h.g.db, id, "mac1", desktop, h.g.clock.Now().Unix()); err != nil {
+		t.Fatal(err)
+	}
+	l, err = h.g.getLease(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.g.updateReclaim(lease.MarkReclaimPending(h.g.clock.Now(), l, proto.ReclaimRestart)); err != nil {
+		t.Fatal(err)
+	}
+	var resourceReason, endReason, waiting string
+	var released bool
+	if err := h.g.db.QueryRow(`SELECT r.reclaim_reason, r.released_at IS NOT NULL, l.end_reason, s.state
+		FROM lease_resources r JOIN leases l ON l.id = r.lease_id
+		JOIN resource_states s ON s.device = r.device AND s.resource = r.resource
+		WHERE r.lease_id = ? AND r.resource = ?`, id, desktop).Scan(&resourceReason, &released, &endReason, &waiting); err != nil {
+		t.Fatal(err)
+	}
+	if resourceReason != proto.ReclaimRelease || !released || endReason != proto.ReclaimRestart || waiting != lease.StateDraining {
+		t.Fatalf("setup reason=%q released=%v end=%q state=%q", resourceReason, released, endReason, waiting)
+	}
+	seedReclaimID(t, h, "mac1", "rcl_revalidate_partial", desktop)
+	h.g.applyReclaimResult(proto.WSMessage{
+		Type: proto.WSReclaimResult, Op: proto.ReclaimRevalidate, LeaseID: id, Device: "mac1",
+		Resources: []string{desktop}, ReclaimID: "rcl_revalidate_partial", Status: proto.ReclaimOK,
+		ResourceVerdicts: []proto.ResourceVerdict{{Resource: desktop, Clean: proto.CleanProven, Ready: true, Seq: 2}},
+	})
+	state, reason, _ := readResourceRow(t, h, "mac1", desktop)
+	if state != lease.StateAvailable {
+		t.Fatalf("state=%q reason=%q, want available; released partial release must beat the later restart", state, reason)
+	}
+}
+
 func TestTerminalReclaimReevaluatesBrowserWaiter(t *testing.T) {
 	const desktop, browser = "desktop:agent-desktop", "browser:webbridge:p1"
 	for _, terminal := range []string{"tool_unavailable", "already unavailable", "quarantined", "commit failure"} {
