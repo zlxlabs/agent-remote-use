@@ -4,6 +4,8 @@ import (
 	"database/sql"
 	"testing"
 
+	"github.com/zlxlabs/agent-remote-use/lease"
+
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
 
@@ -14,6 +16,7 @@ func TestMigratedReclaimPreservesEndReason(t *testing.T) {
 		{"revoke", "unknown", proto.ReclaimRevoke, proto.ReclaimRevoke},
 		{"restart", "unknown", proto.ReclaimRestart, proto.ReclaimRestart},
 		{"release", "unknown", proto.ReclaimRelease, proto.ReclaimRelease},
+		{"release offline", "unknown", lease.ReclaimOffline, proto.ReclaimRelease},
 		{"empty end reason", "", proto.ReclaimRevoke, proto.ReclaimRevoke},
 		{"known end reason", proto.ReclaimRelease, proto.ReclaimRevoke, proto.ReclaimRelease},
 		{"empty reclaim reason", "unknown", "", "unknown"},
@@ -21,7 +24,7 @@ func TestMigratedReclaimPreservesEndReason(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
 			db := occupancyDB(t, dir)
-			id, _, _ := seedLegacyPendingOccupancy(t, db)
+			id, _, agent := seedLegacyPendingOccupancy(t, db)
 			if _, err := db.Exec(`UPDATE leases SET reclaim_reason = ? WHERE id = ?`, tc.reclaim, id); err != nil {
 				t.Fatal(err)
 			}
@@ -58,6 +61,10 @@ func TestMigratedReclaimPreservesEndReason(t *testing.T) {
 			}
 			if end != tc.want || reclaim != "" || pending.Valid {
 				t.Errorf("finished: end=%q reclaim=%q pending=%v, want %q/empty/cleared", end, reclaim, pending.Valid, tc.want)
+			}
+			if tc.reclaim == lease.ReclaimOffline {
+				current := h.insertLeaseForToken(t, agent, "mac1", "echo")
+				assertPreviousLeaseEvidence(t, h, agent, current.ID, "echo", id, proto.ReclaimRelease, true)
 			}
 		})
 	}
