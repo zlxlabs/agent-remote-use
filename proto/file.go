@@ -27,10 +27,12 @@ const (
 
 // FileFieldDecl 声明一个动作的文件字段，是适配器声明数据的一部分，网关和节点都用：
 // Input 里的参数接受单个 aru-file: 占位符或非空占位符数组（字面路径 INVALID_FILE_REF）；
+// MixedInput 里的字符串数组可混合普通值和文件引用，仅引用接受文件授权检查；
 // Output 由节点在调用前填入租约目录路径（Agent 传入时拒绝），执行后回传网关换成文件 ID。
 type FileFieldDecl struct {
-	Input  []string
-	Output []string
+	Input      []string
+	MixedInput []string `json:",omitempty"`
+	Output     []string
 }
 
 // FilePutResponse 是 file put 与节点产物/结果回传的公共响应。

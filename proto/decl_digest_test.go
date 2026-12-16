@@ -23,8 +23,9 @@ func digestSampleDecl() AdapterDecl {
 				Abortable:        true,
 				AuditPlainFields: []string{"message", "path"},
 				FileFields: FileFieldDecl{
-					Input:  []string{"path", "a_path"},
-					Output: []string{"out_path", "extra"},
+					Input:      []string{"path", "a_path"},
+					MixedInput: []string{"z", "a"},
+					Output:     []string{"out_path", "extra"},
 				},
 			},
 			{
@@ -53,8 +54,9 @@ func TestDeclDigestDeterministic(t *testing.T) {
 	echoIdx := 1 // echo 动作重排后排在第二位，仍只重排其列表内容
 	reordered.Actions[echoIdx].AuditPlainFields = []string{"path", "message"}
 	reordered.Actions[echoIdx].FileFields = FileFieldDecl{
-		Input:  []string{"a_path", "path"},
-		Output: []string{"extra", "out_path"},
+		Input:      []string{"a_path", "path"},
+		MixedInput: []string{"a", "z"},
+		Output:     []string{"extra", "out_path"},
 	}
 	if got := DeclDigest(reordered); got != first {
 		t.Fatalf("reordering actions/fields changed digest: %s -> %s", first, got)
@@ -75,6 +77,7 @@ func TestDeclDigestChangesOnFieldChange(t *testing.T) {
 		"abortable":         func(d *AdapterDecl) { d.Actions[0].Abortable = false },
 		"audit_plain":       func(d *AdapterDecl) { d.Actions[0].AuditPlainFields = []string{"message"} },
 		"file_input":        func(d *AdapterDecl) { d.Actions[0].FileFields.Input = nil },
+		"file_mixed_input":  func(d *AdapterDecl) { d.Actions[0].FileFields.MixedInput = nil },
 		"file_output":       func(d *AdapterDecl) { d.Actions[0].FileFields.Output = []string{"out_path"} },
 		"action_removed":    func(d *AdapterDecl) { d.Actions = d.Actions[:1] },
 		"action_renamed":    func(d *AdapterDecl) { d.Actions[1].Name = "ping2" },
