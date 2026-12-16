@@ -290,6 +290,12 @@ func TestEvidenceHistoryLegacyMigration(t *testing.T) {
 	if _, err := db.Exec(`INSERT INTO devices(name,node_token_id,status,created_at) VALUES ('mac1','legacy-node','offline',?)`, now); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := db.Exec(`INSERT INTO leases(id,device,holder_token_id,ttl_seconds,created_at,expires_at,released_at) VALUES ('legacy-same-second','mac1','tok_a',60,?,?,?)`, now, now+60, now+1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO lease_resources(lease_id,device,resource,released_at) VALUES ('legacy-same-second','mac1','echo',?)`, now+1); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := db.Exec(`INSERT INTO devices(name,node_token_id,status,created_at) VALUES ('gone','new-node','offline',?)`, now-30); err != nil {
 		t.Fatal(err)
 	}
@@ -312,7 +318,13 @@ func TestEvidenceHistoryLegacyMigration(t *testing.T) {
 		t.Fatal(err)
 	}
 	h := startGatewayAt(t, dir)
-	var activeRemoved, oldRemoved, allowed, deleted int
+	var activeRemoved, oldRemoved, allowed, deleted, sameRemoved, sameAllowed int
+	if err := h.g.db.QueryRow(`SELECT device_removed,removed_holder_authorized FROM leases WHERE id = 'legacy-same-second'`).Scan(&sameRemoved, &sameAllowed); err != nil {
+		t.Fatal(err)
+	}
+	if sameRemoved != 1 || sameAllowed != 0 {
+		t.Fatalf("ambiguous legacy: removed=%d authorized=%d", sameRemoved, sameAllowed)
+	}
 	if err := h.g.db.QueryRow(`SELECT device_removed FROM leases WHERE id = 'l_0409_active'`).Scan(&activeRemoved); err != nil {
 		t.Fatal(err)
 	}
@@ -338,12 +350,17 @@ func TestEvidenceHistoryUnexpectedMissingInputExpiresWithLease(t *testing.T) {
 	if err := os.Remove(filepath.Join(h.dir, "files", put.FileID)); err != nil {
 		t.Fatal(err)
 	}
+	_, raw := h.doRaw(t, h.agent, http.MethodGet, "/v1/leases/"+h.leaseID+"/evidence", nil, http.StatusBadRequest)
+	if !bytes.Contains(raw, []byte(proto.EVIDENCE_INCOMPLETE)) {
+		t.Fatalf("premature missing input: %s", raw)
+	}
 	if _, err := h.g.cleanupExpiredFiles(h.g.clock.Now().Add(25 * time.Hour)); err != nil {
 		t.Fatal(err)
 	}
-	_, raw := h.doRaw(t, h.agent, http.MethodGet, "/v1/leases/"+h.leaseID+"/evidence", nil, http.StatusBadRequest)
-	if !bytes.Contains(raw, []byte(proto.EVIDENCE_INCOMPLETE)) {
-		t.Fatalf("unexpected missing input: %s", raw)
+	_, raw = h.doRaw(t, h.agent, http.MethodGet, "/v1/leases/"+h.leaseID+"/evidence", nil, http.StatusOK)
+	rec := evidenceJSONFromTar(t, raw)
+	if !bytes.Contains(rec["files"], []byte(put.FileID)) || !bytes.Contains(rec["files"], []byte(`"content_missing": true`)) {
+		t.Fatalf("expired missing file: %s", rec["files"])
 	}
 	if _, err := h.g.db.Exec(`UPDATE leases SET released_at = ? WHERE id = ?`, h.g.clock.Now().Unix(), h.leaseID); err != nil {
 		t.Fatal(err)
@@ -353,5 +370,78 @@ func TestEvidenceHistoryUnexpectedMissingInputExpiresWithLease(t *testing.T) {
 	}
 	if _, err := h.g.getFile(put.FileID); !proto.Is(err, proto.NOT_FOUND) {
 		t.Fatalf("expired record: %v", err)
+	}
+}
+
+func TestEvidenceHistoryMarkedContentIsNotServedAndIsCleaned(t *testing.T) {
+	h := fileFixture(t)
+	put := putFileOK(t, h.harness, h.agent, h.lease, "residual.txt", []byte("residual"))
+	if _, err := h.g.db.Exec(`UPDATE files SET content_deleted = 1 WHERE id = ?`, put.FileID); err != nil {
+		t.Fatal(err)
+	}
+	if used, err := h.g.storageUsed(); err != nil || used != int64(len("residual")) {
+		t.Fatalf("residual quota=%d err=%v", used, err)
+	}
+	_, raw := h.doRaw(t, h.agent, http.MethodGet, "/v1/leases/"+h.leaseID+"/evidence", nil, http.StatusOK)
+	rec := evidenceJSONFromTar(t, raw)
+	if !bytes.Contains(rec["files"], []byte(put.FileID)) || !bytes.Contains(rec["files"], []byte(`"content_missing": true`)) {
+		t.Fatalf("manifest=%s", rec["files"])
+	}
+	tr := tar.NewReader(bytes.NewReader(raw))
+	if _, err := tr.Next(); err != nil {
+		t.Fatal(err)
+	}
+	if hdr, err := tr.Next(); err != io.EOF {
+		t.Fatalf("unexpected member=%v err=%v", hdr, err)
+	}
+	h.doRaw(t, h.agent, http.MethodGet, "/v1/files/"+put.FileID+"?lease="+h.lease, nil, http.StatusNotFound)
+	h.doRaw(t, h.admin, http.MethodGet, "/v1/files/"+put.FileID, nil, http.StatusNotFound)
+	h.doRaw(t, h.node, http.MethodGet, "/v1/node/files/"+put.FileID, nil, http.StatusNotFound)
+	if _, err := h.g.cleanupExpiredFiles(h.g.clock.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(h.dir, "files", put.FileID)); !os.IsNotExist(err) {
+		t.Fatalf("residual remains: %v", err)
+	}
+	if used, err := h.g.storageUsed(); err != nil || used != 0 {
+		t.Fatalf("after cleanup quota=%d err=%v", used, err)
+	}
+}
+
+func TestEvidenceHistoryLiveFileGrantRemainsPerResource(t *testing.T) {
+	h := startGateway(t)
+	nodeToken := h.addDevice(t, "mac1")
+	agent := h.createAgent(t, "mac1:echo", "mac1:fs")
+	l := h.insertLeaseForToken(t, agent, "mac1", "echo", "fs")
+	seedUploadCall(t, h, l.ID, "echo", "live_file_call", "live_file_dispatch")
+	raw := h.doNodeUpload(t, nodeToken, "/v1/node/files?dispatch_id=live_file_dispatch&name=live.txt", []byte("available"))
+	var put proto.FilePutResponse
+	if err := json.Unmarshal(raw, &put); err != nil {
+		t.Fatal(err)
+	}
+	token, err := h.g.lookupToken(agent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.g.db.Exec(`DELETE FROM token_resources WHERE token_id = ? AND device = ? AND resource = ?`, token.tokenID, "mac1", "fs"); err != nil {
+		t.Fatal(err)
+	}
+	_, content := h.doRaw(t, agent, http.MethodGet, "/v1/files/"+put.FileID+"?lease="+l.ID+".handle-secret", nil, http.StatusOK)
+	if string(content) != "available" {
+		t.Fatalf("content=%q", content)
+	}
+	if _, err := h.g.db.Exec(`DELETE FROM token_resources WHERE token_id = ? AND device = ? AND resource = ?`, token.tokenID, "mac1", "echo"); err != nil {
+		t.Fatal(err)
+	}
+	_, denied := h.doRaw(t, agent, http.MethodGet, "/v1/files/"+put.FileID+"?lease="+l.ID+".handle-secret", nil, http.StatusUnauthorized)
+	if !bytes.Contains(denied, []byte("file resource is not in token whitelist")) {
+		t.Fatalf("denial=%s", denied)
+	}
+	if _, err := h.g.db.Exec(`UPDATE files SET lease_id = 'missing-lease' WHERE id = ?`, put.FileID); err != nil {
+		t.Fatal(err)
+	}
+	_, content = h.doRaw(t, h.admin, http.MethodGet, "/v1/files/"+put.FileID, nil, http.StatusOK)
+	if string(content) != "available" {
+		t.Fatalf("admin content=%q", content)
 	}
 }

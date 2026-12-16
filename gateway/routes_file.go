@@ -132,44 +132,48 @@ func handleFilePut(g *Gateway, id *identity, w http.ResponseWriter, r *http.Requ
 // handleFileGet 下载文件：agent 必须出示文件所属租约的句柄（#215）；
 // 管理员豁免。校验 User 与资源白名单，管理员除外。
 func handleFileGet(g *Gateway, id *identity, w http.ResponseWriter, r *http.Request) {
-	f, err := g.getFile(r.PathValue("id"))
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	if f.ExpireAt <= g.clock.Now().Unix() {
-		writeErr(w, proto.NewError(proto.NOT_FOUND, "file expired"))
-		return
-	}
 	g.mu.Lock()
-	l, err := g.getLease(f.LeaseID)
+	f, err := g.getFile(r.PathValue("id"))
 	if err != nil {
 		g.mu.Unlock()
 		writeErr(w, err)
 		return
 	}
+	if f.ExpireAt <= g.clock.Now().Unix() || (f.Kind == "input" && f.ContentDeleted) {
+		g.mu.Unlock()
+		writeErr(w, proto.NewError(proto.NOT_FOUND, "file expired"))
+		return
+	}
 	if id.kind != proto.KindAdmin {
-		held, err := g.holderLease(r.URL.Query().Get("lease"), id)
+		l, err := g.holderLease(r.URL.Query().Get("lease"), id)
 		if err != nil {
 			g.mu.Unlock()
 			writeErr(w, err)
 			return
 		}
-		if held.ID != l.ID || f.UserID != id.user {
+		if f.LeaseID != l.ID {
 			g.mu.Unlock()
 			writeErr(w, proto.NewError(proto.UNAUTHORIZED, "file does not belong to this lease"))
 			return
 		}
-	}
-	removed, err := g.authorizeHistory(id, l)
-	if err != nil {
-		g.mu.Unlock()
-		writeErr(w, err)
-		return
-	}
-	if id.kind != proto.KindAdmin {
+		if f.UserID != id.user {
+			g.mu.Unlock()
+			writeErr(w, proto.NewError(proto.UNAUTHORIZED, "file belongs to another user"))
+			return
+		}
+		var removed int
+		if err := g.db.QueryRow(`SELECT device_removed FROM leases WHERE id = ?`, l.ID).Scan(&removed); err != nil {
+			g.mu.Unlock()
+			writeErr(w, err)
+			return
+		}
 		allowed := false
-		if removed {
+		if removed != 0 {
+			if _, err := g.authorizeHistory(id, l); err != nil {
+				g.mu.Unlock()
+				writeErr(w, err)
+				return
+			}
 			for _, resource := range l.Resources {
 				if f.Resource != "" && resource.Name == f.Resource && f.Device == l.Device {
 					allowed = true
@@ -204,20 +208,23 @@ func handleFileGet(g *Gateway, id *identity, w http.ResponseWriter, r *http.Requ
 
 // handleNodeFileGet 节点拉取输入文件，流式响应；哈希由节点下载后校验。
 func handleNodeFileGet(g *Gateway, id *identity, w http.ResponseWriter, r *http.Request) {
+	g.mu.Lock()
 	f, err := g.getFile(r.PathValue("id"))
 	if err != nil {
+		g.mu.Unlock()
 		writeErr(w, err)
 		return
 	}
-	if f.ExpireAt <= g.clock.Now().Unix() {
+	if f.ExpireAt <= g.clock.Now().Unix() || (f.Kind == "input" && f.ContentDeleted) {
+		g.mu.Unlock()
 		writeErr(w, proto.NewError(proto.NOT_FOUND, "file expired"))
 		return
 	}
 	if f.Device != id.device || f.Resource == "" {
+		g.mu.Unlock()
 		writeErr(w, proto.NewError(proto.UNAUTHORIZED, "file is not bound to this node resource"))
 		return
 	}
-	g.mu.Lock()
 	leases, err := g.loadActiveLeases()
 	active := false
 	if err == nil {
@@ -229,16 +236,18 @@ func handleNodeFileGet(g *Gateway, id *identity, w http.ResponseWriter, r *http.
 			}
 		}
 	}
-	g.mu.Unlock()
 	if err != nil {
+		g.mu.Unlock()
 		writeErr(w, err)
 		return
 	}
 	if !active {
+		g.mu.Unlock()
 		writeErr(w, proto.NewError(proto.UNAUTHORIZED, "file resource has no active lease on this node"))
 		return
 	}
 	file, err := g.openFileContent(f.ID)
+	g.mu.Unlock()
 	if err != nil {
 		writeErr(w, fileOpenError(err))
 		return
