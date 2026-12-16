@@ -104,7 +104,7 @@ func (g *Gateway) queueBlocksDeviceLocked(e *queueEntry, device string) bool {
 }
 
 // tryGrantLocked 在候选集合里找一台可授的设备；同一条目只授予一次。
-// BUSY = 还有候选可恢复（占着/离线/被更早请求挡住），继续等。
+// BUSY = 还有候选可恢复（占着/离线/禁用/被更早请求挡住），继续等。
 // 其它错误 = 全部候选永久不可用或内部错误，出队 fail fast。
 func (g *Gateway) tryGrantLocked(now time.Time, e *queueEntry) (*lease.Lease, error) {
 	holdings, err := g.loadHoldings()
@@ -129,8 +129,9 @@ func (g *Gateway) tryGrantLocked(now time.Time, e *queueEntry) (*lease.Lease, er
 			return nil, err
 		}
 		if dev.Status == proto.DeviceDisabled {
-			if unavailable == nil {
-				unavailable = proto.NewError(proto.DEVICE_UNAVAILABLE, "device "+name+" is "+dev.Status)
+			anyTemp = true
+			if busy == nil {
+				busy = proto.NewError(proto.BUSY, "queued-device-disabled: device "+name+" is disabled")
 			}
 			continue
 		}
