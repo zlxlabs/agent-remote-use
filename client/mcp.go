@@ -446,8 +446,9 @@ func callToolUntil(env *Env, params json.RawMessage, mem *mcpLeaseMemory, deadli
 		defer cancel()
 	}
 	var buf bytes.Buffer
-	runEnv := &Env{Gateway: env.Gateway, Token: env.Token, Pin: env.Pin, Stdout: &buf, Stderr: env.Stderr, Context: ctx}
-	if err := op.Run(runEnv, args); err != nil {
+	runEnv := *env
+	runEnv.Stdout, runEnv.Context = &buf, ctx
+	if err := op.Run(&runEnv, args); err != nil {
 		if p.Name == "file_put" && ctx.Err() == context.DeadlineExceeded {
 			return mcpToolError(proto.NewError(proto.INTERNAL, "MCP_TIMEOUT: file_put exceeded return budget")), nil
 		}
@@ -483,7 +484,7 @@ func mcpToolError(err error) mcpToolResult {
 func fileGetMCP(env *Env, id, leaseHandle string, deadline time.Time) (mcpToolResult, *rpcError) {
 	ctx, cancel := context.WithDeadline(context.Background(), deadline)
 	defer cancel()
-	resp, err := (&Client{Gateway: env.Gateway, Token: env.Token, Pin: env.Pin}).StreamWithContext(ctx, http.MethodGet,
+	resp, err := env.client().StreamWithContext(ctx, http.MethodGet,
 		"/v1/files/"+url.PathEscape(id)+"?lease="+url.QueryEscape(leaseHandle), nil, -1)
 	if err != nil {
 		return mcpTransferError(ctx, "file_get", err), nil
@@ -614,7 +615,7 @@ func deviceExecMCP(env *Env, op Op, args map[string]string) (mcpToolResult, *rpc
 		CallID string `json:"call_id"`
 		Status string `json:"status"`
 	}
-	c := &Client{Gateway: env.Gateway, Token: env.Token, Pin: env.Pin}
+	c := env.client()
 	if err := submitCall(context.Background(), c, callID, body, &out); err != nil {
 		var uce *UncertainCallError
 		if errors.As(err, &uce) {
@@ -663,7 +664,7 @@ func renewLoop(env *Env, leaseID, callID string) {
 // renewLoopWith 是 renewLoop 的可注入间隔版（时序不靠真实 60 秒等待，
 // 测试用短间隔驱动同样的循环逻辑）。
 func renewLoopWith(env *Env, leaseID, callID string, interval time.Duration) {
-	c := &Client{Gateway: env.Gateway, Token: env.Token, Pin: env.Pin}
+	c := env.client()
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	deadline := time.Now().Add(renewLoopMax)

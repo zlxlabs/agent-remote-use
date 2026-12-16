@@ -11,7 +11,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/zlxlabs/agent-remote-use/internal/tlspin"
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
 
@@ -24,9 +23,10 @@ type Param struct {
 }
 
 type Env struct {
-	Gateway string
-	Token   string
-	Context context.Context
+	connections *connectionHolder
+	Gateway     string
+	Token       string
+	Context     context.Context
 	// Pin 是可选的网关公钥指纹（ARU_GATEWAY_PIN / --gateway-pin）。
 	Pin    string
 	Stdout io.Writer
@@ -103,18 +103,23 @@ func envParams() []Param {
 	}
 }
 
-// envClient 用 CLI/MCP 环境的网关与 pin 构造带超时的客户端，操作表 Run
-// 共用这一个构造点（唯一的例外入口都在 tlspin.PinnedHTTPClient）。
+// client binds each operation to the environment's shared connection holder.
+func (env *Env) client() *Client {
+	return &Client{Gateway: env.Gateway, Token: env.Token, Pin: env.Pin, connections: env.connections}
+}
+
 func envClient(env *Env, timeout time.Duration) (*Client, error) {
-	c := &Client{Gateway: env.Gateway, Token: env.Token, Pin: env.Pin}
+	c := env.client()
 	if err := c.missingConnection(); err != nil {
 		return nil, err
 	}
-	hc, err := tlspin.PinnedHTTPClient(env.Gateway, env.Pin, timeout)
+	hc, err := c.http()
 	if err != nil {
 		return nil, err
 	}
-	c.HTTP = hc
+	copy := *hc
+	copy.Timeout = timeout
+	c.HTTP = &copy
 	return c, nil
 }
 
@@ -287,7 +292,7 @@ func RunCLI(args []string) int {
 	// 终端判定只在 CLI 层完成：单命令按 stdout 是否终端分流；mcp 模式
 	// 即使 stdout 连着终端，也视作 JSON-RPC 通道而非给人看的输出。
 	tty := stdoutIsTerminal(os.Stdout) && op.Name != "mcp"
-	env := &Env{Gateway: *gateway, Token: *token, Pin: *gatewayPin, Stdout: os.Stdout, Stderr: os.Stderr, StdoutTTY: tty}
+	env := &Env{Gateway: *gateway, Token: *token, Pin: *gatewayPin, Stdout: os.Stdout, Stderr: os.Stderr, StdoutTTY: tty, connections: &connectionHolder{}}
 	// status --watch 每两秒清屏重绘，只在人看的终端有意义；非终端报
 	// 参数错误（exit 2）。MCP 工具调用不经此处，由 Run 内的非终端分支兜底。
 	if op.Name == "status" && got["watch"] == "1" && !tty {

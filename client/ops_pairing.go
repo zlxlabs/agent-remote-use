@@ -29,7 +29,7 @@ func init() {
 				body["ttl_seconds"] = n
 			}
 			var out map[string]any
-			c := &Client{Gateway: env.Gateway, Token: env.Token, Pin: env.Pin}
+			c := env.client()
 			if err := c.Do("POST", "/v1/admin/pairings", body, &out); err != nil {
 				return err
 			}
@@ -42,7 +42,7 @@ func init() {
 		Summary: "List pending and approved pairings.",
 		Run: func(env *Env, _ map[string]string) error {
 			var out map[string]any
-			c := &Client{Gateway: env.Gateway, Token: env.Token, Pin: env.Pin}
+			c := env.client()
 			if err := c.Do("GET", "/v1/admin/pairings", nil, &out); err != nil {
 				return err
 			}
@@ -59,7 +59,7 @@ func init() {
 		},
 		Run: func(env *Env, args map[string]string) error {
 			var out map[string]any
-			c := &Client{Gateway: env.Gateway, Token: env.Token, Pin: env.Pin}
+			c := env.client()
 			body := map[string]any{
 				"pairing_id": args["pairing_id"],
 				"resources":  splitList(args["resources"]),
@@ -79,7 +79,7 @@ func init() {
 		},
 		Run: func(env *Env, args map[string]string) error {
 			var out map[string]any
-			c := &Client{Gateway: env.Gateway, Token: env.Token, Pin: env.Pin}
+			c := env.client()
 			if err := c.Do("POST", "/v1/admin/pairings/reject", map[string]string{"pairing_id": args["pairing_id"]}, &out); err != nil {
 				return err
 			}

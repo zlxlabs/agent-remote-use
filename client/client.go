@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/zlxlabs/agent-remote-use/internal/tlspin"
@@ -21,8 +22,17 @@ type Client struct {
 	Token   string
 	// Pin 是可选的网关公钥指纹；非空时所有 HTTP 路径都走 pinned transport
 	// （tlspin.PinnedHTTPClient），构造不一致会在 c.http()/Stream 处报错。
-	Pin  string
-	HTTP *http.Client
+	Pin         string
+	HTTP        *http.Client
+	connections *connectionHolder
+}
+
+// connectionHolder belongs to one Env and is shared by its MCP call copies.
+// Configuration is checked on every use so a changed pin cannot reuse an old connection.
+type connectionHolder struct {
+	mu           sync.Mutex
+	gateway, pin string
+	http         *http.Client
 }
 
 func (c *Client) missingConnection() error {
@@ -47,7 +57,23 @@ func (c *Client) http() (*http.Client, error) {
 	if c.HTTP != nil {
 		return c.HTTP, nil
 	}
-	return tlspin.PinnedHTTPClient(c.Gateway, c.Pin, 60*time.Second)
+	if c.connections == nil {
+		return tlspin.PinnedHTTPClient(c.Gateway, c.Pin, 60*time.Second)
+	}
+	h := c.connections
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.http == nil || h.gateway != c.Gateway || h.pin != c.Pin {
+		hc, err := tlspin.PinnedHTTPClient(c.Gateway, c.Pin, 60*time.Second)
+		if err != nil {
+			return nil, err
+		}
+		if h.http != nil {
+			h.http.CloseIdleConnections()
+		}
+		h.gateway, h.pin, h.http = c.Gateway, c.Pin, hc
+	}
+	return h.http, nil
 }
 
 // Stream 发送原始字节流式请求（文件上传/下载不走 JSON）；错误路径解析网关 JSON 错误。
@@ -65,16 +91,21 @@ func (c *Client) StreamWithContext(ctx context.Context, method, path string, bod
 	if err != nil {
 		return nil, err
 	}
+	if method != http.MethodGet && method != http.MethodHead && method != http.MethodOptions && method != http.MethodTrace {
+		req.GetBody = nil // Never replay mutating requests on a stale pooled connection.
+	}
 	req.Header.Set("Authorization", "Bearer "+c.Token)
 	// *os.File 不会推导 Content-Length（transport 走 chunked 被网关拒绝），显式声明
 	if contentLength >= 0 {
 		req.ContentLength = contentLength
 	}
-	hc, err := tlspin.PinnedHTTPClient(c.Gateway, c.Pin, streamTimeout)
+	hc, err := c.http()
 	if err != nil {
 		return nil, err
 	}
-	resp, err := hc.Do(req)
+	streamClient := *hc
+	streamClient.Timeout = streamTimeout
+	resp, err := streamClient.Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -112,6 +143,9 @@ func (c *Client) DoContext(ctx context.Context, method, path string, in, out any
 	req, err := http.NewRequestWithContext(ctx, method, c.Gateway+path, body)
 	if err != nil {
 		return err
+	}
+	if method != http.MethodGet && method != http.MethodHead && method != http.MethodOptions && method != http.MethodTrace {
+		req.GetBody = nil // Never replay mutating requests on a stale pooled connection.
 	}
 	req.Header.Set("Authorization", "Bearer "+c.Token)
 	if in != nil {

@@ -122,6 +122,9 @@ func serveMCPWithClock(in io.Reader, out io.Writer, env *Env, now func() time.Ti
 	if env == nil {
 		return proto.NewError(proto.BAD_REQUEST, "mcp env required")
 	}
+	envCopy := *env
+	envCopy.connections = &connectionHolder{}
+	env = &envCopy
 	queue := make(chan *mcpPending, mcpQueueLimit)
 	reject := make(chan mcpReject, mcpQueueLimit)
 	session := make(chan error, 1)
@@ -447,7 +450,7 @@ func deviceCallMCPUntil(env *Env, args map[string]string, deadline time.Time, in
 		"params":   json.RawMessage(args["params"]),
 		"wait":     false,
 	}
-	c := &Client{Gateway: env.Gateway, Token: env.Token, Pin: env.Pin}
+	c := env.client()
 	ctx, cancel := context.WithDeadline(context.Background(), deadline)
 	defer cancel()
 	var out map[string]any

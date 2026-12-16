@@ -91,6 +91,9 @@ func PinnedHTTPClient(gatewayURL, pin string, timeout time.Duration) (*http.Clie
 	// InsecureSkipVerify 与 VerifyPeerCertificate 成对使用：跳过系统 CA 与
 	// 主机名校验，由回调单独认 pin（Go pin 校验的标准形状）。
 	tr := &http.Transport{
+		// Bound idle connections and release them after inactivity in long-lived clients.
+		MaxIdleConnsPerHost: 2,
+		IdleConnTimeout:     90 * time.Second,
 		TLSClientConfig: &tls.Config{
 			MinVersion:         tls.VersionTLS12,
 			InsecureSkipVerify: true,

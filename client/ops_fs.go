@@ -203,7 +203,7 @@ func init() {
 			if pr.SHA256 == "" {
 				return proto.NewError(proto.INTERNAL, "fs pull result missing sha256")
 			}
-			c := &Client{Gateway: env.Gateway, Token: env.Token, Pin: env.Pin}
+			c := env.client()
 			if _, err := fsDownloadTo(context.Background(), c, args["lease"], pr.File, pr.SHA256, args["out"]); err != nil {
 				return err
 			}
@@ -230,7 +230,7 @@ func init() {
 			if ctx == nil {
 				ctx = context.Background()
 			}
-			c := &Client{Gateway: env.Gateway, Token: env.Token, Pin: env.Pin}
+			c := env.client()
 			put, err := fsUploadFrom(ctx, env, c, args["lease"], args["path"])
 			if err != nil {
 				if env.Context != nil && errors.Is(env.Context.Err(), context.DeadlineExceeded) {
@@ -277,7 +277,7 @@ func fsCallUntil(env *Env, leaseHandle, tool string, params map[string]any, dead
 		"resource": fsdecl.Resource, "tool": tool, "params": params,
 		"wait": false,
 	}
-	c := &Client{Gateway: env.Gateway, Token: env.Token, Pin: env.Pin}
+	c := env.client()
 	ctx, cancel := context.WithDeadline(context.Background(), deadline)
 	defer cancel()
 	var out fsCallResponse
@@ -359,7 +359,7 @@ func fsPullMCP(env *Env, args map[string]string, deadline time.Time, now func() 
 	}
 	ctx, cancel := context.WithDeadline(context.Background(), deadline)
 	defer cancel()
-	c := &Client{Gateway: env.Gateway, Token: env.Token, Pin: env.Pin}
+	c := env.client()
 	if _, derr := fsDownloadTo(ctx, c, args["lease"], pr.File, pr.SHA256, filepath.Join(tempDir, name)); derr != nil {
 		_ = os.RemoveAll(tempDir)
 		base := mcpTransferError(ctx, "fs_pull", derr)
@@ -383,7 +383,7 @@ func fsPullMCP(env *Env, args map[string]string, deadline time.Time, now func() 
 func fsPushMCP(env *Env, args map[string]string, deadline time.Time, now func() time.Time) (mcpToolResult, *rpcError) {
 	ctx, cancel := context.WithDeadline(context.Background(), deadline)
 	defer cancel()
-	c := &Client{Gateway: env.Gateway, Token: env.Token, Pin: env.Pin}
+	c := env.client()
 	put, uerr := fsUploadFrom(ctx, env, c, args["lease"], args["path"])
 	if uerr != nil {
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
