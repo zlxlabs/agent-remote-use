@@ -17,12 +17,36 @@ type mcpPending struct {
 	deadline  time.Time
 	id        string
 	cancelled bool
-	err       error
 }
 
-// The bounded queue limits memory while allowing a small burst of requests and
-// cancellation notifications to be read during a long-running tool call.
+// 64 entries and 1 MiB bound queued bursts without rejecting a single large
+// request when the queue is empty (file operations can carry larger payloads).
 const mcpQueueLimit = 64
+const mcpQueueBytesLimit = 1 << 20
+
+type mcpOutput struct {
+	mu     sync.Mutex
+	out    io.Writer
+	err    error
+	failed chan error
+}
+
+func (o *mcpOutput) Write(p []byte) (int, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.err != nil {
+		return 0, o.err
+	}
+	n, err := o.out.Write(p)
+	if err == nil && n != len(p) {
+		err = io.ErrShortWrite
+	}
+	if err != nil {
+		o.err = err
+		o.failed <- err
+	}
+	return n, err
+}
 
 func mcpRequestID(raw json.RawMessage) string {
 	if len(raw) == 0 {
@@ -48,89 +72,141 @@ func serveMCPWithClock(in io.Reader, out io.Writer, env *Env, now func() time.Ti
 		return proto.NewError(proto.BAD_REQUEST, "mcp env required")
 	}
 	queue := make(chan *mcpPending, mcpQueueLimit)
-	slots := make(chan struct{}, mcpQueueLimit)
 	stop := make(chan struct{})
 	defer close(stop)
 	var mu sync.Mutex
+	queued, queuedBytes := 0, 0
 	pending := make(map[string]map[*mcpPending]bool)
+	output := &mcpOutput{out: out, failed: make(chan error, 1)}
+	readDone := make(chan error, 1)
 	go func() {
 		defer close(queue)
 		dec := json.NewDecoder(in)
+		enc := json.NewEncoder(output)
+		enc.SetEscapeHTML(false)
 		for {
 			select {
-			case slots <- struct{}{}:
 			case <-stop:
 				return
+			default:
 			}
 			item := &mcpPending{}
-			item.err = dec.Decode(&item.raw)
+			err := dec.Decode(&item.raw)
 			item.deadline = now().Add(mcpReturnBudget)
-			if item.err == nil {
-				var req rpcRequest
-				if json.Unmarshal(item.raw, &req) == nil && req.JSONRPC == "2.0" {
-					if req.Method == "notifications/cancelled" && len(req.ID) == 0 {
-						var params struct {
-							RequestID json.RawMessage `json:"requestId"`
-						}
-						if json.Unmarshal(req.Params, &params) == nil {
-							mu.Lock()
-							for p := range pending[mcpRequestID(params.RequestID)] {
-								p.cancelled = true
-							}
-							mu.Unlock()
-						}
-					} else if req.Method != "" {
-						item.id = mcpRequestID(req.ID)
-						if item.id != "" {
-							mu.Lock()
-							if pending[item.id] == nil {
-								pending[item.id] = make(map[*mcpPending]bool)
-							}
-							pending[item.id][item] = true
-							mu.Unlock()
-						}
-					}
-				}
-			}
-			select {
-			case queue <- item:
-			case <-stop:
+			if err != nil {
+				readDone <- err
 				return
 			}
-			if item.err != nil {
+			var req rpcRequest
+			parsed := json.Unmarshal(item.raw, &req) == nil
+			if parsed && req.JSONRPC == "2.0" && len(req.ID) == 0 && req.Method != "" {
+				if req.Method == "notifications/cancelled" {
+					var params struct {
+						RequestID json.RawMessage `json:"requestId"`
+					}
+					if json.Unmarshal(req.Params, &params) == nil {
+						mu.Lock()
+						for p := range pending[mcpRequestID(params.RequestID)] {
+							p.cancelled = true
+						}
+						mu.Unlock()
+					}
+				}
+				continue
+			}
+			if parsed && req.JSONRPC == "2.0" && req.Method != "" {
+				item.id = mcpRequestID(req.ID)
+			}
+			mu.Lock()
+			full := queued >= mcpQueueLimit || (queued > 0 && queuedBytes+len(item.raw) > mcpQueueBytesLimit)
+			if !full {
+				if item.id != "" {
+					if pending[item.id] == nil {
+						pending[item.id] = make(map[*mcpPending]bool)
+					}
+					pending[item.id][item] = true
+				}
+				queued++
+				queuedBytes += len(item.raw)
+				select {
+				case queue <- item:
+				case <-stop:
+					mu.Unlock()
+					return
+				}
+				mu.Unlock()
+				continue
+			}
+			mu.Unlock()
+			if !parsed {
+				if len(item.raw) > 0 && item.raw[0] == '[' {
+					readDone <- proto.NewError(proto.BAD_REQUEST, "batch JSON-RPC not supported")
+					return
+				}
+				if err = writeRPC(enc, nil, nil, &rpcError{Code: -32700, Message: "parse error"}); err != nil {
+					readDone <- err
+					return
+				}
+				continue
+			}
+			if len(req.ID) == 0 {
+				continue
+			}
+			const message = "mcp-queue-full: request was not dispatched; safe to initiate again"
+			if req.Method == "tools/call" && req.JSONRPC == "2.0" {
+				err = writeRPC(enc, req.ID, mcpToolError(errors.New(message)), nil)
+			} else {
+				err = writeRPC(enc, req.ID, nil, &rpcError{Code: -32000, Message: message})
+			}
+			if err != nil {
+				readDone <- err
 				return
 			}
 		}
 	}()
-	enc := json.NewEncoder(out)
-	enc.SetEscapeHTML(false)
-	initialized := false
-	mem := &mcpLeaseMemory{}
-	for item := range queue {
-		<-slots
-		if item.err != nil {
-			if item.err == io.EOF {
-				return nil
+	executed := make(chan error, 1)
+	go func() {
+		enc := json.NewEncoder(output)
+		enc.SetEscapeHTML(false)
+		initialized := false
+		mem := &mcpLeaseMemory{}
+		for item := range queue {
+			select {
+			case <-stop:
+				return
+			default:
 			}
-			return item.err
-		}
-		mu.Lock()
-		cancelled := item.cancelled
-		if item.id != "" {
-			delete(pending[item.id], item)
-			if len(pending[item.id]) == 0 {
-				delete(pending, item.id)
+			mu.Lock()
+			queued--
+			queuedBytes -= len(item.raw)
+			cancelled := item.cancelled
+			if item.id != "" {
+				delete(pending[item.id], item)
+				if len(pending[item.id]) == 0 {
+					delete(pending, item.id)
+				}
+			}
+			mu.Unlock()
+			if cancelled {
+				continue
+			}
+			if err := serveOne(enc, item.raw, env, &initialized, mem, item.deadline, now); err != nil {
+				executed <- err
+				return
 			}
 		}
-		mu.Unlock()
-		if cancelled {
-			continue
+		err := <-readDone
+		if err == io.EOF {
+			err = nil
 		}
-		if err := serveOne(enc, item.raw, env, &initialized, mem, item.deadline, now); err != nil {
-			return err
-		}
+		executed <- err
+	}()
+	select {
+	case err := <-output.failed:
+		return err
+	case err := <-executed:
+		return err
 	}
-	return nil
 }
 
 func mcpCallResultUnknown(callID string) mcpToolResult {
