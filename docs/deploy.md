@@ -1064,6 +1064,14 @@ the damaged file away, and rerun the same join command.
 node. Every path must resolve inside the node's configured fs roots and outside the
 node's DataDir (`$DATA`); only the current lease's own output directory is exempt.
 
+`fs list` returns directory entry metadata without content versions or reading file
+contents. Before replacing a file with `fs push`, obtain its `version` using `fs stat`
+and pass it as `expected_version`. List also includes push staging names.
+`fs wait` uses `after_cursor` as a high-water mark ordered by modification time and
+filename. A file moved in with a preserved modification time whose time/name pair
+is at or below that high-water mark will not be a new candidate; use `fs list` to find it.
+Wait ignores push staging names.
+
 `fs push` publishes atomically: it writes a hidden staging file
 `.aru-fs-push-<32 hex>` next to the target, syncs it, re-reads it for a SHA-256 check,
 then claims the target name with `link` (default, `if_exists=fail`, never replaces) or

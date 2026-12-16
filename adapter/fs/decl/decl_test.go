@@ -2,12 +2,26 @@ package decl
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
 
 func TestFSDeclarationContract(t *testing.T) {
+	for _, check := range []struct {
+		index int
+		terms []string
+	}{
+		{1, []string{"不含内容版本", "stat", "expected_version"}},
+		{4, []string{"after_cursor", "修改时间", "文件名", "旧修改时间", "list"}},
+	} {
+		for _, term := range check.terms {
+			if !strings.Contains(Declaration.Actions[check.index].Description, term) {
+				t.Errorf("%s description missing %q", Declaration.Actions[check.index].Name, term)
+			}
+		}
+	}
 	if Declaration.Name != Name || Declaration.Resource != Resource || Name != "fs" || Resource != "fs" || Capability != "fs" {
 		t.Fatalf("fs identity = name %q resource %q capability %q", Declaration.Name, Declaration.Resource, Capability)
 	}

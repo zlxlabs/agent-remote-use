@@ -59,6 +59,12 @@ func TestFSListListsDanglingAndEscapingSymlinksAsEntries(t *testing.T) {
 		t.Run(mode.name, func(t *testing.T) {
 			raw, err := invokeFS(t, "list", fsdecl.ListParams{Path: root}, t.TempDir(), "list-"+mode.name, mode.dataDir, []string{root})
 			listed := invokeResult[fsdecl.ListResult](t, raw, err)
+			var wire struct {
+				Entries []map[string]json.RawMessage `json:"entries"`
+			}
+			if err := json.Unmarshal(raw, &wire); err != nil {
+				t.Fatal(err)
+			}
 			if len(listed.Entries) != 3 {
 				t.Fatalf("entries=%+v; want dangling, escape and ok.txt", listed.Entries)
 			}
@@ -68,8 +74,11 @@ func TestFSListListsDanglingAndEscapingSymlinksAsEntries(t *testing.T) {
 				{"ok.txt", filepath.Join(root, "ok.txt"), "file"},
 			} {
 				entry := listed.Entries[i]
-				if entry.Name != want.name || entry.Type != want.kind || entry.ResolvedPath != want.path || entry.Version == "" {
+				if entry.Name != want.name || entry.Type != want.kind || entry.ResolvedPath != want.path {
 					t.Fatalf("entry %d = %+v; want name=%s type=%s resolved_path=%s", i, entry, want.name, want.kind, want.path)
+				}
+				if _, ok := wire.Entries[i]["version"]; ok {
+					t.Fatalf("entry %d contains version: %s", i, raw)
 				}
 			}
 		})

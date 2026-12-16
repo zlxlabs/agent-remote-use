@@ -385,7 +385,7 @@ func listPath(ctx context.Context, p fsdecl.ListParams, in *fsdecl.Internal) (re
 		// 只对即将返回的条目做映射。DirEntry.Info 会按路径重新 lstat，不能用。
 		entryBound, err := bindReadPath(filepath.Join(dir.resolved, entry.Name()), in)
 		if err != nil {
-			unbound, ok, listErr := listUnboundLink(ctx, dir.child(entry.Name()), in)
+			unbound, ok, listErr := listUnboundLink(dir.child(entry.Name()), in)
 			if listErr != nil {
 				return fsdecl.ListResult{}, listErr
 			}
@@ -396,19 +396,13 @@ func listPath(ctx context.Context, p fsdecl.ListParams, in *fsdecl.Internal) (re
 			continue
 		}
 		entryInfo, infoErr := entryBound.lstat()
-		var version string
-		var versionErr error
-		if infoErr == nil {
-			version, versionErr = versionForPath(ctx, entryBound, entryInfo)
-		}
 		closeErr := entryBound.Close()
-		if err := errors.Join(infoErr, versionErr, closeErr); err != nil {
+		if err := errors.Join(infoErr, closeErr); err != nil {
 			return fsdecl.ListResult{}, err
 		}
 		matched = append(matched, fsdecl.ListEntry{
 			Name: entry.Name(), Type: fileType(entryInfo.Mode()), Size: entryInfo.Size(),
 			Mtime: entryInfo.ModTime().Format(time.RFC3339Nano), ResolvedPath: entryBound.resolved,
-			Version: version,
 		})
 	}
 	result = fsdecl.ListResult{Entries: matched}
@@ -421,7 +415,7 @@ func listPath(ctx context.Context, p fsdecl.ListParams, in *fsdecl.Internal) (re
 // listUnboundLink 把无法绑定的条目降级为「只列本体」：仅当条目自身是符号链接时降级，
 // 不解引用目标、不读目标元数据，因此根外或悬空的链接不会让整张目录列表失败。
 // 指向 DataDir 的链接仍按 DataDir 拒绝整表失败，保持该边界不放松。
-func listUnboundLink(ctx context.Context, entry *boundPath, in *fsdecl.Internal) (fsdecl.ListEntry, bool, error) {
+func listUnboundLink(entry *boundPath, in *fsdecl.Internal) (fsdecl.ListEntry, bool, error) {
 	info, err := entry.lstat()
 	if err != nil {
 		return fsdecl.ListEntry{}, false, err
@@ -436,13 +430,9 @@ func listUnboundLink(ctx context.Context, entry *boundPath, in *fsdecl.Internal)
 			}
 		}
 	}
-	version, err := versionForPath(ctx, entry, info)
-	if err != nil {
-		return fsdecl.ListEntry{}, false, err
-	}
 	return fsdecl.ListEntry{
 		Name: filepath.Base(entry.resolved), Type: fileType(info.Mode()), Size: info.Size(),
-		Mtime: info.ModTime().Format(time.RFC3339Nano), ResolvedPath: entry.resolved, Version: version,
+		Mtime: info.ModTime().Format(time.RFC3339Nano), ResolvedPath: entry.resolved,
 	}, true, nil
 }
 
