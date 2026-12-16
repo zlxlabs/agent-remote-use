@@ -1044,6 +1044,18 @@ substitute WebBridge's `fileCount` for a byte or SHA-256 check.
 
 ## fs companion resource
 
+When fs is enabled, restrict it by creating `<data-dir>/fs.json` by hand, for
+example `{"roots":["/absolute/path"]}`. Roots must be a nonempty list of
+absolute paths. The node rejects invalid files and conflicting values from
+`fs.json`, legacy `node.json` `fs_roots`, and `--fs-root`. Without any roots,
+all accessible paths except the data directory remain available. The program
+never writes or deletes `fs.json`, including during join and leave.
+
+On upgrade, existing `node.json` `fs_roots` continues to work with a migration
+notice. Before pairing again, copy the roots into `fs.json`,
+then remove the `fs_roots` key from `node.json` yourself. Join refuses to
+consume an invitation while the old key remains or the policy is unreadable.
+
 `fs` (`stat`, `list`, `pull`, `push`, `wait`) reads and writes absolute paths on the
 node. Every path must resolve inside the node's configured fs roots and outside the
 node's DataDir (`$DATA`); only the current lease's own output directory is exempt.

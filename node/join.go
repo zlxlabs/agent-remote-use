@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/zlxlabs/agent-remote-use/adapter/agentdevice"
+	"github.com/zlxlabs/agent-remote-use/adapter/fs"
 	"github.com/zlxlabs/agent-remote-use/internal/tlspin"
 	"github.com/zlxlabs/agent-remote-use/lease"
 	"github.com/zlxlabs/agent-remote-use/proto"
@@ -52,8 +53,7 @@ type JoinOptions struct {
 	DesktopBin string
 	// AllowExec 是设备端对 exec 适配器的显式同意，写进 node.json。
 	AllowExec bool
-	// AllowFS 是设备端对 fs 伴随资源的显式同意，写进 node.json（fs_roots
-	// 不随 join 写入：节点 run --fs-root 显式给出）。
+	// AllowFS 是设备端对 fs 伴随资源的显式同意；目录策略由人维护 fs.json。
 	AllowFS bool
 	// EnvPath 是显式 --env-path 值；EnvPathSet 区分未传与显式空值。
 	EnvPath    string
@@ -136,6 +136,38 @@ func Join(opts JoinOptions) (*JoinResult, error) {
 		if filepath.IsAbs(canonicalConfig) {
 			configPath = canonicalConfig
 			opts.DataDir = windowsInstallDataDir(canonicalConfig)
+		}
+	}
+	if opts.AllowFS {
+		if _, err := fs.LoadConfig(opts.DataDir); err != nil {
+			return nil, err
+		}
+	}
+	raw, err := os.ReadFile(configPath)
+	if err != nil {
+		if !os.IsNotExist(err) {
+			return nil, fmt.Errorf("read existing node config: %w", err)
+		}
+		if _, statErr := os.Lstat(configPath); statErr == nil {
+			return nil, fmt.Errorf("read existing node config: %w", err)
+		} else if !os.IsNotExist(statErr) {
+			return nil, statErr
+		}
+	} else {
+		var keys map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &keys); err != nil || keys == nil {
+			if strings.Contains(strings.ToLower(string(raw)), "fs_roots") {
+				return nil, fmt.Errorf("fs-roots-legacy-location: move node.json fs_roots to %s before pairing", filepath.Join(opts.DataDir, fs.ConfigFile))
+			}
+			if opts.AllowFS {
+				return nil, fmt.Errorf("existing node config is not valid JSON object")
+			}
+		} else {
+			for key := range keys {
+				if strings.EqualFold(key, "fs_roots") {
+					return nil, fmt.Errorf("fs-roots-legacy-location: move node.json fs_roots to %s before pairing", filepath.Join(opts.DataDir, fs.ConfigFile))
+				}
+			}
 		}
 	}
 	existingPath := ""

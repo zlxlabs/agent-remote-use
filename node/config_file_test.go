@@ -1,6 +1,9 @@
 package node
 
 import (
+	"bytes"
+	"encoding/json"
+	"log"
 	"os"
 	"path/filepath"
 	"slices"
@@ -182,7 +185,7 @@ func TestMergeNodeConfigAllowFS(t *testing.T) {
 	roots := []string{"/srv/share", "/tmp/out"}
 	cfg := &NodeConfigFile{Gateway: "https://gw:8443", GatewayPin: "sha256:" + strings.Repeat("cd", 32), Device: "box", AllowFS: true, FSRoots: roots}
 	got, err := MergeNodeConfig(cfg, NodeRunFlags{Set: map[string]bool{}})
-	if err != nil || !got.AllowFS || !slices.Equal(got.FSRoots, roots) {
+	if err != nil || !got.AllowFS || !slices.Equal(got.LegacyFSRoots, roots) {
 		t.Fatalf("config allow_fs: got=%+v err=%v", got, err)
 	}
 	got, err = MergeNodeConfig(cfg, NodeRunFlags{AllowFS: true, FSRoots: roots, Set: map[string]bool{"allow-fs": true, "fs-root": true}})
@@ -192,7 +195,11 @@ func TestMergeNodeConfigAllowFS(t *testing.T) {
 	if _, err = MergeNodeConfig(cfg, NodeRunFlags{Set: map[string]bool{"allow-fs": true}}); err == nil || !strings.Contains(err.Error(), "--allow-fs") {
 		t.Fatalf("allow-fs conflict: err=%v", err)
 	}
-	if _, err = MergeNodeConfig(cfg, NodeRunFlags{FSRoots: []string{"/other"}, Set: map[string]bool{"fs-root": true}}); err == nil || !strings.Contains(err.Error(), "--fs-root") {
+	merged, err := MergeNodeConfig(cfg, NodeRunFlags{FSRoots: []string{"/other"}, Set: map[string]bool{"fs-root": true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = New(Config{GatewayURL: cfg.Gateway, Token: "t", Device: cfg.Device, DataDir: t.TempDir(), AllowFS: true, LegacyFSRoots: merged.LegacyFSRoots, FSRoots: merged.FSRoots}); err == nil || !strings.Contains(err.Error(), "--fs-root") {
 		t.Fatalf("fs-root conflict: err=%v", err)
 	}
 	if _, err = MergeNodeConfig(&NodeConfigFile{Gateway: "https://gw:8443", GatewayPin: "p", Device: "b"}, NodeRunFlags{FSRoots: roots, Set: map[string]bool{"fs-root": true}}); err == nil || !strings.Contains(err.Error(), "--fs-root requires --allow-fs") {
@@ -375,5 +382,37 @@ func TestDefaultNodeDataDir(t *testing.T) {
 	}
 	if !strings.HasSuffix(filepath.ToSlash(dir), "aru/node") {
 		t.Fatalf("DefaultNodeDataDir = %q, want suffix aru/node", dir)
+	}
+}
+
+func TestLegacyFSRootsMigrationNotice(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, NodeConfigFilename)
+	root := t.TempDir()
+	rootJSON, err := json.Marshal(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := `{"gateway":"https://example.test","gateway_pin":"pin","device":"device","token_file":"token","allow_fs":true,"fs_roots":[` + string(rootJSON) + `]}`
+	if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	old := log.Writer()
+	log.SetOutput(&buf)
+	defer log.SetOutput(old)
+	cfg, err := ReadNodeConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if buf.Len() != 0 {
+		t.Fatalf("read must be silent: %q", buf.String())
+	}
+	_, err = New(Config{GatewayURL: cfg.Gateway, Token: "t", Device: cfg.Device, DataDir: dir, AllowFS: true, LegacyFSRoots: cfg.FSRoots})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.FSRoots) != 1 || cfg.FSRoots[0] != root || !strings.Contains(buf.String(), filepath.Join(dir, "fs.json")) {
+		t.Fatalf("cfg=%+v log=%q", cfg, buf.String())
 	}
 }

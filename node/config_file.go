@@ -6,7 +6,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"strings"
 )
 
@@ -191,26 +190,27 @@ type NodeRunFlags struct {
 // MergedNodeRun 是 --config 与显式标志合并后的节点生效配置；fs 两项与
 // allow-exec 同语义（配置决定，显式标志必须同值，否则报冲突）。
 type MergedNodeRun struct {
-	Gateway    string
-	Pin        string
-	Device     string
-	Token      string
-	DesktopBin string
-	AllowExec  bool
-	AllowFS    bool
-	FSRoots    []string
+	Gateway       string
+	Pin           string
+	Device        string
+	Token         string
+	DesktopBin    string
+	AllowExec     bool
+	AllowFS       bool
+	FSRoots       []string
+	LegacyFSRoots []string
 }
 
 // MergeNodeConfig 把 --config 与显式标志合并成生效值：显式标志与配置同在时
 // 必须值相等，否则报错（不静默覆盖）；标志缺失时用配置值；配置缺 TokenFile
 // 时 token 返回空串，由调用方走原有必填校验。desktop-bin 例外：配置缺
 // desktop_bin（M1 旧配置）时显式标志放行不冲突——旧配置不阻止手动指定；
-// allow-exec/allow-fs/fs-root 由配置决定，显式标志与配置值不同时报冲突。
+// allow-exec/allow-fs 由配置决定；fs-root 的各来源必须一致。
 // fs-root 隐含 fs 能力：给了 --fs-root 而合并后未开 allow-fs 时报错。
 func MergeNodeConfig(cfg *NodeConfigFile, flags NodeRunFlags) (MergedNodeRun, error) {
 	out := MergedNodeRun{
 		Gateway: cfg.Gateway, Pin: cfg.GatewayPin, Device: cfg.Device,
-		DesktopBin: cfg.DesktopBin, AllowExec: cfg.AllowExec, AllowFS: cfg.AllowFS, FSRoots: cfg.FSRoots,
+		DesktopBin: cfg.DesktopBin, AllowExec: cfg.AllowExec, AllowFS: cfg.AllowFS, LegacyFSRoots: cfg.FSRoots,
 	}
 	if cfg.TokenFile != "" {
 		token, err := ReadNodeToken(cfg)
@@ -244,9 +244,7 @@ func MergeNodeConfig(cfg *NodeConfigFile, flags NodeRunFlags) (MergedNodeRun, er
 		if !out.AllowFS {
 			return MergedNodeRun{}, fmt.Errorf("--fs-root requires --allow-fs (or allow_fs in the node config)")
 		}
-		if !slices.Equal(flags.FSRoots, cfg.FSRoots) {
-			return MergedNodeRun{}, conflict("fs-root", strings.Join(flags.FSRoots, ","), strings.Join(cfg.FSRoots, ","))
-		}
+		out.FSRoots = flags.FSRoots
 	}
 	if flags.Set["desktop-bin"] && flags.DesktopBin != "" {
 		if cfg.DesktopBin != "" && flags.DesktopBin != cfg.DesktopBin {
