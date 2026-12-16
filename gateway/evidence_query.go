@@ -18,8 +18,9 @@ func (g *Gateway) previousLeaseOfResource(leaseID, device, resource string, crea
 	err := g.db.QueryRow(`SELECT l.id, l.end_reason
 		FROM leases l JOIN lease_resources r ON r.lease_id = l.id
 		WHERE l.device = ? AND r.resource = ? AND l.id != ? AND l.created_at <= ?
+		AND l.removed_device_id = (SELECT removed_device_id FROM leases WHERE id = ?)
 		ORDER BY l.created_at DESC, l.id DESC LIMIT 1`,
-		device, resource, leaseID, createdBefore,
+		device, resource, leaseID, createdBefore, leaseID,
 	).Scan(&previous.ID, &previous.EndReason)
 	if err == sql.ErrNoRows {
 		return nil, nil

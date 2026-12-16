@@ -100,6 +100,16 @@ func (g *Gateway) removeDevice(name, expectedNodeTokenID string) error {
 		return err
 	}
 
+	// Freeze the original holder's complete grant set before deleting device grants.
+	if _, err := tx.Exec(`UPDATE leases SET removed_device_id = ?,
+		removed_holder_authorized = NOT EXISTS (
+			SELECT 1 FROM lease_resources r WHERE r.lease_id = leases.id AND NOT EXISTS (
+				SELECT 1 FROM token_resources tr WHERE tr.token_id = leases.holder_token_id
+				AND tr.device = r.device AND tr.resource = r.resource))
+		WHERE device = ? AND removed_device_id = ''`, tokenID, name); err != nil {
+		return err
+	}
+
 	if _, err := tx.Exec(`UPDATE tokens SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL`, now, tokenID); err != nil {
 		return err
 	}
