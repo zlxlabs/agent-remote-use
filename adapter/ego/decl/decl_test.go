@@ -36,7 +36,7 @@ func TestDeclarationIsExecOnlyRunScript(t *testing.T) {
 				"output":          map[string]any{"type": "null", "description": "传 null 时节点分配输出路径，脚本写到 aru.output"},
 				"timeout_seconds": map[string]any{"type": "integer"},
 			}, []string{"script"}, false),
-			FileFields: proto.FileFieldDecl{Input: []string{"files"}, Output: []string{"output", "stdout_overflow", "stderr_overflow"}},
+			FileFields: proto.FileFieldDecl{Input: []string{"files"}, Output: []string{"output", "stdout_overflow", "stderr_overflow", "stdout_file", "stderr_file"}},
 		}},
 	}
 	if !reflect.DeepEqual(Declaration, want) {

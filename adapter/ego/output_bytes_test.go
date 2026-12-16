@@ -63,19 +63,27 @@ func TestRunScriptPreservesOutputBytes(t *testing.T) {
 				t.Fatal(err)
 			}
 			for _, stream := range []struct {
-				name, preview, want, path string
-				payload                   []byte
-				file                      bool
-				count                     int64
+				name, preview, want, path, overflow string
+				payload                             []byte
+				file                                bool
+				count                               int64
 			}{
-				{"stdout", result.Stdout, tc.outPreview, result.StdoutOverflow, tc.stdout, tc.outFile, result.StdoutBytes},
-				{"stderr", result.Stderr, tc.errPreview, result.StderrOverflow, tc.stderr, tc.errFile, result.StderrBytes},
+				{"stdout", result.Stdout, tc.outPreview, result.StdoutFile, result.StdoutOverflow, tc.stdout, tc.outFile, result.StdoutBytes},
+				{"stderr", result.Stderr, tc.errPreview, result.StderrFile, result.StderrOverflow, tc.stderr, tc.errFile, result.StderrBytes},
 			} {
 				if !utf8.ValidString(stream.preview) || strings.Contains(stream.preview, "\ufffd") || stream.preview != stream.want {
 					t.Errorf("%s preview invalid or incorrect (length %d, want %d)", stream.name, len(stream.preview), len(stream.want))
 				}
 				if stream.count != int64(len(stream.payload)) {
 					t.Errorf("%s bytes=%d want %d", stream.name, stream.count, len(stream.payload))
+				}
+				if len(stream.payload) > execdecl.StreamCap {
+					tail, err := os.ReadFile(stream.overflow)
+					if err != nil || !bytes.Equal(tail, stream.payload[execdecl.StreamCap:]) {
+						t.Errorf("%s overflow tail mismatch: %v", stream.name, err)
+					}
+				} else if stream.overflow != "" {
+					t.Errorf("%s unexpected overflow %q", stream.name, stream.overflow)
 				}
 				if !stream.file {
 					if stream.path != "" {
