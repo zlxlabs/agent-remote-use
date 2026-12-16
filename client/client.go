@@ -68,6 +68,12 @@ func (c *Client) http() (*http.Client, error) {
 		if err != nil {
 			return nil, err
 		}
+		if c.Pin != "" {
+			// Bound idle connections and release them after inactivity in long-lived clients.
+			tr := hc.Transport.(*http.Transport)
+			tr.MaxIdleConnsPerHost = 2
+			tr.IdleConnTimeout = 90 * time.Second
+		}
 		if h.http != nil {
 			h.http.CloseIdleConnections()
 		}
