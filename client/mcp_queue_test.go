@@ -49,6 +49,47 @@ func (w *mcpFailWriter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
+func TestMCPOverflowDoesNotBlockInput(t *testing.T) {
+	in, input := io.Pipe()
+	out, output := io.Pipe()
+	done := make(chan error, 1)
+	go func() { done <- ServeMCP(in, output, &Env{}) }()
+	written := make(chan error, 1)
+	go func() {
+		enc := json.NewEncoder(input)
+		if err := enc.Encode(initReq(1)); err != nil {
+			written <- err
+			return
+		}
+		for i := 0; i < 67; i++ {
+			if err := enc.Encode(map[string]any{"jsonrpc": "2.0", "id": i + 2, "method": "ping"}); err != nil {
+				written <- err
+				return
+			}
+		}
+		written <- nil
+	}()
+	// The first output frame is deliberately never read until cleanup. Input
+	// must nevertheless advance past the overflow response.
+	select {
+	case err := <-written:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Error("overflow response blocked the input reader")
+	}
+	_ = in.Close()
+	_ = input.Close()
+	_ = out.Close()
+	_ = output.Close()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Error("ServeMCP did not exit after pipes closed")
+	}
+}
+
 func TestMCPQueueLimitsAndOutput(t *testing.T) {
 	type fixture struct {
 		writer       *io.PipeWriter
