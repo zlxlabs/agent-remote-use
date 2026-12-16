@@ -93,10 +93,33 @@ type sqlExecer interface {
 }
 
 func finishResourceOccupancy(db sqlExecer, leaseID, device, resource string, at int64) error {
-	_, err := db.Exec(`UPDATE lease_resources SET released_at = ?,
+	if db, ok := db.(*sql.DB); ok {
+		tx, err := db.Begin()
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		if err := finishResourceOccupancy(tx, leaseID, device, resource, at); err != nil {
+			return err
+		}
+		return tx.Commit()
+	}
+	if _, ok := db.(*sql.Tx); !ok {
+		return errors.New("finish resource occupancy requires a database or transaction")
+	}
+	result, err := db.Exec(`UPDATE lease_resources SET released_at = ?,
 		reclaim_failed_at = NULL, reclaim_error = ''
 		WHERE lease_id = ? AND device = ? AND resource = ? AND holder_released_at IS NOT NULL AND released_at IS NULL`,
 		at, leaseID, device, resource)
+	if err != nil {
+		return err
+	}
+	n, err := result.RowsAffected()
+	if err != nil || n == 0 {
+		return err
+	}
+	_, err = db.Exec(`UPDATE reclaim_stuck_calls SET settled_at = ?
+		WHERE lease_id = ? AND resource = ? AND settled_at IS NULL`, at, leaseID, resource)
 	return err
 }
 
@@ -238,7 +261,7 @@ func (g *Gateway) commitReclaimResultLocked(msg proto.WSMessage, failed map[stri
 		return "", false, false, nil, nil
 	}
 	msg.Op = reason
-	granted, _, err = g.applyReclaimResourceStates(msg, targets, failed)
+	granted, err = g.applyReclaimResourceStates(msg, targets, failed)
 	if err != nil {
 		return "", false, false, granted, err
 	}

@@ -555,7 +555,7 @@ func (g *Gateway) saveReclaimStuckCallsLocked(leaseID, bootID string, calls []pr
 		// 保留首次记录的启动代，不让后续结果重新归属历史调用。
 		if _, err := tx.Exec(`INSERT INTO reclaim_stuck_calls(lease_id, dispatch_id, resource, tool, started_at, boot_id)
 			VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(lease_id, dispatch_id) DO UPDATE SET
-			resource = excluded.resource, tool = excluded.tool, started_at = excluded.started_at`,
+			resource = excluded.resource, tool = excluded.tool, started_at = excluded.started_at, settled_at = NULL`,
 			leaseID, call.DispatchID, call.Resource, call.Tool, call.StartedAt, bootID); err != nil {
 			return err
 		}

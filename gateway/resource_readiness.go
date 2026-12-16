@@ -211,17 +211,17 @@ func (g *Gateway) persistResourceReadiness(db readinessStore, device string, ite
 	return nil
 }
 
-func (g *Gateway) applyReclaimResourceStates(msg proto.WSMessage, resources []string, failed map[string]struct{}) ([]*lease.Lease, bool, error) {
+func (g *Gateway) applyReclaimResourceStates(msg proto.WSMessage, resources []string, failed map[string]struct{}) ([]*lease.Lease, error) {
 	switch msg.Status {
 	case proto.ReclaimOK, proto.ReclaimQuarantine, proto.ReclaimDraining:
 	default:
-		return nil, false, proto.NewError(proto.BAD_REQUEST, "unknown reclaim status "+msg.Status)
+		return nil, proto.NewError(proto.BAD_REQUEST, "unknown reclaim status "+msg.Status)
 	}
 	g.readiness.mu.Lock()
 	defer g.readiness.mu.Unlock()
 	tx, err := g.db.Begin()
 	if err != nil {
-		return nil, false, err
+		return nil, err
 	}
 	defer tx.Rollback()
 	by := make(map[string]proto.ResourceVerdict, len(msg.ResourceVerdicts))
@@ -229,43 +229,20 @@ func (g *Gateway) applyReclaimResourceStates(msg proto.WSMessage, resources []st
 		by[v.Resource] = v
 	}
 	var ready []string
-	terminalChanged := false
 	for _, r := range resources {
-		var occupiedBefore bool
-		if err := tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM lease_resources WHERE lease_id = ? AND device = ? AND resource = ? AND released_at IS NULL)`, msg.LeaseID, msg.Device, r).Scan(&occupiedBefore); err != nil {
-			return nil, false, err
-		}
-		var before string
-		err := tx.QueryRow(`SELECT state FROM resource_states WHERE device = ? AND resource = ?`, msg.Device, r).Scan(&before)
-		if err != nil && err != sql.ErrNoRows {
-			return nil, false, err
-		}
 		restore, err := g.applyReclaimResourceState(tx, msg, r, by, failed)
 		if err != nil {
-			return nil, false, err
+			return nil, err
 		}
 		if restore {
 			ready = append(ready, r)
-		} else {
-			var after string
-			err := tx.QueryRow(`SELECT state FROM resource_states WHERE device = ? AND resource = ?`, msg.Device, r).Scan(&after)
-			if err != nil && err != sql.ErrNoRows {
-				return nil, false, err
-			}
-			var occupiedAfter bool
-			if err := tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM lease_resources WHERE lease_id = ? AND device = ? AND resource = ? AND released_at IS NULL)`, msg.LeaseID, msg.Device, r).Scan(&occupiedAfter); err != nil {
-				return nil, false, err
-			}
-			terminalChanged = terminalChanged || before != after && (after == lease.StateQuarantined || after == lease.StateToolUnavail)
-			terminalChanged = terminalChanged || occupiedBefore && !occupiedAfter
 		}
 	}
 	requiredState := ""
 	if msg.Op == proto.ReclaimRevalidate {
 		requiredState = lease.StateDraining
 	}
-	granted, err := g.restoreResourcesLocked(tx, msg.Device, msg.LeaseID, requiredState, ready, terminalChanged)
-	return granted, terminalChanged || len(ready) != 0, err
+	return g.restoreResourcesLocked(tx, msg.Device, msg.LeaseID, requiredState, ready)
 }
 
 // The resource's partial-release reason precedes the eventual whole-lease reason.
@@ -275,9 +252,9 @@ func reclaimDisposition(tx *sql.Tx, device, leaseID, resource, op string) (strin
 		return "", nil
 	}
 	var reason string
-	err := tx.QueryRow(`SELECT CASE WHEN r.reclaim_reason != '' THEN r.reclaim_reason ELSE l.end_reason END
+	err := tx.QueryRow(`SELECT CASE WHEN r.released_at IS NULL AND r.reclaim_reason != '' THEN r.reclaim_reason ELSE l.end_reason END
 		FROM lease_resources r JOIN leases l ON l.id = r.lease_id
-		WHERE r.lease_id = ? AND r.device = ? AND r.resource = ? AND r.holder_released_at IS NOT NULL AND r.released_at IS NULL`,
+		WHERE r.lease_id = ? AND r.device = ? AND r.resource = ?`,
 		leaseID, device, resource).Scan(&reason)
 	if err != nil {
 		return "", err
@@ -293,7 +270,7 @@ func (g *Gateway) applyReclaimResourceState(tx *sql.Tx, msg proto.WSMessage, res
 	if msg.Op == proto.ReclaimRevalidate {
 		var currentLease string
 		err := tx.QueryRow(`SELECT lease_id FROM resource_states WHERE device = ? AND resource = ? AND state = ?`, msg.Device, resource, lease.StateDraining).Scan(&currentLease)
-		if err == sql.ErrNoRows || err == nil && currentLease != msg.LeaseID {
+		if err == sql.ErrNoRows || err == nil && currentLease != "" && currentLease != msg.LeaseID {
 			return false, nil
 		}
 		if err != nil {

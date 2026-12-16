@@ -73,7 +73,7 @@ func (g *Gateway) applyReclaimHeal(device string, msg proto.WSMessage) {
 		}
 		states = append(states, state)
 	}
-	rows, err := tx.Query(`SELECT resource, dispatch_id, boot_id FROM reclaim_stuck_calls WHERE lease_id = ?`, msg.LeaseID)
+	rows, err := tx.Query(`SELECT resource, dispatch_id, boot_id FROM reclaim_stuck_calls WHERE lease_id = ? AND settled_at IS NULL`, msg.LeaseID)
 	if err != nil {
 		reject("reclaim_stuck_calls lookup: " + err.Error())
 		return
@@ -105,7 +105,6 @@ func (g *Gateway) applyReclaimHeal(device string, msg proto.WSMessage) {
 	}
 	healedAt := g.clock.Now().UTC().Unix()
 	var ready []string
-	terminalChanged := false
 	for _, state := range states {
 		originalReason := state.Reason + ": " + state.Detail
 		if _, err := tx.Exec(`INSERT INTO reclaim_self_heal_audit
@@ -125,12 +124,11 @@ func (g *Gateway) applyReclaimHeal(device string, msg proto.WSMessage) {
 				return
 			}
 			proto.Log("-", msg.LeaseID, device, "reclaim-disposition-quarantined resource="+state.Resource+" reason="+reason)
-			terminalChanged = true
 		} else {
 			ready = append(ready, state.Resource)
 		}
 	}
-	granted, err = g.restoreResourcesLocked(tx, device, msg.LeaseID, lease.StateQuarantined, ready, terminalChanged)
+	granted, err = g.restoreResourcesLocked(tx, device, msg.LeaseID, lease.StateQuarantined, ready)
 	if err != nil {
 		reject("resource recovery: " + err.Error())
 		return

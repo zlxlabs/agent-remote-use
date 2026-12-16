@@ -143,6 +143,14 @@ func TestRevalidatePreservesForcedDesktopQuarantine(t *testing.T) {
 			if state != "draining" {
 				t.Fatalf("late revalidate changed newer occupancy to %s", state)
 			}
+			// The base revalidation path advances the pending lease after an OK
+			// result. Consume its separately registered command before restoring
+			// this test's original owner and revalidation flight.
+			next := n.readFrame(t, "pending reclaim after stale revalidation")
+			if next.Type != proto.WSReclaim || next.LeaseID != leaseRawID(id) || next.ReclaimID == "" {
+				t.Fatalf("pending reclaim=%+v", next)
+			}
+			h.g.unregisterReclaimInFlightByID("mac1", next.ReclaimID)
 			if _, err := h.g.db.Exec(`UPDATE resource_states SET lease_id = ? WHERE device = ? AND resource = ?`, leaseRawID(id), "mac1", "desktop:agent-desktop"); err != nil {
 				t.Fatal(err)
 			}
@@ -288,6 +296,47 @@ func TestTerminalReclaimReevaluatesBrowserWaiter(t *testing.T) {
 				}
 			default:
 				t.Fatal("terminal reclaim did not resolve waiter")
+			}
+		})
+	}
+}
+
+func TestRevalidateHistoricalDrainingWithoutOccupancy(t *testing.T) {
+	for _, tc := range []struct{ name, resource, adapter, reason, want string }{
+		{"browser empty owner", "browser:webbridge:p1", "webbridge", proto.ReclaimRelease, lease.StateAvailable},
+		{"desktop released revoke", "desktop:agent-desktop", "desktop", proto.ReclaimRevoke, lease.StateQuarantined},
+		{"desktop released release", "desktop:agent-desktop", "desktop", proto.ReclaimRelease, lease.StateAvailable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := startGateway(t)
+			n := dialFakeNode(t, h, "mac1", h.addDevice(t, "mac1"), map[string]string{tc.resource: tc.adapter})
+			owner := h.createAgent(t, "mac1:"+tc.resource)
+			handle := leaseIDFrom(t, acquireBody(t, h, owner, map[string]any{"device": "mac1", "resource": tc.resource}, http.StatusOK))
+			n.readFrame(t, "grant")
+			id := leaseRawID(handle)
+			markLeasePending(t, h, id, tc.reason)
+			if err := finishResourceOccupancy(h.g.db, id, "mac1", tc.resource, h.g.clock.Now().Unix()); err != nil {
+				t.Fatal(err)
+			}
+			if err := h.g.clearCompletedReclaim(id); err != nil {
+				t.Fatal(err)
+			}
+			if err := h.g.setResourceState("mac1", tc.resource, lease.StateDraining); err != nil {
+				t.Fatal(err)
+			}
+			var stateLease string
+			if err := h.g.db.QueryRow(`SELECT lease_id FROM resource_states WHERE device='mac1' AND resource=?`, tc.resource).Scan(&stateLease); err != nil || stateLease != "" {
+				t.Fatalf("draining owner=%q err=%v", stateLease, err)
+			}
+			h.g.revalidateDraining("mac1")
+			cmd := n.readFrame(t, "historical revalidate")
+			if cmd.Op != proto.ReclaimRevalidate || cmd.LeaseID != id {
+				t.Fatalf("historical revalidate=%+v", cmd)
+			}
+			h.g.applyReclaimResult(proto.WSMessage{Type: proto.WSReclaimResult, Op: cmd.Op, LeaseID: cmd.LeaseID, Device: "mac1", Resources: cmd.Resources, ReclaimID: cmd.ReclaimID, Status: proto.ReclaimOK, ResourceVerdicts: []proto.ResourceVerdict{{Resource: tc.resource, Clean: proto.CleanProven, Ready: true, Seq: 1}}})
+			state, reason, _ := readResourceRow(t, h, "mac1", tc.resource)
+			if state != tc.want || tc.want == lease.StateQuarantined && reason != tc.reason {
+				t.Fatalf("state=%q reason=%q, want %q/%q", state, reason, tc.want, tc.reason)
 			}
 		})
 	}

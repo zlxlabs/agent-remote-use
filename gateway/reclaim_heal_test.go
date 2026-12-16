@@ -4,11 +4,13 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log"
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -477,28 +479,7 @@ func TestReclaimHealAcceptsTruncatedDetail(t *testing.T) {
 	if state != lease.StateQuarantined {
 		t.Fatalf("heal without stuck-call evidence changed state to %s", state)
 	}
-	if err := h.g.persistQuarantine(h.g.db, "mac1", "echo", quarantineReclaimFailed, "L_next_round", inflightQuarantineDetail, "boot", false); err != nil {
-		t.Fatal(err)
-	}
-	if err := h.g.saveReclaimStuckCallsLocked("L_next_round", "boot", []proto.ReclaimStuckCall{
-		{DispatchID: "d_old", Resource: "echo", Tool: "echo"},
-		{DispatchID: "d_new", Resource: "echo", Tool: "echo"},
-	}); err != nil {
-		t.Fatal(err)
-	}
-	h.g.applyReclaimHeal("mac1", proto.WSMessage{Type: proto.WSReclaimHealed, Device: "mac1", LeaseID: "L_next_round", BootID: "boot", Resources: []string{"echo"}, OriginalReason: inflightQuarantineDetail, ReturnedDispatchIDs: &[]string{"d_old"}})
-	state, _, _ = readResourceRow(t, h, "mac1", "echo")
-	if state != lease.StateQuarantined {
-		t.Fatalf("late heal from prior round changed state to %s", state)
-	}
-	if _, err := h.g.db.Exec(`INSERT INTO reclaim_self_heal_audit(device, lease_id, resource, original_reason, healed_at) VALUES ('mac1', 'L_next_round', 'echo', ?, 1)`, inflightQuarantineDetail); err != nil {
-		t.Fatal(err)
-	}
-	h.g.applyReclaimHeal("mac1", proto.WSMessage{Type: proto.WSReclaimHealed, Device: "mac1", LeaseID: "L_next_round", BootID: "boot", Resources: []string{"echo"}, OriginalReason: inflightQuarantineDetail, ReturnedDispatchIDs: &[]string{"d_new"}})
-	state, _, _ = readResourceRow(t, h, "mac1", "echo")
-	if state != lease.StateAvailable {
-		t.Fatalf("current heal blocked by retained evidence from prior round: %s", state)
-	}
+
 }
 
 func TestReclaimHealPreservesRevokedDesktop(t *testing.T) {
@@ -524,6 +505,112 @@ func TestReclaimHealPreservesRevokedDesktop(t *testing.T) {
 			}
 			if reason == proto.ReclaimRelease && state != lease.StateAvailable {
 				t.Fatalf("state=%s, want available", state)
+			}
+		})
+	}
+}
+
+// Two partial releases use actual lease, call, reclaim and clear entry points.
+// The WS frame fields match the node-produced inflight frames exercised above.
+func TestReclaimHealSeparatesSuccessiveOccupancies(t *testing.T) {
+	for _, firstExit := range []string{"heal", "admin clear"} {
+		t.Run(firstExit, func(t *testing.T) {
+			h := startGateway(t)
+			peer := dialFakeNode(t, h, "mac1", h.addDevice(t, "mac1"), map[string]string{"echo": "echo", "fs": "fs"})
+			agent := h.createAgent(t, "mac1:echo", "mac1:fs")
+			handle := leaseIDFrom(t, acquireBody(t, h, agent, map[string]any{"device": "mac1", "resources": []string{"echo", "fs"}}, http.StatusOK))
+			id := leaseRawID(handle)
+			peer.readFrame(t, "initial grant")
+			var oldDispatch string
+			for round := 1; round <= 2; round++ {
+				if round == 2 {
+					h.do(t, agent, http.MethodPost, "/v1/leases/extend", map[string]any{"lease_id": handle, "add_resources": []string{"echo"}, "ttl_seconds": 60}, http.StatusOK)
+					peer.readFrame(t, "reacquired grant")
+				}
+				callDone := make(chan error, 1)
+				go func(round int) {
+					body, err := json.Marshal(map[string]any{"call_id": "c_round_" + strconv.Itoa(round), "lease_id": handle, "resource": "echo", "tool": "echo", "params": json.RawMessage(`{}`)})
+					if err != nil {
+						callDone <- err
+						return
+					}
+					req, err := http.NewRequest(http.MethodPost, h.url+"/v1/calls", strings.NewReader(string(body)))
+					if err != nil {
+						callDone <- err
+						return
+					}
+					req.Header.Set("Authorization", "Bearer "+agent)
+					req.Header.Set("Content-Type", "application/json")
+					resp, err := (&http.Client{Timeout: 10 * time.Second}).Do(req)
+					if err != nil {
+						callDone <- err
+						return
+					}
+					defer resp.Body.Close()
+					_, err = io.Copy(io.Discard, resp.Body)
+					if err == nil && resp.StatusCode != http.StatusOK {
+						err = fmt.Errorf("call HTTP status %d", resp.StatusCode)
+					}
+					callDone <- err
+				}(round)
+				update := peer.readFrame(t, "call lease update")
+				if update.Type != proto.WSLeaseUpdate || update.Op != "grant" {
+					t.Fatalf("call lease update=%+v", update)
+				}
+				call := peer.readFrame(t, "inflight call")
+				if call.Type != "call" || call.DispatchID == "" || call.Resource != "echo" {
+					t.Fatalf("call frame=%+v", call)
+				}
+				h.do(t, agent, http.MethodPost, "/v1/leases/release", map[string]string{"lease_id": handle, "resource": "echo"}, http.StatusOK)
+				peer.readFrame(t, "partial release update")
+				cmd := peer.readFrame(t, "partial reclaim")
+				if cmd.Type != proto.WSReclaim || cmd.LeaseID != id || !slices.Equal(cmd.Resources, []string{"echo"}) {
+					t.Fatalf("reclaim=%+v", cmd)
+				}
+				h.g.applyReclaimResult(proto.WSMessage{Type: proto.WSReclaimResult, Op: cmd.Reason, LeaseID: id, Device: "mac1", BootID: "boot_inflight", Resources: cmd.Resources, ReclaimID: cmd.ReclaimID, Status: proto.ReclaimQuarantine, Error: "inflight calls did not return during reclaim", ResourceVerdicts: []proto.ResourceVerdict{{Resource: "echo", Clean: proto.CleanUnknown, FailedStep: proto.ReclaimStepInflight, Reason: "inflight calls did not return during reclaim"}}, ReclaimStuckCalls: []proto.ReclaimStuckCall{{DispatchID: call.DispatchID, Resource: "echo", Tool: "echo"}}})
+				assertResourceState(t, h, "mac1", "echo", lease.StateQuarantined)
+				peer.send(t, proto.WSMessage{Type: proto.WSCallResult, DispatchID: call.DispatchID, Status: proto.CallSucceeded, Result: json.RawMessage(`{"ok":true}`)})
+				ack := peer.readFrame(t, "call result ack")
+				if ack.Type != proto.WSCallResultAck || ack.DispatchID != call.DispatchID {
+					t.Fatalf("call ack=%+v", ack)
+				}
+				if err := <-callDone; err != nil {
+					t.Fatal(err)
+				}
+				heal := proto.WSMessage{Type: proto.WSReclaimHealed, Device: "mac1", LeaseID: id, BootID: "boot_inflight", Resources: []string{"echo"}, OriginalReason: inflightQuarantineDetail, ReturnedDispatchIDs: &[]string{call.DispatchID}}
+				if round == 2 {
+					old := heal
+					old.ReturnedDispatchIDs = &[]string{oldDispatch}
+					h.g.applyReclaimHeal("mac1", old)
+					assertResourceState(t, h, "mac1", "echo", lease.StateQuarantined)
+				}
+				if round == 1 && firstExit == "admin clear" {
+					h.do(t, h.admin, http.MethodPost, "/v1/admin/devices/clear", map[string]string{"name": "mac1"}, http.StatusOK)
+					clear := peer.readFrame(t, "admin clear")
+					h.g.applyReclaimResult(proto.WSMessage{Type: proto.WSReclaimResult, Op: clear.Op, LeaseID: id, Device: "mac1", Resources: clear.Resources, ReclaimID: clear.ReclaimID, Status: proto.ReclaimOK, ResourceVerdicts: []proto.ResourceVerdict{{Resource: "echo", Clean: proto.CleanProven, Ready: true}}})
+				} else {
+					h.g.applyReclaimHeal("mac1", heal)
+				}
+				state, _, _ := readResourceRow(t, h, "mac1", "echo")
+				if state != lease.StateAvailable {
+					t.Fatalf("round %d current heal/clear state=%s", round, state)
+				}
+				var settled sql.NullInt64
+				if err := h.g.db.QueryRow(`SELECT settled_at FROM reclaim_stuck_calls WHERE lease_id=? AND dispatch_id=?`, id, call.DispatchID).Scan(&settled); err != nil || !settled.Valid {
+					t.Fatalf("round %d settled=%v err=%v", round, settled, err)
+				}
+				oldDispatch = call.DispatchID
+			}
+			history, err := h.g.listReclaimStuckCallsByLease(id)
+			if err != nil || len(history) != 2 {
+				t.Fatalf("evidence history=%+v err=%v", history, err)
+			}
+			if err := h.g.saveReclaimStuckCallsLocked(id, "boot_inflight", []proto.ReclaimStuckCall{{DispatchID: oldDispatch, Resource: "echo", Tool: "echo"}}); err != nil {
+				t.Fatal(err)
+			}
+			var settled sql.NullInt64
+			if err := h.g.db.QueryRow(`SELECT settled_at FROM reclaim_stuck_calls WHERE lease_id=? AND dispatch_id=?`, id, oldDispatch).Scan(&settled); err != nil || settled.Valid {
+				t.Fatalf("re-reported call settled=%v err=%v", settled, err)
 			}
 		})
 	}
