@@ -496,7 +496,7 @@ func checkNodePermissions(deps doctorDeps, dataDir string) doctorCheck {
 		if errors.Is(err, fs.ErrNotExist) {
 			return doctorCheck{Status: "warn", Name: "node-permissions",
 				Detail: "permissions.json 不存在：节点还没跑过授权引导",
-				Next:   "aru node request-permissions"}
+				Next:   "aru node request-permissions --data-dir " + shellQuote(dataDir)}
 		}
 		return doctorCheck{Status: "fail", Name: "node-permissions",
 			Detail: "permissions.json 读取失败：" + err.Error()}
@@ -512,12 +512,12 @@ func checkNodePermissions(deps doctorDeps, dataDir string) doctorCheck {
 			detail += "；" + node.PermissionDeniedHint
 		}
 		return doctorCheck{Status: "fail", Name: "node-permissions", Detail: detail,
-			Next: "aru node request-permissions"}
+			Next: "aru node request-permissions --data-dir " + shellQuote(dataDir)}
 	}
 	if !f.Ready {
 		return doctorCheck{Status: "fail", Name: "node-permissions",
 			Detail: "桌面授权未就绪：" + strings.Join(items, " ") + "；" + node.PermissionDeniedHint,
-			Next:   "aru node request-permissions"}
+			Next:   "aru node request-permissions --data-dir " + shellQuote(dataDir)}
 	}
 	return doctorCheck{Status: "ok", Name: "node-permissions",
 		Detail: "桌面授权已就绪：" + strings.Join(items, " ")}

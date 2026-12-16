@@ -71,7 +71,7 @@ func TestDeclaredInputSchemasMatchToolSpecs(t *testing.T) {
 }
 
 func TestBinaryName(t *testing.T) {
-	if BinaryName("windows") != "agent-desktop-win32-x64.exe" {
+	if BinaryName("windows") != "agent-desktop.exe" {
 		t.Fatalf("windows name=%s", BinaryName("windows"))
 	}
 	if BinaryName("darwin") != "agent-desktop" {
@@ -657,7 +657,7 @@ func TestResolveBinResolvesSymlink(t *testing.T) {
 func TestResolveMissingBinToolUnavailable(t *testing.T) {
 	a := New(Config{Bin: filepath.Join(t.TempDir(), "missing-agent-desktop")})
 	_, err := a.ResolveBin()
-	if !proto.Is(err, proto.TOOL_UNAVAILABLE) {
+	if !proto.Is(err, proto.TOOL_UNAVAILABLE) || !strings.Contains(err.Error(), "desktop-binary-not-found") || !strings.Contains(err.Error(), a.Bin) {
 		t.Fatalf("err=%v", err)
 	}
 	err = a.Health()

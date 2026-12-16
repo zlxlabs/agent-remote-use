@@ -586,10 +586,16 @@ func runNode(args []string) int {
 	case "doctor":
 		fs := flag.NewFlagSet("node doctor", flag.ContinueOnError)
 		bin := fs.String("desktop-bin", "", "path to the agent-desktop binary")
+		dataDir := fs.String("data-dir", "", "node data directory")
 		if code := parseOrHelp(fs, "node doctor", extraHelpOps()[4].Summary, args[1:]); code >= 0 {
 			return code
 		}
-		rep, err := node.Doctor(*bin)
+		desktopBin, err := node.ResolveDesktopConfig(*dataDir, *bin)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err.Error())
+			return 1
+		}
+		rep, err := node.Doctor(desktopBin)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err.Error())
 			return 1
@@ -609,10 +615,6 @@ func runNode(args []string) int {
 		dataDir := fs.String("data-dir", "", "node data directory")
 		if code := parseOrHelp(fs, "node request-permissions", extraHelpOps()[5].Summary, args[1:]); code >= 0 {
 			return code
-		}
-		if *dataDir == "" {
-			fmt.Fprintln(os.Stderr, "node request-permissions requires --data-dir")
-			return 2
 		}
 		return node.RequestPermissions(*dataDir)
 	default:
