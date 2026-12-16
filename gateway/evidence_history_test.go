@@ -566,11 +566,24 @@ func TestEvidenceLegacyPriorUnknownForNewLease(t *testing.T) {
 		return prev
 	}
 	before := check("device generation unknown")
+	if previous, err := h.g.previousLeaseOfResource(l.ID, "mac1", "never-used", time.Now().Unix()); err != nil || previous != nil {
+		t.Fatalf("unexpected previous=%+v err=%v", previous, err)
+	}
 	now = time.Now().Unix()
 	if _, err := h.g.db.Exec(`UPDATE lease_resources SET released_at = ? WHERE lease_id = ?`, now, l.ID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := h.g.db.Exec(`UPDATE leases SET released_at = ? WHERE id = ?`, now, l.ID); err != nil {
+		t.Fatal(err)
+	}
+	second := h.insertLeaseForToken(t, agent, "mac1", "legacy-test")
+	if previous, err := h.g.previousLeaseOfResource(second.ID, "mac1", "legacy-test", second.CreatedAt.Unix()); err != nil || previous == nil || previous.ID != l.ID {
+		t.Fatalf("same-generation previous=%+v err=%v", previous, err)
+	}
+	if _, err := h.g.db.Exec(`UPDATE lease_resources SET released_at = ? WHERE lease_id = ?`, now, second.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.g.db.Exec(`UPDATE leases SET released_at = ? WHERE id = ?`, now, second.ID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := h.g.db.Exec(`UPDATE lease_resources SET released_at = ? WHERE lease_id = 'l_0409_active'`, now); err != nil {
@@ -614,5 +627,15 @@ func TestEvidenceExpiredOrphanInputsRemoved(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(h.dir, "files", id)); !os.IsNotExist(err) {
 			t.Fatalf("file %d bytes remain: %v", i, err)
 		}
+	}
+	if _, err := h.g.db.Exec(`UPDATE leases SET released_at = ? WHERE id = ?`, now.Unix(), h.leaseID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.g.cleanupExpiredFiles(now.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	var retained int
+	if err := h.g.db.QueryRow(`SELECT count(*) FROM files WHERE id = ?`, ids[2]).Scan(&retained); err != nil || retained != 1 {
+		t.Fatalf("recently ended lease retained=%d err=%v", retained, err)
 	}
 }
