@@ -166,11 +166,18 @@ func verifyUnpackedEvidence(outDir string) ([]string, error) {
 			!filepath.IsLocal(f.Name) || !proto.ValidFileName(f.Name) {
 			return nil, proto.NewError(proto.EVIDENCE_INCOMPLETE, "invalid evidence member path in manifest")
 		}
+		rel := filepath.Join("files", f.FileID, f.Name)
 		if f.ContentMissing {
+			_, err := os.Stat(filepath.Join(outDir, rel))
+			if err == nil {
+				return nil, proto.NewError(proto.EVIDENCE_INCOMPLETE, "unexpected evidence member: "+filepath.ToSlash(rel))
+			}
+			if !errors.Is(err, fs.ErrNotExist) {
+				return nil, err
+			}
 			missing = append(missing, f.FileID)
 			continue
 		}
-		rel := filepath.Join("files", f.FileID, f.Name)
 		data, err := os.ReadFile(filepath.Join(outDir, rel))
 		if err != nil {
 			return nil, proto.NewError(proto.EVIDENCE_INCOMPLETE, "evidence member missing: "+filepath.ToSlash(rel))

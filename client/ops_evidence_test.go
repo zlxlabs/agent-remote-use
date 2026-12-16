@@ -177,3 +177,14 @@ func TestEvidenceUnpackReportsMissingContent(t *testing.T) {
 		t.Fatalf("output=%s err=%v", out.String(), err)
 	}
 }
+
+func TestEvidenceUnpackRejectsPresentMarkedMissing(t *testing.T) {
+	rec := map[string]any{"files": []map[string]any{{"file_id": "f_missing", "name": "input.txt", "sha256": "invalid", "size": 3, "kind": "input", "content_missing": true}}}
+	body := evidenceTarBytes(t, rec, map[string][]byte{"files/f_missing/input.txt": []byte("bad")})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(body) }))
+	defer srv.Close()
+	err := mustOp(t, "evidence").Run(&Env{Gateway: srv.URL, Token: "t", Stdout: io.Discard, Stderr: io.Discard}, map[string]string{"lease": "L1", "out": filepath.Join(t.TempDir(), "bundle")})
+	if !proto.Is(err, proto.EVIDENCE_INCOMPLETE) {
+		t.Fatalf("err=%v want EVIDENCE_INCOMPLETE", err)
+	}
+}

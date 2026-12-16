@@ -205,6 +205,13 @@ func TestEvidenceHistoryAfterDeviceRemoval(t *testing.T) {
 			t.Fatalf("file=%s", body)
 		}
 	}
+	if _, err := h.g.db.Exec(`UPDATE files SET resource = '' WHERE id = ?`, put.FileID); err != nil {
+		t.Fatal(err)
+	}
+	h.do(t, agent, http.MethodGet, "/v1/files/"+put.FileID+"?lease="+l.ID+".handle-secret", nil, http.StatusUnauthorized)
+	if _, err := h.g.db.Exec(`UPDATE files SET resource = 'echo' WHERE id = ?`, put.FileID); err != nil {
+		t.Fatal(err)
+	}
 	h.do(t, other, http.MethodGet, "/v1/leases/"+l.ID+"/evidence", nil, http.StatusUnauthorized)
 	h.do(t, revoked, http.MethodGet, "/v1/leases/"+l2.ID+"/evidence", nil, http.StatusUnauthorized)
 	h.do(t, revoked, http.MethodGet, "/v1/files/"+revokedFile.FileID+"?lease="+l2.ID+".handle-secret", nil, http.StatusUnauthorized)

@@ -161,10 +161,34 @@ func handleFileGet(g *Gateway, id *identity, w http.ResponseWriter, r *http.Requ
 			return
 		}
 	}
-	if _, err := g.authorizeHistory(id, l); err != nil {
+	removed, err := g.authorizeHistory(id, l)
+	if err != nil {
 		g.mu.Unlock()
 		writeErr(w, err)
 		return
+	}
+	if id.kind != proto.KindAdmin {
+		allowed := false
+		if removed {
+			for _, resource := range l.Resources {
+				if f.Resource != "" && resource.Name == f.Resource && f.Device == l.Device {
+					allowed = true
+					break
+				}
+			}
+		} else {
+			allowed, err = g.fileResourceGranted(id.tokenID, f)
+			if err != nil {
+				g.mu.Unlock()
+				writeErr(w, err)
+				return
+			}
+		}
+		if !allowed {
+			g.mu.Unlock()
+			writeErr(w, proto.NewError(proto.UNAUTHORIZED, "file resource is not in token whitelist"))
+			return
+		}
 	}
 	file, err := g.openFileContent(f.ID)
 	g.mu.Unlock()
