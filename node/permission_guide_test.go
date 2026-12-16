@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/zlxlabs/agent-remote-use/proto"
 )
 
 // agentDesktopPermissionTestdata 指向 agent-desktop 1.0.2 的真实录制；假上游
@@ -737,4 +739,30 @@ func TestWaitDesktopPermissionsSkips(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestPermissionGuideContinuesAfterStateWriteFailure(t *testing.T) {
+ dir := t.TempDir()
+ n := newDesktopProbeNode(t, dir)
+ n.permissionGuideProgress.observing = true
+ n.permissionGuideProgress.observationErr = errors.New("not yet observed")
+ if n.statusMessage().Status == proto.DeviceOnline { t.Fatal("unobserved desktop is online") }
+ ctx, cancel := context.WithCancel(context.Background())
+ defer cancel()
+ checks := 0
+ sleeps := 0
+ tmp := filepath.Join(dir, permissionStateFilename+".tmp")
+ d := permissionGuideDeps{dataDir: dir, stateMu: &n.permissionGuideMu, progress: &n.permissionGuideProgress, executable: func()(string,error){return "/aru",nil}, now: time.Now,
+ run: func([]string)([]byte,int,error){checks++; return permissionRecording(t,"permissions_granted.out"),0,nil},
+ log: func(string){}, sleep: func(time.Duration){
+ sleeps++
+ msg := n.statusMessage()
+ if sleeps == 2 && (msg.Status == proto.DeviceOnline || !strings.Contains(msg.Reason, "permission-state-write-failed")) { t.Fatalf("write failure status=%+v", msg) }
+ if sleeps != 2 && msg.Status != proto.DeviceOnline { t.Fatalf("successful observation status=%+v", msg) }
+ if sleeps == 1 { if err := os.Mkdir(tmp,0700); err != nil { t.Fatal(err) } }
+ if sleeps == 2 { if err := os.Remove(tmp); err != nil { t.Fatal(err) } }
+ if sleeps == 3 { cancel() }
+ }}
+ runPermissionGuide(ctx,d)
+ if checks != 3 { t.Fatalf("checks=%d want 3 after write failure", checks) }
 }

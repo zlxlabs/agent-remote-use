@@ -30,6 +30,17 @@ func (n *Node) desktopPermissionGate(next func() error) func() error {
 // 文件不存在返回 nil；文件存在但解析失败按未就绪处理——观察读不出来就证明
 // 不了就绪，与 join 等待的 fail closed 一致。
 func (n *Node) permissionObservationErr() error {
+	n.permissionGuideMu.Lock()
+	defer n.permissionGuideMu.Unlock()
+	if n.permissionGuideProgress.observing {
+		if err := n.permissionGuideProgress.observationErr; err != nil {
+			return proto.NewError(proto.PERMISSION_MISSING, "desktop permission observation failed: "+err.Error())
+		}
+		if !permissionReady(n.permissionGuideProgress.items) {
+			return proto.NewError(proto.PERMISSION_MISSING, permissionMissingReason(n.permissionGuideProgress.items))
+		}
+		return nil
+	}
 	if n.cfg.DataDir == "" {
 		// 与 shouldRunPermissionGuide 的启动条件对齐：没有数据目录就没有授权观察。
 		return nil

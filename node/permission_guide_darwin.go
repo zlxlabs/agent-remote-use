@@ -4,6 +4,7 @@ package node
 
 import (
 	"context"
+	"errors"
 	"runtime"
 	"time"
 
@@ -14,8 +15,19 @@ import (
 // maybeStartPermissionGuide 仅启动纯观察；条件不满足或 agent-desktop 不可解析时
 // 不启动。自动请求由首次 hello_ok 的 maybeRequestPermissionGuide 触发。
 func (n *Node) maybeStartPermissionGuide(ctx context.Context) {
-	bin, ok := n.permissionGuideBin()
-	if !ok {
+	if !shouldRunPermissionGuide(runtime.GOOS, n.cfg.DesktopBin, n.cfg.DataDir, currentSessionState) {
+		return
+	}
+	n.permissionGuideMu.Lock()
+	n.permissionGuideProgress.observing = true
+	n.permissionGuideProgress.observationErr = errors.New("permission observation not yet completed")
+	n.permissionGuideMu.Unlock()
+	bin, err := desktop.New(desktop.Config{Bin: n.cfg.DesktopBin}).ResolveBin()
+	if err != nil {
+		n.permissionGuideMu.Lock()
+		n.permissionGuideProgress.observationErr = err
+		n.permissionGuideMu.Unlock()
+		proto.Log("-", "-", n.cfg.Device, "permission-guide-bin-unavailable "+err.Error())
 		return
 	}
 	go runPermissionGuide(ctx, n.permissionGuideDeps(ctx, bin))
