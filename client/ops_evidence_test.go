@@ -165,3 +165,61 @@ func TestEvidenceUnpackRejectsExistingMembers(t *testing.T) {
 		})
 	}
 }
+
+func TestEvidenceUnpackReportsMissingContent(t *testing.T) {
+	rec := map[string]any{"files": []map[string]any{{"file_id": "f_missing", "name": "input.txt", "sha256": "digest", "size": 12, "kind": "input", "content_missing": true}}}
+	body := evidenceTarBytes(t, rec, nil)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(body) }))
+	defer srv.Close()
+	var out bytes.Buffer
+	err := mustOp(t, "evidence").Run(&Env{Gateway: srv.URL, Token: "t", Stdout: &out, Stderr: io.Discard}, map[string]string{"lease": "L1", "out": filepath.Join(t.TempDir(), "bundle")})
+	if err != nil || !strings.Contains(out.String(), "f_missing") {
+		t.Fatalf("output=%s err=%v", out.String(), err)
+	}
+}
+
+func TestEvidenceUnpackRejectsPresentMarkedMissing(t *testing.T) {
+	rec := map[string]any{"files": []map[string]any{{"file_id": "f_missing", "name": "input.txt", "sha256": "invalid", "size": 3, "kind": "input", "content_missing": true}}}
+	body := evidenceTarBytes(t, rec, map[string][]byte{"files/f_missing/input.txt": []byte("bad")})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(body) }))
+	defer srv.Close()
+	err := mustOp(t, "evidence").Run(&Env{Gateway: srv.URL, Token: "t", Stdout: io.Discard, Stderr: io.Discard}, map[string]string{"lease": "L1", "out": filepath.Join(t.TempDir(), "bundle")})
+	if !proto.Is(err, proto.EVIDENCE_INCOMPLETE) {
+		t.Fatalf("err=%v want EVIDENCE_INCOMPLETE", err)
+	}
+}
+
+func TestEvidenceMissingContentRejectsExistingPath(t *testing.T) {
+	const member = "files/f_missing/a.txt"
+	rec := map[string]any{"files": []map[string]any{{"file_id": "f_missing", "name": "a.txt", "content_missing": true}}}
+	body := evidenceTarBytes(t, rec, nil)
+	for _, mode := range []os.FileMode{0, os.ModeDir, os.ModeSymlink} {
+		t.Run(mode.String(), func(t *testing.T) {
+			out := t.TempDir()
+			target := filepath.Join(out, member)
+			if err := os.MkdirAll(filepath.Dir(target), 0700); err != nil {
+				t.Fatal(err)
+			}
+			var err error
+			switch mode {
+			case os.ModeDir:
+				err = os.Mkdir(target, 0700)
+			case os.ModeSymlink:
+				err = os.Symlink("absent", target)
+			default:
+				err = os.WriteFile(target, []byte("old"), 0600)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			before := evidenceOutputSnapshot(t, out)
+			_, _, _, err = unpackEvidence(bytes.NewReader(body), out)
+			if !proto.Is(err, proto.BAD_REQUEST) || !strings.Contains(err.Error(), "evidence output member already exists") {
+				t.Fatalf("err=%v", err)
+			}
+			if after := evidenceOutputSnapshot(t, out); !maps.Equal(before, after) {
+				t.Fatalf("output changed: before=%v after=%v", before, after)
+			}
+		})
+	}
+}

@@ -44,21 +44,21 @@ func init() {
 			}
 			defer resp.Body.Close()
 			outDir := args["out"]
-			files, err := unpackEvidence(resp.Body, outDir)
+			files, missing, records, err := unpackEvidence(resp.Body, outDir)
 			if err != nil {
 				return err
 			}
 			return printJSON(env, map[string]any{
-				"lease": args["lease"], "out": outDir, "files": files,
+				"lease": args["lease"], "out": outDir, "files": files, "content_missing": missing, "file_records_missing": records,
 			})
 		},
 	})
 }
 
-func unpackEvidence(body io.Reader, outDir string) (files int, err error) {
+func unpackEvidence(body io.Reader, outDir string) (files int, missing, records []string, err error) {
 	outDir, err = filepath.Abs(outDir)
 	if err != nil {
-		return 0, err
+		return 0, nil, nil, err
 	}
 	// 在最近的已有目录暂存；输出目录本身可能是一个挂载点，不能固定用它的父目录。
 	base := outDir
@@ -66,13 +66,13 @@ func unpackEvidence(body io.Reader, outDir string) (files int, err error) {
 		if _, err := os.Stat(base); err == nil {
 			break
 		} else if !errors.Is(err, fs.ErrNotExist) || filepath.Dir(base) == base {
-			return 0, err
+			return 0, nil, nil, err
 		}
 		base = filepath.Dir(base)
 	}
 	stage, err := os.MkdirTemp(base, ".aru-evidence-")
 	if err != nil {
-		return 0, err
+		return 0, nil, nil, err
 	}
 	defer func() {
 		if cleanupErr := os.RemoveAll(stage); cleanupErr != nil {
@@ -81,24 +81,35 @@ func unpackEvidence(body io.Reader, outDir string) (files int, err error) {
 	}()
 	files, err = extractEvidence(body, stage)
 	if err != nil {
-		return 0, err
+		return 0, nil, nil, err
 	}
-	if err := verifyUnpackedEvidence(stage); err != nil {
-		return 0, err
+	var missingPaths []string
+	missing, missingPaths, records, err = verifyUnpackedEvidence(stage)
+	if err != nil {
+		return 0, nil, nil, err
 	}
 	if base != outDir {
 		if err := os.MkdirAll(filepath.Dir(outDir), 0o700); err != nil {
-			return 0, err
+			return 0, nil, nil, err
 		}
-		return files, os.Rename(stage, outDir)
+		return files, missing, records, os.Rename(stage, outDir)
 	}
 	// 已有目录（包括 --out .）只发布包内成员，不替换目录或删除其他文件。
 	root, err := os.OpenRoot(outDir)
 	if err != nil {
-		return 0, err
+		return 0, nil, nil, err
 	}
 	defer root.Close()
-	return files, publishEvidence(root, filepath.Base(stage), root.Link)
+	for _, path := range missingPaths {
+		_, err := root.Lstat(path)
+		if err == nil {
+			return 0, nil, nil, proto.NewError(proto.BAD_REQUEST, "evidence output member already exists: "+filepath.ToSlash(path))
+		}
+		if !errors.Is(err, fs.ErrNotExist) {
+			return 0, nil, nil, err
+		}
+	}
+	return files, missing, records, publishEvidence(root, filepath.Base(stage), root.Link)
 }
 
 func extractEvidence(body io.Reader, stage string) (int, error) {
@@ -142,39 +153,55 @@ func extractEvidence(body io.Reader, stage string) (int, error) {
 	}
 }
 
-func verifyUnpackedEvidence(outDir string) error {
+func verifyUnpackedEvidence(outDir string) ([]string, []string, []string, error) {
 	raw, err := os.ReadFile(filepath.Join(outDir, "evidence.json"))
 	if err != nil {
-		return proto.NewError(proto.EVIDENCE_INCOMPLETE, "evidence.json missing after unpack")
+		return nil, nil, nil, proto.NewError(proto.EVIDENCE_INCOMPLETE, "evidence.json missing after unpack")
 	}
 	var rec struct {
-		Files []struct {
-			FileID string `json:"file_id"`
-			Name   string `json:"name"`
-			SHA256 string `json:"sha256"`
-			Size   int64  `json:"size"`
+		FileRecordsMissing []string `json:"file_records_missing"`
+		Files              []struct {
+			FileID         string `json:"file_id"`
+			Name           string `json:"name"`
+			SHA256         string `json:"sha256"`
+			Size           int64  `json:"size"`
+			ContentMissing bool   `json:"content_missing"`
 		} `json:"files"`
 	}
 	if err := json.Unmarshal(raw, &rec); err != nil {
-		return proto.NewError(proto.EVIDENCE_INCOMPLETE, "evidence.json invalid")
+		return nil, nil, nil, proto.NewError(proto.EVIDENCE_INCOMPLETE, "evidence.json invalid")
 	}
+	missing := []string{}
+	paths := []string{}
 	for _, f := range rec.Files {
 		if !filepath.IsLocal(f.FileID) || f.FileID == "." || filepath.Base(f.FileID) != f.FileID ||
 			!filepath.IsLocal(f.Name) || !proto.ValidFileName(f.Name) {
-			return proto.NewError(proto.EVIDENCE_INCOMPLETE, "invalid evidence member path in manifest")
+			return nil, nil, nil, proto.NewError(proto.EVIDENCE_INCOMPLETE, "invalid evidence member path in manifest")
 		}
 		rel := filepath.Join("files", f.FileID, f.Name)
+		if f.ContentMissing {
+			_, err := os.Stat(filepath.Join(outDir, rel))
+			if err == nil {
+				return nil, nil, nil, proto.NewError(proto.EVIDENCE_INCOMPLETE, "unexpected evidence member: "+filepath.ToSlash(rel))
+			}
+			if !errors.Is(err, fs.ErrNotExist) {
+				return nil, nil, nil, err
+			}
+			missing = append(missing, f.FileID)
+			paths = append(paths, rel)
+			continue
+		}
 		data, err := os.ReadFile(filepath.Join(outDir, rel))
 		if err != nil {
-			return proto.NewError(proto.EVIDENCE_INCOMPLETE, "evidence member missing: "+filepath.ToSlash(rel))
+			return nil, nil, nil, proto.NewError(proto.EVIDENCE_INCOMPLETE, "evidence member missing: "+filepath.ToSlash(rel))
 		}
 		if int64(len(data)) != f.Size {
-			return proto.NewError(proto.FILE_HASH_MISMATCH, "evidence member size mismatch: "+filepath.ToSlash(rel))
+			return nil, nil, nil, proto.NewError(proto.FILE_HASH_MISMATCH, "evidence member size mismatch: "+filepath.ToSlash(rel))
 		}
 		sum := sha256.Sum256(data)
 		if hex.EncodeToString(sum[:]) != f.SHA256 {
-			return proto.NewError(proto.FILE_HASH_MISMATCH, "evidence member hash mismatch: "+filepath.ToSlash(rel))
+			return nil, nil, nil, proto.NewError(proto.FILE_HASH_MISMATCH, "evidence member hash mismatch: "+filepath.ToSlash(rel))
 		}
 	}
-	return nil
+	return missing, paths, rec.FileRecordsMissing, nil
 }

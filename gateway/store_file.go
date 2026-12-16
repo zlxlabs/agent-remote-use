@@ -20,19 +20,20 @@ import (
 // CallID 只在 kind=result 时非空：节点上传时由 dispatch ID 查得，
 // 是「文件就是节点为本次调用上传的结果文件」的绑定证据。
 type fileRow struct {
-	ID         string
-	UserID     string
-	Name       string
-	SHA256     string
-	Size       int64
-	Executable bool
-	Device     string
-	Resource   string
-	LeaseID    string
-	CallID     string
-	Kind       string
-	CreatedAt  int64
-	ExpireAt   int64
+	ID             string
+	UserID         string
+	Name           string
+	SHA256         string
+	Size           int64
+	Executable     bool
+	Device         string
+	Resource       string
+	LeaseID        string
+	CallID         string
+	Kind           string
+	CreatedAt      int64
+	ExpireAt       int64
+	ContentDeleted bool
 }
 
 func (g *Gateway) filesDir() string { return filepath.Join(g.dir, "files") }
@@ -50,18 +51,19 @@ func (g *Gateway) insertFile(f fileRow) error {
 
 func (g *Gateway) getFile(id string) (*fileRow, error) {
 	row := g.db.QueryRow(
-		`SELECT id, user_id, name, sha256, size, executable, device, resource, lease_id, call_id, kind, created_at, expire_at
+		`SELECT id, user_id, name, sha256, size, executable, device, resource, lease_id, call_id, kind, created_at, expire_at, content_deleted
 		 FROM files WHERE id = ?`, id,
 	)
 	var f fileRow
-	var exec int
-	if err := row.Scan(&f.ID, &f.UserID, &f.Name, &f.SHA256, &f.Size, &exec, &f.Device, &f.Resource, &f.LeaseID, &f.CallID, &f.Kind, &f.CreatedAt, &f.ExpireAt); err != nil {
+	var exec, deleted int
+	if err := row.Scan(&f.ID, &f.UserID, &f.Name, &f.SHA256, &f.Size, &exec, &f.Device, &f.Resource, &f.LeaseID, &f.CallID, &f.Kind, &f.CreatedAt, &f.ExpireAt, &deleted); err != nil {
 		if err == sql.ErrNoRows {
 			return nil, proto.NewError(proto.NOT_FOUND, "file not found")
 		}
 		return nil, err
 	}
 	f.Executable = exec != 0
+	f.ContentDeleted = deleted != 0
 	return &f, nil
 }
 
@@ -325,24 +327,24 @@ func safeFileName(name, fallback string) string {
 	return fallback
 }
 
-// cleanupExpiredFiles 删除过期记录及 files/ 中无数据库记录的孤儿文件。Windows
-// 上打开中的文件删除会失败：保留其行，不中断其余文件清理。在途文件受 g.mu
+// cleanupExpiredFiles 标记到期输入后清理字节，并删除过期产物记录及孤儿文件。Windows
+// 上打开中的文件删除会失败，后续周期继续清理。在途文件受 g.mu
 // 保护的登记豁免，写入完成或失败后才允许孤儿清理触及。
 func (g *Gateway) cleanupExpiredFiles(now time.Time) (int, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	rows, err := g.db.Query(`SELECT id FROM files WHERE expire_at <= ?`, now.Unix())
+	rows, err := g.db.Query(`SELECT id, kind FROM files WHERE expire_at <= ? AND (kind != 'input' OR content_deleted = 0)`, now.Unix())
 	if err != nil {
 		return 0, err
 	}
-	var expired []string
+	var expired []struct{ id, kind string }
 	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
+		var item struct{ id, kind string }
+		if err := rows.Scan(&item.id, &item.kind); err != nil {
 			_ = rows.Close()
 			return 0, err
 		}
-		expired = append(expired, id)
+		expired = append(expired, item)
 	}
 	if err := rows.Err(); err != nil {
 		_ = rows.Close()
@@ -352,8 +354,16 @@ func (g *Gateway) cleanupExpiredFiles(now time.Time) (int, error) {
 		return 0, err
 	}
 	removed := 0
-	for _, id := range expired {
+	for _, item := range expired {
+		id := item.id
 		if _, inFlight := g.inFlightFiles[id]; inFlight {
+			continue
+		}
+		if item.kind == "input" {
+			// The committed marker makes content unavailable before unlinking.
+			if _, err := g.db.Exec(`UPDATE files SET content_deleted = 1 WHERE id = ?`, id); err != nil {
+				return removed, err
+			}
 			continue
 		}
 		if err := g.removeFileContent(id); err != nil && !os.IsNotExist(err) {
@@ -361,12 +371,16 @@ func (g *Gateway) cleanupExpiredFiles(now time.Time) (int, error) {
 			continue
 		}
 		if err := g.deleteFileRow(id); err != nil {
-			proto.Log("-", "-", "-", "cleanup row id="+id+" err="+err.Error())
-			continue
+			return removed, err
 		}
 		removed++
 	}
-	rows, err = g.db.Query(`SELECT id FROM files`)
+	if _, err := g.db.Exec(`DELETE FROM files WHERE kind = 'input' AND content_deleted = 1
+		AND EXISTS (SELECT 1 FROM leases WHERE leases.id = files.lease_id AND leases.released_at IS NOT NULL AND leases.released_at <= ?)`,
+		now.Unix()-int64(proto.ArtifactRetention/time.Second)); err != nil {
+		return removed, err
+	}
+	rows, err = g.db.Query(`SELECT id FROM files WHERE NOT (kind = 'input' AND content_deleted = 1)`)
 	if err != nil {
 		return removed, err
 	}

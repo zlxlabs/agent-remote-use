@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
 
@@ -28,7 +29,8 @@ type evidenceRecord struct {
 	Files      []map[string]any `json:"files"`
 	// ExecFileUses 从操作参数里推导的「哪次 exec 用了哪个文件」：
 	// call_id -> aru-file:<id> 列表（sha256 在 Files 里按 file_id 对）。
-	ExecFileUses map[string][]string `json:"exec_file_uses"`
+	ExecFileUses       map[string][]string `json:"exec_file_uses"`
+	FileRecordsMissing []string            `json:"file_records_missing"`
 	// ReclaimStuckCalls 是节点回收失败时仍运行的调用身份；不含工具参数。
 	ReclaimStuckCalls []reclaimStuckCallEvidence `json:"reclaim_stuck_calls"`
 	// AgentReported 是 Agent 自报（提交号、构建说明），单独标注、不签名。
@@ -67,25 +69,11 @@ func handleEvidenceExport(g *Gateway, id *identity, w http.ResponseWriter, r *ht
 		writeErr(w, err)
 		return
 	}
-	if id.kind != proto.KindAdmin {
-		if owner != id.user {
-			g.mu.Unlock()
-			writeErr(w, proto.NewError(proto.UNAUTHORIZED, "lease belongs to another user"))
-			return
-		}
-		for _, rh := range l.Resources {
-			allowed, err := g.hasResourceGrant(id.tokenID, l.Device, rh.Name)
-			if err != nil {
-				g.mu.Unlock()
-				writeErr(w, err)
-				return
-			}
-			if !allowed {
-				g.mu.Unlock()
-				writeErr(w, proto.NewError(proto.UNAUTHORIZED, "lease resource is not in token whitelist"))
-				return
-			}
-		}
+	removed, err := g.authorizeHistory(id, l)
+	if err != nil {
+		g.mu.Unlock()
+		writeErr(w, err)
+		return
 	}
 	calls, err := g.listCallsByLease(leaseID)
 	if err != nil {
@@ -105,11 +93,15 @@ func handleEvidenceExport(g *Gateway, id *identity, w http.ResponseWriter, r *ht
 		writeErr(w, err)
 		return
 	}
-	dev, err := g.getDevice(l.Device)
-	if err != nil {
-		g.mu.Unlock()
-		writeErr(w, err)
-		return
+	deviceStatus := "removed"
+	if !removed {
+		dev, err := g.getDevice(l.Device)
+		if err != nil {
+			g.mu.Unlock()
+			writeErr(w, err)
+			return
+		}
+		deviceStatus = dev.Status
 	}
 	prev := map[string]any{}
 	for _, rh := range l.Resources {
@@ -125,7 +117,6 @@ func handleEvidenceExport(g *Gateway, id *identity, w http.ResponseWriter, r *ht
 		}
 		prev[rh.Name] = pl
 	}
-	g.mu.Unlock()
 
 	ops := make([]map[string]any, 0, len(calls))
 	uses := map[string][]string{}
@@ -138,7 +129,7 @@ func handleEvidenceExport(g *Gateway, id *identity, w http.ResponseWriter, r *ht
 			// params 是审计存储（exec 的 secrets 已是 HMAC，argv 明文）。
 			"params": json.RawMessage(nullToEmptyObj(c.Params)),
 			"status": c.Status,
-			"error":  c.Err,
+			"error":  c.Err.String,
 			"at":     c.CreatedAt,
 		})
 		for _, fid := range fileRefsInParams(c.Params) {
@@ -161,43 +152,73 @@ func handleEvidenceExport(g *Gateway, id *identity, w http.ResponseWriter, r *ht
 	for i, f := range files {
 		name := safeFileName(f.Name, "file-"+f.ID)
 		fileNames[i] = name
-		fileList = append(fileList, map[string]any{
+		entry := map[string]any{
 			"file_id": f.ID, "name": name, "sha256": f.SHA256,
 			"size": f.Size, "kind": f.Kind, "device": f.Device, "resource": f.Resource,
-		})
+		}
+		if f.Kind == "input" && f.ContentDeleted {
+			entry["content_missing"] = true
+		}
+		fileList = append(fileList, entry)
 	}
+	knownFiles := make(map[string]bool, len(files))
+	for _, f := range files {
+		knownFiles[f.ID] = true
+	}
+	missingSet := map[string]bool{}
+	for _, ids := range uses {
+		for _, fid := range ids {
+			if !knownFiles[fid] {
+				missingSet[fid] = true
+			}
+		}
+	}
+	missingRecords := make([]string, 0, len(missingSet))
+	for fid := range missingSet {
+		missingRecords = append(missingRecords, fid)
+	}
+	sort.Strings(missingRecords)
 	rec := evidenceRecord{
-		Lease:             leaseJSON(l),
-		Device:            map[string]any{"name": dev.Name, "status": dev.Status},
-		Agent:             map[string]any{"user": owner, "holder_token_id": l.HolderTokenID},
-		Previous:          prev,
-		Operations:        ops,
-		Files:             fileList,
-		ExecFileUses:      uses,
-		ReclaimStuckCalls: stuckCallList,
-		AgentReported:     map[string]string{"commit": r.URL.Query().Get("commit"), "notes": r.URL.Query().Get("notes"), "source": "agent-reported, unsigned"},
+		Lease:              leaseJSON(l),
+		Device:             map[string]any{"name": l.Device, "status": deviceStatus},
+		Agent:              map[string]any{"user": owner, "holder_token_id": l.HolderTokenID},
+		Previous:           prev,
+		Operations:         ops,
+		Files:              fileList,
+		ExecFileUses:       uses,
+		FileRecordsMissing: missingRecords,
+		ReclaimStuckCalls:  stuckCallList,
+		AgentReported:      map[string]string{"commit": r.URL.Query().Get("commit"), "notes": r.URL.Query().Get("notes"), "source": "agent-reported, unsigned"},
 	}
 
 	recJSON, err := json.MarshalIndent(rec, "", "  ")
 	if err != nil {
+		g.mu.Unlock()
 		writeErr(w, proto.NewError(proto.INTERNAL, err.Error()))
 		return
 	}
 	// 写 200 前打开全部应含产物；缺文件或读失败返回 EVIDENCE_INCOMPLETE。
-	opened := make([]*os.File, 0, len(files))
+	opened := make([]*os.File, len(files))
 	defer func() {
 		for _, f := range opened {
-			_ = f.Close()
+			if f != nil {
+				_ = f.Close()
+			}
 		}
 	}()
-	for _, f := range files {
+	for i, f := range files {
+		if f.Kind == "input" && f.ContentDeleted {
+			continue
+		}
 		content, err := g.openFileContent(f.ID)
 		if err != nil {
+			g.mu.Unlock()
 			writeErr(w, proto.NewError(proto.EVIDENCE_INCOMPLETE, "evidence artifact missing or unreadable id="+f.ID))
 			return
 		}
-		opened = append(opened, content)
+		opened[i] = content
 	}
+	g.mu.Unlock()
 
 	w.Header().Set("Content-Type", "application/x-tar")
 	w.WriteHeader(http.StatusOK)
@@ -210,6 +231,9 @@ func handleEvidenceExport(g *Gateway, id *identity, w http.ResponseWriter, r *ht
 		return
 	}
 	for i, f := range files {
+		if opened[i] == nil {
+			continue
+		}
 		hdr := &tar.Header{
 			Name: "files/" + f.ID + "/" + fileNames[i], Mode: 0o600,
 			Size: f.Size, ModTime: time.Unix(f.CreatedAt, 0),
