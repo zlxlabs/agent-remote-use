@@ -76,6 +76,9 @@ func fsCallSync(env *Env, leaseHandle, tool string, params map[string]any) (json
 	if err := submitCall(context.Background(), c, callID, body, &out); err != nil {
 		return nil, err
 	}
+	if out.Status == proto.RESULT_UNKNOWN || out.Status == proto.CallRunning {
+		return nil, &UncertainCallError{CallID: callID, Status: out.Status}
+	}
 	if out.Status != proto.CallSucceeded {
 		return nil, callFailureText(out.Error)
 	}
@@ -96,6 +99,7 @@ func fsUploadFrom(ctx context.Context, env *Env, c *Client, leaseHandle, localPa
 	q := url.Values{}
 	q.Set("lease", leaseHandle)
 	q.Set("name", filepath.Base(localPath))
+	q.Set("resource", fsdecl.Resource)
 	resp, err := c.StreamWithContext(ctx, http.MethodPost, "/v1/files?"+q.Encode(), f, fi.Size())
 	if err != nil {
 		return proto.FilePutResponse{}, err
