@@ -263,7 +263,7 @@ func TestConfigFilePathWindowsShape(t *testing.T) {
 	}
 	xdg := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", xdg)
-	p, err := configFilePath()
+	p, err := ConfigFilePath()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -275,7 +275,7 @@ func TestConfigFilePathWindowsShape(t *testing.T) {
 	if err != nil {
 		t.Skip("no HOME in test environment")
 	}
-	p, err = configFilePath()
+	p, err = ConfigFilePath()
 	if err != nil {
 		t.Fatal(err)
 	}

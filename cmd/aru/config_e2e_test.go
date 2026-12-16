@@ -92,7 +92,7 @@ func TestE2EStatusMissingConnectionConfig(t *testing.T) {
 			if exit, ok := err.(*exec.ExitError); !ok || exit.ExitCode() != 2 {
 				t.Fatalf("exit = %v, want 2", err)
 			}
-			for _, want := range []string{"ARU_TOKEN", filepath.Join(home, ".config", "aru", "config.json")} {
+			for _, want := range []string{"ARU_TOKEN", "--token", filepath.Join(home, ".config", "aru", "config.json")} {
 				if !strings.Contains(stderr.String(), want) {
 					t.Errorf("stderr %q missing %q", stderr.String(), want)
 				}
@@ -100,8 +100,24 @@ func TestE2EStatusMissingConnectionConfig(t *testing.T) {
 			if got := strings.Contains(stderr.String(), "ARU_GATEWAY"); got != tc.wantGateway {
 				t.Errorf("stderr %q mentions ARU_GATEWAY = %v, want %v", stderr.String(), got, tc.wantGateway)
 			}
+			if got := strings.Contains(stderr.String(), "--gateway"); got != tc.wantGateway {
+				t.Errorf("stderr %q mentions --gateway = %v, want %v", stderr.String(), got, tc.wantGateway)
+			}
 		})
 	}
+	t.Run("mcp lists tools without config", func(t *testing.T) {
+		cmd := exec.Command(aruBin, "mcp")
+		cmd.Env = []string{"HOME=" + t.TempDir(), "PATH=" + os.Getenv("PATH")}
+		cmd.Stdin = strings.NewReader("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{},\"clientInfo\":{\"name\":\"test\",\"version\":\"0\"}}}\n{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}\n")
+		var stdout, stderr bytes.Buffer
+		cmd.Stdout, cmd.Stderr = &stdout, &stderr
+		if err := cmd.Run(); err != nil {
+			t.Fatalf("mcp exit %v, stderr %q", err, stderr.String())
+		}
+		if !strings.Contains(stdout.String(), `"name":"device_status"`) {
+			t.Fatalf("tool list missing device_status: %q", stdout.String())
+		}
+	})
 	t.Run("windows path selection", func(t *testing.T) {
 		for _, tc := range []struct {
 			name     string

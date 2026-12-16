@@ -30,15 +30,10 @@ type ConfigFile struct {
 	TokenFile  string `json:"token_file"`
 }
 
-// configFilePath 返回 config.json 的路径：XDG_CONFIG_HOME 优先；
+// ConfigFilePath 返回 config.json 的路径：XDG_CONFIG_HOME 优先；
 // Windows 上缺省落在 %APPDATA%\aru\config.json；其余为 ~/.config。
-func configFilePath() (string, error) {
-	return ConfigFilePathFor(runtime.GOOS, os.Getenv, os.UserHomeDir)
-}
-
-// ConfigFilePath returns the connection configuration path used by all commands.
 func ConfigFilePath() (string, error) {
-	return configFilePath()
+	return ConfigFilePathFor(runtime.GOOS, os.Getenv, os.UserHomeDir)
 }
 
 // ConfigFilePathFor applies the same path rule with an explicit platform and environment.
@@ -169,10 +164,10 @@ func resolveConnFor(flagGateway, flagToken, flagPin, goos string, getenv func(st
 	}
 	var missing []string
 	if gateway == "" {
-		missing = append(missing, "gateway (ARU_GATEWAY)")
+		missing = append(missing, "gateway (--gateway, ARU_GATEWAY)")
 	}
 	if token == "" {
-		missing = append(missing, "token (ARU_TOKEN)")
+		missing = append(missing, "token (--token, ARU_TOKEN)")
 	}
 	if len(missing) > 0 {
 		return "", "", "", proto.NewError(proto.BAD_REQUEST, "client-config-missing: missing "+strings.Join(missing, ", ")+"; checked "+path)
