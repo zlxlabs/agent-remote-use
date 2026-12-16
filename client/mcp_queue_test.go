@@ -16,12 +16,20 @@ import (
 )
 
 // Fragment each frame to expose interleaved writes from concurrent producers.
-type mcpFragmentWriter struct{ out io.Writer }
+type mcpFragmentWriter struct {
+	out     io.Writer
+	entered chan struct{}
+	resume  <-chan struct{}
+}
 
 func (w mcpFragmentWriter) Write(p []byte) (int, error) {
 	for i := range p {
 		if _, err := w.out.Write(p[i : i+1]); err != nil {
 			return i, err
+		}
+		if w.entered != nil && i == len(p)/2 && strings.Contains(string(p), `"id":2,`) {
+			close(w.entered)
+			<-w.resume
 		}
 		runtime.Gosched()
 	}
@@ -43,16 +51,18 @@ func (w *mcpFailWriter) Write(p []byte) (int, error) {
 
 func TestMCPQueueLimitsAndOutput(t *testing.T) {
 	type fixture struct {
-		writer    *io.PipeWriter
-		frames    chan map[string]json.RawMessage
-		frameDone chan error
-		done      chan error
-		started   chan struct{}
-		release   func()
-		mu        sync.Mutex
-		calls     []string
+		writer       *io.PipeWriter
+		frames       chan map[string]json.RawMessage
+		frameDone    chan error
+		done         chan error
+		started      chan struct{}
+		release      func()
+		frameStarted chan struct{}
+		resumeFrame  func()
+		mu           sync.Mutex
+		calls        []string
 	}
-	setup := func(t *testing.T) *fixture {
+	setup := func(t *testing.T, pauseFrame bool) *fixture {
 		t.Helper()
 		f := &fixture{frames: make(chan map[string]json.RawMessage, 256), frameDone: make(chan error, 1), done: make(chan error, 1), started: make(chan struct{})}
 		blocked := make(chan struct{})
@@ -78,8 +88,17 @@ func TestMCPQueueLimitsAndOutput(t *testing.T) {
 		in, writer := io.Pipe()
 		out, outWriter := io.Pipe()
 		f.writer = writer
+		frameRelease := make(chan struct{})
+		var frameOnce sync.Once
+		f.resumeFrame = func() { frameOnce.Do(func() { close(frameRelease) }) }
+		fragmented := mcpFragmentWriter{out: outWriter}
+		if pauseFrame {
+			f.frameStarted = make(chan struct{})
+			fragmented.entered = f.frameStarted
+			fragmented.resume = frameRelease
+		}
 		go func() {
-			err := ServeMCP(in, mcpFragmentWriter{outWriter}, &Env{Gateway: srv.URL, Token: "agent", Stderr: io.Discard})
+			err := ServeMCP(in, fragmented, &Env{Gateway: srv.URL, Token: "agent", Stderr: io.Discard})
 			_ = outWriter.Close()
 			f.done <- err
 		}()
@@ -96,7 +115,14 @@ func TestMCPQueueLimitsAndOutput(t *testing.T) {
 			}
 			f.frameDone <- scanner.Err()
 		}()
-		t.Cleanup(func() { f.release(); _ = writer.Close(); _ = in.Close(); _ = out.Close(); srv.Close() })
+		t.Cleanup(func() {
+			f.release()
+			f.resumeFrame()
+			_ = writer.Close()
+			_ = in.Close()
+			_ = out.Close()
+			srv.Close()
+		})
 		enc := json.NewEncoder(writer)
 		if err := enc.Encode(initReq(1)); err != nil {
 			t.Fatal(err)
@@ -156,11 +182,12 @@ func TestMCPQueueLimitsAndOutput(t *testing.T) {
 		return mcpToolCall(id, "device_call", args)
 	}
 	t.Run("full queue cancellation and concurrent frames", func(t *testing.T) {
-		f := setup(t)
+		f := setup(t, true)
 		if got := string(next(t, f)["id"]); got != "1" {
 			t.Fatalf("initialize id=%s", got)
 		}
 		proceed := make(chan struct{})
+		extraSent := make(chan struct{})
 		written := make(chan error, 1)
 		go func() {
 			enc := json.NewEncoder(f.writer)
@@ -187,6 +214,9 @@ func TestMCPQueueLimitsAndOutput(t *testing.T) {
 					written <- err
 					return
 				}
+				if i == 0 {
+					close(extraSent)
+				}
 			}
 			written <- f.writer.Close()
 		}()
@@ -204,7 +234,18 @@ func TestMCPQueueLimitsAndOutput(t *testing.T) {
 			}
 		}
 		f.release()
+		select {
+		case <-f.frameStarted:
+		case <-time.After(5 * time.Second):
+			t.Fatal("first response frame did not start")
+		}
 		close(proceed)
+		select {
+		case <-extraSent:
+		case <-time.After(5 * time.Second):
+			t.Fatal("overflow request was not read during response frame")
+		}
+		f.resumeFrame()
 		if err := <-written; err != nil {
 			t.Fatal(err)
 		}
@@ -232,7 +273,7 @@ func TestMCPQueueLimitsAndOutput(t *testing.T) {
 		{"single oversized allowed", (1 << 20) + 10, 1, 21},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			f := setup(t)
+			f := setup(t, false)
 			_ = next(t, f)
 			written := make(chan error, 1)
 			go func() {
