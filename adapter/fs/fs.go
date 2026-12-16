@@ -589,7 +589,7 @@ func (a *Adapter) pushFile(ctx context.Context, p fsdecl.PushParams, in *fsdecl.
 	if mode == "fail" {
 		return stagePush(ctx, source, sourceInfo, target, false, in, claimCommit)
 	}
-	current, err := target.stat()
+	current, err := target.lstat()
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fsdecl.PushResult{}, err
 	}
@@ -609,7 +609,7 @@ func (a *Adapter) pushFile(ctx context.Context, p fsdecl.PushParams, in *fsdecl.
 		return fsdecl.PushResult{}, proto.NewError(proto.CONFLICT, "push expected_version supplied for a missing target")
 	}
 	return stagePush(ctx, source, sourceInfo, target, true, in, func() error {
-		currentNow, statErr := target.stat()
+		currentNow, statErr := target.lstat()
 		if statErr == nil {
 			if !currentNow.Mode().IsRegular() {
 				return proto.NewError(proto.CONFLICT, "push target changed before replacement")

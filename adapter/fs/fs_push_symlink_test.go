@@ -405,3 +405,79 @@ func checkSwappedEntryRecheck(t *testing.T) {
 		t.Fatalf("errors differ when expected version matches secret: %q vs %q", errorsSeen[0], errorsSeen[1])
 	}
 }
+
+// createPushLinkDuringStaging inserts a directory entry after the initial check.
+type createPushLinkDuringStaging struct {
+	context.Context
+	t                 *testing.T
+	dir, target, link string
+	hit               bool
+}
+
+func (c *createPushLinkDuringStaging) Err() error {
+	if !c.hit && pushStagingPresent(c.dir) && stackContains(".stagePush") {
+		c.hit = true
+		makePushSymlink(c.t, c.link, c.target)
+	}
+	return c.Context.Err()
+}
+
+func TestFSPushReplaceMissingTargetRecheck(t *testing.T) {
+	for _, rooted := range []bool{false, true} {
+		for _, kind := range []string{"dangling", "file", "missing"} {
+			t.Run(fmtPushCase(rooted, kind), func(t *testing.T) {
+				root := t.TempDir()
+				source, target, victim := filepath.Join(root, "source"), filepath.Join(root, "target"), filepath.Join(root, "victim")
+				if err := os.WriteFile(source, []byte("new"), 0600); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(victim, []byte("old"), 0600); err != nil {
+					t.Fatal(err)
+				}
+				link := "absent"
+				if kind == "file" {
+					link = "victim"
+				}
+				var roots []string
+				if rooted {
+					roots = []string{root}
+				}
+				params, err := json.Marshal(fsdecl.PushParams{Source: source, Path: target, IfExists: "replace"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				envelope, err := json.Marshal(fsdecl.Internal{Params: params, LeaseDir: t.TempDir(), LeaseID: "lease-test", DispatchID: "missing-recheck", DataDir: t.TempDir(), Roots: roots})
+				if err != nil {
+					t.Fatal(err)
+				}
+				var ctx context.Context = context.Background()
+				var gate *createPushLinkDuringStaging
+				if kind != "missing" {
+					gate = &createPushLinkDuringStaging{Context: ctx, t: t, dir: root, target: target, link: link}
+					ctx = gate
+				}
+				claimed := false
+				raw, err := (&Adapter{}).InvokeContext(ctx, "push", envelope, func() error { claimed = true; return nil })
+				if kind == "missing" {
+					result := invokeResult[fsdecl.PushResult](t, raw, err)
+					if !claimed || result.Path != target || mustRead(t, target) != "new" {
+						t.Fatalf("claimed=%v result=%+v", claimed, result)
+					}
+				} else {
+					if !gate.hit || claimed || !proto.Is(err, proto.CONFLICT) {
+						t.Errorf("hit=%v claimed=%v result=%s err=%v; want CONFLICT", gate.hit, claimed, raw, err)
+					}
+					if got, err := os.Readlink(target); err != nil || got != link {
+						t.Errorf("link=%q err=%v want=%q", got, err, link)
+					}
+				}
+				if got := mustRead(t, victim); got != "old" {
+					t.Errorf("victim=%q", got)
+				}
+				if names := pushTempNames(t, root); len(names) != 0 {
+					t.Errorf("staging remains: %v", names)
+				}
+			})
+		}
+	}
+}
