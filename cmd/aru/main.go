@@ -438,7 +438,7 @@ func runNode(args []string) int {
 		deviceName := *device
 		withEcho := *enableEcho
 		desktopBin := *desktopBinFlag
-		var fsRoots []string
+		var fsRoots, legacyFSRoots []string
 		for _, v := range fsRootFlag.values {
 			fsRoots = append(fsRoots, splitFlagList(v)...)
 		}
@@ -525,6 +525,7 @@ func runNode(args []string) int {
 			}
 			gatewayURL, pin, deviceName, nodeToken = merged.Gateway, merged.Pin, merged.Device, merged.Token
 			desktopBin, allowExec, allowFS, fsRoots = merged.DesktopBin, merged.AllowExec, merged.AllowFS, merged.FSRoots
+			legacyFSRoots = merged.LegacyFSRoots
 			if slices.Contains(cfg.Resources, "echo") {
 				withEcho = true
 			}
@@ -557,22 +558,17 @@ func runNode(args []string) int {
 			return 1
 		}
 		n, err := node.New(node.Config{
-			GatewayURL: gatewayURL,
-			Token:      nodeToken,
-			Device:     deviceName,
-			DataDir:    nodeDataDir,
-			EnableEcho: withEcho,
-			DesktopBin: desktopBin,
-			AllowExec:  allowExec,
-			AllowFS:    allowFS,
-			FSRoots:    fsRoots,
-			LegacyFSRoots: func() []string {
-				if nodeConfig != nil {
-					return nodeConfig.FSRoots
-				}
-				return nil
-			}(),
-			GatewayPin: pin,
+			GatewayURL:    gatewayURL,
+			Token:         nodeToken,
+			Device:        deviceName,
+			DataDir:       nodeDataDir,
+			EnableEcho:    withEcho,
+			DesktopBin:    desktopBin,
+			AllowExec:     allowExec,
+			AllowFS:       allowFS,
+			FSRoots:       fsRoots,
+			LegacyFSRoots: legacyFSRoots,
+			GatewayPin:    pin,
 		})
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err.Error())
