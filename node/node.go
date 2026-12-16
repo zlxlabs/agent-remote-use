@@ -210,20 +210,54 @@ func (n *Node) Run(ctx context.Context) (runErr error) {
 	}()
 	// Mac 授权纯观察可在启动时开始；请求与设置页推迟到首次 hello_ok。
 	n.maybeStartPermissionGuide(ctx)
+	originalConnected := n.cfg.Connected
+	connected := make(chan struct{}, 1)
+	n.cfg.Connected = connected
+	defer func() { n.cfg.Connected = originalConnected }()
+	var reconnect reconnectState
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		err := n.session(ctx)
+		result := make(chan error, 1)
+		go func() { result <- n.session(ctx) }()
+		var err error
+		select {
+		case <-connected:
+			reconnect = reconnectState{}
+			if originalConnected != nil {
+				select {
+				case originalConnected <- struct{}{}:
+				default:
+				}
+			}
+			err = <-result
+		case err = <-result:
+			// hello_ok and session termination can both be ready here.
+			select {
+			case <-connected:
+				reconnect = reconnectState{}
+				if originalConnected != nil {
+					select {
+					case originalConnected <- struct{}{}:
+					default:
+					}
+				}
+			default:
+			}
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		if proto.Is(err, proto.VERSION_MISMATCH) || proto.Is(err, proto.GATEWAY_PIN_MISMATCH) || proto.Is(err, proto.UNAUTHORIZED) {
 			// 版本/pin 不匹配与真实网关认证拒绝：重连无益，直接退出。
 			return err
 		}
-		proto.Log("-", "-", n.cfg.Device, "session-ended-with-err session ended "+fmt.Sprint(err))
+		reconnect.log(n.cfg.Device, err, time.Now())
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-time.After(50 * time.Millisecond):
+		case <-time.After(reconnect.nextDelay()):
 		}
 	}
 }
