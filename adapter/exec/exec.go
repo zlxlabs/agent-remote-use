@@ -245,12 +245,12 @@ func (a *Adapter) InvokeContext(ctx context.Context, tool string, params []byte)
 	if strings.ContainsAny(p.DispatchID, `/\`) {
 		return nil, proto.NewError(proto.BAD_REQUEST, "exec dispatch_id must not contain path separators")
 	}
-	timeout := time.Duration(p.Params.TimeoutSeconds) * time.Second
-	if p.Params.TimeoutSeconds <= 0 {
-		timeout = proto.ExecCallTimeout
-	}
-	if timeout > proto.MaxCallTimeout {
+	if p.Params.TimeoutSeconds > int64(proto.MaxCallTimeout/time.Second) {
 		return nil, proto.NewError(proto.BAD_REQUEST, "exec timeout exceeds the 30 minute limit")
+	}
+	timeout := proto.ExecCallTimeout
+	if p.Params.TimeoutSeconds > 0 {
+		timeout = time.Duration(p.Params.TimeoutSeconds) * time.Second
 	}
 	// 秘密占位符换真值；占位了但没给真值时 authorize 已拒绝，这里是
 	// 执行器自洽的最后防线（不经 authorize 的直接调用也不至于把占位符

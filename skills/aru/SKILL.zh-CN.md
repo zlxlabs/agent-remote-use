@@ -39,7 +39,7 @@ aru status
 `aru status` 查看设备、资源和状态。若资源为 `quarantined`，先看 `reason` 和隔离行里的 `caused by`（触发隔离的租约号与持有者标签，那是历史租约，不是「还有人占着」）：
 
 - 在途调用卡住导致的隔离通常在调用结束后自愈，不要反复申请。
-- `restart` 或 `expired`（设备重启、租约过期回收）导致的隔离不会自愈；若触发租约是你的（持有者标签对得上），确认桌面干净后执行 `aru lease clear-quarantine --lease "$ARU_LEASE"` 解除，响应里资源从 `pending` 变为恢复可用。
+- `restart` 或历史版本遗留的 `expired` 导致的隔离不会自愈；若触发租约是你的（持有者标签对得上），确认桌面干净后执行 `aru lease clear-quarantine --lease "$ARU_LEASE"` 解除，响应里资源从 `pending` 变为恢复可用。
 - `revoked`（管理员回收）或触发租约不是你的：把设备名、资源名和原因报告给人。
 
 桌面资源隔离期间整台设备申请不到新租约（桌面与所有资源互斥）；受影响的 Agent 应改用其他设备或等待解除。
@@ -168,7 +168,7 @@ aru evidence "$ARU_LEASE" --out <证据目录>
 | aru 错误码 | 建议动作 |
 |---|---|
 | `BUSY` | 资源正被占用；等待或选择已授权的其他设备，不要密集重试。 |
-| `DEVICE_UNAVAILABLE` | 检查 `aru status`；资源为 `quarantined` 时按隔离行分类处理：在途调用卡住的自愈；`restart`/`expired` 且触发租约是你的，确认干净后用 `aru lease clear-quarantine --lease "$ARU_LEASE"` 解除；否则报告设备名、资源名和原因，不要反复申请。 |
+| `DEVICE_UNAVAILABLE` | 检查 `aru status`；资源为 `quarantined` 时按隔离行分类处理：在途调用卡住的自愈；`restart` 或历史版本遗留的 `expired` 且触发租约是你的，确认干净后用 `aru lease clear-quarantine --lease "$ARU_LEASE"` 解除；否则报告设备名、资源名和原因，不要反复申请。 |
 | `LEASE_EXPIRED` | 该租约不能继续使用；重新申请租约后再决定是否重做。 |
 | `CAPABILITY_DENIED` | 当前令牌没有该动作能力；停止调用，申请具有正确授权的令牌。 |
 | `UNAUTHORIZED` | 检查令牌是否正确、是否有权访问目标设备/资源；不要输出令牌。 |
