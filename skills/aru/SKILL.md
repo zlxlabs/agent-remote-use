@@ -40,7 +40,7 @@ aru status
 `aru status` shows devices, resources, and state. For `quarantined`, inspect `reason` and `caused by` (the triggering historical lease and holder, not proof of current occupancy):
 
 - A stuck in-flight call may self-recover when it finishes; do not repeatedly acquire.
-- `restart` or `expired` quarantine does not self-clear. If the triggering lease is yours, confirm the desktop is clean and run `aru lease clear-quarantine --lease "$ARU_LEASE"`; the response should show the resource moving from `pending` to available.
+- `restart` or a legacy `expired` quarantine does not self-clear. If the triggering lease is yours, confirm the desktop is clean and run `aru lease clear-quarantine --lease "$ARU_LEASE"`; the response should show the resource moving from `pending` to available.
 - For `revoked` or a lease that is not yours, report device, resource, and reason.
 
 Desktop quarantine prevents new leases for the device. Use another authorized device or wait for resolution. `aru version` prints `aru <version> protocol <ProtocolVersion>`; the version is `dev` if not injected.
@@ -160,7 +160,7 @@ Use a new call ID for every new invocation; never reuse an ID with different par
 | aru error | Response |
 |---|---|
 | `BUSY` | Resource is occupied; wait or select another authorized device. Do not poll aggressively. |
-| `DEVICE_UNAVAILABLE` | Check `aru status`. For quarantine, distinguish a stuck in-flight call from `restart`/`expired`; clear only your own restart/expired quarantine after confirming the device is clean. Otherwise report device, resource, and reason. |
+| `DEVICE_UNAVAILABLE` | Check `aru status`. For quarantine, distinguish a stuck in-flight call from `restart` or legacy `expired`; clear only your own restart or legacy expired quarantine after confirming the device is clean. Otherwise report device, resource, and reason. |
 | `LEASE_EXPIRED` | The lease cannot be reused. Acquire a new lease, then decide whether repeating the action is safe. |
 | `CAPABILITY_DENIED` | Stop and request a token with the required capability. |
 | `UNAUTHORIZED` | Check authorization without printing the token. |

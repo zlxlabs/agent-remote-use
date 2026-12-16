@@ -414,6 +414,13 @@ func TestCompanionFSSharedAcrossHTTPLeases(t *testing.T) {
 
 func seedLegacyPendingOccupancy(t *testing.T, db *sql.DB) (id, nodeToken, agent string) {
 	t.Helper()
+	return seedLegacyPendingReclaim(t, db, "echo", proto.ReclaimRelease)
+}
+
+// seedLegacyPendingReclaim 按 0404 的在线整租写序列落一条仍待回收的父租约：
+// 旧 saveReleased 同时打租约与资源 released_at，旧 updateReclaim 再单独写 pending 与 reclaim_reason。
+func seedLegacyPendingReclaim(t *testing.T, db *sql.DB, resource, reason string) (id, nodeToken, agent string) {
+	t.Helper()
 	if _, err := db.Exec(`CREATE TABLE schema_migrations (id TEXT PRIMARY KEY, applied_at INTEGER NOT NULL)`); err != nil {
 		t.Fatal(err)
 	}
@@ -450,7 +457,7 @@ func seedLegacyPendingOccupancy(t *testing.T, db *sql.DB) (id, nodeToken, agent 
 	if err != nil {
 		t.Fatal(err)
 	}
-	token.resources = []resourceGrant{{device: "mac1", resource: "echo"}}
+	token.resources = []resourceGrant{{device: "mac1", resource: resource}}
 	if err := old.insertToken(token); err != nil {
 		t.Fatal(err)
 	}
@@ -466,7 +473,7 @@ func seedLegacyPendingOccupancy(t *testing.T, db *sql.DB) (id, nodeToken, agent 
 	}
 	now := old.clock.Now().UTC()
 	id = "l_legacy_pending"
-	if err := old.insertLease(lease.Acquire(now, id, "mac1", token.id, []string{"echo"}, 0)); err != nil {
+	if err := old.insertLease(lease.Acquire(now, id, "mac1", token.id, []string{resource}, 0)); err != nil {
 		t.Fatal(err)
 	}
 	// 0404 的在线整租写序列：旧 saveReleased 同时打两行，旧 updateReclaim
@@ -485,10 +492,67 @@ func seedLegacyPendingOccupancy(t *testing.T, db *sql.DB) (id, nodeToken, agent 
 	if err := tx.Commit(); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec(`UPDATE leases SET reclaim_pending_at = ?, reclaim_reason = ? WHERE id = ?`, now.Unix(), proto.ReclaimRelease, id); err != nil {
+	if _, err := db.Exec(`UPDATE leases SET reclaim_pending_at = ?, reclaim_reason = ? WHERE id = ?`, now.Unix(), reason, id); err != nil {
 		t.Fatal(err)
 	}
 	return id, nodeToken, agent
+}
+
+// 0407 把已结束租约的 end_reason 一律写成 unknown，待回收的真实原因仍在 leases.reclaim_reason。
+// 升级后节点按命令 Reason 回 reclaim_result（node/reclaim_engine.go 先把 Reason 拷贝 Op）且清洁已证明时，
+// revoke/restart 的桌面仍隔离，release 恢复。
+func TestMigratedPendingReclaimKeepsDesktopDisposition(t *testing.T) {
+	const desktop = lease.ResourceDesktop
+	for _, tc := range []struct {
+		reason string
+		want   string
+	}{
+		{proto.ReclaimRevoke, lease.StateQuarantined},
+		{proto.ReclaimRestart, lease.StateQuarantined},
+		{proto.ReclaimRelease, lease.StateAvailable},
+	} {
+		t.Run(tc.reason, func(t *testing.T) {
+			dir := t.TempDir()
+			db := occupancyDB(t, dir)
+			id, nodeToken, _ := seedLegacyPendingReclaim(t, db, desktop, tc.reason)
+			if err := db.Close(); err != nil {
+				t.Fatal(err)
+			}
+			h := startGatewayAt(t, dir)
+			var endReason, leaseReason, resourceReason string
+			var released bool
+			if err := h.g.db.QueryRow(`SELECT l.end_reason, l.reclaim_reason, r.reclaim_reason, r.released_at IS NOT NULL
+				FROM leases l JOIN lease_resources r ON r.lease_id = l.id
+				WHERE l.id = ? AND r.resource = ?`, id, desktop).Scan(&endReason, &leaseReason, &resourceReason, &released); err != nil {
+				t.Fatal(err)
+			}
+			if endReason != "unknown" || leaseReason != tc.reason || resourceReason != "" || released {
+				t.Fatalf("after upgrade end=%q lease_reason=%q resource_reason=%q released=%v, want unknown/%s/empty/occupied", endReason, leaseReason, resourceReason, released, tc.reason)
+			}
+			node := dialFakeNode(t, h, "mac1", nodeToken, map[string]string{desktop: "desktop"})
+			order := node.readFrame(t, "legacy pending desktop reclaim")
+			if order.Type != proto.WSReclaim || order.Reason != tc.reason || order.LeaseID != id || order.ReclaimID == "" ||
+				len(order.Resources) != 0 || !slices.Equal(order.LeaseResources, []string{desktop}) {
+				t.Fatalf("legacy pending replay = %+v", order)
+			}
+			node.send(t, proto.WSMessage{
+				Type: proto.WSReclaimResult, Op: order.Reason, LeaseID: id, Device: "mac1",
+				BootID: "boot_inflight", ReclaimID: order.ReclaimID, Status: proto.ReclaimOK,
+				ResourceVerdicts: []proto.ResourceVerdict{{
+					Resource: desktop, Clean: proto.CleanProven, Ready: true, Seq: 1,
+				}},
+			})
+			// 回执在读循环里应用；等状态离开 draining，避免连接清理先清掉在飞登记。
+			waitFor(t, "reclaim result applied", func() bool {
+				state, _, _ := readResourceRow(t, h, "mac1", desktop)
+				return state != lease.StateDraining
+			})
+			state, reason, _ := readResourceRow(t, h, "mac1", desktop)
+			if state != tc.want || tc.want == lease.StateQuarantined && reason != tc.reason {
+				t.Fatalf("state=%q reason=%q, want %s/%s", state, reason, tc.want, tc.reason)
+			}
+		})
+	}
 }
 
 func TestOccupancyMigrationReopensLegacyPendingRows(t *testing.T) {
