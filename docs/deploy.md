@@ -44,7 +44,7 @@ Mac. 24-hour always-on still uses Linux systemd.
   Linux node does not detect lock/non-interactive sessions, so keep Linux devices
   logged into the graphical session.
 - Gateway, nodes, and clients use the same GitHub Release and upgrade as a group;
-  version mismatch is unsupported. Grab the latest v0.1.x release from
+  version mismatch is unsupported. Grab the latest release from
   [Releases](https://github.com/zlxlabs/agent-remote-use/releases) and replace
   `<version>` below with that version number.
 - Download the single-file binary and attachments from that Release. Asset names are
