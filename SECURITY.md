@@ -2,7 +2,7 @@
 
 ## Supported versions
 
-This project is in the v0.1.x series. Only the latest
+This project is in the v0.x series. Only the latest
 release (or the latest commit on the default branch) is supported.
 Older builds do not receive security fixes; please upgrade to the
 latest version before reporting an issue.

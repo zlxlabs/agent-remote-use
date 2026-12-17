@@ -9,6 +9,45 @@ The project is in `0.x` early development; APIs and protocol versions may evolve
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-17
+
+### Upgrade notes
+
+- Upgrade gateways, nodes, and clients together. The protocol version is still 5, but the declarations of several adapters changed; a node on an older release stays online while its resources with a changed declaration are rejected until it is upgraded.
+- Stop the gateway and back up its data directory first: the database is migrated to `0411`, and rolling back to an older release means restoring that backup. Records and files created after the upgrade are not in it, so stop the gateway and keep a separate copy of the upgraded data directory before restoring.
+- Filesystem roots now live in `<data-dir>/fs.json`. An existing `fs_roots` in `node.json` still takes effect, but `aru join` refuses to re-pair until it has been moved ([#501](https://github.com/zlxlabs/agent-remote-use/issues/501), [#597](https://github.com/zlxlabs/agent-remote-use/pull/597)).
+
+### Breaking
+
+- The `list` action of the `fs` resource returns entry metadata only and no longer includes `version`; call its `stat` action (`aru call --resource fs --tool stat`) to obtain the `expected_version` needed to replace a file with `aru fs push` ([#518](https://github.com/zlxlabs/agent-remote-use/issues/518), [#606](https://github.com/zlxlabs/agent-remote-use/pull/606)).
+- `aru fs push` rejects a target whose last path component is a symbolic link ([#509](https://github.com/zlxlabs/agent-remote-use/issues/509), [#590](https://github.com/zlxlabs/agent-remote-use/pull/590)).
+- New caller-chosen call IDs must match `^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$` ([#524](https://github.com/zlxlabs/agent-remote-use/issues/524), [#552](https://github.com/zlxlabs/agent-remote-use/pull/552)).
+- `exec` with a caller-supplied `PATH` resolves bare commands in that `PATH` only, and returns `BAD_REQUEST` when nothing matches ([#511](https://github.com/zlxlabs/agent-remote-use/issues/511), [#577](https://github.com/zlxlabs/agent-remote-use/pull/577)).
+- Removed the obsolete `request` command from `aru-signing.zsh` ([#578](https://github.com/zlxlabs/agent-remote-use/pull/578)), and the legacy `bin` directory guesses for `agent-desktop` in manual `aru node run` setups ([#580](https://github.com/zlxlabs/agent-remote-use/pull/580)).
+
+### Added
+
+- Holders can cancel calls in `RESULT_UNKNOWN`; the response field `cancel_sent` tells whether a cancellation frame was written ([#514](https://github.com/zlxlabs/agent-remote-use/issues/514), [#552](https://github.com/zlxlabs/agent-remote-use/pull/552)).
+- Evidence keeps the name, size, and hash of expired uploads, and history stays exportable after a device is removed ([#505](https://github.com/zlxlabs/agent-remote-use/issues/505), [#523](https://github.com/zlxlabs/agent-remote-use/issues/523), [#609](https://github.com/zlxlabs/agent-remote-use/pull/609)).
+- WebBridge profiles report browser extension readiness, so disconnected profiles cannot be leased ([#541](https://github.com/zlxlabs/agent-remote-use/issues/541), [#603](https://github.com/zlxlabs/agent-remote-use/pull/603)).
+- Ego `run_script` returns complete output bytes as files when inline text cannot represent them ([#531](https://github.com/zlxlabs/agent-remote-use/issues/531), [#561](https://github.com/zlxlabs/agent-remote-use/pull/561)).
+
+### Security
+
+- File references in `exec` arguments go through the same ownership, resource, and expiry checks as other inputs ([#533](https://github.com/zlxlabs/agent-remote-use/issues/533), [#544](https://github.com/zlxlabs/agent-remote-use/pull/544)).
+- Navigation to unspecified IP addresses and out-of-range `exec` timeouts are rejected ([#598](https://github.com/zlxlabs/agent-remote-use/pull/598)).
+
+### Fixed
+
+- Leases: implicit renewal no longer shortens an explicitly extended expiry ([#500](https://github.com/zlxlabs/agent-remote-use/issues/500)); lease updates are serialized so a released lease cannot be restored on the node ([#525](https://github.com/zlxlabs/agent-remote-use/issues/525)); queued requests are re-evaluated when a device is disabled ([#556](https://github.com/zlxlabs/agent-remote-use/issues/556)); lease reads query only the selected leases ([#522](https://github.com/zlxlabs/agent-remote-use/issues/522)).
+- Reclaim: the original reason decides the desktop's disposition on every recovery path ([#502](https://github.com/zlxlabs/agent-remote-use/issues/502), [#504](https://github.com/zlxlabs/agent-remote-use/issues/504), [#532](https://github.com/zlxlabs/agent-remote-use/issues/532)) and is kept as the end reason ([#568](https://github.com/zlxlabs/agent-remote-use/issues/568)); LCU reclaim is time-bounded ([#520](https://github.com/zlxlabs/agent-remote-use/issues/520), [#530](https://github.com/zlxlabs/agent-remote-use/issues/530)); WebBridge leases that never sent a command can be reclaimed while the extension is offline ([#542](https://github.com/zlxlabs/agent-remote-use/issues/542)).
+- Pairing: an interrupted `aru join` resumes with the same command ([#513](https://github.com/zlxlabs/agent-remote-use/issues/513)); replacement pairing waits for the new credential to take over ([#503](https://github.com/zlxlabs/agent-remote-use/issues/503)); connected devices are reported even when the desktop is not ready ([#581](https://github.com/zlxlabs/agent-remote-use/pull/581)); re-pairing ignores permission snapshots from the previous node ([#613](https://github.com/zlxlabs/agent-remote-use/pull/613)).
+- Gateway: a failed start no longer changes stored state, and the user service installed by `aru up --install` restarts after failures ([#526](https://github.com/zlxlabs/agent-remote-use/issues/526)); device states are reset on restart ([#587](https://github.com/zlxlabs/agent-remote-use/pull/587)); removing a half-disconnected device no longer blocks others ([#521](https://github.com/zlxlabs/agent-remote-use/issues/521)); the container image includes CA roots for HTTPS alerts ([#508](https://github.com/zlxlabs/agent-remote-use/issues/508)).
+- Node: reconnects back off up to five seconds with summarized logs ([#515](https://github.com/zlxlabs/agent-remote-use/issues/515)); `aru node doctor` checks the installed desktop binary ([#516](https://github.com/zlxlabs/agent-remote-use/issues/516)); failed permission observations mark the desktop not ready instead of trusting earlier grants ([#507](https://github.com/zlxlabs/agent-remote-use/issues/507)); transient probe errors no longer hide an existing desktop failure ([#579](https://github.com/zlxlabs/agent-remote-use/pull/579)).
+- Files: replacing a file with `aru fs push` keeps its permission bits and Linux access ACL ([#510](https://github.com/zlxlabs/agent-remote-use/issues/510)); re-referenced inputs are restored to their original bytes and empty artifacts upload correctly ([#506](https://github.com/zlxlabs/agent-remote-use/issues/506), [#534](https://github.com/zlxlabs/agent-remote-use/issues/534)); `aru fs push` works on multi-resource leases, and uncertain `fs` calls keep their call ID ([#535](https://github.com/zlxlabs/agent-remote-use/issues/535), [#536](https://github.com/zlxlabs/agent-remote-use/issues/536)).
+- Clients: CLI, `aru doctor`, and MCP share one configuration path on every platform ([#517](https://github.com/zlxlabs/agent-remote-use/issues/517), [#539](https://github.com/zlxlabs/agent-remote-use/issues/539)); MCP reuses pinned connections ([#527](https://github.com/zlxlabs/agent-remote-use/issues/527)) and counts queueing time toward the 45-second budget ([#519](https://github.com/zlxlabs/agent-remote-use/issues/519)).
+- Phones: Android package names follow Android rules, and expired pinned refs are rejected ([#529](https://github.com/zlxlabs/agent-remote-use/issues/529), [#537](https://github.com/zlxlabs/agent-remote-use/issues/537)).
+
 ## [0.2.0] - 2026-12-06
 
 ### Breaking
