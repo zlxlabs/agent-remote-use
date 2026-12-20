@@ -385,13 +385,16 @@ func TestInstallPowerShellContract(t *testing.T) {
 		"Get-FileHash -LiteralPath $Path -Algorithm SHA256",
 		"Join-Path ([System.IO.Path]::GetTempPath())",
 		"Invoke-WebRequest",
-		"[System.IO.File]::Replace($Stage, $Destination, $null)",
+		"[System.IO.File]::Replace($Stage, $Destination, [System.Management.Automation.Language.NullString]::Value)",
 		"[System.IO.File]::Move($Stage, $Destination)",
 		"[Environment]::SetEnvironmentVariable('Path', ($pathEntries -join ';'), 'User')",
 	} {
 		if !strings.Contains(text, required) {
 			t.Errorf("install.ps1 is missing required contract %q", required)
 		}
+	}
+	if strings.Contains(text, "[System.IO.File]::Replace($Stage, $Destination, $null)") {
+		t.Error("install.ps1 must not pass $null to File::Replace")
 	}
 	if strings.Contains(strings.ToLower(text), "token") {
 		t.Error("install.ps1 must not accept, print, or persist a token")
