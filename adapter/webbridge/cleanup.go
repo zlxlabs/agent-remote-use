@@ -74,6 +74,25 @@ func (a *Adapter) cleanupOwnedSession(ctx context.Context, leaseID, slotName str
 	if err != nil {
 		return err
 	}
+	a.mu.Lock()
+	track := a.tracks[session]
+	checkWorkID := track != nil && track.firstWorkID != "" && !track.workIdChanged
+	a.mu.Unlock()
+	if checkWorkID {
+		result, err := a.invokeContext(ctx, "list_tabs", params)
+		if err != nil {
+			return err
+		}
+		var response struct {
+			Data struct {
+				WorkID string `json:"workId"`
+			} `json:"data"`
+		}
+		if err := json.Unmarshal(result, &response); err != nil || response.Data.WorkID == "" {
+			return proto.NewError(proto.TOOL_UNAVAILABLE,
+				"upstream_session_reset: list_tabs before close_session omitted workId; inspect for leftover tabs and use admin clear")
+		}
+	}
 	_, err = a.invokeContext(ctx, "close_session", params)
 	if err == nil {
 		a.mu.Lock()

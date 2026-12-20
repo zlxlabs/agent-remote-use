@@ -22,6 +22,10 @@ import (
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
 
+// 2026-12-20 macOS 真机实测夹具（kimi-webbridge v2.0.39 + Chrome 扩展 2.0.42）：
+// activate_tab({}) 与 activate_tab({tabId:<本会话 tabId>}) 均将
+// document.visibilityState 从 hidden 切为 visible；跨会话 tabId 被上游
+// tool_error 拒绝；激活后 close_session(mode:"explicit") 正常关闭标签页。
 func TestInvokeActivateTabPassesArgsAndTracksWorkID(t *testing.T) {
 	requests := make(chan []byte, 2)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -35,7 +39,8 @@ func TestInvokeActivateTabPassesArgsAndTracksWorkID(t *testing.T) {
 		}
 		body, err := io.ReadAll(r.Body)
 		if err != nil {
-			t.Fatal(err)
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
 		}
 		if _, _, _, err := decodeDaemonCommand(body); err != nil {
 			http.Error(w, "invalid WebBridge command", http.StatusBadRequest)

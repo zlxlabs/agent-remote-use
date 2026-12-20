@@ -354,13 +354,43 @@ func TestCleanupSessionDetectsUpstreamWorkIDReset(t *testing.T) {
 	requireTrackKept(t, adapter, "lease-w:work")
 }
 
-// card ②：navigate 打开 tab 后手动关闭标签页，真实上游 v2.0.39 返回空的
+// card ②：navigate 打开 tab 后扩展静默重载（无后续业务调用直接归还），
+// 回收前 list_tabs 返回新的 workId；回收必须报 upstream_session_reset 并保留追踪记录。
+func TestCleanupSessionDetectsSilentlyResetTabs(t *testing.T) {
+	adapter := startScriptedDaemon(t, statusV39Shape, func(action string, _ []byte) string {
+		if action == "list_tabs" {
+			return `{"ok":true,"data":{"success":true,"tabs":[],"workId":"work-B"}}`
+		}
+		if action == "close_session" {
+			return `{"ok":true,"data":{"success":true,"closed":0,"closedTabIds":[],"releasedTabIds":[],"handoffTabIds":[],"missingTabIds":[],"failedTabs":[],"remainingTabIds":[]}}`
+		}
+		return `{"ok":true,"data":{"success":true,"url":"https://203.0.113.8/","tabId":101,"workId":"work-A"}}`
+	})
+	slot := OpenSlots(adapter)[0]
+	params, err := BindSession([]byte(`{"url":"https://203.0.113.8/"}`), "lease-silent", "work")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := slot.Invoke("navigate", params); err != nil {
+		t.Fatal(err)
+	}
+	err = slot.CleanupSession("lease-silent", slot.Resource())
+	if err == nil || !strings.Contains(err.Error(), "upstream_session_reset") {
+		t.Fatalf("cleanup after silent extension reload error=%v want upstream_session_reset", err)
+	}
+	requireTrackKept(t, adapter, "lease-silent:work")
+}
+
+// card ③：navigate 打开 tab 后手动关闭标签页，真实上游 v2.0.39 返回空的
 // closedTabIds/missingTabIds 对账数组；只要 close_session 成功且无失败/残留，
 // 回收必须通过并清除会话追踪记录。
 func TestCleanupSessionPassesAfterManualTabClose(t *testing.T) {
 	adapter := startScriptedDaemon(t, statusV39Shape, func(action string, _ []byte) string {
 		if action == "close_session" {
 			return `{"ok":true,"data":{"success":true,"closed":0,"closedTabIds":[],"releasedTabIds":[],"handoffTabIds":[],"missingTabIds":[],"failedTabs":[],"remainingTabIds":[]}}`
+		}
+		if action == "list_tabs" {
+			return `{"ok":true,"data":{"success":true,"tabs":[],"workId":"work-A"}}`
 		}
 		if action == "navigate" {
 			return `{"ok":true,"data":{"success":true,"url":"https://203.0.113.8/","tabId":101,"workId":"work-A"}}`
@@ -383,7 +413,44 @@ func TestCleanupSessionPassesAfterManualTabClose(t *testing.T) {
 	}
 }
 
-// card ③：close_session 把标签页放入 releasedTabIds（不传 mode explicit 时
+// list_tabs 缺少 workId 时无法证明扩展会话仍连续，回收必须隔离并保留追踪记录。
+func TestCleanupSessionFailsWhenListTabsOmitsWorkID(t *testing.T) {
+	var closeCalls int
+	adapter := startScriptedDaemon(t, statusV39Shape, func(action string, _ []byte) string {
+		switch action {
+		case "navigate":
+			return `{"ok":true,"data":{"success":true,"tabId":101,"workId":"work-A"}}`
+		case "list_tabs":
+			return `{"ok":true,"data":{"success":true,"tabs":[]}}`
+		case "close_session":
+			closeCalls++
+			return `{"ok":true,"data":{"success":true,"closed":0,"closedTabIds":[],"releasedTabIds":[],"handoffTabIds":[],"missingTabIds":[],"failedTabs":[],"remainingTabIds":[]}}`
+		default:
+			return `{"ok":true,"data":{"success":true,"workId":"work-A"}}`
+		}
+	})
+	slot := OpenSlots(adapter)[0]
+	params, err := BindSession([]byte(`{"url":"https://203.0.113.8/"}`), "lease-missing-work-id", "work")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := slot.Invoke("navigate", params); err != nil {
+		t.Fatal(err)
+	}
+	err = slot.CleanupSession("lease-missing-work-id", slot.Resource())
+	if err == nil || !strings.Contains(err.Error(), "upstream_session_reset") {
+		t.Fatalf("cleanup with list_tabs missing workId error=%v want upstream_session_reset", err)
+	}
+	if !strings.Contains(err.Error(), "list_tabs before close_session omitted workId") {
+		t.Fatalf("cleanup error=%v missing list_tabs workId diagnostic", err)
+	}
+	if closeCalls != 0 {
+		t.Fatalf("close_session calls=%d want 0 after missing list_tabs workId", closeCalls)
+	}
+	requireTrackKept(t, adapter, "lease-missing-work-id:work")
+}
+
+// card ④：close_session 把标签页放入 releasedTabIds（不传 mode explicit 时
 // 聚焦窗口活跃标签页被放过）→ 回收必须报 upstream_tabs_unclosed。
 func TestCleanupSessionDetectsReleasedTabs(t *testing.T) {
 	adapter := startScriptedDaemon(t, statusV32Shape, func(action string, _ []byte) string {
