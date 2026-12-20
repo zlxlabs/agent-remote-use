@@ -103,7 +103,7 @@ if ($Role -ne 'client') {
 
 function Install-AtomicFile([string]$Stage, [string]$Destination) {
     if ([System.IO.File]::Exists($Destination)) {
-        [System.IO.File]::Replace($Stage, $Destination, $null)
+        [System.IO.File]::Replace($Stage, $Destination, [System.Management.Automation.Language.NullString]::Value)
     } else {
         [System.IO.File]::Move($Stage, $Destination)
     }
