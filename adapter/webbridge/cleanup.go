@@ -180,7 +180,7 @@ func parseCloseSessionProof(result []byte) (*closeSessionProof, error) {
 // 该 session 的追踪记录与会话登记。agent 手动 Invoke("close_session") 走同一
 // 条路径，证明未过同样不得抹记录。
 func (a *Adapter) settleCloseSession(session string, result []byte) error {
-	_, err := parseCloseSessionProof(result)
+	proof, err := parseCloseSessionProof(result)
 	if err != nil {
 		return err
 	}
@@ -190,6 +190,10 @@ func (a *Adapter) settleCloseSession(session string, result []byte) error {
 	if track != nil && track.workIdChanged {
 		return proto.NewError(proto.TOOL_UNAVAILABLE,
 			"upstream_session_reset: the upstream extension session was reset during the lease (extension reload wipes its session storage); inspect for leftover tabs and use admin clear")
+	}
+	if track != nil && proof.ClosedTabIds == nil && proof.MissingTabIds == nil {
+		return proto.NewError(proto.TOOL_UNAVAILABLE,
+			"upstream_tabs_unclosed: close_session response lacks tab reconciliation fields; inspect and close leftover tabs, then use admin clear")
 	}
 	delete(a.tracks, session)
 	delete(a.sessions, session)
