@@ -119,15 +119,20 @@ func (g *Gateway) persistToolUnavailable(db sqlExecer, device, resource, reason 
 	return err
 }
 
-func clearToolUnavailable(db sqlExecer, device, resource string) error {
-	_, err := db.Exec(
+func clearToolUnavailable(db sqlExecer, device, resource string) (bool, error) {
+	res, err := db.Exec(
 		`DELETE FROM resource_states WHERE device = ? AND resource = ? AND state = ?`,
 		device, resource, lease.StateToolUnavail,
 	)
 	if err != nil {
 		proto.Log("-", "-", device, "readiness-write-failed "+err.Error())
+		return false, err
 	}
-	return err
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return n > 0, nil
 }
 
 // 重连时重新提示仍未清除的故障（包括同启动代行）。如果 ready 写库失败，
@@ -153,23 +158,24 @@ func pendingReadinessHints(tx *sql.Tx, device string, accepted map[string]string
 }
 
 // applyResourceReadiness 只在 available 与 tool_unavailable 之间切换。
-func (g *Gateway) applyResourceReadiness(device, bootID string, items []proto.ResourceReadiness) error {
+func (g *Gateway) applyResourceReadiness(device, bootID string, items []proto.ResourceReadiness) (bool, error) {
 	if len(items) == 0 {
-		return nil
+		return false, nil
 	}
 	b := &g.readiness
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if current, ok := b.boot[device]; ok && current != bootID {
 		proto.Log("-", "-", device, "stale resource_readiness discarded boot_id="+bootID)
-		return nil
+		return false, nil
 	}
 	return g.persistResourceReadiness(g.db, device, items, b.seq)
 }
 
 // persistResourceReadiness 给状态帧和 hello 事务共用。序号仅在写入成功后接受；
 // hello 传入私有序号表，事务失败时不会对已登记会话产生影响。
-func (g *Gateway) persistResourceReadiness(db readinessStore, device string, items []proto.ResourceReadiness, seq map[string]int64) error {
+func (g *Gateway) persistResourceReadiness(db readinessStore, device string, items []proto.ResourceReadiness, seq map[string]int64) (bool, error) {
+	recovered := false
 	for _, it := range items {
 		if it.Resource == "" {
 			continue
@@ -180,31 +186,34 @@ func (g *Gateway) persistResourceReadiness(db readinessStore, device string, ite
 			continue
 		}
 		// draining/quarantined 行对普通就绪写入免疫（clear 与 persist 的 WHERE
-		// 都不命中，普通帧改不动它们）。没有实质就绪写入就不得推进序号：否则
-		// 回收在飞期间穿插的普通状态帧会把稍后到达、序号更小的已核验 ReclaimID
-		// 清洁判定当作过期帧丢弃，资源卡死 draining（#449 A6）。
+		// 都不命中，普通帧改不动它们）；这两类状态继续冻结序号，避免回收在飞
+		// 期间穿插的普通状态帧挡住稍后到达的已核验 ReclaimID 清洁判定。
 		var state string
 		err := db.QueryRow(`SELECT state FROM resource_states WHERE device = ? AND resource = ?`, device, it.Resource).Scan(&state)
 		hasRow := err == nil
 		if err != nil && err != sql.ErrNoRows {
-			return err
+			return false, err
 		}
 		if hasRow && (state == lease.StateDraining || state == lease.StateQuarantined) {
 			proto.Log("-", "-", device, "readiness seq held resource="+it.Resource+" state="+state)
 			continue
 		}
 		if it.Ready {
-			if err := clearToolUnavailable(db, device, it.Resource); err != nil {
-				return err
+			cleared, err := clearToolUnavailable(db, device, it.Resource)
+			if err != nil {
+				return false, err
 			}
+			recovered = recovered || cleared
 		} else if err := g.persistToolUnavailable(db, device, it.Resource, it.Reason, false); err != nil {
-			return err
+			return false, err
 		}
+		// 合法帧即使资源本来可用也推进序号；只有 draining/quarantined
+		// 继续保留既有的序号冻结约定。
 		if it.Seq > 0 {
 			seq[key] = it.Seq
 		}
 	}
-	return nil
+	return recovered, nil
 }
 
 func (g *Gateway) applyReclaimResourceStates(msg proto.WSMessage, resources []string, failed map[string]struct{}) ([]*lease.Lease, error) {

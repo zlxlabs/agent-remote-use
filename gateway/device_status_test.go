@@ -248,6 +248,44 @@ func TestDesktopOnlyStatusRevalidatesBrowserAndMobileDraining(t *testing.T) {
 	}
 }
 
+func TestDeviceStatusReadyFramePumpsWaitingLeaseAndPushesGrant(t *testing.T) {
+	h := startGateway(t)
+	nodeToken := h.addDevice(t, "mac1")
+	node := dialFakeNode(t, h, "mac1", nodeToken, map[string]string{"echo": "echo"})
+	if err := h.g.writeToolUnavailable("mac1", "echo", "daemon down"); err != nil {
+		t.Fatal(err)
+	}
+	agent := h.createAgent(t, "mac1:echo")
+	id, err := h.g.lookupToken(agent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry := &queueEntry{
+		leaseID: mustLeaseID(t), device: "mac1", tokenID: id.tokenID,
+		wants: []string{"echo"}, ttl: time.Minute, ch: make(chan queueResult, 1),
+	}
+	h.g.mu.Lock()
+	h.g.enqueueLocked(entry)
+	h.g.mu.Unlock()
+
+	node.send(t, proto.WSMessage{
+		Type: proto.WSDeviceStatus, Status: proto.DeviceOnline,
+		ResourceReadiness: []proto.ResourceReadiness{{Resource: "echo", Ready: true, Seq: 1}},
+	})
+	select {
+	case result := <-entry.ch:
+		if result.err != nil || result.l == nil {
+			t.Fatalf("ready status queue result=%+v; want lease grant", result)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("ready status did not grant queued lease")
+	}
+	grant := node.readFrame(t, "ready status lease grant")
+	if grant.Type != proto.WSLeaseUpdate || grant.Op != "grant" || grant.Lease == nil || grant.Lease.ID != entry.leaseID {
+		t.Fatalf("ready status grant=%+v; want lease_update grant for %s", grant, entry.leaseID)
+	}
+}
+
 func TestDeviceStatusFromNode(t *testing.T) {
 	h := startGateway(t)
 	nodeTok := h.addDevice(t, "mac1")
