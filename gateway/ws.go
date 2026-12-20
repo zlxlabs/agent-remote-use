@@ -299,7 +299,7 @@ func (g *Gateway) reconcileWSHelloLocked(tokenID, replacementPairingID string, h
 	} else if err := clearBootReadiness(tx, device); err != nil {
 		return nil, nil, nil, fmt.Errorf("readiness boot reset: %w", err)
 	}
-	if err := g.persistResourceReadiness(tx, device, hello.ResourceReadiness, seq); err != nil {
+	if _, err := g.persistResourceReadiness(tx, device, hello.ResourceReadiness, seq); err != nil {
 		return nil, nil, nil, fmt.Errorf("resource readiness: %w", err)
 	}
 	// 网关声明裁决是权威，后写入；不得覆盖 quarantined/draining。

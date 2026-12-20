@@ -156,7 +156,7 @@ func TestReadyFrameDoesNotClearQuarantined(t *testing.T) {
 	if err := h.g.writeQuarantined("mac1", "echo", quarantineReclaimFailed, "lse_q", "boom", false); err != nil {
 		t.Fatal(err)
 	}
-	if err := h.g.applyResourceReadiness("mac1", "", []proto.ResourceReadiness{{
+	if _, err := h.g.applyResourceReadiness("mac1", "", []proto.ResourceReadiness{{
 		Resource: "echo", Ready: false, Seq: 1,
 	}}); err != nil {
 		t.Fatal(err)
@@ -176,7 +176,7 @@ func TestReadyFrameRestoresToolUnavailable(t *testing.T) {
 	setOnline(t, h, "mac1")
 	h.declareResources(t, "mac1", "echo")
 	a := h.createAgent(t, "mac1:echo")
-	if err := h.g.applyResourceReadiness("mac1", "", []proto.ResourceReadiness{{
+	if _, err := h.g.applyResourceReadiness("mac1", "", []proto.ResourceReadiness{{
 		Resource: "echo", Ready: false, Reason: "daemon down", Seq: 2,
 	}}); err != nil {
 		t.Fatal(err)
@@ -193,6 +193,51 @@ func TestReadyFrameRestoresToolUnavailable(t *testing.T) {
 		t.Fatalf("state=%q want available", state)
 	}
 	acquireBody(t, h, a, map[string]any{"device": "mac1", "resource": "echo"}, http.StatusOK)
+}
+
+func TestReadyFrameOnAvailableResourceDoesNotRecoverOrAcceptOlderFrame(t *testing.T) {
+	h := startGateway(t)
+	h.addDevice(t, "mac1")
+	setOnline(t, h, "mac1")
+	h.declareResources(t, "mac1", "echo")
+	agent := h.createAgent(t, "mac1:echo")
+	id, err := h.g.lookupToken(agent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry := &queueEntry{
+		leaseID: mustLeaseID(t), device: "mac1", tokenID: id.tokenID,
+		wants: []string{"echo"}, ttl: time.Minute, ch: make(chan queueResult, 1),
+	}
+	h.g.mu.Lock()
+	h.g.enqueueLocked(entry)
+	h.g.mu.Unlock()
+
+	recovered, err := h.g.applyResourceReadiness("mac1", "", []proto.ResourceReadiness{{
+		Resource: "echo", Ready: true, Seq: 4,
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if recovered {
+		t.Fatal("available resource reported recovered=true")
+	}
+	select {
+	case result := <-entry.ch:
+		t.Fatalf("unchanged Ready=true pumped queue: %+v", result)
+	default:
+	}
+	if recovered, err := h.g.applyResourceReadiness("mac1", "", []proto.ResourceReadiness{{
+		Resource: "echo", Ready: false, Reason: "late failure", Seq: 3,
+	}}); err != nil {
+		t.Fatal(err)
+	} else if recovered {
+		t.Fatal("stale frame reported recovered=true")
+	}
+	state, reason, _ := readResourceRow(t, h, "mac1", "echo")
+	if state != lease.StateAvailable || reason != "" {
+		t.Fatalf("older Ready=false changed state=%q reason=%q; want available", state, reason)
+	}
 }
 
 func TestStaleReadinessDoesNotOverrideReclaim(t *testing.T) {
@@ -262,7 +307,7 @@ func TestLegacyFailedResourcesStillQuarantine(t *testing.T) {
 func TestDeviceStatusWSAppliesResourceReadiness(t *testing.T) {
 	h := startGateway(t)
 	nodeTok := h.addDevice(t, "mac1")
-	if err := h.g.applyResourceReadiness("mac1", "", []proto.ResourceReadiness{{
+	if _, err := h.g.applyResourceReadiness("mac1", "", []proto.ResourceReadiness{{
 		Resource: "echo", Ready: false, Reason: "daemon down", Seq: 1,
 	}}); err != nil {
 		t.Fatal(err)
@@ -593,7 +638,7 @@ func TestResourceReadinessDiscardsOldBootFrameBeforeComparingSequence(t *testing
 	}
 	report := func(boot string, ready bool, seq int64) {
 		t.Helper()
-		if err := h.g.applyResourceReadiness("mac1", boot, []proto.ResourceReadiness{{Resource: "echo", Ready: ready, Seq: seq}}); err != nil {
+		if _, err := h.g.applyResourceReadiness("mac1", boot, []proto.ResourceReadiness{{Resource: "echo", Ready: ready, Seq: seq}}); err != nil {
 			t.Fatal(err)
 		}
 	}
