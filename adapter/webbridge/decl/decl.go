@@ -49,6 +49,10 @@ var Declaration = proto.AdapterDecl{
 			Description: "按 URL 查找标签页；url 必填。ARU 差异：" + webSessionNote},
 		{Name: "list_tabs", Capability: "ui", InputSchema: emptyInputSchema(),
 			Description: "列出本租约会话打开的标签页；录制中无需参数。ARU 差异：" + webSessionNote},
+		{Name: "activate_tab", Capability: "ui", InputSchema: webInputSchema(map[string]any{
+			"tabId": map[string]any{"type": "integer"},
+		}, nil),
+			Description: "将本租约打开的标签页切到前台，使 document.visibilityState 变为 visible；仅限本租约标签页，无法接管其他会话或用户既有标签页。ARU 差异：" + webSessionNote},
 		{Name: "screenshot", Capability: "ui", InputSchema: emptyInputSchema(), FileFields: proto.FileFieldDecl{Output: []string{"path"}},
 			Description: "截取页面截图。ARU 差异：" + webSessionNote + " 结果里的 path 是 ARU 文件 ID（节点写入租约目录后换成 ID），用 aru file get 取回；其余参数见上游 WebBridge 文档。"},
 		{Name: "save_as_pdf", Capability: "ui", InputSchema: emptyInputSchema(), FileFields: proto.FileFieldDecl{Output: []string{"path"}},
