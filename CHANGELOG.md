@@ -9,6 +9,22 @@ The project is in `0.x` early development; APIs and protocol versions may evolve
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-20
+
+### Upgrade notes
+
+- Upgrade gateways, nodes, and clients together. The protocol version is still 5, but the `browser:webbridge:*` adapter declaration added `activate_tab`; a node on an older release stays online while its WebBridge resources are rejected until it is upgraded.
+
+### Added
+
+- WebBridge declares the upstream `activate_tab` action so leases can bring their own tabs to the foreground (`document.visibilityState === "visible"`) without taking over other sessions' or users' tabs ([#488](https://github.com/zlxlabs/agent-remote-use/issues/488), [#616](https://github.com/zlxlabs/agent-remote-use/pull/616)).
+
+### Fixed
+
+- WebBridge: verify upstream session continuity via `list_tabs` (`workId`) before `close_session` so manually closed lease tabs no longer cause false `upstream_session_reset` quarantines while still catching silent extension reloads and missing reconciliation fields ([#540](https://github.com/zlxlabs/agent-remote-use/issues/540), [#616](https://github.com/zlxlabs/agent-remote-use/pull/616)).
+- Packaging: pass `[System.Management.Automation.Language.NullString]::Value` instead of `$null` to `[System.IO.File]::Replace` in `packaging/install.ps1` so reinstalling or upgrading on Windows PowerShell 5.1 succeeds ([#611](https://github.com/zlxlabs/agent-remote-use/issues/611), [#617](https://github.com/zlxlabs/agent-remote-use/pull/617)).
+- Gateway: pump waiting lease queues when a resource recovers from `tool_unavailable` to `available` while preserving sequence advancement on unchanged readiness frames ([#602](https://github.com/zlxlabs/agent-remote-use/issues/602), [#618](https://github.com/zlxlabs/agent-remote-use/pull/618)).
+
 ## [0.3.0] - 2026-12-17
 
 ### Upgrade notes
