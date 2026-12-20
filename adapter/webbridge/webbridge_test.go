@@ -22,6 +22,70 @@ import (
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
 
+func TestInvokeActivateTabPassesArgsAndTracksWorkID(t *testing.T) {
+	requests := make(chan []byte, 2)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/status" {
+			writeDaemonStatus(w, r)
+			return
+		}
+		if r.URL.Path != "/command" {
+			http.NotFound(w, r)
+			return
+		}
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, _, _, err := decodeDaemonCommand(body); err != nil {
+			http.Error(w, "invalid WebBridge command", http.StatusBadRequest)
+			return
+		}
+		requests <- append([]byte(nil), body...)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"ok":true,"data":{"success":true,"tabId":123,"windowId":1,"active":true,"workId":"work-activate"}}`)
+	}))
+	defer server.Close()
+	adapter := startParkedAdapter(t, server, 1, server.Client())
+	params, err := BindSession([]byte(`{}`), "lease-activate", "work")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, wantTabID := range []int{0, 123} {
+		callParams := params
+		if wantTabID != 0 {
+			callParams = []byte(`{"session":"lease-activate:work","tabId":123}`)
+		}
+		if _, err := adapter.Invoke("activate_tab", callParams); err != nil {
+			t.Fatalf("activate_tab tabId=%d: %v", wantTabID, err)
+		}
+		body := <-requests
+		var payload struct {
+			Action  string                     `json:"action"`
+			Args    map[string]json.RawMessage `json:"args"`
+			Session string                     `json:"session"`
+		}
+		if err := json.Unmarshal(body, &payload); err != nil {
+			t.Fatalf("actual activate_tab payload %s: %v", body, err)
+		}
+		if payload.Action != "activate_tab" || payload.Session != "lease-activate:work" {
+			t.Fatalf("activate_tab payload action=%q session=%q body=%s", payload.Action, payload.Session, body)
+		}
+		if wantTabID == 0 {
+			if len(payload.Args) != 0 {
+				t.Fatalf("activate_tab({}) payload=%s want args {}", body)
+			}
+		} else if string(payload.Args["tabId"]) != "123" {
+			t.Fatalf("activate_tab tabId args=%s want 123", body)
+		}
+	}
+	track := trackOf(t, adapter, "lease-activate:work")
+	if track == nil || track.firstWorkID != "work-activate" || track.workIdChanged {
+		t.Fatalf("activate_tab workId tracking=%+v", track)
+	}
+}
+
 func TestBindSessionUsesLeaseAndProfile(t *testing.T) {
 	got, err := BindSession([]byte(`{"url":"https://example.org"}`), "lease-1", "work")
 	if err != nil {

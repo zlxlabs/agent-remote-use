@@ -354,10 +354,10 @@ func TestCleanupSessionDetectsUpstreamWorkIDReset(t *testing.T) {
 	requireTrackKept(t, adapter, "lease-w:work")
 }
 
-// card ②：navigate 打开 tab 后扩展静默重载（无后续业务调用直接归还），
-// close_session 返回空 closedTabIds/missingTabIds——createdTabs 未对账，
-// 回收必须报 upstream_session_reset。改坏对账分支会红。
-func TestCleanupSessionDetectsSilentlyResetTabs(t *testing.T) {
+// card ②：navigate 打开 tab 后手动关闭标签页，真实上游 v2.0.39 返回空的
+// closedTabIds/missingTabIds 对账数组；只要 close_session 成功且无失败/残留，
+// 回收必须通过并清除会话追踪记录。
+func TestCleanupSessionPassesAfterManualTabClose(t *testing.T) {
 	adapter := startScriptedDaemon(t, statusV39Shape, func(action string, _ []byte) string {
 		if action == "close_session" {
 			return `{"ok":true,"data":{"success":true,"closed":0,"closedTabIds":[],"releasedTabIds":[],"handoffTabIds":[],"missingTabIds":[],"failedTabs":[],"remainingTabIds":[]}}`
@@ -375,14 +375,12 @@ func TestCleanupSessionDetectsSilentlyResetTabs(t *testing.T) {
 	if _, err := slot.Invoke("navigate", params); err != nil {
 		t.Fatal(err)
 	}
-	if track := trackOf(t, adapter, "lease-s:work"); track == nil || !track.createdTabs[101] {
-		t.Fatalf("navigate tabId must be tracked, track=%+v", track)
+	if err := slot.CleanupSession("lease-s", slot.Resource()); err != nil {
+		t.Fatalf("cleanup after manual tab close error=%v want nil", err)
 	}
-	err = slot.CleanupSession("lease-s", slot.Resource())
-	if err == nil || !strings.Contains(err.Error(), "upstream_session_reset") {
-		t.Fatalf("cleanup after silent extension reload error=%v want upstream_session_reset", err)
+	if trackOf(t, adapter, "lease-s:work") != nil {
+		t.Fatal("successful manual-tab-close proof must drop tracking record")
 	}
-	requireTrackKept(t, adapter, "lease-s:work")
 }
 
 // card ③：close_session 把标签页放入 releasedTabIds（不传 mode explicit 时
@@ -454,8 +452,7 @@ func TestCloseSessionSendsExplicitModeOnlyWithTabLifecycle(t *testing.T) {
 	}
 }
 
-// card ⑤：正常关闭——createdTabs 全部落入 closedTabIds 或 missingTabIds，
-// 回收干净（nil），追踪记录与会话登记删除。
+// card ⑤：正常关闭响应通过基础清理证明时，回收干净（nil），追踪记录与会话登记删除。
 func TestCleanupSessionPassesWhenLeaseTabsAccounted(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
@@ -561,11 +558,9 @@ func TestClearSessionLiftsUpstreamSessionReset(t *testing.T) {
 	})
 }
 
-// 主审 Finding 1 回归：已追踪到本租约打开的标签页而 close_session 响应缺失
-// 对账字段（字段丢失或 null）时，回收不得静默放行——必须报
-// upstream_tabs_unclosed 并保留追踪记录。改坏 settleCloseSession 的无条件
-// 对账分支（恢复仅在有对账字段时才对账）会红。
-func TestCleanupSessionFailsWhenReconciliationFieldsMissing(t *testing.T) {
+// 主审 Finding 1 回归：租约内标签页被手动关闭后，真实上游响应可以只提供
+// success 字段；只要没有失败/残留信号，回收不得因缺少标签页对账字段而隔离。
+func TestCleanupSessionPassesWhenReconciliationFieldsMissing(t *testing.T) {
 	adapter := startScriptedDaemon(t, statusV39Shape, func(action string, _ []byte) string {
 		if action == "close_session" {
 			return `{"ok":true,"data":{"success":true}}`
@@ -581,12 +576,11 @@ func TestCleanupSessionFailsWhenReconciliationFieldsMissing(t *testing.T) {
 		t.Fatal(err)
 	}
 	err = slot.CleanupSession("lease-n", slot.Resource())
-	if err == nil || !proto.Is(err, proto.TOOL_UNAVAILABLE) || !strings.Contains(err.Error(), "upstream_tabs_unclosed") {
-		t.Fatalf("cleanup without reconciliation fields error=%v want TOOL_UNAVAILABLE with upstream_tabs_unclosed", err)
+	if err != nil {
+		t.Fatalf("cleanup after manually closed tab error=%v want nil", err)
 	}
-	track := trackOf(t, adapter, "lease-n:work")
-	if track == nil || !track.createdTabs[101] {
-		t.Fatalf("failed proof must keep tracking, track=%+v", track)
+	if trackOf(t, adapter, "lease-n:work") != nil {
+		t.Fatal("successful cleanup must drop tracking record")
 	}
 }
 

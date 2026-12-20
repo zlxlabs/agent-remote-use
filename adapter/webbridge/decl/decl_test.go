@@ -73,6 +73,7 @@ func TestDeclarationInputSchemasMatchRecording(t *testing.T) {
 		"snapshot":      {properties: map[string]property{}},
 		"read_page":     {properties: map[string]property{}},
 		"list_tabs":     {properties: map[string]property{}},
+		"activate_tab":  {properties: map[string]property{"tabId": {typeName: "integer"}}},
 		"screenshot":    {properties: map[string]property{}},
 		"save_as_pdf":   {properties: map[string]property{}},
 		"close_session": {properties: map[string]property{}},
@@ -150,6 +151,14 @@ func TestDeclarationInputSchemasMatchRecording(t *testing.T) {
 			"find": true, "find_tab": true, "evaluate": true, "wait": true,
 		}[name]; checkedDescription && strings.Contains(action.Description, "参数见上游 WebBridge 文档") {
 			t.Errorf("%s description still defers schema fields to upstream documentation: %q", name, action.Description)
+		}
+		if name == "activate_tab" {
+			if action.Capability != "ui" {
+				t.Errorf("%s capability=%q want ui", name, action.Capability)
+			}
+			if !strings.Contains(action.Description, "visibilityState") || !strings.Contains(action.Description, "本租约") || !strings.Contains(action.Description, webSessionNote) {
+				t.Errorf("%s description=%q missing activation scope or web session note", name, action.Description)
+			}
 		}
 	}
 

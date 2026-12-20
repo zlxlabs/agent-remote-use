@@ -3,9 +3,6 @@ package webbridge
 import (
 	"context"
 	"encoding/json"
-	"sort"
-	"strconv"
-	"strings"
 
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
@@ -15,20 +12,16 @@ import (
 // 关闭，回收后标签页残留（kimi-webbridge v2.0.39 + 扩展 2.0.37 实测，#481）。
 const closeSessionModeField = "mode"
 
-// sessionTrack 按 session（leaseID:slotName）记录上游会话连续性与本租约
-// 打开的标签页：firstWorkID 写一次、workIdChanged 单调 false→true、
-// createdTabs 只增（不变式轴表）。记录只在回收清理证明通过或管理员
-// ClearSession 成功后删除；LeaseReleased 不清除——扩展重载清空
-// chrome.storage.session 后租约内归还，必须在回收时暴露为隔离。
+// sessionTrack 按 session（leaseID:slotName）记录上游会话连续性。记录只在
+// 回收清理证明通过或管理员 ClearSession 成功后删除；LeaseReleased 不清除——
+// 扩展重载清空 chrome.storage.session 后租约内归还，必须在回收时暴露为隔离。
 type sessionTrack struct {
 	firstWorkID   string
 	workIdChanged bool
-	createdTabs   map[int]bool
 }
 
 // closeSessionProof 是 close_session 响应 data 的形状（kimi-webbridge
-// v2.0.39 实测）；ClosedTabIds/MissingTabIds 用指针区分「字段缺失（旧版
-// 守护进程不支持标签页对账）」与「字段存在但为空数组（支持且无对账项）」。
+// v2.0.39 实测）。
 type closeSessionProof struct {
 	Success         *bool             `json:"success"`
 	Stale           bool              `json:"stale"`
@@ -38,41 +31,6 @@ type closeSessionProof struct {
 	HandoffTabIds   []int             `json:"handoffTabIds"`
 	FailedTabs      []json.RawMessage `json:"failedTabs"`
 	RemainingTabIds []int             `json:"remainingTabIds"`
-}
-
-// accountTabs 汇总被 close_session 确认已关闭或确认已不存在的标签页。
-func (p closeSessionProof) accountTabs() map[int]bool {
-	accounted := make(map[int]bool)
-	if p.ClosedTabIds != nil {
-		for _, id := range *p.ClosedTabIds {
-			accounted[id] = true
-		}
-	}
-	if p.MissingTabIds != nil {
-		for _, id := range *p.MissingTabIds {
-			accounted[id] = true
-		}
-	}
-	return accounted
-}
-
-// formatTabIDs 把未对账标签页格式化为错误串里的稳定片段（残留可见性）。
-func formatTabIDs(ids []int) string {
-	parts := make([]string, len(ids))
-	for i, id := range ids {
-		parts[i] = strconv.Itoa(id)
-	}
-	return "[" + strings.Join(parts, ",") + "]"
-}
-
-// sortedTabIDs 把标签页集合排序列出（错误串确定性）。
-func sortedTabIDs(set map[int]bool) []int {
-	ids := make([]int, 0, len(set))
-	for id := range set {
-		ids = append(ids, id)
-	}
-	sort.Ints(ids)
-	return ids
 }
 
 // CleanupSession 实现节点回收序列的会话清理：委托给 CleanupSessionContext
@@ -125,19 +83,18 @@ func (a *Adapter) cleanupOwnedSession(ctx context.Context, leaseID, slotName str
 	return err
 }
 
-// trackSessionCall 在非 close_session 调用成功后记录 data.workId 连续性与
-// navigate 打开的 data.tabId；字段缺失按旧版守护进程处理，不产生追踪记录。
+// trackSessionCall 在非 close_session 调用成功后记录 data.workId 连续性；
+// 字段缺失按旧版守护进程处理，不产生追踪记录。
 func (a *Adapter) trackSessionCall(session, tool string, result []byte) {
 	var response struct {
 		Data struct {
 			WorkID string `json:"workId"`
-			TabID  int    `json:"tabId"`
 		} `json:"data"`
 	}
 	if err := json.Unmarshal(result, &response); err != nil {
 		return
 	}
-	if response.Data.WorkID == "" && !(tool == "navigate" && response.Data.TabID > 0) {
+	if response.Data.WorkID == "" {
 		return
 	}
 	a.mu.Lock()
@@ -149,7 +106,7 @@ func (a *Adapter) trackSessionCall(session, tool string, result []byte) {
 	}
 	track := a.tracks[session]
 	if track == nil {
-		track = &sessionTrack{createdTabs: map[int]bool{}}
+		track = &sessionTrack{}
 		a.tracks[session] = track
 	}
 	if response.Data.WorkID != "" {
@@ -158,9 +115,6 @@ func (a *Adapter) trackSessionCall(session, tool string, result []byte) {
 		} else if track.firstWorkID != response.Data.WorkID {
 			track.workIdChanged = true
 		}
-	}
-	if tool == "navigate" && response.Data.TabID > 0 {
-		track.createdTabs[response.Data.TabID] = true
 	}
 }
 
@@ -202,20 +156,12 @@ func parseCloseSessionProof(result []byte) (*closeSessionProof, error) {
 
 // settleCloseSession 在 close_session 响应顶层 ok 之后评估回收清理证明
 // （#481）：基础证明由 parseCloseSessionProof 承担；在此之上仅叠加回收期
-// 独有证明，以下任一命中返回 TOOL_UNAVAILABLE 且不删除追踪记录（节点隔离
-// 资源，管理员核实后解除）——
-//  1. workIdChanged：租约内上游扩展会话被重置（扩展重载清空 session 存储），
-//     即使本次响应本身正常也不放行；
-//  2. 已追踪到本租约打开的标签页时（createdTabs 非空）无条件对账：响应
-//     缺失对账字段（closedTabIds/missingTabIds 丢失或 null）或存在未落入
-//     closedTabIds ∪ missingTabIds 的 tabId，均不放行（覆盖「字段丢失
-//     静默放行」「扩展重载后未再发业务调用直接归还」与「同 profile 多槽位
-//     静默失忆」）。
-//
-// 全部通过才在同一 a.mu 临界区内删除该 session 的追踪记录与会话登记。
-// agent 手动 Invoke("close_session") 走同一条路径，证明未过同样不得抹记录。
+// 独有的 workIdChanged 证明。命中时返回 TOOL_UNAVAILABLE 且不删除追踪记录
+// （节点隔离资源，管理员核实后解除）。全部通过才在同一 a.mu 临界区内删除
+// 该 session 的追踪记录与会话登记。agent 手动 Invoke("close_session") 走同一
+// 条路径，证明未过同样不得抹记录。
 func (a *Adapter) settleCloseSession(session string, result []byte) error {
-	proof, err := parseCloseSessionProof(result)
+	_, err := parseCloseSessionProof(result)
 	if err != nil {
 		return err
 	}
@@ -225,26 +171,6 @@ func (a *Adapter) settleCloseSession(session string, result []byte) error {
 	if track != nil && track.workIdChanged {
 		return proto.NewError(proto.TOOL_UNAVAILABLE,
 			"upstream_session_reset: the upstream extension session was reset during the lease (extension reload wipes its session storage); inspect for leftover tabs and use admin clear")
-	}
-	if track != nil && len(track.createdTabs) > 0 {
-		if proof.ClosedTabIds == nil && proof.MissingTabIds == nil {
-			// 已追踪到本租约打开的标签页，但响应缺失对账字段（字段丢失或
-			// null）：无法证明已关闭，不放行。
-			return proto.NewError(proto.TOOL_UNAVAILABLE,
-				"upstream_tabs_unclosed: close_session response lacks tab reconciliation while this lease opened tabs "+formatTabIDs(sortedTabIDs(track.createdTabs))+"; inspect and close leftover tabs, then use admin clear")
-		}
-		accounted := proof.accountTabs()
-		var unaccounted []int
-		for id := range track.createdTabs {
-			if !accounted[id] {
-				unaccounted = append(unaccounted, id)
-			}
-		}
-		if len(unaccounted) > 0 {
-			sort.Ints(unaccounted)
-			return proto.NewError(proto.TOOL_UNAVAILABLE,
-				"upstream_session_reset: upstream no longer tracks lease-opened tabs "+formatTabIDs(unaccounted)+" (extension reload wipes its session storage); inspect and close leftover tabs, then use admin clear")
-		}
 	}
 	delete(a.tracks, session)
 	delete(a.sessions, session)
@@ -257,7 +183,7 @@ func (a *Adapter) settleCloseSession(session string, result []byte) error {
 // proof (#481), is not cleared by health alone: close_session is re-issued to the
 // daemon and only a clean result of THIS call removes the session records
 // (重新探活成功不算回收完成). The reclaim-time proof (workId continuity and
-// created-tab reconciliation) is waived here on purpose: the administrator has
+// reconciliation checks) is waived here on purpose: the administrator has
 // inspected the browser manually, so requiring the amnesic extension to prove
 // again would deadlock the resource in quarantine forever.
 func (a *Adapter) ClearSession(leaseID, resource string) error {
@@ -289,9 +215,8 @@ func (a *Adapter) clearOwnedSession(leaseID, slotName string) error {
 		args[closeSessionModeField] = json.RawMessage(`"explicit"`)
 	}
 	// lost 会话不能走 Invoke（它对 lost 会话直接拒绝）；重置/未验证会话不走
-	// 回收期独有证明（workIdChanged/createdTabs 对账由管理员人工核实替代），
-	// 但基础证明（data 完整、success 确认、无未关闭标签页信号）由共享
-	// parseCloseSessionProof 承担，只按本次 close_session 自身结果放行。
+	// 回收期独有证明（workIdChanged 由管理员人工核实替代），
+	// 基础证明由 parseCloseSessionProof 承担，只按本次 close_session 自身结果放行。
 	result, err := a.postCommand(context.Background(), "close_session", args, session)
 	if err != nil {
 		return err
