@@ -4,14 +4,26 @@ import os
 from pathlib import Path
 import re
 import shlex
+import shutil
 import subprocess
 import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 DIRS = ('adapter', 'client', 'cmd', 'gateway', 'internal', 'lease', 'node', 'proto')
-SCANNER = ['uvx', '--python', '3.12', '--from', 'detect-secrets==1.5.0',
-           'detect-secrets', '-c', '1', 'scan', '--no-verify']
+SCANNER_ARGS = ['--python', '3.12', '--from', 'detect-secrets==1.5.0',
+                'detect-secrets', '-c', '1', 'scan', '--no-verify']
+
+
+def scanner(cwd):
+    if shutil.which('uvx'):
+        return ['uvx', *SCANNER_ARGS]
+    if shutil.which('uv'):
+        return ['uv', 'tool', 'run', *SCANNER_ARGS]
+    if shutil.which('docker'):
+        return ['docker', 'run', '--rm', '-v', f'{Path(cwd).resolve()}:/work', '-w', '/work',
+                'ghcr.io/astral-sh/uv:python3.12-bookworm-slim', 'uvx', *SCANNER_ARGS]
+    raise RuntimeError('test requires uvx, uv, or docker')
 
 
 def docker_match(pattern, path):
@@ -123,13 +135,31 @@ class SecretScan(unittest.TestCase):
             (p / 'untracked').unlink()
             (p / 'ignored').write_text(key1 + '\n')
             scan(True)
+
+            # A workspace-only baseline must not suppress a secret in a clean index.
+            (p / 'tracked').write_text(key1 + '\n')
+            git('add', 'tracked')
+            git('commit', '-qm', 'committed secret')
+            baseline = run(*scanner(p), '--', 'tracked').stdout
+            (p / '.secrets.baseline').write_bytes(baseline)
+            scan(False)
+            (p / '.secrets.baseline').write_text(json.dumps({'results': {}}))
+            (p / 'tracked').write_text('clean\n')
+            git('add', 'tracked', '.secrets.baseline')
+            git('commit', '-qm', 'reset clean index')
+
+            # An absent index baseline is an empty baseline, not an error.
+            git('rm', '--cached', '-q', '.secrets.baseline')
+            scan(True)
+            git('add', '.secrets.baseline')
+
             (p / 'tracked').write_text(key1 + '\n')
             git('add', 'tracked')
             (p / 'tracked').write_text('clean\n')
             scan(False)
             # Stage a baseline generated from the actual index content.
             (p / 'tracked').write_text(key1 + '\n')
-            baseline = run(*SCANNER, 'tracked').stdout
+            baseline = run(*scanner(p), '--', 'tracked').stdout
             (p / '.secrets.baseline').write_bytes(baseline)
             git('add', '.secrets.baseline')
             (p / '.secrets.baseline').write_text(json.dumps({'results': {}}))
@@ -145,6 +175,69 @@ class SecretScan(unittest.TestCase):
             git('add', 'src/dist/file')
             (nested / 'file').write_text('clean\n')
             scan(False)
+
+    def test_scanner_fallbacks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp)
+            repo = p / 'repo'
+            bin_dir = p / 'bin'
+            repo.mkdir()
+            bin_dir.mkdir()
+            for name in ('bash', 'git', 'python3'):
+                (bin_dir / name).symlink_to(shutil.which(name))
+            subprocess.run(['git', 'init', '-q'], cwd=repo, check=True)
+            (repo / '.secrets.baseline').write_text(json.dumps({'results': {}}))
+            (repo / 'tracked').write_text('clean\n')
+            subprocess.run(['git', 'add', '.'], cwd=repo, check=True)
+
+            log = p / 'calls'
+            provider = p / 'provider'
+            provider.write_text('''#!/usr/bin/env python3
+import json
+import os
+from pathlib import Path
+import sys
+with open(os.environ['CALL_LOG'], 'a') as stream:
+    stream.write(Path(sys.argv[0]).name + ' ' + ' '.join(sys.argv[1:]) + '\\n')
+print(json.dumps({'results': {}}))
+''')
+            provider.chmod(0o755)
+            env = dict(os.environ, PATH=str(bin_dir), CALL_LOG=str(log))
+            bash = shutil.which('bash')
+
+            def invoke():
+                return subprocess.run([bash, str(ROOT / 'scripts/secret_scan.sh')], cwd=repo, env=env,
+                                      stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+
+            def provide(name):
+                log.write_text('')
+                (bin_dir / name).symlink_to(provider)
+
+            expected = '--python 3.12 --from detect-secrets==1.5.0 detect-secrets -c 1 scan --no-verify -- tracked'
+            provide('uvx')
+            result = invoke()
+            self.assertEqual(result.returncode, 0, result.stderr.decode())
+            self.assertEqual(log.read_text().splitlines(), [f'uvx {expected}'] * 2)
+
+            (bin_dir / 'uvx').unlink()
+            provide('uv')
+            result = invoke()
+            self.assertEqual(result.returncode, 0, result.stderr.decode())
+            self.assertEqual(log.read_text().splitlines(), [f'uv tool run {expected}'] * 2)
+
+            (bin_dir / 'uv').unlink()
+            provide('docker')
+            result = invoke()
+            self.assertEqual(result.returncode, 0, result.stderr.decode())
+            calls = log.read_text().splitlines()
+            self.assertEqual(len(calls), 2)
+            self.assertEqual(calls[0], f'docker run --rm -v {repo}:/work -w /work ghcr.io/astral-sh/uv:python3.12-bookworm-slim uvx {expected}')
+            self.assertTrue(calls[1].endswith(f'ghcr.io/astral-sh/uv:python3.12-bookworm-slim uvx {expected}'))
+
+            (bin_dir / 'docker').unlink()
+            result = invoke()
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('secret scanner unavailable: install uvx, uv, or docker', result.stderr.decode())
 
 
 if __name__ == '__main__':
