@@ -31,7 +31,7 @@ workspace = sorted(set(paths(git('ls-files', '-c', '-z')) + paths(git('ls-files'
 workspace = [p for p in workspace if p != '.secrets.baseline' and Path(p).is_file()]
 baseline = findings(json.loads(Path('.secrets.baseline').read_text()))
 new = scan(workspace, '.') - baseline
-staged = paths(git('diff', '--cached', '--name-only', '--diff-filter=ACMRT', '-z'))
+staged = paths(git('diff', '--cached', '--name-only', '-z'))
 if staged:
     staged_baseline = findings(json.loads(git('show', ':.secrets.baseline')))
     with tempfile.TemporaryDirectory() as temp:
