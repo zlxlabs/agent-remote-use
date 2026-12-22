@@ -9,8 +9,7 @@ import subprocess
 import sys
 import tempfile
 
-exclude = r'^(\.git|dist|deploy/data|_gate-[a-z0-9.-]+-src)/|^\.secrets\.baseline$'
-scanner = ['uvx', '--python', '3.12', '--from', 'detect-secrets==1.5.0', 'detect-secrets', '-c', '1', 'scan', '--no-verify', '--exclude-files', exclude]
+scanner = ['uvx', '--python', '3.12', '--from', 'detect-secrets==1.5.0', 'detect-secrets', '-c', '1', 'scan', '--no-verify']
 
 def git(*args):
     return subprocess.check_output(['git', *args])
@@ -29,20 +28,17 @@ def scan(files, cwd):
     return findings(json.loads(result))
 
 workspace = sorted(set(paths(git('ls-files', '-c', '-z')) + paths(git('ls-files', '-o', '--exclude-standard', '-z'))))
-workspace = [p for p in workspace if Path(p).is_file()]
+workspace = [p for p in workspace if p != '.secrets.baseline' and Path(p).is_file()]
 baseline = findings(json.loads(Path('.secrets.baseline').read_text()))
 new = scan(workspace, '.') - baseline
 staged = paths(git('diff', '--cached', '--name-only', '--diff-filter=ACMRT', '-z'))
 if staged:
     staged_baseline = findings(json.loads(git('show', ':.secrets.baseline')))
     with tempfile.TemporaryDirectory() as temp:
-        for path in staged:
-            if path == '.secrets.baseline':
-                continue
-            target = Path(temp, path)
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(git('show', ':' + path))
-        new |= scan([p for p in staged if p != '.secrets.baseline'], temp) - staged_baseline
+        subprocess.check_call(['git', 'checkout-index', '-a', '-f', '--prefix=' + temp + '/'])
+        indexed = [p for p in paths(git('ls-files', '-c', '-z'))
+                   if p != '.secrets.baseline' and Path(temp, p).is_file()]
+        new |= scan(indexed, temp) - staged_baseline
 if new:
     for path, kind, _ in sorted(new):
         print(f'Unbaselined secret: {path}: {kind}', file=sys.stderr)
