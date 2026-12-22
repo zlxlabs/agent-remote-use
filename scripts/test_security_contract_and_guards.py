@@ -106,75 +106,192 @@ class Contract(unittest.TestCase):
                 self.assertTrue(included, path)
 
 
+def git(p, *args, check=True, input=None):
+    return subprocess.run(['git', *args], cwd=p, input=input, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=check)
+
+
+def exemptions(p, *files):
+    # The real scanner's baseline for these files, exactly as detect-secrets writes it.
+    return subprocess.check_output([*scanner(p), '--', *files], cwd=p)
+
+
 class SecretScan(unittest.TestCase):
+    def repository(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        p = Path(tmp.name)
+        git(p, 'init', '-q')
+        git(p, 'config', 'user.email', 'test@example.invalid')
+        git(p, 'config', 'user.name', 'Test')
+        (p / '.secrets.baseline').write_text(json.dumps({'results': {}}))
+        (p / '.gitignore').write_text('ignored\n')
+        (p / 'tracked').write_text('clean\n')
+        git(p, 'add', '.')
+        git(p, 'commit', '-qm', 'initial')
+        return p
+
+    def scan(self, p, ok, env=None):
+        result = subprocess.run(['bash', str(ROOT / 'scripts/secret_scan.sh')], cwd=p, env=env,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.assertEqual(result.returncode == 0, ok, result.stderr.decode())
+        return result
+
     def test_real_repository(self):
+        p = self.repository()
+        key1 = 'AK' + 'IA' + 'IOSFODNN7EXAMPLE'
+        other = 'AK' + 'IA' + 'I44QH8DHBEXAMPLE'
+        (p / 'tracked').write_text(key1 + '\n')
+        self.scan(p, False)
+        (p / 'tracked').write_text('clean\n')
+        (p / 'untracked').write_text(key1 + '\n')
+        self.scan(p, False)
+        (p / 'untracked').unlink()
+        (p / 'ignored').write_text(key1 + '\n')
+        self.scan(p, True)
+
+        # An exemption is approved by committing the baseline change on its own, before the content it names exists.
+        (p / 'tracked').write_text(key1 + '\n')
+        baseline = exemptions(p, 'tracked')
+        (p / 'tracked').write_text('clean\n')
+        (p / '.secrets.baseline').write_bytes(baseline)
+        git(p, 'add', '.secrets.baseline')
+        git(p, 'commit', '-qm', 'approve exemption')
+        (p / 'tracked').write_text(key1 + '\n')
+        self.scan(p, True)
+        git(p, 'add', 'tracked')
+        (p / 'tracked').write_text('clean\n')
+        self.scan(p, True)
+
+        # The index is judged by its own baseline: an emptied staged baseline cannot borrow the workspace exemption.
+        (p / '.secrets.baseline').write_text(json.dumps({'results': {}}))
+        git(p, 'add', '.secrets.baseline')
+        (p / '.secrets.baseline').write_bytes(baseline)
+        self.assertIn('Unbaselined secret: tracked', self.scan(p, False).stderr.decode())
+
+        # An absent index baseline is an empty baseline, not an error.
+        (p / 'tracked').write_text('clean\n')
+        git(p, 'add', 'tracked', '.secrets.baseline')
+        git(p, 'rm', '--cached', '-q', '.secrets.baseline')
+        self.scan(p, True)
+        git(p, 'add', '.secrets.baseline')
+
+        (p / 'tracked').write_text(other + '\n')
+        second = exemptions(p, 'tracked')
+        git(p, 'add', 'tracked')
+        (p / 'tracked').write_text('clean\n')
+        self.scan(p, False)
+        # A baseline staged together with the secret it exempts is not an approval (see test_baseline_update_needs_approval).
+        (p / '.secrets.baseline').write_bytes(second)
+        git(p, 'add', '.secrets.baseline')
+        (p / '.secrets.baseline').write_bytes(baseline)
+        self.assertIn('Unapproved baseline exemption (index): tracked', self.scan(p, False).stderr.decode())
+        # An exemption for one secret never covers a second one in the same file.
+        git(p, 'reset', '-q')
+        (p / 'tracked').write_text(key1 + '\n' + other + '\n')
+        self.assertIn('Unbaselined secret: tracked', self.scan(p, False).stderr.decode())
+        # A nested dist directory is not a root-level exclusion: it is still scanned.
+        (p / 'tracked').write_text('clean\n')
+        nested = p / 'src' / 'dist'
+        nested.mkdir(parents=True)
+        (nested / 'file').write_text(key1 + '\n')
+        self.scan(p, False)
+        git(p, 'add', 'src/dist/file')
+        (nested / 'file').write_text('clean\n')
+        self.scan(p, False)
+
+    def test_unmerged_index_fails(self):
+        # Conflict stages 1/2/3 share one path, so exporting them would silently keep only the last one.
+        p = self.repository()
+        key1 = 'AK' + 'IA' + 'IOSFODNN7EXAMPLE'
+        (p / 'conflict').write_text('base\n')
+        git(p, 'add', 'conflict')
+        git(p, 'commit', '-qm', 'base')
+        git(p, 'checkout', '-q', '-b', 'ours')
+        (p / 'conflict').write_text(key1 + '\n')
+        git(p, 'add', 'conflict')
+        git(p, 'commit', '-qm', 'ours')
+        git(p, 'checkout', '-q', '-b', 'theirs', 'ours~1')
+        (p / 'conflict').write_text('theirs\n')
+        git(p, 'add', 'conflict')
+        git(p, 'commit', '-qm', 'theirs')
+        git(p, 'checkout', '-q', 'ours')
+        git(p, 'merge', 'theirs', check=False)
+        entries = [line.split('\t') for line in git(p, 'ls-files', '-s').stdout.decode().splitlines()]
+        self.assertEqual(sorted(int(meta.split()[2]) for meta, path in entries if path == 'conflict'), [1, 2, 3])
+        # Only the index holds the stages; the workspace copy is clean, so nothing but the index could reveal stage 2.
+        (p / 'conflict').write_text('clean\n')
+        self.assertIn('unmerged index entry: conflict (stage ', self.scan(p, False).stderr.decode())
+        # Resolving the conflict restores a passing scan.
+        git(p, 'add', 'conflict')
+        self.scan(p, True)
+
+        for stage in (1, 2, 3):
+            with self.subTest(stage=stage):
+                q = self.repository()
+                (q / 'conflict').write_text('clean\n')
+                git(q, 'add', 'conflict')
+                oid = git(q, 'rev-parse', ':conflict').stdout.decode().strip()
+                git(q, 'update-index', '--force-remove', 'conflict')
+                git(q, 'update-index', '--index-info', input=f'100644 {oid} {stage}\tconflict\n'.encode())
+                self.assertIn(f'unmerged index entry: conflict (stage {stage})', self.scan(q, False).stderr.decode())
+
+    def test_submodule_entry_fails(self):
+        # A gitlink names a commit, not a blob: it cannot be exported for scanning and must not be skipped silently.
+        p = self.repository()
+        head = git(p, 'rev-parse', 'HEAD').stdout.decode().strip()
+        git(p, 'update-index', '--add', '--cacheinfo', f'160000,{head},vendor/sub')
+        self.assertIn('unsupported index entry: vendor/sub (mode 160000)', self.scan(p, False).stderr.decode())
+
+    def test_baseline_update_needs_approval(self):
+        p = self.repository()
+        key1 = 'AK' + 'IA' + 'IOSFODNN7EXAMPLE'
+        approved = dict(os.environ, ALLOW_BASELINE_UPDATE='1')
+        (p / 'tracked').write_text(key1 + '\n')
+        exemption = exemptions(p, 'tracked')
+        # Staging the baseline together with the secret it exempts is not an approval ...
+        git(p, 'add', 'tracked')
+        (p / '.secrets.baseline').write_bytes(exemption)
+        git(p, 'add', '.secrets.baseline')
+        (p / 'tracked').write_text('clean\n')
+        message = self.scan(p, False).stderr.decode()
+        self.assertIn('Unapproved baseline exemption (index): tracked: AWS Access Key', message)
+        self.assertIn('Unapproved baseline exemption (workspace): tracked: AWS Access Key', message)
+        self.assertIn('ALLOW_BASELINE_UPDATE=1', message)
+        # ... and neither is changing the workspace baseline alone.
+        git(p, 'reset', '-q')
+        (p / 'tracked').write_text(key1 + '\n')
+        self.assertIn('Unapproved baseline exemption (workspace): tracked: AWS Access Key', self.scan(p, False).stderr.decode())
+        # An explicitly approved change is scanned with the new exemptions.
+        self.scan(p, True, approved)
+        # Committing the baseline change on its own is the approved state; an unchanged baseline needs no approval.
+        (p / 'tracked').write_text('clean\n')
+        git(p, 'add', '.secrets.baseline')
+        git(p, 'commit', '-qm', 'approve exemption')
+        (p / 'tracked').write_text(key1 + '\n')
+        self.scan(p, True)
+        # Dropping exemptions only tightens the scan and is never an update.
+        (p / '.secrets.baseline').write_text(json.dumps({'results': {}}))
+        self.assertIn('Unbaselined secret: tracked', self.scan(p, False).stderr.decode())
+        (p / 'tracked').write_text('clean\n')
+        self.scan(p, True)
+        # A HEAD without a baseline is a first introduction: nothing is approved yet, so nothing is compared.
+        git(p, 'rm', '--cached', '-q', '.secrets.baseline')
+        git(p, 'commit', '-qm', 'drop baseline')
+        (p / '.secrets.baseline').write_bytes(exemption)
+        (p / 'tracked').write_text(key1 + '\n')
+        self.scan(p, True)
+        git(p, 'add', '.secrets.baseline', 'tracked')
+        (p / 'tracked').write_text('clean\n')
+        self.scan(p, True)
+        # Neither is a repository without any commit.
         with tempfile.TemporaryDirectory() as tmp:
-            p = Path(tmp)
-            def run(*args, check=True):
-                return subprocess.run(args, cwd=p, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=check)
-            def git(*args):
-                return run('git', *args)
-            def scan(ok):
-                result = run('bash', str(ROOT / 'scripts/secret_scan.sh'), check=False)
-                self.assertEqual(result.returncode == 0, ok, result.stderr.decode())
-            git('init', '-q')
-            git('config', 'user.email', 'test@example.invalid')
-            git('config', 'user.name', 'Test')
-            (p / '.secrets.baseline').write_text(json.dumps({'results': {}}))
-            (p / '.gitignore').write_text('ignored\n')
-            (p / 'tracked').write_text('clean\n')
-            git('add', '.')
-            git('commit', '-qm', 'initial')
-            key1 = 'AK' + 'IA' + 'IOSFODNN7EXAMPLE'
-            other = 'AK' + 'IA' + 'I44QH8DHBEXAMPLE'
-            (p / 'tracked').write_text(key1 + '\n')
-            scan(False)
-            (p / 'tracked').write_text('clean\n')
-            (p / 'untracked').write_text(key1 + '\n')
-            scan(False)
-            (p / 'untracked').unlink()
-            (p / 'ignored').write_text(key1 + '\n')
-            scan(True)
-
-            # A workspace-only baseline must not suppress a secret in a clean index.
-            (p / 'tracked').write_text(key1 + '\n')
-            git('add', 'tracked')
-            git('commit', '-qm', 'committed secret')
-            baseline = run(*scanner(p), '--', 'tracked').stdout
-            (p / '.secrets.baseline').write_bytes(baseline)
-            scan(False)
-            (p / '.secrets.baseline').write_text(json.dumps({'results': {}}))
-            (p / 'tracked').write_text('clean\n')
-            git('add', 'tracked', '.secrets.baseline')
-            git('commit', '-qm', 'reset clean index')
-
-            # An absent index baseline is an empty baseline, not an error.
-            git('rm', '--cached', '-q', '.secrets.baseline')
-            scan(True)
-            git('add', '.secrets.baseline')
-
-            (p / 'tracked').write_text(key1 + '\n')
-            git('add', 'tracked')
-            (p / 'tracked').write_text('clean\n')
-            scan(False)
-            # Stage a baseline generated from the actual index content.
-            (p / 'tracked').write_text(key1 + '\n')
-            baseline = run(*scanner(p), '--', 'tracked').stdout
-            (p / '.secrets.baseline').write_bytes(baseline)
-            git('add', '.secrets.baseline')
-            (p / '.secrets.baseline').write_text(json.dumps({'results': {}}))
-            (p / 'tracked').write_text('clean\n')
-            scan(True)
-            (p / 'tracked').write_text(key1 + '\n' + other + '\n')
-            scan(False)
-            (p / 'tracked').write_text('clean\n')
-            nested = p / 'src' / 'dist'
-            nested.mkdir(parents=True)
-            (nested / 'file').write_text(key1 + '\n')
-            scan(False)
-            git('add', 'src/dist/file')
-            (nested / 'file').write_text('clean\n')
-            scan(False)
+            q = Path(tmp)
+            git(q, 'init', '-q')
+            (q / '.secrets.baseline').write_bytes(exemption)
+            (q / 'tracked').write_text(key1 + '\n')
+            self.scan(q, True)
+            git(q, 'add', '.secrets.baseline', 'tracked')
+            self.scan(q, True)
 
     def test_scanner_fallbacks(self):
         with tempfile.TemporaryDirectory() as tmp:
