@@ -9,8 +9,6 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"os/exec"
 	"strings"
 	"sync"
 	"testing"
@@ -19,9 +17,7 @@ import (
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
 
-// startParkedAdapter 把适配器标成已启动但不拉子进程、不启 monitor：
-// evaluate 的传输超时之外没有任何后台路径能写 a.lastError，测试观察到的
-// 污染只能来自单次调用路径自身。返回的适配器必须经 t.Cleanup 关闭 server。
+// startParkedAdapter wires an already-ready fake HTTP endpoint without a supervisor.
 func startParkedAdapter(t *testing.T, server *httptest.Server, slots int, client *http.Client) *Adapter {
 	t.Helper()
 	port := server.Listener.Addr().(*net.TCPAddr).Port
@@ -33,12 +29,9 @@ func startParkedAdapter(t *testing.T, server *httptest.Server, slots int, client
 	if err != nil {
 		t.Fatal(err)
 	}
-	adapter.mu.Lock()
-	adapter.cmd = &exec.Cmd{Process: &os.Process{Pid: os.Getpid()}}
-	adapter.port = port
-	adapter.exited = make(chan struct{})
-	adapter.started, adapter.startedOnce = true, true
-	adapter.mu.Unlock()
+	adapter.process = &daemonProcess{port: port, ctx: adapter.stop}
+	adapter.ready = true
+	t.Cleanup(func() { _ = adapter.Close() })
 	return adapter
 }
 
@@ -64,9 +57,8 @@ func decodeDaemonCommand(body []byte) (action, session string, args map[string]j
 // reliability-465-decouple-call-error-from-daemon-health：单次 /command 传输
 // 超时只属于本次调用。evaluate 在 HTTP 层超时后（不等 monitor 探活），同一
 // 槽位的 close_session 清理必须真实到达守护进程且载荷正确、清理成功；同
-// profile 另一槽位的 Health/Invoke 不受污染。旧实现在 postCommand 写共享
-// a.lastError 并在 Invoke 短路：cleanup 请求发不出去、另一槽位全部被拒——
-// 恢复任一处改动本测试即红。
+// profile 另一槽位的 Health/Invoke 不受污染。若 postCommand 改写就绪状态，
+// 清理失败、另一槽位被拒；改坏任一处本测试即红。
 func TestPostCommandTransportErrorDoesNotPoisonAdapterHealth(t *testing.T) {
 	stall := make(chan struct{})
 	type capture struct {
@@ -119,11 +111,8 @@ func TestPostCommandTransportErrorDoesNotPoisonAdapterHealth(t *testing.T) {
 	if _, err := slotA.Invoke("evaluate", []byte(`{"session":"lease-a:work#1","code":"return 1"}`)); !proto.Is(err, proto.TOOL_UNAVAILABLE) {
 		t.Fatalf("evaluate over a stalled daemon error=%v want TOOL_UNAVAILABLE", err)
 	}
-	adapter.mu.Lock()
-	poisoned := adapter.lastError
-	adapter.mu.Unlock()
-	if poisoned != nil {
-		t.Fatalf("single-call transport error leaked into adapter state: %v", poisoned)
+	if _, err := adapter.readyProcess(); err != nil {
+		t.Fatalf("single-call transport error leaked into adapter state: %v", err)
 	}
 
 	if err := slotA.CleanupSession("lease-a", slotA.Resource()); err != nil {
@@ -866,7 +855,7 @@ func TestUnsentProofAcrossReplayAndCommands(t *testing.T) {
 			}
 			var done chan error
 			if tc.command == "invalid" {
-				_, err := a.postCommand(context.Background(), "screenshot", map[string]json.RawMessage{"bad": []byte(`{`)}, "lease-test:work")
+				_, err := a.postCommand(context.Background(), a.process, "screenshot", map[string]json.RawMessage{"bad": []byte(`{`)}, "lease-test:work")
 				if err == nil {
 					t.Fatal("invalid command unexpectedly constructed")
 				}

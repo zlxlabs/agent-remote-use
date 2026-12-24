@@ -67,6 +67,7 @@ func TestE2ECLIResourceNamesAndOldNamesFail(t *testing.T) {
 	startAndWait(t, nd, "connected boot_id=")
 	waitCLIStatus(t, gwURL, admin, "mac1", "online")
 
+	waitWebBridgeResourceState(t, gwURL, admin, "mac1", "browser:webbridge:work", "")
 	leaseID := acquireLeaseID(t, gwURL, agent, "--device", "mac1", "--desktop", "--browser", "webbridge:work")
 	got := sqliteLeaseResources(t, dir, leaseID)
 	if len(got) != 2 || got[0] != "browser:webbridge:work" || got[1] != "desktop:agent-desktop" {

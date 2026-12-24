@@ -82,6 +82,7 @@ func TestWebBridgeDaemonLossQuarantinesUntilAdminClear(t *testing.T) {
 
 	leaseIDs := make(map[string]string)
 	for _, profile := range []string{"work", "personal"} {
+		waitWebBridgeResourceState(t, gwURL, admin, "mac1", "browser:webbridge:"+profile, "")
 		leaseRaw := runCLI(t, aruBin, "lease", "acquire", "--holder", "aru-test", "--device", "mac1", "--browser", "webbridge:"+profile,
 			"--gateway", gwURL, "--token", agent.Token)
 		var lease struct {
@@ -241,6 +242,10 @@ func TestWebBridgeDisconnectedExtensionDoesNotTakeNodeOffline(t *testing.T) {
 	node := exec.Command(aruBin, "node", "run", "--gateway", gwURL, "--token", device, "--device", "mac1", "--data-dir", nodeDir)
 	startAndWait(t, node, "connected boot_id=")
 	waitCLIStatus(t, gwURL, admin, "mac1", "online")
+	waitForCondition(t, "daemon reports the disconnected extension", func() bool {
+		row, _ := adapterStartStatusRow(t, gwURL, admin, "browser:webbridge:work")
+		return row["state"] == "tool_unavailable" && strings.Contains(fmt.Sprint(row["reason"]), "extension is not connected")
+	})
 	metadata, err := os.ReadFile(capture + ".env")
 	if err != nil {
 		t.Fatal(err)
@@ -431,6 +436,7 @@ func TestWebBridgeOfflineUnsentLeaseReclaim(t *testing.T) {
 	node := exec.Command(aruBin, "node", "run", "--gateway", gwURL, "--token", device, "--device", "mac1", "--data-dir", nodeDir)
 	startAndWait(t, node, "connected boot_id=")
 	waitCLIStatus(t, gwURL, admin, "mac1", "online")
+	waitWebBridgeResourceState(t, gwURL, admin, "mac1", "browser:webbridge:work", "")
 	lease := acquireSlotLease(t, gwURL, agent, "webbridge:work")
 	if err := os.WriteFile(state, []byte("false"), 0o600); err != nil {
 		t.Fatal(err)
@@ -499,6 +505,7 @@ func TestWebBridgeOfflineUnsentLeaseReclaim(t *testing.T) {
 		first := newNode()
 		boot := startAndWait(t, first, "connected boot_id=")
 		waitCLIStatus(t, gwURL, admin, "mac1", "online")
+		waitWebBridgeResourceState(t, gwURL, admin, "mac1", "browser:webbridge:work", "")
 		lease := acquireSlotLease(t, gwURL, agent, "webbridge:work")
 		raw := runCLI(t, aruBin, "call", "--lease", lease, "--resource", "browser:webbridge:work", "--tool", "snapshot", "--params", `{}`, "--call-id", "c_before_restart", "--gateway", gwURL, "--token", agent)
 		var call struct{ Status string }

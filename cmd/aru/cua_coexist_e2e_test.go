@@ -56,6 +56,7 @@ func TestCuaDesktopCoexistE2E(t *testing.T) {
 	startAndWait(t, nd, "connected boot_id=")
 	waitCLIStatus(t, gwURL, admin, "mac1", "online")
 
+	waitWebBridgeResourceState(t, gwURL, admin, "mac1", "browser:webbridge:work", "")
 	assertAdapter(t, gwURL, agentA, "desktop:agent-desktop", "desktop")
 	assertAdapter(t, gwURL, agentA, "desktop:cua", "cua")
 

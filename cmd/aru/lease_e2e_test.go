@@ -115,6 +115,7 @@ func TestE2ELeaseMutexAndQueue(t *testing.T) {
 	startAndWait(t, nd, "connected boot_id=")
 	waitCLIStatus(t, gwURL, admin, "mac1", "online")
 
+	waitWebBridgeResourceState(t, gwURL, admin, "mac1", "browser:webbridge:work", "")
 	leaseA := acquireLeaseID(t, gwURL, agentA.Token, "--device", "mac1", "--desktop")
 
 	// 第二个进程立即 BUSY。
@@ -186,6 +187,8 @@ func TestE2EFairnessNoJump(t *testing.T) {
 	startAndWait(t, nd, "connected boot_id=")
 	waitCLIStatus(t, gwURL, admin, "mac1", "online")
 
+	waitWebBridgeResourceState(t, gwURL, admin, "mac1", "browser:webbridge:work", "")
+	waitWebBridgeResourceState(t, gwURL, admin, "mac1", "browser:webbridge:personal", "")
 	leaseX := acquireLeaseID(t, gwURL, xTok.Token, "--device", "mac1", "--browser", "webbridge:work")
 
 	// Y --wait 排队等桌面（被 X 的 browser:webbridge:work 互斥拦下）。
@@ -297,6 +300,8 @@ func TestE2EMultiResourceAndPartialRelease(t *testing.T) {
 	waitCLIStatus(t, gwURL, admin, "mac1", "online")
 
 	// 一份租约含桌面与浏览器。
+	waitWebBridgeResourceState(t, gwURL, admin, "mac1", "browser:webbridge:work", "")
+	waitWebBridgeResourceState(t, gwURL, admin, "mac1", "browser:webbridge:personal", "")
 	raw := runCLI(t, aruBin, "lease", "acquire", "--holder", "aru-test", "--device", "mac1", "--desktop", "--browser", "webbridge:work",
 		"--gateway", gwURL, "--token", agentA.Token)
 	var out struct {

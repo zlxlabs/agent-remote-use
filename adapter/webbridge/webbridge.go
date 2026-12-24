@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	webbridgedecl "github.com/zlxlabs/agent-remote-use/adapter/webbridge/decl"
@@ -29,7 +30,8 @@ const (
 	defaultHealth    = "/status"
 	defaultInterval  = 5 * time.Second
 	startupTimeout   = 5 * time.Second
-	startupPollEvery = 25 * time.Millisecond
+	startupPollEvery = 100 * time.Millisecond
+	maxDaemonBackoff = 60 * time.Second
 	maxProfileSlots  = 16
 	resourcePrefix   = "browser:webbridge:"
 )
@@ -57,26 +59,22 @@ type Config struct {
 }
 
 type Adapter struct {
-	cfg       Config
-	client    *http.Client
-	startMu   sync.Mutex
-	mu        sync.Mutex
-	cmd       *exec.Cmd
-	port      int
-	exited    chan struct{}
-	lastError error
-	sessions  map[string]struct{}
-	lost      map[string]bool
-	tracks    map[string]*sessionTrack
+	cfg      Config
+	client   *http.Client
+	mu       sync.Mutex
+	process  *daemonProcess
+	ready    bool
+	readyCh  chan struct{}
+	sessions map[string]struct{}
+	lost     map[string]bool
+	tracks   map[string]*sessionTrack
 	// Missing entries are unknown. Reclaimed unsent sessions remain until process exit
 	// to block late calls and allow cleanup retries.
-	sent           map[string]sendState
-	tabLifecycle   bool
-	stop           chan struct{}
-	stopped        chan struct{}
-	started        bool
-	startedOnce    bool
-	monitorStarted bool
+	sent       map[string]sendState
+	stop       context.Context
+	cancel     context.CancelFunc
+	stopped    chan struct{}
+	supervised bool
 }
 
 func New(cfg Config) (*Adapter, error) {
@@ -104,6 +102,7 @@ func New(cfg Config) (*Adapter, error) {
 	if cfg.Profile.HealthPath == "" {
 		cfg.Profile.HealthPath = defaultHealth
 	}
+	stop, cancel := context.WithCancel(context.Background())
 	return &Adapter{
 		cfg:      cfg,
 		client:   cfg.Client,
@@ -111,8 +110,10 @@ func New(cfg Config) (*Adapter, error) {
 		lost:     make(map[string]bool),
 		tracks:   make(map[string]*sessionTrack),
 		sent:     make(map[string]sendState),
-		stop:     make(chan struct{}),
+		stop:     stop,
+		cancel:   cancel,
 		stopped:  make(chan struct{}),
+		readyCh:  make(chan struct{}),
 	}, nil
 }
 
@@ -219,90 +220,134 @@ func ProfileFromResource(resource string) (string, bool) {
 }
 
 func (a *Adapter) Start() error {
-	a.startMu.Lock()
-	defer a.startMu.Unlock()
-	a.mu.Lock()
-	if a.startedOnce {
-		if a.started {
-			a.mu.Unlock()
-			return nil
-		}
-		err := a.lastError
-		a.mu.Unlock()
-		if err != nil {
-			return err
-		}
-		return proto.NewError(proto.TOOL_UNAVAILABLE, "WebBridge daemon unavailable")
-	}
-	a.startedOnce = true
-	a.mu.Unlock()
-	if err := a.startProcess(); err != nil {
-		a.mu.Lock()
-		a.lastError = err
-		a.mu.Unlock()
-		return err
-	}
-	if err := a.waitReady(); err != nil {
-		_ = a.stopProcess()
-		a.mu.Lock()
-		a.lastError = err
-		a.mu.Unlock()
-		return err
-	}
-	a.mu.Lock()
-	a.started = true
-	a.lastError = nil
-	a.mu.Unlock()
-	a.mu.Lock()
-	if !a.monitorStarted {
-		a.monitorStarted = true
-		go a.monitor()
-	}
-	a.mu.Unlock()
-	return nil
-}
-
-func (a *Adapter) startProcess() error {
 	if err := CheckLoopbackBinding(a.cfg.Profile.Args); err != nil {
 		return err
 	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.stop.Err() != nil {
+		return proto.NewError(proto.TOOL_UNAVAILABLE, "WebBridge adapter is closed")
+	}
+	if !a.supervised {
+		a.supervised = true
+		go a.supervise()
+	}
+	return nil
+}
+
+// daemonProcess identifies one generation, even when consecutive processes use
+// the same port. Its context is canceled on exit or adapter shutdown.
+type daemonProcess struct {
+	cmd  *exec.Cmd
+	port int
+	ctx  context.Context
+}
+
+func (p *daemonProcess) address() string {
+	return "http://127.0.0.1:" + strconv.Itoa(p.port)
+}
+
+func (a *Adapter) startProcess() (*daemonProcess, <-chan string, error) {
 	port := a.cfg.Profile.Port
 	if port == 0 {
 		ln, err := net.Listen("tcp", "127.0.0.1:0")
 		if err != nil {
-			return proto.NewError(proto.TOOL_UNAVAILABLE, "allocate WebBridge port: "+err.Error())
+			return nil, nil, fmt.Errorf("allocate port: %w", err)
 		}
 		port = ln.Addr().(*net.TCPAddr).Port
 		if err := ln.Close(); err != nil {
-			return err
+			return nil, nil, err
 		}
 	}
 	home := a.homePath()
 	if err := os.MkdirAll(home, 0o700); err != nil {
-		return proto.NewError(proto.INTERNAL, "create WebBridge HOME: "+err.Error())
+		return nil, nil, fmt.Errorf("create daemon home: %w", err)
 	}
 	args := make([]string, len(a.cfg.Profile.Args))
 	for i, arg := range a.cfg.Profile.Args {
 		args[i] = strings.ReplaceAll(arg, "{port}", strconv.Itoa(port))
 	}
-	cmd := exec.Command(a.cfg.Profile.Command, args...)
-	cmd.Env = daemonEnv(os.Environ(), home, port, a.cfg.Profile.Name)
-	if err := cmd.Start(); err != nil {
-		return proto.NewError(proto.TOOL_UNAVAILABLE, "start WebBridge daemon: "+err.Error())
+	r, w, err := os.Pipe()
+	if err != nil {
+		return nil, nil, err
 	}
-	a.mu.Lock()
-	a.cmd = cmd
-	a.port = port
-	a.exited = make(chan struct{})
-	a.started = false
-	a.mu.Unlock()
+	ctx, cancel := context.WithCancel(a.stop)
+	cmd := exec.CommandContext(ctx, a.cfg.Profile.Command, args...)
+	cmd.Env = daemonEnv(os.Environ(), home, port, a.cfg.Profile.Name)
+	cmd.Stderr = w // An *os.File prevents exec.Wait from waiting on a stderr copy goroutine.
+	err = cmd.Start()
+	_ = w.Close()
+	if err != nil {
+		cancel()
+		_ = r.Close()
+		return nil, nil, err
+	}
+	result := make(chan string, 1)
 	go func() {
+		var stderr daemonStderrTail
+		drained := make(chan struct{})
+		go func() {
+			_, _ = io.Copy(&stderr, r)
+			close(drained)
+		}()
 		_ = cmd.Wait()
-		a.mu.Lock()
-		close(a.exited)
-		a.mu.Unlock()
+		cancel()
+		// A descendant may have inherited stderr. Drain queued bytes, but
+		// never wait indefinitely for EOF from another process.
+		timer := time.NewTimer(50 * time.Millisecond)
+		defer timer.Stop()
+		select {
+		case <-drained:
+		case <-timer.C:
+		}
+		_ = r.Close()
+		<-drained
+		signal := "none"
+		if status, ok := cmd.ProcessState.Sys().(syscall.WaitStatus); ok && status.Signaled() {
+			signal = status.Signal().String()
+		}
+		result <- fmt.Sprintf("reason=exit exit_code=%d signal=%q %s", cmd.ProcessState.ExitCode(), signal, stderr.summary())
 	}()
-	return nil
+	return &daemonProcess{cmd: cmd, port: port, ctx: ctx}, result, nil
+}
+
+// daemonStderrTail holds only the latest 4 KiB. Arbitrary child stderr may
+// contain tool parameters, URLs or credentials: emit only fixed categories,
+// never excerpts (even short excerpts or partial lines can disclose secrets).
+type daemonStderrTail struct {
+	buf   [4096]byte
+	bytes int64
+}
+
+func (s *daemonStderrTail) Write(p []byte) (int, error) {
+	n := len(p)
+	if len(p) > len(s.buf) {
+		p = p[len(p)-len(s.buf):]
+	}
+	s.bytes += int64(n - len(p))
+	off := int(s.bytes % int64(len(s.buf)))
+	copy(s.buf[:], p[copy(s.buf[off:], p):])
+	s.bytes += int64(len(p))
+	return n, nil
+}
+
+func (s *daemonStderrTail) summary() string {
+	n := min(s.bytes, int64(len(s.buf)))
+	off := int((s.bytes - n) % int64(len(s.buf)))
+	end := min(off+int(n), len(s.buf))
+	tail := strings.ToLower(string(s.buf[off:end]) + string(s.buf[:int(n)-(end-off)]))
+	kind := "redacted"
+	switch {
+	case n == 0:
+		kind = "empty"
+	case strings.Contains(tail, "eaddrinuse"), strings.Contains(tail, "address already in use"):
+		kind = "address_in_use"
+	case strings.Contains(tail, "eacces"), strings.Contains(tail, "permission denied"):
+		kind = "permission_denied"
+	case strings.Contains(tail, "module_not_found"), strings.Contains(tail, "cannot find module"):
+		kind = "module_not_found"
+	}
+	return fmt.Sprintf("stderr=%s stderr_bytes=%d stderr_truncated=%t", kind, n, s.bytes > n)
 }
 
 func (a *Adapter) homePath() string {
@@ -326,24 +371,42 @@ func daemonEnv(parent []string, home string, port int, profile string) []string 
 	)
 }
 
-func (a *Adapter) waitReady() error {
-	deadline := time.NewTimer(a.cfg.ReadyTimeout)
-	defer deadline.Stop()
-	tick := time.NewTicker(a.cfg.ReadyPollEvery)
-	defer tick.Stop()
+func daemonUnavailable() error {
+	return proto.NewError(proto.TOOL_UNAVAILABLE, "WebBridge daemon unavailable")
+}
+
+// readyProcess does not start, probe or wait for a daemon.
+func (a *Adapter) readyProcess() (*daemonProcess, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if !a.ready || a.process.ctx.Err() != nil {
+		return nil, daemonUnavailable()
+	}
+	return a.process, nil
+}
+
+// Only the administrator's clear path may wait for readiness. Its timeout does
+// not kill the process: the supervisor continues to probe after clear returns.
+func (a *Adapter) waitClearReady() error {
+	timer := time.NewTimer(a.cfg.ReadyTimeout)
+	defer timer.Stop()
 	for {
-		if err := a.probeDaemon(); err == nil {
+		a.mu.Lock()
+		ready := a.ready && a.process.ctx.Err() == nil
+		changed, supervised := a.readyCh, a.supervised
+		a.mu.Unlock()
+		if ready {
 			return nil
 		}
-		a.mu.Lock()
-		exited := a.exited
-		a.mu.Unlock()
+		if !supervised {
+			return daemonUnavailable()
+		}
 		select {
-		case <-exited:
-			return proto.NewError(proto.TOOL_UNAVAILABLE, "WebBridge daemon exited before health check")
-		case <-deadline.C:
+		case <-changed:
+		case <-a.stop.Done():
+			return daemonUnavailable()
+		case <-timer.C:
 			return proto.NewError(proto.TOOL_UNAVAILABLE, "WebBridge daemon health check timed out")
-		case <-tick.C:
 		}
 	}
 }
@@ -358,9 +421,6 @@ const (
 
 var errExtensionDisconnected = errors.New("WebBridge extension is not connected")
 
-func (a *Adapter) probeDaemon() error    { return a.probe(context.Background(), false) }
-func (a *Adapter) probeExtension() error { return a.probe(context.Background(), true) }
-
 // cleanupUnsentOffline skips upstream cleanup only for an explicit unsent proof.
 func (a *Adapter) cleanupUnsentOffline(ctx context.Context, session string) (bool, error) {
 	a.mu.Lock()
@@ -369,10 +429,11 @@ func (a *Adapter) cleanupUnsentOffline(ctx context.Context, session string) (boo
 	if !known || state != unsent {
 		return false, nil
 	}
-	if err := a.Start(); err != nil {
+	p, err := a.readyProcess()
+	if err != nil {
 		return false, err
 	}
-	err := a.probe(ctx, true)
+	_, err = a.probe(ctx, p, true)
 	if err == nil {
 		return false, nil
 	}
@@ -385,7 +446,7 @@ func (a *Adapter) cleanupUnsentOffline(ctx context.Context, session string) (boo
 	if known && state == reclaimedUnsent {
 		return true, nil
 	}
-	if !known || state != unsent || a.lost[session] {
+	if !known || state != unsent || a.lost[session] || p.ctx.Err() != nil {
 		return false, proto.NewError(proto.TOOL_UNAVAILABLE, err.Error())
 	}
 	a.sent[session] = reclaimedUnsent
@@ -395,36 +456,35 @@ func (a *Adapter) cleanupUnsentOffline(ctx context.Context, session string) (boo
 	return true, nil
 }
 
-// tabLifecycleSupported 读回 probe 缓存的 capabilities.tab_lifecycle 标志：
-// 支持时 close_session 需带 mode explicit（#481），旧版守护进程默认不发。
-func (a *Adapter) tabLifecycleSupported() bool {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	return a.tabLifecycle
+func (p *daemonProcess) requestContext(parent context.Context) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(parent)
+	stop := context.AfterFunc(p.ctx, cancel)
+	if p.ctx.Err() != nil {
+		cancel()
+	}
+	return ctx, func() { stop(); cancel() }
 }
 
-func (a *Adapter) probe(ctx context.Context, requireExtension bool) error {
-	addr, err := a.address()
-	if err != nil {
-		return err
-	}
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+func (a *Adapter) probe(ctx context.Context, p *daemonProcess, requireExtension bool) (tabLifecycle bool, err error) {
+	ctx, cancel := p.requestContext(ctx)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, addr+a.cfg.Profile.HealthPath, nil)
+	ctx, timeout := context.WithTimeout(ctx, 2*time.Second)
+	defer timeout()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, p.address()+a.cfg.Profile.HealthPath, nil)
 	if err != nil {
-		return err
+		return false, err
 	}
 	resp, err := a.client.Do(req)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 1025))
 	if err != nil {
-		return err
+		return false, err
 	}
 	if resp.StatusCode != http.StatusOK || len(body) > 1024 {
-		return fmt.Errorf("WebBridge health status %d", resp.StatusCode)
+		return false, fmt.Errorf("WebBridge health status %d", resp.StatusCode)
 	}
 	var health struct {
 		Running            bool `json:"running"`
@@ -434,153 +494,125 @@ func (a *Adapter) probe(ctx context.Context, requireExtension bool) error {
 		} `json:"capabilities"`
 	}
 	if err := json.Unmarshal(body, &health); err != nil {
-		return err
+		return false, err
 	}
-	a.mu.Lock()
-	a.tabLifecycle = health.Capabilities.TabLifecycle >= 1
-	a.mu.Unlock()
+	if p.ctx.Err() != nil {
+		return false, daemonUnavailable()
+	}
 	if !health.Running {
-		return fmt.Errorf("WebBridge daemon is not running")
+		return false, fmt.Errorf("WebBridge daemon is not running")
 	}
 	if requireExtension && !health.ExtensionConnected {
-		return errExtensionDisconnected
+		return false, errExtensionDisconnected
 	}
-	return nil
+	return health.Capabilities.TabLifecycle >= 1, nil
 }
 
-func (a *Adapter) address() (string, error) {
-	a.mu.Lock()
-	cmd := a.cmd
-	exited := a.exited
-	port := a.port
-	a.mu.Unlock()
-	if cmd == nil || cmd.Process == nil {
-		return "", proto.NewError(proto.TOOL_UNAVAILABLE, "WebBridge daemon is not running")
-	}
-	select {
-	case <-exited:
-		return "", proto.NewError(proto.TOOL_UNAVAILABLE, "WebBridge daemon exited")
-	default:
-	}
-	return "http://127.0.0.1:" + strconv.Itoa(port), nil
-}
-
-func (a *Adapter) monitor() {
+func (a *Adapter) supervise() {
 	defer close(a.stopped)
-	tick := time.NewTicker(a.cfg.CheckInterval)
-	defer tick.Stop()
-	for {
-		select {
-		case <-a.stop:
+	initialBackoff := min(a.cfg.CheckInterval, maxDaemonBackoff)
+	backoff := initialBackoff
+	for a.stop.Err() == nil {
+		p, result, err := a.startProcess()
+		var failure string
+		if err != nil {
+			reason := "spawn_failed"
+			switch {
+			case errors.Is(err, os.ErrNotExist), errors.Is(err, exec.ErrNotFound):
+				reason = "spawn_not_found"
+			case errors.Is(err, os.ErrPermission):
+				reason = "spawn_permission_denied"
+			}
+			failure = "reason=" + reason
+		} else {
+			a.mu.Lock()
+			a.process, a.ready = p, false
+			a.mu.Unlock()
+			if a.watchDaemon(p) {
+				backoff = initialBackoff
+			}
+			failure = <-result // Wait and the bounded stderr drain complete before any new spawn.
+			if a.stop.Err() != nil {
+				return
+			}
+			a.markDaemonLost()
+		}
+		if a.stop.Err() != nil {
 			return
-		case <-tick.C:
 		}
+		proto.Log("-", "-", "-", fmt.Sprintf("webbridge-daemon-failed profile=%q %s retry_in=%s", a.cfg.Profile.Name, failure, backoff))
+		timer := time.NewTimer(backoff)
 		select {
-		case <-a.exited:
-			a.mu.Lock()
-			var lost []struct{ resource, leaseID string }
-			for session := range a.sessions {
-				if a.lost[session] {
-					continue
-				}
-				a.lost[session] = true
-				leaseID, slotName, ok := sessionParts(session, a.cfg.Profile.Name)
-				if !ok {
-					leaseID = strings.TrimSuffix(session, ":"+a.cfg.Profile.Name)
-					slotName = a.cfg.Profile.Name
-				}
-				lost = append(lost, struct{ resource, leaseID string }{resourceName(slotName), leaseID})
-			}
-			a.started = false
-			a.lastError = proto.NewError(proto.TOOL_UNAVAILABLE, "WebBridge daemon exited")
-			a.mu.Unlock()
-			if a.cfg.OnLost != nil {
-				for _, item := range lost {
-					a.cfg.OnLost(item.resource, item.leaseID)
-				}
-			}
-			// 重启失败不退出 monitor：下一轮探活继续尝试，失败写日志，
-			// 否则该 profile 永远无法恢复。OnLost 已在 startMu 外完成。
-			if err := a.restartProcess(); err != nil {
-				continue
-			}
-		default:
+		case <-a.stop.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
 		}
-		if err := a.probeDaemon(); err != nil {
-			a.mu.Lock()
-			a.lastError = proto.NewError(proto.TOOL_UNAVAILABLE, "WebBridge daemon unavailable")
-			a.mu.Unlock()
+		backoff = min(2*backoff, maxDaemonBackoff)
+	}
+}
+
+func (a *Adapter) watchDaemon(p *daemonProcess) (stable bool) {
+	fastUntil := time.Now().Add(a.cfg.ReadyTimeout)
+	wasReady := false
+	for p.ctx.Err() == nil {
+		_, err := a.probe(p.ctx, p, false)
+		ready := err == nil && p.ctx.Err() == nil
+		stable = stable || (ready && wasReady)
+		a.mu.Lock()
+		a.ready = ready
+		if ready && !wasReady {
+			close(a.readyCh)
+			a.readyCh = make(chan struct{})
+		}
+		a.mu.Unlock()
+		wasReady = ready
+		delay := a.cfg.CheckInterval
+		if !ready && time.Now().Before(fastUntil) {
+			delay = a.cfg.ReadyPollEvery
+		}
+		timer := time.NewTimer(delay)
+		select {
+		case <-p.ctx.Done():
+			timer.Stop()
+			return stable
+		case <-timer.C:
+		}
+	}
+	return stable
+}
+
+func (a *Adapter) markDaemonLost() {
+	a.mu.Lock()
+	var lost []struct{ resource, leaseID string }
+	for session := range a.sessions {
+		if a.lost[session] {
 			continue
 		}
-		a.mu.Lock()
-		a.lastError = nil
-		a.mu.Unlock()
+		a.lost[session] = true
+		leaseID, slotName, ok := sessionParts(session, a.cfg.Profile.Name)
+		if !ok {
+			leaseID = strings.TrimSuffix(session, ":"+a.cfg.Profile.Name)
+			slotName = a.cfg.Profile.Name
+		}
+		lost = append(lost, struct{ resource, leaseID string }{resourceName(slotName), leaseID})
 	}
-}
-
-// restartProcess 在 startMu 内完成拉起与探活，让 Start/Health/Invoke 等到
-// 重启定局再读 started/lastError。OnLost 必须在锁外调用，否则回收路径
-// 再进 Health/Start 会死锁。Close 不持 startMu，可与重启并发。锁顺序
-// startMu → mu。
-func (a *Adapter) restartProcess() error {
-	a.startMu.Lock()
-	defer a.startMu.Unlock()
-	if err := a.startProcess(); err != nil {
-		proto.Log("-", "-", a.cfg.Profile.Name, "WebBridge restart failed: "+err.Error())
-		a.mu.Lock()
-		a.lastError = err
-		a.mu.Unlock()
-		return err
-	}
-	if err := a.waitReady(); err != nil {
-		_ = a.stopProcess()
-		proto.Log("-", "-", a.cfg.Profile.Name, "WebBridge restart health check failed: "+err.Error())
-		a.mu.Lock()
-		a.lastError = err
-		a.mu.Unlock()
-		return err
-	}
-	a.mu.Lock()
-	a.started = true
-	a.lastError = nil
 	a.mu.Unlock()
-	return nil
+	if a.cfg.OnLost != nil {
+		for _, item := range lost {
+			a.cfg.OnLost(item.resource, item.leaseID)
+		}
+	}
 }
 
 func (a *Adapter) Close() error {
 	a.mu.Lock()
-	monitorStarted := a.monitorStarted
+	a.cancel()
+	supervised := a.supervised
 	a.mu.Unlock()
-	select {
-	case <-a.stop:
-	default:
-		close(a.stop)
-	}
-	if monitorStarted {
+	if supervised {
 		<-a.stopped
 	}
-	return a.stopProcess()
-}
-
-func (a *Adapter) stopProcess() error {
-	a.mu.Lock()
-	cmd := a.cmd
-	if cmd == nil || cmd.Process == nil {
-		a.mu.Unlock()
-		return nil
-	}
-	select {
-	case <-a.exited:
-		a.mu.Unlock()
-		return nil
-	default:
-	}
-	process := cmd.Process
-	a.mu.Unlock()
-	if err := process.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
-		return err
-	}
-	<-a.exited
 	return nil
 }
 
@@ -608,12 +640,9 @@ func (a *Adapter) LeaseReleased(leaseID string) {
 	a.mu.Unlock()
 }
 
-// postCommand 向守护进程发一次 /command 请求，session 由调用方给定
-// （Invoke 的正常调用与 ClearSession 的丢失会话重发共用）。请求受 ctx 截止
-// 约束；单次传输/超时错误只返回给本次调用方，不写 a.lastError——该共享字段
-// 仅由守护进程生命周期与后台探活维护，单次调用失败不代表守护进程不可用
-// （#465）。
-func (a *Adapter) postCommand(ctx context.Context, tool string, args map[string]json.RawMessage, session string) ([]byte, error) {
+// postCommand sends one POST to the same generation that passed the status probe.
+// A transport error is local to the call, not shared daemon health (#465).
+func (a *Adapter) postCommand(ctx context.Context, p *daemonProcess, tool string, args map[string]json.RawMessage, session string) ([]byte, error) {
 	body, err := json.Marshal(struct {
 		Action  string                     `json:"action"`
 		Args    map[string]json.RawMessage `json:"args"`
@@ -622,21 +651,27 @@ func (a *Adapter) postCommand(ctx context.Context, tool string, args map[string]
 	if err != nil {
 		return nil, err
 	}
-	addr, err := a.address()
-	if err != nil {
-		return nil, err
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, addr+"/command", bytes.NewReader(body))
+	ctx, cancel := p.requestContext(ctx)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, p.address()+"/command", bytes.NewReader(body))
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	req.GetBody = nil // No POST body replay on a transport retry or 307/308 redirect.
 	a.mu.Lock()
 	if a.sent[session] == reclaimedUnsent {
 		a.mu.Unlock()
 		return nil, proto.NewError(proto.LEASE_EXPIRED, "WebBridge session already reclaimed")
 	}
+	if ctx.Err() != nil {
+		a.mu.Unlock()
+		return nil, proto.NewError(proto.TOOL_UNAVAILABLE, "WebBridge command canceled")
+	}
 	a.sent[session] = sentCommand
+	if tool != "close_session" {
+		a.sessions[session] = struct{}{}
+	}
 	a.mu.Unlock()
 	resp, err := a.client.Do(req)
 	if err != nil {
@@ -685,16 +720,11 @@ func (a *Adapter) Health() error {
 	if err := CheckLoopbackBinding(a.cfg.Profile.Args); err != nil {
 		return err
 	}
-	if err := a.Start(); err != nil {
-		return err
-	}
-	a.mu.Lock()
-	err := a.lastError
-	a.mu.Unlock()
+	p, err := a.readyProcess()
 	if err != nil {
 		return err
 	}
-	if err := a.probeExtension(); err != nil {
+	if _, err := a.probe(context.Background(), p, true); err != nil {
 		return proto.NewError(proto.TOOL_UNAVAILABLE, err.Error())
 	}
 	return nil
@@ -707,6 +737,9 @@ func (a *Adapter) Invoke(tool string, params []byte) ([]byte, error) {
 // invokeContext 是 Invoke 的带上下文版本：清理路径经它把节点回收截止传给
 // close_session 的 HTTP 请求（#465）。
 func (a *Adapter) invokeContext(ctx context.Context, tool string, params []byte) ([]byte, error) {
+	if err := CheckLoopbackBinding(a.cfg.Profile.Args); err != nil {
+		return nil, err
+	}
 	if _, ok := declaredAction(tool); !ok {
 		return nil, proto.NewError(proto.BAD_REQUEST, "WebBridge action is not declared: "+tool+" is not in the adapter declaration; use device_tools to list available actions and parameters")
 	}
@@ -731,7 +764,8 @@ func (a *Adapter) invokeContext(ctx context.Context, tool string, params []byte)
 			return nil, err
 		}
 	}
-	if err := a.Start(); err != nil {
+	p, err := a.readyProcess()
+	if err != nil {
 		return nil, err
 	}
 	a.mu.Lock()
@@ -740,16 +774,17 @@ func (a *Adapter) invokeContext(ctx context.Context, tool string, params []byte)
 		return nil, proto.NewError(proto.LEASE_EXPIRED, "WebBridge session lost with daemon")
 	}
 	a.mu.Unlock()
-	if err := a.probe(ctx, true); err != nil {
+	tabLifecycle, err := a.probe(ctx, p, true)
+	if err != nil {
 		return nil, proto.NewError(proto.TOOL_UNAVAILABLE, err.Error())
 	}
-	if tool == "close_session" && a.tabLifecycleSupported() {
+	if tool == "close_session" && tabLifecycle {
 		// tab_lifecycle 能力下必须显式关闭：否则上游把聚焦窗口活跃标签页
 		// 放入 releasedTabIds 放过，回收后标签页残留（#481）。
 		values[closeSessionModeField] = json.RawMessage(`"explicit"`)
 	}
 
-	result, err := a.postCommand(ctx, tool, values, session)
+	result, err := a.postCommand(ctx, p, tool, values, session)
 	if err != nil {
 		return nil, err
 	}
@@ -759,9 +794,6 @@ func (a *Adapter) invokeContext(ctx context.Context, tool string, params []byte)
 		return result, a.settleCloseSession(session, result)
 	}
 	a.trackSessionCall(session, tool, result)
-	a.mu.Lock()
-	a.sessions[session] = struct{}{}
-	a.mu.Unlock()
 	return result, nil
 }
 

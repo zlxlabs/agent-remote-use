@@ -49,6 +49,7 @@ func TestE2EFileChannel(t *testing.T) {
 	startAndWait(t, nd, "connected boot_id=")
 	waitCLIStatus(t, gwURL, admin, "mac1", "online")
 
+	waitWebBridgeResourceState(t, gwURL, admin, "mac1", "browser:webbridge:work", "")
 	leaseRaw := runCLI(t, aruBin, "lease", "acquire", "--holder", "aru-test", "--device", "mac1", "--resource", "echo", "--browser", "webbridge:work", "--gateway", gwURL, "--token", agentOut.Token)
 	var leaseOut struct {
 		LeaseID string `json:"lease"`

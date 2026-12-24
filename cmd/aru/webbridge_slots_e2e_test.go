@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -9,6 +10,7 @@ import (
 	"sync"
 	"syscall"
 	"testing"
+	"time"
 )
 
 func TestWebBridgeSlotsTwoLeasesShareOneDaemon(t *testing.T) {
@@ -36,6 +38,7 @@ func TestWebBridgeSlotsTwoLeasesShareOneDaemon(t *testing.T) {
 	startAndWait(t, node, "connected boot_id=")
 	waitCLIStatus(t, gwURL, admin, "mac1", "online")
 	for _, resource := range []string{"browser:webbridge:work#1", "browser:webbridge:work#2"} {
+		waitWebBridgeResourceState(t, gwURL, admin, "mac1", resource, "")
 		tools := runCLI(t, aruBin, "device", "tools", "--device", "mac1", "--resource", resource, "--gateway", gwURL, "--token", agent)
 		if !strings.Contains(string(tools), `"adapter":"webbridge"`) {
 			t.Fatalf("tools %s=%s", resource, tools)
@@ -132,6 +135,91 @@ func TestWebBridgeSlotsTwoLeasesShareOneDaemon(t *testing.T) {
 	runCLI(t, aruBin, "lease", "release", "--lease", again2, "--gateway", gwURL, "--token", agent)
 }
 
+func TestWebBridgeFourSlotsRecoverFromColdStart(t *testing.T) {
+	for _, tc := range []struct{ name, beforeReady string }{
+		{"slow", `while [ ! -f "$2" ]; do sleep 0.1; done`},
+		{"early_exit", `[ -f "$2" ] || exit 23`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			admin := strings.TrimSpace(string(runCLI(t, aruBin, "gateway", "init", "--data-dir", dir)))
+			gwURL := startGatewayProc(t, dir)
+			device := mustDeviceToken(t, gwURL, admin, "mac1")
+			nodeDir := t.TempDir()
+			fake, gate, attempts := filepath.Join(nodeDir, "fake"), filepath.Join(nodeDir, "gate"), filepath.Join(nodeDir, "attempts")
+			writeFakeWebBridge(t, fake)
+			capture := filepath.Join(nodeDir, "work.jsonl")
+			script := `printf '%s\n' "$$" >> "$1"; ` + tc.beforeReady + `; shift 2; exec "$@"`
+			b, err := json.Marshal(map[string]any{"profiles": []any{
+				map[string]any{"name": "work", "slots": 4, "command": "sh", "args": []string{"-c", script, "daemon", attempts, gate, fake, "--addr", "127.0.0.1:{port}", "--capture", capture}},
+				map[string]any{"name": "sibling", "command": fake, "args": []string{"--addr", "127.0.0.1:{port}", "--capture", filepath.Join(nodeDir, "sibling.jsonl")}},
+			}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(nodeDir, "webbridge.json"), b, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			n := exec.Command(aruBin, "node", "run", "--gateway", gwURL, "--token", device, "--device", "mac1", "--data-dir", nodeDir)
+			boot := startAndWait(t, n, "connected boot_id=")
+			waitForCondition(t, "first WebBridge attempt", func() bool {
+				body, err := os.ReadFile(attempts)
+				return err == nil && len(strings.Fields(string(body))) > 0
+			})
+			waitWebBridgeResourceState(t, gwURL, admin, "mac1", "browser:webbridge:sibling", "")
+			readStates := func(wantReady bool) bool {
+				out := runCLI(t, aruBin, "status", "--gateway", gwURL, "--token", admin)
+				if !statusResourceAvailable(out, "mac1", "browser:webbridge:sibling") {
+					t.Fatal("sibling unavailable while the cold profile was recovering")
+				}
+				for i := 1; i <= 4; i++ {
+					resource := fmt.Sprintf("browser:webbridge:work#%d", i)
+					if wantReady {
+						if !statusResourceAvailable(out, "mac1", resource) {
+							return false
+						}
+					} else if state, ok := statusResourceState(out, "mac1", resource); !ok || state != "tool_unavailable" {
+						t.Fatalf("cold slot %s state=%q present=%t", resource, state, ok)
+					}
+				}
+				return true
+			}
+			readStates(false)
+			if tc.name == "slow" {
+				for end := time.Now().Add(5250 * time.Millisecond); time.Now().Before(end); {
+					time.Sleep(250 * time.Millisecond)
+					readStates(false)
+				}
+			}
+			if err := os.WriteFile(gate, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			deadline := time.Now().Add(25 * time.Second)
+			for !readStates(true) {
+				if time.Now().After(deadline) {
+					t.Fatal("four slots did not become available without admin clear")
+				}
+				time.Sleep(100 * time.Millisecond)
+			}
+			body, err := os.ReadFile(attempts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			pids := strings.Fields(string(body))
+			if tc.name == "slow" && len(pids) != 1 || tc.name == "early_exit" && len(pids) < 2 {
+				t.Fatalf("unexpected WebBridge launch history: %v", pids)
+			}
+			if got := fmt.Sprint(readFakeDaemonPID(t, capture+".env")); got != pids[len(pids)-1] {
+				t.Fatalf("available WebBridge PID=%s, launches=%v", got, pids)
+			}
+			sibling, observedBoot := adapterStartStatusRow(t, gwURL, admin, "browser:webbridge:sibling")
+			if observedBoot != boot || sibling["state"] != "available" {
+				t.Fatalf("sibling state=%v boot=%q, want available on original boot=%q", sibling["state"], observedBoot, boot)
+			}
+		})
+	}
+}
+
 func acquireSlotLease(t *testing.T, gwURL, token, browser string) string {
 	t.Helper()
 	raw := runCLI(t, aruBin, "lease", "acquire", "--holder", "aru-test", "--device", "mac1", "--browser", browser, "--gateway", gwURL, "--token", token)
@@ -199,6 +287,7 @@ func TestWebBridgeExtensionReloadQuarantinesOnRelease(t *testing.T) {
 	startAndWait(t, node, "connected boot_id=")
 	waitCLIStatus(t, gwURL, admin, "mac1", "online")
 
+	waitWebBridgeResourceState(t, gwURL, admin, "mac1", "browser:webbridge:work", "")
 	lease := acquireSlotLease(t, gwURL, agent, "webbridge:work")
 	navigated := runCLI(t, aruBin, "call", "--lease", lease, "--resource", "browser:webbridge:work",
 		"--tool", "navigate", "--params", `{"url":"https://203.0.113.8/"}`, "--call-id", "c_reload_nav",

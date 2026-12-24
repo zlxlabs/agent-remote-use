@@ -441,6 +441,7 @@ echo '{"data":[{"id":"w1"}]}'
 		"--device", "mac1", "--data-dir", nodeDir, "--desktop-bin", desktopBin, "--allow-exec")
 	startAndWait(t, node, "connected boot_id=")
 	waitCLIStatus(t, gwURL, admin, "mac1", "online")
+	waitWebBridgeResourceState(t, gwURL, admin, "mac1", "browser:webbridge:e2e", "")
 	leaseRaw := runCLI(t, aruBin, "lease", "acquire", "--holder", "aru-test", "--device", "mac1", "--desktop", "--browser", "webbridge:e2e", "--resource", "exec",
 		"--gateway", gwURL, "--token", agent)
 	var leaseOut struct {

@@ -2,8 +2,13 @@ package webbridge
 
 import (
 	"encoding/json"
+	"fmt"
+	"log"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -18,10 +23,10 @@ func waitNewProcessPID(t *testing.T, adapter *Adapter, oldPID int) int {
 	defer tick.Stop()
 	for {
 		adapter.mu.Lock()
-		cmd := adapter.cmd
+		process := adapter.process
 		adapter.mu.Unlock()
-		if cmd != nil && cmd.Process != nil && cmd.Process.Pid != oldPID {
-			return cmd.Process.Pid
+		if process != nil && process.cmd.Process.Pid != oldPID {
+			return process.cmd.Process.Pid
 		}
 		select {
 		case <-deadline.C:
@@ -38,7 +43,7 @@ func startGatedFakeAdapter(t *testing.T, readyTimeout time.Duration, onLost func
 		DataDir:        t.TempDir(),
 		Profile:        Profile{Name: "work", Port: 0, Command: os.Args[0], Args: []string{"-test.run=^TestWebBridgeFakeDaemonProcess$", "--", "--addr", "127.0.0.1:{port}"}},
 		CheckInterval:  10 * time.Millisecond,
-		ReadyTimeout:   startupTimeout,
+		ReadyTimeout:   readyTimeout,
 		ReadyPollEvery: 5 * time.Millisecond,
 		OnLost:         onLost,
 	})
@@ -53,10 +58,7 @@ func startGatedFakeAdapter(t *testing.T, readyTimeout time.Duration, onLost func
 	if err := adapter.Start(); err != nil {
 		t.Fatal(err)
 	}
-	// 首次 Start 不共用调用方的短 ReadyTimeout：慢 runner 上首次探活即使
-	// 暂停点已开也可能超过 50ms。启动成功后再收紧，暂停点关闭时重启
-	// waitReady 仍会失败。
-	adapter.cfg.ReadyTimeout = readyTimeout
+	waitAdapterAvailable(t, adapter)
 	return adapter
 }
 
@@ -66,7 +68,7 @@ func killDaemonAndWaitRestart(t *testing.T, adapter *Adapter, lost <-chan struct
 }, leaseID string) {
 	t.Helper()
 	adapter.mu.Lock()
-	process := adapter.cmd.Process
+	process := adapter.process.cmd.Process
 	oldPID := process.Pid
 	adapter.mu.Unlock()
 	if err := process.Kill(); err != nil {
@@ -83,10 +85,8 @@ func killDaemonAndWaitRestart(t *testing.T, adapter *Adapter, lost <-chan struct
 	waitNewProcessPID(t, adapter, oldPID)
 }
 
-// correctness-clear-waits-for-restart-lock：monitor 重启的 waitReady 窗口内
-// ClearSession 必须堵住，等探活定局后再向新守护进程发 close_session；不能
-// 读到陈旧 started=false/lastError 就失败、把隔离留死。改坏 restartProcess
-// 的 startMu 会红。
+// ClearSession alone waits for the new generation to become ready before
+// sending close_session. During the same window Health/Invoke must not wait.
 func TestClearSessionWaitsForRestartReadyThenClosesSession(t *testing.T) {
 	gate := filepath.Join(t.TempDir(), "status.ready")
 	if err := os.WriteFile(gate, []byte("1"), 0o600); err != nil {
@@ -147,9 +147,8 @@ func TestClearSessionWaitsForRestartReadyThenClosesSession(t *testing.T) {
 	}
 }
 
-// 暂停点在重启阶段保持关闭。首次 Start 走生产默认 ReadyTimeout，启动成功
-// 后再收紧，避免慢 runner 上首次探活超时。ClearSession 必须把重启探活失败
-// 原样上报，lost 记录仍在——防止修复变成吞错误放行。
+// A closed status gate times out the administrator's wait, not the daemon.
+// The old lease must remain lost until an actual close_session succeeds.
 func TestClearSessionKeepsLostWhenRestartHealthFails(t *testing.T) {
 	gate := filepath.Join(t.TempDir(), "status.ready")
 	if err := os.WriteFile(gate, []byte("1"), 0o600); err != nil {
@@ -186,5 +185,217 @@ func TestClearSessionKeepsLostWhenRestartHealthFails(t *testing.T) {
 	adapter.mu.Unlock()
 	if !stillLost {
 		t.Fatal("session must stay marked lost when restart health check fails")
+	}
+}
+
+type daemonFailureLog chan string
+
+func (l daemonFailureLog) Write(p []byte) (int, error) {
+	if line := string(p); strings.Contains(line, "webbridge-daemon-failed") {
+		select {
+		case l <- line:
+		default:
+		}
+	}
+	return len(p), nil
+}
+
+func captureDaemonFailureLog(t *testing.T) daemonFailureLog {
+	t.Helper()
+	lines := make(daemonFailureLog, 32)
+	previous := log.Writer()
+	log.SetOutput(lines)
+	t.Cleanup(func() { log.SetOutput(previous) })
+	return lines
+}
+
+func (l daemonFailureLog) expect(t *testing.T, fields ...string) string {
+	t.Helper()
+	select {
+	case line := <-l:
+		for _, field := range fields {
+			if !strings.Contains(line, field) {
+				t.Fatalf("missing %q in diagnostic %q", field, line)
+			}
+		}
+		return line
+	case <-time.After(3 * time.Second):
+		t.Fatal("no WebBridge failure diagnostic")
+		return ""
+	}
+}
+
+func TestSupervisorRecoversAfterInitialSpawnFailure(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("executable symlink fixture is unix-only")
+	}
+	lines := captureDaemonFailureLog(t)
+	command := filepath.Join(t.TempDir(), "daemon")
+	t.Setenv("ARU_TEST_WEBBRIDGE_HELPER", "1")
+	a, err := New(Config{DataDir: t.TempDir(), CheckInterval: 50 * time.Millisecond,
+		Profile: Profile{Name: "work", Command: command, Args: webBridgeFakeArgs()}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = a.Close() })
+	if err := a.Start(); err != nil {
+		t.Fatalf("Start treated a transient spawn failure as permanent: %v", err)
+	}
+	lines.expect(t, "reason=spawn_not_found", "retry_in=50ms")
+	if err := a.Health(); !proto.Is(err, proto.TOOL_UNAVAILABLE) {
+		t.Fatalf("health during spawn failure = %v", err)
+	}
+	if err := os.Symlink(os.Args[0], command); err != nil {
+		t.Fatal(err)
+	}
+	waitAdapterAvailable(t, a)
+}
+
+func TestSupervisorBoundsExitDiagnosticsAndBackoff(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("sh and inherited pipe fixture is unix-only")
+	}
+	gate := filepath.Join(t.TempDir(), "ready")
+	script := `if [ ! -f "$1" ]; then
+		(sleep 8) &
+		printf '%5000s\n' 'private-param' >&2
+		printf 'EADDRINUSE token=private-param\n' >&2
+		exit 23
+	fi
+	shift
+	exec "$@"`
+	t.Setenv("ARU_TEST_WEBBRIDGE_HELPER", "1")
+	for _, interval := range []time.Duration{100 * time.Millisecond, time.Hour} {
+		t.Run(interval.String(), func(t *testing.T) {
+			lines := captureDaemonFailureLog(t)
+			a, err := New(Config{DataDir: t.TempDir(), CheckInterval: interval,
+				Profile: Profile{Name: "work", Command: "sh", Args: append([]string{"-c", script, "daemon", gate, os.Args[0]}, webBridgeFakeArgs()...)}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = a.Close() })
+			if err := a.Start(); err != nil {
+				t.Fatal(err)
+			}
+			for _, delay := range []time.Duration{min(interval, 60*time.Second), 2 * interval, 4 * interval} {
+				line := lines.expect(t, "reason=exit", "exit_code=23", `signal="none"`, "stderr=address_in_use", "stderr_bytes=4096", "stderr_truncated=true", "retry_in="+delay.String())
+				if strings.Contains(line, "private-param") || len(line) > 512 {
+					t.Fatalf("diagnostic disclosed raw or unbounded stderr (length=%d)", len(line))
+				}
+				if interval == time.Hour {
+					done := make(chan error, 1)
+					go func() { done <- a.Close() }()
+					select {
+					case err := <-done:
+						if err != nil {
+							t.Fatal(err)
+						}
+					case <-time.After(time.Second):
+						t.Fatal("Close did not interrupt the capped backoff")
+					}
+					return
+				}
+			}
+			if err := os.WriteFile(gate, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			waitAdapterAvailable(t, a)
+			if err := os.Remove(gate); err != nil {
+				t.Fatal(err)
+			}
+			time.Sleep(250 * time.Millisecond) // allow another successful periodic probe
+			p, err := a.readyProcess()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := p.cmd.Process.Kill(); err != nil {
+				t.Fatal(err)
+			}
+			lines.expect(t, "exit_code=-1", `signal="killed"`, "retry_in=100ms")
+		})
+	}
+}
+
+func TestSupervisorConcurrentColdCallersAndClose(t *testing.T) {
+	t.Setenv("ARU_TEST_WEBBRIDGE_HELPER", "1")
+	t.Setenv("ARU_TEST_WEBBRIDGE_STATUS_GATE", filepath.Join(t.TempDir(), "closed"))
+	a, err := New(Config{DataDir: t.TempDir(), ReadyTimeout: 5 * time.Second,
+		Profile: Profile{Name: "work", Command: os.Args[0], Args: webBridgeFakeArgs(), Slots: slotsOf(4)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = a.Close() })
+	for _, fn := range []func() error{a.Health, func() error {
+		_, err := a.Invoke("screenshot", []byte(`{"session":"L1:work#1"}`))
+		return err
+	}} {
+		if err := fn(); !proto.Is(err, proto.TOOL_UNAVAILABLE) {
+			t.Fatalf("before explicit Start: %v", err)
+		}
+	}
+	a.mu.Lock()
+	spawned := a.supervised
+	a.mu.Unlock()
+	if spawned {
+		t.Fatal("Health or Invoke started the supervisor")
+	}
+	var wg sync.WaitGroup
+	for i, slot := range OpenSlots(a) {
+		wg.Go(func() {
+			if err := slot.Start(); err != nil {
+				t.Error(err)
+			}
+			if err := slot.Health(); !proto.Is(err, proto.TOOL_UNAVAILABLE) {
+				t.Errorf("cold Health: %v", err)
+			}
+			params := fmt.Appendf(nil, `{"session":"L1:work#%d"}`, i+1)
+			if _, err := slot.Invoke("screenshot", params); !proto.Is(err, proto.TOOL_UNAVAILABLE) {
+				t.Errorf("cold Invoke: %v", err)
+			}
+		})
+	}
+	calls := make(chan struct{})
+	go func() { wg.Wait(); close(calls) }()
+	select {
+	case <-calls:
+	case <-time.After(time.Second):
+		t.Fatal("cold Start, Health or Invoke waited for status")
+	}
+	waitNewProcessPID(t, a, 0)
+	clear := make(chan error, 1)
+	go func() { clear <- OpenSlots(a)[0].ClearSession("L1", "browser:webbridge:work#1") }()
+	select {
+	case err := <-clear:
+		t.Fatalf("ClearSession returned before Close: %v", err)
+	case <-time.After(50 * time.Millisecond):
+	}
+	for range 8 {
+		wg.Go(func() { _ = a.Close() })
+		wg.Go(func() {
+			_ = a.Start()
+			_ = a.Health()
+			_, _ = a.Invoke("screenshot", []byte(`{"session":"L1:work#1"}`))
+		})
+	}
+	closed := make(chan struct{})
+	go func() { wg.Wait(); close(closed) }()
+	select {
+	case <-closed:
+	case <-time.After(time.Second):
+		t.Fatal("concurrent Close did not reap the cold daemon")
+	}
+	select {
+	case err := <-clear:
+		if !proto.Is(err, proto.TOOL_UNAVAILABLE) {
+			t.Fatalf("ClearSession after Close: %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("Close did not interrupt ClearSession")
+	}
+	a.mu.Lock()
+	reaped := a.process.cmd.ProcessState != nil
+	a.mu.Unlock()
+	if !reaped {
+		t.Fatal("Close returned before the daemon was reaped")
 	}
 }

@@ -49,9 +49,18 @@ func TestStartRefusesExternalBindingBeforeLaunchingDaemon(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	err = adapter.Start()
-	if err == nil || !strings.Contains(err.Error(), "upstream_bind_off_loopback") {
-		t.Fatalf("Start() error=%v, want external binding rejection", err)
+	for _, entry := range []struct {
+		name string
+		call func() error
+	}{
+		{"Start", adapter.Start},
+		{"Health", adapter.Health},
+		{"Invoke", func() error { _, err := adapter.Invoke("invalid-action", nil); return err }},
+	} {
+		err := entry.call()
+		if err == nil || !strings.Contains(err.Error(), "upstream_bind_off_loopback") {
+			t.Fatalf("%s error=%v, want external binding rejection", entry.name, err)
+		}
 	}
 	if _, err := os.Stat(marker); err == nil {
 		t.Fatal("WebBridge process launched despite non-loopback bind contract")

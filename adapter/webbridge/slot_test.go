@@ -141,6 +141,7 @@ func TestSlotDaemonLossReportsEachSlotAndCleanupIsIsolated(t *testing.T) {
 	if err := slots[1].Start(); err != nil {
 		t.Fatal(err)
 	}
+	waitAdapterAvailable(t, adapter)
 	slots[0].LeaseGranted("L1")
 	slots[1].LeaseGranted("L2")
 
@@ -176,7 +177,7 @@ func TestSlotDaemonLossReportsEachSlotAndCleanupIsIsolated(t *testing.T) {
 	slots[0].LeaseGranted("L1")
 
 	adapter.mu.Lock()
-	process := adapter.cmd.Process
+	process := adapter.process.cmd.Process
 	adapter.mu.Unlock()
 	if err := process.Kill(); err != nil {
 		t.Fatal(err)
