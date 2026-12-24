@@ -366,7 +366,7 @@ func TestHealthRecoversLCUHandshakeAfterCooldown(t *testing.T) {
 	capture := filepath.Join(dir, "frames.jsonl")
 	bin, _ := helperBinary(t, dir, capture, []string{"LCU_EXIT_BEFORE_LIST_REPLY", "1", "GORACE", "atexit_sleep_ms=0"})
 	checks := 0
-	a, err := New(Config{Bin: bin, Version: "0.15.0"}, WithGOOS("darwin"), WithHomeDir("/tmp/u"), WithVersionCheck(func(string, string) error {
+	a, err := New(Config{Bin: bin, Version: "0.15.0", AppApproval: "session"}, WithGOOS("darwin"), WithHomeDir("/tmp/u"), WithVersionCheck(func(string, string) error {
 		checks++
 		return nil
 	}))

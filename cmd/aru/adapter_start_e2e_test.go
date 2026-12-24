@@ -171,7 +171,8 @@ func TestAdapterStartFailureKeepsHealthyResourceOnline(t *testing.T) {
 	}
 	assertEcho("c_adapter_start_recovered")
 	leaseID := acquireAgentDeviceLeaseOn(t, gwURL, agent, decl.ResourceIOSSim)
-	steps = append(steps, agentdevicefake.Step{Dir: "12-wait-1500", Map: mapSession("aru-probe-1", "aru-"+leaseID)})
+	session := "aru-" + strings.SplitN(leaseID, ".", 2)[0]
+	steps = append(steps, agentdevicefake.Step{Dir: "12-wait-1500", Map: mapSession("aru-probe-1", session)})
 	agentdevicefake.WriteScenario(t, lk, steps)
 	var result struct {
 		Status string `json:"status"`
@@ -181,7 +182,7 @@ func TestAdapterStartFailureKeepsHealthyResourceOnline(t *testing.T) {
 		t.Fatalf("call after repair=%s err=%v", raw, err)
 	}
 	caps = agentdevicefake.ReadCaptures(t, lk)
-	wantWait := []string{"wait", "1500", "--session", "aru-" + leaseID, "--udid", lk.Udid, "--json", "--daemon-transport", "socket", "--state-dir", lk.StateDir}
+	wantWait := []string{"wait", "1500", "--session", session, "--udid", lk.Udid, "--json", "--daemon-transport", "socket", "--state-dir", lk.StateDir}
 	if len(caps) != 3 || !reflect.DeepEqual(caps[1].Argv, []string{"--version"}) || !reflect.DeepEqual(caps[2].Argv, wantWait) {
 		t.Fatalf("same-process fake argv=%+v, want exactly two version probes and one wait", caps)
 	}
