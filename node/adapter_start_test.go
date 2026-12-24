@@ -23,6 +23,8 @@ func (i *adapterStartTestInvoker) Start() error {
 
 func (*adapterStartTestInvoker) Close() error { return nil }
 
+func (i *adapterStartTestInvoker) Health() error { return i.startErr }
+
 func (i *adapterStartTestInvoker) Invoke(string, []byte) ([]byte, error) {
 	i.invokes++
 	return []byte(`{"ok":true}`), nil
@@ -32,8 +34,8 @@ func (*adapterStartTestInvoker) NoSessionCleanupReason() string {
 	return "test lifecycle invoker has no session cleanup"
 }
 
-// TestStartFailureIsScopedToLifecycleResources locks down the lifecycle-level
-// failure mapping across startup, hello/status readiness, calls, and reclaim.
+// TestStartFailureIsScopedToLifecycleResources locks down failure isolation and
+// same-node recovery across startup, hello/status readiness, calls, and reclaim.
 func TestStartFailureIsScopedToLifecycleResources(t *testing.T) {
 	const reason = "agent-device version mismatch: want 0.21.37 got 0.21.36"
 	broken := &adapterStartTestInvoker{startErr: proto.NewError(proto.TOOL_UNAVAILABLE, reason)}
@@ -74,8 +76,15 @@ func TestStartFailureIsScopedToLifecycleResources(t *testing.T) {
 		t.Fatalf("hello payload missing startup failure: %s", hello)
 	}
 
+	grant := func(id string, seq int64, resources ...string) {
+		n.applyLease(proto.WSMessage{Type: proto.WSLeaseUpdate, Op: "grant", Lease: &proto.LeaseWire{
+			ID: id, Device: "mac1", Resources: resources, RemainingSeconds: 60, Seq: seq,
+		}})
+	}
+	grant("agent-a", 1, "agent-a")
+	grant("agent-b", 2, "agent-b")
 	for _, resource := range []string{"agent-a", "agent-b"} {
-		result := n.handleCall(proto.WSMessage{CallID: "call-" + resource, Resource: resource})
+		result := n.handleCall(proto.WSMessage{CallID: "call-" + resource, DispatchID: "d-" + resource, LeaseID: resource, Resource: resource, Tool: "wait"})
 		if result.Status != proto.CallFailed || !strings.Contains(result.Error, proto.TOOL_UNAVAILABLE) || !strings.Contains(result.Error, reason) {
 			t.Fatalf("call result for %s=%+v want TOOL_UNAVAILABLE with start reason", resource, result)
 		}
@@ -90,7 +99,7 @@ func TestStartFailureIsScopedToLifecycleResources(t *testing.T) {
 	}
 	for _, item := range frame.ResourceReadiness {
 		if item.Ready || item.Reason != reason {
-			t.Fatalf("status readiness=%+v want permanently unready with startup reason", item)
+			t.Fatalf("status readiness=%+v want unready with the live health error", item)
 		}
 	}
 
@@ -127,19 +136,37 @@ func TestStartFailureIsScopedToLifecycleResources(t *testing.T) {
 	cancel()
 	<-done
 
-	n.applyLease(proto.WSMessage{Type: proto.WSLeaseUpdate, Op: "grant", Lease: &proto.LeaseWire{
-		ID: "L1", Device: "mac1", Resources: []string{"agent-a"}, RemainingSeconds: 60, Seq: 1,
-	}})
-	var reclaim proto.WSMessage
-	n.runReclaim(proto.WSMessage{
-		Type: proto.WSReclaim, LeaseID: "L1", Device: "mac1", Resources: []string{"agent-a"},
-		LeaseResources: []string{"agent-a"}, Reason: proto.ReclaimRelease,
-	}, func(msg proto.WSMessage) error { reclaim = msg; return nil })
-	if len(reclaim.ResourceVerdicts) != 1 {
-		t.Fatalf("reclaim verdicts=%+v want one verdict", reclaim.ResourceVerdicts)
+	reclaim := func(id string) proto.ResourceVerdict {
+		t.Helper()
+		var result proto.WSMessage
+		n.runReclaim(proto.WSMessage{
+			Type: proto.WSReclaim, LeaseID: id, Device: "mac1", Resources: []string{"agent-a"},
+			LeaseResources: []string{"agent-a"}, Reason: proto.ReclaimRelease,
+		}, func(msg proto.WSMessage) error { result = msg; return nil })
+		if len(result.ResourceVerdicts) != 1 || result.ResourceVerdicts[0].Clean != proto.CleanProven {
+			t.Fatalf("reclaim verdicts=%+v want one clean-proven verdict", result.ResourceVerdicts)
+		}
+		return result.ResourceVerdicts[0]
 	}
-	verdict := reclaim.ResourceVerdicts[0]
-	if verdict.Ready || verdict.Reason != reason || verdict.FailedStep != proto.ReclaimStepHealth {
-		t.Fatalf("reclaim verdict=%+v want unready with startup reason", verdict)
+	if verdict := reclaim("agent-a"); verdict.Ready || verdict.Reason != "health check: "+reason || verdict.FailedStep != proto.ReclaimStepHealth {
+		t.Fatalf("reclaim verdict=%+v want unready from Health", verdict)
+	}
+
+	broken.startErr = nil
+	ready := n.statusMessage().ResourceReadiness
+	if len(ready) != 2 || !ready[0].Ready || !ready[1].Ready || ready[0].Reason != "" || ready[1].Reason != "" {
+		t.Fatalf("status after repair=%+v, want both targets ready", ready)
+	}
+	grant("L2", 3, "agent-a")
+	got := n.handleCall(proto.WSMessage{CallID: "recovered", DispatchID: "recovered", LeaseID: "L2", Resource: "agent-a", Tool: "wait"})
+	if got.Status != proto.CallSucceeded || broken.invokes != 1 {
+		t.Fatalf("call after repair = %+v, invokes=%d", got, broken.invokes)
+	}
+	if verdict := reclaim("L2"); !verdict.Ready || verdict.Reason != "" {
+		t.Fatalf("reclaim after repair=%+v, want ready", verdict)
+	}
+	n.recordReadinessFrame(ready)
+	if got := n.statusMessage().ResourceReadiness; len(got) != 0 {
+		t.Fatalf("recovered targets still being probed: %+v", got)
 	}
 }

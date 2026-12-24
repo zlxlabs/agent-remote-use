@@ -671,7 +671,6 @@ func (n *Node) busyReclaimResult(msg proto.WSMessage, resources []string, err er
 }
 
 func (n *Node) reclaimResult(msg proto.WSMessage, acc *verdictAcc, status, errMsg string) proto.WSMessage {
-	n.enforceAdapterStartFailures(acc)
 	verdicts := acc.stamp(n.nextReadinessSeq())
 	n.rememberResourceVerdicts(verdicts)
 	return proto.WSMessage{

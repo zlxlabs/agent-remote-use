@@ -353,6 +353,33 @@ func (i *countedMobileHealthInvoker) Health() error {
 	return i.healthErr
 }
 
+type monitoredReadinessTestInvoker struct{ countedMobileHealthInvoker }
+
+func (i *monitoredReadinessTestInvoker) ReadinessGroup() any { return i }
+
+func TestDesktopOnlyBrowserStillChecksMonitoredHealth(t *testing.T) {
+	const resource = "browser:webbridge:work"
+	inv := &monitoredReadinessTestInvoker{countedMobileHealthInvoker{healthErr: proto.NewError(proto.TOOL_UNAVAILABLE, "browser daemon down")}}
+	n, err := New(Config{
+		GatewayURL: "http://127.0.0.1:1", Token: "t", Device: "mac1",
+		Adapters: map[string]Invoker{resource: inv},
+		Probe: &Probe{
+			SessionState:  func() (sessionState, error) { return sessionState{Interactive: true}, nil },
+			DesktopHealth: func() error { return proto.NewError(proto.PERMISSION_MISSING, "desktop unavailable") },
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := n.checkDeviceReady(resource); err != inv.healthErr || inv.calls.Load() != 1 {
+		t.Fatalf("browser admission=%v, probes=%d, want its own Health failure", err, inv.calls.Load())
+	}
+	inv.healthErr = nil
+	if err := n.checkDeviceReady(resource); err != nil || inv.calls.Load() != 2 {
+		t.Fatalf("browser admission after repair=%v, probes=%d", err, inv.calls.Load())
+	}
+}
+
 func TestDesktopOnlyMobileReadinessChecksOwnHealth(t *testing.T) {
 	resources := []string{"ios-sim", "android-emu", "android-phone", "android-phone:usb-1"}
 	desktopFailures := []struct {
@@ -588,9 +615,10 @@ func TestSessionReportsGatewayRequestedReadinessAfterUnlock(t *testing.T) {
 	ticks := make(chan struct{}, 1)
 	var locked atomic.Bool
 	locked.Store(true)
+	cua := &recoveringHealthInvoker{}
 	n, err := New(Config{
 		GatewayURL: srv.URL, Token: "t", Device: "mac1", DataDir: t.TempDir(), StatusTicks: ticks,
-		Adapters: map[string]Invoker{lease.ResourceDesktop: &countingInv{}, "desktop:cua": &recoveringHealthInvoker{}, "android-phone": &countingInv{}},
+		Adapters: map[string]Invoker{lease.ResourceDesktop: &countingInv{}, "desktop:cua": cua, "android-phone": &countingInv{}},
 		Probe: &Probe{
 			SessionState:  func() (sessionState, error) { return sessionState{Interactive: true}, nil },
 			Locked:        func() (bool, error) { return locked.Load(), nil },
@@ -659,6 +687,12 @@ func TestSessionReportsGatewayRequestedReadinessAfterUnlock(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
 	}
+	// 重连前两种资源都待探活，但锁屏时 hello 的 online 占位不能证明桌面就绪。
+	locked.Store(true)
+	cua.setHealthError(proto.NewError(proto.TOOL_UNAVAILABLE, "cua health failed"))
+	seq := n.nextReadinessSeq()
+	n.rememberReadiness(lease.ResourceDesktop, seq, true)
+	n.rememberReadiness("desktop:cua", seq, true)
 	done = make(chan struct{})
 	go func() { defer close(done); _ = n.session(ctx) }()
 	select {
@@ -667,15 +701,23 @@ func TestSessionReportsGatewayRequestedReadinessAfterUnlock(t *testing.T) {
 		t.Fatal(ctx.Err())
 	}
 	defer conn.CloseNow()
-	if nextHello := read(); nextHello.Type != "hello" || nextHello.BootID != hello.BootID {
+	nextHello := read()
+	if nextHello.Type != "hello" || nextHello.BootID != hello.BootID {
 		t.Fatalf("reconnect hello=%+v, want same boot %s", nextHello, hello.BootID)
 	}
+	items := nextHello.ResourceReadiness
+	if len(items) != 1 || items[0].Resource != "desktop:cua" || items[0].Ready || items[0].Reason != "cua health failed" || items[0].Seq <= seq {
+		t.Fatalf("locked reconnect hello readiness=%+v, want only fresh cua failure", items)
+	}
+	locked.Store(false)
+	cua.setHealthError(nil)
 	if err := conn.Write(ctx, websocket.MessageText, hints); err != nil {
 		t.Fatal(err)
 	}
 	got := assertStatus(proto.DeviceOnline)
-	if len(got) != 1 || got[0].Resource != lease.ResourceDesktop || !got[0].Ready || got[0].Seq <= proof[0].Seq {
-		t.Fatalf("reconnect readiness=%+v, want fresh desktop proof after seq %d", got, proof[0].Seq)
+	if len(got) != 2 || got[0].Resource != lease.ResourceDesktop || !got[0].Ready || got[0].Seq <= proof[0].Seq ||
+		got[1].Resource != "desktop:cua" || !got[1].Ready || got[1].Seq <= items[0].Seq {
+		t.Fatalf("reconnect readiness=%+v, want fresh desktop and cua proofs", got)
 	}
 }
 

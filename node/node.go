@@ -69,9 +69,6 @@ type Node struct {
 	leases map[string]*leaseEntry
 	inv    map[string]Invoker
 
-	adapterFailuresMu sync.RWMutex
-	adapterFailures   map[string]string
-
 	// opsMu 实现设计要求：节点启动上游与进入回收用同一把锁互斥。
 	opsMu             sync.Mutex
 	inflight          map[string]*inflightCall
@@ -169,7 +166,6 @@ func New(cfg Config) (*Node, error) {
 		fileInFlight:       make(map[string]*fileFlight),
 		adapterEventNotify: make(chan struct{}, 1),
 		readinessStates:    make(map[string]resourceReadinessState),
-		adapterFailures:    make(map[string]string),
 	}
 	n.permissionGuideStartRequest = n.maybeRequestPermissionGuide
 	if n.version == "" {

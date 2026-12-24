@@ -12,8 +12,7 @@ package agentdevice
 // 因为 0.21.37 的 device status 只录到过成功形状，失败/损坏形状在 testdata
 // 里不存在。
 //
-// 时序：全部路径至多一次、无重试、无轮询，没有需要注入的时钟/暂停点；
-// 子进程超时经 execer 注入或 context 超时覆盖，测试不真睡。
+// 时序：工具动作至多一次；健康探活冷却由测试直接推进截止时间，不真睡。
 
 import (
 	"bytes"
@@ -23,6 +22,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/zlxlabs/agent-remote-use/adapter/agentdevice/agentdevicefake"
 	"github.com/zlxlabs/agent-remote-use/adapter/agentdevice/decl"
@@ -177,6 +177,39 @@ func TestStartVersionPin(t *testing.T) {
 			t.Fatalf("capture=%v want single [--version] for both targets", caps)
 		}
 	})
+}
+
+func TestHealthRecoversSharedVersionGateAfterCooldown(t *testing.T) {
+	a := startFake(t, []fakeStep{{Dir: "00-version", Fault: "wrong-version"}, {Dir: "00-version"}})
+	b := a.Bind("ios-sim-b")
+	first := a.Start()
+	if !proto.Is(first, proto.TOOL_UNAVAILABLE) {
+		t.Fatalf("Start=%v, want TOOL_UNAVAILABLE", first)
+	}
+	if err := b.Start(); err != first {
+		t.Fatalf("sibling Start=%v, want cached failure %v", err, first)
+	}
+	if err := a.Health(); err != first {
+		t.Fatalf("Health during cooldown=%v, want cached failure %v", err, first)
+	}
+	if caps := readCapture(t, a); len(caps) != 1 {
+		t.Fatalf("startup and sibling health during cooldown invoked CLI: %+v", caps)
+	}
+
+	a.life.retryAt = time.Now().Add(-time.Second)
+	if err := b.Health(); err != nil {
+		t.Fatalf("sibling probe after cooldown: %v", err)
+	}
+	if err := a.Health(); err != nil {
+		t.Fatalf("original target did not see shared recovery: %v", err)
+	}
+	if err := b.Start(); err != nil {
+		t.Fatalf("Start after recovery: %v", err)
+	}
+	caps := readCapture(t, a)
+	if len(caps) != 2 || !slices.Equal(caps[0].Argv, []string{"--version"}) || !slices.Equal(caps[1].Argv, []string{"--version"}) {
+		t.Fatalf("capture=%+v; want only failed and successful --version probes", caps)
+	}
 }
 
 // --- 完成条件 5 / 不变式 4：节点注入 session/udid/state-dir/env ------------

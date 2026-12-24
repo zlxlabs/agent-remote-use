@@ -32,6 +32,8 @@ const (
 	binTimeout = 60 * time.Second
 	// maxWaitMs 是 wait 动作毫秒上限：60 秒子进程上限内留足启动余量。
 	maxWaitMs = 30000
+
+	versionFailureCooldown = 30 * time.Second
 )
 
 var (
@@ -156,14 +158,14 @@ type call struct {
 	session       string
 }
 
-// adapterLife 是多 target 共享的生命周期：节点 startAdapters 会对每个
-// resource invoker 调 Start，版本闸仍只执行一次。C2 加 android target 时
-// 同一份 daemon 继续共用这一闸。
+// 多个绑定 target 共享同一版本检查结果与失败冷却。
 type adapterLife struct {
-	startOnce sync.Once
-	startErr  error
-	framesMu  sync.Mutex
-	frames    map[string]*callerFrame
+	healthMu sync.Mutex
+	ready    bool
+	probeErr error
+	retryAt  time.Time
+	framesMu sync.Mutex
+	frames   map[string]*callerFrame
 }
 
 type Adapter struct {
@@ -192,8 +194,7 @@ func New(cfg Config, dataDir string) (*Adapter, error) {
 	return a, nil
 }
 
-// Bind 返回绑定到指定 resource 的 invoker，与原 Adapter 共享 daemon 配置
-// 与 Start 闸。节点按 target 各挂一份。
+// Bind 返回绑定到指定 resource 的 invoker，共享 daemon 配置与版本探活。
 func (a *Adapter) Bind(resource string) *Adapter {
 	cp := *a
 	cp.resource = resource
@@ -207,19 +208,28 @@ func (a *Adapter) Decl() proto.AdapterDecl {
 	return decl.ForResource(a.resource)
 }
 
-// Start 实现节点适配器生命周期（版本闸）：`--version` 输出必须逐字等于
-// PinnedVersion，否则 TOOL_UNAVAILABLE。不在调用路径上自动拉起或修复任何东西。
-func (a *Adapter) Start() error {
-	a.life.startOnce.Do(func() {
-		a.life.startErr = a.startVersion()
-	})
-	return a.life.startErr
+func (a *Adapter) Start() error { return a.Health() }
+
+// Health 缓存成功的版本检查；失败后只在冷却到期时重新执行 --version。
+func (a *Adapter) Health() error {
+	life := a.life
+	life.healthMu.Lock()
+	defer life.healthMu.Unlock()
+	if life.ready || time.Now().Before(life.retryAt) {
+		return life.probeErr
+	}
+	life.probeErr = a.startVersion()
+	life.ready = life.probeErr == nil
+	if !life.ready {
+		life.retryAt = time.Now().Add(versionFailureCooldown)
+	}
+	return life.probeErr
 }
 
 func (a *Adapter) startVersion() error {
 	out, err := a.run(a.cfg.Bin, []string{"--version"})
 	if err != nil {
-		return err
+		return proto.NewError(proto.TOOL_UNAVAILABLE, "agent-device version check failed: "+err.Error())
 	}
 	if got := strings.TrimSpace(string(out)); got != PinnedVersion {
 		return proto.NewError(proto.TOOL_UNAVAILABLE,

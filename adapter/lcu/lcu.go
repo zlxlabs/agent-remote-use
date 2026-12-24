@@ -22,8 +22,9 @@ import (
 )
 
 const (
-	resourceName  = "desktop:lcu"
-	maxImageBytes = 5 << 20
+	resourceName           = "desktop:lcu"
+	maxImageBytes          = 5 << 20
+	startupFailureCooldown = 30 * time.Second
 )
 
 // CallInfo 是节点可信注入的租约及文件上下文，不接受调用方自行填充。
@@ -55,6 +56,10 @@ type Adapter struct {
 	sessions map[string]*leaseSession
 	started  bool
 	closed   bool
+
+	startMu  sync.Mutex // 串行化启动探针，不占用租约会话的锁。
+	probeErr error
+	retryAt  time.Time
 }
 
 type leaseSession struct {
@@ -138,18 +143,40 @@ func New(cfg Config, opts ...Option) (*Adapter, error) {
 
 func (*Adapter) Decl() proto.AdapterDecl { return lcudecl.Declaration }
 
-// Start 验证版本与 macOS Sky socket 限制，并做一次 initialize/tools/list 握手。
-func (a *Adapter) Start() error {
+func (a *Adapter) Start() error { return a.Health() }
+
+// Health 验证版本、Sky socket 限制和 MCP 握手；只有失败才在冷却后重新探测。
+func (a *Adapter) Health() error {
+	a.startMu.Lock()
+	defer a.startMu.Unlock()
 	a.mu.Lock()
-	if a.closed {
-		a.mu.Unlock()
+	started, closed := a.started, a.closed
+	a.mu.Unlock()
+	if closed {
 		return proto.NewError(proto.TOOL_UNAVAILABLE, "lcu adapter is closed")
 	}
-	if a.started {
-		a.mu.Unlock()
+	if started {
 		return nil
 	}
-	a.mu.Unlock()
+	if time.Now().Before(a.retryAt) {
+		return a.probeErr
+	}
+	if err := a.probeStartup(); err != nil {
+		a.probeErr = proto.NewError(proto.TOOL_UNAVAILABLE, err.Error())
+		a.retryAt = time.Now().Add(startupFailureCooldown)
+		return a.probeErr
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.closed {
+		return proto.NewError(proto.TOOL_UNAVAILABLE, "lcu adapter closed during startup")
+	}
+	a.probeErr = nil
+	a.started = true
+	return nil
+}
+
+func (a *Adapter) probeStartup() error {
 	if err := validateSocketPath(a.opts.homeDir); err != nil {
 		return err
 	}
@@ -164,12 +191,6 @@ func (a *Adapter) Start() error {
 	if err := worker.close(); err != nil {
 		return fmt.Errorf("close LCU startup probe: %w", err)
 	}
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.closed {
-		return proto.NewError(proto.TOOL_UNAVAILABLE, "lcu adapter closed during startup")
-	}
-	a.started = true
 	return nil
 }
 

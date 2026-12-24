@@ -159,6 +159,14 @@ func TestAgentDeviceStartVersionGate(t *testing.T) {
 		if !proto.Is(err, proto.TOOL_UNAVAILABLE) || !strings.Contains(err.Error(), "agent-device version mismatch") {
 			t.Fatalf("resource readiness err=%v want TOOL_UNAVAILABLE with version mismatch", err)
 		}
+		items := n.statusMessage().ResourceReadiness
+		if len(items) != 1 || items[0].Resource != decl.ResourceIOSSim || items[0].Ready || !strings.Contains(items[0].Reason, "version mismatch") {
+			t.Fatalf("status during cooldown=%+v; want ios-sim unready", items)
+		}
+		caps := agentdevicefake.ReadCaptures(t, lk)
+		if len(caps) != 1 || len(caps[0].Argv) != 1 || caps[0].Argv[0] != "--version" {
+			t.Fatalf("startup, call admission and status spawned extra checks: %+v", caps)
+		}
 	})
 }
 
