@@ -69,43 +69,11 @@ func (n *Node) startAdapters() error {
 			if errors.As(err, &pe) && pe.Message != "" {
 				reason = pe.Message
 			}
-			n.markAdapterStartFailure(resource, reason)
+			n.rememberReadiness(resource, 0, true)
 			proto.Log("-", "-", n.cfg.Device, "adapter-start-failed resource="+resource+" "+reason)
 		}
 	}
 	return nil
-}
-
-func (n *Node) markAdapterStartFailure(resource, reason string) {
-	n.adapterFailuresMu.Lock()
-	if n.adapterFailures == nil {
-		n.adapterFailures = make(map[string]string)
-	}
-	n.adapterFailures[resource] = reason
-	n.adapterFailuresMu.Unlock()
-}
-
-func (n *Node) adapterStartFailure(resource string) (string, bool) {
-	n.adapterFailuresMu.RLock()
-	reason, failed := n.adapterFailures[resource]
-	n.adapterFailuresMu.RUnlock()
-	return reason, failed
-}
-
-func (n *Node) enforceAdapterStartFailures(acc *verdictAcc) {
-	for _, resource := range acc.order {
-		reason, failed := n.adapterStartFailure(resource)
-		if !failed {
-			continue
-		}
-		v := acc.by[resource]
-		v.Ready = false
-		v.Reason = reason
-		if v.Clean == proto.CleanProven {
-			v.FailedStep = proto.ReclaimStepHealth
-		}
-		acc.by[resource] = v
-	}
 }
 
 func (n *Node) closeAdapters() error {

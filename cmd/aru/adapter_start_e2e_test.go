@@ -45,7 +45,7 @@ func adapterStartStatusRow(t *testing.T, gwURL, admin, resource string) (map[str
 
 // TestAdapterStartFailureKeepsHealthyResourceOnline proves the node-to-gateway
 // hello handoff, immediate acquire gate, periodic readiness push, status reason,
-// healthy sibling use, and clean-boot recovery with the real aru processes.
+// healthy sibling use, and recovery within the same node process.
 func TestAdapterStartFailureKeepsHealthyResourceOnline(t *testing.T) {
 	gwDir := t.TempDir()
 	admin := strings.TrimSpace(string(runCLI(t, aruBin, "gateway", "init", "--data-dir", gwDir)))
@@ -70,14 +70,10 @@ func TestAdapterStartFailureKeepsHealthyResourceOnline(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(nodeDir, "agentdevice.json"), config, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	startNode := func() *exec.Cmd {
-		cmd := exec.Command(aruBin, "node", "run", "--gateway", gwURL, "--token", deviceToken,
-			"--device", "mac1", "--data-dir", nodeDir, "--enable-echo")
-		startAndWait(t, cmd, "connected boot_id=")
-		waitCLIStatus(t, gwURL, admin, "mac1", "online")
-		return cmd
-	}
-	nodeProc := startNode()
+	nodeProc := exec.Command(aruBin, "node", "run", "--gateway", gwURL, "--token", deviceToken,
+		"--device", "mac1", "--data-dir", nodeDir, "--enable-echo")
+	startAndWait(t, nodeProc, "connected boot_id=")
+	waitCLIStatus(t, gwURL, admin, "mac1", "online")
 	row, oldBoot := adapterStartStatusRow(t, gwURL, admin, decl.ResourceIOSSim)
 	if row["state"] != "tool_unavailable" || row["reason"] != "agent-device version mismatch: want 0.21.37 got 0.21.36" {
 		t.Fatalf("startup failure status row=%v; want tool_unavailable with version reason", row)
@@ -101,15 +97,19 @@ func TestAdapterStartFailureKeepsHealthyResourceOnline(t *testing.T) {
 	if err := json.Unmarshal(echoLeaseRaw, &echoLease); err != nil || echoLease.LeaseID == "" {
 		t.Fatal(err, string(echoLeaseRaw))
 	}
-	echoRaw := runCLI(t, aruBin, "call", "--lease", echoLease.LeaseID, "--resource", "echo", "--tool", "echo",
-		"--params", `{"text":"healthy sibling"}`, "--call-id", "c_adapter_start_healthy",
-		"--gateway", gwURL, "--token", agent)
-	var echoResult struct {
-		Status string `json:"status"`
+	assertEcho := func(callID string) {
+		t.Helper()
+		echoRaw := runCLI(t, aruBin, "call", "--lease", echoLease.LeaseID, "--resource", "echo", "--tool", "echo",
+			"--params", `{"text":"healthy sibling"}`, "--call-id", callID,
+			"--gateway", gwURL, "--token", agent)
+		var echoResult struct {
+			Status string `json:"status"`
+		}
+		if err := json.Unmarshal(echoRaw, &echoResult); err != nil || echoResult.Status != "SUCCEEDED" {
+			t.Fatalf("healthy echo call=%s err=%v", echoRaw, err)
+		}
 	}
-	if err := json.Unmarshal(echoRaw, &echoResult); err != nil || echoResult.Status != "SUCCEEDED" {
-		t.Fatalf("healthy echo call=%s err=%v", echoRaw, err)
-	}
+	assertEcho("c_adapter_start_healthy")
 
 	db, err := sql.Open("sqlite", "file:"+filepath.Join(gwDir, "aru.db")+"?_pragma=busy_timeout(5000)")
 	if err != nil {
@@ -146,22 +146,45 @@ func TestAdapterStartFailureKeepsHealthyResourceOnline(t *testing.T) {
 		t.Fatalf("periodic status changed failed resource readiness: %v", row)
 	}
 
-	stopE2EProcess(t, nodeProc)
-	agentdevicefake.WriteScenario(t, lk, []agentdevicefake.Step{{Dir: "00-version"}})
-	if err := os.WriteFile(filepath.Join(lk.Dir, "step"), []byte("0"), 0o600); err != nil {
-		t.Fatal(err)
+	// Repair the upstream in place, preserving its invocation index and node process.
+	steps := []agentdevicefake.Step{{Dir: "00-version", Fault: "wrong-version"}, {Dir: "00-version"}}
+	agentdevicefake.WriteScenario(t, lk, steps)
+	recovery := time.NewTimer(40 * time.Second) // 30s cooldown plus heartbeat interval and CI headroom.
+	defer recovery.Stop()
+	for {
+		var boot string
+		row, boot = adapterStartStatusRow(t, gwURL, admin, decl.ResourceIOSSim)
+		if boot != oldBoot {
+			t.Fatalf("repair changed node boot ID from %q to %q", oldBoot, boot)
+		}
+		if row["state"] == "available" {
+			break
+		}
+		if row["state"] != "tool_unavailable" {
+			t.Fatalf("unexpected status during in-place repair: %v", row)
+		}
+		select {
+		case <-recovery.C:
+			t.Fatalf("resource did not recover in the original node process: %v", row)
+		case <-tick.C:
+		}
 	}
-	startNode()
-	row, newBoot := adapterStartStatusRow(t, gwURL, admin, decl.ResourceIOSSim)
-	if newBoot == oldBoot {
-		t.Fatalf("node restart reused boot id %q", newBoot)
+	assertEcho("c_adapter_start_recovered")
+	leaseID := acquireAgentDeviceLeaseOn(t, gwURL, agent, decl.ResourceIOSSim)
+	session := "aru-" + strings.SplitN(leaseID, ".", 2)[0]
+	steps = append(steps, agentdevicefake.Step{Dir: "12-wait-1500", Map: mapSession("aru-probe-1", session)})
+	agentdevicefake.WriteScenario(t, lk, steps)
+	var result struct {
+		Status string `json:"status"`
 	}
-	if row["state"] != "available" {
-		t.Fatalf("healthy new boot did not clear startup failure: %v", row)
+	raw := agentdeviceCall(t, gwURL, agent, leaseID, "wait", "c_adapter_start_wait", `{"ms":1500}`)
+	if err := json.Unmarshal(raw, &result); err != nil || result.Status != "SUCCEEDED" {
+		t.Fatalf("call after repair=%s err=%v", raw, err)
 	}
 	caps = agentdevicefake.ReadCaptures(t, lk)
-	if len(caps) != 2 || !reflect.DeepEqual(caps[1].Argv, []string{"--version"}) {
-		t.Fatalf("restarted node fake argv=%+v, want successful version check", caps)
+	wantWait := []string{"wait", "1500", "--session", session, "--udid", lk.Udid, "--json", "--daemon-transport", "socket", "--state-dir", lk.StateDir}
+	if len(caps) != 3 || !reflect.DeepEqual(caps[1].Argv, []string{"--version"}) || !reflect.DeepEqual(caps[2].Argv, wantWait) {
+		t.Fatalf("same-process fake argv=%+v, want exactly two version probes and one wait", caps)
 	}
 }
 

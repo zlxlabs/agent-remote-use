@@ -361,6 +361,74 @@ func TestValidateCallParamsTable(t *testing.T) {
 	}
 }
 
+func TestHealthRecoversLCUHandshakeAfterCooldown(t *testing.T) {
+	dir := t.TempDir()
+	capture := filepath.Join(dir, "frames.jsonl")
+	bin, _ := helperBinary(t, dir, capture, []string{"LCU_EXIT_BEFORE_LIST_REPLY", "1", "GORACE", "atexit_sleep_ms=0"})
+	checks := 0
+	a, err := New(Config{Bin: bin, Version: "0.15.0", AppApproval: "session"}, WithGOOS("darwin"), WithHomeDir("/tmp/u"), WithVersionCheck(func(string, string) error {
+		checks++
+		return nil
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = a.Close() })
+	first := a.Start()
+	if !proto.Is(first, proto.TOOL_UNAVAILABLE) || !strings.Contains(first.Error(), "startup handshake") {
+		t.Fatalf("Start=%v, want unavailable handshake", first)
+	}
+	repaired, _ := helperBinary(t, t.TempDir(), capture, []string{"GORACE", "atexit_sleep_ms=0"})
+	if err := os.Rename(repaired, bin); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Health(); err != first || checks != 1 {
+		t.Fatalf("Health during cooldown=%v; version checks=%d", err, checks)
+	}
+	info := CallInfo{LeaseID: "L1"}
+	if _, err := a.InvokeCall(info, "instructions", nil); !proto.Is(err, proto.TOOL_UNAVAILABLE) {
+		t.Fatalf("InvokeCall before recovery=%v, want TOOL_UNAVAILABLE", err)
+	}
+	a.retryAt = time.Now().Add(-time.Second)
+	for i := 0; i < 2; i++ {
+		if err := a.Health(); err != nil {
+			t.Fatalf("Health after repair: %v", err)
+		}
+		if _, err := a.InvokeCall(info, "instructions", nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := a.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Health(); !proto.Is(err, proto.TOOL_UNAVAILABLE) {
+		t.Fatalf("Health after Close=%v, want TOOL_UNAVAILABLE", err)
+	}
+	var calls []string
+	for _, f := range readCapturedFrames(t, capture) {
+		if argc, ok := f["process_argc"]; ok {
+			if string(argc) != "0" {
+				t.Fatalf("LCU argv count=%s, want zero", argc)
+			}
+			calls = append(calls, "exec")
+		} else {
+			var method string
+			if err := json.Unmarshal(f["method"], &method); err != nil {
+				t.Fatal(err)
+			}
+			calls = append(calls, method)
+		}
+	}
+	want := []string{
+		"exec", "initialize", "notifications/initialized", "tools/list", // failed startup
+		"exec", "initialize", "notifications/initialized", "tools/list", // repaired startup
+		"exec", "initialize", "notifications/initialized", "tools/list", "tools/call", // one lease worker and cleanup
+	}
+	if checks != 2 || !reflect.DeepEqual(calls, want) {
+		t.Fatalf("version checks=%d; captured methods=%v, want 2 and %v", checks, calls, want)
+	}
+}
+
 func TestRecordedFramesCrossProcessAndOrderedCleanup(t *testing.T) {
 	a, capture := newTestAdapter(t, "session")
 	leaseDir := t.TempDir()

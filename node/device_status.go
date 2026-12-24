@@ -106,18 +106,12 @@ func (n *Node) evaluate() StatusSnap {
 }
 
 func (n *Node) checkDeviceReady(resource string) error {
-	if reason, failed := n.adapterStartFailure(resource); failed {
-		return proto.NewError(proto.TOOL_UNAVAILABLE, reason)
-	}
+	mobileDesktopExemption := false
 	if n.cfg.Probe != nil && !lease.IsHeadlessCapable(resource) {
 		// headless 资源（exec/fs）不依赖屏幕与桌面会话：锁屏、桌面探活失败
 		// 与会话不可用都不拦它（#313）；设备级 offline/disabled 由网关侧拒绝。
 		r := n.evaluate()
-		skipDesktopOnly := r.DesktopOnly && lease.DesktopOnlyAllows(resource)
-		if r.DesktopOnly && lease.IsBrowser(resource) {
-			return nil
-		}
-		if !skipDesktopOnly {
+		if !r.DesktopOnly || !lease.DesktopOnlyAllows(resource) {
 			switch r.Status {
 			case "", proto.DeviceOnline:
 			case proto.DeviceToolUnavailable:
@@ -131,30 +125,24 @@ func (n *Node) checkDeviceReady(resource string) error {
 				return proto.NewError(proto.DEVICE_UNAVAILABLE, r.Reason)
 			}
 		}
-		if r.DesktopOnly && lease.IsMobile(resource) {
+		mobileDesktopExemption = r.DesktopOnly && lease.IsMobile(resource)
+	}
+	// agent-desktop already uses the device-level probe, not resource admission.
+	if resource != lease.ResourceDesktop {
+		inv, _ := n.invoker(resource)
+		_, monitored := inv.(interface{ ReadinessGroup() any })
+		if monitored || otherDesktopBackend(resource) || mobileDesktopExemption || n.shouldProbeReadiness(resource) {
 			return n.resourceHealth(resource)
 		}
 	}
-	return n.desktopBackendHealth(resource)
+	return nil
 }
 
 func otherDesktopBackend(resource string) bool {
 	return lease.IsDesktop(resource) && resource != lease.ResourceDesktop
 }
 
-// desktopBackendHealth 只探 desktop:<后端> 自己的 Health；agent-desktop 的
-// 探活仍走 Probe.DesktopHealth，避免对 desktop 重复调用。
-func (n *Node) desktopBackendHealth(resource string) error {
-	if !otherDesktopBackend(resource) {
-		return nil
-	}
-	return n.resourceHealth(resource)
-}
-
 func (n *Node) resourceHealth(resource string) error {
-	if reason, failed := n.adapterStartFailure(resource); failed {
-		return proto.NewError(proto.TOOL_UNAVAILABLE, reason)
-	}
 	if health := n.readinessHealth(resource); health != nil {
 		return health()
 	}
@@ -225,10 +213,7 @@ func (n *Node) trackPendingReadiness(items []proto.ResourceReadiness) {
 }
 
 func (n *Node) hasReadinessSource() bool {
-	n.adapterFailuresMu.RLock()
-	hasAdapterFailures := len(n.adapterFailures) > 0
-	n.adapterFailuresMu.RUnlock()
-	if hasAdapterFailures || n.cfg.Probe != nil {
+	if n.cfg.Probe != nil {
 		return true
 	}
 	for resource := range n.inv {
@@ -250,13 +235,12 @@ func (n *Node) collectReadiness(seq int64, deviceStatus StatusSnap, hello bool) 
 	out := make([]proto.ResourceReadiness, 0, len(names))
 	probes := make(map[any]error)
 	for _, resource := range names {
-		if reason, failed := n.adapterStartFailure(resource); failed {
-			out = append(out, proto.ResourceReadiness{Resource: resource, Ready: false, Reason: reason, Seq: seq})
-			continue
+		if hello && resource == lease.ResourceDesktop {
+			continue // hello 的设备状态只是占位，不能作为桌面已就绪的证据。
 		}
 		inv, _ := n.invoker(resource)
 		continuous, monitored := inv.(interface{ ReadinessGroup() any })
-		if !monitored && (hello || !n.shouldProbeReadiness(resource)) {
+		if !monitored && !n.shouldProbeReadiness(resource) {
 			continue
 		}
 		health := n.readinessHealth(resource)
@@ -267,10 +251,6 @@ func (n *Node) collectReadiness(seq int64, deviceStatus StatusSnap, hello bool) 
 			if deviceStatus.Status == proto.DeviceOnline {
 				out = append(out, proto.ResourceReadiness{Resource: resource, Ready: true, Seq: seq})
 			}
-			continue
-		}
-		if !monitored && (deviceStatus.Status == proto.DeviceLocked || deviceStatus.Status == proto.DevicePermissionMissing) {
-			// 设备级故障不是资源级未就绪证据；保留探活标记，待设备恢复后再探。
 			continue
 		}
 		item := proto.ResourceReadiness{Resource: resource, Ready: true, Seq: seq}
