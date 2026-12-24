@@ -9,6 +9,17 @@ The project is in `0.x` early development; APIs and protocol versions may evolve
 
 ## [Unreleased]
 
+## [0.3.2] - 2026-12-24
+
+### Upgrade notes
+
+- Upgrade gateways, nodes, and clients together. The protocol version is still 5 and there are no database migrations or adapter declaration changes.
+
+### Fixed
+
+- WebBridge: remove the permanent `startedOnce` startup-failure cache and unify initial startup with runtime crash recovery in a single per-profile non-blocking supervisor loop with capped exponential backoff and bounded, sanitized stderr/exit diagnostics, so slow cold boots recover automatically in the same node process without restarting `aru-node` ([#623](https://github.com/zlxlabs/agent-remote-use/issues/623), [#626](https://github.com/zlxlabs/agent-remote-use/pull/626)).
+- Node: remove the permanent `adapterFailures` blacklist and unify adapter admission, readiness frames, and reclaim health checks onto live `Health()` probes; add 30s-cooldown `Health()` recovery to `agentdevice` and `lcu` so repaired dependencies recover in-process ([#623](https://github.com/zlxlabs/agent-remote-use/issues/623), [#625](https://github.com/zlxlabs/agent-remote-use/pull/625)).
+
 ## [0.3.1] - 2026-12-20
 
 ### Upgrade notes
