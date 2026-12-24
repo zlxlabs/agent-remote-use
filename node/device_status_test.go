@@ -798,6 +798,22 @@ func (p *readinessTransport) RoundTrip(r *http.Request) (*http.Response, error) 
 	return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body)), Header: make(http.Header)}, nil
 }
 
+func waitReadyWebBridgeFixture(t *testing.T, a *webbridge.Adapter, p *readinessTransport) {
+	t.Helper()
+	p.connected.Store(true)
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		err := a.Health()
+		if err == nil {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("WebBridge fixture not ready: %v", err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
 func TestContinuousReadinessReportsEveryFrameOncePerProfile(t *testing.T) {
 	p := &readinessTransport{}
 	slots := 4
@@ -809,6 +825,7 @@ func TestContinuousReadinessReportsEveryFrameOncePerProfile(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer a.Close()
+	waitReadyWebBridgeFixture(t, a, p)
 	adapters := map[string]Invoker{}
 	for _, slot := range webbridge.OpenSlots(a) {
 		adapters[slot.Resource()] = slot
@@ -843,6 +860,7 @@ func TestHelloReportsTimedOutWebBridgeProbe(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer a.Close()
+	waitReadyWebBridgeFixture(t, a, p)
 	p.block.Store(true)
 	accepted := make(chan *websocket.Conn, 1)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

@@ -8,7 +8,7 @@ import (
 // 拒绝类错误消息附修正提示：未声明动作的消息含动作名、原因与 device_tools
 // 指引。改坏 Invoke 的 declaredAction 检查会红。
 func TestUndeclaredActionHint(t *testing.T) {
-	adapter, err := New(Config{DataDir: t.TempDir(), Profile: Profile{Name: "work", Command: "not-started"}})
+	adapter, err := New(Config{DataDir: t.TempDir(), Profile: Profile{Name: "work", Command: "not-started", Args: []string{"--addr", "127.0.0.1:{port}"}}})
 	if err != nil {
 		t.Fatal(err)
 	}

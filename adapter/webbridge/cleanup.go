@@ -118,22 +118,15 @@ func (a *Adapter) trackSessionCall(session, tool string, result []byte) {
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if response.Data.WorkID == "" && !a.tabLifecycle {
-		// 旧版守护进程（无 tab_lifecycle 也无 workId）：navigate 的 tabId
-		// 无从对账，不追踪，避免新证明对旧版流量造成假隔离（主审 Finding 1）。
-		return
-	}
 	track := a.tracks[session]
 	if track == nil {
 		track = &sessionTrack{}
 		a.tracks[session] = track
 	}
-	if response.Data.WorkID != "" {
-		if track.firstWorkID == "" {
-			track.firstWorkID = response.Data.WorkID
-		} else if track.firstWorkID != response.Data.WorkID {
-			track.workIdChanged = true
-		}
+	if track.firstWorkID == "" {
+		track.firstWorkID = response.Data.WorkID
+	} else if track.firstWorkID != response.Data.WorkID {
+		track.workIdChanged = true
 	}
 }
 
@@ -221,26 +214,40 @@ func (a *Adapter) clearOwnedSession(leaseID, slotName string) error {
 	session := leaseID + ":" + slotName
 	a.mu.Lock()
 	reclaimed := a.sent[session] == reclaimedUnsent
-	lost := a.lost[session]
-	_, tracked := a.tracks[session]
 	a.mu.Unlock()
 	if reclaimed {
 		return nil
 	}
+	if err := CheckLoopbackBinding(a.cfg.Profile.Args); err != nil {
+		return err
+	}
+	if err := a.waitClearReady(); err != nil {
+		return err
+	}
+	a.mu.Lock()
+	lost := a.lost[session]
+	_, tracked := a.tracks[session]
+	a.mu.Unlock()
 	if !lost && !tracked {
 		return a.cleanupOwnedSession(context.Background(), leaseID, slotName, false)
 	}
-	if err := a.Health(); err != nil {
+	p, err := a.readyProcess()
+	if err != nil {
 		return err
 	}
+	ctx := context.Background()
+	tabLifecycle, err := a.probe(ctx, p, true)
+	if err != nil {
+		return proto.NewError(proto.TOOL_UNAVAILABLE, err.Error())
+	}
 	args := map[string]json.RawMessage{}
-	if a.tabLifecycleSupported() {
+	if tabLifecycle {
 		args[closeSessionModeField] = json.RawMessage(`"explicit"`)
 	}
 	// lost 会话不能走 Invoke（它对 lost 会话直接拒绝）；重置/未验证会话不走
 	// 回收期独有证明（workIdChanged 由管理员人工核实替代），
 	// 基础证明由 parseCloseSessionProof 承担，只按本次 close_session 自身结果放行。
-	result, err := a.postCommand(context.Background(), "close_session", args, session)
+	result, err := a.postCommand(ctx, p, "close_session", args, session)
 	if err != nil {
 		return err
 	}

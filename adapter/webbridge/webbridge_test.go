@@ -153,7 +153,7 @@ func TestWebBridgeFileFieldDeclarations(t *testing.T) {
 }
 
 func TestInvokeNavigateReturnsInvalidURL(t *testing.T) {
-	adapter, err := New(Config{DataDir: t.TempDir(), Profile: Profile{Name: "work", Command: "not-started"}})
+	adapter, err := New(Config{DataDir: t.TempDir(), Profile: Profile{Name: "work", Command: "not-started", Args: []string{"--addr", "127.0.0.1:{port}"}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -176,7 +176,7 @@ func TestInvokeNavigateUnspecifiedAddresses(t *testing.T) {
 	}))
 	defer server.Close()
 	port := server.Listener.Addr().(*net.TCPAddr).Port
-	adapter, err := New(Config{DataDir: t.TempDir(), Profile: Profile{Name: "work", Port: port, Command: "unused"}, Client: server.Client(), LookupIP: func(_ context.Context, _, host string) ([]net.IP, error) {
+	adapter, err := New(Config{DataDir: t.TempDir(), Profile: Profile{Name: "work", Port: port, Command: "unused", Args: []string{"--addr", "127.0.0.1:{port}"}}, Client: server.Client(), LookupIP: func(_ context.Context, _, host string) ([]net.IP, error) {
 		switch host {
 		case "unspecified.example":
 			return []net.IP{net.ParseIP("203.0.113.8"), net.ParseIP("::")}, nil
@@ -187,10 +187,8 @@ func TestInvokeNavigateUnspecifiedAddresses(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	adapter.cmd = &exec.Cmd{Process: &os.Process{Pid: os.Getpid()}}
-	adapter.port = port
-	adapter.exited = make(chan struct{})
-	adapter.started, adapter.startedOnce = true, true
+	adapter.process = &daemonProcess{port: port, ctx: adapter.stop}
+	adapter.ready = true
 	for _, raw := range []string{"http://0.0.0.0/", "http://[::]/", "http://[::ffff:0.0.0.0]/", "http://unspecified.example/"} {
 		t.Run(raw, func(t *testing.T) {
 			before := requests.Load()
@@ -298,24 +296,10 @@ func TestDaemonLivenessAndExtensionHealthAreSeparate(t *testing.T) {
 				_, _ = fmt.Fprintf(w, `{"extension_connected":%t,"extension_id":"","extension_version":"","port":10187,"running":%t,"skills":[],"tab_id_arg":true,"uptime_seconds":1,"version":"v2.0.32"}`, tc.connected, tc.running)
 			}))
 			defer server.Close()
-			port := server.Listener.Addr().(*net.TCPAddr).Port
-			adapter, err := New(Config{
-				DataDir: t.TempDir(), Profile: Profile{Name: "work", Port: port, Command: "unused", Args: []string{"--addr", "127.0.0.1:{port}"}}, Client: server.Client(),
-				ReadyTimeout: 5 * time.Millisecond, ReadyPollEvery: time.Millisecond,
-			})
-			if err != nil {
-				t.Fatal(err)
-			}
-			adapter.mu.Lock()
-			adapter.cmd = &exec.Cmd{Process: &os.Process{Pid: os.Getpid()}}
-			adapter.port = port
-			adapter.exited = make(chan struct{})
-			adapter.started, adapter.startedOnce = true, true
-			adapter.mu.Unlock()
-
-			readyErr := adapter.waitReady()
+			adapter := startParkedAdapter(t, server, 1, server.Client())
+			_, readyErr := adapter.probe(t.Context(), adapter.process, false)
 			if gotReady, wantReady := readyErr == nil, tc.running; gotReady != wantReady {
-				t.Fatalf("waitReady ready=%t error=%v want ready=%t", gotReady, readyErr, wantReady)
+				t.Fatalf("daemon probe ready=%t error=%v want ready=%t", gotReady, readyErr, wantReady)
 			}
 			healthErr := adapter.Health()
 			wantHealthy := tc.running && tc.connected
@@ -350,6 +334,7 @@ func TestAdapterPostsActualCommandPayloadToProfileDaemon(t *testing.T) {
 	if err := adapter.Start(); err != nil {
 		t.Fatal(err)
 	}
+	waitAdapterAvailable(t, adapter)
 	argvBytes, err := os.ReadFile(argvCapture)
 	if err != nil {
 		t.Fatal(err)
@@ -358,9 +343,11 @@ func TestAdapterPostsActualCommandPayloadToProfileDaemon(t *testing.T) {
 	if err := json.Unmarshal(argvBytes, &actualArgv); err != nil {
 		t.Fatal(err)
 	}
-	adapter.mu.Lock()
-	port := adapter.port
-	adapter.mu.Unlock()
+	process, err := adapter.readyProcess()
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := process.port
 	wantArgv := []string{"-test.run=^TestWebBridgeFakeDaemonProcess$", "--", "--addr", fmt.Sprintf("127.0.0.1:%d", port)}
 	if !slices.Equal(actualArgv, wantArgv) {
 		t.Fatalf("actual WebBridge argv=%q want %q", actualArgv, wantArgv)
@@ -398,11 +385,7 @@ func TestAdapterPostsActualCommandPayloadToProfileDaemon(t *testing.T) {
 	if _, ok := received.Args["session"]; ok {
 		t.Fatal("session leaked into upstream args")
 	}
-	addr, err := adapter.address()
-	if err != nil {
-		t.Fatal(err)
-	}
-	badRequest, err := http.NewRequest(http.MethodPost, addr+"/command", bytes.NewReader([]byte(`{"command":"upload","session":"L1:work"}`)))
+	badRequest, err := http.NewRequest(http.MethodPost, process.address()+"/command", bytes.NewReader([]byte(`{"command":"upload","session":"L1:work"}`)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -441,6 +424,10 @@ func TestInvokeFailsOnFalseOrMissingUpstreamOK(t *testing.T) {
 			t.Errorf("stop fake WebBridge: %v", err)
 		}
 	})
+	if err := adapter.Start(); err != nil {
+		t.Fatal(err)
+	}
+	waitAdapterAvailable(t, adapter)
 	for _, tc := range []struct{ tool, want string }{{"snapshot", "FAKE_UPSTREAM_FAILURE"}, {"find", "missing ok"}} {
 		params, err := BindSession([]byte(`{}`), "L1", "work")
 		if err != nil {
@@ -457,11 +444,12 @@ func TestInvokeFailsOnFalseOrMissingUpstreamOK(t *testing.T) {
 }
 
 func TestDaemonCommandEnvUsesProfileHome(t *testing.T) {
+	t.Setenv("ARU_TEST_WEBBRIDGE_HELPER", "1")
 	t.Setenv("HOME", "parent-home")
 	t.Setenv("USERPROFILE", "parent-userprofile")
 	adapter, err := New(Config{
 		DataDir: t.TempDir(),
-		Profile: Profile{Name: "work", Command: os.Args[0], Args: []string{"-test.run=^TestProfileFromResource$", "--", "--addr", "127.0.0.1:{port}"}},
+		Profile: Profile{Name: "work", Command: os.Args[0], Args: webBridgeFakeArgs()},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -471,12 +459,12 @@ func TestDaemonCommandEnvUsesProfileHome(t *testing.T) {
 			t.Errorf("stop env capture child: %v", err)
 		}
 	})
-	if err := adapter.startProcess(); err != nil {
+	if err := adapter.Start(); err != nil {
 		t.Fatal(err)
 	}
-
+	waitAdapterAvailable(t, adapter)
 	adapter.mu.Lock()
-	env := append([]string(nil), adapter.cmd.Env...)
+	env := append([]string(nil), adapter.process.cmd.Env...)
 	adapter.mu.Unlock()
 	assertProfileHomeEnv(t, env, adapter.homePath())
 }
@@ -628,9 +616,10 @@ func TestDaemonLossReportsLeaseAndRequiresAdminClear(t *testing.T) {
 	if err := adapter.Start(); err != nil {
 		t.Fatal(err)
 	}
+	waitAdapterAvailable(t, adapter)
 	adapter.LeaseGranted("L-lost")
 	adapter.mu.Lock()
-	process := adapter.cmd.Process
+	process := adapter.process.cmd.Process
 	adapter.mu.Unlock()
 	if err := process.Kill(); err != nil {
 		t.Fatal(err)
@@ -653,6 +642,14 @@ func TestDaemonLossReportsLeaseAndRequiresAdminClear(t *testing.T) {
 	}
 	if err := adapter.CleanupSession("L-lost", "browser:webbridge:work"); !proto.Is(err, proto.TOOL_UNAVAILABLE) {
 		t.Fatalf("lost session cleanup error=%v want TOOL_UNAVAILABLE", err)
+	}
+	if _, err := os.Stat(capture); !os.IsNotExist(err) {
+		t.Fatalf("lost lease sent /command before admin clear: %v", err)
+	}
+	select {
+	case event := <-lost:
+		t.Fatalf("duplicate OnLost for %+v", event)
+	default:
 	}
 	if err := adapter.ClearSession("L-lost", "browser:webbridge:work"); err != nil {
 		t.Fatalf("admin clear after healthy restart: %v", err)
@@ -753,12 +750,13 @@ func TestMonitorSurvivesFailedRestartAndRetries(t *testing.T) {
 	if err := adapter.Start(); err != nil {
 		t.Fatal(err)
 	}
-	// 预置 ARM 并杀掉守护进程：monitor 下一轮重启必然失败一次（脚本留下 FAIL）。
+	waitAdapterAvailable(t, adapter)
+	// 预置 ARM 并杀掉守护进程：supervisor 下一轮重启必然失败一次（脚本留下 FAIL）。
 	if err := os.WriteFile(armFlag, []byte("1"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	adapter.mu.Lock()
-	process := adapter.cmd.Process
+	process := adapter.process.cmd.Process
 	adapter.mu.Unlock()
 	if err := process.Kill(); err != nil {
 		t.Fatal(err)
@@ -809,9 +807,10 @@ func TestClearSessionReportsUpstreamResultAfterDaemonLoss(t *testing.T) {
 	if err := adapter.Start(); err != nil {
 		t.Fatal(err)
 	}
+	waitAdapterAvailable(t, adapter)
 	adapter.LeaseGranted("L-reject")
 	adapter.mu.Lock()
-	process := adapter.cmd.Process
+	process := adapter.process.cmd.Process
 	adapter.mu.Unlock()
 	if err := process.Kill(); err != nil {
 		t.Fatal(err)
@@ -851,9 +850,10 @@ func TestClearSessionSucceedsWhenDaemonConfirmsClose(t *testing.T) {
 	if err := adapter.Start(); err != nil {
 		t.Fatal(err)
 	}
+	waitAdapterAvailable(t, adapter)
 	adapter.LeaseGranted("L-ok")
 	adapter.mu.Lock()
-	process := adapter.cmd.Process
+	process := adapter.process.cmd.Process
 	adapter.mu.Unlock()
 	if err := process.Kill(); err != nil {
 		t.Fatal(err)

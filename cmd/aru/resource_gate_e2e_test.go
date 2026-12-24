@@ -61,7 +61,7 @@ func TestDesktopHealthFailureAllowsBrowserOnly(t *testing.T) {
 		}
 	})
 	waitCLIStatus(t, gwURL, admin, "mac1", "permission_missing")
-
+	waitWebBridgeResourceState(t, gwURL, admin, "mac1", "browser:webbridge:work", "")
 	var status struct {
 		Devices []struct {
 			Name        string `json:"name"`
