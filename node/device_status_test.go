@@ -789,6 +789,46 @@ func waitReadyWebBridgeFixture(t *testing.T, a *webbridge.Adapter, p *readinessT
 	}
 }
 
+func TestReadinessNotificationPushesWithoutDesktopProbe(t *testing.T) {
+	p := &readinessTransport{}
+	a, err := webbridge.New(webbridge.Config{DataDir: t.TempDir(), Profile: webbridge.Profile{Name: "work", Command: "/bin/sh", Args: []string{"-c", "exec sleep 60", "upstream", "--addr", "127.0.0.1:{port}"}}, Client: &http.Client{Transport: p}, CheckInterval: time.Hour})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	waitReadyWebBridgeFixture(t, a, p)
+	p.connected.Store(false)
+	var checks atomic.Int64
+	n, err := New(Config{GatewayURL: "http://127.0.0.1:1", Token: "t", Device: "mac1", Probe: &Probe{DesktopHealth: func() error { checks.Add(1); return nil }}, Adapters: map[string]Invoker{"browser:webbridge:work": webbridge.OpenSlots(a)[0]}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	frames := make(chan proto.WSMessage, 10)
+	go n.statusLoop(ctx, func(m proto.WSMessage) error { frames <- m; return nil })
+	<-frames
+	baseline := checks.Load()
+	p.connected.Store(true)
+	for i := 0; i < 3; i++ {
+		n.notifyReadinessChange()
+		select {
+		case m := <-frames:
+			if len(m.ResourceReadiness) != 1 || !m.ResourceReadiness[0].Ready {
+				t.Fatalf("frame: %+v", m)
+			}
+		case <-time.After(500 * time.Millisecond):
+			t.Fatal("notification did not push")
+		}
+	}
+	if checks.Load() != baseline {
+		t.Fatalf("desktop probes: before=%d after=%d", baseline, checks.Load())
+	}
+}
+
 func TestContinuousReadinessReportsEveryFrameOncePerProfile(t *testing.T) {
 	p := &readinessTransport{}
 	slots := 4

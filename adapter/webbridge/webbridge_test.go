@@ -586,6 +586,48 @@ func TestWebBridgeFakeDaemonProcess(t *testing.T) {
 	}
 }
 
+func TestReadyChangeOnStartAndExit(t *testing.T) {
+	t.Setenv("ARU_TEST_WEBBRIDGE_HELPER", "1")
+	events := make(chan bool, 4)
+	var adapter *Adapter
+	var err error
+	adapter, err = New(Config{DataDir: t.TempDir(), Profile: Profile{Name: "work", Command: os.Args[0], Args: webBridgeFakeArgs()}, CheckInterval: time.Hour, OnReadyChange: func() {
+		adapter.mu.Lock()
+		ready := adapter.ready
+		adapter.mu.Unlock()
+		events <- ready
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := adapter.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer adapter.Close()
+	select {
+	case ready := <-events:
+		if !ready {
+			t.Fatal("expected ready")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("no ready callback")
+	}
+	adapter.mu.Lock()
+	process := adapter.process.cmd.Process
+	adapter.mu.Unlock()
+	if err := process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case ready := <-events:
+		if ready {
+			t.Fatal("expected not ready")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("no exit callback")
+	}
+}
+
 func TestDaemonLossReportsLeaseAndRequiresAdminClear(t *testing.T) {
 	capture := filepath.Join(t.TempDir(), "request.json")
 	t.Setenv("ARU_TEST_WEBBRIDGE_HELPER", "1")

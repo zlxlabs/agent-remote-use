@@ -280,7 +280,10 @@ func (n *Node) collectReadiness(seq int64, deviceStatus StatusSnap, hello bool) 
 }
 
 func (n *Node) statusMessage() proto.WSMessage {
-	r := n.evaluate()
+	return n.statusMessageFor(n.evaluate())
+}
+
+func (n *Node) statusMessageFor(r StatusSnap) proto.WSMessage {
 	seq := n.nextReadinessSeq()
 	return proto.WSMessage{
 		Type:              proto.WSDeviceStatus,
@@ -293,13 +296,28 @@ func (n *Node) statusMessage() proto.WSMessage {
 	}
 }
 
+func (n *Node) notifyReadinessChange() {
+	select {
+	case n.readinessNotify <- struct{}{}:
+	default:
+	}
+}
+
 func (n *Node) statusLoop(ctx context.Context, write func(proto.WSMessage) error) {
 	ticks := n.cfg.StatusTicks
 	if !n.hasReadinessSource() && ticks == nil {
 		return
 	}
-	report := func() bool {
-		msg := n.statusMessage()
+	var lastSnap StatusSnap
+	report := func(full bool) bool {
+		if full {
+			lastSnap = n.evaluate()
+		}
+		select {
+		case <-n.readinessNotify:
+		default:
+		}
+		msg := n.statusMessageFor(lastSnap)
 		if err := write(msg); err != nil {
 			proto.Log("-", "-", n.cfg.Device, "device_status write: "+err.Error())
 			return false
@@ -307,7 +325,7 @@ func (n *Node) statusLoop(ctx context.Context, write func(proto.WSMessage) error
 		n.recordReadinessFrame(msg.ResourceReadiness)
 		return true
 	}
-	if !report() {
+	if !report(true) {
 		return
 	}
 	if ticks != nil {
@@ -316,7 +334,7 @@ func (n *Node) statusLoop(ctx context.Context, write func(proto.WSMessage) error
 			case <-ctx.Done():
 				return
 			case _, ok := <-ticks:
-				if !ok || !report() {
+				if !ok || !report(true) {
 					return
 				}
 			}
@@ -329,7 +347,11 @@ func (n *Node) statusLoop(ctx context.Context, write func(proto.WSMessage) error
 		case <-ctx.Done():
 			return
 		case <-tick.C:
-			if !report() {
+			if !report(true) {
+				return
+			}
+		case <-n.readinessNotify:
+			if !report(false) {
 				return
 			}
 		}

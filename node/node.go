@@ -82,7 +82,8 @@ type Node struct {
 	// release 可能因锁外写乱序到达）。resetLeases 在新会话清零。
 	lastLeaseSeq int64
 	// readinessSeq 是本进程内就绪/回收判定序号，New 时从 0 起。
-	readinessSeq int64
+	readinessSeq    int64
+	readinessNotify chan struct{}
 	// readinessMu 保护每资源最近的就绪观测与是否需周期探活的标记。
 	readinessMu     sync.Mutex
 	readinessStates map[string]resourceReadinessState
@@ -166,6 +167,7 @@ func New(cfg Config) (*Node, error) {
 		fileInFlight:       make(map[string]*fileFlight),
 		adapterEventNotify: make(chan struct{}, 1),
 		readinessStates:    make(map[string]resourceReadinessState),
+		readinessNotify:    make(chan struct{}, 1),
 	}
 	n.permissionGuideStartRequest = n.maybeRequestPermissionGuide
 	if n.version == "" {
