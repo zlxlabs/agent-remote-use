@@ -56,7 +56,7 @@ lint: cache-init
 	else \
 		echo "skip zsh -n: zsh not found"; \
 	fi
-	python3 -m unittest scripts/test_security_contract_and_guards.py
+	python3 -B -m unittest scripts/test_security_contract_and_guards.py
 
 test-image:
 	printf 'FROM %s\nRUN apt-get update && apt-get install -y --no-install-recommends zsh && rm -rf /var/lib/apt/lists/*\n' '$(IMAGE)' | docker build -t '$(TEST_IMAGE)' -

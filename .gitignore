@@ -8,6 +8,8 @@
 *.out
 !**/testdata/**/*.out
 coverage.*
+__pycache__/
+*.pyc
 
 # Secrets and local config
 .env
