@@ -375,10 +375,15 @@ func TestMCPDeviceCallBlockedPostReturnsUnknownOnce(t *testing.T) {
 	}
 }
 
+func deviceCallMCPWith(env *Env, args map[string]string, budget, interval time.Duration) (mcpToolResult, *rpcError) {
+	now := time.Now
+	return deviceCallMCPUntil(env, args, now().Add(budget), interval, now)
+}
+
 // 轮询 GET 阻塞跨过同一截止时间时返回最后已知 RUNNING，而不是继续等待
 // HTTP 默认 60 秒；请求次数和实际 POST 载荷均由假网关断言。
 func TestMCPDeviceCallBlockedFinalPollReturnsRunning(t *testing.T) {
-	const budget = 500 * time.Millisecond
+	const budget = 200 * time.Millisecond
 	var mu sync.Mutex
 	postCount, getCount := 0, 0
 	var postBody []byte

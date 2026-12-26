@@ -1,19 +1,12 @@
 import fnmatch
-import json
-import os
 from pathlib import Path
 import re
 import shlex
-import shutil
 import subprocess
-import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 DIRS = ('adapter', 'client', 'cmd', 'gateway', 'internal', 'lease', 'node', 'proto')
-SCANNER_ARGS = ['--python', '3.12', '--from', 'detect-secrets==1.5.0',
-                'detect-secrets', '-c', '1', 'scan', '--no-verify']
-
 
 
 def docker_match(pattern, path):

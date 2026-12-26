@@ -428,12 +428,6 @@ func mcpLeaseResultUnknown() mcpToolResult {
 	return mcpToolResult{Content: []mcpContent{{Type: "text", Text: text}}}
 }
 
-// deviceCallMCPWith 是 device_call 的可注入预算与轮询间隔版。
-func deviceCallMCPWith(env *Env, args map[string]string, budget, interval time.Duration) (mcpToolResult, *rpcError) {
-	now := time.Now
-	return deviceCallMCPUntil(env, args, now().Add(budget), interval, now)
-}
-
 func deviceCallMCPUntil(env *Env, args map[string]string, deadline time.Time, interval time.Duration, now func() time.Time) (mcpToolResult, *rpcError) {
 	callID := args["call_id"]
 	if callID == "" {

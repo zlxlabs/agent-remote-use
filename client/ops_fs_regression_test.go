@@ -32,6 +32,7 @@ func TestFsPushResourceBindingRealGateway(t *testing.T) {
 		{"mcp-no-fs", []string{"exec"}, true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			dir := t.TempDir()
 			admin, err := gateway.Init(dir)
 			if err != nil {
@@ -44,6 +45,7 @@ func TestFsPushResourceBindingRealGateway(t *testing.T) {
 			var mu sync.Mutex
 			var uploads []string
 			calls := 0
+			handler := gw.Handler()
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				mu.Lock()
 				if r.Method == "POST" && r.URL.Path == "/v1/files" {
@@ -53,7 +55,7 @@ func TestFsPushResourceBindingRealGateway(t *testing.T) {
 					calls++
 				}
 				mu.Unlock()
-				gw.Handler().ServeHTTP(w, r)
+				handler.ServeHTTP(w, r)
 			}))
 			t.Cleanup(func() { server.Close(); _ = gw.Close() })
 			do := func(token, path string, body any) map[string]any {

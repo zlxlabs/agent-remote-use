@@ -160,8 +160,13 @@ func startStatusFixtureGateway(t *testing.T) (string, *statusFixture) {
 	return srv.URL, &statusFixture{AdminToken: admin, Raw: raw, ExpiresAt: fixtureExpires}
 }
 
-func TestRenderStatusTable(t *testing.T) {
+func TestStatusFixtureRendering(t *testing.T) {
 	_, fx := startStatusFixtureGateway(t)
+	t.Run("table", func(t *testing.T) { testRenderStatusTable(t, fx) })
+	t.Run("watch", func(t *testing.T) { testStatusWatchRedrawsUntilTicksClosed(t, fx) })
+}
+
+func testRenderStatusTable(t *testing.T, fx *statusFixture) {
 	var decoded map[string]any
 	if err := json.Unmarshal(fx.Raw, &decoded); err != nil {
 		t.Fatal(err)
@@ -208,8 +213,7 @@ func TestRenderStatusTableShowsUnavailableReason(t *testing.T) {
 	}
 }
 
-func TestStatusWatchRedrawsUntilTicksClosed(t *testing.T) {
-	_, fx := startStatusFixtureGateway(t)
+func testStatusWatchRedrawsUntilTicksClosed(t *testing.T, fx *statusFixture) {
 	var decoded map[string]any
 	if err := json.Unmarshal(fx.Raw, &decoded); err != nil {
 		t.Fatal(err)
@@ -247,14 +251,19 @@ func TestStatusWatchRedrawsUntilTicksClosed(t *testing.T) {
 		t.Fatalf("frames=%d want 3 after leading clear screen", len(frames))
 	}
 	for i, frame := range frames[1:] {
+		found := [2]bool{}
 		for _, line := range strings.Split(strings.TrimRight(frame, "\n"), "\n") {
 			for j, marker := range []string{"alice", "tok-gone"} {
 				if strings.Contains(line, marker) {
+					found[j] = true
 					if got := strings.TrimRight(line, " "); !strings.HasSuffix(got, want[i][j]) {
 						t.Fatalf("frame %d line %q want lease remaining %s", i+1, got, want[i][j])
 					}
 				}
 			}
+		}
+		if !found[0] || !found[1] {
+			t.Fatalf("frame %d missing holders: %v", i+1, found)
 		}
 	}
 }
