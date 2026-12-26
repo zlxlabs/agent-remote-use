@@ -47,9 +47,17 @@ func TestDeviceClearReportsDesktopOnlyDeferredResources(t *testing.T) {
 			if tc.connected {
 				writeReleased := make(chan struct{})
 				close(writeReleased)
+				sess := &wsSession{device: "mac1", writeEntered: make(chan struct{}, 1), blockWrite: writeReleased}
 				h.g.mu.Lock()
-				h.g.conns["mac1"] = &wsSession{device: "mac1", writeEntered: make(chan struct{}, 1), blockWrite: writeReleased}
+				h.g.conns["mac1"] = sess
 				h.g.mu.Unlock()
+				t.Cleanup(func() {
+					h.g.mu.Lock()
+					if h.g.conns["mac1"] == sess {
+						delete(h.g.conns, "mac1")
+					}
+					h.g.mu.Unlock()
+				})
 			}
 
 			raw := h.do(t, h.admin, http.MethodPost, "/v1/admin/devices/clear", map[string]any{"name": "mac1"}, http.StatusOK)

@@ -350,10 +350,26 @@ func TestLeaseAcquireHandleCredentialValidation(t *testing.T) {
 
 	// 排队中：token 持有 echo，other 用 wait_seconds 排队；再用排队条目的
 	// lease_id 发请求 → CONFLICT already queued。
-	qDone := make(chan []byte, 1)
+	qCtx, cancelWait := context.WithCancel(context.Background())
+	defer cancelWait()
+	qDone := make(chan struct{})
+	qBody, err := json.Marshal(queuedBody(t, map[string]any{"holder": "t", "device": "mac1",
+		"resources": []string{"echo"}, "wait_seconds": 30}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	qReq, err := http.NewRequestWithContext(qCtx, http.MethodPost, h.url+"/v1/leases", bytes.NewReader(qBody))
+	if err != nil {
+		t.Fatal(err)
+	}
+	qReq.Header.Set("Authorization", "Bearer "+other)
+	qReq.Header.Set("Content-Type", "application/json")
 	go func() {
-		qDone <- postAcquire(t, h.url, other, map[string]any{"holder": "t", "device": "mac1",
-			"resources": []string{"echo"}, "wait_seconds": 2})
+		defer close(qDone)
+		resp, err := http.DefaultClient.Do(qReq)
+		if err == nil {
+			_ = resp.Body.Close()
+		}
 	}()
 	waitFor(t, "other enters queue", func() bool {
 		h.g.mu.Lock()
@@ -371,7 +387,8 @@ func TestLeaseAcquireHandleCredentialValidation(t *testing.T) {
 	if code := errCode(t, raw); code != proto.CONFLICT || !strings.Contains(string(raw), "already queued") {
 		t.Fatalf("queued lease_id want CONFLICT already queued: %s (%s)", code, raw)
 	}
-	<-qDone // 排队超时自然返回，避免 goroutine 泄漏
+	cancelWait()
+	<-qDone
 }
 
 // busy-same-token-hint：同令牌再次申请被自己租约阻塞时，BUSY 消息带同
@@ -385,13 +402,18 @@ func TestLeaseBusySameTokenHint(t *testing.T) {
 	other := h.createAgent(t, "mac1:echo")
 	setOnline(t, h, "mac1")
 
-	handle, _ := acquireWithHolder(t, h, owner, map[string]any{"device": "mac1", "resource": "echo"})
+	handle, _ := acquireWithHolder(t, h, owner, map[string]any{"device": "mac1", "resource": "echo", "holder": "t"})
 	_ = handle
 
 	// 同令牌、同标签：BUSY 带同令牌恢复提示。
-	raw := acquireBody(t, h, owner, map[string]any{"device": "mac1", "resource": "echo"}, http.StatusConflict)
+	raw := acquireBody(t, h, owner, map[string]any{"device": "mac1", "resource": "echo", "holder": "t"}, http.StatusConflict)
 	if code := errCode(t, raw); code != proto.BUSY || !strings.Contains(string(raw), "your own agent token") {
 		t.Fatalf("same-token BUSY must carry recovery hint: %s (%s)", code, raw)
+	}
+	// 同令牌、不同标签：BUSY 仍带同令牌恢复提示（正向控制：判定只看 token，不看标签）。
+	raw = acquireBody(t, h, owner, map[string]any{"device": "mac1", "resource": "echo", "holder": "other"}, http.StatusConflict)
+	if code := errCode(t, raw); code != proto.BUSY || !strings.Contains(string(raw), "your own agent token") {
+		t.Fatalf("same-token different-label BUSY must carry recovery hint: %s (%s)", code, raw)
 	}
 	// 不同令牌、相同标签：BUSY 无提示。
 	raw = acquireBody(t, h, other, map[string]any{"device": "mac1", "resource": "echo", "holder": "t"}, http.StatusConflict)

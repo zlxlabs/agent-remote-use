@@ -279,22 +279,6 @@ func TestPartialReleaseCanResumeAfterFailedReclaimStart(t *testing.T) {
 	}
 }
 
-func TestExpiredLeaseRenewLEASE_EXPIRED(t *testing.T) {
-	h := startGateway(t)
-	h.addDevice(t, "mac1")
-	setOnline(t, h, "mac1")
-	h.declareResources(t, "mac1", "echo")
-	a := h.createAgent(t, "mac1:echo")
-	lid := leaseIDFrom(t, acquireBody(t, h, a, map[string]any{"device": "mac1", "resource": "echo"}, http.StatusOK))
-	if _, err := h.g.db.Exec(`UPDATE leases SET expires_at = ? WHERE id = ?`, h.g.clock.Now().Unix()-10, leaseRawID(lid)); err != nil {
-		t.Fatal(err)
-	}
-	raw := h.do(t, a, "POST", "/v1/leases/renew", map[string]any{"lease_id": lid}, http.StatusConflict)
-	if code := errCode(t, raw); code != proto.LEASE_EXPIRED {
-		t.Fatalf("expired renew want LEASE_EXPIRED got %s (%s)", code, raw)
-	}
-}
-
 // extend 重加本租约已回收完成的资源（#449 A2）：重激活已释放行而非撞主键，
 // 响应 resources 无重复，行上失败终态字段一并清空。
 func TestExtendReactivatesReclaimedResource(t *testing.T) {

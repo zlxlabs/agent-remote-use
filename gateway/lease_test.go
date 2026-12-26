@@ -496,7 +496,8 @@ func TestRenewExpiryAndCallRenewal(t *testing.T) {
 }
 
 func TestCallRenewsLease(t *testing.T) {
-	h := startGateway(t)
+	clock := newStepClock()
+	h := startGatewayClock(t, clock)
 	startNode(t, h, "mac1")
 	waitStatus(t, h, h.admin, "mac1", proto.DeviceOnline)
 	a := h.createAgent(t, "mac1:echo")
@@ -505,7 +506,7 @@ func TestCallRenewsLease(t *testing.T) {
 	if err := h.g.db.QueryRow(`SELECT expires_at FROM leases WHERE id = ?`, leaseRawID(l)).Scan(&before); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(1100 * time.Millisecond)
+	clock.Add(2 * time.Second)
 	h.do(t, a, "POST", "/v1/calls", map[string]any{
 		"call_id": "c_renew", "lease_id": l, "resource": "echo", "tool": "echo", "params": json.RawMessage(`{"m":"x"}`),
 	}, http.StatusOK)
@@ -720,21 +721,6 @@ func TestFairnessQueueNoJump(t *testing.T) {
 	zRaw := <-zDone
 	if !bytes.Contains(zRaw, []byte(`"browser:webbridge:personal"`)) {
 		t.Fatalf("z want browser:webbridge:personal after y releases, got %s", zRaw)
-	}
-}
-
-func TestNoMatchAndBusyForSelector(t *testing.T) {
-	h := startGateway(t)
-	h.addDevice(t, "mac1")
-	setOnline(t, h, "mac1")
-	h.declareResources(t, "mac1", "echo")
-	a := h.createAgent(t, "mac1:echo")
-	leaseIDFrom(t, acquireBody(t, h, a, map[string]any{"device": "mac1", "resource": "echo"}, http.StatusOK))
-	// 全忙：同资源第二个申请者。
-	b := h.createAgent(t, "mac1:echo")
-	raw := acquireBody(t, h, b, map[string]any{"holder": "t", "device": "mac1", "resource": "echo"}, http.StatusConflict)
-	if code := errCode(t, raw); code != proto.BUSY {
-		t.Fatalf("all busy want BUSY got %s (%s)", code, raw)
 	}
 }
 

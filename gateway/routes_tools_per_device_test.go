@@ -3,12 +3,14 @@ package gateway
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -18,25 +20,23 @@ import (
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
 
-var aruTestBin string
+var (
+	aruTestOnce sync.Once
+	aruTestMu   sync.Mutex
+	aruTestDir  string
+	aruTestBin  string
+	aruTestErr  error
+)
 
 func TestMain(m *testing.M) {
-	os.Exit(testMain(m))
-}
-
-func testMain(m *testing.M) int {
-	dir, err := os.MkdirTemp("", "aru-bin-")
-	if err != nil {
-		panic(err)
+	code := m.Run()
+	aruTestMu.Lock()
+	dir := aruTestDir
+	aruTestMu.Unlock()
+	if dir != "" {
+		_ = os.RemoveAll(dir)
 	}
-	defer os.RemoveAll(dir)
-	aruTestBin = filepath.Join(dir, "aru")
-	cmd := exec.Command("go", "build", "-o", aruTestBin, "github.com/zlxlabs/agent-remote-use/cmd/aru")
-	cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOFLAGS=-buildvcs=false")
-	if out, err := cmd.CombinedOutput(); err != nil {
-		panic(string(out) + err.Error())
-	}
-	return m.Run()
+	os.Exit(code)
 }
 
 func TestDeviceToolsAndCallsUsePerDeviceDeclarations(t *testing.T) {
@@ -297,8 +297,26 @@ func startFakeDeclarationNode(t *testing.T, h *harness, device, token string, re
 
 func buildAruForTest(t *testing.T) string {
 	t.Helper()
-	if aruTestBin == "" {
-		t.Fatal("aru test binary missing")
+	aruTestOnce.Do(func() {
+		dir, err := os.MkdirTemp("", "aru-bin-")
+		if err != nil {
+			aruTestErr = err
+			return
+		}
+		aruTestMu.Lock()
+		aruTestDir = dir
+		aruTestMu.Unlock()
+		bin := filepath.Join(dir, "aru")
+		cmd := exec.Command("go", "build", "-o", bin, "github.com/zlxlabs/agent-remote-use/cmd/aru")
+		cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOFLAGS=-buildvcs=false")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			aruTestErr = fmt.Errorf("%s%w", out, err)
+			return
+		}
+		aruTestBin = bin
+	})
+	if aruTestErr != nil {
+		t.Fatalf("build aru test binary: %v", aruTestErr)
 	}
 	return aruTestBin
 }
