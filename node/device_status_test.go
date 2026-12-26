@@ -833,6 +833,76 @@ func TestReadinessNotificationPushesWithoutDesktopProbe(t *testing.T) {
 	}
 }
 
+func TestDesktopReadinessSeqLinearizedBeforeEvaluate(t *testing.T) {
+	var n *Node
+	var reclaimSeq atomic.Int64
+	var err error
+	n, err = New(Config{
+		GatewayURL: "http://127.0.0.1:1", Token: "t", Device: "mac1",
+		Adapters: map[string]Invoker{lease.ResourceDesktop: &countingInv{}},
+		Probe: &Probe{
+			SessionState: func() (sessionState, error) { return sessionState{ID: 1, Interactive: true}, nil },
+			DesktopHealth: func() error {
+				seq := n.nextReadinessSeq()
+				reclaimSeq.Store(seq)
+				n.rememberResourceVerdicts([]proto.ResourceVerdict{{
+					Resource: lease.ResourceDesktop, Seq: seq, Clean: proto.CleanProven, Ready: false,
+				}})
+				return nil
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	markPending := func() {
+		n.rememberResourceVerdicts([]proto.ResourceVerdict{{
+			Resource: lease.ResourceDesktop, Seq: n.nextReadinessSeq(), Clean: proto.CleanProven, Ready: false,
+		}})
+	}
+	assertBefore := func(label string, msg proto.WSMessage) {
+		t.Helper()
+		wantAfter := reclaimSeq.Load()
+		if wantAfter == 0 {
+			t.Fatalf("%s: DesktopHealth was not called", label)
+		}
+		for _, item := range msg.ResourceReadiness {
+			if item.Resource == lease.ResourceDesktop {
+				if item.Seq >= wantAfter {
+					t.Fatalf("%s: desktop readiness seq=%d must be < concurrent reclaim seq=%d", label, item.Seq, wantAfter)
+				}
+				return
+			}
+		}
+		t.Fatalf("%s: missing desktop readiness item in %+v", label, msg.ResourceReadiness)
+	}
+
+	markPending()
+	reclaimSeq.Store(0)
+	assertBefore("statusMessage", n.statusMessage())
+
+	markPending()
+	reclaimSeq.Store(0)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	frames := make(chan proto.WSMessage, 1)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		n.statusLoop(ctx, func(m proto.WSMessage) error {
+			frames <- m
+			cancel()
+			return nil
+		})
+	}()
+	msg := <-frames
+	<-done
+	assertBefore("statusLoop", msg)
+	if !n.shouldProbeReadiness(lease.ResourceDesktop) {
+		t.Fatal("stale desktop readiness frame cleared pending reclaim probe")
+	}
+}
+
 func TestContinuousReadinessReportsEveryFrameOncePerProfile(t *testing.T) {
 	p := &readinessTransport{}
 	slots := 4

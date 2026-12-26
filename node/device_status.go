@@ -280,11 +280,11 @@ func (n *Node) collectReadiness(seq int64, deviceStatus StatusSnap, includeDeskt
 }
 
 func (n *Node) statusMessage() proto.WSMessage {
-	return n.statusMessageFor(n.evaluate(), true)
+	seq := n.nextReadinessSeq()
+	return n.statusMessageFor(seq, n.evaluate(), true)
 }
 
-func (n *Node) statusMessageFor(r StatusSnap, includeDesktop bool) proto.WSMessage {
-	seq := n.nextReadinessSeq()
+func (n *Node) statusMessageFor(seq int64, r StatusSnap, includeDesktop bool) proto.WSMessage {
 	return proto.WSMessage{
 		Type:              proto.WSDeviceStatus,
 		Device:            n.cfg.Device,
@@ -310,14 +310,16 @@ func (n *Node) statusLoop(ctx context.Context, write func(proto.WSMessage) error
 	}
 	var lastSnap StatusSnap
 	report := func(full bool) bool {
-		if full {
-			lastSnap = n.evaluate()
-		}
+		// 先分配序号再评估，保证评估期间发生的 reclaim 判定拿到更大 seq。
+		seq := n.nextReadinessSeq()
 		select {
 		case <-n.readinessNotify:
 		default:
 		}
-		msg := n.statusMessageFor(lastSnap, full)
+		if full {
+			lastSnap = n.evaluate()
+		}
+		msg := n.statusMessageFor(seq, lastSnap, full)
 		if err := write(msg); err != nil {
 			proto.Log("-", "-", n.cfg.Device, "device_status write: "+err.Error())
 			return false
