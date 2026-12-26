@@ -11,6 +11,7 @@ import (
 )
 
 func TestDeviceRemovePersistsPairingRejectionAndClearsSessionKey(t *testing.T) {
+	t.Parallel()
 	h := startGatewayClock(t, newStepClock())
 	const device = "remove-paired-device"
 	id, oldKey := redeemDeviceRemovalPairing(t, h, createDeviceRemovalAgent(t, h), device, "")
@@ -41,6 +42,7 @@ func TestDeviceRemovePersistsPairingRejectionAndClearsSessionKey(t *testing.T) {
 }
 
 func TestDeviceRemoveOnlyRevokesApprovedPairingsForTargetDevice(t *testing.T) {
+	t.Parallel()
 	clock := newStepClock()
 	h := startGatewayClock(t, clock)
 	agentID := createDeviceRemovalAgent(t, h)

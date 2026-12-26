@@ -13,6 +13,7 @@ import (
 // 不能被无关候选行（另一令牌的资源无白名单）拒绝，也不能取错行。
 // 改坏 auth.go findCallForIdentity 的候选定位会红。
 func TestCallResultLocatesOwnRowAmongSameCallID(t *testing.T) {
+	t.Parallel()
 	h := startGateway(t)
 	// 同一 User（createAgent 固定 u1）的两个令牌：A 只授 echo，B 只授 echo2。
 	agentA := h.createAgent(t, "mac1:echo")
@@ -77,6 +78,7 @@ func TestCallResultLocatesOwnRowAmongSameCallID(t *testing.T) {
 // 多令牌存在同名 call_id 时，admin 与同 user 多可见候选都必须报歧义错，
 // 本人令牌仍精确命中，且 lookupTokenByID 异常直接 fail fast。
 func TestFindCallForIdentityRejectsAmbiguousCrossToken(t *testing.T) {
+	t.Parallel()
 	h := startGateway(t)
 	agentA := h.createAgent(t, "mac1:echo")
 	agentB := h.createAgent(t, "mac1:echo2")

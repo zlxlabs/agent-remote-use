@@ -30,6 +30,7 @@ func fsReclaimTerminalState(t *testing.T, h *harness, leaseID string) (failed sq
 // fs；removeDevice 在 clear 前报 CONFLICT，admin clear 重清成功后占用解除、
 // 设备可移除。
 func TestFSReclaimFailureEndsPendingAndAdminClearRestores(t *testing.T) {
+	t.Parallel()
 	h := startGateway(t)
 	nodeTok := h.addDevice(t, "mac1")
 	node := dialFakeNode(t, h, "mac1", nodeTok, map[string]string{lease.ResourceFS: "fs"})
@@ -131,6 +132,7 @@ func TestFSReclaimFailureEndsPendingAndAdminClearRestores(t *testing.T) {
 
 // 缺 reason 的伴随待回收：写租约级失败终态并清 pending，不下发帧（#449 A1）。
 func TestFSReclaimMissingReasonWritesTerminalState(t *testing.T) {
+	t.Parallel()
 	h := startGateway(t)
 	node := dialFakeNode(t, h, "mac1", h.addDevice(t, "mac1"), map[string]string{lease.ResourceFS: "fs"})
 	a := h.createAgent(t, "mac1:"+lease.ResourceFS)

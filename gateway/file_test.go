@@ -36,10 +36,7 @@ func (c *stepClock) Add(d time.Duration) { c.mu.Lock(); defer c.mu.Unlock(); c.n
 func startGatewayClock(t *testing.T, clock lease.Clock) *harness {
 	t.Helper()
 	dir := t.TempDir()
-	admin, err := Init(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
+	admin := cloneGatewayTemplate(t, dir)
 	g, err := Open(dir, clock)
 	if err != nil {
 		t.Fatal(err)
@@ -50,12 +47,11 @@ func startGatewayClock(t *testing.T, clock lease.Clock) *harness {
 	}
 	srv := &http.Server{Handler: g.Handler()}
 	go func() { _ = srv.Serve(ln) }()
-	h := &harness{g: g, url: "http://" + ln.Addr().String(), admin: admin, srv: srv, dir: dir}
 	t.Cleanup(func() {
-		_ = srv.Close()
-		_ = g.Close()
+		_ = shutdownHarness(g, srv)
 	})
-	return h
+	client := newTestHTTPClient(t)
+	return &harness{g: g, url: "http://" + ln.Addr().String(), admin: admin, srv: srv, dir: dir, client: client}
 }
 
 // startNodeInvoker 起一个真实节点（带临时 DataDir）并等到设备 online；

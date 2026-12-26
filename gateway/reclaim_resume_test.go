@@ -80,6 +80,7 @@ func (p *framePump) expectNone(t *testing.T, window time.Duration, desc string) 
 // release_offline），节点连接未断时解锁恢复 online 不产生 hello，待回收无人
 // 推进，资源被旧租约占住直到碰巧重连。设备恢复到资源可用时必须推进待回收。
 func TestLockedReleaseResumesReclaimOnOnlineWithoutReconnect(t *testing.T) {
+	t.Parallel()
 	h := startGateway(t)
 	nodeTok := h.addDevice(t, "mac1")
 	node := dialFakeNode(t, h, "mac1", nodeTok, map[string]string{"echo": "echo"})
@@ -133,6 +134,7 @@ func TestLockedReleaseResumesReclaimOnOnlineWithoutReconnect(t *testing.T) {
 // 设备仍 online 时立即补一次重验（reclaim_clear）；此后重验失败不再自动
 // 重发，等下一次状态恢复——且不再出现第二条 reclaim 帧。
 func TestResumedReclaimDrainingRevalidatesWithoutSecondReclaim(t *testing.T) {
+	t.Parallel()
 	h := startGateway(t)
 	nodeTok := h.addDevice(t, "mac1")
 	node := dialFakeNode(t, h, "mac1", nodeTok, map[string]string{"echo": "echo"})
@@ -185,6 +187,7 @@ func TestResumedReclaimDrainingRevalidatesWithoutSecondReclaim(t *testing.T) {
 // 基线锁定：节点真正离线（无 ws 会话）期间归还的待回收租约，不在归还时下发，
 // 由重连 hello 补发——重构后 hello 补发行为保持不变。
 func TestOfflineReleaseReclaimStillResumesOnHello(t *testing.T) {
+	t.Parallel()
 	h := startGateway(t)
 	nodeTok := h.addDevice(t, "mac1")
 	node := dialFakeNode(t, h, "mac1", nodeTok, map[string]string{"echo": "echo"})

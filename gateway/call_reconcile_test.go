@@ -57,6 +57,7 @@ func callStatusIs(t *testing.T, h *harness, agent, callID, want string) {
 }
 
 func TestHelloReconcilesAsyncCallsWithinAndAcrossBoots(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, boot string
 		keep       bool
@@ -120,6 +121,7 @@ func TestHelloReconcilesAsyncCallsWithinAndAcrossBoots(t *testing.T) {
 }
 
 func TestHelloSettlesPersistedButUndispatchedCallAfterGatewayRestart(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	admin, err := Init(dir)
 	if err != nil {
@@ -181,6 +183,7 @@ func TestHelloSettlesPersistedButUndispatchedCallAfterGatewayRestart(t *testing.
 }
 
 func TestV5HelloRequiresInflightArray(t *testing.T) {
+	t.Parallel()
 	h := startGateway(t)
 	token := h.addDevice(t, "mac1")
 	const prefix = `{"type":"hello","protocol_version":"5","device":"mac1","boot_id":"boot"`
@@ -196,6 +199,7 @@ func TestV5HelloRequiresInflightArray(t *testing.T) {
 }
 
 func TestReconnectReplaysLargePartialToOriginalHTTPWaiter(t *testing.T) {
+	t.Parallel()
 	h := startGateway(t)
 	token := h.addDevice(t, "mac1")
 	agent := h.createAgent(t, "mac1:echo")

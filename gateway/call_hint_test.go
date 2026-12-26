@@ -16,6 +16,7 @@ import (
 // 动作，响应体错误码保持 BAD_REQUEST，消息含被拒动作名与 device_tools
 // 修正提示。改坏 dispatchCall 的 knownAction 拒绝分支会红。
 func TestUnknownToolHintOverHTTP(t *testing.T) {
+	t.Parallel()
 	h := startGateway(t)
 	agent := h.createAgent(t, "mac1:echo")
 	nodeTok := h.addDevice(t, "mac1")

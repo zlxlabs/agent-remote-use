@@ -10,6 +10,7 @@ import (
 )
 
 func TestReconcileLocalIsIdempotent(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	tokenPath := filepath.Join(dir, "agent.token")
 	listen := []string{"192.168.1.10:8443"}
@@ -78,6 +79,7 @@ func TestReconcileLocalIsIdempotent(t *testing.T) {
 }
 
 func TestReconcileLocalRejectsTokenForWrongKind(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	admin, err := Init(dir)
 	if err != nil {
@@ -94,6 +96,7 @@ func TestReconcileLocalRejectsTokenForWrongKind(t *testing.T) {
 }
 
 func TestReconcileLocalRequiresMatchedListenerAddresses(t *testing.T) {
+	t.Parallel()
 	_, err := ReconcileLocal(t.TempDir(), filepath.Join(t.TempDir(), "agent.token"), []string{"127.0.0.1:1"}, nil)
 	if err == nil {
 		t.Fatal("mismatched listener/addrs accepted")

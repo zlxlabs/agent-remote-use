@@ -36,10 +36,12 @@ func TestMain(m *testing.M) {
 	if dir != "" {
 		_ = os.RemoveAll(dir)
 	}
+	cleanupGatewayTemplate()
 	os.Exit(code)
 }
 
 func TestDeviceToolsAndCallsUsePerDeviceDeclarations(t *testing.T) {
+	t.Parallel()
 	h := startGateway(t)
 	declA := proto.AdapterDecl{Name: "test-adapter-a", Resource: "browser:webbridge:*", Actions: []proto.ActionDecl{
 		{Name: "alpha", Capability: "ui", FileFields: proto.FileFieldDecl{Input: []string{"source_a"}}},
@@ -179,6 +181,7 @@ func declaredToolDescriptions(t *testing.T, d proto.AdapterDecl) map[string]stri
 // 必须下发给 selector/files 的形状。改坏 routes_tools.go 的 description
 // 输出或漏填某个动作的 decl.Description 都会红。
 func TestDeviceToolsDescriptionsPassThroughHTTP(t *testing.T) {
+	t.Parallel()
 	h := startGateway(t)
 	h.declareResources(t, "d1", "echo", "browser:webbridge:work")
 	agent := h.createAgent(t, "d1:echo", "d1:browser:webbridge:work")

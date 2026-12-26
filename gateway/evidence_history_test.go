@@ -18,6 +18,7 @@ import (
 )
 
 func TestEvidenceHistoryRetainsExpiredUpload(t *testing.T) {
+	t.Parallel()
 	clock := newStepClock()
 	base := startGatewayClock(t, clock)
 	nodeToken := base.addDevice(t, "mac1")
@@ -129,6 +130,7 @@ func TestEvidenceHistoryRetainsExpiredUpload(t *testing.T) {
 }
 
 func TestEvidenceHistoryAfterDeviceRemoval(t *testing.T) {
+	t.Parallel()
 	h := startGateway(t)
 	node := h.addDevice(t, "mac1")
 	agent := h.createAgent(t, "mac1:echo", "mac1:fs")
@@ -254,6 +256,7 @@ func TestEvidenceHistoryAfterDeviceRemoval(t *testing.T) {
 }
 
 func TestEvidenceHistoryCallErrorsAreStrings(t *testing.T) {
+	t.Parallel()
 	h := fileFixture(t)
 	tok, err := h.g.lookupToken(h.agent)
 	if err != nil {
@@ -286,6 +289,7 @@ func TestEvidenceHistoryCallErrorsAreStrings(t *testing.T) {
 }
 
 func TestEvidenceHistoryLegacyMigration(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	db := occupancyDB(t, dir)
 	seed0406Baseline(t, db)
@@ -349,6 +353,7 @@ func TestEvidenceHistoryLegacyMigration(t *testing.T) {
 }
 
 func TestEvidenceHistoryUnexpectedMissingInputExpiresWithLease(t *testing.T) {
+	t.Parallel()
 	h := fileFixture(t)
 	put := putFileOK(t, h.harness, h.agent, h.lease, "missing.txt", []byte("input"))
 	if err := os.Remove(filepath.Join(h.dir, "files", put.FileID)); err != nil {
@@ -378,6 +383,7 @@ func TestEvidenceHistoryUnexpectedMissingInputExpiresWithLease(t *testing.T) {
 }
 
 func TestEvidenceHistoryMarkedContentIsNotServedAndIsCleaned(t *testing.T) {
+	t.Parallel()
 	h := fileFixture(t)
 	put := putFileOK(t, h.harness, h.agent, h.lease, "residual.txt", []byte("residual"))
 	if _, err := h.g.db.Exec(`UPDATE files SET content_deleted = 1 WHERE id = ?`, put.FileID); err != nil {
@@ -413,6 +419,7 @@ func TestEvidenceHistoryMarkedContentIsNotServedAndIsCleaned(t *testing.T) {
 }
 
 func TestEvidenceHistoryLiveFileGrantRemainsPerResource(t *testing.T) {
+	t.Parallel()
 	h := startGateway(t)
 	nodeToken := h.addDevice(t, "mac1")
 	agent := h.createAgent(t, "mac1:echo", "mac1:fs")
@@ -451,6 +458,7 @@ func TestEvidenceHistoryLiveFileGrantRemainsPerResource(t *testing.T) {
 }
 
 func TestEvidenceHistoryPreviousLeaseDeviceGenerations(t *testing.T) {
+	t.Parallel()
 	clock := newStepClock()
 	h := startGatewayClock(t, clock)
 	var previous string
@@ -499,6 +507,7 @@ func TestEvidenceHistoryPreviousLeaseDeviceGenerations(t *testing.T) {
 }
 
 func TestEvidenceLegacyGenerationUnknown(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	db := occupancyDB(t, dir)
 	seed0406Baseline(t, db)
@@ -534,6 +543,7 @@ func TestEvidenceLegacyGenerationUnknown(t *testing.T) {
 }
 
 func TestEvidencePriorGenerationDoesNotDiscloseHistory(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	db := occupancyDB(t, dir)
 	seed0406Baseline(t, db)
@@ -623,6 +633,7 @@ func TestEvidencePriorGenerationDoesNotDiscloseHistory(t *testing.T) {
 }
 
 func TestEvidenceExpiredOrphanInputsRemoved(t *testing.T) {
+	t.Parallel()
 	h := fileFixture(t)
 	ids := []string{}
 	for _, leaseID := range []string{"", "missing-lease", h.leaseID} {

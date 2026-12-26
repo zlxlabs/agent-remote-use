@@ -10,6 +10,7 @@ import (
 )
 
 func TestMigration0410SettlesOnlyReleasedOccupancies(t *testing.T) {
+	t.Parallel()
 	db := occupancyDB(t, t.TempDir())
 	seed0406Baseline(t, db)
 	paths, err := fs.Glob(sqlFS, "sql/*.sql")
@@ -62,6 +63,7 @@ func TestMigration0410SettlesOnlyReleasedOccupancies(t *testing.T) {
 }
 
 func TestFinishResourceOccupancyRollsBackIfSettlementFails(t *testing.T) {
+	t.Parallel()
 	h := startGateway(t)
 	h.addDevice(t, "mac1")
 	setOnline(t, h, "mac1")

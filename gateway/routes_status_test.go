@@ -43,6 +43,7 @@ func statusResourceJSON(t *testing.T, raw []byte, device, resource string) map[s
 }
 
 func TestStatusHeldFieldsAdminVsAgent(t *testing.T) {
+	t.Parallel()
 	h := startGateway(t)
 	h.addDevice(t, "mac1")
 	setOnline(t, h, "mac1")
@@ -96,6 +97,7 @@ func TestStatusHeldFieldsAdminVsAgent(t *testing.T) {
 }
 
 func TestStatusListsDeclaredResourcesAvailableHeldAndNotOffline(t *testing.T) {
+	t.Parallel()
 	h := startGateway(t)
 	nodeToken := h.addDevice(t, "mac1")
 	node := dialStatusNode(t, h, "mac1", nodeToken, "boot_status", map[string]string{
@@ -160,6 +162,7 @@ func TestStatusListsDeclaredResourcesAvailableHeldAndNotOffline(t *testing.T) {
 }
 
 func TestStatusDesktopOnlyMatchesAcquireAvailability(t *testing.T) {
+	t.Parallel()
 	resources := map[string]string{
 		"desktop:agent-desktop": "desktop",
 		"desktop:cua":           "cua",
@@ -299,6 +302,7 @@ func dialStatusNode(t *testing.T, h *harness, device, token, bootID string, adap
 }
 
 func TestStatusQuarantineReasonOnBootChange(t *testing.T) {
+	t.Parallel()
 	clock := newStepClock()
 	h := startGatewayClock(t, clock)
 	nodeTok := h.addDevice(t, "mac1")
@@ -364,6 +368,7 @@ func TestStatusQuarantineReasonOnBootChange(t *testing.T) {
 }
 
 func TestStatusReclaimFailedDetail(t *testing.T) {
+	t.Parallel()
 	h := startGateway(t)
 	h.addDevice(t, "mac1")
 	seedReclaimID(t, h, "mac1", "rcl_fail", "echo")
@@ -388,6 +393,7 @@ func TestStatusReclaimFailedDetail(t *testing.T) {
 }
 
 func TestResourceStateReasonMigrationKeepsExistingRows(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	db, err := sql.Open("sqlite", sqliteDSN(filepath.Join(dir, "t.db")))
 	if err != nil {

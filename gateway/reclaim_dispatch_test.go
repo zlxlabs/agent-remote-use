@@ -55,6 +55,7 @@ func assertLeasePending(t *testing.T, h *harness, handle string, want bool) {
 // 不做「只写 reclaim_pending_at 不派发」的半套迁移；随后清扫转态并派发，
 // 资源不永久占用。改坏 routes_lease.go 的 renew/extend 过期分支或清扫转态会红。
 func TestExpiredRenewRejectedThenSweepDispatchesReclaim(t *testing.T) {
+	t.Parallel()
 	h := startGateway(t)
 	nodeTok := h.addDevice(t, "mac1")
 	node := dialFakeNode(t, h, "mac1", nodeTok, map[string]string{"echo": "echo"})
@@ -101,6 +102,7 @@ func TestExpiredRenewRejectedThenSweepDispatchesReclaim(t *testing.T) {
 // 只会命中幂等分支不再派发；清扫对账必须把已提交的待回收意图补发出去。
 // 改坏 reconcilePendingReclaims 或 sweepExpiredNow 的接线会红。
 func TestReleaseDispatchFailureRecoveredBySweepReconcile(t *testing.T) {
+	t.Parallel()
 	h := startGateway(t)
 	nodeTok := h.addDevice(t, "mac1")
 	node := dialFakeNode(t, h, "mac1", nodeTok, map[string]string{"echo": "echo"})
@@ -135,6 +137,7 @@ func TestReleaseDispatchFailureRecoveredBySweepReconcile(t *testing.T) {
 // 仍被派发）；被跳过的租约由清扫对账补发。改坏 resume 的 continue 或
 // reconcile 的遍历会红。
 func TestResumeReclaimContinuesAfterSingleDispatchFailure(t *testing.T) {
+	t.Parallel()
 	h := startGateway(t)
 	nodeTok := h.addDevice(t, "mac1")
 	node := dialFakeNode(t, h, "mac1", nodeTok, map[string]string{
@@ -197,6 +200,7 @@ func TestResumeReclaimContinuesAfterSingleDispatchFailure(t *testing.T) {
 // 那次 pump 空转（BUSY 留队），所以等待者的授予只能来自 hello 后的 pump。
 // 改坏 ws.go hello 后的 pump 接线会红。
 func TestHelloPumpsQueuedWaiter(t *testing.T) {
+	t.Parallel()
 	h := startGateway(t)
 	nodeTok := h.addDevice(t, "mac1")
 	node := dialFakeNode(t, h, "mac1", nodeTok, map[string]string{"desktop:agent-desktop": "desktop"})
@@ -271,6 +275,7 @@ func TestHelloPumpsQueuedWaiter(t *testing.T) {
 
 // #556：禁用唯一候选立即拒绝排队者，不依赖其他推进事件。
 func TestDisableRejectsQueuedWaiter(t *testing.T) {
+	t.Parallel()
 	h := startGateway(t)
 	nodeTok := h.addDevice(t, "mac1")
 	node := dialFakeNode(t, h, "mac1", nodeTok, map[string]string{"echo": "echo"})
@@ -323,6 +328,7 @@ func TestDisableRejectsQueuedWaiter(t *testing.T) {
 
 // #449 A4：另一候选仍被占用时等待者留队，启用空闲候选后立即授予。
 func TestEnablePumpsQueuedWaiter(t *testing.T) {
+	t.Parallel()
 	h := twoWindowsEchoNodes(t)
 	a := h.createAgent(t, "win1:echo")
 	b := h.createAgent(t, "win1:echo", "win2:echo")
@@ -376,6 +382,7 @@ func TestEnablePumpsQueuedWaiter(t *testing.T) {
 
 // 批量切换先完成所有状态写入，再重评队列；部分写入失败也要重评已写的设备。
 func TestBatchDeviceTogglePumpsQueuedWaiter(t *testing.T) {
+	t.Parallel()
 	for _, scenario := range []string{"disable", "enable", "partial failure"} {
 		t.Run(scenario, func(t *testing.T) {
 			h := startGateway(t)

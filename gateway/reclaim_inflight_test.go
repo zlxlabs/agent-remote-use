@@ -191,6 +191,7 @@ func assertRevalidateSkipsInFlight(t *testing.T, node *fakeNodeConn, sentinel st
 // 回收未收敛时，重验不得覆盖在飞资源。已经落库并授予下一个持有者后，
 // 即使旧回收触发的 grant 通知仍阻塞，新持有者的归还也必须下发自己的回收。
 func TestReclaimHandoffAllowsNextReleaseWhileGrantNotificationBlocks(t *testing.T) {
+	t.Parallel()
 	h := startGateway(t)
 	token := h.addDevice(t, "mac1")
 	if err := h.g.setDeviceStatus("mac1", proto.DeviceOnline, "1", "boot_r26"); err != nil {
@@ -267,6 +268,7 @@ func TestReclaimHandoffAllowsNextReleaseWhileGrantNotificationBlocks(t *testing.
 // 回收回 draining 与状态上报先后到达，两种顺序下都恰好下发一条 reclaim_clear：
 // 上报先到时会被仍在飞的回收挡住；回收结果注销后触发重验。
 func TestReclaimDrainingResultRecoversRegardlessOfReportOrder(t *testing.T) {
+	t.Parallel()
 	drainingResult := func(leaseID, reclaimID string) proto.WSMessage {
 		return proto.WSMessage{
 			Type: proto.WSReclaimResult, Op: proto.ReclaimRelease, LeaseID: leaseRawID(leaseID),
@@ -306,6 +308,7 @@ func TestReclaimDrainingResultRecoversRegardlessOfReportOrder(t *testing.T) {
 // revalidate/clear 结果回 draining 时不得自动补发重验：节点对设备级失败
 // 持续回 draining，自动补发会形成重验循环；等下一次设备状态上报触发。
 func TestRevalidateDrainingResultDoesNotLoop(t *testing.T) {
+	t.Parallel()
 	h := startGateway(t)
 	_, _, node := advanceToRevalidateInFlight(t, h, h.addDevice(t, "mac1"))
 	node.send(t, proto.WSMessage{
@@ -331,6 +334,7 @@ func TestRevalidateDrainingResultDoesNotLoop(t *testing.T) {
 // 当成设备故障停住的 draining 放回：真机互斥被打破（归还后立即重新申请的
 // 新实例被仍在跑的旧回收杀掉）正是这个缺口。
 func TestReclaimInFlightBlocksPrematureRelease(t *testing.T) {
+	t.Parallel()
 	t.Run("status reports skip in-flight reclaim", func(t *testing.T) { // (a)
 		h := startGateway(t)
 		token := h.addDevice(t, "mac1")
@@ -473,6 +477,7 @@ func reconnectPendingReclaim(t *testing.T, h *harness, token string, node *fakeN
 
 // 旧回执 A 已读未应用 → 换连接下发 B → 再应用 A：成功/失败/clear 都不得改写 B。
 func TestStaleReclaimResultDoesNotRewriteNewRound(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ name, op, status string }{
 		{"old success", proto.ReclaimRelease, proto.ReclaimOK},
 		{"old failure", proto.ReclaimRelease, proto.ReclaimQuarantine},

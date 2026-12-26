@@ -154,7 +154,7 @@ func spawnOccupancyGateway(t *testing.T, dir, admin string) (*harness, io.Writer
 	if !lines.Scan() || !strings.HasPrefix(lines.Text(), "http://127.0.0.1:") {
 		t.Fatalf("gateway child listening address = %q, err=%v", lines.Text(), lines.Err())
 	}
-	return &harness{url: lines.Text(), admin: admin}, in, lines, stop
+	return &harness{url: lines.Text(), admin: admin, client: newTestHTTPClient(t)}, in, lines, stop
 }
 
 func startOccupancyRequest(t *testing.T, h *harness, agent, path string, body any) <-chan error {
@@ -181,6 +181,7 @@ func startOccupancyRequest(t *testing.T, h *harness, agent, path string, body an
 }
 
 func TestOccupancySurvivesGatewayCrash(t *testing.T) {
+	t.Parallel()
 	if dir := os.Getenv("ARU_OCCUPANCY_TEST_DIR"); dir != "" {
 		occupancyGatewayChild(t, dir)
 		return
@@ -323,6 +324,7 @@ func TestOccupancySurvivesGatewayCrash(t *testing.T) {
 }
 
 func TestOccupancySurvivesDrainingWriteFailure(t *testing.T) {
+	t.Parallel()
 	h := startGateway(t)
 	node := dialFakeNode(t, h, "mac1", h.addDevice(t, "mac1"), map[string]string{"echo": "echo"})
 	a := h.createAgent(t, "mac1:echo")
@@ -348,6 +350,7 @@ func TestOccupancySurvivesDrainingWriteFailure(t *testing.T) {
 }
 
 func TestOccupancyFullReleaseWaitsForPartialReclaim(t *testing.T) {
+	t.Parallel()
 	h := startGateway(t)
 	const sibling = "browser:webbridge:work"
 	node := dialFakeNode(t, h, "mac1", h.addDevice(t, "mac1"), map[string]string{"echo": "echo", sibling: "webbridge"})
@@ -377,6 +380,7 @@ func TestOccupancyFullReleaseWaitsForPartialReclaim(t *testing.T) {
 }
 
 func TestCompanionFSSharedAcrossHTTPLeases(t *testing.T) {
+	t.Parallel()
 	h := startGateway(t)
 	const p1, p2, fs = "browser:webbridge:p1", "browser:webbridge:p2", lease.ResourceFS
 	node := dialFakeNode(t, h, "mac1", h.addDevice(t, "mac1"), map[string]string{p1: "webbridge", p2: "webbridge", fs: "fs"})
@@ -502,6 +506,7 @@ func seedLegacyPendingReclaim(t *testing.T, db *sql.DB, resource, reason string)
 // 升级后节点按命令 Reason 回 reclaim_result（node/reclaim_engine.go 先把 Reason 拷贝 Op）且清洁已证明时，
 // revoke/restart 的桌面仍隔离，release 恢复。
 func TestMigratedPendingReclaimKeepsDesktopDisposition(t *testing.T) {
+	t.Parallel()
 	const desktop = lease.ResourceDesktop
 	for _, tc := range []struct {
 		reason string
@@ -556,6 +561,7 @@ func TestMigratedPendingReclaimKeepsDesktopDisposition(t *testing.T) {
 }
 
 func TestOccupancyMigrationReopensLegacyPendingRows(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	db := occupancyDB(t, dir)
 	id, nodeToken, agent := seedLegacyPendingOccupancy(t, db)
@@ -591,6 +597,7 @@ func TestOccupancyMigrationReopensLegacyPendingRows(t *testing.T) {
 
 // extendLease 重激活本租约已释放的行（#449 A2）：清空失败终态字段并恢复持有。
 func TestExtendLeaseReactivatesReleasedRow(t *testing.T) {
+	t.Parallel()
 	h := startGateway(t)
 	h.addDevice(t, "mac1")
 	a := h.createAgent(t, "mac1:echo", "mac1:"+lease.ResourceFS)
@@ -618,6 +625,7 @@ func TestExtendLeaseReactivatesReleasedRow(t *testing.T) {
 // 重激活撞 lease_resources_active 唯一索引（他租约并发占用）映射 BUSY，
 // 行保持已释放+失败终态不变（#449 A2）。
 func TestExtendLeaseUniqueCollisionMapsBusy(t *testing.T) {
+	t.Parallel()
 	h := startGateway(t)
 	h.addDevice(t, "mac1")
 	a := h.createAgent(t, "mac1:echo", "mac1:"+lease.ResourceFS)

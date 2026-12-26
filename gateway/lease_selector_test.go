@@ -70,6 +70,7 @@ func selectorHabitat(t *testing.T, h *harness) string {
 // 两次申请也算两个持有者）；无匹配报 NO_MATCH。
 // 改坏 selectorCandidates 的过滤或遍历会红。
 func TestSelectorPlatformAndTagMatch(t *testing.T) {
+	t.Parallel()
 	h := startGateway(t)
 	agent := selectorHabitat(t, h)
 	other := h.createAgent(t,
@@ -117,6 +118,7 @@ func TestSelectorPlatformAndTagMatch(t *testing.T) {
 // 且原因保留（被哪个租约占用）。改坏失败分类（把 BUSY 误报成
 // DEVICE_UNAVAILABLE）会红。
 func TestSelectorThreeStatesBusyAll(t *testing.T) {
+	t.Parallel()
 	h := startGateway(t)
 	agent := selectorHabitat(t, h)
 
@@ -132,6 +134,7 @@ func TestSelectorThreeStatesBusyAll(t *testing.T) {
 // 匹配设备全部 offline 不进队列立即报；资源全部 quarantined 同样报。
 // 改坏「离线不排队」（把 offline 当 BUSY 可排队）会红。
 func TestSelectorThreeStatesUnavailable(t *testing.T) {
+	t.Parallel()
 	h := startGateway(t)
 	addDeviceTags(t, h, "win1", "windows", nil)
 	addDeviceTags(t, h, "win2", "windows", nil)
@@ -163,6 +166,7 @@ func TestSelectorThreeStatesUnavailable(t *testing.T) {
 // 候选不参与匹配（改坏授权过滤会把租约授到未授权设备上，红）；候选
 // 存在但全部未授权时点名 UNAUTHORIZED，不报 NO_MATCH。
 func TestSelectorAuthBoundary(t *testing.T) {
+	t.Parallel()
 	h := startGateway(t)
 	addDeviceTags(t, h, "win1", "windows", nil)
 	addDeviceTags(t, h, "win2", "windows", nil)
@@ -188,6 +192,7 @@ func TestSelectorAuthBoundary(t *testing.T) {
 // device 与 platform/tags 互斥；三选一缺一不可；admin device add
 // 校验平台/标签字符并落库。改坏校验顺序或 setDeviceMeta 会红。
 func TestSelectorRequestValidation(t *testing.T) {
+	t.Parallel()
 	h := startGateway(t)
 	agent := h.createAgent(t, "win1:echo")
 
@@ -258,6 +263,7 @@ func twoWindowsEchoNodes(t *testing.T) *harness {
 // 同一等待请求拿到第二台；随后第一台空不会再授第二个租约；队列只有一条目。
 // 改回 busyDevs[0] 或按设备复制条目会红。
 func TestQueueMultiCandidateSecondFreesFirst(t *testing.T) {
+	t.Parallel()
 	h := twoWindowsEchoNodes(t)
 	h1 := h.createAgent(t, "win1:echo", "win2:echo")
 	h2 := h.createAgent(t, "win1:echo", "win2:echo")
@@ -301,6 +307,7 @@ func TestQueueMultiCandidateSecondFreesFirst(t *testing.T) {
 // 其候选设备上后到的浏览器；不相交设备照常并行。改坏 queuedWantsLocked
 // 不按候选集合过滤、或 pump 越过未满足的较早请求会红。
 func TestQueueMultiCandidateFairnessOnIntersection(t *testing.T) {
+	t.Parallel()
 	h := startGateway(t)
 	adapters := map[string]string{"desktop:agent-desktop": "desktop", "browser:webbridge:work": "webbridge", "browser:webbridge:personal": "webbridge", "echo": "echo"}
 	tok1 := addDeviceTags(t, h, "win1", "windows", []string{"vm"})
@@ -344,6 +351,7 @@ func TestQueueMultiCandidateFairnessOnIntersection(t *testing.T) {
 // TestQueueUnauthorizedDeviceNotCandidate 锁死未授权设备不进候选：win2 空闲
 // 但令牌只有 win1 时，--wait 不得拿到 win2。改坏授权过滤会红。
 func TestQueueUnauthorizedDeviceNotCandidate(t *testing.T) {
+	t.Parallel()
 	h := twoWindowsEchoNodes(t)
 	holder := h.createAgent(t, "win1:echo", "win2:echo")
 	other := h.createAgent(t, "win1:echo", "win2:echo")

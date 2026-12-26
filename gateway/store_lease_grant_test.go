@@ -13,6 +13,7 @@ import (
 )
 
 func TestQueuedGrantRechecksResourceWhitelist(t *testing.T) {
+	t.Parallel()
 	h := startGateway(t)
 	const desktop = "desktop:agent-desktop"
 	h.addDevice(t, "mac1")
@@ -58,6 +59,7 @@ func TestQueuedGrantRechecksResourceWhitelist(t *testing.T) {
 }
 
 func TestQueuedLeaseDeniedAfterPublicTokenRevoke(t *testing.T) {
+	t.Parallel()
 	h := startGateway(t)
 	node := dialFakeNode(t, h, "mac1", h.addDevice(t, "mac1"), map[string]string{"echo": "echo"})
 	frames := startFramePump(t, node)

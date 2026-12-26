@@ -16,6 +16,7 @@ import (
 )
 
 func TestDeviceDisableBlocksNewUseAndPreservesLease(t *testing.T) {
+	t.Parallel()
 	h := startGateway(t)
 	stopNode, invoker := startBlockingNode(t, h, "mac1")
 	defer stopNode()
@@ -104,6 +105,7 @@ func TestDeviceDisableBlocksNewUseAndPreservesLease(t *testing.T) {
 }
 
 func TestDeviceDisabledSurvivesGatewayRestart(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	admin, err := Init(dir)
 	if err != nil {
@@ -135,6 +137,7 @@ func TestDeviceDisabledSurvivesGatewayRestart(t *testing.T) {
 }
 
 func TestDeviceAddDuplicateLeavesNoOrphanToken(t *testing.T) {
+	t.Parallel()
 	h := startGateway(t)
 	h.addDevice(t, "mac1")
 	raw := h.do(t, h.admin, "POST", "/v1/admin/devices", map[string]string{"name": "mac1"}, http.StatusBadRequest)
@@ -151,6 +154,7 @@ func TestDeviceAddDuplicateLeavesNoOrphanToken(t *testing.T) {
 }
 
 func TestDeviceAdminRequiresExactlyOneTarget(t *testing.T) {
+	t.Parallel()
 	h := startGateway(t)
 	h.addDevice(t, "mac1")
 	agent := h.createAgent(t, "mac1:echo")

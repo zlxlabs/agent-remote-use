@@ -12,6 +12,7 @@ import (
 // 同理不该走选择器。空平台和空标签都返回 BAD_REQUEST。
 // 改坏 selectorCandidates 的空值校验会红。
 func TestAcquireRejectsEmptyTagSelector(t *testing.T) {
+	t.Parallel()
 	h := startGateway(t)
 	h.addDevice(t, "mac1") // 无标签、无平台
 	a := h.createAgent(t, "mac1:echo")

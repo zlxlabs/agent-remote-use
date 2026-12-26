@@ -15,6 +15,7 @@ import (
 )
 
 func TestRecoverDeviceStatuses(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	admin, err := Init(dir)
 	if err != nil {
@@ -103,7 +104,7 @@ func TestRecoverDeviceStatuses(t *testing.T) {
 	}
 	srv := httptest.NewServer(g.Handler())
 	defer srv.Close()
-	h := &harness{g: g, url: srv.URL, admin: admin}
+	h := &harness{g: g, url: srv.URL, admin: admin, client: srv.Client()}
 	n := dialStatusNode(t, h, "locked", nodeToken, "boot", map[string]string{"echo": "echo"})
 	assertDeviceStatus(t, g, "locked", proto.DeviceOnline)
 	n.send(t, proto.WSMessage{Type: proto.WSDeviceStatus, Status: proto.DevicePermissionMissing})

@@ -68,6 +68,7 @@ func quotaUploadRequest(t *testing.T, leaseID, name string, body io.Reader, leng
 }
 
 func TestFileQuotaReservationRejectsConcurrentUploadBeforeRead(t *testing.T) {
+	t.Parallel()
 	h := fileFixture(t)
 	h.g.storageLimit = 10
 	id, err := h.g.lookupToken(h.agent)
@@ -111,6 +112,7 @@ func TestFileQuotaReservationRejectsConcurrentUploadBeforeRead(t *testing.T) {
 }
 
 func TestFileQuotaReservationReleasedAfterRequestReadFailure(t *testing.T) {
+	t.Parallel()
 	h := fileFixture(t)
 	id, err := h.g.lookupToken(h.agent)
 	if err != nil {
@@ -134,6 +136,7 @@ func TestFileQuotaReservationReleasedAfterRequestReadFailure(t *testing.T) {
 }
 
 func TestNodeResultPutRechecksActualWrittenSize(t *testing.T) {
+	t.Parallel()
 	h := fileFixture(t)
 	agent, err := h.g.lookupToken(h.agent)
 	if err != nil {
@@ -175,6 +178,7 @@ func TestNodeResultPutRechecksActualWrittenSize(t *testing.T) {
 }
 
 func TestCleanupOrphanFilesAndPreservesInFlightFiles(t *testing.T) {
+	t.Parallel()
 	h := fileFixture(t)
 	if err := os.MkdirAll(h.g.filesDir(), 0o700); err != nil {
 		t.Fatal(err)
@@ -216,6 +220,7 @@ func TestCleanupOrphanFilesAndPreservesInFlightFiles(t *testing.T) {
 }
 
 func TestOpenCleansOrphanFilesAtStartup(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	if _, err := Init(dir); err != nil {
 		t.Fatal(err)
@@ -259,6 +264,7 @@ func (r *quotaTrackingReader) Read(p []byte) (int, error) {
 }
 
 func TestFileQuotaRejectsInt64Overflow(t *testing.T) {
+	t.Parallel()
 	h := fileFixture(t)
 	h.g.storageLimit = 64
 

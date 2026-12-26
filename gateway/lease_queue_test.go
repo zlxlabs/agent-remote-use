@@ -9,6 +9,7 @@ import (
 )
 
 func TestQueuedRequestRejectsDisabledDeviceInsteadOfWaiting(t *testing.T) {
+	t.Parallel()
 	h := startGateway(t)
 	h.addDevice(t, "mac1")
 	h.declareResources(t, "mac1", "echo")
@@ -41,6 +42,7 @@ func TestQueuedRequestRejectsDisabledDeviceInsteadOfWaiting(t *testing.T) {
 }
 
 func TestImmediateAcquireCannotDelayEarlierConflictingRequest(t *testing.T) {
+	t.Parallel()
 	h := startGateway(t)
 	h.addDevice(t, "mac1")
 	h.declareResources(t, "mac1", "echo", "exec")

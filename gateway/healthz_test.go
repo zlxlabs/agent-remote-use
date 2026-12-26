@@ -12,6 +12,7 @@ import (
 )
 
 func TestHealthzLivenessAndV1AuthPreserved(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	if _, err := Init(dir); err != nil {
 		t.Fatal(err)

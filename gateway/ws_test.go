@@ -21,6 +21,7 @@ import (
 )
 
 func TestProtocolVersionMismatch(t *testing.T) {
+	t.Parallel()
 	h := startGateway(t)
 	nodeTok := h.addDevice(t, "mac1")
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -102,6 +103,7 @@ func resourceStateOf(t *testing.T, h *harness, device, resource string) (string,
 // 照常 online，坏资源不进授予映射并标 tool_unavailable 带明确原因。改回整
 // 台拒绝、或拒绝资源不落 tool_unavailable 原因时本测试变红。
 func TestWSHelloRejectsUnknownOrMismatchedResourcePerResource(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, resource, adapter, wantReason string
 	}{
@@ -137,6 +139,7 @@ func TestWSHelloRejectsUnknownOrMismatchedResourcePerResource(t *testing.T) {
 // echo 的摘要与网关内置声明不一致时该资源不进授予映射并标 tool_unavailable
 // （原因含 digest mismatch），同设备 exec 走正确摘要照常可用。
 func TestWSHelloDigestMismatchRejectsSingleResource(t *testing.T) {
+	t.Parallel()
 	h := startGateway(t)
 	nodeTok := h.addDevice(t, "mac1")
 	real := proto.DeclDigest(echodecl.Declaration)
@@ -171,6 +174,7 @@ func TestWSHelloDigestMismatchRejectsSingleResource(t *testing.T) {
 // 不带 adapter_digests 字段时，合法资源照常写入授予映射、设备 online，
 // 不因缺摘要被拒或标 tool_unavailable。新网关对旧节点加摘要硬要求时变红。
 func TestWSHelloWithoutDigestsBackwardCompatible(t *testing.T) {
+	t.Parallel()
 	h := startGateway(t)
 	nodeTok := h.addDevice(t, "mac1")
 	reply := dialHello(t, h, nodeTok, proto.WSMessage{
@@ -200,6 +204,7 @@ func TestWSHelloWithoutDigestsBackwardCompatible(t *testing.T) {
 // 网关内置声明一致，echo 照常获租。摘要键空间或比对改坏（节点摘要生成与
 // 网关 DeclDigest 不一致）时 echo 被拒，本测试变红。
 func TestNodeHelloDigestsGrantEcho(t *testing.T) {
+	t.Parallel()
 	h := startGateway(t)
 	nodeTok := h.addDevice(t, "mac1")
 	connected := make(chan struct{}, 8)
@@ -224,6 +229,7 @@ func TestNodeHelloDigestsGrantEcho(t *testing.T) {
 }
 
 func TestWSMessageTooBig(t *testing.T) {
+	t.Parallel()
 	h := startGateway(t)
 	nodeTok := h.addDevice(t, "mac1")
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -249,6 +255,7 @@ func TestWSMessageTooBig(t *testing.T) {
 }
 
 func TestNodeReconnectAfterDisconnect(t *testing.T) {
+	t.Parallel()
 	h := startGateway(t)
 	nodeTok := h.addDevice(t, "mac1")
 	nodeIdentity, err := h.g.lookupToken(nodeTok)
@@ -296,6 +303,7 @@ func TestNodeReconnectAfterDisconnect(t *testing.T) {
 }
 
 func TestWSConsumeFailureDoesNotPublishDeviceOnline(t *testing.T) {
+	t.Parallel()
 	h := startGateway(t)
 	agentID, _ := createAgentID(t, h)
 	pairingID, secret, _, err := h.g.createPairing(agentID, 600)
@@ -349,6 +357,7 @@ func TestWSConsumeFailureDoesNotPublishDeviceOnline(t *testing.T) {
 }
 
 func TestWSRejectsPairingTokenAfterCollectDeadline(t *testing.T) {
+	t.Parallel()
 	clock := newStepClock()
 	h := startGatewayClock(t, clock)
 	agentID, _ := createAgentID(t, h)
@@ -409,6 +418,7 @@ func TestWSRejectsPairingTokenAfterCollectDeadline(t *testing.T) {
 // The real node owns both connections and encodes both replies. The test
 // captures those exact bytes and feeds the same gateway result consumer.
 func TestReclaimResendBusyThenOriginalResultOnNewConnection(t *testing.T) {
+	t.Parallel()
 	h := startGateway(t)
 	token := h.addDevice(t, "mac1")
 	setOnline(t, h, "mac1")

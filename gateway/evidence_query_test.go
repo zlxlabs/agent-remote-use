@@ -13,6 +13,7 @@ import (
 )
 
 func TestEvidenceExportFindsPreviousLeaseForResource(t *testing.T) {
+	t.Parallel()
 	clock := newStepClock()
 	h := startGatewayClock(t, clock)
 	node := dialFakeNode(t, h, "mac1", h.addDevice(t, "mac1"), map[string]string{
@@ -50,6 +51,7 @@ func TestEvidenceExportFindsPreviousLeaseForResource(t *testing.T) {
 }
 
 func TestEvidenceExportUsesPersistedLeaseEndReason(t *testing.T) {
+	t.Parallel()
 	for _, reason := range []string{"expired", "release"} {
 		t.Run(reason, func(t *testing.T) {
 			clock := newStepClock()
@@ -112,6 +114,7 @@ func assertPreviousLeaseEvidence(t *testing.T, h *harness, agent, current, resou
 // 设备离线时持有者归还（#449 E 组回归锁）：release_offline 在 persistReclaim
 // 里映射为 end_reason=release，证据查询返回 ended_normally=true。
 func TestEvidenceOfflineReleaseEndsNormally(t *testing.T) {
+	t.Parallel()
 	h := startGateway(t)
 	nodeTok := h.addDevice(t, "mac1")
 	node := dialFakeNode(t, h, "mac1", nodeTok, map[string]string{lease.ResourceFS: "fs"})

@@ -10,6 +10,7 @@ import (
 
 // node 令牌只能由 device add 创建；admin token create 拒绝 kind=node（PR#3 收口）。
 func TestTokenCreateRejectsNodeKind(t *testing.T) {
+	t.Parallel()
 	h := startGateway(t)
 	for _, kind := range []string{proto.KindNode, "agent,node", ""} {
 		raw := h.do(t, h.admin, "POST", "/v1/admin/tokens", map[string]string{
@@ -32,6 +33,7 @@ func TestTokenCreateRejectsNodeKind(t *testing.T) {
 
 // agent 令牌创建需要 user；admin 令牌不需要资源白名单。
 func TestTokenCreateKindRules(t *testing.T) {
+	t.Parallel()
 	h := startGateway(t)
 	raw := h.do(t, h.admin, "POST", "/v1/admin/tokens", map[string]string{
 		"kind": proto.KindAgent, "user": "u1",
@@ -58,6 +60,7 @@ func TestTokenCreateKindRules(t *testing.T) {
 }
 
 func TestTokenCreateRejectsEmptyOrLocalAgentUser(t *testing.T) {
+	t.Parallel()
 	h := startGateway(t)
 	for _, user := range []string{"", "   ", "\t\n", "local", "LOCAL", " Local "} {
 		raw := h.do(t, h.admin, "POST", "/v1/admin/tokens", map[string]string{

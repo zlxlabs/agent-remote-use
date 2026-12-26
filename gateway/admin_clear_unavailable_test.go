@@ -11,6 +11,7 @@ import (
 )
 
 func TestAdminDeviceClearReportsOnlyDeletedUnavailableRows(t *testing.T) {
+	t.Parallel()
 	h := startGateway(t)
 	token := h.addDevice(t, "mac1")
 	h.addDevice(t, "mac2")

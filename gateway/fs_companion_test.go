@@ -10,6 +10,7 @@ import (
 )
 
 func TestFSCompanionAllowsParallelBrowserLeasesAndReclaim(t *testing.T) {
+	t.Parallel()
 	h := startGateway(t)
 	p1 := []string{"browser:webbridge:p1", lease.ResourceFS}
 	p2 := []string{"browser:webbridge:p2", lease.ResourceFS}
@@ -71,6 +72,7 @@ func TestFSCompanionAllowsParallelBrowserLeasesAndReclaim(t *testing.T) {
 }
 
 func TestFSCapabilityDeclarationAndTimeout(t *testing.T) {
+	t.Parallel()
 	h := startGateway(t)
 	if caps, err := parseCapabilities("fs"); err != nil || len(caps) != 1 || caps[0] != "fs" {
 		t.Fatalf("parse fs capability: caps=%v err=%v", caps, err)

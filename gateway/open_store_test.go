@@ -19,6 +19,7 @@ type cliGatewayState struct {
 }
 
 func TestCLIOpensDoNotRecoverGatewayState(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		run  func(dataDir, agentToken string) error

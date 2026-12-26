@@ -19,6 +19,7 @@ import (
 )
 
 func TestEvidenceExportRequiresAllLeaseResourceGrants(t *testing.T) {
+	t.Parallel()
 	h := startGateway(t)
 	nodeToken := h.addDevice(t, "mac1")
 	node := dialFakeNode(t, h, "mac1", nodeToken, map[string]string{"echo": "echo", lease.ResourceDesktop: "desktop"})
@@ -122,6 +123,7 @@ func TestEvidenceExportRequiresAllLeaseResourceGrants(t *testing.T) {
 }
 
 func TestEvidenceExportFailsWhenArtifactMissing(t *testing.T) {
+	t.Parallel()
 	h := fileFixture(t)
 	content := []byte("evidence-bytes")
 	put := putFileOK(t, h.harness, h.agent, h.lease, "note.txt", content)
@@ -195,6 +197,7 @@ func evidenceJSONFromTar(t *testing.T, raw []byte) map[string]json.RawMessage {
 
 // evidence-reclaim-stuck-calls：改坏结果持久化、dispatch_id 关联或导出字段会红；参数不得出现在该清单。
 func TestEvidenceExportIncludesReclaimStuckCalls(t *testing.T) {
+	t.Parallel()
 	h := fileFixture(t)
 	var tokenID string
 	if err := h.g.db.QueryRow(`SELECT id FROM tokens WHERE hash = ?`, hashToken(h.agent)).Scan(&tokenID); err != nil {
@@ -265,6 +268,7 @@ func TestEvidenceExportIncludesReclaimStuckCalls(t *testing.T) {
 
 // old-reclaim-result-empty-stuck-calls：旧 JSON 保留 inflight 隔离详情并导出空数组；未知启动代不得自愈。
 func TestEvidenceExportLegacyReclaimResultHasEmptyStuckCalls(t *testing.T) {
+	t.Parallel()
 	h := fileFixture(t)
 	const detail = "inflight: inflight calls did not return during reclaim"
 	markLeasePending(t, h.harness, h.leaseID, proto.ReclaimRelease)
@@ -309,6 +313,7 @@ func TestEvidenceExportLegacyReclaimResultHasEmptyStuckCalls(t *testing.T) {
 // call_id 含路径分隔符或 Windows 非法字符时，result-<call_id> 产物名与
 // 证据清单均必须满足 proto.ValidFileName 与 filepath.IsLocal，不被客户端校验拒收。
 func TestEvidenceExportSanitizesResultAndInvalidFileNames(t *testing.T) {
+	t.Parallel()
 	h := fileFixture(t)
 	tok, err := h.g.lookupToken(h.agent)
 	if err != nil {
