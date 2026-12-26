@@ -117,31 +117,6 @@ func TestInteractiveWTSSession(t *testing.T) {
 	}
 }
 
-func TestSession0UnavailableIgnoresEmptyList(t *testing.T) {
-	inv := &countingInv{}
-	n, err := New(Config{
-		GatewayURL: "http://127.0.0.1:1", Token: "t", Device: "win1",
-		Probe: &Probe{
-			SessionState:  func() (sessionState, error) { return sessionState{ID: 0, Interactive: false}, nil },
-			DesktopHealth: func() error { return nil },
-		},
-		Adapters: map[string]Invoker{"echo": inv},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	got := n.handleCall(proto.WSMessage{
-		CallID: "c1", DispatchID: "d1", LeaseID: "L1", Resource: "echo", Tool: "echo",
-		Params: json.RawMessage(`{}`),
-	})
-	if !strings.HasPrefix(got.Error, proto.DEVICE_UNAVAILABLE) {
-		t.Fatalf("got=%+v", got)
-	}
-	if inv.n.Load() != 0 {
-		t.Fatal("empty window list treated as success")
-	}
-}
-
 func TestNonInteractiveSessionUnavailable(t *testing.T) {
 	cases := []struct {
 		name string

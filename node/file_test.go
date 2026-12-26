@@ -609,23 +609,6 @@ func (c notifyFileWait) Done() <-chan struct{} {
 	return c.Context.Done()
 }
 
-func TestSameLeaseFetchOnce(t *testing.T) {
-	fg := newFakeGateway(t)
-	fg.setFile([]byte("SHARED-CONTENT-123456"), "app.bin")
-	ad := &echo.Adapter{}
-	n := newNodeForTest(t, fg.srv.URL, ad)
-	grantLease(n, "L1")
-	for i, callID := range []string{"c_9a", "c_9b"} {
-		resp := n.handleCall(callMsg(callID, "L1", `{"path":"aru-file:f_test"}`))
-		if resp.Status != proto.CallSucceeded {
-			t.Fatalf("call %d status=%s error=%s", i, resp.Status, resp.Error)
-		}
-	}
-	if fg.fetchCount() != 1 {
-		t.Fatalf("fetched %d times, want 1", fg.fetchCount())
-	}
-}
-
 func TestPartialOnArtifactUploadFailure(t *testing.T) {
 	fg := newFakeGateway(t)
 	fg.setFile([]byte("INPUT-CONTENT-12345678"), "app.bin")

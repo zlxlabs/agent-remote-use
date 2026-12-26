@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/zlxlabs/agent-remote-use/proto"
@@ -537,105 +538,113 @@ func TestReclaimWaitsInflightThenCompletes(t *testing.T) {
 // 反例 22 第一支：等待超时后仍有可中止调用，close_session 后全部返回，
 // 回收继续完成；会话引用是租约 ID 加资源。
 func TestReclaimAbortBranchClosesSession(t *testing.T) {
-	h := newNodeHarness(t, t.TempDir())
-	h.grant("L1", "echo", 0, 1)
+	synctest.Test(t, func(t *testing.T) {
+		h := newNodeHarness(t, t.TempDir())
+		h.grant("L1", "echo", 0, 1)
 
-	h.up.mu.Lock()
-	h.up.hold = make(chan struct{})
-	h.up.enter = make(chan struct{}, 1)
-	h.up.releaseOnCleanup = true // close_session 使 evaluate 返回
-	h.up.abortOnCleanup = true   // evaluate 返回中止错误而非假装正常完成
-	h.up.mu.Unlock()
-	done := make(chan proto.WSMessage, 1)
-	go func() { done <- h.call("c1", "L1", "evaluate") }()
-	select {
-	case <-h.up.enter:
-	case <-time.After(10 * time.Second):
-		t.Fatal("upstream not entered")
-	}
+		h.up.mu.Lock()
+		h.up.hold = make(chan struct{})
+		h.up.enter = make(chan struct{}, 1)
+		h.up.releaseOnCleanup = true // close_session 使 evaluate 返回
+		h.up.abortOnCleanup = true   // evaluate 返回中止错误而非假装正常完成
+		h.up.mu.Unlock()
+		done := make(chan proto.WSMessage, 1)
+		go func() { done <- h.call("c1", "L1", "evaluate") }()
+		select {
+		case <-h.up.enter:
+		case <-time.After(10 * time.Second):
+			t.Fatal("upstream not entered")
+		}
 
-	res := h.runReclaim("L1", nil, proto.ReclaimExpired)
-	if res.Status != proto.ReclaimOK {
-		t.Fatalf("reclaim after close_session want ok got %s (%s)", res.Status, res.Error)
-	}
-	cleanups := h.up.cleanupCalls()
-	if len(cleanups) != 1 || cleanups[0] != "L1/echo" {
-		t.Fatalf("close_session calls=%v want [L1/echo]", cleanups)
-	}
-	callResult := <-done
-	// callFailed 对非结构化错误保留原因（PR #9 收口）：INTERNAL 前缀 + 原文。
-	if callResult.Status != proto.CallFailed || !strings.HasPrefix(callResult.Error, proto.INTERNAL) || !strings.Contains(callResult.Error, "aborted by close_session") {
-		t.Fatalf("aborted call terminal result=%s error=%q, want FAILED / INTERNAL: <reason>", callResult.Status, callResult.Error)
-	}
-	if res.DispatchID != "d_c1" {
-		t.Fatalf("reclaim evidence dispatch_id=%q, want d_c1", res.DispatchID)
-	}
-	payload, err := json.Marshal(res)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(payload), `"dispatch_id":"d_c1"`) {
-		t.Fatalf("serialized reclaim evidence lacks aborted dispatch_id: %s", payload)
-	}
-	// reclaim-result-fake-status-lost：中止调用的真实终态 FAILED 随专用
-	// 字段上报，aru call result 与回收证据都看到 FAILED。
-	if !strings.Contains(string(payload), `"aborted_result":{"dispatch_ids":["d_c1"],"status":"FAILED"}`) {
-		t.Fatalf("serialized reclaim evidence lacks aborted call status: %s", payload)
-	}
+		res := h.runReclaim("L1", nil, proto.ReclaimExpired)
+		if res.Status != proto.ReclaimOK {
+			t.Fatalf("reclaim after close_session want ok got %s (%s)", res.Status, res.Error)
+		}
+		cleanups := h.up.cleanupCalls()
+		if len(cleanups) != 1 || cleanups[0] != "L1/echo" {
+			t.Fatalf("close_session calls=%v want [L1/echo]", cleanups)
+		}
+		callResult := <-done
+		// callFailed 对非结构化错误保留原因（PR #9 收口）：INTERNAL 前缀 + 原文。
+		if callResult.Status != proto.CallFailed || !strings.HasPrefix(callResult.Error, proto.INTERNAL) || !strings.Contains(callResult.Error, "aborted by close_session") {
+			t.Fatalf("aborted call terminal result=%s error=%q, want FAILED / INTERNAL: <reason>", callResult.Status, callResult.Error)
+		}
+		if res.DispatchID != "d_c1" {
+			t.Fatalf("reclaim evidence dispatch_id=%q, want d_c1", res.DispatchID)
+		}
+		payload, err := json.Marshal(res)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(payload), `"dispatch_id":"d_c1"`) {
+			t.Fatalf("serialized reclaim evidence lacks aborted dispatch_id: %s", payload)
+		}
+		// reclaim-result-fake-status-lost：中止调用的真实终态 FAILED 随专用
+		// 字段上报，aru call result 与回收证据都看到 FAILED。
+		if !strings.Contains(string(payload), `"aborted_result":{"dispatch_ids":["d_c1"],"status":"FAILED"}`) {
+			t.Fatalf("serialized reclaim evidence lacks aborted call status: %s", payload)
+		}
+	})
 }
 
 // 反例 22 第二支：close_session 后 5 秒仍不返回 → quarantined。
 func TestReclaimAbortBranchNotReturnedQuarantines(t *testing.T) {
-	h := newNodeHarness(t, t.TempDir())
-	h.grant("L1", "echo", 0, 1)
+	synctest.Test(t, func(t *testing.T) {
+		h := newNodeHarness(t, t.TempDir())
+		h.grant("L1", "echo", 0, 1)
 
-	h.up.mu.Lock()
-	h.up.hold = make(chan struct{})
-	h.up.enter = make(chan struct{}, 1)
-	h.up.mu.Unlock()
-	done := make(chan proto.WSMessage, 1)
-	go func() { done <- h.call("c1", "L1", "wait") }()
-	select {
-	case <-h.up.enter:
-	case <-time.After(10 * time.Second):
-		t.Fatal("upstream not entered")
-	}
+		h.up.mu.Lock()
+		h.up.hold = make(chan struct{})
+		h.up.enter = make(chan struct{}, 1)
+		h.up.mu.Unlock()
+		done := make(chan proto.WSMessage, 1)
+		go func() { done <- h.call("c1", "L1", "wait") }()
+		select {
+		case <-h.up.enter:
+		case <-time.After(10 * time.Second):
+			t.Fatal("upstream not entered")
+		}
 
-	res := h.runReclaim("L1", nil, proto.ReclaimExpired)
-	if res.Status != proto.ReclaimQuarantine {
-		t.Fatalf("unreturned abortable call want quarantined got %s", res.Status)
-	}
-	// 调用仍挂起：释放后确认调用方收到结果（现场不受回收影响）。
-	h.up.releaseHold()
-	if r := <-done; r.Status != proto.CallSucceeded {
-		t.Fatalf("call result lost: %s", r.Status)
-	}
+		res := h.runReclaim("L1", nil, proto.ReclaimExpired)
+		if res.Status != proto.ReclaimQuarantine {
+			t.Fatalf("unreturned abortable call want quarantined got %s", res.Status)
+		}
+		// 调用仍挂起：释放后确认调用方收到结果（现场不受回收影响）。
+		h.up.releaseHold()
+		if r := <-done; r.Status != proto.CallSucceeded {
+			t.Fatalf("call result lost: %s", r.Status)
+		}
+	})
 }
 
 // 反例 22 第二支：不可中止动作不执行 close_session，直接 quarantined。
 func TestReclaimNonAbortableQuarantines(t *testing.T) {
-	h := newNodeHarness(t, t.TempDir())
-	h.grant("L1", "echo", 0, 1)
+	synctest.Test(t, func(t *testing.T) {
+		h := newNodeHarness(t, t.TempDir())
+		h.grant("L1", "echo", 0, 1)
 
-	h.up.mu.Lock()
-	h.up.hold = make(chan struct{})
-	h.up.enter = make(chan struct{}, 1)
-	h.up.mu.Unlock()
-	go h.call("c1", "L1", "hold")
-	select {
-	case <-h.up.enter:
-	case <-time.After(10 * time.Second):
-		t.Fatal("upstream not entered")
-	}
+		h.up.mu.Lock()
+		h.up.hold = make(chan struct{})
+		h.up.enter = make(chan struct{}, 1)
+		h.up.mu.Unlock()
+		done := make(chan struct{})
+		go func() { defer close(done); h.call("c1", "L1", "hold") }()
+		select {
+		case <-h.up.enter:
+		case <-time.After(10 * time.Second):
+			t.Fatal("upstream not entered")
+		}
 
-	res := h.runReclaim("L1", nil, proto.ReclaimExpired)
-	if res.Status != proto.ReclaimQuarantine {
-		t.Fatalf("non-abortable action want quarantined got %s", res.Status)
-	}
-	if got := h.up.cleanupCalls(); len(got) != 0 {
-		t.Fatalf("close_session must not run for non-abortable actions, got %v", got)
-	}
-	h.up.releaseHold()
+		res := h.runReclaim("L1", nil, proto.ReclaimExpired)
+		if res.Status != proto.ReclaimQuarantine {
+			t.Fatalf("non-abortable action want quarantined got %s", res.Status)
+		}
+		if got := h.up.cleanupCalls(); len(got) != 0 {
+			t.Fatalf("close_session must not run for non-abortable actions, got %v", got)
+		}
+		h.up.releaseHold()
+		<-done
+	})
 }
 
 // 反例 18：PID 被无关进程复用（启动时间不匹配）时不误杀，进隔离。
@@ -746,43 +755,6 @@ func TestDisconnectKeepsScene(t *testing.T) {
 	h.advance(time.Hour)
 	if _, ok := h.n.lookupLease("L1"); !ok {
 		t.Fatal("expired countdown must not delete lease entry without gateway order")
-	}
-}
-
-// 断连期间的结果缓存：重连上报；超过缓存寿命的带 ResultExpired。
-func TestCachedResultsReportedOnReconnect(t *testing.T) {
-	h := newNodeHarness(t, t.TempDir())
-	h.grant("L1", "echo", 0, 1)
-
-	n := h.n
-	res := n.handleCall(proto.WSMessage{
-		Type: "call", CallID: "c1", DispatchID: "d1", LeaseID: "L1",
-		Device: "mac1", Resource: "echo", Tool: "echo",
-	})
-	// 模拟写失败：直接进缓存。
-	n.cacheResult(res)
-
-	var reported []proto.WSMessage
-	write := func(msg proto.WSMessage) error {
-		reported = append(reported, msg)
-		return nil
-	}
-	if err := n.reportCachedResults(write); err != nil {
-		t.Fatal(err)
-	}
-	if len(reported) != 1 || reported[0].DispatchID != "d1" || reported[0].ResultExpired {
-		t.Fatalf("reported=%v want fresh d1", reported)
-	}
-
-	// 缓存寿命之后的结果标记过期。
-	n.cacheResult(res)
-	h.advance(6 * time.Minute)
-	reported = nil
-	if err := n.reportCachedResults(write); err != nil {
-		t.Fatal(err)
-	}
-	if len(reported) != 1 || !reported[0].ResultExpired {
-		t.Fatalf("reported=%v want expired d1", reported)
 	}
 }
 

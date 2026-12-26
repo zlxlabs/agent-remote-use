@@ -19,6 +19,7 @@ func TestFSConfigCorruptionFailsNodeStartup(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct{ name, content, kind string }{
+		{"truncated", `{`, "file"},
 		{"duplicate roots", `{"roots":["/allowed"],"roots":["/wider"]}`, "file"},
 		{"duplicate case variant", `{"roots":["/allowed"],"Roots":["/wider"]}`, "file"},
 		{"escaped key", `{"\u0072oots":["/allowed"]}`, "file"},

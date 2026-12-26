@@ -58,8 +58,8 @@ func TestHelloSnapshotContainsActiveAndUnacknowledgedCalls(t *testing.T) {
 	disconnect(first, firstDone)
 
 	second, secondDone := connect(`["d_active","d_queued"]`)
-	if got := readResultTestFrame(t, ctx, second); got.DispatchID != "d_queued" {
-		t.Fatalf("second session did not replay queued result, dispatch=%q", got.DispatchID)
+	if got := readResultTestFrame(t, ctx, second); got.DispatchID != "d_queued" || got.ResultExpired {
+		t.Fatalf("second session did not replay fresh queued result: %+v", got)
 	}
 	if err := writeWS(second, proto.WSMessage{Type: proto.WSCallResultAck, DispatchID: "d_queued"}); err != nil {
 		t.Fatal(err)

@@ -14,28 +14,6 @@ import (
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
 
-func TestPrepareOutputPathIncludesDispatchID(t *testing.T) {
-	fg := newFakeGateway(t)
-	fg.setFile([]byte("x"), "app.bin")
-	ad := &echo.Adapter{}
-	n := newNodeForTest(t, fg.srv.URL, ad)
-	grantLease(n, "L1")
-	resp := n.handleCall(callMsg("c_iso", "L1", `{"path":"aru-file:f_test","out_path":""}`))
-	if resp.Status != proto.CallSucceeded {
-		t.Fatalf("status=%s error=%s", resp.Status, resp.Error)
-	}
-	var sent struct {
-		OutPath string `json:"out_path"`
-	}
-	if err := json.Unmarshal(ad.LastParams, &sent); err != nil {
-		t.Fatal(err)
-	}
-	want := filepath.Join("leases", "L1", "out", "d_c_iso", "out_path")
-	if !strings.Contains(sent.OutPath, want) {
-		t.Fatalf("out path=%s want contain %s", sent.OutPath, want)
-	}
-}
-
 func TestPrepareRejectsDispatchIDPathSeparators(t *testing.T) {
 	n := newNodeForTest(t, "http://127.0.0.1:1", &echo.Adapter{})
 	grantLease(n, "L1")

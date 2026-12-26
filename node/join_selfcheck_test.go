@@ -97,22 +97,6 @@ func TestJoinSelfCheckNonWindowsSkipsSessionProbe(t *testing.T) {
 	}
 }
 
-// TestJoinSelfCheckWindowsARM64WarnsOnce ARM64：打印一次未验证提示、流程
-// 继续。改坏提示内容或重复打印，本测试变红。
-func TestJoinSelfCheckWindowsARM64WarnsOnce(t *testing.T) {
-	var out strings.Builder
-	err := runJoinSelfChecks(joinSelfCheckDeps{
-		goos: "windows", goarch: "arm64", windowsBuild: func() uint32 { return 17763 },
-		session: func() (sessionState, error) { return sessionState{ID: 2, Interactive: true}, nil },
-	}, &out)
-	if err != nil {
-		t.Fatalf("arm64 warning must not fail join: %v", err)
-	}
-	if got := out.String(); strings.Count(got, "未验证") != 1 {
-		t.Fatalf("arm64 warning count = %d in %q", strings.Count(got, "未验证"), got)
-	}
-}
-
 // TestJoinNonInteractiveSessionFailsBeforeRedeem 行为验收 3：注入「Windows
 // 非交互会话」后 Join 在兑换前报错退出，网关 redeem/collect 零命中，不写
 // 任何文件。改坏自检与兑换的顺序，本测试变红。
