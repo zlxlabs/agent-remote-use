@@ -654,6 +654,13 @@ func TestDaemonLossReportsLeaseAndRequiresAdminClear(t *testing.T) {
 	if err := adapter.ClearSession("L-lost", "browser:webbridge:work"); err != nil {
 		t.Fatalf("admin clear after healthy restart: %v", err)
 	}
+	adapter.mu.Lock()
+	_, stillLost := adapter.lost["L-lost:work"]
+	_, held := adapter.sessions["L-lost:work"]
+	adapter.mu.Unlock()
+	if stillLost || held {
+		t.Fatalf("cleared session records must be removed, lost=%v held=%v", stillLost, held)
+	}
 }
 
 func waitAdapterAvailable(t *testing.T, adapter *Adapter) {
@@ -826,47 +833,5 @@ func TestClearSessionReportsUpstreamResultAfterDaemonLoss(t *testing.T) {
 	adapter.mu.Unlock()
 	if !stillLost {
 		t.Fatal("session must stay marked lost when the daemon cannot confirm cleanup")
-	}
-}
-
-// close_session 被守护进程确认时（默认假守护进程），clear 成功并清掉记录
-// （既有行为保持，与失败路径对照）。
-func TestClearSessionSucceedsWhenDaemonConfirmsClose(t *testing.T) {
-	t.Setenv("ARU_TEST_WEBBRIDGE_HELPER", "1")
-	t.Setenv("ARU_TEST_WEBBRIDGE_CAPTURE", filepath.Join(t.TempDir(), "request.json"))
-	adapter, err := New(Config{
-		DataDir:       t.TempDir(),
-		Profile:       Profile{Name: "work", Port: 0, Command: os.Args[0], Args: webBridgeFakeArgs()},
-		CheckInterval: 10 * time.Millisecond,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		if err := adapter.Close(); err != nil {
-			t.Errorf("stop fake WebBridge: %v", err)
-		}
-	})
-	if err := adapter.Start(); err != nil {
-		t.Fatal(err)
-	}
-	waitAdapterAvailable(t, adapter)
-	adapter.LeaseGranted("L-ok")
-	adapter.mu.Lock()
-	process := adapter.process.cmd.Process
-	adapter.mu.Unlock()
-	if err := process.Kill(); err != nil {
-		t.Fatal(err)
-	}
-	waitAdapterAvailable(t, adapter)
-	if err := adapter.ClearSession("L-ok", "browser:webbridge:work"); err != nil {
-		t.Fatalf("clear with confirmed close_session: %v", err)
-	}
-	adapter.mu.Lock()
-	_, lost := adapter.lost["L-ok:work"]
-	_, held := adapter.sessions["L-ok:work"]
-	adapter.mu.Unlock()
-	if lost || held {
-		t.Fatalf("cleared session records must be removed, lost=%v held=%v", lost, held)
 	}
 }
