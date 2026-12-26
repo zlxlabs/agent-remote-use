@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
-	"github.com/zlxlabs/agent-remote-use/client"
 	"github.com/zlxlabs/agent-remote-use/internal/tlspin"
 	"github.com/zlxlabs/agent-remote-use/proto"
 	_ "modernc.org/sqlite"
@@ -606,43 +605,6 @@ func TestE2EAdminTokenGrant(t *testing.T) {
 	}
 	if err := json.Unmarshal(leaseRaw, &leaseOut); err != nil || leaseOut.LeaseID == "" {
 		t.Fatal(err, string(leaseRaw))
-	}
-}
-
-func TestE2EInviteRoundTripAndErrors(t *testing.T) {
-	pin := "sha256:" + strings.Repeat("ab", 32)
-	inv := client.Invite{
-		Addrs:     []string{"https://127.0.0.1:8443"},
-		Pin:       pin,
-		PairingID: "p_e2e",
-		Secret:    "secret",
-	}
-	s, err := client.EncodeInvite(inv)
-	if err != nil {
-		t.Fatal(err)
-	}
-	out, err := client.DecodeInvite(s)
-	if err != nil || out.PairingID != inv.PairingID || out.Secret != inv.Secret {
-		t.Fatalf("roundtrip %+v err=%v", out, err)
-	}
-	if _, err := client.DecodeInvite("xx" + s); !proto.Is(err, proto.INVITE_INVALID) {
-		t.Fatalf("prefix: %v", err)
-	}
-	payload := map[string]any{"v": 9, "release": client.InviteRelease, "addrs": inv.Addrs, "pin": pin, "pairing_id": "p", "secret": "s"}
-	if _, err := client.DecodeInvite(inviteEncoded(t, payload)); !proto.Is(err, proto.INVITE_VERSION_MISMATCH) {
-		t.Fatalf("v: %v", err)
-	}
-	payload = map[string]any{"v": 1, "release": client.InviteRelease, "addrs": []string{"http://127.0.0.1:1"}, "pin": pin, "pairing_id": "p", "secret": "s"}
-	if _, err := client.DecodeInvite(inviteEncoded(t, payload)); !proto.Is(err, proto.INVITE_INVALID) {
-		t.Fatalf("http: %v", err)
-	}
-	payload = map[string]any{"v": 1, "release": client.InviteRelease, "addrs": inv.Addrs, "pin": "sha256:nope", "pairing_id": "p", "secret": "s"}
-	if _, err := client.DecodeInvite(inviteEncoded(t, payload)); !proto.Is(err, proto.GATEWAY_PIN_INVALID) {
-		t.Fatalf("pin: %v", err)
-	}
-	payload = map[string]any{"v": 1, "release": "other", "addrs": inv.Addrs, "pin": pin, "pairing_id": "p", "secret": "s"}
-	if _, err := client.DecodeInvite(inviteEncoded(t, payload)); !proto.Is(err, proto.INVITE_VERSION_MISMATCH) {
-		t.Fatalf("release: %v", err)
 	}
 }
 

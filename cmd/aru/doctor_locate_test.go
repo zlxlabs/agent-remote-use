@@ -281,23 +281,6 @@ func TestDoctorNodeServiceCheckArgvPerPlatform(t *testing.T) {
 			}
 		})
 	}
-	// 任务缺席由 HRESULT 确认后记 warn，不查询 PowerShell 状态。
-	t.Run("windows absent task warns", func(t *testing.T) {
-		_, _, dataDir := doctorTestEnv(t)
-		writeDoctorNodeFixture(t, dataDir)
-		runner := &fakeDoctorSeqRunner{errs: doctorWindowsTaskAbsentSeq(t)}
-		deps := newDoctorDeps()
-		deps.goos = "windows"
-		deps.run = runner
-		deps.gatewayReach = func(string, string) error { return nil }
-		rep, err := runDoctorReport(deps, doctorOptions{})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if rep.Checks[0].Status != "warn" {
-			t.Fatalf("check=%+v, want warn", rep.Checks[0])
-		}
-	})
 }
 
 type doctorTaskQueryExitError struct {

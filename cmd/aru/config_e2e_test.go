@@ -12,7 +12,6 @@ import (
 	"testing"
 
 	"github.com/zlxlabs/agent-remote-use/client"
-	"github.com/zlxlabs/agent-remote-use/internal/testfake"
 )
 
 // 本文件验证契约 m1-contract.md §4 的端到端行为：Agent 侧不带任何
@@ -386,7 +385,6 @@ func TestE2EConfigFileMalformedJSON(t *testing.T) {
 // device_status 经 pin 打到真网关。与 client/mcp_test.go 的
 // TestMCPEnvFromResolveConnCarriesConfigToken 合锁「CLI 与 MCP 同一解析」。
 func TestE2EConfigFileMCPSharedResolution(t *testing.T) {
-	testfake.ExecHelper()
 	dir := t.TempDir()
 	admin := strings.TrimSpace(string(runCLI(t, aruBin, "gateway", "init", "--data-dir", dir)))
 	gwURL, pin, _ := startGatewayTLS(t, dir)

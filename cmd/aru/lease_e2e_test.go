@@ -3,9 +3,11 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"database/sql"
 	"encoding/json"
 	"io"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -404,8 +406,26 @@ func TestE2EGatewayRestartExtension(t *testing.T) {
 	waitCLIStatus(t, gwURL, admin, "mac1", "online")
 
 	leaseA := acquireLeaseID(t, gwURL, agentA.Token, "--device", "mac1", "--resource", "echo", "--ttl", "30m")
-	// 心跳至少写一次存活时间戳（5 秒周期）。
-	time.Sleep(6 * time.Second)
+	// 只读观察持久化心跳实际推进，确保重启使用新鲜时间戳。
+	db, err := sql.Open("sqlite", "file:"+filepath.Join(dir, "aru.db")+"?mode=ro")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var initial, current int64
+	if err := db.QueryRow(`SELECT value FROM gateway_state WHERE key = 'last_alive'`).Scan(&initial); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(15 * time.Second)
+	for current <= initial {
+		if time.Now().After(deadline) {
+			t.Fatalf("last_alive did not advance beyond %d", initial)
+		}
+		time.Sleep(50 * time.Millisecond)
+		if err := db.QueryRow(`SELECT value FROM gateway_state WHERE key = 'last_alive'`).Scan(&current); err != nil {
+			t.Fatal(err)
+		}
+	}
 
 	// 杀网关并重启（同一数据目录、同一监听地址——生产上网关地址固定，
 	// 节点配置的地址不变）。
