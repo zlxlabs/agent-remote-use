@@ -191,7 +191,19 @@ func TestJoinCollectHoldsLifecycleLockBlocksLeave(t *testing.T) {
 	pin := tlspin.PinPrefix + hex.EncodeToString(sum[:])
 	restoreStdin := withStdin(t, mustJoinInvite(t, srv.URL, pin))
 	joinDone := make(chan int, 1)
+	var releaseOnce sync.Once
+	releaseJoin := func() { releaseOnce.Do(func() { close(hang) }) }
+	t.Cleanup(func() {
+		defer restoreStdin()
+		releaseJoin()
+		select {
+		case <-joinDone:
+		case <-time.After(5 * time.Second):
+			t.Error("join did not finish during cleanup")
+		}
+	})
 	go func() {
+		defer close(joinDone)
 		joinDone <- runJoin([]string{"--data-dir", dir, "--device-name", "hold", "--no-service"})
 	}()
 	select {
@@ -208,8 +220,6 @@ func TestJoinCollectHoldsLifecycleLockBlocksLeave(t *testing.T) {
 			return nil
 		},
 	}, io.Discard, &stderr)
-	close(hang)
-	restoreStdin()
 	if code != 1 || !strings.Contains(stderr.String(), "node-lifecycle-busy") {
 		t.Fatalf("leave code=%d stderr=%q, want node-lifecycle-busy", code, stderr.String())
 	}
@@ -220,6 +230,7 @@ func TestJoinCollectHoldsLifecycleLockBlocksLeave(t *testing.T) {
 	if _, err := os.Stat(tokenPath); err != nil {
 		t.Fatalf("token lost while leave was busy: %v", err)
 	}
+	releaseJoin()
 	select {
 	case <-joinDone:
 	case <-time.After(5 * time.Second):
