@@ -77,9 +77,13 @@ func TestExecCallerPath(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(callerDir, "argv-probe"), binary, 0o755); err != nil {
 		t.Fatal(err)
 	}
+	gorace := "atexit_sleep_ms=0"
+	if existing := os.Getenv("GORACE"); existing != "" {
+		gorace = existing + " " + gorace
+	}
 	res, err := invokeExec(t, leaseDir, "argv-probe", execdecl.Params{
 		Argv: []string{"argv-probe", "-test.run=^TestExecCallerPath$"},
-		Env:  map[string]string{"PATH": callerDir, "ARU_PATH_ARGV_PROBE": "1"},
+		Env:  map[string]string{"PATH": callerDir, "ARU_PATH_ARGV_PROBE": "1", "GORACE": gorace},
 	})
 	if err != nil || res.ExitCode != 0 || res.Stdout != "argv-probe\n"+callerDir {
 		t.Errorf("child argv[0] or PATH changed: result %+v, error %v", res, err)

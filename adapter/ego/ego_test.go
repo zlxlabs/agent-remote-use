@@ -661,14 +661,11 @@ func TestCleanupCannotConfirmProcessTreeReturnsErrorAndRetainsPID(t *testing.T) 
 		t.Fatal(err)
 	}
 	helperDir := t.TempDir()
-	if err := os.Symlink("/bin/cat", filepath.Join(helperDir, "cat")); err != nil {
+	psShim := filepath.Join(helperDir, "ps")
+	if err := os.WriteFile(psShim, []byte("#!/bin/sh\nexit 1\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	oldPath := os.Getenv("PATH")
-	if err := os.Setenv("PATH", helperDir); err != nil {
-		t.Fatal(err)
-	}
-	defer os.Setenv("PATH", oldPath)
+	t.Setenv("PATH", helperDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	if err := a.CleanupSession("L1", "browser:ego:work"); err == nil {
 		t.Fatal("process tree inspection failure was reported as successful cleanup")
 	}

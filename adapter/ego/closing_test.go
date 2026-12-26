@@ -60,14 +60,53 @@ func TestLastSlotCleanupDoesNotLendClosingInstanceToNewLease(t *testing.T) {
 	}
 
 	slots[1].LeaseGranted("L2")
-	params, err := json.Marshal(Params{Script: "MUST_NOT_RUN_ON_CLOSING_INSTANCE", TimeoutSeconds: 1})
+	params, err := json.Marshal(Params{Script: "MUST_NOT_RUN_ON_CLOSING_INSTANCE"})
 	must(t, err)
 	internal, err := json.Marshal(Internal{Params: params, LeaseID: "L2", DispatchID: "D-during-close"})
 	must(t, err)
-	got, err := slots[1].Invoke("run_script", internal)
-	must(t, err)
+	type callOutcome struct {
+		body []byte
+		err  error
+	}
+	expired := make(chan struct{})
+	ctx := deadlineSignalContext{Context: context.Background(), expired: expired}
+	done := make(chan callOutcome, 1)
+	go func() {
+		body, err := slots[1].InvokeContext(ctx, "run_script", internal)
+		done <- callOutcome{body: body, err: err}
+	}()
+	t.Cleanup(func() {
+		if ctx.Err() == nil {
+			close(expired)
+			<-done
+		}
+	})
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		a.mu.Lock()
+		_, registered := a.calls["D-during-close"]
+		a.mu.Unlock()
+		if registered && !a.startMu.TryLock() {
+			break
+		}
+		if registered {
+			a.startMu.Unlock()
+		}
+		select {
+		case got := <-done:
+			t.Fatalf("call returned before deadline while instance was closing: body=%s err=%v", got.body, got.err)
+		default:
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("call did not reach ensureReady while instance was closing")
+		}
+		runtime.Gosched()
+	}
+	close(expired)
+	completed := <-done
+	must(t, completed.err)
 	var result Result
-	must(t, json.Unmarshal(got, &result))
+	must(t, json.Unmarshal(completed.body, &result))
 	if !result.Timeout || contains(readTestFile(t, paths.cliStdin), "MUST_NOT_RUN_ON_CLOSING_INSTANCE") {
 		t.Fatalf("call did not time out without running a script on the closing instance: %+v", result)
 	}

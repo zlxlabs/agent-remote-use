@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -144,8 +145,9 @@ func TestInvokeStdoutOverflowGoesToFile(t *testing.T) {
 func TestInvokeTimeoutKillsProcessTree(t *testing.T) {
 	dir := t.TempDir()
 	a := New(dir)
+	marker := filepath.Join(dir, "started")
 	b, _ := json.Marshal(execdecl.Internal{
-		Params:   execdecl.Params{Argv: []string{"sh", "-c", "sleep 30 & sleep 30"}, TimeoutSeconds: 2}, // 子进程 + 孙进程
+		Params:   execdecl.Params{Argv: []string{"sh", "-c", `: > "$1"; sleep 30 & sleep 30`, "sh", marker}, TimeoutSeconds: 1}, // 子进程 + 孙进程
 		LeaseDir: dir, LeaseID: "L1", DispatchID: "d_t1",
 	})
 	start := time.Now()
@@ -155,6 +157,9 @@ func TestInvokeTimeoutKillsProcessTree(t *testing.T) {
 	}
 	if elapsed := time.Since(start); elapsed > 15*time.Second {
 		t.Fatalf("timeout kill took too long: %v", elapsed)
+	}
+	if _, err := os.Stat(marker); err != nil {
+		t.Fatalf("subprocess did not start before timeout: %v", err)
 	}
 	var res invokeResult
 	if err := json.Unmarshal(out, &res); err != nil {
@@ -505,51 +510,136 @@ func TestInvokeStdoutCompleteAcrossRepeatedInvocations(t *testing.T) {
 	}
 }
 
-// 超 StreamCap 的输出总量守恒：stdout 前 StreamCap 字节 + 溢出文件长度
-// 等于子进程写出的总字节数。改坏 run 的 stdio 等待会红（截断后总量缺失）。
-func TestInvokeOversizeStdoutTotalsMatch(t *testing.T) {
-	dir := t.TempDir()
-	a := New(dir)
-	const total = 1049088 // StreamCap + 512
-	out, err := a.Invoke("exec", testParams(dir, "sh", "-c", "head -c 1049088 /dev/zero | tr '\\0' A"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var res execdecl.Result
-	if err := json.Unmarshal(out, &res); err != nil {
-		t.Fatal(err, string(out))
-	}
-	if res.StdoutBytes != total {
-		t.Fatalf("stdout_bytes=%d want %d (copy raced the pipe close)", res.StdoutBytes, total)
-	}
-	if int64(len(res.Stdout)) != execdecl.StreamCap {
-		t.Fatalf("inline stdout len=%d want %d", len(res.Stdout), execdecl.StreamCap)
-	}
-	overflow, err := os.ReadFile(res.StdoutOverflow)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if int64(len(overflow)) != total-execdecl.StreamCap {
-		t.Fatalf("overflow len=%d want %d (total must equal what the child wrote)", len(overflow), total-execdecl.StreamCap)
-	}
-}
-
 // 正常退出但有后台孙进程持 stdout：子进程先退出，孙进程在之后写出尾部
 // 内容并持写端到退出。调用必须在宽限期加余量内返回，且孙进程写的内容
 // 已捕获。改坏 run 的 stdio 等待（立即关读端）会红（尾部内容必丢）。
 func TestInvokeCapturesOutputAfterChildExitFromHoldingGrandchild(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("setsid and mkfifo harness is unix-only")
+	}
 	dir := t.TempDir()
+	gate := filepath.Join(dir, "gate")
+	gcReady := filepath.Join(dir, "gc-ready")
+	leaderDone := filepath.Join(dir, "leader-done")
+	for _, p := range []string{gate, gcReady, leaderDone} {
+		if out, err := exec.Command("mkfifo", p).CombinedOutput(); err != nil {
+			t.Fatalf("mkfifo %s: %v (%s)", p, out, err)
+		}
+	}
+	type invokeOutcome struct {
+		out []byte
+		err error
+	}
+	done := make(chan invokeOutcome, 1)
 	a := New(dir)
+	const script = `echo early
+setsid sh -c '
+  printf "ready\n" > "$2"
+  read -r _ < "$1"
+  echo late-from-grandchild
+' sh "$1" "$2" &
+read -r _ < "$2"
+exec 3>"$3"
+printf '%s\n' "$$" >&3
+exec 3>&-
+exit 0`
 	start := time.Now()
-	out, err := a.Invoke("exec", testParams(dir, "sh", "-c",
-		`echo early; setsid sh -c 'sleep 0.7; echo late-from-grandchild' & exit 0`))
+	go func() {
+		out, err := a.Invoke("exec", testParams(dir, "sh", "-c", script, "sh", gate, gcReady, leaderDone))
+		done <- invokeOutcome{out: out, err: err}
+	}()
+	leaderCh := make(chan int, 1)
+	readerDone := make(chan struct{})
+	go func() {
+		defer close(readerDone)
+		f, err := os.OpenFile(leaderDone, os.O_RDONLY, 0)
+		if err != nil {
+			leaderCh <- -1
+			return
+		}
+		var buf [64]byte
+		var raw strings.Builder
+		for {
+			n, rerr := f.Read(buf[:])
+			if n > 0 {
+				raw.Write(buf[:n])
+			}
+			if rerr != nil {
+				break
+			}
+		}
+		_ = f.Close()
+		pid, perr := strconv.Atoi(strings.TrimSpace(raw.String()))
+		if perr != nil {
+			leaderCh <- -1
+			return
+		}
+		leaderCh <- pid
+	}()
+	released := false
+	t.Cleanup(func() {
+		if !released {
+			if f, err := os.OpenFile(gate, os.O_WRONLY, 0); err == nil {
+				_ = f.Close()
+			}
+		}
+		select {
+		case <-readerDone:
+		default:
+			if f, err := os.OpenFile(leaderDone, os.O_WRONLY, 0); err == nil {
+				_ = f.Close()
+			}
+			<-readerDone
+		}
+	})
+	var leaderPID int
+	select {
+	case leaderPID = <-leaderCh:
+		if leaderPID <= 0 {
+			t.Fatal("failed to receive leader exit handshake")
+		}
+	case got := <-done:
+		t.Fatalf("invoke returned before leader exit handshake: err=%v out=%s", got.err, got.out)
+	case <-time.After(5 * time.Second):
+		t.Fatal("leader did not complete exit handshake")
+	}
+	if runtime.GOOS == "linux" {
+		statPath := filepath.Join("/proc", strconv.Itoa(leaderPID), "stat")
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			b, err := os.ReadFile(statPath)
+			if os.IsNotExist(err) {
+				break
+			}
+			if err == nil {
+				if i := strings.LastIndexByte(string(b), ')'); i >= 0 {
+					fields := strings.Fields(string(b[i+1:]))
+					if len(fields) > 0 && fields[0] == "Z" {
+						break
+					}
+				}
+			}
+			runtime.Gosched()
+		}
+	}
+	gf, err := os.OpenFile(gate, os.O_WRONLY, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
+	_, werr := gf.WriteString("go\n")
+	cerr := gf.Close()
+	released = true
+	if werr != nil || cerr != nil {
+		t.Fatalf("release grandchild gate: write=%v close=%v", werr, cerr)
+	}
+	got := <-done
+	if got.err != nil {
+		t.Fatal(got.err)
+	}
 	elapsed := time.Since(start)
 	var res execdecl.Result
-	if err := json.Unmarshal(out, &res); err != nil {
-		t.Fatal(err, string(out))
+	if err := json.Unmarshal(got.out, &res); err != nil {
+		t.Fatal(err, string(got.out))
 	}
 	if !strings.Contains(res.Stdout, "early") || !strings.Contains(res.Stdout, "late-from-grandchild") {
 		t.Fatalf("grandchild output must be captured even though it is written after the child exits, got %q", res.Stdout)

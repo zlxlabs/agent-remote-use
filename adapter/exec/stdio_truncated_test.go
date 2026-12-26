@@ -30,9 +30,11 @@ func TestStdioTruncatedFollowsCaptureEOF(t *testing.T) {
 	} {
 		t.Run(tc.stream, func(t *testing.T) {
 			dir := t.TempDir()
-			hold, marker := filepath.Join(dir, "h"), filepath.Join(dir, "r")
-			if out, err := exec.Command("mkfifo", hold).CombinedOutput(); err != nil {
-				t.Fatalf("mkfifo: %v (%s)", err, out)
+			hold, gcReady, leaderDone := filepath.Join(dir, "h"), filepath.Join(dir, "r"), filepath.Join(dir, "l")
+			for _, p := range []string{hold, gcReady, leaderDone} {
+				if out, err := exec.Command("mkfifo", p).CombinedOutput(); err != nil {
+					t.Fatalf("mkfifo %s: %v (%s)", p, err, out)
+				}
 			}
 			t.Cleanup(func() {
 				if f, err := os.OpenFile(hold, os.O_WRONLY|syscall.O_NONBLOCK, 0); err == nil {
@@ -44,7 +46,7 @@ func TestStdioTruncatedFollowsCaptureEOF(t *testing.T) {
 				a.stdioGrace = 200 * time.Millisecond
 			}
 			params, _ := json.Marshal(execdecl.Internal{
-				Params:     execdecl.Params{Argv: []string{"sh", "-c", holdScript, "sh", hold, marker, tc.stream, strconv.Itoa(tc.exit)}},
+				Params:     execdecl.Params{Argv: []string{"sh", "-c", holdScript, "sh", hold, gcReady, leaderDone, tc.stream, strconv.Itoa(tc.exit)}},
 				LeaseDir:   dir,
 				LeaseID:    "Lstdio",
 				DispatchID: "d_" + tc.stream,
@@ -60,15 +62,48 @@ func TestStdioTruncatedFollowsCaptureEOF(t *testing.T) {
 					err error
 				}{out, err}
 			}()
-			deadline := time.Now().Add(5 * time.Second)
-			for {
-				if _, err := os.Stat(marker); err == nil {
-					break
+			readyCh := make(chan string, 1)
+			readerDone := make(chan struct{})
+			go func() {
+				defer close(readerDone)
+				f, err := os.OpenFile(leaderDone, os.O_RDONLY, 0)
+				if err != nil {
+					readyCh <- ""
+					return
 				}
-				if time.Now().After(deadline) {
-					t.Fatal("missing marker")
+				var buf [32]byte
+				var raw strings.Builder
+				for {
+					n, rerr := f.Read(buf[:])
+					if n > 0 {
+						raw.Write(buf[:n])
+					}
+					if rerr != nil {
+						break
+					}
 				}
-				time.Sleep(5 * time.Millisecond)
+				_ = f.Close()
+				readyCh <- strings.TrimSpace(raw.String())
+			}()
+			t.Cleanup(func() {
+				select {
+				case <-readerDone:
+				default:
+					if f, err := os.OpenFile(leaderDone, os.O_WRONLY|syscall.O_NONBLOCK, 0); err == nil {
+						_ = f.Close()
+					}
+					<-readerDone
+				}
+			})
+			select {
+			case msg := <-readyCh:
+				if msg != "exiting" {
+					t.Fatalf("unexpected leader handshake: %q", msg)
+				}
+			case got := <-done:
+				t.Fatalf("invoke returned before leader handshake: err=%v out=%s", got.err, got.out)
+			case <-time.After(5 * time.Second):
+				t.Fatal("missing leader exit handshake")
 			}
 			if tc.release {
 				f, err := os.OpenFile(hold, os.O_WRONLY, 0)
@@ -110,25 +145,23 @@ func TestStdioTruncatedFollowsCaptureEOF(t *testing.T) {
 	}
 }
 
-const holdScript = `hold="$1"; marker="$2"; stream="$3"
+const holdScript = `hold="$1"; gcReady="$2"; leaderDone="$3"; stream="$4"; code="$5"
 printf 'early-out\n'
 printf 'early-err\n' >&2
 setsid sh -c '
-  hold="$1"; marker="$2"; stream="$3"
+  hold="$1"; gcReady="$2"; stream="$3"
   if [ "$stream" = stdout ]; then exec 2>/dev/null; fi
   if [ "$stream" = stderr ]; then exec 1>/dev/null; fi
   if [ "$stream" = stderr ]; then printf "gc-err\n" >&2; else printf "gc-out\n"; fi
   if [ "$stream" = both ]; then printf "gc-err\n" >&2; fi
-  echo ready > "$marker"
+  printf "ready\n" > "$gcReady"
   cat "$hold" >/dev/null
   if [ "$stream" = stderr ]; then printf "late-err\n" >&2; else printf "late-out\n"; fi
   if [ "$stream" = both ]; then printf "late-err\n" >&2; fi
-' sh "$hold" "$marker" "$stream" &
-n=0
-while [ ! -f "$marker" ]; do
-  n=$((n+1))
-  if [ "$n" -gt 200 ]; then exit 99; fi
-  sleep 0.05
-done
-exit "$4"
+' sh "$hold" "$gcReady" "$stream" &
+read -r _ < "$gcReady"
+exec 3>"$leaderDone"
+printf 'exiting\n' >&3
+exec 3>&-
+exit "$code"
 `

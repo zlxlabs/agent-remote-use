@@ -59,9 +59,13 @@ func (p *ProcessTree) WaitErr() error {
 
 // Close 终止并确认进程树退出，再释放 Windows Job Object。
 func (p *ProcessTree) Close() error {
+	ctx, cancel := context.WithTimeout(context.Background(), processExitTimeout)
+	defer cancel()
+	return p.closeContext(ctx)
+}
+
+func (p *ProcessTree) closeContext(ctx context.Context) error {
 	p.closeOnce.Do(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), processExitTimeout)
-		defer cancel()
 		p.closeErr = errors.Join(p.starter.cleanup(ctx), waitTreeLeader(ctx, p.done))
 		p.starter.release()
 	})

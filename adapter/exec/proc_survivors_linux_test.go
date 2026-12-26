@@ -83,7 +83,7 @@ func TestRecordedExecGroupWithUnreapedLeader(t *testing.T) {
 func TestExecKeepsBackgroundGroupUntilLeaseCleanup(t *testing.T) {
 	dir := t.TempDir()
 	a := New(dir)
-	out, err := a.Invoke("exec", testParams(dir, "sh", "-c", `sleep 120 & echo "$$ $!"`))
+	out, err := a.Invoke("exec", testParams(dir, "sh", "-c", `sleep 120 >/dev/null 2>&1 & echo "$$ $!"`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -164,7 +164,7 @@ func TestExecReportsExitStatusWithoutReaping(t *testing.T) {
 	}
 	// 后台成员让组保持非空：leader 必须留作僵尸（进程组号不被复用），
 	// 退出状态仍要在调用返回时给出。
-	res := invoke("d_exit", `sleep 120 & echo "$$ $!"; exit 7`)
+	res := invoke("d_exit", `sleep 120 >/dev/null 2>&1 & echo "$$ $!"; exit 7`)
 	fields := strings.Fields(res.Stdout)
 	if len(fields) != 2 {
 		t.Fatalf("unexpected shell output %q", res.Stdout)
