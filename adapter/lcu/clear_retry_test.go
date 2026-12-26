@@ -103,7 +103,7 @@ func TestManualClearRetriesFullWorkerCleanup(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				script := fmt.Sprintf("#!/bin/sh\nLCU_CLEAR_HELPER=1 LCU_FIXTURE=%s LCU_CAPTURE=%s LCU_MODE=%s exec %s -test.run=^TestManualClearRetriesFullWorkerCleanup$\n", shellQuote(fixture), shellQuote(capture), shellQuote(mode), shellQuote(executable))
+				script := fmt.Sprintf("#!/bin/sh\nexport GORACE=\"${GORACE:+$GORACE }atexit_sleep_ms=0\"\nLCU_CLEAR_HELPER=1 LCU_FIXTURE=%s LCU_CAPTURE=%s LCU_MODE=%s exec %s -test.run=^TestManualClearRetriesFullWorkerCleanup$\n", shellQuote(fixture), shellQuote(capture), shellQuote(mode), shellQuote(executable))
 				bin := filepath.Join(dir, "worker")
 				if err := os.WriteFile(bin, []byte(script), 0700); err != nil {
 					t.Fatal(err)

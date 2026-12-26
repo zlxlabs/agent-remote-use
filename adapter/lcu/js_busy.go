@@ -12,7 +12,13 @@ func (a *Adapter) invokeJS(info CallInfo, params map[string]any, timeout int, s 
 	s.inJS, s.approvals = true, nil
 	s.mu.Unlock()
 
-	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(timeout+5000)*time.Millisecond)
+	waitContext := a.jsWaitContext
+	if waitContext == nil {
+		waitContext = func(timeoutMS int) (context.Context, context.CancelFunc) {
+			return context.WithTimeout(context.Background(), time.Duration(timeoutMS+5000)*time.Millisecond)
+		}
+	}
+	ctx, cancel := waitContext(timeout)
 	defer cancel()
 	key, replies, err := w.client.sendCall("tools/call", map[string]any{"name": "js", "arguments": params})
 	if err == nil {
