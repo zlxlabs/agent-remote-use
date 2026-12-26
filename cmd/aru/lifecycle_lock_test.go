@@ -230,14 +230,14 @@ func TestJoinCollectHoldsLifecycleLockBlocksLeave(t *testing.T) {
 	if _, err := os.Stat(tokenPath); err != nil {
 		t.Fatalf("token lost while leave was busy: %v", err)
 	}
-	if atomic.LoadInt32(&redeem) != 1 || atomic.LoadInt32(&collect) < 1 {
-		t.Fatalf("redeem=%d collect=%d", redeem, collect)
-	}
 	releaseJoin()
 	select {
 	case <-joinDone:
 	case <-time.After(5 * time.Second):
 		t.Fatal("join did not finish")
+	}
+	if atomic.LoadInt32(&redeem) != 1 || atomic.LoadInt32(&collect) < 1 {
+		t.Fatalf("redeem=%d collect=%d", redeem, collect)
 	}
 }
 
