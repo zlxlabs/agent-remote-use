@@ -44,6 +44,7 @@ func TestUnixLifecycleLockAcrossProcesses(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	t.Cleanup(cancel)
 	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestUnixLifecycleLockAcrossProcesses$", "--", dir)
+	cmd.Env = append(os.Environ(), "ARU_TEST_UNIX_LOCK_HOLDER=1")
 	cmd.Stderr = os.Stderr
 	stdin, err := cmd.StdinPipe()
 	if err != nil {

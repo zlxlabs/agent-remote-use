@@ -367,9 +367,10 @@ func TestDoctorE2ECustomConfigFromInstalledService(t *testing.T) {
 	home := t.TempDir()
 	xdgData := t.TempDir()
 	nodeDir := filepath.Join(t.TempDir(), "aru node custom")
+	gwURL, pin, _ := startGatewayTLS(t, t.TempDir())
 	if err := node.WriteNodeConfig(nodeDir, node.NodeConfigFile{
-		Gateway:    "https://10.7.0.1:8443",
-		GatewayPin: "sha256:" + strings.Repeat("ef", 32),
+		Gateway:    gwURL,
+		GatewayPin: pin,
 		Device:     "mac1",
 	}, "aru-node-secret-token"); err != nil {
 		t.Fatal(err)
@@ -408,6 +409,15 @@ func TestDoctorE2ECustomConfigFromInstalledService(t *testing.T) {
 		if r == "node" {
 			found = true
 		}
+	}
+	gatewayOK := false
+	for _, check := range rep.Checks {
+		if check.Name == "node-gateway" && check.Status == "ok" {
+			gatewayOK = true
+		}
+	}
+	if !gatewayOK {
+		t.Fatalf("node-gateway not ok: %s", out)
 	}
 	if !found {
 		t.Fatalf("roles=%v, want node; output:\n%s", rep.Roles, out)

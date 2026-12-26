@@ -3,9 +3,11 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"database/sql"
 	"encoding/json"
 	"io"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -98,8 +100,7 @@ func TestE2ELeaseMutexAndQueue(t *testing.T) {
 	dir := t.TempDir()
 	admin := strings.TrimSpace(string(runCLI(t, aruBin, "gateway", "init", "--data-dir", dir)))
 	gw := exec.Command(aruBin, "gateway", "run", "--listen", "127.0.0.1:0", "--data-dir", dir)
-	addr := startAndWait(t, gw, "listening on ")
-	gwURL := "http://" + addr
+	gwURL, queuedCount := startGatewayCounting(t, gw)
 
 	agentA := tokenJSON(t, runCLI(t, aruBin, "admin", "token", "create", "--kind", "agent", "--user", "a",
 		"--resources", "mac1:desktop:agent-desktop,mac1:browser:webbridge:work,mac1:browser:webbridge:personal", "--gateway", gwURL, "--token", admin))
@@ -135,7 +136,7 @@ func TestE2ELeaseMutexAndQueue(t *testing.T) {
 			_, _ = b2.Process.Wait()
 		}
 	})
-	time.Sleep(1200 * time.Millisecond)
+	waitQueuedCount(t, queuedCount, 1)
 	if err := b2.Process.Signal(syscall.Signal(0)); err != nil {
 		t.Fatalf("queued process exited early: %s", b2buf.String())
 	}
@@ -166,6 +167,17 @@ func TestE2ELeaseMutexAndQueue(t *testing.T) {
 // Y --wait 排队等桌面（被 browser:webbridge:work 互斥拦下）；Z 申请空闲且不冲突的
 // browser:webbridge:personal：无 --wait 立即 BUSY，带 --wait 排到 Y 之后；
 // X 归还后 Y 拿桌面，Y 归还后才轮到 Z。
+func waitQueuedCount(t *testing.T, count *int64, want int64) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for atomic.LoadInt64(count) < want {
+		if time.Now().After(deadline) {
+			t.Fatalf("queue count = %d, want at least %d", atomic.LoadInt64(count), want)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
 func TestE2EFairnessNoJump(t *testing.T) {
 	dir := t.TempDir()
 	admin := strings.TrimSpace(string(runCLI(t, aruBin, "gateway", "init", "--data-dir", dir)))
@@ -206,13 +218,7 @@ func TestE2EFairnessNoJump(t *testing.T) {
 		}
 	})
 	// 等 Y 真正入队（网关打出 lease queued 日志），否则 Z 可能抢先到达。
-	deadline := time.Now().Add(10 * time.Second)
-	for atomic.LoadInt64(queuedCount) == 0 {
-		if time.Now().After(deadline) {
-			t.Fatal("y never enqueued")
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
+	waitQueuedCount(t, queuedCount, 1)
 	// Z 无 --wait：空闲且不冲突的 profile 必须被防饿死拦下，立即 BUSY。
 	runCLIErr(t, "BUSY", "lease", "acquire", "--holder", "aru-test", "--device", "mac1", "--browser", "webbridge:personal", "--gateway", gwURL, "--token", zTok.Token)
 
@@ -230,7 +236,7 @@ func TestE2EFairnessNoJump(t *testing.T) {
 			_, _ = zProc.Process.Wait()
 		}
 	})
-	time.Sleep(1500 * time.Millisecond)
+	waitQueuedCount(t, queuedCount, 2)
 	for _, p := range []*exec.Cmd{yProc, zProc} {
 		if err := p.Process.Signal(syscall.Signal(0)); err != nil {
 			t.Fatalf("queued process exited early: y=%s z=%s", yBuf.String(), zBuf.String())
@@ -400,8 +406,26 @@ func TestE2EGatewayRestartExtension(t *testing.T) {
 	waitCLIStatus(t, gwURL, admin, "mac1", "online")
 
 	leaseA := acquireLeaseID(t, gwURL, agentA.Token, "--device", "mac1", "--resource", "echo", "--ttl", "30m")
-	// 心跳至少写一次存活时间戳（5 秒周期）。
-	time.Sleep(6 * time.Second)
+	// 只读观察持久化心跳实际推进，确保重启使用新鲜时间戳。
+	db, err := sql.Open("sqlite", "file:"+filepath.Join(dir, "aru.db")+"?mode=ro")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var initial, current int64
+	if err := db.QueryRow(`SELECT value FROM gateway_state WHERE key = 'last_alive'`).Scan(&initial); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(15 * time.Second)
+	for current <= initial {
+		if time.Now().After(deadline) {
+			t.Fatalf("last_alive did not advance beyond %d", initial)
+		}
+		time.Sleep(50 * time.Millisecond)
+		if err := db.QueryRow(`SELECT value FROM gateway_state WHERE key = 'last_alive'`).Scan(&current); err != nil {
+			t.Fatal(err)
+		}
+	}
 
 	// 杀网关并重启（同一数据目录、同一监听地址——生产上网关地址固定，
 	// 节点配置的地址不变）。

@@ -17,7 +17,7 @@ func TestCuaDesktopCoexistE2E(t *testing.T) {
 		t.Fatal("empty admin token")
 	}
 	gw := exec.Command(aruBin, "gateway", "run", "--listen", "127.0.0.1:0", "--data-dir", dir)
-	gwURL := "http://" + startAndWait(t, gw, "listening on ")
+	gwURL, queuedCount := startGatewayCounting(t, gw)
 
 	both := "mac1:desktop:agent-desktop,mac1:desktop:cua,mac1:browser:webbridge:work,mac1:exec"
 	agentA := mustAgentToken(t, gwURL, admin, "u1", both, "exec")
@@ -90,7 +90,7 @@ func TestCuaDesktopCoexistE2E(t *testing.T) {
 		waitCh <- runCLI(t, aruBin, "lease", "acquire", "--holder", "aru-test", "--device", "mac1",
 			"--resource", "desktop:cua", "--wait", "20s", "--gateway", gwURL, "--token", agentB)
 	}()
-	time.Sleep(500 * time.Millisecond)
+	waitQueuedCount(t, queuedCount, 1)
 	runCLI(t, aruBin, "lease", "release", "--lease", leaseA, "--gateway", gwURL, "--token", agentA)
 	var waitRaw []byte
 	select {

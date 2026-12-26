@@ -174,6 +174,9 @@ func TestDoctorGatewayServiceCheckArgvPerPlatform(t *testing.T) {
 		deps := newDoctorDeps()
 		deps.goos = "windows"
 		deps.run = &fakeDoctorSeqRunner{errs: doctorWindowsTaskAbsentSeq(t)}
+		deps.gatewayStatus = func(string, string, string) (json.RawMessage, error) {
+			return doctorFakeStatusBody("mac1", "online", proto.ProtocolVersion, 1), nil
+		}
 		rep, err := runDoctorReport(deps, doctorOptions{})
 		if err != nil {
 			t.Fatal(err)
