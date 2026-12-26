@@ -119,7 +119,7 @@ func Start(t *testing.T, o Opts) Layout {
 			t.Fatal(err)
 		}
 		bin = filepath.Join(dir, "agent-device-fake")
-		script := "#!/bin/sh\nexec " + strconv.Quote(self) + " -test.run='^$' -- \"$@\"\n"
+		script := "#!/bin/sh\nexport GORACE=\"${GORACE:+$GORACE }atexit_sleep_ms=0\"\nexec " + strconv.Quote(self) + " -test.run='^$' -- \"$@\"\n"
 		if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
 			t.Fatal(err)
 		}

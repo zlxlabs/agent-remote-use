@@ -48,6 +48,7 @@ func WriteCommand(dest, kind string) error {
 	script := "#!/bin/sh\nexport " + EnvName + "=" + kind + "\n"
 	if kind == KindDesktop {
 		script += "export ARU_ARGV_FILE=\"$(dirname \"$0\")/argv.bin\"\n"
+		script += "export GORACE=\"${GORACE:+$GORACE }atexit_sleep_ms=0\"\n"
 	}
 	script += "exec " + strconv.Quote(self) + " -test.run='^$' -- \"$@\"\n"
 	return os.WriteFile(dest, []byte(script), 0o755)
