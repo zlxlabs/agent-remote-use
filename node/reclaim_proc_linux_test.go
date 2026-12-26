@@ -34,7 +34,6 @@ func TestReclaimAllExecProcessGroupsAfterRestart(t *testing.T) {
 			}
 			grantExecLease(producer, "L1", false)
 			procs := filepath.Join(producer.leaseDir("L1"), "procs")
-			watch := watchProcRecords(t, procs)
 			dispatches := []string{"d_first", "d_second"}
 			results := make([]chan proto.WSMessage, len(dispatches))
 			for i, dispatch := range dispatches {
@@ -59,7 +58,7 @@ func TestReclaimAllExecProcessGroupsAfterRestart(t *testing.T) {
 			}
 			pids := make([]int, len(dispatches))
 			for i, dispatch := range dispatches {
-				b := readPublishedProc(t, watch, filepath.Join(procs, dispatch+".json"))
+				b := readPublishedProc(t, filepath.Join(procs, dispatch+".json"))
 				var p leaseProc
 				if err := json.Unmarshal(b, &p); err != nil {
 					t.Fatal(err)
@@ -129,39 +128,31 @@ func TestReclaimAllExecProcessGroupsAfterRestart(t *testing.T) {
 	}
 }
 
-func watchProcRecords(t *testing.T, dir string) *os.File {
+func readPublishedProc(t *testing.T, path string) []byte {
 	t.Helper()
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	fd, err := unix.InotifyInit1(unix.IN_CLOEXEC | unix.IN_NONBLOCK)
-	if err != nil {
-		t.Fatal(err)
-	}
-	f := os.NewFile(uintptr(fd), "exec record watch")
-	t.Cleanup(func() { _ = f.Close() })
-	if _, err := unix.InotifyAddWatch(fd, dir, unix.IN_MOVED_TO); err != nil {
-		t.Fatal(err)
-	}
-	if err := f.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
-		t.Fatal(err)
-	}
-	return f
-}
-
-func readPublishedProc(t *testing.T, watch *os.File, path string) []byte {
-	t.Helper()
-	var events [4096]byte
+	deadline := time.Now().Add(5 * time.Second)
+	var lastErr error
+	var lastLen int
 	for {
 		b, err := os.ReadFile(path)
-		if err == nil && len(b) > 0 {
+		if err != nil {
+			if !os.IsNotExist(err) {
+				t.Fatalf("read producer proc record %s: %v", path, err)
+			}
+			lastErr = err
+			lastLen = 0
+		} else if len(b) == 0 {
+			lastErr = nil
+			lastLen = 0
+		} else if err := json.Unmarshal(b, new(leaseProc)); err != nil {
+			lastErr = err
+			lastLen = len(b)
+		} else {
 			return b
 		}
-		if err != nil && !os.IsNotExist(err) {
-			t.Fatal(err)
+		if time.Now().After(deadline) {
+			t.Fatalf("waiting for actual producer to publish %s: lastLen=%d lastErr=%v", path, lastLen, lastErr)
 		}
-		if _, err := watch.Read(events[:]); err != nil {
-			t.Fatalf("waiting for actual producer to publish %s: %v", path, err)
-		}
+		time.Sleep(2 * time.Millisecond)
 	}
 }
