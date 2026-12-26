@@ -80,7 +80,7 @@ func TestLcuReclaimDeadlineAndExplicitClear(t *testing.T) {
 		t.Fatal(err)
 	}
 	quote := func(s string) string { return "'" + strings.ReplaceAll(s, "'", "'\\''") + "'" }
-	script := fmt.Sprintf("#!/bin/sh\nLCU_RECLAIM_HELPER=1 LCU_FIXTURE=%s LCU_CAPTURE=%s LCU_GATE=%s exec %s -test.run=^TestLcuReclaimDeadlineAndExplicitClear$\n", quote(fixture), quote(capture), quote(listener.Addr().String()), quote(binary))
+	script := fmt.Sprintf("#!/bin/sh\nexport GORACE=\"${GORACE:+$GORACE }atexit_sleep_ms=0\"\nLCU_RECLAIM_HELPER=1 LCU_FIXTURE=%s LCU_CAPTURE=%s LCU_GATE=%s exec %s -test.run=^TestLcuReclaimDeadlineAndExplicitClear$\n", quote(fixture), quote(capture), quote(listener.Addr().String()), quote(binary))
 	path := filepath.Join(dir, "worker")
 	if err := os.WriteFile(path, []byte(script), 0700); err != nil {
 		t.Fatal(err)

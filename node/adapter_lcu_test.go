@@ -284,7 +284,7 @@ func TestLcuGatewayNodeEndToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	quote := func(value string) string { return "'" + strings.ReplaceAll(value, "'", "'\\''") + "'" }
-	script := fmt.Sprintf("#!/bin/sh\nexport LCU_HELPER=1\nexport LCU_FIXTURE=%s\nexport LCU_CAPTURE=%s\nexport LCU_EXIT_MARKER=%s\nexec %s -test.run=^TestLcuMCPHelperProcess$ -- lcu-helper \"$@\"\n",
+	script := fmt.Sprintf("#!/bin/sh\nexport LCU_HELPER=1\nexport LCU_FIXTURE=%s\nexport LCU_CAPTURE=%s\nexport LCU_EXIT_MARKER=%s\nexport GORACE=\"${GORACE:+$GORACE }atexit_sleep_ms=0\"\nexec %s -test.run=^TestLcuMCPHelperProcess$ -- lcu-helper \"$@\"\n",
 		quote(fixturePath), quote(capture), quote(exitMarker), quote(testBinary))
 	if err := os.WriteFile(binary, []byte(script), 0o700); err != nil {
 		t.Fatal(err)

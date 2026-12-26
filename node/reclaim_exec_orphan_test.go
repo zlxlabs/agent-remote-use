@@ -32,7 +32,7 @@ func TestReclaimExecAfterLeaderExit(t *testing.T) {
 		name   string
 		script string
 	}{
-		{"background child", `sleep 120 & echo "done $$ $!"`},
+		{"background child", `sleep 120 </dev/null >/dev/null 2>&1 & echo "done $$ $!"`},
 		{"short command", `echo "done $$"`},
 		{"child already exited", `true & child=$!; wait "$child" || exit; echo "done $$ $child"`},
 	} {
