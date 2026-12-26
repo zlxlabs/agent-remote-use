@@ -72,13 +72,6 @@ func TestAndroidInvokeUsesSerialNotUdid(t *testing.T) {
 }
 
 func TestAndroidCallerDeviceParamsRejected(t *testing.T) {
-	calls := 0
-	a := newStub(func(string, []string, []string) ([]byte, error) {
-		calls++
-		return nil, nil
-	})
-	a.resource = decl.ResourceAndroidEmu
-	a.cfg.Targets = []Target{{Resource: decl.ResourceAndroidEmu, Platform: platformAndroid, Serial: fakeSerial}}
 	for _, p := range []map[string]any{
 		{"bundle_id": "com.android.settings", "serial": "evil"},
 		{"bundle_id": "com.android.settings", "udid": "evil"},
@@ -87,9 +80,6 @@ func TestAndroidCallerDeviceParamsRejected(t *testing.T) {
 		if _, err := BindSession(mustJSON(t, p), leaseID); !proto.Is(err, proto.BAD_REQUEST) {
 			t.Fatalf("BindSession(%v) err=%v want BAD_REQUEST", p, err)
 		}
-	}
-	if calls != 0 {
-		t.Fatalf("fake CLI invoked %d times, want 0", calls)
 	}
 }
 

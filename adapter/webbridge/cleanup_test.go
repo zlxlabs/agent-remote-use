@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -848,6 +849,13 @@ func TestUnsentProofAcrossReplayAndCommands(t *testing.T) {
 				_, _ = w.Write([]byte(`{"ok":true,"data":{"success":true}}`))
 			}))
 			defer server.Close()
+			defer func() {
+				select {
+				case <-release:
+				default:
+					close(release)
+				}
+			}()
 			a := startParkedAdapter(t, server, 1, nil)
 			slot := OpenSlots(a)[0]
 			if !tc.restart {
@@ -863,7 +871,7 @@ func TestUnsentProofAcrossReplayAndCommands(t *testing.T) {
 				ctx, cancel := context.WithCancel(context.Background())
 				if tc.command == "timeout" {
 					cancel()
-					ctx, cancel = context.WithTimeout(context.Background(), 2*time.Second)
+					ctx, cancel = context.WithTimeout(context.Background(), 300*time.Millisecond)
 				}
 				defer cancel()
 				done = make(chan error, 1)
@@ -878,8 +886,8 @@ func TestUnsentProofAcrossReplayAndCommands(t *testing.T) {
 						t.Fatal("command did not reach daemon")
 					}
 					if tc.command == "timeout" {
-						if err := <-done; err == nil {
-							t.Fatal("timed-out command succeeded")
+						if err := <-done; !errors.Is(err, context.DeadlineExceeded) {
+							t.Fatalf("timed-out command error=%v, want deadline exceeded", err)
 						}
 						done = nil
 						close(release)

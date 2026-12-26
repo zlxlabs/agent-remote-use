@@ -4,11 +4,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -251,6 +253,19 @@ func TestSupervisorRecoversAfterInitialSpawnFailure(t *testing.T) {
 	waitAdapterAvailable(t, a)
 }
 
+type statusProbeTransport struct {
+	armed atomic.Bool
+	count atomic.Int32
+	third chan struct{}
+}
+
+func (p *statusProbeTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.URL.Path == "/status" && p.armed.Load() && p.count.Add(1) == 3 {
+		close(p.third)
+	}
+	return http.DefaultTransport.RoundTrip(r)
+}
+
 func TestSupervisorBoundsExitDiagnosticsAndBackoff(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("sh and inherited pipe fixture is unix-only")
@@ -268,7 +283,8 @@ func TestSupervisorBoundsExitDiagnosticsAndBackoff(t *testing.T) {
 	for _, interval := range []time.Duration{100 * time.Millisecond, time.Hour} {
 		t.Run(interval.String(), func(t *testing.T) {
 			lines := captureDaemonFailureLog(t)
-			a, err := New(Config{DataDir: t.TempDir(), CheckInterval: interval,
+			probes := &statusProbeTransport{third: make(chan struct{})}
+			a, err := New(Config{DataDir: t.TempDir(), CheckInterval: interval, Client: &http.Client{Transport: probes},
 				Profile: Profile{Name: "work", Command: "sh", Args: append([]string{"-c", script, "daemon", gate, os.Args[0]}, webBridgeFakeArgs()...)}})
 			if err != nil {
 				t.Fatal(err)
@@ -300,10 +316,15 @@ func TestSupervisorBoundsExitDiagnosticsAndBackoff(t *testing.T) {
 				t.Fatal(err)
 			}
 			waitAdapterAvailable(t, a)
+			probes.armed.Store(true)
 			if err := os.Remove(gate); err != nil {
 				t.Fatal(err)
 			}
-			time.Sleep(250 * time.Millisecond) // allow another successful periodic probe
+			select {
+			case <-probes.third:
+			case <-time.After(5 * time.Second):
+				t.Fatal("supervisor did not enter third status probe")
+			}
 			p, err := a.readyProcess()
 			if err != nil {
 				t.Fatal(err)
