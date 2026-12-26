@@ -98,8 +98,7 @@ func TestE2ELeaseMutexAndQueue(t *testing.T) {
 	dir := t.TempDir()
 	admin := strings.TrimSpace(string(runCLI(t, aruBin, "gateway", "init", "--data-dir", dir)))
 	gw := exec.Command(aruBin, "gateway", "run", "--listen", "127.0.0.1:0", "--data-dir", dir)
-	addr := startAndWait(t, gw, "listening on ")
-	gwURL := "http://" + addr
+	gwURL, queuedCount := startGatewayCounting(t, gw)
 
 	agentA := tokenJSON(t, runCLI(t, aruBin, "admin", "token", "create", "--kind", "agent", "--user", "a",
 		"--resources", "mac1:desktop:agent-desktop,mac1:browser:webbridge:work,mac1:browser:webbridge:personal", "--gateway", gwURL, "--token", admin))
@@ -135,7 +134,7 @@ func TestE2ELeaseMutexAndQueue(t *testing.T) {
 			_, _ = b2.Process.Wait()
 		}
 	})
-	time.Sleep(1200 * time.Millisecond)
+	waitQueuedCount(t, queuedCount, 1)
 	if err := b2.Process.Signal(syscall.Signal(0)); err != nil {
 		t.Fatalf("queued process exited early: %s", b2buf.String())
 	}
@@ -166,6 +165,17 @@ func TestE2ELeaseMutexAndQueue(t *testing.T) {
 // Y --wait 排队等桌面（被 browser:webbridge:work 互斥拦下）；Z 申请空闲且不冲突的
 // browser:webbridge:personal：无 --wait 立即 BUSY，带 --wait 排到 Y 之后；
 // X 归还后 Y 拿桌面，Y 归还后才轮到 Z。
+func waitQueuedCount(t *testing.T, count *int64, want int64) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for atomic.LoadInt64(count) < want {
+		if time.Now().After(deadline) {
+			t.Fatalf("queue count = %d, want at least %d", atomic.LoadInt64(count), want)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
 func TestE2EFairnessNoJump(t *testing.T) {
 	dir := t.TempDir()
 	admin := strings.TrimSpace(string(runCLI(t, aruBin, "gateway", "init", "--data-dir", dir)))
@@ -206,13 +216,7 @@ func TestE2EFairnessNoJump(t *testing.T) {
 		}
 	})
 	// 等 Y 真正入队（网关打出 lease queued 日志），否则 Z 可能抢先到达。
-	deadline := time.Now().Add(10 * time.Second)
-	for atomic.LoadInt64(queuedCount) == 0 {
-		if time.Now().After(deadline) {
-			t.Fatal("y never enqueued")
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
+	waitQueuedCount(t, queuedCount, 1)
 	// Z 无 --wait：空闲且不冲突的 profile 必须被防饿死拦下，立即 BUSY。
 	runCLIErr(t, "BUSY", "lease", "acquire", "--holder", "aru-test", "--device", "mac1", "--browser", "webbridge:personal", "--gateway", gwURL, "--token", zTok.Token)
 
@@ -230,7 +234,7 @@ func TestE2EFairnessNoJump(t *testing.T) {
 			_, _ = zProc.Process.Wait()
 		}
 	})
-	time.Sleep(1500 * time.Millisecond)
+	waitQueuedCount(t, queuedCount, 2)
 	for _, p := range []*exec.Cmd{yProc, zProc} {
 		if err := p.Process.Signal(syscall.Signal(0)); err != nil {
 			t.Fatalf("queued process exited early: y=%s z=%s", yBuf.String(), zBuf.String())

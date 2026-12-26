@@ -75,6 +75,9 @@ func TestMain(m *testing.M) {
 
 func testMain(m *testing.M) int {
 	testfake.ExecHelper()
+	if os.Getenv("ARU_TEST_UNIX_LOCK_HOLDER") == "1" && len(os.Args) == 4 && os.Args[1] == "-test.run=^TestUnixLifecycleLockAcrossProcesses$" && os.Args[2] == "--" {
+		return m.Run()
+	}
 	dir, err := os.MkdirTemp("", "aru-bin-")
 	if err != nil {
 		panic(err)
