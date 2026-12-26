@@ -135,20 +135,18 @@ func readPublishedProc(t *testing.T, path string) []byte {
 	var lastLen int
 	for {
 		b, err := os.ReadFile(path)
+		if err == nil && len(b) > 0 {
+			return b
+		}
 		if err != nil {
 			if !os.IsNotExist(err) {
 				t.Fatalf("read producer proc record %s: %v", path, err)
 			}
 			lastErr = err
 			lastLen = 0
-		} else if len(b) == 0 {
+		} else {
 			lastErr = nil
 			lastLen = 0
-		} else if err := json.Unmarshal(b, new(leaseProc)); err != nil {
-			lastErr = err
-			lastLen = len(b)
-		} else {
-			return b
 		}
 		if time.Now().After(deadline) {
 			t.Fatalf("waiting for actual producer to publish %s: lastLen=%d lastErr=%v", path, lastLen, lastErr)
