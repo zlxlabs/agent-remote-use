@@ -152,7 +152,7 @@ func TestJSMalformedReplyWhileWorkerIsAlive(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer listener.Close()
-	a, capture := newTestAdapter(t, "session", "LCU_JS_GATE", listener.Addr().String(), "GORACE", "atexit_sleep_ms=0")
+	a, capture := newTestAdapter(t, "session", "LCU_JS_GATE", listener.Addr().String())
 	info := CallInfo{LeaseID: "lease-malformed", DispatchID: "malformed", LeaseDir: t.TempDir()}
 	const args = `{"code":"first","timeout_ms":30000}`
 	done := make(chan error, 1)
@@ -216,7 +216,10 @@ func TestJSTimeoutKeepsLeaseBusyUntilReplyOrExit(t *testing.T) {
 			}
 			defer listener.Close()
 			lost := make(chan string, 2)
-			a, capture := newTestAdapter(t, "session", "LCU_JS_GATE", listener.Addr().String(), "GORACE", "atexit_sleep_ms=0")
+			a, capture := newTestAdapter(t, "session", "LCU_JS_GATE", listener.Addr().String())
+			a.jsWaitContext = func(int) (context.Context, context.CancelFunc) {
+				return context.WithTimeout(context.Background(), 50*time.Millisecond)
+			}
 			a.opts.onLost = func(resource, lease string) { lost <- resource + ":" + lease }
 			info := CallInfo{LeaseID: "lease-timeout", DispatchID: "timed-out", LeaseDir: t.TempDir()}
 			const first = `{"code":"first","timeout_ms":1}`
@@ -337,11 +340,16 @@ func testLauncherExitWithInheritedStreams(t *testing.T, foreground bool) {
 		t.Fatal(err)
 	}
 	defer listener.Close()
-	a, capture := newTestAdapter(t, "session", "GORACE", "atexit_sleep_ms=0")
+	a, capture := newTestAdapter(t, "session")
 	addr := listener.Addr().String()
 	a.cfg.Bin, _ = helperBinary(t, t.TempDir(), capture, []string{
-		"LCU_LAUNCH_GATE", addr, "LCU_JS_GATE", addr, "GORACE", "atexit_sleep_ms=0",
+		"LCU_LAUNCH_GATE", addr, "LCU_JS_GATE", addr,
 	})
+	if !foreground {
+		a.jsWaitContext = func(int) (context.Context, context.CancelFunc) {
+			return context.WithTimeout(context.Background(), 50*time.Millisecond)
+		}
+	}
 	lost := make(chan string, 2)
 	a.opts.onLost = func(resource, lease string) { lost <- resource + ":" + lease }
 	info := CallInfo{LeaseID: "lease-launcher-exit", DispatchID: "dispatch", LeaseDir: t.TempDir()}
@@ -443,7 +451,7 @@ func testLauncherExitWithInheritedStreams(t *testing.T, foreground bool) {
 }
 
 func TestWorkerExitImmediatelyAfterHandshakeTriggersOnLost(t *testing.T) {
-	a, _ := newTestAdapter(t, "session", "LCU_EXIT_AFTER_LIST", "1", "GORACE", "atexit_sleep_ms=0")
+	a, _ := newTestAdapter(t, "session", "LCU_EXIT_AFTER_LIST", "1")
 	lost := make(chan string, 2)
 	a.opts.onLost = func(resource, lease string) { lost <- resource + ":" + lease }
 	for i := range 100 {
@@ -485,6 +493,49 @@ func TestFailedWorkerHandshakeDoesNotReportLoss(t *testing.T) {
 		case got := <-lost:
 			t.Fatalf("failed handshake reported resource loss: %s", got)
 		default:
+		}
+	})
+}
+
+func TestInvokeJSDefaultWaitTimeoutBoundary(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const timeoutMS = 1234
+		a := &Adapter{}
+		s := &leaseSession{busy: true, idle: make(chan struct{})}
+		c := &mcpClient{
+			writer:  jsRequestWriter(func(p []byte) (int, error) { return len(p), nil }),
+			pending: make(map[string]chan rpcReply),
+			closed:  make(chan struct{}),
+		}
+		w := &lcuWorker{client: c, wait: make(chan struct{})}
+		done := make(chan error, 1)
+		go func() {
+			_, err := a.invokeJS(CallInfo{DispatchID: "default-timeout", LeaseDir: t.TempDir()}, map[string]any{"code": "wait"}, timeoutMS, s, w)
+			done <- err
+		}()
+		time.Sleep(time.Duration(timeoutMS+4999) * time.Millisecond)
+		synctest.Wait()
+		select {
+		case err := <-done:
+			t.Fatalf("invokeJS returned early at timeout_ms+4999ms: %v", err)
+		default:
+		}
+		time.Sleep(time.Millisecond)
+		synctest.Wait()
+		select {
+		case err := <-done:
+			if !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("invokeJS error=%v want context.DeadlineExceeded", err)
+			}
+		default:
+			t.Fatal("invokeJS did not time out at timeout_ms+5000ms")
+		}
+		w.publishExit(nil)
+		synctest.Wait()
+		select {
+		case <-s.idle:
+		default:
+			t.Fatal("lease stayed busy after worker exit")
 		}
 	})
 }

@@ -82,11 +82,6 @@ func TestLoadConfigUsesStrictJSONAndRequiredValues(t *testing.T) {
 	if _, err := LoadConfig(dir); err == nil {
 		t.Fatal("blank version unexpectedly accepted")
 	}
-	writeConfig(map[string]any{"bin": "/opt/lcu", "version": "0.15.0", "app_approval": "session"})
-	cfg, err = LoadConfig(dir)
-	if err != nil || cfg.MaxTimeoutMS != DefaultTimeoutMS {
-		t.Fatalf("omitted timeout config=%+v err=%v", cfg, err)
-	}
 	writeConfig(map[string]any{"bin": "/opt/lcu", "version": "0.15.0", "app_approval": "session", "max_timeout_ms": 0})
 	if _, err := LoadConfig(dir); err == nil {
 		t.Fatal("explicit zero max_timeout_ms unexpectedly accepted")

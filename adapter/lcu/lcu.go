@@ -60,6 +60,8 @@ type Adapter struct {
 	startMu  sync.Mutex // 串行化启动探针，不占用租约会话的锁。
 	probeErr error
 	retryAt  time.Time
+
+	jsWaitContext func(timeoutMS int) (context.Context, context.CancelFunc)
 }
 
 type leaseSession struct {

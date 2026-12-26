@@ -205,7 +205,7 @@ func newTestAdapter(t *testing.T, approval string, extras ...string) (*Adapter, 
 	for i := 0; i+1 < len(extras); i += 2 {
 		fmt.Fprintf(&env, " %s=%s", extras[i], shellQuote(extras[i+1]))
 	}
-	script := fmt.Sprintf("#!/bin/sh\nprintf '{\"process_argc\":%%s}\\n' \"$#\" >> %s\n%s exec %s -test.run=^TestLCUHelperProcess$ -- lcu-helper \"$@\"\n", shellQuote(capture), env.String(), shellQuote(testBinary))
+	script := fmt.Sprintf("#!/bin/sh\nexport GORACE=\"${GORACE:+$GORACE }atexit_sleep_ms=0\"\nprintf '{\"process_argc\":%%s}\\n' \"$#\" >> %s\n%s exec %s -test.run=^TestLCUHelperProcess$ -- lcu-helper \"$@\"\n", shellQuote(capture), env.String(), shellQuote(testBinary))
 	if err := os.WriteFile(binary, []byte(script), 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -364,7 +364,7 @@ func TestValidateCallParamsTable(t *testing.T) {
 func TestHealthRecoversLCUHandshakeAfterCooldown(t *testing.T) {
 	dir := t.TempDir()
 	capture := filepath.Join(dir, "frames.jsonl")
-	bin, _ := helperBinary(t, dir, capture, []string{"LCU_EXIT_BEFORE_LIST_REPLY", "1", "GORACE", "atexit_sleep_ms=0"})
+	bin, _ := helperBinary(t, dir, capture, []string{"LCU_EXIT_BEFORE_LIST_REPLY", "1"})
 	checks := 0
 	a, err := New(Config{Bin: bin, Version: "0.15.0", AppApproval: "session"}, WithGOOS("darwin"), WithHomeDir("/tmp/u"), WithVersionCheck(func(string, string) error {
 		checks++
@@ -378,7 +378,7 @@ func TestHealthRecoversLCUHandshakeAfterCooldown(t *testing.T) {
 	if !proto.Is(first, proto.TOOL_UNAVAILABLE) || !strings.Contains(first.Error(), "startup handshake") {
 		t.Fatalf("Start=%v, want unavailable handshake", first)
 	}
-	repaired, _ := helperBinary(t, t.TempDir(), capture, []string{"GORACE", "atexit_sleep_ms=0"})
+	repaired, _ := helperBinary(t, t.TempDir(), capture, nil)
 	if err := os.Rename(repaired, bin); err != nil {
 		t.Fatal(err)
 	}
@@ -779,7 +779,7 @@ func helperBinary(t *testing.T, dir, capture string, extras []string) (string, s
 		fmt.Fprintf(&env, " %s=%s", extras[i], shellQuote(extras[i+1]))
 	}
 	binary := filepath.Join(dir, "lcu-helper")
-	script := fmt.Sprintf("#!/bin/sh\nprintf '{\"process_argc\":%%s}\\n' \"$#\" >> %s\n%s exec %s -test.run=^TestLCUHelperProcess$ -- lcu-helper \"$@\"\n", shellQuote(capture), env.String(), shellQuote(testBinary))
+	script := fmt.Sprintf("#!/bin/sh\nexport GORACE=\"${GORACE:+$GORACE }atexit_sleep_ms=0\"\nprintf '{\"process_argc\":%%s}\\n' \"$#\" >> %s\n%s exec %s -test.run=^TestLCUHelperProcess$ -- lcu-helper \"$@\"\n", shellQuote(capture), env.String(), shellQuote(testBinary))
 	if err := os.WriteFile(binary, []byte(script), 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -821,8 +821,10 @@ func TestCleanupSessionKillsUnresponsiveWorker(t *testing.T) {
 	if _, err := a.InvokeCall(CallInfo{LeaseID: leaseID, DispatchID: "dispatch-unresponsive", LeaseDir: t.TempDir()}, "instructions", []byte(`{}`)); err != nil {
 		t.Fatal(err)
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), 400*time.Millisecond)
+	defer cancel()
 	cleaned := make(chan error, 1)
-	go func() { cleaned <- a.CleanupSession(leaseID, resourceName) }()
+	go func() { cleaned <- a.CleanupSessionContext(ctx, leaseID, resourceName) }()
 	select {
 	case err := <-cleaned:
 		if err != nil {

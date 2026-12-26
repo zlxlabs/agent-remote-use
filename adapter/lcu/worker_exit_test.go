@@ -79,7 +79,7 @@ func (s observedWorkerStdin) Close() error {
 // 无限阻塞就是把两者一起锁死到重启节点（#449 C2）。改坏 close 的有界等待
 // （例如改回裸 <-w.wait）会红：close 不再返回。
 func TestCloseKillsWorkerThatIgnoresStdinClose(t *testing.T) {
-	cmd := exec.Command("sh", "-c", "while read -r line; do :; done; sleep 60")
+	cmd := exec.Command("sh", "-c", "exec sleep 60")
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -90,8 +90,10 @@ func TestCloseKillsWorkerThatIgnoresStdinClose(t *testing.T) {
 	w := &lcuWorker{cmd: cmd, stdin: stdin, wait: make(chan struct{})}
 	go func() { w.publishExit(cmd.Wait()) }()
 
+	ctx, cancel := context.WithTimeout(context.Background(), 400*time.Millisecond)
+	defer cancel()
 	closed := make(chan error, 1)
-	go func() { closed <- w.close() }()
+	go func() { closed <- w.closeContext(ctx) }()
 	select {
 	case err := <-closed:
 		if err != nil {
