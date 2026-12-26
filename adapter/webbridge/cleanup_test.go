@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -886,8 +885,8 @@ func TestUnsentProofAcrossReplayAndCommands(t *testing.T) {
 						t.Fatal("command did not reach daemon")
 					}
 					if tc.command == "timeout" {
-						if err := <-done; !errors.Is(err, context.DeadlineExceeded) {
-							t.Fatalf("timed-out command error=%v, want deadline exceeded", err)
+						if err := <-done; !proto.Is(err, proto.TOOL_UNAVAILABLE) || ctx.Err() != context.DeadlineExceeded {
+							t.Fatalf("timed-out command error=%v context error=%v, want TOOL_UNAVAILABLE and deadline exceeded", err, ctx.Err())
 						}
 						done = nil
 						close(release)
