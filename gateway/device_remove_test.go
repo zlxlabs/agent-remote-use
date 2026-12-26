@@ -18,6 +18,7 @@ import (
 )
 
 func TestDeviceRemoveDetachesBeforeBlockingClose(t *testing.T) {
+	t.Parallel()
 	t.Run("different token session remains attached", func(t *testing.T) {
 		h := startGateway(t)
 		token := h.addDevice(t, "different-token")
@@ -178,6 +179,7 @@ func TestDeviceRemoveDetachesBeforeBlockingClose(t *testing.T) {
 }
 
 func TestNodeLeaveRemovesDeviceAndAllAgentGrantsOverHTTP(t *testing.T) {
+	t.Parallel()
 	h := startGateway(t)
 	nodeToken := h.addDevice(t, "leave-device")
 	agent := h.createAgent(t, "leave-device:echo", "leave-device:desktop:agent-desktop")
@@ -227,6 +229,7 @@ func TestNodeLeaveRemovesDeviceAndAllAgentGrantsOverHTTP(t *testing.T) {
 }
 
 func TestDeviceRemoveRejectsActiveLeaseWithoutPartialChanges(t *testing.T) {
+	t.Parallel()
 	h := startGateway(t)
 	nodeToken := h.addDevice(t, "held-device")
 	agent := h.createAgent(t, "held-device:echo")
@@ -264,6 +267,7 @@ func TestDeviceRemoveRejectsActiveLeaseWithoutPartialChanges(t *testing.T) {
 }
 
 func TestDeviceRemoveSettlesOnlyItsUnfinishedCalls(t *testing.T) {
+	t.Parallel()
 	h := startGateway(t)
 	h.addDevice(t, "mac1")
 	agent := h.createAgent(t, "mac1:echo")
@@ -291,6 +295,7 @@ func TestDeviceRemoveSettlesOnlyItsUnfinishedCalls(t *testing.T) {
 }
 
 func TestAdminDeviceRemoveUsesSameRemovalPath(t *testing.T) {
+	t.Parallel()
 	h := startGateway(t)
 	nodeToken := h.addDevice(t, "admin-remove")
 	h.createAgent(t, "admin-remove:echo")

@@ -13,6 +13,7 @@ import (
 )
 
 func TestPairingReplacementApprovalReportsGrantDiffWithoutChangingGrants(t *testing.T) {
+	t.Parallel()
 	h := startGateway(t)
 	agentID, _ := createAgentID(t, h)
 	oldToken := h.addDevice(t, "replace-me")
@@ -55,6 +56,7 @@ func TestPairingReplacementApprovalReportsGrantDiffWithoutChangingGrants(t *test
 }
 
 func TestPairingReplacementApproveRejectsNonemptyResources(t *testing.T) {
+	t.Parallel()
 	h := startGateway(t)
 	agentID, _ := createAgentID(t, h)
 	h.addDevice(t, "replace-me")
@@ -72,6 +74,7 @@ func TestPairingReplacementApproveRejectsNonemptyResources(t *testing.T) {
 }
 
 func TestPairingReplacementApprovalPreconditions(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name       string
 		want       string
@@ -159,6 +162,7 @@ func TestPairingReplacementApprovalPreconditions(t *testing.T) {
 }
 
 func TestPairingReplacementApprovalRejectsRevokedGrantToken(t *testing.T) {
+	t.Parallel()
 	h := startGateway(t)
 	const device = "replace-me"
 	agentID, _ := createAgentID(t, h)
@@ -228,6 +232,7 @@ func pairingDeviceGrantRows(t *testing.T, h *harness, device string) []string {
 // B4：stageReplacementNodeToken 对 node_token_id 为空的设备返回领域错误，
 // 不签发候选令牌，也不把空串写进 replaces_node_token_id（那会撞 0408 外键）。
 func TestStageReplacementNodeTokenRejectsEmptyCurrentToken(t *testing.T) {
+	t.Parallel()
 	h := startGateway(t)
 	tx, err := h.g.db.Begin()
 	if err != nil {

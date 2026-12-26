@@ -8,6 +8,7 @@ import (
 )
 
 func TestWebBridgeWildcardDeclarationRoutesProfileActionsAndFiles(t *testing.T) {
+	t.Parallel()
 	g := &Gateway{
 		decls: []proto.AdapterDecl{webbridgedecl.Declaration},
 		resourceAdapters: map[string]map[string]string{"mac1": {

@@ -14,6 +14,7 @@ import (
 // 租约仍可用（反例 24、互斥规则）。
 // 改坏 handleResourceLost 的资源释放范围（整租约判死）会红。
 func TestWebBridgeDaemonLossKeepsSiblings(t *testing.T) {
+	t.Parallel()
 	h := startGateway(t)
 	h.addDevice(t, "mac1")
 	setOnline(t, h, "mac1")
@@ -81,6 +82,7 @@ func TestWebBridgeDaemonLossKeepsSiblings(t *testing.T) {
 // 纯 profile 租约（无桌面）：丢 work 后兄弟 profile 不受阻（不受丢损影响的
 // 资源照常可申请）。
 func TestWebBridgeDaemonLossSiblingProfileAcquirable(t *testing.T) {
+	t.Parallel()
 	h := startGateway(t)
 	h.addDevice(t, "mac1")
 	setOnline(t, h, "mac1")
@@ -103,6 +105,7 @@ func TestWebBridgeDaemonLossSiblingProfileAcquirable(t *testing.T) {
 // 最后一支：browser 是租约唯一资源时，租约判丢失走非正常回收，资源隔离
 // （重新探活成功不算回收完成——隔离态不会被 draining 重验清除）。
 func TestWebBridgeDaemonLossLastResourceQuarantines(t *testing.T) {
+	t.Parallel()
 	h := startGateway(t)
 	h.addDevice(t, "mac1")
 	agent := h.createAgent(t, "mac1:browser:webbridge:work")
@@ -149,6 +152,7 @@ func TestWebBridgeDaemonLossLastResourceQuarantines(t *testing.T) {
 // 租约判死（reason=resource_lost）、资源隔离、重新申请被拒。
 // 改坏 handleResourceLost 的非浏览器放行（限 IsBrowser）或通用原因写入会红。
 func TestResourceLostMobileResourceQuarantines(t *testing.T) {
+	t.Parallel()
 	h := startGateway(t)
 	h.addDevice(t, "ios1")
 	setOnline(t, h, "ios1")
@@ -198,6 +202,7 @@ func TestResourceLostMobileResourceQuarantines(t *testing.T) {
 // 红验不适用：锁定的是拒绝路径不变式，旧（IsBrowser 拒绝）与新（空校验 +
 // heldResource 校验）实现对该输入行为等价，两代实现下均绿。
 func TestResourceLostInvalidEventIgnored(t *testing.T) {
+	t.Parallel()
 	h := startGateway(t)
 	h.addDevice(t, "mac1")
 	agent := h.createAgent(t, "mac1:desktop:agent-desktop")

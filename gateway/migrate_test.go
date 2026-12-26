@@ -13,6 +13,7 @@ import (
 )
 
 func TestMigration0405RejectsLegacyDoubleOccupation(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	db := occupancyDB(t, dir)
 	first, _, _ := seedLegacyPendingOccupancy(t, db)
@@ -111,6 +112,7 @@ func seed0406Baseline(t *testing.T, db *sql.DB) {
 // 独占资源仍被唯一索引拦截；lease_resources 具备 reclaim_failed_at（NULL）
 // 与 reclaim_error（”）。
 func TestMigrationThrough0409SeedsCompanionTerminalFields(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	db := occupancyDB(t, dir)
 	seed0406Baseline(t, db)

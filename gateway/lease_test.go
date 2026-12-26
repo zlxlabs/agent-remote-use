@@ -234,6 +234,7 @@ func resourcesFrom(t *testing.T, raw []byte) []string {
 }
 
 func TestAcquireDeviceSelector(t *testing.T) {
+	t.Parallel()
 	h := startGateway(t)
 	ghost := h.createAgent(t, "ghost:desktop:agent-desktop")
 	raw := acquireBody(t, h, ghost, map[string]any{"holder": "t", "device": "ghost", "resources": []string{"desktop:agent-desktop"}}, http.StatusNotFound)
@@ -265,6 +266,7 @@ func TestAcquireDeviceSelector(t *testing.T) {
 }
 
 func TestLeaseMutexMatrixHTTP(t *testing.T) {
+	t.Parallel()
 	h := startGateway(t)
 	nodeTok := h.addDevice(t, "mac1")
 	dialDeclaredNode(t, h, "mac1", nodeTok, map[string]string{
@@ -320,6 +322,7 @@ func TestLeaseMutexMatrixHTTP(t *testing.T) {
 }
 
 func TestLeaseQueueAndFairness(t *testing.T) {
+	t.Parallel()
 	h := startGateway(t)
 	nodeTok := h.addDevice(t, "mac1")
 	dialDeclaredNode(t, h, "mac1", nodeTok, map[string]string{
@@ -385,6 +388,7 @@ func TestLeaseQueueAndFairness(t *testing.T) {
 }
 
 func TestAntiDeadlockNoQueueForHolder(t *testing.T) {
+	t.Parallel()
 	h := startGateway(t)
 	h.addDevice(t, "mac1")
 	setOnline(t, h, "mac1")
@@ -429,6 +433,7 @@ func TestAntiDeadlockNoQueueForHolder(t *testing.T) {
 }
 
 func TestRenewExpiryAndCallRenewal(t *testing.T) {
+	t.Parallel()
 	h := startGateway(t)
 	h.addDevice(t, "mac1")
 	setOnline(t, h, "mac1")
@@ -496,6 +501,7 @@ func TestRenewExpiryAndCallRenewal(t *testing.T) {
 }
 
 func TestCallRenewsLease(t *testing.T) {
+	t.Parallel()
 	clock := newStepClock()
 	h := startGatewayClock(t, clock)
 	startNode(t, h, "mac1")
@@ -520,6 +526,7 @@ func TestCallRenewsLease(t *testing.T) {
 }
 
 func TestPartialRelease(t *testing.T) {
+	t.Parallel()
 	h := startGateway(t)
 	nodeTok := h.addDevice(t, "mac1")
 	dialDeclaredNode(t, h, "mac1", nodeTok, map[string]string{
@@ -560,6 +567,7 @@ func TestPartialRelease(t *testing.T) {
 }
 
 func TestGatewayRestartExtension(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	clock := &manualClock{t: time.Date(2026, 11, 5, 8, 0, 0, 0, time.UTC)}
 	g1, err := Open(dir, clock)
@@ -659,6 +667,7 @@ func TestGatewayRestartExtension(t *testing.T) {
 // 会立即拿到，设计要求 Z 不插队：无 --wait 立即 BUSY，带 --wait 排到 Y
 // 之后。X 归还后 Y 拿到桌面，Y 归还后才轮到 Z。
 func TestFairnessQueueNoJump(t *testing.T) {
+	t.Parallel()
 	h := startGateway(t)
 	nodeTok := h.addDevice(t, "mac1")
 	dialDeclaredNode(t, h, "mac1", nodeTok, map[string]string{
@@ -732,6 +741,7 @@ func TestFairnessQueueNoJump(t *testing.T) {
 // 隐式续期不越过创建起 4 小时上限。把 lease.Renew 改回无条件写 now+ttl，
 // implicit 三个子用例变红；去掉上限钳制，hard cap 子用例变红。
 func TestImplicitRenewKeepsExplicitExpiry(t *testing.T) {
+	t.Parallel()
 	type scene struct {
 		h      *harness
 		clock  *stepClock

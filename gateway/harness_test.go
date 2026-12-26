@@ -6,7 +6,10 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -14,21 +17,119 @@ import (
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
 
+var (
+	gatewayTemplateOnce sync.Once
+	gatewayTemplateMu   sync.Mutex
+	gatewayTemplateDir  string
+	gatewayTemplateErr  error
+)
+
+func cloneGatewayTemplate(t *testing.T, dst string) string {
+	t.Helper()
+	gatewayTemplateOnce.Do(func() {
+		dir, err := os.MkdirTemp("", "aru-gw-template-*")
+		if err != nil {
+			gatewayTemplateErr = err
+			return
+		}
+		if _, err := Init(dir); err != nil {
+			_ = os.RemoveAll(dir)
+			gatewayTemplateErr = err
+			return
+		}
+		gatewayTemplateMu.Lock()
+		gatewayTemplateDir = dir
+		gatewayTemplateMu.Unlock()
+	})
+	if gatewayTemplateErr != nil {
+		t.Fatal(gatewayTemplateErr)
+	}
+	gatewayTemplateMu.Lock()
+	tmplDir := gatewayTemplateDir
+	gatewayTemplateMu.Unlock()
+	var admin string
+	for _, name := range []string{"aru.db", "aru.db-wal", "aru.db-shm", "admin.token"} {
+		raw, err := os.ReadFile(filepath.Join(tmplDir, name))
+		if err != nil {
+			if os.IsNotExist(err) && (name == "aru.db-wal" || name == "aru.db-shm") {
+				continue
+			}
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dst, name), raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if name == "admin.token" {
+			admin = strings.TrimSpace(string(raw))
+		}
+	}
+	if admin == "" {
+		t.Fatal("gateway template admin.token is empty")
+	}
+	return admin
+}
+
+func cleanupGatewayTemplate() {
+	gatewayTemplateMu.Lock()
+	dir := gatewayTemplateDir
+	gatewayTemplateDir = ""
+	gatewayTemplateMu.Unlock()
+	if dir != "" {
+		_ = os.RemoveAll(dir)
+	}
+}
+
+func newTestHTTPClient(t *testing.T) *http.Client {
+	t.Helper()
+	tr := &http.Transport{}
+	t.Cleanup(tr.CloseIdleConnections)
+	return &http.Client{Transport: tr}
+}
+
+func shutdownHarness(g *Gateway, srv *http.Server) error {
+	// 先断开全部节点会话，等 readLoop 退出链（dropConn→markOffline 写库）
+	// 收敛后再关 HTTP 与库：本 cleanup 在各假节点连接的 cleanup 之前执行，若先关
+	// 库，退出链的写库会撞上已关闭的连接池，与 TempDir 清理竞态残留
+	// WAL 文件（count=30 下复现 directory not empty）。
+	g.mu.Lock()
+	sessions := make([]*wsSession, 0, len(g.conns))
+	for _, s := range g.conns {
+		sessions = append(sessions, s)
+	}
+	g.mu.Unlock()
+	for _, s := range sessions {
+		if s.conn != nil {
+			s.close("test done")
+		}
+	}
+	for i := 0; i < 500; i++ {
+		g.mu.Lock()
+		empty := len(g.conns) == 0
+		g.mu.Unlock()
+		if empty {
+			break
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	if srv != nil {
+		_ = srv.Close()
+	}
+	return g.Close()
+}
+
 type harness struct {
-	g     *Gateway
-	url   string
-	admin string
-	srv   *http.Server
-	dir   string
+	g      *Gateway
+	url    string
+	admin  string
+	srv    *http.Server
+	dir    string
+	client *http.Client
 }
 
 func startGateway(t *testing.T) *harness {
 	t.Helper()
 	dir := t.TempDir()
-	admin, err := Init(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
+	admin := cloneGatewayTemplate(t, dir)
 	g, err := Open(dir, lease.SystemClock{})
 	if err != nil {
 		t.Fatal(err)
@@ -39,35 +140,11 @@ func startGateway(t *testing.T) *harness {
 	}
 	srv := &http.Server{Handler: g.Handler()}
 	go func() { _ = srv.Serve(ln) }()
-	h := &harness{g: g, url: "http://" + ln.Addr().String(), admin: admin, srv: srv, dir: dir}
 	t.Cleanup(func() {
-		// 先断开全部节点会话，等 readLoop 退出链（dropConn→markOffline 写库）
-		// 收敛后再关库：本 cleanup 在各假节点连接的 cleanup 之前执行，若先关
-		// 库，退出链的写库会撞上已关闭的连接池，与 TempDir 清理竞态残留
-		// WAL 文件（count=30 下复现 directory not empty）。
-		g.mu.Lock()
-		sessions := make([]*wsSession, 0, len(g.conns))
-		for _, s := range g.conns {
-			sessions = append(sessions, s)
-		}
-		g.mu.Unlock()
-		for _, s := range sessions {
-			if s.conn != nil {
-				s.close("test done")
-			}
-		}
-		for i := 0; i < 500; i++ {
-			g.mu.Lock()
-			empty := len(g.conns) == 0
-			g.mu.Unlock()
-			if empty {
-				break
-			}
-			time.Sleep(2 * time.Millisecond)
-		}
-		_ = g.Close()
+		_ = shutdownHarness(g, srv)
 	})
-	return h
+	client := newTestHTTPClient(t)
+	return &harness{g: g, url: "http://" + ln.Addr().String(), admin: admin, srv: srv, dir: dir, client: client}
 }
 
 func (h *harness) do(t *testing.T, token, method, path string, in any, wantStatus int) []byte {
@@ -88,7 +165,7 @@ func (h *harness) do(t *testing.T, token, method, path string, in any, wantStatu
 	if in != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := h.client.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}

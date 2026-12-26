@@ -106,6 +106,7 @@ func waitForQueueLen(t *testing.T, h *harness, device string, want int) {
 // 去掉 gateway/device_status.go grantAllowsResource 里的声明检查，
 // 本文件所有申请未声明资源的用例变红。
 func TestGrantRequiresNodeDeclaredResource(t *testing.T) {
+	t.Parallel()
 	h := startGateway(t)
 	nodeTok := h.addDevice(t, "mac1")
 	dialDeclaredNode(t, h, "mac1", nodeTok, map[string]string{
@@ -139,6 +140,7 @@ func TestGrantRequiresNodeDeclaredResource(t *testing.T) {
 }
 
 func TestExtendRequiresDeclaredResource(t *testing.T) {
+	t.Parallel()
 	h := startGateway(t)
 	nodeTok := h.addDevice(t, "mac1")
 	dialDeclaredNode(t, h, "mac1", nodeTok, map[string]string{
@@ -166,6 +168,7 @@ func TestExtendRequiresDeclaredResource(t *testing.T) {
 // 排队出队授予走同一谓词：重连后不再声明的资源在出队时 fail fast
 // DEVICE_UNAVAILABLE，不会被授予。
 func TestQueueGrantRequiresDeclaredResource(t *testing.T) {
+	t.Parallel()
 	h := startGateway(t)
 	nodeTok := h.addDevice(t, "mac1")
 	first := dialDeclaredNode(t, h, "mac1", nodeTok, map[string]string{"desktop:agent-desktop": "desktop"})
@@ -202,6 +205,7 @@ func TestQueueGrantRequiresDeclaredResource(t *testing.T) {
 // 谓词按 hello 上报的精确资源名匹配：仅 cua、泛 desktop、双后端并存的
 // 授予矩阵。声明形状与 adapter/decl 注册组合一致（cua 声明 desktop:cua）。
 func TestGrantDeclaredResourceShapes(t *testing.T) {
+	t.Parallel()
 	adapterOf := map[string]string{"desktop:agent-desktop": "desktop", "desktop:cua": "cua", "browser:webbridge:work": "webbridge"}
 	cases := []struct {
 		name     string
@@ -242,6 +246,7 @@ func TestGrantDeclaredResourceShapes(t *testing.T) {
 }
 
 func TestGrantPersistsBackendResourceNames(t *testing.T) {
+	t.Parallel()
 	h := startGateway(t)
 	nodeTok := h.addDevice(t, "mac1")
 	dialDeclaredNode(t, h, "mac1", nodeTok, map[string]string{

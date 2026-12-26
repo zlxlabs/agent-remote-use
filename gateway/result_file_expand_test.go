@@ -21,6 +21,7 @@ import (
 // 都只是上游输出里的普通内容，原样返回、不读文件。旧「同 User 即展开」的
 // 近似判断已删；恢复按 User 判断或丢绑定条件会红。
 func TestResultFileRefRequiresCallBinding(t *testing.T) {
+	t.Parallel()
 	h := startGateway(t)
 	mkAgent := func(user string) string {
 		t.Helper()
@@ -110,6 +111,7 @@ func persistResultFileFixture(t *testing.T, h *harness, dispatchID, fileID strin
 // 超过 16 MiB 的结果文件不整读：status 保持真实终态，result 保留引用，
 // 响应顶层给 result_file 与 too_large。
 func TestExpandResultFileSizeCap(t *testing.T) {
+	t.Parallel()
 	h := startGateway(t)
 	agent := h.createAgent(t, "mac1:echo")
 	tok, err := h.g.lookupToken(agent)
@@ -240,6 +242,7 @@ func postEchoCall(t *testing.T, h *harness, agent, leaseID, callID, params strin
 // 重复提交、aru call result 三个入口走同一投影，内容与顶层字段完全一致，
 // 正常展开时不带 result_file/result_error。恢复任一入口的独立展开会红。
 func TestLargeResultThreeEntriesAgree(t *testing.T) {
+	t.Parallel()
 	h := fileFixture(t)
 	payload := bytes.Repeat([]byte("R"), 128<<10)
 	params := `{"message":"` + string(payload) + `"}`
@@ -293,6 +296,7 @@ func TestLargeResultThreeEntriesAgree(t *testing.T) {
 // 覆盖：别的调用的结果文件（含磁盘内容已删，证明没读文件）、kind=output 的
 // 产物文件。恢复按 User 判断（同 User 即展开）或任何独立展开入口会红。
 func TestForgedResultFileRefNotExpanded(t *testing.T) {
+	t.Parallel()
 	fake := &fakeUpstream{}
 	h, agent, nodeTok, leaseID := fakeEchoFixture(t, fake)
 	// 本调用的真实结果文件 c_callA：按节点回传线格式经真实 HTTP 上传并落库
@@ -385,6 +389,7 @@ func TestForgedResultFileRefNotExpanded(t *testing.T) {
 // call result 三者一致。真节点假上游产出 16 MiB+1 的结果：节点照常上传文件
 // 并回引用帧，网关按行上 size 拒绝整读。缺顶层字段或改写 status 会红。
 func TestOversizeResultFileTooLarge(t *testing.T) {
+	t.Parallel()
 	blob := bytes.Repeat([]byte("O"), proto.MaxWSMessage+1)
 	oversize := []byte(`{"blob":"` + string(blob) + `"}`)
 	fake := &fakeUpstream{}
@@ -433,6 +438,7 @@ func TestOversizeResultFileTooLarge(t *testing.T) {
 // 变成接口错误，重复提交与 call result 一致。恢复「读失败改写终态/报接口错」
 // 会红。
 func TestMissingResultFileKeepsStatus(t *testing.T) {
+	t.Parallel()
 	h := fileFixture(t)
 	payload := bytes.Repeat([]byte("R"), 128<<10)
 	params := `{"message":"` + string(payload) + `"}`

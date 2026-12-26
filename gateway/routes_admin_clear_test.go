@@ -17,6 +17,7 @@ import (
 // 只能报 pending；节点结果失败时资源仍隔离（reclaim_result quarantined）。
 // 改坏 routes_admin.go 的回报时机会红。
 func TestDeviceClearReportsDesktopOnlyDeferredResources(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name                 string
 		status               string
@@ -90,6 +91,7 @@ func TestDeviceClearReportsDesktopOnlyDeferredResources(t *testing.T) {
 }
 
 func TestDeviceClearReportsPendingBeforeNodeResult(t *testing.T) {
+	t.Parallel()
 	h := startGateway(t)
 	stopNode := startNode(t, h, "mac1")
 	defer stopNode()
@@ -138,6 +140,7 @@ func TestDeviceClearReportsPendingBeforeNodeResult(t *testing.T) {
 // 与 sess==nil 的 skipped 分支同一语义：连接对象残留但已不可写同样是
 // 节点不可达。改坏 dispatchClearWithOp 的 write 失败返回值会红。
 func TestDeviceClearReportsSkippedWhenDispatchWriteFails(t *testing.T) {
+	t.Parallel()
 	h := startGateway(t)
 	token := h.addDevice(t, "mac1")
 	if err := reportDeviceStatus(h.g, "mac1", proto.DeviceOnline, "test status", false); err != nil {
@@ -186,6 +189,7 @@ func TestDeviceClearReportsSkippedWhenDispatchWriteFails(t *testing.T) {
 }
 
 func TestDeviceClearRemovesQuarantineFromStatus(t *testing.T) {
+	t.Parallel()
 	h := startGateway(t)
 	startNode(t, h, "mac1")
 	waitStatus(t, h, h.admin, "mac1", proto.DeviceOnline)

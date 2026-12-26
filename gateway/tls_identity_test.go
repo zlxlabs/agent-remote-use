@@ -14,6 +14,7 @@ import (
 // 一致；改坏身份落盘（每次重新生成）或 TLSPin 读错文件时红。
 // 文件权限（私钥 0600、证书 0644、目录 0700）一并锁死。
 func TestEnsureTLSIdentityPinStable(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	if _, err := TLSPin(dir); !proto.Is(err, proto.NOT_FOUND) {
 		t.Fatalf("TLSPin without identity: err=%v, want NOT_FOUND", err)
@@ -73,6 +74,7 @@ func TestEnsureTLSIdentityPinStable(t *testing.T) {
 // TestEnsureTLSIdentityHalfDamagedFails 证书在而私钥读不了时 fail fast，
 // 不静默重建身份（重建会让 pin 变化，全体客户端 pin 校验失败）。
 func TestEnsureTLSIdentityHalfDamagedFails(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	if _, err := EnsureTLSIdentity(dir); err != nil {
 		t.Fatal(err)

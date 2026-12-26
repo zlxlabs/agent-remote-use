@@ -28,6 +28,7 @@ func (p uploadPause) Read(b []byte) (int, error) {
 }
 
 func TestNodeUploadsAcrossLeaseRelease(t *testing.T) {
+	t.Parallel()
 	h := startGateway(t)
 	nodeTok := h.addDevice(t, "mac1")
 	agent := h.createAgentWithCaps(t, "exec", "mac1:exec")
@@ -157,6 +158,7 @@ func TestNodeUploadsAcrossLeaseRelease(t *testing.T) {
 }
 
 func TestNodeUploadRevalidatesAtInsert(t *testing.T) {
+	t.Parallel()
 	for _, path := range []string{"/v1/node/files?dispatch_id=d_call&name=out.bin", "/v1/node/results?dispatch_id=d_call"} {
 		for _, transition := range []string{"finished reclaim", "terminal call", "result unknown"} {
 			t.Run(path+"/"+transition, func(t *testing.T) {

@@ -29,6 +29,7 @@ func (r *leaseQueryRecorder) Query(query string, args ...any) (*sql.Rows, error)
 }
 
 func TestQueryLeasesLimitsResourceRows(t *testing.T) {
+	t.Parallel()
 	h := startGateway(t)
 	h.addDevice(t, "mac1")
 	token := h.createAgent(t, "mac1:echo", "mac1:fs")

@@ -16,6 +16,7 @@ import (
 )
 
 func TestLargePartialHandoffAndAcknowledgment(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name        string
 		leavesFirst bool
@@ -64,7 +65,7 @@ func TestLargePartialHandoffAndAcknowledgment(t *testing.T) {
 			})
 			srv := httptest.NewServer(mux)
 			defer srv.Close()
-			h := &harness{g: g, url: srv.URL, admin: admin}
+			h := &harness{g: g, url: srv.URL, admin: admin, client: srv.Client()}
 			agent := h.createAgent(t, "mac1:echo")
 			tok, err := g.lookupToken(agent)
 			if err != nil {

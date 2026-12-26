@@ -16,6 +16,7 @@ import (
 // 与证据导出窗口一致，而不是写入时 + 7 天。
 // 改坏 routes_file.go 的 ExpireAt 锚点会红。
 func TestArtifactRetentionAnchoredToLeaseEnd(t *testing.T) {
+	t.Parallel()
 	h := startGateway(t)
 	nodeTok := h.addDevice(t, "mac1")
 	agent := h.createAgent(t, "mac1:desktop:agent-desktop")
@@ -94,6 +95,7 @@ func readAll(t *testing.T, resp *http.Response) []byte {
 
 // 大结果回传的保留期同样锚定租约结束（结果 kind=result）。
 func TestResultRetentionAnchoredToLeaseEnd(t *testing.T) {
+	t.Parallel()
 	h := startGateway(t)
 	agent := h.createAgent(t, "mac1:echo")
 	nodeTok := h.addDevice(t, "mac1")
@@ -131,6 +133,7 @@ func TestResultRetentionAnchoredToLeaseEnd(t *testing.T) {
 // 证据导出窗口内提前过期。租约结束（released_at 落库）时重锚。
 // 改坏 store_occupancy.go updateReclaim 的重锚会红。
 func TestArtifactRetentionReanchoredAtLeaseRelease(t *testing.T) {
+	t.Parallel()
 	h := startGateway(t)
 	nodeTok := h.addDevice(t, "mac1")
 	agent := h.createAgent(t, "mac1:desktop:agent-desktop")

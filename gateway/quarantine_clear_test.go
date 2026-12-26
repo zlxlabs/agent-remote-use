@@ -14,6 +14,7 @@ import (
 // 强绑桌面），exec 与桌面混租仍成功。改坏 handleLeaseAcquire 让单独 exec
 // 重新被拒本测试红。
 func TestAcquireExecRequiresDesktop(t *testing.T) {
+	t.Parallel()
 	h := startGateway(t)
 	h.addDevice(t, "mac1")
 	setOnline(t, h, "mac1")
@@ -42,6 +43,7 @@ func TestAcquireExecRequiresDesktop(t *testing.T) {
 // 节点回执 ok 后资源恢复可用。改坏 routes_status.go 的隔离行字段或
 // quarantine_clear.go 的下发路径本测试红。
 func TestHolderClearQuarantineRestart(t *testing.T) {
+	t.Parallel()
 	h := startGateway(t)
 	nodeTok := h.addDevice(t, "mac1")
 	node := dialStatusNode(t, h, "mac1", nodeTok, "boot_holder", map[string]string{"desktop:agent-desktop": "desktop"})
@@ -90,6 +92,7 @@ func TestHolderClearQuarantineRestart(t *testing.T) {
 // quarantine-holder-clear-handle-checks：裸租约号、错 secret、以及「另一个
 // 租约的句柄」都不能解除隔离；资源保持隔离。改坏句柄校验或目标选取本测试红。
 func TestHolderClearQuarantineHandleChecks(t *testing.T) {
+	t.Parallel()
 	h := startGateway(t)
 	nodeTok := h.addDevice(t, "mac1")
 	node := dialStatusNode(t, h, "mac1", nodeTok, "boot_checks", map[string]string{
@@ -146,6 +149,7 @@ func TestHolderClearQuarantineHandleChecks(t *testing.T) {
 // 解除，返回 CONFLICT；admin device clear 对同一资源仍可下发。改坏 reason
 // 白名单或 admin clear 路径本测试红。
 func TestHolderClearQuarantineRevokedNeedsAdmin(t *testing.T) {
+	t.Parallel()
 	const desktop = "desktop:agent-desktop"
 	h := startGateway(t)
 	nodeTok := h.addDevice(t, "mac1")
@@ -196,6 +200,7 @@ func TestHolderClearQuarantineRevokedNeedsAdmin(t *testing.T) {
 // 的隔离资源时，持有者解除只下发本租约触发的资源；另一资源保持隔离。
 // 改坏目标过滤（扩大到设备上其他隔离资源）本测试红。
 func TestHolderClearQuarantineScopesTargetsToLease(t *testing.T) {
+	t.Parallel()
 	h := startGateway(t)
 	nodeTok := h.addDevice(t, "mac1")
 	node := dialStatusNode(t, h, "mac1", nodeTok, "boot_scope", map[string]string{

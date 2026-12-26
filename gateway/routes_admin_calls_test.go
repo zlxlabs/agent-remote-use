@@ -9,6 +9,7 @@ import (
 )
 
 func TestAdminCallsListFiltersOrdersAndRedacts(t *testing.T) {
+	t.Parallel()
 	h := startGateway(t)
 	agent := h.createAgent(t, "mac1:echo", "mac2:echo")
 	agentID, err := h.g.lookupToken(agent)
@@ -98,6 +99,7 @@ func TestAdminCallsListFiltersOrdersAndRedacts(t *testing.T) {
 }
 
 func TestAdminCallsListNoRowsIsJSONArray(t *testing.T) {
+	t.Parallel()
 	h := startGateway(t)
 	raw := h.do(t, h.admin, "GET", "/v1/admin/calls", nil, http.StatusOK)
 	var result struct {
@@ -112,6 +114,7 @@ func TestAdminCallsListNoRowsIsJSONArray(t *testing.T) {
 }
 
 func TestAdminCallsListRejectsRepeatedQueryParameters(t *testing.T) {
+	t.Parallel()
 	h := startGateway(t)
 	for _, path := range []string{
 		"?device=mac1&device=mac2",

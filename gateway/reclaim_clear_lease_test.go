@@ -32,6 +32,7 @@ func (f *fakeNodeConn) readRawFrame(t *testing.T, desc string) []byte {
 // （终止归属进程、删租约目录），归属判定在网关，不让节点凭本地状态猜。
 // 恢复「取第一个非空 LeaseID 代表全批」的旧构造或删掉分组循环会红。
 func TestClearDispatchGroupsTargetsByLease(t *testing.T) {
+	t.Parallel()
 	h := startGateway(t)
 	token := h.addDevice(t, "mac1")
 	node := dialFakeNode(t, h, "mac1", token, map[string]string{"echo": "echo", "browser:webbridge:work": "webbridge"})

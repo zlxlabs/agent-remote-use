@@ -22,6 +22,7 @@ import (
 )
 
 func TestPairUnauthenticatedFailureBodiesIdentical(t *testing.T) {
+	t.Parallel()
 	h := startGateway(t)
 	agentID, _ := createAgentID(t, h)
 	id, secret, _, err := h.g.createPairing(agentID, 600)
@@ -52,6 +53,7 @@ func TestPairUnauthenticatedFailureBodiesIdentical(t *testing.T) {
 }
 
 func TestPairRedeemCollectHappyAndAdminJSON(t *testing.T) {
+	t.Parallel()
 	h := startGateway(t)
 	agentID, _ := createAgentID(t, h)
 	created := h.do(t, h.admin, "POST", "/v1/admin/pairings", map[string]any{
@@ -108,6 +110,7 @@ func TestPairRedeemCollectHappyAndAdminJSON(t *testing.T) {
 }
 
 func TestPairingApprovalDoesNotSurviveDeviceRemoval(t *testing.T) {
+	t.Parallel()
 	for _, removal := range []string{"admin remove before first collect", "node leave after first collect"} {
 		t.Run(removal, func(t *testing.T) {
 			// 固定时钟让删除和重建发生在同一秒：设备名和秒级时间都不是登记标识。
@@ -178,6 +181,7 @@ func TestPairingApprovalDoesNotSurviveDeviceRemoval(t *testing.T) {
 }
 
 func TestPairingApproveConflictReturnsHTTP409(t *testing.T) {
+	t.Parallel()
 	h := startGateway(t)
 	agentID, _ := createAgentID(t, h)
 	id, secret, _, err := h.g.createPairing(agentID, 600)
@@ -201,6 +205,7 @@ func TestPairingApproveConflictReturnsHTTP409(t *testing.T) {
 }
 
 func TestPairingReplaceCreateAndRedeemValidation(t *testing.T) {
+	t.Parallel()
 	h := startGateway(t)
 	agentID, _ := createAgentID(t, h)
 	h.addDevice(t, "replace-target")
@@ -230,6 +235,7 @@ func TestPairingReplaceCreateAndRedeemValidation(t *testing.T) {
 }
 
 func TestPairingApproveEmptyResourcesReturnsBadRequest(t *testing.T) {
+	t.Parallel()
 	h := startGateway(t)
 	agentID, _ := createAgentID(t, h)
 	created := h.do(t, h.admin, http.MethodPost, "/v1/admin/pairings", map[string]any{
@@ -255,6 +261,7 @@ func TestPairingApproveEmptyResourcesReturnsBadRequest(t *testing.T) {
 }
 
 func TestPairingReplaceCollectRechecksActiveLeaseWithoutRotatingToken(t *testing.T) {
+	t.Parallel()
 	h := startGateway(t)
 	agentID, _ := createAgentID(t, h)
 	const device = "collect-busy"
@@ -307,6 +314,7 @@ func TestPairingReplaceCollectRechecksActiveLeaseWithoutRotatingToken(t *testing
 }
 
 func TestTokenGrantRouteAppendsAndRejectsWildcard(t *testing.T) {
+	t.Parallel()
 	h := startGateway(t)
 	agentID, _ := createAgentID(t, h)
 	h.addDevice(t, "mac1")
@@ -326,6 +334,7 @@ func TestTokenGrantRouteAppendsAndRejectsWildcard(t *testing.T) {
 }
 
 func TestPairingReplacementLostCollectResponseKeepsOldCredentialUntilHello(t *testing.T) {
+	t.Parallel()
 	clock := newStepClock()
 	h := startGatewayClock(t, clock)
 	const device, session = "replace-lost-response", "replace-session"
@@ -538,6 +547,7 @@ func pairPOSTStatus(t *testing.T, h *harness, path string, in any, want int) []b
 // 当前令牌；替换批准必须返回 409 领域错误，而不是放行到 collect 撞 0408 外键
 // 返回 500。被拒的替换配对保持 pending，未消费。
 func TestPairingReplaceApproveRejectsDeviceWithoutNodeToken(t *testing.T) {
+	t.Parallel()
 	h := startGateway(t)
 	agentID, _ := createAgentID(t, h)
 	id, secret, _, err := h.g.createPairing(agentID, 600)

@@ -13,6 +13,7 @@ import (
 // 且响应如实返回 FAILED/CANCELED。直接把行置为已取消再走结果上报和
 // 放弃等待路径，不靠时序。改坏 store.go 的终态白名单会红。
 func TestCallCancelRowNotOverwrittenByLateResult(t *testing.T) {
+	t.Parallel()
 	h := startGateway(t)
 	agent := h.createAgent(t, "mac1:echo")
 	tok, err := h.g.lookupToken(agent)
@@ -71,6 +72,7 @@ func TestCallCancelRowNotOverwrittenByLateResult(t *testing.T) {
 
 // 首次响应只在等待路径使用原始大 PARTIAL 帧，SQLite 保留终态和原因。
 func TestFinishCallPartialLargeResultStillNotStored(t *testing.T) {
+	t.Parallel()
 	h := startGateway(t)
 	agent := h.createAgent(t, "mac1:echo")
 	tok, err := h.g.lookupToken(agent)

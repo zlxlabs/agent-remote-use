@@ -60,36 +60,18 @@ func startGatewayAt(t *testing.T, dir string) *harness {
 	go func() { _ = srv.Serve(ln) }()
 	h := &harness{g: g, url: "http://" + ln.Addr().String(), srv: srv, dir: dir}
 	t.Cleanup(func() { closeGateway(t, h) })
+	h.client = newTestHTTPClient(t)
 	return h
 }
 
-// closeGateway 停 HTTP、断开节点会话并等退出链收敛后关库（与 harness cleanup
+// closeGateway 断开节点会话、等退出链收敛后停 HTTP 并关库（与 harness cleanup
 // 同序：先断会话再关库，避免退出链写库撞上已关闭的连接池）。幂等：h.g 置 nil。
 func closeGateway(t *testing.T, h *harness) {
 	t.Helper()
 	if h.g == nil {
 		return
 	}
-	_ = h.srv.Close()
-	h.g.mu.Lock()
-	sessions := make([]*wsSession, 0, len(h.g.conns))
-	for _, s := range h.g.conns {
-		sessions = append(sessions, s)
-	}
-	h.g.mu.Unlock()
-	for _, s := range sessions {
-		s.close("test done")
-	}
-	for i := 0; i < 500; i++ {
-		h.g.mu.Lock()
-		empty := len(h.g.conns) == 0
-		h.g.mu.Unlock()
-		if empty {
-			break
-		}
-		time.Sleep(2 * time.Millisecond)
-	}
-	if err := h.g.Close(); err != nil {
+	if err := shutdownHarness(h.g, h.srv); err != nil {
 		t.Fatal(err)
 	}
 	h.g = nil

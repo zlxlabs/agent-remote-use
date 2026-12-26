@@ -34,6 +34,7 @@ func dialReadinessBoot(t *testing.T, h *harness, token string, hello proto.WSMes
 }
 
 func TestReclaimUnreadyBlocksDesktopUntilNewBootReadyWS(t *testing.T) {
+	t.Parallel()
 	h := startGateway(t)
 	token := h.addDevice(t, "mac1")
 	desktop := lease.ResourceDesktop
@@ -129,6 +130,7 @@ func TestReclaimUnreadyBlocksDesktopUntilNewBootReadyWS(t *testing.T) {
 }
 
 func TestReadyDeleteFailureClosesSessionAndReissuesHint(t *testing.T) {
+	t.Parallel()
 	h := startGateway(t)
 	token := h.addDevice(t, "mac1")
 	adapters := map[string]string{"echo": "echo"}

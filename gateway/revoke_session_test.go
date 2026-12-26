@@ -38,7 +38,7 @@ func TestRevokedSessionCannotReceiveCallsBeforeClose(t *testing.T) {
 			t.Cleanup(func() { _ = g.Close() })
 			srv := httptest.NewServer(g.Handler())
 			t.Cleanup(srv.Close)
-			h := &harness{g: g, admin: admin, url: srv.URL}
+			h := &harness{g: g, admin: admin, url: srv.URL, client: srv.Client()}
 			const device = "box"
 			agentID, agent := createAgentID(t, h)
 			var old string

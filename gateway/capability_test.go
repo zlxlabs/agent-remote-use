@@ -53,6 +53,7 @@ func (h *harness) insertLeaseForToken(t *testing.T, plainToken string, device st
 // 反例 5（接口约束）：没有 exec 能力的令牌调用执行命令被拒绝。
 // 有 exec 能力的令牌过能力闸（走到节点不在线的 DEVICE_UNAVAILABLE）。
 func TestExecCallWithoutCapabilityDenied(t *testing.T) {
+	t.Parallel()
 	h := startGateway(t)
 	plainAgent := h.createAgentWithCaps(t, "", "mac1:desktop:agent-desktop", "mac1:exec")
 	// 有能力令牌用独立设备，避开 lease_resources 活跃唯一索引的互斥。
@@ -88,6 +89,7 @@ func TestExecCallWithoutCapabilityDenied(t *testing.T) {
 
 // 改坏 gateway/capability.go 的能力闸（如恒放行或放错动作）会红。
 func TestCheckCapabilityDeniesUndeclared(t *testing.T) {
+	t.Parallel()
 	h := startGateway(t)
 	g := h.g
 	id := &identity{tokenID: "tok_x", kind: proto.KindAgent, user: "u1", capabilities: ""}
@@ -111,6 +113,7 @@ func TestCheckCapabilityDeniesUndeclared(t *testing.T) {
 }
 
 func TestParseCapabilities(t *testing.T) {
+	t.Parallel()
 	if caps, err := parseCapabilities(""); err != nil || len(caps) != 0 {
 		t.Fatalf("empty: %v %v", caps, err)
 	}
@@ -149,6 +152,7 @@ func TestParseCapabilities(t *testing.T) {
 // 审计打码：exec 调用的 secrets 真值只存 HMAC，argv 明文保留；同值同 HMAC、
 // 异值异 HMAC；未声明白名单的动作（echo）整字段 HMAC。
 func TestAuditParamsMasksExecSecrets(t *testing.T) {
+	t.Parallel()
 	h := startGateway(t)
 	g := h.g
 	params := json.RawMessage(`{"argv":["curl","-u","user:aru-secret:pw"],"secrets":{"pw":"hunter2"}}`)
@@ -220,6 +224,7 @@ func TestAuditParamsMasksExecSecrets(t *testing.T) {
 }
 
 func TestAuditParamsDefaultHMACWithoutWhitelist(t *testing.T) {
+	t.Parallel()
 	h := startGateway(t)
 	h.bindResourceAdapter(t, "mac1", "echo", "echo")
 	got, err := h.g.auditParams("mac1", "echo", "echo", json.RawMessage(`{"message":"SYNTHETIC_AUDIT_SECRET","nested":{"secret":"SYNTHETIC_AUDIT_SECRET"}}`))
@@ -244,6 +249,7 @@ func TestAuditParamsDefaultHMACWithoutWhitelist(t *testing.T) {
 }
 
 func TestAuditParamsKeepsWhitelistedFields(t *testing.T) {
+	t.Parallel()
 	h := startGateway(t)
 	h.bindResourceAdapter(t, "mac1", "desktop:agent-desktop", "desktop")
 	got, err := h.g.auditParams("mac1", "desktop:agent-desktop", "type", json.RawMessage(`{"ref":"e-1","text":"SYNTHETIC_AUDIT_SECRET","headed":true}`))
@@ -270,6 +276,7 @@ func TestAuditParamsKeepsWhitelistedFields(t *testing.T) {
 }
 
 func TestEgoAuditStoresOnlyScriptHMAC(t *testing.T) {
+	t.Parallel()
 	h := startGateway(t)
 	h.bindResourceAdapter(t, "mac1", "browser:ego:work", "ego")
 	plain := h.createAgentWithCaps(t, "", "mac1:browser:ego:work")
@@ -316,6 +323,7 @@ func TestEgoAuditStoresOnlyScriptHMAC(t *testing.T) {
 }
 
 func TestWebBridgeEvaluateRequiresRawCapability(t *testing.T) {
+	t.Parallel()
 	h := startGateway(t)
 	// 两个令牌同 user：一个只有 ui 场景（无 raw），一个声明 raw；白名单都
 	// 覆盖 browser:webbridge:default 实例资源。

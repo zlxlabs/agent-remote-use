@@ -12,6 +12,7 @@ import (
 // call-result-token-usage-of-call：call result / call cancel 的鉴权与查行
 // 错误信息补 call_id（鉴权行为不变）。改坏 routes_call.go 的错误包装会红。
 func TestCallResultErrorCarriesCallID(t *testing.T) {
+	t.Parallel()
 	h := startGateway(t)
 	agentA := h.createAgent(t, "mac1:echo")
 	tokA, err := h.g.lookupToken(agentA)

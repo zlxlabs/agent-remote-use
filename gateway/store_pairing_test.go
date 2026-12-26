@@ -8,6 +8,7 @@ import (
 )
 
 func TestPairingApproveConflictLeavesNoHalfState(t *testing.T) {
+	t.Parallel()
 	h := startGateway(t)
 	agentID, _ := createAgentID(t, h)
 	id, secret, _, err := h.g.createPairing(agentID, 600)
@@ -33,6 +34,7 @@ func TestPairingApproveConflictLeavesNoHalfState(t *testing.T) {
 }
 
 func TestPairingCollectRevokesPreviousNodeToken(t *testing.T) {
+	t.Parallel()
 	h := startGateway(t)
 	agentID, _ := createAgentID(t, h)
 	id, secret, _, err := h.g.createPairing(agentID, 600)
@@ -71,6 +73,7 @@ func TestPairingCollectRevokesPreviousNodeToken(t *testing.T) {
 }
 
 func TestPairingApprovedCollectDeadlineExpiresAndRevokesNodeToken(t *testing.T) {
+	t.Parallel()
 	clock := newStepClock()
 	h := startGatewayClock(t, clock)
 	agentID, _ := createAgentID(t, h)
@@ -106,6 +109,7 @@ func TestPairingApprovedCollectDeadlineExpiresAndRevokesNodeToken(t *testing.T) 
 }
 
 func TestPairingConsumedDoesNotExpireAtCollectDeadline(t *testing.T) {
+	t.Parallel()
 	clock := newStepClock()
 	h := startGatewayClock(t, clock)
 	agentID, _ := createAgentID(t, h)
@@ -145,6 +149,7 @@ func TestPairingConsumedDoesNotExpireAtCollectDeadline(t *testing.T) {
 }
 
 func TestPairingWrongSecretFailsClosed(t *testing.T) {
+	t.Parallel()
 	h := startGateway(t)
 	agentID, _ := createAgentID(t, h)
 	id, secret, _, err := h.g.createPairing(agentID, 600)
@@ -166,6 +171,7 @@ func TestPairingWrongSecretFailsClosed(t *testing.T) {
 }
 
 func TestPairingExpireUsesInjectedClock(t *testing.T) {
+	t.Parallel()
 	clock := newStepClock()
 	h := startGatewayClock(t, clock)
 	agentID, _ := createAgentID(t, h)
@@ -184,6 +190,7 @@ func TestPairingExpireUsesInjectedClock(t *testing.T) {
 }
 
 func TestGrantExactResourcesRejectsWildcard(t *testing.T) {
+	t.Parallel()
 	h := startGateway(t)
 	agentID, _ := createAgentID(t, h)
 	_, err := parseExactGrants([]string{"*:echo"})

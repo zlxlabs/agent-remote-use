@@ -38,6 +38,7 @@ func grantPairs(t *testing.T, g *Gateway, tokenID string) []string {
 }
 
 func TestDeviceRetokenRotatesLiveToken(t *testing.T) {
+	t.Parallel()
 	h := startGateway(t)
 	oldTok := h.addDevice(t, "mac1")
 	oldIdent, err := h.g.lookupToken(oldTok)
@@ -92,6 +93,7 @@ func TestDeviceRetokenRotatesLiveToken(t *testing.T) {
 }
 
 func TestDeviceRetokenMissingDeviceLeavesNoToken(t *testing.T) {
+	t.Parallel()
 	h := startGateway(t)
 	before := countDeviceNodeTokens(t, h.g, "ghost")
 	_, err := runAdminOp(t, h, "admin device retoken", map[string]string{"name": "ghost"})

@@ -23,6 +23,7 @@ import (
 // 丢失后被 ResultExpired 通道定成 LOST。改坏 reclaim_engine 的上报或
 // 应用逻辑会红。
 func TestReclaimResultCarriesAbortedCallStatus(t *testing.T) {
+	t.Parallel()
 	h := startGateway(t)
 	agent := h.createAgent(t, "mac1:echo")
 	tok, err := h.g.lookupToken(agent)
@@ -56,6 +57,7 @@ func TestReclaimResultCarriesAbortedCallStatus(t *testing.T) {
 // hello 已把不在集合内的调用定为终态 LOST。此后迟到的 call_result
 // 只能收到确认，不能恢复已判定的终态；回收结果也不能覆盖。
 func TestNodeReportDoesNotOverwriteTerminalCall(t *testing.T) {
+	t.Parallel()
 	h := startGateway(t)
 	agent := h.createAgent(t, "mac1:echo")
 	tok, err := h.g.lookupToken(agent)
@@ -133,6 +135,7 @@ func TestNodeReportDoesNotOverwriteTerminalCall(t *testing.T) {
 // 串起真实节点与网关：第一次丢结果，第二次提交失败，第三次丢确认，
 // 第四次重放同一 dispatch_id。中继只读写原始 WebSocket 帧。
 func TestResultReplayAcrossLostFrameAndAck(t *testing.T) {
+	t.Parallel()
 	h := startGateway(t)
 	token := h.addDevice(t, "mac1")
 	agent := h.createAgent(t, "mac1:echo")

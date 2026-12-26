@@ -25,6 +25,7 @@ func (r quotaDiskGrowthAtEOF) Read([]byte) (int, error) {
 }
 
 func TestFileQuotaRejectsDiskGrowthBeforeCommit(t *testing.T) {
+	t.Parallel()
 	h := startGateway(t)
 	h.addDevice(t, "mac1")
 	agent := h.createAgent(t, "mac1:echo")
