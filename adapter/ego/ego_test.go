@@ -661,16 +661,21 @@ func TestCleanupCannotConfirmProcessTreeReturnsErrorAndRetainsPID(t *testing.T) 
 		t.Fatal(err)
 	}
 	helperDir := t.TempDir()
-	if err := os.Symlink("/bin/cat", filepath.Join(helperDir, "cat")); err != nil {
-		t.Fatal(err)
+	// Expose only the real utilities fake_cli.sh and fake_app.sh need to exit
+	// cleanly after Browser.close, while leaving ps absent from PATH so
+	// ProcessTree.Close hits the real missing-ps (exec.ErrNotFound) path.
+	for _, name := range []string{"cat", "dirname", "sed", "rm"} {
+		target, err := exec.LookPath(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(target, filepath.Join(helperDir, name)); err != nil {
+			t.Fatal(err)
+		}
 	}
-	oldPath := os.Getenv("PATH")
-	if err := os.Setenv("PATH", helperDir); err != nil {
-		t.Fatal(err)
-	}
-	defer os.Setenv("PATH", oldPath)
-	if err := a.CleanupSession("L1", "browser:ego:work"); err == nil {
-		t.Fatal("process tree inspection failure was reported as successful cleanup")
+	t.Setenv("PATH", helperDir)
+	if err := a.CleanupSession("L1", "browser:ego:work"); !errors.Is(err, exec.ErrNotFound) {
+		t.Fatalf("cleanup error=%v, want missing ps (%v)", err, exec.ErrNotFound)
 	}
 	if a.current == nil {
 		t.Fatal("failed cleanup discarded the instance identity")

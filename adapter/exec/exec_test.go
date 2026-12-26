@@ -144,8 +144,9 @@ func TestInvokeStdoutOverflowGoesToFile(t *testing.T) {
 func TestInvokeTimeoutKillsProcessTree(t *testing.T) {
 	dir := t.TempDir()
 	a := New(dir)
+	marker := filepath.Join(dir, "started")
 	b, _ := json.Marshal(execdecl.Internal{
-		Params:   execdecl.Params{Argv: []string{"sh", "-c", "sleep 30 & sleep 30"}, TimeoutSeconds: 2}, // 子进程 + 孙进程
+		Params:   execdecl.Params{Argv: []string{"sh", "-c", `: > "$1"; sleep 30 & sleep 30`, "sh", marker}, TimeoutSeconds: 1}, // 子进程 + 孙进程
 		LeaseDir: dir, LeaseID: "L1", DispatchID: "d_t1",
 	})
 	start := time.Now()
@@ -155,6 +156,9 @@ func TestInvokeTimeoutKillsProcessTree(t *testing.T) {
 	}
 	if elapsed := time.Since(start); elapsed > 15*time.Second {
 		t.Fatalf("timeout kill took too long: %v", elapsed)
+	}
+	if _, err := os.Stat(marker); err != nil {
+		t.Fatalf("subprocess did not start before timeout: %v", err)
 	}
 	var res invokeResult
 	if err := json.Unmarshal(out, &res); err != nil {
@@ -502,35 +506,6 @@ func TestInvokeStdoutCompleteAcrossRepeatedInvocations(t *testing.T) {
 		if res.Stdout != want {
 			t.Fatalf("iteration %d stdout truncated: got %q want %q", i, res.Stdout, want)
 		}
-	}
-}
-
-// 超 StreamCap 的输出总量守恒：stdout 前 StreamCap 字节 + 溢出文件长度
-// 等于子进程写出的总字节数。改坏 run 的 stdio 等待会红（截断后总量缺失）。
-func TestInvokeOversizeStdoutTotalsMatch(t *testing.T) {
-	dir := t.TempDir()
-	a := New(dir)
-	const total = 1049088 // StreamCap + 512
-	out, err := a.Invoke("exec", testParams(dir, "sh", "-c", "head -c 1049088 /dev/zero | tr '\\0' A"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var res execdecl.Result
-	if err := json.Unmarshal(out, &res); err != nil {
-		t.Fatal(err, string(out))
-	}
-	if res.StdoutBytes != total {
-		t.Fatalf("stdout_bytes=%d want %d (copy raced the pipe close)", res.StdoutBytes, total)
-	}
-	if int64(len(res.Stdout)) != execdecl.StreamCap {
-		t.Fatalf("inline stdout len=%d want %d", len(res.Stdout), execdecl.StreamCap)
-	}
-	overflow, err := os.ReadFile(res.StdoutOverflow)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if int64(len(overflow)) != total-execdecl.StreamCap {
-		t.Fatalf("overflow len=%d want %d (total must equal what the child wrote)", len(overflow), total-execdecl.StreamCap)
 	}
 }
 

@@ -12,6 +12,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	fsdecl "github.com/zlxlabs/agent-remote-use/adapter/fs/decl"
@@ -311,7 +312,11 @@ func TestFSWaitReturnsStableCandidatesAndLatestTimeoutCursor(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	oldRaw, err := invokeFS(t, "wait", fsdecl.WaitParams{Dir: directory, AfterCursor: result.Cursor, StableMS: 1, TimeoutSeconds: 1}, t.TempDir(), "wait-old", "", []string{directory})
+	var oldRaw []byte
+	oldLeaseDir := t.TempDir()
+	synctest.Test(t, func(t *testing.T) {
+		oldRaw, err = invokeFS(t, "wait", fsdecl.WaitParams{Dir: directory, AfterCursor: result.Cursor, StableMS: 1, TimeoutSeconds: 1}, oldLeaseDir, "wait-old", "", []string{directory})
+	})
 	oldResult := invokeResult[fsdecl.WaitResult](t, oldRaw, err)
 	if len(oldResult.Candidates) != 0 || oldResult.Cursor != result.Cursor {
 		t.Fatalf("moved older files advanced cursor: %+v", oldResult)
@@ -334,7 +339,11 @@ func TestFSWaitReturnsStableCandidatesAndLatestTimeoutCursor(t *testing.T) {
 	if len(newResult.Candidates) != 1 || newResult.Candidates[0].Name != "new.txt" {
 		t.Fatalf("new candidate=%+v", newResult)
 	}
-	timeoutRaw, err := invokeFS(t, "wait", fsdecl.WaitParams{Dir: directory, Glob: "none-*.txt", AfterCursor: result.Cursor, StableMS: 1, TimeoutSeconds: 1}, t.TempDir(), "wait-timeout", "", []string{directory})
+	var timeoutRaw []byte
+	timeoutLeaseDir := t.TempDir()
+	synctest.Test(t, func(t *testing.T) {
+		timeoutRaw, err = invokeFS(t, "wait", fsdecl.WaitParams{Dir: directory, Glob: "none-*.txt", AfterCursor: result.Cursor, StableMS: 1, TimeoutSeconds: 1}, timeoutLeaseDir, "wait-timeout", "", []string{directory})
+	})
 	timeout := invokeResult[fsdecl.WaitResult](t, timeoutRaw, err)
 	if len(timeout.Candidates) != 0 || timeout.Cursor != result.Cursor {
 		t.Fatalf("timeout should be empty with latest cursor: %+v", timeout)
@@ -507,7 +516,12 @@ func TestFSWaitDoesNotAdvanceCursorPastUnstableFileAndCapsTimeout(t *testing.T) 
 	if err := os.Chtimes(candidate, baselineTime.Add(time.Hour), baselineTime.Add(time.Hour)); err != nil {
 		t.Fatal(err)
 	}
-	raw, err := invokeFS(t, "wait", fsdecl.WaitParams{Dir: directory, Glob: "unstable.txt", AfterCursor: baseline, StableMS: 5000, TimeoutSeconds: 1}, t.TempDir(), "wait-unstable", "", []string{directory})
+	var raw []byte
+	var err error
+	unstableLeaseDir := t.TempDir()
+	synctest.Test(t, func(t *testing.T) {
+		raw, err = invokeFS(t, "wait", fsdecl.WaitParams{Dir: directory, Glob: "unstable.txt", AfterCursor: baseline, StableMS: 5000, TimeoutSeconds: 1}, unstableLeaseDir, "wait-unstable", "", []string{directory})
+	})
 	result := invokeResult[fsdecl.WaitResult](t, raw, err)
 	if len(result.Candidates) != 0 || result.Cursor != baseline {
 		t.Fatalf("unstable candidate advanced cursor: %+v", result)
