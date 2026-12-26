@@ -821,10 +821,8 @@ func TestCleanupSessionKillsUnresponsiveWorker(t *testing.T) {
 	if _, err := a.InvokeCall(CallInfo{LeaseID: leaseID, DispatchID: "dispatch-unresponsive", LeaseDir: t.TempDir()}, "instructions", []byte(`{}`)); err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 400*time.Millisecond)
-	defer cancel()
 	cleaned := make(chan error, 1)
-	go func() { cleaned <- a.CleanupSessionContext(ctx, leaseID, resourceName) }()
+	go func() { cleaned <- a.CleanupSession(leaseID, resourceName) }()
 	select {
 	case err := <-cleaned:
 		if err != nil {

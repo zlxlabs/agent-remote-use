@@ -90,10 +90,8 @@ func TestCloseKillsWorkerThatIgnoresStdinClose(t *testing.T) {
 	w := &lcuWorker{cmd: cmd, stdin: stdin, wait: make(chan struct{})}
 	go func() { w.publishExit(cmd.Wait()) }()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 400*time.Millisecond)
-	defer cancel()
 	closed := make(chan error, 1)
-	go func() { closed <- w.closeContext(ctx) }()
+	go func() { closed <- w.close() }()
 	select {
 	case err := <-closed:
 		if err != nil {
