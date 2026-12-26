@@ -192,6 +192,7 @@ func TestAdapterStartFailureKeepsHealthyResourceOnline(t *testing.T) {
 // serialized startup readiness reaches the real gateway and blocks only the
 // WebBridge resource while the device and sibling echo resource stay available.
 func TestWebBridgeExternalBindBlocksLeaseButKeepsEchoOnline(t *testing.T) {
+	t.Parallel()
 	gwDir := t.TempDir()
 	admin := strings.TrimSpace(string(runCLI(t, aruBin, "gateway", "init", "--data-dir", gwDir)))
 	gw := exec.Command(aruBin, "gateway", "run", "--listen", "127.0.0.1:0", "--data-dir", gwDir)

@@ -93,6 +93,7 @@ func testMain(m *testing.M) int {
 }
 
 func TestE2EAcquireCallRelease(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	admin := strings.TrimSpace(string(runCLI(t, aruBin, "gateway", "init", "--data-dir", dir)))
 	if admin == "" {
@@ -191,6 +192,7 @@ func TestE2EAcquireCallRelease(t *testing.T) {
 }
 
 func TestE2EEvidenceMissingArtifact(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	admin := strings.TrimSpace(string(runCLI(t, aruBin, "gateway", "init", "--data-dir", dir)))
 	gwURL := startGatewayProc(t, dir)
@@ -246,6 +248,7 @@ func TestE2EEvidenceMissingArtifact(t *testing.T) {
 }
 
 func TestGatewayRunMissingFlagsBinary(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	out, err := exec.Command(aruBin, "gateway", "run", "--data-dir", dir).CombinedOutput()
 	if err == nil {

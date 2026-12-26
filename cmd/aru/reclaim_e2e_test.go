@@ -187,6 +187,7 @@ func waitAvailableAgain(t *testing.T, gwURL, agent, device, resource string) str
 // 反例 11（简版）：租约过期后网关下令，真实节点进程完成回收序列，
 // 资源经 aru status 显示恢复可用，可再次申请。
 func TestE2ELeaseExpiryReclaim(t *testing.T) {
+	t.Parallel()
 	gwURL, admin, agent, nodeTok := setupE2E(t, 0)
 	nodeDir := t.TempDir()
 	stopNode, _ := startNodeProc(t, gwURL, nodeTok, "mac1", nodeDir)
@@ -215,6 +216,7 @@ func TestE2ELeaseExpiryReclaim(t *testing.T) {
 // （假上游调用次数停在断线前的 1 次）；节点重启后 RESULT_UNKNOWN 定为
 // 终态 LOST，租约判丢失走回收，资源恢复。
 func TestE2EDisconnectResultUnknown(t *testing.T) {
+	t.Parallel()
 	gwURL, admin, agent, nodeTok := setupE2E(t, 2)
 	nodeDir := t.TempDir()
 	stopNode, nd := startNodeProc(t, gwURL, nodeTok, "mac1", nodeDir)
@@ -305,6 +307,7 @@ func TestE2EDisconnectResultUnknown(t *testing.T) {
 // 强制回收 CLI：aru admin lease revoke 走同一回收序列，资源恢复可用；
 // admin device clear 对在线无隔离设备返回 cleared 空列表。
 func TestE2EAdminRevokeAndClear(t *testing.T) {
+	t.Parallel()
 	gwURL, admin, agent, nodeTok := setupE2E(t, 0)
 	nodeDir := t.TempDir()
 	stopNode, _ := startNodeProc(t, gwURL, nodeTok, "mac1", nodeDir)
@@ -339,6 +342,7 @@ func TestE2EAdminRevokeAndClear(t *testing.T) {
 // TestClearDispatchGroupsTargetsByLease 锁定）。删掉 runClear 的补完分支或
 // 恢复「取第一个 LeaseID」的旧帧构造会红。
 func TestE2EClearCompletesFailedReclaim(t *testing.T) {
+	t.Parallel()
 	gwURL, admin, agent, nodeTok := setupE2E(t, 0)
 	nodeDir := t.TempDir()
 	stopNode, _ := startNodeProc(t, gwURL, nodeTok, "mac1", nodeDir)
@@ -412,6 +416,7 @@ func TestE2EClearCompletesFailedReclaim(t *testing.T) {
 }
 
 func TestE2EReclaimQuarantinesOnlyFailedResource(t *testing.T) {
+	t.Parallel()
 	gwURL, admin, _, device := setupE2E(t, 0)
 	agent := mustAgentToken(t, gwURL, admin, "reclaim-e2e", "mac1:desktop:agent-desktop,mac1:browser:webbridge:e2e,mac1:exec", "exec")
 	fakeWebBridge := filepath.Join(t.TempDir(), "fake-webbridge")
@@ -512,6 +517,7 @@ echo '{"data":[{"id":"w1"}]}'
 }
 
 func TestE2ENodeRestartDesktopStaysQuarantinedUntilAdminClear(t *testing.T) {
+	t.Parallel()
 	gwURL, admin, _, nodeTok := setupE2E(t, 0)
 	agentRaw := runCLI(t, aruBin, "admin", "token", "create", "--kind", "agent", "--user", "u1",
 		"--resources", "mac1:desktop:agent-desktop", "--gateway", gwURL, "--token", admin)

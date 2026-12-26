@@ -86,6 +86,7 @@ func acquireExecLease(t *testing.T, gw, token string) string {
 // 审计只存 HMAC、evidence 包含这次调用与文件 SHA-256。
 // 改坏 exec 适配器、authorize 注入、审计打码或 evidence 打包的任何一环都会红。
 func TestE2EExecEvidence(t *testing.T) {
+	t.Parallel()
 	gwURL, execAgent, noCapAgent, nodeDir := execE2EEnv(t)
 	leaseID := acquireExecLease(t, gwURL, execAgent)
 
@@ -246,6 +247,7 @@ func captureCLI(t *testing.T, bin string, args ...string) ([]byte, error) {
 // 取消后只确认该 PID 消失。命令行同样含 sleep 424242 的无关进程不能冒充本次
 // 子进程，取消也不得误杀它。waitCallRunning 入库屏障保留。
 func TestE2ECallCancelTerminatesProcess(t *testing.T) {
+	t.Parallel()
 	gwURL, execAgent, _, _ := execE2EEnv(t)
 	leaseID := acquireExecLease(t, gwURL, execAgent)
 
@@ -366,6 +368,7 @@ func pidAlive(pid int) bool {
 // stdout 超 1 MiB 的部分落溢出文件并回传：result 只带前 1 MiB，
 // 总字节数可见。改坏 cappedWriter 或溢出回传会红。
 func TestE2EExecStdoutOverflowArtifact(t *testing.T) {
+	t.Parallel()
 	gwURL, execAgent, _, _ := execE2EEnv(t)
 	leaseID := acquireExecLease(t, gwURL, execAgent)
 
@@ -397,6 +400,7 @@ func TestE2EExecStdoutOverflowArtifact(t *testing.T) {
 // 证据包的 tar 结构契约：evidence.json 是第一个成员。改坏 evidence.go 的
 // tar 布局会红。
 func TestEvidenceTarLayout(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	admin := strings.TrimSpace(string(runCLI(t, aruBin, "gateway", "init", "--data-dir", dir)))
 	gw := exec.Command(aruBin, "gateway", "run", "--listen", "127.0.0.1:0", "--data-dir", dir)
@@ -497,6 +501,7 @@ func postExecCall(t *testing.T, gwURL, token, leaseID string, params map[string]
 // #313 行为验收 2：无桌面租约单独申请 exec 并真实执行成功（网关申请入口、
 // 节点 authorize、调用全链路）。改坏任一层的桌面绑定回归都会红。
 func TestE2EExecWithoutDesktopLease(t *testing.T) {
+	t.Parallel()
 	gwURL, execAgent, _, _ := execE2EEnv(t)
 	raw := runCLI(t, aruBin, "lease", "acquire", "--holder", "aru-test", "--device", "mac1",
 		"--resource", "exec", "--gateway", gwURL, "--token", execAgent)
@@ -527,6 +532,7 @@ func TestE2EExecWithoutDesktopLease(t *testing.T) {
 // 秘密真值不以明文出现（evidence 从网关审计读出）。改坏参数接线、prepare
 // 顺序或审计打码的任何一环都会红。
 func TestE2EExecCwdEnvStdin(t *testing.T) {
+	t.Parallel()
 	gwURL, execAgent, _, _ := execE2EEnv(t)
 	raw := runCLI(t, aruBin, "lease", "acquire", "--holder", "aru-test", "--device", "mac1",
 		"--resource", "exec", "--gateway", gwURL, "--token", execAgent)

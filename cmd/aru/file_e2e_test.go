@@ -19,6 +19,7 @@ import (
 // 取回产物 SHA-256 一致；传输期间设备保持 online（反例 23）；
 // 字面路径与跨 User 读取被拒。
 func TestE2EFileChannel(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	admin := strings.TrimSpace(string(runCLI(t, aruBin, "gateway", "init", "--data-dir", dir)))
 
@@ -233,6 +234,7 @@ func runExpectFail(t *testing.T, bin string, args ...string) []byte {
 // 任何失败只删临时文件，绝不删 --out 原有文件；--out 是目录时明确报错。
 // 改坏 client/ops_file.go 的落盘顺序（直接 Create --out、失败删 --out）会红。
 func TestE2EFileGetPreservesOutOnFailure(t *testing.T) {
+	t.Parallel()
 	gwDir := t.TempDir()
 	admin := strings.TrimSpace(string(runCLI(t, aruBin, "gateway", "init", "--data-dir", gwDir)))
 	gwURL := startGatewayProc(t, gwDir)

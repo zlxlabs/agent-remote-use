@@ -39,6 +39,7 @@ func runCLIEnvErr(t *testing.T, extra []string, want string, args ...string) []b
 // TestE2EARULeaseDefault 是卡面 E2E-Assertion：真实 CLI 设置 ARU_LEASE 后
 // 不传 --lease 调用，再归还。显式 --lease 优先于环境变量。
 func TestE2EARULeaseDefault(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	admin := strings.TrimSpace(string(runCLI(t, aruBin, "gateway", "init", "--data-dir", dir)))
 	gw := exec.Command(aruBin, "gateway", "run", "--listen", "127.0.0.1:0", "--data-dir", dir)
@@ -110,6 +111,7 @@ func TestE2EARULeaseDefault(t *testing.T) {
 
 // TestE2EExtendTTLDoesNotRewriteBaseline：短 TTL 的 extend 之后调用续期仍按租约自身 TTL。
 func TestE2EExtendTTLDoesNotRewriteBaseline(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	admin := strings.TrimSpace(string(runCLI(t, aruBin, "gateway", "init", "--data-dir", dir)))
 	gw := exec.Command(aruBin, "gateway", "run", "--listen", "127.0.0.1:0", "--data-dir", dir)

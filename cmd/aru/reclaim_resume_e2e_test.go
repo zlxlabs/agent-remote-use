@@ -81,6 +81,7 @@ func readE2E(t *testing.T, conn *websocket.Conn, desc string) proto.WSMessage {
 // 归还立即成功并标待回收；上报 online（不重连）后网关在有界时间内下发回收，
 // 收到成功回执后资源恢复，lease acquire 成功。
 func TestE2ELockedReleaseResumesAfterUnlockWithoutReconnect(t *testing.T) {
+	t.Parallel()
 	gwURL, admin, agent, nodeTok := setupE2E(t, 0)
 	conn := dialFakeNodeE2E(t, gwURL, nodeTok, "mac1")
 

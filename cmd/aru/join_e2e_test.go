@@ -143,6 +143,7 @@ func startJoin(t *testing.T, invite string, args ...string) *joinProc {
 }
 
 func TestStartJoinCleanupKillsWaitingProcess(t *testing.T) {
+	t.Parallel()
 	gwURL, pin, _, _, _, pairingID, secret, _ := setupJoinGateway(t, "join-cleanup-abort")
 	invite := mustInvite(t, client.Invite{Addrs: []string{gwURL}, Pin: pin, PairingID: pairingID, Secret: secret})
 	var jp *joinProc
@@ -320,6 +321,7 @@ func listedPairingState(t *testing.T, gwURL, pin, admin, pairingID string) strin
 // approve → node.json（0600）+ 打印 node run 命令 → 执行打印的命令原样上线 →
 // grant 令牌对该新设备 echo 闭环；网关侧恰一次 redeem、恰一次签发 collect。
 func TestE2EJoinHappyPathEcho(t *testing.T) {
+	t.Parallel()
 	gwURL, pin, admin, _, agentToken, pairingID, secret, logs := setupJoinGateway(t, "join-mac1")
 	invite := mustInvite(t, client.Invite{Addrs: []string{gwURL}, Pin: pin, PairingID: pairingID, Secret: secret})
 	nodeDir := t.TempDir()
@@ -426,6 +428,7 @@ func TestE2EJoinHappyPathEcho(t *testing.T) {
 // 行为验收 2：邀请串作为 argv 被拒、版本不一致被拒（INVITE_VERSION_MISMATCH），
 // 且两种失败下网关都没有收到 redeem（配对仍 open）。
 func TestE2EJoinRejectsArgvAndVersionMismatch(t *testing.T) {
+	t.Parallel()
 	gwURL, pin, admin, _, _, pairingID, secret, logs := setupJoinGateway(t, "argv-dev")
 	invite := mustInvite(t, client.Invite{Addrs: []string{gwURL}, Pin: pin, PairingID: pairingID, Secret: secret})
 
@@ -460,6 +463,7 @@ func TestE2EJoinRejectsArgvAndVersionMismatch(t *testing.T) {
 // 正确时用第二个成功且 node.json 记录的是第二个地址；全部 pin 不匹配时以
 // GATEWAY_PIN_MISMATCH 失败，正确网关零请求。
 func TestE2EJoinFallsBackToSecondAddr(t *testing.T) {
+	t.Parallel()
 	// 正确网关。
 	gwURL, pin, admin, agentID, _, pairingID, secret, logs := setupJoinGateway(t, "fb-dev")
 	// 诱饵网关：独立数据目录 → 独立 TLS 身份 → pin 必不相同。
@@ -520,6 +524,7 @@ func TestE2EJoinFallsBackToSecondAddr(t *testing.T) {
 
 // 行为验收 4：控制端 reject 后 join 以 PAIRING_REJECTED 退出，不写 node.json。
 func TestE2EJoinAdminRejectLeavesNoConfig(t *testing.T) {
+	t.Parallel()
 	gwURL, pin, admin, _, _, pairingID, secret, _ := setupJoinGateway(t, "rej-dev")
 	invite := mustInvite(t, client.Invite{Addrs: []string{gwURL}, Pin: pin, PairingID: pairingID, Secret: secret})
 	nodeDir := t.TempDir()
@@ -545,6 +550,7 @@ func TestE2EJoinAdminRejectLeavesNoConfig(t *testing.T) {
 // node.json / node.token 保留。只在真没有 systemctl 的机器上运行（不真装
 // 服务）；argv 断言由 node/service_install_test.go 的 fake runner 锁。
 func TestE2EJoinDefaultInstallFailsWithoutSystemd(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("systemctl"); err == nil {
 		t.Skip("systemctl exists on this machine; skip to avoid installing a real service")
 	}
@@ -582,6 +588,7 @@ func TestE2EJoinDefaultInstallFailsWithoutSystemd(t *testing.T) {
 
 // 行为验收 5：--config 与显式标志同给且值不同时报错，不静默覆盖。
 func TestE2ENodeRunConfigFlagConflict(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	cfg := "https://gw-a:8443"
 	token := "file-token-value"
@@ -609,6 +616,7 @@ func TestE2ENodeRunConfigFlagConflict(t *testing.T) {
 // 「等待控制端批准」只在网关 redeem 落库成功后打印（node/join.go）。终端
 // 判定用真 pty（linux；打不开的环境 Skip），不注入假判定。
 func TestE2EJoinPTYEnterCompletesWithoutEOF(t *testing.T) {
+	t.Parallel()
 	master, slave := openTestPTY(t)
 	var mu sync.Mutex
 	var out bytes.Buffer

@@ -22,6 +22,7 @@ func mustHelpOutput(t *testing.T, args ...string) []byte {
 }
 
 func TestE2ERootHelpListsEveryCommand(t *testing.T) {
+	t.Parallel()
 	extras := []string{"gateway init", "gateway run", "node run", "node doctor", "node request-permissions", "version", "join", "up", "pair", "mcp install"}
 	for _, args := range [][]string{{"--help"}, {"-h"}, {"help"}, {}} {
 		out := mustHelpOutput(t, args...)
@@ -39,6 +40,7 @@ func TestE2ERootHelpListsEveryCommand(t *testing.T) {
 }
 
 func TestE2ELeafHelpHasSummariesAndParamHelp(t *testing.T) {
+	t.Parallel()
 	for _, op := range client.Table() {
 		out := mustHelpOutput(t, append(strings.Split(op.Use, " "), "--help")...)
 		if op.Summary == "" || !bytes.Contains(out, []byte(op.Summary)) {
@@ -56,6 +58,7 @@ func TestE2ELeafHelpHasSummariesAndParamHelp(t *testing.T) {
 }
 
 func TestE2EFilePutFlagOrderAndExtraArg(t *testing.T) {
+	t.Parallel()
 	extra := runExpectFail(t, aruBin, "file", "put", "a.txt", "b.txt", "--lease", "L1", "--resource", "echo")
 	if !bytes.Contains(extra, []byte("BAD_REQUEST")) {
 		t.Fatalf("extra positional: %s", extra)

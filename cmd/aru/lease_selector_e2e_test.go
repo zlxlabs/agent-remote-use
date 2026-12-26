@@ -42,6 +42,7 @@ func selectorE2ELease(t *testing.T, gwURL, token string, args ...string) (string
 // 跨发布边界：回显适配器是节点的假上游，断言它实际收到的 params 原样
 // 出现在调用结果里，不只断言内部结构体。
 func TestE2ESelectorPlatformTag(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	admin := strings.TrimSpace(string(runCLI(t, aruBin, "gateway", "init", "--data-dir", dir)))
 	gw := exec.Command(aruBin, "gateway", "run", "--listen", "127.0.0.1:0", "--data-dir", dir)
@@ -125,6 +126,7 @@ func TestE2ESelectorPlatformTag(t *testing.T) {
 // 两节点按标签申请，两台都忙，后释放的第二台先空时等待中的 CLI 拿到第二台。
 // 改回只排第一台会红。
 func TestE2EQueueMultiCandidateSecondFreesFirst(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	admin := strings.TrimSpace(string(runCLI(t, aruBin, "gateway", "init", "--data-dir", dir)))
 	gw := exec.Command(aruBin, "gateway", "run", "--listen", "127.0.0.1:0", "--data-dir", dir)
