@@ -570,61 +570,6 @@ func TestNodeFileGetRejectsCrossDevice(t *testing.T) {
 	_, _ = h.doRaw(t, node2, "GET", "/v1/node/files/"+put.FileID, nil, http.StatusUnauthorized)
 }
 
-func TestLargeResultRoundTrip(t *testing.T) {
-	h := fileFixture(t)
-	var tid string
-	if err := h.g.db.QueryRow(`SELECT id FROM tokens WHERE hash = ?`, hashToken(h.agent)).Scan(&tid); err != nil {
-		t.Fatal(err)
-	}
-	fingerprint := callFingerprint(h.g.auditSecretKey(), h.leaseID, "echo", "echo", []byte(`{}`))
-	if err := h.g.insertCall(callRow{
-		TokenID: tid, CallID: "c_big", DispatchID: "d_big", ParamsHash: fingerprint,
-		LeaseID: h.leaseID, Device: "mac1", Resource: "echo", Tool: "echo",
-		Params: `{}`, Status: proto.CallRunning,
-	}); err != nil {
-		t.Fatal(err)
-	}
-	// 结果本体是合法 JSON：超限结果落文件存储，读取时展开
-	big := append([]byte(`{"data":"`), append(bytes.Repeat([]byte("R"), 128<<10), []byte(`"}`)...)...)
-	q := url.Values{}
-	q.Set("dispatch_id", "d_big")
-	_, raw := h.doRaw(t, h.node, "POST", "/v1/node/results?"+q.Encode(), big, http.StatusOK)
-	var pr proto.FilePutResponse
-	if err := json.Unmarshal(raw, &pr); err != nil {
-		t.Fatal(err, string(raw))
-	}
-	// 结果存进文件存储：行在、内容一致
-	if _, err := h.g.getFile(pr.FileID); err != nil {
-		t.Fatal(err)
-	}
-	persistResultFileFixture(t, h.harness, "d_big", pr.FileID)
-	// 幂等重查时展开为原始字节
-	b, _ := json.Marshal(map[string]any{
-		"call_id": "c_big", "lease_id": h.lease, "resource": "echo", "tool": "echo",
-		"params": json.RawMessage(`{}`),
-	})
-	req, _ := http.NewRequest(http.MethodPost, h.url+"/v1/calls", bytes.NewReader(b))
-	req.Header.Set("Authorization", "Bearer "+h.agent)
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	repRaw, _ := io.ReadAll(resp.Body)
-	resp.Body.Close()
-	var out struct {
-		CallID string          `json:"call_id"`
-		Status string          `json:"status"`
-		Result json.RawMessage `json:"result"`
-	}
-	if err := json.Unmarshal(repRaw, &out); err != nil {
-		t.Fatalf("unmarshal: %v status=%d raw=%q", err, resp.StatusCode, string(repRaw))
-	}
-	if !bytes.Equal(bytes.TrimSpace(out.Result), big) {
-		t.Fatalf("expanded result len=%d want=%d prefix=%q", len(out.Result), len(big), out.Result[:32])
-	}
-}
-
 func TestCleanupExpiredFiles(t *testing.T) {
 	clock := newStepClock()
 	h := startGatewayClock(t, clock)

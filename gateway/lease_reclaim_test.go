@@ -56,7 +56,8 @@ func TestQuarantinedMutexContinuation(t *testing.T) {
 // PR#6 收口：调用即续期只在确认节点在线、调用真正下发时落库；
 // 节点离线返回 DEVICE_UNAVAILABLE 的调用不续期（到期时间不变）。
 func TestOfflineCallDoesNotRenewLease(t *testing.T) {
-	h := startGateway(t)
+	clock := newStepClock()
+	h := startGatewayClock(t, clock)
 	stopNode := startNode(t, h, "mac1")
 	waitStatus(t, h, h.admin, "mac1", proto.DeviceOnline)
 	a := h.createAgent(t, "mac1:echo")
@@ -70,8 +71,8 @@ func TestOfflineCallDoesNotRenewLease(t *testing.T) {
 		return v
 	}
 	before := expires()
-	// 跨秒等待：expires_at 是秒级 Unix 时间，同秒内前后相等会让断言失效。
-	time.Sleep(1100 * time.Millisecond)
+	// 跨秒推进：expires_at 是秒级 Unix 时间，同秒内前后相等会让断言失效。
+	clock.Add(2 * time.Second)
 	stopNode()
 	waitStatus(t, h, h.admin, "mac1", proto.DeviceOffline)
 	raw := h.do(t, a, "POST", "/v1/calls", map[string]any{
@@ -118,12 +119,14 @@ func TestSweeperMarksExpired(t *testing.T) {
 	old := heartbeatInterval
 	heartbeatInterval = 20 * time.Millisecond
 	t.Cleanup(func() { heartbeatInterval = old })
-	h := startGateway(t)
+	clock := newStepClock()
+	h := startGatewayClock(t, clock)
 	h.addDevice(t, "mac1")
 	setOnline(t, h, "mac1")
 	h.declareResources(t, "mac1", "echo")
 	a := h.createAgent(t, "mac1:echo")
 	l := leaseIDFrom(t, acquireBody(t, h, a, map[string]any{"device": "mac1", "resource": "echo", "ttl_seconds": 1}, http.StatusOK))
+	clock.Add(2 * time.Second)
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
 		var pending sql.NullInt64
@@ -133,7 +136,7 @@ func TestSweeperMarksExpired(t *testing.T) {
 		if pending.Valid {
 			return
 		}
-		time.Sleep(50 * time.Millisecond)
+		time.Sleep(10 * time.Millisecond)
 	}
 	t.Fatal("sweeper never marked the expired lease")
 }

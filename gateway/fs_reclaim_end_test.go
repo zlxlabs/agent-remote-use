@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"context"
 	"database/sql"
 	"net/http"
 	"slices"
@@ -111,7 +112,21 @@ func TestFSReclaimFailureEndsPendingAndAdminClearRestores(t *testing.T) {
 		failed, _, released, _ := fsReclaimTerminalState(t, h, id)
 		return !failed.Valid && released
 	})
+	pumpDone := make(chan struct{})
+	go func() {
+		defer close(pumpDone)
+		for {
+			if _, _, err := node.conn.Read(context.Background()); err != nil {
+				return
+			}
+		}
+	}()
+	t.Cleanup(func() {
+		_ = node.conn.CloseNow()
+		<-pumpDone
+	})
 	h.do(t, h.admin, http.MethodPost, "/v1/admin/devices/remove", map[string]string{"name": "mac1"}, http.StatusOK)
+	<-pumpDone
 }
 
 // 缺 reason 的伴随待回收：写租约级失败终态并清 pending，不下发帧（#449 A1）。

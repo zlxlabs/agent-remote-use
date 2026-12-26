@@ -39,13 +39,20 @@ func captureWSClient(t *testing.T, h *harness, device string) *websocket.Conn {
 	if serverConn == nil {
 		t.Fatal("websocket accept failed")
 	}
+	sess := &wsSession{conn: serverConn, device: device}
+	h.g.mu.Lock()
+	h.g.conns[device] = sess
+	h.g.mu.Unlock()
 	t.Cleanup(func() {
-		_ = client.Close(websocket.StatusNormalClosure, "")
+		h.g.mu.Lock()
+		if h.g.conns[device] == sess {
+			delete(h.g.conns, device)
+		}
+		h.g.mu.Unlock()
+		_ = serverConn.CloseNow()
+		_ = client.CloseNow()
 		server.Close()
 	})
-	h.g.mu.Lock()
-	h.g.conns[device] = &wsSession{conn: serverConn, device: device}
-	h.g.mu.Unlock()
 	return client
 }
 
