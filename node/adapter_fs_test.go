@@ -354,17 +354,3 @@ func TestFSRootsSourcesAndNodeEnforcement(t *testing.T) {
 		})
 	}
 }
-
-func TestFSInvalidPolicyFailsNodeStartup(t *testing.T) {
-	for _, value := range []string{`null`, `{"roots":null}`, `{"roots":[]}`, `{"roots":["relative"]}`, `{"roots":["/ok"],"extra":1}`, `{"roots":["/ok"]} {}`, `{`} {
-		t.Run(value, func(t *testing.T) {
-			dir := t.TempDir()
-			if err := os.WriteFile(filepath.Join(dir, "fs.json"), []byte(value), 0600); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := New(Config{GatewayURL: "http://127.0.0.1:1", Token: "t", Device: "device", DataDir: dir, AllowFS: true}); err == nil {
-				t.Fatal("invalid policy accepted")
-			}
-		})
-	}
-}

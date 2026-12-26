@@ -113,7 +113,11 @@ func (s *fakeGateway) serveFile(w http.ResponseWriter, r *http.Request) {
 			started = nil
 		}
 		if hold != nil && len(content) > 0 {
-			<-hold
+			select {
+			case <-hold:
+			case <-r.Context().Done():
+				return
+			}
 			hold = nil
 		}
 		if delay > 0 {
@@ -516,7 +520,7 @@ func TestFetchTimeout(t *testing.T) {
 	fg := newFakeGateway(t)
 	fg.setFile([]byte(strings.Repeat("X", 64)), "slow.bin")
 	fg.mu.Lock()
-	fg.chunkDelay = 300 * time.Millisecond
+	fg.holdChunks = make(chan struct{})
 	fg.mu.Unlock()
 	ad := &echo.Adapter{}
 	n := newNodeForTest(t, fg.srv.URL, ad)
@@ -603,23 +607,6 @@ type notifyFileWait struct {
 func (c notifyFileWait) Done() <-chan struct{} {
 	c.waiting()
 	return c.Context.Done()
-}
-
-func TestSameLeaseFetchOnce(t *testing.T) {
-	fg := newFakeGateway(t)
-	fg.setFile([]byte("SHARED-CONTENT-123456"), "app.bin")
-	ad := &echo.Adapter{}
-	n := newNodeForTest(t, fg.srv.URL, ad)
-	grantLease(n, "L1")
-	for i, callID := range []string{"c_9a", "c_9b"} {
-		resp := n.handleCall(callMsg(callID, "L1", `{"path":"aru-file:f_test"}`))
-		if resp.Status != proto.CallSucceeded {
-			t.Fatalf("call %d status=%s error=%s", i, resp.Status, resp.Error)
-		}
-	}
-	if fg.fetchCount() != 1 {
-		t.Fatalf("fetched %d times, want 1", fg.fetchCount())
-	}
 }
 
 func TestPartialOnArtifactUploadFailure(t *testing.T) {

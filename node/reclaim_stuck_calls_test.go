@@ -44,6 +44,7 @@ func TestReclaimResultWirePayloadIncludesStuckCallIdentity(t *testing.T) {
 		if err != nil {
 			return
 		}
+		defer conn.CloseNow()
 		_, payload, err := conn.Read(r.Context())
 		if err == nil {
 			wire <- payload
@@ -54,7 +55,7 @@ func TestReclaimResultWirePayloadIncludesStuckCallIdentity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer conn.Close(websocket.StatusNormalClosure, "")
+	defer conn.CloseNow()
 	reclaimDone := make(chan struct{})
 	go func() {
 		h.n.runReclaim(proto.WSMessage{

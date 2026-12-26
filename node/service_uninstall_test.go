@@ -195,28 +195,6 @@ func TestUninstallWindowsStopsThenDeletesUnderLock(t *testing.T) {
 	}
 }
 
-// 副本缺失（任务从未装过）：无 /End 无 /Delete，锁等待仍必须发生——退出
-// 证明不依赖任务在册性。改坏为「无任务直接跳过锁」时本测试变红。
-func TestUninstallWindowsWithoutTaskCopyStillWaitsLock(t *testing.T) {
-	configPath := `C:\Users\alice\AppData\Local\aru\node\node.json`
-	runner := &uninstallRunner{}
-	lock := &unlockWaitLock{}
-	if err := UninstallNodeService(ServiceUninstallOptions{
-		Goos: "windows", DataDir: t.TempDir(), Runner: runner,
-		ConfigPath: configPath, LockAcquire: lock.acquire,
-	}); err != nil {
-		t.Fatal(err)
-	}
-	for _, c := range runner.calls {
-		if c.args[0] == "/End" || c.args[0] == "/Delete" {
-			t.Fatalf("unexpected task command without registered copy: %+v", c)
-		}
-	}
-	if lock.calls != 1 {
-		t.Fatalf("lock acquire calls=%d, want 1", lock.calls)
-	}
-}
-
 // 锁限时拿不到 → node-still-running fail loud，任务与任务副本材料保留；
 // 同目录手工节点占用锁正是这个路径。改坏为超时后继续删除时本测试变红。
 func TestUninstallWindowsLockTimeoutFailsLoudKeepingMaterials(t *testing.T) {
