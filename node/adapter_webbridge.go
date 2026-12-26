@@ -23,9 +23,10 @@ func attachWebBridge(n *Node) error {
 	}
 	for _, profile := range profiles {
 		adapter, err := webbridge.New(webbridge.Config{
-			DataDir: n.cfg.DataDir,
-			Profile: profile,
-			OnLost:  n.reportWebBridgeLost,
+			DataDir:       n.cfg.DataDir,
+			Profile:       profile,
+			OnLost:        n.reportWebBridgeLost,
+			OnReadyChange: n.notifyReadinessChange,
 		})
 		if err != nil {
 			return err

@@ -56,6 +56,7 @@ type Config struct {
 	ReadyTimeout   time.Duration
 	ReadyPollEvery time.Duration
 	OnLost         func(resource, leaseID string)
+	OnReadyChange  func()
 }
 
 type Adapter struct {
@@ -532,6 +533,13 @@ func (a *Adapter) supervise() {
 				backoff = initialBackoff
 			}
 			failure = <-result // Wait and the bounded stderr drain complete before any new spawn.
+			a.mu.Lock()
+			wasReady := a.ready
+			a.ready = false
+			a.mu.Unlock()
+			if wasReady && a.cfg.OnReadyChange != nil {
+				a.cfg.OnReadyChange()
+			}
 			if a.stop.Err() != nil {
 				return
 			}
@@ -566,6 +574,9 @@ func (a *Adapter) watchDaemon(p *daemonProcess) (stable bool) {
 			a.readyCh = make(chan struct{})
 		}
 		a.mu.Unlock()
+		if ready != wasReady && a.cfg.OnReadyChange != nil {
+			a.cfg.OnReadyChange()
+		}
 		wasReady = ready
 		delay := a.cfg.CheckInterval
 		if !ready && time.Now().Before(fastUntil) {

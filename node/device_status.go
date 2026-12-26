@@ -230,13 +230,13 @@ func (n *Node) hasReadinessSource() bool {
 // 一次 ready 解除 tool_unavailable；锁屏、缺权限、设备级 tool_unavailable
 // 一律不发条目——桌面永远不经由就绪通道上报 not ready。
 // 非持续监测资源探活成功后，recordReadinessFrame 停止继续探。
-func (n *Node) collectReadiness(seq int64, deviceStatus StatusSnap, hello bool) []proto.ResourceReadiness {
+func (n *Node) collectReadiness(seq int64, deviceStatus StatusSnap, includeDesktop bool) []proto.ResourceReadiness {
 	names := n.invokerNames()
 	out := make([]proto.ResourceReadiness, 0, len(names))
 	probes := make(map[any]error)
 	for _, resource := range names {
-		if hello && resource == lease.ResourceDesktop {
-			continue // hello 的设备状态只是占位，不能作为桌面已就绪的证据。
+		if !includeDesktop && resource == lease.ResourceDesktop {
+			continue // 没有新鲜的桌面评估，不能证明桌面就绪。
 		}
 		inv, _ := n.invoker(resource)
 		continuous, monitored := inv.(interface{ ReadinessGroup() any })
@@ -280,8 +280,11 @@ func (n *Node) collectReadiness(seq int64, deviceStatus StatusSnap, hello bool) 
 }
 
 func (n *Node) statusMessage() proto.WSMessage {
-	r := n.evaluate()
 	seq := n.nextReadinessSeq()
+	return n.statusMessageFor(seq, n.evaluate(), true)
+}
+
+func (n *Node) statusMessageFor(seq int64, r StatusSnap, includeDesktop bool) proto.WSMessage {
 	return proto.WSMessage{
 		Type:              proto.WSDeviceStatus,
 		Device:            n.cfg.Device,
@@ -289,7 +292,14 @@ func (n *Node) statusMessage() proto.WSMessage {
 		Reason:            r.Reason,
 		DesktopOnly:       r.DesktopOnly,
 		BootID:            n.bootID,
-		ResourceReadiness: n.collectReadiness(seq, r, false),
+		ResourceReadiness: n.collectReadiness(seq, r, includeDesktop),
+	}
+}
+
+func (n *Node) notifyReadinessChange() {
+	select {
+	case n.readinessNotify <- struct{}{}:
+	default:
 	}
 }
 
@@ -298,8 +308,18 @@ func (n *Node) statusLoop(ctx context.Context, write func(proto.WSMessage) error
 	if !n.hasReadinessSource() && ticks == nil {
 		return
 	}
-	report := func() bool {
-		msg := n.statusMessage()
+	var lastSnap StatusSnap
+	report := func(full bool) bool {
+		// 先分配序号再评估，保证评估期间发生的 reclaim 判定拿到更大 seq。
+		seq := n.nextReadinessSeq()
+		select {
+		case <-n.readinessNotify:
+		default:
+		}
+		if full {
+			lastSnap = n.evaluate()
+		}
+		msg := n.statusMessageFor(seq, lastSnap, full)
 		if err := write(msg); err != nil {
 			proto.Log("-", "-", n.cfg.Device, "device_status write: "+err.Error())
 			return false
@@ -307,7 +327,7 @@ func (n *Node) statusLoop(ctx context.Context, write func(proto.WSMessage) error
 		n.recordReadinessFrame(msg.ResourceReadiness)
 		return true
 	}
-	if !report() {
+	if !report(true) {
 		return
 	}
 	if ticks != nil {
@@ -316,7 +336,7 @@ func (n *Node) statusLoop(ctx context.Context, write func(proto.WSMessage) error
 			case <-ctx.Done():
 				return
 			case _, ok := <-ticks:
-				if !ok || !report() {
+				if !ok || !report(true) {
 					return
 				}
 			}
@@ -329,7 +349,11 @@ func (n *Node) statusLoop(ctx context.Context, write func(proto.WSMessage) error
 		case <-ctx.Done():
 			return
 		case <-tick.C:
-			if !report() {
+			if !report(true) {
+				return
+			}
+		case <-n.readinessNotify:
+			if !report(false) {
 				return
 			}
 		}
