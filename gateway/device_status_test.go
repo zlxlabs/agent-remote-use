@@ -252,6 +252,12 @@ func TestDeviceStatusReadyFramePumpsWaitingLeaseAndPushesGrant(t *testing.T) {
 	h := startGateway(t)
 	nodeToken := h.addDevice(t, "mac1")
 	node := dialFakeNode(t, h, "mac1", nodeToken, map[string]string{"echo": "echo"})
+	pump := startFramePump(t, node)
+	pingCtx, cancelPing := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancelPing()
+	if err := node.conn.Ping(pingCtx); err != nil {
+		t.Fatalf("post-hello readLoop ping barrier: %v", err)
+	}
 	if err := h.g.writeToolUnavailable("mac1", "echo", "daemon down"); err != nil {
 		t.Fatal(err)
 	}
@@ -274,13 +280,16 @@ func TestDeviceStatusReadyFramePumpsWaitingLeaseAndPushesGrant(t *testing.T) {
 	})
 	select {
 	case result := <-entry.ch:
-		if result.err != nil || result.l == nil {
-			t.Fatalf("ready status queue result=%+v; want lease grant", result)
+		if result.err != nil {
+			t.Fatalf("ready status queue error: %v", result.err)
+		}
+		if result.l == nil {
+			t.Fatal("ready status queue returned nil lease; want lease grant")
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("ready status did not grant queued lease")
 	}
-	grant := node.readFrame(t, "ready status lease grant")
+	grant := pump.readFrame(t, "ready status lease grant")
 	if grant.Type != proto.WSLeaseUpdate || grant.Op != "grant" || grant.Lease == nil || grant.Lease.ID != entry.leaseID {
 		t.Fatalf("ready status grant=%+v; want lease_update grant for %s", grant, entry.leaseID)
 	}
