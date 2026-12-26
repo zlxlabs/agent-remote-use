@@ -11,6 +11,7 @@ import (
 )
 
 func TestDesktopE2EArgvSession(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	admin := strings.TrimSpace(string(runCLI(t, aruBin, "gateway", "init", "--data-dir", dir)))
 	if admin == "" {
@@ -190,6 +191,7 @@ func TestDesktopE2EArgvSession(t *testing.T) {
 }
 
 func TestNodeDoctorCLI(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "agent-desktop")
 	if err := os.WriteFile(bin, []byte("#!/bin/sh\necho PERM_DENIED\nexit 1\n"), 0o755); err != nil {

@@ -16,6 +16,7 @@ import (
 // 隔离解除后重新申请并经真实 exec 运行 echo 命令。改坏 restart 对账、status 归因、
 // clear-quarantine 句柄/目标校验或节点清理回执，本测试都会失败。
 func TestE2EHolderClearsRestartQuarantine(t *testing.T) {
+	t.Parallel()
 	gwDataDir := t.TempDir()
 	admin := strings.TrimSpace(string(runCLI(t, aruBin, "gateway", "init", "--data-dir", gwDataDir)))
 	gwURL := startGatewayProc(t, gwDataDir)

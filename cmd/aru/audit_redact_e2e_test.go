@@ -94,6 +94,7 @@ func assertAuditRedacted(t *testing.T, label, stored string) {
 // 断言 SQLite calls.params 与证据导出 HTTP tar 里的 evidence.json 都不含
 // 合成秘密值，且都能看到 HMAC。改坏 auditParams 默认放行会红。
 func TestE2EAuditRedactsEchoParams(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	admin := strings.TrimSpace(string(runCLI(t, aruBin, "gateway", "init", "--data-dir", dir)))
 	gw := exec.Command(aruBin, "gateway", "run", "--listen", "127.0.0.1:0", "--data-dir", dir)
@@ -134,6 +135,7 @@ func TestE2EAuditRedactsEchoParams(t *testing.T) {
 // TestE2EAuditKeepsEchoFileRefForEvidence 用真实上传的 aru-file 引用调 echo，
 // 断言证据包仍能从存库 params 找回该次调用用了哪个文件，同时秘密字段仍 HMAC。
 func TestE2EAuditKeepsEchoFileRefForEvidence(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	admin := strings.TrimSpace(string(runCLI(t, aruBin, "gateway", "init", "--data-dir", dir)))
 	gw := exec.Command(aruBin, "gateway", "run", "--listen", "127.0.0.1:0", "--data-dir", dir)

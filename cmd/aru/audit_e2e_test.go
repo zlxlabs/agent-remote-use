@@ -7,6 +7,7 @@ import (
 )
 
 func TestE2EAdminAuditListReturnsRedactedCallFromCLI(t *testing.T) {
+	t.Parallel()
 	gwURL, admin, agent, nodeTok := setupE2E(t, 0)
 	stop, _ := startNodeProc(t, gwURL, nodeTok, "mac1", t.TempDir())
 	defer stop()

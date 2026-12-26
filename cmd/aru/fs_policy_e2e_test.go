@@ -12,6 +12,7 @@ import (
 )
 
 func TestLegacyFSPolicyDoctorAndRunNotice(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	cfg := node.NodeConfigFile{Gateway: "http://127.0.0.1:1", GatewayPin: "pin", Device: "device", AllowFS: true, FSRoots: []string{t.TempDir()}}
 	if err := node.WriteNodeConfig(dir, cfg, "token"); err != nil {

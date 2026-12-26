@@ -78,6 +78,7 @@ func startGatewayDualListen(t *testing.T, dir string) (httpAddr, tlsAddr, pin st
 // 改坏 Run 的 TLS 分流（--listen-tls 未包 TLS）、两口共享状态断裂或缺参
 // 校验时红。
 func TestE2EGatewayDualListen(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	admin := strings.TrimSpace(string(runCLI(t, aruBin, "gateway", "init", "--data-dir", dir)))
 	httpAddr, tlsAddr, pin := startGatewayDualListen(t, dir)
@@ -175,6 +176,7 @@ func TestE2EGatewayDualListen(t *testing.T) {
 // TestE2EGatewayRunRequiresListenOrTLS --listen 与 --listen-tls 都不给时
 // 非零退出，错误说明两类监听地址（改坏缺参校验或静默空启动时红）。
 func TestE2EGatewayRunRequiresListenOrTLS(t *testing.T) {
+	t.Parallel()
 	out := runExpectFail(t, aruBin, "gateway", "run", "--data-dir", t.TempDir())
 	if !bytes.Contains(out, []byte("BAD_REQUEST")) || !bytes.Contains(out, []byte("--listen-tls")) {
 		t.Fatalf("want BAD_REQUEST mentioning --listen-tls, got:\n%s", out)

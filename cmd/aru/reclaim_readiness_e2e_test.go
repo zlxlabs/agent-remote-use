@@ -53,6 +53,7 @@ func e2eJSON(t *testing.T, method, url, token string, body any) []byte {
 }
 
 func TestE2EReclaimResultJSONContainsResourceVerdicts(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	admin, err := gateway.Init(dir)
 	if err != nil {

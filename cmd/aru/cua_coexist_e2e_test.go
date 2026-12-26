@@ -11,6 +11,7 @@ import (
 )
 
 func TestCuaDesktopCoexistE2E(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	admin := string(bytes.TrimSpace(runCLI(t, aruBin, "gateway", "init", "--data-dir", dir)))
 	if admin == "" {

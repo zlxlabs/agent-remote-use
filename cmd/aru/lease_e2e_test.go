@@ -97,6 +97,7 @@ func acquireLeaseID(t *testing.T, gwURL, token string, args ...string) string {
 // （防饿死的独立验证见 TestE2EFairnessNoJump：阻塞者是浏览器而非桌面本身。）
 // 第一个归还后按到达顺序获得租约。
 func TestE2ELeaseMutexAndQueue(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	admin := strings.TrimSpace(string(runCLI(t, aruBin, "gateway", "init", "--data-dir", dir)))
 	gw := exec.Command(aruBin, "gateway", "run", "--listen", "127.0.0.1:0", "--data-dir", dir)
@@ -179,6 +180,7 @@ func waitQueuedCount(t *testing.T, count *int64, want int64) {
 }
 
 func TestE2EFairnessNoJump(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	admin := strings.TrimSpace(string(runCLI(t, aruBin, "gateway", "init", "--data-dir", dir)))
 	gw := exec.Command(aruBin, "gateway", "run", "--listen", "127.0.0.1:0", "--data-dir", dir)
@@ -286,6 +288,7 @@ func TestE2EFairnessNoJump(t *testing.T) {
 }
 
 func TestE2EMultiResourceAndPartialRelease(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	admin := strings.TrimSpace(string(runCLI(t, aruBin, "gateway", "init", "--data-dir", dir)))
 	gw := exec.Command(aruBin, "gateway", "run", "--listen", "127.0.0.1:0", "--data-dir", dir)
@@ -358,6 +361,7 @@ func TestE2EMultiResourceAndPartialRelease(t *testing.T) {
 // 由 TestE2EAcquireCallRelease 等 e2e 覆盖。
 
 func TestE2EOfflineRenewDenied(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	admin := strings.TrimSpace(string(runCLI(t, aruBin, "gateway", "init", "--data-dir", dir)))
 	gw := exec.Command(aruBin, "gateway", "run", "--listen", "127.0.0.1:0", "--data-dir", dir)
@@ -389,6 +393,7 @@ func TestE2EOfflineRenewDenied(t *testing.T) {
 }
 
 func TestE2EGatewayRestartExtension(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	admin := strings.TrimSpace(string(runCLI(t, aruBin, "gateway", "init", "--data-dir", dir)))
 	gw := exec.Command(aruBin, "gateway", "run", "--listen", "127.0.0.1:0", "--data-dir", dir)

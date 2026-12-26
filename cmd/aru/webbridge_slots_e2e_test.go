@@ -14,6 +14,7 @@ import (
 )
 
 func TestWebBridgeSlotsTwoLeasesShareOneDaemon(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	admin := strings.TrimSpace(string(runCLI(t, aruBin, "gateway", "init", "--data-dir", dir)))
 	gwURL := startGatewayProc(t, dir)
@@ -136,11 +137,13 @@ func TestWebBridgeSlotsTwoLeasesShareOneDaemon(t *testing.T) {
 }
 
 func TestWebBridgeFourSlotsRecoverFromColdStart(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ name, beforeReady string }{
 		{"slow", `while [ ! -f "$2" ]; do sleep 0.1; done`},
 		{"early_exit", `[ -f "$2" ] || exit 23`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			dir := t.TempDir()
 			admin := strings.TrimSpace(string(runCLI(t, aruBin, "gateway", "init", "--data-dir", dir)))
 			gwURL := startGatewayProc(t, dir)
@@ -259,6 +262,7 @@ func capturedSessions(t *testing.T, path, action string) map[string]int {
 // args.mode="explicit"。旧实现只看外层 ok:true 会放回 available，改坏证明
 // 即红。
 func TestWebBridgeExtensionReloadQuarantinesOnRelease(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	admin := strings.TrimSpace(string(runCLI(t, aruBin, "gateway", "init", "--data-dir", dir)))
 	gwURL := startGatewayProc(t, dir)

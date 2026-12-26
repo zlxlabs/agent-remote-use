@@ -62,6 +62,7 @@ func acquireFsLease(t *testing.T, env fsE2EEnv, holder string) string {
 // 带 expected_version 的 replace 成功替换。改坏节点接线、CLI 编排、伴随资源
 // 互斥或版本冲突透传的任何一环都会红。
 func TestE2EFsCompanionPullPush(t *testing.T) {
+	t.Parallel()
 	env := startFsE2EEnv(t)
 
 	// 双 Agent 租约并发持有：echo 租约在前，fs 租约随后，两者都成功
@@ -190,6 +191,7 @@ func TestE2EFsCompanionPullPush(t *testing.T) {
 // --allow-fs 时 fs 资源根本不上报，租约申请拿不到 fs 资源（NO_MATCH）。
 // 改坏能力闸或未启用时的资源上报会红。
 func TestE2EFsCapabilityDeniedAndNodeOptIn(t *testing.T) {
+	t.Parallel()
 	env := startFsE2EEnv(t)
 	fsLease := acquireFsLease(t, env, "cap-check")
 	remote := filepath.Join(env.fsRoot, "allowed.txt")

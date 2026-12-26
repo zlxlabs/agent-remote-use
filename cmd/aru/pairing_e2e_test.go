@@ -21,6 +21,7 @@ import (
 )
 
 func TestE2EPairingHappyPathEcho(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	admin := strings.TrimSpace(string(runCLI(t, aruBin, "gateway", "init", "--data-dir", dir)))
 	gwURL, pin, _ := startGatewayTLS(t, dir)
@@ -118,6 +119,7 @@ func TestE2EPairingHappyPathEcho(t *testing.T) {
 }
 
 func TestE2EPairingHelloRejectDoesNotConsume(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	admin := strings.TrimSpace(string(runCLI(t, aruBin, "gateway", "init", "--data-dir", dir)))
 	gwURL, pin, _ := startGatewayTLS(t, dir)
@@ -182,6 +184,7 @@ func TestE2EPairingHelloRejectDoesNotConsume(t *testing.T) {
 }
 
 func TestE2EPairingCollectReplayRevokesOldToken(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	admin := strings.TrimSpace(string(runCLI(t, aruBin, "gateway", "init", "--data-dir", dir)))
 	gwURL, pin, _ := startGatewayTLS(t, dir)
@@ -217,6 +220,7 @@ func TestE2EPairingCollectReplayRevokesOldToken(t *testing.T) {
 }
 
 func TestE2EPairingExplicitReplacementRotatesLiveDeviceCredential(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	admin := strings.TrimSpace(string(runCLI(t, aruBin, "gateway", "init", "--data-dir", dir)))
 	gwURL, pin, _ := startGatewayTLS(t, dir)
@@ -418,6 +422,7 @@ func equalPairingE2EStrings(a, b []string) bool {
 }
 
 func TestE2EPairingRejectPaths(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	admin := strings.TrimSpace(string(runCLI(t, aruBin, "gateway", "init", "--data-dir", dir)))
 	gwURL, pin, _ := startGatewayTLS(t, dir)
@@ -513,6 +518,7 @@ func TestE2EPairingRejectPaths(t *testing.T) {
 }
 
 func TestE2EPairingFailureBodiesIdentical(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	admin := strings.TrimSpace(string(runCLI(t, aruBin, "gateway", "init", "--data-dir", dir)))
 	gwURL, pin, _ := startGatewayTLS(t, dir)
@@ -551,6 +557,7 @@ func TestE2EPairingFailureBodiesIdentical(t *testing.T) {
 }
 
 func TestE2EAdminTokenGrant(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	admin := strings.TrimSpace(string(runCLI(t, aruBin, "gateway", "init", "--data-dir", dir)))
 	gwURL, pin, _ := startGatewayTLS(t, dir)

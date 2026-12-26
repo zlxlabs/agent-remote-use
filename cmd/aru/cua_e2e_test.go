@@ -16,6 +16,7 @@ import (
 // cua.json 挂上 desktop:cua → 申请 → 调用（session 注入、截图下载）→ 归还清理。
 // 断言假 CLI 实际收到的 argv，不只测内部结构体。
 func TestCuaE2E(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	admin := strings.TrimSpace(string(runCLI(t, aruBin, "gateway", "init", "--data-dir", dir)))
 	if admin == "" {
@@ -409,6 +410,7 @@ func acquireDesktopLease(t *testing.T, gwURL, agent string) string {
 // 假 CLI 先回两次 pending 再回 active:false，归还成功，资源回可用；断言实际
 // 发给上游的 end_session argv 都带本租约会话且共调用三次（确认读取，非重发动作）。
 func TestCuaE2ECleanupPendingThenConfirmed(t *testing.T) {
+	t.Parallel()
 	gwURL, admin, agent, _, argvFile, countFile := startCuaCleanupEnv(t,
 		`if [ "$c" -le 2 ]; then echo '`+cuaPendingJSON+`'; exit 1; fi; echo '{"session":"aru-end","active":false}'; exit 0`)
 	leaseID := acquireDesktopLease(t, gwURL, agent)
@@ -474,6 +476,7 @@ func TestCuaE2ECleanupPendingThenConfirmed(t *testing.T) {
 // TestCuaE2ECleanupPendingTimeoutQuarantines 归还时守护进程持续 pending：
 // 有界确认（默认 10 秒）超时后归还失败，desktop:cua 按现有机制进隔离。
 func TestCuaE2ECleanupPendingTimeoutQuarantines(t *testing.T) {
+	t.Parallel()
 	gwURL, admin, agent, _, _, _ := startCuaCleanupEnv(t,
 		`echo '`+cuaPendingJSON+`'; exit 1`)
 	leaseID := acquireDesktopLease(t, gwURL, agent)

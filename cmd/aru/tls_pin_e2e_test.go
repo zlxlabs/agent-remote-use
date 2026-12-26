@@ -182,6 +182,7 @@ func waitStatusTLS(t *testing.T, gwURL, token, pin, name, status string) {
 // tls-pin 命令输出与网关身份一致且重启不变；客户端与节点带正确 pin 时，
 // HTTPS API、节点 WSS、文件上传与下载全部成功。
 func TestE2EGatewayTLSPinHappyPath(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	admin := strings.TrimSpace(string(runCLI(t, aruBin, "gateway", "init", "--data-dir", dir)))
 
@@ -282,6 +283,7 @@ func TestE2EGatewayTLSPinHappyPath(t *testing.T) {
 // HTTP 请求数为 0——Authorization 头从未发出（改坏任一通道的 transport 接线、
 // 或引入回退明文时红）。
 func TestE2ETLSPinMismatchFourChannelsZeroRequests(t *testing.T) {
+	t.Parallel()
 	pin := identityPin(t)
 	wrongURL, hits := startWrongIdentityServer(t)
 	upSrc := filepath.Join(t.TempDir(), "up.bin")
@@ -330,6 +332,7 @@ func TestE2ETLSPinMismatchFourChannelsZeroRequests(t *testing.T) {
 // TestE2ETLSPinRequiresHTTPSNoRequest 设 pin 但网关是 http://：构造期报
 // GATEWAY_PIN_REQUIRES_HTTPS，对端明文监听者一个连接都收不到。
 func TestE2ETLSPinRequiresHTTPSNoRequest(t *testing.T) {
+	t.Parallel()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -368,6 +371,7 @@ func TestE2ETLSPinRequiresHTTPSNoRequest(t *testing.T) {
 
 // TestE2ETLSPinInvalidFormat 非法 pin 在客户端本地即拒绝（GATEWAY_PIN_INVALID）。
 func TestE2ETLSPinInvalidFormat(t *testing.T) {
+	t.Parallel()
 	out := runExpectFail(t, aruBin, "lease", "acquire", "--holder", "aru-test", "--device", "d1", "--resource", "echo",
 		"--gateway", "https://127.0.0.1:1", "--token", "tok", "--gateway-pin", "sha256:tooshort")
 	mustContain(t, out, "GATEWAY_PIN_INVALID")
@@ -384,6 +388,7 @@ func TestE2ETLSPinInvalidFormat(t *testing.T) {
 // TestE2EGatewayTLSPinRequiresIdentity tls-pin 是只读查询：身份不存在时
 // 非零退出并说明要先跑 gateway run --tls（不隐式生成身份）。
 func TestE2EGatewayTLSPinRequiresIdentity(t *testing.T) {
+	t.Parallel()
 	out := runExpectFail(t, aruBin, "gateway", "tls-pin", "--data-dir", t.TempDir())
 	mustContain(t, out, "no gateway TLS identity")
 }

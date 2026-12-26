@@ -49,6 +49,7 @@ func sqliteLeaseResources(t *testing.T, dataDir, leaseID string) []string {
 // TestE2ECLIResourceNamesAndOldNamesFail 从 CLI 简写出发，经真实网关和节点，
 // 断言 lease_resources 落库为新名；旧名申请与旧名令牌 fail fast。
 func TestE2ECLIResourceNamesAndOldNamesFail(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	admin := strings.TrimSpace(string(runCLI(t, aruBin, "gateway", "init", "--data-dir", dir)))
 	gw := exec.Command(aruBin, "gateway", "run", "--listen", "127.0.0.1:0", "--data-dir", dir)

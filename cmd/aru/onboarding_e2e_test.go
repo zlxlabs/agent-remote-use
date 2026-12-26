@@ -25,6 +25,7 @@ import (
 // PTY; join receives its exact invitation through stdin, and the printed node
 // command is parsed and executed without reconstructing its arguments.
 func TestE2EOnboardingUpPairJoinNodeRunEcho(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("script"); err != nil {
 		t.Skip("script utility is required to exercise interactive pair approval")
 	}

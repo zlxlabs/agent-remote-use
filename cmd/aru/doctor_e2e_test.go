@@ -213,6 +213,7 @@ func doctorE2ELeaseReleased(t *testing.T, gwURL, pin, agent, leaseID string) (bo
 }
 
 func TestDoctorE2ELeaseStateReleased(t *testing.T) {
+	t.Parallel()
 	releasedAt := int64(1)
 	tests := []struct {
 		name           string
@@ -230,6 +231,7 @@ func TestDoctorE2ELeaseStateReleased(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 			if got := doctorE2ELeaseStateReleased(tt.releasedAt, tt.reclaimPending, tt.reclaimReason); got != tt.want {
 				t.Fatalf("doctorE2ELeaseStateReleased(%v, %t, %q) = %t, want %t",
 					tt.releasedAt, tt.reclaimPending, tt.reclaimReason, got, tt.want)
@@ -239,6 +241,7 @@ func TestDoctorE2ELeaseStateReleased(t *testing.T) {
 }
 
 func TestDoctorE2EDeviceTestFirstLoop(t *testing.T) {
+	t.Parallel()
 	marker := filepath.Join(t.TempDir(), "fail-marker") // 不创建：健康与调用都成功
 	gwURL, pin, _, agent := doctorE2EStack(t, marker)
 	xdg := writeDoctorE2EControlConfig(t, gwURL, pin, agent)
@@ -263,6 +266,7 @@ func TestDoctorE2EDeviceTestFirstLoop(t *testing.T) {
 }
 
 func TestDoctorE2EHeadlessEchoDeviceTest(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	admin := strings.TrimSpace(string(runCLI(t, aruBin, "gateway", "init", "--data-dir", dir)))
 	gwCmd := exec.Command(aruBin, "gateway", "run", "--listen", "127.0.0.1:0", "--tls", "--data-dir", dir)
@@ -322,6 +326,7 @@ func TestDoctorE2EHeadlessEchoDeviceTest(t *testing.T) {
 }
 
 func TestDoctorE2EDeviceTestReleasesLeaseOnCallFailure(t *testing.T) {
+	t.Parallel()
 	marker := filepath.Join(t.TempDir(), "fail-marker")
 	gwURL, pin, _, agent := doctorE2EStack(t, marker)
 	xdg := writeDoctorE2EControlConfig(t, gwURL, pin, agent)
@@ -364,6 +369,7 @@ func TestDoctorE2EDeviceTestReleasesLeaseOnCallFailure(t *testing.T) {
 // config.json，也没有节点 node.json」。默认数据目录刻意留空，node.json 只
 // 存在于自定义目录，唯一可见途径就是服务定义里的 --config。
 func TestDoctorE2ECustomConfigFromInstalledService(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	xdgData := t.TempDir()
 	nodeDir := filepath.Join(t.TempDir(), "aru node custom")

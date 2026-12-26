@@ -12,6 +12,7 @@ import (
 )
 
 func TestRequestPermissionsPassesThroughArgvAndExit(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name string
 		exit int
@@ -22,6 +23,7 @@ func TestRequestPermissionsPassesThroughArgvAndExit(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			dir := t.TempDir()
 			if err := os.MkdirAll(filepath.Join(dir, "bin"), 0o755); err != nil {
 				t.Fatal(err)
