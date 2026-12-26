@@ -802,7 +802,7 @@ func TestReadinessNotificationPushesWithoutDesktopProbe(t *testing.T) {
 	waitReadyWebBridgeFixture(t, a, p)
 	p.connected.Store(false)
 	var checks atomic.Int64
-	n, err := New(Config{GatewayURL: "http://127.0.0.1:1", Token: "t", Device: "mac1", Probe: &Probe{DesktopHealth: func() error { checks.Add(1); return nil }}, Adapters: map[string]Invoker{"browser:webbridge:work": webbridge.OpenSlots(a)[0]}})
+	n, err := New(Config{GatewayURL: "http://127.0.0.1:1", Token: "t", Device: "mac1", Probe: &Probe{SessionState: func() (sessionState, error) { return sessionState{ID: 1, Interactive: true}, nil }, DesktopHealth: func() error { checks.Add(1); return nil }}, Adapters: map[string]Invoker{lease.ResourceDesktop: &countingInv{}, "browser:webbridge:work": webbridge.OpenSlots(a)[0]}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -810,14 +810,18 @@ func TestReadinessNotificationPushesWithoutDesktopProbe(t *testing.T) {
 	defer cancel()
 	frames := make(chan proto.WSMessage, 10)
 	go n.statusLoop(ctx, func(m proto.WSMessage) error { frames <- m; return nil })
-	<-frames
+	initial := <-frames
+	if initial.Status != proto.DeviceOnline || checks.Load() != 1 {
+		t.Fatalf("initial frame=%+v checks=%d", initial, checks.Load())
+	}
+	n.rememberResourceVerdicts([]proto.ResourceVerdict{{Resource: lease.ResourceDesktop, Seq: n.nextReadinessSeq(), Clean: proto.CleanProven, Ready: false}})
 	baseline := checks.Load()
 	p.connected.Store(true)
 	for i := 0; i < 3; i++ {
 		n.notifyReadinessChange()
 		select {
 		case m := <-frames:
-			if len(m.ResourceReadiness) != 1 || !m.ResourceReadiness[0].Ready {
+			if len(m.ResourceReadiness) != 1 || m.ResourceReadiness[0].Resource != "browser:webbridge:work" || !m.ResourceReadiness[0].Ready {
 				t.Fatalf("frame: %+v", m)
 			}
 		case <-time.After(500 * time.Millisecond):
