@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -217,8 +218,12 @@ func TestJSTimeoutKeepsLeaseBusyUntilReplyOrExit(t *testing.T) {
 			defer listener.Close()
 			lost := make(chan string, 2)
 			a, capture := newTestAdapter(t, "session", "LCU_JS_GATE", listener.Addr().String())
+			var waitCalls atomic.Int32
 			a.jsWaitContext = func(timeoutMS int) (context.Context, context.CancelFunc) {
-				if timeoutMS == 1 {
+				if timeoutMS != 1 {
+					t.Errorf("jsWaitContext timeoutMS=%d want 1", timeoutMS)
+				}
+				if waitCalls.Add(1) == 1 {
 					return context.WithTimeout(context.Background(), 50*time.Millisecond)
 				}
 				return context.WithTimeout(context.Background(), time.Duration(timeoutMS+5000)*time.Millisecond)
@@ -350,6 +355,9 @@ func testLauncherExitWithInheritedStreams(t *testing.T, foreground bool) {
 	})
 	if !foreground {
 		a.jsWaitContext = func(timeoutMS int) (context.Context, context.CancelFunc) {
+			if timeoutMS != 1 {
+				t.Errorf("jsWaitContext timeoutMS=%d want 1", timeoutMS)
+			}
 			if timeoutMS == 1 {
 				return context.WithTimeout(context.Background(), 50*time.Millisecond)
 			}

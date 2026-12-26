@@ -21,6 +21,9 @@ func TestCleanupDeadlineAndManualClearAfterWorkerExit(t *testing.T) {
 		a, capture := newTestAdapter(t, "session", "LCU_JS_GATE", listener.Addr().String())
 		if useFastWait {
 			a.jsWaitContext = func(timeoutMS int) (context.Context, context.CancelFunc) {
+				if timeoutMS != 1 {
+					t.Errorf("jsWaitContext timeoutMS=%d want 1", timeoutMS)
+				}
 				if timeoutMS == 1 {
 					return context.WithTimeout(context.Background(), 50*time.Millisecond)
 				}
