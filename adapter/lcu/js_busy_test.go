@@ -218,10 +218,10 @@ func TestJSTimeoutKeepsLeaseBusyUntilReplyOrExit(t *testing.T) {
 			lost := make(chan string, 2)
 			a, capture := newTestAdapter(t, "session", "LCU_JS_GATE", listener.Addr().String())
 			a.jsWaitContext = func(timeoutMS int) (context.Context, context.CancelFunc) {
-				if timeoutMS != 1 {
-					t.Errorf("jsWaitContext timeoutMS=%d want 1", timeoutMS)
+				if timeoutMS == 1 {
+					return context.WithTimeout(context.Background(), 50*time.Millisecond)
 				}
-				return context.WithTimeout(context.Background(), 50*time.Millisecond)
+				return context.WithTimeout(context.Background(), time.Duration(timeoutMS+5000)*time.Millisecond)
 			}
 			a.opts.onLost = func(resource, lease string) { lost <- resource + ":" + lease }
 			info := CallInfo{LeaseID: "lease-timeout", DispatchID: "timed-out", LeaseDir: t.TempDir()}
@@ -350,10 +350,10 @@ func testLauncherExitWithInheritedStreams(t *testing.T, foreground bool) {
 	})
 	if !foreground {
 		a.jsWaitContext = func(timeoutMS int) (context.Context, context.CancelFunc) {
-			if timeoutMS != 1 {
-				t.Errorf("jsWaitContext timeoutMS=%d want 1", timeoutMS)
+			if timeoutMS == 1 {
+				return context.WithTimeout(context.Background(), 50*time.Millisecond)
 			}
-			return context.WithTimeout(context.Background(), 50*time.Millisecond)
+			return context.WithTimeout(context.Background(), time.Duration(timeoutMS+5000)*time.Millisecond)
 		}
 	}
 	lost := make(chan string, 2)

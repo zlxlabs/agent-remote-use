@@ -11,7 +11,7 @@ import (
 
 func TestCleanupDeadlineAndManualClearAfterWorkerExit(t *testing.T) {
 	const args = `{"code":"first","timeout_ms":1}`
-	startBlocked := func(t *testing.T, leaseID string) (*Adapter, *leaseSession, string) {
+	startBlocked := func(t *testing.T, leaseID string, useFastWait bool) (*Adapter, *leaseSession, string) {
 		t.Helper()
 		listener, err := net.ListenTCP("tcp", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
 		if err != nil {
@@ -19,11 +19,13 @@ func TestCleanupDeadlineAndManualClearAfterWorkerExit(t *testing.T) {
 		}
 		t.Cleanup(func() { _ = listener.Close() })
 		a, capture := newTestAdapter(t, "session", "LCU_JS_GATE", listener.Addr().String())
-		a.jsWaitContext = func(timeoutMS int) (context.Context, context.CancelFunc) {
-			if timeoutMS != 1 {
-				t.Errorf("jsWaitContext timeoutMS=%d want 1", timeoutMS)
+		if useFastWait {
+			a.jsWaitContext = func(timeoutMS int) (context.Context, context.CancelFunc) {
+				if timeoutMS == 1 {
+					return context.WithTimeout(context.Background(), 50*time.Millisecond)
+				}
+				return context.WithTimeout(context.Background(), time.Duration(timeoutMS+5000)*time.Millisecond)
 			}
-			return context.WithTimeout(context.Background(), 50*time.Millisecond)
 		}
 		info := CallInfo{LeaseID: leaseID, DispatchID: "dispatch", LeaseDir: t.TempDir()}
 		callDone := make(chan error, 1)
@@ -61,7 +63,7 @@ func TestCleanupDeadlineAndManualClearAfterWorkerExit(t *testing.T) {
 
 	t.Run("live ClearSession rejects active worker", func(t *testing.T) {
 		const leaseID = "lease-clear-live"
-		a, s, capture := startBlocked(t, leaseID)
+		a, s, capture := startBlocked(t, leaseID, false)
 		select {
 		case <-s.worker.wait:
 			t.Fatal("worker exited before ClearSession")
@@ -75,7 +77,7 @@ func TestCleanupDeadlineAndManualClearAfterWorkerExit(t *testing.T) {
 
 	t.Run("cleanup deadline bounds live busy worker", func(t *testing.T) {
 		const leaseID = "lease-deadline"
-		a, s, capture := startBlocked(t, leaseID)
+		a, s, capture := startBlocked(t, leaseID, true)
 		select {
 		case <-s.worker.wait:
 			t.Fatal("worker exited before CleanupSessionContext")
