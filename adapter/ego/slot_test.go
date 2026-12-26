@@ -3,7 +3,6 @@
 package ego
 
 import (
-	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -244,38 +243,19 @@ func TestSlotReleaseFinishesOnlyOwnSpaces(t *testing.T) {
 }
 
 func TestSlotTimeoutThenInstanceExitNotifiesHolders(t *testing.T) {
-	a, dir, paths := newSlotsFixture(t, intp(2))
+	a, dir, _ := newSlotsFixture(t, intp(2))
 	t.Cleanup(func() { _ = a.stopInstance() })
 	lost := make(chan string, 4)
 	a.cfg.OnLost = func(resource, leaseID string) { lost <- resource + ":" + leaseID }
 	slots := OpenSlots(a)
 	slots[0].LeaseGranted("L1")
 	slots[1].LeaseGranted("L2")
-	params, _ := json.Marshal(Params{Script: "RUN_HANG"})
+	params, _ := json.Marshal(Params{Script: "RUN_HANG", TimeoutSeconds: 1})
 	internal, _ := json.Marshal(Internal{Params: params, LeaseID: "L1", DispatchID: "D-timeout"})
-	type callOutcome struct {
-		body []byte
-		err  error
-	}
-	expired := make(chan struct{})
-	ctx := deadlineSignalContext{Context: context.Background(), expired: expired}
-	done := make(chan callOutcome, 1)
-	go func() {
-		body, err := slots[0].InvokeContext(ctx, "run_script", internal)
-		done <- callOutcome{body: body, err: err}
-	}()
-	t.Cleanup(func() {
-		if ctx.Err() == nil {
-			close(expired)
-			<-done
-		}
-	})
-	waitForFileContent(t, paths.cliStdin, "RUN_HANG")
-	close(expired)
-	completed := <-done
-	must(t, completed.err)
+	got, err := slots[0].Invoke("run_script", internal)
+	must(t, err)
 	var result Result
-	if err := json.Unmarshal(completed.body, &result); err != nil || !result.Timeout {
+	if err := json.Unmarshal(got, &result); err != nil || !result.Timeout {
 		t.Fatalf("timeout result=%+v err=%v", result, err)
 	}
 	pid := fakeInstancePID(t, dir)

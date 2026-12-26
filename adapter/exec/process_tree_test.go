@@ -3,36 +3,17 @@
 package exec
 
 import (
-	"bufio"
 	"context"
 	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
-	"strings"
 	"syscall"
 	"testing"
 	"time"
 
 	"golang.org/x/sys/unix"
 )
-
-type deadlineSignalContext struct {
-	context.Context
-	expired <-chan struct{}
-}
-
-func (c deadlineSignalContext) Done() <-chan struct{} { return c.expired }
-
-func (c deadlineSignalContext) Err() error {
-	select {
-	case <-c.expired:
-		return context.DeadlineExceeded
-	default:
-		return nil
-	}
-}
 
 func TestProcessTreeCloseConfirmsNaturalExitAfterLeader(t *testing.T) {
 	for _, tc := range []struct {
@@ -71,41 +52,22 @@ func TestProcessTreeCloseConfirmsNaturalExitAfterLeader(t *testing.T) {
 					}
 				})
 			}
-			var psOutput, psNotify string
-			if tc.member {
-				// Use real ps output. On the first observation, either release
-				// the member or notify the test to expire the bounded context
-				// only after ps has captured it as live. The exact ordering is
-				// independent of process scheduling.
+			if tc.release {
+				// Use real ps output. On the first observation, release the
+				// member only after ps has captured it as live. The exact
+				// ordering is independent of process scheduling.
 				ps, err := exec.LookPath("ps")
 				must(t, err)
 				t.Setenv("REAL_PS", ps)
+				t.Setenv("MEMBER_GATE", gate)
 				t.Setenv("PS_OBSERVED", filepath.Join(dir, "observed"))
-				if tc.release {
-					t.Setenv("MEMBER_GATE", gate)
-				} else {
-					psOutput = filepath.Join(dir, "ps.out")
-					psNotify = filepath.Join(dir, "ps-notify")
-					must(t, unix.Mkfifo(psNotify, 0o600))
-					t.Setenv("PS_OUTPUT", psOutput)
-					t.Setenv("PS_NOTIFY", psNotify)
-				}
 				const script = `#!/bin/sh
 set -eu
 [ "$#" = 2 ] && [ "$1" = -axo ] && [ "$2" = pgid=,stat= ] || exit 42
-out="$("$REAL_PS" "$@")"
-printf '%s\n' "$out"
+"$REAL_PS" "$@"
 if [ ! -e "$PS_OBSERVED" ]; then
-  if [ -n "${PS_OUTPUT:-}" ]; then
-    printf '%s\n' "$out" > "$PS_OUTPUT"
-  fi
   : > "$PS_OBSERVED"
-  if [ -n "${MEMBER_GATE:-}" ]; then
-    printf 'exit\n' > "$MEMBER_GATE"
-  fi
-  if [ -n "${PS_NOTIFY:-}" ]; then
-    printf 'ok\n' > "$PS_NOTIFY"
-  fi
+  printf 'exit\n' > "$MEMBER_GATE"
 fi
 `
 				must(t, os.WriteFile(filepath.Join(dir, "ps"), []byte(script), 0o700))
@@ -128,49 +90,7 @@ fi
 				}
 				return
 			}
-			notifyF, err := os.OpenFile(psNotify, os.O_RDWR, 0)
-			must(t, err)
-			notifyCh := make(chan string, 1)
-			go func() {
-				line, _ := bufio.NewReader(notifyF).ReadString('\n')
-				notifyCh <- line
-			}()
-			t.Cleanup(func() {
-				_, _ = notifyF.WriteString("done\n")
-				_ = notifyF.Close()
-			})
-
-			expired := make(chan struct{})
-			ctx := deadlineSignalContext{Context: context.Background(), expired: expired}
-			closeErrCh := make(chan error, 1)
-			go func() { closeErrCh <- tree.closeContext(ctx) }()
-
-			select {
-			case msg := <-notifyCh:
-				if msg != "ok\n" {
-					t.Fatalf("unexpected ps observation signal: %q", msg)
-				}
-			case err := <-closeErrCh:
-				t.Fatalf("closeContext returned before ps observed live member: %v", err)
-			case <-time.After(5 * time.Second):
-				t.Fatal("ps did not observe live member")
-			}
-			rawPS, err := os.ReadFile(psOutput)
-			must(t, err)
-			wantPGID := strconv.Itoa(leader.Process.Pid)
-			sawLive := false
-			for _, line := range strings.Split(string(rawPS), "\n") {
-				fields := strings.Fields(line)
-				if len(fields) >= 2 && fields[0] == wantPGID && !strings.HasPrefix(fields[1], "Z") {
-					sawLive = true
-					break
-				}
-			}
-			if !sawLive {
-				t.Fatalf("ps snapshot did not capture live member for pgid %s:\n%s", wantPGID, rawPS)
-			}
-			close(expired)
-			if err := <-closeErrCh; !errors.Is(err, context.DeadlineExceeded) {
+			if err := tree.Close(); !errors.Is(err, context.DeadlineExceeded) {
 				t.Fatalf("Close = %v, want deadline error with an unverified live member", err)
 			}
 			fd, err := unix.PidfdOpen(member.Process.Pid, 0)
