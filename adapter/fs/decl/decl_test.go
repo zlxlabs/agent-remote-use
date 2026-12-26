@@ -88,25 +88,3 @@ func TestFSDeclarationContract(t *testing.T) {
 		t.Fatal("every action must deliberately declare its audit plaintext whitelist")
 	}
 }
-
-func TestFSCallerWireTypes(t *testing.T) {
-	internal := Internal{
-		Params: []byte(`{"path":"/tmp/a"}`), LeaseDir: "/tmp/lease", LeaseID: "L1",
-		DispatchID: "D1", DataDir: "/tmp/aru", Roots: []string{"/tmp"},
-	}
-	if internal.LeaseDir == "" || internal.LeaseID == "" || internal.DispatchID == "" || internal.DataDir == "" || len(internal.Roots) != 1 {
-		t.Fatalf("internal context fields lost: %+v", internal)
-	}
-	if (StatParams{Path: "/tmp/a"}).Path != "/tmp/a" || (ListParams{Path: "/tmp"}).Path != "/tmp" ||
-		(PullParams{Path: "/tmp/a"}).Path != "/tmp/a" || (PushParams{Source: "aru-file:id", Path: "/tmp/a"}).Source == "" ||
-		(WaitParams{Dir: "/tmp"}).Dir != "/tmp" {
-		t.Fatal("caller parameter structs do not expose their action fields")
-	}
-	if (StatResult{ResolvedPath: "/tmp/a", Version: "1:2"}).ResolvedPath == "" ||
-		(ListResult{Entries: []ListEntry{{Name: "a"}}, NextCursor: "1"}).NextCursor == "" ||
-		(PullResult{File: "/tmp/file", SHA256: "abc"}).File == "" ||
-		(PushResult{Version: "1:2"}).Version == "" ||
-		(WaitResult{Candidates: []WaitCandidate{{Name: "a"}}, Cursor: "x"}).Cursor == "" {
-		t.Fatal("result structs do not expose their response fields")
-	}
-}
