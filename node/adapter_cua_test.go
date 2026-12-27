@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/zlxlabs/agent-remote-use/proto"
@@ -63,6 +64,9 @@ func TestAttachCuaTakesDesktopCuaWhenConfigured(t *testing.T) {
 }
 
 func TestCuaStartupReadinessRecoversWithoutContinuousProbes(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX shell fake binary")
+	}
 	const resource = "desktop:cua"
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "cua-driver")
@@ -75,7 +79,7 @@ func TestCuaStartupReadinessRecoversWithoutContinuousProbes(t *testing.T) {
 		}
 	}
 	writeVersion("0.41.1")
-	// Use a custom socket so the same version-only probe runs on every OS.
+	// Use a custom socket so Darwin and other POSIX hosts run the same version-only probe.
 	n := newCuaNode(t, `{"bin":"`+bin+`","version":"0.41.2","socket":"`+filepath.Join(dir, "cua.sock")+`"}`)
 	if err := n.startAdapters(); err != nil || !n.shouldProbeReadiness(resource) {
 		t.Fatalf("failed adapter must allow startup and enable probes: err=%v", err)

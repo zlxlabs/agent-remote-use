@@ -58,17 +58,14 @@ func TestHealthPermissions(t *testing.T) {
 			if tc.goos != "" {
 				a.goos = tc.goos
 			}
-			err := a.Start()
-			if err := a.Close(); err != nil {
-				t.Fatalf("Close() error=%v", err)
-			}
+			err := a.Health()
 			if tc.wantNil {
 				if err != nil {
-					t.Fatalf("Start() error=%v", err)
+					t.Fatalf("Health() error=%v", err)
 				}
 			} else {
 				if !proto.Is(err, tc.wantCode) || !strings.Contains(err.Error(), tc.wantDetail) {
-					t.Fatalf("Start() error=%v want %s containing %q", err, tc.wantCode, tc.wantDetail)
+					t.Fatalf("Health() error=%v want %s containing %q", err, tc.wantCode, tc.wantDetail)
 				}
 			}
 			if err != nil {
@@ -95,10 +92,45 @@ func TestHealthPermissions(t *testing.T) {
 		a := newAdapter(t, Config{Version: "0.42.0"}, func([]string) ([]byte, error) {
 			return []byte("cua-driver 0.41.2\\n"), nil
 		})
-		if err := a.Start(); !proto.Is(err, proto.TOOL_UNAVAILABLE) || !strings.Contains(err.Error(), "version mismatch") {
-			t.Fatalf("Start() error=%v want version mismatch", err)
+		if err := a.Health(); !proto.Is(err, proto.TOOL_UNAVAILABLE) || !strings.Contains(err.Error(), "version mismatch") {
+			t.Fatalf("Health() error=%v want version mismatch", err)
 		}
 	})
+}
+
+func TestStartAndClose(t *testing.T) {
+	const versionArgv = "--version\x00"
+	const permissionsArgv = versionArgv + "permissions\x00status\x00"
+	for _, tc := range []struct {
+		name, recording, version, wantDetail, wantArgv string
+	}{
+		{"healthy", "permissions_status_granted", "0.41.2", "", permissionsArgv},
+		{"daemon absent", "permissions_status_nodaemon", "0.41.2", "upstream_code=daemon_not_running", permissionsArgv},
+		{"version mismatch", "permissions_status_granted", "0.42.0", "version mismatch", versionArgv},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, argvPath := newHealthReplayAdapter(t, tc.recording, nil, "")
+			a.cfg.Version = tc.version
+			err := a.Start()
+			if tc.wantDetail == "" {
+				if err != nil {
+					t.Fatalf("Start() error=%v", err)
+				}
+			} else if !proto.Is(err, proto.TOOL_UNAVAILABLE) || !strings.Contains(err.Error(), tc.wantDetail) {
+				t.Fatalf("Start() error=%v want TOOL_UNAVAILABLE containing %q", err, tc.wantDetail)
+			}
+			argv, err := os.ReadFile(argvPath)
+			if err != nil || string(argv) != tc.wantArgv {
+				t.Fatalf("Start() argv=%q err=%v want %q", argv, err, tc.wantArgv)
+			}
+			if err := a.Close(); err != nil {
+				t.Fatalf("Close() error=%v", err)
+			}
+			if after, err := os.ReadFile(argvPath); err != nil || !bytes.Equal(after, argv) {
+				t.Fatalf("Close() changed CLI capture: before=%q after=%q err=%v", argv, after, err)
+			}
+		})
+	}
 }
 
 func TestHealthTimeoutDoesNotLimitInvoke(t *testing.T) {
