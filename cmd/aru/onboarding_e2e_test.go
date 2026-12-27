@@ -76,7 +76,6 @@ func TestE2EOnboardingUpPairJoinNodeRunEcho(t *testing.T) {
 	pair := startOnboardingProcess(t, pairCmd)
 	inviteLine := pair.waitLine(t, "aru1:", 20*time.Second)
 	inviteLine = onboardingInviteLine(inviteLine)
-	client.InviteRelease = version
 	invite, err := client.DecodeInvite(inviteLine)
 	if err != nil {
 		t.Fatalf("pair printed invalid invitation: %v; output=%q", err, pair.stdout())

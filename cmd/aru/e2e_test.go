@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/zlxlabs/agent-remote-use/client"
 	"github.com/zlxlabs/agent-remote-use/internal/testfake"
 )
 
@@ -70,6 +71,7 @@ func writeWebbridgeProfiles(t *testing.T, nodeDir string, names ...string) {
 }
 
 func TestMain(m *testing.M) {
+	client.InviteRelease = version
 	os.Exit(testMain(m))
 }
 
