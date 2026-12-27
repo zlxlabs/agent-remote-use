@@ -332,7 +332,7 @@ func waitForCondition(t *testing.T, what string, cond func() bool) {
 const cuaPendingJSON = `{"code":"session_cleanup_pending","cleanup_in_progress":true,"cleanup_complete":false,"failed_hooks":[],"session":"pending"}`
 
 // startCuaCleanupEnv 起网关、设备、节点（cua.json 指向假 cua CLI）。假 CLI
-// 形状来自真实 CLI 固定版本（--version、call 子命令，其余子命令拒绝）；
+// 形状来自真实 CLI 固定版本（--version、permissions status、call，其余拒绝）；
 // endSessionSnippet 是 end_session 分支的 shell 逻辑（$c 为调用计数）。
 // 返回网关地址、管理员/Agent 令牌、节点目录与 argv 录制文件。
 func startCuaCleanupEnv(t *testing.T, endSessionSnippet string) (gwURL, admin, agent, nodeDir, argvFile, countFile string) {
@@ -367,6 +367,7 @@ func startCuaCleanupEnv(t *testing.T, endSessionSnippet string) (gwURL, admin, a
 	countFile = filepath.Join(fakeDir, "end_session_count")
 	script := "#!/bin/sh\n" +
 		"if [ \"$1\" = \"--version\" ]; then echo \"cua-driver 0.41.2 (fake for tests)\"; exit 0; fi\n" +
+		"if [ \"$1\" = permissions ] && [ \"$2\" = status ]; then echo 'Accessibility:    ✅ granted'; exit 0; fi\n" +
 		"if [ \"$1\" != \"call\" ]; then echo \"unknown subcommand $1\" >&2; exit 64; fi\n" +
 		"printf '%s\\0' \"$@\" >> \"" + argvFile + "\"\n" +
 		"if [ \"$2\" = \"end_session\" ]; then\n" +

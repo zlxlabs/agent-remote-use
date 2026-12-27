@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
@@ -57,14 +58,17 @@ func TestHealthPermissions(t *testing.T) {
 			if tc.goos != "" {
 				a.goos = tc.goos
 			}
-			err := a.Health()
+			err := a.Start()
+			if err := a.Close(); err != nil {
+				t.Fatalf("Close() error=%v", err)
+			}
 			if tc.wantNil {
 				if err != nil {
-					t.Fatalf("Health() error=%v", err)
+					t.Fatalf("Start() error=%v", err)
 				}
 			} else {
 				if !proto.Is(err, tc.wantCode) || !strings.Contains(err.Error(), tc.wantDetail) {
-					t.Fatalf("Health() error=%v want %s containing %q", err, tc.wantCode, tc.wantDetail)
+					t.Fatalf("Start() error=%v want %s containing %q", err, tc.wantCode, tc.wantDetail)
 				}
 			}
 			if err != nil {
@@ -91,10 +95,42 @@ func TestHealthPermissions(t *testing.T) {
 		a := newAdapter(t, Config{Version: "0.42.0"}, func([]string) ([]byte, error) {
 			return []byte("cua-driver 0.41.2\\n"), nil
 		})
-		if err := a.Health(); !proto.Is(err, proto.TOOL_UNAVAILABLE) || !strings.Contains(err.Error(), "version mismatch") {
-			t.Fatalf("Health() error=%v want version mismatch", err)
+		if err := a.Start(); !proto.Is(err, proto.TOOL_UNAVAILABLE) || !strings.Contains(err.Error(), "version mismatch") {
+			t.Fatalf("Start() error=%v want version mismatch", err)
 		}
 	})
+}
+
+func TestHealthTimeoutDoesNotLimitInvoke(t *testing.T) {
+	for _, hang := range []string{"--version", "permissions"} {
+		t.Run(hang, func(t *testing.T) {
+			t.Parallel()
+			bin := writeScript(t, `
+if [ "$1" = `+shellQuote(hang)+` ]; then exec sleep 4; fi
+case "$1" in
+  --version) echo 'cua-driver 0.41.2';;
+  call) sleep 1; echo '{"apps":[]}';;
+  *) exit 64;;
+esac
+`)
+			a, err := New(Config{Bin: bin, Version: "0.41.2"}, t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			a.goos = "darwin"
+			if a.healthTimeout != 5*time.Second || binTimeout != 60*time.Second {
+				t.Fatalf("budgets: Health=%s Invoke=%s", a.healthTimeout, binTimeout)
+			}
+			a.healthTimeout = 250 * time.Millisecond
+			start := time.Now()
+			if err := a.Health(); !proto.Is(err, proto.TOOL_UNAVAILABLE) || time.Since(start) > 2*time.Second {
+				t.Fatalf("hung %s: Health() error=%v after %s", hang, err, time.Since(start))
+			}
+			if _, err := a.Invoke("list_apps", withSession("aru-l1", nil)); err != nil {
+				t.Fatalf("Invoke() inherited the health deadline: %v", err)
+			}
+		})
+	}
 }
 
 func newHealthReplayAdapter(t *testing.T, recording string, statusOverride []byte, socket string) (*Adapter, string) {

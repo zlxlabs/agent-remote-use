@@ -36,6 +36,7 @@ func TestCuaDesktopCoexistE2E(t *testing.T) {
 	}
 	if err := os.WriteFile(cuaBin, []byte("#!/bin/sh\n"+
 		"if [ \"$1\" = \"--version\" ]; then echo \"cua-driver 0.41.2 (fake)\"; exit 0; fi\n"+
+		"if [ \"$1\" = permissions ] && [ \"$2\" = status ]; then echo 'Accessibility:    ✅ granted'; exit 0; fi\n"+
 		"if [ \"$1\" != \"call\" ]; then echo unknown >&2; exit 64; fi\n"+
 		"if [ \"$2\" = \"end_session\" ]; then echo '{\"active\":false}'; exit 0; fi\n"+
 		"echo '{\"apps\":[],\"windows\":[]}'\n"), 0o755); err != nil {
