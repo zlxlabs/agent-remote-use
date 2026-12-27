@@ -1,13 +1,16 @@
 package main
 
 import (
+	"bytes"
 	"database/sql"
 	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -186,6 +189,128 @@ func TestAdapterStartFailureKeepsHealthyResourceOnline(t *testing.T) {
 	if len(caps) != 3 || !reflect.DeepEqual(caps[1].Argv, []string{"--version"}) || !reflect.DeepEqual(caps[2].Argv, wantWait) {
 		t.Fatalf("same-process fake argv=%+v, want exactly two version probes and one wait", caps)
 	}
+}
+
+func TestCuaStartupReadinessAcrossBoots(t *testing.T) {
+	t.Parallel()
+	const resource = "desktop:cua"
+	gwDir := t.TempDir()
+	admin := strings.TrimSpace(string(runCLI(t, aruBin, "gateway", "init", "--data-dir", gwDir)))
+	gw := exec.Command(aruBin, "gateway", "run", "--listen", "127.0.0.1:0", "--data-dir", gwDir)
+	gwURL := "http://" + startAndWait(t, gw, "listening on ")
+	deviceToken := mustDeviceToken(t, gwURL, admin, "mac1")
+	agent := mustAgentToken(t, gwURL, admin, "u1", "mac1:"+resource, "")
+
+	nodeDir := t.TempDir()
+	bin := filepath.Join(nodeDir, "cua-driver")
+	script := `#!/bin/sh
+cd "${0%/*}" || exit 1
+printf '%s\0' "$@" >> argv
+case "$*" in
+  --version)
+    if [ -f healthy ] || [ "$(uname -s)" = Darwin ]; then echo 'cua-driver 0.41.2';
+    else echo 'cua-driver 0.41.1'; fi;;
+  'permissions status')
+    if [ -f healthy ]; then echo 'Accessibility:    ✅ granted';
+    else echo 'No CuaDriver daemon is running'; fi;;
+  *) exit 64;;
+esac
+`
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := json.Marshal(map[string]string{"bin": bin, "version": "0.41.2"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(nodeDir, "cua.json"), cfg, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	newNode := func() *exec.Cmd {
+		return exec.Command(aruBin, "node", "run", "--gateway", gwURL, "--token", deviceToken,
+			"--device", "mac1", "--data-dir", nodeDir)
+	}
+	probe := "--version\x00"
+	reason := "cua-driver version mismatch: want 0.41.2"
+	if runtime.GOOS == "darwin" {
+		probe += "permissions\x00status\x00"
+		reason = "cua-driver daemon not running upstream_code=daemon_not_running"
+	}
+
+	first := newNode()
+	oldBoot := startAndWait(t, first, "connected boot_id=")
+	row, boot := adapterStartStatusRow(t, gwURL, admin, resource)
+	if oldBoot == "" || boot != oldBoot || row["state"] != "tool_unavailable" || row["reason"] != reason {
+		t.Fatalf("first boot=%q status boot=%q row=%v", oldBoot, boot, row)
+	}
+	db, err := sql.Open("sqlite", "file:"+filepath.Join(gwDir, "aru.db")+"?_pragma=busy_timeout(5000)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var detail string
+	if err := db.QueryRow(`SELECT detail FROM resource_states WHERE device='mac1' AND resource=?`, resource).Scan(&detail); err != nil || detail != "boot_readiness" {
+		t.Fatalf("old fault detail=%q err=%v, want boot_readiness", detail, err)
+	}
+	// Capture the gateway's committed hello state, before a fast status frame can
+	// hide a transient available. Only hello writes boot_id, not device_status.
+	if _, err := db.Exec(`CREATE TABLE cua_hello_snapshot(boot_id TEXT, state TEXT, reason TEXT);
+		CREATE TRIGGER snapshot_cua_hello AFTER UPDATE OF boot_id ON devices BEGIN
+			INSERT INTO cua_hello_snapshot SELECT NEW.boot_id, state, reason FROM resource_states
+			WHERE device=NEW.name AND resource='desktop:cua';
+		END;`); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Kill(-first.Process.Pid, syscall.SIGKILL); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := first.Process.Wait(); err != nil {
+		t.Fatal(err)
+	}
+	boot = startAndWait(t, newNode(), "connected boot_id=")
+	var state, snapshotReason string
+	if err := db.QueryRow(`SELECT state, reason FROM cua_hello_snapshot WHERE boot_id=?`, boot).Scan(&state, &snapshotReason); err != nil ||
+		boot == "" || boot == oldBoot || state != "tool_unavailable" || snapshotReason != reason {
+		t.Fatalf("restart hello old=%q new=%q state=%q reason=%q err=%v", oldBoot, boot, state, snapshotReason, err)
+	}
+	row, statusBoot := adapterStartStatusRow(t, gwURL, admin, resource)
+	if statusBoot != boot || row["state"] != "tool_unavailable" || row["reason"] != reason {
+		t.Fatalf("restart status boot=%q row=%v", statusBoot, row)
+	}
+	runCLIErr(t, "DEVICE_UNAVAILABLE", "lease", "acquire", "--holder", "aru-test", "--device", "mac1",
+		"--resource", resource, "--gateway", gwURL, "--token", agent)
+
+	if err := os.WriteFile(filepath.Join(nodeDir, "healthy"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	waitForCondition(t, "desktop:cua ready in the restarted boot", func() bool {
+		row, statusBoot := adapterStartStatusRow(t, gwURL, admin, resource)
+		if statusBoot != boot || (row["state"] != "tool_unavailable" && row["state"] != "available") {
+			t.Fatalf("repair status boot=%q row=%v", statusBoot, row)
+		}
+		return row["state"] == "available"
+	})
+	argvPath := filepath.Join(nodeDir, "argv")
+	argv, err := os.ReadFile(argvPath)
+	if err != nil || !bytes.Equal(argv, bytes.Repeat([]byte(probe), len(argv)/len(probe))) || len(argv) < 5*len(probe) {
+		t.Fatalf("actual argv=%q err=%v; want at least start + hello per boot and a recovery probe", argv, err)
+	}
+	lastSeen := func() int64 {
+		t.Helper()
+		var ts int64
+		if err := db.QueryRow(`SELECT last_seen FROM devices WHERE name='mac1' AND boot_id=?`, boot).Scan(&ts); err != nil {
+			t.Fatal(err)
+		}
+		return ts
+	}
+	seen := lastSeen()
+	// Prove at least one more status frame was processed by the same boot, not
+	// merely that the fake CLI log was unchanged for some wall-clock duration.
+	waitForCondition(t, "next status frame after recovery", func() bool { return lastSeen() > seen })
+	if after, err := os.ReadFile(argvPath); err != nil || !bytes.Equal(after, argv) {
+		t.Fatalf("healthy heartbeat invoked the CLI: before=%q after=%q err=%v", argv, after, err)
+	}
+	acquireResource(t, gwURL, agent, resource)
 }
 
 // TestWebBridgeExternalBindBlocksLeaseButKeepsEchoOnline proves a real node's

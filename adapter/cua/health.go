@@ -2,13 +2,25 @@ package cua
 
 import (
 	"bytes"
+	"context"
 	"errors"
+	"os/exec"
 	"strings"
+	"time"
 
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
 
-const daemonNotRunningPrefix = "Cua Driver daemon is not running on "
+const (
+	daemonNotRunningPrefix = "Cua Driver daemon is not running on "
+	healthTimeout          = 5 * time.Second
+	healthPipeDrain        = 100 * time.Millisecond
+)
+
+var _ interface {
+	Start() error
+	Close() error
+} = (*Adapter)(nil)
 
 var errDaemonNotRunning = errors.New("cua-driver daemon is not running")
 
@@ -29,6 +41,13 @@ func daemonNotRunningFailure() error {
 	)}
 }
 
+// Start checks the externally managed driver before the node sends hello.
+func (a *Adapter) Start() error { return a.Health() }
+
+// Close pairs with Start for the node lifecycle. The deployer owns CuaDriver.app;
+// neither method starts or stops it.
+func (a *Adapter) Close() error { return nil }
+
 // Health checks the configured driver version and, on Darwin with the default
 // socket, the daemon's Accessibility authorization. permissions status has no
 // --socket option in cua-driver v0.41.2, so a custom socket must skip this probe
@@ -36,7 +55,15 @@ func daemonNotRunningFailure() error {
 // permission status and only use the version check. Screen Recording is ignored
 // because its status can be stale.
 func (a *Adapter) Health() error {
-	out, err := a.run(a.cfg.Bin, []string{"--version"})
+	// Both commands share one budget, including time to close inherited pipes.
+	ctx, cancel := context.WithTimeout(context.Background(), a.healthTimeout-healthPipeDrain)
+	defer cancel()
+	probe := func(argv ...string) ([]byte, error) {
+		cmd := exec.CommandContext(ctx, a.cfg.Bin, argv...)
+		cmd.WaitDelay = healthPipeDrain
+		return a.runCommand(cmd)
+	}
+	out, err := probe("--version")
 	if err != nil {
 		return err
 	}
@@ -47,7 +74,7 @@ func (a *Adapter) Health() error {
 		return nil
 	}
 
-	status, err := a.run(a.cfg.Bin, []string{"permissions", "status"})
+	status, err := probe("permissions", "status")
 	if err != nil {
 		return err
 	}

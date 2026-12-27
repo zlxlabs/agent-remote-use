@@ -150,12 +150,13 @@ func (c *Call) Argv() []string {
 }
 
 type Adapter struct {
-	cfg     Config
-	DataDir string
-	goos    string
-	execer  func(bin string, argv []string) ([]byte, error)
-	now     func() time.Time
-	pause   func(time.Duration)
+	cfg           Config
+	DataDir       string
+	goos          string
+	healthTimeout time.Duration
+	execer        func(bin string, argv []string) ([]byte, error)
+	now           func() time.Time
+	pause         func(time.Duration)
 }
 
 // New 校验 bin 存在（LoadConfig 已保证绝对路径）；不存在按工具不可用报错，
@@ -168,7 +169,7 @@ func New(cfg Config, dataDir string) (*Adapter, error) {
 	if st.IsDir() {
 		return nil, proto.NewError(proto.TOOL_UNAVAILABLE, "cua-driver binary is a directory: "+cfg.Bin)
 	}
-	return &Adapter{cfg: cfg, DataDir: dataDir, goos: runtime.GOOS, now: time.Now, pause: time.Sleep}, nil
+	return &Adapter{cfg: cfg, DataDir: dataDir, goos: runtime.GOOS, healthTimeout: healthTimeout, now: time.Now, pause: time.Sleep}, nil
 }
 
 func (*Adapter) Decl() proto.AdapterDecl { return cuadecl.Declaration }
@@ -482,12 +483,15 @@ func upstreamErrorCode(m map[string]json.RawMessage) string {
 }
 
 func (a *Adapter) run(bin string, argv []string) ([]byte, error) {
-	if a.execer != nil {
-		return a.execer(bin, argv)
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), binTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, bin, argv...)
+	return a.runCommand(exec.CommandContext(ctx, bin, argv...))
+}
+
+func (a *Adapter) runCommand(cmd *exec.Cmd) ([]byte, error) {
+	if a.execer != nil {
+		return a.execer(cmd.Path, cmd.Args[1:])
+	}
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr

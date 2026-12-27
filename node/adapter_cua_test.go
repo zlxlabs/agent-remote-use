@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/zlxlabs/agent-remote-use/proto"
@@ -40,6 +41,9 @@ func TestAttachCuaTakesDesktopCuaWhenConfigured(t *testing.T) {
 	if !ok {
 		t.Fatal("desktop:cua invoker missing with cua.json")
 	}
+	if _, ok := inv.(adapterLifecycle); !ok {
+		t.Fatal("desktop:cua invoker does not implement adapterLifecycle")
+	}
 	declarer, ok := inv.(declSource)
 	if !ok || declarer.Decl().Name != "cua" || declarer.Decl().Resource != "desktop:cua" {
 		t.Fatalf("decl=%+v", declarer)
@@ -56,6 +60,49 @@ func TestAttachCuaTakesDesktopCuaWhenConfigured(t *testing.T) {
 	}
 	if _, ok := adapters["desktop:agent-desktop"]; ok {
 		t.Fatalf("desktop must stay off hello without agent-desktop: %v", adapters)
+	}
+}
+
+func TestCuaStartupReadinessRecoversWithoutContinuousProbes(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX shell fake binary")
+	}
+	const resource = "desktop:cua"
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "cua-driver")
+	writeVersion := func(version string) {
+		t.Helper()
+		script := "#!/bin/sh\n[ \"$1\" = --version ] || exit 64\n" +
+			"printf '%s\\0' \"$@\" >> \"${0%/*}/argv\"\necho 'cua-driver " + version + "'\n"
+		if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeVersion("0.41.1")
+	// Use a custom socket so Darwin and other POSIX hosts run the same version-only probe.
+	n := newCuaNode(t, `{"bin":"`+bin+`","version":"0.41.2","socket":"`+filepath.Join(dir, "cua.sock")+`"}`)
+	if err := n.startAdapters(); err != nil || !n.shouldProbeReadiness(resource) {
+		t.Fatalf("failed adapter must allow startup and enable probes: err=%v", err)
+	}
+	failed := n.statusMessage().ResourceReadiness
+	if len(failed) != 1 || failed[0].Resource != resource || failed[0].Ready ||
+		failed[0].Reason != "cua-driver version mismatch: want 0.41.2" {
+		t.Fatalf("failed readiness=%+v", failed)
+	}
+	n.recordReadinessFrame(failed)
+
+	writeVersion("0.41.2")
+	ready := n.statusMessage().ResourceReadiness
+	if len(ready) != 1 || ready[0].Resource != resource || !ready[0].Ready || ready[0].Seq <= failed[0].Seq {
+		t.Fatalf("recovered readiness=%+v", ready)
+	}
+	n.recordReadinessFrame(ready)
+	if n.shouldProbeReadiness(resource) || len(n.statusMessage().ResourceReadiness) != 0 {
+		t.Fatal("healthy desktop:cua is still being probed")
+	}
+	argv, err := os.ReadFile(filepath.Join(dir, "argv"))
+	if err != nil || string(argv) != "--version\x00--version\x00--version\x00" {
+		t.Fatalf("actual argv=%q err=%v; want exactly startup, failure, and recovery probes", argv, err)
 	}
 }
 
