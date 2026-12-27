@@ -283,9 +283,6 @@ func TestE2EUpIdempotentAndPairNonTTY(t *testing.T) {
 		t.Fatalf("pair stdout before a device joins = %q, want exactly the invite line", got)
 	}
 	const devHint = "dev 构建，请按 README 安装同一版本\n"
-	previousInviteRelease := client.InviteRelease
-	t.Cleanup(func() { client.InviteRelease = previousInviteRelease })
-	client.InviteRelease = version
 	invite, err := client.DecodeInvite(inviteLine)
 	if err != nil {
 		t.Fatalf("pair output is not a valid invite: %v", err)
@@ -431,7 +428,6 @@ func testPairTTYDecision(t *testing.T, script string, env []string, dataDir stri
 		close(lines)
 	}()
 	inviteLine := waitPairOutput(t, lines, "aru1:")
-	client.InviteRelease = version
 	invite, err := client.DecodeInvite(inviteLine)
 	if err != nil {
 		t.Fatalf("TTY pair invite decode: %v", err)
