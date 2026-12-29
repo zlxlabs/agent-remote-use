@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"database/sql"
+	"maps"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -98,28 +99,50 @@ func newReclaimID(sess *wsSession) (string, error) {
 	return strconv.FormatInt(gen, 10) + "." + id, nil
 }
 
-func (g *Gateway) registerReclaimInFlightLocked(device, reclaimID string, resources []string) {
-	m := g.reclaimInFlight[device]
-	if m == nil {
-		m = make(map[string]string)
-		g.reclaimInFlight[device] = m
+type companionReclaim struct {
+	resource  string
+	reclaimID string
+}
+
+// Each index is guarded by g.mu. Companion resources can belong to several
+// concurrent commands, while other resources and leases each have one owner.
+type deviceReclaimFlight struct {
+	resources  map[string]string // resource -> reclaim ID
+	leases     map[string]string // lease ID -> reclaim ID
+	companions map[companionReclaim]struct{}
+	previous   map[string]string // previous reclaim ID -> current reclaim ID
+}
+
+func (f deviceReclaimFlight) matchesResource(resource, reclaimID string) bool {
+	if lease.IsCompanion(resource) {
+		_, ok := f.companions[companionReclaim{resource, reclaimID}]
+		return ok
+	}
+	return f.resources[resource] == reclaimID
+}
+
+func (g *Gateway) registerReclaimInFlightLocked(device, leaseID, reclaimID string, resources []string) {
+	flight, ok := g.reclaimInFlight[device]
+	if !ok {
+		flight = deviceReclaimFlight{
+			resources:  make(map[string]string),
+			leases:     make(map[string]string),
+			companions: make(map[companionReclaim]struct{}),
+			previous:   make(map[string]string),
+		}
+		g.reclaimInFlight[device] = flight
 	}
 	for _, r := range resources {
-		key := r
 		if lease.IsCompanion(r) {
-			key = companionReclaimKey(r, reclaimID)
+			flight.companions[companionReclaim{r, reclaimID}] = struct{}{}
+		} else {
+			flight.resources[r] = reclaimID
 		}
-		m[key] = reclaimID
+	}
+	if leaseID != "" {
+		flight.leases[leaseID] = reclaimID
 	}
 }
-
-func companionReclaimKey(resource, reclaimID string) string {
-	return "\x00companion:" + resource + ":" + reclaimID
-}
-
-func leaseReclaimKey(leaseID string) string { return "\x00lease:" + leaseID }
-
-func previousReclaimKey(reclaimID string) string { return "\x00previous:" + reclaimID }
 
 func (g *Gateway) unregisterReclaimInFlightByID(device, reclaimID string) {
 	if reclaimID == "" {
@@ -131,10 +154,14 @@ func (g *Gateway) unregisterReclaimInFlightByID(device, reclaimID string) {
 }
 
 func (g *Gateway) unregisterReclaimInFlightByIDLocked(device, reclaimID string) {
-	for r, id := range g.reclaimInFlight[device] {
-		if id == reclaimID {
-			delete(g.reclaimInFlight[device], r)
-		}
+	flight := g.reclaimInFlight[device]
+	matches := func(_, id string) bool { return id == reclaimID }
+	maps.DeleteFunc(flight.resources, matches)
+	maps.DeleteFunc(flight.leases, matches)
+	maps.DeleteFunc(flight.previous, matches)
+	maps.DeleteFunc(flight.companions, func(key companionReclaim, _ struct{}) bool { return key.reclaimID == reclaimID })
+	if len(flight.resources)+len(flight.leases)+len(flight.companions)+len(flight.previous) == 0 {
+		delete(g.reclaimInFlight, device)
 	}
 }
 
@@ -142,21 +169,24 @@ func (g *Gateway) reclaimResultCurrentLocked(msg proto.WSMessage) bool {
 	if msg.ReclaimID == "" {
 		return false
 	}
-	m := g.reclaimInFlight[msg.Device]
+	flight := g.reclaimInFlight[msg.Device]
 	if len(msg.Resources) == 0 {
-		for _, id := range m {
-			if id == msg.ReclaimID {
+		for _, index := range []map[string]string{flight.resources, flight.leases, flight.previous} {
+			for _, id := range index {
+				if id == msg.ReclaimID {
+					return true
+				}
+			}
+		}
+		for key := range flight.companions {
+			if key.reclaimID == msg.ReclaimID {
 				return true
 			}
 		}
 		return false
 	}
 	for _, r := range msg.Resources {
-		key := r
-		if lease.IsCompanion(r) {
-			key = companionReclaimKey(r, msg.ReclaimID)
-		}
-		if m[key] != msg.ReclaimID {
+		if !flight.matchesResource(r, msg.ReclaimID) {
 			return false
 		}
 	}
@@ -187,15 +217,14 @@ func (g *Gateway) startReclaim(device, leaseID string) error {
 func (g *Gateway) prepareReclaimLocked(device, leaseID string, sess *wsSession) (proto.WSMessage, error) {
 	var order proto.WSMessage
 	flight := g.reclaimInFlight[device]
-	key := leaseReclaimKey(leaseID)
-	if flight[key] != "" {
+	if flight.leases[leaseID] != "" {
 		return order, nil
 	}
 	l, err := g.getLease(leaseID)
 	if err != nil {
 		return order, err
 	}
-	states, err := g.loadResourceStateRows()
+	states, err := g.queryResourceStateRows(persistentResourceStates)
 	if err != nil {
 		return order, err
 	}
@@ -215,7 +244,7 @@ func (g *Gateway) prepareReclaimLocked(device, leaseID string, sess *wsSession) 
 		if !reclaimPendingResource(r) || deferred[r.Name] || r.ReclaimFailedAt != nil {
 			continue
 		}
-		if flight[r.Name] != "" {
+		if flight.resources[r.Name] != "" {
 			return order, nil
 		}
 		if !full {
@@ -251,8 +280,7 @@ func (g *Gateway) prepareReclaimLocked(device, leaseID string, sess *wsSession) 
 			return order, err
 		}
 	}
-	g.registerReclaimInFlightLocked(device, reclaimID, targets)
-	g.reclaimInFlight[device][key] = reclaimID
+	g.registerReclaimInFlightLocked(device, leaseID, reclaimID, targets)
 	order = proto.WSMessage{Type: proto.WSReclaim, LeaseID: leaseID, Device: device, Reason: reason, ReclaimID: reclaimID}
 	if full {
 		order.LeaseResources = targets
@@ -340,19 +368,19 @@ func (g *Gateway) reconcilePendingReclaims() {
 func (g *Gateway) applyReclaimResult(msg proto.WSMessage) {
 	g.mu.Lock()
 	flight := g.reclaimInFlight[msg.Device]
-	leaseID := flight[leaseReclaimKey(msg.LeaseID)]
+	currentID := flight.leases[msg.LeaseID]
 	if msg.ErrorCode == proto.BUSY {
-		if msg.LeaseID != "" && leaseID == msg.ReclaimID && g.reclaimResultCurrentLocked(msg) &&
+		if msg.LeaseID != "" && currentID == msg.ReclaimID && g.reclaimResultCurrentLocked(msg) &&
 			msg.PreviousReclaimID != "" && msg.PreviousReclaimID != msg.ReclaimID {
-			flight[previousReclaimKey(msg.PreviousReclaimID)] = msg.ReclaimID
+			flight.previous[msg.PreviousReclaimID] = msg.ReclaimID
 			proto.Log("-", msg.LeaseID, msg.Device, "reclaim-result busy; awaiting original reclaim_id="+msg.PreviousReclaimID)
 		}
 		g.mu.Unlock()
 		return
 	}
-	if currentID := flight[previousReclaimKey(msg.ReclaimID)]; currentID != "" && currentID == leaseID {
+	if resolved := flight.previous[msg.ReclaimID]; resolved != "" && resolved == currentID {
 		// Resolve against the resent command's registered targets and occupancy.
-		msg.ReclaimID = currentID
+		msg.ReclaimID = resolved
 	}
 	if !g.reclaimResultCurrentLocked(msg) {
 		g.mu.Unlock()
@@ -497,7 +525,8 @@ func (g *Gateway) dispatchClearWithOp(device string, targets []clearTarget, op s
 	for _, group := range groupClearTargets(targets) {
 		g.mu.Lock()
 		sess := g.conns[device]
-		if sess == nil || g.reclaimInFlight[device][leaseReclaimKey(group.leaseID)] != "" {
+		flight := g.reclaimInFlight[device]
+		if sess == nil || flight.leases[group.leaseID] != "" {
 			g.mu.Unlock()
 			return false
 		}
@@ -514,7 +543,7 @@ func (g *Gateway) dispatchClearWithOp(device string, targets []clearTarget, op s
 		// 目标筛选与实际派发不在同一临界区。重新核对状态、归属和在飞
 		// 身份，不能覆盖期间登记的普通回收，也不能清理已再次授予的资源。
 		for _, resource := range group.resources {
-			if g.reclaimInFlight[device][resource] != "" {
+			if flight.resources[resource] != "" {
 				g.mu.Unlock()
 				return false
 			}
@@ -560,10 +589,7 @@ func (g *Gateway) dispatchClearWithOp(device string, targets []clearTarget, op s
 			proto.Log("-", group.leaseID, device, "clear id: "+err.Error())
 			return false
 		}
-		g.registerReclaimInFlightLocked(device, reclaimID, group.resources)
-		if group.leaseID != "" {
-			g.reclaimInFlight[device][leaseReclaimKey(group.leaseID)] = reclaimID
-		}
+		g.registerReclaimInFlightLocked(device, group.leaseID, reclaimID, group.resources)
 		g.mu.Unlock()
 		msg := proto.WSMessage{
 			Type:       proto.WSReclaimClear,
@@ -602,7 +628,7 @@ func (g *Gateway) clearTargetsForDeviceFiltered(device string, keep func(resourc
 	if err != nil {
 		return nil, nil, nil, false, err
 	}
-	states, err := g.loadResourceStateRows()
+	states, err := g.queryResourceStateRows(persistentResourceStates)
 	if err != nil {
 		return nil, nil, nil, false, err
 	}
@@ -610,6 +636,7 @@ func (g *Gateway) clearTargetsForDeviceFiltered(device string, keep func(resourc
 	var deferred []string
 	var inflight []string
 	g.mu.Lock()
+	flight := g.reclaimInFlight[device]
 	for _, s := range states {
 		if s.Device != device {
 			continue
@@ -624,7 +651,7 @@ func (g *Gateway) clearTargetsForDeviceFiltered(device string, keep func(resourc
 			deferred = append(deferred, s.Resource)
 			continue
 		}
-		if _, busy := g.reclaimInFlight[device][s.Resource]; busy {
+		if _, busy := flight.resources[s.Resource]; busy {
 			inflight = append(inflight, s.Resource)
 			continue
 		}
@@ -633,7 +660,7 @@ func (g *Gateway) clearTargetsForDeviceFiltered(device string, keep func(resourc
 			g.mu.Unlock()
 			return nil, nil, nil, false, err
 		}
-		if lid != "" && g.reclaimInFlight[device][leaseReclaimKey(lid)] != "" {
+		if lid != "" && flight.leases[lid] != "" {
 			inflight = append(inflight, s.Resource)
 			continue
 		}
@@ -654,7 +681,7 @@ func (g *Gateway) clearTargetsForDeviceFiltered(device string, keep func(resourc
 				deferred = append(deferred, f.resource)
 				continue
 			}
-			if g.reclaimInFlight[device][leaseReclaimKey(f.leaseID)] != "" {
+			if flight.leases[f.leaseID] != "" {
 				inflight = append(inflight, f.resource)
 				continue
 			}
@@ -707,7 +734,7 @@ func (g *Gateway) revalidateDraining(device string) {
 			}
 		}
 	}
-	states, err := g.loadResourceStateRows()
+	states, err := g.queryResourceStateRows(persistentResourceStates)
 	if err != nil {
 		proto.Log("-", "-", device, "revalidate load resource states: "+err.Error())
 		return

@@ -17,14 +17,16 @@ func TestAdminDeviceClearReportsOnlyDeletedUnavailableRows(t *testing.T) {
 	h.addDevice(t, "mac2")
 	quarantined := "browser:webbridge:work"
 	old := dialFakeNode(t, h, "mac1", token, map[string]string{"echo": "echo", "exec": "exec", quarantined: "webbridge"})
-	// 03b4f03^ 的 persistToolUnavailable 写出的列形状：lease_id 和 detail 均为空。
+	// A legacy persistent fault and a boot fault on the same resource clear once.
 	if _, err := h.g.db.Exec(`INSERT INTO resource_states(device,resource,state,reason,since,lease_id,detail,updated_at)
 		VALUES ('mac1','echo','tool_unavailable','screen locked',1,'','',1),
 		       ('mac2','echo','tool_unavailable','screen locked',1,'','',1)`); err != nil {
 		t.Fatal(err)
 	}
-	if err := h.g.writeToolUnavailable("mac1", "exec", "startup failed"); err != nil {
-		t.Fatal(err)
+	for _, resource := range []string{"echo", "exec", quarantined} {
+		if err := h.g.writeToolUnavailable("mac1", resource, "startup failed"); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if err := h.g.setResourceState("mac1", quarantined, lease.StateQuarantined); err != nil {
 		t.Fatal(err)
@@ -56,7 +58,7 @@ func TestAdminDeviceClearReportsOnlyDeletedUnavailableRows(t *testing.T) {
 	}
 	for _, resource := range []string{"echo", "exec"} {
 		var count int
-		if err := h.g.db.QueryRow(`SELECT count(*) FROM resource_states WHERE device = 'mac1' AND resource = ?`, resource).Scan(&count); err != nil || count != 0 {
+		if err := h.g.db.QueryRow(`SELECT count(*) FROM (`+projectedResourceStates+`) WHERE device = 'mac1' AND resource = ?`, resource).Scan(&count); err != nil || count != 0 {
 			t.Fatalf("rows for %s after clear: count=%d err=%v", resource, count, err)
 		}
 	}

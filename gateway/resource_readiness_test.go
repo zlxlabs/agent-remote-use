@@ -20,7 +20,7 @@ import (
 func readResourceRow(t *testing.T, h *harness, device, resource string) (state, reason, detail string) {
 	t.Helper()
 	err := h.g.db.QueryRow(
-		`SELECT state, reason, IFNULL(detail, '') FROM resource_states WHERE device = ? AND resource = ?`,
+		`SELECT state, reason, detail FROM (`+projectedResourceStates+`) WHERE device = ? AND resource = ?`,
 		device, resource,
 	).Scan(&state, &reason, &detail)
 	if err == sql.ErrNoRows {
@@ -30,6 +30,18 @@ func readResourceRow(t *testing.T, h *harness, device, resource string) (state, 
 		t.Fatal(err)
 	}
 	return state, reason, detail
+}
+
+func assertBootFault(t *testing.T, h *harness, device, resource, boot, reason string) {
+	t.Helper()
+	var storedBoot, storedReason string
+	var ready bool
+	var since int64
+	err := h.g.db.QueryRow(`SELECT boot_id, ready, reason, since FROM resource_readiness WHERE device = ? AND resource = ?`,
+		device, resource).Scan(&storedBoot, &ready, &storedReason, &since)
+	if err != nil || storedBoot != boot || ready || storedReason != reason || since == 0 {
+		t.Fatalf("boot fault %s/%s = %q, ready=%t, reason=%q, since=%d, err=%v; want %q / %q", device, resource, storedBoot, ready, storedReason, since, err, boot, reason)
+	}
 }
 
 func pendingLease(t *testing.T, h *harness, agent, resource, reason, reclaimID string) string {
@@ -79,6 +91,7 @@ func TestHelloReadinessIsStoredBeforeOnlineAndSurvivesBootReset(t *testing.T) {
 	if err := json.Unmarshal(data, &reply); err != nil || reply.Type != "hello_ok" {
 		t.Fatalf("hello reply=%+v err=%v", reply, err)
 	}
+	assertBootFault(t, h, "mac1", "echo", hello.BootID, "current boot start failure")
 	state, reason, _ := readResourceRow(t, h, "mac1", "echo")
 	if state != lease.StateToolUnavail || reason != "current boot start failure" {
 		t.Fatalf("hello readiness state=%q reason=%q; want tool_unavailable with current hello reason", state, reason)
@@ -512,11 +525,16 @@ func TestNewBootClearsOnlyBootScopedToolUnavailable(t *testing.T) {
 	)
 	assertState(h, desktop, lease.StateToolUnavail, "surface_read")
 	assertState(h, "echo", lease.StateAvailable, "")
+	assertBootFault(t, h, "mac1", "exec", "boot_new", "new exec failure")
 	assertState(h, "exec", lease.StateToolUnavail, "new exec failure")
 	assertState(h, lease.ResourceDesktop, lease.StateQuarantined, quarantineReclaimFailed)
 	hello(h, "boot_next")
 	assertState(h, desktop, lease.StateToolUnavail, "surface_read")
 	assertState(h, "exec", lease.StateAvailable, "")
+	var rows int
+	if err := h.g.db.QueryRow(`SELECT COUNT(*) FROM resource_readiness WHERE device = 'mac1'`).Scan(&rows); err != nil || rows != 0 {
+		t.Fatalf("new boot left %d boot readiness rows: %v", rows, err)
+	}
 }
 
 func TestLockedDeviceDoesNotWriteDesktopToolUnavailable(t *testing.T) {
@@ -587,8 +605,8 @@ func TestDesktopToolUnavailableRecoversOnReadyFrame(t *testing.T) {
 	acquireBody(t, h, a, map[string]any{"device": "mac1", "resource": "desktop:agent-desktop"}, http.StatusOK)
 }
 
-// 启动代故障行被回收判定覆盖后升级为回收行（detail=reclaim_readiness）：
-// 新启动代的 hello 不得清除该行，资源在新就绪帧前不可授予。
+// A reclaim verdict replaces a boot failure with a persistent fault. A new boot
+// must not clear that fault or make the resource grantable before a ready proof.
 func TestReclaimWriteOverBootRowSurvivesNewBoot(t *testing.T) {
 	h := startGateway(t)
 	token := h.addDevice(t, "mac1")
@@ -608,10 +626,13 @@ func TestReclaimWriteOverBootRowSurvivesNewBoot(t *testing.T) {
 			FailedStep: proto.ReclaimStepHealth, Reason: "surface_read", Seq: 1,
 		}},
 	})
-	state, _, detail := readResourceRow(t, h, "mac1", "echo")
-	if state != lease.StateToolUnavail || detail != reclaimReadinessDetail {
-		t.Fatalf("reclaim over boot row state=%q detail=%q want %s/%s",
-			state, detail, lease.StateToolUnavail, reclaimReadinessDetail)
+	var state, reason, detail string
+	if err := h.g.db.QueryRow(`SELECT state, reason, detail FROM resource_states WHERE device = 'mac1' AND resource = 'echo'`).Scan(&state, &reason, &detail); err != nil || state != lease.StateToolUnavail || reason != "surface_read" || detail != "" {
+		t.Fatalf("reclaim row state=%q reason=%q detail=%q err=%v", state, reason, detail, err)
+	}
+	var count int
+	if err := h.g.db.QueryRow(`SELECT COUNT(*) FROM resource_readiness WHERE device = 'mac1' AND resource = 'echo'`).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("reclaim left %d superseded boot faults: %v", count, err)
 	}
 	dialReadinessBoot(t, h, token, proto.WSMessage{
 		Type: "hello", ProtocolVersion: proto.ProtocolVersion, Device: "mac1", BootID: "boot_new",

@@ -85,13 +85,9 @@ type Gateway struct {
 	beforeResultSend func()                // 测试暂停点：已找到等待者，尚未交付。
 	resourceAdapters map[string]map[string]string
 	desktopOnly      map[string]bool
-	// reclaimInFlight 是每设备已下发、未收到终态的回收/重验资源
-	// （resource -> ReclaimID）。draining 状态行只表达互斥，不表达回收是否还在
-	// 跑：部分归还不置 reclaim_pending，设备状态上报的重验与 admin clear 若只
-	// 看状态行，会把回收进行中的资源当成设备故障停住的资源重新下发清理，
-	// 节点侧旧清理会杀掉已放回的新实例（真机互斥被打破）。登记在 sess.write
-	// 前建立，结果到达或连接断开时解除。
-	reclaimInFlight map[string]map[string]string
+	// reclaimInFlight tracks dispatched reclaim commands independently of persisted
+	// draining state. Register before writing the command; retire on result or disconnect.
+	reclaimInFlight map[string]deviceReclaimFlight
 
 	decls []proto.AdapterDecl
 
@@ -175,7 +171,7 @@ func openStore(dataDir string, clock lease.Clock) (*Gateway, error) {
 		conns:            make(map[string]*wsSession),
 		resourceAdapters: make(map[string]map[string]string),
 		desktopOnly:      make(map[string]bool),
-		reclaimInFlight:  make(map[string]map[string]string),
+		reclaimInFlight:  make(map[string]deviceReclaimFlight),
 		decls:            append([]proto.AdapterDecl(nil), declRegistry...),
 		leaseSeqs:        make(map[string]int64),
 		callTimeout:      callTimeout,

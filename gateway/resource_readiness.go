@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"database/sql"
+	"maps"
 	"strings"
 	"sync"
 
@@ -19,23 +20,8 @@ func readinessKey(device, resource string) string {
 	return device + "\x1f" + resource
 }
 
-// readinessStore 是 persistResourceReadiness 的落库端：状态帧传 *sql.DB，
-// hello 事务传 *sql.Tx，两者都满足 Exec 与 QueryRow。
-type readinessStore interface {
-	sqlExecer
-	QueryRow(query string, args ...any) *sql.Row
-}
-
-// detail 的含义随 state 而定。tool_unavailable 只清理由当前实现明确标为
-// 启动代内有效的行；旧版本没记录来源的行按回收保护保留，等节点证明就绪。
-const (
-	bootReadinessDetail    = "boot_readiness"
-	reclaimReadinessDetail = "reclaim_readiness"
-)
-
 func clearBootReadiness(db sqlExecer, device string) error {
-	_, err := db.Exec(`DELETE FROM resource_states WHERE device = ? AND state = ? AND detail = ?`,
-		device, lease.StateToolUnavail, bootReadinessDetail)
+	_, err := db.Exec(`DELETE FROM resource_readiness WHERE device = ?`, device)
 	return err
 }
 
@@ -85,45 +71,50 @@ func verdictDetail(v proto.ResourceVerdict) string {
 	return v.FailedStep + ": " + v.Reason
 }
 
-func (g *Gateway) persistToolUnavailable(db sqlExecer, device, resource, reason string, fromReclaim bool) error {
+// A ready report removes the boot failure; only negative readiness is stored.
+func (g *Gateway) persistBootUnavailable(db sqlExecer, device, resource, bootID, reason string) error {
 	if reason == "" {
 		reason = lease.StateToolUnavail
 	}
-	detail := bootReadinessDetail
-	if fromReclaim {
-		detail = reclaimReadinessDetail
-	}
 	now := g.clock.Now().Unix()
-	// 回收写入（fromReclaim=true）无条件覆盖 state/reason/detail：已有启动代
-	// 故障行被升级为回收行（detail=reclaim_readiness），跨新启动代保留。
-	_, err := db.Exec(
-		`INSERT INTO resource_states(device, resource, state, reason, since, lease_id, detail, updated_at)
-		 VALUES (?, ?, ?, ?, ?, '', ?, ?)
-		 ON CONFLICT(device, resource) DO UPDATE SET
-		   state = excluded.state,
-		   reason = excluded.reason,
-		   lease_id = excluded.lease_id,
-		   detail = excluded.detail,
-		   updated_at = excluded.updated_at,
-		   since = CASE WHEN resource_states.state = ? AND resource_states.since != 0
-		     THEN resource_states.since ELSE excluded.since END
-		 WHERE ? OR resource_states.state = ?
-		    OR (resource_states.state = ? AND resource_states.detail = ?)`,
-		device, resource, lease.StateToolUnavail, reason, now, detail, now,
-		lease.StateToolUnavail,
-		fromReclaim, lease.StateAvailable, lease.StateToolUnavail, bootReadinessDetail,
-	)
+	_, err := db.Exec(`INSERT INTO resource_readiness(device, resource, boot_id, ready, reason, since, updated_at)
+		VALUES (?, ?, ?, 0, ?, ?, ?)
+		ON CONFLICT(device, resource) DO UPDATE SET
+		  boot_id = excluded.boot_id, ready = excluded.ready, reason = excluded.reason, updated_at = excluded.updated_at,
+		  since = CASE WHEN resource_readiness.boot_id = excluded.boot_id AND resource_readiness.ready = 0
+		    AND resource_readiness.since != 0 THEN resource_readiness.since ELSE excluded.since END`,
+		device, resource, bootID, reason, now, now)
 	if err != nil {
 		proto.Log("-", "-", device, "readiness-write-failed "+err.Error())
 	}
 	return err
 }
 
-func clearToolUnavailable(db sqlExecer, device, resource string) (bool, error) {
-	res, err := db.Exec(
-		`DELETE FROM resource_states WHERE device = ? AND resource = ? AND state = ?`,
-		device, resource, lease.StateToolUnavail,
-	)
+// A reclaim verdict supersedes the boot failure and survives a new node boot.
+func (g *Gateway) persistReclaimUnavailable(tx *sql.Tx, device, resource, reason string) error {
+	if reason == "" {
+		reason = lease.StateToolUnavail
+	}
+	now := g.clock.Now().Unix()
+	_, err := tx.Exec(`INSERT INTO resource_states(device, resource, state, reason, since, updated_at)
+		VALUES (?, ?, ?, ?, COALESCE((SELECT NULLIF(since, 0) FROM resource_readiness
+		  WHERE device = ? AND resource = ? AND ready = 0), ?), ?)
+		ON CONFLICT(device, resource) DO UPDATE SET
+		  state = excluded.state, reason = excluded.reason, lease_id = '', detail = '', reclaim_boot_id = '',
+		  actor_possible = 1, updated_at = excluded.updated_at,
+		  since = CASE WHEN resource_states.state = ? AND resource_states.since != 0
+		    THEN resource_states.since ELSE excluded.since END`,
+		device, resource, lease.StateToolUnavail, reason, device, resource, now, now, lease.StateToolUnavail)
+	if err != nil {
+		proto.Log("-", "-", device, "readiness-write-failed "+err.Error())
+		return err
+	}
+	_, err = clearResourceReadiness(tx, device, resource)
+	return err
+}
+
+func clearResourceReadiness(tx *sql.Tx, device, resource string) (bool, error) {
+	res, err := tx.Exec(`DELETE FROM resource_readiness WHERE device = ? AND resource = ? AND ready = 0`, device, resource)
 	if err != nil {
 		proto.Log("-", "-", device, "readiness-write-failed "+err.Error())
 		return false, err
@@ -138,7 +129,7 @@ func clearToolUnavailable(db sqlExecer, device, resource string) (bool, error) {
 // 重连时重新提示仍未清除的故障（包括同启动代行）。如果 ready 写库失败，
 // 网关断开会话，节点由这些持久行恢复追踪，而不是重发旧帧。
 func pendingReadinessHints(tx *sql.Tx, device string, accepted map[string]string) ([]proto.ResourceReadiness, error) {
-	rows, err := tx.Query(`SELECT resource FROM resource_states
+	rows, err := tx.Query(`SELECT resource FROM (`+projectedResourceStates+`)
 		WHERE device = ? AND state = ? ORDER BY resource`, device, lease.StateToolUnavail)
 	if err != nil {
 		return nil, err
@@ -169,51 +160,69 @@ func (g *Gateway) applyResourceReadiness(device, bootID string, items []proto.Re
 		proto.Log("-", "-", device, "stale resource_readiness discarded boot_id="+bootID)
 		return false, nil
 	}
-	return g.persistResourceReadiness(g.db, device, items, b.seq)
+	tx, err := g.db.Begin()
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	recovered, updates, err := g.persistResourceReadiness(tx, device, bootID, items, b.seq)
+	if err != nil {
+		return false, err
+	}
+	if err := tx.Commit(); err != nil {
+		proto.Log("-", "-", device, "readiness-write-failed "+err.Error())
+		return false, err
+	}
+	maps.Copy(b.seq, updates)
+	return recovered, nil
 }
 
-// persistResourceReadiness 给状态帧和 hello 事务共用。序号仅在写入成功后接受；
-// hello 传入私有序号表，事务失败时不会对已登记会话产生影响。
-func (g *Gateway) persistResourceReadiness(db readinessStore, device string, items []proto.ResourceReadiness, seq map[string]int64) (bool, error) {
+// Both status and hello publish sequence updates only after the transaction commits.
+func (g *Gateway) persistResourceReadiness(tx *sql.Tx, device, bootID string, items []proto.ResourceReadiness, seq map[string]int64) (bool, map[string]int64, error) {
 	recovered := false
+	updates := make(map[string]int64, len(items))
 	for _, it := range items {
 		if it.Resource == "" {
 			continue
 		}
 		key := readinessKey(device, it.Resource)
-		if !validReadinessSeq(seq[key], it.Seq) {
+		if !validReadinessSeq(max(seq[key], updates[key]), it.Seq) {
 			proto.Log("-", "-", device, "stale resource_readiness discarded resource="+it.Resource)
 			continue
 		}
-		// draining/quarantined 行对普通就绪写入免疫（clear 与 persist 的 WHERE
-		// 都不命中，普通帧改不动它们）；这两类状态继续冻结序号，避免回收在飞
-		// 期间穿插的普通状态帧挡住稍后到达的已核验 ReclaimID 清洁判定。
+		// Freeze sequences during reclaim/quarantine so telemetry cannot supersede a verified reclaim verdict.
 		var state string
-		err := db.QueryRow(`SELECT state FROM resource_states WHERE device = ? AND resource = ?`, device, it.Resource).Scan(&state)
-		hasRow := err == nil
+		err := tx.QueryRow(`SELECT state FROM resource_states WHERE device = ? AND resource = ?`, device, it.Resource).Scan(&state)
 		if err != nil && err != sql.ErrNoRows {
-			return false, err
+			return false, nil, err
 		}
-		if hasRow && (state == lease.StateDraining || state == lease.StateQuarantined) {
+		if state == lease.StateDraining || state == lease.StateQuarantined {
 			proto.Log("-", "-", device, "readiness seq held resource="+it.Resource+" state="+state)
 			continue
 		}
 		if it.Ready {
-			cleared, err := clearToolUnavailable(db, device, it.Resource)
+			cleared, err := clearResourceReadiness(tx, device, it.Resource)
 			if err != nil {
-				return false, err
+				return false, nil, err
 			}
 			recovered = recovered || cleared
-		} else if err := g.persistToolUnavailable(db, device, it.Resource, it.Reason, false); err != nil {
-			return false, err
+			// A positive probe also resolves a persistent reclaim health failure.
+			if state == lease.StateToolUnavail {
+				if _, err := tx.Exec(`DELETE FROM resource_states WHERE device = ? AND resource = ? AND state = ?`,
+					device, it.Resource, lease.StateToolUnavail); err != nil {
+					proto.Log("-", "-", device, "readiness-write-failed "+err.Error())
+					return false, nil, err
+				}
+				recovered = true
+			}
+		} else if err := g.persistBootUnavailable(tx, device, it.Resource, bootID, it.Reason); err != nil {
+			return false, nil, err
 		}
-		// 合法帧即使资源本来可用也推进序号；只有 draining/quarantined
-		// 继续保留既有的序号冻结约定。
 		if it.Seq > 0 {
-			seq[key] = it.Seq
+			updates[key] = it.Seq
 		}
 	}
-	return recovered, nil
+	return recovered, updates, nil
 }
 
 func (g *Gateway) applyReclaimResourceStates(msg proto.WSMessage, resources []string, failed map[string]struct{}) ([]*lease.Lease, error) {
@@ -345,7 +354,7 @@ func (g *Gateway) applyReclaimResourceState(tx *sql.Tx, msg proto.WSMessage, res
 	}
 	if v, ok := verdicts[resource]; ok && !v.Ready {
 		proto.Log("-", msg.LeaseID, msg.Device, "reclaim failed_step="+v.FailedStep+" resource="+resource+" "+v.Reason)
-		if err := g.persistToolUnavailable(tx, msg.Device, resource, v.Reason, true); err != nil {
+		if err := g.persistReclaimUnavailable(tx, msg.Device, resource, v.Reason); err != nil {
 			return false, err
 		}
 		if msg.LeaseID != "" {

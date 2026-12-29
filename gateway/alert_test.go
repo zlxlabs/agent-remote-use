@@ -102,6 +102,11 @@ func TestQuarantineAlertsThresholdRepeatRecoveryAndPayload(t *testing.T) {
 		return append([]capturedWebhookRequest(nil), received...)
 	}
 	detail := strings.Repeat("细", 205)
+	for _, resource := range []string{"echo", "desktop:cua"} {
+		if err := h.g.persistBootUnavailable(h.g.db, "mac-studio", resource, "boot-alert", "probe failed"); err != nil {
+			t.Fatal(err)
+		}
+	}
 	insertQuarantinedAlert(t, h.g, "mac-studio", "desktop:cua", "reclaim_failed", detail, start.Unix())
 
 	h.g.scanQuarantineAlerts(t.Context())
@@ -119,6 +124,9 @@ func TestQuarantineAlertsThresholdRepeatRecoveryAndPayload(t *testing.T) {
 		if !strings.Contains(content, want) {
 			t.Errorf("alert content missing %q: %s", want, content)
 		}
+	}
+	if strings.Contains(content, "probe failed") {
+		t.Fatalf("boot readiness masked the quarantine alert: %s", content)
 	}
 	if strings.Contains(content, srv.URL) || strings.Contains(content, h.url) || strings.Contains(content, h.admin) || strings.Contains(content, "alert-secret-sentinel") || strings.Contains(content, alertWebhookSentinel) {
 		t.Fatalf("webhook URL or secret leaked in content: %s", content)

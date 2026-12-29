@@ -86,6 +86,11 @@ func TestDeviceRemoveDetachesBeforeBlockingClose(t *testing.T) {
 			h.addDevice(t, "remove-other")
 			old := dialFakeNode(t, h, "remove-old", oldToken, map[string]string{"echo": "echo"})
 			defer old.conn.CloseNow()
+			for _, name := range []string{"remove-old", "remove-other"} {
+				if err := h.g.writeToolUnavailable(name, "echo", "probe failed"); err != nil {
+					t.Fatal(err)
+				}
+			}
 
 			path, token, body := "/v1/admin/devices/remove", h.admin, `{"name":"remove-old"}`
 			if leave {
@@ -127,6 +132,11 @@ func TestDeviceRemoveDetachesBeforeBlockingClose(t *testing.T) {
 					t.Fatal("device removal was not committed")
 				}
 				runtime.Gosched()
+			}
+			var removed, remaining int
+			if err := h.g.db.QueryRow(`SELECT count(*) FILTER (WHERE device = 'remove-old'), count(*) FILTER (WHERE device = 'remove-other')
+				FROM resource_readiness`).Scan(&removed, &remaining); err != nil || removed != 0 || remaining != 1 {
+				t.Fatalf("device removal changed wrong readiness rows: removed=%d retained=%d err=%v", removed, remaining, err)
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 			defer cancel()

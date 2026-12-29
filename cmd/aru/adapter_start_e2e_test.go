@@ -77,8 +77,9 @@ func TestAdapterStartFailureKeepsHealthyResourceOnline(t *testing.T) {
 		"--device", "mac1", "--data-dir", nodeDir, "--enable-echo")
 	startAndWait(t, nodeProc, "connected boot_id=")
 	waitCLIStatus(t, gwURL, admin, "mac1", "online")
+	const failureReason = "agent-device version mismatch: want 0.21.37 got 0.21.36"
 	row, oldBoot := adapterStartStatusRow(t, gwURL, admin, decl.ResourceIOSSim)
-	if row["state"] != "tool_unavailable" || row["reason"] != "agent-device version mismatch: want 0.21.37 got 0.21.36" {
+	if row["state"] != "tool_unavailable" || row["reason"] != failureReason {
 		t.Fatalf("startup failure status row=%v; want tool_unavailable with version reason", row)
 	}
 	if oldBoot == "" {
@@ -119,23 +120,25 @@ func TestAdapterStartFailureKeepsHealthyResourceOnline(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	var initialUpdate int64
-	if err := db.QueryRow(`SELECT updated_at FROM resource_states WHERE device = 'mac1' AND resource = ? AND state = 'tool_unavailable'`,
-		decl.ResourceIOSSim).Scan(&initialUpdate); err != nil {
-		t.Fatal(err)
+	readFaultUpdate := func() int64 {
+		t.Helper()
+		var boot, reason string
+		var ready bool
+		var updated int64
+		err := db.QueryRow(`SELECT boot_id, ready, reason, updated_at FROM resource_readiness WHERE device = 'mac1' AND resource = ?`,
+			decl.ResourceIOSSim).Scan(&boot, &ready, &reason, &updated)
+		if err != nil || boot != oldBoot || ready || reason != failureReason {
+			t.Fatalf("startup fault boot=%q ready=%t reason=%q updated_at=%d err=%v; want unready in boot %q", boot, ready, reason, updated, err, oldBoot)
+		}
+		return updated
 	}
+	initialUpdate := readFaultUpdate()
 	deadline := time.NewTimer(8 * time.Second)
 	tick := time.NewTicker(100 * time.Millisecond)
 	defer deadline.Stop()
 	defer tick.Stop()
 	for {
-		var updated int64
-		err := db.QueryRow(`SELECT updated_at FROM resource_states WHERE device = 'mac1' AND resource = ? AND state = 'tool_unavailable'`,
-			decl.ResourceIOSSim).Scan(&updated)
-		if err != nil {
-			t.Fatalf("startup failure row disappeared during status pushes: %v", err)
-		}
-		if updated > initialUpdate {
+		if readFaultUpdate() > initialUpdate {
 			break
 		}
 		select {
@@ -145,7 +148,7 @@ func TestAdapterStartFailureKeepsHealthyResourceOnline(t *testing.T) {
 		}
 	}
 	row, _ = adapterStartStatusRow(t, gwURL, admin, decl.ResourceIOSSim)
-	if row["state"] != "tool_unavailable" || row["reason"] != "agent-device version mismatch: want 0.21.37 got 0.21.36" {
+	if row["state"] != "tool_unavailable" || row["reason"] != failureReason {
 		t.Fatalf("periodic status changed failed resource readiness: %v", row)
 	}
 
@@ -248,15 +251,17 @@ esac
 		t.Fatal(err)
 	}
 	defer db.Close()
-	var detail string
-	if err := db.QueryRow(`SELECT detail FROM resource_states WHERE device='mac1' AND resource=?`, resource).Scan(&detail); err != nil || detail != "boot_readiness" {
-		t.Fatalf("old fault detail=%q err=%v, want boot_readiness", detail, err)
+	var faultBoot, storedReason string
+	var ready bool
+	if err := db.QueryRow(`SELECT boot_id, ready, reason FROM resource_readiness WHERE device='mac1' AND resource=?`, resource).
+		Scan(&faultBoot, &ready, &storedReason); err != nil || faultBoot != oldBoot || ready || storedReason != reason {
+		t.Fatalf("old fault boot=%q ready=%t reason=%q err=%v; want unready in boot %q", faultBoot, ready, storedReason, err, oldBoot)
 	}
 	// Capture the gateway's committed hello state, before a fast status frame can
 	// hide a transient available. Only hello writes boot_id, not device_status.
-	if _, err := db.Exec(`CREATE TABLE cua_hello_snapshot(boot_id TEXT, state TEXT, reason TEXT);
+	if _, err := db.Exec(`CREATE TABLE cua_hello_snapshot(device_boot_id TEXT, fault_boot_id TEXT, ready INTEGER, reason TEXT);
 		CREATE TRIGGER snapshot_cua_hello AFTER UPDATE OF boot_id ON devices BEGIN
-			INSERT INTO cua_hello_snapshot SELECT NEW.boot_id, state, reason FROM resource_states
+			INSERT INTO cua_hello_snapshot SELECT NEW.boot_id, boot_id, ready, reason FROM resource_readiness
 			WHERE device=NEW.name AND resource='desktop:cua';
 		END;`); err != nil {
 		t.Fatal(err)
@@ -268,10 +273,9 @@ esac
 		t.Fatal(err)
 	}
 	boot = startAndWait(t, newNode(), "connected boot_id=")
-	var state, snapshotReason string
-	if err := db.QueryRow(`SELECT state, reason FROM cua_hello_snapshot WHERE boot_id=?`, boot).Scan(&state, &snapshotReason); err != nil ||
-		boot == "" || boot == oldBoot || state != "tool_unavailable" || snapshotReason != reason {
-		t.Fatalf("restart hello old=%q new=%q state=%q reason=%q err=%v", oldBoot, boot, state, snapshotReason, err)
+	if err := db.QueryRow(`SELECT fault_boot_id, ready, reason FROM cua_hello_snapshot WHERE device_boot_id=?`, boot).
+		Scan(&faultBoot, &ready, &storedReason); err != nil || boot == "" || boot == oldBoot || faultBoot != boot || ready || storedReason != reason {
+		t.Fatalf("restart hello old=%q new=%q fault_boot=%q ready=%t reason=%q err=%v", oldBoot, boot, faultBoot, ready, storedReason, err)
 	}
 	row, statusBoot := adapterStartStatusRow(t, gwURL, admin, resource)
 	if statusBoot != boot || row["state"] != "tool_unavailable" || row["reason"] != reason {

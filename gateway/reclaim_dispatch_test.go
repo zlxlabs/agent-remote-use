@@ -244,7 +244,7 @@ func TestHelloPumpsQueuedWaiter(t *testing.T) {
 	waitFor(t, "reclaim result processed", func() bool {
 		h.g.mu.Lock()
 		defer h.g.mu.Unlock()
-		_, busy := h.g.reclaimInFlight["mac1"][leaseReclaimKey(leaseRawID(l))]
+		_, busy := h.g.reclaimInFlight["mac1"].leases[leaseRawID(l)]
 		return !busy
 	})
 	h.g.mu.Lock()

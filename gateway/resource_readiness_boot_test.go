@@ -139,7 +139,7 @@ func TestReadyDeleteFailureClosesSessionAndReissuesHint(t *testing.T) {
 	if err := h.g.writeToolUnavailable("mac1", "echo", "health failed"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := h.g.db.Exec(`CREATE TRIGGER fail_ready_delete BEFORE DELETE ON resource_states
+	if _, err := h.g.db.Exec(`CREATE TRIGGER fail_ready_delete BEFORE DELETE ON resource_readiness
 		WHEN OLD.device = 'mac1' AND OLD.resource = 'echo'
 		BEGIN SELECT RAISE(ABORT, 'test readiness delete failure'); END`); err != nil {
 		t.Fatal(err)
@@ -171,7 +171,7 @@ func TestReadyDeleteFailureClosesSessionAndReissuesHint(t *testing.T) {
 		t.Fatal(err)
 	}
 	var count int
-	if err := h.g.db.QueryRow(`SELECT count(*) FROM resource_states WHERE device = 'mac1' AND resource = 'echo'`).Scan(&count); err != nil || count != 0 {
+	if err := h.g.db.QueryRow(`SELECT count(*) FROM resource_readiness WHERE device = 'mac1' AND resource = 'echo'`).Scan(&count); err != nil || count != 0 {
 		t.Fatalf("echo rows after fresh proof: count=%d err=%v", count, err)
 	}
 }

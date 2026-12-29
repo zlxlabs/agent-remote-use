@@ -288,23 +288,19 @@ func (g *Gateway) reconcileWSHelloLocked(tokenID, replacementPairingID string, h
 	// 同启动代以数据库持久化的旧 boot_id 为唯一真源：内存 b.boot 在网关重启
 	// 后为空，节点同代重连不得被误判为新启动代而清掉 boot_readiness（#449 A5）。
 	sameBoot := bootID != "" && previousBoot == bootID
-	seq := make(map[string]int64, len(hello.ResourceReadiness))
+	var seq map[string]int64
 	if sameBoot {
-		for _, it := range hello.ResourceReadiness {
-			key := readinessKey(device, it.Resource)
-			if current := b.seq[key]; current > 0 {
-				seq[key] = current
-			}
-		}
+		seq = b.seq
 	} else if err := clearBootReadiness(tx, device); err != nil {
 		return nil, nil, nil, fmt.Errorf("readiness boot reset: %w", err)
 	}
-	if _, err := g.persistResourceReadiness(tx, device, hello.ResourceReadiness, seq); err != nil {
+	_, updates, err := g.persistResourceReadiness(tx, device, bootID, hello.ResourceReadiness, seq)
+	if err != nil {
 		return nil, nil, nil, fmt.Errorf("resource readiness: %w", err)
 	}
-	// 网关声明裁决是权威，后写入；不得覆盖 quarantined/draining。
+	// Declaration rejections take precedence over the node's reported readiness.
 	for _, it := range rejected {
-		if err := g.persistToolUnavailable(tx, device, it.Resource, it.Reason, false); err != nil {
+		if err := g.persistBootUnavailable(tx, device, it.Resource, bootID, it.Reason); err != nil {
 			return nil, nil, nil, fmt.Errorf("adapter rejection readiness: %w", err)
 		}
 	}
@@ -330,7 +326,7 @@ func (g *Gateway) reconcileWSHelloLocked(tokenID, replacementPairingID string, h
 	if err := tx.Commit(); err != nil {
 		return nil, nil, nil, err
 	}
-	b.publishHelloReadinessLocked(device, bootID, sameBoot, seq)
+	b.publishHelloReadinessLocked(device, bootID, sameBoot, updates)
 	g.resourceAdapters[device] = accepted
 	if replacementPairingID != "" {
 		proto.Log("-", "-", device, "pairing replacement activated pairing_id="+replacementPairingID+" old_token_id="+oldTokenID+" new_token_id="+tokenID)

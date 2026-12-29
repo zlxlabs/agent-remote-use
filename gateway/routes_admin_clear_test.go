@@ -181,7 +181,7 @@ func TestDeviceClearReportsSkippedWhenDispatchWriteFails(t *testing.T) {
 	assertResourceState(t, h, "mac1", "browser:webbridge:work", lease.StateQuarantined)
 	// 在飞登记必须已撤销：残留会把后续重验/clear 永久挡在 inflight 判定外。
 	h.g.mu.Lock()
-	_, busy := h.g.reclaimInFlight["mac1"]["browser:webbridge:work"]
+	_, busy := h.g.reclaimInFlight["mac1"].resources["browser:webbridge:work"]
 	h.g.mu.Unlock()
 	if busy {
 		t.Fatal("in-flight registration left behind after failed clear dispatch")

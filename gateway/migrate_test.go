@@ -50,14 +50,8 @@ func TestMigration0405RejectsLegacyDoubleOccupation(t *testing.T) {
 	}
 }
 
-// seed0406Baseline 应用 0001..0406 迁移，然后按 0406 schema 落库：
-// 1 条活跃租约（echo+fs 在持）与 1 条已结束租约（fs，released_at 非空）。
-func seed0406Baseline(t *testing.T, db *sql.DB) {
+func seedMigrationsBefore(t *testing.T, db *sql.DB, cutoff string) {
 	t.Helper()
-	// 活跃租约的有效期相对真实时钟取未来值：Open 的 recoverLeases 会把
-	// 已过期租约标记待回收并写 end_reason，不能让种子行在断言前被清扫。
-	const ttl = int64(3600)
-	now := time.Now().Unix()
 	if _, err := db.Exec(`CREATE TABLE schema_migrations (id TEXT PRIMARY KEY, applied_at INTEGER NOT NULL)`); err != nil {
 		t.Fatal(err)
 	}
@@ -66,7 +60,7 @@ func seed0406Baseline(t *testing.T, db *sql.DB) {
 		t.Fatal(err)
 	}
 	for _, path := range paths {
-		if path >= "sql/0407_" {
+		if path >= cutoff {
 			break
 		}
 		body, err := sqlFS.ReadFile(path)
@@ -89,6 +83,17 @@ func seed0406Baseline(t *testing.T, db *sql.DB) {
 			t.Fatal(err)
 		}
 	}
+}
+
+// seed0406Baseline 应用 0001..0406 迁移，然后按 0406 schema 落库：
+// 1 条活跃租约（echo+fs 在持）与 1 条已结束租约（fs，released_at 非空）。
+func seed0406Baseline(t *testing.T, db *sql.DB) {
+	t.Helper()
+	seedMigrationsBefore(t, db, "sql/0407_")
+	// 活跃租约的有效期相对真实时钟取未来值：Open 的 recoverLeases 会把
+	// 已过期租约标记待回收并写 end_reason，不能让种子行在断言前被清扫。
+	const ttl = int64(3600)
+	now := time.Now().Unix()
 	if _, err := db.Exec(`INSERT INTO leases(id, device, holder_token_id, ttl_seconds, created_at, expires_at)
 		VALUES ('l_0409_active', 'mac1', 'tok_a', 600, ?, ?)`, now, now+ttl); err != nil {
 		t.Fatal(err)
@@ -150,5 +155,49 @@ func TestMigrationThrough0409SeedsCompanionTerminalFields(t *testing.T) {
 	}
 	if failed.Valid || errText != "" {
 		t.Fatalf("migrated rows must default to NULL/empty: failed=%v err=%q", failed.Valid, errText)
+	}
+}
+
+func TestMigration0413SplitsBootReadiness(t *testing.T) {
+	t.Parallel()
+	db := occupancyDB(t, t.TempDir())
+	seedMigrationsBefore(t, db, "sql/0413_")
+	if _, err := db.Exec(`INSERT INTO devices(name, node_token_id, boot_id, status, created_at)
+		VALUES ('mac1', 'node', 'boot-a', 'offline', 1);
+		INSERT INTO resource_states(device, resource, state, detail, reason, since, updated_at) VALUES
+		('mac1', 'echo', 'tool_unavailable', 'boot_readiness', 'echo down', 11, 12),
+		('mac1', 'exec', 'tool_unavailable', 'reclaim_readiness', 'reclaim failed health', 21, 22),
+		('mac1', 'desktop:cua', 'quarantined', 'boot_readiness', 'clean not proven', 31, 32),
+		('mac1', 'browser:webbridge:work', 'tool_unavailable', '', 'legacy fault', 41, 42)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := migrate(db); err != nil {
+		t.Fatal(err)
+	}
+	var boot, reason string
+	var ready bool
+	var since, updated int64
+	if err := db.QueryRow(`SELECT boot_id, ready, reason, since, updated_at FROM resource_readiness
+		WHERE device = 'mac1' AND resource = 'echo'`).Scan(&boot, &ready, &reason, &since, &updated); err != nil || boot != "boot-a" || ready || reason != "echo down" || since != 11 || updated != 12 {
+		t.Fatalf("migrated boot fault boot=%q ready=%t reason=%q since=%d updated=%d err=%v", boot, ready, reason, since, updated, err)
+	}
+	for _, tc := range []struct {
+		resource, state, detail, reason string
+		since, updated                  int64
+	}{
+		{"exec", lease.StateToolUnavail, "reclaim_readiness", "reclaim failed health", 21, 22},
+		{"desktop:cua", lease.StateQuarantined, "boot_readiness", "clean not proven", 31, 32},
+		{"browser:webbridge:work", lease.StateToolUnavail, "", "legacy fault", 41, 42},
+	} {
+		var state, detail string
+		if err := db.QueryRow(`SELECT state, detail, reason, since, updated_at FROM resource_states
+			WHERE device = 'mac1' AND resource = ?`, tc.resource).Scan(&state, &detail, &reason, &since, &updated); err != nil ||
+			state != tc.state || detail != tc.detail || reason != tc.reason || since != tc.since || updated != tc.updated {
+			t.Fatalf("persistent %s changed: %q / %q / %q / %d / %d, err=%v", tc.resource, state, detail, reason, since, updated, err)
+		}
+	}
+	var live, persistent int
+	if err := db.QueryRow(`SELECT (SELECT count(*) FROM resource_readiness), (SELECT count(*) FROM resource_states)`).Scan(&live, &persistent); err != nil || live != 1 || persistent != 3 {
+		t.Fatalf("migration partition: live=%d persistent=%d err=%v", live, persistent, err)
 	}
 }

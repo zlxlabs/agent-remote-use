@@ -156,10 +156,50 @@ func advanceToRevalidateInFlight(t *testing.T, h *harness, token string) (agent,
 	return agent, leaseID, node
 }
 
+func TestReclaimFlightSeparatesResourceLeaseCompanionAndPrevious(t *testing.T) {
+	h := startGateway(t)
+	g := h.g
+	const device = "mac1"
+	g.mu.Lock()
+	g.registerReclaimInFlightLocked(device, "same", "rcl_a", []string{"exec", lease.ResourceFS})
+	g.registerReclaimInFlightLocked(device, "lease-b", "rcl_b", []string{"same", lease.ResourceFS})
+	g.mu.Unlock()
+
+	// BUSY is the wire path that associates the old reply with the new command.
+	g.applyReclaimResult(proto.WSMessage{Device: device, LeaseID: "same", ReclaimID: "rcl_a", PreviousReclaimID: "same", ErrorCode: proto.BUSY})
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	flight := g.reclaimInFlight[device]
+	if flight.leases["same"] != "rcl_a" || flight.resources["same"] != "rcl_b" || flight.previous["same"] != "rcl_a" {
+		t.Fatalf("resource, lease and previous IDs must not overwrite one another: %+v", flight)
+	}
+	current := func(id string, resources ...string) bool {
+		return g.reclaimResultCurrentLocked(proto.WSMessage{Device: device, ReclaimID: id, Resources: resources})
+	}
+	if !current("rcl_a", "exec", lease.ResourceFS) || !current("rcl_b", "same", lease.ResourceFS) || current("rcl_b", "exec") {
+		t.Fatal("shared companion matches independent commands, while exclusive resources must match their own command")
+	}
+	g.unregisterReclaimInFlightByIDLocked(device, "rcl_a")
+	flight = g.reclaimInFlight[device]
+	if current("rcl_a") || current("rcl_a", lease.ResourceFS) || !current("rcl_b", "same", lease.ResourceFS) ||
+		flight.leases["same"] != "" || flight.previous["same"] != "" || flight.resources["same"] != "rcl_b" {
+		t.Fatalf("retiring one command removed the wrong identities: %+v", flight)
+	}
+	g.unregisterReclaimInFlightByIDLocked(device, "rcl_b")
+	g.registerReclaimInFlightLocked(device, "", "rcl_companion", []string{lease.ResourceFS})
+	if !current("rcl_companion") || !current("rcl_companion", lease.ResourceFS) {
+		t.Fatal("a companion-only command must match full and partial results")
+	}
+	g.unregisterReclaimInFlightByIDLocked(device, "rcl_companion")
+	if _, ok := g.reclaimInFlight[device]; ok {
+		t.Fatal("last result left command state for device")
+	}
+}
+
 func assertResourceState(t *testing.T, h *harness, device, resource, want string) {
 	t.Helper()
 	var state string
-	err := h.g.db.QueryRow(`SELECT state FROM resource_states WHERE device = ? AND resource = ?`, device, resource).Scan(&state)
+	err := h.g.db.QueryRow(`SELECT state FROM (`+projectedResourceStates+`) WHERE device = ? AND resource = ?`, device, resource).Scan(&state)
 	if err != nil {
 		t.Fatalf("resource %s/%s state lookup: %v", device, resource, err)
 	}
@@ -323,7 +363,7 @@ func TestRevalidateDrainingResultDoesNotLoop(t *testing.T) {
 	waitFor(t, "revalidate draining result processed", func() bool {
 		h.g.mu.Lock()
 		defer h.g.mu.Unlock()
-		_, busy := h.g.reclaimInFlight["mac1"]["browser:webbridge:work"]
+		_, busy := h.g.reclaimInFlight["mac1"].resources["browser:webbridge:work"]
 		return !busy
 	})
 	node.expectSilence(t, "revalidate draining result must not auto-redspatch while device online")
@@ -494,7 +534,7 @@ func TestStaleReclaimResultDoesNotRewriteNewRound(t *testing.T) {
 			})
 			assertResourceState(t, h, "mac1", "browser:webbridge:work", lease.StateDraining)
 			h.g.mu.Lock()
-			got := h.g.reclaimInFlight["mac1"]["browser:webbridge:work"]
+			got := h.g.reclaimInFlight["mac1"].resources["browser:webbridge:work"]
 			h.g.mu.Unlock()
 			if got != b.ReclaimID {
 				t.Fatalf("inflight reclaim_id=%q want new round %q", got, b.ReclaimID)

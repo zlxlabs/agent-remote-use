@@ -91,7 +91,7 @@ func resourceStateOf(t *testing.T, h *harness, device, resource string) (string,
 	t.Helper()
 	var state, reason string
 	if err := h.g.db.QueryRow(
-		`SELECT state, reason FROM resource_states WHERE device = ? AND resource = ?`,
+		`SELECT state, reason FROM (`+projectedResourceStates+`) WHERE device = ? AND resource = ?`,
 		device, resource).Scan(&state, &reason); err != nil {
 		t.Fatalf("resource_states %s/%s: %v", device, resource, err)
 	}
@@ -192,7 +192,7 @@ func TestWSHelloWithoutDigestsBackwardCompatible(t *testing.T) {
 		t.Fatalf("legacy resource_adapters[echo]=%q, want echo", adapter)
 	}
 	var n int
-	if err := h.g.db.QueryRow(`SELECT COUNT(1) FROM resource_states WHERE device = ? AND state = ?`, "mac1", lease.StateToolUnavail).Scan(&n); err != nil {
+	if err := h.g.db.QueryRow(`SELECT COUNT(1) FROM (`+projectedResourceStates+`) WHERE device = ? AND state = ?`, "mac1", lease.StateToolUnavail).Scan(&n); err != nil {
 		t.Fatal(err)
 	}
 	if n != 0 {
@@ -531,7 +531,7 @@ func TestReclaimResendBusyThenOriginalResultOnNewConnection(t *testing.T) {
 		t.Fatalf("BUSY cleared pending reclaim: %v, err=%v", pending, err)
 	}
 	h.g.mu.Lock()
-	flight := h.g.reclaimInFlight["mac1"]["echo"]
+	flight := h.g.reclaimInFlight["mac1"].resources["echo"]
 	h.g.mu.Unlock()
 	if flight == "" {
 		t.Fatal("BUSY cleared in-flight reclaim")
