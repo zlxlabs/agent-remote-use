@@ -150,7 +150,7 @@ func TestNodeRunConfigPathFindsShebangInterpreter(t *testing.T) {
 func TestE2ENodeRunConfigAllowExecControlsAdapter(t *testing.T) {
 	dir := t.TempDir()
 	admin := strings.TrimSpace(string(runCLI(t, aruBin, "gateway", "init", "--data-dir", dir)))
-	gwURL, pin, _ := startGatewayTLSCaptured(t, dir)
+	gwURL, pin, _ := startGatewayTLS(t, dir)
 	t.Setenv("ARU_GATEWAY_PIN", pin)
 	const enabledDevice = "config-exec-enabled"
 	const disabledDevice = "config-exec-disabled"

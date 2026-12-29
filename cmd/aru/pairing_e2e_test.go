@@ -3,18 +3,23 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/zlxlabs/agent-remote-use/client"
+	"github.com/zlxlabs/agent-remote-use/gateway"
 	"github.com/zlxlabs/agent-remote-use/internal/tlspin"
 	"github.com/zlxlabs/agent-remote-use/proto"
 	_ "modernc.org/sqlite"
@@ -421,136 +426,186 @@ func equalPairingE2EStrings(a, b []string) bool {
 	return true
 }
 
-func TestE2EPairingRejectPaths(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	admin := strings.TrimSpace(string(runCLI(t, aruBin, "gateway", "init", "--data-dir", dir)))
-	gwURL, pin, _ := startGatewayTLS(t, dir)
-	agentID, _ := e2eAgent(t, gwURL, pin, admin)
+type pairingClock struct{ unix atomic.Int64 }
 
-	lockRaw := runCLI(t, aruBin, "admin", "pairing", "create", "--grant-token-id", agentID,
-		"--gateway", gwURL, "--token", admin, "--gateway-pin", pin)
-	var lock struct {
-		PairingID string `json:"pairing_id"`
-		Secret    string `json:"secret"`
+func (c *pairingClock) Now() time.Time { return time.Unix(c.unix.Load(), 0) }
+
+// pairingMatrix uses the real HTTP handlers, store, and TLS pin instead of
+// starting another CLI for each transition. The binary pairing smokes above
+// still cover argv parsing and CLI dispatch.
+type pairingMatrix struct {
+	gwURL, pin, admin, agentID string
+	clock                      *pairingClock
+}
+
+func newPairingMatrix(t *testing.T) pairingMatrix {
+	t.Helper()
+	dir := t.TempDir()
+	admin, err := gateway.Init(dir)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if err := json.Unmarshal(lockRaw, &lock); err != nil {
-		t.Fatal(err, string(lockRaw))
+	cert, err := gateway.EnsureTLSIdentity(dir)
+	if err != nil {
+		t.Fatal(err)
 	}
-	for i := 0; i < 5; i++ {
-		raw, status := pairPOSTPinned(t, gwURL, pin, "/v1/pair/redeem", map[string]any{
-			"pairing_id": lock.PairingID, "secret": "wrong", "session_key": "k",
-			"device_name": "d", "platform": "linux", "offered_resources": []string{"echo"},
+	pin, err := gateway.TLSPin(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clock := &pairingClock{}
+	clock.unix.Store(time.Now().Unix())
+	gw, err := gateway.Open(dir, clock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := gw.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	srv := httptest.NewUnstartedServer(gw.Handler())
+	srv.TLS = &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12}
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+	f := pairingMatrix{gwURL: srv.URL, pin: pin, admin: admin, clock: clock}
+	var agent struct{ ID string }
+	if err := json.Unmarshal(f.adminOK(t, "admin.token.create", map[string]string{"kind": "agent", "user": "u1"}), &agent); err != nil || agent.ID == "" {
+		t.Fatalf("create agent: id=%q err=%v", agent.ID, err)
+	}
+	f.agentID = agent.ID
+	return f
+}
+
+func (f pairingMatrix) adminOp(t *testing.T, name string, args map[string]string) ([]byte, error) {
+	t.Helper()
+	for _, op := range client.Table() {
+		if op.Name == name {
+			var out bytes.Buffer
+			err := op.Run(&client.Env{Gateway: f.gwURL, Pin: f.pin, Token: f.admin, Stdout: &out, Stderr: io.Discard}, args)
+			return out.Bytes(), err
+		}
+	}
+	t.Fatalf("client operation not registered: %s", name)
+	return nil, nil
+}
+
+func (f pairingMatrix) adminOK(t *testing.T, name string, args map[string]string) []byte {
+	t.Helper()
+	out, err := f.adminOp(t, name, args)
+	if err != nil {
+		t.Fatalf("%s: %v", name, err)
+	}
+	return out
+}
+
+func (f pairingMatrix) create(t *testing.T, ttl string) (p struct {
+	PairingID string `json:"pairing_id"`
+	Secret    string `json:"secret"`
+}) {
+	t.Helper()
+	out := f.adminOK(t, "admin.pairing.create", map[string]string{"grant_token_id": f.agentID, "ttl_seconds": ttl})
+	if err := json.Unmarshal(out, &p); err != nil || p.PairingID == "" || p.Secret == "" {
+		t.Fatalf("create pairing response missing fields: %v", err)
+	}
+	return p
+}
+
+func (f pairingMatrix) redeem(t *testing.T, pairingID, secret, session, device string) ([]byte, int) {
+	t.Helper()
+	return pairPOSTPinned(t, f.gwURL, f.pin, "/v1/pair/redeem", map[string]any{
+		"pairing_id": pairingID, "secret": secret, "session_key": session,
+		"device_name": device, "platform": "linux", "offered_resources": []string{"echo"},
+	})
+}
+
+func (f pairingMatrix) pending(t *testing.T, device string) string {
+	t.Helper()
+	p := f.create(t, "")
+	if raw, status := f.redeem(t, p.PairingID, p.Secret, "sess-e2e", device); status != http.StatusOK {
+		t.Fatalf("redeem: HTTP %d %s", status, raw)
+	}
+	return p.PairingID
+}
+
+func TestPairingRejectPaths(t *testing.T) {
+	t.Parallel()
+	t.Run("wrong secrets lock out the correct secret", func(t *testing.T) {
+		f := newPairingMatrix(t)
+		p := f.create(t, "")
+		for i := 0; i < 5; i++ {
+			raw, status := f.redeem(t, p.PairingID, "wrong", "k", "d")
+			if status != http.StatusBadRequest || !bytes.Contains(raw, []byte(proto.PAIRING_REJECTED)) {
+				t.Fatalf("wrong secret %d status=%d body=%s", i, status, raw)
+			}
+		}
+		raw, status := f.redeem(t, p.PairingID, p.Secret, "k", "d")
+		if status != http.StatusBadRequest || !bytes.Contains(raw, []byte(proto.PAIRING_REJECTED)) {
+			t.Fatalf("lockout correct secret status=%d body=%s", status, raw)
+		}
+	})
+	t.Run("expired invitation", func(t *testing.T) {
+		f := newPairingMatrix(t)
+		p := f.create(t, "1")
+		f.clock.unix.Add(2)
+		raw, status := f.redeem(t, p.PairingID, p.Secret, "k", "d")
+		if status != http.StatusBadRequest || !bytes.Contains(raw, []byte(proto.PAIRING_REJECTED)) {
+			t.Fatalf("expired redeem status=%d body=%s", status, raw)
+		}
+	})
+	t.Run("collect after rejection", func(t *testing.T) {
+		f := newPairingMatrix(t)
+		id := f.pending(t, "rej1")
+		f.adminOK(t, "admin.pairing.reject", map[string]string{"pairing_id": id})
+		raw, status := pairPOSTPinned(t, f.gwURL, f.pin, "/v1/pair/collect", map[string]any{
+			"pairing_id": id, "session_key": "sess-e2e",
 		})
 		if status != http.StatusBadRequest || !bytes.Contains(raw, []byte(proto.PAIRING_REJECTED)) {
-			t.Fatalf("wrong secret %d status=%d body=%s", i, status, raw)
+			t.Fatalf("reject collect status=%d body=%s", status, raw)
 		}
-	}
-	raw, status := pairPOSTPinned(t, gwURL, pin, "/v1/pair/redeem", map[string]any{
-		"pairing_id": lock.PairingID, "secret": lock.Secret, "session_key": "k",
-		"device_name": "d", "platform": "linux", "offered_resources": []string{"echo"},
 	})
-	if status != http.StatusBadRequest || !bytes.Contains(raw, []byte(proto.PAIRING_REJECTED)) {
-		t.Fatalf("lockout correct secret status=%d body=%s", status, raw)
-	}
-
-	expRaw := runCLI(t, aruBin, "admin", "pairing", "create", "--grant-token-id", agentID,
-		"--ttl-seconds", "1", "--gateway", gwURL, "--token", admin, "--gateway-pin", pin)
-	var exp struct {
-		PairingID string `json:"pairing_id"`
-		Secret    string `json:"secret"`
-	}
-	if err := json.Unmarshal(expRaw, &exp); err != nil {
-		t.Fatal(err, string(expRaw))
-	}
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		raw, status = pairPOSTPinned(t, gwURL, pin, "/v1/pair/redeem", map[string]any{
-			"pairing_id": exp.PairingID, "secret": exp.Secret, "session_key": "k",
-			"device_name": "d", "platform": "linux", "offered_resources": []string{"echo"},
+	for _, tc := range []struct{ name, resource, errorCode string }{
+		{"exec", "exec", proto.BAD_REQUEST},
+		{"not offered", "not-offered", proto.BAD_REQUEST},
+		{"duplicate device", "echo", proto.CONFLICT},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newPairingMatrix(t)
+			if tc.errorCode == proto.CONFLICT {
+				f.adminOK(t, "admin.device.add", map[string]string{"name": "d"})
+			}
+			id := f.pending(t, "d")
+			_, err := f.adminOp(t, "admin.pairing.approve", map[string]string{"pairing_id": id, "resources": tc.resource})
+			if err == nil || !strings.Contains(err.Error(), tc.errorCode) {
+				t.Fatalf("approve err=%v, want %s", err, tc.errorCode)
+			}
+			if tc.errorCode == proto.CONFLICT {
+				mustContain(t, []byte(err.Error()), "device already exists")
+				var list struct {
+					Pairings []struct {
+						ID    string `json:"pairing_id"`
+						State string `json:"state"`
+					} `json:"pairings"`
+				}
+				raw := f.adminOK(t, "admin.pairing.list", nil)
+				if err := json.Unmarshal(raw, &list); err != nil || len(list.Pairings) != 1 || list.Pairings[0].ID != id || list.Pairings[0].State != "pending" {
+					t.Fatalf("duplicate device pairing must stay pending: %s err=%v", raw, err)
+				}
+			}
 		})
-		if status == http.StatusBadRequest && bytes.Contains(raw, []byte(proto.PAIRING_REJECTED)) {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("expired redeem never rejected status=%d body=%s", status, raw)
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
-
-	rejID, _ := e2eCreateAndRedeem(t, gwURL, pin, admin, agentID, "rej1")
-	runCLI(t, aruBin, "admin", "pairing", "reject", "--pairing-id", rejID,
-		"--gateway", gwURL, "--token", admin, "--gateway-pin", pin)
-	raw, status = pairPOSTPinned(t, gwURL, pin, "/v1/pair/collect", map[string]any{
-		"pairing_id": rejID, "session_key": "sess-e2e",
-	})
-	if status != http.StatusBadRequest || !bytes.Contains(raw, []byte(proto.PAIRING_REJECTED)) {
-		t.Fatalf("reject collect status=%d body=%s", status, raw)
-	}
-
-	badID, _ := e2eCreateAndRedeem(t, gwURL, pin, admin, agentID, "bad1")
-	execOut := runExpectFail(t, aruBin, "admin", "pairing", "approve",
-		"--pairing-id", badID, "--resources", "exec",
-		"--gateway", gwURL, "--token", admin, "--gateway-pin", pin)
-	if !bytes.Contains(execOut, []byte(proto.BAD_REQUEST)) {
-		t.Fatalf("exec approve: %s", execOut)
-	}
-	outside := runExpectFail(t, aruBin, "admin", "pairing", "approve",
-		"--pairing-id", badID, "--resources", "not-offered",
-		"--gateway", gwURL, "--token", admin, "--gateway-pin", pin)
-	if !bytes.Contains(outside, []byte(proto.BAD_REQUEST)) {
-		t.Fatalf("subset: %s", outside)
-	}
-
-	runCLI(t, aruBin, "admin", "device", "add", "--name", "dup1",
-		"--gateway", gwURL, "--token", admin, "--gateway-pin", pin)
-	dupID, _ := e2eCreateAndRedeem(t, gwURL, pin, admin, agentID, "dup1")
-	dupOut := runExpectFail(t, aruBin, "admin", "pairing", "approve",
-		"--pairing-id", dupID, "--resources", "echo",
-		"--gateway", gwURL, "--token", admin, "--gateway-pin", pin)
-	if !bytes.Contains(dupOut, []byte(proto.CONFLICT)) || !bytes.Contains(dupOut, []byte("device already exists")) {
-		t.Fatalf("conflict must preserve duplicate-device behavior: %s", dupOut)
-	}
-	listRaw := runCLI(t, aruBin, "admin", "pairing", "list", "--gateway", gwURL, "--token", admin, "--gateway-pin", pin)
-	if !bytes.Contains(listRaw, []byte(dupID)) || !bytes.Contains(listRaw, []byte(`"state":"pending"`)) {
-		t.Fatalf("dup pairing should stay pending: %s", listRaw)
 	}
 }
 
-func TestE2EPairingFailureBodiesIdentical(t *testing.T) {
+func TestPairingFailureBodiesIdentical(t *testing.T) {
 	t.Parallel()
-	dir := t.TempDir()
-	admin := strings.TrimSpace(string(runCLI(t, aruBin, "gateway", "init", "--data-dir", dir)))
-	gwURL, pin, _ := startGatewayTLS(t, dir)
-	agentID, _ := e2eAgent(t, gwURL, pin, admin)
-	createdRaw := runCLI(t, aruBin, "admin", "pairing", "create", "--grant-token-id", agentID,
-		"--gateway", gwURL, "--token", admin, "--gateway-pin", pin)
-	var created struct {
-		PairingID string `json:"pairing_id"`
-		Secret    string `json:"secret"`
+	f := newPairingMatrix(t)
+	p := f.create(t, "")
+	missing, _ := f.redeem(t, "p_missing", p.Secret, "k", "d")
+	wrong, _ := f.redeem(t, p.PairingID, "nope", "k", "d")
+	if raw, status := f.redeem(t, p.PairingID, p.Secret, "sess-e2e", "d"); status != http.StatusOK {
+		t.Fatalf("setup redeem: status=%d body=%s", status, raw)
 	}
-	if err := json.Unmarshal(createdRaw, &created); err != nil {
-		t.Fatal(err, string(createdRaw))
-	}
-	missing, _ := pairPOSTPinned(t, gwURL, pin, "/v1/pair/redeem", map[string]any{
-		"pairing_id": "p_missing", "secret": created.Secret, "session_key": "k",
-		"device_name": "d", "platform": "linux", "offered_resources": []string{"echo"},
-	})
-	wrong, _ := pairPOSTPinned(t, gwURL, pin, "/v1/pair/redeem", map[string]any{
-		"pairing_id": created.PairingID, "secret": "nope", "session_key": "k",
-		"device_name": "d", "platform": "linux", "offered_resources": []string{"echo"},
-	})
-	_, st := pairPOSTPinned(t, gwURL, pin, "/v1/pair/redeem", map[string]any{
-		"pairing_id": created.PairingID, "secret": created.Secret, "session_key": "sess-e2e",
-		"device_name": "d", "platform": "linux", "offered_resources": []string{"echo"},
-	})
-	if st != http.StatusOK {
-		t.Fatalf("setup redeem status=%d", st)
-	}
-	used, _ := pairPOSTPinned(t, gwURL, pin, "/v1/pair/redeem", map[string]any{
-		"pairing_id": created.PairingID, "secret": created.Secret, "session_key": "k",
-		"device_name": "d", "platform": "linux", "offered_resources": []string{"echo"},
-	})
+	used, _ := f.redeem(t, p.PairingID, p.Secret, "k", "d")
 	if !bytes.Equal(missing, wrong) || !bytes.Equal(wrong, used) {
 		t.Fatalf("bodies differ:\n%s\n%s\n%s", missing, wrong, used)
 	}

@@ -118,6 +118,25 @@ WantedBy=default.target
 	assertNoSecretsInDefinition(t, def)
 }
 
+func TestSystemdNodePreservesLegacyPathBytes(t *testing.T) {
+	spec := ServiceSpec{
+		ArUPath: `/opt/aru tools\bin/aru%wrapper`, ConfigPath: `/srv/aru%data/node.json`, DataDir: `/srv/aru%data`,
+	}
+	def, err := SystemdUnit(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		`ExecStart="/opt/aru tools\bin/aru%wrapper" node run --config "/srv/aru%data/node.json"`,
+		`StandardOutput=append:/srv/aru%data/logs/node.out.log`,
+		`StandardError=append:/srv/aru%data/logs/node.err.log`,
+	} {
+		if !strings.Contains(string(def), "\n"+want+"\n") {
+			t.Errorf("missing legacy line %q in definition:\n%s", want, def)
+		}
+	}
+}
+
 // LogonTrigger 的 UserId 与其余值一样过 xmlEscape；改坏为直接拼接时，
 // User 含 XML 特殊字符的输出与转义期望不符，本测试变红。
 func TestWindowsTaskXMLEscapesLogonUser(t *testing.T) {

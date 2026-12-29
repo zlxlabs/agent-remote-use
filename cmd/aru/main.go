@@ -15,6 +15,7 @@ import (
 
 	"github.com/zlxlabs/agent-remote-use/client"
 	"github.com/zlxlabs/agent-remote-use/gateway"
+	"github.com/zlxlabs/agent-remote-use/internal/hostsvc"
 	"github.com/zlxlabs/agent-remote-use/lease"
 	"github.com/zlxlabs/agent-remote-use/node"
 )
@@ -87,9 +88,13 @@ func wantsHelp(args []string) bool {
 }
 
 func parseOrHelp(fs *flag.FlagSet, use, summary string, args []string) int {
+	return parseOrHelpTo(os.Stdout, fs, use, summary, args)
+}
+
+func parseOrHelpTo(stdout io.Writer, fs *flag.FlagSet, use, summary string, args []string) int {
 	if wantsHelp(args) {
-		fmt.Fprintf(os.Stdout, "usage: aru %s\n\n%s\n", use, summary)
-		fs.SetOutput(os.Stdout)
+		fmt.Fprintf(stdout, "usage: aru %s\n\n%s\n", use, summary)
+		fs.SetOutput(stdout)
 		fs.PrintDefaults()
 		return 0
 	}
@@ -148,7 +153,12 @@ func run(args []string) int {
 // 定位规则：aru 可执行文件同目录下的 agent-desktop（Windows agent-desktop.exe），
 // 存在则申报 desktop 并写进 node.json 的 desktop_bin，不存在只申报 echo。
 func runJoin(args []string) int {
+	return runJoinWithIO(args, os.Stdin, os.Stdout, os.Stderr, stdinIsTerminal)
+}
+
+func runJoinWithIO(args []string, stdin io.Reader, stdout, stderr io.Writer, isTerminal func() bool) int {
 	fs := flag.NewFlagSet("join", flag.ContinueOnError)
+	fs.SetOutput(stderr)
 	dataDir := fs.String("data-dir", "", "node data directory (default per-OS)")
 	deviceName := fs.String("device-name", "", "device name to register as (default hostname)")
 	noService := fs.Bool("no-service", false, "skip installing the persistent service; print the manual run command instead")
@@ -156,47 +166,47 @@ func runJoin(args []string) int {
 	allowFS := fs.Bool("allow-fs", false, "allow the fs companion resource")
 	preset := fs.String("preset", "ui", "permission preset: ui (default) or full; full implies --allow-exec and --allow-fs")
 	envPath := fs.String("env-path", "", "PATH for node subprocesses (default: existing node.json path or current PATH)")
-	if code := parseOrHelp(fs, "join", extraHelpOps()[7].Summary, args); code >= 0 {
+	if code := parseOrHelpTo(stdout, fs, "join", extraHelpOps()[7].Summary, args); code >= 0 {
 		return code
 	}
 	joinPresetFlags := map[string]bool{}
 	fs.Visit(func(f *flag.Flag) { joinPresetFlags[f.Name] = true })
 	presetExec, presetFS, presetErr := resolvePreset(*preset, *allowExec, *allowFS, joinPresetFlags["allow-exec"], joinPresetFlags["allow-fs"])
 	if presetErr != nil {
-		fmt.Fprintln(os.Stderr, presetErr.Error())
+		fmt.Fprintln(stderr, presetErr.Error())
 		return 2
 	}
 	if fs.NArg() > 0 {
-		fmt.Fprintln(os.Stderr, "join reads the invite string from stdin; it does not accept command-line arguments")
+		fmt.Fprintln(stderr, "join reads the invite string from stdin; it does not accept command-line arguments")
 		return 2
 	}
 	var inviteRaw []byte
-	if stdinIsTerminal() {
-		fmt.Fprintln(os.Stderr, "粘贴邀请串后按回车继续：")
-		line, readErr := bufio.NewReader(os.Stdin).ReadString('\n')
+	if isTerminal() {
+		fmt.Fprintln(stderr, "粘贴邀请串后按回车继续：")
+		line, readErr := bufio.NewReader(stdin).ReadString('\n')
 		if readErr != nil && !errors.Is(readErr, io.EOF) {
-			fmt.Fprintln(os.Stderr, readErr.Error())
+			fmt.Fprintln(stderr, readErr.Error())
 			return 1
 		}
 		inviteRaw = []byte(line)
 	} else {
-		raw, readErr := io.ReadAll(os.Stdin)
+		raw, readErr := io.ReadAll(stdin)
 		if readErr != nil {
-			fmt.Fprintln(os.Stderr, readErr.Error())
+			fmt.Fprintln(stderr, readErr.Error())
 			return 1
 		}
 		inviteRaw = raw
 	}
 	invite, err := client.DecodeInvite(strings.TrimSpace(string(inviteRaw)))
 	if err != nil {
-		fmt.Fprintln(os.Stderr, err.Error())
+		fmt.Fprintln(stderr, err.Error())
 		return 1
 	}
 	name := *deviceName
 	if name == "" {
 		host, hostErr := os.Hostname()
 		if hostErr != nil {
-			fmt.Fprintln(os.Stderr, hostErr.Error())
+			fmt.Fprintln(stderr, hostErr.Error())
 			return 1
 		}
 		name = host
@@ -205,21 +215,21 @@ func runJoin(args []string) int {
 	if dir == "" {
 		dir, err = node.DefaultNodeDataDir()
 		if err != nil {
-			fmt.Fprintln(os.Stderr, err.Error())
+			fmt.Fprintln(stderr, err.Error())
 			return 1
 		}
 	}
 	dir, err = filepath.Abs(dir)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, err.Error())
+		fmt.Fprintln(stderr, err.Error())
 		return 1
 	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		fmt.Fprintln(os.Stderr, err.Error())
+		fmt.Fprintln(stderr, err.Error())
 		return 1
 	}
 	if dir, err = resolveWindowsInstallDir(dir); err != nil {
-		fmt.Fprintln(os.Stderr, err.Error())
+		fmt.Fprintln(stderr, err.Error())
 		return 1
 	}
 	// R4-1：config 文件本身也可能是跨目录别名；CLI 层先解析一次，使字节 1 的
@@ -227,13 +237,13 @@ func runJoin(args []string) int {
 	// R5-1：Windows join 要求最终文件名精确为 node.json。
 	canonicalConfig, err := resolveWindowsJoinConfig(filepath.Join(dir, node.NodeConfigFilename))
 	if err != nil {
-		fmt.Fprintln(os.Stderr, err.Error())
+		fmt.Fprintln(stderr, err.Error())
 		return 1
 	}
 	dir = filepath.Dir(canonicalConfig)
 	releaseLifecycle, err := acquireLifecycleLock(dir)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, err.Error())
+		fmt.Fprintln(stderr, err.Error())
 		return 1
 	}
 	// agent-desktop 定位与申报先于 redeem：offered_resources 进兑换请求。
@@ -242,12 +252,12 @@ func runJoin(args []string) int {
 	fs.Visit(func(f *flag.Flag) { joinFlags[f.Name] = true })
 	exe, exeErr := os.Executable()
 	if exeErr != nil {
-		fmt.Fprintln(os.Stderr, exeErr.Error())
-		return applyLifecycleRelease(releaseLifecycle, os.Stderr, 1)
+		fmt.Fprintln(stderr, exeErr.Error())
+		return applyLifecycleRelease(releaseLifecycle, stderr, 1)
 	}
 	if canonExe, canonErr := resolveWindowsInstallConfig(exe); canonErr != nil {
-		fmt.Fprintln(os.Stderr, canonErr.Error())
-		return applyLifecycleRelease(releaseLifecycle, os.Stderr, 1)
+		fmt.Fprintln(stderr, canonErr.Error())
+		return applyLifecycleRelease(releaseLifecycle, stderr, 1)
 	} else {
 		exe = canonExe
 	}
@@ -260,8 +270,8 @@ func runJoin(args []string) int {
 	// 查 F4）；非 Windows 为空串，node 用缺省值。解析失败 fail loud。
 	systemDir, systemDirErr := windowsSystemDir()
 	if systemDirErr != nil {
-		fmt.Fprintln(os.Stderr, systemDirErr.Error())
-		return applyLifecycleRelease(releaseLifecycle, os.Stderr, 1)
+		fmt.Fprintln(stderr, systemDirErr.Error())
+		return applyLifecycleRelease(releaseLifecycle, stderr, 1)
 	}
 	res, err := node.Join(node.JoinOptions{
 		Addrs:      invite.Addrs,
@@ -277,24 +287,24 @@ func runJoin(args []string) int {
 		EnvPath:    *envPath,
 		EnvPathSet: joinFlags["env-path"],
 		NoService:  *noService,
-		Out:        os.Stdout,
+		Out:        stdout,
 		// Windows 生命周期注入（#303）：join 前置核验与 StopAndLock 用真实
 		// schtasks 出口；锁与 leave 共用 acquireNodeLockWait（取得后持有）。
 		// conhost 绝对路径取 GetSystemDirectory（#303 独立审查 F4，与父校验
 		// 同源）。darwin/linux 流程不读这三个字段。
-		Runner:      upExecCommandRunner{},
+		Runner:      hostsvc.ExecCommandRunner{},
 		LockAcquire: acquireNodeLockWait,
 		SystemDir:   systemDir,
 	})
 	if err != nil {
-		fmt.Fprintln(os.Stderr, err.Error())
+		fmt.Fprintln(stderr, err.Error())
 		// 配置已写而服务安装失败时，Join 会带出非空 result：补一行手工命令。
 		if res != nil && res.ConfigPath != "" {
-			fmt.Fprintf(os.Stderr, "aru node run --config %s\n", res.ConfigPath)
+			fmt.Fprintf(stderr, "aru node run --config %s\n", res.ConfigPath)
 		}
-		return applyLifecycleRelease(releaseLifecycle, os.Stderr, 1)
+		return applyLifecycleRelease(releaseLifecycle, stderr, 1)
 	}
-	return applyLifecycleRelease(releaseLifecycle, os.Stderr, 0)
+	return applyLifecycleRelease(releaseLifecycle, stderr, 0)
 }
 
 // resolvePreset 把 --preset 展开为 allow-exec/allow-fs 生效值（#313）：

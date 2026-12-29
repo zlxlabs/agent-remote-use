@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bufio"
 	"bytes"
 	"encoding/json"
 	"fmt"
@@ -19,134 +18,18 @@ import (
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
 
-// startGatewayTLSCaptured 是 startGatewayTLS 的取证变体：完整保留网关进程
-// 输出，供断言网关侧实际收到的 redeem/collect 次数（pairing 日志行只在
-// 对应请求真正落库成功时打印）。不复用 Scope 外的既有 helper。
-func startGatewayTLSCaptured(t *testing.T, dir string) (gwURL, pin string, logs func() string) {
-	t.Helper()
-	cmd := exec.Command(aruBin, "gateway", "run", "--tls", "--listen", "127.0.0.1:0", "--data-dir", dir)
-	r, w := io.Pipe()
-	cmd.Stdout = w
-	cmd.Stderr = w
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	var mu sync.Mutex
-	var buf bytes.Buffer
-	addrCh := make(chan string, 1)
-	pinCh := make(chan string, 1)
-	go func() {
-		sc := bufio.NewScanner(r)
-		sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
-		for sc.Scan() {
-			line := sc.Text()
-			mu.Lock()
-			buf.WriteString(line + "\n")
-			mu.Unlock()
-			if i := strings.Index(line, "tls pin="); i >= 0 {
-				select {
-				case pinCh <- strings.TrimSpace(line[i+len("tls pin="):]):
-				default:
-				}
-			}
-			if i := strings.Index(line, "listening on "); i >= 0 {
-				addr := strings.TrimSpace(line[i+len("listening on "):])
-				if j := strings.IndexByte(addr, ' '); j >= 0 {
-					addr = addr[:j]
-				}
-				select {
-				case addrCh <- addr:
-				default:
-				}
-			}
-		}
-	}()
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { killProc(t, cmd) })
-	var gwURLStr, pinStr string
-	select {
-	case a := <-addrCh:
-		gwURLStr = "https://" + a
-	case <-time.After(15 * time.Second):
-		t.Fatal("timeout waiting for tls gateway listening line")
-	}
-	select {
-	case p := <-pinCh:
-		pinStr = p
-	case <-time.After(15 * time.Second):
-		t.Fatal("timeout waiting for tls pin line")
-	}
-	return gwURLStr, pinStr, func() string {
-		mu.Lock()
-		defer mu.Unlock()
-		return buf.String()
-	}
-}
-
-// joinProc 是在跑的 `aru join` 子进程：stdout/stderr 由 exec 的拷贝
-// goroutine 直接写入加锁 buffer（cmd.Stdout 设为 writer 时，cmd.Wait 等
-// 拷贝完成后才返回，输出不会因管道早关而残缺，#181）。退出用 close(exited)
-// 广播 + exitErr 字段存值：done channel 只能被收一次，waitLine 与 waitExit
-// 两个观察者会互相抢走退出通知（实测竞态：waitLine 拿走值后 waitExit 15
-// 秒等不到）。
-type joinProc struct {
-	cmd     *exec.Cmd
-	mu      sync.Mutex
-	out     bytes.Buffer
-	exited  chan struct{}
-	exitErr error
-}
-
-// lockedJoinWriter 把子进程输出直接写进 joinProc 的加锁 buffer；exec 的
-// 拷贝 goroutine 是它唯一的调用方。
-type lockedJoinWriter struct{ p *joinProc }
-
-func (w lockedJoinWriter) Write(b []byte) (int, error) {
-	w.p.mu.Lock()
-	defer w.p.mu.Unlock()
-	return w.p.out.Write(b)
-}
-
-func startJoin(t *testing.T, invite string, args ...string) *joinProc {
+func startJoin(t *testing.T, invite string, args ...string) *aruProcess {
 	t.Helper()
 	cmd := exec.Command(aruBin, append([]string{"join"}, args...)...)
 	cmd.Stdin = strings.NewReader(invite + "\n")
-	jp := &joinProc{cmd: cmd, exited: make(chan struct{})}
-	w := lockedJoinWriter{p: jp}
-	cmd.Stdout = w
-	cmd.Stderr = w
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	go func() {
-		// cmd.Wait 等 exec 内部的 stdout/stderr 拷贝完成后才返回：
-		// 返回时输出已全部落进 jp.out，不会丢尾部行（#181）。
-		err := cmd.Wait()
-		jp.mu.Lock()
-		jp.exitErr = err
-		jp.mu.Unlock()
-		close(jp.exited)
-	}()
-	t.Cleanup(func() {
-		if jp.cmd.Process == nil {
-			return
-		}
-		select {
-		case <-jp.exited:
-			return
-		default:
-		}
-		_ = jp.cmd.Process.Kill()
-		<-jp.exited
-	})
-	return jp
+	return startCapturedARU(t, cmd)
 }
 
 func TestStartJoinCleanupKillsWaitingProcess(t *testing.T) {
 	t.Parallel()
 	gwURL, pin, _, _, _, pairingID, secret, _ := setupJoinGateway(t, "join-cleanup-abort")
 	invite := mustInvite(t, client.Invite{Addrs: []string{gwURL}, Pin: pin, PairingID: pairingID, Secret: secret})
-	var jp *joinProc
+	var jp *aruProcess
 	var pid int
 	if !t.Run("cleanup while waiting", func(t *testing.T) {
 		jp = startJoin(t, invite, "--data-dir", t.TempDir(), "--device-name", "join-cleanup-abort", "--no-service")
@@ -160,7 +43,7 @@ func TestStartJoinCleanupKillsWaitingProcess(t *testing.T) {
 	default:
 		t.Fatal("join cleanup returned before the sole cmd.Wait completed")
 	}
-	if jp.exitErrValue() == nil {
+	if jp.exitErr == nil {
 		t.Fatal("join waiting for approval exited without a kill")
 	}
 	if !strings.Contains(jp.output(), "等待控制端批准") {
@@ -169,33 +52,6 @@ func TestStartJoinCleanupKillsWaitingProcess(t *testing.T) {
 	if _, err := os.Stat("/proc/self"); err == nil {
 		if _, err := os.Stat(fmt.Sprintf("/proc/%d", pid)); !os.IsNotExist(err) {
 			t.Fatalf("join process %d still exists after cleanup: %v", pid, err)
-		}
-	}
-}
-
-func (p *joinProc) output() string {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return p.out.String()
-}
-
-func (p *joinProc) waitLine(t *testing.T, needle string, timeout time.Duration) {
-	t.Helper()
-	deadline := time.Now().Add(timeout)
-	for {
-		if strings.Contains(p.output(), needle) {
-			return
-		}
-		select {
-		case <-p.exited:
-			if strings.Contains(p.output(), needle) {
-				return
-			}
-			t.Fatalf("join exited before printing %q (err=%v):\n%s", needle, p.exitErrValue(), p.output())
-		case <-time.After(10 * time.Millisecond):
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("join output missing %q within %s:\n%s", needle, timeout, p.output())
 		}
 	}
 }
@@ -226,24 +82,6 @@ func waitGatewayLog(t *testing.T, logs func() string, needle string, timeout tim
 	}
 }
 
-// exitErrValue 读退出错误；exited 关闭前调用返回 nil（调用方先用 exited 判断）。
-func (p *joinProc) exitErrValue() error {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return p.exitErr
-}
-
-func (p *joinProc) waitExit(t *testing.T, timeout time.Duration) error {
-	t.Helper()
-	select {
-	case <-p.exited:
-		return p.exitErrValue()
-	case <-time.After(timeout):
-		t.Fatalf("join did not exit within %s:\n%s", timeout, p.output())
-		return nil
-	}
-}
-
 func runJoinExpectFail(t *testing.T, stdin string, args ...string) []byte {
 	t.Helper()
 	cmd := exec.Command(aruBin, append([]string{"join"}, args...)...)
@@ -261,7 +99,8 @@ func setupJoinGateway(t *testing.T, device string) (gwURL, pin, admin, agentID, 
 	t.Helper()
 	dir := t.TempDir()
 	admin = strings.TrimSpace(string(runCLI(t, aruBin, "gateway", "init", "--data-dir", dir)))
-	gwURL, pin, logs = startGatewayTLSCaptured(t, dir)
+	gwURL, pin, proc := startGatewayTLS(t, dir)
+	logs = proc.output
 	agentID, agentToken = e2eAgent(t, gwURL, pin, admin)
 	createdRaw := runCLI(t, aruBin, "admin", "pairing", "create", "--grant-token-id", agentID,
 		"--gateway", gwURL, "--token", admin, "--gateway-pin", pin)
@@ -427,29 +266,36 @@ func TestE2EJoinHappyPathEcho(t *testing.T) {
 
 // 行为验收 2：邀请串作为 argv 被拒、版本不一致被拒（INVITE_VERSION_MISMATCH），
 // 且两种失败下网关都没有收到 redeem（配对仍 open）。
-func TestE2EJoinRejectsArgvAndVersionMismatch(t *testing.T) {
+func TestJoinRejectsArgvAndVersionMismatch(t *testing.T) {
 	t.Parallel()
 	gwURL, pin, admin, _, _, pairingID, secret, logs := setupJoinGateway(t, "argv-dev")
 	invite := mustInvite(t, client.Invite{Addrs: []string{gwURL}, Pin: pin, PairingID: pairingID, Secret: secret})
 
-	argvOut := runJoinExpectFail(t, "", invite)
-	if !strings.Contains(string(argvOut), "stdin") || !strings.Contains(string(argvOut), "does not accept command-line arguments") {
-		t.Fatalf("argv rejection output = %s", argvOut)
-	}
 	versionPayload := map[string]any{
 		"v": 1, "release": "some-other-release", "addrs": []string{gwURL},
 		"pin": pin, "pairing_id": pairingID, "secret": secret,
 	}
-	versionOut := runJoinExpectFail(t, inviteEncoded(t, versionPayload))
-	if !strings.Contains(string(versionOut), proto.INVITE_VERSION_MISMATCH) {
-		t.Fatalf("version mismatch output = %s", versionOut)
+	for _, tc := range []struct {
+		name, stdin string
+		args        []string
+		code        int
+		want        []string
+	}{
+		{"argv", "", []string{invite}, 2, []string{"stdin", "does not accept command-line arguments"}},
+		{"version", inviteEncoded(t, versionPayload), nil, 1, []string{proto.INVITE_VERSION_MISMATCH}},
+		{"empty", "", nil, 1, []string{proto.INVITE_INVALID}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var stderr bytes.Buffer
+			if code := runJoinWithIO(tc.args, strings.NewReader(tc.stdin), io.Discard, &stderr, func() bool { return false }); code != tc.code {
+				t.Fatalf("exit = %d, want %d; stderr: %s", code, tc.code, &stderr)
+			}
+			for _, text := range tc.want {
+				mustContain(t, stderr.Bytes(), text)
+			}
+			assertNoSecrets(t, stderr.String(), secret)
+		})
 	}
-	emptyOut := runJoinExpectFail(t, "")
-	if !strings.Contains(string(emptyOut), proto.INVITE_INVALID) {
-		t.Fatalf("empty stdin output = %s", emptyOut)
-	}
-	assertNoSecrets(t, string(argvOut), secret)
-	assertNoSecrets(t, string(versionOut), secret)
 	if state := listedPairingState(t, gwURL, pin, admin, pairingID); state != "" {
 		t.Fatalf("pairing state = %s, want unlisted (still open, no redeem)", state)
 	}
@@ -469,7 +315,7 @@ func TestE2EJoinFallsBackToSecondAddr(t *testing.T) {
 	// 诱饵网关：独立数据目录 → 独立 TLS 身份 → pin 必不相同。
 	decoyDir := t.TempDir()
 	runCLI(t, aruBin, "gateway", "init", "--data-dir", decoyDir)
-	decoyURL, decoyPin, _ := startGatewayTLSCaptured(t, decoyDir)
+	decoyURL, decoyPin, _ := startGatewayTLS(t, decoyDir)
 	if decoyPin == pin {
 		t.Fatal("decoy pin equals real pin; test setup broken")
 	}

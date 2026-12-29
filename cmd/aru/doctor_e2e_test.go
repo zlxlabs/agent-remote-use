@@ -68,10 +68,7 @@ func doctorE2EStack(t *testing.T, marker string) (gwURL, pin, admin, agent strin
 	t.Helper()
 	dir := t.TempDir()
 	admin = strings.TrimSpace(string(runCLI(t, aruBin, "gateway", "init", "--data-dir", dir)))
-	gwCmd := exec.Command(aruBin, "gateway", "run", "--listen", "127.0.0.1:0", "--tls", "--data-dir", dir)
-	addr := startAndWait(t, gwCmd, "listening on ")
-	gwURL = "https://" + addr
-	pin = strings.TrimSpace(string(runCLI(t, aruBin, "gateway", "tls-pin", "--data-dir", dir)))
+	gwURL, pin, _ = startGatewayTLS(t, dir)
 	agRaw := runCLI(t, aruBin, "admin", "token", "create", "--kind", "agent",
 		"--user", "u1", "--resources", "mac1:desktop:agent-desktop",
 		"--gateway", gwURL, "--gateway-pin", pin, "--token", admin)
@@ -97,23 +94,8 @@ func doctorE2EStack(t *testing.T, marker string) (gwURL, pin, admin, agent strin
 		"--device", "mac1", "--data-dir", nodeDir, "--desktop-bin", bin)
 	nd.Env = append(os.Environ(), "DOCTOR_FAIL_MARKER="+marker)
 	startAndWait(t, nd, "connected boot_id=")
-	doctorE2EWaitDevice(t, gwURL, pin, admin)
+	waitStatusTLS(t, gwURL, admin, pin, "mac1", "online")
 	return gwURL, pin, admin, agent
-}
-
-func doctorE2EWaitDevice(t *testing.T, gwURL, pin, admin string) {
-	t.Helper()
-	deadline := time.Now().Add(15 * time.Second)
-	for time.Now().Before(deadline) {
-		out, err := exec.Command(aruBin, "status", "--gateway", gwURL, "--gateway-pin", pin,
-			"--token", admin).CombinedOutput()
-		if err == nil && bytes.Contains(out, []byte(`"name":"mac1"`)) &&
-			bytes.Contains(out, []byte(`"status":"online"`)) {
-			return
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
-	t.Fatal("device mac1 never came online")
 }
 
 // doctorE2ERun 以指定 XDG 目录运行顶层 aru doctor --device mac1 --test。
@@ -269,10 +251,7 @@ func TestDoctorE2EHeadlessEchoDeviceTest(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	admin := strings.TrimSpace(string(runCLI(t, aruBin, "gateway", "init", "--data-dir", dir)))
-	gwCmd := exec.Command(aruBin, "gateway", "run", "--listen", "127.0.0.1:0", "--tls", "--data-dir", dir)
-	addr := startAndWait(t, gwCmd, "listening on ")
-	gwURL := "https://" + addr
-	pin := strings.TrimSpace(string(runCLI(t, aruBin, "gateway", "tls-pin", "--data-dir", dir)))
+	gwURL, pin, _ := startGatewayTLS(t, dir)
 	agRaw := runCLI(t, aruBin, "admin", "token", "create", "--kind", "agent",
 		"--user", "u1", "--resources", "linux1:echo",
 		"--gateway", gwURL, "--gateway-pin", pin, "--token", admin)
@@ -295,16 +274,7 @@ func TestDoctorE2EHeadlessEchoDeviceTest(t *testing.T) {
 		"--gateway", gwURL, "--gateway-pin", pin,
 		"--device", "linux1", "--token", devOut.Token, "--data-dir", nodeDir, "--enable-echo")
 	startAndWait(t, nd, "connected boot_id=")
-	deadline := time.Now().Add(15 * time.Second)
-	for time.Now().Before(deadline) {
-		out, err := exec.Command(aruBin, "status", "--gateway", gwURL, "--gateway-pin", pin,
-			"--token", admin).CombinedOutput()
-		if err == nil && bytes.Contains(out, []byte(`"name":"linux1"`)) &&
-			bytes.Contains(out, []byte(`"status":"online"`)) {
-			break
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
+	waitStatusTLS(t, gwURL, admin, pin, "linux1", "online")
 
 	xdg := writeDoctorE2EControlConfig(t, gwURL, pin, agentOut.Token)
 	cmd := exec.Command(aruBin, "doctor", "--device", "linux1", "--test", "--json")
@@ -325,24 +295,24 @@ func TestDoctorE2EHeadlessEchoDeviceTest(t *testing.T) {
 	}
 }
 
-func TestDoctorE2EDeviceTestReleasesLeaseOnCallFailure(t *testing.T) {
-	t.Parallel()
+func TestDoctorDeviceTestReleasesLeaseOnCallFailure(t *testing.T) {
 	marker := filepath.Join(t.TempDir(), "fail-marker")
 	gwURL, pin, _, agent := doctorE2EStack(t, marker)
-	xdg := writeDoctorE2EControlConfig(t, gwURL, pin, agent)
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", writeDoctorE2EControlConfig(t, gwURL, pin, agent))
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
 
 	// 让假 agent-desktop 从现在起对 list-windows 非零退出，随即跑 doctor：
 	// 租约申请成功后调用失败，租约必须被归还。
 	if err := os.WriteFile(marker, []byte("fail"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	out, err := doctorE2ERun(t, xdg)
-	if err == nil {
-		t.Fatalf("doctor exit=0, want failure\n%s", out)
+	var stdout, stderr bytes.Buffer
+	if code := runDoctorWithIO([]string{"--device", "mac1", "--test", "--json"}, &stdout, &stderr); code != 1 {
+		t.Fatalf("doctor exit=%d, want 1\n%s\n%s", code, &stdout, &stderr)
 	}
-	if !bytes.Contains(out, []byte("doctor-check-failed count=1")) {
-		t.Fatalf("missing doctor-check-failed count=1\n%s", out)
-	}
+	mustContain(t, stderr.Bytes(), "doctor-check-failed count=1")
+	out := stdout.Bytes()
 	rep := parseDoctorE2EReport(t, out)
 	if rep.Test == nil || rep.Test.OK {
 		t.Fatalf("test result must fail: %+v\n%s", rep.Test, out)

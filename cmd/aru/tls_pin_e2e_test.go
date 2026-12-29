@@ -1,12 +1,11 @@
 package main
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"crypto/tls"
 	"encoding/json"
-	"io"
+	"errors"
 	"net"
 	"net/http"
 	"os"
@@ -18,60 +17,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/zlxlabs/agent-remote-use/client"
 	"github.com/zlxlabs/agent-remote-use/gateway"
 )
-
-// startGatewayTLS 起一个 --tls 网关，返回 https URL 与启动日志里的 pin。
-// startAndWait 的通用 helper 只能截单个 needle，这里同时要地址与 pin 两行。
-func startGatewayTLS(t *testing.T, dir string) (gwURL, pin string, cmd *exec.Cmd) {
-	t.Helper()
-	cmd = exec.Command(aruBin, "gateway", "run", "--tls", "--listen", "127.0.0.1:0", "--data-dir", dir)
-	r, w := io.Pipe()
-	cmd.Stdout = w
-	cmd.Stderr = w
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	addrCh := make(chan string, 1)
-	pinCh := make(chan string, 1)
-	go func() {
-		sc := bufio.NewScanner(r)
-		sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
-		for sc.Scan() {
-			line := sc.Text()
-			if i := strings.Index(line, "tls pin="); i >= 0 {
-				select {
-				case pinCh <- strings.TrimSpace(line[i+len("tls pin="):]):
-				default:
-				}
-			}
-			if i := strings.Index(line, "listening on "); i >= 0 {
-				addr := strings.TrimSpace(line[i+len("listening on "):])
-				if j := strings.IndexByte(addr, ' '); j >= 0 {
-					addr = addr[:j]
-				}
-				select {
-				case addrCh <- addr:
-				default:
-				}
-			}
-		}
-	}()
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { killProc(t, cmd) })
-	select {
-	case a := <-addrCh:
-		gwURL = "https://" + a
-	case <-time.After(15 * time.Second):
-		t.Fatal("timeout waiting for tls gateway listening line")
-	}
-	select {
-	case pin = <-pinCh:
-	case <-time.After(15 * time.Second):
-		t.Fatal("timeout waiting for tls pin line")
-	}
-	return gwURL, pin, cmd
-}
 
 func killProc(t *testing.T, cmd *exec.Cmd) {
 	t.Helper()
@@ -142,12 +90,13 @@ func mustContain(t *testing.T, out []byte, needle string) {
 	}
 }
 
-// waitStatusTLS 轮询设备状态（带 --gateway-pin 的 TLS 版；waitCLIStatus 是
-// Scope 外的既有 helper，不在本卡修改范围）。
+// waitStatusTLS polls the real pinned status endpoint. Only CLI contracts
+// under test should launch the binary; readiness is fixture setup.
 func waitStatusTLS(t *testing.T, gwURL, token, pin, name, status string) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
+	c := &client.Client{Gateway: gwURL, Token: token, Pin: pin}
 	tick := time.NewTicker(20 * time.Millisecond)
 	defer tick.Stop()
 	for {
@@ -155,18 +104,13 @@ func waitStatusTLS(t *testing.T, gwURL, token, pin, name, status string) {
 		case <-ctx.Done():
 			t.Fatalf("device %s never %s", name, status)
 		case <-tick.C:
-			out, err := exec.Command(aruBin, "status", "--gateway", gwURL,
-				"--token", token, "--gateway-pin", pin).CombinedOutput()
-			if err != nil {
-				continue
-			}
 			var parsed struct {
 				Devices []struct {
 					Name   string `json:"name"`
 					Status string `json:"status"`
 				} `json:"devices"`
 			}
-			if json.Unmarshal(out, &parsed) != nil {
+			if err := c.DoContext(ctx, http.MethodGet, "/v1/status", nil, &parsed); err != nil {
 				continue
 			}
 			for _, d := range parsed.Devices {
@@ -191,8 +135,14 @@ func TestE2EGatewayTLSPinHappyPath(t *testing.T) {
 	if tlsPinOut != pin1 {
 		t.Fatalf("tls-pin = %q, gateway log pin = %q", tlsPinOut, pin1)
 	}
-	// 重启后身份复用：pin 不变（改坏 EnsureTLSIdentity 的复用分支时红）。
-	killProc(t, gw1)
+	// Assert signal termination at the actual binary boundary before reusing its identity.
+	if err := gw1.cmd.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	var exit *exec.ExitError
+	if err := gw1.waitExit(t, 15*time.Second); !errors.As(err, &exit) || exit.Sys().(syscall.WaitStatus).Signal() != syscall.SIGTERM {
+		t.Fatalf("gateway exit = %v, want termination by SIGTERM", err)
+	}
 	gwURL2, pin2, _ := startGatewayTLS(t, dir)
 	if pin2 != pin1 {
 		t.Fatalf("pin changed after restart: %s != %s", pin2, pin1)

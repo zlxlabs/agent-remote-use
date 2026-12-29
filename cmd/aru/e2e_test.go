@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -315,6 +316,106 @@ func startAndWait(t *testing.T, cmd *exec.Cmd, needle string) string {
 		t.Fatalf("timeout waiting for %q", needle)
 		return ""
 	}
+}
+
+// aruProcess keeps a single owner of Wait. The exit broadcast is sent only
+// after os/exec has drained both output streams (#181).
+type aruProcess struct {
+	cmd     *exec.Cmd
+	mu      sync.Mutex
+	out     bytes.Buffer
+	exited  chan struct{}
+	exitErr error
+}
+
+type processOutput struct{ p *aruProcess }
+
+func (w processOutput) Write(b []byte) (int, error) {
+	w.p.mu.Lock()
+	defer w.p.mu.Unlock()
+	return w.p.out.Write(b)
+}
+
+func startCapturedARU(t *testing.T, cmd *exec.Cmd) *aruProcess {
+	t.Helper()
+	p := &aruProcess{cmd: cmd, exited: make(chan struct{})}
+	w := processOutput{p: p}
+	cmd.Stdout, cmd.Stderr = w, w
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		p.exitErr = cmd.Wait()
+		close(p.exited)
+	}()
+	t.Cleanup(p.stop)
+	return p
+}
+
+func (p *aruProcess) stop() {
+	select {
+	case <-p.exited:
+		return
+	default:
+	}
+	_ = syscall.Kill(-p.cmd.Process.Pid, syscall.SIGKILL)
+	<-p.exited
+}
+
+func (p *aruProcess) output() string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.out.String()
+}
+
+// waitLine returns the suffix of the complete line containing needle.
+func (p *aruProcess) waitLine(t *testing.T, needle string, timeout time.Duration) string {
+	t.Helper()
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+	readLine := func() (string, bool) {
+		_, tail, found := strings.Cut(p.output(), needle)
+		line, _, complete := strings.Cut(tail, "\n")
+		return strings.TrimSpace(line), found && complete
+	}
+	for {
+		if line, ok := readLine(); ok {
+			return line
+		}
+		select {
+		case <-p.exited:
+			if line, ok := readLine(); ok {
+				return line
+			}
+			t.Fatalf("%s exited before printing %q (err=%v):\n%s", p.cmd.Args[1], needle, p.exitErr, p.output())
+		case <-timer.C:
+			t.Fatalf("%s output missing %q within %s:\n%s", p.cmd.Args[1], needle, timeout, p.output())
+		case <-ticker.C:
+		}
+	}
+}
+
+func (p *aruProcess) waitExit(t *testing.T, timeout time.Duration) error {
+	t.Helper()
+	select {
+	case <-p.exited:
+		return p.exitErr
+	case <-time.After(timeout):
+		t.Fatalf("%s did not exit within %s:\n%s", p.cmd.Args[1], timeout, p.output())
+		return nil
+	}
+}
+
+func startGatewayTLS(t *testing.T, dir string) (gwURL, pin string, proc *aruProcess) {
+	t.Helper()
+	proc = startCapturedARU(t, exec.Command(aruBin, "gateway", "run", "--tls", "--listen", "127.0.0.1:0", "--data-dir", dir))
+	addr := proc.waitLine(t, "listening on ", 15*time.Second)
+	addr, _, _ = strings.Cut(addr, " ")
+	pin = proc.waitLine(t, "tls pin=", 15*time.Second)
+	return "https://" + addr, pin, proc
 }
 
 func waitCLIStatus(t *testing.T, gw, token, name, status string) {

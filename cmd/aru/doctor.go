@@ -5,6 +5,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"io/fs"
 	"net"
 	"net/http"
@@ -20,6 +21,7 @@ import (
 	"time"
 
 	"github.com/zlxlabs/agent-remote-use/client"
+	"github.com/zlxlabs/agent-remote-use/internal/hostsvc"
 	"github.com/zlxlabs/agent-remote-use/internal/tlspin"
 	"github.com/zlxlabs/agent-remote-use/lease"
 	"github.com/zlxlabs/agent-remote-use/node"
@@ -98,7 +100,7 @@ type doctorDeps struct {
 func newDoctorDeps() doctorDeps {
 	return doctorDeps{
 		goos:           runtime.GOOS,
-		run:            upExecCommandRunner{},
+		run:            hostsvc.ExecCommandRunner{},
 		home:           os.UserHomeDir,
 		uid:            doctorCurrentUID,
 		candidateIPv4s: controlCandidateIPv4s,
@@ -146,35 +148,40 @@ func doctorReachGateway(gateway, pin string) error {
 }
 
 func runDoctor(args []string) int {
+	return runDoctorWithIO(args, os.Stdout, os.Stderr)
+}
+
+func runDoctorWithIO(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("doctor", flag.ContinueOnError)
+	fs.SetOutput(stderr)
 	device := fs.String("device", "", "device name for --test (controller role)")
 	config := fs.String("config", "", "explicit node.json path (default: installed node service, then default data dir)")
 	runTest := fs.Bool("test", false, "one first closed loop: acquire desktop:agent-desktop (or echo on headless nodes), probe it, release")
 	asJSON := fs.Bool("json", false, "print the structured report as JSON")
-	if code := parseOrHelp(fs, "doctor", extraHelpOps()[len(extraHelpOps())-1].Summary, args); code >= 0 {
+	if code := parseOrHelpTo(stdout, fs, "doctor", extraHelpOps()[len(extraHelpOps())-1].Summary, args); code >= 0 {
 		return code
 	}
 	if *runTest && *device == "" {
-		fmt.Fprintln(os.Stderr, "doctor --test requires --device <name>")
+		fmt.Fprintln(stderr, "doctor --test requires --device <name>")
 		return 2
 	}
 	rep, err := runDoctorReport(newDoctorDeps(), doctorOptions{device: *device, test: *runTest, nodeConfig: *config})
 	if err != nil {
-		fmt.Fprintln(os.Stderr, err.Error())
+		fmt.Fprintln(stderr, err.Error())
 		return 1
 	}
 	if *asJSON {
-		enc := json.NewEncoder(os.Stdout)
+		enc := json.NewEncoder(stdout)
 		enc.SetEscapeHTML(false)
 		if err := enc.Encode(rep); err != nil {
-			fmt.Fprintln(os.Stderr, err.Error())
+			fmt.Fprintln(stderr, err.Error())
 			return 1
 		}
 	} else {
-		fmt.Fprint(os.Stdout, renderDoctorText(rep))
+		fmt.Fprint(stdout, renderDoctorText(rep))
 	}
 	if rep.Failed > 0 {
-		fmt.Fprintf(os.Stderr, "doctor-check-failed count=%d\n", rep.Failed)
+		fmt.Fprintf(stderr, "doctor-check-failed count=%d\n", rep.Failed)
 		return 1
 	}
 	return 0

@@ -5,12 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"os/user"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"time"
+
+	"github.com/zlxlabs/agent-remote-use/internal/hostsvc"
 )
 
 // 服务安装编排：join 写完 node.json 后调用 InstallNodeService，把「启动
@@ -21,20 +22,9 @@ import (
 
 // CommandRunner 是执行外部命令的唯一出口：非零退出返回带合并输出的错误，
 // 不重试。
-type CommandRunner interface {
-	Run(name string, args ...string) ([]byte, error)
-}
+type CommandRunner = hostsvc.CommandRunner
 
-type execCommandRunner struct{}
-
-func (execCommandRunner) Run(name string, args ...string) ([]byte, error) {
-	out, err := exec.Command(name, args...).CombinedOutput()
-	if err != nil {
-		return out, fmt.Errorf("%s: %w\n%s", strings.Join(append([]string{name}, args...), " "),
-			err, strings.TrimSpace(string(out)))
-	}
-	return out, nil
-}
+type execCommandRunner = hostsvc.ExecCommandRunner
 
 // 服务安装状态。
 const (
@@ -415,7 +405,7 @@ func installNodeServiceDarwin(opts ServiceInstallOptions) (*ServiceInstallResult
 	if uid == 0 {
 		uid = os.Getuid()
 	}
-	plistPath := filepath.Join(home, "Library", "LaunchAgents", nodeServiceLabel+".plist")
+	plistPath := hostsvc.LaunchAgentPath(home, nodeServiceLabel)
 	def, err := LaunchAgentPlist(opts.spec())
 	if err != nil {
 		return nil, err
@@ -694,7 +684,7 @@ func installNodeServiceSystemd(opts ServiceInstallOptions) (*ServiceInstallResul
 	if err != nil {
 		return nil, err
 	}
-	unitPath := filepath.Join(home, ".config", "systemd", "user", nodeServiceName+".service")
+	unitPath := hostsvc.SystemdUserUnitPath(home, nodeServiceName+".service")
 	def, err := SystemdUnit(opts.spec())
 	if err != nil {
 		return nil, err
