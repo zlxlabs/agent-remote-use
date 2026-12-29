@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	echodecl "github.com/zlxlabs/agent-remote-use/adapter/echo/decl"
 	"github.com/zlxlabs/agent-remote-use/node"
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
@@ -25,7 +26,7 @@ func encodeReconcileHello(boot string, ids ...string) []byte {
 		ids = []string{}
 	}
 	body, _ := json.Marshal(ids)
-	return fmt.Appendf(nil, `{"type":"hello","protocol_version":"5","device":"mac1","boot_id":%q,"inflight_dispatch_ids":%s,"resource_adapters":{"echo":"echo"}}`, boot, body)
+	return fmt.Appendf(nil, `{"type":"hello","protocol_version":%q,"device":"mac1","boot_id":%q,"inflight_dispatch_ids":%s,"resource_adapters":{"echo":"echo"},"adapter_digests":{"echo":%q}}`, proto.ProtocolVersion, boot, body, proto.DeclDigest(echodecl.Declaration))
 }
 
 func dialReconcilePeer(t *testing.T, h *harness, token string, hello []byte) *fakeNodeConn {
@@ -182,17 +183,17 @@ func TestHelloSettlesPersistedButUndispatchedCallAfterGatewayRestart(t *testing.
 	callStatusIs(t, h, agent, call, proto.LOST)
 }
 
-func TestV5HelloRequiresInflightArray(t *testing.T) {
+func TestV6HelloRequiresInflightArray(t *testing.T) {
 	t.Parallel()
 	h := startGateway(t)
 	token := h.addDevice(t, "mac1")
-	const prefix = `{"type":"hello","protocol_version":"5","device":"mac1","boot_id":"boot"`
+	prefix := fmt.Sprintf(`{"type":"hello","protocol_version":%q,"device":"mac1","boot_id":"boot","adapter_digests":{}`, proto.ProtocolVersion)
 	for _, suffix := range []string{`}`, `,"inflight_dispatch_ids":null}`, `,"inflight_dispatch_ids":[null]}`} {
 		peer := dialReconcilePeer(t, h, token, []byte(prefix+suffix))
 		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 		_, raw, err := peer.conn.Read(ctx)
 		cancel()
-		if websocket.CloseStatus(err) != websocket.StatusPolicyViolation {
+		if websocket.CloseStatus(err) != websocket.StatusPolicyViolation || !strings.Contains(err.Error(), "inflight") && !strings.Contains(err.Error(), "dispatch ID") {
 			t.Fatalf("invalid hello %s got %s / %v, want policy violation", suffix, raw, err)
 		}
 	}

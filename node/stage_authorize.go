@@ -21,11 +21,8 @@ func (authorizeStage) run(env *callEnv) error {
 	return env.n.beginInflight(env)
 }
 
-// wireHolds 兼容单资源时期的旧推送（Resources 为空时回退读 Resource）。
+// wireHolds reports whether a granted resource belongs to the lease.
 func wireHolds(l *proto.LeaseWire, resource string) bool {
-	if len(l.Resources) == 0 {
-		return l.Resource == resource
-	}
 	for _, r := range l.Resources {
 		if r == resource {
 			return true

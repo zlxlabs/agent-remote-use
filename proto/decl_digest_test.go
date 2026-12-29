@@ -92,9 +92,7 @@ func TestDeclDigestChangesOnFieldChange(t *testing.T) {
 	}
 }
 
-// TestWSMessageAdapterDigestsJSON 锁死 hello 跨发布边界的字段形状：节点
-// 发出的 JSON 字节里键名必须是 adapter_digests；旧节点省略该字段时反序列化
-// 得到 nil（向后兼容），网关据此跳过摘要核对。
+// TestWSMessageAdapterDigestsJSON verifies that v6 can distinguish absent and empty digest maps.
 func TestWSMessageAdapterDigestsJSON(t *testing.T) {
 	b, err := json.Marshal(WSMessage{Type: "hello", AdapterDigests: map[string]string{"echo": "ab12"}})
 	if err != nil {
@@ -110,11 +108,15 @@ func TestWSMessageAdapterDigestsJSON(t *testing.T) {
 	if m.AdapterDigests["echo"] != "ab12" {
 		t.Fatalf("round-trip lost digests: %+v", m.AdapterDigests)
 	}
-	var old WSMessage
-	if err := json.Unmarshal([]byte(`{"type":"hello","resource_adapters":{"echo":"echo"}}`), &old); err != nil {
+	empty, err := json.Marshal(WSMessage{Type: "hello", AdapterDigests: map[string]string{}})
+	if err != nil || !strings.Contains(string(empty), `"adapter_digests":{}`) {
+		t.Fatalf("empty digest map must be present on the wire, got %s (%v)", empty, err)
+	}
+	var missing WSMessage
+	if err := json.Unmarshal([]byte(`{"type":"hello","resource_adapters":{"echo":"echo"}}`), &missing); err != nil {
 		t.Fatal(err)
 	}
-	if old.AdapterDigests != nil {
-		t.Fatalf("old node without adapter_digests must decode nil, got %+v", old.AdapterDigests)
+	if missing.AdapterDigests != nil {
+		t.Fatalf("missing digests must decode nil for validation, got %+v", missing.AdapterDigests)
 	}
 }

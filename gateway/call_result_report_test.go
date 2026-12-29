@@ -40,7 +40,7 @@ func TestReclaimResultCarriesAbortedCallStatus(t *testing.T) {
 	}
 	// 节点回收中止后发的 reclaim_result（专用字段经 JSON 线格式到达）。
 	var msg proto.WSMessage
-	if err := json.Unmarshal([]byte(`{"type":"reclaim_result","lease_id":"L1","device":"mac1","op":"expired","status":"ok","dispatch_id":"d_abort","aborted_result":{"dispatch_ids":["d_abort"],"status":"FAILED"}}`), &msg); err != nil {
+	if err := json.Unmarshal([]byte(`{"type":"reclaim_result","lease_id":"L1","device":"mac1","op":"expired","status":"ok","resource_verdicts":[{"resource":"echo","clean":"proven","ready":true,"seq":1,"actor_possible":false}],"dispatch_id":"d_abort","aborted_result":{"dispatch_ids":["d_abort"],"status":"FAILED"}}`), &msg); err != nil {
 		t.Fatal(err)
 	}
 	seedReclaimID(t, h, "mac1", "rcl_abort", "echo")

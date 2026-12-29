@@ -370,7 +370,7 @@ func (n *Node) runReclaim(msg proto.WSMessage, reply func(proto.WSMessage) error
 	entry, hadLease := n.leases[leaseID]
 	var leaseResources []string
 	if hadLease {
-		leaseResources = wireResources(&entry.wire)
+		leaseResources = entry.wire.Resources
 		if partial {
 			remaining := make([]string, 0, len(leaseResources))
 			for _, resource := range leaseResources {
@@ -383,7 +383,6 @@ func (n *Node) runReclaim(msg proto.WSMessage, reply func(proto.WSMessage) error
 			} else {
 				retained := *entry
 				retained.wire.Resources = remaining
-				retained.wire.Resource = ""
 				n.leases[leaseID] = &retained
 			}
 		} else {
@@ -515,7 +514,7 @@ func (n *Node) runReclaim(msg proto.WSMessage, reply func(proto.WSMessage) error
 		steps.Resources, steps.LeaseEnded = reclaimResources, !partial
 		status, errMsg = n.reclaimCleanupSteps(ctx, steps, acc, cleaned, true)
 	}
-	lost := msg.Reason == proto.ReclaimResourceLost || msg.Reason == proto.ReclaimWebBridgeLost
+	lost := msg.Reason == proto.ReclaimResourceLost
 	if lost {
 		status = proto.ReclaimQuarantine
 		if errMsg == "" {

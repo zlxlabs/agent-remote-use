@@ -216,7 +216,7 @@ func TestEvidenceExportIncludesReclaimStuckCalls(t *testing.T) {
 		Resources: []string{"echo"}, Status: proto.ReclaimQuarantine, Error: "inflight calls did not return during reclaim",
 		ReclaimID: "rcl_stuck", ResourceVerdicts: []proto.ResourceVerdict{{
 			Resource: "echo", Clean: proto.CleanUnknown, FailedStep: proto.ReclaimStepInflight,
-			Reason: "inflight calls did not return during reclaim",
+			Reason: "inflight calls did not return during reclaim", Seq: 1, ActorPossible: true,
 		}}, ReclaimStuckCalls: []proto.ReclaimStuckCall{{
 			DispatchID: "d_stuck", Resource: "echo", Tool: "hold", StartedAt: 1_700_000_123,
 		}},
@@ -266,14 +266,14 @@ func TestEvidenceExportIncludesReclaimStuckCalls(t *testing.T) {
 	}
 }
 
-// old-reclaim-result-empty-stuck-calls：旧 JSON 保留 inflight 隔离详情并导出空数组；未知启动代不得自愈。
-func TestEvidenceExportLegacyReclaimResultHasEmptyStuckCalls(t *testing.T) {
+// V6 reclaim can lack call evidence while still preserving its quarantine detail.
+func TestEvidenceExportReclaimResultHasEmptyStuckCalls(t *testing.T) {
 	t.Parallel()
 	h := fileFixture(t)
 	const detail = "inflight: inflight calls did not return during reclaim"
 	markLeasePending(t, h.harness, h.leaseID, proto.ReclaimRelease)
 	h.g.registerReclaimInFlight("mac1", "rcl_legacy", []string{"echo"})
-	legacy := []byte(`{"type":"reclaim_result","op":"release","lease_id":"` + h.leaseID + `","device":"mac1","resources":["echo"],"resource_verdicts":[{"resource":"echo","clean":"unknown","failed_step":"inflight","ready":false,"reason":"inflight calls did not return during reclaim"}],"status":"quarantined","error":"inflight calls did not return during reclaim","reclaim_id":"rcl_legacy"}`)
+	legacy := []byte(`{"type":"reclaim_result","op":"release","lease_id":"` + h.leaseID + `","device":"mac1","resources":["echo"],"resource_verdicts":[{"resource":"echo","clean":"unknown","failed_step":"inflight","ready":false,"seq":1,"actor_possible":true,"reason":"inflight calls did not return during reclaim"}],"status":"quarantined","error":"inflight calls did not return during reclaim","reclaim_id":"rcl_legacy"}`)
 	var msg proto.WSMessage
 	if err := json.Unmarshal(legacy, &msg); err != nil {
 		t.Fatal(err)

@@ -419,7 +419,7 @@ func resultSessionFixture(t *testing.T, cfg Config, upload http.HandlerFunc) (co
 func sendResultTestCall(t *testing.T, conn *websocket.Conn, id string) {
 	t.Helper()
 	if err := writeWS(conn, proto.WSMessage{Type: proto.WSLeaseUpdate, Op: "grant", Lease: &proto.LeaseWire{
-		ID: "L1", Device: "test-device", Resource: "echo", RemainingSeconds: 60,
+		ID: "L1", Device: "test-device", Resources: []string{"echo"}, RemainingMillis: 60_000, Seq: 1,
 	}}); err != nil {
 		t.Fatal(err)
 	}

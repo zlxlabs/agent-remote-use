@@ -414,8 +414,7 @@ func (g *Gateway) declarationFor(device, resource string) (proto.AdapterDecl, bo
 // filterResourceAdapters 逐资源校验节点 hello 上报的资源适配器与声明摘要，
 // 返回可参与授予的映射与被拒资源的原因。单个资源被拒只影响该资源：未知
 // 适配器、资源不匹配或摘要漂移的资源不进入 accepted（无法被授予），由调用
-// 方写 tool_unavailable 原因并打 resource_adapter_rejected 日志；旧节点未
-// 上报摘要（键缺失或空值）时只做名称与资源模式校验，不因缺摘要拒绝。
+// 方写 tool_unavailable 原因并打 resource_adapter_rejected 日志。
 func (g *Gateway) filterResourceAdapters(resourceAdapters, adapterDigests map[string]string) (map[string]string, []proto.ResourceReadiness) {
 	resources := make([]string, 0, len(resourceAdapters))
 	for resource := range resourceAdapters {
@@ -426,7 +425,7 @@ func (g *Gateway) filterResourceAdapters(resourceAdapters, adapterDigests map[st
 	var rejected []proto.ResourceReadiness
 	for _, resource := range resources {
 		decl, reason := g.declMismatchReason(resourceAdapters[resource], resource)
-		if reason == "" && adapterDigests[resource] != "" {
+		if reason == "" {
 			// 比对前把内置声明的 Resource 实例化为实际资源名：profile 化适配器
 			// （webbridge/ego/agentdevice）的节点侧 Decl() 上报的就是实例名，
 			// 而内置声明是模式形；资源与模式的匹配已由 declMismatchReason 单独

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	echodecl "github.com/zlxlabs/agent-remote-use/adapter/echo/decl"
 	"github.com/zlxlabs/agent-remote-use/internal/tlspin"
 	"github.com/zlxlabs/agent-remote-use/proto"
 	_ "modernc.org/sqlite"
@@ -331,6 +332,7 @@ func e2ePairingHello(t *testing.T, gwURL, pin, token, device, bootID string) *we
 	hello, err := json.Marshal(proto.WSMessage{
 		Type: "hello", ProtocolVersion: proto.ProtocolVersion, Device: device, BootID: bootID,
 		ResourceAdapters:    map[string]string{"echo": "echo"},
+		AdapterDigests:      map[string]string{"echo": proto.DeclDigest(echodecl.Declaration)},
 		InflightDispatchIDs: []string{},
 	})
 	if err != nil {

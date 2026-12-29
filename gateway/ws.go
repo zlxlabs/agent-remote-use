@@ -8,7 +8,6 @@ import (
 	"slices"
 	"sync"
 	"sync/atomic"
-	"time"
 
 	"github.com/coder/websocket"
 	"github.com/zlxlabs/agent-remote-use/lease"
@@ -159,6 +158,7 @@ func (g *Gateway) handleWS(w http.ResponseWriter, r *http.Request) {
 		g.mu.Unlock()
 		reject := proto.WSMessage{
 			Type:           "hello_reject",
+			ErrorCode:      proto.VERSION_MISMATCH,
 			Reason:         proto.DeviceVersionMismatch,
 			GatewayVersion: proto.ProtocolVersion,
 			NodeVersion:    hello.ProtocolVersion,
@@ -166,6 +166,23 @@ func (g *Gateway) handleWS(w http.ResponseWriter, r *http.Request) {
 		_ = sess.write(reject)
 		proto.Log("-", "-", id.device, "version_mismatch node="+hello.ProtocolVersion+" gateway="+proto.ProtocolVersion)
 		_ = conn.Close(websocket.StatusPolicyViolation, proto.DeviceVersionMismatch)
+		return
+	}
+	if hello.AdapterDigests == nil || len(hello.AdapterDigests) != len(hello.ResourceAdapters) {
+		g.mu.Unlock()
+		_ = conn.Close(websocket.StatusPolicyViolation, "adapter_digests required for advertised resources")
+		return
+	}
+	for resource := range hello.ResourceAdapters {
+		if hello.AdapterDigests[resource] == "" {
+			g.mu.Unlock()
+			_ = conn.Close(websocket.StatusPolicyViolation, "adapter digest required per resource")
+			return
+		}
+	}
+	if !validReadinessReport(hello.ResourceReadiness) {
+		g.mu.Unlock()
+		_ = conn.Close(websocket.StatusPolicyViolation, "invalid hello resource_readiness")
 		return
 	}
 	if hello.InflightDispatchIDs == nil {
@@ -357,7 +374,8 @@ func (g *Gateway) readLoop(ctx context.Context, sess *wsSession) {
 		var msg proto.WSMessage
 		if err := json.Unmarshal(data, &msg); err != nil {
 			proto.Log("-", "-", sess.device, "ws json: "+err.Error())
-			continue
+			_ = sess.conn.Close(websocket.StatusPolicyViolation, "invalid websocket frame")
+			return
 		}
 		if msg.Type == proto.WSCallResult {
 			accepted, _, err := g.persistCallResult(sess.device, msg)
@@ -374,7 +392,11 @@ func (g *Gateway) readLoop(ctx context.Context, sess *wsSession) {
 				return
 			}
 		}
-		if msg.Type == proto.WSReclaimResult && msg.Device == sess.device {
+		if msg.Type == proto.WSReclaimResult {
+			if msg.Device != sess.device || !validReclaimVerdicts(msg) {
+				_ = sess.conn.Close(websocket.StatusPolicyViolation, "invalid reclaim_result")
+				return
+			}
 			if msg.ErrorCode == proto.BUSY {
 				// Register the original ID before processing the next wire frame.
 				g.applyReclaimResult(msg)
@@ -403,6 +425,10 @@ func (g *Gateway) readLoop(ctx context.Context, sess *wsSession) {
 			go g.handleResourceLost(sess.device, msg)
 		}
 		if msg.Type == proto.WSDeviceStatus {
+			if !validReadinessReport(msg.ResourceReadiness) || !deviceStatuses[msg.Status] {
+				_ = sess.conn.Close(websocket.StatusPolicyViolation, "invalid device_status")
+				return
+			}
 			if testWSDeviceStatusHold != nil && atomic.CompareAndSwapUint32(&testWSDeviceStatusClaim, 0, 1) {
 				if testWSDeviceStatusEntered != nil {
 					testWSDeviceStatusEntered <- struct{}{}
@@ -479,21 +505,20 @@ func (g *Gateway) pushLeaseTo(sess *wsSession, leaseID string) {
 		proto.Log("-", leaseID, sess.device, "lease_update: "+err.Error())
 		return
 	}
+	remaining := max(0, l.ExpiresAt.Sub(g.clock.Now().UTC()).Milliseconds())
 	op := "grant"
-	if l.ReleasedAt != nil || l.ReclaimPendingAt != nil {
+	if l.ReleasedAt != nil || l.ReclaimPendingAt != nil || remaining == 0 {
 		op = "release"
 	}
-	remaining := max(0, l.ExpiresAt.Sub(g.clock.Now().UTC()))
 	g.leaseSeqs[sess.device]++
 	msg := proto.WSMessage{
 		Type: proto.WSLeaseUpdate,
 		Op:   op,
 		Lease: &proto.LeaseWire{
 			ID: l.ID, Device: l.Device, Resources: lease.ActiveResources(l),
-			Holder:           l.HolderTokenID,
-			RemainingSeconds: int64(remaining / time.Second),
-			RemainingMillis:  remaining.Milliseconds(),
-			Seq:              g.leaseSeqs[sess.device],
+			Holder:          l.HolderTokenID,
+			RemainingMillis: remaining,
+			Seq:             g.leaseSeqs[sess.device],
 		},
 	}
 	g.mu.Unlock()

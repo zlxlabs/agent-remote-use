@@ -44,18 +44,17 @@ func TestWebBridgeDaemonLossKeepsSiblings(t *testing.T) {
 		t.Fatal("desktop resource must stay held after the browser profile loss")
 	}
 
-	// 节点按旧原因 webbridge_lost 回报 quarantined（旧节点兼容）：browser
-	// 资源隔离，桌面不受影响。
+	// A v6 node reports the lost resource as unclean without changing its siblings.
 	seedReclaimID(t, h, "mac1", "rcl_wb", "browser:webbridge:work")
 	h.g.applyReclaimResult(proto.WSMessage{
 		Type:      proto.WSReclaimResult,
-		Op:        proto.ReclaimWebBridgeLost,
+		Op:        proto.ReclaimResourceLost,
 		LeaseID:   l.ID,
 		Device:    "mac1",
 		Resources: []string{"browser:webbridge:work"},
 		Status:    proto.ReclaimQuarantine,
 		Error:     "WebBridge daemon loss invalidated the active session",
-		ReclaimID: "rcl_wb",
+		ReclaimID: "rcl_wb", ResourceVerdicts: []proto.ResourceVerdict{failedVerdict(1, "browser:webbridge:work", "active session lost")},
 	})
 	states, err := h.g.loadResourceStates()
 	if err != nil {
@@ -96,7 +95,7 @@ func TestWebBridgeDaemonLossSiblingProfileAcquirable(t *testing.T) {
 	h.g.applyReclaimResult(proto.WSMessage{
 		Type: proto.WSReclaimResult, Op: proto.ReclaimResourceLost, LeaseID: leaseRawID(l.ID),
 		Device: "mac1", Resources: []string{"browser:webbridge:work"}, Status: proto.ReclaimQuarantine,
-		ReclaimID: "rcl_wb2",
+		ReclaimID: "rcl_wb2", ResourceVerdicts: []proto.ResourceVerdict{failedVerdict(1, "browser:webbridge:work", "active session lost")},
 	})
 	b := h.createAgent(t, "mac1:browser:webbridge:personal")
 	acquireBody(t, h, b, map[string]any{"device": "mac1", "resource": "browser:webbridge:personal"}, http.StatusOK)
@@ -133,7 +132,7 @@ func TestWebBridgeDaemonLossLastResourceQuarantines(t *testing.T) {
 		Device:    "mac1",
 		Resources: nil,
 		Status:    proto.ReclaimQuarantine,
-		ReclaimID: "rcl_wb3",
+		ReclaimID: "rcl_wb3", ResourceVerdicts: []proto.ResourceVerdict{failedVerdict(1, "browser:webbridge:work", "active session lost")},
 	})
 	// 重新探活成功（设备 online）不清隔离：只有 admin clear 能恢复。
 	setOnline(t, h, "mac1")
@@ -181,7 +180,7 @@ func TestResourceLostMobileResourceQuarantines(t *testing.T) {
 		Device:    "ios1",
 		Resources: nil,
 		Status:    proto.ReclaimQuarantine,
-		ReclaimID: "rcl_mob",
+		ReclaimID: "rcl_mob", ResourceVerdicts: []proto.ResourceVerdict{failedVerdict(1, "ios-sim", "active session lost")},
 	})
 	states, err := h.g.loadResourceStates()
 	if err != nil {

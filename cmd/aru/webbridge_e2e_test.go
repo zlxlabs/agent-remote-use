@@ -200,7 +200,7 @@ func TestWebBridgeDaemonLossQuarantinesUntilAdminClear(t *testing.T) {
 	}
 	waitWebBridgeResourceState(t, gwURL, admin, "mac1", "browser:webbridge:work", "quarantined")
 	lostLease := runExpectFail(t, aruBin, "call", "--lease", leaseIDs["work"], "--resource", "browser:webbridge:work",
-		"--tool", "screenshot", "--params", `{}`, "--call-id", "c_webbridge_lost",
+		"--tool", "screenshot", "--params", `{}`, "--call-id", "c_resource_lost",
 		"--gateway", gwURL, "--token", agent.Token)
 	if !strings.Contains(string(lostLease), "LEASE_EXPIRED") {
 		t.Fatalf("lost lease call must return LEASE_EXPIRED, got %s", lostLease)

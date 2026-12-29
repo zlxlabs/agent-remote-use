@@ -128,7 +128,7 @@ func TestLockedExecReclaimSendsOKFrame(t *testing.T) {
 	}
 	resources := []string{execResource}
 	if err := writeWS(gateway, proto.WSMessage{Type: proto.WSLeaseUpdate, Op: "grant", Lease: &proto.LeaseWire{
-		ID: "L1", Device: "mac1", Resources: resources, RemainingSeconds: 60, Seq: 1,
+		ID: "L1", Device: "mac1", Resources: resources, RemainingMillis: 60_000, Seq: 1,
 	}}); err != nil {
 		t.Fatal(err)
 	}
@@ -313,7 +313,7 @@ func TestReclaimedUnreadyResourceRecoversThroughStatusFrame(t *testing.T) {
 		t.Fatal("status loop did not send its startup frame")
 	}
 	n.applyLease(proto.WSMessage{Type: proto.WSLeaseUpdate, Op: "grant", Lease: &proto.LeaseWire{
-		ID: "L1", Device: "mac1", Resources: []string{resource}, RemainingSeconds: 60, Seq: 1,
+		ID: "L1", Device: "mac1", Resources: []string{resource}, RemainingMillis: 60_000, Seq: 1,
 	}})
 	inv.setHealthError(proto.NewError(proto.TOOL_UNAVAILABLE, "surface_read"))
 	var reclaimed proto.WSMessage
@@ -359,7 +359,7 @@ func TestDesktopReclaimHealthRecoversWithoutDeviceStatusChange(t *testing.T) {
 		t.Fatal(err)
 	}
 	n.applyLease(proto.WSMessage{Type: proto.WSLeaseUpdate, Op: "grant", Lease: &proto.LeaseWire{
-		ID: "L1", Device: "mac1", Resources: []string{lease.ResourceDesktop}, RemainingSeconds: 60, Seq: 1,
+		ID: "L1", Device: "mac1", Resources: []string{lease.ResourceDesktop}, RemainingMillis: 60_000, Seq: 1,
 	}})
 	var reclaimed proto.WSMessage
 	n.runReclaim(proto.WSMessage{
@@ -373,7 +373,6 @@ func TestDesktopReclaimHealthRecoversWithoutDeviceStatusChange(t *testing.T) {
 	if v.Resource != lease.ResourceDesktop || v.Clean != proto.CleanProven || v.Ready || v.FailedStep != proto.ReclaimStepHealth {
 		t.Fatalf("desktop verdict=%+v, want proven/health/not ready", v)
 	}
-	// 设备级 tool_unavailable 期间：桌面绝不以任何形式进就绪通道。
 	failing := n.statusMessage()
 	if item := desktopReadiness(t, failing); failing.Status != proto.DeviceOnline || item.Ready || item.Reason != "surface_read" || item.Seq <= v.Seq {
 		t.Fatalf("frame=%+v, want online and newer not-ready desktop", failing)
@@ -390,7 +389,6 @@ func TestDesktopReclaimHealthRecoversWithoutDeviceStatusChange(t *testing.T) {
 	if !found {
 		t.Fatalf("recovered frame=%+v, want newer ready for %s", recovered.ResourceReadiness, lease.ResourceDesktop)
 	}
-	// ready 上报后停止继续探：下一帧不再携带桌面条目。
 	n.recordReadinessFrame(recovered.ResourceReadiness)
 	health.setHealthError(proto.NewError(proto.PERMISSION_MISSING, "permission withdrawn"))
 	if item := desktopReadiness(t, n.statusMessage()); item.Ready || item.Reason != "permission withdrawn" {

@@ -503,20 +503,19 @@ func callFailed(env *callEnv, err error) proto.WSMessage {
 }
 
 func (n *Node) applyLease(msg proto.WSMessage) {
-	if msg.Lease == nil {
+	if msg.Lease == nil || msg.Lease.Seq <= 0 || (msg.Op != "grant" && msg.Op != "release") {
 		return
 	}
 	n.mu.Lock()
-	if msg.Lease.Seq > 0 {
-		if msg.Lease.Seq <= n.lastLeaseSeq {
-			last := n.lastLeaseSeq
-			n.mu.Unlock()
-			proto.Log("-", msg.Lease.ID, n.cfg.Device, fmt.Sprintf("stale lease_update seq=%d last=%d op=%s dropped", msg.Lease.Seq, last, msg.Op))
-			return
-		}
-		n.lastLeaseSeq = msg.Lease.Seq
+	if msg.Lease.Seq <= n.lastLeaseSeq {
+		last := n.lastLeaseSeq
+		n.mu.Unlock()
+		proto.Log("-", msg.Lease.ID, n.cfg.Device, fmt.Sprintf("stale lease_update seq=%d last=%d op=%s dropped", msg.Lease.Seq, last, msg.Op))
+		return
 	}
-	if msg.Op == "release" {
+	n.lastLeaseSeq = msg.Lease.Seq
+	millis := msg.Lease.RemainingMillis
+	if msg.Op == "release" || millis <= 0 || millis > (1<<63-1)/int64(time.Millisecond) {
 		delete(n.leases, msg.Lease.ID)
 		n.mu.Unlock()
 		n.opsMu.Lock()
@@ -525,25 +524,16 @@ func (n *Node) applyLease(msg proto.WSMessage) {
 		n.releaseLeaseObservers(msg.Lease.ID, nil)
 		return
 	}
-	var countdown time.Duration
-	switch {
-	case msg.Lease.RemainingMillis > 0:
-		countdown = time.Duration(msg.Lease.RemainingMillis) * time.Millisecond
-	case msg.Lease.RemainingSeconds > 0:
-		countdown = time.Duration(msg.Lease.RemainingSeconds) * time.Second
-	}
-	// Anchor the countdown to receipt, not to the gateway's clock. Zero (or an
-	// omitted v5 field) is already expired, never an unbounded grant.
 	entry := &leaseEntry{
 		wire:   *msg.Lease,
-		expiry: n.now().Add(countdown),
+		expiry: n.now().Add(time.Duration(millis) * time.Millisecond),
 	}
 	if old := n.leases[msg.Lease.ID]; old != nil {
 		entry.completed = old.completed
 	}
 	n.leases[msg.Lease.ID] = entry
 	n.mu.Unlock()
-	n.observeLease(msg.Lease.ID, wireResources(msg.Lease))
+	n.observeLease(msg.Lease.ID, msg.Lease.Resources)
 }
 
 func (n *Node) writeAdapterEvents(ctx context.Context, write func(proto.WSMessage) error) {

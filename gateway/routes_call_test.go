@@ -283,7 +283,7 @@ func TestMCPExecDispatchHoldsLease(t *testing.T) {
 			}
 			update := peer.readFrame(t, "in-flight lease grant")
 			if update.Type != proto.WSLeaseUpdate || update.Op != "grant" || update.Lease == nil || update.Lease.ID != leaseID ||
-				update.Lease.RemainingSeconds != int64(want.Sub(clock.Now())/time.Second) {
+				update.Lease.RemainingMillis != want.Sub(clock.Now()).Milliseconds() {
 				t.Fatalf("lease grant=%+v lease=%+v want expiry=%s", update, update.Lease, want)
 			}
 			call := peer.readFrame(t, "exec dispatch")
@@ -297,7 +297,7 @@ func TestMCPExecDispatchHoldsLease(t *testing.T) {
 			// A holder renewal cannot shorten the lease underneath the running call.
 			h.do(t, agent, http.MethodPost, "/v1/leases/renew", map[string]any{"lease_id": handle, "ttl_seconds": 60}, http.StatusOK)
 			renew := peer.readFrame(t, "holder renew grant")
-			if renew.Lease == nil || renew.Lease.RemainingSeconds != update.Lease.RemainingSeconds {
+			if renew.Lease == nil || renew.Lease.RemainingMillis != update.Lease.RemainingMillis {
 				t.Fatalf("renew shortened an in-flight grant: %+v", renew.Lease)
 			}
 			clock.Add(original.ExpiresAt.Sub(clock.Now()) + time.Second)

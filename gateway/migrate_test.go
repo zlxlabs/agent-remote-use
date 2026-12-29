@@ -201,3 +201,35 @@ func TestMigration0413SplitsBootReadiness(t *testing.T) {
 		t.Fatalf("migration partition: live=%d persistent=%d err=%v", live, persistent, err)
 	}
 }
+
+func TestMigration0414NormalizesReclaimReason(t *testing.T) {
+	t.Parallel()
+	db := occupancyDB(t, t.TempDir())
+	seedMigrationsBefore(t, db, "sql/0414_")
+	if _, err := db.Exec(`INSERT INTO leases(id, device, holder_token_id, ttl_seconds, created_at, expires_at, reclaim_reason, end_reason)
+		VALUES ('l_legacy', 'mac1', 'tok', 60, 1, 61, 'webbridge_lost', 'webbridge_lost'),
+		       ('l_other', 'mac1', 'tok', 60, 1, 61, 'revoke', 'revoke');
+		INSERT INTO lease_resources(lease_id, device, resource, reclaim_reason) VALUES
+		('l_legacy', 'mac1', 'browser:webbridge:work', 'webbridge_lost'), ('l_other', 'mac1', 'echo', 'revoke');
+		INSERT INTO resource_states(device, resource, state, reason, updated_at) VALUES
+		('mac1', 'browser:webbridge:work', 'quarantined', 'webbridge_lost', 1), ('mac1', 'echo', 'quarantined', 'revoke', 1);
+		INSERT INTO reclaim_self_heal_audit(device, lease_id, resource, original_reason, healed_at) VALUES
+		('mac1', 'l_legacy', 'browser:webbridge:work', 'webbridge_lost', 1), ('mac1', 'l_other', 'echo', 'revoke', 1)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := migrate(db); err != nil {
+		t.Fatal(err)
+	}
+	for _, query := range []string{
+		`SELECT reclaim_reason FROM leases ORDER BY id`,
+		`SELECT end_reason FROM leases ORDER BY id`,
+		`SELECT reclaim_reason FROM lease_resources ORDER BY lease_id`,
+		`SELECT reason FROM resource_states ORDER BY resource`,
+		`SELECT original_reason FROM reclaim_self_heal_audit ORDER BY lease_id`,
+	} {
+		var lost, other string
+		if err := db.QueryRow(`SELECT (`+query+` LIMIT 1), (`+query+` LIMIT 1 OFFSET 1)`).Scan(&lost, &other); err != nil || lost != proto.ReclaimResourceLost || other != proto.ReclaimRevoke {
+			t.Fatalf("%s: migrated=%q unchanged=%q err=%v", query, lost, other, err)
+		}
+	}
+}

@@ -43,8 +43,8 @@ func TestVersionMismatchHelloPreservesBootAndLease(t *testing.T) {
 			}))
 			t.Cleanup(server.Close)
 			old := dialReconcilePeer(t, &harness{url: server.URL}, token, hello)
-			if msg := old.readFrame(t, "original hello"); msg.Type != "hello_ok" || msg.ProtocolVersion != "5" {
-				t.Fatalf("original hello reply=%+v, want hello_ok for protocol 5", msg)
+			if msg := old.readFrame(t, "original hello"); msg.Type != "hello_ok" || msg.ProtocolVersion != proto.ProtocolVersion {
+				t.Fatalf("original hello reply=%+v, want hello_ok for current protocol", msg)
 			}
 			id := leaseRawID(leaseIDFrom(t, acquireBody(t, h, agent, map[string]any{
 				"device": "mac1", "resource": "echo",
@@ -72,12 +72,12 @@ func TestVersionMismatchHelloPreservesBootAndLease(t *testing.T) {
 				disconnectOriginal()
 			}
 			before, err := h.g.getDevice("mac1")
-			if err != nil || before.Status != tc.before || before.BootID != boot || before.ProtocolVersion != "5" {
-				t.Fatalf("device before reject=%+v err=%v, want %s/%s/5", before, err, tc.before, boot)
+			if err != nil || before.Status != tc.before || before.BootID != boot || before.ProtocolVersion != proto.ProtocolVersion {
+				t.Fatalf("device before reject=%+v err=%v, want %s/%s/%s", before, err, tc.before, boot, proto.ProtocolVersion)
 			}
 
 			wrong := dialReconcilePeer(t, h, token, []byte(`{"type":"hello","protocol_version":"4","device":"mac1","boot_id":"boot_other"}`))
-			if msg := wrong.readFrame(t, "version mismatch"); msg.Type != "hello_reject" || msg.Reason != proto.DeviceVersionMismatch || msg.GatewayVersion != "5" || msg.NodeVersion != "4" {
+			if msg := wrong.readFrame(t, "version mismatch"); msg.Type != "hello_reject" || msg.Reason != proto.DeviceVersionMismatch || msg.GatewayVersion != proto.ProtocolVersion || msg.NodeVersion != "4" || msg.ErrorCode != proto.VERSION_MISMATCH {
 				t.Fatalf("version mismatch reply=%+v", msg)
 			}
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
@@ -468,7 +468,7 @@ func TestApprovedPairingConsumedOnlyAfterHello(t *testing.T) {
 	wait()
 	check(pairingApproved)
 	for _, payload := range []string{
-		`{"type":"hello","protocol_version":"5","device":"other"}`,
+		`{"type":"hello","protocol_version":"` + proto.ProtocolVersion + `","device":"other"}`,
 		`{"type":"hello","protocol_version":"4","device":"mac1"}`,
 		`{"type":"device_status"}`,
 	} {
@@ -538,7 +538,9 @@ func requireHelloInternalClose(t *testing.T, h *harness, token string, hello pro
 		t.Fatal(err)
 	}
 	defer conn.CloseNow()
-	(&fakeNodeConn{conn: conn}).send(t, hello)
+	if err := conn.Write(ctx, websocket.MessageText, encodeTestHello(t, h.g, hello)); err != nil {
+		t.Fatal(err)
+	}
 	if _, _, err := conn.Read(ctx); websocket.CloseStatus(err) != websocket.StatusInternalError {
 		t.Fatalf("hello got %v, want 1011", err)
 	}

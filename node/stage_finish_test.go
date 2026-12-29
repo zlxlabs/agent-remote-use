@@ -60,7 +60,7 @@ func TestFinishUploadsPathUnderDataAndReplacesIt(t *testing.T) {
 		t.Fatal(err)
 	}
 	n.mu.Lock()
-	n.leases["L1"] = &leaseEntry{wire: proto.LeaseWire{ID: "L1", Device: "mac1", Resource: "desktop:agent-desktop"}}
+	n.leases["L1"] = &leaseEntry{wire: proto.LeaseWire{ID: "L1", Device: "mac1", Resources: []string{"desktop:agent-desktop"}}}
 	n.mu.Unlock()
 
 	resp := n.handleCall(proto.WSMessage{

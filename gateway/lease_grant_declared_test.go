@@ -32,13 +32,10 @@ func dialDeclaredNode(t *testing.T, h *harness, device, token string, resourceAd
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = conn.Close(websocket.StatusNormalClosure, "test finished") })
-	hello, err := json.Marshal(proto.WSMessage{
+	hello := encodeTestHello(t, h.g, proto.WSMessage{
 		Type: "hello", ProtocolVersion: proto.ProtocolVersion, Device: device, InflightDispatchIDs: []string{},
 		BootID: "boot_" + device, ResourceAdapters: resourceAdapters,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
 	if err := conn.Write(ctx, websocket.MessageText, hello); err != nil {
 		t.Fatal(err)
 	}
@@ -61,6 +58,7 @@ func dialDeclaredNode(t *testing.T, h *harness, device, token string, resourceAd
 // replyReclaims 读节点指令流；按节点真实回包形状（Op 回显指令 Reason、
 // Resources 原样回显、LeaseID 回带）对回收/重验请求回 OK。
 func (n *declaredNode) replyReclaims() {
+	var seq int64
 	for {
 		_, raw, err := n.conn.Read(n.ctx)
 		if err != nil {
@@ -74,9 +72,15 @@ func (n *declaredNode) replyReclaims() {
 		if msg.Type == proto.WSReclaim {
 			op = msg.Reason
 		}
+		seq++
+		targets := msg.Resources
+		if len(targets) == 0 {
+			targets = msg.LeaseResources
+		}
 		reply, err := json.Marshal(proto.WSMessage{
 			Type: proto.WSReclaimResult, Op: op, LeaseID: msg.LeaseID, Device: msg.Device,
 			Resources: msg.Resources, Status: proto.ReclaimOK, ReclaimID: msg.ReclaimID,
+			ResourceVerdicts: readyVerdicts(seq, targets...),
 		})
 		if err != nil {
 			return

@@ -36,6 +36,7 @@ func startFramePump(t *testing.T, node *fakeNodeConn) *framePump {
 				close(p.frames)
 				return
 			}
+			node.recordCommand(msg)
 			p.frames <- msg
 		}
 	}()

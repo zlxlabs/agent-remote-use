@@ -78,7 +78,7 @@ func TestStartFailureIsScopedToLifecycleResources(t *testing.T) {
 
 	grant := func(id string, seq int64, resources ...string) {
 		n.applyLease(proto.WSMessage{Type: proto.WSLeaseUpdate, Op: "grant", Lease: &proto.LeaseWire{
-			ID: id, Device: "mac1", Resources: resources, RemainingSeconds: 60, Seq: seq,
+			ID: id, Device: "mac1", Resources: resources, RemainingMillis: 60_000, Seq: seq,
 		}})
 	}
 	grant("agent-a", 1, "agent-a")

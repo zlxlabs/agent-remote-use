@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -17,6 +18,9 @@ import (
 type fakeNodeConn struct {
 	conn      *websocket.Conn
 	reclaimID string
+	mu        sync.Mutex
+	commands  map[string][]string
+	seq       int64
 }
 
 func dialFakeNode(t *testing.T, h *harness, device, token string, adapters map[string]string) *fakeNodeConn {
@@ -29,13 +33,10 @@ func dialFakeNode(t *testing.T, h *harness, device, token string, adapters map[s
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = conn.Close(websocket.StatusNormalClosure, "") })
-	hello, err := json.Marshal(proto.WSMessage{
+	hello := encodeTestHello(t, h.g, proto.WSMessage{
 		Type: "hello", ProtocolVersion: proto.ProtocolVersion, Device: device, InflightDispatchIDs: []string{},
 		BootID: "boot_inflight", ResourceAdapters: adapters,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
 	if err := conn.Write(ctx, websocket.MessageText, hello); err != nil {
 		t.Fatal(err)
 	}
@@ -54,6 +55,30 @@ func (f *fakeNodeConn) send(t *testing.T, msg proto.WSMessage) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
+	f.mu.Lock()
+	if msg.Type == proto.WSReclaimResult && msg.ErrorCode == "" && msg.ResourceVerdicts == nil {
+		// The peer fixture produces a v6 result from the command it received.
+		// Tests of malformed wire frames should write raw bytes instead.
+		targets := f.commands[msg.ReclaimID]
+		if len(targets) == 0 {
+			f.mu.Unlock()
+			t.Fatalf("no recorded reclaim command for result %s", msg.ReclaimID)
+		}
+		f.seq++
+		msg.ResourceVerdicts = readyVerdicts(f.seq, targets...)
+		for i, v := range msg.ResourceVerdicts {
+			if msg.Status == proto.ReclaimQuarantine || slices.Contains(msg.FailedResources, v.Resource) {
+				msg.ResourceVerdicts[i] = failedVerdict(f.seq, v.Resource, msg.Error)
+			}
+		}
+	}
+	for _, v := range msg.ResourceVerdicts {
+		f.seq = max(f.seq, v.Seq)
+	}
+	for _, r := range msg.ResourceReadiness {
+		f.seq = max(f.seq, r.Seq)
+	}
+	f.mu.Unlock()
 	b, err := json.Marshal(msg)
 	if err != nil {
 		t.Fatal(err)
@@ -75,7 +100,24 @@ func (f *fakeNodeConn) readFrame(t *testing.T, desc string) proto.WSMessage {
 	if err := json.Unmarshal(payload, &msg); err != nil {
 		t.Fatalf("%s: decode frame %s: %v", desc, payload, err)
 	}
+	f.recordCommand(msg)
 	return msg
+}
+
+func (f *fakeNodeConn) recordCommand(msg proto.WSMessage) {
+	if msg.Type != proto.WSReclaim && msg.Type != proto.WSReclaimClear {
+		return
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.commands == nil {
+		f.commands = make(map[string][]string)
+	}
+	targets := msg.Resources
+	if len(targets) == 0 {
+		targets = msg.LeaseResources
+	}
+	f.commands[msg.ReclaimID] = targets
 }
 
 // expectSilenceFor 是带窗口的负读：期望窗口内无帧，读到帧即失败。
@@ -141,7 +183,7 @@ func advanceToRevalidateInFlight(t *testing.T, h *harness, token string) (agent,
 		Type: proto.WSReclaimResult, Op: proto.ReclaimRelease, LeaseID: leaseRawID(leaseID),
 		Device: "mac1", Resources: []string{"browser:webbridge:work"},
 		Status: proto.ReclaimDraining, Error: "health check: locked",
-		ReclaimID: node.reclaimID,
+		ReclaimID: node.reclaimID, ResourceVerdicts: readyVerdicts(1, "browser:webbridge:work"),
 	})
 	// draining 结果处理完即由 defer 补发重验（设备 online）：帧到达即
 	// 「处理完成 + 补发完成」的同步点。不再等登记解除——补发的 reclaim_clear
@@ -265,7 +307,7 @@ func TestReclaimHandoffAllowsNextReleaseWhileGrantNotificationBlocks(t *testing.
 		h.g.applyReclaimResult(proto.WSMessage{
 			Type: proto.WSReclaimResult, Op: proto.ReclaimRelease, LeaseID: leaseRawID(leaseID),
 			Device: "mac1", Resources: []string{"browser:webbridge:work"}, Status: proto.ReclaimOK,
-			ReclaimID: node.reclaimID,
+			ReclaimID: node.reclaimID, ResourceVerdicts: readyVerdicts(1, "browser:webbridge:work"),
 		})
 	}()
 	defer func() {
@@ -314,7 +356,7 @@ func TestReclaimDrainingResultRecoversRegardlessOfReportOrder(t *testing.T) {
 			Type: proto.WSReclaimResult, Op: proto.ReclaimRelease, LeaseID: leaseRawID(leaseID),
 			Device: "mac1", Resources: []string{"browser:webbridge:work"},
 			Status: proto.ReclaimDraining, Error: "health check: locked",
-			ReclaimID: reclaimID,
+			ReclaimID: reclaimID, ResourceVerdicts: readyVerdicts(1, "browser:webbridge:work"),
 		}
 	}
 	t.Run("result finishes, later report must not double dispatch", func(t *testing.T) {
@@ -354,7 +396,7 @@ func TestRevalidateDrainingResultDoesNotLoop(t *testing.T) {
 	node.send(t, proto.WSMessage{
 		Type: proto.WSReclaimResult, Op: proto.ReclaimRevalidate, Device: "mac1",
 		Resources: []string{"browser:webbridge:work"}, Status: proto.ReclaimDraining, Error: "health check: locked",
-		ReclaimID: node.reclaimID,
+		ReclaimID: node.reclaimID, ResourceVerdicts: readyVerdicts(2, "browser:webbridge:work"),
 	})
 	// 负读在前：设备 online 时 revalidate 结果回 draining 不得自动补发，
 	// 若被注入成补发，帧会在处理 goroutine 完成后立刻到达；正读在后，
@@ -397,7 +439,7 @@ func TestReclaimInFlightBlocksPrematureRelease(t *testing.T) {
 		node.send(t, proto.WSMessage{
 			Type: proto.WSReclaimResult, Op: proto.ReclaimRelease, LeaseID: leaseRawID(leaseID),
 			Device: "mac1", Status: proto.ReclaimOK, ReclaimID: node.reclaimID,
-			Resources: []string{"browser:webbridge:work"},
+			Resources: []string{"browser:webbridge:work"}, ResourceVerdicts: readyVerdicts(1, "browser:webbridge:work"),
 		})
 		waitResourceClean(t, h, "mac1", "browser:webbridge:work")
 		leaseIDFrom(t, acquireBody(t, h, agent, map[string]any{
@@ -518,7 +560,7 @@ func TestStaleReclaimResultDoesNotRewriteNewRound(t *testing.T) {
 			node2, b := reconnectPendingReclaim(t, h, token, node)
 			h.g.applyReclaimResult(proto.WSMessage{
 				Type: proto.WSReclaimResult, Op: tc.op, LeaseID: leaseRawID(leaseID), Device: "mac1",
-				Resources: []string{"browser:webbridge:work"}, Status: tc.status, ReclaimID: node.reclaimID,
+				Resources: []string{"browser:webbridge:work"}, Status: tc.status, ReclaimID: node.reclaimID, ResourceVerdicts: readyVerdicts(1, "browser:webbridge:work"),
 			})
 			assertResourceState(t, h, "mac1", "browser:webbridge:work", lease.StateDraining)
 			h.g.mu.Lock()
@@ -529,7 +571,7 @@ func TestStaleReclaimResultDoesNotRewriteNewRound(t *testing.T) {
 			}
 			node2.send(t, proto.WSMessage{
 				Type: proto.WSReclaimResult, Op: b.Reason, Device: "mac1", LeaseID: b.LeaseID,
-				Resources: b.Resources, Status: proto.ReclaimOK, ReclaimID: b.ReclaimID,
+				Resources: b.Resources, Status: proto.ReclaimOK, ReclaimID: b.ReclaimID, ResourceVerdicts: readyVerdicts(2, b.Resources...),
 			})
 			waitResourceClean(t, h, "mac1", "browser:webbridge:work")
 		})

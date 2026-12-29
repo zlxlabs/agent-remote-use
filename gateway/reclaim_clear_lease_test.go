@@ -154,7 +154,7 @@ func TestClearDispatchGroupsTargetsByLease(t *testing.T) {
 		f := frames[leaseRawID(lid)]
 		node.send(t, proto.WSMessage{
 			Type: proto.WSReclaimResult, Op: "clear", LeaseID: leaseRawID(lid), Device: "mac1",
-			Resources: f.Resources, Status: proto.ReclaimOK, ReclaimID: f.ReclaimID,
+			Resources: f.Resources, Status: proto.ReclaimOK, ReclaimID: f.ReclaimID, ResourceVerdicts: readyVerdicts(2, f.Resources...),
 		})
 	}
 	for _, rc := range []string{"browser:webbridge:work", "desktop:agent-desktop", "echo"} {

@@ -55,7 +55,7 @@ func TestUpstreamStartGateAfterAuthorize(t *testing.T) {
 			now := time.Unix(100, 0)
 			n.cfg.Now = func() time.Time { return now }
 			n.applyLease(proto.WSMessage{Op: "grant", Lease: &proto.LeaseWire{
-				ID: "L1", Device: "mac1", Resources: []string{"echo"}, RemainingSeconds: 1,
+				ID: "L1", Device: "mac1", Resources: []string{"echo"}, RemainingMillis: 1_000, Seq: 1,
 			}})
 			pause := pausedPrepare{entered: make(chan struct{}), resume: make(chan struct{})}
 			n.pipe.stages[1] = pause
@@ -257,7 +257,7 @@ func TestLateCancelDoesNotRegisterPendingCall(t *testing.T) {
 	assertNoPending("in outbox")
 	n.ackCallResult(result.DispatchID)
 	n.applyLease(proto.WSMessage{Op: "grant", Lease: &proto.LeaseWire{
-		ID: call.LeaseID, Device: "mac1", Resources: []string{"echo"}, RemainingSeconds: 60,
+		ID: call.LeaseID, Device: "mac1", Resources: []string{"echo"}, RemainingMillis: 60_000, Seq: 1,
 	}})
 	assertNoPending("after acknowledgment and renewal")
 	// 真正早到的取消归属租约；无调用帧时也随租约结束删除。
@@ -271,7 +271,7 @@ func TestLateCancelDoesNotRegisterPendingCall(t *testing.T) {
 			t.Fatalf("repeated early cancel err=%v pending=%v", err, n.pendingCalls)
 		}
 	}
-	n.applyLease(proto.WSMessage{Op: "release", Lease: &proto.LeaseWire{ID: call.LeaseID}})
+	n.applyLease(proto.WSMessage{Op: "release", Lease: &proto.LeaseWire{ID: call.LeaseID, Seq: 2}})
 	assertNoPending("after lease release")
 }
 
@@ -334,7 +334,7 @@ func TestPartialReclaimKeepsRetainedResourceStartable(t *testing.T) {
 	h := newNodeHarness(t, t.TempDir())
 	h.n.inv["echo2"] = h.up
 	h.n.applyLease(proto.WSMessage{Type: proto.WSLeaseUpdate, Op: "grant", Lease: &proto.LeaseWire{
-		ID: "L1", Device: "mac1", Resources: []string{"echo", "echo2"}, RemainingSeconds: 60,
+		ID: "L1", Device: "mac1", Resources: []string{"echo", "echo2"}, RemainingMillis: 60_000, Seq: 1,
 	}})
 	entered, release := make(chan struct{}), make(chan struct{})
 	h.n.reclaimPause = func(leaseID string) {

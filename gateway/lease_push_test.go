@@ -177,7 +177,7 @@ func TestLeasePushAfterConcurrentRelease(t *testing.T) {
 	h5 := startGateway(t)
 	token5 := h5.addDevice(t, "mac5")
 	agent5 := h5.createAgent(t, "mac5:echo")
-	hello5 := []byte(`{"type":"hello","protocol_version":"5","device":"mac5","boot_id":"boot5","inflight_dispatch_ids":[],"resource_adapters":{"echo":"echo"}}`)
+	hello5 := encodeTestHello(t, h5.g, proto.WSMessage{Type: "hello", ProtocolVersion: proto.ProtocolVersion, Device: "mac5", BootID: "boot5", InflightDispatchIDs: []string{}, ResourceAdapters: map[string]string{"echo": "echo"}})
 	oldPeer := dialReconcilePeer(t, h5, token5, hello5)
 	if msg := oldPeer.readFrame(t, "hello"); msg.Type != "hello_ok" {
 		t.Fatalf("hello=%+v", msg)

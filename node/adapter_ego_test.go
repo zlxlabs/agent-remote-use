@@ -79,7 +79,7 @@ esac
 			t.Error(err)
 		}
 	})
-	n.applyLease(proto.WSMessage{Op: "grant", Lease: &proto.LeaseWire{ID: "L1", Device: "mac1", Resources: []string{resource}, RemainingSeconds: 60}})
+	n.applyLease(proto.WSMessage{Op: "grant", Lease: &proto.LeaseWire{ID: "L1", Device: "mac1", Resources: []string{resource}, RemainingMillis: 60_000, Seq: 1}})
 	got := n.handleCall(proto.WSMessage{CallID: "c_bytes", DispatchID: "d_bytes", LeaseID: "L1", Resource: resource, Tool: "run_script", Params: json.RawMessage(`{"script":"OUTPUT_BYTES_FIXTURE"}`)})
 	if got.Status != proto.CallSucceeded {
 		t.Fatalf("call=%+v", got)
@@ -181,7 +181,7 @@ func TestEgoRunScriptTraversesNodePipelineWithoutSessionInjection(t *testing.T) 
 		t.Fatalf("attached browser adapter=%T, want ego", n.inv["browser:ego:work"])
 	}
 	n.applyLease(proto.WSMessage{Type: proto.WSLeaseUpdate, Op: "grant", Lease: &proto.LeaseWire{
-		ID: "L1", Device: "mac1", Resources: []string{"browser:ego:work"}, RemainingSeconds: 60,
+		ID: "L1", Device: "mac1", Resources: []string{"browser:ego:work"}, RemainingMillis: 60_000, Seq: 1,
 	}})
 	got := n.handleCall(proto.WSMessage{
 		CallID: "call-ego", DispatchID: "dispatch-ego", LeaseID: "L1", Resource: "browser:ego:work",
@@ -239,7 +239,7 @@ func TestEgoStartupFailureLogsNodeCallIdentity(t *testing.T) {
 	}
 	const resource = "browser:ego:work"
 	cfg := Config{GatewayURL: "http://127.0.0.1:1", Token: "t", Device: "actual-device", DataDir: dir, AllowExec: true}
-	grant := proto.WSMessage{Op: "grant", Lease: &proto.LeaseWire{ID: "L1", Device: cfg.Device, Resources: []string{resource}, RemainingSeconds: 60}}
+	grant := proto.WSMessage{Op: "grant", Lease: &proto.LeaseWire{ID: "L1", Device: cfg.Device, Resources: []string{resource}, RemainingMillis: 60_000, Seq: 1}}
 	producer, err := New(cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -315,7 +315,7 @@ func TestEgoCancelBetweenStartGateAndHandleRegistration(t *testing.T) {
 			t.Error(err)
 		}
 	})
-	n.applyLease(proto.WSMessage{Op: "grant", Lease: &proto.LeaseWire{ID: "L1", Device: "mac1", Resources: []string{resource}, RemainingSeconds: 60}})
+	n.applyLease(proto.WSMessage{Op: "grant", Lease: &proto.LeaseWire{ID: "L1", Device: "mac1", Resources: []string{resource}, RemainingMillis: 60_000, Seq: 1}})
 	msg := proto.WSMessage{CallID: "warm", DispatchID: "d_warm", LeaseID: "L1", Resource: resource, Tool: "run_script",
 		Params: json.RawMessage(`{"script":"console.log('node cancellation test')"}`)}
 	// 正对照：同一个真实 CLI 替身在未取消时确实记录 argv。
@@ -409,7 +409,7 @@ func TestEgoAuthorizationPrecedesPrepareAndLeavesCallerParams(t *testing.T) {
 				t.Fatal(err)
 			}
 			n.applyLease(proto.WSMessage{Type: proto.WSLeaseUpdate, Op: "grant", Lease: &proto.LeaseWire{
-				ID: "L1", Device: "mac1", Resources: []string{"browser:ego:work"}, RemainingSeconds: 60,
+				ID: "L1", Device: "mac1", Resources: []string{"browser:ego:work"}, RemainingMillis: 60_000, Seq: 1,
 			}})
 			env := &callEnv{
 				CallID: "call-ego-auth", DispatchID: "dispatch-ego-auth", LeaseID: "L1",
@@ -463,7 +463,7 @@ func TestEgoCleanupFailureQuarantinesBrowserResource(t *testing.T) {
 		t.Fatal(err)
 	}
 	n.applyLease(proto.WSMessage{Type: proto.WSLeaseUpdate, Op: "grant", Lease: &proto.LeaseWire{
-		ID: "L1", Device: "mac1", Resources: []string{"browser:ego:work"}, RemainingSeconds: 60,
+		ID: "L1", Device: "mac1", Resources: []string{"browser:ego:work"}, RemainingMillis: 60_000, Seq: 1,
 	}})
 	result := make(chan proto.WSMessage, 1)
 	n.runReclaim(proto.WSMessage{Type: proto.WSReclaim, LeaseID: "L1", Device: "mac1",

@@ -36,7 +36,7 @@ func TestConcurrentLeaseResetAndUpdate(t *testing.T) {
 		defer wg.Done()
 		<-start
 		for i := 0; i < 1000; i++ {
-			n.applyLease(proto.WSMessage{Op: "grant", Lease: &proto.LeaseWire{ID: "lease", Seq: int64(i + 1)}})
+			n.applyLease(proto.WSMessage{Op: "grant", Lease: &proto.LeaseWire{ID: "lease", Seq: int64(i + 1), RemainingMillis: 60_000}})
 		}
 	}()
 	close(start)
@@ -117,14 +117,14 @@ func TestCallDoesNotBlockReadLoop(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	mustWrite(proto.WSMessage{Type: "lease_update", Op: "grant", Lease: &proto.LeaseWire{ID: "L1", Device: "mac1", Resource: "echo", RemainingSeconds: 60}})
+	mustWrite(proto.WSMessage{Type: "lease_update", Op: "grant", Lease: &proto.LeaseWire{ID: "L1", Device: "mac1", Resources: []string{"echo"}, RemainingMillis: 60_000, Seq: 1}})
 	mustWrite(proto.WSMessage{Type: "call", CallID: "c1", DispatchID: "d1", LeaseID: "L1", Resource: "echo", Tool: "echo", Params: json.RawMessage(`{}`)})
 	select {
 	case <-enter:
 	case <-time.After(10 * time.Second):
 		t.Fatal("first invoke")
 	}
-	mustWrite(proto.WSMessage{Type: "lease_update", Op: "grant", Lease: &proto.LeaseWire{ID: "L2", Device: "mac1", Resource: "echo2", RemainingSeconds: 60}})
+	mustWrite(proto.WSMessage{Type: "lease_update", Op: "grant", Lease: &proto.LeaseWire{ID: "L2", Device: "mac1", Resources: []string{"echo2"}, RemainingMillis: 60_000, Seq: 2}})
 	mustWrite(proto.WSMessage{Type: "call", CallID: "c2", DispatchID: "d2", LeaseID: "L2", Resource: "echo2", Tool: "echo", Params: json.RawMessage(`{}`)})
 	readCtx, readCancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer readCancel()

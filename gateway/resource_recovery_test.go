@@ -86,7 +86,7 @@ func TestResourceRecoveryGrantsQueuedHolderBeforeImmediateAcquire(t *testing.T) 
 				if cmd.LeaseID != lid || cmd.ReclaimID == "" {
 					t.Fatalf("invalid recovery command: %+v", cmd)
 				}
-				h.g.applyReclaimResult(proto.WSMessage{Type: proto.WSReclaimResult, Status: proto.ReclaimOK, Device: "mac1", LeaseID: lid, ReclaimID: cmd.ReclaimID, Op: cmd.Op, Resources: cmd.Resources})
+				h.g.applyReclaimResult(proto.WSMessage{Type: proto.WSReclaimResult, Status: proto.ReclaimOK, Device: "mac1", LeaseID: lid, ReclaimID: cmd.ReclaimID, Op: cmd.Op, Resources: cmd.Resources, ResourceVerdicts: readyVerdicts(1, "echo")})
 			}
 			acquireBody(t, h, newcomer, request, http.StatusConflict)
 			select {
@@ -331,6 +331,7 @@ func TestTerminalReclaimReevaluatesBrowserWaiter(t *testing.T) {
 			v := proto.ResourceVerdict{Resource: desktop, Clean: proto.CleanProven, Ready: false, FailedStep: proto.ReclaimStepHealth, Reason: "unready", Seq: 1}
 			if terminal == "quarantined" {
 				v.Clean = proto.CleanUnknown
+				v.ActorPossible = true
 				v.FailedStep = proto.ReclaimStepAdapterCleanup
 			}
 			h.g.applyReclaimResult(proto.WSMessage{Type: proto.WSReclaimResult, Op: proto.ReclaimRelease, LeaseID: leaseRawID(id), Device: "mac1", Resources: []string{desktop}, ReclaimID: "rcl_terminal", Status: proto.ReclaimOK, ResourceVerdicts: []proto.ResourceVerdict{v}})

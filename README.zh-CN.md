@@ -127,7 +127,7 @@ docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -e GOFLAGS=-buildvcs=fal
   -e GOOS=<host-goos> -e GOARCH=<host-goarch> \
   -v "$PWD":/src -w /src golang:1.25 \
   bash -ec 'CGO_ENABLED=0 go build -o aru ./cmd/aru'
-./aru version   # → aru dev protocol 5
+./aru version
 ```
 
 初始化并启动网关（终端 1）：

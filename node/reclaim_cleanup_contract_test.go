@@ -3,6 +3,7 @@ package node
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -37,12 +38,9 @@ func TestCleanupResourceAcceptsExplicitNoSessionCleanup(t *testing.T) {
 	}
 }
 
-// 活跃会话丢失原因通用化：新原因 resource_lost 与旧原因 webbridge_lost
-// （旧节点/历史消息）都触发隔离并回显默认错误文案；回包经真实 JSON 编码后
-// 旧常量字节仍在（跨发布边界兼容）。改坏 runReclaim 的原因匹配（只认旧值
-// 或漏旧值）或默认文案会红。
-func TestReclaimLostReasonsQuarantine(t *testing.T) {
-	for _, reason := range []string{proto.ReclaimResourceLost, proto.ReclaimWebBridgeLost} {
+// TestReclaimResourceLostQuarantines verifies the terminal result on the wire.
+func TestReclaimResourceLostQuarantines(t *testing.T) {
+	for _, reason := range []string{proto.ReclaimResourceLost, proto.ReclaimRelease} {
 		t.Run(reason, func(t *testing.T) {
 			n, err := New(Config{
 				GatewayURL: "http://127.0.0.1:1", Token: "t", Device: "mac1",
@@ -53,7 +51,7 @@ func TestReclaimLostReasonsQuarantine(t *testing.T) {
 			}
 			n.applyLease(proto.WSMessage{
 				Type: proto.WSLeaseUpdate, Op: "grant",
-				Lease: &proto.LeaseWire{ID: "L_lost", Device: "mac1", Resources: []string{"echo"}},
+				Lease: &proto.LeaseWire{ID: "L_lost", Device: "mac1", Resources: []string{"echo"}, Seq: 1, RemainingMillis: 60_000},
 			})
 			result := make(chan proto.WSMessage, 1)
 			n.runReclaim(proto.WSMessage{
@@ -64,8 +62,13 @@ func TestReclaimLostReasonsQuarantine(t *testing.T) {
 				return nil
 			})
 			got := <-result
-			if got.Status != proto.ReclaimQuarantine || got.Error != "active session lost for resource" {
-				t.Fatalf("lost reason %s want quarantined with default message, got status=%s error=%q", reason, got.Status, got.Error)
+			wantStatus, wantError := proto.ReclaimOK, ""
+			lost := reason == proto.ReclaimResourceLost
+			if lost {
+				wantStatus, wantError = proto.ReclaimQuarantine, "active session lost for resource"
+			}
+			if got.Status != wantStatus || got.Error != wantError {
+				t.Fatalf("reason %s: got %s/%q, want %s/%q", reason, got.Status, got.Error, wantStatus, wantError)
 			}
 			if got.Op != reason {
 				t.Fatalf("reclaim result must echo the lost reason %q, got op=%q", reason, got.Op)
@@ -74,8 +77,8 @@ func TestReclaimLostReasonsQuarantine(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !bytes.Contains(payload, []byte(`"op":"`+reason+`"`)) {
-				t.Fatalf("wire JSON must carry op=%s, got %s", reason, payload)
+			if !bytes.Contains(payload, []byte(`"op":"`+reason+`"`)) || !bytes.Contains(payload, []byte(fmt.Sprintf(`"actor_possible":%t`, lost))) {
+				t.Fatalf("wire JSON must carry op=%s and actor_possible=%t, got %s", reason, lost, payload)
 			}
 		})
 	}

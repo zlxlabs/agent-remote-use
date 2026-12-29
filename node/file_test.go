@@ -210,12 +210,12 @@ func newNodeForTest(t *testing.T, gwURL string, ad *echo.Adapter) *Node {
 
 func grantLease(n *Node, leaseID string) {
 	n.mu.Lock()
-	n.leases[leaseID] = &leaseEntry{wire: proto.LeaseWire{ID: leaseID, Device: "mac1", Resource: "echo"}}
+	n.leases[leaseID] = &leaseEntry{wire: proto.LeaseWire{ID: leaseID, Device: "mac1", Resources: []string{"echo"}}}
 	n.mu.Unlock()
 }
 
 func releaseLease(n *Node, leaseID string) {
-	n.applyLease(proto.WSMessage{Type: "lease_update", Op: "release", Lease: &proto.LeaseWire{ID: leaseID, Device: "mac1", Resource: "echo"}})
+	n.applyLease(proto.WSMessage{Type: "lease_update", Op: "release", Lease: &proto.LeaseWire{ID: leaseID, Device: "mac1", Seq: 1}})
 }
 
 func callMsg(callID, leaseID, params string) proto.WSMessage {

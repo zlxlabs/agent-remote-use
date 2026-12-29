@@ -182,7 +182,7 @@ func (h *nodeHarness) clockNow() time.Time {
 
 func (h *nodeHarness) grant(id, resource string, remaining int64, seq int64) {
 	h.n.applyLease(proto.WSMessage{Type: proto.WSLeaseUpdate, Op: "grant", Lease: &proto.LeaseWire{
-		ID: id, Device: "mac1", Resources: []string{resource}, RemainingSeconds: remaining, Seq: seq,
+		ID: id, Device: "mac1", Resources: []string{resource}, RemainingMillis: remaining * 1000, Seq: seq,
 	}})
 }
 
@@ -191,7 +191,7 @@ func (h *nodeHarness) runReclaim(leaseID string, resources []string, reason stri
 	if len(override) > 0 {
 		leaseResources = override[0]
 	} else if entry, ok := h.n.lookupLease(leaseID); ok {
-		leaseResources = wireResources(&entry.wire)
+		leaseResources = entry.wire.Resources
 	}
 	done := make(chan proto.WSMessage, 1)
 	go h.n.runReclaim(proto.WSMessage{
@@ -241,7 +241,7 @@ func TestReclaimContinuesAfterEachResourceCleanupFailure(t *testing.T) {
 			}
 			h.up.mu.Unlock()
 			h.n.applyLease(proto.WSMessage{Type: proto.WSLeaseUpdate, Op: "grant", Lease: &proto.LeaseWire{
-				ID: "L1", Device: "mac1", Resources: []string{"echo", "echo2"},
+				ID: "L1", Device: "mac1", Resources: []string{"echo", "echo2"}, RemainingMillis: 60_000, Seq: 1,
 			}})
 			leaseDir := filepath.Join(dir, "leases", "L1")
 			if err := os.MkdirAll(leaseDir, 0o700); err != nil {
@@ -297,7 +297,7 @@ func TestReclaimContinuesAfterEachResourceCleanupFailure(t *testing.T) {
 
 func TestReclaimAfterLeaseReleaseStillCleansResources(t *testing.T) {
 	h := newNodeHarness(t, t.TempDir())
-	h.grant("L1", "echo", 0, 1)
+	h.grant("L1", "echo", 60, 1)
 	h.n.applyLease(proto.WSMessage{Type: proto.WSLeaseUpdate, Op: "release", Lease: &proto.LeaseWire{
 		ID: "L1", Device: "mac1", Seq: 2,
 	}})
@@ -337,7 +337,7 @@ func TestReclaimFailsClosedWithoutCleanupContract(t *testing.T) {
 			} else {
 				h.n.inv["echo"] = undeclaredCleanupTestInvoker{}
 			}
-			h.grant("lease-test", "echo", 0, 1)
+			h.grant("lease-test", "echo", 60, 1)
 
 			result := h.runReclaim("lease-test", nil, proto.ReclaimRelease)
 			if len(result.ResourceVerdicts) != 1 {
@@ -426,32 +426,37 @@ func TestLeaseCountdownRejectsCalls(t *testing.T) {
 	}
 }
 
-func TestZeroRemainingLeaseRejectsCalls(t *testing.T) {
-	h := newNodeHarness(t, t.TempDir())
-	h.grant("L1", "echo", 0, 1)
-	res := h.call("c1", "L1", "echo")
-	if res.Status != proto.CallFailed || !strings.HasPrefix(res.Error, proto.LEASE_EXPIRED) || len(h.up.invokedTools()) != 0 {
-		t.Fatalf("zero remaining must not authorize a call: result=%+v invoked=%v", res, h.up.invokedTools())
+func TestInvalidLeaseCountdownRejectsCalls(t *testing.T) {
+	for _, fields := range []string{``, `,"remaining_millis":0`, `,"remaining_millis":-1`, `,"remaining_seconds":60`} {
+		t.Run(fields, func(t *testing.T) {
+			h := newNodeHarness(t, t.TempDir())
+			var msg proto.WSMessage
+			if err := json.Unmarshal([]byte(`{"type":"lease_update","op":"grant","lease":{"id":"L1","seq":1,"resources":["echo"]`+fields+`}}`), &msg); err != nil {
+				t.Fatal(err)
+			}
+			h.n.applyLease(msg)
+			res := h.call("c1", "L1", "echo")
+			if res.Status != proto.CallFailed || !strings.HasPrefix(res.Error, proto.LEASE_EXPIRED) || len(h.up.invokedTools()) != 0 {
+				t.Fatalf("invalid countdown authorized a call: result=%+v invoked=%v", res, h.up.invokedTools())
+			}
+		})
 	}
 }
 
-func TestLeaseCountdownPrefersMillisAndFallsBackToSeconds(t *testing.T) {
+func TestLeaseCountdownUsesMillis(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
 		millis    int64
-		seconds   int64
 		wantAllow time.Duration
 		wantExpAt time.Duration
 	}{
-		{name: "subsecond millis only", millis: 500, seconds: 0, wantAllow: 499 * time.Millisecond, wantExpAt: 500 * time.Millisecond},
-		{name: "millis overrides seconds", millis: 500, seconds: 5, wantAllow: 499 * time.Millisecond, wantExpAt: 500 * time.Millisecond},
-		{name: "legacy v5 seconds fallback", millis: 0, seconds: 2, wantAllow: 1999 * time.Millisecond, wantExpAt: 2 * time.Second},
+		{name: "subsecond millis only", millis: 500, wantAllow: 499 * time.Millisecond, wantExpAt: 500 * time.Millisecond},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newNodeHarness(t, t.TempDir())
 			h.n.applyLease(proto.WSMessage{Type: proto.WSLeaseUpdate, Op: "grant", Lease: &proto.LeaseWire{
 				ID: "L1", Device: "mac1", Resources: []string{"echo"},
-				RemainingMillis: tc.millis, RemainingSeconds: tc.seconds, Seq: 1,
+				RemainingMillis: tc.millis, Seq: 1,
 			}})
 			h.advance(tc.wantAllow)
 			if res := h.call("c_before", "L1", "echo"); res.Status != proto.CallSucceeded {
@@ -469,8 +474,8 @@ func TestLeaseCountdownPrefersMillisAndFallsBackToSeconds(t *testing.T) {
 // 网关锁外写可能乱序：节点丢弃不大于已见序号的租约更新。
 func TestStaleLeaseUpdateDropped(t *testing.T) {
 	h := newNodeHarness(t, t.TempDir())
-	h.grant("L1", "echo2", 0, 2)
-	h.grant("L1", "echo", 0, 1) // 旧序号的 grant 到达晚，必须被丢弃
+	h.grant("L1", "echo2", 60, 2)
+	h.grant("L1", "echo", 60, 1) // 旧序号的 grant 到达晚，必须被丢弃
 
 	entry, ok := h.n.lookupLease("L1")
 	if !ok {
@@ -485,7 +490,7 @@ func TestStaleLeaseUpdateDropped(t *testing.T) {
 	if _, ok := h.n.lookupLease("L1"); ok {
 		t.Fatal("release seq=3 should delete lease")
 	}
-	h.n.applyLease(proto.WSMessage{Type: proto.WSLeaseUpdate, Op: "grant", Lease: &proto.LeaseWire{ID: "L1", Device: "mac1", Resources: []string{"echo"}, Seq: 2}})
+	h.n.applyLease(proto.WSMessage{Type: proto.WSLeaseUpdate, Op: "grant", Lease: &proto.LeaseWire{ID: "L1", Device: "mac1", Resources: []string{"echo"}, Seq: 2, RemainingMillis: 60_000}})
 	if _, ok := h.n.lookupLease("L1"); ok {
 		t.Fatal("stale grant must not resurrect lease")
 	}
@@ -691,7 +696,7 @@ func TestReclaimNonAbortableQuarantines(t *testing.T) {
 func TestReclaimPIDReuseQuarantines(t *testing.T) {
 	dir := t.TempDir()
 	h := newNodeHarness(t, dir)
-	h.grant("L1", "echo", 0, 1)
+	h.grant("L1", "echo", 60, 1)
 
 	leaseDir := filepath.Join(dir, "leases", "L1")
 	if err := os.MkdirAll(leaseDir, 0o700); err != nil {
@@ -722,7 +727,7 @@ func TestReclaimKillsLeasedProcessGroup(t *testing.T) {
 	}
 	dir := t.TempDir()
 	h := newNodeHarness(t, dir)
-	h.grant("L1", "echo", 0, 1)
+	h.grant("L1", "echo", 60, 1)
 
 	leaseDir := filepath.Join(dir, "leases", "L1")
 	if err := os.MkdirAll(leaseDir, 0o700); err != nil {
@@ -804,7 +809,7 @@ func TestFullReclaimBlocksEveryResourceOfLease(t *testing.T) {
 	h := newNodeHarness(t, t.TempDir())
 	h.n.inv["echo2"] = h.up
 	h.n.applyLease(proto.WSMessage{Type: proto.WSLeaseUpdate, Op: "grant", Lease: &proto.LeaseWire{
-		ID: "L1", Device: "mac1", Resources: []string{"echo", "echo2"}, RemainingSeconds: 60,
+		ID: "L1", Device: "mac1", Resources: []string{"echo", "echo2"}, RemainingMillis: 60_000, Seq: 1,
 	}})
 	entered, release := make(chan struct{}), make(chan struct{})
 	h.n.reclaimPause = func(leaseID string) {

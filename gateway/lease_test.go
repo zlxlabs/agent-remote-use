@@ -760,7 +760,7 @@ func TestImplicitRenewKeepsExplicitExpiry(t *testing.T) {
 		p := startFramePump(t, node)
 		agent := h.createAgent(t, "mac1:echo", "mac1:"+lease.ResourceFS)
 		handle := leaseIDFrom(t, acquireBody(t, h, agent, map[string]any{"device": "mac1", "resource": "echo"}, http.StatusOK))
-		if grant := p.readFrame(t, "acquire grant"); grant.Type != proto.WSLeaseUpdate || grant.Op != "grant" || grant.Lease == nil || grant.Lease.RemainingSeconds != 900 {
+		if grant := p.readFrame(t, "acquire grant"); grant.Type != proto.WSLeaseUpdate || grant.Op != "grant" || grant.Lease == nil || grant.Lease.RemainingMillis != 900_000 {
 			t.Fatalf("acquire grant=%+v lease=%+v", grant, grant.Lease)
 		}
 		return &scene{h: h, clock: clock, node: node, p: p, agent: agent, handle: handle, t0: clock.Now()}
@@ -808,7 +808,7 @@ func TestImplicitRenewKeepsExplicitExpiry(t *testing.T) {
 		if frame.Type != proto.WSLeaseUpdate || frame.Op != "grant" || frame.Lease == nil || frame.Lease.ID != leaseRawID(s.handle) {
 			t.Fatalf("frame=%+v want grant lease_update for %s", frame, leaseRawID(s.handle))
 		}
-		return [3]int64{responseExpires, stored, s.clock.Now().Unix() + frame.Lease.RemainingSeconds}
+		return [3]int64{responseExpires, stored, s.clock.Now().Add(time.Duration(frame.Lease.RemainingMillis) * time.Millisecond).Unix()}
 	}
 	// wantExpiry 断言给出的每一处到期点都等于 want。
 	wantExpiry := func(t *testing.T, what string, want int64, got ...int64) {
