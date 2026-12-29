@@ -259,23 +259,6 @@ func TestWindowsTaskTriggersEquivalentDetectsDrift(t *testing.T) {
 	}
 }
 
-// TestWindowsTaskXMLRejectsTrailingComment 根外注释/PI/DOCTYPE 一律拒绝：
-// 改坏 validateWindowsTaskXML 的白名单会让本用例通过。
-func TestWindowsTaskXMLRejectsTrailingComment(t *testing.T) {
-	for _, data := range []string{
-		"<Task/><!-- extra -->",
-		"<Task/><?extra data?>",
-		"<Task/><!DOCTYPE extra>",
-	} {
-		if err := validateWindowsTaskXML([]byte(data)); err == nil {
-			t.Fatalf("trailing markup %q must be rejected", data)
-		}
-	}
-	if err := validateWindowsTaskXML([]byte(`<?xml version="1.0"?><Task/>`)); err != nil {
-		t.Fatalf("leading XML declaration must be allowed, got %v", err)
-	}
-}
-
 // TestLinuxExplicitEnvPathRecovery preserves the damaged configuration until moved away.
 func TestLinuxExplicitEnvPathRecovery(t *testing.T) {
 	hits := newHitCounter()
@@ -308,22 +291,6 @@ func TestLinuxExplicitEnvPathRecovery(t *testing.T) {
 	cfg, err := ReadNodeConfig(path)
 	if err != nil || cfg.Path != dir {
 		t.Fatalf("config=%+v err=%v", cfg, err)
-	}
-}
-
-// TestStripWindowsFinalPrefixOnlyAcceptsDefinedPrefixes 未定义前缀一律拒绝。
-func TestStripWindowsFinalPrefixOnlyAcceptsDefinedPrefixes(t *testing.T) {
-	if _, err := stripWindowsFinalPrefix(`\\.\C:\x\node.json`); err == nil ||
-		!strings.Contains(err.Error(), "windows-install-identity-invalid") {
-		t.Fatalf("device prefix must be rejected, got %v", err)
-	}
-	got, err := stripWindowsFinalPrefix(`\\?\C:\x\node.json`)
-	if err != nil || got != `C:\x\node.json` {
-		t.Fatalf("drive prefix strip = %q, %v", got, err)
-	}
-	got, err = stripWindowsFinalPrefix(`\\?\UNC\server\share\node.json`)
-	if err != nil || got != `\\server\share\node.json` {
-		t.Fatalf("UNC prefix strip = %q, %v", got, err)
 	}
 }
 

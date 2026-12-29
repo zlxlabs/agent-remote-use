@@ -1,6 +1,7 @@
 package hostsvc
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -14,9 +15,9 @@ func SystemdUserUnitPath(home, unit string) string {
 	return filepath.Join(home, ".config", "systemd", "user", unit)
 }
 
-// NodeSystemdUnit renders the legacy node definition. Do not apply the gateway's
+// nodeSystemdUnit renders the legacy node definition. Do not apply the gateway's
 // escaping to node definitions: the on-disk bytes are used to detect replacement.
-func NodeSystemdUnit(aruPath, configPath, outLog, errLog string) ([]byte, error) {
+func nodeSystemdUnit(aruPath, configPath, outLog, errLog string) ([]byte, error) {
 	return systemdUserUnit([]string{aruPath, "node", "run", "--config", configPath}, outLog, errLog, true)
 }
 
@@ -95,4 +96,126 @@ func InstallGatewaySystemdUser(home, dataDir string, args []string, runner Comma
 		return fmt.Errorf("enable and start gateway service: %w", err)
 	}
 	return nil
+}
+
+// SystemdUnit renders the node's systemd user unit with its legacy byte format.
+func SystemdUnit(spec ServiceSpec) ([]byte, error) {
+	if err := validateSpec("linux", spec); err != nil {
+		return nil, err
+	}
+	outLog, errLog := NodeLogPaths("linux", spec.DataDir)
+	return nodeSystemdUnit(spec.ArUPath, spec.ConfigPath, outLog, errLog)
+}
+
+func installNodeServiceSystemd(opts ServiceInstallOptions) (*ServiceInstallResult, error) {
+	if err := validateSpec("linux", opts.spec()); err != nil {
+		return nil, err
+	}
+	if err := validateDataDirHost(opts.DataDir); err != nil {
+		return nil, err
+	}
+	home, err := opts.homeDir()
+	if err != nil {
+		return nil, err
+	}
+	unitPath := SystemdUserUnitPath(home, NodeSystemdUnitName)
+	def, err := SystemdUnit(opts.spec())
+	if err != nil {
+		return nil, err
+	}
+	unchanged, backup, err := snapshotServiceDefinition(unitPath, def)
+	if err != nil {
+		return nil, err
+	}
+	existed := backup.existed
+	if unchanged {
+		if opts.Restart {
+			if _, err := opts.runner().Run("systemctl", "--user", "restart", NodeSystemdUnitName); err != nil {
+				return nil, fmt.Errorf("restart systemd user service: %w", err)
+			}
+		}
+		return &ServiceInstallResult{DefinitionPath: unitPath, Status: ServiceUnchanged}, nil
+	}
+	if err := os.MkdirAll(filepath.Dir(unitPath), 0o755); err != nil {
+		return nil, err
+	}
+	if err := mkdirNodeLogs(opts.DataDir); err != nil {
+		return nil, err
+	}
+	if err := os.WriteFile(unitPath, def, 0o644); err != nil {
+		return nil, err
+	}
+	runner := opts.runner()
+	if _, err := runner.Run("systemctl", "--user", "daemon-reload"); err != nil {
+		loadErr := fmt.Errorf("systemctl --user failed (no systemd user session?): %w", err)
+		return nil, rollbackServiceDefinitionAfterFailure(unitPath, backup, loadErr)
+	}
+	if existed {
+		if _, err := runner.Run("systemctl", "--user", "restart", NodeSystemdUnitName); err != nil {
+			loadErr := fmt.Errorf("restart systemd user service: %w", err)
+			return nil, rollbackServiceDefinitionAfterFailure(unitPath, backup, loadErr)
+		}
+	} else {
+		if _, err := runner.Run("systemctl", "--user", "enable", "--now", NodeSystemdUnitName); err != nil {
+			loadErr := fmt.Errorf("enable systemd user service: %w", err)
+			return nil, rollbackServiceDefinitionAfterFailure(unitPath, backup, loadErr)
+		}
+	}
+	return installResult(unitPath, existed), nil
+}
+
+func uninstallNodeServiceSystemd(opts ServiceUninstallOptions, runner CommandRunner) error {
+	home := opts.HomeDir
+	if home == "" {
+		var err error
+		home, err = os.UserHomeDir()
+		if err != nil {
+			return err
+		}
+	}
+	path := SystemdUserUnitPath(home, NodeSystemdUnitName)
+	exists, err := installedServiceDefinitionExists(path)
+	if err != nil || !exists {
+		return err
+	}
+	if _, err := runner.Run("systemctl", "--user", "disable", "--now", NodeSystemdUnitName); err != nil {
+		return fmt.Errorf("stop and disable systemd user service: %w", err)
+	}
+	if err := os.Remove(path); err != nil {
+		return err
+	}
+	if _, err := runner.Run("systemctl", "--user", "daemon-reload"); err != nil {
+		return fmt.Errorf("reload systemd user units: %w", err)
+	}
+	return nil
+}
+
+// parseConfigArgFromAction reads the quoted --config value emitted by SystemdUnit.
+func parseConfigArgFromAction(action string) (string, error) {
+	const marker = `--config "`
+	idx := strings.Index(action, marker)
+	if idx < 0 {
+		return "", fmt.Errorf("service action %q has no %s<absolute path>\"", action, marker)
+	}
+	rest := action[idx+len(marker):]
+	end := strings.IndexByte(rest, '"')
+	if end < 0 {
+		return "", fmt.Errorf("service action %q has an unterminated --config value", action)
+	}
+	return rest[:end], nil
+}
+
+// SystemdUserUnitActive checks the service in the current user's systemd manager.
+func SystemdUserUnitActive(runner CommandRunner, unit string) bool {
+	_, err := runner.Run("systemctl", "--user", "is-active", unit)
+	return err == nil
+}
+
+func parseSystemdUnitConfigPath(def []byte) (string, error) {
+	for _, line := range strings.Split(string(def), "\n") {
+		if rest, ok := strings.CutPrefix(line, "ExecStart="); ok {
+			return parseConfigArgFromAction(rest)
+		}
+	}
+	return "", errors.New("unit has no ExecStart line")
 }

@@ -33,8 +33,8 @@ import (
 // 睡眠设置。不重试、不输出令牌与 pin 原文；--test 走 Agent 令牌申请
 // desktop:agent-desktop 租约调一次 list-windows 后必归还。
 const (
-	doctorNodeServiceLabel = "com.zlxlabs.aru-node"
-	doctorNodeServiceUnit  = "aru-node.service"
+	doctorNodeServiceLabel = hostsvc.NodeServiceLabel
+	doctorNodeServiceUnit  = hostsvc.NodeSystemdUnitName
 	doctorReachTimeout     = 10 * time.Second
 )
 
