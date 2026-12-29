@@ -9,6 +9,8 @@ import (
 	"runtime"
 	"strings"
 	"unicode/utf16"
+
+	"github.com/zlxlabs/agent-remote-use/internal/hostsvc"
 )
 
 // 本文件生成三平台常驻服务的定义（LaunchAgent plist / 计划任务 XML /
@@ -43,11 +45,11 @@ type ServiceSpec struct {
 
 const (
 	// nodeServiceLabel 是 launchd label（plist 文件名同源）。
-	nodeServiceLabel = "com.zlxlabs.aru-node"
+	nodeServiceLabel = hostsvc.NodeServiceLabel
 	// nodeServiceName 是 systemd user unit 基名，也是 Windows 旧版固定任务
 	// 名（#303 起 Windows 任务名改用 WindowsNodeTaskName 派生；检测到本名
 	// 任务在册即旧版安装，PR1 只 fail loud 不迁移）。
-	nodeServiceName = "aru-node"
+	nodeServiceName = hostsvc.NodeServiceName
 	// NodeTokenLeavingSuffix 是 leave 封存令牌的后缀：<TokenFile>+本后缀。
 	// 节点准入见该文件存在即拒绝上线（cmd/aru/main.go），leave 重跑用它
 	// 兜底读取待吊销令牌（cmd/aru/leave.go）。
@@ -216,33 +218,7 @@ func LaunchAgentPlist(spec ServiceSpec) ([]byte, error) {
 		return nil, err
 	}
 	outLog, errLog := NodeLogPaths("darwin", spec.DataDir)
-	var b strings.Builder
-	fmt.Fprintf(&b, `<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-	<key>Label</key>
-	<string>%s</string>
-	<key>ProgramArguments</key>
-	<array>
-		<string>%s</string>
-		<string>node</string>
-		<string>run</string>
-		<string>--config</string>
-		<string>%s</string>
-	</array>
-	<key>RunAtLoad</key>
-	<true/>
-	<key>KeepAlive</key>
-	<true/>
-	<key>StandardOutPath</key>
-	<string>%s</string>
-	<key>StandardErrorPath</key>
-	<string>%s</string>
-</dict>
-</plist>
-`, xmlEscape.Replace(nodeServiceLabel), xmlEscape.Replace(spec.ArUPath), xmlEscape.Replace(spec.ConfigPath), xmlEscape.Replace(outLog), xmlEscape.Replace(errLog))
-	return []byte(b.String()), nil
+	return hostsvc.NodeLaunchAgentPlist(spec.ArUPath, spec.ConfigPath, outLog, errLog), nil
 }
 
 // WindowsTaskXML 生成 schtasks /XML 用的任务定义：LogonTrigger（登录自启）
@@ -334,19 +310,5 @@ func SystemdUnit(spec ServiceSpec) ([]byte, error) {
 		return nil, err
 	}
 	outLog, errLog := NodeLogPaths("linux", spec.DataDir)
-	var b strings.Builder
-	fmt.Fprintf(&b, `[Unit]
-Description=aru device node
-
-[Service]
-ExecStart="%s" node run --config "%s"
-Restart=always
-RestartSec=5
-StandardOutput=append:%s
-StandardError=append:%s
-
-[Install]
-WantedBy=default.target
-`, spec.ArUPath, spec.ConfigPath, outLog, errLog)
-	return []byte(b.String()), nil
+	return hostsvc.NodeSystemdUnit(spec.ArUPath, spec.ConfigPath, outLog, errLog)
 }

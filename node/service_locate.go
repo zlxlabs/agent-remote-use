@@ -13,6 +13,8 @@ import (
 	"strings"
 	"unicode/utf16"
 	"unicode/utf8"
+
+	"github.com/zlxlabs/agent-remote-use/internal/hostsvc"
 )
 
 // 从本机已安装的节点服务定义反解实际使用的 node.json 路径。join 是
@@ -84,14 +86,14 @@ func InstalledNodeConfigPath(loc ServiceLocator) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		defPath = filepath.Join(home, "Library", "LaunchAgents", nodeServiceLabel+".plist")
+		defPath = hostsvc.LaunchAgentPath(home, nodeServiceLabel)
 		read = func() ([]byte, error) { return os.ReadFile(defPath) }
 	case "linux":
 		home, err := loc.homeDir()
 		if err != nil {
 			return "", err
 		}
-		defPath = filepath.Join(home, ".config", "systemd", "user", nodeServiceName+".service")
+		defPath = hostsvc.SystemdUserUnitPath(home, hostsvc.NodeSystemdUnitName)
 		read = func() ([]byte, error) { return os.ReadFile(defPath) }
 	case "windows":
 		runner := loc.runner()

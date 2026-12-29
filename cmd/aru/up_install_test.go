@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/zlxlabs/agent-remote-use/internal/hostsvc"
 )
 
 type upInstallTestRunner struct {
@@ -185,7 +187,7 @@ func TestInstallUpLaunchAgentBootsOutLoadedService(t *testing.T) {
 		return nil, nil
 	}}
 	args := gatewayServiceArgs("/Applications/aru & tools/aru", []string{"100.64.0.2:8443", "192.168.1.5:8443"}, dataDir)
-	if err := installUpLaunchAgent(home, 501, dataDir, args, runner); err != nil {
+	if err := hostsvc.InstallGatewayLaunchAgent(home, 501, dataDir, args, runner); err != nil {
 		t.Fatal(err)
 	}
 	definition, err := os.ReadFile(definitionPath)
@@ -226,7 +228,7 @@ func TestInstallUpSystemdRestartsExistingService(t *testing.T) {
 	}
 	runner := &upInstallTestRunner{}
 	args := gatewayServiceArgs("/usr/bin/aru", []string{"100.64.0.2:8443"}, dataDir)
-	if err := installUpSystemdUser(home, dataDir, args, runner); err != nil {
+	if err := hostsvc.InstallGatewaySystemdUser(home, dataDir, args, runner); err != nil {
 		t.Fatal(err)
 	}
 	want := [][]string{
@@ -249,7 +251,7 @@ func TestInstallUpSystemdWritesRestartPolicy(t *testing.T) {
 	home := t.TempDir()
 	dataDir := filepath.Join(t.TempDir(), "gateway%data")
 	args := gatewayServiceArgs("/usr/bin/aru", []string{"[fe80::1%eth0]:8443"}, dataDir)
-	if err := installUpSystemdUser(home, dataDir, args, &upInstallTestRunner{}); err != nil {
+	if err := hostsvc.InstallGatewaySystemdUser(home, dataDir, args, &upInstallTestRunner{}); err != nil {
 		t.Fatal(err)
 	}
 	unit, err := os.ReadFile(filepath.Join(home, ".config", "systemd", "user", gatewayServiceName))
@@ -268,7 +270,7 @@ func TestInstallUpSystemdWritesRestartPolicy(t *testing.T) {
 func TestGatewaySystemdUserUnitEscapesSpecifierAndRejectsWhitespaceLogPath(t *testing.T) {
 	args := []string{"/usr/bin/aru", "gateway", "run", "--tls"}
 	logPath := "/tmp/aru%logs/gateway.log"
-	unit, err := gatewaySystemdUserUnit(args, logPath)
+	unit, err := hostsvc.GatewaySystemdUserUnit(args, logPath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -281,17 +283,13 @@ func TestGatewaySystemdUserUnitEscapesSpecifierAndRejectsWhitespaceLogPath(t *te
 	if !bytes.Contains(unit, []byte(`ExecStart="/usr/bin/aru" "gateway" "run" "--tls"`)) {
 		t.Fatalf("ExecStart argument quoting changed:\n%s", unit)
 	}
-	if _, err := gatewaySystemdUserUnit(args, "/tmp/aru log/gateway.log"); err == nil {
+	if _, err := hostsvc.GatewaySystemdUserUnit(args, "/tmp/aru log/gateway.log"); err == nil {
 		t.Fatal("systemd output path with whitespace must fail fast")
 	}
 }
 
 func systemdQuoteForTest(value string) string {
-	quoted, err := systemdQuote(value)
-	if err != nil {
-		panic(err)
-	}
-	return quoted
+	return `"` + strings.ReplaceAll(value, "%", "%%") + `"`
 }
 
 func captureUpStderr(t *testing.T, fn func()) string {

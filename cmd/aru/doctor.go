@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/zlxlabs/agent-remote-use/client"
+	"github.com/zlxlabs/agent-remote-use/internal/hostsvc"
 	"github.com/zlxlabs/agent-remote-use/internal/tlspin"
 	"github.com/zlxlabs/agent-remote-use/lease"
 	"github.com/zlxlabs/agent-remote-use/node"
@@ -98,7 +99,7 @@ type doctorDeps struct {
 func newDoctorDeps() doctorDeps {
 	return doctorDeps{
 		goos:           runtime.GOOS,
-		run:            upExecCommandRunner{},
+		run:            hostsvc.ExecCommandRunner{},
 		home:           os.UserHomeDir,
 		uid:            doctorCurrentUID,
 		candidateIPv4s: controlCandidateIPv4s,

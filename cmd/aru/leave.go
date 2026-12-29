@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/zlxlabs/agent-remote-use/client"
+	"github.com/zlxlabs/agent-remote-use/internal/hostsvc"
 	"github.com/zlxlabs/agent-remote-use/node"
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
@@ -29,7 +30,7 @@ type leaveDeps struct {
 func newLeaveDeps() leaveDeps {
 	return leaveDeps{
 		goos: runtime.GOOS, home: os.UserHomeDir,
-		runner: upExecCommandRunner{}, remove: leaveRemoteRemove,
+		runner: hostsvc.ExecCommandRunner{}, remove: leaveRemoteRemove,
 	}
 }
 

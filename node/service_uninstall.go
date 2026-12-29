@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"time"
+
+	"github.com/zlxlabs/agent-remote-use/internal/hostsvc"
 )
 
 // 服务卸载编排。Windows 分支承担 leave 的「停止 + 证明退出 + 删除」三段：
@@ -59,7 +61,7 @@ func UninstallNodeService(opts ServiceUninstallOptions) error {
 				return err
 			}
 		}
-		path := filepath.Join(home, "Library", "LaunchAgents", nodeServiceLabel+".plist")
+		path := hostsvc.LaunchAgentPath(home, nodeServiceLabel)
 		exists, err := installedServiceDefinitionExists(path)
 		if err != nil || !exists {
 			return err
@@ -83,12 +85,12 @@ func UninstallNodeService(opts ServiceUninstallOptions) error {
 				return err
 			}
 		}
-		path := filepath.Join(home, ".config", "systemd", "user", nodeServiceName+".service")
+		path := hostsvc.SystemdUserUnitPath(home, hostsvc.NodeSystemdUnitName)
 		exists, err := installedServiceDefinitionExists(path)
 		if err != nil || !exists {
 			return err
 		}
-		if _, err := runner.Run("systemctl", "--user", "disable", "--now", nodeServiceName+".service"); err != nil {
+		if _, err := runner.Run("systemctl", "--user", "disable", "--now", hostsvc.NodeSystemdUnitName); err != nil {
 			return fmt.Errorf("stop and disable systemd user service: %w", err)
 		}
 		if err := os.Remove(path); err != nil {
