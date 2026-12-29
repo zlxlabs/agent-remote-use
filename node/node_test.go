@@ -150,11 +150,11 @@ func TestCallDoesNotBlockReadLoop(t *testing.T) {
 // correctness-adapter-events-drop-on-ws-error：资源丢失事件在 WS 写失败时
 // 必须保留到重连后按原序发出，且生产者永不阻塞。旧实现把失败事件塞回
 // channel 尾部（重连后乱序），生产者在 channel 满时会永久阻塞。
-// 改坏 writeAdapterEvents 的保留/重排或 reportBrowserLost 的阻塞会红。
+// 改坏 writeAdapterEvents 的保留/重排或 reportResourceLost 的阻塞会红。
 func TestAdapterEventsRetainedUntilReconnect(t *testing.T) {
 	h := newNodeHarness(t, t.TempDir())
-	h.n.reportBrowserLost("browser:webbridge:work", "L1")
-	h.n.reportBrowserLost("browser:webbridge:work", "L2")
+	h.n.reportResourceLost("browser:webbridge:work", "L1")
+	h.n.reportResourceLost("browser:webbridge:work", "L2")
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -187,7 +187,7 @@ func TestResourceLostReportNeverBlocks(t *testing.T) {
 		defer close(done)
 		// 超过旧 channel 容量（32）：生产者在断连且无人消费时也不得阻塞。
 		for i := 0; i < 40; i++ {
-			h.n.reportBrowserLost("browser:webbridge:work", fmt.Sprintf("L%d", i))
+			h.n.reportResourceLost("browser:webbridge:work", fmt.Sprintf("L%d", i))
 		}
 	}()
 	select {

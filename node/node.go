@@ -575,15 +575,9 @@ func (n *Node) nextAdapterEvent(ctx context.Context) (proto.WSMessage, bool) {
 	}
 }
 
-func (n *Node) reportBrowserLost(resource, leaseID string) {
-	n.reportResourceLost(proto.WSMessage{
-		Type: proto.WSResourceLost, Device: n.cfg.Device, Resource: resource, LeaseID: leaseID,
-	})
-}
-
-// reportResourceLost 登记一笔资源丢失事件：只入队与通知，永不阻塞
-// （生产者运行在适配器探活/monitor goroutine 上，阻塞会拖死该 profile）。
-func (n *Node) reportResourceLost(msg proto.WSMessage) {
+// reportResourceLost queues an event without blocking the adapter's monitor.
+func (n *Node) reportResourceLost(resource, leaseID string) {
+	msg := proto.WSMessage{Type: proto.WSResourceLost, Device: n.cfg.Device, Resource: resource, LeaseID: leaseID}
 	n.eventsMu.Lock()
 	n.adapterPending = append(n.adapterPending, msg)
 	n.eventsMu.Unlock()

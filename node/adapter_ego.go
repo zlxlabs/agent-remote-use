@@ -23,7 +23,7 @@ func attachEgo(n *Node) error {
 		return nil
 	}
 	for _, profile := range profiles {
-		adapter, err := ego.New(ego.Config{DataDir: n.cfg.DataDir, Profile: profile, OnLost: n.reportBrowserLost})
+		adapter, err := ego.New(ego.Config{DataDir: n.cfg.DataDir, Profile: profile, OnLost: n.reportResourceLost})
 		if err != nil {
 			return fmt.Errorf("attach ego profile: %w", err)
 		}
