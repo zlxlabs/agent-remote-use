@@ -254,7 +254,7 @@ func TestMCPExecDispatchHoldsLease(t *testing.T) {
 			h := startGatewayClock(t, clock)
 			h.g.stopSweeper()
 			nodeToken := h.addDevice(t, "mac1")
-			peer := dialFakeNode(t, h, "mac1", nodeToken, map[string]string{"exec": "exec", "desktop:agent-desktop": "agentdevice"})
+			peer := dialFakeNode(t, h, "mac1", nodeToken, map[string]string{"exec": "exec", "desktop:agent-desktop": "desktop"})
 			agent := h.createAgentWithCaps(t, "exec", "mac1:exec", "mac1:desktop:agent-desktop")
 			acquire := map[string]any{"device": "mac1", "resources": []string{"exec", "desktop:agent-desktop"}}
 			if mode == "hard cap" {
