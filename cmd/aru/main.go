@@ -15,6 +15,7 @@ import (
 
 	"github.com/zlxlabs/agent-remote-use/client"
 	"github.com/zlxlabs/agent-remote-use/gateway"
+	"github.com/zlxlabs/agent-remote-use/internal/hostsvc"
 	"github.com/zlxlabs/agent-remote-use/lease"
 	"github.com/zlxlabs/agent-remote-use/node"
 )
@@ -282,7 +283,7 @@ func runJoin(args []string) int {
 		// schtasks 出口；锁与 leave 共用 acquireNodeLockWait（取得后持有）。
 		// conhost 绝对路径取 GetSystemDirectory（#303 独立审查 F4，与父校验
 		// 同源）。darwin/linux 流程不读这三个字段。
-		Runner:      upExecCommandRunner{},
+		Runner:      hostsvc.ExecCommandRunner{},
 		LockAcquire: acquireNodeLockWait,
 		SystemDir:   systemDir,
 	})
