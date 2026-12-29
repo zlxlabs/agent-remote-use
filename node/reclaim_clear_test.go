@@ -271,13 +271,13 @@ func TestClearInflightGuardScoping(t *testing.T) {
 	})
 }
 
-// #487 回归：clearSteps 执行期间，同租约同资源的新调用被 leaseStartError
+// #487 回归：清理窗口内，同租约同资源的新调用被 leaseStartError
 // 以 LEASE_EXPIRED 拒绝（清理窗口的准入封锁）。
 func TestClearWindowBlocksConcurrentCallStart(t *testing.T) {
 	h := newNodeHarness(t, t.TempDir())
 	h.n.cfg.DrainTimeout = 5 * time.Second
 	h.n.cfg.AbortGrace = 5 * time.Second
-	h.grant("L1", "echo", 0, 1)
+	h.grant("L1", "echo", 60, 1)
 	entered := make(chan struct{})
 	release := make(chan struct{})
 	h.up.mu.Lock()

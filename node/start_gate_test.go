@@ -334,7 +334,7 @@ func TestPartialReclaimKeepsRetainedResourceStartable(t *testing.T) {
 	h := newNodeHarness(t, t.TempDir())
 	h.n.inv["echo2"] = h.up
 	h.n.applyLease(proto.WSMessage{Type: proto.WSLeaseUpdate, Op: "grant", Lease: &proto.LeaseWire{
-		ID: "L1", Device: "mac1", Resources: []string{"echo", "echo2"},
+		ID: "L1", Device: "mac1", Resources: []string{"echo", "echo2"}, RemainingSeconds: 60,
 	}})
 	entered, release := make(chan struct{}), make(chan struct{})
 	h.n.reclaimPause = func(leaseID string) {

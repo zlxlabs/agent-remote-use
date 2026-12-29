@@ -86,6 +86,28 @@ func TestMutexMatrix(t *testing.T) {
 	}
 }
 
+func TestAcquireActorlessQuarantineKeepsOnlyOriginalResourceBlocked(t *testing.T) {
+	const browser = "browser:webbridge:work"
+	const desktop = "desktop:agent-desktop"
+	const device = "mac1"
+	states := []ResourceState{{Device: device, Resource: browser, State: StateQuarantined, LeaseID: "l_browser", ActorAbsent: true}}
+	held := []Holding{{LeaseID: "l_browser", Device: device, Resources: []string{browser}}}
+	if err := CheckAcquire(device, []string{desktop}, held, states); err != nil {
+		t.Fatalf("actorless quarantine still blocks desktop: %v", err)
+	}
+	if err := CheckAcquire(device, []string{browser}, held, states); !proto.Is(err, proto.DEVICE_UNAVAILABLE) {
+		t.Fatalf("actorless quarantine should still block its own resource, got %v", err)
+	}
+	held[0].LeaseID = "l_other"
+	if err := CheckAcquire(device, []string{desktop}, held, states); !proto.Is(err, proto.BUSY) {
+		t.Fatalf("actorless quarantine must not waive occupancy of an unrelated lease, got %v", err)
+	}
+	states[0].Resource = desktop
+	if err := CheckAcquire(device, []string{browser}, nil, states); !proto.Is(err, proto.DEVICE_UNAVAILABLE) {
+		t.Fatalf("quarantined desktop must always block browser, got %v", err)
+	}
+}
+
 func TestIsMobile(t *testing.T) {
 	cases := []struct {
 		resource string

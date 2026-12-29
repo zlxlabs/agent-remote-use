@@ -239,7 +239,7 @@ func TestEgoStartupFailureLogsNodeCallIdentity(t *testing.T) {
 	}
 	const resource = "browser:ego:work"
 	cfg := Config{GatewayURL: "http://127.0.0.1:1", Token: "t", Device: "actual-device", DataDir: dir, AllowExec: true}
-	grant := proto.WSMessage{Op: "grant", Lease: &proto.LeaseWire{ID: "L1", Device: cfg.Device, Resources: []string{resource}}}
+	grant := proto.WSMessage{Op: "grant", Lease: &proto.LeaseWire{ID: "L1", Device: cfg.Device, Resources: []string{resource}, RemainingSeconds: 60}}
 	producer, err := New(cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -315,7 +315,7 @@ func TestEgoCancelBetweenStartGateAndHandleRegistration(t *testing.T) {
 			t.Error(err)
 		}
 	})
-	n.applyLease(proto.WSMessage{Op: "grant", Lease: &proto.LeaseWire{ID: "L1", Device: "mac1", Resources: []string{resource}}})
+	n.applyLease(proto.WSMessage{Op: "grant", Lease: &proto.LeaseWire{ID: "L1", Device: "mac1", Resources: []string{resource}, RemainingSeconds: 60}})
 	msg := proto.WSMessage{CallID: "warm", DispatchID: "d_warm", LeaseID: "L1", Resource: resource, Tool: "run_script",
 		Params: json.RawMessage(`{"script":"console.log('node cancellation test')"}`)}
 	// 正对照：同一个真实 CLI 替身在未取消时确实记录 argv。

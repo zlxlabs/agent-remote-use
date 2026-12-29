@@ -200,6 +200,8 @@ type ResourceVerdict struct {
 	Ready      bool   `json:"ready"`
 	Reason     string `json:"reason,omitempty"`
 	Seq        int64  `json:"seq,omitempty"`
+	// Omission is conservative: a quarantined resource may still act on the device.
+	ActorPossible *bool `json:"actor_possible,omitempty"`
 }
 
 // ResourceReadiness 是节点周期上报的单资源就绪。Seq 与回收判定共用代际，

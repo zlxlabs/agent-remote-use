@@ -112,7 +112,7 @@ func finishResourceOccupancy(db sqlExecer, leaseID, device, resource string, at 
 		return errors.New("finish resource occupancy requires a database or transaction")
 	}
 	result, err := db.Exec(`UPDATE lease_resources SET released_at = ?,
-		reclaim_failed_at = NULL, reclaim_error = ''
+		reclaim_failed_at = NULL, reclaim_error = '', reclaim_boot_id = ''
 		WHERE lease_id = ? AND device = ? AND resource = ? AND holder_released_at IS NOT NULL AND released_at IS NULL`,
 		at, leaseID, device, resource)
 	if err != nil {
@@ -157,13 +157,13 @@ func clearCompletedReclaimOn(db sqlExecer, leaseID string) error {
 // 主键，否则阻塞其他租约申请/使用。写完尝试清 reclaim_pending_at（同事务），
 // 让缺 reason 分支不再依赖下一轮对账。调用方必须持有 g.mu（普通回收/clear
 // 路径）或在自身事务内（applyReclaimResourceStates）。
-func persistCompanionReclaimFailed(db sqlExecer, leaseID, device, resource, detail string, at int64) error {
+func persistCompanionReclaimFailed(db sqlExecer, leaseID, device, resource, detail, bootID string, at int64) error {
 	if leaseID == "" {
 		return proto.NewError(proto.INTERNAL, "companion reclaim failure requires lease_id")
 	}
-	res, err := db.Exec(`UPDATE lease_resources SET reclaim_failed_at = ?, reclaim_error = ?
+	res, err := db.Exec(`UPDATE lease_resources SET reclaim_failed_at = ?, reclaim_error = ?, reclaim_boot_id = ?
 		WHERE lease_id = ? AND device = ? AND resource = ? AND holder_released_at IS NOT NULL AND released_at IS NULL`,
-		at, truncateQuarantineDetail(detail), leaseID, device, resource)
+		at, truncateQuarantineDetail(detail), bootID, leaseID, device, resource)
 	if err != nil {
 		return err
 	}
@@ -204,7 +204,7 @@ func (g *Gateway) failedCompanionReclaims(device string) ([]clearTarget, error) 
 // insertLeaseResource 同语义映射 BUSY；没有已释放行时回落到插入新行。
 func reactivateLeaseResource(tx *sql.Tx, l *lease.Lease, resource string) error {
 	res, err := tx.Exec(`UPDATE lease_resources SET holder_released_at = NULL, released_at = NULL,
-		reclaim_reason = '', reclaim_failed_at = NULL, reclaim_error = ''
+		reclaim_reason = '', reclaim_failed_at = NULL, reclaim_error = '', reclaim_boot_id = ''
 		WHERE lease_id = ? AND device = ? AND resource = ? AND released_at IS NOT NULL`,
 		l.ID, l.Device, resource)
 	var dbErr *sqlite.Error

@@ -23,7 +23,7 @@ func attachEgo(n *Node) error {
 		return nil
 	}
 	for _, profile := range profiles {
-		adapter, err := ego.New(ego.Config{DataDir: n.cfg.DataDir, Profile: profile, OnLost: n.reportEgoLost})
+		adapter, err := ego.New(ego.Config{DataDir: n.cfg.DataDir, Profile: profile, OnLost: n.reportBrowserLost})
 		if err != nil {
 			return fmt.Errorf("attach ego profile: %w", err)
 		}
@@ -36,12 +36,6 @@ func attachEgo(n *Node) error {
 		}
 	}
 	return nil
-}
-
-func (n *Node) reportEgoLost(resource, leaseID string) {
-	n.reportResourceLost(proto.WSMessage{
-		Type: proto.WSResourceLost, Device: n.cfg.Device, Resource: resource, LeaseID: leaseID,
-	})
 }
 
 type egoCallAdapter struct{}

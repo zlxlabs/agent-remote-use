@@ -426,6 +426,15 @@ func TestLeaseCountdownRejectsCalls(t *testing.T) {
 	}
 }
 
+func TestZeroRemainingLeaseRejectsCalls(t *testing.T) {
+	h := newNodeHarness(t, t.TempDir())
+	h.grant("L1", "echo", 0, 1)
+	res := h.call("c1", "L1", "echo")
+	if res.Status != proto.CallFailed || !strings.HasPrefix(res.Error, proto.LEASE_EXPIRED) || len(h.up.invokedTools()) != 0 {
+		t.Fatalf("zero remaining must not authorize a call: result=%+v invoked=%v", res, h.up.invokedTools())
+	}
+}
+
 // 网关锁外写可能乱序：节点丢弃不大于已见序号的租约更新。
 func TestStaleLeaseUpdateDropped(t *testing.T) {
 	h := newNodeHarness(t, t.TempDir())
@@ -454,7 +463,7 @@ func TestStaleLeaseUpdateDropped(t *testing.T) {
 // 回收开始后未启动上游的调用不再启动，返回 LEASE_EXPIRED（至多一次）。
 func TestReclaimCancelsUnstartedCalls(t *testing.T) {
 	h := newNodeHarness(t, t.TempDir())
-	h.grant("L1", "echo", 0, 1)
+	h.grant("L1", "echo", 60, 1)
 
 	env := &callEnv{CallID: "c1", DispatchID: "d1", LeaseID: "L1", Device: "mac1", Resource: "echo", Tool: "echo", n: h.n}
 	if err := h.n.beginInflight(env); err != nil {
@@ -491,7 +500,7 @@ func TestReclaimCancelsUnstartedCalls(t *testing.T) {
 func TestReclaimWaitsInflightThenCompletes(t *testing.T) {
 	dir := t.TempDir()
 	h := newNodeHarness(t, dir)
-	h.grant("L1", "echo", 0, 1)
+	h.grant("L1", "echo", 60, 1)
 
 	leaseDir := filepath.Join(dir, "leases", "L1")
 	if err := os.MkdirAll(leaseDir, 0o700); err != nil {
@@ -540,7 +549,7 @@ func TestReclaimWaitsInflightThenCompletes(t *testing.T) {
 func TestReclaimAbortBranchClosesSession(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		h := newNodeHarness(t, t.TempDir())
-		h.grant("L1", "echo", 0, 1)
+		h.grant("L1", "echo", 60, 1)
 
 		h.up.mu.Lock()
 		h.up.hold = make(chan struct{})
@@ -591,7 +600,7 @@ func TestReclaimAbortBranchClosesSession(t *testing.T) {
 func TestReclaimAbortBranchNotReturnedQuarantines(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		h := newNodeHarness(t, t.TempDir())
-		h.grant("L1", "echo", 0, 1)
+		h.grant("L1", "echo", 60, 1)
 
 		h.up.mu.Lock()
 		h.up.hold = make(chan struct{})
@@ -621,7 +630,7 @@ func TestReclaimAbortBranchNotReturnedQuarantines(t *testing.T) {
 func TestReclaimNonAbortableQuarantines(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		h := newNodeHarness(t, t.TempDir())
-		h.grant("L1", "echo", 0, 1)
+		h.grant("L1", "echo", 60, 1)
 
 		h.up.mu.Lock()
 		h.up.hold = make(chan struct{})
@@ -728,7 +737,7 @@ func TestReclaimKillsLeasedProcessGroup(t *testing.T) {
 func TestDisconnectKeepsScene(t *testing.T) {
 	dir := t.TempDir()
 	h := newNodeHarness(t, dir)
-	h.grant("L1", "echo", 0, 1)
+	h.grant("L1", "echo", 60, 1)
 
 	h.up.mu.Lock()
 	h.up.hold = make(chan struct{})
@@ -764,7 +773,7 @@ func TestFullReclaimBlocksEveryResourceOfLease(t *testing.T) {
 	h := newNodeHarness(t, t.TempDir())
 	h.n.inv["echo2"] = h.up
 	h.n.applyLease(proto.WSMessage{Type: proto.WSLeaseUpdate, Op: "grant", Lease: &proto.LeaseWire{
-		ID: "L1", Device: "mac1", Resources: []string{"echo", "echo2"},
+		ID: "L1", Device: "mac1", Resources: []string{"echo", "echo2"}, RemainingSeconds: 60,
 	}})
 	entered, release := make(chan struct{}), make(chan struct{})
 	h.n.reclaimPause = func(leaseID string) {

@@ -58,7 +58,7 @@ func TestResourceRecoveryGrantsQueuedHolderBeforeImmediateAcquire(t *testing.T) 
 				if mode == "self heal" {
 					bootID = "boot_inflight" // dialFakeNode 的握手启动代。
 				}
-				if err := h.g.persistQuarantine(h.g.db, "mac1", "echo", reason, lid, inflightQuarantineDetail, bootID, false); err != nil {
+				if err := h.g.persistQuarantine(h.g.db, "mac1", "echo", reason, lid, inflightQuarantineDetail, bootID, false, nil); err != nil {
 					t.Fatal(err)
 				}
 				if mode == "self heal" {

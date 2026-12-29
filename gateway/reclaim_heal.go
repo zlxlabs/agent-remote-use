@@ -7,8 +7,8 @@ import (
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
 
-// applyReclaimHeal 只接受仍以同一 lease_id 被隔离、且原详情明确为 inflight 的
-// 自愈事件；一个批次在同一事务内全量核验、清除并留审计，部分成功不放行。
+// applyReclaimHeal validates the current quarantine and returned calls before
+// settling any resource. Companion failure state belongs to the lease, not the device.
 func (g *Gateway) applyReclaimHeal(device string, msg proto.WSMessage) {
 	reject := func(reason string) {
 		proto.Log("-", msg.LeaseID, device, "reclaim-self-heal rejected "+reason)
@@ -60,6 +60,19 @@ func (g *Gateway) applyReclaimHeal(device string, msg proto.WSMessage) {
 		var bootID string
 		state.Device = device
 		state.Resource = resource
+		if lease.IsCompanion(resource) {
+			err := tx.QueryRow(`SELECT reclaim_error FROM lease_resources
+				WHERE lease_id = ? AND device = ? AND resource = ? AND holder_released_at IS NOT NULL
+				AND released_at IS NULL AND reclaim_failed_at IS NOT NULL AND reclaim_boot_id = ?`,
+				msg.LeaseID, device, resource, msg.BootID).Scan(&state.Detail)
+			if err != nil {
+				reject("companion failure or boot_id mismatch resource=" + resource + ": " + err.Error())
+				return
+			}
+			state.Reason = quarantineReclaimFailed
+			states = append(states, state)
+			continue
+		}
 		if err := tx.QueryRow(`SELECT state, reason, lease_id, detail, reclaim_boot_id
 			FROM resource_states WHERE device = ? AND resource = ?`, device, resource).
 			Scan(&state.State, &state.Reason, &state.LeaseID, &state.Detail, &bootID); err != nil {
@@ -113,13 +126,20 @@ func (g *Gateway) applyReclaimHeal(device string, msg proto.WSMessage) {
 			reject("audit write resource=" + state.Resource + ": " + err.Error())
 			return
 		}
+		if lease.IsCompanion(state.Resource) {
+			if err := finishResourceOccupancy(tx, msg.LeaseID, device, state.Resource, healedAt); err != nil {
+				reject("companion recovery: " + err.Error())
+				return
+			}
+			continue
+		}
 		reason, err := reclaimDisposition(tx, device, msg.LeaseID, state.Resource, proto.ReclaimRevalidate)
 		if err != nil {
 			reject("resource disposition: " + err.Error())
 			return
 		}
 		if reason != "" {
-			if err := g.persistQuarantine(tx, device, state.Resource, reason, msg.LeaseID, "", "", false); err != nil {
+			if err := g.persistQuarantine(tx, device, state.Resource, reason, msg.LeaseID, "", "", false, nil); err != nil {
 				reject("resource quarantine: " + err.Error())
 				return
 			}

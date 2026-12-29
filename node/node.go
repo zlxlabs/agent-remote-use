@@ -524,15 +524,14 @@ func (n *Node) applyLease(msg proto.WSMessage) {
 		n.releaseLeaseObservers(msg.Lease.ID, nil)
 		return
 	}
-	// 单调倒计时锚定：本地收到时间 + 剩余秒数，调用时用本地时钟比对，
-	// 避开时钟偏差。剩余秒数为 0（旧推送无此字段）时不做倒计时，
-	// 只响应网关的 release 指令。
-	entry := &leaseEntry{wire: *msg.Lease}
+	// Anchor the countdown to receipt, not to the gateway's clock. Zero (or an
+	// omitted v5 field) is already expired, never an unbounded grant.
+	entry := &leaseEntry{
+		wire:   *msg.Lease,
+		expiry: n.now().Add(time.Duration(max(0, msg.Lease.RemainingSeconds)) * time.Second),
+	}
 	if old := n.leases[msg.Lease.ID]; old != nil {
 		entry.completed = old.completed
-	}
-	if msg.Lease.RemainingSeconds > 0 {
-		entry.expiry = n.now().Add(time.Duration(msg.Lease.RemainingSeconds) * time.Second)
 	}
 	n.leases[msg.Lease.ID] = entry
 	n.mu.Unlock()
@@ -574,6 +573,12 @@ func (n *Node) nextAdapterEvent(ctx context.Context) (proto.WSMessage, bool) {
 		case <-n.adapterEventNotify:
 		}
 	}
+}
+
+func (n *Node) reportBrowserLost(resource, leaseID string) {
+	n.reportResourceLost(proto.WSMessage{
+		Type: proto.WSResourceLost, Device: n.cfg.Device, Resource: resource, LeaseID: leaseID,
+	})
 }
 
 // reportResourceLost 登记一笔资源丢失事件：只入队与通知，永不阻塞

@@ -33,50 +33,49 @@ func truncateQuarantineDetail(s string) string {
 // draining→quarantined 条件语义）。重复写 quarantined 不刷新 since。
 // 写库失败时日志含字面量 quarantine-write-failed。
 func (g *Gateway) writeQuarantined(device, resource, reason, leaseID, detail string, onlyIfDraining bool) error {
-	return g.persistQuarantine(g.db, device, resource, reason, leaseID, detail, "", onlyIfDraining)
+	return g.persistQuarantine(g.db, device, resource, reason, leaseID, detail, "", onlyIfDraining, nil)
 }
 
-func (g *Gateway) persistQuarantine(db sqlExecer, device, resource, reason, leaseID, detail, bootID string, onlyIfDraining bool) error {
+func (g *Gateway) persistQuarantine(db sqlExecer, device, resource, reason, leaseID, detail, bootID string, onlyIfDraining bool, actorProof *bool) error {
 	if lease.IsCompanion(resource) {
 		// 伴随资源生命周期是租约级（#449 A1）：失败终态写 lease_resources 自身，
 		// 不写设备级 resource_states（主键 (device, resource) 不能被共享的 fs
 		// 独占，否则阻塞其他租约申请/使用）。
-		if err := persistCompanionReclaimFailed(db, leaseID, device, resource, detail, g.clock.Now().Unix()); err != nil {
-			return err
-		}
-		return clearCompletedReclaimOn(db, leaseID)
+		return persistCompanionReclaimFailed(db, leaseID, device, resource, detail, bootID, g.clock.Now().Unix())
 	}
 	if reason == "" {
 		err := proto.NewError(proto.INTERNAL, "quarantine reason required")
 		proto.Log("-", leaseID, device, "quarantine-write-failed "+err.Error())
 		return err
 	}
+	actorPossible := lease.IsDesktop(resource) || actorProof == nil || *actorProof
 	detail = truncateQuarantineDetail(detail)
 	now := g.clock.Now().Unix()
 	var err error
 	if onlyIfDraining {
 		_, err = db.Exec(
-			`UPDATE resource_states SET state = ?, reason = ?, lease_id = ?, detail = ?, reclaim_boot_id = ?, updated_at = ?,
+			`UPDATE resource_states SET state = ?, reason = ?, lease_id = ?, detail = ?, reclaim_boot_id = ?, actor_possible = ?, updated_at = ?,
 			 since = CASE WHEN state = ? AND since != 0 THEN since ELSE ? END
 			 WHERE device = ? AND resource = ? AND state = ?`,
-			lease.StateQuarantined, reason, leaseID, detail, bootID, now,
+			lease.StateQuarantined, reason, leaseID, detail, bootID, actorPossible, now,
 			lease.StateQuarantined, now,
 			device, resource, lease.StateDraining,
 		)
 	} else {
 		_, err = db.Exec(
-			`INSERT INTO resource_states(device, resource, state, reason, since, lease_id, detail, reclaim_boot_id, updated_at)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+			`INSERT INTO resource_states(device, resource, state, reason, since, lease_id, detail, reclaim_boot_id, actor_possible, updated_at)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			 ON CONFLICT(device, resource) DO UPDATE SET
 			   state = excluded.state,
 			   reason = excluded.reason,
 			   lease_id = excluded.lease_id,
 			   detail = excluded.detail,
 			   reclaim_boot_id = excluded.reclaim_boot_id,
+			   actor_possible = excluded.actor_possible,
 			   updated_at = excluded.updated_at,
 			   since = CASE WHEN resource_states.state = ? AND resource_states.since != 0
 			     THEN resource_states.since ELSE excluded.since END`,
-			device, resource, lease.StateQuarantined, reason, now, leaseID, detail, bootID, now,
+			device, resource, lease.StateQuarantined, reason, now, leaseID, detail, bootID, actorPossible, now,
 			lease.StateQuarantined,
 		)
 	}

@@ -420,7 +420,7 @@ const (
 	reclaimedUnsent
 )
 
-var errExtensionDisconnected = errors.New("WebBridge extension is not connected")
+var errExtensionDisconnected = proto.NewError(proto.TOOL_UNAVAILABLE, "WebBridge extension is not connected")
 
 // cleanupUnsentOffline skips upstream cleanup only for an explicit unsent proof.
 func (a *Adapter) cleanupUnsentOffline(ctx context.Context, session string) (bool, error) {
@@ -448,7 +448,7 @@ func (a *Adapter) cleanupUnsentOffline(ctx context.Context, session string) (boo
 		return true, nil
 	}
 	if !known || state != unsent || a.lost[session] || p.ctx.Err() != nil {
-		return false, proto.NewError(proto.TOOL_UNAVAILABLE, err.Error())
+		return false, proto.NewError(proto.TOOL_UNAVAILABLE, errExtensionDisconnected.Message)
 	}
 	a.sent[session] = reclaimedUnsent
 	delete(a.sessions, session)
@@ -488,8 +488,8 @@ func (a *Adapter) probe(ctx context.Context, p *daemonProcess, requireExtension 
 		return false, fmt.Errorf("WebBridge health status %d", resp.StatusCode)
 	}
 	var health struct {
-		Running            bool `json:"running"`
-		ExtensionConnected bool `json:"extension_connected"`
+		Running            bool  `json:"running"`
+		ExtensionConnected *bool `json:"extension_connected"`
 		Capabilities       struct {
 			TabLifecycle int `json:"tab_lifecycle"`
 		} `json:"capabilities"`
@@ -503,8 +503,13 @@ func (a *Adapter) probe(ctx context.Context, p *daemonProcess, requireExtension 
 	if !health.Running {
 		return false, fmt.Errorf("WebBridge daemon is not running")
 	}
-	if requireExtension && !health.ExtensionConnected {
-		return false, errExtensionDisconnected
+	if requireExtension {
+		if health.ExtensionConnected == nil {
+			return false, errors.New("WebBridge health omitted extension_connected")
+		}
+		if !*health.ExtensionConnected {
+			return false, errExtensionDisconnected
+		}
 	}
 	return health.Capabilities.TabLifecycle >= 1, nil
 }
@@ -736,6 +741,9 @@ func (a *Adapter) Health() error {
 		return err
 	}
 	if _, err := a.probe(context.Background(), p, true); err != nil {
+		if err == errExtensionDisconnected {
+			return err
+		}
 		return proto.NewError(proto.TOOL_UNAVAILABLE, err.Error())
 	}
 	return nil
@@ -787,6 +795,9 @@ func (a *Adapter) invokeContext(ctx context.Context, tool string, params []byte)
 	a.mu.Unlock()
 	tabLifecycle, err := a.probe(ctx, p, true)
 	if err != nil {
+		if err == errExtensionDisconnected {
+			return nil, err
+		}
 		return nil, proto.NewError(proto.TOOL_UNAVAILABLE, err.Error())
 	}
 	if tool == "close_session" && tabLifecycle {
