@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
+	"time"
 
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
@@ -28,20 +30,22 @@ func (e *UncertainCallError) Error() string {
 
 func (e *UncertainCallError) Unwrap() error { return e.Err }
 
-// submitCall 是 CLI 与 MCP 所有 POST /v1/calls 路径共用的提交器：请求恰好
-// 发一次，绝不重试。call_id 由这里统一写入 body，保证错误报出的 ID 与网关
-// 实际收到的 ID 一致。错误二分类：
-//   - 网关明确返回的结构化 *proto.Error（4xx/5xx JSON）原样上抛——调用已被
-//     明确拒收，结果是确定的失败，不伪装成 RESULT_UNKNOWN；
-//   - 其余错误（未获网关响应）包装为 *UncertainCallError，保留 call_id 与
-//     RESULT_UNKNOWN。2xx 但响应体不可解析也归此类：网关已受理该调用，
-//     查 call result 即可拿到真实终态，丢 ID 才会诱发盲重发。
-func submitCall(ctx context.Context, c *Client, callID string, body map[string]any, out any) error {
+// defaultCallWait leaves wait_ms unset for the synchronous CLI contract.
+const defaultCallWait time.Duration = -1
+
+// submitCall sends exactly one POST and uses the same ID in the body and errors.
+// An explicit gateway rejection keeps its error code; response loss (including
+// an undecodable success response) leaves the call outcome unknown.
+func submitCall(ctx context.Context, c *Client, callID string, body map[string]any, wait time.Duration, out any) error {
 	body["call_id"] = callID
-	if err := c.DoContext(ctx, "POST", "/v1/calls", body, out); err != nil {
+	path := "/v1/calls"
+	if wait >= 0 {
+		path += "?wait_ms=" + strconv.FormatInt(wait.Milliseconds(), 10)
+	}
+	if err := c.DoContext(ctx, "POST", path, body, out); err != nil {
 		var pe *proto.Error
 		if errors.As(err, &pe) {
-			return err
+			return fmt.Errorf("call %s: %w", callID, err)
 		}
 		return &UncertainCallError{CallID: callID, Err: err}
 	}

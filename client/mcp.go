@@ -43,11 +43,7 @@ const mcpInlineImageLimit = 5 << 20
 // 预算留 15 秒余量，保证网关先到点返回 BUSY / RUNNING）。
 const mcpReturnBudget = 45 * time.Second
 
-// mcpPollInterval 是 device_call 预算内轮询调用状态的间隔。
-const mcpPollInterval = 500 * time.Millisecond
-
-// mcpBudgetRunningNote 是 device_call 超预算返回的 note 文案；
-// MCP_BUDGET_RUNNING 是失败可见性标记，需可 grep。
+// mcpBudgetRunningNote is a diagnostic marker for budget-limited call results.
 const mcpBudgetRunningNote = "MCP_BUDGET_RUNNING: return budget reached; last status preserved; poll with call_result"
 
 var mcpAgentTools = []string{
@@ -414,15 +410,11 @@ func callToolUntil(env *Env, params json.RawMessage, mem *mcpLeaseMemory, deadli
 	if re != nil {
 		return mcpToolResult{}, re
 	}
-	// device_exec 是长调用：立即返回调用 ID，MCP 进程内部每 60 秒续租
-	// （调用即续期的延续），Agent 用 call_result 轮询（设计「长调用」）。
 	if p.Name == "device_exec" {
-		return deviceExecMCP(env, op, args)
+		return deviceExecMCP(env, args, deadline, now)
 	}
-	// device_call 受统一返回预算约束：wait=false 发起（恰好一次）后进程内
-	// 轮询，超预算返回最后状态，Agent 用 call_result 续查（issue #224）。
 	if p.Name == "device_call" {
-		return deviceCallMCPUntil(env, args, deadline, mcpPollInterval, now)
+		return deviceCallMCPUntil(env, args, deadline, now)
 	}
 	// fs_pull / fs_push 是两步组合命令（调用 + 文件通道）：全部阶段都受
 	// 返回预算约束，超预算按阶段分别报 RUNNING（调用已发出）或 MCP_TIMEOUT。
@@ -435,10 +427,10 @@ func callToolUntil(env *Env, params json.RawMessage, mem *mcpLeaseMemory, deadli
 	if p.Name == "file_get" {
 		return fileGetMCP(env, args["id"], args["lease"], deadline)
 	}
-	// lease_acquire 与 file_put 都受 MCP 返回预算限制；前者还需把排队等待截短。
+	// These operations must finish within the MCP budget; acquire also bounds queueing.
 	var ctx context.Context
 	var cancel context.CancelFunc
-	if p.Name == "lease_acquire" || p.Name == "file_put" {
+	if p.Name == "lease_acquire" || p.Name == "file_put" || p.Name == "call_result" {
 		if p.Name == "lease_acquire" {
 			clampLeaseWaitUntil(args, deadline, now)
 		}
@@ -574,72 +566,17 @@ func safeMCPFileName(encoded, id string) string {
 	return "file-" + safe.String()
 }
 
-// renewLoopInterval 是 MCP 长调用期间的续期周期（设计「60 秒续期循环」）。
-const renewLoopInterval = 60 * time.Second
-
-// renewLoopMax 是续期循环的寿命上限（exec 调用上限 30 分钟 + 轮询余量），
-// 兜底退出避免调用永不终态时 goroutine 泄漏。
-const renewLoopMax = 35 * time.Minute
-
-// deviceExecMCP 以 wait=false 发起 exec 调用，立即返回调用 ID；后台循环
-// 每 60 秒续租并在调用到达终态后停止。续期失败即停（不重试，至多一次）。
-func deviceExecMCP(env *Env, op Op, args map[string]string) (mcpToolResult, *rpcError) {
-	execParams, err := buildExecArgs(args)
+// deviceExecMCP returns the accepted call ID without waiting for the process.
+func deviceExecMCP(env *Env, args map[string]string, deadline time.Time, now func() time.Time) (mcpToolResult, *rpcError) {
+	params, err := buildExecArgs(args)
 	if err != nil {
-		return mcpToolResult{
-			Content: []mcpContent{{Type: "text", Text: err.Error()}},
-			IsError: true,
-		}, nil
+		return mcpToolError(err), nil
 	}
-	callID := args["call_id"]
-	if callID == "" {
-		id, err := proto.NewID("c_")
-		if err != nil {
-			return mcpToolResult{
-				Content: []mcpContent{{Type: "text", Text: err.Error()}},
-				IsError: true,
-			}, nil
-		}
-		callID = id
-	}
-	// call_id 由 submitCall 统一写入 body；响应丢失时走 mcpCallResultUnknown。
 	body := map[string]any{
-		"lease_id": args["lease"],
-		"resource": "exec",
-		"tool":     "exec",
-		"params":   execParams,
-		"wait":     false,
+		"lease_id": args["lease"], "resource": "exec", "tool": "exec",
+		"params": params, "wait": false,
 	}
-	var out struct {
-		CallID string `json:"call_id"`
-		Status string `json:"status"`
-	}
-	c := env.client()
-	if err := submitCall(context.Background(), c, callID, body, &out); err != nil {
-		var uce *UncertainCallError
-		if errors.As(err, &uce) {
-			return mcpCallResultUnknown(uce.CallID), nil
-		}
-		return mcpToolResult{
-			Content: []mcpContent{{Type: "text", Text: err.Error()}},
-			IsError: true,
-		}, nil
-	}
-	go renewLoop(env, args["lease"], out.CallID)
-	b, err := json.Marshal(map[string]any{
-		"call_id": out.CallID,
-		"status":  out.Status,
-		"note":    "long call; poll with call_result; lease renewed every 60s until terminal",
-	})
-	if err != nil {
-		return mcpToolResult{
-			Content: []mcpContent{{Type: "text", Text: err.Error()}},
-			IsError: true,
-		}, nil
-	}
-	return mcpToolResult{
-		Content: []mcpContent{{Type: "text", Text: string(b)}},
-	}, nil
+	return mcpDeviceCall(env, args["call_id"], body, deadline, now)
 }
 
 // mcpMarshalJSON 以 printJSON 同样的编码路径序列化工具结果文本
@@ -652,42 +589,6 @@ func mcpMarshalJSON(v any) (string, error) {
 		return "", err
 	}
 	return strings.TrimRight(buf.String(), "\n"), nil
-}
-
-// renewLoop 每 60 秒查一次调用状态，仍非终态则续租；终态、续期失败或达到
-// 寿命上限即停。设计：调用即续期的长调用延伸，Agent 侧轮询不受影响。
-func renewLoop(env *Env, leaseID, callID string) {
-	renewLoopWith(env, leaseID, callID, renewLoopInterval)
-}
-
-// renewLoopWith 是 renewLoop 的可注入间隔版（时序不靠真实 60 秒等待，
-// 测试用短间隔驱动同样的循环逻辑）。
-func renewLoopWith(env *Env, leaseID, callID string, interval time.Duration) {
-	c := env.client()
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
-	deadline := time.Now().Add(renewLoopMax)
-	for {
-		select {
-		case <-ticker.C:
-		}
-		if time.Now().After(deadline) {
-			return
-		}
-		var st struct {
-			Status string `json:"status"`
-		}
-		if err := c.Do("GET", "/v1/calls/"+callID, nil, &st); err != nil {
-			return
-		}
-		if st.Status != proto.CallRunning && st.Status != proto.CallUnknown {
-			return
-		}
-		var r map[string]any
-		if err := c.Do("POST", "/v1/leases/renew", map[string]any{"lease_id": leaseID}, &r); err != nil {
-			return
-		}
-	}
 }
 
 func serveOne(enc *json.Encoder, raw json.RawMessage, env *Env, initialized *bool, mem *mcpLeaseMemory, deadline time.Time, now func() time.Time) error {

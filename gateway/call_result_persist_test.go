@@ -40,7 +40,7 @@ func TestLargePartialHandoffAndAcknowledgment(t *testing.T) {
 			const device, callID, dispatchID = "mac1", "c_partial_race", "d_partial_race"
 			sess := &wsSession{device: device}
 			g.mu.Lock()
-			waiter := g.watchCallLocked(dispatchID)
+			waiter := g.watchCallLocked(dispatchID, true)
 			found, resume := make(chan struct{}), make(chan struct{})
 			release := sync.OnceFunc(func() { close(resume) })
 			if !tc.leavesFirst {
@@ -78,8 +78,8 @@ func TestLargePartialHandoffAndAcknowledgment(t *testing.T) {
 				t.Fatal(err)
 			}
 			if tc.leavesFirst {
-				resp, err := g.abandonCall(dispatchID, tok.tokenID, callID, waiter)
-				if err != nil || resp.Status != proto.CallUnknown {
+				resp, err := g.abandonCall(dispatchID, tok.tokenID, callID, waiter, true)
+				if err != nil || resp.Status != proto.CallRunning {
 					t.Fatalf("waiter did not leave before delivery: response=%+v error=%v", resp, err)
 				}
 			}
@@ -118,7 +118,7 @@ func TestLargePartialHandoffAndAcknowledgment(t *testing.T) {
 				finished := make(chan error, 1)
 				go func() {
 					close(leaving)
-					resp, err := g.abandonCall(dispatchID, tok.tokenID, callID, waiter)
+					resp, err := g.abandonCall(dispatchID, tok.tokenID, callID, waiter, true)
 					if err != nil {
 						finished <- err
 						return
@@ -151,10 +151,22 @@ func TestLargePartialHandoffAndAcknowledgment(t *testing.T) {
 			if typ != websocket.MessageText || ack.Type != "call_result_ack" || ack.DispatchID != dispatchID || len(ack.Result) != 0 || ack.Status != "" {
 				t.Fatalf("unexpected acknowledgment frame: %s", rawAck)
 			}
+			g.mu.Lock()
+			remaining := len(waiter.result.Result)
+			_, registered := g.callWaiters[dispatchID]
+			g.mu.Unlock()
+			if remaining != 0 || registered {
+				t.Fatalf("departed waiter still registered=%t or holds %d bytes", registered, remaining)
+			}
 			select {
-			case <-waiter:
-				t.Fatal("undrained delivery to a departed waiter")
+			case <-waiter.done:
+				if tc.leavesFirst {
+					t.Fatal("delivery reached a departed waiter")
+				}
 			default:
+				if !tc.leavesFirst {
+					t.Fatal("delivery did not signal the original waiter")
+				}
 			}
 			row, err := g.getCall(tok.tokenID, callID)
 			if err != nil {

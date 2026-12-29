@@ -80,14 +80,13 @@ func init() {
 				"tool":     "exec",
 				"params":   params,
 			}
-			// CLI 默认阻塞等待（设计）：等网关的最终响应；服务端 exec
-			// 等待上限 10 分钟，超时返回 RESULT_UNKNOWN 后 Agent 自行轮询。
+			// Keep the CLI attached until the gateway has a result or hits its execution limit.
 			var out map[string]any
 			c, cerr := envClient(env, callHTTPTimeout)
 			if cerr != nil {
 				return cerr
 			}
-			if err := submitCall(context.Background(), c, callID, body, &out); err != nil {
+			if err := submitCall(context.Background(), c, callID, body, defaultCallWait, &out); err != nil {
 				return err
 			}
 			return printJSON(env, out)

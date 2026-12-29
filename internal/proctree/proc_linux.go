@@ -1,6 +1,6 @@
 //go:build linux
 
-package exec
+package proctree
 
 import (
 	"context"
@@ -17,11 +17,13 @@ import (
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
 
-func newProcStarter() (*posixProcStarter, error) {
-	return newLinuxProcStarter(unix.PidfdOpen)
+func NewStarter() (*Starter, error) {
+	return NewLinuxStarter(unix.PidfdOpen)
 }
 
-func newLinuxProcStarter(openPidfd func(int, int) (int, error)) (*posixProcStarter, error) {
+// NewLinuxStarter probes pidfd support before fork. An injected probe lets
+// the adapter verify how it handles an unsupported kernel before starting a command.
+func NewLinuxStarter(openPidfd func(int, int) (int, error)) (*Starter, error) {
 	// Probe before fork: killing a started leader alone cannot safely rule out
 	// children it may already have spawned when pidfd_open is unavailable.
 	fd, err := openPidfd(os.Getpid(), 0)
@@ -34,10 +36,10 @@ func newLinuxProcStarter(openPidfd func(int, int) (int, error)) (*posixProcStart
 	if err := unix.Close(fd); err != nil {
 		return nil, fmt.Errorf("close pidfd_open probe: %w", err)
 	}
-	return &posixProcStarter{}, nil
+	return &Starter{}, nil
 }
 
-func (p *posixProcStarter) afterStart(cmd *exec.Cmd) error {
+func (p *Starter) AfterStart(cmd *exec.Cmd) error {
 	// Wait has not started, so both handles identify the same child even
 	// if it has already exited. Keep the proc directory, not just its name.
 	pid := cmd.Process.Pid
@@ -57,9 +59,9 @@ func (p *posixProcStarter) afterStart(cmd *exec.Cmd) error {
 	return nil
 }
 
-// release drops the leader handles. A retained starter keeps them until the
+// Release drops the leader handles. A retained starter keeps them until the
 // lease cleanup proves the group empty.
-func (p *posixProcStarter) release() {
+func (p *Starter) Release() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.leader == nil {
@@ -73,9 +75,9 @@ func (p *posixProcStarter) release() {
 	p.leader, p.identity = nil, nil
 }
 
-// terminate kills the verified members of the group through their own
+// Terminate kills the verified members of the group through their own
 // handles. The lock keeps the leader handles alive for the whole operation.
-func (p *posixProcStarter) terminate(ctx context.Context) error {
+func (p *Starter) Terminate(ctx context.Context) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.leader == nil {
@@ -94,16 +96,16 @@ func (p *posixProcStarter) terminate(ctx context.Context) error {
 	return errors.Join(err, terminateErr)
 }
 
-// cleanup terminates the group that survived the call. The unreaped leader is
-// released by closeOut once the process record is gone.
-func (p *posixProcStarter) cleanup(ctx context.Context) error {
+// Cleanup terminates the group that survived the call. The unreaped leader is
+// released by CloseOut once the process record is gone.
+func (p *Starter) Cleanup(ctx context.Context) error {
 	p.mu.Lock()
 	released := p.released
 	p.mu.Unlock()
 	if released {
 		return nil
 	}
-	return p.terminate(ctx)
+	return p.Terminate(ctx)
 }
 
 // TerminateRecordedProcessGroup terminates a group from a persisted Linux identity.
@@ -124,10 +126,10 @@ func TerminateRecordedProcessGroup(ctx context.Context, pid int, start, boot str
 	return openAndTerminateGroup(ctx, pid, start)
 }
 
-// TerminateProcessGroup is the legacy entry point for ego, which validates its
-// own profile identity before calling. Exec and node reclaim do not use it.
+// TerminateProcessGroup expects ego to validate its profile and start-time
+// identity before calling. Persisted node records use TerminateRecordedProcessGroup.
 func TerminateProcessGroup(pid int) error {
-	ctx, cancel := context.WithTimeout(context.Background(), processExitTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), ExitTimeout)
 	defer cancel()
 	return openAndTerminateGroup(ctx, pid, "")
 }
@@ -277,7 +279,7 @@ func waitLeaderlessGroup(ctx context.Context, pgid int) error {
 }
 
 func checkLeaderlessGroup(ctx context.Context, pgid int) error {
-	live, err := processGroupHasLiveMembers(ctx, pgid)
+	live, err := ProcessGroupHasLiveMembersContext(ctx, pgid)
 	if err == nil && live {
 		return fmt.Errorf("cannot confirm ownership of live process group %d without leader", pgid)
 	}
@@ -314,7 +316,7 @@ func parseProcStat(pid int, b []byte) (procStat, error) {
 	return procStat{start: fields[19], state: fields[0], group: group}, err
 }
 
-func (p *posixProcStarter) leaseProcJSON() string {
+func (p *Starter) LeaseProcJSON() string {
 	stat, err := readPinnedProcStat(p.identity, p.pid)
 	if err != nil {
 		return ""

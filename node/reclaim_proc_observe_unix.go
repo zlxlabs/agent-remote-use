@@ -6,7 +6,7 @@ import (
 	"context"
 	"fmt"
 
-	execadapter "github.com/zlxlabs/agent-remote-use/adapter/exec"
+	"github.com/zlxlabs/agent-remote-use/internal/proctree"
 )
 
 // observeProcessGroupLive 用 ps 观察进程组是否还有可运行成员。
@@ -18,5 +18,5 @@ func observeProcessGroupLive(ctx context.Context, pgid int) (bool, error) {
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}
-	return execadapter.ProcessGroupHasLiveMembers(pgid)
+	return proctree.ProcessGroupHasLiveMembers(pgid)
 }

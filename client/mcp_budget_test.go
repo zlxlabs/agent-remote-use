@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -78,31 +79,26 @@ func TestMCPLeaseAcquireWaitClampedToBudget(t *testing.T) {
 	}
 }
 
-// MCP device_call 预算内到终态：wait=false 发起（POST 恰好一次），进程内
-// 轮询 GET /v1/calls/<id> 直到 SUCCEEDED，返回网关投影原形状（与 op.Run
-// 输出同字段）。改坏 deviceCallMCP 的请求组装、轮询循环或终态返回会红。
-func TestMCPDeviceCallBudgetPollsUntilTerminal(t *testing.T) {
+// The original POST waits at the gateway and keeps the terminal response shape.
+func TestMCPDeviceCallBudgetUsesOneBoundedPOST(t *testing.T) {
 	var mu sync.Mutex
 	var postBodies []string
+	var postWait []string
 	var getCalls int
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /v1/calls", func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
 		mu.Lock()
 		postBodies = append(postBodies, string(b))
+		postWait = append(postWait, r.URL.Query().Get("wait_ms"))
 		mu.Unlock()
-		_, _ = w.Write([]byte(`{"call_id":"c_budget","status":"RUNNING"}`))
+		_, _ = w.Write([]byte(`{"call_id":"c_budget","status":"SUCCEEDED","result":"echo: hi"}`))
 	})
 	mux.HandleFunc("GET /v1/calls/c_budget", func(w http.ResponseWriter, _ *http.Request) {
 		mu.Lock()
 		getCalls++
-		n := getCalls
 		mu.Unlock()
-		if n == 1 {
-			_, _ = w.Write([]byte(`{"call_id":"c_budget","status":"RUNNING"}`))
-			return
-		}
-		_, _ = w.Write([]byte(`{"call_id":"c_budget","status":"SUCCEEDED","result":"echo: hi"}`))
+		w.WriteHeader(http.StatusInternalServerError)
 	})
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
@@ -114,7 +110,7 @@ func TestMCPDeviceCallBudgetPollsUntilTerminal(t *testing.T) {
 		"tool":     "echo",
 		"params":   `{"message":"hi"}`,
 		"call_id":  "c_budget",
-	}, 2*time.Second, 10*time.Millisecond)
+	}, 2*time.Second)
 	if re != nil {
 		t.Fatalf("rpc error: %+v", re)
 	}
@@ -126,11 +122,12 @@ func TestMCPDeviceCallBudgetPollsUntilTerminal(t *testing.T) {
 	if len(postBodies) != 1 {
 		t.Fatalf("POST /v1/calls count=%d want exactly 1", len(postBodies))
 	}
-	if !strings.Contains(postBodies[0], `"wait":false`) {
-		t.Fatalf("POST body missing wait:false: %s", postBodies[0])
+	wait, err := strconv.Atoi(postWait[0])
+	if err != nil || wait <= 0 || wait >= 2000 || strings.Contains(postBodies[0], `"wait":false`) || !strings.Contains(postBodies[0], `"call_id":"c_budget"`) {
+		t.Fatalf("POST wait_ms=%q body=%s", postWait[0], postBodies[0])
 	}
-	if getCalls < 1 {
-		t.Fatalf("no poll GET, getCalls=%d", getCalls)
+	if getCalls != 0 {
+		t.Fatalf("unexpected client polling: GETs=%d", getCalls)
 	}
 	var out map[string]any
 	if err := json.Unmarshal([]byte(result.Content[0].Text), &out); err != nil {
@@ -166,7 +163,7 @@ func TestMCPDeviceCallBudgetReturnsRunningNote(t *testing.T) {
 	result, re := deviceCallMCPWith(env, map[string]string{
 		"lease": "L9", "resource": "echo", "tool": "echo",
 		"params": `{}`, "call_id": "c_run",
-	}, 150*time.Millisecond, 20*time.Millisecond)
+	}, 150*time.Millisecond)
 	if re != nil {
 		t.Fatalf("rpc error: %+v", re)
 	}
@@ -190,9 +187,7 @@ func TestMCPDeviceCallBudgetReturnsRunningNote(t *testing.T) {
 	}
 }
 
-// MCP device_call 预算到点时保留最后一次实际状态：POST 回 RUNNING、GET
-// 一直回 RESULT_UNKNOWN 后，返回 RESULT_UNKNOWN 且 POST 恰好一次。改坏预算
-// 到期分支把状态固定为 RUNNING 会红。
+// The gateway's RESULT_UNKNOWN is preserved and does not trigger client polling.
 func TestMCPDeviceCallBudgetPreservesResultUnknown(t *testing.T) {
 	var mu sync.Mutex
 	var postCount, getCount int
@@ -202,13 +197,13 @@ func TestMCPDeviceCallBudgetPreservesResultUnknown(t *testing.T) {
 		mu.Lock()
 		postCount++
 		mu.Unlock()
-		_, _ = w.Write([]byte(`{"call_id":"c_unknown","status":"RUNNING"}`))
+		_, _ = w.Write([]byte(`{"call_id":"c_unknown","status":"RESULT_UNKNOWN"}`))
 	})
 	mux.HandleFunc("GET /v1/calls/c_unknown", func(w http.ResponseWriter, _ *http.Request) {
 		mu.Lock()
 		getCount++
 		mu.Unlock()
-		_, _ = w.Write([]byte(`{"call_id":"c_unknown","status":"RESULT_UNKNOWN"}`))
+		w.WriteHeader(http.StatusInternalServerError)
 	})
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
@@ -217,7 +212,7 @@ func TestMCPDeviceCallBudgetPreservesResultUnknown(t *testing.T) {
 	result, re := deviceCallMCPWith(env, map[string]string{
 		"lease": "L9", "resource": "echo", "tool": "echo",
 		"params": `{}`, "call_id": "c_unknown",
-	}, 100*time.Millisecond, 10*time.Millisecond)
+	}, 100*time.Millisecond)
 	if re != nil {
 		t.Fatalf("rpc error: %+v", re)
 	}
@@ -239,14 +234,13 @@ func TestMCPDeviceCallBudgetPreservesResultUnknown(t *testing.T) {
 	if postCount != 1 {
 		t.Fatalf("POST count=%d want exactly 1", postCount)
 	}
-	if getCount == 0 {
-		t.Fatal("no poll GET; expected gateway RESULT_UNKNOWN")
+	if getCount != 0 {
+		t.Fatalf("unexpected GET after RESULT_UNKNOWN: %d", getCount)
 	}
 }
 
-// MCP device_call 轮询读失败：错误文本带 call_id，让 Agent 用 call_result
-// 续查；调用不重发（POST 恰好一次）。改坏轮询错误路径或重发调用会红。
-func TestMCPDeviceCallPollFailureCarriesCallID(t *testing.T) {
+// A gateway error while serving the bounded POST must include the submitted ID.
+func TestMCPDeviceCallWaitFailureCarriesCallID(t *testing.T) {
 	var mu sync.Mutex
 	var postCount int
 	mux := http.NewServeMux()
@@ -255,11 +249,8 @@ func TestMCPDeviceCallPollFailureCarriesCallID(t *testing.T) {
 		mu.Lock()
 		postCount++
 		mu.Unlock()
-		_, _ = w.Write([]byte(`{"call_id":"c_pollfail","status":"RUNNING"}`))
-	})
-	mux.HandleFunc("GET /v1/calls/c_pollfail", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusInternalServerError)
-		_, _ = w.Write([]byte(`{"code":"INTERNAL","message":"boom"}`))
+		_, _ = w.Write([]byte(`{"error":"INTERNAL","message":"boom"}`))
 	})
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
@@ -268,11 +259,11 @@ func TestMCPDeviceCallPollFailureCarriesCallID(t *testing.T) {
 	result, re := deviceCallMCPWith(env, map[string]string{
 		"lease": "L9", "resource": "echo", "tool": "echo",
 		"params": `{}`, "call_id": "c_pollfail",
-	}, 2*time.Second, 10*time.Millisecond)
+	}, 2*time.Second)
 	if re != nil {
 		t.Fatalf("rpc error: %+v", re)
 	}
-	if !result.IsError || !strings.Contains(result.Content[0].Text, "c_pollfail") {
+	if !result.IsError || !strings.Contains(result.Content[0].Text, "c_pollfail") || !strings.Contains(result.Content[0].Text, "INTERNAL") {
 		t.Fatalf("want isError carrying call_id, got %+v", result)
 	}
 	mu.Lock()
@@ -375,75 +366,68 @@ func TestMCPDeviceCallBlockedPostReturnsUnknownOnce(t *testing.T) {
 	}
 }
 
-func deviceCallMCPWith(env *Env, args map[string]string, budget, interval time.Duration) (mcpToolResult, *rpcError) {
+func deviceCallMCPWith(env *Env, args map[string]string, budget time.Duration) (mcpToolResult, *rpcError) {
 	now := time.Now
-	return deviceCallMCPUntil(env, args, now().Add(budget), interval, now)
+	return deviceCallMCPUntil(env, args, now().Add(budget), now)
 }
 
-// 轮询 GET 阻塞跨过同一截止时间时返回最后已知 RUNNING，而不是继续等待
-// HTTP 默认 60 秒；请求次数和实际 POST 载荷均由假网关断言。
-func TestMCPDeviceCallBlockedFinalPollReturnsRunning(t *testing.T) {
-	const budget = 200 * time.Millisecond
-	var mu sync.Mutex
-	postCount, getCount := 0, 0
+// Consume the real HTTP wait_ms: the POST must finish before the absolute MCP
+// deadline even when the server uses the full requested wait.
+func TestMCPDeviceCallServerWaitLeavesResponseBudget(t *testing.T) {
+	const budget = 400 * time.Millisecond
+	var postCount, getCount int
 	var postBody []byte
-	getReceived := make(chan struct{}, 1)
-	getCanceled := make(chan struct{}, 1)
+	var requested time.Duration
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /v1/calls", func(w http.ResponseWriter, r *http.Request) {
-		body, _ := io.ReadAll(r.Body)
-		mu.Lock()
 		postCount++
-		postBody = body
-		mu.Unlock()
-		_, _ = w.Write([]byte(`{"call_id":"c_last_get","status":"RUNNING"}`))
+		postBody, _ = io.ReadAll(r.Body)
+		ms, err := strconv.Atoi(r.URL.Query().Get("wait_ms"))
+		if err != nil || ms <= 0 || ms >= int(budget.Milliseconds()) {
+			t.Errorf("invalid requested wait: query=%q err=%v", r.URL.RawQuery, err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		requested = time.Duration(ms) * time.Millisecond
+		timer := time.NewTimer(requested)
+		defer timer.Stop()
+		select {
+		case <-r.Context().Done():
+			t.Error("server wait consumed the response budget")
+		case <-timer.C:
+			_, _ = w.Write([]byte(`{"call_id":"c_wait_budget","status":"RUNNING"}`))
+		}
 	})
-	mux.HandleFunc("GET /v1/calls/c_last_get", func(w http.ResponseWriter, r *http.Request) {
-		mu.Lock()
+	mux.HandleFunc("GET /v1/calls/c_wait_budget", func(w http.ResponseWriter, r *http.Request) {
 		getCount++
-		mu.Unlock()
-		getReceived <- struct{}{}
-		<-r.Context().Done()
-		getCanceled <- struct{}{}
+		w.WriteHeader(http.StatusInternalServerError)
 	})
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
 
-	now := time.Now
-	start := now()
+	start := time.Now()
 	result, re := deviceCallMCPWith(&Env{Gateway: srv.URL, Token: "agent", Stderr: io.Discard}, map[string]string{
-		"lease": "L9", "resource": "echo", "tool": "echo", "params": `{}`, "call_id": "c_last_get",
-	}, budget, time.Millisecond)
+		"lease": "L9", "resource": "echo", "tool": "echo", "params": `{}`, "call_id": "c_wait_budget",
+	}, budget)
 	if re != nil || result.IsError {
-		t.Fatalf("deadline poll should return a normal running result: rpc=%+v result=%+v", re, result)
-	}
-	select {
-	case <-getReceived:
-	default:
-		t.Fatal("no poll GET reached the gateway")
-	}
-	select {
-	case <-getCanceled:
-	case <-time.After(2 * time.Second):
-		t.Fatal("last poll request was not canceled at shared deadline")
+		t.Fatalf("deadline should return a normal running result: rpc=%+v result=%+v", re, result)
 	}
 	var out map[string]any
 	if err := json.Unmarshal([]byte(result.Content[0].Text), &out); err != nil ||
-		out["call_id"] != "c_last_get" || out["status"] != "RUNNING" ||
+		out["call_id"] != "c_wait_budget" || out["status"] != "RUNNING" ||
 		!strings.Contains(out["note"].(string), "MCP_BUDGET_RUNNING") {
 		t.Fatalf("budget result=%s err=%v", result.Content[0].Text, err)
 	}
-	mu.Lock()
-	defer mu.Unlock()
-	if postCount != 1 || getCount != 1 {
-		t.Fatalf("gateway requests POST=%d GET=%d want 1 each", postCount, getCount)
+	srv.Close() // All captured producer data is now stable, including under -race.
+	if postCount != 1 || getCount != 0 {
+		t.Fatalf("gateway requests POST=%d GET=%d want 1 and 0", postCount, getCount)
 	}
 	var req map[string]any
-	if err := json.Unmarshal(postBody, &req); err != nil || req["call_id"] != "c_last_get" || req["wait"] != false {
+	if err := json.Unmarshal(postBody, &req); err != nil || req["call_id"] != "c_wait_budget" || req["wait"] == false {
 		t.Fatalf("gateway POST payload=%s err=%v", postBody, err)
 	}
-	if elapsed := now().Sub(start); elapsed > budget+250*time.Millisecond {
-		t.Fatalf("total POST+poll budget exceeded: elapsed=%v budget=%v", elapsed, budget)
+	if elapsed := time.Since(start); elapsed < requested || elapsed > budget+250*time.Millisecond {
+		t.Fatalf("HTTP wait not honored: elapsed=%v requested=%v budget=%v", elapsed, requested, budget)
 	}
 }
 

@@ -1,6 +1,6 @@
 //go:build !linux && !windows
 
-package exec
+package proctree
 
 import (
 	"context"
@@ -10,26 +10,26 @@ import (
 	"syscall"
 )
 
-func newProcStarter() (*posixProcStarter, error) { return &posixProcStarter{}, nil }
+func NewStarter() (*Starter, error) { return &Starter{}, nil }
 
 // TerminateProcessGroup is the legacy entry point used by ego on Unix.
 func TerminateProcessGroup(pid int) error {
 	if pid <= 0 {
 		return fmt.Errorf("invalid process group %d", pid)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), processExitTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), ExitTimeout)
 	defer cancel()
-	return (&posixProcStarter{pid: pid}).cleanup(ctx)
+	return (&Starter{pid: pid}).Cleanup(ctx)
 }
 
-func (p *posixProcStarter) afterStart(cmd *exec.Cmd) error {
+func (p *Starter) AfterStart(cmd *exec.Cmd) error {
 	p.pid = cmd.Process.Pid
 	return nil
 }
 
-func (p *posixProcStarter) release() {}
+func (p *Starter) Release() {}
 
-func (p *posixProcStarter) terminate(ctx context.Context) error {
+func (p *Starter) Terminate(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -41,17 +41,17 @@ func (p *posixProcStarter) terminate(ctx context.Context) error {
 	return nil
 }
 
-func (p *posixProcStarter) cleanup(ctx context.Context) error {
-	if err := p.terminate(ctx); err != nil || p.pid <= 0 {
+func (p *Starter) Cleanup(ctx context.Context) error {
+	if err := p.Terminate(ctx); err != nil || p.pid <= 0 {
 		return err
 	}
 	return waitProcessGroup(ctx, p.pid)
 }
 
-// leaseProcJSON 发布显式观察记录。非 Linux 的 POSIX 平台（darwin）没有
+// LeaseProcJSON 发布显式观察记录。非 Linux 的 POSIX 平台（darwin）没有
 // 跨重启可证明的组身份：只记进程组号，供节点回收判空。组仍存在时 PGID 不会被
 // 复用，判空本身是安全且 fail-closed 的；活成员不授权跨重启杀进程组。
-func (p *posixProcStarter) leaseProcJSON() string {
+func (p *Starter) LeaseProcJSON() string {
 	raw, err := ObserveOnlyLeaseProcJSON(p.pid)
 	if err != nil {
 		return ""

@@ -21,7 +21,9 @@ import (
 	"unicode/utf8"
 
 	egodecl "github.com/zlxlabs/agent-remote-use/adapter/ego/decl"
-	exectree "github.com/zlxlabs/agent-remote-use/adapter/exec"
+	execdecl "github.com/zlxlabs/agent-remote-use/adapter/exec/decl"
+	"github.com/zlxlabs/agent-remote-use/internal/outputcapture"
+	"github.com/zlxlabs/agent-remote-use/internal/proctree"
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
 
@@ -360,8 +362,8 @@ func (a *Adapter) runCLI(ctx context.Context, in Internal, p Params) (Result, er
 	cmd.Stdin = strings.NewReader(script)
 	res := Result{ExitCode: -1}
 	outDir := filepath.Join(a.cfg.DataDir, "leases", in.LeaseID, "out", in.DispatchID)
-	stdout := exectree.NewOutputCapture(filepath.Join(outDir, "ego_stdout_overflow"), filepath.Join(outDir, "ego_stdout_file"))
-	stderr := exectree.NewOutputCapture(filepath.Join(outDir, "ego_stderr_overflow"), filepath.Join(outDir, "ego_stderr_file"))
+	stdout := outputcapture.New(filepath.Join(outDir, "ego_stdout_overflow"), filepath.Join(outDir, "ego_stdout_file"), execdecl.StreamCap)
+	stderr := outputcapture.New(filepath.Join(outDir, "ego_stderr_overflow"), filepath.Join(outDir, "ego_stderr_file"), execdecl.StreamCap)
 	cmd.Stdout, cmd.Stderr = stdout, stderr
 	err = cmd.Run()
 	closeErr := errors.Join(stdout.Close(), stderr.Close())
@@ -452,7 +454,7 @@ func (a *Adapter) startInstance(ctx context.Context, in Internal) error {
 	}
 	args := []string{"--ego-server-name=aru-" + a.cfg.Profile.Name, "--user-data-dir=" + dir}
 	cmd := exec.Command(a.cfg.Profile.App, args...)
-	tree, err := exectree.StartProcessTree(cmd)
+	tree, err := proctree.StartProcessTree(cmd)
 	if err != nil {
 		return proto.NewError(proto.TOOL_UNAVAILABLE, "ego app failed to start")
 	}

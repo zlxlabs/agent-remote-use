@@ -428,58 +428,67 @@ func mcpLeaseResultUnknown() mcpToolResult {
 	return mcpToolResult{Content: []mcpContent{{Type: "text", Text: text}}}
 }
 
-func deviceCallMCPUntil(env *Env, args map[string]string, deadline time.Time, interval time.Duration, now func() time.Time) (mcpToolResult, *rpcError) {
-	callID := args["call_id"]
-	if callID == "" {
-		id, err := proto.NewID("c_")
-		if err != nil {
-			return mcpToolError(err), nil
-		}
-		callID = id
-	}
+func deviceCallMCPUntil(env *Env, args map[string]string, deadline time.Time, now func() time.Time) (mcpToolResult, *rpcError) {
 	body := map[string]any{
-		"lease_id": args["lease"],
-		"resource": args["resource"],
-		"tool":     args["tool"],
-		"params":   json.RawMessage(args["params"]),
-		"wait":     false,
+		"lease_id": args["lease"], "resource": args["resource"],
+		"tool": args["tool"], "params": json.RawMessage(args["params"]),
 	}
-	c := env.client()
-	ctx, cancel := context.WithDeadline(context.Background(), deadline)
-	defer cancel()
+	return mcpDeviceCall(env, args["call_id"], body, deadline, now)
+}
+
+func mcpDeviceCall(env *Env, callID string, body map[string]any, deadline time.Time, now func() time.Time) (mcpToolResult, *rpcError) {
 	var out map[string]any
-	if err := submitCall(ctx, c, callID, body, &out); err != nil {
-		var uce *UncertainCallError
-		if errors.As(err, &uce) {
-			return mcpCallResultUnknown(callID), nil
-		}
-		return mcpToolError(err), nil
+	if err := submitMCPCall(env, callID, body, deadline, now, &out); err != nil {
+		return mcpSubmitCallError(err), nil
 	}
 	status, _ := out["status"].(string)
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
-	for status == proto.CallRunning || status == proto.CallUnknown {
-		if !now().Before(deadline) {
-			return mcpRunningResult(callID, status), nil
+	if status == proto.CallRunning || status == proto.CallUnknown {
+		id, _ := out["call_id"].(string)
+		if body["wait"] == false && status == proto.CallRunning {
+			out["note"] = "long call; poll with call_result"
+		} else {
+			return mcpRunningResult(id, status), nil
 		}
-		select {
-		case <-ctx.Done():
-			return mcpRunningResult(callID, status), nil
-		case <-ticker.C:
-		}
-		var poll map[string]any
-		if err := c.DoContext(ctx, "GET", "/v1/calls/"+callID, nil, &poll); err != nil {
-			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-				return mcpRunningResult(callID, status), nil
-			}
-			return mcpToolError(fmt.Errorf("call %s: %w", callID, err)), nil
-		}
-		out = poll
-		status, _ = out["status"].(string)
 	}
 	text, err := mcpMarshalJSON(out)
 	if err != nil {
 		return mcpToolError(err), nil
 	}
 	return mcpToolResult{Content: []mcpContent{{Type: "text", Text: text}}}, nil
+}
+
+// submitMCPCall delegates waiting to the POST, leaving time to deliver the
+// response before the MCP deadline. Explicit wait=false stays asynchronous.
+func submitMCPCall(env *Env, callID string, body map[string]any, deadline time.Time, now func() time.Time, out any) error {
+	parent := env.Context
+	if parent == nil {
+		parent = context.Background()
+	}
+	ctx, cancel := context.WithDeadline(parent, deadline)
+	defer cancel()
+	end, _ := ctx.Deadline()
+	remaining := min(end.Sub(now()), time.Until(end))
+	if remaining <= 0 || ctx.Err() != nil {
+		return proto.NewError(proto.INTERNAL, "MCP_TIMEOUT: return budget exhausted before dispatch")
+	}
+	var err error
+	if callID == "" {
+		callID, err = proto.NewID("c_")
+		if err != nil {
+			return err
+		}
+	}
+	wait := min(remaining-min(time.Second, remaining/4), proto.MaxCallWait)
+	if body["wait"] == false {
+		wait = 0
+	}
+	return submitCall(ctx, env.client(), callID, body, wait, out)
+}
+
+func mcpSubmitCallError(err error) mcpToolResult {
+	var uncertain *UncertainCallError
+	if errors.As(err, &uncertain) {
+		return mcpCallResultUnknown(uncertain.CallID)
+	}
+	return mcpToolError(err)
 }

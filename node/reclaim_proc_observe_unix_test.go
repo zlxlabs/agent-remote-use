@@ -9,7 +9,7 @@ import (
 	"syscall"
 	"testing"
 
-	execadapter "github.com/zlxlabs/agent-remote-use/adapter/exec"
+	"github.com/zlxlabs/agent-remote-use/internal/proctree"
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
 
@@ -29,7 +29,7 @@ func TestObserveOnlyDoesNotSignalLivePosixGroup(t *testing.T) {
 		_ = syscall.Kill(-pgid, syscall.SIGKILL)
 		_, _ = cmd.Process.Wait()
 	})
-	live, err := execadapter.ProcessGroupHasLiveMembers(pgid)
+	live, err := proctree.ProcessGroupHasLiveMembers(pgid)
 	if err != nil || !live {
 		t.Fatalf("expected live group %d before reclaim, live=%t err=%v", pgid, live, err)
 	}
@@ -45,7 +45,7 @@ func TestObserveOnlyDoesNotSignalLivePosixGroup(t *testing.T) {
 	if got.Status != proto.ReclaimQuarantine || !strings.Contains(got.Error, "still has live members") {
 		t.Fatalf("reclaim = status %s err %q, want quarantine without killing the group", got.Status, got.Error)
 	}
-	live, err = execadapter.ProcessGroupHasLiveMembers(pgid)
+	live, err = proctree.ProcessGroupHasLiveMembers(pgid)
 	if err != nil || !live {
 		t.Fatalf("group %d after reclaim live=%t err=%v; observe_only must not signal it", pgid, live, err)
 	}

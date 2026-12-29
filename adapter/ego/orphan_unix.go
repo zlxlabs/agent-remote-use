@@ -12,7 +12,7 @@ import (
 	"strings"
 	"syscall"
 
-	exectree "github.com/zlxlabs/agent-remote-use/adapter/exec"
+	"github.com/zlxlabs/agent-remote-use/internal/proctree"
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
 
@@ -64,7 +64,7 @@ func recoverOrphanProcess(dir string, in Internal) error {
 	if start != fields[1] {
 		return processStartupError(in, pid, "orphan process start time does not match record", nil)
 	}
-	if err := exectree.TerminateProcessGroup(pid); err != nil {
+	if err := proctree.TerminateProcessGroup(pid); err != nil {
 		return processStartupError(in, pid, "orphan process tree termination could not be confirmed", err)
 	}
 	return labelPIDFileError(os.Remove(pidPath))
