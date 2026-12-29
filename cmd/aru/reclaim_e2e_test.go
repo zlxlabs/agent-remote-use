@@ -472,35 +472,50 @@ echo '{"data":[{"id":"w1"}]}'
 		t.Fatal(err)
 	}
 	runCLI(t, aruBin, "lease", "release", "--lease", leaseOut.LeaseID, "--gateway", gwURL, "--token", agent)
-	deadline := time.Now().Add(10 * time.Second)
-	poll := time.NewTicker(50 * time.Millisecond)
-	defer poll.Stop()
-	var out []byte
-	for {
-		out = runCLI(t, aruBin, "status", "--gateway", gwURL, "--token", admin)
-		browserState, browserOK := statusResourceState(out, "mac1", "browser:webbridge:e2e")
-		if browserOK && browserState == "quarantined" &&
-			statusResourceAvailable(out, "mac1", "desktop:agent-desktop") &&
-			statusResourceAvailable(out, "mac1", "exec") {
-			break
+	waitBrowserOnlyQuarantined := func() {
+		deadline := time.Now().Add(10 * time.Second)
+		poll := time.NewTicker(50 * time.Millisecond)
+		defer poll.Stop()
+		for {
+			out := runCLI(t, aruBin, "status", "--gateway", gwURL, "--token", admin)
+			browserState, browserOK := statusResourceState(out, "mac1", "browser:webbridge:e2e")
+			if browserOK && browserState == "quarantined" &&
+				statusResourceAvailable(out, "mac1", "desktop:agent-desktop") &&
+				statusResourceAvailable(out, "mac1", "exec") {
+				return
+			}
+			if !time.Now().Before(deadline) {
+				t.Fatalf("resource states after browser cleanup failure=%s, want browser:webbridge:e2e quarantined only", out)
+			}
+			<-poll.C
 		}
-		if !time.Now().Before(deadline) {
-			t.Fatalf("resource states after browser cleanup failure=%s, want browser:webbridge:e2e quarantined only", out)
-		}
-		<-poll.C
 	}
+	waitBrowserOnlyQuarantined()
 	if _, err := os.Stat(leaseDir); !os.IsNotExist(err) {
 		t.Fatalf("lease directory must be removed after per-resource cleanup failure, stat err=%v", err)
 	}
-	// 资源级隔离不改桌面/浏览器互斥：浏览器隔离时桌面仍返回 DEVICE_UNAVAILABLE。
-	if out, err := exec.Command(aruBin, "lease", "acquire", "--holder", "aru-test", "--device", "mac1", "--desktop", "--gateway", gwURL, "--token", agent).CombinedOutput(); err == nil || !bytes.Contains(out, []byte("DEVICE_UNAVAILABLE")) {
-		t.Fatalf("desktop acquire with quarantined browser want DEVICE_UNAVAILABLE, err=%v output=%s", err, out)
+	// 无在途调用且无残留进程的扩展离线（actor_possible=false）：仅隔离浏览器自身，
+	// 再次申请该浏览器槽位仍返回 DEVICE_UNAVAILABLE，而同机桌面（含 exec）可正常获取并归还。
+	// 有未返回调用（actor_possible=true）时桌面仍被阻断由
+	// gateway TestE2EInflightReturnSelfHealsThroughGatewayAndNode/browser_and_fs 覆盖。
+	if out, err := exec.Command(aruBin, "lease", "acquire", "--holder", "aru-test", "--device", "mac1", "--browser", "webbridge:e2e", "--gateway", gwURL, "--token", agent).CombinedOutput(); err == nil || !bytes.Contains(out, []byte("DEVICE_UNAVAILABLE")) {
+		t.Fatalf("browser acquire while quarantined want DEVICE_UNAVAILABLE, err=%v output=%s", err, out)
 	}
-	// exec 必须与桌面资源一起申请（#236）；浏览器隔离的互斥延续挡住桌面，
-	// exec 因此同样不可得。改坏互斥延续（隔离不再挡桌面）时本申请会成功，红。
-	if out, err := exec.Command(aruBin, "lease", "acquire", "--holder", "aru-test", "--device", "mac1", "--desktop", "--resource", "exec", "--gateway", gwURL, "--token", agent).CombinedOutput(); err == nil || !bytes.Contains(out, []byte("DEVICE_UNAVAILABLE")) {
-		t.Fatalf("exec+desktop acquire with quarantined browser want DEVICE_UNAVAILABLE, err=%v output=%s", err, out)
+	acquireAndRelease := func(extraArgs ...string) {
+		args := append([]string{"lease", "acquire", "--holder", "aru-test", "--device", "mac1"}, extraArgs...)
+		args = append(args, "--gateway", gwURL, "--token", agent)
+		raw := runCLI(t, aruBin, args...)
+		var acquired struct {
+			LeaseID string `json:"lease"`
+		}
+		if err := json.Unmarshal(raw, &acquired); err != nil || acquired.LeaseID == "" {
+			t.Fatalf("acquire %v failed to decode lease id: %s err=%v", extraArgs, raw, err)
+		}
+		runCLI(t, aruBin, "lease", "release", "--lease", acquired.LeaseID, "--gateway", gwURL, "--token", agent)
+		waitBrowserOnlyQuarantined()
 	}
+	acquireAndRelease("--desktop")
+	acquireAndRelease("--desktop", "--resource", "exec")
 	if err := os.WriteFile(extensionState, []byte("true"), 0o600); err != nil {
 		t.Fatal(err)
 	}
