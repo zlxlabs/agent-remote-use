@@ -524,11 +524,18 @@ func (n *Node) applyLease(msg proto.WSMessage) {
 		n.releaseLeaseObservers(msg.Lease.ID, nil)
 		return
 	}
+	var countdown time.Duration
+	switch {
+	case msg.Lease.RemainingMillis > 0:
+		countdown = time.Duration(msg.Lease.RemainingMillis) * time.Millisecond
+	case msg.Lease.RemainingSeconds > 0:
+		countdown = time.Duration(msg.Lease.RemainingSeconds) * time.Second
+	}
 	// Anchor the countdown to receipt, not to the gateway's clock. Zero (or an
 	// omitted v5 field) is already expired, never an unbounded grant.
 	entry := &leaseEntry{
 		wire:   *msg.Lease,
-		expiry: n.now().Add(time.Duration(max(0, msg.Lease.RemainingSeconds)) * time.Second),
+		expiry: n.now().Add(countdown),
 	}
 	if old := n.leases[msg.Lease.ID]; old != nil {
 		entry.completed = old.completed

@@ -435,6 +435,37 @@ func TestZeroRemainingLeaseRejectsCalls(t *testing.T) {
 	}
 }
 
+func TestLeaseCountdownPrefersMillisAndFallsBackToSeconds(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		millis    int64
+		seconds   int64
+		wantAllow time.Duration
+		wantExpAt time.Duration
+	}{
+		{name: "subsecond millis only", millis: 500, seconds: 0, wantAllow: 499 * time.Millisecond, wantExpAt: 500 * time.Millisecond},
+		{name: "millis overrides seconds", millis: 500, seconds: 5, wantAllow: 499 * time.Millisecond, wantExpAt: 500 * time.Millisecond},
+		{name: "legacy v5 seconds fallback", millis: 0, seconds: 2, wantAllow: 1999 * time.Millisecond, wantExpAt: 2 * time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newNodeHarness(t, t.TempDir())
+			h.n.applyLease(proto.WSMessage{Type: proto.WSLeaseUpdate, Op: "grant", Lease: &proto.LeaseWire{
+				ID: "L1", Device: "mac1", Resources: []string{"echo"},
+				RemainingMillis: tc.millis, RemainingSeconds: tc.seconds, Seq: 1,
+			}})
+			h.advance(tc.wantAllow)
+			if res := h.call("c_before", "L1", "echo"); res.Status != proto.CallSucceeded {
+				t.Fatalf("call at +%s want SUCCEEDED got %s (%s)", tc.wantAllow, res.Status, res.Error)
+			}
+			h.advance(tc.wantExpAt - tc.wantAllow)
+			before := len(h.up.invokedTools())
+			if res := h.call("c_after", "L1", "echo"); res.Status != proto.CallFailed || !strings.HasPrefix(res.Error, proto.LEASE_EXPIRED) || len(h.up.invokedTools()) != before {
+				t.Fatalf("call at +%s want LEASE_EXPIRED without invoke got %+v", tc.wantExpAt, res)
+			}
+		})
+	}
+}
+
 // 网关锁外写可能乱序：节点丢弃不大于已见序号的租约更新。
 func TestStaleLeaseUpdateDropped(t *testing.T) {
 	h := newNodeHarness(t, t.TempDir())

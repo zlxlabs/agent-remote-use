@@ -71,6 +71,9 @@ type LeaseWire struct {
 	Resource         string   `json:"resource,omitempty"`
 	Holder           string   `json:"holder,omitempty"`
 	RemainingSeconds int64    `json:"remaining_seconds,omitempty"`
+	// RemainingMillis 是毫秒级剩余倒计时，网关向下取整确保绝不越过 ExpiresAt。
+	// 节点优先读取该字段；未提供（或为 0）时回退读取 RemainingSeconds 以兼容旧 v5 网关。
+	RemainingMillis int64 `json:"remaining_millis,omitempty"`
 }
 
 // AbortedResult 随 reclaim_result 上报回收中止分支的调用终态：经

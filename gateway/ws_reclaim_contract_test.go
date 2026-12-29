@@ -123,20 +123,20 @@ func readContractFrame(t *testing.T, wire <-chan []byte) proto.WSMessage {
 	}
 }
 
-func TestSubsecondLeasePushRoundsUpOnWire(t *testing.T) {
+func TestSubsecondLeasePushFloorsOnWire(t *testing.T) {
 	clock := newStepClock()
 	h := startGatewayClock(t, clock)
 	localClock := newStepClock()
 	localClock.Add(24 * time.Hour)
-	url, wire, results := tapNodeWS(t, h, proto.WSLeaseUpdate, proto.WSCallResult, 2)
+	url, wire, results := tapNodeWS(t, h, proto.WSLeaseUpdate, proto.WSCallResult, 6)
 	runContractNode(t, node.Config{GatewayURL: url, Device: "mac1", Token: h.addDevice(t, "mac1"), DataDir: t.TempDir(), EnableEcho: true, Now: localClock.Now})
 	agent := h.createAgent(t, "mac1:echo")
 	id := leaseIDFrom(t, acquireBody(t, h, agent, map[string]any{
 		"device": "mac1", "resource": "echo", "ttl_seconds": 60,
 	}, http.StatusOK))
 	initial := readContractFrame(t, wire)
-	if initial.Lease == nil || initial.Lease.RemainingSeconds != 60 {
-		t.Fatalf("initial lease=%+v, want 60 seconds", initial.Lease)
+	if initial.Lease == nil || initial.Lease.RemainingSeconds != 60 || initial.Lease.RemainingMillis != 60_000 {
+		t.Fatalf("initial lease=%+v, want 60s / 60000ms", initial.Lease)
 	}
 	clock.Add(60*time.Second - 500*time.Millisecond)
 	h.g.mu.Lock()
@@ -144,8 +144,8 @@ func TestSubsecondLeasePushRoundsUpOnWire(t *testing.T) {
 	h.g.mu.Unlock()
 	h.g.pushLeaseTo(sess, leaseRawID(id))
 	frame := readContractFrame(t, wire)
-	if frame.Op != "grant" || frame.Lease == nil || frame.Lease.ID != leaseRawID(id) || frame.Lease.RemainingSeconds != 1 {
-		t.Fatalf("actual subsecond lease update: op=%s lease=%+v", frame.Op, frame.Lease)
+	if frame.Op != "grant" || frame.Lease == nil || frame.Lease.ID != leaseRawID(id) || frame.Lease.RemainingMillis != 500 || frame.Lease.RemainingSeconds != 0 {
+		t.Fatalf("actual subsecond lease update: op=%s lease=%+v, want 500ms / 0s", frame.Op, frame.Lease)
 	}
 	// Write the delayed dispatch on the real session without going through
 	// HTTP admission, which renews and pushes the lease before every call.
@@ -162,13 +162,38 @@ func TestSubsecondLeasePushRoundsUpOnWire(t *testing.T) {
 		}
 		return result
 	}
-	if got := call("c_subsecond_before"); got.Status != proto.CallSucceeded {
-		t.Fatalf("call before node expiry: %+v", got)
+	// Wait for the node reader to apply the 500ms lease update before advancing
+	// localClock; otherwise applyLease can race with Add and anchor to the later time.
+	if got := call("c_subsecond_anchor"); got.Status != proto.CallSucceeded {
+		t.Fatalf("call right after 500ms grant: %+v", got)
 	}
-	// Keep the gateway clock fixed so only the node can reject the next dispatch.
-	localClock.Add(time.Second)
+	localClock.Add(499 * time.Millisecond)
+	if got := call("c_subsecond_before"); got.Status != proto.CallSucceeded {
+		t.Fatalf("call before node 500ms expiry: %+v", got)
+	}
+	// Keep the gateway clock fixed so only the node can reject the next dispatch
+	// at 500ms (well before the old rounded-up 1s deadline).
+	localClock.Add(time.Millisecond)
 	if got := call("c_subsecond_after"); got.Status != proto.CallFailed || !strings.HasPrefix(got.Error, proto.LEASE_EXPIRED) {
-		t.Fatalf("call after node expiry: %+v", got)
+		t.Fatalf("call after node 500ms expiry: %+v", got)
+	}
+	// Sub-millisecond remainder floors down to 49ms (never rounds up).
+	clock.Add(450*time.Millisecond + 500*time.Microsecond)
+	h.g.pushLeaseTo(sess, leaseRawID(id))
+	subms := readContractFrame(t, wire)
+	if subms.Op != "grant" || subms.Lease == nil || subms.Lease.ID != leaseRawID(id) || subms.Lease.RemainingMillis != 49 || subms.Lease.RemainingSeconds != 0 {
+		t.Fatalf("actual sub-millisecond lease update: op=%s lease=%+v, want 49ms / 0s", subms.Op, subms.Lease)
+	}
+	if got := call("c_subms_anchor"); got.Status != proto.CallSucceeded {
+		t.Fatalf("call right after 49ms grant: %+v", got)
+	}
+	localClock.Add(48 * time.Millisecond)
+	if got := call("c_subms_before"); got.Status != proto.CallSucceeded {
+		t.Fatalf("call before node 49ms expiry: %+v", got)
+	}
+	localClock.Add(time.Millisecond)
+	if got := call("c_subms_after"); got.Status != proto.CallFailed || !strings.HasPrefix(got.Error, proto.LEASE_EXPIRED) {
+		t.Fatalf("call after node 49ms expiry: %+v", got)
 	}
 }
 
