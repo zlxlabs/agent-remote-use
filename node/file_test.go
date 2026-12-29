@@ -917,6 +917,38 @@ func TestInputFileCacheMismatch(t *testing.T) {
 }
 
 func TestEmptyArtifactHTTP11(t *testing.T) {
+	doRequest := func(serverURL, token, method, path string, payload any, status int) []byte {
+		t.Helper()
+		var body io.Reader
+		if payload != nil {
+			encoded, err := json.Marshal(payload)
+			if err != nil {
+				t.Fatal(err)
+			}
+			body = bytes.NewReader(encoded)
+		}
+		request, err := http.NewRequest(method, serverURL+path, body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		request.Header.Set("Authorization", "Bearer "+token)
+		if payload != nil {
+			request.Header.Set("Content-Type", "application/json")
+		}
+		response, err := http.DefaultClient.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer response.Body.Close()
+		data, err := io.ReadAll(response.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if response.StatusCode != status {
+			t.Fatalf("%s %s status=%d want=%d body=%s", method, path, response.StatusCode, status, data)
+		}
+		return data
+	}
 	var length int64
 	var encoding []string
 	var captureMu sync.Mutex
@@ -971,10 +1003,10 @@ func TestEmptyArtifactHTTP11(t *testing.T) {
 	var device, agent struct {
 		Token string `json:"token"`
 	}
-	if err := json.Unmarshal(lcuDo(t, server.URL, admin, http.MethodPost, "/v1/admin/devices", map[string]any{"name": "mac1"}, http.StatusOK), &device); err != nil {
+	if err := json.Unmarshal(doRequest(server.URL, admin, http.MethodPost, "/v1/admin/devices", map[string]any{"name": "mac1"}, http.StatusOK), &device); err != nil {
 		t.Fatal(err)
 	}
-	if err := json.Unmarshal(lcuDo(t, server.URL, admin, http.MethodPost, "/v1/admin/tokens", map[string]any{"kind": proto.KindAgent, "user": "test", "resources": "mac1:fs", "capabilities": "fs"}, http.StatusOK), &agent); err != nil {
+	if err := json.Unmarshal(doRequest(server.URL, admin, http.MethodPost, "/v1/admin/tokens", map[string]any{"kind": proto.KindAgent, "user": "test", "resources": "mac1:fs", "capabilities": "fs"}, http.StatusOK), &agent); err != nil {
 		t.Fatal(err)
 	}
 	unknown, err := http.NewRequest(http.MethodPost, server.URL+"/v1/node/files?dispatch_id=missing&name=unknown", io.NopCloser(strings.NewReader("")))
@@ -1014,8 +1046,8 @@ func TestEmptyArtifactHTTP11(t *testing.T) {
 		t.Fatal(err)
 	}
 	handle := idLease + "." + secret
-	lcuDo(t, server.URL, agent.Token, http.MethodPost, "/v1/leases", map[string]any{"holder": "test", "device": "mac1", "resource": "fs", "lease_id": idLease, "holder_key_hash": proto.HashLeaseSecret(secret)}, http.StatusOK)
-	raw := lcuDo(t, server.URL, agent.Token, http.MethodPost, "/v1/calls", map[string]any{"call_id": "empty_pull", "lease_id": handle, "resource": "fs", "tool": "pull", "params": map[string]string{"path": src}}, http.StatusOK)
+	doRequest(server.URL, agent.Token, http.MethodPost, "/v1/leases", map[string]any{"holder": "test", "device": "mac1", "resource": "fs", "lease_id": idLease, "holder_key_hash": proto.HashLeaseSecret(secret)}, http.StatusOK)
+	raw := doRequest(server.URL, agent.Token, http.MethodPost, "/v1/calls", map[string]any{"call_id": "empty_pull", "lease_id": handle, "resource": "fs", "tool": "pull", "params": map[string]string{"path": src}}, http.StatusOK)
 	var result struct {
 		Status string            `json:"status"`
 		Error  string            `json:"error"`
@@ -1032,7 +1064,7 @@ func TestEmptyArtifactHTTP11(t *testing.T) {
 	if uploadLength != 0 || len(uploadEncoding) != 0 {
 		t.Fatalf("gateway ContentLength=%d TransferEncoding=%v", uploadLength, uploadEncoding)
 	}
-	download := lcuDoRaw(t, server.URL, agent.Token, http.MethodGet, "/v1/files/"+url.PathEscape(result.Result.File)+"?lease="+url.QueryEscape(handle), nil, http.StatusOK)
+	download := doRequest(server.URL, agent.Token, http.MethodGet, "/v1/files/"+url.PathEscape(result.Result.File)+"?lease="+url.QueryEscape(handle), nil, http.StatusOK)
 	if len(download) != 0 {
 		t.Fatalf("download=%q", download)
 	}
