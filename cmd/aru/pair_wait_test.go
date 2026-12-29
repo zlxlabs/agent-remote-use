@@ -32,7 +32,7 @@ func TestPairWaitConnectedDesktopStates(t *testing.T) {
 	conn := e2ePairingHello(t, gw, pin, token, device, "boot-desktop")
 	defer conn.CloseNow()
 	api := &client.Client{Gateway: gw, Token: admin, Pin: pin}
-	for _, state := range []string{proto.DevicePermissionMissing, proto.DeviceLocked, proto.DeviceToolUnavailable, proto.DeviceOnline} {
+	for _, state := range []string{proto.DevicePermissionMissing, proto.DeviceLocked, proto.DeviceOnline} {
 		t.Run(state, func(t *testing.T) {
 			sendE2E(t, conn, proto.WSMessage{Type: proto.WSDeviceStatus, Status: state})
 			pairWaitForReportedState(t, api, device, state)

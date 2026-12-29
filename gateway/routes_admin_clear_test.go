@@ -16,12 +16,11 @@ import (
 // 结果未定时不得回报 cleared——节点重跑清理与健康检查是异步的，结果未回前
 // 只能报 pending；节点结果失败时资源仍隔离（reclaim_result quarantined）。
 // 改坏 routes_admin.go 的回报时机会红。
-func TestDeviceClearReportsDesktopOnlyDeferredResources(t *testing.T) {
+func TestDeviceClearReportsDeferredResourcesByDeviceState(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
 		name                 string
 		status               string
-		desktopOnly          bool
 		resources            []string
 		connected            bool
 		wantPending          bool
@@ -29,15 +28,19 @@ func TestDeviceClearReportsDesktopOnlyDeferredResources(t *testing.T) {
 		wantSkippedReason    string
 		wantSkippedResources []string
 	}{
-		{name: "desktop only", status: proto.DeviceToolUnavailable, desktopOnly: true, resources: []string{"desktop:agent-desktop"}, wantSkippedReason: "device tool_unavailable", wantSkippedResources: []string{"desktop:agent-desktop"}},
-		{name: "desktop and browser", status: proto.DeviceToolUnavailable, desktopOnly: true, resources: []string{"desktop:agent-desktop", "browser:webbridge:work"}, connected: true, wantPending: true, wantPendingResources: []string{"browser:webbridge:work"}, wantSkippedReason: "device tool_unavailable", wantSkippedResources: []string{"desktop:agent-desktop"}},
+		{name: "locked desktop", status: proto.DeviceLocked, resources: []string{"desktop:agent-desktop"}, wantSkippedReason: "device locked", wantSkippedResources: []string{"desktop:agent-desktop"}},
+		{name: "online with desktop fault", status: proto.DeviceOnline, resources: []string{"desktop:agent-desktop", "browser:webbridge:work"}, connected: true, wantPending: true, wantPendingResources: []string{"browser:webbridge:work", "desktop:agent-desktop"}},
 		{name: "offline keeps existing response", status: proto.DeviceOffline, resources: []string{"desktop:agent-desktop"}, wantSkippedReason: "offline"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			h := startGateway(t)
 			h.addDevice(t, "mac1")
-			if err := reportDeviceStatus(h.g, "mac1", tc.status, "test status", tc.desktopOnly); err != nil {
+			var readiness []proto.ResourceReadiness
+			if tc.status == proto.DeviceOnline {
+				readiness = append(readiness, proto.ResourceReadiness{Resource: lease.ResourceDesktop, Seq: 1, Reason: "desktop down"})
+			}
+			if err := reportDeviceStatus(h.g, "mac1", tc.status, "test status", readiness...); err != nil {
 				t.Fatal(err)
 			}
 			for _, resource := range tc.resources {
@@ -83,7 +86,11 @@ func TestDeviceClearReportsDesktopOnlyDeferredResources(t *testing.T) {
 			if len(out.Pending) != wantPendingCount || len(out.Pending) > 0 && (out.Pending[0].Device != "mac1" || !slices.Equal(out.Pending[0].Resources, tc.wantPendingResources)) {
 				t.Fatalf("pending=%+v, want resources=%v; response=%s", out.Pending, tc.wantPendingResources, raw)
 			}
-			if len(out.Skipped) != 1 || out.Skipped[0].Device != "mac1" || out.Skipped[0].Reason != tc.wantSkippedReason || !slices.Equal(out.Skipped[0].Resources, tc.wantSkippedResources) {
+			if tc.wantSkippedReason == "" {
+				if len(out.Skipped) != 0 {
+					t.Fatalf("unexpected skips for online device: %s", raw)
+				}
+			} else if len(out.Skipped) != 1 || out.Skipped[0].Device != "mac1" || out.Skipped[0].Reason != tc.wantSkippedReason || !slices.Equal(out.Skipped[0].Resources, tc.wantSkippedResources) {
 				t.Fatalf("skipped=%+v, want reason=%q resources=%v; response=%s", out.Skipped, tc.wantSkippedReason, tc.wantSkippedResources, raw)
 			}
 		})
@@ -143,7 +150,7 @@ func TestDeviceClearReportsSkippedWhenDispatchWriteFails(t *testing.T) {
 	t.Parallel()
 	h := startGateway(t)
 	token := h.addDevice(t, "mac1")
-	if err := reportDeviceStatus(h.g, "mac1", proto.DeviceOnline, "test status", false); err != nil {
+	if err := reportDeviceStatus(h.g, "mac1", proto.DeviceOnline, "test status"); err != nil {
 		t.Fatal(err)
 	}
 	if err := h.g.setResourceState("mac1", "browser:webbridge:work", lease.StateQuarantined); err != nil {
@@ -159,7 +166,7 @@ func TestDeviceClearReportsSkippedWhenDispatchWriteFails(t *testing.T) {
 	h.g.mu.Lock()
 	h.g.conns["mac1"] = &wsSession{device: "mac1", conn: node.conn}
 	h.g.mu.Unlock()
-	if err := reportDeviceStatus(h.g, "mac1", proto.DeviceOnline, "rebuild", false); err != nil {
+	if err := reportDeviceStatus(h.g, "mac1", proto.DeviceOnline, "rebuild"); err != nil {
 		t.Fatal(err)
 	}
 

@@ -239,7 +239,7 @@ func confirmPairing(api *client.Client, pending pairingInfo, agentTokenID string
 
 func pairDeviceConnected(status string) bool {
 	switch status {
-	case proto.DeviceOnline, proto.DeviceLocked, proto.DevicePermissionMissing, proto.DeviceToolUnavailable:
+	case proto.DeviceOnline, proto.DeviceLocked, proto.DevicePermissionMissing:
 		return true
 	default:
 		return false

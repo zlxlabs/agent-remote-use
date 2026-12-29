@@ -13,8 +13,7 @@ func init() {
 
 // attachCua 在节点数据目录存在 cua.json 时把 cua 挂到 desktop:cua。
 // 不再占用 desktop：agent-desktop 按原逻辑独立挂载。没有 cua.json 时
-// 本函数什么都不做。cua 版本检查不写入设备级 DesktopHealth，避免
-// DesktopOnly 误伤另一桌面后端；调用路径按资源名探活。
+// 本函数什么都不做。
 func attachCua(n *Node) error {
 	cfg, err := cua.LoadConfig(n.cfg.DataDir)
 	if err != nil {

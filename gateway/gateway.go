@@ -84,7 +84,6 @@ type Gateway struct {
 	callWatched      chan string           // 测试暂停点：等待者已登记。
 	beforeResultSend func()                // 测试暂停点：已找到等待者，尚未交付。
 	resourceAdapters map[string]map[string]string
-	desktopOnly      map[string]bool
 	// reclaimInFlight tracks dispatched reclaim commands independently of persisted
 	// draining state. Register before writing the command; retire on result or disconnect.
 	reclaimInFlight map[string]deviceReclaimFlight
@@ -170,7 +169,6 @@ func openStore(dataDir string, clock lease.Clock) (*Gateway, error) {
 		inFlightFiles:    make(map[string]int64),
 		conns:            make(map[string]*wsSession),
 		resourceAdapters: make(map[string]map[string]string),
-		desktopOnly:      make(map[string]bool),
 		reclaimInFlight:  make(map[string]deviceReclaimFlight),
 		decls:            append([]proto.AdapterDecl(nil), declRegistry...),
 		leaseSeqs:        make(map[string]int64),

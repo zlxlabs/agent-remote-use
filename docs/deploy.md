@@ -1119,8 +1119,8 @@ status, creation time, holder user, and parameter hash, not parameter values or 
   Session 0. On macOS, permission checks must go through the LaunchAgent path.
 - `version_mismatch`: gateway, nodes, and clients must all be on the same Release;
   never replace just one end.
-- `permission_missing` (Mac): grant to the current `aru-node` (agent-desktop as
-  its subprocess inherits the grant).
+- For `desktop:agent-desktop` permission failures on macOS, grant access to the current `aru-node`
+  (agent-desktop as its subprocess inherits the grant).
   A toggle that shows enabled may still be ineffective — grants are bound to the
   signing identity, and an ad-hoc re-sign invalidates them. `ax_error=-25211` means the
   grant does not match the current program: sign first, then grant, or delete the old

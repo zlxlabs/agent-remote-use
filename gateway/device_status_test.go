@@ -14,68 +14,31 @@ import (
 )
 
 func TestDeviceAllowsResourceMatrix(t *testing.T) {
-	h := startGateway(t)
-	cases := []struct {
-		name        string
-		status      string
-		desktopOnly bool
-		resource    string
-		want        bool
+	g := &Gateway{}
+	resources := []string{"browser:webbridge:work", lease.ResourceDesktop, "desktop:cua", "exec", "fs", "echo", "ios-sim", "android-emu", "android-phone", "android-phone:usb-1"}
+	for _, tc := range []struct {
+		status        string
+		all, headless bool
 	}{
-		{name: "online browser", status: proto.DeviceOnline, resource: "browser:webbridge:work", want: true},
-		{name: "online desktop", status: proto.DeviceOnline, resource: "desktop:agent-desktop", want: true},
-		{name: "online exec", status: proto.DeviceOnline, resource: "exec", want: true},
-		{name: "tool unavailable browser", status: proto.DeviceToolUnavailable, desktopOnly: true, resource: "browser:webbridge:work", want: true},
-		{name: "tool unavailable desktop", status: proto.DeviceToolUnavailable, desktopOnly: true, resource: "desktop:agent-desktop"},
-		{name: "tool unavailable desktop:cua", status: proto.DeviceToolUnavailable, desktopOnly: true, resource: "desktop:cua", want: true},
-		{name: "tool unavailable exec is headless-allowed", status: proto.DeviceToolUnavailable, desktopOnly: true, resource: "exec", want: true},
-		{name: "tool unavailable fs is headless-allowed", status: proto.DeviceToolUnavailable, desktopOnly: true, resource: "fs", want: true},
-		{name: "tool unavailable other", status: proto.DeviceToolUnavailable, desktopOnly: true, resource: "echo"},
-		{name: "tool unavailable ios simulator", status: proto.DeviceToolUnavailable, desktopOnly: true, resource: "ios-sim", want: true},
-		{name: "tool unavailable android emulator", status: proto.DeviceToolUnavailable, desktopOnly: true, resource: "android-emu", want: true},
-		{name: "tool unavailable android phone", status: proto.DeviceToolUnavailable, desktopOnly: true, resource: "android-phone", want: true},
-		{name: "tool unavailable targeted phone resource", status: proto.DeviceToolUnavailable, desktopOnly: true, resource: "android-phone:usb-1", want: true},
-		{name: "permission missing browser", status: proto.DevicePermissionMissing, desktopOnly: true, resource: "browser:webbridge:work", want: true},
-		{name: "permission missing desktop", status: proto.DevicePermissionMissing, desktopOnly: true, resource: "desktop:agent-desktop"},
-		{name: "permission missing exec is headless-allowed", status: proto.DevicePermissionMissing, resource: "exec", want: true},
-		{name: "permission missing fs is headless-allowed", status: proto.DevicePermissionMissing, resource: "fs", want: true},
-		{name: "permission missing ios simulator", status: proto.DevicePermissionMissing, desktopOnly: true, resource: "ios-sim", want: true},
-		{name: "permission missing android emulator", status: proto.DevicePermissionMissing, desktopOnly: true, resource: "android-emu", want: true},
-		{name: "permission missing android phone", status: proto.DevicePermissionMissing, desktopOnly: true, resource: "android-phone", want: true},
-		{name: "offline stale desktop-only ios simulator", status: proto.DeviceOffline, desktopOnly: true, resource: "ios-sim"},
-		{name: "offline exec stays denied", status: proto.DeviceOffline, resource: "exec"},
-		{name: "offline fs stays denied", status: proto.DeviceOffline, resource: "fs"},
-		{name: "disabled exec stays denied", status: proto.DeviceDisabled, resource: "exec"},
-		{name: "disabled fs stays denied", status: proto.DeviceDisabled, resource: "fs"},
-		{name: "version mismatch exec stays denied", status: proto.DeviceVersionMismatch, resource: "exec"},
-		{name: "offline stale desktop-only android emulator", status: proto.DeviceOffline, desktopOnly: true, resource: "android-emu"},
-		{name: "offline stale desktop-only android phone", status: proto.DeviceOffline, desktopOnly: true, resource: "android-phone"},
-		{name: "disabled stale desktop-only ios simulator", status: proto.DeviceDisabled, desktopOnly: true, resource: "ios-sim"},
-		{name: "disabled stale desktop-only android emulator", status: proto.DeviceDisabled, desktopOnly: true, resource: "android-emu"},
-		{name: "disabled stale desktop-only android phone", status: proto.DeviceDisabled, desktopOnly: true, resource: "android-phone"},
-		{name: "locked exec is headless-allowed", status: proto.DeviceLocked, resource: "exec", want: true},
-		{name: "locked fs is headless-allowed", status: proto.DeviceLocked, resource: "fs", want: true},
-		{name: "locked desktop stays denied", status: proto.DeviceLocked, resource: "desktop:agent-desktop"},
-		{name: "locked browser stays denied", status: proto.DeviceLocked, resource: "browser:webbridge:work"},
-		{name: "locked stale desktop-only ios simulator", status: proto.DeviceLocked, desktopOnly: true, resource: "ios-sim"},
-		{name: "locked stale desktop-only android emulator", status: proto.DeviceLocked, desktopOnly: true, resource: "android-emu"},
-		{name: "locked stale desktop-only android phone", status: proto.DeviceLocked, desktopOnly: true, resource: "android-phone"},
-		{name: "tool unavailable flag false", status: proto.DeviceToolUnavailable, resource: "browser:webbridge:work"},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			h.g.mu.Lock()
-			h.g.desktopOnly["mac1"] = tc.desktopOnly
-			got := h.g.deviceAllowsResource(&deviceRow{Name: "mac1", Status: tc.status}, tc.resource)
-			h.g.mu.Unlock()
-			if got != tc.want {
-				t.Fatalf("deviceAllowsResource(status=%q, desktop_only=%t, resource=%q)=%t want %t", tc.status, tc.desktopOnly, tc.resource, got, tc.want)
-			}
-		})
+		{status: proto.DeviceOnline, all: true},
+		{status: proto.DeviceLocked, headless: true},
+		{status: proto.DevicePermissionMissing, headless: true},
+		{status: proto.DeviceOffline},
+		{status: proto.DeviceDisabled},
+		{status: proto.DeviceVersionMismatch},
+	} {
+		for _, resource := range resources {
+			t.Run(tc.status+"/"+resource, func(t *testing.T) {
+				want := tc.all || tc.headless && (resource == "exec" || resource == "fs")
+				if got := g.deviceAllowsResource(&deviceRow{Status: tc.status}, resource); got != want {
+					t.Fatalf("deviceAllowsResource(%s, %s) = %t, want %t", tc.status, resource, got, want)
+				}
+			})
+		}
 	}
 }
 
-func TestQueueRechecksDesktopOnlyResources(t *testing.T) {
+func TestQueueRechecksDesktopReadiness(t *testing.T) {
 	h := startGateway(t)
 	h.addDevice(t, "mac1")
 	agent := h.createAgent(t, "mac1:desktop:agent-desktop", "mac1:browser:webbridge:work", "mac1:ios-sim", "mac1:android-emu", "mac1:android-phone")
@@ -83,7 +46,7 @@ func TestQueueRechecksDesktopOnlyResources(t *testing.T) {
 	if err := h.g.db.QueryRow(`SELECT id FROM tokens WHERE hash = ?`, hashToken(agent)).Scan(&tokenID); err != nil {
 		t.Fatal(err)
 	}
-	if err := reportDeviceStatus(h.g, "mac1", proto.DeviceToolUnavailable, "surface_read", true); err != nil {
+	if err := reportDeviceStatus(h.g, "mac1", proto.DeviceOnline, "", proto.ResourceReadiness{Resource: lease.ResourceDesktop, Seq: 1, Reason: "surface_read"}); err != nil {
 		t.Fatal(err)
 	}
 	h.declareResources(t, "mac1", "desktop:agent-desktop", "browser:webbridge:work")
@@ -135,7 +98,7 @@ func TestQueueRechecksDesktopOnlyResources(t *testing.T) {
 	}
 }
 
-func TestDesktopOnlyStatusRevalidatesBrowserAndMobileDraining(t *testing.T) {
+func TestOnlineStatusRevalidatesBrowserAndMobileWithDesktopFailure(t *testing.T) {
 	old := heartbeatInterval
 	heartbeatInterval = time.Hour
 	t.Cleanup(func() { heartbeatInterval = old })
@@ -150,16 +113,13 @@ func TestDesktopOnlyStatusRevalidatesBrowserAndMobileDraining(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer conn.Close(websocket.StatusNormalClosure, "")
-	helloRequest, err := json.Marshal(proto.WSMessage{
-		Type: "hello", ProtocolVersion: proto.ProtocolVersion, Device: "mac1", BootID: "boot_desktop_only_revalidate", InflightDispatchIDs: []string{},
+	helloRequest := encodeTestHello(t, h.g, proto.WSMessage{
+		Type: "hello", ProtocolVersion: proto.ProtocolVersion, Device: "mac1", BootID: "boot_revalidate", InflightDispatchIDs: []string{},
 		ResourceAdapters: map[string]string{
 			"desktop:agent-desktop": "desktop", "browser:webbridge:work": "webbridge",
 			"ios-sim": "agentdevice", "android-phone": "agentdevice",
 		},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
 	if err := conn.Write(ctx, websocket.MessageText, helloRequest); err != nil {
 		t.Fatal(err)
 	}
@@ -203,36 +163,44 @@ func TestDesktopOnlyStatusRevalidatesBrowserAndMobileDraining(t *testing.T) {
 	if sess == nil {
 		t.Fatal("hello did not establish the current session")
 	}
-	if err := h.g.applyWSDeviceStatus(sess, proto.WSMessage{Status: proto.DeviceToolUnavailable, Reason: "surface_read", DesktopOnly: true}); err != nil {
+	if err := h.g.applyWSDeviceStatus(sess, proto.WSMessage{Status: proto.DeviceOnline, ResourceReadiness: []proto.ResourceReadiness{{Resource: lease.ResourceDesktop, Seq: 1, Reason: "surface_read"}}}); err != nil {
 		t.Fatal(err)
 	}
 	readCtx, stopRead := context.WithTimeout(context.Background(), 2*time.Second)
 	defer stopRead()
 	_, payload, err := conn.Read(readCtx)
 	if err != nil {
-		t.Fatalf("DesktopOnly status revalidate dispatched=false, want true: %v", err)
+		t.Fatalf("online status did not dispatch revalidation: %v", err)
 	}
 	var request proto.WSMessage
 	if err := json.Unmarshal(payload, &request); err != nil {
 		t.Fatal(err)
 	}
-	wantResources := map[string]bool{"browser:webbridge:work": true, "ios-sim": true, "android-phone": true}
+	wantResources := map[string]bool{lease.ResourceDesktop: true, "browser:webbridge:work": true, "ios-sim": true, "android-phone": true}
 	if request.Type != proto.WSReclaimClear || request.Op != proto.ReclaimRevalidate || len(request.Resources) != len(wantResources) {
-		t.Fatalf("DesktopOnly revalidate payload=%s, want browser and mobile resources", payload)
+		t.Fatalf("revalidate payload=%s, want desktop, browser and mobile resources", payload)
 	}
 	for _, resource := range request.Resources {
 		if !wantResources[resource] {
-			t.Fatalf("DesktopOnly revalidate included %q: payload=%s", resource, payload)
+			t.Fatalf("revalidation unexpectedly included %q: payload=%s", resource, payload)
 		}
 	}
 
+	verdicts := readyVerdicts(2, request.Resources...)
+	for i := range verdicts {
+		if verdicts[i].Resource == lease.ResourceDesktop {
+			verdicts[i].Ready = false
+			verdicts[i].FailedStep = proto.ReclaimStepHealth
+			verdicts[i].Reason = "surface_read"
+		}
+	}
 	h.g.applyReclaimResult(proto.WSMessage{
 		Type: proto.WSReclaimResult, Op: proto.ReclaimRevalidate, Device: "mac1", LeaseID: request.LeaseID,
 		Resources: request.Resources, Status: proto.ReclaimOK,
-		ReclaimID: request.ReclaimID,
+		ReclaimID: request.ReclaimID, ResourceVerdicts: verdicts,
 	})
 	for resource, want := range map[string]string{
-		"desktop:agent-desktop": lease.StateDraining, "browser:webbridge:work": lease.StateAvailable,
+		"desktop:agent-desktop": lease.StateToolUnavail, "browser:webbridge:work": lease.StateAvailable,
 		"ios-sim": lease.StateAvailable, "android-phone": lease.StateAvailable,
 	} {
 		var got string
@@ -307,12 +275,10 @@ func TestDeviceStatusFromNode(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer conn.Close(websocket.StatusNormalClosure, "")
-	hello, err := json.Marshal(proto.WSMessage{
+	hello := encodeTestHello(t, h.g, proto.WSMessage{
 		Type: "hello", ProtocolVersion: proto.ProtocolVersion, Device: "mac1", BootID: "boot_status", InflightDispatchIDs: []string{},
+		ResourceAdapters: map[string]string{lease.ResourceDesktop: "desktop"},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
 	if err := conn.Write(ctx, websocket.MessageText, hello); err != nil {
 		t.Fatal(err)
 	}
@@ -328,22 +294,12 @@ func TestDeviceStatusFromNode(t *testing.T) {
 		t.Fatalf("reply=%+v", reply)
 	}
 	waitStatus(t, h, h.admin, "mac1", proto.DeviceOnline)
-	st, err := json.Marshal(proto.WSMessage{Type: proto.WSDeviceStatus, Status: proto.DeviceToolUnavailable, Reason: "surface_read", DesktopOnly: true})
+	st, err := json.Marshal(proto.WSMessage{Type: proto.WSDeviceStatus, Status: proto.DeviceOnline, ResourceReadiness: []proto.ResourceReadiness{{Resource: lease.ResourceDesktop, Seq: 1, Reason: "surface_read"}}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := conn.Write(ctx, websocket.MessageText, st); err != nil {
 		t.Fatal(err)
-	}
-	waitStatus(t, h, h.admin, "mac1", proto.DeviceToolUnavailable)
-	statusRaw := h.do(t, h.admin, http.MethodGet, "/v1/status", nil, http.StatusOK)
-	var status struct {
-		Devices []struct {
-			DesktopOnly json.RawMessage `json:"desktop_only"`
-		} `json:"devices"`
-	}
-	if err := json.Unmarshal(statusRaw, &status); err != nil || len(status.Devices) != 1 || string(status.Devices[0].DesktopOnly) != "true" {
-		t.Fatalf("status desktop_only payload=%s decode=%v", statusRaw, err)
 	}
 	st, err = json.Marshal(proto.WSMessage{Type: proto.WSDeviceStatus, Status: proto.DeviceLocked, Reason: "screen locked"})
 	if err != nil {
@@ -353,8 +309,15 @@ func TestDeviceStatusFromNode(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitStatus(t, h, h.admin, "mac1", proto.DeviceLocked)
-	statusRaw = h.do(t, h.admin, http.MethodGet, "/v1/status", nil, http.StatusOK)
-	if err := json.Unmarshal(statusRaw, &status); err != nil || len(status.Devices) != 1 || string(status.Devices[0].DesktopOnly) != "false" {
-		t.Fatalf("locked status desktop_only payload=%s decode=%v", statusRaw, err)
+	assertBootFault(t, h, "mac1", lease.ResourceDesktop, "boot_status", "surface_read")
+	statusRaw := h.do(t, h.admin, http.MethodGet, "/v1/status", nil, http.StatusOK)
+	var status struct {
+		Devices []struct {
+			Status    string                                     `json:"status"`
+			Resources []struct{ Resource, State, Reason string } `json:"resources"`
+		} `json:"devices"`
+	}
+	if err := json.Unmarshal(statusRaw, &status); err != nil || len(status.Devices) != 1 || status.Devices[0].Status != proto.DeviceLocked || len(status.Devices[0].Resources) != 1 || status.Devices[0].Resources[0].Reason != "surface_read" {
+		t.Fatalf("locked status with desktop readiness payload=%s decode=%v", statusRaw, err)
 	}
 }

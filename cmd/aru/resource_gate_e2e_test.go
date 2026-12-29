@@ -10,7 +10,7 @@ import (
 	"testing"
 )
 
-func TestDesktopHealthFailureAllowsBrowserOnly(t *testing.T) {
+func TestDesktopHealthFailureKeepsBrowserUsable(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	admin := strings.TrimSpace(string(runCLI(t, aruBin, "gateway", "init", "--data-dir", dir)))
@@ -61,21 +61,31 @@ func TestDesktopHealthFailureAllowsBrowserOnly(t *testing.T) {
 			_, _ = nodeCmd.Process.Wait()
 		}
 	})
-	waitCLIStatus(t, gwURL, admin, "mac1", "permission_missing")
+	waitCLIStatus(t, gwURL, admin, "mac1", "online")
+	waitWebBridgeResourceState(t, gwURL, admin, "mac1", "desktop:agent-desktop", "tool_unavailable")
 	waitWebBridgeResourceState(t, gwURL, admin, "mac1", "browser:webbridge:work", "")
 	var status struct {
 		Devices []struct {
-			Name        string `json:"name"`
-			Status      string `json:"status"`
-			DesktopOnly bool   `json:"desktop_only"`
+			Name      string                                     `json:"name"`
+			Status    string                                     `json:"status"`
+			Resources []struct{ Resource, State, Reason string } `json:"resources"`
 		} `json:"devices"`
 	}
 	statusRaw := runCLI(t, aruBin, "status", "--gateway", gwURL, "--token", admin)
 	if err := json.Unmarshal(statusRaw, &status); err != nil {
 		t.Fatalf("decode aru status %s: %v", statusRaw, err)
 	}
-	if len(status.Devices) != 1 || status.Devices[0].Name != "mac1" || status.Devices[0].Status != "permission_missing" || !status.Devices[0].DesktopOnly {
-		t.Fatalf("aru status device = %+v, want permission_missing and desktop_only=true", status.Devices)
+	if len(status.Devices) != 1 || status.Devices[0].Name != "mac1" || status.Devices[0].Status != "online" {
+		t.Fatalf("aru status device = %+v, want online", status.Devices)
+	}
+	foundDesktop := false
+	for _, item := range status.Devices[0].Resources {
+		if item.Resource == "desktop:agent-desktop" {
+			foundDesktop = item.State == "tool_unavailable" && item.Reason != ""
+		}
+	}
+	if !foundDesktop {
+		t.Fatalf("aru status lacks a desktop-specific failure: %s", statusRaw)
 	}
 
 	browserLease, _ := selectorE2ELease(t, gwURL, agent.Token, "--device", "mac1", "--browser", "webbridge:work")
@@ -83,7 +93,7 @@ func TestDesktopHealthFailureAllowsBrowserOnly(t *testing.T) {
 		"--params", `{}`, "--call-id", "c_resource_gate_browser",
 		"--gateway", gwURL, "--token", agent.Token)
 	if !strings.Contains(string(browserCall), `"status":"SUCCEEDED"`) {
-		t.Fatalf("browser call failed while desktop-only: %s", browserCall)
+		t.Fatalf("browser call failed while agent-desktop was unready: %s", browserCall)
 	}
 	var sent []struct {
 		Action  string         `json:"action"`
@@ -111,17 +121,16 @@ func TestDesktopHealthFailureAllowsBrowserOnly(t *testing.T) {
 	runCLI(t, aruBin, "lease", "extend", "--lease", browserLease, "--ttl", "1m", "--gateway", gwURL, "--token", agent.Token)
 	output, err := captureCLI(t, aruBin, "lease", "extend", "--lease", browserLease, "--add", "desktop:agent-desktop", "--gateway", gwURL, "--token", agent.Token)
 	if err == nil || !strings.Contains(string(output), "DEVICE_UNAVAILABLE") {
-		t.Fatalf("DesktopOnly browser lease extend --add desktop output=%s error=%v, want DEVICE_UNAVAILABLE", output, err)
+		t.Fatalf("browser lease extend --add unready desktop output=%s error=%v, want DEVICE_UNAVAILABLE", output, err)
 	}
 
-	// exec 不能单独申请（#236：exec 必须与桌面资源一起），改用
-	// desktop+exec 验证资源门控仍拒绝（DesktopOnly 设备桌面不可用）。
+	// A mixed request must still be denied if it includes the unready resource.
 	for _, args := range [][]string{{"--desktop"}, {"--desktop", "--resource", "exec"}, {"--desktop", "--browser", "webbridge:work"}} {
 		acquireArgs := append([]string{"lease", "acquire", "--holder", "aru-test", "--device", "mac1"}, args...)
 		acquireArgs = append(acquireArgs, "--gateway", gwURL, "--token", agent.Token)
 		output, err := captureCLI(t, aruBin, acquireArgs...)
 		if err == nil {
-			t.Fatalf("desktop-only device unexpectedly granted resource request %v", args)
+			t.Fatalf("unready desktop was granted in request %v", args)
 		}
 		if !strings.Contains(string(output), "DEVICE_UNAVAILABLE") {
 			t.Fatalf("resource request %v output = %s, want DEVICE_UNAVAILABLE", args, output)
@@ -137,7 +146,7 @@ func TestDesktopHealthFailureAllowsBrowserOnly(t *testing.T) {
 	if err := os.Remove(failHealth); err != nil {
 		t.Fatal(err)
 	}
-	waitCLIStatus(t, gwURL, admin, "mac1", "online")
+	waitWebBridgeResourceState(t, gwURL, admin, "mac1", "desktop:agent-desktop", "")
 	leaseRaw := runCLI(t, aruBin, "lease", "get", "--lease", browserLease, "--gateway", gwURL, "--token", agent.Token)
 	if !strings.Contains(string(leaseRaw), `"browser:webbridge:work"`) {
 		t.Fatalf("browser lease disappeared during desktop recovery: %s", leaseRaw)
@@ -145,12 +154,12 @@ func TestDesktopHealthFailureAllowsBrowserOnly(t *testing.T) {
 	if err := os.WriteFile(failHealth, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	waitCLIStatus(t, gwURL, admin, "mac1", "permission_missing")
+	waitWebBridgeResourceState(t, gwURL, admin, "mac1", "desktop:agent-desktop", "tool_unavailable")
 	browserCall = runCLI(t, aruBin, "call", "--lease", browserLease, "--resource", "browser:webbridge:work", "--tool", "snapshot",
 		"--params", `{}`, "--call-id", "c_resource_gate_browser_after_transition",
 		"--gateway", gwURL, "--token", agent.Token)
 	if !strings.Contains(string(browserCall), `"status":"SUCCEEDED"`) {
-		t.Fatalf("existing browser lease failed after desktop-only transition: %s", browserCall)
+		t.Fatalf("existing browser lease failed after desktop readiness changed: %s", browserCall)
 	}
 	argv, err := os.ReadFile(desktopCapture)
 	if err != nil {

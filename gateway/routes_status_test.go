@@ -240,30 +240,33 @@ func TestStatusListsDeclaredResourcesAvailableHeldAndNotOffline(t *testing.T) {
 	}
 }
 
-func TestStatusDesktopOnlyMatchesAcquireAvailability(t *testing.T) {
+func TestStatusDesktopReadinessMatchesAcquireAvailability(t *testing.T) {
 	t.Parallel()
 	resources := map[string]string{
 		"desktop:agent-desktop": "desktop",
 		"desktop:cua":           "cua",
 		"browser:ego:x":         "ego",
 		"exec":                  "exec",
+		"fs":                    "fs",
+		"android-phone":         "agentdevice",
 	}
-	for _, deviceStatus := range []string{proto.DevicePermissionMissing, proto.DeviceToolUnavailable} {
-		t.Run(deviceStatus, func(t *testing.T) {
+	for _, reason := range []string{"desktop permission not granted", "desktop binary unavailable"} {
+		t.Run(reason, func(t *testing.T) {
 			h := startGateway(t)
 			nodeToken := h.addDevice(t, "mac1")
-			dialStatusNode(t, h, "mac1", nodeToken, "boot_desktop_only_"+deviceStatus, resources)
+			dialStatusNode(t, h, "mac1", nodeToken, "boot_desktop_readiness", resources)
 			waitStatus(t, h, h.admin, "mac1", proto.DeviceOnline)
-			if err := reportDeviceStatus(h.g, "mac1", deviceStatus, "surface_read", true); err != nil {
+			if err := reportDeviceStatus(h.g, "mac1", proto.DeviceOnline, "", proto.ResourceReadiness{Resource: lease.ResourceDesktop, Seq: 1, Reason: reason}); err != nil {
 				t.Fatal(err)
 			}
 
 			agent := h.createAgent(t,
-				"mac1:desktop:agent-desktop", "mac1:desktop:cua", "mac1:browser:ego:x", "mac1:exec")
+				"mac1:desktop:agent-desktop", "mac1:desktop:cua", "mac1:browser:ego:x", "mac1:exec", "mac1:fs", "mac1:android-phone")
 			raw := h.do(t, h.admin, http.MethodGet, "/v1/status", nil, http.StatusOK)
 			var response struct {
 				Devices []struct {
 					Name      string `json:"name"`
+					Status    string `json:"status"`
 					Resources []struct {
 						Resource string `json:"resource"`
 						State    string `json:"state"`
@@ -274,19 +277,18 @@ func TestStatusDesktopOnlyMatchesAcquireAvailability(t *testing.T) {
 			if err := json.Unmarshal(raw, &response); err != nil {
 				t.Fatal(err)
 			}
-			if len(response.Devices) != 1 || response.Devices[0].Name != "mac1" {
+			if len(response.Devices) != 1 || response.Devices[0].Name != "mac1" || response.Devices[0].Status != proto.DeviceOnline {
 				t.Fatalf("status devices=%+v body=%s", response.Devices, raw)
 			}
 			gotResources := response.Devices[0].Resources
 			if len(gotResources) != len(resources) {
-				t.Fatalf("status resources=%+v want four declared resources; body=%s", gotResources, raw)
+				t.Fatalf("status resources=%+v want all declared resources; body=%s", gotResources, raw)
 			}
 			wantAvailable := map[string]bool{
 				"desktop:agent-desktop": false,
 				"desktop:cua":           true,
 				"browser:ego:x":         true,
-				// exec 是 headless 资源：DesktopOnly 下仍可授予（#313）。
-				"exec": true,
+				"exec":                  true, "fs": true, "android-phone": true,
 			}
 			seenResources := make(map[string]bool, len(gotResources))
 			for _, row := range gotResources {
@@ -299,8 +301,8 @@ func TestStatusDesktopOnlyMatchesAcquireAvailability(t *testing.T) {
 					if row.State != lease.StateAvailable || row.Reason != "" {
 						t.Errorf("status %s={state:%q reason:%q}, want available without reason", row.Resource, row.State, row.Reason)
 					}
-				} else if row.State != statusStateUnavailable || row.Reason != deviceStatus {
-					t.Errorf("status %s={state:%q reason:%q}, want unavailable reason=%q", row.Resource, row.State, row.Reason, deviceStatus)
+				} else if row.State != lease.StateToolUnavail || row.Reason != reason {
+					t.Errorf("status %s={state:%q reason:%q}, want tool_unavailable reason=%q", row.Resource, row.State, row.Reason, reason)
 				}
 			}
 			for resource := range wantAvailable {
@@ -315,8 +317,10 @@ func TestStatusDesktopOnlyMatchesAcquireAvailability(t *testing.T) {
 				wantOK   bool
 			}{
 				{resource: "desktop:agent-desktop"},
-				// exec 与 desktop:cua 混合申请：两者都在 DesktopOnly 下可用（#313）。
 				{resource: "exec", wants: []string{"exec", "desktop:cua"}, wantOK: true},
+				{resource: "exec", wantOK: true},
+				{resource: "fs", wantOK: true},
+				{resource: "android-phone", wantOK: true},
 				{resource: "desktop:cua", wants: []string{"desktop:cua"}, wantOK: true},
 				{resource: "browser:ego:x", wants: []string{"browser:ego:x"}, wantOK: true},
 			}
@@ -359,13 +363,10 @@ func dialStatusNode(t *testing.T, h *harness, device, token, bootID string, adap
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = conn.Close(websocket.StatusNormalClosure, "") })
-	hello, err := json.Marshal(proto.WSMessage{
+	hello := encodeTestHello(t, h.g, proto.WSMessage{
 		Type: "hello", ProtocolVersion: proto.ProtocolVersion, Device: device, InflightDispatchIDs: []string{},
 		BootID: bootID, ResourceAdapters: adapters,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
 	if err := conn.Write(ctx, websocket.MessageText, hello); err != nil {
 		t.Fatal(err)
 	}
@@ -455,7 +456,7 @@ func TestStatusReclaimFailedDetail(t *testing.T) {
 	h.g.applyReclaimResult(proto.WSMessage{
 		Type: proto.WSReclaimResult, Op: "clear", Device: "mac1",
 		Resources: []string{"echo"}, Status: proto.ReclaimQuarantine,
-		ReclaimID: "rcl_fail", Error: long,
+		ReclaimID: "rcl_fail", Error: long, ResourceVerdicts: []proto.ResourceVerdict{failedVerdict(1, "echo", long)},
 	})
 	raw := h.do(t, h.admin, "GET", "/v1/status", nil, http.StatusOK)
 	row := statusResourceJSON(t, raw, "mac1", "echo")

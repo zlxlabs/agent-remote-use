@@ -262,38 +262,52 @@ func assertDesktopHealthStatus(t *testing.T, output, wantStatus, wantReason stri
 		t.Fatal(err)
 	}
 	msg := n.statusMessage()
-	if msg.Status != wantStatus || !msg.DesktopOnly || !strings.Contains(msg.Reason, wantReason) {
-		t.Fatalf("node status = %+v, want %s desktop_only=true reason %q", msg, wantStatus, wantReason)
+	item := desktopReadiness(t, msg)
+	if msg.Status != proto.DeviceOnline || item.Ready || !strings.Contains(item.Reason, wantReason) {
+		t.Fatalf("node status = %+v, want online with unready desktop reason %q", msg, wantReason)
 	}
-	for _, item := range msg.ResourceReadiness {
-		if item.Resource == "desktop:agent-desktop" && !item.Ready {
-			t.Fatalf("device-level desktop status leaked into resource_readiness: %+v", item)
-		}
+	code := proto.TOOL_UNAVAILABLE
+	if wantStatus == proto.DevicePermissionMissing {
+		code = proto.PERMISSION_MISSING
+	}
+	if err := n.checkDeviceReady(lease.ResourceDesktop); !proto.Is(err, code) {
+		t.Fatalf("desktop call gate = %v, want %s", err, code)
 	}
 	argv, err := os.ReadFile(argvLog)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(argv) != "list-windows\n" {
-		t.Fatalf("actual probe argv = %q, want one list-windows call", argv)
+	if string(argv) != "list-windows\nlist-windows\n" {
+		t.Fatalf("actual probe argv = %q, want one probe each for status and call", argv)
 	}
 }
 
-func TestDesktopOnlyReadinessIsResourceScoped(t *testing.T) {
+func desktopReadiness(t *testing.T, msg proto.WSMessage) proto.ResourceReadiness {
+	t.Helper()
+	for _, item := range msg.ResourceReadiness {
+		if item.Resource == lease.ResourceDesktop && item.Seq > 0 {
+			return item
+		}
+	}
+	t.Fatalf("frame missing sequenced agent-desktop readiness: %+v", msg)
+	return proto.ResourceReadiness{}
+}
+
+func TestDesktopFailureIsResourceScoped(t *testing.T) {
 	cases := []struct {
-		name      string
-		probe     *Probe
-		resource  string
-		wantError string
-		wantOnly  bool
+		name       string
+		probe      *Probe
+		resource   string
+		wantError  string
+		wantStatus string
 	}{
-		{name: "browser after desktop failure", probe: &Probe{DesktopHealth: func() error { return proto.NewError(proto.TOOL_UNAVAILABLE, "surface_read") }}, resource: "browser:webbridge:work", wantOnly: true},
-		{name: "desktop after desktop failure", probe: &Probe{DesktopHealth: func() error { return proto.NewError(proto.TOOL_UNAVAILABLE, "surface_read") }}, resource: "desktop:agent-desktop", wantError: proto.TOOL_UNAVAILABLE, wantOnly: true},
-		{name: "exec after desktop failure is headless-allowed", probe: &Probe{DesktopHealth: func() error { return proto.NewError(proto.TOOL_UNAVAILABLE, "surface_read") }}, resource: "exec", wantOnly: true},
-		{name: "other resource after desktop failure", probe: &Probe{DesktopHealth: func() error { return proto.NewError(proto.TOOL_UNAVAILABLE, "surface_read") }}, resource: "echo", wantError: proto.TOOL_UNAVAILABLE, wantOnly: true},
-		{name: "desktop:cua after desktop failure", probe: &Probe{DesktopHealth: func() error { return proto.NewError(proto.TOOL_UNAVAILABLE, "surface_read") }}, resource: "desktop:cua", wantOnly: true},
-		{name: "browser while locked", probe: &Probe{Locked: func() (bool, error) { return true, nil }}, resource: "browser:webbridge:work", wantError: proto.DEVICE_UNAVAILABLE},
-		{name: "browser without interactive session", probe: &Probe{SessionState: func() (sessionState, error) { return sessionState{ID: 0}, nil }}, resource: "browser:webbridge:work", wantError: proto.DEVICE_UNAVAILABLE},
+		{name: "browser after desktop failure", probe: &Probe{DesktopHealth: func() error { return proto.NewError(proto.TOOL_UNAVAILABLE, "surface_read") }}, resource: "browser:webbridge:work", wantStatus: proto.DeviceOnline},
+		{name: "desktop after desktop failure", probe: &Probe{DesktopHealth: func() error { return proto.NewError(proto.TOOL_UNAVAILABLE, "surface_read") }}, resource: "desktop:agent-desktop", wantError: proto.TOOL_UNAVAILABLE, wantStatus: proto.DeviceOnline},
+		{name: "exec after desktop failure", probe: &Probe{DesktopHealth: func() error { return proto.NewError(proto.TOOL_UNAVAILABLE, "surface_read") }}, resource: "exec", wantStatus: proto.DeviceOnline},
+		{name: "other resource after desktop failure", probe: &Probe{DesktopHealth: func() error { return proto.NewError(proto.TOOL_UNAVAILABLE, "surface_read") }}, resource: "echo", wantStatus: proto.DeviceOnline},
+		{name: "desktop:cua after desktop failure", probe: &Probe{DesktopHealth: func() error { return proto.NewError(proto.TOOL_UNAVAILABLE, "surface_read") }}, resource: "desktop:cua", wantStatus: proto.DeviceOnline},
+		{name: "browser while locked", probe: &Probe{Locked: func() (bool, error) { return true, nil }}, resource: "browser:webbridge:work", wantError: proto.DEVICE_UNAVAILABLE, wantStatus: proto.DeviceLocked},
+		{name: "browser without interactive session", probe: &Probe{SessionState: func() (sessionState, error) { return sessionState{ID: 0}, nil }}, resource: "browser:webbridge:work", wantError: proto.DEVICE_UNAVAILABLE, wantStatus: proto.DevicePermissionMissing},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -302,8 +316,8 @@ func TestDesktopOnlyReadinessIsResourceScoped(t *testing.T) {
 				t.Fatal(err)
 			}
 			snap := n.evaluate()
-			if snap.DesktopOnly != tc.wantOnly {
-				t.Fatalf("DesktopOnly=%t, want %t (snap=%+v)", snap.DesktopOnly, tc.wantOnly, snap)
+			if snap.Status != tc.wantStatus {
+				t.Fatalf("device status=%s, want %s", snap.Status, tc.wantStatus)
 			}
 			err = n.checkDeviceReady(tc.resource)
 			if tc.wantError == "" && err != nil {
@@ -332,7 +346,7 @@ type monitoredReadinessTestInvoker struct{ countedMobileHealthInvoker }
 
 func (i *monitoredReadinessTestInvoker) ReadinessGroup() any { return i }
 
-func TestDesktopOnlyBrowserStillChecksMonitoredHealth(t *testing.T) {
+func TestBrowserStillChecksMonitoredHealth(t *testing.T) {
 	const resource = "browser:webbridge:work"
 	inv := &monitoredReadinessTestInvoker{countedMobileHealthInvoker{healthErr: proto.NewError(proto.TOOL_UNAVAILABLE, "browser daemon down")}}
 	n, err := New(Config{
@@ -362,33 +376,32 @@ func TestDesktopOnlyBrowserStillChecksMonitoredHealth(t *testing.T) {
 	}
 }
 
-func TestDesktopOnlyMobileReadinessChecksOwnHealth(t *testing.T) {
+func TestMobileReadinessChecksOwnHealth(t *testing.T) {
 	resources := []string{"ios-sim", "android-emu", "android-phone", "android-phone:usb-1"}
-	desktopFailures := []struct {
-		err    error
-		status string
-	}{
-		{err: proto.NewError(proto.TOOL_UNAVAILABLE, "agent-desktop unavailable"), status: proto.DeviceToolUnavailable},
-		{err: proto.NewError(proto.PERMISSION_MISSING, "agent-desktop permission missing"), status: proto.DevicePermissionMissing},
+	desktopFailures := []*proto.Error{
+		proto.NewError(proto.TOOL_UNAVAILABLE, "agent-desktop unavailable"),
+		proto.NewError(proto.PERMISSION_MISSING, "agent-desktop permission missing"),
 	}
 	for _, resource := range resources {
 		for _, desktopFailure := range desktopFailures {
-			failureCode := desktopFailure.err.(*proto.Error).Code
-			t.Run(resource+"/"+failureCode, func(t *testing.T) {
+			t.Run(resource+"/"+desktopFailure.Code, func(t *testing.T) {
 				inv := &countedMobileHealthInvoker{}
 				n, err := New(Config{
 					GatewayURL: "http://127.0.0.1:1", Token: "t", Device: "mac1",
 					Probe: &Probe{
 						SessionState:  func() (sessionState, error) { return sessionState{ID: 1, Interactive: true}, nil },
-						DesktopHealth: func() error { return desktopFailure.err },
+						DesktopHealth: func() error { return desktopFailure },
 					},
 					Adapters: map[string]Invoker{resource: inv},
 				})
 				if err != nil {
 					t.Fatal(err)
 				}
-				if snap := n.evaluate(); !snap.DesktopOnly || snap.Status != desktopFailure.status {
-					t.Fatalf("device probe=%+v, want DesktopOnly with status %s", snap, desktopFailure.status)
+				if snap := n.evaluate(); snap.Status != proto.DeviceOnline {
+					t.Fatalf("device probe=%+v, want online", snap)
+				}
+				if err := n.checkDeviceReady(lease.ResourceDesktop); !proto.Is(err, desktopFailure.Code) {
+					t.Fatalf("desktop readiness=%v, want %s", err, desktopFailure.Code)
 				}
 				if err := n.checkDeviceReady(resource); err != nil {
 					t.Fatalf("checkDeviceReady(%q)=%v, want independent health success", resource, err)
@@ -408,7 +421,7 @@ func TestDesktopOnlyMobileReadinessChecksOwnHealth(t *testing.T) {
 	}
 }
 
-func TestDesktopOnlyReclaimHealthIsResourceScoped(t *testing.T) {
+func TestReclaimHealthIsResourceScoped(t *testing.T) {
 	cases := []struct {
 		name      string
 		probe     *Probe
@@ -449,15 +462,14 @@ func TestHealthFailureStatusClassification(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := n.handleCall(proto.WSMessage{
-		CallID: "c1", DispatchID: "d1", LeaseID: "L1", Resource: "echo", Tool: "echo",
-		Params: json.RawMessage(`{}`),
+		CallID: "c1", DispatchID: "d1", LeaseID: "L1", Resource: lease.ResourceDesktop, Tool: "echo", Params: json.RawMessage(`{}`),
 	})
 	if !strings.HasPrefix(got.Error, proto.PERMISSION_MISSING) {
 		t.Fatalf("got=%+v", got)
 	}
-	timeout := (&Probe{SessionState: func() (sessionState, error) { return sessionState{ID: 1, Interactive: true}, nil }, DesktopHealth: func() error { return proto.NewError(proto.TOOL_UNAVAILABLE, "upstream TIMEOUT") }}).Evaluate()
-	if timeout.Status != proto.DeviceToolUnavailable {
-		t.Fatalf("timeout status = %q, want %q", timeout.Status, proto.DeviceToolUnavailable)
+	n.cfg.Probe.DesktopHealth = func() error { return proto.NewError(proto.TOOL_UNAVAILABLE, "upstream TIMEOUT") }
+	if err := n.checkDeviceReady(lease.ResourceDesktop); !proto.Is(err, proto.TOOL_UNAVAILABLE) {
+		t.Fatalf("timeout error = %v, want TOOL_UNAVAILABLE", err)
 	}
 }
 
@@ -470,7 +482,7 @@ func TestStatusMessageLocked(t *testing.T) {
 		t.Fatal(err)
 	}
 	msg := n.statusMessage()
-	if msg.Type != proto.WSDeviceStatus || msg.Status != proto.DeviceLocked || msg.DesktopOnly {
+	if msg.Type != proto.WSDeviceStatus || msg.Status != proto.DeviceLocked {
 		t.Fatalf("msg=%+v", msg)
 	}
 }
@@ -509,8 +521,8 @@ func TestMissingDesktopBinToolUnavailable(t *testing.T) {
 		t.Fatal(err)
 	}
 	msg := n.statusMessage()
-	if msg.Status != proto.DeviceToolUnavailable {
-		t.Fatalf("status=%s want tool_unavailable msg=%+v", msg.Status, msg)
+	if item := desktopReadiness(t, msg); msg.Status != proto.DeviceOnline || item.Ready || item.Reason == "" {
+		t.Fatalf("missing desktop binary must mark only desktop unready with a reason: %+v", msg)
 	}
 	got := n.handleCall(proto.WSMessage{
 		CallID: "c1", DispatchID: "d1", LeaseID: "L1", Resource: "desktop:agent-desktop", Tool: "list-windows",
@@ -629,11 +641,11 @@ func TestSessionReportsGatewayRequestedReadinessAfterUnlock(t *testing.T) {
 		return msg
 	}
 	hello := read()
-	if hello.Type != "hello" || hello.ProtocolVersion != "5" || hello.BootID == "" || len(hello.ResourceReadiness) != 0 {
-		t.Fatalf("new node hello=%+v, want v5 with no startup failures", hello)
+	if hello.Type != "hello" || hello.ProtocolVersion != proto.ProtocolVersion || hello.BootID == "" || len(hello.ResourceReadiness) != 0 {
+		t.Fatalf("new node hello=%+v, want current protocol and no startup failures", hello)
 	}
 	// 同一真实 hello_ok 形状里，桌面有设备级探活，手机没有 Health；未提示的 cua 也不能出现在回帧。
-	hints := []byte(`{"type":"hello_ok","protocol_version":"5","resource_readiness":[{"resource":"android-phone","ready":false},{"resource":"desktop:agent-desktop","ready":false}]}`)
+	hints := []byte(`{"type":"hello_ok","protocol_version":"` + proto.ProtocolVersion + `","resource_readiness":[{"resource":"android-phone","ready":false},{"resource":"desktop:agent-desktop","ready":false}]}`)
 	if err := conn.Write(ctx, websocket.MessageText, hints); err != nil {
 		t.Fatal(err)
 	}
@@ -655,8 +667,8 @@ func TestSessionReportsGatewayRequestedReadinessAfterUnlock(t *testing.T) {
 		t.Fatalf("unlock readiness=%+v, want only ready desktop for this boot", proof)
 	}
 	ticks <- struct{}{}
-	if got := assertStatus(proto.DeviceOnline); len(got) != 0 {
-		t.Fatalf("readiness after proof=%+v, want no duplicate", got)
+	if got := assertStatus(proto.DeviceOnline); len(got) != 1 || got[0].Resource != lease.ResourceDesktop || !got[0].Ready || got[0].Seq <= proof[0].Seq {
+		t.Fatalf("readiness after proof=%+v, want only continuous desktop readiness", got)
 	}
 
 	// 网关落库失败的真实回包边界由 TestReadyDeleteFailureClosesSessionAndReissuesHint 锁住。

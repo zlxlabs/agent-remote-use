@@ -27,7 +27,7 @@ Agent 写完代码，自己借一台真实的 Windows 或 Mac，装上包，操�
 
 ## Premises
 
-1. **节点住在已登录用户的桌面会话里，不是系统服务。** agent-desktop 文档写明 Windows 不支持 Session 0、锁屏桌面和其他用户会话；macOS 权限归启动它的 App 所有。设备要保持自动登录、不锁屏；节点把「已锁屏」「权限缺失」上报为设备不可用，Agent 立刻收到明确错误，不挂起等待。
+1. **节点住在已登录用户的桌面会话里，不是系统服务。** agent-desktop 文档写明 Windows 不支持 Session 0、锁屏桌面和其他用户会话；macOS 权限归启动它的 App 所有。设备要保持自动登录、不锁屏；设备会话条件和工具权限分别处理，避免一个工具的故障阻断同机其他资源。
 2. **只转发不够，要有文件通道。** 上游工具只认本机路径。已踩过的坑：WebBridge `upload` 传开发机路径时返回 `success:true, fileCount:1`，页面实际拿到 0 字节文件。远程执行命令是默认关闭的高风险能力，按设备和令牌开启，否则闭环在装包一步就断。
 3. **可插拔做在透传层，不自创统一动作。** 工具调用原样转发，网关只管认证、租约、文件映射和审计，并保存最少的适配器元数据。接入新工具只写一个适配器。
 4. **租约规则（用户修订）：** 浏览器 profile 每个一个持有者，不同 profile 可以并行（用户已确认）；桌面租约独占整个会话，且和其他持有者的浏览器租约互斥。同一持有者可以同时拿桌面和浏览器租约。
@@ -149,7 +149,7 @@ aru lease acquire --platform windows --tag vm --desktop --wait 10m
 
 `disabled` 用于人正在用这台机器。隔离只作用于出问题的资源，不打断同设备其他 profile。互斥关系在清理完成前继续有效：桌面处于 `draining` 或 `quarantined` 时，旧进程可能还在操作整个会话，不授予新的浏览器租约；浏览器处于这两种状态时，不授予桌面租约。其他 profile 的现有租约不受影响，浏览器之间也不互相阻挡。这种情况下申请立即返回 `DEVICE_UNAVAILABLE` 和原因。
 
-资源级 `tool_unavailable`：回收时清洁已证明但适配器 `Health()` 失败，或节点 `hello` / 周期就绪帧报告 `Health()` 未就绪时写入。适配器 `Start()` 失败仅标记该生命周期绑定的资源待探活，节点仍上线；资源调用准入和回收判定均以当时的 `Health()` 为准。`agentdevice` 和 `lcu` 在健康检查失败后冷却 30 秒再探，原地修复依赖后可在同一节点进程内恢复；健康时使用已通过的版本或握手检查结果。除持续监测的资源外，节点只对标记待探活的资源做周期探活，恢复后停止；`desktop:agent-desktop` 由设备级探活管辖，永远不以 not ready 进资源级就绪通道，只在设备恢复 online 后为解除回收判定的 `tool_unavailable` 报一次 ready。新的节点启动 ID 连上时，网关先条件删除该设备遗留的 `tool_unavailable` 行（不动 `quarantined` / `draining`），再把本次 hello 携带的初始未就绪资源写入状态，确保设备 online 可见时资源已被阻挡；工具若仍坏，下一次调用返回 `TOOL_UNAVAILABLE`，回收时重新判定。状态查询对 `tool_unavailable` 展示原因。就绪通道只在 `available` 与 `tool_unavailable` 之间切换，绝不覆盖或清除 `quarantined`、`draining`、`leased`。迟到的就绪帧不得覆盖较新的回收结果。`tool_unavailable` 只阻挡该资源本身，不进入互斥延续的隔离集合。
+设备会话与工具健康分层，防止局部故障影响独立资源。就绪探测和调用准入见 `node/device_status.go`；启动探活与待回收状态的持久化分别见 `gateway/resource_readiness.go` 和 `gateway/sql/0413_resource_readiness.sql`。
 
 节点每 5 秒检测一次设备状态，并在每次调用前即时检查。各平台的锁屏检测方法列入实测。
 
@@ -265,7 +265,7 @@ MCP 用固定的一组工具，不依赖动态工具列表，能力和命令行�
 - macOS：LaunchAgent 在用户登录时启动节点，节点运行在已登录用户的桌面会话中。macOS 的 TCC 授权对象是 aru 本体，而不是其子进程 `agent-desktop`；aru 升级或重签名后，系统可能要求重新授权。
 - Linux：使用 `exec` 适配器需内核 ≥ 5.3，且运行环境须允许 `pidfd_open`。系统不支持时，在启动子进程之前拒绝执行，不降级到按数字 PID 发送信号。
 
-节点启动时自检，把缺失项报到设备状态。`aru node doctor` 给出修复步骤，并检查系统是否会自动休眠或锁屏。#261 增加了 WebBridge 配置契约检查：节点只接受 profile 参数中明确给出的回环 `--addr`，取不到绑定地址或发现外绑都会让该资源 not ready；它不是进程到 socket 的系统级检查。ego、agent-device、cua-driver 与 agent-desktop 的监听行为没有由此检查覆盖，部署仍需单独确认。macOS 上由节点进程实跑一次窗口列表和截图，失败报 `permission_missing`：这条启动链依赖 macOS 没有写入文档的行为，系统更新后可能失效，不能只看 `agent-desktop permissions` 的输出，也不能在 SSH 下判断。
+节点启动时检查会话及工具就绪度。`aru node doctor` 给出修复步骤，并检查系统是否会自动休眠或锁屏。#261 增加了 WebBridge 配置契约检查：节点只接受 profile 参数中明确给出的回环 `--addr`，取不到绑定地址或发现外绑都会让该资源 not ready；它不是进程到 socket 的系统级检查。ego、agent-device、cua-driver 与 agent-desktop 的监听行为没有由此检查覆盖，部署仍需单独确认。macOS 上由节点进程实测桌面工具的访问权限：这条启动链依赖 macOS 没有写入文档的行为，系统更新后可能失效，不能只看 `agent-desktop permissions` 的输出，也不能在 SSH 下判断。
 
 节点连接时上报协议版本，和网关不一致时被拒绝，设备显示 `version_mismatch` 和双方版本，不带病运行。
 

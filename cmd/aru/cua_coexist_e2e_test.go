@@ -23,7 +23,7 @@ func TestCuaDesktopCoexistE2E(t *testing.T) {
 	both := "mac1:desktop:agent-desktop,mac1:desktop:cua,mac1:browser:webbridge:work,mac1:exec"
 	agentA := mustAgentToken(t, gwURL, admin, "u1", both, "exec")
 	agentB := mustAgentToken(t, gwURL, admin, "u2", both, "exec")
-	agentDesktopOnly := mustAgentToken(t, gwURL, admin, "u3", "mac1:desktop:agent-desktop", "")
+	agentDesktopToken := mustAgentToken(t, gwURL, admin, "u3", "mac1:desktop:agent-desktop", "")
 	devTok := mustDeviceToken(t, gwURL, admin, "mac1")
 
 	fakeDir := t.TempDir()
@@ -63,7 +63,7 @@ func TestCuaDesktopCoexistE2E(t *testing.T) {
 	assertAdapter(t, gwURL, agentA, "desktop:cua", "cua")
 
 	denied := runCLIErr(t, "UNAUTHORIZED", "lease", "acquire", "--holder", "aru-test", "--device", "mac1",
-		"--resource", "desktop:cua", "--gateway", gwURL, "--token", agentDesktopOnly)
+		"--resource", "desktop:cua", "--gateway", gwURL, "--token", agentDesktopToken)
 	if !bytes.Contains(denied, []byte("UNAUTHORIZED")) {
 		t.Fatalf("token without desktop:cua: %s", denied)
 	}
