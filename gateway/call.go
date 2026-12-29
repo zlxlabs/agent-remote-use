@@ -407,6 +407,7 @@ func (g *Gateway) abandonCall(dispatchID, tokenID, callID string, watch *callWat
 		err = watch.err
 		if original {
 			result = watch.result
+			watch.result = proto.WSMessage{}
 		}
 	default:
 		watch.waiters--

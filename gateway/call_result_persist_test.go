@@ -151,10 +151,22 @@ func TestLargePartialHandoffAndAcknowledgment(t *testing.T) {
 			if typ != websocket.MessageText || ack.Type != "call_result_ack" || ack.DispatchID != dispatchID || len(ack.Result) != 0 || ack.Status != "" {
 				t.Fatalf("unexpected acknowledgment frame: %s", rawAck)
 			}
+			g.mu.Lock()
+			remaining := len(waiter.result.Result)
+			_, registered := g.callWaiters[dispatchID]
+			g.mu.Unlock()
+			if remaining != 0 || registered {
+				t.Fatalf("departed waiter still registered=%t or holds %d bytes", registered, remaining)
+			}
 			select {
-			case <-waiter:
-				t.Fatal("undrained delivery to a departed waiter")
+			case <-waiter.done:
+				if tc.leavesFirst {
+					t.Fatal("delivery reached a departed waiter")
+				}
 			default:
+				if !tc.leavesFirst {
+					t.Fatal("delivery did not signal the original waiter")
+				}
 			}
 			row, err := g.getCall(tok.tokenID, callID)
 			if err != nil {
