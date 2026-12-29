@@ -432,7 +432,7 @@ func (c *pairingClock) Now() time.Time { return time.Unix(c.unix.Load(), 0) }
 
 // pairingMatrix uses the real HTTP handlers, store, and TLS pin instead of
 // starting another CLI for each transition. The binary pairing smokes above
-// still cover argv parsing and CLI dispatch.
+// and the flag-forwarding case below still cover argv parsing and CLI dispatch.
 type pairingMatrix struct {
 	gwURL, pin, admin, agentID string
 	clock                      *pairingClock
@@ -546,11 +546,22 @@ func TestPairingRejectPaths(t *testing.T) {
 	})
 	t.Run("expired invitation", func(t *testing.T) {
 		f := newPairingMatrix(t)
-		p := f.create(t, "1")
+		// The deadline comes from the real `--ttl-seconds` flag: dropping the
+		// flag's value on the way to the request leaves the default 600s and
+		// this redeem succeeds two seconds later.
+		raw := runCLI(t, aruBin, "admin", "pairing", "create", "--grant-token-id", f.agentID,
+			"--ttl-seconds", "1", "--gateway", f.gwURL, "--token", f.admin, "--gateway-pin", f.pin)
+		var p struct {
+			PairingID string `json:"pairing_id"`
+			Secret    string `json:"secret"`
+		}
+		if err := json.Unmarshal(raw, &p); err != nil || p.PairingID == "" || p.Secret == "" {
+			t.Fatalf("create pairing response missing fields: %s err=%v", raw, err)
+		}
 		f.clock.unix.Add(2)
-		raw, status := f.redeem(t, p.PairingID, p.Secret, "k", "d")
-		if status != http.StatusBadRequest || !bytes.Contains(raw, []byte(proto.PAIRING_REJECTED)) {
-			t.Fatalf("expired redeem status=%d body=%s", status, raw)
+		body, status := f.redeem(t, p.PairingID, p.Secret, "k", "d")
+		if status != http.StatusBadRequest || !bytes.Contains(body, []byte(proto.PAIRING_REJECTED)) {
+			t.Fatalf("expired redeem status=%d body=%s", status, body)
 		}
 	})
 	t.Run("collect after rejection", func(t *testing.T) {

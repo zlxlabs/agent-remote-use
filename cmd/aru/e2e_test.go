@@ -372,27 +372,42 @@ func (p *aruProcess) output() string {
 // waitLine returns the suffix of the complete line containing needle.
 func (p *aruProcess) waitLine(t *testing.T, needle string, timeout time.Duration) string {
 	t.Helper()
+	return p.waitLines(t, timeout, needle)[0]
+}
+
+// waitLines matches complete output lines in producer order.
+func (p *aruProcess) waitLines(t *testing.T, timeout time.Duration, needles ...string) []string {
+	t.Helper()
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()
 	ticker := time.NewTicker(10 * time.Millisecond)
 	defer ticker.Stop()
-	readLine := func() (string, bool) {
-		_, tail, found := strings.Cut(p.output(), needle)
-		line, _, complete := strings.Cut(tail, "\n")
-		return strings.TrimSpace(line), found && complete
+	readLines := func() []string {
+		rest := p.output()
+		lines := make([]string, 0, len(needles))
+		for _, needle := range needles {
+			_, tail, found := strings.Cut(rest, needle)
+			line, remaining, complete := strings.Cut(tail, "\n")
+			if !found || !complete {
+				return nil
+			}
+			lines = append(lines, strings.TrimSpace(line))
+			rest = remaining
+		}
+		return lines
 	}
 	for {
-		if line, ok := readLine(); ok {
-			return line
+		if lines := readLines(); lines != nil {
+			return lines
 		}
 		select {
 		case <-p.exited:
-			if line, ok := readLine(); ok {
-				return line
+			if lines := readLines(); lines != nil {
+				return lines
 			}
-			t.Fatalf("%s exited before printing %q (err=%v):\n%s", p.cmd.Args[1], needle, p.exitErr, p.output())
+			t.Fatalf("%s exited before printing %q (err=%v):\n%s", p.cmd.Args[1], needles, p.exitErr, p.output())
 		case <-timer.C:
-			t.Fatalf("%s output missing %q within %s:\n%s", p.cmd.Args[1], needle, timeout, p.output())
+			t.Fatalf("%s output missing %q within %s:\n%s", p.cmd.Args[1], needles, timeout, p.output())
 		case <-ticker.C:
 		}
 	}
@@ -412,10 +427,9 @@ func (p *aruProcess) waitExit(t *testing.T, timeout time.Duration) error {
 func startGatewayTLS(t *testing.T, dir string) (gwURL, pin string, proc *aruProcess) {
 	t.Helper()
 	proc = startCapturedARU(t, exec.Command(aruBin, "gateway", "run", "--tls", "--listen", "127.0.0.1:0", "--data-dir", dir))
-	addr := proc.waitLine(t, "listening on ", 15*time.Second)
-	addr, _, _ = strings.Cut(addr, " ")
-	pin = proc.waitLine(t, "tls pin=", 15*time.Second)
-	return "https://" + addr, pin, proc
+	lines := proc.waitLines(t, 15*time.Second, "tls pin=", "listening on ")
+	addr, _, _ := strings.Cut(lines[1], " ")
+	return "https://" + addr, lines[0], proc
 }
 
 func waitCLIStatus(t *testing.T, gw, token, name, status string) {

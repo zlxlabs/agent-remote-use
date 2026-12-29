@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -286,14 +285,15 @@ func TestJoinRejectsArgvAndVersionMismatch(t *testing.T) {
 		{"empty", "", nil, 1, []string{proto.INVITE_INVALID}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			var stderr bytes.Buffer
-			if code := runJoinWithIO(tc.args, strings.NewReader(tc.stdin), io.Discard, &stderr, func() bool { return false }); code != tc.code {
+			var stderr, stdout bytes.Buffer
+			if code := runJoinWithIO(tc.args, strings.NewReader(tc.stdin), &stdout, &stderr, func() bool { return false }); code != tc.code {
 				t.Fatalf("exit = %d, want %d; stderr: %s", code, tc.code, &stderr)
 			}
 			for _, text := range tc.want {
 				mustContain(t, stderr.Bytes(), text)
 			}
 			assertNoSecrets(t, stderr.String(), secret)
+			assertNoSecrets(t, stdout.String(), secret)
 		})
 	}
 	if state := listedPairingState(t, gwURL, pin, admin, pairingID); state != "" {
