@@ -16,6 +16,7 @@ import (
 
 	"github.com/zlxlabs/agent-remote-use/adapter/agentdevice"
 	"github.com/zlxlabs/agent-remote-use/adapter/fs"
+	"github.com/zlxlabs/agent-remote-use/internal/hostsvc"
 	"github.com/zlxlabs/agent-remote-use/internal/tlspin"
 	"github.com/zlxlabs/agent-remote-use/lease"
 	"github.com/zlxlabs/agent-remote-use/proto"
@@ -78,11 +79,11 @@ type JoinOptions struct {
 	// windows join fail loud。cmd/aru 注入 acquireNodeLockWait。
 	LockAcquire func(dataDir string, deadline time.Time) (release func() error, err error)
 	// PublishWindowsTask 是 Windows 定义发布的注入点（测试用），签名同
-	// publishWindowsNodeTask（`allowUnchanged=false`）：join 换代必须显式
+	// PublishWindowsNodeTask (`allowUnchanged=false`):join 换代必须显式
 	// /Create，不走 unchanged 快速路径；第三个参数是 StopAndLock 在字节 0 内
 	// 取到的在册结论，真实发布只消费它、不再查询归属（R4-2）。第二个返回值
 	// 报告 /Create 是否已在系统侧生效（sidecar 提交失败时仍要二次 /End）。
-	// nil 时 Join 直接调 publishWindowsNodeTask。仅 windows 默认安装路径读。
+	// nil 时 Join 直接调宿主发布器。仅 windows 默认安装路径读。
 	PublishWindowsTask func(ServiceInstallOptions, *WindowsTaskOwnership) (*ServiceInstallResult, bool, error)
 	// SystemDir 是 windows 任务动作 conhost 的系统目录绝对路径来源（空时
 	// Join 用缺省 C:\Windows\System32）；仅 windows 安装流程读。
@@ -394,6 +395,18 @@ func probeWindowsNodeLock(lockAcquire func(dataDir string, deadline time.Time) (
 	return nil
 }
 
+// windowsInstallDataDir gets the parent of the canonical config using Windows
+// separators even when a test drives the Windows flow on a Unix host.
+func windowsInstallDataDir(configPath string) string {
+	if i := strings.LastIndexByte(configPath, '\\'); i >= 0 {
+		if i == 2 && configPath[1] == ':' {
+			return configPath[:3]
+		}
+		return configPath[:i]
+	}
+	return filepath.Dir(configPath)
+}
+
 func joinWindowsGuard(opts JoinOptions, configPath, tokenFile string, pairingConsumed bool) error {
 	if _, err := ResolveWindowsNodeConfigIdentity(configPath); err != nil {
 		if pairingConsumed {
@@ -448,7 +461,7 @@ func joinWindowsCommit(opts JoinOptions, configPath, existingTokenFile string, c
 	var release func() error
 	if opts.NoService {
 		var err error
-		release, err = opts.LockAcquire(opts.DataDir, time.Now().Add(joinStopDeadline))
+		release, err = opts.LockAcquire(opts.DataDir, time.Now().Add(hostsvc.WindowsTaskStopDeadline))
 		if err != nil {
 			return nil, joinPairingConsumed(fmt.Errorf("node-still-running: %w", err))
 		}
@@ -499,7 +512,7 @@ func joinWindowsCommit(opts JoinOptions, configPath, existingTokenFile string, c
 	if opts.NoService {
 		return result, nil
 	}
-	if err := runWindowsNodeTask(opts.Runner, owns.TaskName); err != nil {
+	if err := hostsvc.RunWindowsNodeTask(opts.Runner, owns.TaskName); err != nil {
 		return result, fmt.Errorf("node config written to %s, but starting scheduled task %s failed: %w (run manually: aru node run --config %s)",
 			configPath, owns.TaskName, err, configPath)
 	}
@@ -520,7 +533,7 @@ func joinWindowsPublish(opts JoinOptions, configPath string, owns *WindowsTaskOw
 	publish := opts.PublishWindowsTask
 	if publish == nil {
 		publish = func(so ServiceInstallOptions, locked *WindowsTaskOwnership) (*ServiceInstallResult, bool, error) {
-			res, state, err := publishWindowsNodeTask(so, false, locked)
+			res, state, err := hostServices().PublishWindowsNodeTask(so, false, locked)
 			return res, state.Created, err
 		}
 	}
@@ -532,7 +545,7 @@ func joinWindowsPublish(opts JoinOptions, configPath string, owns *WindowsTaskOw
 	}, owns)
 	if pubErr != nil {
 		if created && owns.Exists {
-			if _, endErr := windowsEndTask(opts.Runner, owns.TaskName); endErr != nil {
+			if _, endErr := hostsvc.WindowsEndTask(opts.Runner, owns.TaskName); endErr != nil {
 				return nil, finishConsumed(errors.Join(pubErr, endErr))
 			}
 		}
@@ -541,7 +554,7 @@ func joinWindowsPublish(opts JoinOptions, configPath string, owns *WindowsTaskOw
 	// 发布成功：原任务在册时再 /End 一次。二次 /End 能否杀掉 /Create /F 覆盖
 	// 前拉起的旧定义实例仍待真机 P-END 证明（本卡只锁顺序）。
 	if owns.Exists {
-		if _, err := windowsEndTask(opts.Runner, owns.TaskName); err != nil {
+		if _, err := hostsvc.WindowsEndTask(opts.Runner, owns.TaskName); err != nil {
 			return nil, finishConsumed(err)
 		}
 	}

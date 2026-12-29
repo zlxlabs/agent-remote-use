@@ -1,61 +1,32 @@
 package main
 
 import (
-	"bufio"
 	"bytes"
 	"database/sql"
 	"encoding/json"
-	"io"
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
 )
 
-// startGatewayCounting 启动网关并统计 lease queued 日志条数，
-// 供 e2e 等待排队条目真正入队；返回网关地址与计数器指针。
-func startGatewayCounting(t *testing.T, cmd *exec.Cmd) (string, *int64) {
+// startGatewayCounting counts complete producer log lines, so the lease tests
+// wait for admission rather than assuming a started CLI has already queued.
+func startGatewayCounting(t *testing.T, cmd *exec.Cmd) (string, func() int) {
 	t.Helper()
-	r, w := io.Pipe()
-	cmd.Stdout, cmd.Stderr = w, w
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	var count int64
-	found := make(chan string, 1)
-	go func() {
-		sc := bufio.NewScanner(r)
-		sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
-		for sc.Scan() {
-			line := sc.Text()
-			if i := strings.Index(line, "listening on "); i >= 0 {
-				select {
-				case found <- strings.TrimSpace(line[i+len("listening on "):]):
-				default:
-				}
-			}
+	proc := startCapturedARU(t, cmd)
+	addr := proc.waitLine(t, "listening on ", 15*time.Second)
+	return "http://" + addr, func() int {
+		lines := strings.Split(proc.output(), "\n")
+		count := 0
+		for _, line := range lines[:len(lines)-1] {
 			if strings.Contains(line, "lease queued") {
-				atomic.AddInt64(&count, 1)
+				count++
 			}
 		}
-	}()
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		if cmd.Process != nil {
-			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-			_, _ = cmd.Process.Wait()
-		}
-		_ = w.Close()
-	})
-	select {
-	case addr := <-found:
-		return "http://" + addr, &count
-	case <-time.After(15 * time.Second):
-		t.Fatal("timeout waiting for listening")
-		return "", nil
+		return count
 	}
 }
 
@@ -168,12 +139,12 @@ func TestE2ELeaseMutexAndQueue(t *testing.T) {
 // Y --wait 排队等桌面（被 browser:webbridge:work 互斥拦下）；Z 申请空闲且不冲突的
 // browser:webbridge:personal：无 --wait 立即 BUSY，带 --wait 排到 Y 之后；
 // X 归还后 Y 拿桌面，Y 归还后才轮到 Z。
-func waitQueuedCount(t *testing.T, count *int64, want int64) {
+func waitQueuedCount(t *testing.T, count func() int, want int) {
 	t.Helper()
 	deadline := time.Now().Add(10 * time.Second)
-	for atomic.LoadInt64(count) < want {
+	for got := count(); got < want; got = count() {
 		if time.Now().After(deadline) {
-			t.Fatalf("queue count = %d, want at least %d", atomic.LoadInt64(count), want)
+			t.Fatalf("queue count = %d, want at least %d", got, want)
 		}
 		time.Sleep(20 * time.Millisecond)
 	}

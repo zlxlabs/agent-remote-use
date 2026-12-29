@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"io"
 	"runtime"
+
+	"github.com/zlxlabs/agent-remote-use/internal/hostsvc"
 )
 
 // joinSelfCheckDeps 是 join 兑换前平台自检的外部依赖；goos/goarch/build/session
@@ -40,14 +42,14 @@ func runJoinSelfChecks(d joinSelfCheckDeps, out io.Writer) error {
 		managerName := d.darwinManagerName
 		if managerName == nil {
 			managerName = func() ([]byte, error) {
-				return (execCommandRunner{}).Run("launchctl", "managername")
+				return (hostsvc.ExecCommandRunner{}).Run("launchctl", "managername")
 			}
 		}
 		out, err := managerName()
 		if err != nil {
 			return fmt.Errorf("service-install-requires-gui-session: launchctl managername failed: %w", err)
 		}
-		if err := darwinSessionKindFromManagerName(out); err != nil {
+		if err := hostsvc.DarwinSessionKindFromManagerName(out); err != nil {
 			return err
 		}
 	}

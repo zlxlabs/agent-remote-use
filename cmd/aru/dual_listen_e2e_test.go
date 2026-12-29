@@ -1,13 +1,11 @@
 package main
 
 import (
-	"bufio"
 	"bytes"
 	"io"
 	"net/http"
 	"os/exec"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
@@ -20,55 +18,12 @@ import (
 // 在第二个 listening on 之前，用 pin 行分界区分两个地址。
 func startGatewayDualListen(t *testing.T, dir string) (httpAddr, tlsAddr, pin string) {
 	t.Helper()
-	cmd := exec.Command(aruBin, "gateway", "run",
-		"--listen", "127.0.0.1:0", "--listen-tls", "127.0.0.1:0", "--data-dir", dir)
-	r, w := io.Pipe()
-	cmd.Stdout = w
-	cmd.Stderr = w
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	type startup struct{ http, tls, pin string }
-	ch := make(chan startup, 1)
-	go func() {
-		var s startup
-		pinSeen := false
-		sc := bufio.NewScanner(r)
-		sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
-		for sc.Scan() {
-			line := sc.Text()
-			if i := strings.Index(line, "tls pin="); i >= 0 {
-				s.pin = strings.TrimSpace(line[i+len("tls pin="):])
-				pinSeen = true
-			}
-			if i := strings.Index(line, "listening on "); i >= 0 {
-				addr := strings.TrimSpace(line[i+len("listening on "):])
-				if j := strings.IndexByte(addr, ' '); j >= 0 {
-					addr = addr[:j]
-				}
-				if pinSeen {
-					s.tls = addr
-				} else if s.http == "" {
-					s.http = addr
-				}
-			}
-			if s.http != "" && s.tls != "" && s.pin != "" {
-				select {
-				case ch <- s:
-				default:
-				}
-			}
-		}
-	}()
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { killProc(t, cmd) })
-	select {
-	case s := <-ch:
-		return s.http, s.tls, s.pin
-	case <-time.After(15 * time.Second):
-		t.Fatal("timeout waiting for dual-listen gateway startup lines")
-		return "", "", ""
-	}
+	proc := startCapturedARU(t, exec.Command(aruBin, "gateway", "run",
+		"--listen", "127.0.0.1:0", "--listen-tls", "127.0.0.1:0", "--data-dir", dir))
+	lines := proc.waitLines(t, 15*time.Second, "listening on ", "tls pin=", "listening on ")
+	httpAddr, _, _ = strings.Cut(lines[0], " ")
+	tlsAddr, _, _ = strings.Cut(lines[2], " ")
+	return httpAddr, tlsAddr, lines[1]
 }
 
 // TestE2EGatewayDualListen 同一网关进程 --listen（HTTP）与 --listen-tls
