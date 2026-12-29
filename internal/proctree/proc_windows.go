@@ -1,6 +1,6 @@
 //go:build windows
 
-package exec
+package proctree
 
 import (
 	"context"
@@ -15,10 +15,10 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// procStarter 在 Windows 上用 Job Object 承载进程树：kill-on-close 保证节点
-// 进程死亡时 exec 进程树一并终止。回收同时等待进程句柄信号，因为
-// ActiveProcesses 归零早于进程句柄释放，仍可能占用工作目录；不使用 cgo。
-type windowsProcStarter struct {
+// Starter uses a kill-on-close Job Object to own the tree. Cleanup also waits
+// on process handles: ActiveProcesses can reach zero while a process still
+// holds its working directory.
+type Starter struct {
 	mu                   sync.Mutex
 	job                  windows.Handle
 	closed               bool
@@ -28,7 +28,7 @@ type windowsProcStarter struct {
 	processHandles       []windows.Handle
 }
 
-func newProcStarter() (*windowsProcStarter, error) {
+func NewStarter() (*Starter, error) {
 	job, err := windows.CreateJobObject(nil, nil)
 	if err != nil {
 		return nil, fmt.Errorf("create job object: %w", err)
@@ -43,12 +43,12 @@ func newProcStarter() (*windowsProcStarter, error) {
 		_ = windows.CloseHandle(job)
 		return nil, fmt.Errorf("set job object limits: %w", err)
 	}
-	return &windowsProcStarter{job: job}, nil
+	return &Starter{job: job}, nil
 }
 
-func (p *windowsProcStarter) beforeStart(*exec.Cmd) error { return nil }
+func (p *Starter) BeforeStart(*exec.Cmd) error { return nil }
 
-func (p *windowsProcStarter) afterStart(cmd *exec.Cmd) error {
+func (p *Starter) AfterStart(cmd *exec.Cmd) error {
 	// os.Process 不暴露句柄：按 PID 打开（节点自己的子进程，权限充足）。
 	h, err := windows.OpenProcess(windows.PROCESS_SET_QUOTA|windows.PROCESS_TERMINATE, false, uint32(cmd.Process.Pid))
 	if err != nil {
@@ -58,7 +58,7 @@ func (p *windowsProcStarter) afterStart(cmd *exec.Cmd) error {
 	return windows.AssignProcessToJobObject(p.job, h)
 }
 
-func (p *windowsProcStarter) terminate(ctx context.Context) error {
+func (p *Starter) Terminate(ctx context.Context) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if err := ctx.Err(); err != nil {
@@ -67,7 +67,7 @@ func (p *windowsProcStarter) terminate(ctx context.Context) error {
 	return p.terminateLocked()
 }
 
-func (p *windowsProcStarter) terminateLocked() error {
+func (p *Starter) terminateLocked() error {
 	if p.closed || p.terminationAttempted {
 		return p.terminationErr
 	}
@@ -84,7 +84,7 @@ func (p *windowsProcStarter) terminateLocked() error {
 	return p.terminationErr
 }
 
-func (p *windowsProcStarter) release() {
+func (p *Starter) Release() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if !p.retained {
@@ -92,7 +92,7 @@ func (p *windowsProcStarter) release() {
 	}
 }
 
-func (p *windowsProcStarter) cleanup(ctx context.Context) error {
+func (p *Starter) Cleanup(ctx context.Context) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if err := ctx.Err(); err != nil {
@@ -110,7 +110,7 @@ func (p *windowsProcStarter) cleanup(ctx context.Context) error {
 	return errors.Join(terminateErr, waitErr, closeErr)
 }
 
-func (p *windowsProcStarter) closeLocked() error {
+func (p *Starter) closeLocked() error {
 	if p.closed {
 		return nil
 	}
@@ -125,7 +125,7 @@ func (p *windowsProcStarter) closeLocked() error {
 	return errors.Join(closeErr, windows.CloseHandle(p.job))
 }
 
-func (p *windowsProcStarter) retainForLease() bool {
+func (p *Starter) RetainForLease() bool {
 	p.mu.Lock()
 	p.retained = true
 	p.mu.Unlock()
@@ -147,7 +147,7 @@ type jobBasicProcessIDList struct {
 	ProcessIdList             [1]uintptr
 }
 
-func (p *windowsProcStarter) snapshotProcessHandlesLocked() error {
+func (p *Starter) snapshotProcessHandlesLocked() error {
 	ids, err := queryJobProcessIDs(p.job)
 	if err != nil {
 		return err
@@ -248,8 +248,8 @@ func waitForJobProcesses(ctx context.Context, job windows.Handle) error {
 	}
 }
 
-// leaseProcJSON 在 Windows 恒空：Job Object 的 kill-on-close 保证节点死亡时
+// LeaseProcJSON 在 Windows 恒空：Job Object 的 kill-on-close 保证节点死亡时
 // 进程树终止，回收无需 lease.json（terminateLeaseProcs 读不到该文件为 no-op）。
-func (p *windowsProcStarter) leaseProcJSON() string { return "" }
+func (p *Starter) LeaseProcJSON() string { return "" }
 
-func (p *windowsProcStarter) signalOf(*os.ProcessState) string { return "" }
+func (p *Starter) SignalOf(*os.ProcessState) string { return "" }

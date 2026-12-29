@@ -13,12 +13,12 @@ import (
 	"testing"
 	"time"
 
-	execadapter "github.com/zlxlabs/agent-remote-use/adapter/exec"
+	"github.com/zlxlabs/agent-remote-use/internal/proctree"
 	"github.com/zlxlabs/agent-remote-use/proto"
 	"golang.org/x/sys/unix"
 )
 
-func killProcessGroup(pid int) error { return execadapter.TerminateProcessGroup(pid) }
+func killProcessGroup(pid int) error { return proctree.TerminateProcessGroup(pid) }
 
 // setPgidAttr 启动独立进程组（与 exec 适配器使用同一个进程组约定）。
 func setPgidAttr(cmd *exec.Cmd) *syscall.SysProcAttr {
@@ -115,7 +115,7 @@ func TestReclaimAllExecProcessGroupsAfterRestart(t *testing.T) {
 			}
 			for i, pid := range pids {
 				wantLive := i == 0 && (mode == "first PID reused" || mode == "first boot ID invalid")
-				live, err := execadapter.ProcessGroupHasLiveMembers(pid)
+				live, err := proctree.ProcessGroupHasLiveMembers(pid)
 				if err != nil || live != wantLive {
 					t.Errorf("group %d live=%t err=%v; want live=%t", pid, live, err, wantLive)
 				}

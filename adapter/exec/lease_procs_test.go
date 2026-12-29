@@ -11,18 +11,19 @@ import (
 	"testing"
 	"time"
 
+	"github.com/zlxlabs/agent-remote-use/internal/proctree"
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
 
 type pausedProcIdentity struct {
-	posixProcStarter
+	proctree.Starter
 	started chan int
 	resume  chan struct{}
 	fail    bool
 }
 
-func (s *pausedProcIdentity) afterStart(cmd *exec.Cmd) error {
-	if err := s.posixProcStarter.afterStart(cmd); err != nil {
+func (s *pausedProcIdentity) AfterStart(cmd *exec.Cmd) error {
+	if err := s.Starter.AfterStart(cmd); err != nil {
 		return err
 	}
 	s.started <- cmd.Process.Pid
@@ -30,11 +31,11 @@ func (s *pausedProcIdentity) afterStart(cmd *exec.Cmd) error {
 	return nil
 }
 
-func (s *pausedProcIdentity) leaseProcJSON() string {
+func (s *pausedProcIdentity) LeaseProcJSON() string {
 	if s.fail {
 		return ""
 	}
-	return s.posixProcStarter.leaseProcJSON()
+	return s.Starter.LeaseProcJSON()
 }
 
 func TestExecProcessStartIntentBeforePublishingIdentity(t *testing.T) {
@@ -96,9 +97,8 @@ func TestExecProcessStartIntentBeforePublishingIdentity(t *testing.T) {
 	}
 }
 
-// TestPublishLeaseProcRenamesProducerJSON 锁死发布契约：临时文件经 os.Rename
-// 原子替换 0 字节启动意图，落盘字节等于 ObserveOnlyLeaseProcJSON 发出的 JSON。
-// 本测试在 Linux 上执行；darwin 跳过发布由 lease_procs_darwin_test.go 锁死。
+// TestPublishLeaseProcRenamesProducerJSON checks that the emitted observe-only
+// bytes replace the empty startup intent atomically, even on Linux.
 func TestPublishLeaseProcRenamesProducerJSON(t *testing.T) {
 	dir := t.TempDir()
 	procs := filepath.Join(dir, "procs")
@@ -113,7 +113,7 @@ func TestPublishLeaseProcRenamesProducerJSON(t *testing.T) {
 	if err := f.Close(); err != nil {
 		t.Fatal(err)
 	}
-	want, err := ObserveOnlyLeaseProcJSON(4242)
+	want, err := proctree.ObserveOnlyLeaseProcJSON(4242)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -147,11 +147,11 @@ func TestPublishLeaseProcRenamesProducerJSON(t *testing.T) {
 
 type jsonPublisher struct{ raw string }
 
-func (jsonPublisher) beforeStart(*exec.Cmd) error      { return nil }
-func (jsonPublisher) afterStart(*exec.Cmd) error       { return nil }
-func (jsonPublisher) terminate(context.Context) error  { return nil }
-func (jsonPublisher) release()                         {}
-func (jsonPublisher) cleanup(context.Context) error    { return nil }
-func (jsonPublisher) retainForLease() bool             { return false }
-func (jsonPublisher) signalOf(*os.ProcessState) string { return "" }
-func (p jsonPublisher) leaseProcJSON() string          { return p.raw }
+func (jsonPublisher) BeforeStart(*exec.Cmd) error      { return nil }
+func (jsonPublisher) AfterStart(*exec.Cmd) error       { return nil }
+func (jsonPublisher) Terminate(context.Context) error  { return nil }
+func (jsonPublisher) Release()                         {}
+func (jsonPublisher) Cleanup(context.Context) error    { return nil }
+func (jsonPublisher) RetainForLease() bool             { return false }
+func (jsonPublisher) SignalOf(*os.ProcessState) string { return "" }
+func (p jsonPublisher) LeaseProcJSON() string          { return p.raw }

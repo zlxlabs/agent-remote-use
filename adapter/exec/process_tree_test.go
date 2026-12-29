@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/zlxlabs/agent-remote-use/internal/proctree"
 )
 
 func TestProcessTreeCloseConfirmsNaturalExitAfterLeader(t *testing.T) {
@@ -32,7 +34,7 @@ func TestProcessTreeCloseConfirmsNaturalExitAfterLeader(t *testing.T) {
 			defer write.Close()
 			leader := exec.Command("sh", "-c", "read -r _; exit 0")
 			leader.Dir, leader.Stdin = dir, read
-			tree, err := StartProcessTree(leader)
+			tree, err := proctree.StartProcessTree(leader)
 			must(t, err)
 			t.Cleanup(func() { _ = tree.Close() })
 

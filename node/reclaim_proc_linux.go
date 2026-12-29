@@ -5,9 +5,9 @@ package node
 import (
 	"context"
 
-	"github.com/zlxlabs/agent-remote-use/adapter/exec"
+	"github.com/zlxlabs/agent-remote-use/internal/proctree"
 )
 
 func terminateOwnedProcessGroup(ctx context.Context, lp leaseProc) error {
-	return exec.TerminateRecordedProcessGroup(ctx, lp.PID, lp.StartTime, lp.BootID)
+	return proctree.TerminateRecordedProcessGroup(ctx, lp.PID, lp.StartTime, lp.BootID)
 }
