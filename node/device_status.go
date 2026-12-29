@@ -127,15 +127,20 @@ func (n *Node) checkDeviceReady(resource string) error {
 		}
 		mobileDesktopExemption = r.DesktopOnly && lease.IsMobile(resource)
 	}
-	// agent-desktop already uses the device-level probe, not resource admission.
-	if resource != lease.ResourceDesktop {
-		inv, _ := n.invoker(resource)
-		_, monitored := inv.(interface{ ReadinessGroup() any })
-		if monitored || otherDesktopBackend(resource) || mobileDesktopExemption || n.shouldProbeReadiness(resource) {
-			return n.resourceHealth(resource)
-		}
+	if n.shouldCheckResourceHealth(resource, mobileDesktopExemption) {
+		return n.resourceHealth(resource)
 	}
 	return nil
+}
+
+func (n *Node) shouldCheckResourceHealth(resource string, mobileDesktopExemption bool) bool {
+	// Agent-desktop already uses the device-level probe.
+	if resource == lease.ResourceDesktop {
+		return false
+	}
+	inv, _ := n.invoker(resource)
+	_, monitored := inv.(interface{ ReadinessGroup() any })
+	return monitored || otherDesktopBackend(resource) || mobileDesktopExemption || n.shouldProbeReadiness(resource)
 }
 
 func otherDesktopBackend(resource string) bool {

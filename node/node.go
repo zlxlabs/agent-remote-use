@@ -524,15 +524,21 @@ func (n *Node) applyLease(msg proto.WSMessage) {
 		n.releaseLeaseObservers(msg.Lease.ID, nil)
 		return
 	}
-	// 单调倒计时锚定：本地收到时间 + 剩余秒数，调用时用本地时钟比对，
-	// 避开时钟偏差。剩余秒数为 0（旧推送无此字段）时不做倒计时，
-	// 只响应网关的 release 指令。
-	entry := &leaseEntry{wire: *msg.Lease}
+	var countdown time.Duration
+	switch {
+	case msg.Lease.RemainingMillis > 0:
+		countdown = time.Duration(msg.Lease.RemainingMillis) * time.Millisecond
+	case msg.Lease.RemainingSeconds > 0:
+		countdown = time.Duration(msg.Lease.RemainingSeconds) * time.Second
+	}
+	// Anchor the countdown to receipt, not to the gateway's clock. Zero (or an
+	// omitted v5 field) is already expired, never an unbounded grant.
+	entry := &leaseEntry{
+		wire:   *msg.Lease,
+		expiry: n.now().Add(countdown),
+	}
 	if old := n.leases[msg.Lease.ID]; old != nil {
 		entry.completed = old.completed
-	}
-	if msg.Lease.RemainingSeconds > 0 {
-		entry.expiry = n.now().Add(time.Duration(msg.Lease.RemainingSeconds) * time.Second)
 	}
 	n.leases[msg.Lease.ID] = entry
 	n.mu.Unlock()
@@ -576,9 +582,9 @@ func (n *Node) nextAdapterEvent(ctx context.Context) (proto.WSMessage, bool) {
 	}
 }
 
-// reportResourceLost 登记一笔资源丢失事件：只入队与通知，永不阻塞
-// （生产者运行在适配器探活/monitor goroutine 上，阻塞会拖死该 profile）。
-func (n *Node) reportResourceLost(msg proto.WSMessage) {
+// reportResourceLost queues an event without blocking the adapter's monitor.
+func (n *Node) reportResourceLost(resource, leaseID string) {
+	msg := proto.WSMessage{Type: proto.WSResourceLost, Device: n.cfg.Device, Resource: resource, LeaseID: leaseID}
 	n.eventsMu.Lock()
 	n.adapterPending = append(n.adapterPending, msg)
 	n.eventsMu.Unlock()

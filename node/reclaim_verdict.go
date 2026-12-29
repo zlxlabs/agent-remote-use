@@ -43,6 +43,13 @@ func (a *verdictAcc) failOne(resource, step, reason string) {
 	}
 }
 
+func (a *verdictAcc) setActorPossible(resource string, possible bool) {
+	if v, ok := a.by[resource]; ok {
+		v.ActorPossible = &possible
+		a.by[resource] = v
+	}
+}
+
 func (a *verdictAcc) unready(resource, reason string) {
 	v, ok := a.by[resource]
 	if !ok || v.Clean != proto.CleanProven {
@@ -94,7 +101,9 @@ func (n *Node) inspectHealth(resources []string) (status, reason string, unready
 					continue // 设备探活已经检查过 agent-desktop。
 				}
 			case device.DesktopOnly && lease.IsBrowser(resource):
-				continue
+				if !n.shouldCheckResourceHealth(resource, false) {
+					continue
+				}
 			case device.DesktopOnly && resource != lease.ResourceDesktop:
 				// 其他资源仍检查各自的 Health。
 			default:
@@ -106,7 +115,7 @@ func (n *Node) inspectHealth(resources []string) (status, reason string, unready
 		}
 		if err := n.resourceHealth(resource); err != nil {
 			unready = append(unready, resource)
-			if !headless && device.DesktopOnly {
+			if !headless && device.DesktopOnly && !lease.IsBrowser(resource) {
 				reason = device.Reason
 			} else if pe, ok := err.(*proto.Error); ok && pe.Message != "" {
 				reason = pe.Message

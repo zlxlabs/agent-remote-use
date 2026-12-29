@@ -349,9 +349,16 @@ func TestDesktopOnlyBrowserStillChecksMonitoredHealth(t *testing.T) {
 	if err := n.checkDeviceReady(resource); err != inv.healthErr || inv.calls.Load() != 1 {
 		t.Fatalf("browser admission=%v, probes=%d, want its own Health failure", err, inv.calls.Load())
 	}
+	status, reason, failed := n.healthCheck([]string{resource})
+	if status != proto.ReclaimOK || !slices.Equal(failed, []string{resource}) || !strings.Contains(reason, "browser daemon down") || inv.calls.Load() != 2 {
+		t.Fatalf("browser reclaim health=%s/%s/%v, probes=%d; want its own Health failure", status, reason, failed, inv.calls.Load())
+	}
 	inv.healthErr = nil
-	if err := n.checkDeviceReady(resource); err != nil || inv.calls.Load() != 2 {
+	if err := n.checkDeviceReady(resource); err != nil || inv.calls.Load() != 3 {
 		t.Fatalf("browser admission after repair=%v, probes=%d", err, inv.calls.Load())
+	}
+	if status, reason, failed := n.healthCheck([]string{resource}); status != proto.ReclaimOK || reason != "" || len(failed) != 0 || inv.calls.Load() != 4 {
+		t.Fatalf("browser reclaim health after repair=%s/%s/%v, probes=%d", status, reason, failed, inv.calls.Load())
 	}
 }
 

@@ -104,7 +104,7 @@ func TestReclaimTerminatesInflightExecBeforeQuarantining(t *testing.T) {
 	dir := t.TempDir()
 	n, inv := newBlockingExecNode(t, dir, 20*time.Millisecond, 2*time.Second)
 	n.applyLease(proto.WSMessage{Type: proto.WSLeaseUpdate, Op: "grant", Lease: &proto.LeaseWire{
-		ID: "L_exec", Device: "mac1", Resources: []string{"desktop:agent-desktop", execResource},
+		ID: "L_exec", Device: "mac1", Resources: []string{"desktop:agent-desktop", execResource}, RemainingSeconds: 60,
 	}})
 	callDone := make(chan proto.WSMessage, 1)
 	go func() {
@@ -164,7 +164,7 @@ func TestReclaimInflightReturnCleansAndSendsSelfHealFrame(t *testing.T) {
 	h := newNodeHarness(t, t.TempDir())
 	h.n.cfg.DrainTimeout = 10 * time.Millisecond
 	h.n.cfg.AbortGrace = 10 * time.Millisecond
-	h.grant("L1", "echo", 0, 1)
+	h.grant("L1", "echo", 60, 1)
 	h.up.mu.Lock()
 	h.up.hold = make(chan struct{})
 	h.up.enter = make(chan struct{}, 1)
@@ -244,7 +244,7 @@ func TestInflightReclaimHealRespectsRemainingLeaseResources(t *testing.T) {
 			h.n.cfg.AbortGrace = 5 * time.Second
 			leaseResources := []string{"echo", execResource}
 			h.n.applyLease(proto.WSMessage{Type: proto.WSLeaseUpdate, Op: "grant", Lease: &proto.LeaseWire{
-				ID: "L1", Device: "mac1", Resources: leaseResources,
+				ID: "L1", Device: "mac1", Resources: leaseResources, RemainingSeconds: 60,
 			}})
 
 			// cat 由管道阻塞，不靠睡眠保活；部分归还后仍应能经 EOF 正常退出。
@@ -441,7 +441,7 @@ func TestInflightExecStaleLeaseJSONDoesNotBlockReclaim(t *testing.T) {
 	dir := t.TempDir()
 	n, inv := newBlockingExecNode(t, dir, 10*time.Millisecond, 2*time.Second)
 	n.applyLease(proto.WSMessage{Type: proto.WSLeaseUpdate, Op: "grant", Lease: &proto.LeaseWire{
-		ID: "L_exec_stale", Device: "mac1", Resources: []string{"desktop:agent-desktop", execResource},
+		ID: "L_exec_stale", Device: "mac1", Resources: []string{"desktop:agent-desktop", execResource}, RemainingSeconds: 60,
 	}})
 	callDone := make(chan proto.WSMessage, 1)
 	go func() {
@@ -545,7 +545,7 @@ func TestMixedInflightExecAndNonExecStillQuarantines(t *testing.T) {
 	h := newNodeHarness(t, t.TempDir())
 	h.n.cfg.DrainTimeout = 10 * time.Millisecond
 	h.n.cfg.AbortGrace = 10 * time.Millisecond
-	h.grant("L_mixed", "echo", 0, 1)
+	h.grant("L_mixed", "echo", 60, 1)
 	h.n.mu.Lock()
 	entry := h.n.leases["L_mixed"]
 	entry.wire.Resources = append(entry.wire.Resources, execResource)
@@ -572,7 +572,7 @@ func TestReclaimExecCleanerFailureQuarantines(t *testing.T) {
 	h.n.cfg.AbortGrace = 10 * time.Millisecond
 	h.n.inv[execResource] = h.up
 	h.n.applyLease(proto.WSMessage{Type: proto.WSLeaseUpdate, Op: "grant", Lease: &proto.LeaseWire{
-		ID: "L_exec_fail", Device: "mac1", Resources: []string{"echo", execResource}, Seq: 1,
+		ID: "L_exec_fail", Device: "mac1", Resources: []string{"echo", execResource}, Seq: 1, RemainingSeconds: 60,
 	}})
 	const cleanupFailure = "exec cleanup failed"
 	h.up.cleanupErrors = map[string]error{execResource: errors.New(cleanupFailure)}
@@ -638,7 +638,7 @@ func TestReclaimExecWithoutLeaseFileCompletes(t *testing.T) {
 		t.Fatal(err)
 	}
 	n.applyLease(proto.WSMessage{Type: proto.WSLeaseUpdate, Op: "grant", Lease: &proto.LeaseWire{
-		ID: "L_exec_nofile", Device: "mac1", Resources: []string{"desktop:agent-desktop", execResource},
+		ID: "L_exec_nofile", Device: "mac1", Resources: []string{"desktop:agent-desktop", execResource}, RemainingSeconds: 60,
 	}})
 	callDone := make(chan proto.WSMessage, 1)
 	go func() {

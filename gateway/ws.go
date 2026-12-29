@@ -489,18 +489,17 @@ func (g *Gateway) pushLeaseTo(sess *wsSession, leaseID string) {
 	if l.ReleasedAt != nil || l.ReclaimPendingAt != nil {
 		op = "release"
 	}
-	remaining := l.ExpiresAt.Sub(g.clock.Now().UTC())
-	if remaining < 0 {
-		remaining = 0
-	}
+	remaining := max(0, l.ExpiresAt.Sub(g.clock.Now().UTC()))
 	g.leaseSeqs[sess.device]++
 	msg := proto.WSMessage{
 		Type: proto.WSLeaseUpdate,
 		Op:   op,
 		Lease: &proto.LeaseWire{
 			ID: l.ID, Device: l.Device, Resources: lease.ActiveResources(l),
-			Holder: l.HolderTokenID, RemainingSeconds: int64(remaining / time.Second),
-			Seq: g.leaseSeqs[sess.device],
+			Holder:           l.HolderTokenID,
+			RemainingSeconds: int64(remaining / time.Second),
+			RemainingMillis:  remaining.Milliseconds(),
+			Seq:              g.leaseSeqs[sess.device],
 		},
 	}
 	g.mu.Unlock()

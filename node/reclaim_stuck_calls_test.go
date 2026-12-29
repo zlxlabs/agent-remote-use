@@ -18,7 +18,7 @@ func TestReclaimResultWirePayloadIncludesStuckCallIdentity(t *testing.T) {
 	h := newNodeHarness(t, t.TempDir())
 	h.n.cfg.DrainTimeout = 10 * time.Millisecond
 	h.n.cfg.AbortGrace = 10 * time.Millisecond
-	h.grant("L_stuck", "echo", 0, 1)
+	h.grant("L_stuck", "echo", 60, 1)
 	startedAt := time.Unix(1_700_000_123, 0)
 	h.nowMu.Lock()
 	h.now = startedAt

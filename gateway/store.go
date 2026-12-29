@@ -315,17 +315,18 @@ func (g *Gateway) loadHoldings() ([]lease.Holding, error) {
 }
 
 type resourceStateRow struct {
-	Device   string
-	Resource string
-	State    string
-	Reason   string
-	Since    int64
-	LeaseID  string
-	Detail   string
+	Device        string
+	Resource      string
+	State         string
+	Reason        string
+	Since         int64
+	LeaseID       string
+	Detail        string
+	ActorPossible bool
 }
 
 func (g *Gateway) loadResourceStateRows() ([]resourceStateRow, error) {
-	rows, err := g.db.Query(`SELECT device, resource, state, reason, since, lease_id, detail FROM resource_states ORDER BY device, resource`)
+	rows, err := g.db.Query(`SELECT device, resource, state, reason, since, lease_id, detail, actor_possible FROM resource_states ORDER BY device, resource`)
 	if err != nil {
 		return nil, err
 	}
@@ -333,7 +334,7 @@ func (g *Gateway) loadResourceStateRows() ([]resourceStateRow, error) {
 	var out []resourceStateRow
 	for rows.Next() {
 		var s resourceStateRow
-		if err := rows.Scan(&s.Device, &s.Resource, &s.State, &s.Reason, &s.Since, &s.LeaseID, &s.Detail); err != nil {
+		if err := rows.Scan(&s.Device, &s.Resource, &s.State, &s.Reason, &s.Since, &s.LeaseID, &s.Detail, &s.ActorPossible); err != nil {
 			return nil, err
 		}
 		out = append(out, s)
@@ -348,7 +349,7 @@ func (g *Gateway) loadResourceStates() ([]lease.ResourceState, error) {
 	}
 	out := make([]lease.ResourceState, len(rows))
 	for i, s := range rows {
-		out[i] = lease.ResourceState{Device: s.Device, Resource: s.Resource, State: s.State}
+		out[i] = lease.ResourceState{Device: s.Device, Resource: s.Resource, State: s.State, LeaseID: s.LeaseID, ActorAbsent: !s.ActorPossible}
 	}
 	return out, nil
 }

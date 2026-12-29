@@ -20,6 +20,7 @@ import (
 	"github.com/coder/websocket"
 	desktopdecl "github.com/zlxlabs/agent-remote-use/adapter/desktop/decl"
 	echodecl "github.com/zlxlabs/agent-remote-use/adapter/echo/decl"
+	webbridgedecl "github.com/zlxlabs/agent-remote-use/adapter/webbridge/decl"
 	"github.com/zlxlabs/agent-remote-use/lease"
 	"github.com/zlxlabs/agent-remote-use/node"
 	"github.com/zlxlabs/agent-remote-use/proto"
@@ -52,10 +53,11 @@ func TestE2EInflightReturnSelfHealsThroughGatewayAndNode(t *testing.T) {
 	for _, tc := range []struct {
 		name, resource, tool string
 		decl                 proto.AdapterDecl
-		revoke               bool
+		revoke, mixed        bool
 	}{
-		{"release", "echo", "echo", echodecl.Declaration, false},
-		{"revoke", "desktop:agent-desktop", "list-windows", desktopdecl.Declaration, true},
+		{"release", "echo", "echo", echodecl.Declaration, false, false},
+		{"revoke", "desktop:agent-desktop", "list-windows", desktopdecl.Declaration, true, false},
+		{"browser and fs", "browser:webbridge:work", "list_tabs", webbridgedecl.Declaration, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			quarantined, accepted := make(chan struct{}, 1), make(chan struct{}, 1)
@@ -134,10 +136,14 @@ func TestE2EInflightReturnSelfHealsThroughGatewayAndNode(t *testing.T) {
 			release := sync.OnceFunc(func() { close(inv.release) })
 			defer release()
 			connected := make(chan struct{}, 1)
+			adapters := map[string]node.Invoker{tc.resource: inv}
+			if tc.mixed {
+				adapters[lease.ResourceDesktop] = &e2eHealInvoker{decl: desktopdecl.Declaration}
+			}
 			n, err := node.New(node.Config{
 				GatewayURL: proxy.URL, Token: nodeToken, Device: "mac1", DataDir: t.TempDir(),
-				Adapters:  map[string]node.Invoker{tc.resource: inv},
-				Decls:     []proto.AdapterDecl{tc.decl},
+				Adapters: adapters,
+				Decls:    []proto.AdapterDecl{tc.decl}, AllowFS: tc.mixed,
 				Connected: connected, DrainTimeout: 20 * time.Millisecond, AbortGrace: 10 * time.Millisecond,
 			})
 			if err != nil {
@@ -162,9 +168,15 @@ func TestE2EInflightReturnSelfHealsThroughGatewayAndNode(t *testing.T) {
 				t.Fatal("node did not connect to gateway")
 			}
 
-			agent := h.createAgent(t, "mac1:"+tc.resource)
+			resources := []string{tc.resource}
+			grants := []string{"mac1:" + tc.resource}
+			if tc.mixed {
+				resources = append(resources, lease.ResourceFS)
+				grants = append(grants, "mac1:"+lease.ResourceFS)
+			}
+			agent := h.createAgent(t, grants...)
 			leaseID := leaseIDFrom(t, acquireBody(t, h, agent, map[string]any{
-				"device": "mac1", "resource": tc.resource, "ttl_seconds": 300,
+				"device": "mac1", "resources": resources, "ttl_seconds": 300,
 			}, http.StatusOK))
 			callDone := make(chan []byte, 1)
 			go func() {
@@ -211,8 +223,14 @@ func TestE2EInflightReturnSelfHealsThroughGatewayAndNode(t *testing.T) {
 			select {
 			case payload := <-resultFrame:
 				var frame proto.WSMessage
-				if err := json.Unmarshal(payload, &frame); err != nil || frame.Status != proto.ReclaimQuarantine || len(frame.ResourceVerdicts) != 1 || frame.ResourceVerdicts[0].Resource != tc.resource || frame.ResourceVerdicts[0].FailedStep != proto.ReclaimStepInflight || len(frame.ReclaimStuckCalls) != 1 {
+				if err := json.Unmarshal(payload, &frame); err != nil || frame.Status != proto.ReclaimQuarantine || len(frame.ResourceVerdicts) != len(resources) || len(frame.ReclaimStuckCalls) != 1 {
 					t.Fatalf("actual node reclaim_result=%s err=%v", payload, err)
+				}
+				for _, v := range frame.ResourceVerdicts {
+					if !slices.Contains(resources, v.Resource) || v.FailedStep != proto.ReclaimStepInflight ||
+						v.Resource == tc.resource && (v.ActorPossible == nil || !*v.ActorPossible) {
+						t.Fatalf("actual node reclaim verdict=%+v", v)
+					}
 				}
 			case <-ctx.Done():
 				t.Fatal("node did not send reclaim_result")
@@ -227,6 +245,17 @@ func TestE2EInflightReturnSelfHealsThroughGatewayAndNode(t *testing.T) {
 				Scan(&state, &reason, &owner, &detail); err != nil || state != lease.StateQuarantined ||
 				reason != quarantineReclaimFailed || owner != leaseRawID(leaseID) || detail != inflightQuarantineDetail {
 				t.Fatalf("initial resource state=%q/%q/%q/%q err=%v", state, reason, owner, detail, err)
+			}
+			if tc.mixed {
+				desktopAgent := h.createAgent(t, "mac1:"+lease.ResourceDesktop)
+				if body := acquireBody(t, h, desktopAgent, map[string]any{"device": "mac1", "resource": lease.ResourceDesktop}, http.StatusServiceUnavailable); errCode(t, body) != proto.DEVICE_UNAVAILABLE {
+					t.Fatalf("unreturned browser call must still block desktop: %s", body)
+				}
+				assertOccupancy(t, h.g.db, owner, lease.ResourceFS, false, true)
+				var failed bool
+				if err := h.g.db.QueryRow(`SELECT reclaim_failed_at IS NOT NULL FROM lease_resources WHERE lease_id = ? AND resource = ?`, owner, lease.ResourceFS).Scan(&failed); err != nil || !failed {
+					t.Fatalf("companion quarantine failed=%t err=%v", failed, err)
+				}
 			}
 			var dispatchID, bootID string
 			if err := h.g.db.QueryRow(`SELECT s.dispatch_id, s.boot_id FROM reclaim_stuck_calls s
@@ -284,8 +313,16 @@ func TestE2EInflightReturnSelfHealsThroughGatewayAndNode(t *testing.T) {
 				owner, quarantineReclaimFailed+": "+inflightQuarantineDetail, owner, dispatchID, bootID).Scan(&audits, &retained); err != nil {
 				t.Fatal(err)
 			}
-			if audits != 1 || retained != 1 || inv.cleanups.Load() != 1 {
-				t.Fatalf("audit rows=%d, evidence rows=%d, cleanups=%d, want 1/1/1", audits, retained, inv.cleanups.Load())
+			if tc.mixed {
+				assertOccupancy(t, h.g.db, owner, lease.ResourceFS, false, false)
+				assertOccupancy(t, h.g.db, owner, tc.resource, false, false)
+				var failed bool
+				if err := h.g.db.QueryRow(`SELECT reclaim_failed_at IS NOT NULL FROM lease_resources WHERE lease_id = ? AND resource = ?`, owner, lease.ResourceFS).Scan(&failed); err != nil || failed {
+					t.Fatalf("healed companion failure marker=%t err=%v", failed, err)
+				}
+			}
+			if audits != len(resources) || retained != 1 || inv.cleanups.Load() != 1 {
+				t.Fatalf("audit rows=%d, evidence rows=%d, cleanups=%d, want %d/1/1", audits, retained, inv.cleanups.Load(), len(resources))
 			}
 		})
 	}
@@ -310,7 +347,7 @@ func TestApplyReclaimHealRequiresReturnedProof(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			h := startGateway(t)
 			peer := dialFakeNode(t, h, "mac1", h.addDevice(t, "mac1"), map[string]string{"echo": "echo"})
-			if err := h.g.persistQuarantine(h.g.db, "mac1", "echo", quarantineReclaimFailed, "L_proof", inflightQuarantineDetail, tc.stateBoot, false); err != nil {
+			if err := h.g.persistQuarantine(h.g.db, "mac1", "echo", quarantineReclaimFailed, "L_proof", inflightQuarantineDetail, tc.stateBoot, false, nil); err != nil {
 				t.Fatal(err)
 			}
 			// 缺字段用无卡死行检验，不能被当作合法的空集合。
@@ -386,7 +423,7 @@ func TestApplyReclaimHealRejectsMismatchedQuarantine(t *testing.T) {
 			h := startGateway(t)
 			h.addDevice(t, "mac1")
 			if tc.state == lease.StateQuarantined {
-				if err := h.g.persistQuarantine(h.g.db, "mac1", "echo", tc.reason, tc.leaseID, tc.detail, "boot", false); err != nil {
+				if err := h.g.persistQuarantine(h.g.db, "mac1", "echo", tc.reason, tc.leaseID, tc.detail, "boot", false, nil); err != nil {
 					t.Fatal(err)
 				}
 			} else if err := h.g.setResourceState("mac1", "echo", tc.state); err != nil {
@@ -420,10 +457,10 @@ func TestApplyReclaimHealRejectsMismatchedQuarantine(t *testing.T) {
 func TestApplyReclaimHealRejectsBatchAtomically(t *testing.T) {
 	h := startGateway(t)
 	h.addDevice(t, "mac1")
-	if err := h.g.persistQuarantine(h.g.db, "mac1", "echo", quarantineReclaimFailed, "L_batch", inflightQuarantineDetail, "boot", false); err != nil {
+	if err := h.g.persistQuarantine(h.g.db, "mac1", "echo", quarantineReclaimFailed, "L_batch", inflightQuarantineDetail, "boot", false, nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := h.g.persistQuarantine(h.g.db, "mac1", "echo2", quarantineReclaimFailed, "L_other", inflightQuarantineDetail, "boot", false); err != nil {
+	if err := h.g.persistQuarantine(h.g.db, "mac1", "echo2", quarantineReclaimFailed, "L_other", inflightQuarantineDetail, "boot", false, nil); err != nil {
 		t.Fatal(err)
 	}
 	h.g.applyReclaimHeal("mac1", proto.WSMessage{
@@ -456,11 +493,59 @@ func TestApplyReclaimHealRejectsBatchAtomically(t *testing.T) {
 	}
 }
 
+func TestApplyReclaimHealValidatesCompanionBootAndReturnedCallsAtomically(t *testing.T) {
+	const browser = "browser:webbridge:work"
+	for _, tc := range []struct {
+		name, companionBoot string
+		returned            []string
+		accept              bool
+	}{
+		{"legacy companion without boot", "", []string{"d_browser"}, false},
+		{"companion failed in another boot", "old", []string{"d_browser"}, false},
+		{"same boot without returned call", "boot", []string{}, false},
+		{"same boot with returned call", "boot", []string{"d_browser"}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := startGateway(t)
+			_ = dialFakeNode(t, h, "mac1", h.addDevice(t, "mac1"), map[string]string{browser: "webbridge", lease.ResourceFS: "fs"})
+			agent := h.createAgent(t, "mac1:"+browser, "mac1:"+lease.ResourceFS)
+			resources := []string{browser, lease.ResourceFS}
+			handle := leaseIDFrom(t, acquireBody(t, h, agent, map[string]any{"device": "mac1", "resources": resources}, http.StatusOK))
+			h.do(t, agent, http.MethodPost, "/v1/leases/release", map[string]string{"lease_id": handle}, http.StatusOK)
+			id := leaseRawID(handle)
+			if err := h.g.persistQuarantine(h.g.db, "mac1", browser, quarantineReclaimFailed, id, inflightQuarantineDetail, "boot", false, nil); err != nil {
+				t.Fatal(err)
+			}
+			if err := h.g.persistQuarantine(h.g.db, "mac1", lease.ResourceFS, quarantineReclaimFailed, id, inflightQuarantineDetail, tc.companionBoot, false, nil); err != nil {
+				t.Fatal(err)
+			}
+			if err := h.g.saveReclaimStuckCallsLocked(id, "boot", []proto.ReclaimStuckCall{{Resource: browser, DispatchID: "d_browser", Tool: "list_tabs"}}); err != nil {
+				t.Fatal(err)
+			}
+			h.g.applyReclaimHeal("mac1", proto.WSMessage{LeaseID: id, Device: "mac1", BootID: "boot", Resources: resources, ReturnedDispatchIDs: &tc.returned})
+			for _, resource := range resources {
+				assertOccupancy(t, h.g.db, id, resource, false, !tc.accept)
+			}
+			var audits int
+			if err := h.g.db.QueryRow(`SELECT COUNT(*) FROM reclaim_self_heal_audit WHERE lease_id = ?`, id).Scan(&audits); err != nil {
+				t.Fatal(err)
+			}
+			wantAudits := 0
+			if tc.accept {
+				wantAudits = len(resources)
+			}
+			if audits != wantAudits {
+				t.Fatalf("settled %d audit rows, want %d", audits, wantAudits)
+			}
+		})
+	}
+}
+
 func TestReclaimHealAcceptsTruncatedDetail(t *testing.T) {
 	h := startGateway(t)
 	h.addDevice(t, "mac1")
 	original := "inflight: " + strings.Repeat("x", 250)
-	if err := h.g.persistQuarantine(h.g.db, "mac1", "echo", quarantineReclaimFailed, "L_long", original, "boot", false); err != nil {
+	if err := h.g.persistQuarantine(h.g.db, "mac1", "echo", quarantineReclaimFailed, "L_long", original, "boot", false, nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := h.g.saveReclaimStuckCallsLocked("L_long", "boot", []proto.ReclaimStuckCall{{DispatchID: "d_long", Resource: "echo", Tool: "echo"}}); err != nil {
@@ -471,7 +556,7 @@ func TestReclaimHealAcceptsTruncatedDetail(t *testing.T) {
 	if state != lease.StateAvailable {
 		t.Fatalf("state=%s, want available after proved heal", state)
 	}
-	if err := h.g.persistQuarantine(h.g.db, "mac1", "echo", quarantineReclaimFailed, "L_no_proof", original, "boot", false); err != nil {
+	if err := h.g.persistQuarantine(h.g.db, "mac1", "echo", quarantineReclaimFailed, "L_no_proof", original, "boot", false, nil); err != nil {
 		t.Fatal(err)
 	}
 	h.g.applyReclaimHeal("mac1", proto.WSMessage{Type: proto.WSReclaimHealed, Device: "mac1", LeaseID: "L_no_proof", BootID: "boot", Resources: []string{"echo"}, OriginalReason: original, ReturnedDispatchIDs: &[]string{}})
@@ -492,7 +577,7 @@ func TestReclaimHealPreservesRevokedDesktop(t *testing.T) {
 			h.declareResources(t, "mac1", desktop)
 			owner := h.createAgent(t, "mac1:"+desktop)
 			id := leaseRawID(pendingLease(t, h, owner, desktop, reason, "rcl_heal"))
-			if err := h.g.persistQuarantine(h.g.db, "mac1", desktop, quarantineReclaimFailed, id, inflightQuarantineDetail, "boot", false); err != nil {
+			if err := h.g.persistQuarantine(h.g.db, "mac1", desktop, quarantineReclaimFailed, id, inflightQuarantineDetail, "boot", false, nil); err != nil {
 				t.Fatal(err)
 			}
 			if err := h.g.saveReclaimStuckCallsLocked(id, "boot", []proto.ReclaimStuckCall{{DispatchID: "d_heal", Resource: desktop, Tool: "desktop"}}); err != nil {

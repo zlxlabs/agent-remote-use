@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/zlxlabs/agent-remote-use/adapter/webbridge"
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
 
@@ -509,71 +510,25 @@ func (n *Node) runReclaim(msg proto.WSMessage, reply func(proto.WSMessage) error
 			}
 		}
 	}
-	if status == proto.ReclaimOK && !partial {
-		if err := n.reclaimStep(ctx, reclaimResources, func() error { return n.terminateLeaseProcs(ctx, leaseID) }); err != nil {
-			status = proto.ReclaimQuarantine
-			errMsg = err.Error()
-			acc.failAll(proto.ReclaimStepProcs, errMsg)
-		}
-	}
 	if status == proto.ReclaimOK {
-		for _, r := range reclaimResources {
-			if cleaned[r] {
-				continue
-			}
-			if err := n.cleanupResourceUntil(ctx, leaseID, r); err != nil {
-				if ctx.Err() != nil {
-					status, errMsg = proto.ReclaimQuarantine, err.Error()
-					acc.failAll(proto.ReclaimStepAdapterCleanup, errMsg)
-					break
-				}
-				acc.failOne(r, proto.ReclaimStepAdapterCleanup, err.Error())
-				if errMsg == "" {
-					errMsg = "adapter cleanup: " + err.Error()
-				} else {
-					errMsg += "; adapter cleanup " + r + ": " + err.Error()
-				}
-			}
-		}
+		steps := msg
+		steps.Resources, steps.LeaseEnded = reclaimResources, !partial
+		status, errMsg = n.reclaimCleanupSteps(ctx, steps, acc, cleaned, true)
 	}
-	if status == proto.ReclaimOK && !partial {
-		if err := n.reclaimStep(ctx, reclaimResources, func() error { return n.removeLeaseDir(leaseID) }); err != nil {
-			status = proto.ReclaimQuarantine
-			errMsg = err.Error()
-			acc.failAll(proto.ReclaimStepLeaseDir, errMsg)
-		}
-	}
-	if status == proto.ReclaimOK {
-		healthStatus, healthErr, healthFailed, err := n.reclaimHealth(ctx, reclaimResources)
-		if err != nil {
-			status, errMsg = proto.ReclaimQuarantine, err.Error()
-			acc.failAll(proto.ReclaimStepHealth, errMsg)
-		} else if healthStatus == proto.ReclaimDraining {
-			status = healthStatus
-			if healthErr != "" {
-				if errMsg != "" {
-					errMsg += "; "
-				}
-				errMsg += healthErr
-			}
-		} else {
-			for _, r := range healthFailed {
-				acc.unready(r, healthErr)
-			}
-			if healthErr != "" {
-				if errMsg != "" {
-					errMsg += "; "
-				}
-				errMsg += healthErr
-			}
-		}
-	}
-	if msg.Reason == proto.ReclaimResourceLost || msg.Reason == proto.ReclaimWebBridgeLost {
+	lost := msg.Reason == proto.ReclaimResourceLost || msg.Reason == proto.ReclaimWebBridgeLost
+	if lost {
 		status = proto.ReclaimQuarantine
 		if errMsg == "" {
 			errMsg = "active session lost for resource"
 		}
-		acc.failAll(proto.ReclaimStepAdapterCleanup, errMsg)
+		for _, r := range reclaimResources {
+			if acc.by[r].Clean == proto.CleanProven {
+				acc.failOne(r, proto.ReclaimStepAdapterCleanup, errMsg)
+			}
+		}
+	}
+	for _, call := range stuckCalls {
+		acc.setActorPossible(call.Resource, true)
 	}
 
 	n.opsMu.Lock()
@@ -599,7 +554,7 @@ func (n *Node) runReclaim(msg proto.WSMessage, reply func(proto.WSMessage) error
 			healResources = append(healResources, verdict.Resource)
 		}
 	}
-	if status == proto.ReclaimQuarantine && len(healResources) > 0 {
+	if !lost && status == proto.ReclaimQuarantine && len(healResources) > 0 {
 		originalReason := proto.ReclaimStepInflight + ": " + errMsg
 		// 断连会清空本地租约表，终局清理仍以网关的回收范围为准。
 		leaseEnded := !partial
@@ -607,11 +562,8 @@ func (n *Node) runReclaim(msg proto.WSMessage, reply func(proto.WSMessage) error
 	}
 }
 
-// runClear 重新执行失败的回收步骤（适配器清理）、补完已结束租约的回收
-// （终止归属进程、删除租约目录）与健康检查，逐资源回报。只有网关显式
-// LeaseEnded=true（租约已归还/过期/回收）才补完终局步骤；false 表示租约
-// 仍持有活跃资源（部分归还），绝不删目录、不终止租约进程。补完顺序与
-// runReclaim 尾段一致：适配器清理已在上面跑完，再终止归属进程、删目录。
+// Clear and automatic recovery share the cleanup steps; only an explicit clear
+// may use the adapter's manual proof waiver. LeaseEnded authorizes lease-wide work.
 func (n *Node) runClear(msg proto.WSMessage, reply func(proto.WSMessage) error) {
 	n.replyReclaim(msg.Op, n.clearResult(msg), reply)
 }
@@ -660,7 +612,7 @@ func (n *Node) clearResult(msg proto.WSMessage) proto.WSMessage {
 		n.opsMu.Unlock()
 	}()
 	acc := newVerdictAcc(msg.Resources)
-	status, errMsg := n.clearSteps(ctx, msg, acc)
+	status, errMsg := n.reclaimCleanupSteps(ctx, msg, acc, nil, false)
 	return n.reclaimResult(msg, acc, status, errMsg)
 }
 
@@ -688,63 +640,69 @@ func (n *Node) reclaimResult(msg proto.WSMessage, acc *verdictAcc, status, errMs
 	}
 }
 
-func (n *Node) clearSteps(ctx context.Context, msg proto.WSMessage, acc *verdictAcc) (status, errMsg string) {
-	status = proto.ReclaimOK
+func (n *Node) reclaimCleanupSteps(ctx context.Context, msg proto.WSMessage, acc *verdictAcc, cleaned map[string]bool, initial bool) (string, string) {
+	fail := func(step string, err error) (string, string) {
+		acc.failAll(step, err.Error())
+		return proto.ReclaimQuarantine, err.Error()
+	}
+	full := msg.LeaseEnded && msg.LeaseID != ""
+	terminate := func() error {
+		return n.reclaimStep(ctx, msg.Resources, func() error { return n.terminateLeaseProcs(ctx, msg.LeaseID) })
+	}
+	// Preserve each entry's order: initial reclaim handles process records
+	// first; recovery gives the session its cleanup opportunity first.
+	if full && initial {
+		if err := terminate(); err != nil {
+			return fail(proto.ReclaimStepProcs, err)
+		}
+	}
+	var failures []string
 	for _, r := range msg.Resources {
-		if msg.LeaseID != "" {
-			// 白名单分派：仅显式人工 clear（管理员确认后的解除隔离入口）
-			// 保留 ClearSession 的历史证明豁免；自动 self_heal/revalidate
-			// 一律走完整 CleanupSession 证明，禁止静默放行隔离资源。
-			var err error
-			if msg.Op == "clear" {
-				err = n.clearResource(ctx, msg.LeaseID, r)
-			} else {
-				err = n.cleanupResourceUntil(ctx, msg.LeaseID, r)
-			}
-			if err != nil {
-				if ctx.Err() != nil {
-					status, errMsg = proto.ReclaimQuarantine, err.Error()
-					acc.failAll(proto.ReclaimStepAdapterCleanup, errMsg)
-					break
-				}
-				acc.failOne(r, proto.ReclaimStepAdapterCleanup, err.Error())
-				if errMsg == "" {
-					errMsg = "adapter cleanup: " + err.Error()
-				} else {
-					errMsg += "; adapter cleanup " + r + ": " + err.Error()
-				}
-			}
+		if msg.LeaseID == "" || cleaned[r] {
+			continue
 		}
-	}
-	if status == proto.ReclaimOK && msg.LeaseEnded && msg.LeaseID != "" {
-		if err := n.reclaimStep(ctx, msg.Resources, func() error { return n.terminateLeaseProcs(ctx, msg.LeaseID) }); err != nil {
-			status = proto.ReclaimQuarantine
-			errMsg = err.Error()
-			acc.failAll(proto.ReclaimStepProcs, errMsg)
-		} else if err := n.reclaimStep(ctx, msg.Resources, func() error { return n.removeLeaseDir(msg.LeaseID) }); err != nil {
-			status = proto.ReclaimQuarantine
-			errMsg = err.Error()
-			acc.failAll(proto.ReclaimStepLeaseDir, errMsg)
-		}
-	}
-	if status == proto.ReclaimOK {
-		healthStatus, healthErr, healthFailed, err := n.reclaimHealth(ctx, msg.Resources)
-		if err != nil {
-			status, errMsg = proto.ReclaimQuarantine, err.Error()
-			acc.failAll(proto.ReclaimStepHealth, errMsg)
-		} else if healthStatus == proto.ReclaimDraining {
-			status = healthStatus
-			errMsg = healthErr
+		var err error
+		if !initial && msg.Op == "clear" {
+			err = n.clearResource(ctx, msg.LeaseID, r)
 		} else {
-			for _, r := range healthFailed {
-				acc.unready(r, healthErr)
-			}
-			if healthErr != "" {
-				errMsg = healthErr
+			err = n.cleanupResourceUntil(ctx, msg.LeaseID, r)
+		}
+		if err == nil {
+			continue
+		}
+		if ctx.Err() != nil {
+			return fail(proto.ReclaimStepAdapterCleanup, err)
+		}
+		acc.failOne(r, proto.ReclaimStepAdapterCleanup, err.Error())
+		// An explicit offline probe failed before sending the cleanup command.
+		// The entry has ruled out unfinished calls; a timed-out worker or an
+		// unverified process step instead fails the batch conservatively.
+		if webbridge.CleanupLeavesOnlyTabs(err) {
+			acc.setActorPossible(r, false)
+		}
+		failures = append(failures, "adapter cleanup "+r+": "+err.Error())
+	}
+	if full {
+		if !initial {
+			if err := terminate(); err != nil {
+				return fail(proto.ReclaimStepProcs, err)
 			}
 		}
+		if err := n.reclaimStep(ctx, msg.Resources, func() error { return n.removeLeaseDir(msg.LeaseID) }); err != nil {
+			return fail(proto.ReclaimStepLeaseDir, err)
+		}
 	}
-	return status, errMsg
+	status, healthErr, healthFailed, err := n.reclaimHealth(ctx, msg.Resources)
+	if err != nil {
+		return fail(proto.ReclaimStepHealth, err)
+	}
+	for _, r := range healthFailed {
+		acc.unready(r, healthErr)
+	}
+	if healthErr != "" {
+		failures = append(failures, healthErr)
+	}
+	return status, strings.Join(failures, "; ")
 }
 
 func containsStr(list []string, s string) bool {

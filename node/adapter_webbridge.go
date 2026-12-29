@@ -25,7 +25,7 @@ func attachWebBridge(n *Node) error {
 		adapter, err := webbridge.New(webbridge.Config{
 			DataDir:       n.cfg.DataDir,
 			Profile:       profile,
-			OnLost:        n.reportWebBridgeLost,
+			OnLost:        n.reportResourceLost,
 			OnReadyChange: n.notifyReadinessChange,
 		})
 		if err != nil {
@@ -36,13 +36,4 @@ func attachWebBridge(n *Node) error {
 		}
 	}
 	return nil
-}
-
-func (n *Node) reportWebBridgeLost(resource, leaseID string) {
-	n.reportResourceLost(proto.WSMessage{
-		Type:     proto.WSResourceLost,
-		Device:   n.cfg.Device,
-		Resource: resource,
-		LeaseID:  leaseID,
-	})
 }

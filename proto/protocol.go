@@ -71,6 +71,9 @@ type LeaseWire struct {
 	Resource         string   `json:"resource,omitempty"`
 	Holder           string   `json:"holder,omitempty"`
 	RemainingSeconds int64    `json:"remaining_seconds,omitempty"`
+	// RemainingMillis 是毫秒级剩余倒计时，网关向下取整确保绝不越过 ExpiresAt。
+	// 节点优先读取该字段；未提供（或为 0）时回退读取 RemainingSeconds 以兼容旧 v5 网关。
+	RemainingMillis int64 `json:"remaining_millis,omitempty"`
 }
 
 // AbortedResult 随 reclaim_result 上报回收中止分支的调用终态：经
@@ -138,8 +141,8 @@ type WSMessage struct {
 	// 目录）。false 时节点绝不删目录——租约可能仍有活跃资源。归属判定在网关，
 	// 节点不凭本地状态猜。与 ReclaimID 同属协议 4，不单独升版本。
 	LeaseEnded bool `json:"lease_ended,omitempty"`
-	// OriginalReason 标记自愈事件所对应的原隔离详情；网关仅接受它与当前
-	// reclaim_failed / inflight 资源隔离详情完全一致的事件。
+	// OriginalReason is diagnostic context. Recovery relies on persisted reclaim
+	// state and returned dispatch proof, not on free-text reason matching.
 	OriginalReason string `json:"original_reason,omitempty"`
 	// ReturnedDispatchIDs 是 reclaim_healed 必填的已返回调用集合；空集合编码为 []，不能省略。
 	ReturnedDispatchIDs *[]string `json:"returned_dispatch_ids,omitempty"`
@@ -200,6 +203,8 @@ type ResourceVerdict struct {
 	Ready      bool   `json:"ready"`
 	Reason     string `json:"reason,omitempty"`
 	Seq        int64  `json:"seq,omitempty"`
+	// Omission is conservative: a quarantined resource may still act on the device.
+	ActorPossible *bool `json:"actor_possible,omitempty"`
 }
 
 // ResourceReadiness 是节点周期上报的单资源就绪。Seq 与回收判定共用代际，

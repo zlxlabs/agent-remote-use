@@ -76,9 +76,11 @@ type Holding struct {
 }
 
 type ResourceState struct {
-	Device   string
-	Resource string
-	State    string
+	Device      string
+	Resource    string
+	State       string
+	LeaseID     string
+	ActorAbsent bool
 }
 
 // IsCompanion 报告资源是否为伴随资源；伴随资源不参与设备级互斥。
@@ -210,34 +212,38 @@ func normalizeWants(wants []string) ([]string, error) {
 //   - 资源处于 quarantined/tool_unavailable → DEVICE_UNAVAILABLE（不可排队）
 //   - 资源自身或与之互斥的资源处于 draining（回收中，含健康检查设备级失败的
 //     draining）→ BUSY（可排队，回收完成后按到达顺序授予）
-//   - 与之互斥的资源处于 quarantined → DEVICE_UNAVAILABLE（互斥延续）
+//   - 与之互斥且仍可能活动的隔离资源 → DEVICE_UNAVAILABLE（互斥延续）
 //   - 与其他持有者冲突 → BUSY（可排队）
 func CheckAcquire(device string, wants []string, holdings []Holding, states []ResourceState) error {
 	wants, err := normalizeWants(wants)
 	if err != nil {
 		return err
 	}
-	statesByResource := make(map[string]string, len(states))
+	statesByResource := make(map[string]ResourceState, len(states))
 	for _, s := range states {
 		if s.Device == device {
-			statesByResource[s.Resource] = s.State
+			statesByResource[s.Resource] = s
 		}
 	}
 	for _, w := range wants {
-		if !IsCompanion(w) && StateBlocksResource(statesByResource[w]) {
-			return proto.NewError(proto.DEVICE_UNAVAILABLE, "resource "+w+" is "+statesByResource[w])
+		if st := statesByResource[w].State; !IsCompanion(w) && StateBlocksResource(st) {
+			return proto.NewError(proto.DEVICE_UNAVAILABLE, "resource "+w+" is "+st)
 		}
 	}
-	// 状态互斥延续：draining 视同暂被占（BUSY 可排队），quarantined 视同
-	// 不可恢复占用（DEVICE_UNAVAILABLE）。Conflicts 对同名资源也为真，
-	// 资源自身 draining 走同一 BUSY 分支。
+	// A quarantine with no possible actor blocks its own resource above, but
+	// neither the state nor its retained occupancy blocks other resources.
 	var busyPhantom, deadPhantom []string
-	for r, st := range statesByResource {
-		switch st {
+	selfOnly := make(map[string]string)
+	for r, s := range statesByResource {
+		switch s.State {
 		case StateDraining:
 			busyPhantom = append(busyPhantom, r)
 		case StateQuarantined:
-			deadPhantom = append(deadPhantom, r)
+			if s.ActorAbsent && !IsDesktop(r) {
+				selfOnly[r] = s.LeaseID
+			} else {
+				deadPhantom = append(deadPhantom, r)
+			}
 		}
 	}
 	for _, w := range wants {
@@ -259,6 +265,9 @@ func CheckAcquire(device string, wants []string, holdings []Holding, states []Re
 			continue
 		}
 		for _, hr := range h.Resources {
+			if owner := selfOnly[hr]; owner != "" && owner == h.LeaseID {
+				continue
+			}
 			for _, w := range wants {
 				if Conflicts(w, hr) {
 					msg := "resource " + hr + " held by lease " + h.LeaseID

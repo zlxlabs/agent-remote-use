@@ -52,6 +52,22 @@ func (a *Adapter) CleanupSessionContext(ctx context.Context, leaseID, resource s
 	return a.cleanupOwnedSession(ctx, leaseID, profile, true)
 }
 
+// CleanupLeavesOnlyTabs reports an explicit offline probe for a known sent
+// session. The node must also prove its calls and cleanup workers have returned.
+func CleanupLeavesOnlyTabs(err error) bool { return err == errExtensionDisconnected }
+
+func (a *Adapter) cleanupError(session string, err error) error {
+	if err == errExtensionDisconnected {
+		a.mu.Lock()
+		sent := a.sent[session] == sentCommand
+		a.mu.Unlock()
+		if !sent {
+			return proto.NewError(proto.TOOL_UNAVAILABLE, errExtensionDisconnected.Message)
+		}
+	}
+	return err
+}
+
 func (a *Adapter) cleanupOwnedSession(ctx context.Context, leaseID, slotName string, allowUnsent bool) error {
 	session := leaseID + ":" + slotName
 	a.mu.Lock()
@@ -81,7 +97,7 @@ func (a *Adapter) cleanupOwnedSession(ctx context.Context, leaseID, slotName str
 	if checkWorkID {
 		result, err := a.invokeContext(ctx, "list_tabs", params)
 		if err != nil {
-			return err
+			return a.cleanupError(session, err)
 		}
 		var response struct {
 			Data struct {
@@ -99,7 +115,7 @@ func (a *Adapter) cleanupOwnedSession(ctx context.Context, leaseID, slotName str
 		delete(a.sent, session)
 		a.mu.Unlock()
 	}
-	return err
+	return a.cleanupError(session, err)
 }
 
 // trackSessionCall 在非 close_session 调用成功后记录 data.workId 连续性；
@@ -238,6 +254,9 @@ func (a *Adapter) clearOwnedSession(leaseID, slotName string) error {
 	ctx := context.Background()
 	tabLifecycle, err := a.probe(ctx, p, true)
 	if err != nil {
+		if err == errExtensionDisconnected {
+			return a.cleanupError(session, err)
+		}
 		return proto.NewError(proto.TOOL_UNAVAILABLE, err.Error())
 	}
 	args := map[string]json.RawMessage{}
