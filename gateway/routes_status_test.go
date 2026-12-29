@@ -491,7 +491,7 @@ func TestResourceStateReasonMigrationKeepsExistingRows(t *testing.T) {
 	for _, name := range files {
 		if strings.Contains(name, "0302_") {
 			neu = name
-			continue
+			break
 		}
 		applyMigrationFile(t, db, name)
 	}
