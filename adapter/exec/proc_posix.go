@@ -8,11 +8,11 @@ import (
 	"os"
 	"os/exec"
 	"runtime"
-	"strconv"
-	"strings"
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/zlxlabs/agent-remote-use/internal/proctree"
 )
 
 // Zombie members are ignored because they cannot execute and may be waiting for PID 1.
@@ -30,35 +30,6 @@ func waitProcessGroup(ctx context.Context, pgid int) error {
 		case <-ticker.C:
 		}
 	}
-}
-
-// ProcessGroupHasLiveMembers 不把僵尸算作仍可运行的成员。
-func ProcessGroupHasLiveMembers(pgid int) (bool, error) {
-	return processGroupHasLiveMembers(context.Background(), pgid)
-}
-
-func processGroupHasLiveMembers(ctx context.Context, pgid int) (bool, error) {
-	out, err := exec.CommandContext(ctx, "ps", "-axo", "pgid=,stat=").Output()
-	if ctx.Err() != nil {
-		return false, ctx.Err()
-	}
-	if err != nil {
-		return false, fmt.Errorf("inspect process group %d: %w", pgid, err)
-	}
-	for _, line := range strings.Split(string(out), "\n") {
-		fields := strings.Fields(line)
-		if len(fields) < 2 {
-			continue
-		}
-		group, err := strconv.Atoi(fields[0])
-		if err != nil {
-			return false, fmt.Errorf("inspect process group: invalid ps output")
-		}
-		if group == pgid && !strings.HasPrefix(fields[1], "Z") {
-			return true, nil
-		}
-	}
-	return false, nil
 }
 
 // 孤立的进程组以 leader 的 PID 命名；Linux 额外持有 leader 的 pidfd。
@@ -99,4 +70,12 @@ func (p *posixProcStarter) signalOf(ps *os.ProcessState) string {
 		return ws.Signal().String()
 	}
 	return ""
+}
+
+func ProcessGroupHasLiveMembers(pgid int) (bool, error) {
+	return proctree.ProcessGroupHasLiveMembers(pgid)
+}
+
+func processGroupHasLiveMembers(ctx context.Context, pgid int) (bool, error) {
+	return proctree.ProcessGroupHasLiveMembersContext(ctx, pgid)
 }
