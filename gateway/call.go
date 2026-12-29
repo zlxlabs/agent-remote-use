@@ -78,36 +78,47 @@ func pauseLeasePushForTest() {
 	}
 }
 
-func (g *Gateway) replayCall(existing *callRow, leaseID, resource, tool string, params json.RawMessage) (*callResponse, error) {
-	// 重放只对请求身份与已存身份（#50）：不再为去重调用 auditParams——
-	// 打码规则来自内存里的设备声明，重启后到节点 hello 前为空，用它算
-	// 身份会让同一请求在重启窗口误报 CALL_ID_CONFLICT。身份相同直接
-	// 返回已有状态，不查当前设备声明、不再下发（至多一次）。
+func (g *Gateway) replayAuthorizedCall(ctx context.Context, wait time.Duration, l *lease.Lease, id *identity, secret string, existing *callRow, leaseID, resource, tool string, params json.RawMessage) (*callResponse, error) {
+	if err := authorizeLeaseHandle(l, id, secret); err != nil {
+		return nil, err
+	}
+	// Replay compares the original request identity without redispatching or consulting
+	// the node's current declarations, which may be unavailable after restart.
 	if !strings.HasPrefix(existing.ParamsHash, fingerprintVersion) {
 		return nil, proto.NewError(proto.CALL_ID_CONFLICT, "legacy fingerprint, use call result")
 	}
 	if existing.ParamsHash != callFingerprint(g.auditSecretKey(), leaseID, resource, tool, params) {
 		return nil, proto.NewError(proto.CALL_ID_CONFLICT, "same call_id with different request")
 	}
-	return g.projectCallResponse(existing, nil)
-}
-
-// replayAuthorizedCall 是重放的唯一出口：先校验租约句柄，再按已存身份返回
-// 终态。锁外首次命中与持锁二次命中都走这里，避免只在一条路径上校验。
-func (g *Gateway) replayAuthorizedCall(l *lease.Lease, id *identity, secret string, existing *callRow, leaseID, resource, tool string, params json.RawMessage) (*callResponse, error) {
-	if err := authorizeLeaseHandle(l, id, secret); err != nil {
-		return nil, err
-	}
-	return g.replayCall(existing, leaseID, resource, tool, params)
+	return g.observeCall(ctx, existing, wait)
 }
 
 var addressableCallID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`)
 
-// dispatchCall 下发一次调用：先校验租约句柄与已存在的调用 ID，再校验设备声明、
-// 能力与文件字段，随后锁内复核租约、写去重行、推租约并下发节点。waitResult=false
-// 时下发后立即返回 RUNNING
-// （MCP device_exec 长调用：Agent 用 call result 轮询，MCP 进程内部续租）。
-func (g *Gateway) dispatchCall(ctx context.Context, id *identity, waitResult bool, callID, leaseHandle, resource, tool string, params json.RawMessage) (*callResponse, error) {
+// waitForExecution preserves the legacy synchronous POST when wait_ms is omitted.
+const waitForExecution time.Duration = -1
+
+func (g *Gateway) executionTimeout(device, resource, tool string, params json.RawMessage) (time.Duration, error) {
+	timeout, err := g.callTimeoutFor(device, resource, tool)
+	if err != nil || g.capabilityOf(device, resource, tool) != "exec" {
+		return timeout, err
+	}
+	var p struct {
+		TimeoutSeconds int64 `json:"timeout_seconds"`
+	}
+	if err := json.Unmarshal(params, &p); err != nil {
+		return 0, proto.NewError(proto.BAD_REQUEST, "exec timeout_seconds must be an integer")
+	}
+	if p.TimeoutSeconds > int64(proto.MaxCallTimeout/time.Second) {
+		return 0, proto.NewError(proto.BAD_REQUEST, "exec timeout exceeds the 30 minute limit")
+	}
+	if p.TimeoutSeconds > 0 {
+		timeout = time.Duration(p.TimeoutSeconds) * time.Second
+	}
+	return timeout + proto.FileFetchTimeout + proto.CallCompletionGrace, nil
+}
+
+func (g *Gateway) dispatchCall(ctx context.Context, id *identity, wait time.Duration, callID, leaseHandle, resource, tool string, params json.RawMessage) (*callResponse, error) {
 	if params == nil {
 		params = json.RawMessage("null")
 	}
@@ -127,8 +138,7 @@ func (g *Gateway) dispatchCall(ctx context.Context, id *identity, waitResult boo
 		return nil, err
 	}
 	if existing != nil {
-		// 重放返回已存终态，不下发：不重查声明与能力（主干语义）。
-		return g.replayAuthorizedCall(l, id, secret, existing, leaseID, resource, tool, params)
+		return g.replayAuthorizedCall(ctx, wait, l, id, secret, existing, leaseID, resource, tool, params)
 	}
 	device := l.Device
 	if !g.knownAction(device, resource, tool) {
@@ -148,6 +158,10 @@ func (g *Gateway) dispatchCall(ctx context.Context, id *identity, waitResult boo
 		return nil, err
 	}
 	fingerprint := callFingerprint(g.auditSecretKey(), leaseID, resource, tool, params)
+	timeout, err := g.executionTimeout(device, resource, tool, params)
+	if err != nil {
+		return nil, err
+	}
 
 	// 测试暂停点在加锁之前：另一个请求可以先插入，本请求再持锁二次命中。
 	// nil 时直接继续，生产路径不暂停。
@@ -166,7 +180,7 @@ func (g *Gateway) dispatchCall(ctx context.Context, id *identity, waitResult boo
 	}
 	if existing != nil {
 		g.mu.Unlock()
-		return g.replayAuthorizedCall(l, id, secret, existing, leaseID, resource, tool, params)
+		return g.replayAuthorizedCall(ctx, wait, l, id, secret, existing, leaseID, resource, tool, params)
 	}
 
 	// call-id-unaddressable: 旧编号先按原规则重放，新编号必须能作为 URL 单段寻址。
@@ -236,19 +250,32 @@ func (g *Gateway) dispatchCall(ctx context.Context, id *identity, waitResult boo
 		Params:     auditParams,
 		Status:     proto.CallRunning,
 	}
-	if err := g.insertCall(row); err != nil {
+	if expiry := now.Add(timeout); expiry.After(renewed.ExpiresAt) {
+		renewed.ExpiresAt = expiry
+		if cap := renewed.CreatedAt.Add(lease.HardCap); cap.Before(expiry) {
+			renewed.ExpiresAt = cap
+		}
+	}
+	if err := g.persistDispatch(row, renewed); err != nil {
 		g.mu.Unlock()
 		return nil, err
 	}
-	// 每次工具调用都算续期：更新到期时间并把新剩余秒数推给节点。
-	if err := g.updateLeaseTimes(renewed); err != nil {
-		g.mu.Unlock()
-		return nil, err
-	}
-	var ch chan proto.WSMessage
-	if waitResult {
-		ch = g.watchCallLocked(dispatchID)
-		defer g.unwatchCall(dispatchID)
+	tracking := g.callWatchLocked(dispatchID)
+	tracking.timer = time.AfterFunc(timeout, func() {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		if g.callWaiters[dispatchID] != tracking {
+			return
+		}
+		err := g.markCallUnknownLocked(row.TokenID, callID)
+		g.completeCallWatchLocked(dispatchID, proto.WSMessage{}, err)
+		if err != nil {
+			proto.Log(callID, leaseID, device, "call hard timeout: "+err.Error())
+		}
+	})
+	var watch *callWatch
+	if wait != 0 {
+		watch = g.watchCallLocked(dispatchID, true)
 	}
 	g.mu.Unlock()
 
@@ -266,80 +293,157 @@ func (g *Gateway) dispatchCall(ctx context.Context, id *identity, waitResult boo
 		Tool:       tool,
 		Params:     params,
 	}
-	if !waitResult {
-		if err := sess.write(msg); err != nil {
-			return g.markCallUnknown(id.tokenID, callID)
+	if err := sess.write(msg); err != nil {
+		if watch == nil {
+			return g.markCallUnknown(row.TokenID, callID)
 		}
+		g.mu.Lock()
+		err = g.markCallUnknownLocked(row.TokenID, callID)
+		g.completeCallWatchLocked(dispatchID, proto.WSMessage{}, err)
+		g.mu.Unlock()
+		return g.abandonCall(dispatchID, row.TokenID, callID, watch, true)
+	}
+	if watch == nil {
 		return &callResponse{CallID: callID, Status: proto.CallRunning}, nil
 	}
-	if err := sess.write(msg); err != nil {
-		return g.abandonCall(dispatchID, id.tokenID, callID, ch)
-	}
-	timeout, err := g.callTimeoutFor(renewed.Device, resource, tool)
-	if err != nil {
-		return nil, err
-	}
-	timer := time.NewTimer(timeout)
-	defer timer.Stop()
-	select {
-	case result := <-ch:
-		return g.finishCall(id.tokenID, callID, result)
-	case <-timer.C:
-		return g.abandonCall(dispatchID, id.tokenID, callID, ch)
-	case <-ctx.Done():
-		return g.abandonCall(dispatchID, id.tokenID, callID, ch)
-	}
+	return g.waitCall(ctx, &row, watch, wait, true)
 }
 
-func (g *Gateway) watchCallLocked(dispatchID string) chan proto.WSMessage {
+// callWatch broadcasts completion while reserving an unpersisted PARTIAL for
+// the original POST only. The execution timer outlives any HTTP waiter.
+type callWatch struct {
+	done     chan struct{}
+	waiters  int
+	original bool
+	result   proto.WSMessage
+	err      error
+	timer    *time.Timer
+}
+
+func (g *Gateway) callWatchLocked(dispatchID string) *callWatch {
 	if g.callWaiters == nil {
-		g.callWaiters = make(map[string]chan proto.WSMessage)
+		g.callWaiters = make(map[string]*callWatch)
 	}
-	ch := make(chan proto.WSMessage, 1)
-	g.callWaiters[dispatchID] = ch
+	watch := g.callWaiters[dispatchID]
+	if watch == nil {
+		watch = &callWatch{done: make(chan struct{})}
+		g.callWaiters[dispatchID] = watch
+	}
+	return watch
+}
+
+func (g *Gateway) watchCallLocked(dispatchID string, original bool) *callWatch {
+	watch := g.callWatchLocked(dispatchID)
+	watch.waiters++
+	if original {
+		watch.original = true
+	}
 	if g.callWatched != nil {
 		g.callWatched <- dispatchID
 	}
-	return ch
+	return watch
 }
 
-func (g *Gateway) unwatchCall(dispatchID string) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	delete(g.callWaiters, dispatchID)
-}
-
-// deliverCallLocked 与 unwatchCall 共用 g.mu。找到等待者之后，原始帧入
-// 缓冲通道前不能让等待者离开；大 PARTIAL 无法从库恢复正文。
 func (g *Gateway) deliverCallLocked(msg proto.WSMessage) {
-	ch := g.callWaiters[msg.DispatchID]
-	if ch == nil {
-		return
-	}
-	if g.beforeResultSend != nil {
+	if watch := g.callWaiters[msg.DispatchID]; watch != nil && watch.waiters > 0 && g.beforeResultSend != nil {
 		g.beforeResultSend()
 	}
-	ch <- msg // 条件迁移保证每个 dispatch 最多交付一次终态。
+	g.completeCallWatchLocked(msg.DispatchID, msg, nil)
 }
 
-// abandonCall 先摘除等待者，再读缓冲通道。若结果已先取得同一把锁，
-// 原始帧已在通道内；若摘除先完成，后续查询仍可读到落库的终态和原因。
-func (g *Gateway) abandonCall(dispatchID, tokenID, callID string, ch chan proto.WSMessage) (*callResponse, error) {
-	g.unwatchCall(dispatchID)
-	select {
-	case result := <-ch:
-		return g.finishCall(tokenID, callID, result)
-	default:
-		return g.markCallUnknown(tokenID, callID)
+func (g *Gateway) completeCallWatchLocked(dispatchID string, msg proto.WSMessage, err error) {
+	watch := g.callWaiters[dispatchID]
+	if watch == nil {
+		return
 	}
+	if watch.original && msg.Status == proto.PARTIAL {
+		watch.result = msg
+	}
+	watch.err = err
+	if watch.timer != nil {
+		watch.timer.Stop()
+	}
+	delete(g.callWaiters, dispatchID)
+	close(watch.done)
+}
+
+func (g *Gateway) observeCall(ctx context.Context, row *callRow, wait time.Duration) (*callResponse, error) {
+	if wait <= 0 || row.Status != proto.CallRunning {
+		return g.projectCallResponse(row, nil)
+	}
+	// The second read and registration share the result writer's lock.
+	g.mu.Lock()
+	current, err := g.getCall(row.TokenID, row.CallID)
+	if err != nil || current == nil || current.Status != proto.CallRunning {
+		g.mu.Unlock()
+		return g.projectCallResponse(current, err)
+	}
+	watch := g.watchCallLocked(current.DispatchID, false)
+	g.mu.Unlock()
+	return g.waitCall(ctx, current, watch, wait, false)
+}
+
+func (g *Gateway) waitCall(ctx context.Context, row *callRow, watch *callWatch, wait time.Duration, original bool) (*callResponse, error) {
+	if wait > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, wait)
+		defer cancel()
+	}
+	select {
+	case <-watch.done:
+	case <-ctx.Done():
+	}
+	return g.abandonCall(row.DispatchID, row.TokenID, row.CallID, watch, original)
+}
+
+// Departure does not change the row. If delivery won the lock, preserve its
+// original frame even when the HTTP context became done at the same time.
+func (g *Gateway) abandonCall(dispatchID, tokenID, callID string, watch *callWatch, original bool) (*callResponse, error) {
+	var result proto.WSMessage
+	var err error
+	g.mu.Lock()
+	select {
+	case <-watch.done:
+		err = watch.err
+		if original {
+			result = watch.result
+		}
+	default:
+		watch.waiters--
+		if original {
+			watch.original = false
+		}
+		if watch.waiters == 0 && watch.timer == nil {
+			delete(g.callWaiters, dispatchID)
+		}
+	}
+	g.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	return g.finishCall(tokenID, callID, result)
 }
 
 func (g *Gateway) markCallUnknown(tokenID, callID string) (*callResponse, error) {
-	if _, err := transitionCalls(g.db, proto.CallUnknown, "", proto.CallUnknown, []string{proto.CallRunning},
-		`token_id = ? AND call_id = ?`, tokenID, callID); err != nil {
+	g.mu.Lock()
+	err := g.markCallUnknownLocked(tokenID, callID)
+	g.mu.Unlock()
+	if err != nil {
 		return nil, err
 	}
-	return g.finishCall(tokenID, callID, proto.WSMessage{})
+	return g.projectCallResponse(g.getCall(tokenID, callID))
+}
+
+func (g *Gateway) markCallUnknownLocked(tokenID, callID string) error {
+	ids, err := transitionCalls(g.db, proto.CallUnknown, "", proto.CallUnknown, []string{proto.CallRunning},
+		`token_id = ? AND call_id = ?`, tokenID, callID)
+	if err != nil {
+		return err
+	}
+	for _, dispatchID := range ids {
+		g.deliverCallLocked(proto.WSMessage{DispatchID: dispatchID, Status: proto.CallUnknown})
+	}
+	return nil
 }
 
 // finishCall 从已提交的行读取终态。唯一不从库读取的正文是交付给

@@ -492,7 +492,8 @@ func TestCallIDUnaddressableRejected(t *testing.T) {
 	peer.expectSilence(t, "legacy replay and invalid IDs must not dispatch")
 }
 
-func TestCancelUnknownAfterClientDisconnect(t *testing.T) {
+func TestCancelUnknownAfterExecutionTimeout(t *testing.T) {
+	t.Setenv("ARU_CALL_TIMEOUT", "2")
 	h := startGateway(t)
 	token := h.addDevice(t, "mac1")
 	agent := h.createAgent(t, "mac1:echo", "mac2:echo")
@@ -525,26 +526,37 @@ func TestCancelUnknownAfterClientDisconnect(t *testing.T) {
 	if err := <-done; err == nil {
 		t.Fatal("client request did not disconnect")
 	}
-	identity, err := h.g.lookupToken(agent)
+	owner, err := h.g.lookupToken(agent)
 	if err != nil {
 		t.Fatal(err)
 	}
-	deadline := time.After(5 * time.Second)
+	deadline := time.After(2 * time.Second)
+	tick := time.NewTicker(time.Millisecond)
+	defer tick.Stop()
 	for {
-		row, err := h.g.getCall(identity.tokenID, dispatched.CallID)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if row != nil && row.Status == proto.CallUnknown {
+		h.g.mu.Lock()
+		watch := h.g.callWaiters[dispatched.DispatchID]
+		detached := watch == nil || watch.waiters == 0
+		h.g.mu.Unlock()
+		if detached {
 			break
 		}
 		select {
 		case <-deadline:
-			t.Fatalf("call did not become unknown: %+v", row)
-		default:
+			t.Fatal("HTTP waiter did not detach")
+		case <-tick.C:
 		}
 	}
-	callStatusIs(t, h, agent, dispatched.CallID, proto.CallUnknown)
+	row, err := h.g.getCall(owner.tokenID, dispatched.CallID)
+	if err != nil || row == nil || row.Status != proto.CallRunning {
+		t.Fatalf("HTTP waiter changed persisted status: row=%+v err=%v", row, err)
+	}
+	callStatusIs(t, h, agent, dispatched.CallID, proto.CallRunning)
+	status := h.do(t, agent, http.MethodGet, "/v1/calls/"+dispatched.CallID+"?wait_ms=5000", nil, http.StatusOK)
+	var unknown callResponse
+	if err := json.Unmarshal(status, &unknown); err != nil || unknown.CallID != dispatched.CallID || unknown.Status != proto.CallUnknown {
+		t.Fatalf("server execution timeout did not wake the observer: %s, err=%v", status, err)
+	}
 	h.do(t, agent, http.MethodPost, "/v1/calls/"+dispatched.CallID+"/cancel", map[string]any{"lease": leaseRawID(lease) + ".wrong"}, http.StatusUnauthorized)
 	h.addDevice(t, "mac2")
 	h.declareResources(t, "mac2", "echo")

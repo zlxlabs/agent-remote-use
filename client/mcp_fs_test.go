@@ -239,3 +239,65 @@ func TestMCPFsPushUploadTimeoutReportsTimeout(t *testing.T) {
 		t.Fatalf("push call must not be issued after upload timeout: %d", len(g.calls()))
 	}
 }
+
+func TestMCPFSWaitFailuresKeepSubmittedCallID(t *testing.T) {
+	for _, tool := range []string{"fs_pull", "fs_push"} {
+		t.Run(tool, func(t *testing.T) {
+			var call struct {
+				CallID string         `json:"call_id"`
+				Tool   string         `json:"tool"`
+				Wait   *bool          `json:"wait"`
+				Params map[string]any `json:"params"`
+			}
+			var wait string
+			var posts, gets, uploads int
+			mux := http.NewServeMux()
+			mux.HandleFunc("POST /v1/files", func(w http.ResponseWriter, r *http.Request) {
+				uploads++
+				payload, _ := io.ReadAll(r.Body)
+				if string(payload) != "file bytes" {
+					t.Errorf("upload bytes = %q", payload)
+				}
+				_, _ = w.Write([]byte(`{"file_id":"f_up1"}`))
+			})
+			mux.HandleFunc("POST /v1/calls", func(w http.ResponseWriter, r *http.Request) {
+				posts++
+				wait = r.URL.Query().Get("wait_ms")
+				if err := json.NewDecoder(r.Body).Decode(&call); err != nil {
+					t.Error(err)
+				}
+				w.WriteHeader(http.StatusInternalServerError)
+				_, _ = w.Write([]byte(`{"error":"INTERNAL","message":"wait failed"}`))
+			})
+			mux.HandleFunc("GET /v1/calls/{id}", func(w http.ResponseWriter, r *http.Request) {
+				gets++
+				w.WriteHeader(http.StatusInternalServerError)
+			})
+			srv := httptest.NewServer(mux)
+			defer srv.Close()
+			args := map[string]any{"lease": "L.1", "path": "/srv/data.bin"}
+			wantedUploads := 0
+			if tool == "fs_push" {
+				wantedUploads = 1
+				src := filepath.Join(t.TempDir(), "body.bin")
+				if err := os.WriteFile(src, []byte("file bytes"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				args["path"], args["dest"] = src, "/srv/data.bin"
+			}
+			out, re := callTool(fsMCPEnv(srv.URL), mustJSON(t, map[string]any{"name": tool, "arguments": args}), nil)
+			srv.Close()
+			if re != nil || !out.IsError || len(out.Content) != 1 || call.CallID == "" ||
+				!strings.Contains(out.Content[0].Text, call.CallID) || !strings.Contains(out.Content[0].Text, "INTERNAL") {
+				t.Fatalf("gateway call ID %q or error lost: %+v rpc=%+v", call.CallID, out, re)
+			}
+			if posts != 1 || gets != 0 || uploads != wantedUploads || (call.Wait != nil && !*call.Wait) ||
+				wait == "" || wait == "0" || "fs_"+call.Tool != tool || call.Params["path"] != "/srv/data.bin" {
+				t.Fatalf("POSTs=%d GETs=%d uploads=%d wait_ms=%q body=%+v", posts, gets, uploads, wait, call)
+			}
+			if tool == "fs_push" && call.Params["source"] != proto.FileRefPrefix+"f_up1" {
+				t.Fatalf("push did not reference the uploaded file: %+v", call.Params)
+			}
+		})
+	}
+}

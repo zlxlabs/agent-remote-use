@@ -40,7 +40,7 @@ func TestLargePartialHandoffAndAcknowledgment(t *testing.T) {
 			const device, callID, dispatchID = "mac1", "c_partial_race", "d_partial_race"
 			sess := &wsSession{device: device}
 			g.mu.Lock()
-			waiter := g.watchCallLocked(dispatchID)
+			waiter := g.watchCallLocked(dispatchID, true)
 			found, resume := make(chan struct{}), make(chan struct{})
 			release := sync.OnceFunc(func() { close(resume) })
 			if !tc.leavesFirst {
@@ -78,8 +78,8 @@ func TestLargePartialHandoffAndAcknowledgment(t *testing.T) {
 				t.Fatal(err)
 			}
 			if tc.leavesFirst {
-				resp, err := g.abandonCall(dispatchID, tok.tokenID, callID, waiter)
-				if err != nil || resp.Status != proto.CallUnknown {
+				resp, err := g.abandonCall(dispatchID, tok.tokenID, callID, waiter, true)
+				if err != nil || resp.Status != proto.CallRunning {
 					t.Fatalf("waiter did not leave before delivery: response=%+v error=%v", resp, err)
 				}
 			}
@@ -118,7 +118,7 @@ func TestLargePartialHandoffAndAcknowledgment(t *testing.T) {
 				finished := make(chan error, 1)
 				go func() {
 					close(leaving)
-					resp, err := g.abandonCall(dispatchID, tok.tokenID, callID, waiter)
+					resp, err := g.abandonCall(dispatchID, tok.tokenID, callID, waiter, true)
 					if err != nil {
 						finished <- err
 						return
