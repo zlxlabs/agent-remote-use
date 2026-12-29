@@ -64,7 +64,7 @@ func TestClearDispatchGroupsTargetsByLease(t *testing.T) {
 	waitFor(t, "lease A reclaim registration released", func() bool {
 		h.g.mu.Lock()
 		defer h.g.mu.Unlock()
-		_, busy := h.g.reclaimInFlight["mac1"]["browser:webbridge:work"]
+		_, busy := h.g.reclaimInFlight["mac1"].resources["browser:webbridge:work"]
 		return !busy
 	})
 

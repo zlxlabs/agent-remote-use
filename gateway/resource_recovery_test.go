@@ -323,7 +323,8 @@ func TestTerminalReclaimReevaluatesBrowserWaiter(t *testing.T) {
 				}
 			}
 			if terminal == "already unavailable" {
-				if err := h.g.persistToolUnavailable(h.g.db, "mac1", desktop, "unready", true); err != nil {
+				if _, err := h.g.db.Exec(`UPDATE resource_states SET state = ?, reason = ? WHERE device = ? AND resource = ?`,
+					lease.StateToolUnavail, "unready", "mac1", desktop); err != nil {
 					t.Fatal(err)
 				}
 			}

@@ -144,9 +144,7 @@ func TestReplacementHelloErrorLeavesOldSessionAndStateIntact(t *testing.T) {
 			if stage == "pending readiness query" {
 				execSQL(`ALTER TABLE resource_states RENAME COLUMN resource_hidden TO resource`)
 			}
-			if state, reason, detail := readResourceRow(t, h, "mac1", "echo"); state != lease.StateToolUnavail || reason != "old boot failure" || detail != bootReadinessDetail {
-				t.Fatalf("old boot row changed on failed hello: %s / %s / %s", state, reason, detail)
-			}
+			assertBootFault(t, h, "mac1", "echo", "old-boot", "old boot failure")
 			if state, _, _ := readResourceRow(t, h, "mac1", "exec"); state != lease.StateAvailable {
 				t.Fatalf("new hello left exec in state %s", state)
 			}
@@ -574,11 +572,13 @@ func TestGatewayRestartSameBootHelloKeepsBootReadiness(t *testing.T) {
 	const boot = "boot_same_gen"
 	dialReadinessBoot(t, h, token, proto.WSMessage{
 		Type: "hello", ProtocolVersion: proto.ProtocolVersion, Device: "mac1", BootID: boot,
-		InflightDispatchIDs: []string{}, ResourceAdapters: map[string]string{"echo": "echo"},
+		InflightDispatchIDs: []string{}, ResourceAdapters: map[string]string{"echo": "echo", "exec": "exec"},
 		ResourceReadiness: []proto.ResourceReadiness{{Resource: "echo", Ready: false, Reason: "probe failed", Seq: 1}},
 	})
-	if _, reason, detail := readResourceRow(t, h, "mac1", "echo"); reason != "probe failed" || detail != bootReadinessDetail {
-		t.Fatalf("before restart reason=%q detail=%q; want boot_readiness fault row", reason, detail)
+	assertBootFault(t, h, "mac1", "echo", boot, "probe failed")
+	if _, err := h.g.db.Exec(`INSERT INTO resource_states(device, resource, state, reason, updated_at)
+		VALUES ('mac1', 'exec', 'tool_unavailable', 'reclaim health failed', 1)`); err != nil {
+		t.Fatal(err)
 	}
 	closeGateway(t, h)
 
@@ -587,14 +587,18 @@ func TestGatewayRestartSameBootHelloKeepsBootReadiness(t *testing.T) {
 	h.admin = admin
 	_, reply := dialReadinessBoot(t, h, token, proto.WSMessage{
 		Type: "hello", ProtocolVersion: proto.ProtocolVersion, Device: "mac1", BootID: boot,
-		InflightDispatchIDs: []string{}, ResourceAdapters: map[string]string{"echo": "echo"},
+		InflightDispatchIDs: []string{}, ResourceAdapters: map[string]string{"echo": "echo", "exec": "exec"},
 	})
+	assertBootFault(t, h, "mac1", "echo", boot, "probe failed")
 	state, reason, _ := readResourceRow(t, h, "mac1", "echo")
 	if state != lease.StateToolUnavail || reason != "probe failed" {
 		t.Fatalf("after restart same-boot hello state=%q reason=%q; want fault row preserved", state, reason)
 	}
-	if !slices.ContainsFunc(reply.ResourceReadiness, func(it proto.ResourceReadiness) bool { return it.Resource == "echo" }) {
-		t.Fatalf("hello_ok readiness=%+v; want echo re-hinted after restart", reply.ResourceReadiness)
+	if !slices.Equal(reply.ResourceReadiness, []proto.ResourceReadiness{{Resource: "echo"}, {Resource: "exec"}}) {
+		t.Fatalf("hello_ok readiness=%+v; want both boot and reclaim faults re-hinted after restart", reply.ResourceReadiness)
+	}
+	if state, reason, _ := readResourceRow(t, h, "mac1", "exec"); state != lease.StateToolUnavail || reason != "reclaim health failed" {
+		t.Fatalf("same-boot hello did not preserve persistent fault: %s / %s", state, reason)
 	}
 	var pending sql.NullInt64
 	if err := h.g.db.QueryRow(`SELECT reclaim_pending_at FROM leases WHERE id = 'lse_same_boot'`).Scan(&pending); err != nil {

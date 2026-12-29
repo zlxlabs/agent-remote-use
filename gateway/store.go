@@ -325,8 +325,24 @@ type resourceStateRow struct {
 	ActorPossible bool
 }
 
+const persistentResourceStates = `SELECT device, resource, state, reason, since, lease_id, detail, actor_possible FROM resource_states`
+
+// Project boot failures only where there is no persistent non-available state.
+// Keep an explicit available row unless it is shadowed by a current boot failure.
+const projectedResourceStates = persistentResourceStates + ` AS s
+	WHERE s.state <> 'available' OR NOT EXISTS (
+		SELECT 1 FROM resource_readiness r WHERE r.device = s.device AND r.resource = s.resource AND r.ready = 0)
+	UNION ALL
+	SELECT r.device, r.resource, 'tool_unavailable' AS state, r.reason, r.since, '', '', 1
+	FROM resource_readiness r WHERE r.ready = 0 AND NOT EXISTS (
+		SELECT 1 FROM resource_states s WHERE s.device = r.device AND s.resource = r.resource AND s.state <> 'available')`
+
 func (g *Gateway) loadResourceStateRows() ([]resourceStateRow, error) {
-	rows, err := g.db.Query(`SELECT device, resource, state, reason, since, lease_id, detail, actor_possible FROM resource_states ORDER BY device, resource`)
+	return g.queryResourceStateRows(projectedResourceStates)
+}
+
+func (g *Gateway) queryResourceStateRows(query string) ([]resourceStateRow, error) {
+	rows, err := g.db.Query(query + ` ORDER BY device, resource`)
 	if err != nil {
 		return nil, err
 	}

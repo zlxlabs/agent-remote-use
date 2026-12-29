@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"net/http"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -40,6 +41,84 @@ func statusResourceJSON(t *testing.T, raw []byte, device, resource string) map[s
 	}
 	t.Fatalf("device %s missing in %s", device, raw)
 	return nil
+}
+
+func TestStatusProjectsFiveResourceStatesWithBootReadiness(t *testing.T) {
+	t.Parallel()
+	h := startGateway(t)
+	const device, boot = "mac1", "projection-boot"
+	const draining, quarantined = "browser:webbridge:work", "desktop:cua"
+	_, reply := dialReadinessBoot(t, h, h.addDevice(t, device), proto.WSMessage{
+		Type: "hello", ProtocolVersion: proto.ProtocolVersion, Device: device, BootID: boot, InflightDispatchIDs: []string{},
+		ResourceAdapters: map[string]string{"echo": "echo", "exec": "exec", "fs": "fs", draining: "webbridge", quarantined: "cua"},
+		ResourceReadiness: []proto.ResourceReadiness{
+			{Resource: "echo", Reason: "echo probe failed", Seq: 1},
+			{Resource: draining, Reason: "browser probe failed", Seq: 1},
+			{Resource: quarantined, Reason: "desktop probe failed", Seq: 1},
+		},
+	})
+	if !slices.Equal(reply.ResourceReadiness, []proto.ResourceReadiness{{Resource: draining}, {Resource: quarantined}, {Resource: "echo"}}) {
+		t.Fatalf("hello_ok readiness=%+v, want all three accepted boot faults", reply.ResourceReadiness)
+	}
+	agent := h.createAgent(t, "mac1:echo", "mac1:exec")
+	id := leaseRawID(leaseIDFrom(t, acquireBody(t, h, agent, map[string]any{"device": device, "resource": "exec"}, http.StatusOK)))
+	if err := h.g.setResourceState(device, draining, lease.StateDraining); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.g.writeQuarantined(device, quarantined, quarantineReclaimFailed, "", "cleanup failed", false); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.g.setResourceState(device, "echo", lease.StateAvailable); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.g.applyResourceReadiness(device, boot, []proto.ResourceReadiness{
+		{Resource: draining, Ready: true, Seq: 2}, {Resource: quarantined, Reason: "late telemetry", Seq: 2},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	assertBootFault(t, h, device, quarantined, boot, "desktop probe failed")
+	raw := h.do(t, h.admin, "GET", "/v1/status", nil, http.StatusOK)
+	for resource, state := range map[string]string{
+		"echo": lease.StateToolUnavail, "exec": statusStateHeld, "fs": lease.StateAvailable,
+		draining: lease.StateDraining, quarantined: lease.StateQuarantined,
+	} {
+		if row := statusResourceJSON(t, raw, device, resource); row["state"] != state {
+			t.Errorf("status %s=%v; want %s", resource, row, state)
+		}
+	}
+	if row := statusResourceJSON(t, raw, device, "exec"); row["lease_id"] != id {
+		t.Errorf("held exec=%v; want lease %s", row, id)
+	}
+	if row := statusResourceJSON(t, raw, device, "echo"); row["reason"] != "echo probe failed" {
+		t.Errorf("boot fault reason=%v", row)
+	}
+	if row := statusResourceJSON(t, raw, device, quarantined); row["reason"] != quarantineReclaimFailed || row["detail"] != "cleanup failed" {
+		t.Errorf("persistent quarantine was masked: %v", row)
+	}
+	var since int64
+	if err := h.g.db.QueryRow(`SELECT since FROM resource_readiness WHERE device = ? AND resource = 'echo'`, device).Scan(&since); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := h.g.loadResourceStateRows()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 3 || rows[2].Resource != "echo" || since == 0 || rows[2].Since != since {
+		t.Fatalf("projection lost or duplicated state rows: %+v, echo since=%d", rows, since)
+	}
+	if raw := acquireBody(t, h, agent, map[string]any{"device": device, "resource": "echo"}, http.StatusServiceUnavailable); errCode(t, raw) != proto.DEVICE_UNAVAILABLE {
+		t.Fatalf("boot fault did not block acquire: %s", raw)
+	}
+	seedReclaimID(t, h, device, "rcl_clear", quarantined)
+	h.g.applyReclaimResult(proto.WSMessage{
+		Type: proto.WSReclaimResult, Device: device, BootID: boot, Op: "clear", Status: proto.ReclaimOK,
+		ReclaimID: "rcl_clear", Resources: []string{quarantined},
+		ResourceVerdicts: []proto.ResourceVerdict{{Resource: quarantined, Clean: proto.CleanProven, Ready: true, Seq: 2}},
+	})
+	raw = h.do(t, h.admin, "GET", "/v1/status", nil, http.StatusOK)
+	if row := statusResourceJSON(t, raw, device, quarantined); row["state"] != lease.StateAvailable {
+		t.Fatalf("verified clear exposed a superseded boot fault: %v", row)
+	}
 }
 
 func TestStatusHeldFieldsAdminVsAgent(t *testing.T) {

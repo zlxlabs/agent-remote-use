@@ -98,7 +98,8 @@ func occupancyGatewayChild(t *testing.T, dir string) {
 			waitFor(t, "reclaim registration released", func() bool {
 				h.g.mu.Lock()
 				defer h.g.mu.Unlock()
-				return len(h.g.reclaimInFlight["mac1"]) == 0
+				_, busy := h.g.reclaimInFlight["mac1"]
+				return !busy
 			})
 			fmt.Println("quiesced")
 			continue

@@ -241,11 +241,7 @@ func (g *Gateway) commitReclaimResultLocked(msg proto.WSMessage, failed map[stri
 		if !reclaimPendingResource(r) {
 			continue
 		}
-		key := r.Name
-		if lease.IsCompanion(key) {
-			key = companionReclaimKey(key, msg.ReclaimID)
-		}
-		if g.reclaimInFlight[msg.Device][key] != msg.ReclaimID || (!full && !slices.Contains(msg.Resources, r.Name)) {
+		if !g.reclaimInFlight[msg.Device].matchesResource(r.Name, msg.ReclaimID) || (!full && !slices.Contains(msg.Resources, r.Name)) {
 			continue
 		}
 		targets = append(targets, r.Name)

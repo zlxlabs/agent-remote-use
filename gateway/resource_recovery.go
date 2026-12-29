@@ -26,6 +26,9 @@ func (g *Gateway) restoreResourcesLocked(tx *sql.Tx, device, leaseID, requiredSt
 				continue
 			}
 		}
+		if _, err := clearResourceReadiness(tx, device, resource); err != nil {
+			return nil, err
+		}
 		if leaseID != "" {
 			if err := finishResourceOccupancy(tx, leaseID, device, resource, now.Unix()); err != nil {
 				return nil, err

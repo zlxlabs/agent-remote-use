@@ -117,27 +117,12 @@ func handleDeviceClear(g *Gateway, _ *identity, w http.ResponseWriter, r *http.R
 			writeErr(w, err)
 			return
 		}
-		rows, err := g.db.Query(`DELETE FROM resource_states WHERE device = ? AND state = ? RETURNING resource`, name, lease.StateToolUnavail)
+		removed, err := g.clearDeviceUnavailable(name)
 		if err != nil {
 			writeErr(w, err)
 			return
 		}
-		var removed []string
-		for rows.Next() {
-			var resource string
-			if err := rows.Scan(&resource); err != nil {
-				rows.Close()
-				writeErr(w, err)
-				return
-			}
-			removed = append(removed, resource)
-		}
-		if err := rows.Err(); err != nil {
-			writeErr(w, err)
-			return
-		}
 		if len(removed) > 0 {
-			slices.Sort(removed)
 			cleared = append(cleared, map[string]any{"device": name, "resources": removed})
 		}
 		_, p, s, err := g.clearDeviceResult(name, targets, deferred, inflight, available)
@@ -149,6 +134,45 @@ func handleDeviceClear(g *Gateway, _ *identity, w http.ResponseWriter, r *http.R
 		skipped = append(skipped, s...)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"cleared": cleared, "pending": pending, "skipped": skipped})
+}
+
+// Clear both sources atomically so a boot fault cannot resurface when a reclaim
+// fault is removed. Leave boot faults masked by draining/quarantine to reclaim.
+func (g *Gateway) clearDeviceUnavailable(device string) ([]string, error) {
+	tx, err := g.db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	var removed []string
+	collect := func(query string, args ...any) error {
+		rows, err := tx.Query(query, args...)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var resource string
+			if err := rows.Scan(&resource); err != nil {
+				return err
+			}
+			removed = append(removed, resource)
+		}
+		return rows.Err()
+	}
+	if err := collect(`DELETE FROM resource_states WHERE device = ? AND state = ? RETURNING resource`, device, lease.StateToolUnavail); err != nil {
+		return nil, err
+	}
+	if err := collect(`DELETE FROM resource_readiness AS r WHERE device = ? AND ready = 0 AND NOT EXISTS (
+		SELECT 1 FROM resource_states s WHERE s.device = r.device AND s.resource = r.resource AND s.state <> ?)
+		RETURNING resource`, device, lease.StateAvailable); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	slices.Sort(removed)
+	return slices.Compact(removed), nil
 }
 
 // clearDeviceResult 对一台设备执行 clear 下发，返回 cleared/pending/skipped

@@ -52,7 +52,11 @@ func (g *Gateway) storageUsed() (int64, error) {
 }
 
 func (g *Gateway) writeToolUnavailable(device, resource, reason string) error {
-	return g.persistToolUnavailable(g.db, device, resource, reason, false)
+	var bootID string
+	if err := g.db.QueryRow(`SELECT boot_id FROM devices WHERE name = ?`, device).Scan(&bootID); err != nil {
+		return err
+	}
+	return g.persistBootUnavailable(g.db, device, resource, bootID, reason)
 }
 
 // registerReclaimInFlight 在下发前登记在飞回收/重验资源；值是 ReclaimID。
@@ -62,7 +66,7 @@ func (g *Gateway) registerReclaimInFlight(device, reclaimID string, resources []
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	g.registerReclaimInFlightLocked(device, reclaimID, resources)
+	g.registerReclaimInFlightLocked(device, "", reclaimID, resources)
 }
 
 func (g *Gateway) validateResourceAdapters(resourceAdapters map[string]string) error {
