@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -286,8 +287,17 @@ func TestJoinRejectsArgvAndVersionMismatch(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var stderr, stdout bytes.Buffer
-			if code := runJoinWithIO(tc.args, strings.NewReader(tc.stdin), &stdout, &stderr, func() bool { return false }); code != tc.code {
-				t.Fatalf("exit = %d, want %d; stderr: %s", code, tc.code, &stderr)
+			cmd := exec.Command(aruBin, append([]string{"join"}, tc.args...)...)
+			cmd.Stdin = strings.NewReader(tc.stdin)
+			cmd.Stdout = &stdout
+			cmd.Stderr = &stderr
+			err := cmd.Run()
+			var exitErr *exec.ExitError
+			if !errors.As(err, &exitErr) {
+				t.Fatalf("expected non-zero exit error, got err=%v; stdout=%s stderr=%s", err, stdout.String(), stderr.String())
+			}
+			if exitErr.ExitCode() != tc.code {
+				t.Fatalf("exit = %d, want %d; stdout: %s stderr: %s", exitErr.ExitCode(), tc.code, stdout.String(), stderr.String())
 			}
 			for _, text := range tc.want {
 				mustContain(t, stderr.Bytes(), text)
