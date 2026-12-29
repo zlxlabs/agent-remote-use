@@ -24,10 +24,10 @@ import (
 
 // tapNodeWS forwards both directions unchanged and retains the actual matching
 // producer payload so the tests exercise both JSON codec and receiving side.
-func tapNodeWS(t *testing.T, h *harness, messageType string, fromNode bool, samples int) (string, <-chan []byte) {
+func tapNodeWS(t *testing.T, h *harness, downType, upType string, samples int) (string, <-chan []byte, <-chan []byte) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
-	frames := make(chan []byte, samples)
+	down, reports := make(chan []byte, samples), make(chan []byte, samples)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		peer, err := websocket.Accept(w, r, nil)
 		if err != nil {
@@ -43,7 +43,7 @@ func tapNodeWS(t *testing.T, h *harness, messageType string, fromNode bool, samp
 			return
 		}
 		defer up.CloseNow()
-		pump := func(src, dest *websocket.Conn, capture bool) {
+		pump := func(src, dest *websocket.Conn, messageType string, frames chan<- []byte) {
 			remaining := samples
 			defer src.CloseNow()
 			defer dest.CloseNow()
@@ -52,7 +52,7 @@ func tapNodeWS(t *testing.T, h *harness, messageType string, fromNode bool, samp
 				if err != nil {
 					return
 				}
-				if capture && remaining > 0 {
+				if messageType != "" && remaining > 0 {
 					var envelope struct{ Type string }
 					if err := json.Unmarshal(data, &envelope); err != nil {
 						t.Error(err)
@@ -69,12 +69,12 @@ func tapNodeWS(t *testing.T, h *harness, messageType string, fromNode bool, samp
 			}
 		}
 		var wg sync.WaitGroup
-		wg.Go(func() { pump(up, peer, !fromNode) })
-		pump(peer, up, fromNode)
+		wg.Go(func() { pump(up, peer, downType, down) })
+		pump(peer, up, upType, reports)
 		wg.Wait()
 	}))
 	t.Cleanup(func() { cancel(); server.Close() })
-	return server.URL, frames
+	return server.URL, down, reports
 }
 
 func runContractNode(t *testing.T, cfg node.Config) func() {
@@ -128,7 +128,7 @@ func TestSubsecondLeasePushRoundsUpOnWire(t *testing.T) {
 	h := startGatewayClock(t, clock)
 	localClock := newStepClock()
 	localClock.Add(24 * time.Hour)
-	url, wire := tapNodeWS(t, h, proto.WSLeaseUpdate, false, 2)
+	url, wire, results := tapNodeWS(t, h, proto.WSLeaseUpdate, proto.WSCallResult, 2)
 	runContractNode(t, node.Config{GatewayURL: url, Device: "mac1", Token: h.addDevice(t, "mac1"), DataDir: t.TempDir(), EnableEcho: true, Now: localClock.Now})
 	agent := h.createAgent(t, "mac1:echo")
 	id := leaseIDFrom(t, acquireBody(t, h, agent, map[string]any{
@@ -147,11 +147,18 @@ func TestSubsecondLeasePushRoundsUpOnWire(t *testing.T) {
 	if frame.Op != "grant" || frame.Lease == nil || frame.Lease.ID != leaseRawID(id) || frame.Lease.RemainingSeconds != 1 {
 		t.Fatalf("actual subsecond lease update: op=%s lease=%+v", frame.Op, frame.Lease)
 	}
+	// Write the delayed dispatch on the real session without going through
+	// HTTP admission, which renews and pushes the lease before every call.
 	call := func(callID string) proto.WSMessage {
-		body := h.do(t, agent, http.MethodPost, "/v1/calls", callBody(callID, id, "echo", "echo", json.RawMessage(`{"message":"hello"}`)), http.StatusOK)
-		var result proto.WSMessage
-		if err := json.Unmarshal(body, &result); err != nil {
+		t.Helper()
+		if err := sess.write(proto.WSMessage{Type: "call", CallID: callID, DispatchID: "d_" + callID,
+			LeaseID: leaseRawID(id), Resource: "echo", Tool: "echo", Params: json.RawMessage(`{"message":"hello"}`),
+		}); err != nil {
 			t.Fatal(err)
+		}
+		result := readContractFrame(t, results)
+		if result.DispatchID != "d_"+callID {
+			t.Fatalf("result is for another dispatch: %+v", result)
 		}
 		return result
 	}
@@ -209,7 +216,7 @@ func TestOfflineWebBridgeQuarantineDoesNotBlockDesktopAfterGatewayRestart(t *tes
 	}
 	slot := webbridge.OpenSlots(a)[0]
 	browser := slot.Resource()
-	url, wire := tapNodeWS(t, h, proto.WSReclaimResult, true, 1)
+	url, _, wire := tapNodeWS(t, h, "", proto.WSReclaimResult, 1)
 	stop := runContractNode(t, node.Config{GatewayURL: url, Device: "mac1", Token: token, DataDir: data,
 		Adapters: map[string]node.Invoker{browser: slot, lease.ResourceDesktop: &e2eHealInvoker{decl: desktopdecl.Declaration}},
 	})

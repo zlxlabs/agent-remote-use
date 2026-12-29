@@ -507,9 +507,7 @@ func TestApplyReclaimHealValidatesCompanionBootAndReturnedCallsAtomically(t *tes
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := startGateway(t)
-			h.addDevice(t, "mac1")
-			setOnline(t, h, "mac1")
-			h.declareResources(t, "mac1", browser, lease.ResourceFS)
+			_ = dialFakeNode(t, h, "mac1", h.addDevice(t, "mac1"), map[string]string{browser: "webbridge", lease.ResourceFS: "fs"})
 			agent := h.createAgent(t, "mac1:"+browser, "mac1:"+lease.ResourceFS)
 			resources := []string{browser, lease.ResourceFS}
 			handle := leaseIDFrom(t, acquireBody(t, h, agent, map[string]any{"device": "mac1", "resources": resources}, http.StatusOK))
