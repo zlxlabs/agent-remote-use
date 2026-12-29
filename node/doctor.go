@@ -29,17 +29,16 @@ func Doctor(desktopBin string) (*DoctorReport, error) {
 	locked, lockErr := currentLocked()
 	p := defaultProbe(a)
 	p.Locked = func() (bool, error) { return locked, lockErr }
+	snap := p.Evaluate()
 	var notes []string
-	if resolveErr == nil {
-		p.DesktopHealth = func() error {
-			note, err := a.DoctorHealth()
-			if note != "" {
-				notes = append(notes, note)
-			}
-			return err
+	var healthErr error
+	if resolveErr == nil && snap.Status == proto.DeviceOnline {
+		var note string
+		note, healthErr = a.DoctorHealth()
+		if note != "" {
+			notes = append(notes, note)
 		}
 	}
-	snap := p.Evaluate()
 	supported := runtime.GOOS == "windows" || runtime.GOOS == "darwin"
 	screenLock, screenLockNote := "unlocked", "/usr/sbin/ioreg -n Root -d1 -a 的 IOConsoleLocked 实时检测"
 	if runtime.GOOS == "windows" {
@@ -65,22 +64,28 @@ func Doctor(desktopBin string) (*DoctorReport, error) {
 	}
 	if resolveErr != nil {
 		rep.OK = false
-		rep.DeviceStatus = proto.DeviceToolUnavailable
 		rep.Permission = "unknown"
 		rep.Fixes = append(rep.Fixes, resolveErr.Error())
 		return rep, nil
 	}
-	if snap.Status != proto.DeviceOnline {
-		rep.OK = false
+	if snap.Status != proto.DeviceOnline || healthErr != nil {
 		rep.Permission = snap.Status
-		if snap.Status == proto.DevicePermissionMissing && strings.Contains(snap.Reason, "authorization does not match") {
+		reason := snap.Reason
+		if healthErr != nil {
+			rep.Permission = proto.DevicePermissionMissing
+			if proto.Is(healthErr, proto.TOOL_UNAVAILABLE) {
+				rep.Permission = proto.DeviceToolUnavailable
+			}
+			reason = healthErr.Error()
+		}
+		if rep.Permission == proto.DevicePermissionMissing && strings.Contains(reason, "authorization does not match") {
 			rep.Fixes = append(rep.Fixes, "authorization does not match the current program; the privacy toggle may show enabled while remaining ineffective; grant accessibility and screen recording to aru-node (the TCC responsible process; agent-desktop runs as its subprocess and inherits the grant), see docs/deploy.md")
-		} else if snap.Status == proto.DeviceToolUnavailable && strings.Contains(snap.Reason, "upstream temporary accessibility surface read failure") {
+		} else if rep.Permission == proto.DeviceToolUnavailable && strings.Contains(reason, "upstream temporary accessibility surface read failure") {
 			rep.Fixes = append(rep.Fixes, "agent-desktop had a temporary upstream accessibility surface read failure; wait for the application to finish updating its accessibility surfaces and let the next health check run (do not reauthorize)")
-		} else if snap.Status == proto.DeviceToolUnavailable {
-			rep.Fixes = append(rep.Fixes, "check agent-desktop availability ("+snap.Reason+")")
-		} else if snap.Reason != "" {
-			rep.Fixes = append(rep.Fixes, "grant accessibility and screen recording to aru-node (the TCC responsible process); agent-desktop ("+path+") runs as its subprocess and inherits the grant ("+snap.Reason+")")
+		} else if rep.Permission == proto.DeviceToolUnavailable {
+			rep.Fixes = append(rep.Fixes, "check agent-desktop availability ("+reason+")")
+		} else if reason != "" {
+			rep.Fixes = append(rep.Fixes, "grant accessibility and screen recording to aru-node (the TCC responsible process); agent-desktop ("+path+") runs as its subprocess and inherits the grant ("+reason+")")
 		} else {
 			rep.Fixes = append(rep.Fixes, "grant accessibility and screen recording to aru-node (the TCC responsible process); agent-desktop ("+path+") runs as its subprocess and inherits the grant")
 		}

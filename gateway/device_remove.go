@@ -146,7 +146,6 @@ func (g *Gateway) removeDevice(name, expectedNodeTokenID string) error {
 	// 会话已在提交后摘除；其关闭握手在释放全局锁后进行。
 	delete(g.resourceAdapters, name)
 	delete(g.reclaimInFlight, name)
-	delete(g.desktopOnly, name)
 	delete(g.leaseSeqs, name)
 	g.readiness.mu.Lock()
 	delete(g.readiness.boot, name)

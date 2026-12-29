@@ -109,30 +109,27 @@ func TestDesktopHealthKeepsFailureBeforeTransient(t *testing.T) {
 	}
 }
 
-// TestPermissionDeniedObservationRejectsDesktopAndAllowsBrowser 穿过真实入口
-// （New 挂载 → statusMessage 帧组装 → checkDeviceReady 资源门）：授权观察
-// screen_recording=denied 时设备帧 permission_missing + desktop_only=true，
-// desktop:agent-desktop 申请被拒而浏览器与 desktop:cua 不受株连；改回
-// granted 后恢复 online。改坏权限门判定或网关分区判据，本测试变红。
+// The permission observation gates the desktop resource without taking the device offline.
 func TestPermissionDeniedObservationRejectsDesktopAndAllowsBrowser(t *testing.T) {
 	dir := t.TempDir()
 	n := newDesktopProbeNode(t, dir)
 	writePermissionObservation(t, dir, map[string]string{"accessibility": "granted", "screen_recording": "denied"})
 
 	msg := n.statusMessage()
-	if msg.Type != proto.WSDeviceStatus || msg.Status != proto.DevicePermissionMissing || !msg.DesktopOnly {
-		t.Fatalf("device status frame = %+v, want permission_missing desktop_only=true", msg)
+	item := desktopReadiness(t, msg)
+	if msg.Type != proto.WSDeviceStatus || msg.Status != proto.DeviceOnline || item.Ready {
+		t.Fatalf("device status frame = %+v, want online and unready desktop", msg)
 	}
-	if !strings.Contains(msg.Reason, "screen_recording") || !strings.Contains(msg.Reason, "denied") {
-		t.Fatalf("reason = %q, want the ungranted item and its observed state", msg.Reason)
+	if !strings.Contains(item.Reason, "screen_recording") || !strings.Contains(item.Reason, "denied") {
+		t.Fatalf("reason = %q, want the ungranted item and its observed state", item.Reason)
 	}
 	// 跨发布边界：device_status 是节点→网关的序列化边界，断言实际发出的帧字段。
 	wire, err := json.Marshal(msg)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(wire), `"status":"permission_missing"`) || !strings.Contains(string(wire), `"desktop_only":true`) {
-		t.Fatalf("device_status frame bytes = %s, want status and desktop_only fields", wire)
+	if !strings.Contains(string(wire), `"status":"online"`) || !strings.Contains(string(wire), `"resource_readiness":[{"resource":"desktop:agent-desktop","ready":false,"reason":`) {
+		t.Fatalf("device_status frame bytes = %s, want online and a desktop readiness failure", wire)
 	}
 	// 明确 denied 立即生效：授权观察短路在探活命令之前，不上游 exec。
 	if got := argvProbeCalls(t); got != "" {
@@ -151,8 +148,8 @@ func TestPermissionDeniedObservationRejectsDesktopAndAllowsBrowser(t *testing.T)
 	// 重新授权后恢复 online，desktop 可借。
 	writePermissionObservation(t, dir, map[string]string{"accessibility": "granted", "screen_recording": "granted"})
 	msg = n.statusMessage()
-	if msg.Status != proto.DeviceOnline || msg.DesktopOnly {
-		t.Fatalf("status after grant = %+v, want online", msg)
+	if msg.Status != proto.DeviceOnline || !desktopReadiness(t, msg).Ready {
+		t.Fatalf("status after grant = %+v, want online and desktop ready", msg)
 	}
 	if err := n.checkDeviceReady("desktop:agent-desktop"); err != nil {
 		t.Fatalf("checkDeviceReady(desktop) after grant = %v, want nil", err)
@@ -165,7 +162,7 @@ func TestPermissionDeniedObservationRejectsDesktopAndAllowsBrowser(t *testing.T)
 func TestPermissionObservationAbsentKeepsHealthPath(t *testing.T) {
 	n := newDesktopProbeNode(t, t.TempDir())
 	msg := n.statusMessage()
-	if msg.Status != proto.DeviceOnline || msg.DesktopOnly {
+	if msg.Status != proto.DeviceOnline || !desktopReadiness(t, msg).Ready {
 		t.Fatalf("status without permissions.json = %+v, want online (behavior unchanged)", msg)
 	}
 	if err := n.checkDeviceReady("desktop:agent-desktop"); err != nil {
@@ -180,15 +177,16 @@ func TestPermissionObservationUnreadableFailsClosed(t *testing.T) {
 		t.Fatal(err)
 	}
 	msg := n.statusMessage()
-	if msg.Status != proto.DevicePermissionMissing || !msg.DesktopOnly {
-		t.Fatalf("status with unreadable observation = %+v, want permission_missing desktop_only=true", msg)
+	item := desktopReadiness(t, msg)
+	if msg.Status != proto.DeviceOnline || item.Ready {
+		t.Fatalf("status with unreadable observation = %+v, want online and unready desktop", msg)
 	}
-	if !strings.Contains(msg.Reason, "unreadable") {
-		t.Fatalf("reason = %q, want the unreadable-observation cause", msg.Reason)
+	if !strings.Contains(item.Reason, "unreadable") {
+		t.Fatalf("reason = %q, want the unreadable-observation cause", item.Reason)
 	}
 	for _, part := range []string{"permissions.json", "delete", "restart"} {
-		if !strings.Contains(msg.Reason, part) {
-			t.Fatalf("reason = %q, want %q", msg.Reason, part)
+		if !strings.Contains(item.Reason, part) {
+			t.Fatalf("reason = %q, want %q", item.Reason, part)
 		}
 	}
 	checks, requests, opens := 0, 0, 0
@@ -224,7 +222,7 @@ func TestPermissionObservationUnreadableFailsClosed(t *testing.T) {
 	}
 	runPermissionGuide(ctx, deps)
 	runPermissionRequest(ctx, deps)
-	if checks != 2 || requests != 0 || opens != 0 || n.statusMessage().Status != proto.DeviceOnline {
+	if checks != 2 || requests != 0 || opens != 0 || !desktopReadiness(t, n.statusMessage()).Ready {
 		t.Fatalf("after recovery checks=%d requests=%d opens=%d status=%+v", checks, requests, opens, n.statusMessage())
 	}
 }
@@ -235,11 +233,12 @@ func TestPermissionObservationMissingItemFailsClosed(t *testing.T) {
 	// 缺 screen_recording 键：state 取零值 ""，只认 "granted"，fail closed。
 	writePermissionObservation(t, dir, map[string]string{"accessibility": "granted"})
 	msg := n.statusMessage()
-	if msg.Status != proto.DevicePermissionMissing || !msg.DesktopOnly {
-		t.Fatalf("status with missing item = %+v, want permission_missing", msg)
+	item := desktopReadiness(t, msg)
+	if msg.Status != proto.DeviceOnline || item.Ready {
+		t.Fatalf("status with missing item = %+v, want online and unready desktop", msg)
 	}
-	if !strings.Contains(msg.Reason, `screen_recording=""`) {
-		t.Fatalf("reason = %q, want screen_recording with empty observed state", msg.Reason)
+	if !strings.Contains(item.Reason, `screen_recording=""`) {
+		t.Fatalf("reason = %q, want screen_recording with empty observed state", item.Reason)
 	}
 }
 
@@ -278,25 +277,25 @@ func TestTransient25211DebounceAcrossStatusTicks(t *testing.T) {
 	defer cancel()
 	go n.statusLoop(ctx, func(m proto.WSMessage) error { frames <- m; return nil })
 
-	expect := func(wantStatus string, wantOnly bool) proto.WSMessage {
+	expect := func(wantReady bool) proto.WSMessage {
 		t.Helper()
 		ticks <- struct{}{}
 		msg := <-frames
-		if msg.Status != wantStatus || msg.DesktopOnly != wantOnly {
-			t.Fatalf("status frame = %+v, want %s desktop_only=%t", msg, wantStatus, wantOnly)
+		if msg.Status != proto.DeviceOnline || desktopReadiness(t, msg).Ready != wantReady {
+			t.Fatalf("status frame = %+v, want online and desktop ready=%t", msg, wantReady)
 		}
 		return msg
 	}
 
 	<-frames // 初始帧
-	if msg := expect(proto.DeviceOnline, false); msg.Type != proto.WSDeviceStatus {
+	if msg := expect(true); msg.Type != proto.WSDeviceStatus {
 		t.Fatalf("frame type = %q", msg.Type)
 	}
 	if err := os.WriteFile(flag, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	expect(proto.DeviceOnline, false)           // 上次成功后首次 -25211：保留
-	expect(proto.DevicePermissionMissing, true) // 连续第 2 次：降级
+	expect(true)  // The first failure retains the previous result.
+	expect(false) // The second failure marks the resource unready.
 	if !strings.Contains(logBuf.String(), "desktop_probe_transient") || !strings.Contains(logBuf.String(), "device=mac1") {
 		t.Fatalf("held transient log = %q, want desktop_probe_transient with device", logBuf.String())
 	}
@@ -304,12 +303,12 @@ func TestTransient25211DebounceAcrossStatusTicks(t *testing.T) {
 	if err := os.Remove(flag); err != nil {
 		t.Fatal(err)
 	}
-	expect(proto.DeviceOnline, false) // 恢复成功
+	expect(true) // Recovery clears the failure count.
 	if err := os.WriteFile(flag, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	expect(proto.DeviceOnline, false)           // 计数已清零：单次再次保留
-	expect(proto.DevicePermissionMissing, true) // 再连续一次：降级
+	expect(true)
+	expect(false)
 	if !strings.Contains(logBuf.String(), "desktop_probe_transient") {
 		t.Fatalf("held transient log after reset = %q", logBuf.String())
 	}
@@ -333,16 +332,16 @@ func TestStoppedPermissionObserverCannotBeClearedByRequest(t *testing.T) {
 		},
 	}
 	runPermissionGuide(context.Background(), d)
-	before := n.statusMessage()
-	if before.Status != proto.DevicePermissionMissing || !strings.Contains(before.Reason, "delete this file and restart") {
+	before := desktopReadiness(t, n.statusMessage())
+	if before.Ready || !strings.Contains(before.Reason, "delete this file and restart") {
 		t.Fatalf("stopped status = %+v", before)
 	}
 	if err := os.Remove(path); err != nil {
 		t.Fatal(err)
 	}
 	runPermissionRequest(context.Background(), d)
-	after := n.statusMessage()
-	if calls != 1 || after.Status != proto.DevicePermissionMissing || after.Reason != before.Reason {
+	after := desktopReadiness(t, n.statusMessage())
+	if calls != 1 || after.Ready || after.Reason != before.Reason {
 		t.Fatalf("calls=%d before=%+v after=%+v", calls, before, after)
 	}
 

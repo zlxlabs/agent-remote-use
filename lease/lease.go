@@ -127,12 +127,6 @@ func IsHeadlessCapable(resource string) bool {
 	return resource == "exec" || resource == ResourceFS
 }
 
-// DesktopOnlyAllows 报告 agent-desktop 单独探活失败时仍可用的独立资源：
-// 浏览器、其它桌面后端、手机，以及 headless 资源（exec/fs，#313）。
-func DesktopOnlyAllows(resource string) bool {
-	return IsHeadlessCapable(resource) || IsBrowser(resource) || (IsDesktop(resource) && resource != ResourceDesktop) || IsMobile(resource)
-}
-
 func IsBrowser(r string) bool {
 	return strings.HasPrefix(r, browserPrefix) && len(r) > len(browserPrefix)
 }

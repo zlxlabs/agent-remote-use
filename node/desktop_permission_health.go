@@ -9,14 +9,7 @@ import (
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
 
-// permissionObservationErr 把授权观察（permissions.json，授权引导循环周期原子
-// 写出，#144/#237）接到桌面探活前面（#265）：必授权项未全部 granted 时直接
-// 判缺权限，设备 permission_missing + DesktopOnly，desktop:agent-desktop 不可
-// 借而浏览器与 desktop:cua 不受株连；重新授权后恢复 online。判定 fail
-// closed：state 只认 "granted"，缺项按未授权。permissions.json 不存在（非
-// darwin / 未配置 desktop_bin / guide 未启动）时没有观察依据，返回 nil 保持
-// 既有行为。读文件不 exec 上游，满足「不得每次心跳额外执行 agent-desktop
-// permissions」。
+// permissionObservationErr checks the permission guide's observation before probing agent-desktop.
 // 读取节点数据目录的 permissions.json 并判定。
 // 文件不存在返回 nil；文件存在但解析失败按未就绪处理——观察读不出来就证明
 // 不了就绪，与 join 等待的 fail closed 一致。

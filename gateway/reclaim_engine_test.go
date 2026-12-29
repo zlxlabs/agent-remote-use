@@ -514,12 +514,12 @@ func TestUnknownDeviceStatusRejected(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.g.mu.Lock()
-	err := h.g.persistReportedDeviceStatusLocked("mac1", "zombie", "", false, h.g.clock.Now().Unix())
+	err := h.g.persistReportedDeviceStatusLocked("mac1", "zombie", "", h.g.clock.Now().Unix())
 	h.g.mu.Unlock()
 	if err == nil {
 		t.Fatal("unknown status must be rejected")
 	}
-	if err := reportDeviceStatus(h.g, "mac1", "zombie", "", false); err != nil {
+	if err := reportDeviceStatus(h.g, "mac1", "zombie", ""); !proto.Is(err, proto.BAD_REQUEST) {
 		t.Fatal(err)
 	}
 	var status string

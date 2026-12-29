@@ -39,8 +39,6 @@ type StatusSnap struct {
 	// SessionUnavailable：会话非交互或无法确认时置位，
 	// checkDeviceReady 据此回 DEVICE_UNAVAILABLE 而非 PERMISSION_MISSING。
 	SessionUnavailable bool
-	// DesktopOnly 表示设备只因桌面工具探活失败而不可用；浏览器仍可使用。
-	DesktopOnly bool `json:"desktop_only,omitempty"`
 }
 
 func (p *Probe) Evaluate() StatusSnap {
@@ -80,21 +78,6 @@ func (p *Probe) Evaluate() StatusSnap {
 			return snap
 		}
 	}
-	if p.DesktopHealth != nil {
-		if err := p.DesktopHealth(); err != nil {
-			snap.Status = proto.DevicePermissionMissing
-			if proto.Is(err, proto.TOOL_UNAVAILABLE) {
-				snap.Status = proto.DeviceToolUnavailable
-			}
-			if pe, ok := err.(*proto.Error); ok && pe.Message != "" {
-				snap.Reason = pe.Message
-			} else {
-				snap.Reason = err.Error()
-			}
-			snap.DesktopOnly = true
-			return snap
-		}
-	}
 	return snap
 }
 
@@ -106,45 +89,26 @@ func (n *Node) evaluate() StatusSnap {
 }
 
 func (n *Node) checkDeviceReady(resource string) error {
-	mobileDesktopExemption := false
-	if n.cfg.Probe != nil && !lease.IsHeadlessCapable(resource) {
-		// headless 资源（exec/fs）不依赖屏幕与桌面会话：锁屏、桌面探活失败
-		// 与会话不可用都不拦它（#313）；设备级 offline/disabled 由网关侧拒绝。
+	if !lease.IsHeadlessCapable(resource) {
 		r := n.evaluate()
-		if !r.DesktopOnly || !lease.DesktopOnlyAllows(resource) {
-			switch r.Status {
-			case "", proto.DeviceOnline:
-			case proto.DeviceToolUnavailable:
-				return proto.NewError(proto.TOOL_UNAVAILABLE, r.Reason)
-			case proto.DevicePermissionMissing:
-				if r.SessionUnavailable {
-					return proto.NewError(proto.DEVICE_UNAVAILABLE, r.Reason)
-				}
-				return proto.NewError(proto.PERMISSION_MISSING, r.Reason)
-			default:
-				return proto.NewError(proto.DEVICE_UNAVAILABLE, r.Reason)
-			}
+		if r.Status != proto.DeviceOnline {
+			return proto.NewError(proto.DEVICE_UNAVAILABLE, r.Reason)
 		}
-		mobileDesktopExemption = r.DesktopOnly && lease.IsMobile(resource)
 	}
-	if n.shouldCheckResourceHealth(resource, mobileDesktopExemption) {
-		return n.resourceHealth(resource)
+	if n.shouldCheckResourceHealth(resource) {
+		err := n.resourceHealth(resource)
+		if err != nil && resource == lease.ResourceDesktop && !proto.Is(err, proto.TOOL_UNAVAILABLE) && !proto.Is(err, proto.PERMISSION_MISSING) {
+			return proto.NewError(proto.PERMISSION_MISSING, err.Error())
+		}
+		return err
 	}
 	return nil
 }
 
-func (n *Node) shouldCheckResourceHealth(resource string, mobileDesktopExemption bool) bool {
-	// Agent-desktop already uses the device-level probe.
-	if resource == lease.ResourceDesktop {
-		return false
-	}
+func (n *Node) shouldCheckResourceHealth(resource string) bool {
 	inv, _ := n.invoker(resource)
 	_, monitored := inv.(interface{ ReadinessGroup() any })
-	return monitored || otherDesktopBackend(resource) || mobileDesktopExemption || n.shouldProbeReadiness(resource)
-}
-
-func otherDesktopBackend(resource string) bool {
-	return lease.IsDesktop(resource) && resource != lease.ResourceDesktop
+	return monitored || lease.IsDesktop(resource) || lease.IsMobile(resource) || n.shouldProbeReadiness(resource)
 }
 
 func (n *Node) resourceHealth(resource string) error {
@@ -229,13 +193,9 @@ func (n *Node) hasReadinessSource() bool {
 	return false
 }
 
-// collectReadiness 对持续监测的资源每帧探活，其余只探标记未就绪的资源。
-// desktop:agent-desktop 由设备级 Probe
-// 管辖：只有设备状态为 online（Evaluate 的 DesktopHealth 已通过）时才报
-// 一次 ready 解除 tool_unavailable；锁屏、缺权限、设备级 tool_unavailable
-// 一律不发条目——桌面永远不经由就绪通道上报 not ready。
-// 非持续监测资源探活成功后，recordReadinessFrame 停止继续探。
-func (n *Node) collectReadiness(seq int64, deviceStatus StatusSnap, includeDesktop bool) []proto.ResourceReadiness {
+// collectReadiness probes monitored resources and resources awaiting recovery.
+// Agent-desktop is monitored on full reports while the desktop session is usable.
+func (n *Node) collectReadiness(seq int64, includeDesktop bool) []proto.ResourceReadiness {
 	names := n.invokerNames()
 	out := make([]proto.ResourceReadiness, 0, len(names))
 	probes := make(map[any]error)
@@ -245,17 +205,11 @@ func (n *Node) collectReadiness(seq int64, deviceStatus StatusSnap, includeDeskt
 		}
 		inv, _ := n.invoker(resource)
 		continuous, monitored := inv.(interface{ ReadinessGroup() any })
-		if !monitored && !n.shouldProbeReadiness(resource) {
+		if !monitored && resource != lease.ResourceDesktop && !n.shouldProbeReadiness(resource) {
 			continue
 		}
 		health := n.readinessHealth(resource)
 		if health == nil {
-			continue
-		}
-		if resource == lease.ResourceDesktop && n.cfg.Probe != nil && n.cfg.Probe.DesktopHealth != nil {
-			if deviceStatus.Status == proto.DeviceOnline {
-				out = append(out, proto.ResourceReadiness{Resource: resource, Ready: true, Seq: seq})
-			}
 			continue
 		}
 		item := proto.ResourceReadiness{Resource: resource, Ready: true, Seq: seq}
@@ -295,9 +249,8 @@ func (n *Node) statusMessageFor(seq int64, r StatusSnap, includeDesktop bool) pr
 		Device:            n.cfg.Device,
 		Status:            r.Status,
 		Reason:            r.Reason,
-		DesktopOnly:       r.DesktopOnly,
 		BootID:            n.bootID,
-		ResourceReadiness: n.collectReadiness(seq, r, includeDesktop),
+		ResourceReadiness: n.collectReadiness(seq, includeDesktop && r.Status == proto.DeviceOnline),
 	}
 }
 

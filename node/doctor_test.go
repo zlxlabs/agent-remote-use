@@ -68,7 +68,7 @@ func TestDoctorSurfaceReadFailureSuggestsWaitingNotReauthorization(t *testing.T)
 		t.Fatal(err)
 	}
 	fixes := strings.Join(rep.Fixes, " ")
-	if rep.OK || rep.DeviceStatus != proto.DeviceToolUnavailable {
+	if rep.OK || rep.DeviceStatus != proto.DeviceOnline || rep.Permission != proto.DeviceToolUnavailable {
 		t.Fatalf("doctor status = %+v, want TOOL_UNAVAILABLE", rep)
 	}
 	if !strings.Contains(fixes, "temporary upstream accessibility surface read failure") || !strings.Contains(fixes, "next health check") || !strings.Contains(fixes, "do not reauthorize") {
@@ -103,7 +103,7 @@ func TestDoctorAXError25211SuggestsResignAndReauthorize(t *testing.T) {
 		t.Fatal(err)
 	}
 	fixes := strings.Join(rep.Fixes, " ")
-	if rep.OK || rep.DeviceStatus != proto.DevicePermissionMissing {
+	if rep.OK || rep.DeviceStatus != proto.DeviceOnline || rep.Permission != proto.DevicePermissionMissing {
 		t.Fatalf("doctor status = %+v, want PERMISSION_MISSING", rep)
 	}
 	if !strings.Contains(fixes, "authorization does not match") || !strings.Contains(fixes, "aru-node") || !strings.Contains(fixes, "docs/deploy.md") {
@@ -186,7 +186,7 @@ func TestDoctorReportsResolvedPathAndPermissionMissing(t *testing.T) {
 	if rep.OK {
 		t.Fatal("expected not ok")
 	}
-	if rep.DeviceStatus != proto.DevicePermissionMissing && rep.Permission != proto.DevicePermissionMissing {
+	if rep.DeviceStatus != proto.DeviceOnline || rep.Permission != proto.DevicePermissionMissing {
 		t.Fatalf("rep=%+v", rep)
 	}
 	if len(rep.Fixes) == 0 || !strings.Contains(rep.Fixes[0], rep.DesktopPath) {

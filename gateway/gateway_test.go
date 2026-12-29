@@ -220,8 +220,8 @@ func TestAgentResourceWhitelist(t *testing.T) {
 	cuaTok := create("mac-studio:desktop:cua")
 	h.declareResources(t, "mac-studio", "desktop:cua")
 	acquireBody(t, h, cuaTok, map[string]any{"holder": "t", "device": "mac-studio", "resource": "desktop:cua"}, 200)
-	desktopOnly := create("mac-studio:desktop:agent-desktop")
-	deniedCua := acquireBody(t, h, desktopOnly, map[string]any{"holder": "t", "device": "mac-studio", "resource": "desktop:cua"}, http.StatusUnauthorized)
+	desktopToken := create("mac-studio:desktop:agent-desktop")
+	deniedCua := acquireBody(t, h, desktopToken, map[string]any{"holder": "t", "device": "mac-studio", "resource": "desktop:cua"}, http.StatusUnauthorized)
 	if err := json.Unmarshal(deniedCua, &deniedErr); err != nil {
 		t.Fatal(err)
 	}

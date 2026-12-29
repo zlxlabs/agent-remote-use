@@ -95,19 +95,8 @@ func (n *Node) inspectHealth(resources []string) (status, reason string, unready
 				device = n.evaluate()
 				probed = true
 			}
-			switch {
-			case !device.DesktopOnly && (device.Status == proto.DeviceOnline || device.Status == ""):
-				if resource == lease.ResourceDesktop {
-					continue // 设备探活已经检查过 agent-desktop。
-				}
-			case device.DesktopOnly && lease.IsBrowser(resource):
-				if !n.shouldCheckResourceHealth(resource, false) {
-					continue
-				}
-			case device.DesktopOnly && resource != lease.ResourceDesktop:
-				// 其他资源仍检查各自的 Health。
-			default:
-				draining = device.Status != proto.DeviceToolUnavailable
+			if device.Status != proto.DeviceOnline {
+				draining = true
 				unready = append(unready, resource)
 				reason = device.Reason
 				continue
@@ -115,9 +104,7 @@ func (n *Node) inspectHealth(resources []string) (status, reason string, unready
 		}
 		if err := n.resourceHealth(resource); err != nil {
 			unready = append(unready, resource)
-			if !headless && device.DesktopOnly && !lease.IsBrowser(resource) {
-				reason = device.Reason
-			} else if pe, ok := err.(*proto.Error); ok && pe.Message != "" {
+			if pe, ok := err.(*proto.Error); ok && pe.Message != "" {
 				reason = pe.Message
 			} else {
 				reason = err.Error()

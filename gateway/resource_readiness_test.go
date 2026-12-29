@@ -542,7 +542,7 @@ func TestLockedDeviceDoesNotWriteDesktopToolUnavailable(t *testing.T) {
 	h.addDevice(t, "mac1")
 	setOnline(t, h, "mac1")
 	h.declareResources(t, "mac1", "desktop:agent-desktop")
-	if err := reportDeviceStatus(h.g, "mac1", proto.DeviceLocked, "screen locked", false); err != nil {
+	if err := reportDeviceStatus(h.g, "mac1", proto.DeviceLocked, "screen locked"); err != nil {
 		t.Fatal(err)
 	}
 	h.g.applyResourceReadiness("mac1", "boot_lock", []proto.ResourceReadiness{{

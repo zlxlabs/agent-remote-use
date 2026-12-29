@@ -2,7 +2,10 @@ package gateway
 
 import (
 	"database/sql"
+	"encoding/json"
 	"fmt"
+	"testing"
+
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
 
@@ -76,6 +79,41 @@ func (g *Gateway) validateResourceAdapters(resourceAdapters map[string]string) e
 	return nil
 }
 
+// encodeTestHello supplies real declaration digests for valid synthetic peers.
+// Malformed hello tests send their raw bytes without using this helper.
+func encodeTestHello(t *testing.T, g *Gateway, msg proto.WSMessage) []byte {
+	t.Helper()
+	if g == nil {
+		g = &Gateway{decls: declRegistry} // Subprocess fixtures use the built-in registry.
+	}
+	if msg.AdapterDigests == nil {
+		msg.AdapterDigests = make(map[string]string, len(msg.ResourceAdapters))
+		for resource, adapter := range msg.ResourceAdapters {
+			decl, _ := g.declMismatchReason(adapter, resource)
+			decl.Resource = resource
+			msg.AdapterDigests[resource] = proto.DeclDigest(decl)
+		}
+	}
+	b, err := json.Marshal(msg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+func readyVerdicts(seq int64, resources ...string) []proto.ResourceVerdict {
+	out := make([]proto.ResourceVerdict, 0, len(resources))
+	for _, resource := range resources {
+		out = append(out, proto.ResourceVerdict{Resource: resource, Clean: proto.CleanProven, Ready: true, Seq: seq})
+	}
+	return out
+}
+
+func failedVerdict(seq int64, resource, reason string) proto.ResourceVerdict {
+	possible := true
+	return proto.ResourceVerdict{Resource: resource, Clean: proto.CleanUnknown, Reason: reason, Seq: seq, ActorPossible: &possible}
+}
+
 func (g *Gateway) Disconnect(device string) {
 	g.mu.Lock()
 	s := g.conns[device]
@@ -87,7 +125,7 @@ func (g *Gateway) Disconnect(device string) {
 
 // reportDeviceStatus exercises the session-guarded status entry point. Tests
 // without a connected node register a temporary current session for the report.
-func reportDeviceStatus(g *Gateway, device, status, reason string, desktopOnly bool) error {
+func reportDeviceStatus(g *Gateway, device, status, reason string, readiness ...proto.ResourceReadiness) error {
 	g.mu.Lock()
 	sess := g.conns[device]
 	temporary := sess == nil
@@ -96,7 +134,7 @@ func reportDeviceStatus(g *Gateway, device, status, reason string, desktopOnly b
 		g.conns[device] = sess
 	}
 	g.mu.Unlock()
-	err := g.applyWSDeviceStatus(sess, proto.WSMessage{Status: status, Reason: reason, DesktopOnly: desktopOnly})
+	err := g.applyWSDeviceStatus(sess, proto.WSMessage{Status: status, Reason: reason, ResourceReadiness: readiness})
 	if temporary {
 		g.mu.Lock()
 		if g.conns[device] == sess {

@@ -145,7 +145,7 @@ func (g *Gateway) tryGrantLocked(now time.Time, e *queueEntry) (*lease.Lease, er
 		temp := false
 		for _, resource := range e.wants {
 			if err := g.grantAllowsResource(dev, resource); err != nil {
-				if g.resourceDeclaredLocked(dev.Name, resource) && !g.desktopOnly[dev.Name] {
+				if g.resourceDeclaredLocked(dev.Name, resource) {
 					temp = true
 					grantErr = proto.NewError(proto.BUSY, "device offline")
 				} else {

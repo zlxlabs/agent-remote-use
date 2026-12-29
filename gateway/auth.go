@@ -275,7 +275,6 @@ func (g *Gateway) commitNodeTokenChangeLocked(tx *sql.Tx, device, tokenID string
 	}
 	delete(g.conns, device)
 	delete(g.reclaimInFlight, device)
-	g.desktopOnly[device] = false
 	return s, nil
 }
 

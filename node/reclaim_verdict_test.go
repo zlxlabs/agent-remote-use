@@ -147,7 +147,7 @@ func TestLockedExecReclaimSendsOKFrame(t *testing.T) {
 	}
 }
 
-func TestDesktopOnlyMobileReclaimHealthIsIndependent(t *testing.T) {
+func TestMobileReclaimHealthIsIndependent(t *testing.T) {
 	resources := []string{"ios-sim", "android-emu", "android-phone", "ios-sim:target-1"}
 	desktopFailures := []error{
 		proto.NewError(proto.TOOL_UNAVAILABLE, "agent-desktop unavailable"),
@@ -170,7 +170,7 @@ func TestDesktopOnlyMobileReclaimHealthIsIndependent(t *testing.T) {
 					t.Fatal(err)
 				}
 				status, reason, unready := n.inspectHealth([]string{resource})
-				if status != proto.ReclaimOK || !strings.Contains(reason, desktopFailure.(*proto.Error).Message) || len(unready) != 1 || unready[0] != resource {
+				if status != proto.ReclaimOK || !strings.Contains(reason, "mobile resource unavailable") || len(unready) != 1 || unready[0] != resource {
 					t.Fatalf("inspectHealth(%q)=(%q,%q,%v), want independent unready resource", resource, status, reason, unready)
 				}
 				inv.setHealthError(nil)
@@ -347,7 +347,7 @@ func TestReclaimedUnreadyResourceRecoversThroughStatusFrame(t *testing.T) {
 // 回收把 desktop:agent-desktop 判为 proven+unready 后，设备级故障期间就绪
 // 通道绝不发任何桌面条目；设备恢复 online（DesktopHealth 通过）后报一次
 // ready 解除 tool_unavailable，随后停止继续探。
-func TestDesktopUnreadyRecoversOnlyWhenDeviceBackOnline(t *testing.T) {
+func TestDesktopReclaimHealthRecoversWithoutDeviceStatusChange(t *testing.T) {
 	health := &recoveringHealthInvoker{}
 	health.setHealthError(proto.NewError(proto.TOOL_UNAVAILABLE, "surface_read"))
 	n, err := New(Config{
@@ -375,15 +375,10 @@ func TestDesktopUnreadyRecoversOnlyWhenDeviceBackOnline(t *testing.T) {
 	}
 	// 设备级 tool_unavailable 期间：桌面绝不以任何形式进就绪通道。
 	failing := n.statusMessage()
-	if failing.Status != proto.DeviceToolUnavailable {
-		t.Fatalf("device status=%q want %q", failing.Status, proto.DeviceToolUnavailable)
+	if item := desktopReadiness(t, failing); failing.Status != proto.DeviceOnline || item.Ready || item.Reason != "surface_read" || item.Seq <= v.Seq {
+		t.Fatalf("frame=%+v, want online and newer not-ready desktop", failing)
 	}
-	for _, item := range failing.ResourceReadiness {
-		if item.Resource == lease.ResourceDesktop {
-			t.Fatalf("desktop leaked into readiness channel while device unhealthy: %+v", item)
-		}
-	}
-	// 设备恢复 online：报一次 ready，序号比回收判定新。
+	// The repaired resource publishes ready without a device transition.
 	health.setHealthError(nil)
 	recovered := n.statusMessage()
 	found := false
@@ -397,10 +392,9 @@ func TestDesktopUnreadyRecoversOnlyWhenDeviceBackOnline(t *testing.T) {
 	}
 	// ready 上报后停止继续探：下一帧不再携带桌面条目。
 	n.recordReadinessFrame(recovered.ResourceReadiness)
-	for _, item := range n.statusMessage().ResourceReadiness {
-		if item.Resource == lease.ResourceDesktop {
-			t.Fatalf("desktop probed again after ready report: %+v", item)
-		}
+	health.setHealthError(proto.NewError(proto.PERMISSION_MISSING, "permission withdrawn"))
+	if item := desktopReadiness(t, n.statusMessage()); item.Ready || item.Reason != "permission withdrawn" {
+		t.Fatalf("desktop must remain monitored after recovery: %+v", item)
 	}
 }
 

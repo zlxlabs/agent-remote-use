@@ -240,7 +240,7 @@ func TestReclaimHandoffAllowsNextReleaseWhileGrantNotificationBlocks(t *testing.
 	_, leaseID, node := setupReleaseInFlight(t, h, token)
 	sentinel := "browser:webbridge:work2"
 	sentinelDrainingResource(t, h, sentinel)
-	if err := reportDeviceStatus(h.g, "mac1", proto.DeviceOnline, "probe", false); err != nil {
+	if err := reportDeviceStatus(h.g, "mac1", proto.DeviceOnline, "probe"); err != nil {
 		t.Fatal(err)
 	}
 	assertRevalidateSkipsInFlight(t, node, sentinel)
@@ -379,18 +379,12 @@ func TestReclaimInFlightBlocksPrematureRelease(t *testing.T) {
 		h := startGateway(t)
 		token := h.addDevice(t, "mac1")
 		_, _, node := setupReleaseInFlight(t, h, token)
-		for _, st := range []struct {
-			status      string
-			desktopOnly bool
-			sentinel    string
-		}{
-			{proto.DeviceToolUnavailable, true, "browser:webbridge:work2"},
-			{proto.DeviceOnline, false, "browser:webbridge:work3"},
-		} {
-			sentinelDrainingResource(t, h, st.sentinel)
-			node.send(t, proto.WSMessage{Type: proto.WSDeviceStatus, Status: st.status, Reason: "probe", DesktopOnly: st.desktopOnly})
+		for i, sentinel := range []string{"browser:webbridge:work2", "browser:webbridge:work3"} {
+			sentinelDrainingResource(t, h, sentinel)
+			node.send(t, proto.WSMessage{Type: proto.WSDeviceStatus, Status: proto.DeviceOnline,
+				ResourceReadiness: []proto.ResourceReadiness{{Resource: lease.ResourceDesktop, Ready: i > 0, Seq: int64(i + 1)}}})
 			node.sendStatusBarrier(t, h, "mac1")
-			assertRevalidateSkipsInFlight(t, node, st.sentinel)
+			assertRevalidateSkipsInFlight(t, node, sentinel)
 		}
 		assertResourceState(t, h, "mac1", "browser:webbridge:work", lease.StateDraining)
 	})
@@ -423,18 +417,12 @@ func TestReclaimInFlightBlocksPrematureRelease(t *testing.T) {
 		h := startGateway(t)
 		token := h.addDevice(t, "mac1")
 		_, _, node := advanceToRevalidateInFlight(t, h, token)
-		for _, st := range []struct {
-			status      string
-			desktopOnly bool
-			sentinel    string
-		}{
-			{proto.DeviceToolUnavailable, true, "browser:webbridge:work2"},
-			{proto.DeviceOnline, false, "browser:webbridge:work3"},
-		} {
-			sentinelDrainingResource(t, h, st.sentinel)
-			node.send(t, proto.WSMessage{Type: proto.WSDeviceStatus, Status: st.status, Reason: "probe", DesktopOnly: st.desktopOnly})
+		for i, sentinel := range []string{"browser:webbridge:work2", "browser:webbridge:work3"} {
+			sentinelDrainingResource(t, h, sentinel)
+			node.send(t, proto.WSMessage{Type: proto.WSDeviceStatus, Status: proto.DeviceOnline,
+				ResourceReadiness: []proto.ResourceReadiness{{Resource: lease.ResourceDesktop, Ready: i > 0, Seq: int64(i + 1)}}})
 			node.sendStatusBarrier(t, h, "mac1")
-			assertRevalidateSkipsInFlight(t, node, st.sentinel)
+			assertRevalidateSkipsInFlight(t, node, sentinel)
 		}
 		assertResourceState(t, h, "mac1", "browser:webbridge:work", lease.StateDraining)
 	})

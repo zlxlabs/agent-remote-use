@@ -13,7 +13,6 @@ var deviceStatuses = map[string]bool{
 	proto.DeviceLocked:            true,
 	proto.DevicePermissionMissing: true,
 	proto.DeviceDisabled:          true,
-	proto.DeviceToolUnavailable:   true,
 	proto.DeviceVersionMismatch:   true,
 }
 
@@ -26,7 +25,10 @@ func (g *Gateway) applyWSDeviceStatus(sess *wsSession, msg proto.WSMessage) erro
 		g.mu.Unlock()
 		return nil
 	}
-	statusErr := g.persistReportedDeviceStatusLocked(device, msg.Status, msg.Reason, msg.DesktopOnly, seenAt)
+	if err := g.persistReportedDeviceStatusLocked(device, msg.Status, msg.Reason, seenAt); err != nil {
+		g.mu.Unlock()
+		return err
+	}
 	recovered, readinessErr := g.applyResourceReadiness(device, sess.bootID, msg.ResourceReadiness)
 	var granted []*lease.Lease
 	var pumpErr error
@@ -37,16 +39,19 @@ func (g *Gateway) applyWSDeviceStatus(sess *wsSession, msg proto.WSMessage) erro
 	if pumpErr != nil {
 		proto.Log("-", "-", device, "readiness-pump-failed "+pumpErr.Error())
 	}
-	if statusErr != nil {
-		proto.Log("-", "-", device, "device_status: "+statusErr.Error())
-	} else {
-		g.advanceDeviceRecovery(device, msg.Status, msg.DesktopOnly)
+	if readinessErr != nil {
+		return readinessErr
+	}
+	if msg.Status == proto.DeviceOnline {
+		// Resume first so in-flight pending resources are excluded from revalidation.
+		g.resumePendingReclaims(device)
+		g.revalidateDraining(device)
 	}
 	g.pushLeaseGrants(granted)
-	return readinessErr
+	return nil
 }
 
-func (g *Gateway) persistReportedDeviceStatusLocked(device, status, reason string, desktopOnly bool, seenAt int64) error {
+func (g *Gateway) persistReportedDeviceStatusLocked(device, status, reason string, seenAt int64) error {
 	if status == "" {
 		return proto.NewError(proto.BAD_REQUEST, "device status required")
 	}
@@ -56,52 +61,16 @@ func (g *Gateway) persistReportedDeviceStatusLocked(device, status, reason strin
 	proto.Log("-", "-", device, "device_status "+status+" "+reason)
 	_, err := g.db.Exec(`UPDATE devices SET reported_status = ?, status = CASE WHEN disabled = 1 THEN ? ELSE ? END,
 		last_seen = ? WHERE name = ?`, status, proto.DeviceDisabled, status, seenAt, device)
-	if err != nil {
-		return err
-	}
-	g.desktopOnly[device] = desktopOnly
-	return nil
+	return err
 }
 
-func (g *Gateway) advanceDeviceRecovery(device, status string, desktopOnly bool) {
-	if status == proto.DeviceOnline {
-		// 设备恢复 online：先推进待回收租约（locked、tool_unavailable 等期间
-		// 归还的租约，节点连接未断不产生 hello，等不到补发），再重验 draining
-		// 资源。resume 置 draining 并登记在飞，revalidate 的在途与 pending
-		// 过滤会跳过同一批资源，不重复下发。
-		g.resumePendingReclaims(device)
-	}
-	// 设备 online 时重验全部 draining 资源；DesktopOnly 时只重验仍可用的
-	// 浏览器资源，桌面与 exec 保持 draining 等待桌面探活恢复。DesktopOnly 是
-	// 部分可用：含桌面资源的待回收租约等 online 再推进，不让可用资源陪回收。
-	if status == proto.DeviceOnline || desktopOnly {
-		g.revalidateDraining(device)
-	}
-}
-
-// deviceAllowsResource 是设备状态闸：online 全放；locked、tool_unavailable、
-// permission_missing（含 SessionUnavailable 上报为 permission_missing）放行
-// headless 资源（exec/fs 不依赖屏幕与会话，#313）；DesktopOnly 的部分可用
-// 语义照旧放行浏览器、其它桌面后端及手机资源。offline、disabled 及其他
-// 设备级故障始终拒绝。
+// deviceAllowsResource gates device conditions independently of resource readiness.
+// A locked or non-interactive session does not block headless resources.
 func (g *Gateway) deviceAllowsResource(dev *deviceRow, resource string) bool {
 	if dev.Status == proto.DeviceOnline {
 		return true
 	}
-	if lease.IsHeadlessCapable(resource) {
-		switch dev.Status {
-		case proto.DeviceLocked, proto.DeviceToolUnavailable, proto.DevicePermissionMissing:
-			return true
-		}
-		return false
-	}
-	if dev.Status != proto.DeviceToolUnavailable && dev.Status != proto.DevicePermissionMissing {
-		return false
-	}
-	if !g.desktopOnly[dev.Name] {
-		return false
-	}
-	return lease.DesktopOnlyAllows(resource)
+	return lease.IsHeadlessCapable(resource) && (dev.Status == proto.DeviceLocked || dev.Status == proto.DevicePermissionMissing)
 }
 
 // resourceDeclaredLocked 报告资源是否在该设备当前连接 hello 上报的

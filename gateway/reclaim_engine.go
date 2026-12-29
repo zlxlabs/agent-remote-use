@@ -706,9 +706,8 @@ func (g *Gateway) lastLeaseForResource(device, resource string) (string, error) 
 	return id, err
 }
 
-// revalidateDraining 在设备恢复 online，或 DesktopOnly 下浏览器与手机等独立
-// 资源仍可用时触发；只重验 deviceAllowsResource 允许的 draining 资源，待回收
-// 租约仍留给原回收序列处理。
+// revalidateDraining checks eligible draining resources when the device is online.
+// Pending leases remain the responsibility of the original reclaim sequence.
 func (g *Gateway) revalidateDraining(device string) {
 	targets, _, _, online, err := g.clearTargetsForDevice(device)
 	if err != nil {

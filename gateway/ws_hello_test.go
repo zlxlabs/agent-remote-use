@@ -321,8 +321,7 @@ func TestWSDeviceStatusInFlightCannotCrossReplacementHello(t *testing.T) {
 	})
 	resume := sync.OnceFunc(func() { close(hold) })
 	defer resume()
-	// The permission_missing / desktop_only wire fields are recorded in node/desktop_permission_health_test.go.
-	late := []byte(`{"type":"device_status","status":"permission_missing","desktop_only":true,"boot_id":"same-boot","resource_readiness":[{"resource":"echo","ready":false,"seq":9,"reason":"old session"}]}`)
+	late := []byte(`{"type":"device_status","status":"permission_missing","boot_id":"same-boot","resource_readiness":[{"resource":"echo","ready":false,"seq":9,"reason":"old session"}]}`)
 	if err := old.conn.Write(ctx, websocket.MessageText, late); err != nil {
 		t.Fatal(err)
 	}
@@ -356,12 +355,6 @@ func TestWSDeviceStatusInFlightCannotCrossReplacementHello(t *testing.T) {
 	after, err := h.g.getDevice(device)
 	if err != nil || *after != *before {
 		t.Errorf("stale status changed device: before=%+v after=%+v err=%v", before, after, err)
-	}
-	h.g.mu.Lock()
-	desktopOnly := h.g.desktopOnly[device]
-	h.g.mu.Unlock()
-	if desktopOnly {
-		t.Error("stale status overwrote the replacement's desktopOnly=false")
 	}
 	// Same-boot takeover: the boot-ID check alone cannot reject the old frame's readiness.
 	if state, _, _ := readResourceRow(t, h, device, "echo"); state != lease.StateAvailable {

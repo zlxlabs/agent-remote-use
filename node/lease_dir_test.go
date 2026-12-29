@@ -23,6 +23,10 @@ func TestReclaimRemovesScreenshotLeaseDirWithoutDataDir(t *testing.T) {
 	// agent-desktop 1.0.2 binary fixture in cmd/aru/desktop_e2e_test.go.
 	const script = `#!/bin/sh
 set -eu
+if [ "$#" = 1 ] && [ "$1" = list-windows ]; then
+  printf '%s\n' '{"data":[{"id":"1","accessible":true}]}'
+  exit 0
+fi
 [ "$#" = 6 ] && [ "$1" = screenshot ] && [ "$2" = --window-id ] &&
   [ "$3" = 1 ] && [ "$4" = --session ] && [ "$5" = L1 ] || exit 1
 printf '%s\0' "$@" > "$TMPDIR/argv.bin"

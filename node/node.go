@@ -291,6 +291,7 @@ func (n *Node) session(ctx context.Context) error {
 	conn.SetReadLimit(proto.MaxWSMessage)
 	defer conn.Close(websocket.StatusNormalClosure, "")
 
+	seq := n.nextReadinessSeq()
 	hello := proto.WSMessage{
 		Type:                "hello",
 		ProtocolVersion:     n.version,
@@ -298,7 +299,7 @@ func (n *Node) session(ctx context.Context) error {
 		BootID:              n.bootID,
 		ResourceAdapters:    resourceAdaptersOf(n.inv),
 		AdapterDigests:      resourceDigestsOf(n.inv),
-		ResourceReadiness:   n.collectReadiness(n.nextReadinessSeq(), StatusSnap{Status: proto.DeviceOnline}, false),
+		ResourceReadiness:   n.collectReadiness(seq, n.evaluate().Status == proto.DeviceOnline),
 		InflightDispatchIDs: n.unfinishedDispatchIDs(),
 	}
 	if err := writeWS(conn, hello); err != nil {

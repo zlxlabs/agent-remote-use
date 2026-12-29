@@ -214,7 +214,6 @@ func (g *Gateway) handleWS(w http.ResponseWriter, r *http.Request) {
 	// 新会话接管：旧连接的回收/重验结果不会再被消费，清掉在飞登记，
 	// 由下面的补发与重连后的上报重建。
 	delete(g.reclaimInFlight, id.device)
-	g.desktopOnly[id.device] = false
 	g.leaseSeqs[id.device] = 0
 	g.mu.Unlock()
 	err = sess.writeLocked(proto.WSMessage{Type: "hello_ok", ProtocolVersion: proto.ProtocolVersion, ResourceReadiness: pendingReadiness})
@@ -460,7 +459,6 @@ func (g *Gateway) dropConn(device string, sess *wsSession) {
 		delete(g.conns, device)
 		// 连接断开后回收/重验结果不会再来；登记残留会让资源永远不再重验。
 		delete(g.reclaimInFlight, device)
-		g.desktopOnly[device] = false
 		_ = g.markOffline(device)
 	}
 	g.mu.Unlock()

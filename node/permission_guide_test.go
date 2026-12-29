@@ -13,8 +13,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/zlxlabs/agent-remote-use/proto"
 )
 
 // agentDesktopPermissionTestdata 指向 agent-desktop 1.0.2 的真实录制；假上游
@@ -284,7 +282,7 @@ func TestRunPermissionGuideCheckFailureContinues(t *testing.T) {
 				t.Fatalf("failed check state = %+v, want error and ready=false", state)
 			}
 			if tc.err != nil {
-				msg := newDesktopProbeNode(t, dir).statusMessage()
+				msg := desktopReadiness(t, newDesktopProbeNode(t, dir).statusMessage())
 				if !strings.Contains(msg.Reason, tc.err.Error()) {
 					t.Fatalf("device reason = %q, want execution error %q", msg.Reason, tc.err)
 				}
@@ -339,18 +337,18 @@ func TestPermissionObservationFailureAndRecovery(t *testing.T) {
 				now:         clock.nowFn,
 				sleep: func(interval time.Duration) {
 					steps++
-					msg := n.statusMessage()
-					if steps == 1 && (msg.Status == "online") != tc.initialReady {
+					msg := desktopReadiness(t, n.statusMessage())
+					if steps == 1 && msg.Ready != tc.initialReady {
 						t.Fatalf("initial status = %+v", msg)
 					}
-					if steps == 2 && (msg.Status != "permission_missing" || !strings.Contains(msg.Reason, "observation")) {
+					if steps == 2 && (msg.Ready || !strings.Contains(msg.Reason, "observation")) {
 						t.Fatalf("failed observation status = %+v", msg)
 					}
 					if steps == 2 && interval != permissionGuidePollInterval {
 						t.Fatalf("failure interval = %v", interval)
 					}
 					if steps == 3 {
-						if (msg.Status == "online") == tc.initialReady {
+						if msg.Ready == tc.initialReady {
 							t.Fatalf("recovered status = %+v", msg)
 						}
 						cancel()
@@ -819,8 +817,8 @@ func TestPermissionGuideContinuesAfterStateWriteFailure(t *testing.T) {
 	dir := t.TempDir()
 	n := newDesktopProbeNode(t, dir)
 	n.permissionGuideProgress.begin()
-	if n.statusMessage().Status == proto.DeviceOnline {
-		t.Fatal("unobserved desktop is online")
+	if desktopReadiness(t, n.statusMessage()).Ready {
+		t.Fatal("unobserved desktop is ready")
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -834,11 +832,11 @@ func TestPermissionGuideContinuesAfterStateWriteFailure(t *testing.T) {
 		},
 		log: func(string) {}, sleep: func(time.Duration) {
 			sleeps++
-			msg := n.statusMessage()
-			if sleeps == 2 && (msg.Status == proto.DeviceOnline || !strings.Contains(msg.Reason, "permission-state-write-failed")) {
+			msg := desktopReadiness(t, n.statusMessage())
+			if sleeps == 2 && (msg.Ready || !strings.Contains(msg.Reason, "permission-state-write-failed")) {
 				t.Fatalf("write failure status=%+v", msg)
 			}
-			if sleeps != 2 && msg.Status != proto.DeviceOnline {
+			if sleeps != 2 && !msg.Ready {
 				t.Fatalf("successful observation status=%+v", msg)
 			}
 			if sleeps == 1 {
