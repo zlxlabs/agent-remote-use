@@ -6,7 +6,6 @@
 package exec
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -17,9 +16,10 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode/utf8"
 
 	execdecl "github.com/zlxlabs/agent-remote-use/adapter/exec/decl"
+	"github.com/zlxlabs/agent-remote-use/internal/outputcapture"
+	"github.com/zlxlabs/agent-remote-use/internal/proctree"
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
 
@@ -51,17 +51,15 @@ type leaseLifecycle struct {
 	changed  chan struct{}
 }
 
-const processExitTimeout = 5 * time.Second
-
 type procStarter interface {
-	beforeStart(*exec.Cmd) error
-	afterStart(*exec.Cmd) error
-	terminate(context.Context) error
-	release()
-	cleanup(context.Context) error
-	retainForLease() bool
-	signalOf(*os.ProcessState) string
-	leaseProcJSON() string
+	BeforeStart(*exec.Cmd) error
+	AfterStart(*exec.Cmd) error
+	Terminate(context.Context) error
+	Release()
+	Cleanup(context.Context) error
+	RetainForLease() bool
+	SignalOf(*os.ProcessState) string
+	LeaseProcJSON() string
 }
 
 type runningProc struct {
@@ -78,7 +76,7 @@ const stdioGrace = 2 * time.Second
 func New(dataDir string) *Adapter {
 	return &Adapter{
 		DataDir:         dataDir,
-		starterFactory:  func() (procStarter, error) { return newProcStarter() },
+		starterFactory:  func() (procStarter, error) { return proctree.NewStarter() },
 		running:         make(map[string]*runningProc),
 		leaseLifecycles: make(map[string]*leaseLifecycle),
 	}
@@ -89,7 +87,7 @@ func (a *Adapter) Decl() proto.AdapterDecl { return execdecl.Declaration }
 // CancelCall 终止一个在途 exec 调用的进程树（call cancel 推送）。返回是否
 // 找到并已请求终止；已结束的调用返回 false（幂等，无副作用）。
 func (a *Adapter) CancelCall(dispatchID string) bool {
-	ctx, cancel := context.WithTimeout(context.Background(), processExitTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), proctree.ExitTimeout)
 	defer cancel()
 	found, _ := a.cancelCall(ctx, dispatchID)
 	return found
@@ -113,7 +111,7 @@ func (a *Adapter) cancelCall(ctx context.Context, dispatchID string) (bool, erro
 
 // CleanupSession 终止租约名下进程树并清理保留 Job；并发等同一轮 done 拿同一结果，失败保留重执行。
 func (a *Adapter) CleanupSession(leaseID, resource string) error {
-	ctx, cancel := context.WithTimeout(context.Background(), processExitTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), proctree.ExitTimeout)
 	defer cancel()
 	return a.CleanupSessionContext(ctx, leaseID, resource)
 }
@@ -327,20 +325,16 @@ func (a *Adapter) run(parent context.Context, p *execdecl.Internal, timeout time
 	if err != nil {
 		return nil, err
 	}
-	defer starter.release()
-	if err := starter.beforeStart(cmd); err != nil {
+	defer starter.Release()
+	if err := starter.BeforeStart(cmd); err != nil {
 		return nil, err
 	}
 
 	outDir := filepath.Join(p.LeaseDir, "out", p.DispatchID)
-	stdoutPath := filepath.Join(outDir, "stdout_overflow")
-	stderrPath := filepath.Join(outDir, "stderr_overflow")
-	stdoutW := newCappedWriter(stdoutPath, execdecl.StreamCap)
-	stderrW := newCappedWriter(stderrPath, execdecl.StreamCap)
-	stdoutW.completePath = filepath.Join(outDir, "stdout_file")
-	stderrW.completePath = filepath.Join(outDir, "stderr_file")
+	stdoutW := outputcapture.New(filepath.Join(outDir, "stdout_overflow"), filepath.Join(outDir, "stdout_file"), execdecl.StreamCap)
+	stderrW := outputcapture.New(filepath.Join(outDir, "stderr_overflow"), filepath.Join(outDir, "stderr_file"), execdecl.StreamCap)
 	// 显式管道：子进程拿写端 *os.File（exec 直接传 fd，Wait 不等复制完），
-	// 读端由本方 goroutine 复制进 cappedWriter；终止后关读端让复制立刻
+	// 读端由本方 goroutine 复制进输出捕获器；终止后关读端让复制立刻
 	// 结束——残留孙进程（脱离进程组、持有写端）不再卡住调用返回
 	// （security-reclaim-quarantine-oversize-stdio）。
 	stdoutR, stdoutChildW, err := os.Pipe()
@@ -375,7 +369,7 @@ func (a *Adapter) run(parent context.Context, p *execdecl.Internal, timeout time
 		start := false
 		once.Do(func() { start = true })
 		if start {
-			terminationErr = starter.terminate(ctx)
+			terminationErr = starter.Terminate(ctx)
 			close(terminated)
 			return terminationErr
 		}
@@ -414,7 +408,7 @@ func (a *Adapter) run(parent context.Context, p *execdecl.Internal, timeout time
 		}
 		return nil, err
 	}
-	if err := starter.afterStart(cmd); err != nil {
+	if err := starter.AfterStart(cmd); err != nil {
 		closeReadEnds()
 		killErr := cmd.Process.Kill()
 		if killErr == nil || errors.Is(killErr, os.ErrProcessDone) {
@@ -425,7 +419,7 @@ func (a *Adapter) run(parent context.Context, p *execdecl.Internal, timeout time
 		a.endLeaseRun(p.LeaseID)
 		return nil, errors.Join(err, killErr)
 	}
-	// Linux 用 pidfd 自己回收 leader（observeExit 的 waitid + settle 的 Wait4），
+	// Linux 用 pidfd 自己回收 leader（ObserveExit 的 waitid + CloseOut 的 Wait4），
 	// 从不调 cmd.Wait；os.Process 在 Start 时拿到的 pidfd 只有 Wait/Release 会关，
 	// 不在每条返回路径释放就是每次调用漏一个 fd（#449 C6）。
 	if _, keepsLeader := starter.(groupKeeper); keepsLeader {
@@ -433,14 +427,14 @@ func (a *Adapter) run(parent context.Context, p *execdecl.Internal, timeout time
 	}
 	publishErr := publishLeaseProc(procPath, starter)
 	// 在身份发布后登记。认领已开始或发布失败，宁可终止本调用也不交付结果。
-	retained := starter.retainForLease()
+	retained := starter.RetainForLease()
 	a.mu.Lock()
 	rec := a.leaseLifecycles[p.LeaseID]
 	if publishErr != nil || rec.state != lifecycleOpen {
 		a.mu.Unlock()
 		closeReadEnds()
-		cleanupCtx, stop := context.WithTimeout(context.Background(), processExitTimeout)
-		cleanupErr := starter.cleanup(cleanupCtx)
+		cleanupCtx, stop := context.WithTimeout(context.Background(), proctree.ExitTimeout)
+		cleanupErr := starter.Cleanup(cleanupCtx)
 		stop()
 		a.mu.Lock()
 		if cleanupErr != nil {
@@ -486,7 +480,7 @@ func (a *Adapter) run(parent context.Context, p *execdecl.Internal, timeout time
 		if keepsLeader {
 			// Observe the leader exit without reaping it: the zombie keeps the
 			// process group number reserved until the lease ends.
-			waitCh <- keeper.observeExit()
+			waitCh <- keeper.ObserveExit()
 			return
 		}
 		waitErr := cmd.Wait()
@@ -549,8 +543,8 @@ func (a *Adapter) run(parent context.Context, p *execdecl.Internal, timeout time
 	}
 	// 正常路径也必须关读端：复制 goroutine 因 EOF 退出后 fd 不会自行关闭。
 	closeReadEnds()
-	_ = stdoutW.close()
-	_ = stderrW.close()
+	_ = stdoutW.Close()
+	_ = stderrW.Close()
 	defer func() {
 		a.mu.Lock()
 		delete(a.running, p.DispatchID)
@@ -574,35 +568,31 @@ func (a *Adapter) run(parent context.Context, p *execdecl.Internal, timeout time
 		}
 	}
 	if keepsLeader {
-		if err := keeper.settle(procPath); err != nil {
+		if err := settleLeaseProc(procPath, keeper); err != nil {
 			return nil, proto.NewError(proto.INTERNAL, "exec process record: "+err.Error())
 		}
 	}
 	exitCode, signal := 0, ""
 	if keepsLeader {
-		exitCode, signal = keeper.status()
+		exitCode, signal = keeper.Status()
 	} else {
 		exitCode = cmd.ProcessState.ExitCode()
-		signal = starter.signalOf(cmd.ProcessState)
+		signal = starter.SignalOf(cmd.ProcessState)
 	}
 	res := execdecl.Result{ExitCode: exitCode}
 	if signal != "" {
 		res.Signal = signal
 	}
-	res.Stdout = stdoutW.inlineText()
-	res.Stderr = stderrW.inlineText()
-	res.StdoutBytes = stdoutW.total
-	res.StderrBytes = stderrW.total
-	res.StdoutEncoding = stdoutW.encoding()
-	res.StderrEncoding = stderrW.encoding()
-	if stdoutW.overflowed() {
-		res.StdoutOverflow = stdoutPath
-	}
-	if stderrW.overflowed() {
-		res.StderrOverflow = stderrPath
-	}
-	res.StdoutFile = stdoutW.completeFilePath()
-	res.StderrFile = stderrW.completeFilePath()
+	res.Stdout = stdoutW.InlineText()
+	res.Stderr = stderrW.InlineText()
+	res.StdoutBytes = stdoutW.TotalBytes()
+	res.StderrBytes = stderrW.TotalBytes()
+	res.StdoutEncoding = stdoutW.Encoding()
+	res.StderrEncoding = stderrW.Encoding()
+	res.StdoutOverflow = stdoutW.OverflowPath()
+	res.StderrOverflow = stderrW.OverflowPath()
+	res.StdoutFile = stdoutW.CompleteFilePath()
+	res.StderrFile = stderrW.CompleteFilePath()
 	res.Timeout = timedOut
 	res.Canceled = canceled
 	// io.Copy 读到 EOF 返回 nil；强关读端则非 nil。不按宽限期是否到期推断。
@@ -621,7 +611,7 @@ func invocationTerminationContext(ctx context.Context) (context.Context, context
 	if cause, ok := context.Cause(ctx).(interface{ ReclaimContext() context.Context }); ok {
 		return context.WithCancel(cause.ReclaimContext())
 	}
-	return context.WithTimeout(context.Background(), processExitTimeout)
+	return context.WithTimeout(context.Background(), proctree.ExitTimeout)
 }
 
 // mergedEnv 基于当前进程环境叠加调用方 env：同名键替换为传入值，其余保留。
@@ -639,155 +629,4 @@ func mergedEnv(base []string, overrides map[string]string) []string {
 		out = append(out, k+"="+v)
 	}
 	return out
-}
-
-// cappedWriter 保留前 cap 字节在内存，超出部分从溢出点开始写 overflow 文件
-// （文件内容只是超出部分，与内联前缀拼接得到完整输出）。
-// 超 cap 或非 UTF-8 时另把从第 0 字节起的完整原始字节写入 completePath。
-type cappedWriter struct {
-	cap          int64
-	buf          bytes.Buffer
-	file         *os.File
-	complete     *os.File
-	path         string
-	completePath string
-	total        int64
-	err          error
-	// didOverflow 在首次溢出时置位；close 后 file 置 nil，溢出事实仍保留。
-	didOverflow bool
-	utf8OK      bool
-	pending     []byte
-}
-
-func newCappedWriter(path string, cap int64) *cappedWriter {
-	return &cappedWriter{path: path, cap: cap, utf8OK: true}
-}
-
-func (w *cappedWriter) noteUTF8(p []byte) {
-	if !w.utf8OK {
-		return
-	}
-	data := p
-	if len(w.pending) > 0 {
-		data = append(append([]byte{}, w.pending...), p...)
-		w.pending = nil
-	}
-	for len(data) > 0 {
-		if !utf8.FullRune(data) {
-			w.pending = append([]byte(nil), data...)
-			return
-		}
-		r, size := utf8.DecodeRune(data)
-		if r == utf8.RuneError && size == 1 {
-			w.utf8OK = false
-			w.pending = nil
-			return
-		}
-		data = data[size:]
-	}
-}
-
-func (w *cappedWriter) Write(p []byte) (int, error) {
-	w.total += int64(len(p))
-	w.noteUTF8(p)
-	if w.err != nil {
-		return 0, w.err
-	}
-	if w.file != nil {
-		if _, w.err = w.file.Write(p); w.err != nil {
-			return len(p), w.err
-		}
-		if w.complete != nil {
-			_, w.err = w.complete.Write(p)
-		}
-		return len(p), w.err
-	}
-	if int64(w.buf.Len())+int64(len(p)) <= w.cap {
-		w.buf.Write(p)
-		return len(p), nil
-	}
-	take := w.cap - int64(w.buf.Len())
-	w.buf.Write(p[:take])
-	if err := os.MkdirAll(filepath.Dir(w.path), 0o700); err != nil {
-		w.err = err
-		return len(p), w.err
-	}
-	f, err := os.OpenFile(w.path, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
-	if err != nil {
-		w.err = err
-		return len(p), w.err
-	}
-	w.file = f
-	w.didOverflow = true
-	if w.completePath != "" {
-		cf, err := os.OpenFile(w.completePath, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
-		if err != nil {
-			w.err = err
-			return len(p), w.err
-		}
-		w.complete = cf
-		if _, w.err = cf.Write(w.buf.Bytes()); w.err != nil {
-			return len(p), w.err
-		}
-		if _, w.err = cf.Write(p[take:]); w.err != nil {
-			return len(p), w.err
-		}
-	}
-	_, w.err = f.Write(p[take:])
-	return len(p), w.err
-}
-
-func (w *cappedWriter) buffered() string { return w.buf.String() }
-func (w *cappedWriter) overflowed() bool { return w.didOverflow }
-
-func (w *cappedWriter) validUTF8() bool { return w.utf8OK && len(w.pending) == 0 }
-
-func (w *cappedWriter) encoding() string {
-	if w.validUTF8() {
-		return "utf-8"
-	}
-	return "binary"
-}
-
-func (w *cappedWriter) inlineText() string {
-	if !w.validUTF8() {
-		return ""
-	}
-	b := w.buf.Bytes()
-	if !w.didOverflow {
-		return string(b)
-	}
-	for len(b) > 0 && !utf8.Valid(b) {
-		b = b[:len(b)-1]
-	}
-	return string(b)
-}
-
-func (w *cappedWriter) completeFilePath() string {
-	if w.completePath == "" || (!w.didOverflow && w.validUTF8()) {
-		return ""
-	}
-	return w.completePath
-}
-
-func (w *cappedWriter) close() error {
-	if !w.validUTF8() && w.complete == nil && w.completePath != "" {
-		if err := os.MkdirAll(filepath.Dir(w.completePath), 0o700); err != nil {
-			w.err = errors.Join(w.err, err)
-		} else if cf, err := os.OpenFile(w.completePath, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600); err != nil {
-			w.err = errors.Join(w.err, err)
-		} else {
-			_, werr := cf.Write(w.buf.Bytes())
-			w.err = errors.Join(w.err, werr, cf.Close())
-		}
-	}
-	if w.file != nil {
-		w.err = errors.Join(w.err, w.file.Close())
-		w.file = nil
-	}
-	if w.complete != nil {
-		w.err = errors.Join(w.err, w.complete.Close())
-		w.complete = nil
-	}
-	return w.err
 }

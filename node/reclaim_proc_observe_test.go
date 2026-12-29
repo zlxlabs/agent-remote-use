@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	execadapter "github.com/zlxlabs/agent-remote-use/adapter/exec"
+	"github.com/zlxlabs/agent-remote-use/internal/proctree"
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
 
@@ -152,7 +152,7 @@ func TestReclaimObserveOnlyRejectsBadRecords(t *testing.T) {
 }
 
 // TestReclaimConsumesRealDarwinProducerBytes 是跨发布边界验收：消费
-// execadapter.ObserveOnlyLeaseProcJSON 的真实编码字节，交给 terminateLeaseProcRecord
+// proctree.ObserveOnlyLeaseProcJSON 的真实编码字节，交给 terminateLeaseProcRecord
 // 解析。字段名错位会无法识别 observe_only。
 func TestReclaimConsumesRealDarwinProducerBytes(t *testing.T) {
 	raw := darwinObserveOnlyPayload(t)
@@ -181,10 +181,10 @@ func TestReclaimConsumesRealDarwinProducerBytes(t *testing.T) {
 	}
 }
 
-// darwinObserveOnlyPayload 消费 execadapter.ObserveOnlyLeaseProcJSON 的真实编码字节。
+// darwinObserveOnlyPayload 消费 proctree.ObserveOnlyLeaseProcJSON 的真实编码字节。
 func darwinObserveOnlyPayload(t *testing.T) string {
 	t.Helper()
-	raw, err := execadapter.ObserveOnlyLeaseProcJSON(4242)
+	raw, err := proctree.ObserveOnlyLeaseProcJSON(4242)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -1,4 +1,4 @@
-package exec
+package proctree
 
 import (
 	"context"
@@ -28,10 +28,10 @@ const (
 // The decode reads the kernel's siginfo layout: the buffer must be large enough.
 const _ = uint(unsafe.Sizeof(unix.Siginfo{}) - (siginfoStatusOffset + 4))
 
-// observeExit waits for the leader to exit and records its status without
+// ObserveExit waits for the leader to exit and records its status without
 // reaping it. The zombie keeps the process group number reserved, so the
 // members that survive the call stay verifiable until the lease ends.
-func (p *posixProcStarter) observeExit() error {
+func (p *Starter) ObserveExit() error {
 	var info unix.Siginfo
 	for {
 		err := unix.Waitid(unix.P_PID, p.pid, &info, unix.WEXITED|unix.WNOWAIT, nil)
@@ -70,37 +70,22 @@ func childStatus(info *unix.Siginfo) int32 {
 	return int32(binary.NativeEndian.Uint32(raw[siginfoStatusOffset : siginfoStatusOffset+4]))
 }
 
-// status returns the observed exit code and signal name of the leader.
-func (p *posixProcStarter) status() (int, string) {
+// Status returns the observed exit code and signal name of the leader.
+func (p *Starter) Status() (int, string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.exitCode, p.signal
 }
 
-// settle finalizes a finished call. An empty group drops the process record
-// and releases the leader; a group with live members keeps both so the lease
-// reclaim can terminate the members through their own handles.
-func (p *posixProcStarter) settle(procPath string) error {
-	ctx, cancel := context.WithTimeout(context.Background(), processExitTimeout)
-	defer cancel()
-	live, err := groupHasLiveMembers(ctx, p.pid)
-	if err != nil {
-		return err
-	}
-	if live {
-		// The group still has members: keep the leader and the record so the
-		// lease reclaim can terminate them through their own handles.
-		return nil
-	}
-	if err := removeLeaseProc(procPath); err != nil {
-		return err
-	}
-	return p.closeOut()
+// HasLiveMembers observes the group while the unreaped leader reserves its ID.
+// The lease owner uses the result to decide whether to drop its record and reap.
+func (p *Starter) HasLiveMembers(ctx context.Context) (bool, error) {
+	return groupHasLiveMembers(ctx, p.pid)
 }
 
-// closeOut reaps the unreaped leader. Until this point the zombie keeps the
+// CloseOut reaps the unreaped leader. Until this point the zombie keeps the
 // process group number reserved against reuse.
-func (p *posixProcStarter) closeOut() error {
+func (p *Starter) CloseOut() error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.released {

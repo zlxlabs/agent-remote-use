@@ -15,38 +15,39 @@ import (
 	"time"
 
 	execdecl "github.com/zlxlabs/agent-remote-use/adapter/exec/decl"
+	"github.com/zlxlabs/agent-remote-use/internal/proctree"
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
 
 type fakeProcStarter struct {
-	posixProcStarter
+	proctree.Starter
 	killed, closed, cleaned int
 	cleanupErr              error
 	retained, termAttempted bool
 }
 
-func (s *fakeProcStarter) terminate(ctx context.Context) error {
+func (s *fakeProcStarter) Terminate(ctx context.Context) error {
 	if s.termAttempted {
 		return nil
 	}
 	s.termAttempted = true
 	s.killed++
-	return s.posixProcStarter.terminate(ctx)
+	return s.Starter.Terminate(ctx)
 }
-func (s *fakeProcStarter) release() {
+func (s *fakeProcStarter) Release() {
 	if !s.retained {
-		s.posixProcStarter.release()
+		s.Starter.Release()
 		s.closed++
 	}
 }
-func (s *fakeProcStarter) cleanup(ctx context.Context) error {
+func (s *fakeProcStarter) Cleanup(ctx context.Context) error {
 	s.cleaned++
-	_ = s.terminate(ctx)
-	s.posixProcStarter.release()
+	_ = s.Terminate(ctx)
+	s.Starter.Release()
 	s.closed++
 	return s.cleanupErr
 }
-func (s *fakeProcStarter) retainForLease() bool { s.retained = true; return true }
+func (s *fakeProcStarter) RetainForLease() bool { s.retained = true; return true }
 
 type gateStarter struct {
 	fakeProcStarter
@@ -57,7 +58,7 @@ type gateStarter struct {
 	cleanupReached chan struct{}
 }
 
-func (s *gateStarter) afterStart(cmd *exec.Cmd) error {
+func (s *gateStarter) AfterStart(cmd *exec.Cmd) error {
 	if cmd.Process != nil {
 		s.startedPID.Store(int64(cmd.Process.Pid))
 	}
@@ -67,17 +68,17 @@ func (s *gateStarter) afterStart(cmd *exec.Cmd) error {
 	if s.startGate != nil {
 		<-s.startGate
 	}
-	return s.posixProcStarter.afterStart(cmd)
+	return s.Starter.AfterStart(cmd)
 }
 
-func (s *gateStarter) cleanup(ctx context.Context) error {
+func (s *gateStarter) Cleanup(ctx context.Context) error {
 	if s.cleanupReached != nil {
 		close(s.cleanupReached)
 	}
 	if s.cleanupGate != nil {
 		<-s.cleanupGate
 	}
-	return s.fakeProcStarter.cleanup(ctx)
+	return s.fakeProcStarter.Cleanup(ctx)
 }
 
 func TestExecProcStarterLifecycle(t *testing.T) {
@@ -326,23 +327,23 @@ func (c reclaimCauseFixture) Error() string                   { return "test rec
 func (c reclaimCauseFixture) ReclaimContext() context.Context { return c.ctx }
 
 type terminationDeadlineStarter struct {
-	posixProcStarter
+	proctree.Starter
 	started    chan struct{}
 	terminates chan time.Time
 }
 
-func (s *terminationDeadlineStarter) afterStart(cmd *exec.Cmd) error {
-	if err := s.posixProcStarter.afterStart(cmd); err != nil {
+func (s *terminationDeadlineStarter) AfterStart(cmd *exec.Cmd) error {
+	if err := s.Starter.AfterStart(cmd); err != nil {
 		return err
 	}
 	close(s.started)
 	return nil
 }
 
-func (s *terminationDeadlineStarter) terminate(ctx context.Context) error {
+func (s *terminationDeadlineStarter) Terminate(ctx context.Context) error {
 	deadline, _ := ctx.Deadline()
 	s.terminates <- deadline
-	return s.posixProcStarter.terminate(ctx)
+	return s.Starter.Terminate(ctx)
 }
 
 func TestExecUpstreamCancellationConsumesReclaimDeadline(t *testing.T) {

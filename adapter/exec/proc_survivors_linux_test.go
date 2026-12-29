@@ -17,7 +17,14 @@ import (
 	"golang.org/x/sys/unix"
 
 	execdecl "github.com/zlxlabs/agent-remote-use/adapter/exec/decl"
+	"github.com/zlxlabs/agent-remote-use/internal/proctree"
 )
+
+type linuxProcRecord struct {
+	PID       int    `json:"pid"`
+	StartTime string `json:"start_time"`
+	BootID    string `json:"boot_id"`
+}
 
 func TestRecordedExecGroupWithUnreapedLeader(t *testing.T) {
 	for _, reap := range []bool{false, true} {
@@ -42,12 +49,12 @@ func TestRecordedExecGroupWithUnreapedLeader(t *testing.T) {
 			}
 			leader := start(0)
 			member := start(leader.Process.Pid)
-			starter, err := newProcStarter()
+			starter, err := proctree.NewStarter()
 			must(t, err)
-			must(t, starter.afterStart(leader))
-			t.Cleanup(starter.release)
-			var rec leaseProc
-			must(t, json.Unmarshal([]byte(starter.leaseProcJSON()), &rec))
+			must(t, starter.AfterStart(leader))
+			t.Cleanup(starter.Release)
+			var rec linuxProcRecord
+			must(t, json.Unmarshal([]byte(starter.LeaseProcJSON()), &rec))
 			must(t, leader.Process.Kill())
 			// Observe the kernel's exit event without reaping the leader.
 			var info unix.Siginfo
@@ -57,13 +64,13 @@ func TestRecordedExecGroupWithUnreapedLeader(t *testing.T) {
 			}
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
-			live, err := processGroupHasLiveMembers(ctx, rec.PID)
+			live, err := proctree.ProcessGroupHasLiveMembersContext(ctx, rec.PID)
 			must(t, err)
 			if !live {
 				t.Fatal("member was not alive before recorded cleanup")
 			}
-			termErr := TerminateRecordedProcessGroup(ctx, rec.PID, rec.StartTime, rec.BootID)
-			live, err = processGroupHasLiveMembers(ctx, rec.PID)
+			termErr := proctree.TerminateRecordedProcessGroup(ctx, rec.PID, rec.StartTime, rec.BootID)
+			live, err = proctree.ProcessGroupHasLiveMembersContext(ctx, rec.PID)
 			must(t, err)
 			if (termErr != nil) != reap || live != reap {
 				t.Fatalf("after recorded cleanup: group live=%t err=%v (leader reaped=%t)", live, termErr, reap)
@@ -71,7 +78,7 @@ func TestRecordedExecGroupWithUnreapedLeader(t *testing.T) {
 			if reap {
 				must(t, member.Process.Kill())
 				_ = member.Wait()
-				must(t, TerminateRecordedProcessGroup(ctx, rec.PID, rec.StartTime, rec.BootID))
+				must(t, proctree.TerminateRecordedProcessGroup(ctx, rec.PID, rec.StartTime, rec.BootID))
 			}
 		})
 	}
@@ -119,7 +126,7 @@ func TestExecKeepsBackgroundGroupUntilLeaseCleanup(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read persisted process record of the live group: %v", err)
 	}
-	var rec leaseProc
+	var rec linuxProcRecord
 	if err := json.Unmarshal(b, &rec); err != nil {
 		t.Fatalf("decode persisted process record: %v", err)
 	}
@@ -202,18 +209,29 @@ func TestExecReportsExitStatusWithoutReaping(t *testing.T) {
 // processRunning 报告进程是否还能运行：僵尸不能运行，且可能被 init 收养后
 // 迟迟不消失，不能用「pid 还在」判断存活。
 func processRunning(pid int) bool {
-	stat, err := readProcStat(pid)
-	if err != nil {
-		return false
-	}
-	return stat.state != "Z"
+	state, err := readTestProcessState(pid)
+	return err == nil && state != "Z"
 }
 
 func processState(t *testing.T, pid int) string {
 	t.Helper()
-	stat, err := readProcStat(pid)
+	state, err := readTestProcessState(pid)
 	if err != nil {
 		return fmt.Sprintf("gone (%v)", err)
 	}
-	return stat.state
+	return state
+}
+
+func readTestProcessState(pid int) (string, error) {
+	b, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+	if err != nil {
+		return "", err
+	}
+	// State is the first field after the parenthesized command name.
+	i := strings.LastIndexByte(string(b), ')')
+	fields := strings.Fields(string(b[i+1:]))
+	if i < 0 || len(fields) < 20 {
+		return "", fmt.Errorf("invalid /proc/%d/stat", pid)
+	}
+	return fields[0], nil
 }
