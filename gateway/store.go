@@ -391,9 +391,22 @@ func (g *Gateway) insertLease(l *lease.Lease) error {
 }
 
 func (g *Gateway) updateLeaseTimes(l *lease.Lease) error {
-	_, err := g.db.Exec(`UPDATE leases SET expires_at = ? WHERE id = ?`,
-		l.ExpiresAt.Unix(), l.ID)
-	return err
+	return writeLeaseExpiry(g.db, l)
+}
+
+func writeLeaseExpiry(db interface {
+	QueryRow(string, ...any) *sql.Row
+}, l *lease.Lease) error {
+	// A renewal may shorten an idle lease, but must not undo an in-flight call's grant.
+	var expires int64
+	if err := db.QueryRow(`UPDATE leases SET expires_at = CASE
+		WHEN ? < expires_at AND EXISTS (SELECT 1 FROM calls WHERE lease_id = leases.id AND status = ?)
+		THEN expires_at ELSE ? END WHERE id = ? RETURNING expires_at`,
+		l.ExpiresAt.Unix(), proto.CallRunning, l.ExpiresAt.Unix(), l.ID).Scan(&expires); err != nil {
+		return err
+	}
+	l.ExpiresAt = time.Unix(expires, 0).UTC()
+	return nil
 }
 
 // hasActiveLease 报告令牌名下是否有进行中的租约（防死锁判定用）。
@@ -418,8 +431,7 @@ func (g *Gateway) extendLease(l *lease.Lease, adds []string) error {
 			return err
 		}
 	}
-	if _, err := tx.Exec(`UPDATE leases SET expires_at = ? WHERE id = ?`,
-		l.ExpiresAt.Unix(), l.ID); err != nil {
+	if err := writeLeaseExpiry(tx, l); err != nil {
 		return err
 	}
 	for _, a := range adds {
@@ -434,7 +446,9 @@ func (g *Gateway) extendLease(l *lease.Lease, adds []string) error {
 // 单条写失败记日志继续：已提交的前序租约不能丢失本轮派发（#449 A8），
 // 失败那条下拍重查（reclaim_pending_at 仍为 NULL）会再试。
 func (g *Gateway) sweepExpired(now time.Time) ([]*lease.Lease, error) {
-	leases, err := g.queryLeases(`WHERE released_at IS NULL AND reclaim_pending_at IS NULL AND expires_at < ?`, now.Unix())
+	leases, err := g.queryLeases(`WHERE released_at IS NULL AND reclaim_pending_at IS NULL AND expires_at < ?
+		AND (created_at <= ? OR NOT EXISTS (SELECT 1 FROM calls WHERE lease_id = leases.id AND status = ?))`,
+		now.Unix(), now.Add(-lease.HardCap).Unix(), proto.CallRunning)
 	if err != nil {
 		return nil, err
 	}
@@ -493,12 +507,31 @@ type callRow struct {
 	CreatedAt int64
 }
 
-func (g *Gateway) insertCall(c callRow) error {
-	_, err := g.db.Exec(
+func (g *Gateway) persistDispatch(c callRow, l *lease.Lease) error {
+	tx, err := g.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := writeLeaseExpiry(tx, l); err != nil {
+		return err
+	}
+	if err := writeCall(tx, c, g.clock.Now().Unix()); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func writeCall(db sqlExecer, c callRow, createdAt int64) error {
+	_, err := db.Exec(
 		`INSERT INTO calls(token_id, call_id, dispatch_id, params_hash, lease_id, device, resource, tool, params, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		c.TokenID, c.CallID, c.DispatchID, c.ParamsHash, c.LeaseID, c.Device, c.Resource, c.Tool, c.Params, c.Status, g.clock.Now().Unix(),
+		c.TokenID, c.CallID, c.DispatchID, c.ParamsHash, c.LeaseID, c.Device, c.Resource, c.Tool, c.Params, c.Status, createdAt,
 	)
 	return err
+}
+
+func (g *Gateway) insertCall(c callRow) error {
+	return writeCall(g.db, c, g.clock.Now().Unix())
 }
 
 func (g *Gateway) getCall(tokenID, callID string) (*callRow, error) {

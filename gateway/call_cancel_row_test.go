@@ -28,6 +28,9 @@ func TestCallCancelRowNotOverwrittenByLateResult(t *testing.T) {
 	if err := h.g.insertCall(row); err != nil {
 		t.Fatal(err)
 	}
+	h.g.mu.Lock()
+	watch := h.g.watchCallLocked(row.DispatchID, true)
+	h.g.mu.Unlock()
 	if hit, err := h.g.cancelRunningCall(tok.tokenID, "c_cancel"); err != nil || !hit {
 		t.Fatalf("cancel running call: hit=%v err=%v", hit, err)
 	}
@@ -60,7 +63,7 @@ func TestCallCancelRowNotOverwrittenByLateResult(t *testing.T) {
 	assertCanceled("after finishCall")
 
 	// 放弃等待路径同样不得覆盖已取消的行。
-	resp, err = h.g.abandonCall("d_cancel", tok.tokenID, "c_cancel", make(chan proto.WSMessage, 1))
+	resp, err = h.g.abandonCall(row.DispatchID, tok.tokenID, row.CallID, watch, true)
 	if err != nil {
 		t.Fatal(err)
 	}

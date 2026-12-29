@@ -3,14 +3,15 @@ package client
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"net/url"
 	"time"
 
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
 
-// callHTTPTimeout 要覆盖网关服务端 30 分钟调用上限，并留 30 秒给 HTTP 响应返回；
-// 否则客户端会先超时，拿不到网关对超时调用返回的 RESULT_UNKNOWN。
-const callHTTPTimeout = proto.MaxCallTimeout + 30*time.Second
+// Leave time for the gateway's execution, input fetch, and HTTP response.
+const callHTTPTimeout = proto.MaxCallTimeout + proto.FileFetchTimeout + proto.CallCompletionGrace + 30*time.Second
 
 // call 与 call result 的响应（首次响应、重复提交、call result 三者同一投影）：
 // 正常时 result 是工具结果原文；大结果引用不展开时响应顶层另带两个字段——
@@ -52,7 +53,7 @@ func init() {
 			if cerr != nil {
 				return cerr
 			}
-			if err := submitCall(context.Background(), c, callID, body, &out); err != nil {
+			if err := submitCall(context.Background(), c, callID, body, defaultCallWait, &out); err != nil {
 				return err
 			}
 			return printJSON(env, out)
@@ -71,8 +72,12 @@ func init() {
 			if cerr != nil {
 				return cerr
 			}
-			if err := c.Do("GET", "/v1/calls/"+args["id"], nil, &out); err != nil {
-				return err
+			ctx := env.Context
+			if ctx == nil {
+				ctx = context.Background()
+			}
+			if err := c.DoContext(ctx, "GET", "/v1/calls/"+url.PathEscape(args["id"]), nil, &out); err != nil {
+				return fmt.Errorf("call %s: %w", args["id"], err)
 			}
 			return printJSON(env, out)
 		},

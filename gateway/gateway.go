@@ -80,9 +80,9 @@ type Gateway struct {
 	reservedBytes    int64
 	inFlightFiles    map[string]int64
 	conns            map[string]*wsSession
-	callWaiters      map[string]chan proto.WSMessage // 按 dispatch ID 登记，不随会话替换；受 mu 保护。
-	callWatched      chan string                     // 测试暂停点：等待者已登记。
-	beforeResultSend func()                          // 测试暂停点：已找到等待者，尚未交付。
+	callWaiters      map[string]*callWatch // Indexed by dispatch ID and guarded by mu.
+	callWatched      chan string           // 测试暂停点：等待者已登记。
+	beforeResultSend func()                // 测试暂停点：已找到等待者，尚未交付。
 	resourceAdapters map[string]map[string]string
 	desktopOnly      map[string]bool
 	// reclaimInFlight 是每设备已下发、未收到终态的回收/重验资源
@@ -213,6 +213,11 @@ func (g *Gateway) Close() error {
 	g.stopAlertScanner()
 	g.stopSweeper()
 	g.stopHeartbeat()
+	g.mu.Lock()
+	for dispatchID := range g.callWaiters {
+		g.completeCallWatchLocked(dispatchID, proto.WSMessage{}, context.Canceled)
+	}
+	g.mu.Unlock()
 	if g.db == nil {
 		return nil
 	}

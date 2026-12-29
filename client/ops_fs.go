@@ -73,14 +73,14 @@ func fsCallSync(env *Env, leaseHandle, tool string, params map[string]any) (json
 	if cerr != nil {
 		return nil, cerr
 	}
-	if err := submitCall(context.Background(), c, callID, body, &out); err != nil {
+	if err := submitCall(context.Background(), c, callID, body, defaultCallWait, &out); err != nil {
 		return nil, err
 	}
 	if out.Status == proto.RESULT_UNKNOWN || out.Status == proto.CallRunning {
 		return nil, &UncertainCallError{CallID: callID, Status: out.Status}
 	}
 	if out.Status != proto.CallSucceeded {
-		return nil, callFailureText(out.Error)
+		return nil, fmt.Errorf("call %s: %w", callID, callFailureText(out.Error))
 	}
 	return out.Result, nil
 }
@@ -260,55 +260,25 @@ func init() {
 	})
 }
 
-// fsCallUntil 以 wait=false 发起 fs 调用并在预算内轮询终态；返回原始响应。
-// 超预算时返回运行中状态（调用已发出，至多一次，绝不重发）。
-func fsCallUntil(env *Env, leaseHandle, tool string, params map[string]any, deadline time.Time, interval time.Duration, now func() time.Time) (fsCallResponse, error) {
-	if !now().Before(deadline) {
-		// 预算在派发前已耗尽：调用从未尝试，明确报 MCP_TIMEOUT，不冒充
-		// RESULT_UNKNOWN（finding 5）。
-		return fsCallResponse{}, proto.NewError(proto.INTERNAL, "MCP_TIMEOUT: fs_"+tool+" return budget exhausted before dispatch")
-	}
-	callID, err := proto.NewID("c_")
-	if err != nil {
-		return fsCallResponse{}, err
-	}
+func fsCallUntil(env *Env, leaseHandle, tool string, params map[string]any, deadline time.Time, now func() time.Time) (fsCallResponse, error) {
 	body := map[string]any{
 		"lease_id": leaseHandle,
 		"resource": fsdecl.Resource, "tool": tool, "params": params,
-		"wait": false,
 	}
-	c := env.client()
-	ctx, cancel := context.WithDeadline(context.Background(), deadline)
-	defer cancel()
 	var out fsCallResponse
-	if err := submitCall(ctx, c, callID, body, &out); err != nil {
-		var uce *UncertainCallError
-		if errors.As(err, &uce) {
-			return fsCallResponse{CallID: callID, Status: proto.RESULT_UNKNOWN}, nil
-		}
-		return fsCallResponse{}, err
+	err := submitMCPCall(env, "", body, deadline, now, &out)
+	return out, err
+}
+
+func fsMCPCallFailure(out fsCallResponse) mcpToolResult {
+	switch out.Status {
+	case proto.CallUnknown:
+		return mcpCallResultUnknown(out.CallID)
+	case proto.CallRunning:
+		return mcpRunningResult(out.CallID, out.Status)
+	default:
+		return mcpToolError(fmt.Errorf("call %s: %w", out.CallID, callFailureText(out.Error)))
 	}
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
-	for out.Status == proto.CallRunning || out.Status == proto.CallUnknown {
-		if !now().Before(deadline) {
-			return out, nil
-		}
-		select {
-		case <-ctx.Done():
-			return out, nil
-		case <-ticker.C:
-		}
-		var poll fsCallResponse
-		if err := c.DoContext(ctx, "GET", "/v1/calls/"+out.CallID, nil, &poll); err != nil {
-			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-				return out, nil
-			}
-			return fsCallResponse{}, err
-		}
-		out = poll
-	}
-	return out, nil
 }
 
 // fsPullMCP 是 MCP fs_pull：预算内完成 pull 调用与下载，落盘到保留原文件名
@@ -323,19 +293,12 @@ func fsPullMCP(env *Env, args map[string]string, deadline time.Time, now func() 
 		}
 		params["max_bytes"] = n
 	}
-	out, err := fsCallUntil(env, args["lease"], "pull", params, deadline, mcpPollInterval, now)
+	out, err := fsCallUntil(env, args["lease"], "pull", params, deadline, now)
 	if err != nil {
-		return mcpToolError(err), nil
+		return mcpSubmitCallError(err), nil
 	}
 	if out.Status != proto.CallSucceeded {
-		if out.Status == proto.RESULT_UNKNOWN {
-			// POST 未确认送达（可能已产生调用）：不能重发，Agent 用 call_result 查。
-			return mcpCallResultUnknown(out.CallID), nil
-		}
-		if out.Status == proto.CallRunning || out.Status == proto.CallUnknown {
-			return mcpRunningResult(out.CallID, out.Status), nil
-		}
-		return mcpToolError(callFailureText(out.Error)), nil
+		return fsMCPCallFailure(out), nil
 	}
 	var pr fsPullResult
 	if err := json.Unmarshal(out.Result, &pr); err != nil {
@@ -398,18 +361,12 @@ func fsPushMCP(env *Env, args map[string]string, deadline time.Time, now func() 
 	if args["expected_version"] != "" {
 		params["expected_version"] = args["expected_version"]
 	}
-	out, err := fsCallUntil(env, args["lease"], "push", params, deadline, mcpPollInterval, now)
+	out, err := fsCallUntil(env, args["lease"], "push", params, deadline, now)
 	if err != nil {
-		return mcpToolError(err), nil
+		return mcpSubmitCallError(err), nil
 	}
 	if out.Status != proto.CallSucceeded {
-		if out.Status == proto.RESULT_UNKNOWN {
-			return mcpCallResultUnknown(out.CallID), nil
-		}
-		if out.Status == proto.CallRunning || out.Status == proto.CallUnknown {
-			return mcpRunningResult(out.CallID, out.Status), nil
-		}
-		return mcpToolError(callFailureText(out.Error)), nil
+		return fsMCPCallFailure(out), nil
 	}
 	var pr fsPushResult
 	if err := json.Unmarshal(out.Result, &pr); err != nil {

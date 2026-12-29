@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -355,73 +356,69 @@ func mustMarshal(t *testing.T, v any) []byte {
 	return b
 }
 
-// MCP device_exec 长调用：wait=false 发起后立即返回 call_id；60 秒续期循环
-// （测试用短间隔驱动）在调用 RUNNING 期间持续续租，终态后停止。
-// 改坏 deviceExecMCP 的请求组装或 renewLoopWith 的停/续逻辑会红。
-func TestMCPDeviceExecLongCallRenewsLease(t *testing.T) {
-	var renewCount int32
-	var mu sync.Mutex
-	mux := http.NewServeMux()
-	mux.HandleFunc("POST /v1/calls", func(w http.ResponseWriter, r *http.Request) {
-		b, _ := io.ReadAll(r.Body)
-		var req struct {
-			Params struct {
-				Argv []string `json:"argv"`
-			} `json:"params"`
-			Wait  bool   `json:"wait"`
-			Lease string `json:"lease_id"`
-		}
-		if err := json.Unmarshal(b, &req); err != nil {
-			t.Errorf("call body: %v", err)
-		}
-		if req.Wait || req.Lease != "L9" || len(req.Params.Argv) != 3 {
-			t.Errorf("unexpected call body: %s", b)
-		}
-		w.Write([]byte(`{"call_id":"c_long","status":"RUNNING"}`))
-	})
-	mux.HandleFunc("GET /v1/calls/c_long", func(w http.ResponseWriter, r *http.Request) {
-		mu.Lock()
-		n := renewCount
-		mu.Unlock()
-		// 第二轮续租后变终态，循环应停止（renewCount 停在 2）。
-		status := "RUNNING"
-		if n >= 2 {
-			status = "SUCCEEDED"
-		}
-		w.Write([]byte(`{"status":"` + status + `"}`))
-	})
-	mux.HandleFunc("POST /v1/leases/renew", func(w http.ResponseWriter, r *http.Request) {
-		b, _ := io.ReadAll(r.Body)
-		if !strings.Contains(string(b), "L9") {
-			t.Errorf("renew body: %s", b)
-		}
-		mu.Lock()
-		renewCount++
-		mu.Unlock()
-		w.Write([]byte(`{}`))
-	})
-	srv := httptest.NewServer(mux)
-	defer srv.Close()
+// Exec keeps its asynchronous contract, but even the first POST uses the MCP deadline.
+func TestMCPDeviceExecSubmitsOnceWithinBudget(t *testing.T) {
+	for _, blocked := range []bool{false, true} {
+		t.Run(fmt.Sprintf("blocked=%t", blocked), func(t *testing.T) {
+			var postCount atomic.Int32
+			posted := make(chan string, 1)
+			canceled := make(chan struct{})
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodPost || r.URL.Path != "/v1/calls" || postCount.Add(1) != 1 {
+					t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				var req struct {
+					CallID string `json:"call_id"`
+					Params struct {
+						Argv []string `json:"argv"`
+					} `json:"params"`
+					Wait  *bool  `json:"wait"`
+					Lease string `json:"lease_id"`
+				}
+				if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.CallID == "" ||
+					req.Wait == nil || *req.Wait || req.Lease != "L9" || strings.Join(req.Params.Argv, " ") != "sh -c echo hi" || r.URL.Query().Get("wait_ms") != "0" {
+					t.Errorf("bad async POST payload: %+v query=%s err=%v", req, r.URL.RawQuery, err)
+				}
+				posted <- req.CallID
+				if blocked {
+					<-r.Context().Done()
+					close(canceled)
+					return
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"call_id": req.CallID, "status": proto.CallRunning})
+			}))
+			defer srv.Close()
 
-	env := &Env{Gateway: srv.URL, Token: "t"}
-	result, re := callTool(env, mustJSON(t, map[string]any{
-		"name": "device_exec",
-		"arguments": map[string]any{
-			"lease": "L9",
-			"argv":  []string{"sh", "-c", "echo hi"},
-		},
-	}), nil)
-	if re != nil {
-		t.Fatalf("rpc error: %+v", re)
-	}
-	if !strings.Contains(result.Content[0].Text, `"call_id":"c_long"`) {
-		t.Fatalf("device_exec did not return call id: %s", result.Content[0].Text)
-	}
-	renewLoopWith(env, "L9", "c_long", 20*time.Millisecond)
-	mu.Lock()
-	defer mu.Unlock()
-	if renewCount != 2 {
-		t.Fatalf("renew count=%d want exactly 2 (stops at terminal status)", renewCount)
+			const budget = 150 * time.Millisecond
+			start := time.Now()
+			result, re := callToolWithClock(&Env{Gateway: srv.URL, Token: "t"}, mustJSON(t, map[string]any{
+				"name": "device_exec", "arguments": map[string]any{"lease": "L9", "argv": []string{"sh", "-c", "echo hi"}},
+			}), nil, budget, time.Now)
+			if re != nil || result.IsError || len(result.Content) != 1 || time.Since(start) > budget+500*time.Millisecond {
+				t.Fatalf("exec did not return within budget: result=%+v rpc=%+v", result, re)
+			}
+			var produced string
+			select {
+			case produced = <-posted:
+			default:
+				t.Fatal("no POST reached gateway")
+			}
+			want := proto.CallRunning
+			if blocked {
+				want = proto.CallUnknown
+				select {
+				case <-canceled:
+				case <-time.After(time.Second):
+					t.Fatal("exec deadline did not cancel POST")
+				}
+			}
+			var out map[string]any
+			if err := json.Unmarshal([]byte(result.Content[0].Text), &out); err != nil || out["call_id"] != produced || out["status"] != want || postCount.Load() != 1 {
+				t.Fatalf("result=%+v POSTs=%d err=%v", out, postCount.Load(), err)
+			}
+		})
 	}
 }
 

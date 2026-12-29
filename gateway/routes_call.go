@@ -4,6 +4,9 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/url"
+	"strconv"
+	"time"
 
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
@@ -106,6 +109,25 @@ func handleCallCancel(g *Gateway, id *identity, w http.ResponseWriter, r *http.R
 	writeJSON(w, http.StatusOK, resp)
 }
 
+// parseCallWait distinguishes an omitted wait_ms (endpoint default) from zero.
+func parseCallWait(r *http.Request, defaultWait time.Duration) (time.Duration, error) {
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		return 0, proto.NewError(proto.BAD_REQUEST, "invalid call query")
+	}
+	values, ok := query["wait_ms"]
+	if !ok {
+		return defaultWait, nil
+	}
+	if len(values) == 1 {
+		ms, err := strconv.ParseInt(values[0], 10, 64)
+		if err == nil && ms >= 0 {
+			return time.Duration(min(ms, proto.MaxCallWait.Milliseconds())) * time.Millisecond, nil
+		}
+	}
+	return 0, proto.NewError(proto.BAD_REQUEST, "wait_ms must be one non-negative integer")
+}
+
 // handleCallResult 返回调用状态（RUNNING/SUCCEEDED/FAILED/RESULT_UNKNOWN/LOST）。
 // 校验 User 一致与令牌对调用所在资源的白名单权限，管理员除外。
 func handleCallResult(g *Gateway, id *identity, w http.ResponseWriter, r *http.Request) {
@@ -114,12 +136,17 @@ func handleCallResult(g *Gateway, id *identity, w http.ResponseWriter, r *http.R
 		writeErr(w, proto.NewError(proto.BAD_REQUEST, "call id required"))
 		return
 	}
+	wait, err := parseCallWait(r, 0)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
 	row, err := g.findCallForIdentity(callID, id)
 	if err != nil {
 		writeErr(w, callLookupErr(callID, err))
 		return
 	}
-	resp, err := g.projectCallResponse(row, nil)
+	resp, err := g.observeCall(r.Context(), row, wait)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -134,9 +161,7 @@ func handleCall(g *Gateway, id *identity, w http.ResponseWriter, r *http.Request
 		Resource string          `json:"resource"`
 		Tool     string          `json:"tool"`
 		Params   json.RawMessage `json:"params"`
-		// Wait=false 时下发后立即返回 RUNNING（MCP device_exec 长调用），
-		// Agent 用 call result 轮询；默认 true 阻塞等结果。
-		Wait *bool `json:"wait"`
+		Wait     *bool           `json:"wait"`
 	}
 	if err := readJSON(r, &req); err != nil {
 		writeErr(w, err)
@@ -146,7 +171,15 @@ func handleCall(g *Gateway, id *identity, w http.ResponseWriter, r *http.Request
 		writeErr(w, proto.NewError(proto.BAD_REQUEST, "call_id, lease_id, resource, tool required"))
 		return
 	}
-	resp, err := g.dispatchCall(r.Context(), id, req.Wait == nil || *req.Wait, req.CallID, req.LeaseID, req.Resource, req.Tool, req.Params)
+	wait, err := parseCallWait(r, waitForExecution)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	if (req.Wait != nil && !*req.Wait) || r.URL.Query().Get("wait") == "false" {
+		wait = 0
+	}
+	resp, err := g.dispatchCall(r.Context(), id, wait, req.CallID, req.LeaseID, req.Resource, req.Tool, req.Params)
 	if err != nil {
 		writeErr(w, err)
 		return
