@@ -18,6 +18,8 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+func killProcessGroup(pid int) error { return execadapter.TerminateProcessGroup(pid) }
+
 // setPgidAttr 启动独立进程组（与 exec 适配器使用同一个进程组约定）。
 func setPgidAttr(cmd *exec.Cmd) *syscall.SysProcAttr {
 	return &syscall.SysProcAttr{Setpgid: true}
