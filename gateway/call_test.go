@@ -632,7 +632,9 @@ func TestCancelUnknownAfterExecutionTimeout(t *testing.T) {
 	}
 	defer conn.CloseNow()
 	peer = &fakeNodeConn{conn: conn}
-	peer.send(t, proto.WSMessage{Type: "hello", ProtocolVersion: proto.ProtocolVersion, Device: "mac1", BootID: "boot_inflight", ResourceAdapters: map[string]string{"echo": "echo"}, InflightDispatchIDs: []string{offline.DispatchID}})
+	if err := conn.Write(wsctx, websocket.MessageText, encodeTestHello(t, h.g, proto.WSMessage{Type: "hello", ProtocolVersion: proto.ProtocolVersion, Device: "mac1", BootID: "boot_inflight", ResourceAdapters: map[string]string{"echo": "echo"}, InflightDispatchIDs: []string{offline.DispatchID}})); err != nil {
+		t.Fatal(err)
+	}
 	if hello := peer.readFrame(t, "reconnect hello"); hello.Type != "hello_ok" {
 		t.Fatalf("hello=%+v", hello)
 	}

@@ -32,8 +32,7 @@ func TestPartialWebBridgeReclaimKeepsSiblingProfileLease(t *testing.T) {
 		Type: proto.WSLeaseUpdate,
 		Op:   "grant",
 		Lease: &proto.LeaseWire{
-			ID:        "L1",
-			Device:    "mac1",
+			ID: "L1", Device: "mac1", Seq: 1, RemainingMillis: 60_000,
 			Resources: []string{"browser:webbridge:work", "browser:webbridge:personal"},
 		},
 	})
@@ -43,7 +42,7 @@ func TestPartialWebBridgeReclaimKeepsSiblingProfileLease(t *testing.T) {
 		LeaseID:   "L1",
 		Device:    "mac1",
 		Resources: []string{"browser:webbridge:work"},
-		Reason:    proto.ReclaimWebBridgeLost,
+		Reason:    proto.ReclaimResourceLost,
 	}, func(msg proto.WSMessage) error {
 		result <- msg
 		return nil

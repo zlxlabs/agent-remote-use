@@ -35,17 +35,18 @@ func (a *verdictAcc) failAll(step, reason string) {
 
 func (a *verdictAcc) failOne(resource, step, reason string) {
 	a.by[resource] = proto.ResourceVerdict{
-		Resource:   resource,
-		Clean:      proto.CleanUnknown,
-		FailedStep: step,
-		Ready:      false,
-		Reason:     reason,
+		Resource:      resource,
+		Clean:         proto.CleanUnknown,
+		FailedStep:    step,
+		Ready:         false,
+		Reason:        reason,
+		ActorPossible: true,
 	}
 }
 
 func (a *verdictAcc) setActorPossible(resource string, possible bool) {
 	if v, ok := a.by[resource]; ok {
-		v.ActorPossible = &possible
+		v.ActorPossible = possible
 		a.by[resource] = v
 	}
 }

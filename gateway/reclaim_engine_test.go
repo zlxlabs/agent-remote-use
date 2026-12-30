@@ -520,7 +520,7 @@ func TestUnknownDeviceStatusRejected(t *testing.T) {
 		t.Fatal("unknown status must be rejected")
 	}
 	if err := reportDeviceStatus(h.g, "mac1", "zombie", ""); !proto.Is(err, proto.BAD_REQUEST) {
-		t.Fatal(err)
+		t.Fatalf("report rejected with %v, want BAD_REQUEST", err)
 	}
 	var status string
 	if err := h.g.db.QueryRow(`SELECT status FROM devices WHERE name='mac1'`).Scan(&status); err != nil {

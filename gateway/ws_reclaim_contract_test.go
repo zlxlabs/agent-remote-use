@@ -135,7 +135,7 @@ func TestSubsecondLeasePushFloorsOnWire(t *testing.T) {
 		"device": "mac1", "resource": "echo", "ttl_seconds": 60,
 	}, http.StatusOK))
 	initial := readContractFrame(t, wire)
-	if initial.Lease == nil || initial.Lease.RemainingSeconds != 60 || initial.Lease.RemainingMillis != 60_000 {
+	if initial.Lease == nil || initial.Lease.RemainingMillis != 60_000 {
 		t.Fatalf("initial lease=%+v, want 60s / 60000ms", initial.Lease)
 	}
 	clock.Add(60*time.Second - 500*time.Millisecond)
@@ -144,7 +144,7 @@ func TestSubsecondLeasePushFloorsOnWire(t *testing.T) {
 	h.g.mu.Unlock()
 	h.g.pushLeaseTo(sess, leaseRawID(id))
 	frame := readContractFrame(t, wire)
-	if frame.Op != "grant" || frame.Lease == nil || frame.Lease.ID != leaseRawID(id) || frame.Lease.RemainingMillis != 500 || frame.Lease.RemainingSeconds != 0 {
+	if frame.Op != "grant" || frame.Lease == nil || frame.Lease.ID != leaseRawID(id) || frame.Lease.RemainingMillis != 500 {
 		t.Fatalf("actual subsecond lease update: op=%s lease=%+v, want 500ms / 0s", frame.Op, frame.Lease)
 	}
 	// Write the delayed dispatch on the real session without going through
@@ -181,7 +181,7 @@ func TestSubsecondLeasePushFloorsOnWire(t *testing.T) {
 	clock.Add(450*time.Millisecond + 500*time.Microsecond)
 	h.g.pushLeaseTo(sess, leaseRawID(id))
 	subms := readContractFrame(t, wire)
-	if subms.Op != "grant" || subms.Lease == nil || subms.Lease.ID != leaseRawID(id) || subms.Lease.RemainingMillis != 49 || subms.Lease.RemainingSeconds != 0 {
+	if subms.Op != "grant" || subms.Lease == nil || subms.Lease.ID != leaseRawID(id) || subms.Lease.RemainingMillis != 49 {
 		t.Fatalf("actual sub-millisecond lease update: op=%s lease=%+v, want 49ms / 0s", subms.Op, subms.Lease)
 	}
 	if got := call("c_subms_anchor"); got.Status != proto.CallSucceeded {
@@ -279,7 +279,7 @@ func TestOfflineWebBridgeQuarantineDoesNotBlockDesktopAfterGatewayRestart(t *tes
 		t.Fatalf("actual reclaim result=%+v", frame)
 	}
 	v := frame.ResourceVerdicts[0]
-	if v.Clean != proto.CleanUnknown || v.FailedStep != proto.ReclaimStepAdapterCleanup || v.ActorPossible == nil || *v.ActorPossible {
+	if v.Clean != proto.CleanUnknown || v.FailedStep != proto.ReclaimStepAdapterCleanup || v.ActorPossible {
 		t.Fatalf("expected explicit actor_possible=false on the wire: %+v", v)
 	}
 	select {

@@ -41,23 +41,42 @@ func (b *readinessGate) publishHelloReadinessLocked(device, bootID string, sameB
 	}
 }
 
-func validReadinessSeq(cur, seq int64) bool {
-	return seq > cur || seq <= 0 && cur == 0
+func validReadinessReport(items []proto.ResourceReadiness) bool {
+	for _, it := range items {
+		if it.Resource == "" || it.Seq <= 0 {
+			return false
+		}
+	}
+	return true
 }
 
-// noteReadinessSeqLocked 记录并比较代际，调用方持有 readiness.mu 直到状态落库。
-// seq<=0 只在尚未见过带序号的写入时放行（旧节点）。较新的回收结果挡住迟到的旧就绪帧。
+func validReclaimVerdicts(msg proto.WSMessage) bool {
+	if msg.ErrorCode == proto.BUSY {
+		return msg.Status == "" && len(msg.ResourceVerdicts) == 0
+	}
+	if len(msg.ResourceVerdicts) == 0 {
+		return false
+	}
+	seen := make(map[string]bool, len(msg.ResourceVerdicts))
+	for _, v := range msg.ResourceVerdicts {
+		if v.Resource == "" || v.Seq <= 0 || seen[v.Resource] {
+			return false
+		}
+		seen[v.Resource] = true
+	}
+	return true
+}
+
+// noteReadinessSeqLocked compares reports from the same boot. The caller holds readiness.mu.
 func (b *readinessGate) noteReadinessSeqLocked(device, bootID, resource string, seq int64) bool {
 	key := readinessKey(device, resource)
 	if bootID != "" && b.boot[device] != "" && bootID != b.boot[device] {
 		return false
 	}
-	if !validReadinessSeq(b.seq[key], seq) {
+	if seq <= b.seq[key] {
 		return false
 	}
-	if seq > 0 {
-		b.seq[key] = seq
-	}
+	b.seq[key] = seq
 	return true
 }
 
@@ -182,11 +201,8 @@ func (g *Gateway) persistResourceReadiness(tx *sql.Tx, device, bootID string, it
 	recovered := false
 	updates := make(map[string]int64, len(items))
 	for _, it := range items {
-		if it.Resource == "" {
-			continue
-		}
 		key := readinessKey(device, it.Resource)
-		if !validReadinessSeq(max(seq[key], updates[key]), it.Seq) {
+		if it.Seq <= max(seq[key], updates[key]) {
 			proto.Log("-", "-", device, "stale resource_readiness discarded resource="+it.Resource)
 			continue
 		}
@@ -218,14 +234,12 @@ func (g *Gateway) persistResourceReadiness(tx *sql.Tx, device, bootID string, it
 		} else if err := g.persistBootUnavailable(tx, device, it.Resource, bootID, it.Reason); err != nil {
 			return false, nil, err
 		}
-		if it.Seq > 0 {
-			updates[key] = it.Seq
-		}
+		updates[key] = it.Seq
 	}
 	return recovered, updates, nil
 }
 
-func (g *Gateway) applyReclaimResourceStates(msg proto.WSMessage, resources []string, failed map[string]struct{}) ([]*lease.Lease, error) {
+func (g *Gateway) applyReclaimResourceStates(msg proto.WSMessage, resources []string) ([]*lease.Lease, error) {
 	switch msg.Status {
 	case proto.ReclaimOK, proto.ReclaimQuarantine, proto.ReclaimDraining:
 	default:
@@ -244,7 +258,11 @@ func (g *Gateway) applyReclaimResourceStates(msg proto.WSMessage, resources []st
 	}
 	var ready []string
 	for _, r := range resources {
-		restore, err := g.applyReclaimResourceState(tx, msg, r, by, failed)
+		v, ok := by[r]
+		if !ok {
+			continue // An unreported target remains occupied.
+		}
+		restore, err := g.applyReclaimResourceState(tx, msg, v)
 		if err != nil {
 			return nil, err
 		}
@@ -297,7 +315,8 @@ func reclaimDisposition(tx *sql.Tx, device, leaseID, resource, op string) (strin
 	return "", nil
 }
 
-func (g *Gateway) applyReclaimResourceState(tx *sql.Tx, msg proto.WSMessage, resource string, verdicts map[string]proto.ResourceVerdict, failed map[string]struct{}) (bool, error) {
+func (g *Gateway) applyReclaimResourceState(tx *sql.Tx, msg proto.WSMessage, v proto.ResourceVerdict) (bool, error) {
+	resource := v.Resource
 	onlyIfDraining := msg.Op == proto.ReclaimRevalidate && msg.Status == proto.ReclaimQuarantine
 	if msg.Op == proto.ReclaimRevalidate {
 		var currentLease string
@@ -309,31 +328,17 @@ func (g *Gateway) applyReclaimResourceState(tx *sql.Tx, msg proto.WSMessage, res
 			return false, err
 		}
 	}
-	_, failedResource := failed[resource]
-	if len(verdicts) == 0 {
-		if failedResource || msg.Status == proto.ReclaimQuarantine {
-			if failedResource && msg.Status == proto.ReclaimOK {
-				proto.Log("-", msg.LeaseID, msg.Device, "reclaim failed resource="+resource+" error="+msg.Error)
-			}
-			return false, g.persistQuarantine(tx, msg.Device, resource, quarantineReclaimFailed, msg.LeaseID, msg.Error, "", onlyIfDraining, nil)
+	if !g.readiness.noteReadinessSeqLocked(msg.Device, msg.BootID, resource, v.Seq) {
+		proto.Log("-", msg.LeaseID, msg.Device, "stale reclaim_verdict discarded resource="+resource)
+		return false, nil
+	}
+	if v.Clean != proto.CleanProven {
+		proto.Log("-", msg.LeaseID, msg.Device, "reclaim failed_step="+v.FailedStep+" resource="+resource+" "+v.Reason)
+		bootID := ""
+		if v.FailedStep == proto.ReclaimStepInflight {
+			bootID = msg.BootID
 		}
-	} else {
-		v, ok := verdicts[resource]
-		if !ok {
-			return false, nil
-		}
-		if !g.readiness.noteReadinessSeqLocked(msg.Device, msg.BootID, resource, v.Seq) {
-			proto.Log("-", msg.LeaseID, msg.Device, "stale reclaim_verdict discarded resource="+resource)
-			return false, nil
-		}
-		if v.Clean != proto.CleanProven {
-			proto.Log("-", msg.LeaseID, msg.Device, "reclaim failed_step="+v.FailedStep+" resource="+resource+" "+v.Reason)
-			bootID := ""
-			if v.FailedStep == proto.ReclaimStepInflight {
-				bootID = msg.BootID
-			}
-			return false, g.persistQuarantine(tx, msg.Device, resource, quarantineReclaimFailed, msg.LeaseID, verdictDetail(v), bootID, onlyIfDraining, v.ActorPossible)
-		}
+		return false, g.persistQuarantine(tx, msg.Device, resource, quarantineReclaimFailed, msg.LeaseID, verdictDetail(v), bootID, onlyIfDraining, &v.ActorPossible)
 	}
 	if msg.Status == proto.ReclaimDraining {
 		// 只健康检查尚未通过：保留占用，设备恢复时走重验而非重复初次回收。
@@ -352,7 +357,7 @@ func (g *Gateway) applyReclaimResourceState(tx *sql.Tx, msg proto.WSMessage, res
 		proto.Log("-", msg.LeaseID, msg.Device, "reclaim-disposition-quarantined resource="+resource+" reason="+reason)
 		return false, g.persistQuarantine(tx, msg.Device, resource, reason, msg.LeaseID, "", "", msg.Op == proto.ReclaimRevalidate, nil)
 	}
-	if v, ok := verdicts[resource]; ok && !v.Ready {
+	if !v.Ready {
 		proto.Log("-", msg.LeaseID, msg.Device, "reclaim failed_step="+v.FailedStep+" resource="+resource+" "+v.Reason)
 		if err := g.persistReclaimUnavailable(tx, msg.Device, resource, v.Reason); err != nil {
 			return false, err

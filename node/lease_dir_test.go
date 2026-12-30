@@ -45,7 +45,7 @@ printf '{"command":"screenshot","data":{"format":"png","height":1,"path":"%s","s
 		t.Fatal(err)
 	}
 	n.applyLease(proto.WSMessage{Type: proto.WSLeaseUpdate, Op: "grant", Lease: &proto.LeaseWire{
-		ID: "L1", Device: "mac1", Resources: []string{lease.ResourceDesktop}, RemainingSeconds: 60, Seq: 1,
+		ID: "L1", Device: "mac1", Resources: []string{lease.ResourceDesktop}, RemainingMillis: 60_000, Seq: 1,
 	}})
 	result := n.handleCall(proto.WSMessage{
 		Type: "call", CallID: "c_screenshot", DispatchID: "d_screenshot", LeaseID: "L1",
@@ -98,7 +98,7 @@ func TestReclaimWithoutDataDirRejectsEscapingLeaseRoot(t *testing.T) {
 		t.Fatal(err)
 	}
 	h := newNodeHarness(t, "")
-	h.grant("L1", "echo", 0, 1)
+	h.grant("L1", "echo", 60, 1)
 	got := h.runReclaim("L1", nil, proto.ReclaimRelease)
 	if got.Status != proto.ReclaimQuarantine || len(got.ResourceVerdicts) != 1 || got.ResourceVerdicts[0].FailedStep != proto.ReclaimStepLeaseDir {
 		t.Fatalf("reclaim should quarantine an escaping temporary lease directory: %+v", got)

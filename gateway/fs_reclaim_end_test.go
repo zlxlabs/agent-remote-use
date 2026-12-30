@@ -24,7 +24,7 @@ func fsReclaimTerminalState(t *testing.T, h *harness, leaseID string) (failed sq
 	return failed, errText, released, pending
 }
 
-// fs 回收失败终态（#449 A1）：无 verdict 的 quarantine 回执后 fs 行落
+// fs 回收失败终态（#449 A1）：fs verdict 判定未清洁后 fs 行落
 // lease_resources.reclaim_failed_at（不写设备级 resource_states）、租约
 // reclaim_pending_at 清零、对账不再重发 WSReclaim；其他租约仍可申请同设备
 // fs；removeDevice 在 clear 前报 CONFLICT，admin clear 重清成功后占用解除、
@@ -55,7 +55,7 @@ func TestFSReclaimFailureEndsPendingAndAdminClearRestores(t *testing.T) {
 		len(order.Resources) != 0 || !slices.Equal(order.LeaseResources, []string{lease.ResourceFS}) {
 		t.Fatalf("reclaim=%+v", order)
 	}
-	// 旧节点形状：无逐资源判定，整帧 quarantined。fs 清理失败。
+	// The fixture emits an unclean v6 verdict for the failed fs cleanup.
 	node.send(t, proto.WSMessage{Type: proto.WSReclaimResult, Device: "mac1", LeaseID: id,
 		Op: order.Reason, Status: proto.ReclaimQuarantine, Error: "fs cleanup failed", ReclaimID: order.ReclaimID})
 
@@ -75,7 +75,7 @@ func TestFSReclaimFailureEndsPendingAndAdminClearRestores(t *testing.T) {
 	node.expectSilence(t, "terminal fs failure must not redispatch WSReclaim")
 
 	// 其他租约可正常申请并使用同设备 fs。
-	node = dialFakeNode(t, h, "mac1", nodeTok, map[string]string{lease.ResourceFS: "fs"})
+	node = dialStatusNode(t, h, "mac1", nodeTok, "boot_fs_restarted", map[string]string{lease.ResourceFS: "fs"})
 	second := leaseIDFrom(t, acquireBody(t, h, b, map[string]any{
 		"device": "mac1", "resources": []string{lease.ResourceFS},
 	}, http.StatusOK))

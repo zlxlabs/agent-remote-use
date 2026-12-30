@@ -25,7 +25,9 @@ func dialReadinessBoot(t *testing.T, h *harness, token string, hello proto.WSMes
 	}
 	peer := &fakeNodeConn{conn: conn}
 	frames := startFramePump(t, peer)
-	peer.send(t, hello)
+	if err := conn.Write(ctx, websocket.MessageText, encodeTestHello(t, h.g, hello)); err != nil {
+		t.Fatal(err)
+	}
 	reply := frames.readFrame(t, "hello_ok")
 	if reply.Type != "hello_ok" {
 		t.Fatalf("frame=%+v, want hello_ok", reply)

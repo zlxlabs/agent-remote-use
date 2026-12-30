@@ -500,7 +500,7 @@ func TestRunClearLeaseEndedKillsLeaseProcessGroup(t *testing.T) {
 func TestReclaimRunsAdapterCleanupBeforeRemovingLeaseDir(t *testing.T) {
 	dir := t.TempDir()
 	h := newNodeHarness(t, dir)
-	h.grant("L1", "echo", 0, 1)
+	h.grant("L1", "echo", 60, 1)
 	leaseDir := filepath.Join(dir, "leases", "L1")
 	if err := os.MkdirAll(leaseDir, 0o700); err != nil {
 		t.Fatal(err)

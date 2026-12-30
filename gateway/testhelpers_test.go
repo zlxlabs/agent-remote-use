@@ -3,7 +3,6 @@ package gateway
 import (
 	"database/sql"
 	"encoding/json"
-	"fmt"
 	"testing"
 
 	"github.com/zlxlabs/agent-remote-use/proto"
@@ -73,8 +72,10 @@ func (g *Gateway) registerReclaimInFlight(device, reclaimID string, resources []
 }
 
 func (g *Gateway) validateResourceAdapters(resourceAdapters map[string]string) error {
-	if _, rejected := g.filterResourceAdapters(resourceAdapters, nil); len(rejected) > 0 {
-		return fmt.Errorf("%s", rejected[0].Reason)
+	for resource, adapter := range resourceAdapters {
+		if _, reason := g.declMismatchReason(adapter, resource); reason != "" {
+			return proto.NewError(proto.BAD_REQUEST, reason)
+		}
 	}
 	return nil
 }
@@ -110,8 +111,7 @@ func readyVerdicts(seq int64, resources ...string) []proto.ResourceVerdict {
 }
 
 func failedVerdict(seq int64, resource, reason string) proto.ResourceVerdict {
-	possible := true
-	return proto.ResourceVerdict{Resource: resource, Clean: proto.CleanUnknown, Reason: reason, Seq: seq, ActorPossible: &possible}
+	return proto.ResourceVerdict{Resource: resource, Clean: proto.CleanUnknown, Reason: reason, Seq: seq, ActorPossible: true}
 }
 
 func (g *Gateway) Disconnect(device string) {

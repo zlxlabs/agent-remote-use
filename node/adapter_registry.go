@@ -122,16 +122,6 @@ func (n *Node) releaseLeaseObservers(leaseID string, resources []string) {
 	}
 }
 
-func wireResources(l *proto.LeaseWire) []string {
-	if len(l.Resources) > 0 {
-		return l.Resources
-	}
-	if l.Resource != "" {
-		return []string{l.Resource}
-	}
-	return nil
-}
-
 func declarationsOf(inv map[string]Invoker) []proto.AdapterDecl {
 	out := make([]proto.AdapterDecl, 0, len(inv))
 	seen := make(map[string]bool, len(inv))

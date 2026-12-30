@@ -37,6 +37,7 @@ func (g *Gateway) writeQuarantined(device, resource, reason, leaseID, detail str
 	return g.persistQuarantine(g.db, device, resource, reason, leaseID, detail, "", onlyIfDraining, nil)
 }
 
+// actorProof is nil for gateway-authored quarantines, which have no node verdict.
 func (g *Gateway) persistQuarantine(db sqlExecer, device, resource, reason, leaseID, detail, bootID string, onlyIfDraining bool, actorProof *bool) error {
 	if lease.IsCompanion(resource) {
 		// 伴随资源生命周期是租约级（#449 A1）：失败终态写 lease_resources 自身，
@@ -362,7 +363,6 @@ func (g *Gateway) reconcilePendingReclaims() {
 // applyReclaimResult 应用节点的回收结果：
 //   - 有逐资源判定时：清洁未证明 → quarantined；清洁已证明但未就绪 →
 //     tool_unavailable；清洁已证明且就绪 → 恢复可用。
-//   - 旧节点无判定：FailedResources 一律隔离。
 //   - ok：过期/归还恢复可用；节点重启与强制回收时桌面资源即使成功也进隔离（设计）。
 //   - draining：健康检查因设备级原因失败，保持 draining，设备恢复后重验。
 func (g *Gateway) applyReclaimResult(msg proto.WSMessage) {
@@ -419,13 +419,9 @@ func (g *Gateway) applyReclaimResult(msg proto.WSMessage) {
 		proto.Log("-", msg.LeaseID, msg.Device, "reclaim_result missing status")
 		return
 	}
-	failedResources := make(map[string]struct{}, len(msg.FailedResources))
-	for _, r := range msg.FailedResources {
-		failedResources[r] = struct{}{}
-	}
 	if msg.Op == proto.ReclaimRevalidate || msg.Op == "clear" {
 		var err error
-		granted, err = g.applyReclaimResourceStates(msg, msg.Resources, failedResources)
+		granted, err = g.applyReclaimResourceStates(msg, msg.Resources)
 		if err == nil {
 			err = g.clearCompletedReclaim(msg.LeaseID)
 		}
@@ -450,7 +446,7 @@ func (g *Gateway) applyReclaimResult(msg proto.WSMessage) {
 	var reason string
 	var err error
 	var complete bool
-	reason, advance, complete, granted, err = g.commitReclaimResultLocked(msg, failedResources)
+	reason, advance, complete, granted, err = g.commitReclaimResultLocked(msg)
 	if err != nil {
 		proto.Log("-", msg.LeaseID, msg.Device, "reclaim state persist: "+err.Error())
 		return
@@ -467,10 +463,16 @@ func (g *Gateway) applyReclaimResult(msg proto.WSMessage) {
 			proto.Log("-", msg.LeaseID, msg.Device, "reclaim incomplete reason="+reason+" resources left draining")
 			break
 		}
-		if len(msg.FailedResources) == 0 {
+		var failed []string
+		for _, v := range msg.ResourceVerdicts {
+			if v.Clean != proto.CleanProven || !v.Ready {
+				failed = append(failed, v.Resource)
+			}
+		}
+		if len(failed) == 0 {
 			proto.Log("-", msg.LeaseID, msg.Device, "reclaim ok reason="+reason)
 		} else {
-			proto.Log("-", msg.LeaseID, msg.Device, "reclaim ok reason="+reason+" failed_resources="+strings.Join(msg.FailedResources, ",")+" error="+msg.Error)
+			proto.Log("-", msg.LeaseID, msg.Device, "reclaim ok reason="+reason+" failed_resources="+strings.Join(failed, ",")+" error="+msg.Error)
 		}
 	case proto.ReclaimDraining:
 		proto.Log("-", msg.LeaseID, msg.Device, "reclaim draining: "+msg.Error)

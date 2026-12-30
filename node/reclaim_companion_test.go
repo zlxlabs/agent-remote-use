@@ -88,7 +88,7 @@ func TestParallelFSReclaimDoesNotQuarantineOtherLease(t *testing.T) {
 	grant := func(id string, seq int64, resources []string) {
 		t.Helper()
 		if err := writeWS(gateway, proto.WSMessage{Type: proto.WSLeaseUpdate, Op: "grant", Lease: &proto.LeaseWire{
-			ID: id, Device: "mac1", Resources: resources, RemainingSeconds: 60, Seq: seq,
+			ID: id, Device: "mac1", Resources: resources, RemainingMillis: 60_000, Seq: seq,
 		}}); err != nil {
 			t.Fatal(err)
 		}
@@ -165,7 +165,7 @@ func TestSameLeaseFSReclaimStaysBusy(t *testing.T) {
 	const browser = "browser:webbridge:p1"
 	n.inv[browser] = &fakeUpstream{}
 	n.applyLease(proto.WSMessage{Type: proto.WSLeaseUpdate, Op: "grant", Lease: &proto.LeaseWire{
-		ID: "LA", Device: "mac1", Resources: []string{browser, lease.ResourceFS}, RemainingSeconds: 60, Seq: 1,
+		ID: "LA", Device: "mac1", Resources: []string{browser, lease.ResourceFS}, RemainingMillis: 60_000, Seq: 1,
 	}})
 	entered := make(chan struct{})
 	release := make(chan struct{})

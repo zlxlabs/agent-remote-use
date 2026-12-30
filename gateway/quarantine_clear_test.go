@@ -31,7 +31,7 @@ func TestAcquireExecRequiresDesktop(t *testing.T) {
 	h.do(t, a, "POST", "/v1/leases/release", map[string]string{"lease_id": leaseID}, http.StatusOK)
 	seedReclaimID(t, h, "mac1", "rcl_exec", "exec")
 	h.g.applyReclaimResult(proto.WSMessage{Type: proto.WSReclaimResult, Device: "mac1", LeaseID: leaseRawID(leaseID),
-		ReclaimID: "rcl_exec", Op: proto.ReclaimRelease, Status: proto.ReclaimOK})
+		ReclaimID: "rcl_exec", Op: proto.ReclaimRelease, Status: proto.ReclaimOK, ResourceVerdicts: readyVerdicts(1, "exec")})
 	acquireBody(t, h, a, map[string]any{
 		"holder": "t", "device": "mac1", "resources": []string{"exec", "desktop:agent-desktop"},
 	}, http.StatusOK)
@@ -172,7 +172,7 @@ func TestHolderClearQuarantineRevokedNeedsAdmin(t *testing.T) {
 	}
 	h.g.applyReclaimResult(proto.WSMessage{
 		Type: proto.WSReclaimResult, Op: proto.ReclaimRevoke, LeaseID: rawID, Device: "mac1",
-		Status: proto.ReclaimOK, ReclaimID: revoke.ReclaimID,
+		Status: proto.ReclaimOK, ReclaimID: revoke.ReclaimID, ResourceVerdicts: readyVerdicts(1, revoke.LeaseResources...),
 	})
 	status := h.do(t, h.admin, "GET", "/v1/status", nil, http.StatusOK)
 	row := statusResourceJSON(t, status, "mac1", desktop)

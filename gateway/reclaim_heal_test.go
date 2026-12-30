@@ -228,7 +228,7 @@ func TestE2EInflightReturnSelfHealsThroughGatewayAndNode(t *testing.T) {
 				}
 				for _, v := range frame.ResourceVerdicts {
 					if !slices.Contains(resources, v.Resource) || v.FailedStep != proto.ReclaimStepInflight ||
-						v.Resource == tc.resource && (v.ActorPossible == nil || !*v.ActorPossible) {
+						v.Resource == tc.resource && !v.ActorPossible {
 						t.Fatalf("actual node reclaim verdict=%+v", v)
 					}
 				}
@@ -652,7 +652,7 @@ func TestReclaimHealSeparatesSuccessiveOccupancies(t *testing.T) {
 				if cmd.Type != proto.WSReclaim || cmd.LeaseID != id || !slices.Equal(cmd.Resources, []string{"echo"}) {
 					t.Fatalf("reclaim=%+v", cmd)
 				}
-				h.g.applyReclaimResult(proto.WSMessage{Type: proto.WSReclaimResult, Op: cmd.Reason, LeaseID: id, Device: "mac1", BootID: "boot_inflight", Resources: cmd.Resources, ReclaimID: cmd.ReclaimID, Status: proto.ReclaimQuarantine, Error: "inflight calls did not return during reclaim", ResourceVerdicts: []proto.ResourceVerdict{{Resource: "echo", Clean: proto.CleanUnknown, FailedStep: proto.ReclaimStepInflight, Reason: "inflight calls did not return during reclaim"}}, ReclaimStuckCalls: []proto.ReclaimStuckCall{{DispatchID: call.DispatchID, Resource: "echo", Tool: "echo"}}})
+				h.g.applyReclaimResult(proto.WSMessage{Type: proto.WSReclaimResult, Op: cmd.Reason, LeaseID: id, Device: "mac1", BootID: "boot_inflight", Resources: cmd.Resources, ReclaimID: cmd.ReclaimID, Status: proto.ReclaimQuarantine, Error: "inflight calls did not return during reclaim", ResourceVerdicts: []proto.ResourceVerdict{{Resource: "echo", Clean: proto.CleanUnknown, FailedStep: proto.ReclaimStepInflight, Reason: "inflight calls did not return during reclaim", Seq: int64(2*round - 1), ActorPossible: true}}, ReclaimStuckCalls: []proto.ReclaimStuckCall{{DispatchID: call.DispatchID, Resource: "echo", Tool: "echo"}}})
 				assertResourceState(t, h, "mac1", "echo", lease.StateQuarantined)
 				peer.send(t, proto.WSMessage{Type: proto.WSCallResult, DispatchID: call.DispatchID, Status: proto.CallSucceeded, Result: json.RawMessage(`{"ok":true}`)})
 				ack := peer.readFrame(t, "call result ack")
@@ -672,7 +672,7 @@ func TestReclaimHealSeparatesSuccessiveOccupancies(t *testing.T) {
 				if round == 1 && firstExit == "admin clear" {
 					h.do(t, h.admin, http.MethodPost, "/v1/admin/devices/clear", map[string]string{"name": "mac1"}, http.StatusOK)
 					clear := peer.readFrame(t, "admin clear")
-					h.g.applyReclaimResult(proto.WSMessage{Type: proto.WSReclaimResult, Op: clear.Op, LeaseID: id, Device: "mac1", Resources: clear.Resources, ReclaimID: clear.ReclaimID, Status: proto.ReclaimOK, ResourceVerdicts: []proto.ResourceVerdict{{Resource: "echo", Clean: proto.CleanProven, Ready: true}}})
+					h.g.applyReclaimResult(proto.WSMessage{Type: proto.WSReclaimResult, Op: clear.Op, LeaseID: id, Device: "mac1", Resources: clear.Resources, ReclaimID: clear.ReclaimID, Status: proto.ReclaimOK, ResourceVerdicts: readyVerdicts(2, "echo")})
 				} else {
 					h.g.applyReclaimHeal("mac1", heal)
 				}

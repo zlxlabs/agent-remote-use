@@ -76,10 +76,7 @@ func TestHelloReadinessIsStoredBeforeOnlineAndSurvivesBootReset(t *testing.T) {
 			Resource: "echo", Ready: false, Reason: "current boot start failure", Seq: 1,
 		}},
 	}
-	payload, err := json.Marshal(hello)
-	if err != nil {
-		t.Fatal(err)
-	}
+	payload := encodeTestHello(t, h.g, hello)
 	if err := conn.Write(ctx, websocket.MessageText, payload); err != nil {
 		t.Fatal(err)
 	}
@@ -151,7 +148,7 @@ func TestAdapterCleanupFailQuarantinesWithFailedStep(t *testing.T) {
 		ReclaimID: "rcl_cleanup",
 		ResourceVerdicts: []proto.ResourceVerdict{{
 			Resource: "echo", Clean: proto.CleanUnknown, Ready: false,
-			FailedStep: proto.ReclaimStepAdapterCleanup, Reason: "cleanup failed", Seq: 2,
+			FailedStep: proto.ReclaimStepAdapterCleanup, Reason: "cleanup failed", Seq: 2, ActorPossible: true,
 		}},
 	})
 	state, _, detail := readResourceRow(t, h, "mac1", "echo")
@@ -299,7 +296,7 @@ func TestRestartDesktopStillQuarantinesWhenClean(t *testing.T) {
 	}
 }
 
-func TestLegacyFailedResourcesStillQuarantine(t *testing.T) {
+func TestExplicitUncleanVerdictQuarantines(t *testing.T) {
 	h := startGateway(t)
 	h.addDevice(t, "mac1")
 	setOnline(t, h, "mac1")
@@ -308,8 +305,8 @@ func TestLegacyFailedResourcesStillQuarantine(t *testing.T) {
 	leaseID := pendingLease(t, h, a, "echo", proto.ReclaimRelease, "rcl_legacy")
 	h.g.applyReclaimResult(proto.WSMessage{
 		Type: proto.WSReclaimResult, Op: proto.ReclaimRelease, LeaseID: leaseRawID(leaseID),
-		Device: "mac1", Resources: []string{"echo"}, FailedResources: []string{"echo"},
-		Status: proto.ReclaimOK, ReclaimID: "rcl_legacy", Error: "health check: boom",
+		Device: "mac1", Resources: []string{"echo"}, ResourceVerdicts: []proto.ResourceVerdict{failedVerdict(1, "echo", "cleanup failed")},
+		Status: proto.ReclaimOK, ReclaimID: "rcl_legacy",
 	})
 	state, _, _ := readResourceRow(t, h, "mac1", "echo")
 	if state != lease.StateQuarantined {
@@ -333,13 +330,10 @@ func TestDeviceStatusWSAppliesResourceReadiness(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer conn.Close(websocket.StatusNormalClosure, "")
-	hello, err := json.Marshal(proto.WSMessage{
+	hello := encodeTestHello(t, h.g, proto.WSMessage{
 		Type: "hello", ProtocolVersion: proto.ProtocolVersion, Device: "mac1", BootID: "boot_ready", InflightDispatchIDs: []string{},
 		ResourceAdapters: map[string]string{"echo": "echo"},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
 	if err := conn.Write(ctx, websocket.MessageText, hello); err != nil {
 		t.Fatal(err)
 	}
@@ -407,13 +401,10 @@ func TestNewBootReadyFrameRestoresAfterHighSeq(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	hello1, err := json.Marshal(proto.WSMessage{
+	hello1 := encodeTestHello(t, h.g, proto.WSMessage{
 		Type: "hello", ProtocolVersion: proto.ProtocolVersion, Device: "mac1", BootID: "boot_old", InflightDispatchIDs: []string{},
 		ResourceAdapters: map[string]string{"echo": "echo"},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
 	if err := conn1.Write(ctx, websocket.MessageText, hello1); err != nil {
 		t.Fatal(err)
 	}
@@ -436,13 +427,10 @@ func TestNewBootReadyFrameRestoresAfterHighSeq(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer conn2.Close(websocket.StatusNormalClosure, "")
-	hello2, err := json.Marshal(proto.WSMessage{
+	hello2 := encodeTestHello(t, h.g, proto.WSMessage{
 		Type: "hello", ProtocolVersion: proto.ProtocolVersion, Device: "mac1", BootID: "boot_new", InflightDispatchIDs: []string{},
 		ResourceAdapters: map[string]string{"echo": "echo"},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
 	if err := conn2.Write(ctx, websocket.MessageText, hello2); err != nil {
 		t.Fatal(err)
 	}
@@ -756,7 +744,7 @@ func TestStatusFrameDuringReclaimDoesNotVetoFailedVerdict(t *testing.T) {
 		ReclaimID: reclaim.ReclaimID, Status: proto.ReclaimOK,
 		ResourceVerdicts: []proto.ResourceVerdict{{
 			Resource: "echo", Clean: proto.CleanUnknown, Ready: false,
-			FailedStep: proto.ReclaimStepAdapterCleanup, Reason: "cleanup failed", Seq: 9,
+			FailedStep: proto.ReclaimStepAdapterCleanup, Reason: "cleanup failed", Seq: 9, ActorPossible: true,
 		}},
 	})
 	assertResourceState(t, h, "mac1", "echo", lease.StateQuarantined)

@@ -229,7 +229,7 @@ func reactivateLeaseResource(tx *sql.Tx, l *lease.Lease, resource string) error 
 // complete 表示全部目标已到终态（占用解除或隔离，full 路径另含租约待回收
 // 标记被清）：回收完成日志以它为准，资源仍留在 draining 时不得报 reclaim ok
 // （#449 A6）。
-func (g *Gateway) commitReclaimResultLocked(msg proto.WSMessage, failed map[string]struct{}) (reason string, advance, complete bool, granted []*lease.Lease, err error) {
+func (g *Gateway) commitReclaimResultLocked(msg proto.WSMessage) (reason string, advance, complete bool, granted []*lease.Lease, err error) {
 	l, err := g.getLease(msg.LeaseID)
 	if err != nil || l.Device != msg.Device {
 		return "", false, false, nil, err
@@ -264,7 +264,7 @@ func (g *Gateway) commitReclaimResultLocked(msg proto.WSMessage, failed map[stri
 		return "", false, false, nil, nil
 	}
 	msg.Op = reason
-	granted, err = g.applyReclaimResourceStates(msg, targets, failed)
+	granted, err = g.applyReclaimResourceStates(msg, targets)
 	if err != nil {
 		return "", false, false, granted, err
 	}

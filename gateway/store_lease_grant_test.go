@@ -133,7 +133,7 @@ func TestQueuedLeaseDeniedAfterPublicTokenRevoke(t *testing.T) {
 	// 确保后续 Ping 不会先于队列尝试授予；所有可能的授予帧仍经真实连接。
 	h.g.applyReclaimResult(proto.WSMessage{
 		Type: proto.WSReclaimResult, Op: reclaim.Reason, LeaseID: leaseID, Device: "mac1",
-		Status: proto.ReclaimOK, ReclaimID: reclaim.ReclaimID,
+		Status: proto.ReclaimOK, ReclaimID: reclaim.ReclaimID, ResourceVerdicts: readyVerdicts(1, reclaim.LeaseResources...),
 	})
 	select {
 	case <-done:

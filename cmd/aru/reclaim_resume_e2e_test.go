@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	echodecl "github.com/zlxlabs/agent-remote-use/adapter/echo/decl"
 	"github.com/zlxlabs/agent-remote-use/proto"
 )
 
@@ -30,6 +31,7 @@ func dialFakeNodeE2E(t *testing.T, gwURL, nodeTok, device string) *websocket.Con
 	hello, err := json.Marshal(proto.WSMessage{
 		Type: "hello", ProtocolVersion: proto.ProtocolVersion, Device: device,
 		BootID: "boot_e2e_locked", ResourceAdapters: map[string]string{"echo": "echo"},
+		AdapterDigests:      map[string]string{"echo": proto.DeclDigest(echodecl.Declaration)},
 		InflightDispatchIDs: []string{},
 	})
 	if err != nil {
@@ -122,6 +124,9 @@ func TestE2ELockedReleaseResumesAfterUnlockWithoutReconnect(t *testing.T) {
 	sendE2E(t, conn, proto.WSMessage{
 		Type: proto.WSReclaimResult, Op: frame.Reason, LeaseID: strings.SplitN(leaseOut.LeaseID, ".", 2)[0], Device: "mac1",
 		Status: proto.ReclaimOK, ReclaimID: frame.ReclaimID,
+		ResourceVerdicts: []proto.ResourceVerdict{{
+			Resource: "echo", Clean: proto.CleanProven, Ready: true, Seq: 1, ActorPossible: false,
+		}},
 	})
 
 	// 资源恢复可申请：拿到新租约。

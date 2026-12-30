@@ -275,13 +275,10 @@ func startFakeDeclarationNode(t *testing.T, h *harness, device, token string, re
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = conn.Close(websocket.StatusNormalClosure, "test finished") })
-	hello, err := json.Marshal(proto.WSMessage{
+	hello := encodeTestHello(t, h.g, proto.WSMessage{
 		Type: "hello", ProtocolVersion: proto.ProtocolVersion, Device: device, InflightDispatchIDs: []string{},
 		BootID: "boot_" + device, ResourceAdapters: resourceAdapters,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
 	if err := conn.Write(ctx, websocket.MessageText, hello); err != nil {
 		t.Fatal(err)
 	}

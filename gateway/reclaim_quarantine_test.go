@@ -50,7 +50,7 @@ func TestRevalidateSkipsResourceWithPendingReclaimLease(t *testing.T) {
 	}
 }
 
-func TestReclaimOKFailedResourcesLogsFailure(t *testing.T) {
+func TestReclaimOKUncleanVerdictLogsFailure(t *testing.T) {
 	h := startGateway(t)
 	h.addDevice(t, "mac1")
 	setOnline(t, h, "mac1")
@@ -65,14 +65,15 @@ func TestReclaimOKFailedResourcesLogsFailure(t *testing.T) {
 	log.SetOutput(&buf)
 	t.Cleanup(func() { log.SetOutput(os.Stderr) })
 	failErr := "TOOL_UNAVAILABLE: ego task space cleanup failed: Error: task space aru-L1 still exists"
+	verdict := failedVerdict(1, "browser:ego:work#1", failErr)
+	verdict.FailedStep = proto.ReclaimStepAdapterCleanup
 	h.g.applyReclaimResult(proto.WSMessage{
 		Type: proto.WSReclaimResult, Op: proto.ReclaimRelease, LeaseID: leaseRawID(leaseID),
-		Device: "mac1", Resources: []string{"browser:ego:work#1"},
-		FailedResources: []string{"browser:ego:work#1"},
-		Status:          proto.ReclaimOK, ReclaimID: "rcl_fail_log", Error: failErr,
+		Device: "mac1", Resources: []string{"browser:ego:work#1"}, ResourceVerdicts: []proto.ResourceVerdict{verdict},
+		Status: proto.ReclaimOK, ReclaimID: "rcl_fail_log", Error: failErr,
 	})
 	got := buf.String()
-	if !strings.Contains(got, "reclaim failed resource=browser:ego:work#1") {
+	if !strings.Contains(got, "reclaim failed_step=adapter_cleanup resource=browser:ego:work#1") {
 		t.Fatalf("log=%q want failed resource name", got)
 	}
 	if !strings.Contains(got, "task space aru-L1 still exists") {
@@ -84,7 +85,7 @@ func TestReclaimOKFailedResourcesLogsFailure(t *testing.T) {
 	assertResourceQuarantined(t, h, "mac1", "browser:ego:work#1")
 }
 
-func TestReclaimClearAndRevalidateHonorFailedResources(t *testing.T) {
+func TestReclaimClearAndRevalidateHonorIndividualVerdicts(t *testing.T) {
 	cases := []struct {
 		name        string
 		op          string
@@ -107,8 +108,9 @@ func TestReclaimClearAndRevalidateHonorFailedResources(t *testing.T) {
 			seedReclaimID(t, h, "mac1", "rcl_fail", "desktop:agent-desktop", "browser:webbridge:work")
 			h.g.applyReclaimResult(proto.WSMessage{
 				Type: proto.WSReclaimResult, Op: tc.op, Device: "mac1",
-				Resources: []string{"desktop:agent-desktop", "browser:webbridge:work"}, FailedResources: []string{"desktop:agent-desktop"},
-				Status: proto.ReclaimOK, ReclaimID: "rcl_fail",
+				Resources:        []string{"desktop:agent-desktop", "browser:webbridge:work"},
+				ResourceVerdicts: append(readyVerdicts(1, "browser:webbridge:work"), failedVerdict(1, "desktop:agent-desktop", "cleanup failed")),
+				Status:           proto.ReclaimOK, ReclaimID: "rcl_fail",
 			})
 
 			for resource, want := range map[string]string{
@@ -149,13 +151,10 @@ func TestRevalidateResultCannotClearQuarantine(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer conn.Close(websocket.StatusNormalClosure, "")
-	hello, err := json.Marshal(proto.WSMessage{
+	hello := encodeTestHello(t, h.g, proto.WSMessage{
 		Type: "hello", ProtocolVersion: proto.ProtocolVersion, Device: "mac1", BootID: "boot_quarantine", InflightDispatchIDs: []string{},
 		ResourceAdapters: map[string]string{"desktop:agent-desktop": "desktop"},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
 	if err := conn.Write(ctx, websocket.MessageText, hello); err != nil {
 		t.Fatal(err)
 	}
@@ -202,7 +201,7 @@ func TestRevalidateResultCannotClearQuarantine(t *testing.T) {
 	h.g.applyReclaimResult(proto.WSMessage{
 		Type: proto.WSReclaimResult, Op: proto.ReclaimRestart, LeaseID: leaseRawID(leaseID),
 		Device: "mac1", Resources: []string{"desktop:agent-desktop"}, Status: proto.ReclaimOK,
-		ReclaimID: "rcl_restart",
+		ReclaimID: "rcl_restart", ResourceVerdicts: readyVerdicts(1, "desktop:agent-desktop"),
 	})
 	assertQuarantined()
 
@@ -210,7 +209,7 @@ func TestRevalidateResultCannotClearQuarantine(t *testing.T) {
 	h.g.applyReclaimResult(proto.WSMessage{
 		Type: proto.WSReclaimResult, Op: proto.ReclaimRevalidate, LeaseID: leaseRawID(leaseID),
 		Device: "mac1", Resources: []string{"desktop:agent-desktop"}, Status: proto.ReclaimOK,
-		ReclaimID: request.ReclaimID,
+		ReclaimID: request.ReclaimID, ResourceVerdicts: readyVerdicts(2, "desktop:agent-desktop"),
 	})
 	assertQuarantined()
 
@@ -219,7 +218,7 @@ func TestRevalidateResultCannotClearQuarantine(t *testing.T) {
 	h.g.applyReclaimResult(proto.WSMessage{
 		Type: proto.WSReclaimResult, Op: "clear", LeaseID: leaseRawID(leaseID),
 		Device: "mac1", Resources: []string{"desktop:agent-desktop"}, Status: proto.ReclaimOK,
-		ReclaimID: "rcl_clear",
+		ReclaimID: "rcl_clear", ResourceVerdicts: readyVerdicts(3, "desktop:agent-desktop"),
 	})
 	waitResourceClean(t, h, "mac1", "desktop:agent-desktop")
 

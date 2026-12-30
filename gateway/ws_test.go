@@ -34,7 +34,7 @@ func TestProtocolVersionMismatch(t *testing.T) {
 	}
 	defer conn.Close(websocket.StatusNormalClosure, "")
 	hello, err := json.Marshal(proto.WSMessage{
-		Type: "hello", ProtocolVersion: "4", Device: "mac1", BootID: "boot_test",
+		Type: "hello", ProtocolVersion: "5", Device: "mac1", BootID: "boot_test",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -50,15 +50,13 @@ func TestProtocolVersionMismatch(t *testing.T) {
 	if err := json.Unmarshal(data, &reply); err != nil {
 		t.Fatal(err)
 	}
-	if reply.Type != "hello_reject" || reply.Reason != proto.DeviceVersionMismatch || reply.GatewayVersion != "5" || reply.NodeVersion != "4" {
+	if reply.Type != "hello_reject" || reply.Reason != proto.DeviceVersionMismatch || reply.GatewayVersion != proto.ProtocolVersion || reply.NodeVersion != "5" || reply.ErrorCode != proto.VERSION_MISMATCH {
 		t.Fatalf("reply=%+v", reply)
 	}
 	waitStatus(t, h, h.admin, "mac1", proto.DeviceVersionMismatch)
 }
 
-// dialHello 用假节点令牌连接网关并完成 hello 握手，返回网关首条响应
-// （hello_ok 或 hello_reject）。hello 经真实 JSON 序列化边界发送，可携带
-// AdapterDigests（新节点）或省略该字段（旧节点）。
+// dialHello sends a valid synthetic peer's hello and reads the gateway reply.
 func dialHello(t *testing.T, h *harness, token string, hello proto.WSMessage) proto.WSMessage {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -69,11 +67,7 @@ func dialHello(t *testing.T, h *harness, token string, hello proto.WSMessage) pr
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = conn.Close(websocket.StatusNormalClosure, "") })
-	b, err := json.Marshal(hello)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := conn.Write(ctx, websocket.MessageText, b); err != nil {
+	if err := conn.Write(ctx, websocket.MessageText, encodeTestHello(t, h.g, hello)); err != nil {
 		t.Fatal(err)
 	}
 	_, data, err := conn.Read(ctx)
@@ -170,33 +164,24 @@ func TestWSHelloDigestMismatchRejectsSingleResource(t *testing.T) {
 	}
 }
 
-// TestWSHelloWithoutDigestsBackwardCompatible 锁死向后兼容：旧节点 hello
-// 不带 adapter_digests 字段时，合法资源照常写入授予映射、设备 online，
-// 不因缺摘要被拒或标 tool_unavailable。新网关对旧节点加摘要硬要求时变红。
-func TestWSHelloWithoutDigestsBackwardCompatible(t *testing.T) {
+func TestWSHelloRequiresAdapterDigests(t *testing.T) {
 	t.Parallel()
-	h := startGateway(t)
-	nodeTok := h.addDevice(t, "mac1")
-	reply := dialHello(t, h, nodeTok, proto.WSMessage{
-		Type: "hello", ProtocolVersion: proto.ProtocolVersion, Device: "mac1", BootID: "boot_legacy", InflightDispatchIDs: []string{},
-		ResourceAdapters: map[string]string{"echo": "echo"},
-	})
-	if reply.Type != "hello_ok" {
-		t.Fatalf("legacy hello without digests must be accepted: reply=%+v", reply)
-	}
-	waitStatus(t, h, h.admin, "mac1", proto.DeviceOnline)
-	h.g.mu.Lock()
-	adapter := h.g.resourceAdapters["mac1"]["echo"]
-	h.g.mu.Unlock()
-	if adapter != "echo" {
-		t.Fatalf("legacy resource_adapters[echo]=%q, want echo", adapter)
-	}
-	var n int
-	if err := h.g.db.QueryRow(`SELECT COUNT(1) FROM (`+projectedResourceStates+`) WHERE device = ? AND state = ?`, "mac1", lease.StateToolUnavail).Scan(&n); err != nil {
-		t.Fatal(err)
-	}
-	if n != 0 {
-		t.Fatalf("legacy hello must not write tool_unavailable, got %d rows", n)
+	for _, suffix := range []string{`}`, `,"adapter_digests":null}`, `,"adapter_digests":{}}`, `,"adapter_digests":{"echo":""}}`} {
+		h := startGateway(t)
+		token := h.addDevice(t, "mac1")
+		prefix := `{"type":"hello","protocol_version":"` + proto.ProtocolVersion + `","device":"mac1","boot_id":"boot","inflight_dispatch_ids":[],"resource_adapters":{"echo":"echo"}`
+		peer := dialReconcilePeer(t, h, token, []byte(prefix+suffix))
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		_, raw, err := peer.conn.Read(ctx)
+		cancel()
+		if websocket.CloseStatus(err) != websocket.StatusPolicyViolation || !strings.Contains(err.Error(), "adapter_digest") && !strings.Contains(err.Error(), "adapter digest") {
+			t.Fatalf("hello %s got %s / %v, want adapter digest policy violation", suffix, raw, err)
+		}
+		assertDeviceStatus(t, h.g, "mac1", proto.DeviceOffline)
+		var n int
+		if err := h.g.db.QueryRow(`SELECT count(*) FROM resource_readiness WHERE device = 'mac1'`).Scan(&n); err != nil || n != 0 {
+			t.Fatalf("rejected digest hello wrote %d readiness rows: %v", n, err)
+		}
 	}
 }
 
@@ -332,13 +317,10 @@ func TestWSConsumeFailureDoesNotPublishDeviceOnline(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	hello, err := json.Marshal(proto.WSMessage{
+	hello := encodeTestHello(t, h.g, proto.WSMessage{
 		Type: "hello", ProtocolVersion: proto.ProtocolVersion, Device: "pair-node", BootID: "boot_pair", InflightDispatchIDs: []string{},
 		ResourceAdapters: map[string]string{"echo": "echo"},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
 	if err := conn.Write(ctx, websocket.MessageText, hello); err != nil {
 		t.Fatal(err)
 	}
@@ -384,13 +366,10 @@ func TestWSRejectsPairingTokenAfterCollectDeadline(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	hello, err := json.Marshal(proto.WSMessage{
+	hello := encodeTestHello(t, h.g, proto.WSMessage{
 		Type: "hello", ProtocolVersion: proto.ProtocolVersion, Device: "late-node", BootID: "boot_late", InflightDispatchIDs: []string{},
 		ResourceAdapters: map[string]string{"echo": "echo"},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
 	if err := conn.Write(ctx, websocket.MessageText, hello); err != nil {
 		t.Fatal(err)
 	}
